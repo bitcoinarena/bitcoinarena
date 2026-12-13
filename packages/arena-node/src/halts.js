@@ -302,7 +302,7 @@ export async function wsGuardianCall(endpoint, method, { auth = null, params = n
   let url = String(endpoint || '');
   for (const pair of String(overrides).split(',')) {
     const i = pair.indexOf('=');
-    if (i > 0 && url.replace(/\/+$/, '') === pair.slice(0, i).replace(/\/+$/, '')) { url = pair.slice(i + 1); break; }
+    if (i > 0 && url.replace(/(?<!\/)\/+$/, '') === pair.slice(0, i).replace(/(?<!\/)\/+$/, '')) { url = pair.slice(i + 1); break; }
   }
   if (!/^wss?:\/\//.test(url)) throw new Error(`no guardian endpoint to ask: ${endpoint}`);
   const WS = WebSocketImpl || GuardianSocket;   // kanban #3724: the guardian cap, not the 'ws' default of 100 MiB

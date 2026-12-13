@@ -163,7 +163,7 @@ export function withoutSpentBonds(n, spent, { txid = null, atMs = Date.now() } =
 }
 
 /** The node's guardian endpoint: its public address as a websocket, /guardian (the seat carries it to its fedimintd). */
-export const guardianUrlOf = (url) => (url ? `${url.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:').replace(/\/+$/, '')}/guardian` : null);
+export const guardianUrlOf = (url) => (url ? `${url.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:').replace(/(?<!\/)\/+$/, '')}/guardian` : null);
 
 /**
  * THIS NODE'S OWN BITCOIN CORE: its chain when that is a Core; while the Core the installer put here still syncs behind the interim

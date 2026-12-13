@@ -51,7 +51,7 @@ export function attestationWords({ pinnedOf, peersOf = () => [], fetcher = fetch
     byKey.set(key, [...list, text]);
     // HANDED ON AS AN ATTESTATION IS (server.js handOutcomeOn): a fresh word to the round's other seats at once, marked as a hand-on; a seat that
     // holds it already answers 200 and hands nothing on, so two seats never ping-pong one word
-    const peers = (peersOf(rid) || []).map((b) => String(b).replace(/\/+$/, ''));
+    const peers = (peersOf(rid) || []).map((b) => String(b).replace(/(?<!\/)\/+$/, ''));
     if (peers.length) {
       Promise.all(peers.map((base) => fetcher(`${base}/attestation-word?round=${rid}`, { method: 'POST', body: text, headers: { 'content-type': 'application/json', [RELAY_HEADER]: '1' },
         signal: AbortSignal.timeout(3000) }).then((r) => r.status).catch(() => 0)))

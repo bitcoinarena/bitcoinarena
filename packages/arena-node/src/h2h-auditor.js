@@ -184,7 +184,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     const all = seatsFor(roundId);
     for (let i = Math.max(0, Number(from) || 0); i < all.length; i++) {
       const seat = all[i];
-      const base = String(seat).replace(/\/+$/, '');
+      const base = String(seat).replace(/(?<!\/)\/+$/, '');
       try {
         const [run, rev] = await Promise.all([[`${base}/audit-run?round=${toHex(roundId)}`, H2H_AUDIT_RUN_MAX_BYTES], [`${base}/reveals?round=${toHex(roundId)}`, H2H_AUDIT_REVEALS_MAX_BYTES]]
           .map(([u, cap]) => fetcher(u, { signal: AbortSignal.timeout(timeoutMs) }).then((r) => seatJsonUpTo(r, cap))));   // capped (kanban #4621)
@@ -207,7 +207,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   }
   async function post(bytes, signature, roundId) {
     const body = new Uint8Array(bytes.length + 64); body.set(bytes); body.set(signature, bytes.length);
-    const took = await Promise.all(seatsFor(roundId).map((seat) => fetcher(`${String(seat).replace(/\/+$/, '')}/h2h-audit`, { method: 'POST', body, signal: AbortSignal.timeout(timeoutMs) })
+    const took = await Promise.all(seatsFor(roundId).map((seat) => fetcher(`${String(seat).replace(/(?<!\/)\/+$/, '')}/h2h-audit`, { method: 'POST', body, signal: AbortSignal.timeout(timeoutMs) })
       .then((r) => r.status === 201 || r.status === 200, () => false)));
     return took.filter(Boolean).length;
   }

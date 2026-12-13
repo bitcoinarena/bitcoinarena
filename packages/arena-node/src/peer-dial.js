@@ -425,7 +425,7 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
   // THROUGH A RELAY NODE (egress-relay.js): the websocket to the relay dialed without relays (no relay of a relay), TLS to the target inside
   let relayProof = null;   // kanban #4172: (host, port, relayUrl) -> the x-arena-relay-proof header, set by the node (setRelayProof); kanban #4868: it names the relay
   const relayOpen = openRelay || ((relayUrl, host, port) => new Promise((ok, no) => {
-    const u = `${String(relayUrl).replace(/\/+$/, '').replace(/^http/i, 'ws')}${RELAY_PATH}?host=${encodeURIComponent(host)}&port=${port}`;
+    const u = `${String(relayUrl).replace(/(?<!\/)\/+$/, '').replace(/^http/i, 'ws')}${RELAY_PATH}?host=${encodeURIComponent(host)}&port=${port}`;
     // kanban #4172 (ruling #4443): this node's proof of its census key, so the relay carries it ahead of unproven askers
     let proof = null; try { proof = relayProof ? relayProof(host, port, relayUrl) : null; } catch { proof = null; }
     const ws = new WebSocket(u, { agent: dialerAgent(api, /^wss:/i.test(u), { noRelay: true }), handshakeTimeout: relayMs, maxPayload: 1048576, perMessageDeflate: false,
@@ -444,7 +444,7 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
     if (!t.tls || t.noRelay) return [];
     let list = []; try { list = (relays(strip(t.host), t.port) || []).map(String).filter(Boolean); } catch { list = []; }
     for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
-    return list.slice(0, RELAYS_TRIED).map((url) => ({ id: `relay:${url.replace(/^\w+:\/\//, '').replace(/\/+$/, '')}`, kind: 'relay', url, byName: true }));
+    return list.slice(0, RELAYS_TRIED).map((url) => ({ id: `relay:${url.replace(/^\w+:\/\//, '').replace(/(?<!\/)\/+$/, '')}`, kind: 'relay', url, byName: true }));
   };
 
   function mayFallBack(key) {

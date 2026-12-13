@@ -90,7 +90,7 @@ export const badgesOn = (v = process.env.ARENA_NOSTR_BADGES) => String(v ?? '').
 
 /** The public https base a definition's image is named under, without a trailing slash; null: none. */
 export const imageBaseOf = (v) => {
-  const u = String(v || '').trim().replace(/\/+$/, '');
+  const u = String(v || '').trim().replace(/(?<!\/)\/+$/, '');
   return /^https:\/\/[^\s"']+$/.test(u) ? u : null;
 };
 

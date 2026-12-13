@@ -58,7 +58,7 @@ export function unattestedMs(env = process.env) {
 export async function gatherAttests({ fetcher = fetch, pairs, ridHex, claimPkHex, keyEpoch = 0, verify, timeoutMs = 5000 }) {
   const by = new Map();
   const got = await Promise.allSettled((pairs || []).map(async ({ url, key }) => {
-    const r = await fetcher(`${String(url).replace(/\/+$/, '')}/claim-key?round=${ridHex}`, { signal: AbortSignal.timeout(timeoutMs) });
+    const r = await fetcher(`${String(url).replace(/(?<!\/)\/+$/, '')}/claim-key?round=${ridHex}`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!r.ok) { try { await r.body?.cancel(); } catch { /* dropped */ } return null; }
     // kanban #4829: one seated member answered an endless (or gzip-bombed) body and this seat held all of it, every pass, for every paid
     // table, before the length check - an attestation is SIGNED_ATTESTATION_BYTES, so a longer answer is dropped as soon as it passes them
@@ -321,7 +321,7 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
   /** The words of every other seat for a table (GET /claim-key-stalled?table=), side by side and bounded. */
   async function pull(anchorHex) {
     const got = await Promise.allSettled(seats().map(async (u) => {
-      const r = await fetcher(`${String(u).replace(/\/+$/, '')}/claim-key-stalled?table=${anchorHex}`, { signal: AbortSignal.timeout(5000) });
+      const r = await fetcher(`${String(u).replace(/(?<!\/)\/+$/, '')}/claim-key-stalled?table=${anchorHex}`, { signal: AbortSignal.timeout(5000) });
       if (!r.ok) { try { await r.body?.cancel(); } catch { /* dropped */ } return []; }
       // kanban #4829: read at most WORDS_ANSWER_MAX bytes - r.text() held a member's endless answer whole before its length was checked
       let text;

@@ -29,7 +29,7 @@ export const PROBE_ALL_PER_MINUTE = 30;
 export const PROBE_KEEP_MS = 30000;
 export const PROBE_TARGETS_MOST = 3;
 const KEY = /^[0-9a-f]{64}$/;
-const norm = (u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+const norm = (u) => String(u || '').trim().replace(/(?<!\/)\/+$/, '').toLowerCase();
 
 // WHERE THE SEAT IS, ROUGHLY (kanban #3890: a Funnel name on the Tokyo ingress reached from Asia, not from Europe, #3723): the answer names the
 // seat's region - ARENA_REGION as its operator sets it, else the first part of its time zone (Europe, America, Asia...) - so a page asking seats
@@ -49,7 +49,7 @@ export function probeTargets({ census = [], announced = null, refusal = () => nu
     const had = out.find((t) => norm(t.url) === norm(url));
     if (had) { if (!had.from.includes(from)) had.from.push(from); return; }
     if (out.length >= PROBE_TARGETS_MOST || refusal(url)) return;
-    out.push({ url: String(url).replace(/\/+$/, ''), from: [from] });
+    out.push({ url: String(url).replace(/(?<!\/)\/+$/, ''), from: [from] });
   };
   for (const u of census) add(u, 'census');
   add(announced, 'announced');
@@ -100,7 +100,7 @@ export async function probeOne(url, node, { pathOf = defaultPathOf, ...o } = {})
 }
 const defaultPathOf = (h, p) => peerDialer().pathOf(h, p);
 async function probeOnce(url, node, { fetchFn = fetch, timeoutMs = PROBE_TIMEOUT_MS, nowMs = () => Date.now() } = {}) {
-  const origin = String(url).replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
+  const origin = String(url).replace(/^ws(s?):/i, 'http$1:').replace(/(?<!\/)\/+$/, '');
   const t0 = nowMs();
   try {
     const r = await fetchFn(`${origin}/identity`, { redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs),
@@ -123,7 +123,7 @@ export function createReachProbe({ targetsOf, refusal = () => null, probe = prob
   return async function reachProbe(req, nodeParam, urlParam = null) {
     const node = String(nodeParam || '').toLowerCase();
     if (!KEY.test(node)) return { status: 400, body: { ok: false, why: 'GET /reach-probe?node=<64 hex>' } };
-    const asked = urlParam === null || urlParam === undefined || urlParam === '' ? null : String(urlParam).trim().replace(/\/+$/, '');
+    const asked = urlParam === null || urlParam === undefined || urlParam === '' ? null : String(urlParam).trim().replace(/(?<!\/)\/+$/, '');
     if (asked !== null) {   // kanban #3932
       const no = addressRefusal(asked) || refusal(asked);
       if (no) return { status: 400, body: { ok: false, node, why: (no && no.why) || String(no) } };

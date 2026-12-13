@@ -6,7 +6,7 @@
 // relay keeps no promise (§25.2: "Relays have none") - and each relay is a seat door that checks what it is handed itself.
 import { PlaySocket, cut } from './ws-dial.js';   // kanban #3749: a peer's /play answer is read up to a cap
 
-const base = (relay) => String(relay).replace(/\/+$/, '');
+const base = (relay) => String(relay).replace(/(?<!\/)\/+$/, '');
 
 /**
  * WHERE A ROUND'S RELAYS ARE NOW (kanban #808, 2026-10-31: "immer die richtige IP, auch wenn sich der Tunnel geändert hat"). The contract's

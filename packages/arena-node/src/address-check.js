@@ -16,7 +16,7 @@ import { addressRefusal } from './address-rules.js';
 export const CHECK_SEATS_MOST = 5;   // kanban #3890: seats in more regions
 export const CHECK_TIMEOUT_MS = 20000;
 export const CHECK_ANSWER_BYTES = 16384;
-const norm = (u) => String(u || '').trim().replace(/\/+$/, '').replace(/^ws(s?):/i, 'http$1:').toLowerCase();
+const norm = (u) => String(u || '').trim().replace(/(?<!\/)\/+$/, '').replace(/^ws(s?):/i, 'http$1:').toLowerCase();
 
 /** The seats to ask: other nodes' census endpoints (https, never this node's own), each once, spread by `seed`. */
 export function checkSeats({ entries = [], ownKey, most = CHECK_SEATS_MOST, seed = 0 } = {}) {
@@ -25,7 +25,7 @@ export function checkSeats({ entries = [], ownKey, most = CHECK_SEATS_MOST, seed
   const seen = new Set(), out = [];
   for (const e of entries) {
     if (!e || !e.advert || hex(e.pubkey) === own) continue;
-    const u = String(e.advert.endpoint || '').replace(/\/+$/, '');
+    const u = String(e.advert.endpoint || '').replace(/(?<!\/)\/+$/, '');
     if (!/^https:\/\//i.test(u) || seen.has(norm(u))) continue;
     seen.add(norm(u)); out.push(u);
   }
@@ -60,7 +60,7 @@ export async function outsideCheck({ url, node, seats = [], fetchFn = fetch, nee
   if (refused) return { ok: false, url, asked: 0, reached: 0, failed: 0, unknown: 0, results: [], why: refused.why, howTo: refused.howTo };
   const results = await Promise.all(seats.map(async (seat) => {
     try {
-      const r = await fetchFn(`${String(seat).replace(/\/+$/, '')}/reach-probe?node=${node}${askUrl ? `&url=${encodeURIComponent(String(url).trim().replace(/\/+$/, ''))}` : ''}`, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+      const r = await fetchFn(`${String(seat).replace(/(?<!\/)\/+$/, '')}/reach-probe?node=${node}${askUrl ? `&url=${encodeURIComponent(String(url).trim().replace(/(?<!\/)\/+$/, ''))}` : ''}`, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
       const body = r.status === 200 ? await jsonUpTo(r, CHECK_ANSWER_BYTES) : null;
       if (r.status !== 200) { try { await r.body?.cancel(); } catch { /* gone */ } }
       const hit = body && Array.isArray(body.results) ? body.results.find((x) => x && norm(x.url) === want) : null;
@@ -105,7 +105,7 @@ export function fixSteps({ url = '', mode = null } = {}) {
     : mode === 'quick' || /\.trycloudflare\.com$/.test(host) ? 'quick'
       : mode === 'workers' || /\.workers\.dev$/.test(host) ? 'workers'
         : mode === 'permanent' ? 'cloudflared' : 'own';
-  const test = `Test from outside the machine (a phone on mobile data, not on the same network or tailnet): ${url ? `${String(url).replace(/\/+$/, '')}/identity` : '<address>/identity'} must download 32 bytes.`;
+  const test = `Test from outside the machine (a phone on mobile data, not on the same network or tailnet): ${url ? `${String(url).replace(/(?<!\/)\/+$/, '')}/identity` : '<address>/identity'} must download 32 bytes.`;
   const steps = {
     tailscale: ['Tailscale Funnel: run "tailscale funnel status" - the address must show "(Funnel on)", not "(tailnet only)"; a plain "tailscale serve" is reachable only inside your tailnet.',
       'Allow Funnel for this machine in the tailnet\'s access controls (the "funnel" node attribute) and turn on HTTPS certificates and MagicDNS in the Tailscale admin console.',

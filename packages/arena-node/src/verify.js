@@ -288,7 +288,7 @@ const ENTRY_VOID_MAX_BYTES = 64 * 1024;
  * 1.5 s timeout, held the seat's thread 4.3 s per /play message carrying a first mark the seat did not hold.
  */
 export async function peerEntryVoid(peer, entryIdHex, waitMs = PEER_WAIT_MS) {
-  const r = await fetch(`${String(peer).replace(/\/+$/, '')}/entry-void?entry=${entryIdHex}`, { signal: AbortSignal.timeout(waitMs) });
+  const r = await fetch(`${String(peer).replace(/(?<!\/)\/+$/, '')}/entry-void?entry=${entryIdHex}`, { signal: AbortSignal.timeout(waitMs) });
   if (r.status !== 200) { try { await r.body?.cancel(); } catch { /* gone */ } return null; }
   return JSON.parse(Buffer.from(await peerBody(r, ENTRY_VOID_MAX_BYTES)).toString('utf8'));
 }
@@ -2860,7 +2860,7 @@ export class Verifier {
       report.filed.push(who);
       for (const relay of contract.publicationRelays || []) {
         try {
-          const put = await fetch(`${String(relay).replace(/\/+$/, '')}/slash/${hex(id)}`, { method: 'PUT', body: complete });
+          const put = await fetch(`${String(relay).replace(/(?<!\/)\/+$/, '')}/slash/${hex(id)}`, { method: 'PUT', body: complete });
           if (put.ok) report.published += 1;
           else report.refused.push(`${relay}: kept no proof (${put.status})`);
         } catch (e) { report.refused.push(`${relay}: ${e.message}`); }
@@ -2914,7 +2914,7 @@ export class Verifier {
       report.filed.push(who);
       for (const relay of relayTargets(contract.publicationRelays, this.peersOf(roundIdBytes))) {
         try {
-          const put = await fetch(`${String(relay).replace(/\/+$/, '')}/slash/${hex(id)}`, { method: 'PUT', body: complete, signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) });   // kanban #3001: a relay's answer has a deadline
+          const put = await fetch(`${String(relay).replace(/(?<!\/)\/+$/, '')}/slash/${hex(id)}`, { method: 'PUT', body: complete, signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) });   // kanban #3001: a relay's answer has a deadline
           if (put.ok) report.published += 1;
           else report.refused.push(`${relay}: kept no proof (${put.status})`);
         } catch (e) { report.refused.push(`${relay}: ${e.message}`); }
@@ -2979,7 +2979,7 @@ export class Verifier {
       report.filed.push(who);
       for (const relay of relayTargets(contract.publicationRelays, this.peersOf(roundIdBytes))) {
         try {
-          const put = await fetch(`${String(relay).replace(/\/+$/, '')}/slash/${hex(id)}`, { method: 'PUT', body: complete, signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) });   // kanban #3001: a relay's answer has a deadline
+          const put = await fetch(`${String(relay).replace(/(?<!\/)\/+$/, '')}/slash/${hex(id)}`, { method: 'PUT', body: complete, signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) });   // kanban #3001: a relay's answer has a deadline
           if (put.ok) report.published += 1;
           else report.refused.push(`${relay}: kept no proof (${put.status})`);
         } catch (e) { report.refused.push(`${relay}: ${e.message}`); }
@@ -3252,7 +3252,7 @@ export class Verifier {
       console.log(`[slash] ${hex(entryIdBytes).slice(0, 16)} filed TWO_RESULTS against ${who.slice(0, 16)}`);
       for (const relay of relayTargets(contract.publicationRelays, this.peersOf(roundIdBytes))) {
         try {
-          const put = await fetch(`${String(relay).replace(/\/+$/, '')}/slash/${hex(id)}`, { method: 'PUT', body: complete, signal: AbortSignal.timeout(PEER_WAIT_MS) });
+          const put = await fetch(`${String(relay).replace(/(?<!\/)\/+$/, '')}/slash/${hex(id)}`, { method: 'PUT', body: complete, signal: AbortSignal.timeout(PEER_WAIT_MS) });
           if (put.ok) report.published += 1;
           else report.refused.push(`${relay}: kept no proof (${put.status})`);
         } catch (e) { report.refused.push(`${relay}: ${e.message}`); }

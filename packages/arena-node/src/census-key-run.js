@@ -51,7 +51,7 @@ const ANCHOR_MOVES = Object.freeze({ [ANCHOR.NONE]: [ANCHOR.SENDING, ANCHOR.SENT
 /** A run's anchor state as its row has it; a row from before #1188 that names a txid is sent. */
 export const anchorStateOf = (state) => (state.anchored ? ANCHOR.SENT : (state.anchor && state.anchor.state) || ANCHOR.NONE);
 const safeVerify = (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } };
-const reach = (u) => String(u || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+const reach = (u) => String(u || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
 const dealersOf = (r) => (r.run.reshare ? r.run.reshare.dealers : r.run.holders);
 
 /** The holders in duty order for an epoch: the slot of duty.js's rule is the epoch. */

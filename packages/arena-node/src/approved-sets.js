@@ -33,7 +33,7 @@ export function createApprovedSets({ seatUrl, known, verifySecp256k1, fetcher = 
     sets: () => kept,
     async refresh() {
       let body;
-      try { body = await (await fetcher(`${String(seatUrl).replace(/\/+$/, '')}/donation-ballots`, { signal: AbortSignal.timeout(15000) })).json(); }
+      try { body = await (await fetcher(`${String(seatUrl).replace(/(?<!\/)\/+$/, '')}/donation-ballots`, { signal: AbortSignal.timeout(15000) })).json(); }
       catch (e) { return { ok: false, why: e.message, sets: kept.length }; }
       const ballots = ballotsFromListing(body.ballots);
       const nets = [...new Set(ballots.map((b) => toHex(b.proposal.networkId)))];

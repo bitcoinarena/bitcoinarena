@@ -45,7 +45,7 @@ export function faucetOf(entry) {
   const s = String(entry || '').trim();
   if (s.startsWith('page:')) { const u = httpsUrl(s.slice(5)); return u ? { page: u.href } : null; }
   const u = httpsUrl(s);
-  return u ? { api: u.href.replace(/\/+$/, '') } : null;
+  return u ? { api: u.href.replace(/(?<!\/)\/+$/, '') } : null;
 }
 /** The host an entry names, for the developers' rule. */
 export function hostOf(kind, entry) {
@@ -57,7 +57,7 @@ export const isDevelopers = (host) => !!host && DEVELOPER_DOMAINS.some((d) => ho
 
 /** This release's lists. ARENA_FAUCET_URL, when set, is the first faucet (as it was the only one). */
 export function defaultSources(env = process.env) {
-  const faucetFirst = env.ARENA_FAUCET_URL && faucetOf(env.ARENA_FAUCET_URL) ? [String(env.ARENA_FAUCET_URL).replace(/\/+$/, '')] : [];
+  const faucetFirst = env.ARENA_FAUCET_URL && faucetOf(env.ARENA_FAUCET_URL) ? [String(env.ARENA_FAUCET_URL).replace(/(?<!\/)\/+$/, '')] : [];
   return {
     electrum: TESTNET4_ELECTRUM.map(electrumEntry),
     esplora: [ARENA_ESPLORA, ...TESTNET4_ESPLORA.map((x) => x.esplora)],
@@ -73,7 +73,7 @@ export function sourceListRefusal(kind, list) {
   const parse = kind === 'electrum' ? electrumOf : kind === 'faucet' ? faucetOf : httpsUrl;
   const bad = list.find((x) => !parse(x));
   if (bad !== undefined) return `${bad} is no ${kind} source (${kind === 'electrum' ? 'ssl://host:port, tcp://host:port or wss://host/path' : kind === 'faucet' ? 'an https address, or page:<https address> for a page a person opens' : 'an https address'})`;
-  const norm = list.map((x) => (kind === 'electrum' ? electrumEntry(electrumOf(x)) : String(x).trim().replace(/\/+$/, '')));
+  const norm = list.map((x) => (kind === 'electrum' ? electrumEntry(electrumOf(x)) : String(x).trim().replace(/(?<!\/)\/+$/, '')));
   if (new Set(norm).size !== norm.length) return `the ${kind} list names one source twice`;
   const dev = list.filter((x) => isDevelopers(hostOf(kind, x)));
   if (dev.length > 1) return `the ${kind} list names ${dev.length} addresses of the developers (${dev.join(', ')}); one may be in a list (§25A.6)`;
@@ -91,7 +91,7 @@ export function sourcesOf(state, env = process.env) {
 /** The Electrum servers of a node's list, as the bridge takes them. */
 export const electrumServersOf = (state, env) => sourcesOf(state, env).electrum.map(electrumOf).filter(Boolean);
 /** The block APIs of a node's list. */
-export const esplorasOf = (state, env) => sourcesOf(state, env).esplora.map((x) => String(x).trim().replace(/\/+$/, ''));
+export const esplorasOf = (state, env) => sourcesOf(state, env).esplora.map((x) => String(x).trim().replace(/(?<!\/)\/+$/, ''));
 /** The chain test's second sources: the Electrum servers, then the Esplora APIs. */
 export const chainTestListOf = (state, env) => [...electrumServersOf(state, env), ...esplorasOf(state, env).map((esplora) => ({ esplora, note: new URL(esplora).hostname }))];
 /** The faucets: { apis: [url], pages: [url] }. */
@@ -116,8 +116,8 @@ export function editSources(state, { op, kind, entries = [], at = null }, env = 
     list = [...now.slice(0, i), ...entries.map(String), ...now.slice(i)];
   } else if (op === 'remove') {
     if (!entries.length) return { ok: false, why: 'name the source to remove' };
-    const gone = new Set(entries.map((x) => String(x).trim().replace(/\/+$/, '')));
-    list = now.filter((x) => !gone.has(String(x).trim().replace(/\/+$/, '')));
+    const gone = new Set(entries.map((x) => String(x).trim().replace(/(?<!\/)\/+$/, '')));
+    list = now.filter((x) => !gone.has(String(x).trim().replace(/(?<!\/)\/+$/, '')));
     if (list.length === now.length) return { ok: false, why: `the ${kind} list does not name ${entries.join(', ')}` };
   } else return { ok: false, why: `${op || '(none)'}: set, add, remove or reset` };
   const why = sourceListRefusal(kind, list);

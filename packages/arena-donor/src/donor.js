@@ -48,12 +48,12 @@ export async function invitesFromSeats({ seats, fetcher = fetch, decode, want = 
   const votes = new Map();       // fid -> Map(status|successor -> { n, state })
   let answered = 0;
   // kanban #4771: distinct seats; with `states` every one is asked
-  const list = [...new Set((seats || []).map((x) => String(x).replace(/\/+$/, '')))];
+  const list = [...new Set((seats || []).map((x) => String(x).replace(/(?<!\/)\/+$/, '')))];
   for (const seat of list) {
     if (answered >= want && !states) break;
     const forInvites = answered < want;
     let d;
-    try { d = await (await fetcher(`${String(seat).replace(/\/+$/, '')}/federations`, { signal: AbortSignal.timeout(timeoutMs) })).json(); } catch { continue; }
+    try { d = await (await fetcher(`${String(seat).replace(/(?<!\/)\/+$/, '')}/federations`, { signal: AbortSignal.timeout(timeoutMs) })).json(); } catch { continue; }
     if (!d || !Array.isArray(d.federations)) continue;
     answered++;
     const mine = new Set();      // one vote per federation per seat
@@ -617,7 +617,7 @@ export async function settleRead({ path, donations, client, key, seats, fetcher 
   // and receipted - ~200 forged donations a pass, for ever. A row listed by fewer than a threshold of the configured seats is now
   // treated like a contested one: recorded only once the federation accepts its redeem, and filed spent only if an earlier pass
   // recorded it (redeemed then, the process stopped before `done`); otherwise "no contract" is a failure, never recorded or receipted.
-  const need = thresholdOf(Math.max(1, new Set((seats || []).map((x) => String(x).replace(/\/+$/, ''))).size));
+  const need = thresholdOf(Math.max(1, new Set((seats || []).map((x) => String(x).replace(/(?<!\/)\/+$/, ''))).size));
   let rated = 0, waiting = 0;
   for (const d of donorOrder(donations)) {
     if (recorded.has(d.outpoint)) continue;

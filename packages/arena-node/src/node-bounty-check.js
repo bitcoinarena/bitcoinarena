@@ -60,7 +60,7 @@ export const NODE_BOUNTY_DAYS = 1, NODE_BOUNTY_WINDOW = 7;
 // 22 of 25 entries wss://): its http door is the same address with http(s) - as federation-records.js and server.js read it - so ws: is http:
 // and wss: is https:; dropping them left every such node without a witness address and no honest node could pass
 export const seatBaseOf = (u) => { try { const x = new URL(String(u).trim().replace(/^ws(s?):/i, 'http$1:')); if (!/^https?:$/.test(x.protocol)) return '';
-  return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, '')}`; } catch { return ''; } };
+  return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/(?<!\/)\/+$/, '')}`; } catch { return ''; } };
 // THE CENSUS THE CHECK TRUSTS (kanban #1682): node key -> its advertised endpoints, bonded entries only. `census` given as a list of
 // { node, endpoint, bondSats } (GET /roles's `nodes`), or read from `censusSeats` - seats the caller trusts (the faucet's own configured seats),
 // never the listed seats an outsider can add: three colluding seats answering /roles would name any fresh key again
@@ -114,7 +114,7 @@ export async function nodeBountyCheck({ node, npub, seats, fetchJson, nowMs = Da
   // the listed seats and every census endpoint (a committee's members are asked where the chain says they are)
   // KANBAN #2015, #2049: the trusted census seats are asked too - a round counts only when one of them holds it (below)
   const trusted = new Set((censusSeats || []).map(seatBaseOf).filter(Boolean));
-  const urls = [...new Set([...(seats || []).map((u) => String(u).replace(/\/+$/, '')), ...nodeAt.keys(), ...trusted])];
+  const urls = [...new Set([...(seats || []).map((u) => String(u).replace(/(?<!\/)\/+$/, '')), ...nodeAt.keys(), ...trusted])];
   // THE OWNER: the node's own word, SIGNED BY THE NODE (audit 6, kanban #1418): any listed seat can answer GET /owner naming any node, and the last
   // answer won - a seat of one's own named itself the owner of someone else's node. Only a statement the node key signed counts, at most a day old,
   // the newest of them; `at` (the team-host check) is where that statement was served

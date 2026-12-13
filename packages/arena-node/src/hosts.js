@@ -37,8 +37,8 @@ export function hostsFromEnv(env = process.env) {
   const g = env.ARENA_HOSTS_GATEWAY ? env.ARENA_HOSTS_GATEWAY.split(',').map((s) => s.trim()) : null;
   if (!l && !g) return null;
   return {
-    lnd: l ? { lnddir: l[0], rest: l[1].replace(/\/+$/, ''), network: l[2] || 'testnet4' } : null,
-    gateway: g ? { name: g[0], base: g[1].replace(/\/+$/, ''), passwordFile: g[2], ...(g[3] ? { deadFile: g[3] } : {}) } : null,
+    lnd: l ? { lnddir: l[0], rest: l[1].replace(/(?<!\/)\/+$/, ''), network: l[2] || 'testnet4' } : null,
+    gateway: g ? { name: g[0], base: g[1].replace(/(?<!\/)\/+$/, ''), passwordFile: g[2], ...(g[3] ? { deadFile: g[3] } : {}) } : null,
   };
 }
 

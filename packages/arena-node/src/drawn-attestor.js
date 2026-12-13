@@ -304,7 +304,7 @@ export class DrawnAttestor {
       const drawn = this.attestorsFor(r.roundId) || [];
       const theirs = await Promise.all((this.peersFor(r.roundId) || []).map(async (base) => {
         try {
-          const res = await this.fetcher(`${String(base).replace(/\/+$/, '')}/attestation-word?round=${id}`, { signal: AbortSignal.timeout(ASK_MS) });
+          const res = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/attestation-word?round=${id}`, { signal: AbortSignal.timeout(ASK_MS) });
           // kanban #2458: a word is under 1 kB - an answer past WORD_ANSWER_MAX counts as no word, like a 404
           return res.status === 200 ? wordFromJson(await jsonUpTo(res, WORD_ANSWER_MAX)) : null;
         } catch { return null; }

@@ -124,7 +124,7 @@ export async function produceSpentSet({ guardianDir, clientDir = null, endpoint 
 export async function publishSpentSet(copy, seats, { fetcher = fetch } = {}) {
   return Promise.all((seats || []).map(async (u) => {
     try {
-      const r = await fetcher(`${String(u).replace(/\/+$/, '')}/liquidations/spent-set`, { method: 'POST', body: JSON.stringify(copy), signal: AbortSignal.timeout(20000) });
+      const r = await fetcher(`${String(u).replace(/(?<!\/)\/+$/, '')}/liquidations/spent-set`, { method: 'POST', body: JSON.stringify(copy), signal: AbortSignal.timeout(20000) });
       return { seat: u, ok: r.ok, why: r.ok ? null : (await textHead(r)).slice(0, 160) };   // kanban #3012: never the whole refusal
     } catch (e) { return { seat: u, ok: false, why: e.message }; }
   }));

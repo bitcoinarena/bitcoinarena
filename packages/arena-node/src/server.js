@@ -314,7 +314,7 @@ export const OFFER_ANSWER_MOST = 64 * 1024;
 /** One receipt offered to one round peer over its play socket (kanban #3690: out of offerReceipt so a test can dial it). */
 export function offerReceiptTo(peer, receiptBytes, { timeoutMs = 3000 } = {}) {
   try {
-    const wsUrl = `${String(peer).replace(/\/+$/, '').replace(/^http/, 'ws')}/play`;
+    const wsUrl = `${String(peer).replace(/(?<!\/)\/+$/, '').replace(/^http/, 'ws')}/play`;
     const ws = new WsClient(wsUrl, { maxPayload: OFFER_ANSWER_MOST, agent: peerWsAgent(wsUrl) });   // kanban #3934
     ws.binaryType = 'arraybuffer';
     const done = () => { try { ws.close(); } catch { /* gone */ } };
@@ -1032,7 +1032,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // client's - an objection naming any other explorer is refused. None named (the default): this seat upholds no census objection.
   // HOW LONG AFTER A ROUND'S ENTRY CLOSE A PLAYER'S NAME RECORD IS STILL TAKEN (kanban #1213): after it, the identity a round is booked to is fixed
   lobbyNameGraceMs = 60000,
-  censusExplorers = String(process.env.ARENA_CENSUS_EXPLORERS || '').split(',').map((x) => x.trim().replace(/\/+$/, '')).filter(Boolean),
+  censusExplorers = String(process.env.ARENA_CENSUS_EXPLORERS || '').split(',').map((x) => x.trim().replace(/(?<!\/)\/+$/, '')).filter(Boolean),
   // THE OPERATOR'S OWN LNURL SERVERS INSIDE ITS NETWORK (kanban #2236): "host[:port]" a regtest harness serves a payee on (ARENA_LNURL_LOCAL_HOSTS).
   // Every other Lightning address is on a public HTTPS name: refused at POST /payout-address, and never fetched otherwise.
   lnurlLocalHosts = String(process.env.ARENA_LNURL_LOCAL_HOSTS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
@@ -1117,7 +1117,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // so a link on it dies; "the button must copy the stable Funnel name ... https://seat.example.com/blwp-a or
   // /blwp-b, the path the page is published under"): the https bases of the nodes that hold these rounds, comma-separated
   // in ARENA_REPLAY_PUBLIC. /replay/nodes answers them first, as `stable`; the page copies from them when there are any.
-  replayPublic = (process.env.ARENA_REPLAY_PUBLIC || '').split(',').map((u) => u.trim().replace(/\/+$/, '')).filter((u) => /^https:\/\//.test(u)),
+  replayPublic = (process.env.ARENA_REPLAY_PUBLIC || '').split(',').map((u) => u.trim().replace(/(?<!\/)\/+$/, '')).filter((u) => /^https:\/\//.test(u)),
   // RESULTS ON NOSTR (feature 2, nostr-results.js): the relays each round's signed result is published to, once its
   // settlement is ACCEPTED here - ARENA_NOSTR_PUBLISH, a comma list of wss URLs; none (the default) publishes nothing, and
   // /nostr-results still serves the event. At most ARENA_NOSTR_PUBLISH_PER_MIN events a minute (30).
@@ -1319,7 +1319,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const need = Math.max(1, faulty + 1);
     const said = await Promise.all(peers.map(async (peer) => {
       try {
-        const r = await fetch(`${String(peer).replace(/\/+$/, '')}/outcome?round=${toHex(target)}`, { signal: AbortSignal.timeout(2000) });
+        const r = await fetch(`${String(peer).replace(/(?<!\/)\/+$/, '')}/outcome?round=${toHex(target)}`, { signal: AbortSignal.timeout(2000) });
         const o = r.ok ? JSON.parse(await readTextCapped(r, LISTING_ANSWER_MAX_BYTES)) : null;
         // A CONTRADICTION HANDED ON ACROSS THE DEADLINE (kanban #3738, audit attest-a8-2-1): a peer that took this attestation as the other
         // side of a dispute before the deadline is VOID (dispute) for good, and answers DISPUTED - not ATTESTED. Counted as ATTESTED was:
@@ -1338,7 +1338,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       } catch { return null; }
     }));
     // one answer per peer endpoint (a peer listed twice counts once)
-    const byPeer = new Map(); peers.forEach((p, i) => { const k = String(p).replace(/\/+$/, ''); if (said[i] !== null && !byPeer.has(k)) byPeer.set(k, said[i]); });
+    const byPeer = new Map(); peers.forEach((p, i) => { const k = String(p).replace(/(?<!\/)\/+$/, ''); if (said[i] !== null && !byPeer.has(k)) byPeer.set(k, said[i]); });
     const took = [...byPeer.values()].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
     if (took.length < need) return null;
     const first = took[need - 1];     // the need-th earliest: no faulty peers alone pull it earlier
@@ -1360,7 +1360,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (handingOn.has(key) || (!fresh && handedOn.has(key))) return;
     handingOn.add(key);
     const done = () => { handingOn.delete(key); if (!left.length) { handedOn.add(key); if (handedOn.size > 4096) handedOn.delete(handedOn.values().next().value); } };
-    let left = winningsPeers(target).map((base) => String(base).replace(/\/+$/, ''));
+    let left = winningsPeers(target).map((base) => String(base).replace(/(?<!\/)\/+$/, ''));
     const once = async () => {
       const said = await Promise.all(left.map((base) => fetch(`${base}/outcome?round=${toHex(target)}`,
         { method: 'POST', body: raw, headers: { [RELAY_HEADER]: '1' }, signal: AbortSignal.timeout(3000) }).then((r) => r.status).catch(() => 0)));
@@ -1991,7 +1991,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const ENTRY_MAX_BYTES = 64 * 1024, PAYOUT_ADDRESS_MAX_BYTES = 64 * 1024, HANDOUT_MAX_BYTES = BODY_MOST;
   async function takeGame({ game, from, replaces = null, head = false }) {
     if (!pluginsDir) return { ok: false, status: 409, why: 'this seat keeps no installed games (no plugins directory)' };
-    from = String(from || '').replace(/\/+$/, '');
+    from = String(from || '').replace(/(?<!\/)\/+$/, '');
     if (!/^[0-9a-f]{64}$/.test(game) || !/^https?:\/\//.test(from)) return { ok: false, status: 400, why: 'name a game id and the seat to take it from' };
     if (hosted.has(game)) return { ok: false, status: 409, why: 'this seat already hosts that game' };
     if (replaces !== null && !hosted.has(replaces)) return { ok: false, status: 409, why: 'this seat does not host the game that version would replace' };
@@ -2346,7 +2346,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // older than that; one read at a time.
   const NETWORK_APPS_MS = Number(process.env.ARENA_NETWORK_APPS_MS || 300000);
   const networkApps = { atMs: 0, seats: [], games: [], reading: null };
-  const baseOf = (u) => String(u).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+  const baseOf = (u) => String(u).replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
   // AT MOST NETWORK_SEATS_MAX SEATS, AND THE ADDRESS BOOK ONLY FOR NODES OF A CENSUS READ (kanban #1874, refute of #1540, #1489): before a
   // census is read POST /address-announcement takes any self-signed key (up to ADDRESS_BOOK_MAX), so a stranger could fill the book with
   // keys pointing at its own server and one public GET /network-games?fresh=1 read every one of them at 4 MB each (measured: 64 entries,
@@ -3183,7 +3183,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // spread through the share gathering and the stake settled.
   async function spreadProof(rid, eid) {
     const q = `round=${toHex(rid)}&entry=${toHex(eid)}`;
-    await Promise.all(verifier.peersOf(rid).map((peer) => fetch(`${String(peer).replace(/\/+$/, '')}/proof-pull?${q}`,
+    await Promise.all(verifier.peersOf(rid).map((peer) => fetch(`${String(peer).replace(/(?<!\/)\/+$/, '')}/proof-pull?${q}`,
       { method: 'POST', signal: AbortSignal.timeout(3000) }).catch(() => null)));
   }
   const gathering = new Set();
@@ -3851,7 +3851,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const offers = held ? round.firstMarkOffers(c.entryId) : {};
     const said = [];
     for (const peer of verifier.peersOf(c.roundId)) {
-      const at = String(peer).replace(/\/+$/, '');
+      const at = String(peer).replace(/(?<!\/)\/+$/, '');
       if (only && !only(at)) continue;
       if (held && !voided && offers[at] === 'receipted') continue;       // it has the mark already
       reofferSent(eh, at, tick == null ? Number(c.tick) : Number(tick));   // kanban #2387: the offer's clock
@@ -4026,7 +4026,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!Object.values(offers).some((a) => a !== 'receipted')) return;
       const eh = toHex(c.entryId);
       const now = Date.now();
-      const pick = new Set(verifier.peersOf(c.roundId).map((p) => String(p).replace(/\/+$/, ''))
+      const pick = new Set(verifier.peersOf(c.roundId).map((p) => String(p).replace(/(?<!\/)\/+$/, ''))
         .filter((at) => offers[at] !== 'receipted' && reofferDue(eh, at, Number(c.tick), now)));
       if (pick.size > 0) await forwardFirstMark(f, { only: (at) => pick.has(at), tick: Number(c.tick) });
       return;
@@ -4170,7 +4170,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { peers = verifier && typeof verifier.peersOf === 'function' ? verifier.peersOf(c.roundId) : []; } catch { peers = []; }
     await Promise.all(peers.slice(0, 16).map(async (peer) => {
       try {
-        const r = await fetch(`${String(peer).replace(/\/+$/, '')}/receipts?round=${toHex(c.roundId)}&entry=${toHex(c.entryId)}`, { signal: AbortSignal.timeout(4000) });
+        const r = await fetch(`${String(peer).replace(/(?<!\/)\/+$/, '')}/receipts?round=${toHex(c.roundId)}&entry=${toHex(c.entryId)}`, { signal: AbortSignal.timeout(4000) });
         if (!r.ok) return;
         const max = 64 * SIGNED_RECEIPT_BYTES, parts = []; let total = 0;
         if (!r.body) return;
@@ -4696,7 +4696,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (now - (sigsPulledAt.get(key) || 0) < 60000) return false;
     sigsPulledAt.set(key, now);
     if (sigsPulledAt.size > 4096) sigsPulledAt.delete(sigsPulledAt.keys().next().value);
-    let peers = []; try { peers = [...new Set(everySeat().map((p) => String(Array.isArray(p) ? p[1] : p).replace(/\/+$/, '')))].slice(0, 16); } catch { peers = []; }
+    let peers = []; try { peers = [...new Set(everySeat().map((p) => String(Array.isArray(p) ? p[1] : p).replace(/(?<!\/)\/+$/, '')))].slice(0, 16); } catch { peers = []; }
     let took = false;
     for (const peer of peers) {
       if (shuttingDown) break;
@@ -4721,7 +4721,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!force && now - (publicationPulledAt.get(key) || 0) < 30000) return false;
     publicationPulledAt.set(key, now);
     if (publicationPulledAt.size > 4096) publicationPulledAt.delete(publicationPulledAt.keys().next().value);
-    const peers = verifier.peersOf(rid).map((p) => String(p).replace(/\/+$/, ''));
+    const peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     for (const peer of peers) {
       if (shuttingDown) return false;
       let body = null;
@@ -4991,7 +4991,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const read = (r) => { try { return round.roundPeers(rid, r); } catch { return []; } };
     let kept = read(role);
     if (!kept.length) kept = read(role === 'game' ? 'settlement' : 'game');
-    return [...new Set(kept.filter((p) => p.node !== me).map((p) => String(p.endpoint).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')))];
+    return [...new Set(kept.filter((p) => p.node !== me).map((p) => String(p.endpoint).replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '')))];
   }
   // One rule for every lookup: the committee's census endpoints, else the kept ones, else `orElse` (the DKG peers where a caller had
   // them). `picked`: a committeeFor answer the caller already holds. Answers { peers, kept, why } - `kept` says the roster did not answer.
@@ -5005,7 +5005,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   // WHOSE DOOR A PEER ADDRESS IS (§5A.3 "Stalled in its rounds", kanban #1066): the node key, hex, of the committee seat at that base, by the same two lookups, or null
   function committeeKeyAt(rid, role, base) {
-    const same = (e) => String(e).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '') === base;
+    const same = (e) => String(e).replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '') === base;
     const got = roster.committeeFor(rid, role);
     if (got.ok) for (const e of got.committee) { const k = toHex(e.pubkey); if (peerEndpointsOf([e], null).some(same)) return k; }
     let held = [];
@@ -5608,7 +5608,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { sig = schnorr.sign(forwardDigest(body), round.identity.secret); } catch { return; }
     const headers = { 'x-audit-seat': toHex(round.pubkey), 'x-audit-forward': toHex(sig) };
     for (const seat of auditSeats(rid)) {
-      fetch(`${String(seat).replace(/\/+$/, '')}/audit`, { method: 'POST', body, headers, signal: AbortSignal.timeout(8000) })
+      fetch(`${String(seat).replace(/(?<!\/)\/+$/, '')}/audit`, { method: 'POST', body, headers, signal: AbortSignal.timeout(8000) })
         .then(async (r) => { if (r.status !== 201 && r.status !== 200) console.log(`[audit] ${toHex(rid).slice(0, 16)}: ${seat} refused the forwarded AUDIT: ${r.status} ${(await r.text()).slice(0, 120)}`); },
           (e) => console.log(`[audit] ${toHex(rid).slice(0, 16)}: forwarding to ${seat}: ${e.message}`));
     }
@@ -5647,7 +5647,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { sig = schnorr.sign(h2hForwardDigest(body), round.identity.secret); } catch { return; }
     const headers = { 'x-audit-seat': toHex(round.pubkey), 'x-audit-forward': toHex(sig) };
     for (const seat of auditSeats(rid)) {
-      fetch(`${String(seat).replace(/\/+$/, '')}/h2h-audit`, { method: 'POST', body, headers, signal: AbortSignal.timeout(8000) })
+      fetch(`${String(seat).replace(/(?<!\/)\/+$/, '')}/h2h-audit`, { method: 'POST', body, headers, signal: AbortSignal.timeout(8000) })
         .then(async (r) => { if (r.status !== 201 && r.status !== 200) console.log(`[h2h-audit] ${toHex(rid).slice(0, 16)}: ${seat} refused the forwarded H2H_AUDIT: ${r.status} ${(await r.text()).slice(0, 120)}`); },
           (e) => console.log(`[h2h-audit] ${toHex(rid).slice(0, 16)}: forwarding to ${seat}: ${e.message}`));
     }
@@ -5958,7 +5958,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const claimPk = held.pool.groupPublicKey;
     for (const peer of verifier.peersOf(rid)) {
       try {
-        const r = await fetch(`${String(peer).replace(/\/+$/, '')}/lock-settlement?round=${toHex(rid)}&tx=1`, { signal: AbortSignal.timeout(3000) });
+        const r = await fetch(`${String(peer).replace(/(?<!\/)\/+$/, '')}/lock-settlement?round=${toHex(rid)}&tx=1`, { signal: AbortSignal.timeout(3000) });
         // kanban #1744 (bypass of #1550): read up to PEER_LISTING_BYTES, not whole - a peer's settlement is a small record (its tx parts too, #2176)
         const j = await jsonUpTo(r, PEER_LISTING_BYTES);
         if ((j.state === 'SUBMITTING' || j.state === 'ACCEPTED') && j.signature && j.message
@@ -6769,7 +6769,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!peersHere.length) peersHere = dkg.peers || [];
     const ask = (peers) => Promise.all(peers.map(async (peer) => {
       try {
-        const r = await fetch(`${String(peer).replace(/\/+$/, '')}/final-sig?round=${toHex(rid)}&entry=${toHex(eid)}`, { signal: AbortSignal.timeout(3000) });
+        const r = await fetch(`${String(peer).replace(/(?<!\/)\/+$/, '')}/final-sig?round=${toHex(rid)}&entry=${toHex(eid)}`, { signal: AbortSignal.timeout(3000) });
         if (r.status !== 200) { await dropSeatBody(r); return; }
         takeFinalSig(rid, eid, await seatBody(r, SIGNED_FINAL_SIG_BYTES), f);   // one signed FINAL record (kanban #1942)
       } catch { /* a peer that does not answer signs nothing here */ }
@@ -7577,7 +7577,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const dir = judgeDir();
       for (const from of froms) {
         try {
-          const r = await fetch(`${String(from).replace(/\/+$/, '')}/plugin?game=${game}`, { signal: AbortSignal.timeout(15000) });
+          const r = await fetch(`${String(from).replace(/(?<!\/)\/+$/, '')}/plugin?game=${game}`, { signal: AbortSignal.timeout(15000) });
           if (!r.ok) continue;
           const pkg = await jsonUpTo(r, PEER_PACKAGE_BYTES);   // read up to a bound, as every peer package (kanban #1540)
           const v = verifyPackage(pkg, { verify: verifyEd25519, want: game, parentOf: hostedParent, assets: 'none' });   // kanban #3975: a judge needs no asset
@@ -7724,7 +7724,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const entriesAtTipForStart = async () => {
     const entries = await censusKey.censusEntriesAt(await censusKey.tipHeight());
     if (entries) {
-      censusUrls = [...new Set(entries.filter((e) => e.advert && e.advert.endpoint && toHex(e.pubkey) !== toHex(round.pubkey)).map((e) => e.advert.endpoint.replace(/^ws/, 'http').replace(/\/+$/, '').replace(/\/guardian$/, '')))];
+      censusUrls = [...new Set(entries.filter((e) => e.advert && e.advert.endpoint && toHex(e.pubkey) !== toHex(round.pubkey)).map((e) => e.advert.endpoint.replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '').replace(/\/guardian$/, '')))];
       for (const e of entries) {
         const name = `${toHex(e.txid)}:${e.vout}`;
         if (bondPresigCache.has(name) || !e.presigBy || e.hold) continue;
@@ -7780,7 +7780,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const urlOfKey = new Map();
   const slashEntriesAtTip = async () => {
     const entries = await entriesAtTipForStart();
-    if (entries) for (const e of entries) if (e.advert && e.advert.endpoint) urlOfKey.set(toHex(e.pubkey), e.advert.endpoint.replace(/^ws/, 'http').replace(/\/+$/, '').replace(/\/guardian$/, ''));
+    if (entries) for (const e of entries) if (e.advert && e.advert.endpoint) urlOfKey.set(toHex(e.pubkey), e.advert.endpoint.replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '').replace(/\/guardian$/, ''));
     return entries;
   };
   const roundSeatKeys = (contract, rid) => {
@@ -7891,7 +7891,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE ONE CLAIMS LEDGER OF A LIQUIDATING FEDERATION (kanban #1093 part 2, ruling #1111): the claims door's plan (ARENA_LIQUIDATION_CLAIMS) - every claim accepted, at face, and what
   // the arbitration set's escrow pays each, so a census-key escrow pays the rest (template 1 and 2 first)
   const liquidationLedger = async (fid) => {
-    const door = String(process.env.ARENA_LIQUIDATION_CLAIMS || '').replace(/\/+$/, '');
+    const door = String(process.env.ARENA_LIQUIDATION_CLAIMS || '').replace(/(?<!\/)\/+$/, '');
     if (!door) return null;
     try {
       const r = await fetch(`${door}/liquidation-claims?federation=${String(fid).toLowerCase()}`, { signal: AbortSignal.timeout(15000) });
@@ -7912,7 +7912,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const known = urlOfKey.get(k);
       if (known) return known;
       let at = null; try { at = addressBook.endpointOf({ pubkey: fromHex(k) }); } catch { at = null; }
-      return at ? String(at).replace(/^ws/, 'http').replace(/\/+$/, '') : null;
+      return at ? String(at).replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '') : null;
     },
     heldKey: (k) => new CensusKeyStore(round.db).held(k), thresholdOf: censusKey.scan.thresholdOf, holdersOf: (k, h) => censusKey.scan.holdersAt(k, h), signer: () => (slashStarter ? slashStarter.signer : null),
     send: (hex) => chainSend(hex), stepMs: Number(process.env.ARENA_SLASH_FILE_STEP_MS || 600000), log: (l) => console.log(l), federationsAt: slashFederationsAt, claimsOf: liquidationLedger,
@@ -8769,7 +8769,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const namersAtPeers = async ({ kind, outpoint, entry }) => {
     const field = kind === 'fee' ? 'feeLockOutpoint' : 'stakeLockOutpoint';
     const op = `${toHex(outpoint.txid)}:${outpoint.outIdx}`;
-    const peers = [...new Set((verifier.peersOf(entry.roundId) || []).map((x) => String(x).replace(/\/+$/, '')))];
+    const peers = [...new Set((verifier.peersOf(entry.roundId) || []).map((x) => String(x).replace(/(?<!\/)\/+$/, '')))];
     const said = await Promise.all(peers.map(async (base) => {
       try {
         const r = await fetch(`${base}/lock-namer?kind=${kind}&outpoint=${op}&player=${toHex(entry.playerPubkey)}`, { signal: AbortSignal.timeout(1500) });
@@ -9126,7 +9126,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const hex = toHex(d.entryId);
       const left = Number(d.closeMs) - Number(round.now());
       if (!(left > 0)) { round.cancelHandOnDone(d.entryId); handOnHeldBy.delete(hex); return; }   // the peers' doors are closed: nothing more to do
-      const peers = settlementPeers(d.roundId).map((p) => String(p).replace(/\/+$/, ''));
+      const peers = settlementPeers(d.roundId).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
       const held = handOnHeldBy.get(hex) || new Set();
       handOnHeldBy.set(hex, held);
       const said = await Promise.all(peers.filter((p) => !held.has(p) && !handOnInFlight.has(`${hex} ${p}`)).map(async (peer) => {
@@ -9178,7 +9178,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     for (const peer of peers) {
       (async () => {
         try {
-          const r = await fetch(`${String(peer).replace(/\/+$/, '')}/cancels?round=${toHex(roundId)}`, { signal: stop.signal });
+          const r = await fetch(`${String(peer).replace(/(?<!\/)\/+$/, '')}/cancels?round=${toHex(roundId)}`, { signal: stop.signal });
           const body = r.ok ? await seatJson(r, SEAT_LISTING_BYTES) : (await dropSeatBody(r), null);   // kanban #1900
           const it = body && Array.isArray(body.cancels) ? body.cancels.find((x) => x && x.entry === want) : null;
           if (it && !twoStep && ++listed >= need) finish(true);
@@ -9240,7 +9240,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const handBookEventOn = (rid, path, body) => {
     let peers = [];
     try { peers = verifier.peersOf(rid) || []; } catch { peers = []; }
-    for (const p of peers) fetch(`${String(p).replace(/\/+$/, '')}${path}`, { method: 'POST', body, headers: { [RELAY_HEADER]: '1' }, signal: AbortSignal.timeout(3000) })
+    for (const p of peers) fetch(`${String(p).replace(/(?<!\/)\/+$/, '')}${path}`, { method: 'POST', body, headers: { [RELAY_HEADER]: '1' }, signal: AbortSignal.timeout(3000) })
       .then((r) => r.body && r.body.cancel && r.body.cancel()).catch(() => {});
   };   // the deadline bounds the body read too
   // EVERY BODY UP TO A CAP (kanban #1870, #1901; #1550's rule): an entry or a handout no larger than this seat's own door takes (BODY_MOST), a lock or an
@@ -9484,7 +9484,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // NOT ONLY AT THE CLOSE (kanban #2198, #2293, a44-refute-82-2): a peer down across the close (a restart) failed all four passes and nothing
   // pulled again. `passes: 1` is one pass with no wait, run again each time the settlement finds another seat's bytes (settlement.js bookResync).
   pullPickLocks = async (rid, { passes = 4 } = {}) => {
-    const peers = verifier.peersOf(rid).map((p) => String(p).replace(/\/+$/, ''));
+    const peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     if (!peers.length || relayedRound(rid)) return false;   // a relayed round's members have their own way (membersKnown)
     let taken = false;
     for (let pass = 0; pass < passes && !shuttingDown; pass++) {
@@ -9520,7 +9520,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (c.stakeMsat === 0n && !held().size) return true;
     if (!round.signerNodes(rid).some((s) => toHex(s) === toHex(round.pubkey))) return true;
     if (held().size && round.entriesOf(rid).every(({ entryId: e }) => round.hasResult(rid, e, round.pubkey) || round.entryVoid(e))) return true;
-    const found = pluginForRound(c, hosted), peers = verifier.peersOf(rid).map((p) => String(p).replace(/\/+$/, ''));
+    const found = pluginForRound(c, hosted), peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     const lastMs = BigInt(windowsOf(c).finalAfterMs);
     let every = finality.everyMs ?? 2000;
     for (;;) {
@@ -9560,7 +9560,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const aPeerHoldsHandout = async (rid, handout) => {
     const want = encodeHandout(handout), id = toHex(handoutId(handout));
     let peers;
-    try { peers = verifier.peersOf(rid).map((p) => String(p).replace(/\/+$/, '')); } catch { return false; }
+    try { peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, '')); } catch { return false; }
     const said = await Promise.all(peers.map(async (base) => {
       try {
         const r = await fetch(`${base}/handout?id=${id}`, { signal: AbortSignal.timeout(1500) });
@@ -11071,7 +11071,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (!e || !e.advert || !e.advert.endpoint) continue;
           try {
             const peerAt = addressBook.endpointOf(e); if (!peerAt) continue;   // kanban #3082: a refused endpoint is not dialed
-            const r = await fetch(`${String(peerAt).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')}/gateway-seating?federation=${fid}&epoch=${ep}`, { signal: AbortSignal.timeout(10000) });
+            const r = await fetch(`${String(peerAt).replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '')}/gateway-seating?federation=${fid}&epoch=${ep}`, { signal: AbortSignal.timeout(10000) });
             if (r.status === 200) { const x = await jsonUpTo(r, PEER_LISTING_BYTES); if (oneSig(x, fid, ep, judgedHex)) signed.push(x); }   // kanban #2636, #1469: capped; #3208: checked before it is kept
           } catch { /* that guardian's signature is missing this time */ }
         }
@@ -11086,7 +11086,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (node === toHex(round.pubkey) || !e.advert || !e.advert.endpoint) continue;
           try {
             const peerAt = addressBook.endpointOf(e); if (!peerAt) continue;
-            const r = await fetch(`${String(peerAt).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')}/gateway-seating?federation=${fid}&epoch=${ep}&standing=1`, { signal: AbortSignal.timeout(10000) });
+            const r = await fetch(`${String(peerAt).replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '')}/gateway-seating?federation=${fid}&epoch=${ep}&standing=1`, { signal: AbortSignal.timeout(10000) });
             if (r.status !== 200) continue;
             const got = await jsonUpTo(r, PEER_LISTING_BYTES);
             // checked and kept one per guardian and body before any cut (kanban #3163: junk in front no longer pushes a real one out)
@@ -11115,7 +11115,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const epoch = seatingEpochAt(await chainTip());
       const now = fedRecords.censusNow ? fedRecords.censusNow() : { ok: false };
       const entries = now.ok ? now.entries : [];
-      const endpointOf = (node) => { const e = dialEntryOf(entries, node) /* kanban #3743 */; const peerAt = e && e.advert && e.advert.endpoint ? addressBook.endpointOf(e) : null; return peerAt ? String(peerAt).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '') : null; };
+      const endpointOf = (node) => { const e = dialEntryOf(entries, node) /* kanban #3743 */; const peerAt = e && e.advert && e.advert.endpoint ? addressBook.endpointOf(e) : null; return peerAt ? String(peerAt).replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '') : null; };
       const me = toHex(round.pubkey);
       for (const { federation: fid } of fedRecords.list()) {
         const rec = fedRecords.recordOf(fid);
@@ -11469,7 +11469,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // held against the package this seat fetches itself, so a source seat cannot answer the page with one package and the seat with another
   async function takeNetwork({ network, from, update = false, auto = false, seen = {} }) {
     if (!networksDir) return { ok: false, status: 409, why: 'this seat keeps no installed networks (no plugins directory)' };
-    from = String(from || '').replace(/\/+$/, '');
+    from = String(from || '').replace(/(?<!\/)\/+$/, '');
     if (!/^[0-9a-f]{64}$/.test(network) || !/^https?:\/\//.test(from)) return { ok: false, status: 400, why: 'name a network id and the seat to take it from' };
     if (!update && networksHeld.has(network)) return { ok: false, status: 409, why: 'this seat already holds a package of that network: update it' };
     if (update && !networksHeld.has(network)) return { ok: false, status: 409, why: 'this seat holds no package of that network to update' };
@@ -12738,7 +12738,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!set) return claimJson(404, { ok: false, why: 'this seat holds no record of that federation' });
         const census = fedRecords.censusNewest && fedRecords.censusNewest().length ? fedRecords.censusNewest() : ((fedRecords.censusNow ? fedRecords.censusNow() : {}).entries || []);
         const guardians = set.seated.map((node) => { const e = census.find((x) => toHex(x.pubkey) === node); const ep = e && e.advert ? addressBook.endpointOf(e) : null;   // kanban #3082: a refused endpoint is none
-          return { node, url: ep ? String(ep).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '') : null }; });
+          return { node, url: ep ? String(ep).replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '') : null }; });
         return claimJson(200, { ok: true, federationId: fid, tip, epoch, proofHeight: heldProofHeight(epoch), window: heldReadWindow(epoch), open: heldWindowOpen(epoch, tip),
           claimPk: HELD_CLAIM_PK, minBlocksLeft: HELD_MIN_BLOCKS_LEFT, threshold: set.threshold, guardians });
       }
@@ -13144,8 +13144,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         async function networkLiveRounds() {
           const nowMs = Date.now();
           if (liveRoundsKept && nowMs - liveRoundsKept.at < 10 * 60_000) return liveRoundsKept.live;
-          const own = String(publicEndpoint || '').replace(/\/+$/, '');
-          const eps = [...new Set([...addressBook.map().values()].map((x) => String((x && x.endpoint) || '').replace(/\/+$/, ''))
+          const own = String(publicEndpoint || '').replace(/(?<!\/)\/+$/, '');
+          const eps = [...new Set([...addressBook.map().values()].map((x) => String((x && x.endpoint) || '').replace(/(?<!\/)\/+$/, ''))
             .filter((u) => /^https:\/\//.test(u) && u !== own))].sort(() => Math.random() - 0.5).slice(0, 5);
           const answers = [];
           await Promise.all(eps.map(async (u) => {
@@ -14007,7 +14007,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (!a.ok) return answer(a.status || 401, a);
           const prov = process.env.ARENA_LIQUIDITY_PROVIDER_URL || (process.env.ARENA_HOME ? `http://127.0.0.1:${(await import('../../arena-installer/src/state.js')).LIQUIDITY_PROVIDER_PORT}` : null);
           if (!prov) return answer(501, { ok: false, why: 'this node runs no liquidity provider service (ARENA_LIQUIDITY_PROVIDER_URL)' });
-          let r; try { const x = await fetch(`${prov.replace(/\/+$/, '')}/new-address`, { method: 'POST', signal: AbortSignal.timeout(60000) }); r = await jsonUpTo(x, PEER_LISTING_BYTES); } catch (e) { r = { ok: false, why: `the provider service did not answer: ${e.message}` }; }
+          let r; try { const x = await fetch(`${prov.replace(/(?<!\/)\/+$/, '')}/new-address`, { method: 'POST', signal: AbortSignal.timeout(60000) }); r = await jsonUpTo(x, PEER_LISTING_BYTES); } catch (e) { r = { ok: false, why: `the provider service did not answer: ${e.message}` }; }
           if (r.ok) dashboardKept = null;
           return answer(r.ok ? 200 : 502, r);
         }
@@ -15674,7 +15674,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // ONLY AN EXPLORER THIS SEAT'S OPERATOR NAMED (kanban #1209): a client's own explorer answered any hash it liked, and every
         // round it was named for took no entry on any seat (and an http://127.0.0.1 base made the seat read its own local ports)
         if (!censusExplorers.length) return text(res, 409, 'not upheld: this seat checks census objections only against explorers its operator named (ARENA_CENSUS_EXPLORERS), and it names none');
-        if (!censusExplorers.includes(explorer.replace(/\/+$/, ''))) return text(res, 409, `not upheld: this seat checks census objections only against its operator's explorers (${censusExplorers.join(', ')})`);
+        if (!censusExplorers.includes(explorer.replace(/(?<!\/)\/+$/, ''))) return text(res, 409, `not upheld: this seat checks census objections only against its operator's explorers (${censusExplorers.join(', ')})`);
         const rid = fromHex(rh); const row = round.get(rid);
         if (!row) return text(res, 404, 'this seat holds no such round');
         const c = decodeRoundContract(new Uint8Array(row.contract));
@@ -16357,7 +16357,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const c = roster.committeeFor(id, role);
           if (!c.ok) continue;
           for (const e of c.committee) if (e && e.advert && e.advert.endpoint)
-            { const peerAt = addressBook.endpointOf(e); if (peerAt) found.add(String(peerAt).replace(/^wss?:/, 'https:').replace(/\/+$/, '')); }   // kanban #3082
+            { const peerAt = addressBook.endpointOf(e); if (peerAt) found.add(String(peerAt).replace(/^wss?:/, 'https:').replace(/(?<!\/)\/+$/, '')); }   // kanban #3082
         }
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify({ stable: replayPublic, endpoints: [...found] }));
@@ -17234,7 +17234,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // pick, seat 2 did not, and no threshold signed one settlement. Now any plain pick held here unseen goes through the close's own repair
         // first: a pool's with pullPickLocks' { pick: { closeMs } } (the threshold and #2199 rules intact), a relayed round's as membersKnown does.
         if (headToHeadReady) {
-          const peers = verifier.peersOf(rid).map((p) => String(p).replace(/\/+$/, ''));
+          const peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
           const ac = headToHeadRound(rid) ? null : attestedRoundOf(rid);
           const partsOpts = ac ? (typeof ac.entryCloseMs === 'bigint' ? { pick: { closeMs: ac.entryCloseMs } } : null) : {};
           const img = fields.paymentImage || {};
@@ -19911,7 +19911,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const own = toHex(round.pubkey);
     const mine = (list || []).filter((e) => e && e.pubkey && toHex(e.pubkey) === own && e.advert).map((e) => String(e.advert.endpoint || ''));
     if (!home) {
-      const n = (u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+      const n = (u) => String(u || '').trim().replace(/(?<!\/)\/+$/, '').toLowerCase();
       if (publicEndpoint && mine.length && !mine.some((u) => n(u) === n(publicEndpoint))) sayMismatch(`this node runs on ${publicEndpoint}, but its advertisement on chain names ${[...new Set(mine)].join(', ')}: the census sends players and seats there until an advertisement update from its bond wallet names the new address`);
       else if (list && list.length) sayMismatch(null);
       return null;
@@ -20129,7 +20129,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const readRelayView = () => relayReading || (relayReading = censusForAddresses().then((list) => {
     const entries = [];
     for (const e of list || []) {
-      try { const key = Buffer.from(e.pubkey).toString('hex'); const url = String(addressBook.endpointOf(e) || (e.advert && e.advert.endpoint) || '').replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
+      try { const key = Buffer.from(e.pubkey).toString('hex'); const url = String(addressBook.endpointOf(e) || (e.advert && e.advert.endpoint) || '').replace(/^ws(s?):/i, 'http$1:').replace(/(?<!\/)\/+$/, '');
         const x = new URL(url); if (x.protocol !== 'https:') continue;
         entries.push({ key, operator: String((e.advert && e.advert.operatorId) || key), host: x.hostname.toLowerCase(), port: Number(x.port) || 443, url: x.origin }); } catch { /* no endpoint */ }
     }
@@ -20151,7 +20151,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   });
   // kanban #4172 (ruling #4443): this node proves its census key to the relays it asks, and the door carries proven census keys first
   // kanban #4868: the proof names the census key of the relay it is sent to, so that relay cannot replay it at another one
-  try { peerDialer().setRelayProof((host, port, relayUrl) => { const r = relayView.entries.find((e) => e.url === String(relayUrl || '').replace(/\/+$/, '')); return r ? relayProofFor({ host, port, keyHex: ownHex, relayKeyHex: r.key, sign: (d) => schnorr.sign(d, round.identity.secret) }) : null; }); } catch { /* unproven, as before */ }
+  try { peerDialer().setRelayProof((host, port, relayUrl) => { const r = relayView.entries.find((e) => e.url === String(relayUrl || '').replace(/(?<!\/)\/+$/, '')); return r ? relayProofFor({ host, port, keyHex: ownHex, relayKeyHex: r.key, sign: (d) => schnorr.sign(d, round.identity.secret) }) : null; }); } catch { /* unproven, as before */ }
   const egressRelay = createEgressRelay({ heldTarget: async (host, port) => (await freshRelayView()).entries.some((e) => e.host === host && e.port === port && e.key !== ownHex),
     dial: ({ host, port }) => peerDialer().dial({ host, port, tls: false, noRelay: true, noFallback: true }), askerOf: presenceSource,   // kanban #4752: direct only log: (l) => console.log(l),
     provenKey: async (keyHex) => { const v = await freshRelayView(); return (Array.isArray(v.bonded) && v.bonded.includes(keyHex)) || v.entries.some((e) => e.key === keyHex); },
@@ -20703,7 +20703,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             if (replayOfHeld && round.entryVoid(firstMark.c.entryId)) answered.clear();   // the Void goes to every peer
             const now = Date.now();
             const due = (at) => !answered.has(at) && reofferDue(eh, at, Number(firstMark.c.tick), now);
-            const wanted = verifier.peersOf(firstMark.c.roundId).map((p) => String(p).replace(/\/+$/, '')).filter(due);
+            const wanted = verifier.peersOf(firstMark.c.roundId).map((p) => String(p).replace(/(?<!\/)\/+$/, '')).filter(due);
             if (wanted.length > 0) {
               const pick = new Set(wanted);
               forwardFirstMark(firstMark, { only: (at) => pick.has(at) }).catch((e) => console.error(`[first-mark] ${e.message}`));

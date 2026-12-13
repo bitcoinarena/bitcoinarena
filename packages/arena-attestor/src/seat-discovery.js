@@ -20,7 +20,7 @@ export const ROUNDS_KEPT = 2000;
 /** A round whose committee could not be built is tried again after this long. */
 export const RETRY_MS = 60_000;
 
-const rootOf = (u) => String(u || '').trim().replace(/\/+$/, '');
+const rootOf = (u) => String(u || '').trim().replace(/(?<!\/)\/+$/, '');
 
 /** Are all of these addresses on this machine or a private network (a devnet)? Then census endpoints there are taken too. */
 export function allLocal(urls) {

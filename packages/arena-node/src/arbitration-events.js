@@ -82,7 +82,7 @@ export function liquidationEvent({ network, fid, v = {}, claims = [], liq = null
   const status = remainder ? 'paid out' : payouts.length ? 'claims paid, remainder waits' : v.claimedMsat ? 'escrow claimed in the safe federation'
     : v.escrowTxid ? 'escrow sent to the safe federation' : 'claims open';
   // THE SET'S CLAIMS DOOR, SIGNED (kanban #1148): a page presents its notes only here - never at a URL a seat listed
-  return { kind: 'liquidation', network, federation: fid, status, halt, ...(door ? { door: String(door).replace(/\/+$/, '') } : {}),
+  return { kind: 'liquidation', network, federation: fid, status, halt, ...(door ? { door: String(door).replace(/(?<!\/)\/+$/, '') } : {}),
     escrow: { outpoint: str(escrowAt), sats: str(v.escrowSats), txid: str(v.escrowTxid), address: str(v.pegInAddress), into: intoFed,
       claimedMsat: str(v.claimedMsat), atMs: n(v.escrowAtMs), claimedAtMs: n(v.claimedAtMs) },
     claims: { accepted, refused: (v.refused || []).map((r) => ({ nonce: str(r.nonce), why: str(r.why), height: n(r.height) })),

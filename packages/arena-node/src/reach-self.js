@@ -52,7 +52,7 @@ export function createReachSelf({ ownKey, endpointOf, entriesOf, mode = () => nu
     const now = nowMs();
     const failedOutright = c.failed > 0 && c.reached === 0;
     const opOf = new Map();
-    for (const e of entries) { const u = e && e.advert && String(e.advert.endpoint || '').replace(/\/+$/, ''); if (u) opOf.set(u.toLowerCase(), String(e.advert.operatorId || (typeof e.pubkey === 'string' ? e.pubkey : Buffer.from(e.pubkey || []).toString('hex')))); }
+    for (const e of entries) { const u = e && e.advert && String(e.advert.endpoint || '').replace(/(?<!\/)\/+$/, ''); if (u) opOf.set(u.toLowerCase(), String(e.advert.operatorId || (typeof e.pubkey === 'string' ? e.pubkey : Buffer.from(e.pubkey || []).toString('hex')))); }
     if (failedOutright) {
       if (failingSinceMs === null) { failingSinceMs = now; failedPeers = new Map(); }
       passingSinceMs = null;

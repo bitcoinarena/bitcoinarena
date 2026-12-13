@@ -52,7 +52,7 @@ export function foundingPressureReader({ point, bandPoint = undefined, bondMinGu
   };
   // found: federation -> record hex -> { r, own, bases }
   async function asked(height, fids) {
-    const list = [...new Set((seats() || []).map((u) => String(u).replace(/\/+$/, '')))];
+    const list = [...new Set((seats() || []).map((u) => String(u).replace(/(?<!\/)\/+$/, '')))];
     const found = new Map(fids.map((f) => [f, new Map()]));
     const note = (f, hex, base) => {
       const had = found.get(f);

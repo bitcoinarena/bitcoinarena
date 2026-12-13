@@ -19,7 +19,7 @@ import { windowCounts } from './peer-dial.js';   // kanban #4064
 export function parseRoutes(text) {
   return String(text || '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => {
     const i = x.indexOf('=');
-    return i > 0 ? [x.slice(0, i).replace(/\/+$/, ''), x.slice(i + 1).replace(/\/+$/, '')] : null;
+    return i > 0 ? [x.slice(0, i).replace(/(?<!\/)\/+$/, ''), x.slice(i + 1).replace(/(?<!\/)\/+$/, '')] : null;
   }).filter(Boolean).sort((a, b) => b[0].length - a[0].length);
 }
 

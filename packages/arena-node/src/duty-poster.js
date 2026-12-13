@@ -423,7 +423,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
   const engines = new Map();
   let lastSeats = [];
   const self = () => (seat ? `http://${seat.host === '0.0.0.0' ? '127.0.0.1' : seat.host}:${seat.port}` : null);
-  const reach = (u) => String(u || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+  const reach = (u) => String(u || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
   // A CENSUS NODE IS DIALED ONLY WHERE THE ADDRESS BOOK TAKES ITS ENDPOINT (kanban #3090/#3093, a gap in #2856/#3082): a bond committing a
   // loopback or private endpoint, or one with a path or a query that swallows the door, got this node's GET /games, POST /expected and
   // POST /series. The seat's addressBook.endpointOf (attach) decides; with no seat attached yet, only an advert endpoint

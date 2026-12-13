@@ -2580,7 +2580,7 @@ export class LockSettlement {
         if (!this.round.fileTableProof(roundIdBytes, got.nodePubkey, id, record)) continue;
         report.filed.push(who);
         console.log(`[slash] ${toHex(roundIdBytes).slice(0, 16)} filed TABLE_IS_NOT_F against ${who.slice(0, 16)}: ${check.why}`);
-        const put = await askPeers(relays, (relay, signal) => this.fetcher(`${String(relay).replace(/\/+$/, '')}/slash/${toHex(id)}`, { method: 'PUT', body: complete, signal }), { boundMs: this.peerReadMs });
+        const put = await askPeers(relays, (relay, signal) => this.fetcher(`${String(relay).replace(/(?<!\/)\/+$/, '')}/slash/${toHex(id)}`, { method: 'PUT', body: complete, signal }), { boundMs: this.peerReadMs });
         for (const { peer: relay, value, error } of put) {
           if (error) report.refused.push(`${relay}: ${error.message}`);
           else if (value.ok) report.published += 1;
@@ -2756,7 +2756,7 @@ export class LockSettlement {
         if (!this.round.fileNamedClaimProof(roundIdBytes, fromHex(fl.who), fl.row, id, record)) continue;
         report.filed.push({ who: fl.who, row: fl.row === NAMED_ROW_FORFEIT ? 'b' : fl.row === NAMED_ROW_PAYEE ? 'a2' : 'a', txid: fl.txid, proofId: toHex(id) });
         console.log(`[slash] ${rid.slice(0, 16)} filed ${fl.row === NAMED_ROW_FORFEIT ? 'FORFEIT_OF_LOST_ENTRY' : fl.row === NAMED_ROW_PAYEE ? 'OFF_TABLE_CLAIM (level 2, who is paid)' : 'OFF_TABLE_CLAIM'} against ${fl.who.slice(0, 16)}: ${fl.why} (proof ${toHex(id).slice(0, 16)})`);
-        const put = await askPeers(relays, (relay, signal) => this.fetcher(`${String(relay).replace(/\/+$/, '')}/slash/${toHex(id)}`, { method: 'PUT', body: complete, signal }), { boundMs: this.peerReadMs });
+        const put = await askPeers(relays, (relay, signal) => this.fetcher(`${String(relay).replace(/(?<!\/)\/+$/, '')}/slash/${toHex(id)}`, { method: 'PUT', body: complete, signal }), { boundMs: this.peerReadMs });
         for (const { peer: relay, value, error } of put) {
           if (error) report.refused.push(`${relay}: ${error.message}`);
           else if (value.ok) report.published += 1;

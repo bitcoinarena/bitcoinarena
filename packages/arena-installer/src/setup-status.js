@@ -181,7 +181,7 @@ export async function servicesOf(s, { fetcher = fetch } = {}) {
   }
   if (s.reach && s.reach.url && s.service && s.service.identity) {
     try {
-      const r = await fetcher(`${String(s.reach.url).replace(/\/+$/, '')}/identity`, { signal: AbortSignal.timeout(10000) });
+      const r = await fetcher(`${String(s.reach.url).replace(/(?<!\/)\/+$/, '')}/identity`, { signal: AbortSignal.timeout(10000) });
       const id = r.status === 200 ? Buffer.from(await r.arrayBuffer()).toString('hex') : null;
       address = id && id.endsWith(String(s.service.identity).slice(-64)) ? { ok: true, url: s.reach.url } : { ok: false, url: s.reach.url, why: r.status === 200 ? 'another node answers there' : `it answered ${r.status}` };
     } catch (e) { address = { ok: false, url: s.reach.url, why: e.cause ? e.cause.code || e.message : e.message }; }

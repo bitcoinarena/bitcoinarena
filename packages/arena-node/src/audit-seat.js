@@ -155,7 +155,7 @@ export function createAuditDesk({ db, now = () => Date.now(), contextFor, vrf, v
   async function fromRelays(roundId, relays, { fetcher = fetch, timeoutMs = 8000, maxBytes = RELAY_AUDITS_MAX_BYTES } = {}) {
     let taken = 0, asked = 0, context = null;
     const roundHex = toHex(roundId);
-    const distinct = [...new Set((relays || []).map((r) => String(r).replace(/\/+$/, '')))];
+    const distinct = [...new Set((relays || []).map((r) => String(r).replace(/(?<!\/)\/+$/, '')))];
     const need = Math.floor(distinct.length / 2) + 1;
     const seen = new Map();   // audit id hex -> { node, bodies: [bytes + signature], arrivals: [ms], one per relay }
     for (const relay of distinct) {

@@ -45,7 +45,7 @@ const V2 = 100;   // a federation_wallet request's JSON-RPC id is V2 + the modul
 // timed out, "0 of 7 guardians named one reserve", and federation B had no record): FM_WS_API_CONNECT_OVERRIDES, the Fedimint
 // client's own "<advertised>=<reach>" list, rewrites an endpoint before it is opened; with none set nothing changes
 const OVERRIDES = new Map(String(process.env.FM_WS_API_CONNECT_OVERRIDES || '').split(',').filter((x) => x.includes('=')).map((x) => {
-  const i = x.indexOf('='); return [x.slice(0, i).replace(/\/+$/, ''), x.slice(i + 1).replace(/\/+$/, '')];
+  const i = x.indexOf('='); return [x.slice(0, i).replace(/(?<!\/)\/+$/, ''), x.slice(i + 1).replace(/(?<!\/)\/+$/, '')];
 }));
 // AND THE SEAT'S OWN ROUTES (kanban #549, measured 2026-10-20 ~07:20Z: federation B drained into 4dc88be7, whose guardians are B's
 // seats' guardian-next at wss://seat.example.com/fed2-N/guardian-next; the overrides named /fed2-N and /fed2-N/guardian only,
@@ -54,7 +54,7 @@ const OVERRIDES = new Map(String(process.env.FM_WS_API_CONNECT_OVERRIDES || '').
 // ws <-> http) - every path under a seat's public prefix, a successor's guardian-next too, with nothing added by hand
 const ROUTES = parseRoutes(process.env.ARENA_ROUTE_MAP);
 export function routedEndpoint(endpoint, { overrides = OVERRIDES, routes = ROUTES } = {}) {
-  const e = String(endpoint).replace(/\/+$/, '');
+  const e = String(endpoint).replace(/(?<!\/)\/+$/, '');
   if (overrides.has(e)) return overrides.get(e);
   const m = /^(wss?):\/\//.exec(e);
   if (!m || !routes.length) return endpoint;

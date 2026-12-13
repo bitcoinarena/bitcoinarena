@@ -979,7 +979,7 @@ const serviceRun = async (b) => {
       if (!f.ok) { gwRun.end({ ok: false, why: f.why }); return { ok: false, why: f.why, noBinary: true }; }
       gwRun.stage('start');
       const g = gwKit.configureGateway({ home: state.home, gatewayd: f.gatewayd, seed: fromHex(state.readSecret('seed.hex')),
-        lnd: { rpcHost: l.rpcHost, tlsCert: l.tlsCert, macaroon: l.macaroon }, publicUrl: s.reach && s.reach.url ? `${s.reach.url.replace(/\/+$/, '')}/gateway/` : null });
+        lnd: { rpcHost: l.rpcHost, tlsCert: l.tlsCert, macaroon: l.macaroon }, publicUrl: s.reach && s.reach.url ? `${s.reach.url.replace(/(?<!\/)\/+$/, '')}/gateway/` : null });
       const r = await gwKit.installProgram({ id: 'gateway', description: 'Bitcoin Arena: Fedimint gateway (custody)', args: g.args, vars: g.vars, home: state.home, boot: b.boot !== false });
       if (!r.ok) { gwRun.end(r); return { ok: false, why: r.why }; }
       state.save({ gateway: { apiUrl: g.apiUrl, publicUrl: g.publicUrl, passwordFile: g.passwordFile, dir: g.dir, startedMs: Date.now() } });

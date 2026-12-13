@@ -841,7 +841,7 @@ if (url) {
     const { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } = await import('../../arena-protocol/src/genesis-ids.js');
     const net = process.env.ARENA_DONATION_NETWORK;
     const nid = net === 'testnet4' ? NETWORK_ID_TESTNET4 : net === 'regtest' ? NETWORK_ID_REGTEST : null;
-    options.duty = createDutyPoster({ call, walletCall: (name) => bitcoindRpc({ url: `${ownChain.url.replace(/\/+$/, '')}/wallet/${encodeURIComponent(name)}`, cookiePath: ownChain.cookiePath }),
+    options.duty = createDutyPoster({ call, walletCall: (name) => bitcoindRpc({ url: `${ownChain.url.replace(/(?<!\/)\/+$/, '')}/wallet/${encodeURIComponent(name)}`, cookiePath: ownChain.cookiePath }),
       networkIdHex: () => (nid ? toHexMain(nid) : null),
       // THE CENSUS AT A HEIGHT AS EVERY NODE DERIVES IT (the ballot's, the founding's), not held back by another view's failed block read
       censusEntriesAt: async (networkIdHex, height) => {
@@ -887,7 +887,7 @@ if (url) {
           try { return blockBytesOf(await blockOfHash(call, hash, { cache: blocksKept })); } catch (e) { blocksFailedAtMs = Date.now(); throw e; }
         }, censusEntriesAt, censusNamedAt, verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },
         log: (l) => console.log(l) });
-      const wallets = (name) => bitcoindRpc({ url: `${ownChain.url.replace(/\/+$/, '')}/wallet/${encodeURIComponent(name)}`, cookiePath: ownChain.cookiePath });
+      const wallets = (name) => bitcoindRpc({ url: `${ownChain.url.replace(/(?<!\/)\/+$/, '')}/wallet/${encodeURIComponent(name)}`, cookiePath: ownChain.cookiePath });
       // THE CENSUS OF A KEY, AS EVIDENCE A PAGE CHECKS (kanban #1048): each read a whole census' proofs, so the last few are kept, by height and that height's block
       const evidenceKept = new Map();
       const censusEvidenceAt = async (height) => {

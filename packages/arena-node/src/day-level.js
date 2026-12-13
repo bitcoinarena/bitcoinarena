@@ -56,7 +56,7 @@ const HEX64 = /^[0-9a-f]{64}$/, HEX128 = /^[0-9a-f]{128}$/;
 const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 const sameCandles = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((c, i) => Array.isArray(b[i]) && c.length === b[i].length && c.every((v, j) => v === b[i][j]));
 const roundOf = (body) => (body && typeof body.round === 'string' && HEX64.test(body.round.toLowerCase()) ? fromHex(body.round.toLowerCase()) : null);
-const baseOf = (b) => String(b).replace(/\/+$/, '');
+const baseOf = (b) => String(b).replace(/(?<!\/)\/+$/, '');
 
 async function cappedJson(r, cap) {
   if (!r.body || typeof r.body.getReader !== 'function') return r.json();

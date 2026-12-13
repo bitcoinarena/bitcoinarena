@@ -116,7 +116,7 @@ export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (
   for (const c of [...round.cancelsOf(roundIdBytes), ...round.provisionalCancelsOf(roundIdBytes)]) unitOf(c.entryId, c.signature).lists.add(me);
   for (const m of round.cancelReadyMarks(roundIdBytes)) unitOf(m.entryId, m.signature).ready.set(toHex(m.seat), m.readySig);
   const asked = await askPeers([...new Set(peers)], async (peer, signal) => {
-    const answer = await fetcher(`${String(peer).replace(/\/+$/, '')}/cancels?round=${toHex(roundIdBytes)}`, { signal });
+    const answer = await fetcher(`${String(peer).replace(/(?<!\/)\/+$/, '')}/cancels?round=${toHex(roundIdBytes)}`, { signal });
     return answer.ok ? jsonUpTo(answer, BODY_MOST) : null;
   }, { boundMs });
   for (const { value: body } of asked) {

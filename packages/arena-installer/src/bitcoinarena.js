@@ -133,7 +133,7 @@ export async function ownerLinkOf(home, deps = {}) {
   if (mode === 'quick') url = await (deps.quickUrl || quickTunnelUrl)({ home, waitMs: deps.waitMs ?? 8000 }).catch(() => null);
   url = url || conf.public_url || (n.state && n.state.reach && n.state.reach.url) || null;
   if (!url) return { ok: false, why: 'this node names no public address (public_url): on this computer use: bitcoinarena open' };
-  url = String(url).replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/+$/, '');
+  url = String(url).replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/(?<!\/)\/+$/, '');
   let key = n.state && n.state.service && n.state.service.identity;
   if (!/^[0-9a-f]{64}$/.test(String(key || ''))) {
     try { const r = await (deps.fetch || fetch)(`http://127.0.0.1:${n.port}/identity`, { signal: AbortSignal.timeout(5000) }); const b = Buffer.from(await r.arrayBuffer()); key = r.status === 200 && b.length >= 32 ? b.subarray(0, 32).toString('hex') : null; }

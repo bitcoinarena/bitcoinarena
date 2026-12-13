@@ -13,7 +13,7 @@ export async function installMinimum({ seats, fetcher = fetch, want = 2, floor =
   for (const seat of seats || await reachSeats({ fetcher })) {
     if (said.length >= want) break;
     try {
-      const r = await fetcher(`${String(seat).replace(/\/+$/, '')}/capacity`, { signal: AbortSignal.timeout(10000) });
+      const r = await fetcher(`${String(seat).replace(/(?<!\/)\/+$/, '')}/capacity`, { signal: AbortSignal.timeout(10000) });
       if (r.status !== 200) continue;
       const j = await r.json();
       const n = Number(j && j.network && j.network.installMinimumBondSats);

@@ -26,7 +26,7 @@ export function peerEndpointRefusal(endpoint, { localOk = false } = {}) {
   if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) return 'not an http(s) or ws(s) endpoint';
   if (u.username || u.password) return 'an endpoint carries no user info';
   if (u.search || u.hash || String(endpoint).includes('?') || String(endpoint).includes('#')) return 'an endpoint carries no query or fragment';
-  if (u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).length > 1) return 'an endpoint is an origin with at most one path segment';
+  if (u.pathname.replace(/(?<!\/)\/+$/, '').split('/').filter(Boolean).length > 1) return 'an endpoint is an origin with at most one path segment';
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   // kanban #3124, #3125: also every name the page and public-fetch call local (a single label, *.local/.lan/.internal ..., *.nip.io,
   // localtest.me ..., a name carrying an internal IPv4 address) - 'http://127.0.0.1.nip.io:18777/lnurlp' reached the seat's own loopback
@@ -238,7 +238,7 @@ export async function announceOwn({ announcement, entries, book, ownKey, post })
     const key = Buffer.from(e.pubkey).toString('hex');
     if (key === own) continue;
     const at = book.endpointOf(e);
-    if (at) roots.add(String(at).replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, ''));
+    if (at) roots.add(String(at).replace(/^ws(s?):/i, 'http$1:').replace(/(?<!\/)\/+$/, ''));
   }
   let took = 0;
   await Promise.all([...roots].map(async (root) => { try { if (await post(`${root}/address-announcement`, announcement)) took++; } catch { /* the next round */ } }));
@@ -280,7 +280,7 @@ export async function pullAnnouncements({ entries, book, ownKey, get, count = 8,
     const key = Buffer.from(e.pubkey).toString('hex');
     if (key === own) continue;
     const at = book.endpointOf(e);
-    if (at) roots.push(String(at).replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, ''));
+    if (at) roots.push(String(at).replace(/^ws(s?):/i, 'http$1:').replace(/(?<!\/)\/+$/, ''));
   }
   // kanban #1533: only announcements of nodes this census names are taken, at most as many per answer as the census has nodes
   const census = new Set((entries || []).map((e) => Buffer.from(e.pubkey).toString('hex')));

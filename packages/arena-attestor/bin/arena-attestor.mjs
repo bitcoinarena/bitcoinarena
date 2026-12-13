@@ -35,7 +35,7 @@ const GAME = arg('game', 'btc-updown-15m');
 // seat hosts whose manifest names this attestor's key is attested too (marketsToAttest)
 const GAME_IDS = String(arg('game-id') || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
 const PERIOD_MS = BigInt(arg('period-ms', '900000'));
-const START = [...new Set([...String(arg('seats', '')).split(','), ...String(arg('nodes', '')).split(',')].map((x) => x.trim().replace(/\/+$/, '')).filter(Boolean))];
+const START = [...new Set([...String(arg('seats', '')).split(','), ...String(arg('nodes', '')).split(',')].map((x) => x.trim().replace(/(?<!\/)\/+$/, '')).filter(Boolean))];
 const PEERS = String(arg('peers', '')).split(',').filter(Boolean);
 const ATTESTORS = String(arg('attestors', '')).split(',').filter(Boolean);
 const THRESHOLD = Number(arg('threshold', '2'));

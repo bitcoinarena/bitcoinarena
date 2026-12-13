@@ -364,7 +364,7 @@ export function createFoundingSeat({ records, entriesAt, beaconAt, tip, guardian
     keys.delete(toHex(ownKey));
     // AT THE ADDRESS IT IS FOUND AT NOW: its newest address announcement, else its census endpoint (kanban #562)
     return (current.entries || []).filter((e) => e && e.advert && keys.has(toHex(e.pubkey))).map((e) => endpointOf(e)).filter(Boolean)
-      .map((u) => String(u).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, ''));
+      .map((u) => String(u).replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, ''));
   };
   async function tick() {
     const h0 = await tip();
@@ -462,14 +462,14 @@ export function createFoundingSeat({ records, entriesAt, beaconAt, tip, guardian
     const rootNode = new Map();
     for (const e of current.entries || []) {
       let u = null; try { u = e && e.advert ? endpointOf(e) : null; } catch { u = null; }
-      if (u) rootNode.set(String(u).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, ''), toHex(e.pubkey));
+      if (u) rootNode.set(String(u).replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, ''), toHex(e.pubkey));
     }
     if (fetchJson) for (const root of [...new Set([...peers(), ...drawnRoots()])]) {
       try {
         const s = await fetchJson(`${root}/founding`);
         if (s && s.id === current.founding.id) {
           current.founding.takeAll(s.codes);
-          const node = rootNode.get(String(root).replace(/\/+$/, ''));
+          const node = rootNode.get(String(root).replace(/(?<!\/)\/+$/, ''));
           if (s.federation === true && node && (!s.node || lower(s.node) === node)) current.founding.federationSeen(node);
         }
       } catch { /* the next tick */ }
@@ -518,7 +518,7 @@ export function createFoundingSeat({ records, entriesAt, beaconAt, tip, guardian
     const want = new Set(c.freeNodes), me = toHex(ownKey);
     const es = lastEntries.filter((e) => e && want.has(toHex(e.pubkey)));
     const one = async (e) => {
-      const k = toHex(e.pubkey), root = String(endpointOf(e) || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+      const k = toHex(e.pubkey), root = String(endpointOf(e) || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
       if (k === me) return { node: k, endpoint: root, state: (await readiness(nowMs)).guardian };
       if (!fetchJson || !root) return { node: k, endpoint: root, state: 'no answer' };
       try {

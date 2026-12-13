@@ -60,7 +60,7 @@ export function createLiquidityProvider({ node, sign, verify, lnd, endpoints, wr
     const seenGw = new Set();
     for (const e of eps) {
       const censusNode = e && typeof e === 'object' && /^[0-9a-f]{64}$/.test(String(e.node || '')) ? String(e.node) : null;
-      const base = String(e && typeof e === 'object' ? e.endpoint : e).replace(/\/+$/, '');
+      const base = String(e && typeof e === 'object' ? e.endpoint : e).replace(/(?<!\/)\/+$/, '');
       const [lc, gc] = await Promise.all([getJson(`${base}/liquidity-claim`), getJson(`${base}/gateway-claim`)]);
       // one claim per provider, the newest: a provider is reached at its seat and as a peer, and counted twice it could be drawn twice
       if (lc && lc.node !== node && checkLiquidityClaim(lc, verify).ok) {

@@ -30,7 +30,7 @@ export async function withAssetsFrom(pkg, from, { fetch: f = fetch, ms = 60000, 
     if (total > MAX_ASSETS_BYTES) throw new Error(`its assets are more than the ${MAX_ASSETS_BYTES} bytes a seat hosts for one game`);
     const left = until - Date.now();
     if (left <= 0) throw new Error(`its assets did not all come within ${totalMs} ms`);
-    const r = await f(`${String(from).replace(/\/+$/, '')}/asset/${a.hash}`, { signal: AbortSignal.timeout(Math.min(ms, left)) });
+    const r = await f(`${String(from).replace(/(?<!\/)\/+$/, '')}/asset/${a.hash}`, { signal: AbortSignal.timeout(Math.min(ms, left)) });
     if (!r.ok) throw new Error(`asset ${a.hash.slice(0, 16)}: that seat answered ${r.status}`);
     const body = await bytesUpTo(r, Math.min(a.size, MAX_ASSET_BYTES));
     if (body.length !== a.size || sha(body) !== a.hash) throw new Error(`asset ${a.hash.slice(0, 16)}: the bytes that seat served are not the file it is named by`);

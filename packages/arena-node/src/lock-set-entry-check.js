@@ -21,7 +21,7 @@ export function lockSetEntryCheck({ round, peersOf, portOf, fetchFn = (u, o) => 
   const get = (u) => fetchFn(u, { signal: AbortSignal.timeout(PEER_MS) });
   const drop = async (r) => { try { await r.body?.cancel(); } catch { /* gone */ } };
   return async (rid, c, entryHex) => {
-    const eid = fromHex(entryHex), peers = (peersOf(rid) || []).map((p) => String(p).replace(/\/+$/, ''));
+    const eid = fromHex(entryHex), peers = (peersOf(rid) || []).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     let entry = null;
     try { const held = round.entry(eid); if (held) entry = decode(held); } catch { entry = null; }
     for (const base of entry ? [] : peers) {

@@ -82,7 +82,7 @@ export function createEntryRelay({ peersOf, entryOf, entryProofOf = () => null, 
   const post = (url, body, extra = {}) => ask(url, { method: 'POST', body, headers: { [RELAY_HEADER]: '1', ...extra } });
   // kanban #3824: an entry goes on with its entry proof, unchanged (header x-arena-entry-proof); an entry kept without one goes on as before
   const postEntryOn = (base, entryHex, entry) => { const p = entryProofOf(entryHex); return post(`${base}/entry`, entry, p ? { [ENTRY_PROOF_HEADER]: p } : {}); };
-  const bases = (roundId) => peersOf(roundId).map((p) => String(p).replace(/\/+$/, ''));
+  const bases = (roundId) => peersOf(roundId).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
 
   const handEntry = async (roundId, entryHex) => {
     const entry = entryOf(entryHex);

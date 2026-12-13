@@ -489,7 +489,7 @@ export class PriceFeed {
       const missing = ks.filter((k) => !this.#held(rh, k));
       if (!missing.length) return;
       try {
-        const r = await this.fetcher(`${String(base).replace(/\/+$/, '')}/price-samples?round=${rh}&ks=${missing.join(',')}`, { signal: AbortSignal.timeout(10000) });
+        const r = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-samples?round=${rh}&ks=${missing.join(',')}`, { signal: AbortSignal.timeout(10000) });
         if (!r.ok) continue;
         // ONE PEER'S ANSWER IS BOUNDED (kanban #2170, #1730 / #1729 variant): at most FETCH_READINGS_MAX_BYTES of it is read, and each
         // missing k is checked at most once per answer (never again once held) - an answer repeating one sample N times costs one
@@ -559,7 +559,7 @@ export class PriceFeed {
     const sigs = [];
     await Promise.all(this.peersFor(roundIdBytes).map(async (base) => {
       try {
-        const r = await this.fetcher(`${String(base).replace(/\/+$/, '')}/price-sign`, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
+        const r = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-sign`, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
         // kanban #1770: only a 64-hex key with a 128-hex signature is taken; junk is neither counted nor handed out
         // kanban #2458: the answer is one key and one signature - read up to 16 KiB, past it that seat counts nothing
         if (r.ok) { const j = await cappedJson(r, 16 * 1024); const x = sigShape(j); if (x) sigs.push(x); }
@@ -568,7 +568,7 @@ export class PriceFeed {
     return sigs;
   }
   async #handOut(roundIdBytes, body) {
-    await Promise.all(this.peersFor(roundIdBytes).map((base) => this.fetcher(`${String(base).replace(/\/+$/, '')}/price-attested`,
+    await Promise.all(this.peersFor(roundIdBytes).map((base) => this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-attested`,
       { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5000) }).catch(() => null)));
   }
 
@@ -907,7 +907,7 @@ export class PriceFeed {
       const short = every ? ks.slice() : ks.filter((k) => this.#heardAt(rh, k).size < c.committee.length);
       if (!short.length) return results;
       try {
-        const r = await this.fetcher(`${String(base).replace(/\/+$/, '')}/price-samples?round=${rh}&ks=${short.join(',')}`, { signal: AbortSignal.timeout(10000) });
+        const r = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-samples?round=${rh}&ks=${short.join(',')}`, { signal: AbortSignal.timeout(10000) });
         if (!r.ok) continue;
         // ONE PEER'S ANSWER IS BOUNDED (kanban #1729): at most FETCH_READINGS_MAX_BYTES of it is read, and of each sample at most two readings
         // of each committee key are checked - a key reads a sample once, twice already counts it for none - so a padded answer (one
@@ -1134,7 +1134,7 @@ export class PriceFeed {
   }
 
   async #post(roundIdBytes, body) {
-    await Promise.all(this.peersFor(roundIdBytes).map((base) => this.fetcher(`${String(base).replace(/\/+$/, '')}/price-reading`,
+    await Promise.all(this.peersFor(roundIdBytes).map((base) => this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-reading`,
       { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5000) }).catch(() => null)));
   }
 

@@ -19,7 +19,7 @@ const OPERATOR_URI = /^(?:arena|blwp)-operator:(https?:\/\/[^#\s]+)#([0-9a-f]{64
 
 const digest = (token) => createHash('sha256').update(String(token), 'utf8').digest();
 /** The pairing URI: the node's endpoint, the token after '#', so a link handed around carries it no further than the UI. */
-export const operatorUri = ({ endpoint, token }) => `${OPERATOR_URI_SCHEME}${String(endpoint).replace(/\/+$/, '')}#${token}`;
+export const operatorUri = ({ endpoint, token }) => `${OPERATOR_URI_SCHEME}${String(endpoint).replace(/(?<!\/)\/+$/, '')}#${token}`;
 /** The endpoint and token in a pairing URI, or null. */
 export function readOperatorUri(uri) {
   const m = OPERATOR_URI.exec(String(uri || '').trim());

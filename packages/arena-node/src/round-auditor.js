@@ -134,7 +134,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
   fetcher = fetch, now = () => Date.now(), log = () => {} }) {
   const kept = new Map();   // round hex -> { seat, entries: Map(entry hex -> { entry, runId, signed, replayed }) }
   const fromHexStr = (s) => Uint8Array.from(Buffer.from(String(s), 'hex'));
-  const seatList = (rid) => { try { return [...new Set(seatsFor(rid) || [])].map((u) => String(u).replace(/\/+$/, '')); } catch { return []; } };
+  const seatList = (rid) => { try { return [...new Set(seatsFor(rid) || [])].map((u) => String(u).replace(/(?<!\/)\/+$/, '')); } catch { return []; } };
 
   // EVERY ANSWERING SEAT, NOT THE FIRST (kanban #4645): one seat listed first (the same order for every drawn auditor) that stripped an entry's
   // signed results held the round as "not all agreed yet" until it was late, and one that left an entry out had the auditor audit a subset

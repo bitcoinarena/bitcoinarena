@@ -34,7 +34,7 @@ const stateFile = opt('--state'); const claimFile = opt('--claim-file');
 const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : {};
 const peers = String(opt('--peers', '')).split(',').filter(Boolean);
 const seedsUrl = opt('--seeds', 'https://testnet.bitcoinarena.io/daily.json');
-const toHttp = (u) => String(u || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+const toHttp = (u) => String(u || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
 let seats = [], seatsAt = 0, current = null;
 // one node's census: every census node with its endpoint (GET /roles: { endpoint, node }), or null when it does not answer. The node key
 // goes with the endpoint (kanban #4615): a gateway claim counts only when signed by the census node behind the endpoint serving it

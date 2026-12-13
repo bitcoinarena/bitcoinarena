@@ -37,7 +37,7 @@ export const BROWSER_HEADERS = Object.freeze({
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const hexOf = (b) => Buffer.from(b).toString('hex');
 const fromHex = (h) => Uint8Array.from(Buffer.from(String(h), 'hex'));
-export const httpBaseOf = (endpoint) => String(endpoint || '').replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
+export const httpBaseOf = (endpoint) => String(endpoint || '').replace(/^ws(s?):/i, 'http$1:').replace(/(?<!\/)\/+$/, '');
 /** The subject of the served header of an /app/ answer: SHA-256 of "/app/<bundle id>/<path>". */
 export const appServedSubject = (bundle, path) => fromHex(sha(Buffer.from(`/app/${bundle}/${path}`, 'utf8')));
 
@@ -134,7 +134,7 @@ export async function checkNode({ base, verify, full = false, random = Math.rand
  */
 export async function checkPlace({ place, known, full = false, random = Math.random, fetchImpl = fetch }) {
   const newest = known[0];
-  const base = String(place).replace(/\/+$/, '');
+  const base = String(place).replace(/(?<!\/)\/+$/, '');
   const cache = new Map();
   const get = async (p, size) => { if (!cache.has(p)) cache.set(p, await browserGet(`${base}/${p.split('/').map(encodeURIComponent).join('/')}`, { fetchImpl, most: size })); return cache.get(p); };
   const paths = pathsToCheck(newest.list.files, { full, random, entry: newest.list.entry });

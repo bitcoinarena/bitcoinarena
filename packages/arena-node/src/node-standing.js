@@ -65,7 +65,7 @@ export function nodeStanding({ me, rounds, margin = 1.5 }) {
 // nodes at quick tunnels they no longer had - a tunnel's name changes when it restarts - so nobody could reach them at the census's
 // word). The spec makes a stable address the operator's commitment (§25, "a committed endpoint cannot change cheaply"); this only
 // says when it broke. `advertised` the endpoint in this node's newest census entry, `serving` the address it names itself now.
-const urlKey = (u) => String(u || '').trim().replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '').toLowerCase();
+const urlKey = (u) => String(u || '').trim().replace(/^ws(s?):/i, 'http$1:').replace(/(?<!\/)\/+$/, '').toLowerCase();
 export function endpointWarning({ advertised, serving }) {
   if (!advertised || !serving || urlKey(advertised) === urlKey(serving)) return null;
   return { kind: 'address changed', urgent: true, advertised: String(advertised), serving: String(serving),

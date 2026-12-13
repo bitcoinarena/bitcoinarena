@@ -23,7 +23,7 @@ export const BLOCK_MINUTES = 10;
 /** A failed update (no coins for the fee, a refused broadcast) is tried again after this long. */
 export const UPDATE_RETRY_MS = 10 * 60 * 1000;
 
-const norm = (u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+const norm = (u) => String(u || '').trim().replace(/(?<!\/)\/+$/, '').toLowerCase();
 
 /** The switch from `was` (state.reach before) to `mode`: whether the old tunnel stays, and the address it serves. */
 export function switchPlan(was, mode, nowMs = Date.now()) {
@@ -139,7 +139,7 @@ export function switchRunning(home, nowMs = Date.now()) {
 export function addressMismatch({ s, publicEndpoint, censusRead = false, ownEndpoints = [], switching = false }) {
   if (!publicEndpoint) return null;
   const r = (s && s.reach) || {};
-  const conf = String(publicEndpoint).trim().replace(/\/+$/, '');
+  const conf = String(publicEndpoint).trim().replace(/(?<!\/)\/+$/, '');
   const advertised = censusRead ? [...new Set((ownEndpoints || []).map(String))] : null;
   const confDiffers = !!r.url && norm(r.url) !== norm(conf);
   const censusDiffers = !!advertised && advertised.length > 0 && !advertised.some((e) => norm(e) === norm(conf));

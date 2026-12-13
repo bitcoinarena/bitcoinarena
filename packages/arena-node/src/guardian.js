@@ -109,7 +109,7 @@ export function funnelBaseFor(nodePort, { status, funnel } = {}) {
       let target = null;
       try { target = new URL(handler.Proxy); } catch { continue; }
       if (Number(target.port) !== Number(nodePort)) continue;
-      return `${h}${p && p !== '443' ? `:${p}` : ''}${path === '/' ? '' : path.replace(/\/+$/, '')}`;
+      return `${h}${p && p !== '443' ? `:${p}` : ''}${path === '/' ? '' : path.replace(/(?<!\/)\/+$/, '')}`;
     }
   }
   return null;

@@ -89,7 +89,7 @@ export async function gossipSyncAnnouncements({ own, entries, book, ownKey, endp
   for (const e of entries || []) {
     if (keyHex(e.pubkey) === me) continue;
     let at = null; try { at = endpointOf(e); } catch { at = null; }
-    if (at) roots.add(String(at).replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, ''));
+    if (at) roots.add(String(at).replace(/^ws(s?):/i, 'http$1:').replace(/(?<!\/)\/+$/, ''));
   }
   let pushed = 0, pulled = 0, kept = 0;
   if (own) await Promise.all([...roots].map(async (r) => { try { if (await post(`${r}/sync-announcement`, { announce: own })) pushed++; } catch { /* the next round */ } }));

@@ -86,12 +86,12 @@ export function guardianApiOverrides({ apiEndpoints, ownName = null, seatRoot, o
     const next = /\/guardian-next\/?$/.test(p.url) ? GUARDIAN_NEXT_PATH : '';
     const to = ownName && p.name.toLowerCase() === String(ownName).toLowerCase() && ownApiPort ? `ws://127.0.0.1:${ownApiPort}/`
       : `${seatRoot}${GUARDIAN_API_RELAY_PATH}${p.name.toLowerCase()}${next}`;
-    const url = p.url.replace(/\/+$/, '');
+    const url = p.url.replace(/(?<!\/)\/+$/, '');
     for (const v of [url, `${url}/`]) out.set(v, to);
   }
   for (const pair of String(existing || '').split(',')) {
     const i = pair.indexOf('=');
-    if (i > 0 && !out.has(pair.slice(0, i).replace(/\/+$/, '')) && !out.has(pair.slice(0, i))) out.set(pair.slice(0, i), pair.slice(i + 1));
+    if (i > 0 && !out.has(pair.slice(0, i).replace(/(?<!\/)\/+$/, '')) && !out.has(pair.slice(0, i))) out.set(pair.slice(0, i), pair.slice(i + 1));
   }
   return [...out].map(([from, to]) => `${from}=${to}`).join(',');
 }
@@ -231,7 +231,7 @@ export function carryApi(ws, root, { openWs = relayDial, keepAliveMs = P2P_KEEPA
 // ARENA_TUNNEL_HOST_MAP "from=to,from=to" sends a peer's tunnels over the host's other public name
 const TUNNEL_HOSTS = String(process.env.ARENA_TUNNEL_HOST_MAP || '').split(',').map((x) => x.split('=')).filter((x) => x.length === 2 && x[0] && x[1]);
 export const tunnelRoot = (endpoint) => TUNNEL_HOSTS.reduce((u, [from, to]) => u.split(`//${from}`).join(`//${to}`),
-  String(endpoint || '').trim().replace(/^http(s?):/i, 'ws$1:').replace(/\/+$/, ''));
+  String(endpoint || '').trim().replace(/^http(s?):/i, 'ws$1:').replace(/(?<!\/)\/+$/, ''));
 
 /**
  * OUTBOUND: the listeners for every other guardian-capable node of the census. `ownKey` this node's key; `sync(entries)`

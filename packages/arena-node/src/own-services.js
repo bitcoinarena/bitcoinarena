@@ -13,7 +13,7 @@ const tcpAnswers = (port, host = '127.0.0.1', ms = 1500) => new Promise((resolve
   const done = (ok) => { s.destroy(); resolve(ok); };
   s.setTimeout(ms, () => done(false)); s.on('connect', () => done(true)); s.on('error', () => done(false));
 });
-const httpOf = (u) => String(u || '').replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
+const httpOf = (u) => String(u || '').replace(/^ws(s?):/i, 'http$1:').replace(/(?<!\/)\/+$/, '');
 
 export async function ownServices({ port, chainTip = null, guardian = null, guardianNext = null, gatewayPort = null, publicEndpoint = null,
   p2pTunnels = null, addressBook = null, ownKey = null, fetcher = fetch, tcp = tcpAnswers, nowMs = () => Date.now(), guardianCheck = guardianAnswers, storePath = null }) {

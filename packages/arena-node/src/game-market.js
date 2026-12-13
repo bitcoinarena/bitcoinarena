@@ -282,7 +282,7 @@ export function gameMarkets({ round, plugins, committeeFor, verify, now = () => 
     for (const base of peers) {
       let bytes, source;
       try {
-        const r = await fetcher(`${String(base).replace(/\/+$/, '')}/round?id=${hex}`, { signal: AbortSignal.timeout(timeoutMs) });
+        const r = await fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/round?id=${hex}`, { signal: AbortSignal.timeout(timeoutMs) });
         if (!r.ok) { passed.push(`${base}: ${r.status}`); continue; }
         bytes = await bytesUpTo(r); // kanban #1829: capped
         source = decodeRoundContract(bytes);

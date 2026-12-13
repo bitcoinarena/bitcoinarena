@@ -61,7 +61,7 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
   const seatedBy = new Map();        // epoch -> [node hex] this guardian ranked into the seats
   // a seat's advert names its endpoint as wss://... (the guardian socket's address); its HTTP doors are the same address over https
   // (measured 2026-10-19 21:1xZ: fetch refused every wss:// claim URL - "unknown scheme" - so no claim stood and no gateway was seated)
-  const baseOf = (u) => String(u).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+  const baseOf = (u) => String(u).replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
   // THE LAST PROBE, SAID (kanban #552, 2026-10-20 10:35Z: after a restart the seats' view stayed "0 of 2" for 30 min while the same probe
   // run by hand seated the claim at once - nothing said where it stopped): when, the seated guardians it read, how many had an endpoint
   // in the census and a claim for this federation, and an error
@@ -125,7 +125,7 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
       for (const [e, m] of Object.entries(st.volumes || {})) volumes.set(Number(e), new Map(Object.entries(m || {}).map(([k, v]) => [k, BigInt(v)])));
     } catch { /* none kept */ }
   }
-  const gatewayKeyOf = (u) => { try { const x = new URL(String(u)); return `url:${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, '').toLowerCase()}`; } catch { return `url:${String(u).toLowerCase()}`; } };
+  const gatewayKeyOf = (u) => { try { const x = new URL(String(u)); return `url:${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/(?<!\/)\/+$/, '').toLowerCase()}`; } catch { return `url:${String(u).toLowerCase()}`; } };
   // whether `key` is held by another node that still names it (its newest row, this epoch's or the one before)
   const heldByOther = (key, node, epoch) => {
     const o = owners.get(key);

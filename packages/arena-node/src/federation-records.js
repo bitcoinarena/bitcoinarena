@@ -622,7 +622,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const k = `${fidHex}:${b.height}`, had = prevAsked.get(k);
     if (had && nowMs() - had.atMs < 60000) return had;
     const me = toHex(round.pubkey), guardians = guardiansOf(b.census, fromHex(fidHex));
-    const others = guardians.filter((g) => toHex(g.nodePubkey) !== me).map((g) => String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')).filter(Boolean);
+    const others = guardians.filter((g) => toHex(g.nodePubkey) !== me).map((g) => String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '')).filter(Boolean);
     // ONE GUARDIAN'S ANSWER IS AT MOST MIRROR_ROWS_PER_ANSWER RECORDS (kanban #4648, as the /federations mirror #1818): the answer is the
     // record in force below one height, and `from` remembers which guardian sent each, so wasFor bounds the chain reads one guardian causes
     const hexes = new Set(), from = new Map(); let answered = 1;
@@ -1206,7 +1206,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const plain = bodyFor(b, federationId, [], reserveSats, eps, was, pl.player, keys, false);
     const retiring = retiringHere(toHex(federationId));
     const asked = await Promise.all(plain.guardians.map(async (g) => {
-      const base = String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+      const base = String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
       if (toHex(g.nodePubkey) === toHex(round.pubkey)) return { g, said: await mySignature(toHex(federationId), null, reserveSats, { previous: prior.hex, inviteFederationId, player: pl.player }) };
       if (!base) return { g, said: null };   // kanban #3090/#3093: an endpoint the address book refuses is not dialed
       try { const r = await fetcher(`${base}/federation-record?federation=${toHex(federationId)}&height=${b.height}&reserve=${reserveSats}${handed}`, { signal: AbortSignal.timeout(8000) }); return { g, said: r.ok ? await r.json() : null }; }
@@ -1258,7 +1258,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     if (gone.length) {
       answers = await Promise.all(plain.guardians.map(async (g) => {
         if (toHex(g.nodePubkey) === toHex(round.pubkey)) return { g, said: signBody(finals[0].record, finals[1] ? finals[1].record : null) };
-        const base = String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+        const base = String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
         if (!base) return { g, said: null };   // kanban #3090/#3093
         try { const r = await fetcher(`${base}/federation-record?federation=${toHex(federationId)}&height=${b.height}&reserve=${reserveSats}${handed}&gone=${gone.map((x) => toHex(x.peerKey)).join(',')}${absent.length ? `&absent=${absent.map(absenceHex).join(',')}` : ''}${departed.length ? `&departed=${departed.map(departureHex).join(',')}` : ''}${emergent.length ? `&emergency=${emergent.map(emergencyHex).join(',')}` : ''}${left.length ? `&left=${left.join(',')}` : ''}`, { signal: AbortSignal.timeout(8000) }); return { g, said: r.ok ? await r.json() : null }; }
         catch { return { g, said: null }; }
@@ -1358,7 +1358,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     if (!guardians.length) return { ok: false, why: 'no census node guards that federation' };
     const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
     let best = null; let why = 'none of its guardians holds a record';
-    const bases = guardians.map((g) => String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')).filter(Boolean);
+    const bases = guardians.map((g) => String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '')).filter(Boolean);
     const ask = (list) => Promise.all(list.map(async (base) => {
       try {
         const r = await fetcher(`${base}/federations`, { signal: AbortSignal.timeout(8000) });
@@ -1441,7 +1441,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     await ask(bases);
     await settle();
     if (!best) {
-      let others = []; try { others = [...new Set((peerSeats() || []).map((u) => String(u).replace(/\/+$/, '')))].filter((u) => !bases.includes(u)); } catch { others = []; }
+      let others = []; try { others = [...new Set((peerSeats() || []).map((u) => String(u).replace(/(?<!\/)\/+$/, '')))].filter((u) => !bases.includes(u)); } catch { others = []; }
       if (others.length) {
         const turn = peerTurns.get(fid) || 0; peerTurns.set(fid, turn + 1);
         const from = (turn * MIRROR_PEERS) % others.length;
@@ -1669,7 +1669,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
       if (!b || !b.ok) return { closed: 0, of: 0, why: (b && b.why) || 'no census' };
       const guardians = guardiansOf(b.census, fromHex(fid), await keysFor(fid), dialOf);
       const answers = await Promise.all(guardians.map(async (g) => {
-        const base = String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+        const base = String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
         if (toHex(g.nodePubkey) === toHex(round.pubkey)) { const k = kept.get(fid); return !!k && k.status === 'CLOSED'; }
         if (!base) return false;   // kanban #3090/#3093: not dialed
         try {

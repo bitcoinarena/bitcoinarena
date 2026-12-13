@@ -31,7 +31,7 @@ export async function readSeatedGateways({ federationId, epoch = null, seats, en
   const seated = [], unread = [], equivocated = [], claims = {};
   const seen = new Set();
   const ofEpoch = Number.isSafeInteger(epoch) && epoch >= 0 ? `&epoch=${epoch}` : '';
-  const askPeers = [...new Set((Array.isArray(peers) ? peers : []).filter((p) => typeof p === 'string' && p).map((p) => p.replace(/\/+$/, '')))].slice(0, PEERS_MAX);
+  const askPeers = [...new Set((Array.isArray(peers) ? peers : []).filter((p) => typeof p === 'string' && p).map((p) => p.replace(/(?<!\/)\/+$/, '')))].slice(0, PEERS_MAX);
   for (const raw of Array.isArray(seats) ? seats : []) {
     const node = typeof raw === 'string' ? raw.toLowerCase() : null;
     if (!node || seen.has(node)) continue;
@@ -42,7 +42,7 @@ export async function readSeatedGateways({ federationId, epoch = null, seats, en
     const take = (g) => { if (byGateway.size < CLAIMS_KEPT && valid(g)) { const k = claimGatewayKey(g); if (!byGateway.has(k)) byGateway.set(k, g); } };
     for (const g of (held && Array.isArray(held[node]) ? held[node] : [])) take(g);
     let own = null;
-    try { const ep = endpointOf(node); own = ep ? await getJson(`${String(ep).replace(/\/+$/, '')}/gateway-claim?federation=${fid}`) : null; } catch { own = null; }
+    try { const ep = endpointOf(node); own = ep ? await getJson(`${String(ep).replace(/(?<!\/)\/+$/, '')}/gateway-claim?federation=${fid}`) : null; } catch { own = null; }
     take(own);
     // what the other seats hold for this node: each answers { claims: [claim] } (at most CLAIMS_KEPT read from each)
     const relayed = await Promise.all(askPeers.map(async (p) => { try { return await getJson(`${p}/gateway-claim?federation=${fid}&node=${node}${ofEpoch}`); } catch { return null; } }));

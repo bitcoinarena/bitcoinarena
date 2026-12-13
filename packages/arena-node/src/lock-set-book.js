@@ -579,7 +579,7 @@ export class LockSetBook {
       const k = `${p}|${tag}`;
       if (room.pushed.has(k)) continue;
       room.pushed.add(k);
-      this.fetch(`${String(p).replace(/\/+$/, '')}/lock-set?round=${toHex(rid)}`, { method: 'POST', body: JSON.stringify(said), signal: AbortSignal.timeout(LOCK_SET_PEER_MS) })
+      this.fetch(`${String(p).replace(/(?<!\/)\/+$/, '')}/lock-set?round=${toHex(rid)}`, { method: 'POST', body: JSON.stringify(said), signal: AbortSignal.timeout(LOCK_SET_PEER_MS) })
         // a push that did not land is made again on the next call (ruling #2587: the contest must reach every seat before it settles)
         .then((r) => r.body && r.body.cancel && r.body.cancel()).catch(() => { room.pushed.delete(k); });
     }
@@ -591,7 +591,7 @@ export class LockSetBook {
     if (room.pulling.has(k)) return room.pulling.get(k);
     const go = (async () => {
       try {
-        const r = await this.fetch(`${k.replace(/\/+$/, '')}/lock-set?round=${toHex(rid)}`, { signal: AbortSignal.timeout(LOCK_SET_PEER_MS) });
+        const r = await this.fetch(`${k.replace(/(?<!\/)\/+$/, '')}/lock-set?round=${toHex(rid)}`, { signal: AbortSignal.timeout(LOCK_SET_PEER_MS) });
         if (!r.ok) { try { await r.body?.cancel(); } catch { /* gone */ } return; }
         // kanban #2706 (#1489 r4-gossip-3): read up to the bound, not whole and measured after - one peer streamed 96 MiB within
         // LOCK_SET_PEER_MS and every honest seat buffered it on every 150 ms pull (204 MiB held); past 256 KiB the stream is cancelled

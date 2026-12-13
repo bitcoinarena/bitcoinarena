@@ -635,7 +635,7 @@ export class Dkg {
     // contributions they combined" - because this read the daemon-wide list.
     // each peer asked side by side and bounded (kanban #2541)
     const answers = await Promise.allSettled(peers.map((peer) =>
-      askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-agreement?epoch=${toHex(where.epochId)}`)));
+      askPeer(this.fetcher, `${peer.replace(/(?<!\/)\/+$/, '')}/dkg-agreement?epoch=${toHex(where.epochId)}`)));
     for (const a of answers) {
       try {
         if (a.status !== 'fulfilled' || !a.value.ok) continue;
@@ -1188,7 +1188,7 @@ export class Dkg {
     for (const kind of ['proposal', 'seen', 'sign', 'abandon']) await takeEach([...mine[kind].values()].filter(ownNow));
     // a proposer's push (answerProposal) is read as the one bundle, and nobody is asked
     const bundles = extra !== null ? [{ status: 'fulfilled', value: { ok: true, text: () => extra } }]
-      : await Promise.allSettled(peers.map((peer) => askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`)));
+      : await Promise.allSettled(peers.map((peer) => askPeer(this.fetcher, `${peer.replace(/(?<!\/)\/+$/, '')}/dkg-attempts?epoch=${id}`)));
     const relayed = [];
     const complaintsHeard = [];
     const answered = new Set([meHex]);    // the members taking part in attempts now: a proposal's Q is among them (ruling 4)
@@ -1315,7 +1315,7 @@ export class Dkg {
           { epochId: epochIdBytes, k: lastSigned, members, verify }).size;
         if (held() < need) {
           const askThem = peers.length ? peers : ((this.peersDone.get(id) || {}).peers || []);
-          const got = await Promise.allSettled(askThem.map((peer) => askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}&abandon=${lastSigned}`)));
+          const got = await Promise.allSettled(askThem.map((peer) => askPeer(this.fetcher, `${peer.replace(/(?<!\/)\/+$/, '')}/dkg-attempts?epoch=${id}&abandon=${lastSigned}`)));
           for (const a of got) {
             try { if (a.status === 'fulfilled' && a.value.ok) await takeEach(decodeBundle(a.value.text()).messages.filter((m) => m.kind === 'abandon' && m.k === lastSigned)); } catch { /* asked again next run */ }
           }
@@ -1357,7 +1357,7 @@ export class Dkg {
           dealings: stored.filter((r) => named.has(toHex(r.dealer))).map((r) => new Uint8Array(r.bytes)),
           dealSigs: stored.filter((r) => named.has(toHex(r.dealer))).map((r) => this.dealSigHex(epochIdBytes, toHex(r.dealer))) });
         const answers = await Promise.allSettled(peers.map((peer) =>
-          askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`, { method: 'POST', body })));
+          askPeer(this.fetcher, `${peer.replace(/(?<!\/)\/+$/, '')}/dkg-attempts?epoch=${id}`, { method: 'POST', body })));
         for (const a of answers) {
           try { if (a.status === 'fulfilled' && a.value.ok) await takeEach(decodeBundle(a.value.text()).messages); } catch { /* asked again next run */ }
         }
@@ -1368,7 +1368,7 @@ export class Dkg {
         if (signs.length >= t) {
           const all = encodeBundle({ from: me, messages: [proposedNow, ...signs.map(([, x]) => x)] });
           await Promise.allSettled(peers.map((peer) =>
-            askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`, { method: 'POST', body: all })));
+            askPeer(this.fetcher, `${peer.replace(/(?<!\/)\/+$/, '')}/dkg-attempts?epoch=${id}`, { method: 'POST', body: all })));
         }
       }
     }
@@ -1574,14 +1574,14 @@ export class Dkg {
   namePeers(pairs) {
     for (const { url, key } of pairs || []) {
       if (!url || !key) continue;
-      Dkg.keep(this.peerKeys, String(url).replace(/\/+$/, ''), typeof key === 'string' ? key : toHex(key), 8192);
+      Dkg.keep(this.peerKeys, String(url).replace(/(?<!\/)\/+$/, ''), typeof key === 'string' ? key : toHex(key), 8192);
     }
   }
 
   async pull(id, peers, done) {
     const got = []; const refused = [];
     const toAsk = peers.filter((peer) => !done.got.has(peer));
-    const fetched = await Promise.allSettled(toAsk.map((peer) => askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg?epoch=${id}`)));
+    const fetched = await Promise.allSettled(toAsk.map((peer) => askPeer(this.fetcher, `${peer.replace(/(?<!\/)\/+$/, '')}/dkg?epoch=${id}`)));
     for (const [i, a] of fetched.entries()) {
       const peer = toAsk[i];
       try {
@@ -1591,7 +1591,7 @@ export class Dkg {
         // kanban #4088: a peer's GET /dkg serves ITS OWN deal - one in another member's name is refused (the #3852 fix closed POST only:
         // one member served forged deals "from" honest members off its own GET, first kept per dealer, and no key formed)
         const sig = typeof r.header === 'function' ? r.header(DEAL_SIG_HEADER) : null;
-        const who = sig ? null : this.peerKeys.get(peer.replace(/\/+$/, ''));   // ruling #4353 1: a signed deal proves its dealer itself
+        const who = sig ? null : this.peerKeys.get(peer.replace(/(?<!\/)\/+$/, ''));   // ruling #4353 1: a signed deal proves its dealer itself
         if (who) {
           let from = null; try { from = toHex(decodeContribution(r.bytes).from); } catch { /* take() says */ }
           if (from && from !== who) { refused.push(`${peer}: it served a deal in another member's name (${from.slice(0, 16)}), not its own`); continue; }
@@ -1641,7 +1641,7 @@ export class Dkg {
     // every peer told side by side, so one that never answers holds nobody else up (kanban #2541)
     const toTell = peers.filter((peer) => !done.told.has(peer));
     const ownSig = this.dealSigHex(dealt.contribution.epochId, toHex(this.round.pubkey));
-    const tellings = await Promise.all(toTell.map((peer) => this.tell(`${peer.replace(/\/+$/, '')}/dkg?epoch=${id}`, bytes, ownSig)));
+    const tellings = await Promise.all(toTell.map((peer) => this.tell(`${peer.replace(/(?<!\/)\/+$/, '')}/dkg?epoch=${id}`, bytes, ownSig)));
     for (const [i, said] of tellings.entries()) {
       const peer = toTell[i];
       if (said.ok) { told.push(peer); done.told.add(peer); } else refused.push(`${peer}: ${said.why}`);
@@ -1664,7 +1664,7 @@ export class Dkg {
       if (!sg) continue;
       for (const peer of peers) if (!done.relayed.has(`${peer}|${dh}`)) relays.push({ peer, dh, bytes: new Uint8Array(r.bytes), sg });
     }
-    const relayed = await Promise.all(relays.map((x) => this.tell(`${x.peer.replace(/\/+$/, '')}/dkg?epoch=${id}`, x.bytes, x.sg)));
+    const relayed = await Promise.all(relays.map((x) => this.tell(`${x.peer.replace(/(?<!\/)\/+$/, '')}/dkg?epoch=${id}`, x.bytes, x.sg)));
     for (const [i, said] of relayed.entries()) if (said.ok) done.relayed.add(`${relays[i].peer}|${relays[i].dh}`);
 
     const finished = await this.finish(signerNodes, peers);

@@ -165,7 +165,7 @@ const portOpen = (port, host = '127.0.0.1', timeoutMs = 3000) => new Promise((re
   s.setTimeout(timeoutMs, () => done(false)); s.on('connect', () => done(true)); s.on('error', () => done(false));
 });
 const getIdentity = async (base, fetcher) => {
-  const r = await fetcher(`${base.replace(/\/+$/, '')}/identity`, { signal: AbortSignal.timeout(10000) });
+  const r = await fetcher(`${base.replace(/(?<!\/)\/+$/, '')}/identity`, { signal: AbortSignal.timeout(10000) });
   const b = Buffer.from(await r.arrayBuffer());
   if (r.status !== 200 || b.length < 32) throw new Error(`/identity answered ${r.status}`);
   return b.toString('hex');
@@ -208,7 +208,7 @@ async function probeAsk(svc, { node, fetcher, local, dnsRetries, dnsPauseMs, log
       // A QUICK TUNNEL'S NEW NAME TAKES A FEW SECONDS INTO DNS (measured on macOS node A, 10 s after an update restarted its tunnel:
       // ENOTFOUND, then answering): a name not found yet is asked again, twice, 5 s apart, before it counts
       let id = null;
-      log.verbose(`tunnel: asking ${node.publicUrl.replace(/\/+$/, '')}/identity (it must answer with the seat's key${local ? ` ${local.slice(0, 16)}…` : ''})`);
+      log.verbose(`tunnel: asking ${node.publicUrl.replace(/(?<!\/)\/+$/, '')}/identity (it must answer with the seat's key${local ? ` ${local.slice(0, 16)}…` : ''})`);
       for (let i = 0; ; i++) {
         try { id = await getIdentity(node.publicUrl, fetcher); break; } catch (e) {
           const code = e.cause ? e.cause.code : e.code;
@@ -231,7 +231,7 @@ async function probeAsk(svc, { node, fetcher, local, dnsRetries, dnsPauseMs, log
     if (svc.id === 'lnd') {
       const l = s.lightning || {};
       if (!l.restUrl || !l.tlsCert || !l.macaroon) { log.debug('lnd: state.json lightning names no restUrl, tlsCert and macaroon: not asked'); return null; }
-      log.verbose(`lnd: asking ${l.restUrl.replace(/\/+$/, '')}/v1/getinfo (its cert ${l.tlsCert}, macaroon file ${l.macaroon})`);
+      log.verbose(`lnd: asking ${l.restUrl.replace(/(?<!\/)\/+$/, '')}/v1/getinfo (its cert ${l.tlsCert}, macaroon file ${l.macaroon})`);
       const g = await lndRest({ restUrl: l.restUrl, tlsCertPem: readFileSync(l.tlsCert), macaroonHex: readFileSync(l.macaroon).toString('hex'), path: '/v1/getinfo', timeoutMs: 10000 });
       const j = g.json || g;
       if (g.status !== 200) return { ok: false, says: g.status ? `getinfo answered ${g.status}: ${JSON.stringify(j).slice(0, 120)}` : `LND does not answer (${j.error})` };
