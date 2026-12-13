@@ -67,6 +67,16 @@ test('#4531 the intro is six short icon rows with a Learn more fold; the list st
   assert.match(html, /<summary>Learn more<\/summary>[\s\S]*?<p id="limit" class="mute small"><\/p>/, 'the limit sentence is in the fold');
   assert.match(html, /<p id="nodes-state" class="mute hidden"><\/p>/);
   assert.match(js, /if \(id === 'nodes-state' && \$\('nodes-info'\)\) \$\('nodes-info'\)\.title = t;/);
-  assert.match(js, /if \(!l\.ok && \/not reachable\|another release\/\.test\(l\.line\)\) \{ r\.sw\.textContent = '\\u21bb'; r\.sw\.title = 'updating';/);
+  assert.match(js, /if \(!l\.ok && \/not reachable\|another release\/\.test\(l\.line\)\) \{ r\.sw\.textContent = '\\u21bb'; r\.sw\.title = 'Updating';/);
+});
+
+test('#4531 plain chips on the rows: Updating…, Slow, Offline; the technical words only in the details; slow nodes kept', () => {
+  assert.match(js, /chipSay\('Updating\\u2026'\)/);
+  assert.match(js, /chipSay\(slow \? 'Slow' : ''\)/);
+  assert.match(js, /el\('span', \{ cls: 'chip', text: 'Offline' \}\)/);
+  assert.match(js, /This node runs a different software version right now; it will be back when its update finishes\./);
+  assert.match(js, /const NODE_ASK_MS = 6000, SLOW_PING_MS = 2000;/);
+  assert.match(js, /nodeFacts\(\{ endpoint \}, \{ localOk, ms: NODE_ASK_MS \}\)/);
+  assert.match(js, /if \(!f\) \{ offlineRow\(endpoint\); return; \}/);
 });
 
