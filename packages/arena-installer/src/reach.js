@@ -94,9 +94,16 @@ async function askSeats({ port, nonce, seats, fetcher, ifaces, want, sh }) {
     } catch (e) { answers.push({ seat, ok: false, reached: false, why: e.message }); }
   }
   const asked = answers.filter((a) => a.ok);
-  const reached = asked.length > 0 && asked.every((a) => a.reached);
-  const address = (asked[0] && asked[0].address) || (answers.find((a) => a.address) || {}).address || null;
+  // NO ONE SEAT NAMES THE NODE'S ADDRESS (kanban #4826): the reached address becomes the node's direct URL and LND's externalip, and the
+  // first seat that answered used to name it alone - a hostile seat said reached with its own IP and sat in the middle of every player and
+  // channel peer. Reached now means at least two seats reached this machine and all of them saw the same address (v4-mapped v6 as v4)
+  const canon = (a) => (a ? a.toLowerCase().replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/, '$1') : null);
+  const seen = new Set(asked.map((a) => canon(a.address)));
+  const agreed = asked.length >= 2 && seen.size === 1 && !seen.has(null) ? [...seen][0] : null;
+  const reached = agreed !== null && asked.every((a) => a.reached);
+  const address = agreed || (seen.size > 1 ? null : (asked[0] && asked[0].address) || (answers.find((a) => a.address) || {}).address || null);
   return { ok: true, reached, address, port, answers, diagnosis: reached ? { cause: 'reachable', advice: `reachable from outside at ${address}:${port}` }
+    : seen.size > 1 ? { cause: 'seats-disagree', advice: `the Arena seats saw this machine at different addresses (${[...seen].map(String).join(', ')}): direct connection is not trusted. Test again, or use a tunnel.` }
     : await diagnose({ address, port, asked: asked.length, ifaces, answers, sh }) };
 }
 
