@@ -402,12 +402,15 @@ async function nodeFacts(h, { localOk, ms = 3000 }) {
   // evaluations, share writes, opens) to it. Now the address must sign a fresh page-chosen nonce bound to the host asked (GET
   // /identity?nonce=, seat-identity.js provenKeyAt `bound`, kanban #2982/#3800): a box without the key cannot sign, and one that relays the
   // node's own /identity gets the node's host signed, not its own. No proof: not a node at that address (fail closed).
+  // THE PING (kanban #4531, the owner 2026-12-13: the list sorted by ping, fastest first): the round trip of this first small request
+  let pingMs = null;
   const node = await provenKeyAt(base, { verify: pageCurve.verify, bound: true, ms,
-    fetcher: (u, o = {}) => fetch(u, { ...o, cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' }) });
+    fetcher: async (u, o = {}) => { const t0 = performance.now(); const r = await fetch(u, { ...o, cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
+      if (pingMs === null) pingMs = Math.max(1, Math.round(performance.now() - t0)); return r; } });
   if (!node) return null;
   if (h.node && h.node !== node) return null;   // it does not answer under the key the census names for that address
   const [running, config] = await Promise.all([getJson(`${base}/release/running`, { ms }), getJson(`${base}/app-config.json`, { ms })]);
-  return { endpoint: base, node, operatorId: (config && typeof config.operator_id === 'string' && config.operator_id) || h.operator || null,
+  return { endpoint: base, node, pingMs, operatorId: (config && typeof config.operator_id === 'string' && config.operator_id) || h.operator || null,
     release: running ? { version: running.version || null, publisher: running.publisher || null, bundle: running.bundle || null } : null, config: config || null };
 }
 /** The PAGE_CHECKs about `node` from up to three other nodes, each signature checked, its checker a node of the list. */
@@ -823,6 +826,27 @@ function startLogin() {
     const extra = new URLSearchParams(location.search).getAll('node');
     const seen = new Set(), rows = new Map(), facts = new Map(), lights = new Map();
     let suggested = false, chainDone = !!census, waitingChosen = null;
+    // FASTEST FIRST (kanban #4531, the owner 2026-12-13): the cards in the order of their ping, the suggested node the fastest that passed the
+    // release check, re-sorted as answers come in - until 2 s after the first card or the player's first touch of the list, then nothing moves
+    // (a card is never jumped away from under a finger; a suggestion not made yet is still marked, in place)
+    let frozen = false;
+    const freeze = () => { frozen = true; };
+    for (const ev of ['pointerdown', 'touchstart', 'focusin']) $('nodes').addEventListener(ev, freeze, { once: true, passive: true });
+    const pingOf = (n) => (Number.isFinite(n.pingMs) ? n.pingMs : Infinity);
+    const passed = (n) => { const l = lights.get(n.node); return !!(l && l.ok && l.c && keys && keys.has(n.node)); };
+    const arrange = () => {
+      if (frozen) return;
+      const list = [...rows.values()].sort((a, b) => (Number(b.li.classList.contains('suggested')) - Number(a.li.classList.contains('suggested'))) || (pingOf(a.n) - pingOf(b.n)));
+      for (const r of list) $('nodes').append(r.li);
+    };
+    const suggest = () => {
+      if (frozen && suggested) return;
+      const best = [...rows.values()].filter((r) => passed(r.n)).sort((a, b) => pingOf(a.n) - pingOf(b.n))[0];
+      if (!best) return;
+      for (const r of rows.values()) if (r !== best && r.li.classList.contains('suggested')) { r.li.classList.remove('suggested'); statusOf(r.n); }
+      if (!best.li.classList.contains('suggested')) { best.li.classList.add('suggested'); statusOf(best.n); }
+      suggested = true; arrange();
+    };
     const shown = () => say('nodes-state', `${rows.size} node(s)${keys ? ' of the census checked against the chain' : ', checking the census against the chain…'}. Your choice is kept in this browser; "Change node" is always at the top.`);
     const statusOf = (n) => {
       const r = rows.get(n.node); if (!r) return;
@@ -834,14 +858,15 @@ function startLogin() {
     const decide = (n) => {
       const l = lights.get(n.node);
       if (!l || !l.ok || !l.c || !keys || !keys.has(n.node)) return;
-      if (!suggested) { suggested = true; const r = rows.get(n.node); r.li.classList.add('suggested'); $('nodes').prepend(r.li); statusOf(n); }
+      suggest();
       if (chosen && chosen.node === n.node && !picked) { T(`chosen node ${hostName(n.endpoint)} passed - sign-in`); progress(null); goFast(n, l.c); }
     };
     const render = (n) => {
       if (rows.has(n.node) || (keys && !keys.has(n.node))) return;
       const b = el('button', { type: 'button', cls: 'pick', text: 'Choose' });
       const sw = el('div', { cls: 'sw mute', text: '' });
-      const li = el('li', { cls: 'node', 'data-node': n.node }, sw, el('div', {}, el('strong', { text: hostName(n.endpoint) }), el('span', { cls: 'mute', text: ` · node ${n.node.slice(0, 8)}` })),
+      const li = el('li', { cls: 'node', 'data-node': n.node }, sw, el('div', {}, el('strong', { text: hostName(n.endpoint) }), el('span', { cls: 'mute', text: ` · node ${n.node.slice(0, 8)}` }),
+        el('span', { cls: 'ping', text: Number.isFinite(n.pingMs) ? `${n.pingMs} ms` : '' })),
         el('div', { cls: 'mute', text: `run by ${operatorLabel(n.operatorId)} · release ${n.release && n.release.version ? n.release.version : '?'}` }), b);
       b.onclick = async () => {
         let l = lights.get(n.node);
@@ -849,6 +874,8 @@ function startLogin() {
         if (l && l.ok && l.c && keys && keys.has(n.node)) goFast(n, l.c); else pick(n);
       };
       rows.set(n.node, { li, sw, n }); $('nodes').append(li);
+      if (rows.size === 1) setTimeout(freeze, 2000);
+      arrange();
       if (!lights.has(n.node)) { const k = keptLight(n); if (k) lights.set(n.node, k); }
       statusOf(n); shown();
       if (rows.size === 1) { progress(null); T('first node shown'); }
