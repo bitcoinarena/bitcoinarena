@@ -48,7 +48,7 @@ test('#4887 the login page: NWC at sign-in and create, the login remembered and 
   const js = read('../src/verify-page.js'), html = read('../src/verify-page.html');
   for (const id of ['nwc-in', 'remember', 'bar-logout', 'nodes-logout']) assert.match(html, new RegExp(`id="${id}"`), id);
   assert.match(html, /Connect with Nostr Wallet Connect/);
-  assert.match(js, /W\.createPortableWallet\(\{ name, pin, seed: s, servers: await servers\(\), fewOk: onTestnet\(\), onStep: step, nwc \}\)/);
+  assert.match(js, /found = await servers\(\); made = await W\.createPortableWallet\(\{ name, pin, seed: s, servers: found, fewOk: onTestnet\(\), onStep: step, nwc \}\)/);
   assert.match(js, /W\.resharePortableWallet\(\{ name, pin, signedIn: r, servers: set, onStep: \(x\) => st\.step\(x\), \.\.\.\(newNwc \? \{ nwc: newNwc \} : \{\}\) \}\)/);
   assert.match(js, /nwc = newNwc \|\| r\.nwc \|\| null;/);
   assert.match(js, /await rememberLogin\(rememberKv, \{ seed: s, nwc \}\)/);

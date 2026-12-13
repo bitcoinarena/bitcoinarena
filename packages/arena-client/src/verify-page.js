@@ -47,6 +47,10 @@ export const LIST_KEY = 'arena.verify.publishers';
 const NEWEST_KEY = 'arena.verify.newest';
 /** kanban #4708: how long a sign-in may take before the page says it did not finish (the 60 s restart wait included). */
 export const SIGNIN_LIMIT_MS = 120000;
+// SIGN-IN SPEED (kanban #4531, the owner 2026-12-13: 10+ s on "finding the sync servers"): the seats' sync-server lists are asked at once,
+// SYNC_SEATS_ASKED of them, each waited for SYNC_FIND_MS, read as soon as SYNC_SEATS_QUORUM answered; a kept seat not seen this visit is
+// waited for at most SYNC_PRE_MS; each sync server's record SIGNIN_PROBE_MS
+export const SYNC_FIND_MS = 2500, SYNC_SEATS_ASKED = 8, SYNC_SEATS_QUORUM = 3, SYNC_PRE_MS = 1200, SIGNIN_PROBE_MS = 4000;
 /** kanban #4531: each node's last light verdict, by the bundle it ran ({ node: { bundle, ok, line, at } }), shown at once on a repeat visit. */
 /** kanban #4531: how long the login page reads the federation records for the handover. */
 export const FED_PICK_MS = 5000;
@@ -771,7 +775,7 @@ function startLogin() {
     if (r.chain.ok && r.chain.keys) censusKeys = r.chain.keys;   // kanban #4861
     for (const n of [...r.listed, ...r.apart]) if (n.node && n.endpoint && !verifiedAt.has(n.node)) verifiedAt.set(n.node, n.endpoint);
     const row = (n) => {
-      const b = el('button', { type: 'button', cls: 'pick', text: 'Choose' });
+      const b = el('button', { type: 'button', cls: 'pick use', text: 'Use this server' });
       b.onclick = () => pick(n);
       return el('li', { cls: 'node', 'data-node': n.node }, el('div', { cls: 'sw mute', text: '' }),
         el('div', {}, el('strong', { text: n.node.slice(0, 8) }), el('span', { cls: 'mute', text: ' key, verified at ' }), el('code', { text: n.endpoint })),
@@ -1019,8 +1023,11 @@ function startLogin() {
         el('div', { cls: 'mute', text: `${hostName(n.endpoint)} · node ${n.node.slice(0, 8)} · run by ${operatorLabel(n.operatorId)} · release ${n.release && n.release.version ? n.release.version : '?'}` }), why);
       more.addEventListener('click', (e) => e.stopPropagation());
       const chip = el('span', { cls: 'chip hidden', text: '' });
+      // A BUTTON ON EVERY ROW (the owner 2026-12-13): "Use this server", always shown at the right - the suggested row's filled; the row
+      // itself stays tappable
+      const use = el('button', { type: 'button', cls: 'use', text: 'Use this server', title: `Use ${hostName(n.endpoint)}` });
       const li = el('li', { cls: 'node', 'data-node': n.node, role: 'button', tabindex: '0' }, sw, el('span', { cls: 'host', text: hostName(n.endpoint).split('.')[0] }), chip,
-        el('span', { cls: 'ping', text: Number.isFinite(n.pingMs) ? `${n.pingMs} ms` : '' }), more);
+        el('span', { cls: 'ping', text: Number.isFinite(n.pingMs) ? `${n.pingMs} ms` : '' }), use, more);
       let busy = false;
       const choose = async () => {
         if (busy) return; busy = true;
@@ -1030,6 +1037,8 @@ function startLogin() {
         if (l && l.ok && l.c && keys && keys.has(n.node)) goFast(n, l.c); else pick(n);
       };
       li.addEventListener('click', choose);
+      use.addEventListener('click', (e) => { e.stopPropagation(); choose(); });
+      use.addEventListener('keydown', (e) => e.stopPropagation());
       li.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } });
       rows.set(n.node, { li, sw, n, why, chip });
       if (chosen && chosen.node === n.node) li.insertBefore(chosenTag(), li.querySelector('.ping')); $('nodes').append(li);
@@ -1161,17 +1170,25 @@ function startLogin() {
     // (kanban #4531, playtest 07:56 local: "fewer sync servers than the threshold opened a share" - the account's two seats answered, but one
     // had not answered the node list within its 2 s, so its key was never verified and its sync server left out) the seats this page was
     // pointed at and kept are asked again, with time, before the sync servers are read
+    // kanban #4531 (the owner 2026-12-13, 10+ s on this step; seat1/seat2 answered nothing): that ask runs beside the seats' lists and is
+    // waited for at most SYNC_PRE_MS - an answer after that still lands in verifiedAt for the next try
+    const t0 = Date.now();
+    let pre = Promise.resolve();
     if (onTestnet()) {
       const known = new Set(verifiedAt.values());
       const ask = [...new Set([...new URLSearchParams(location.search).getAll('node'), ...((JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint))])]
         .filter((e) => e && !known.has(e) && !unusableHere(e, { localOk, skipQuick: true })).slice(0, 16);
-      await Promise.all(ask.map(async (e) => { const f = await nodeFacts({ endpoint: e }, { localOk, ms: 8000 }); if (f && !verifiedAt.has(f.node)) verifiedAt.set(f.node, f.endpoint); }));
+      pre = Promise.all(ask.map(async (e) => { const f = await nodeFacts({ endpoint: e }, { localOk, ms: 6000 }); if (f && !verifiedAt.has(f.node)) verifiedAt.set(f.node, f.endpoint); }));
     }
     // kanban #4888 (playtest 2026-12-13: "the census has 0 sync servers ... 3 are needed" on a first visit): a sync server counts only when two seats
     // name it (#4861), and the seats asked were the picked one and those kept in this browser - kept only once the census check finished, which a
     // fast first visit had not: one seat asked, every server named once, none taken. Now the nodes this visit verified are asked too.
-    const others = [...new Set([picked.endpoint, ...(JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint), ...verifiedAt.values()])].slice(0, 5);
-    const all = W.atVerifiedAddress(await W.syncServersFrom({ seats: others, localOk, census: censusKeys }), verifiedAt, { localOk });
+    // kanban #4531: those that answered this visit first (a kept seat may be down), all asked at once, read when a quorum answered
+    const others = [...new Set([picked.endpoint, ...verifiedAt.values(), ...(JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint)])].filter(Boolean);
+    const list = await W.syncServersFrom({ seats: others, localOk, census: censusKeys, ms: SYNC_FIND_MS, most: SYNC_SEATS_ASKED, quorum: SYNC_SEATS_QUORUM });
+    await Promise.race([pre, new Promise((res) => setTimeout(res, Math.max(0, t0 + SYNC_PRE_MS - Date.now())))]);
+    console.log(`[arena] sync servers found in ${Date.now() - t0} ms`);
+    const all = W.atVerifiedAddress(list, verifiedAt, { localOk });
     // kanban #4532: on testnet only the servers at an address this page verified - the others announce an address a public page cannot
     // reach (a tailnet name) and each held creation and sign-in for the whole 10 s door wait
     if (onTestnet()) { const at = new Set([...verifiedAt.values()].map((e) => { try { return new URL(e).hostname; } catch { return ''; } })); const ok = all.filter((x) => at.has(x.host)); if (ok.length >= 2) return ok; }
@@ -1286,14 +1303,19 @@ function startLogin() {
       const name = $('name').value.trim().toLowerCase(), pin = $('pin').value;
       const work = (async () => {
         // A SEAT THAT IS RESTARTING (kanban #4531): when too few of the account's servers answered, asked again for up to 60 s, said as such
-        let r = null, set = null;
+        // A REPEAT SIGN-IN ASKS NO SEAT (kanban #4531, the owner 2026-12-13): the servers this account's wallet named at its last sign-in on
+        // this device are tried first; too few of them answering, or the name not found there, falls back to the seats at once
+        let r = null, set = null, fromKept = false;
+        let kept = W.keptAccountServers({ name, store, census: censusKeys, localOk });
+        const t1 = Date.now();
         for (const t0 = Date.now(); ;) {
-          st.step('finding the sync servers of this account');
-          set = await servers();
+          if (kept) { fromKept = true; set = kept; kept = null; st.step('using the sync servers this device keeps for this account'); }
+          else { fromKept = false; st.step('finding the sync servers of this account'); set = await servers(); }
           st.step(`asking ${set.length} sync server(s) for your wallet`);
-          try { r = await W.signInPortableWallet({ name, pin, servers: set, onStep: (x) => st.step(x) }); break; }
+          try { r = await W.signInPortableWallet({ name, pin, servers: set, ms: SIGNIN_PROBE_MS, onStep: (x) => st.step(x) }); break; }
           catch (e) {
             const m = String((e && e.message) || e);
+            if (fromKept && /fewer sync servers than the threshold|did not answer|try again later|no wallet under this sign-in name/.test(m)) { W.forgetAccountServers({ name, store }); continue; }
             if (!/fewer sync servers than the threshold|did not answer|try again later/.test(m) || Date.now() - t0 > 60000) throw e;
             st.step(`waiting for the sync servers of this account (one may be restarting) - asked again in 5 s (${Math.round((Date.now() - t0) / 1000)} s)`);
             await new Promise((res) => setTimeout(res, 5000));
@@ -1304,13 +1326,19 @@ function startLogin() {
         let how = 'Signed in.';
         // kanban #4887: a wallet connection typed now that the backup does not hold yet is sealed into it (one setup ever); one kept is restored
         const newNwc = tn.uri && tn.uri !== r.nwc ? tn.uri : null;
+        console.log(`[arena] wallet opened in ${Date.now() - t1} ms (${fromKept ? 'servers kept on this device' : 'servers found'})`);
+        // a re-share draws from the whole census: the seats are asked for it when the kept servers were used
+        if ((r.needsReshare || newNwc) && fromKept) { st.step('finding the sync servers of this account'); set = await servers(); }
+        let keepSet = r.set;
         if (r.needsReshare || newNwc) {
           st.step(newNwc ? 'saving your wallet connection into your encrypted backup on the sync servers' : 're-sharing your wallet to a full set of sync servers');
-          try { await W.resharePortableWallet({ name, pin, signedIn: r, servers: set, onStep: (x) => st.step(x), ...(newNwc ? { nwc: newNwc } : {}) });
+          try { const rs = await W.resharePortableWallet({ name, pin, signedIn: r, servers: set, onStep: (x) => st.step(x), ...(newNwc ? { nwc: newNwc } : {}) });
+            if (rs && Array.isArray(rs.set)) keepSet = rs.set;
             how = newNwc ? 'Signed in; your wallet connection is kept in your encrypted backup.' : 'Signed in; your wallet was re-shared to a full set of sync servers.'; }
           catch (e) { how = `Signed in; ${newNwc ? 'saving your wallet connection' : 're-sharing to a full set of sync servers'} failed (${String(e.message || e)}) - it is tried again at the next sign-in.`; }
         }
         nwc = newNwc || r.nwc || null;
+        W.keepAccountServers({ name, store, servers: set, set: keepSet });
         return { r, how };
       })();
       let t; const late = new Promise((_, no) => { t = setTimeout(() => no(new Error(`Sign-in did not finish within ${SIGNIN_LIMIT_MS / 1000} s: the sync servers of this account did not answer. Try again in a minute, or change node.`)), SIGNIN_LIMIT_MS); });
@@ -1337,8 +1365,9 @@ function startLogin() {
       openSteps('Creating your wallet', () => $('create').click());
       const step = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); stepsProgress(); };
       step('finding the sync servers');
-      let made;
-      try { made = await W.createPortableWallet({ name, pin, seed: s, servers: await servers(), fewOk: onTestnet(), onStep: step, nwc }); }
+      let made, found;
+      try { found = await servers(); made = await W.createPortableWallet({ name, pin, seed: s, servers: found, fewOk: onTestnet(), onStep: step, nwc });
+        W.keepAccountServers({ name, store, servers: found, set: made.set }); }
       catch (e) { for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${String(e.message || e)}`; } throw e; }
       for (const li of list.querySelectorAll('li.now')) li.className = 'done';
       list.append(el('li', { cls: 'done', text: 'account created' }));

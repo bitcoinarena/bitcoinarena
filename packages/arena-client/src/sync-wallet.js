@@ -33,10 +33,12 @@
 import * as S from './sync-crypto.js';
 import { endpointRoot, nodeEndpointRefusal, localHostName } from './node-discovery.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 
 export const PORTABLE_SECRET_MIN = 6;
 export const SYNC_DOOR_MS = 10000;
 const SEATS_ASKED_MOST = 5;
+const SEATS_ASKED_EVER = 16;     // kanban #4531: the most seats one read of the list asks
 const SEATS_AGREEING_LEAST = 2;   // kanban #4861: a server one seat alone names is never taken, whatever answered
 const HOLDERS_TAKEN_LEAST = 2;    // kanban #4614: servers holding a real record under a name before create calls it taken
 const ROWS_PER_SEAT_MOST = 256;   // kanban #4861: a seat's list is cut here (the census has a few dozen sync servers)
@@ -94,10 +96,25 @@ const hostOf = (root, localOk = false) => {
  * server: fail closed); `census` (the node keys of the census the page checked against the chain, a Set or array of hex) when given keeps
  * only its nodes, so seats that agree still cannot add servers of their own; a seat's list is read up to 256 rows.
  */
-export async function syncServersFrom({ seats, fetcher = fetch, localOk = false, ms = SYNC_DOOR_MS, census = null } = {}) {
+//
+// QUICK (kanban #4531, the owner 2026-12-13: sign-in sat 10+ s on "finding the sync servers"; two of the fourteen seats answered nothing):
+// `most` seats are asked at once (default five, at most 16) and the list is read as soon as `quorum` of them answered (default: every seat
+// asked, as before; never fewer than two - #4861) or `ms` ran out; the rules above apply to the seats that answered by then.
+export async function syncServersFrom({ seats, fetcher = fetch, localOk = false, ms = SYNC_DOOR_MS, census = null, most = SEATS_ASKED_MOST, quorum = Infinity } = {}) {
   const inCensus = census ? new Set([...census].map((k) => String(k).toLowerCase())) : null;
-  const asked = (seats || []).slice(0, SEATS_ASKED_MOST);
-  const lists = await Promise.all(asked.map((s) => door(fetcher, String(s).replace(/\/+$/, ''), '/sync-servers', { ms })));
+  const asked = (seats || []).slice(0, Math.max(1, Math.min(Number(most) || SEATS_ASKED_MOST, SEATS_ASKED_EVER)));
+  const need = Math.max(SEATS_AGREEING_LEAST, Number(quorum) || 0);
+  const lists = await new Promise((done) => {
+    const got = asked.map(() => ({ status: 0, body: null }));
+    let left = asked.length, ok = 0, over = false;
+    if (!left) { done(got); return; }
+    asked.forEach((s, i) => door(fetcher, String(s).replace(/\/+$/, ''), '/sync-servers', { ms }).then((l) => {
+      if (over) return;
+      got[i] = l;
+      if (l.status === 200 && l.body && Array.isArray(l.body.servers)) ok++;
+      if (--left === 0 || ok >= need) { over = true; done(got.slice()); }
+    }));
+  });
   // per node key and (endpoint, operatorId): each seat's newest row for it (a seat counts once)
   const byNode = new Map();
   let answered = 0;
@@ -178,9 +195,9 @@ export function drawSyncServers(servers, { count = S.SYNC_DEFAULT.count, keep = 
 
 // ---- one record at one server
 
-const probe = async (fetcher, s, name) => {
+const probe = async (fetcher, s, name, ms = SYNC_DOOR_MS) => {
   const id = S.lookupId(s.nodeKey, name);
-  const r = await door(fetcher, s.root, `/sync/record?id=${toHex(id)}`);
+  const r = await door(fetcher, s.root, `/sync/record?id=${toHex(id)}`, { ms });
   // kanban #4614: one server's answer is read inside its own check - a rev that is no u64 decimal, or a threshold / count out of the record
   // format's range, makes that server 'not answered' (neither held nor free), never a throw out of the Promise.all over every server
   if (r.status === 200 && r.body && r.body.exists === true) {
@@ -417,11 +434,12 @@ async function outsideAgrees(fetcher, { holders, evaluated, set, seed, pin }) {
  * spent for 2 of 3 - one more than the threshold, so one holder answering a bad share does not stop a right PIN).
  * -> { seed (32), set, rev, threshold, count, created, opened: Map(node -> { id, out }), holders, missing, needsReshare, locked: [node] }.
  */
-export async function signInPortableWallet({ name, pin, servers, fetcher = fetch, onStep = () => {} } = {}) {
+export async function signInPortableWallet({ name, pin, servers, fetcher = fetch, onStep = () => {}, ms = SYNC_DOOR_MS } = {}) {
   const why = signInNameRefusal(name) || (String(pin ?? '').length ? null : 'type your PIN');
   if (why) throw new Error(why);
   onStep('asking every sync server for this name');
-  const probes = await Promise.all((servers || []).map((s) => probe(fetcher, s, name)));
+  // kanban #4531: `ms` - how long each server's record is waited for (a dead server held every sign-in for the whole 10 s door wait)
+  const probes = await Promise.all((servers || []).map((s) => probe(fetcher, s, name, ms)));
   const holders = probes.filter((p) => p.exists && p.rev >= 2n);
   const locked = holders.filter((p) => p.locked).map((p) => p.server.node);
   if (!holders.length) throw new Error(probes.some((p) => p.exists === null) ? 'no sync server holds this name - some did not answer; try again later' : 'no wallet under this sign-in name');
@@ -532,4 +550,68 @@ export function atVerifiedAddress(servers, verified, { localOk = false } = {}) {
     const root = endpointRoot(at);
     return root ? { ...s, root, host: hostOf(root, localOk) } : s;
   });
+}
+
+// ---- this account's servers, kept on this device
+
+/**
+ * THE ACCOUNT'S SERVERS, KEPT ON THIS DEVICE (kanban #4531, the owner 2026-12-13: "cache this account's sync-server list in the browser
+ * (device-bound) so a repeat sign-in skips discovery"). After a sign-in (or a create) the servers its opened wallet names - the set inside
+ * the blob K opened, not any seat's word - are kept under sha256(device salt || name): the salt is drawn once on this device and never
+ * leaves it, so the name is not kept in clear and another device's copy reads nothing. Read back, each row is checked again (keys, address,
+ * bond), the census given drops a server it no longer names, and fewer than two left, or older than ACCOUNT_SERVERS_KEPT_MS, is nothing.
+ * A sign-in from the kept servers that finds too few falls back to asking the seats. `store`: { get(k), set(k, v), del?(k) }.
+ */
+export const ACCOUNT_SERVERS_PREFIX = 'arena.sync.account.';
+export const DEVICE_SALT_KEY = 'arena.sync.device';
+export const ACCOUNT_SERVERS_KEPT_MS = 7 * 86400000;
+const HEX64_RE = /^[0-9a-f]{64}$/;
+function accountKey(name, store, { make = false, random = randomBytes } = {}) {
+  const n = S.syncName(name);
+  if (!n || !store) return null;
+  let salt = null;
+  try { salt = store.get(DEVICE_SALT_KEY); } catch { salt = null; }
+  if (!(typeof salt === 'string' && HEX64_RE.test(salt))) {
+    if (!make) return null;
+    salt = toHex(random(32));
+    try { if (store.set(DEVICE_SALT_KEY, salt) === false) return null; } catch { return null; }
+  }
+  return ACCOUNT_SERVERS_PREFIX + toHex(sha256(new TextEncoder().encode(`${salt}\n${n}`))).slice(0, 40);
+}
+/** Keep, for `name` on this device, the servers of `servers` whose node is in `set` (node hexes of the opened wallet). -> true when kept. */
+export function keepAccountServers({ name, store, servers, set, nowMs = () => Date.now(), random = randomBytes } = {}) {
+  try {
+    const inSet = new Set((set || []).map((x) => String(x).toLowerCase()));
+    const rows = (servers || []).filter((s) => s && inSet.has(s.node)).slice(0, S.SYNC_MAX_COUNT).map((s) => ({
+      node: s.node, nodeKey: toHex(s.nodeKey), oprfPub: toHex(s.oprfPub), operatorId: String(s.operatorId || ''), bondSats: String(s.bondSats), root: s.root, atMs: Number(s.atMs) || 0 }));
+    if (rows.length < 2) return false;
+    const k = accountKey(name, store, { make: true, random });
+    if (!k) return false;
+    return store.set(k, JSON.stringify({ v: 1, at: nowMs(), servers: rows })) !== false;
+  } catch { return false; }
+}
+/** This device's kept servers for `name`, checked again: [server] (as syncServersFrom answers them), or null. */
+export function keptAccountServers({ name, store, census = null, localOk = false, nowMs = () => Date.now() } = {}) {
+  try {
+    const k = accountKey(name, store);
+    if (!k) return null;
+    const j = JSON.parse(store.get(k) || 'null');
+    if (!j || j.v !== 1 || !Array.isArray(j.servers) || !Number.isFinite(j.at) || nowMs() - j.at > ACCOUNT_SERVERS_KEPT_MS || j.at > nowMs() + 60000) return null;
+    const inCensus = census ? new Set([...census].map((x) => String(x).toLowerCase())) : null;
+    const out = [];
+    for (const r of j.servers.slice(0, S.SYNC_MAX_COUNT)) {
+      if (!r || !HEX64_RE.test(String(r.node)) || String(r.nodeKey) !== String(r.node) || !HEX64_RE.test(String(r.oprfPub))) continue;
+      if (inCensus && !inCensus.has(r.node)) continue;
+      if (!/^\d{1,20}$/.test(String(r.bondSats)) || BigInt(r.bondSats) <= 0n) continue;
+      if (typeof r.root !== 'string' || nodeEndpointRefusal(r.root, { localOk })) continue;
+      const root = endpointRoot(r.root);
+      if (!root || (!localOk && !/^https:\/\//i.test(root))) continue;
+      out.push({ node: r.node, nodeKey: fromHex(r.nodeKey), operatorId: String(r.operatorId || ''), bondSats: BigInt(r.bondSats), root, host: hostOf(root, localOk), oprfPub: fromHex(r.oprfPub), atMs: Number(r.atMs) || 0 });
+    }
+    return out.length >= 2 ? out : null;
+  } catch { return null; }
+}
+/** Forget this device's kept servers for `name`. */
+export function forgetAccountServers({ name, store } = {}) {
+  try { const k = accountKey(name, store); if (k) { if (typeof store.del === 'function') store.del(k); else store.set(k, ''); } } catch { /* nothing kept */ }
 }
