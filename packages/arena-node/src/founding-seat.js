@@ -399,6 +399,17 @@ export function createFoundingSeat({ records, entriesAt, beaconAt, tip, guardian
     // setup API answered - and the founding was kept with no guardian; both seated, both no-shows while their guardians waited in
     // setup). The codes taken so far are read again from the drawn seats on this tick.
     // ... and a draw whose fresh setup waited on an unknown reading of the guardian is read again (kanban #1177)
+    // THE BEACON IS READ AGAIN EVERY TICK (kanban #4655): a draw is seeded at 0 confirmations, and the key above names no block hash.
+    // After a reorg of the beacon block, a seat that drew before it kept the orphaned block's founding while seats drawing after used
+    // the new one - two founding ids, each dropping the other's codes, the founding void. A founding not yet run is drawn again on the
+    // chain's beacon now; a beacon not in the chain at the moment (a shorter branch) leaves the draw as it stands until it is.
+    if (current && current.key === key && current.seed) {
+      const now = await beaconAt(t.height + 1);
+      if (now && toHex(now) !== toHex(current.seed) && current.founding.state().federation !== true) {
+        say({ founding: current.founding.id.slice(0, 16), reorg: `the beacon after ${t.height} changed in this seat's chain: drawn again on the new block` });
+        current = null;
+      }
+    }
     if (!current || current.key !== key || (!current.via && (current.freshWait || await guardianInSetup()))) {
       const seed = await beaconAt(t.height + 1);
       if (!seed) return { ok: false, why: `the beacon after ${t.height} is not in this seat's chain yet (tip ${h})` };
@@ -448,7 +459,7 @@ export function createFoundingSeat({ records, entriesAt, beaconAt, tip, guardian
       // is 4 on testnet4 and regtest, and B's successor drawn at 4 would seat four of B and draw nobody
       const size = Number.isInteger(t.nominal) && t.nominal > 0 ? t.nominal : nominal;
       const openGuarding = openGuardingOf({ entries, held, except });
-      current = { key, trigger: t, via, freshWait, entries, founding: createFounding({ seed, triggerHeight: t.height, entries, nominal: size, bondMinGuardian, guardingOpen: out, seatedFirst, pressureBond, candidateVersion, openGuarding, pegInMinSats,
+      current = { key, trigger: t, via, freshWait, entries, seed, founding: createFounding({ seed, triggerHeight: t.height, entries, nominal: size, bondMinGuardian, guardingOpen: out, seatedFirst, pressureBond, candidateVersion, openGuarding, pegInMinSats,
         foundingWindow: clocks.foundingWindow, ownKey, sign, verify, setup: use, post, say, firstSeason }) };
       say({ founding: current.founding.id.slice(0, 16), trigger: t.kind, height: t.height, why: t.why, nominal: size, seatedFirst: seatedFirst.length,
         leftOut: [...out], takesPart: !!use, via });
