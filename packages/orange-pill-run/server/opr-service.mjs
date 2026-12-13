@@ -60,6 +60,7 @@ export const DEFAULTS = Object.freeze({
   ipUnplayedShare: 10,   // kanban #3598: an address's attempts that keep nothing, per round, at most this many times its kept-run share (100 in a daily round)
   ipUnplayedWindowMs: MIN_MS,
   unplayedNetRows: 2000,
+  unplayedAddrRows: 1000,   // kanban #4841: never-played rows one caller address (ipKey) may hold of its network's unplayedNetRows - the rest stays for the network's other addresses
   openAttemptsPerKey: 1,   // ruling #4438 (2): started, unsubmitted, not timed-out attempts one key holds at once   // kanban #4368/#4378/#4379, ruling #4438 (3): never-played attempt rows kept per round of one network (/24, /48)
     // kanban #3755: ... counted over the attempts it opened in this last span only (a burst never locks the round)
   refusedLogNetBytes: 2e6, refusedLogRoundBytes: 200e6,   // kanban #3355: refused logs kept per round from one network (IPv6 /48, IPv4 /24) and from all
@@ -407,7 +408,27 @@ export function createOpr(o = {}) {
   // timed-out ones are dropped (their data is worth nothing once timed out; a paid round's paid row is never dropped - it is in the pot); none
   // timed out yet, the network's new attempts wait (429) - never a lock for the day
   const UNPLAYED = "submitted_ms IS NULL AND state NOT IN ('scored', 'awaiting', 'rejected')";
-  const netRoom = (r, net, t) => {
+  // ONE ADDRESS NEVER FILLS ITS NETWORK (kanban #4841, audit wf20 e0-pat-opr 1): a stranger sending a fresh key's POST /attempt every 200 ms
+  // (3,000 open rows per 10 minutes) kept its /24 at the bound and took every slot that timed out, so every honest first attempt on the /24 got
+  // 429 for the whole round. One caller address now holds at most cfg.unplayedAddrRows never-played rows of a round (its own oldest timed-out
+  // ones are dropped first, as below); past it only that address waits (429) - the network's other addresses keep their share of the bound
+  const addrRoom = (r, net, ik, t) => {
+    if (!ik) return null;
+    let n = q(`SELECT COUNT(*) AS n FROM attempts WHERE round = ? AND ip_key = ? AND net = ? AND ${UNPLAYED}`).get(r.id, ik, net).n;
+    if (n < cfg.unplayedAddrRows) return null;
+    const gone = q(`SELECT id FROM attempts WHERE round = ? AND ip_key = ? AND net = ? AND ${UNPLAYED} AND (paid_ms IS NULL OR ? = 1)
+      AND (state IN ('expired', 'timeout', 'unpaid') OR (state = 'started' AND deadline_ms <= ?) OR (state = 'pending' AND invoice_expires_ms <= ?))
+      ORDER BY created_ms, rowid LIMIT ?`).all(r.id, ik, net, isFree(r) ? 1 : 0, t, t, n - cfg.unplayedAddrRows + 1);
+    for (const x of gone) q('DELETE FROM attempts WHERE id = ?').run(x.id);
+    n -= gone.length;
+    if (n < cfg.unplayedAddrRows) return null;
+    const next = q(`SELECT MIN(deadline_ms) AS m FROM attempts WHERE round = ? AND ip_key = ? AND net = ? AND state = 'started' AND ${UNPLAYED}`).get(r.id, ik, net).m;
+    return { ok: false, code: 429, retryAfterS: Math.max(1, Math.ceil(((Number(next) || t + MIN_MS) - t) / 1000)),
+      why: 'too many attempts from your address are open right now - try again in a few minutes' };
+  };
+  const netRoom = (r, net, t, ik = null) => {
+    const own = addrRoom(r, net, ik, t);   // kanban #4841
+    if (own) return own;
     const held = () => q(`SELECT COUNT(*) AS n FROM attempts WHERE round = ? AND net = ? AND ${UNPLAYED}`).get(r.id, net).n;
     let n = held();
     if (n < cfg.unplayedNetRows) return null;
@@ -482,7 +503,7 @@ export function createOpr(o = {}) {
     // ONE OPEN ATTEMPT PER KEY (ruling #4438 (2)): a key holding a started, unsubmitted attempt that has not timed out gets no second one
     if (openAttemptOf(r.id, player, t)) return { ok: false, why: OPEN_ATTEMPT };
     const net = netOf(ik, player);
-    const room = netRoom(r, net, t);
+    const room = netRoom(r, net, t, ik);   // kanban #4841: the caller address's share first
     if (room) return room;
     // THE RUN OPENS AT ONCE (kanban #3265, the owner 2026-11-21: play at once with an empty new wallet): the level, a token and the entry invoice
     // together; the invoice lives exactly as long as the run's 10 minutes, so an entry paid after the deadline is impossible
