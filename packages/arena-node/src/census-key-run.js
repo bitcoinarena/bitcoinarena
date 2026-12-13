@@ -44,7 +44,10 @@ export const CENSUS_KEY_REORG_DEPTH = 288;
 /**
  * ONE RUN'S ANCHOR, AND THE ONE WAY IT MOVES (kanban #1188). none -> sending (written, with the height, before the wallet is asked) -> refused (the wallet said why) | sent (its txid).
  * refused -> sending at a later block. A `sending` found after a restart is an answer never heard: the anchor may be out, so the same node asks again only CENSUS_KEY_POST_STEP blocks
- * later, by when the chain shows it (and the run is `sent`, by another) or does not. Any state -> sent when the chain holds the record. Sent never changes.
+ * later, by when the chain shows it (and the run is `sent`, by another) or does not. Any state -> sent when the chain holds the record.
+ * SENT FOLLOWS THE CHAIN (kanban #4604): before, sent never changed, so an anchor a reorg took back (and a double-spend of its input kept off the chain) left every holder
+ * `sent` and nobody posted the record again: the epoch's key was lost. Now a sent run whose key is not on the scanned chain CENSUS_KEY_POST_STEP blocks after it was sent or
+ * last seen goes back to none, and the posting order runs again from that height (`again`).
  */
 export const ANCHOR = Object.freeze({ NONE: 'none', SENDING: 'sending', REFUSED: 'refused', SENT: 'sent' });
 const ANCHOR_MOVES = Object.freeze({ [ANCHOR.NONE]: [ANCHOR.SENDING, ANCHOR.SENT], [ANCHOR.SENDING]: [ANCHOR.REFUSED, ANCHOR.SENT, ANCHOR.SENDING], [ANCHOR.REFUSED]: [ANCHOR.SENDING, ANCHOR.SENT], [ANCHOR.SENT]: [] });
@@ -94,7 +97,26 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     return true;
   }
   /** Sent by another, as the chain shows: from whatever state this node's own try is in. */
-  const anchoredByAnother = (r) => { const from = anchorStateOf(r.state); if (from !== ANCHOR.SENT) anchorMove(r, from, ANCHOR.SENT, { txid: 'by another' }); };
+  const anchoredByAnother = (r, tip) => { const from = anchorStateOf(r.state); if (from !== ANCHOR.SENT) anchorMove(r, from, ANCHOR.SENT, { txid: 'by another', at: tip }); };
+  const lastStood = new Map();          // run id hex -> the last height this node saw its key on the chain (kanban #4604), in memory: after a restart the sent height counts
+  /**
+   * A COMPLETE RUN'S ANCHOR AS THE CHAIN SHOWS IT (kanban #4604): `stands` whether its key is on the chain now. Standing -> sent (by another, if not by this node). Not standing
+   * while sent: once the scan reads the tip and CENSUS_KEY_POST_STEP blocks passed since it was sent or last seen, the anchor is off the chain (a reorg, a conflicted or evicted
+   * transaction), so the run goes back to none and the posting order starts again from this height. The record is still threshold-signed and still due.
+   */
+  function anchorFollowsChain(r, tip, stands) {
+    const id = toHex(r.run.runId), from = anchorStateOf(r.state);
+    if (stands) { lastStood.set(id, tip); if (from !== ANCHOR.SENT) anchoredByAnother(r, tip); return; }
+    if (from !== ANCHOR.SENT) return;
+    const read = scannedTo();
+    if (read === null || read === undefined || read < tip) return;
+    const since = Math.max(Number((r.state.anchor && r.state.anchor.at) ?? r.state.complete) || 0, lastStood.get(id) ?? 0);
+    if (tip < since + CENSUS_KEY_POST_STEP) return;
+    const was = String(r.state.anchored || '').slice(0, 64);
+    setState(r, { anchored: null, again: tip, anchor: { state: ANCHOR.NONE, at: tip, left: was } });
+    lastStood.delete(id);
+    log(`[census-key] epoch ${r.run.epoch}: the anchor ${was} is not on the chain at ${tip}: the record is posted again in rank order`);
+  }
 
   /** The census of an epoch and its shares, from the chain alone, or null while it is not readable. */
   async function censusOf(epoch) {
@@ -420,7 +442,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
 
   async function anchorIfDue(r, tip) {
     const rank = r.order.indexOf(me) + 1;
-    const due = r.state.complete + (rank - 1) * CENSUS_KEY_POST_STEP;
+    const due = (r.state.again ?? r.state.complete) + (rank - 1) * CENSUS_KEY_POST_STEP;   // after an anchor left the chain, from that height (kanban #4604)
     const from = anchorStateOf(r.state), at = r.state.anchor ? r.state.anchor.at : null;
     if (tip < due || from === ANCHOR.SENT || !post) return;
     // ONE TRY PER BLOCK, ON DISK (kanban #1188): a funded carrier whose reveal failed costs its fee, and a try every pass would spend that every 10 s. Before: the height was kept in memory,
@@ -550,7 +572,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     if (r.holder || r.dealer) active.set(toHex(r.run.runId), r);
     else return { phase: 'not in it', key: t.key };
     const generation = generationOf(t.key);
-    if (r.state.complete && !r.state.anchored && generation && generation.epoch === epoch) anchoredByAnother(r);
+    if (r.state.complete) anchorFollowsChain(r, tip, !!(generation && generation.epoch === epoch));
     return { phase: await step(r, tip), key: t.key };
   }
 
@@ -593,7 +615,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
       else if (!r.holder) out.idle = 'this node holds no share of this run';
       else {
         active.set(toHex(r.run.runId), r);
-        if (standing().some((k) => k.epoch === epoch) && r.state.complete && !r.state.anchored) anchoredByAnother(r);
+        if (r.state.complete) anchorFollowsChain(r, tip, standing().some((k) => k.epoch === epoch));
         out.phase = await step(r, tip);
         out.epoch = epoch;
       }
