@@ -31,6 +31,7 @@ import { handoffCheck, handoffPlayUrl, handoffBackOf } from './handoff.js';
 import { confirmOfSearch, confirmRelayIn, confirmRelayOut, returnedOfSearch } from './confirm-relay.js';   // kanban #4501, #4506
 // kanban #4405 (ruling 12713 Q4 (a)): the census checked in the page, by the page's own round check (headers of two chain sources agreeing)
 import { clientCommittee, checkedCensusFor } from './committee.js';
+import { federationStatuses, pickFederation } from './federations.js';   // kanban #4531
 import { pageCurve } from './page-curve.js';
 import { provenKeyAt } from './seat-identity.js';   // kanban #4618
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
@@ -45,6 +46,9 @@ const NEWEST_KEY = 'arena.verify.newest';
 /** kanban #4708: how long a sign-in may take before the page says it did not finish (the 60 s restart wait included). */
 export const SIGNIN_LIMIT_MS = 120000;
 /** kanban #4531: each node's last light verdict, by the bundle it ran ({ node: { bundle, ok, line, at } }), shown at once on a repeat visit. */
+/** kanban #4531: how long the login page reads the federation records for the handover. */
+export const FED_PICK_MS = 5000;
+let checkedCensus = null;   // kanban #4531: the census this visit checked against the chain (entries), for the federation records
 export const LIGHT_KEY = 'arena.verify.light';
 export const LIGHT_KEPT_MS = 24 * 3600 * 1000;
 const ownMemo = new Map();   // kanban #4531: this page's own-directory check, once per file set
@@ -410,7 +414,7 @@ export async function censusFromChain(nodes, { fetcher = fetch, check = clientCo
       if (!localOk && hex(c.networkId) === hex(NETWORK_ID_REGTEST)) continue;   // kanban #4527
       let got; try { got = await check(r.id, c, nodes, { curve: pageCurve, fetcher, least }); } catch (e) { got = { ok: false, why: e.message }; }
       const entries = got && got.ok ? entriesOf(c) : null;
-      if (entries && entries.length) return { ok: true, height: Number(c.censusHeight), keys: new Set(entries.map((e) => hex(e.pubkey))), round: r.id, network: hex(c.networkId) };
+      if (entries && entries.length) return { ok: true, height: Number(c.censusHeight), keys: new Set(entries.map((e) => hex(e.pubkey))), entries, round: r.id, network: hex(c.networkId) };   // kanban #4531: the entries, for the federation records
       if (tried.length >= 4) return { ok: false, why: (got && got.why) || 'no census checked' };
     }
   }
@@ -857,6 +861,7 @@ function startLogin() {
     const checkChain = () => {
       if (chainP) return chainP;
       chainP = censusFromChain([...facts.values()].map((f) => f.endpoint), { localOk }).then((ch) => {
+        if (ch && ch.ok && ch.entries) checkedCensus = ch;   // kanban #4531
         T(`census checked against the chain: ${ch.ok ? 'height ' + ch.height : ch.why}`);
         if (!ch.ok || ch.network !== TESTNET_DEV.network) { if (!keys) { auto = false; progress(null); listNodes(); } return; }
         listNetwork = ch.network; keys = ch.keys; censusKeys = keys; chainDone = true;
@@ -971,6 +976,15 @@ function startLogin() {
   // to the node). A browser keeps a framed page's storage and service worker apart per top site, so the node's own origin is set up only by
   // a page opened as itself. ?redirect=0 keeps the framed lobby; a browser without service workers gets it too.
   const redirectMode = auto && new URLSearchParams(location.search).get('redirect') !== '0' && typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
+  const federationForHandover = async (nodes) => {
+    const ch = checkedCensus; if (!ch || !ch.entries || !nodes.length) return null;
+    try {
+      const all = await Promise.race([federationStatuses({ nodes, census: ch.entries, verify: pageCurve.verify, censusHeight: ch.height }), new Promise((res) => setTimeout(() => res(null), FED_PICK_MS))]);
+      const pick = all ? pickFederation([...all.values()].filter((f) => f && f.invite), { need: 'deposit' }) : null;
+      if (pick && typeof pick.invite === 'string') T(`the wallet's federation for the handover: ${String(pick.federation || '').slice(0, 16)}`);
+      return pick && typeof pick.invite === 'string' ? pick.invite : null;
+    } catch { return null; }
+  };
   const goNodeSite = async () => {
     const c = checked, n = picked, base = c.base;
     crumb('lobby'); say('signin-state', 'Checking the guard of your node…');
@@ -982,7 +996,12 @@ function startLogin() {
     }
     // kanban #4708: this page's own public routes (daily.json testnet.alt: a seat the census names by a tailnet path -> its public host), for the lobby there
     let alt = {}; try { const r = await fetch('daily.json', { cache: 'no-store' }); const d = r.ok ? await r.json() : null; if (d && d.testnet && d.testnet.alt && typeof d.testnet.alt === 'object') alt = d.testnet.alt; } catch { alt = {}; }
-    const handover = { alt, list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
+    // THE WALLET'S FEDERATION, AS THE APP WOULD PICK IT (kanban #4531, measured: the first visit's balance came ~45 s after the move - the app
+    // first drew a paid round's committee to read the federation records): the census this page checked against the chain names the
+    // guardians; their signed records are read from the verified nodes and the OPEN one of lowest load is handed over (an invite only - the
+    // app reads the records again and checks the invite names that federation). At most FED_PICK_MS; none found, none handed
+    const federation = await federationForHandover([...verifiedAt.values()]);
+    const handover = { alt, ...(federation ? { federation } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
     say('signin-state', `Guard checked - going to ${hostName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);

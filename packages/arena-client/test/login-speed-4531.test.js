@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { LIGHT_KEY, LIGHT_KEPT_MS } from '../src/verify-page.js';
+import { LIGHT_KEY, LIGHT_KEPT_MS, FED_PICK_MS } from '../src/verify-page.js';
 
 const VP = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
 
@@ -35,4 +35,13 @@ test('#4531 no node file is downloaded before the move to the node\'s guarded /s
   const g = VP.slice(VP.indexOf('const goFast = async'), VP.indexOf('const fastStart = async'));
   assert.match(g, /if \(redirectMode\) \{ fullCheck = null; say\('bar-files'/);
   assert.ok(g.indexOf('if (redirectMode)') < g.indexOf('fullCheck = checkPick('));
+});
+
+test('#4531 the handover carries the federation the verified records name, read within FED_PICK_MS from the checked census', () => {
+  assert.equal(FED_PICK_MS, 5000);
+  const f = VP.slice(VP.indexOf('const federationForHandover = async'), VP.indexOf('const goNodeSite = async'));
+  assert.match(f, /federationStatuses\(\{ nodes, census: ch\.entries, verify: pageCurve\.verify, censusHeight: ch\.height \}\)/);
+  assert.match(f, /pickFederation\(\[\.\.\.all\.values\(\)\]\.filter\(\(f\) => f && f\.invite\), \{ need: 'deposit' \}\)/);
+  assert.match(VP, /if \(ch && ch\.ok && ch\.entries\) checkedCensus = ch;/);
+  assert.match(VP, /keys: new Set\(entries\.map\(\(e\) => hex\(e\.pubkey\)\)\), entries, round: r\.id/);
 });
