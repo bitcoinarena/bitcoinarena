@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { ownerSecretFromSeed } from '../src/owner.js';
+import { ownerSecretFromSeed, createOwner, signOwnerRequest } from '../src/owner.js';
 import { createOperatorTokens } from '../src/operator-tokens.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { ownerReadAllowed, publicClaimFile, OWNER_READ_PATHS, OWNER_READ_HEADER } from '../src/owner-read.js';
@@ -31,20 +31,20 @@ test('K-20 the owner page signs its reads of those doors', () => {
   assert.ok(!/fetch\(at\('\/owner\/dev'\), \{ cache: 'no-store' \}\)/.test(PAGE), 'no unsigned fetch of /owner/dev');
 });
 
-test('K-20 ownerReadAllowed: the owner\'s signature for that path, once; another path, another key or none: no', () => {
-  const node = 'ab'.repeat(32);
-  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(3));
-  const pub = toHex(schnorr.getPublicKey(secret));
-  const owner = { authorize: (req, action) => {
-    if (req.action !== action || req.pubkey !== pub) return { ok: false };
-    return { ok: schnorr.verify(req.sig, new TextEncoder().encode(JSON.stringify([node, action, req.args, req.atMs])), req.pubkey) };
-  } };
-  const sign = (args) => { const atMs = Date.now(); return { action: 'read', args, atMs, pubkey: pub,
-    sig: toHex(schnorr.sign(new TextEncoder().encode(JSON.stringify([node, 'read', args, atMs])), secret)) }; };
+test('K-20 ownerReadAllowed: the owner\'s signature for that path, once; another path, another key, a replay or none: no', () => {
+  const NODE = 'ab'.repeat(32);
+  const sign = (m, s) => schnorr.sign(m, s), pubkeyOf = (s) => schnorr.getPublicKey(s);
+  const ownerSecret = ownerSecretFromSeed(new Uint8Array(32).fill(3)), other = ownerSecretFromSeed(new Uint8Array(32).fill(4));
+  const kept = { owner: { pubkey: toHex(pubkeyOf(ownerSecret)), claimedAtMs: 1 } };
+  const owner = createOwner({ store: { read: () => kept.owner, write: (o) => { kept.owner = o; }, writeCode: () => {} }, verify: (s, m, k) => schnorr.verify(s, m, k), node: NODE });
+  const read = (path, secret = ownerSecret) => signOwnerRequest({ node: NODE, action: 'read', args: { path }, secret, sign, pubkeyOf });
   const h = (req) => ({ [OWNER_READ_HEADER]: JSON.stringify(req) });
   assert.equal(ownerReadAllowed({ headers: {}, path: '/owner/dev', owner }), false, 'no header');
-  assert.equal(ownerReadAllowed({ headers: h(sign({ path: '/owner/dev' })), path: '/owner/dev', owner }), true);
-  assert.equal(ownerReadAllowed({ headers: h(sign({ path: '/owner/held-payouts' })), path: '/owner/dev', owner }), false, 'signed for another door');
+  const good = read('/owner/dev');
+  assert.equal(ownerReadAllowed({ headers: h(good), path: '/owner/dev', owner }), true);
+  assert.equal(ownerReadAllowed({ headers: h(good), path: '/owner/dev', owner }), false, 'a signature is used once');
+  assert.equal(ownerReadAllowed({ headers: h(read('/owner/held-payouts')), path: '/owner/dev', owner }), false, 'signed for another door');
+  assert.equal(ownerReadAllowed({ headers: h(read('/owner/dev', other)), path: '/owner/dev', owner }), false, 'not the owner');
   assert.equal(ownerReadAllowed({ headers: { [OWNER_READ_HEADER]: 'not json' }, path: '/owner/dev', owner }), false);
 });
 
