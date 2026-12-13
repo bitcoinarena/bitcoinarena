@@ -289,6 +289,7 @@ export class Round {
   static OFFERED_KEEP = 64;
   static OFFERED_PROOF_KEEP = 8;
   static REFUSED_IDS_KEEP = 4096;   // kanban #3013: refused mark ids kept per entry (32 bytes each)
+  static LAG_REFUSED_KEEP = 64;   // kanban #4606: marks refused for lag noted per entry (#noteLagRefused); past it the entry is refused from its first lag tick
   constructor(db, now = () => Date.now(), { plugins = [] } = {}) {
     this.db = db;
     this.now = now;
@@ -1959,7 +1960,7 @@ export class Round {
     if (round.state === OPEN && (rcNow && timesByRoundClock(rcNow.protocolVersion) || head.tick !== null)) {
       const lag = this.#markLag(round, entry, c.roundId, c.entryId, c.tick, this.now());
       if (lag.behind > lag.bound) {
-        if (live) this.#noteLagRefused(id, c.roundId);
+        if (live) this.#noteLagRefused(id, c);
         throw new Error(lag.roundClock
           ? `the mark at tick ${c.tick} is ${lag.behind} ticks behind the round's clock (more than ${MARK_LAG_TICKS} + the start deadline, ${lag.bound}): not receipted here`
           : `the mark at tick ${c.tick} is ${lag.behind} ticks behind this seat's clock for the run (more than ${MARK_LAG_TICKS}): not receipted here`);
@@ -1978,7 +1979,7 @@ export class Round {
     // A MARK REFUSED HERE FOR LAG IS NEVER TAKEN LATER (kanban #4275, audit #4138): after the close the lag check does not run, so the
     // held-back final mark a colluding seat alone receipted - the run's tail played long behind the round clock, with attested prices
     // known - was taken here at the close (#peerFinalMark, #3213) and signed. A mark this seat refused live stays refused
-    if (this.lagRefused(id)) throw new Error('this signer node refused that mark for lag while the round was open: it is not taken after the close');
+    if (this.lagRefused(id, c)) throw new Error('this signer node refused that mark for lag while the round was open: it is not taken after the close');
 
     this.db.prepare(
       'INSERT INTO checkpoints (round_id, entry_id, tick, checkpoint_id, bytes, received_ms) '
@@ -4135,12 +4136,32 @@ export class Round {
     return lag.behind > lag.bound ? `its inputs reached this seat ${lag.behind} ticks behind the clock (more than ${lag.bound})` : false;
   }
 
-  /** kanban #4275: did this seat refuse this mark for lag while its round was open? */
-  lagRefused(checkpointIdBytes) {
-    try { return !!this.db.prepare('SELECT 1 k FROM lag_refused_marks WHERE checkpoint_id = ?').get(Buffer.from(checkpointIdBytes)); } catch { return false; }
+  /**
+   * kanban #4275: did this seat refuse this mark for lag while its round was open? `c` (the decoded mark, optional) answers past the
+   * per-entry bound too (kanban #4606): once LAG_REFUSED_KEEP marks of an entry are noted, any mark of that entry at or past the first tick
+   * refused for lag counts as refused - the ids past the bound were not kept, so this fails closed (only that entry's own late tail).
+   */
+  lagRefused(checkpointIdBytes, c = null) {
+    try {
+      if (this.db.prepare('SELECT 1 k FROM lag_refused_marks WHERE checkpoint_id = ?').get(Buffer.from(checkpointIdBytes))) return true;
+      if (!c || !c.roundId || !c.entryId || !Number.isInteger(c.tick)) return false;
+      const r = this.db.prepare('SELECT COUNT(*) n, MIN(tick) t FROM lag_refused_marks WHERE round_id = ? AND entry_id = ?')
+        .get(Buffer.from(c.roundId), Buffer.from(c.entryId));
+      return !!r && r.n >= Round.LAG_REFUSED_KEEP && r.t !== null && c.tick >= r.t;
+    } catch { return false; }
   }
-  #noteLagRefused(checkpointIdBytes, roundIdBytes) {
-    try { this.db.prepare('INSERT OR IGNORE INTO lag_refused_marks (checkpoint_id, round_id, refused_ms) VALUES (?, ?, ?)').run(Buffer.from(checkpointIdBytes), Buffer.from(roundIdBytes), Number(this.now())); } catch { /* a note, never a refusal of its own */ }
+  // NOT WITHOUT BOUND (kanban #4606, audit #4535 c0-longrun-play-1): the player holds its session key and picks the stateHash freely, so a
+  // run behind the clock signed any number of distinct marks at ticks it holds inputs for, and each was one more row here, kept for good
+  // (measured: 400 marks, 400 rows). The first LAG_REFUSED_KEEP of an entry are noted by id as before; past that nothing more is written,
+  // and lagRefused(id, c) refuses the entry's marks from its first lag-refused tick on instead.
+  #noteLagRefused(checkpointIdBytes, c) {
+    try {
+      const n = this.db.prepare('SELECT COUNT(*) n FROM lag_refused_marks WHERE round_id = ? AND entry_id = ?')
+        .get(Buffer.from(c.roundId), Buffer.from(c.entryId)).n;
+      if (n >= Round.LAG_REFUSED_KEEP) return;
+      this.db.prepare('INSERT OR IGNORE INTO lag_refused_marks (checkpoint_id, round_id, refused_ms, entry_id, tick) VALUES (?, ?, ?, ?, ?)')
+        .run(Buffer.from(checkpointIdBytes), Buffer.from(c.roundId), Number(this.now()), Buffer.from(c.entryId), c.tick);
+    } catch { /* a note, never a refusal of its own */ }
   }
   holdsMark(checkpointIdBytes) {
     return !!this.db.prepare('SELECT 1 k FROM checkpoints WHERE checkpoint_id = ?').get(checkpointIdBytes);

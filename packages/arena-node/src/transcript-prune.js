@@ -32,7 +32,8 @@ export function transcriptKeptUntil(contract, closedMs = 0) {
 export function pruneTranscripts({ db, nowMs = Date.now(), keptUntil = (row) => transcriptKeptUntil(decodeRoundContract(new Uint8Array(row.contract)), row.closed_ms) }) {
   const ids = db.prepare('SELECT round_id FROM ticks GROUP BY round_id UNION SELECT round_id FROM batches GROUP BY round_id UNION SELECT round_id FROM checkpoints GROUP BY round_id').all();
   const roundOf = db.prepare('SELECT contract, closed_ms FROM rounds WHERE round_id = ?');
-  const del = ['ticks', 'batches', 'checkpoints'].map((t) => db.prepare(`DELETE FROM ${t} WHERE round_id = ?`));
+  // kanban #4606: the lag notes of a round (lag_refused_marks) go with its transcript - the marks they guard are gone with it
+  const del = ['ticks', 'batches', 'checkpoints', 'lag_refused_marks'].map((t) => db.prepare(`DELETE FROM ${t} WHERE round_id = ?`));
   const pruned = []; let kept = 0, rows = 0;
   for (const { round_id: rid } of ids) {
     const row = roundOf.get(rid);

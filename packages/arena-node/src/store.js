@@ -168,7 +168,8 @@ export function openStore(path = ':memory:') {
     -- nothing in this package imports the core - so what it serves has to be
     -- what it was given, byte for byte.
     -- kanban #4275: the marks this seat refused for lag (behind the round clock) while the round was open - never taken after the close
-    CREATE TABLE IF NOT EXISTS lag_refused_marks (checkpoint_id BLOB PRIMARY KEY, round_id BLOB NOT NULL, refused_ms INTEGER NOT NULL);
+    -- kanban #4606: and whose entry and at which tick, so the note is bounded per entry (Round.LAG_REFUSED_KEEP); see the migration below
+    CREATE TABLE IF NOT EXISTS lag_refused_marks (checkpoint_id BLOB PRIMARY KEY, round_id BLOB NOT NULL, refused_ms INTEGER NOT NULL, entry_id BLOB, tick INTEGER);
     -- kanban #4570: when this seat first held a run's inputs through a tick (the first arrival of the batch that brought it) - the round-clock
     -- lag rule judges a held final mark taken after the close by it, whatever door the mark itself came through
     CREATE TABLE IF NOT EXISTS input_arrivals (round_id BLOB NOT NULL, entry_id BLOB NOT NULL, last_tick INTEGER NOT NULL, received_ms INTEGER NOT NULL, PRIMARY KEY (round_id, entry_id, last_tick));
@@ -1699,6 +1700,13 @@ export function openStore(path = ':memory:') {
       PRIMARY KEY (round_id, entry_id, signer_pubkey, bytes)
     );
   `);
+  // THE LAG NOTE NAMES ITS ENTRY AND TICK (kanban #4606, audit #4535 c0-longrun-play-1): a store from before has lag_refused_marks keyed by
+  // checkpoint id alone; the per-entry bound needs the entry. Old rows keep NULLs (they still answer lagRefused by id).
+  if (!db.prepare('PRAGMA table_info(lag_refused_marks)').all().some((c) => c.name === 'entry_id')) {
+    db.exec('ALTER TABLE lag_refused_marks ADD COLUMN entry_id BLOB');
+    db.exec('ALTER TABLE lag_refused_marks ADD COLUMN tick INTEGER');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS lag_refused_marks_entry ON lag_refused_marks (round_id, entry_id)');
   // A RELAYED COPY NAMES ITS ROUND AND ENTRY (kanban #1725, #1795, refute of #1532): the relay door bounds what one entry and one round
   // may park there, and keeps a reserve for transcripts a held result names and for slash proofs, so it needs them without reading
   // every blob. `named` is 1 when a held result or posting of that entry names the transcript's hash. A row from before gets them
