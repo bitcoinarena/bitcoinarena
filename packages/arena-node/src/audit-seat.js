@@ -147,12 +147,20 @@ export function createAuditDesk({ db, now = () => Date.now(), contextFor, vrf, v
   // again) and the signature checks, on each seat of the round, every round it relays. Now the answer is read up to a byte bound, the round's
   // context is built once per sweep, and of each relay's rows only one per eligible node of this round that this seat does not hold yet is
   // checked (a relay holds one per node and round, as this seat does) - the rest are left unread.
+  // NOT ON ONE RELAY'S WORD (kanban #4879): a relay's arrivedMs is its own unsigned claim, so one hostile relay (a seat of the round) listed an
+  // AUDIT its auditor signed after the close, atMs and arrivedMs backdated, and every seat took it as held in time - the auditor paid a share
+  // for signing after the results were settled. Now the relays' lists are read first and an AUDIT is taken only when a majority of the
+  // round's distinct relays list that very AUDIT (its id) as held directly by the close; its time is the k-th earliest of their arrivals (k that
+  // majority), so at least one relay that is not the attacker's vouches for it. A round with one relay trusts that relay, as before.
   async function fromRelays(roundId, relays, { fetcher = fetch, timeoutMs = 8000, maxBytes = RELAY_AUDITS_MAX_BYTES } = {}) {
     let taken = 0, asked = 0, context = null;
     const roundHex = toHex(roundId);
-    for (const relay of relays || []) {
+    const distinct = [...new Set((relays || []).map((r) => String(r).replace(/\/+$/, '')))];
+    const need = Math.floor(distinct.length / 2) + 1;
+    const seen = new Map();   // audit id hex -> { node, bodies: [bytes + signature], arrivals: [ms], one per relay }
+    for (const relay of distinct) {
       let j = null;
-      try { const r = await fetcher(`${String(relay).replace(/\/+$/, '')}/audits?round=${roundHex}&full=1`, { signal: AbortSignal.timeout(timeoutMs) }); if (r.ok) j = await jsonCapped(r, maxBytes); } catch { j = null; }
+      try { const r = await fetcher(`${relay}/audits?round=${roundHex}&full=1`, { signal: AbortSignal.timeout(timeoutMs) }); if (r.ok) j = await jsonCapped(r, maxBytes); } catch { j = null; }
       if (!j || !Array.isArray(j.audits)) continue;
       asked += 1;
       if (!context) context = { roundHex, ctx: await contextFor(roundId) };
@@ -162,14 +170,26 @@ export function createAuditDesk({ db, now = () => Date.now(), contextFor, vrf, v
       for (const x of j.audits) {
         if (tried.size >= ctx.eligible.size) break;
         if (!x || x.forwarded || typeof x.audit !== 'string' || x.audit.length > 2 * RELAY_AUDIT_MAX_BYTES || !/^[0-9a-f]+$/.test(x.audit) || !Number.isFinite(Number(x.arrivedMs))) continue;
+        if (BigInt(Math.trunc(Number(x.arrivedMs))) > BigInt(ctx.closeMs)) continue;   // held after the close by its own word: no vouch
         const body = fromHex(x.audit);
         if (body.length <= 64) continue;
         let a; try { a = decodeAudit(body.subarray(0, body.length - 64)); } catch { continue; }
         const key = toHex(a.nodePubkey);
         if (toHex(a.roundId) !== roundHex || !ctx.eligible.has(key) || tried.has(key) || have.has(key)) continue;
-        tried.add(key);
-        const got = await take(body, { forwarded: true, relayedAtMs: Number(x.arrivedMs), context });
-        if (got.ok && got.kept) { taken += 1; have.add(key); }
+        tried.add(key);   // one row per node and relay: a relay vouches once for a node
+        const id = toHex(auditId(a)), g = seen.get(id) || { node: key, bodies: [], arrivals: [] };
+        g.arrivals.push(Number(x.arrivedMs));
+        if (!g.bodies.some((b) => toHex(b) === x.audit)) g.bodies.push(body);
+        seen.set(id, g);
+      }
+    }
+    const done = new Set(held(roundId));
+    for (const g of seen.values()) {
+      if (g.arrivals.length < need || done.has(g.node)) continue;
+      const at = g.arrivals.sort((p, q) => p - q)[need - 1];
+      for (const body of g.bodies) {   // the same AUDIT, its signature as each relay held it: the first that stands is taken
+        const got = await take(body, { forwarded: true, relayedAtMs: at, context });
+        if (got.ok) { if (got.kept) { taken += 1; done.add(g.node); } break; }
       }
     }
     return { asked, taken };

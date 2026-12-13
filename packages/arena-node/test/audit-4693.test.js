@@ -53,9 +53,11 @@ test('#4693 the junk rows of one node do not keep that node\'s good AUDIT on ano
       audit: toHex(encodeAudit({ roundId, resultsHash, nodePubkey: other, atMs: BigInt(atMs), vrfProof })) + '00'.repeat(64) })))
     .concat(Array.from({ length: 5000 }, () => ({ node: toHex(node), atMs, arrivedMs: atMs, forwarded: false,
       audit: toHex(encodeAudit({ roundId: new Uint8Array(32).fill(7), resultsHash, nodePubkey: node, atMs: BigInt(atMs), vrfProof })) + '00'.repeat(64) })));
-  const answers = { 'https://hostile.example': junk, 'https://honest.example': [{ node: toHex(node), atMs, arrivedMs: atMs, forwarded: false, audit: good }] };
+  // two honest relays hold the good AUDIT: since kanban #4879 an AUDIT counts from the relays when a majority of them hold it in time
+  const held1 = [{ node: toHex(node), atMs, arrivedMs: atMs, forwarded: false, audit: good }];
+  const answers = { 'https://hostile.example': junk, 'https://honest.example': held1, 'https://honest2.example': held1 };
   const fetcher = async (url) => ({ ok: true, json: async () => ({ audits: answers[url.slice(0, url.indexOf('/audits'))] }) });
-  const got = await desk.fromRelays(roundId, ['https://hostile.example', 'https://honest.example'], { fetcher });
+  const got = await desk.fromRelays(roundId, ['https://hostile.example', 'https://honest.example', 'https://honest2.example'], { fetcher });
   console.log('  MEASURED:', JSON.stringify({ got, contexts, verifies, held: desk.held(roundId).length }));
   assert.ok(contexts <= 2, `${contexts} context builds`);
   assert.ok(verifies <= 4, `${verifies} signature checks`);
