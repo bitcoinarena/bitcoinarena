@@ -15,6 +15,9 @@ export const FAUCET_PER_IP_PER_DAY = 30;   // kanban #1397 (the owner 2026-11-09
 export const DAY_MS = 86400000;
 export const FAUCET_ADDRESS_SHARE = 4, FAUCET_NET48_SHARE = 2;   // kanban #2539: one address (ipKey) takes at most a quarter of the day's sats, one IPv6 /48 (or IPv4 /24, #2815) half
 export const FAUCET_NEW_NET_RESERVE_SHARE = 5;   // kanban #4266: the day's last fifth (6M of 30M) only for a network with nothing today
+// kanban #4884 (audit wf20 e0-longrun-faucet-1): an ask below this is paid this much - 330-sat asks from fresh /64s booked ~45,000 rows a day per /48
+// (each an on-chain send); at least FAUCET_MIN_SATS a row, the day cap books at most FAUCET_DAY_CAP_SATS / FAUCET_MIN_SATS (3,000) rows a day
+export const FAUCET_MIN_SATS = 10000;
 
 /** A testnet4 address the faucet pays: bech32 / bech32m with the tb1 prefix, nothing else. */
 export const faucetAddressOk = (a) => /^tb1[02-9ac-hj-np-z]{8,87}$/.test(String(a || ''));
@@ -25,12 +28,13 @@ export const faucetAddressOk = (a) => /^tb1[02-9ac-hj-np-z]{8,87}$/.test(String(
  */
 export function faucetDecide(ask, book, { nowMs = Date.now(), maxSats = FAUCET_MAX_SATS, dayCapSats = FAUCET_DAY_CAP_SATS, perIpPerDay = FAUCET_PER_IP_PER_DAY, balanceSats = Infinity } = {}) {
   const address = String((ask && ask.address) || '').trim();
-  const sats = Number(ask && ask.sats);
+  let sats = Number(ask && ask.sats);
   if (!faucetAddressOk(address)) return { ok: false, why: 'that is not a testnet4 address (it starts with tb1)' };
   if (!Number.isInteger(sats) || sats <= 0) return { ok: false, why: 'the amount must be a whole number of sat' };
   if (sats > maxSats) return { ok: false, why: `the faucet sends at most ${maxSats.toLocaleString('en')} sat at once` };
+  if (sats < FAUCET_MIN_SATS) sats = Math.min(FAUCET_MIN_SATS, maxSats);   // kanban #4884: a dust ask is paid the least row worth booking
   const paid = (book && book.paid) || [];
-  if (paid.some((p) => p.address === address)) return { ok: false, why: 'this address got coins from the faucet already' };
+  if (paid.some((p) => p.address === address) || paidAddressSet(book).has(address)) return { ok: false, why: 'this address got coins from the faucet already' };
   const day = Math.floor(nowMs / DAY_MS);
   const today = paid.filter((p) => Math.floor(p.atMs / DAY_MS) === day);
   // ONE CALLER CANNOT TAKE THE DAY (kanban #2539): the address was counted by its raw string, so each address of one IPv6 /64 was a new caller, and
@@ -202,6 +206,36 @@ export function foldedHashSet(book) {
   if (!s) { s = new Set(); for (const e of list) { if (typeof e === 'string') s.add(e); else if (e && Array.isArray(e.hashes)) for (const h of e.hashes) s.add(h); } foldedCache.set(list, s); }
   return s;
 }
+// THE NODE FAUCET'S BOOK FOLDS TOO (kanban #4884, audit wf20 e0-longrun-faucet-1, gap in #4163): book.paid kept every row of every day, and every
+// POST /faucet read it whole and faucetDecide scanned it twice. Settled node-faucet rows (not pending) of a UTC day at least two days back leave
+// `paid` as the players' rows do: their addresses stay in book.paidAddresses (pay-once), one aggregate per day in book.paidDays ({ day, rows, sats }),
+// and the rows go to the archive marked { list: 'paid' }. Today's and yesterday's rows stay (the caps read them; the sweep reads pending ones)
+const paidAddrCache = new WeakMap();
+export function paidAddressSet(book) {
+  const list = book && Array.isArray(book.paidAddresses) ? book.paidAddresses : null;
+  if (!list) return new Set();
+  let s = paidAddrCache.get(list);
+  if (!s || s.size !== list.length) { s = new Set(list); paidAddrCache.set(list, s); }
+  return s;
+}
+function foldPaid(book, today, out) {
+  const rows = (book && Array.isArray(book.paid)) ? book.paid : [];
+  const keep = [], days = new Map((Array.isArray(book && book.paidDays) ? book.paidDays : []).map((x) => [x.day, { ...x }]));
+  const addrs = new Set(Array.isArray(book && book.paidAddresses) ? book.paidAddresses : []);
+  let n = 0;
+  for (const p of rows) {
+    const d = p && Number.isFinite(Number(p.atMs)) ? Math.floor(Number(p.atMs) / DAY_MS) : today;
+    if (!p || p.pending || typeof p.address !== 'string' || d > today - 2) { keep.push(p); continue; }
+    const key = new Date(d * DAY_MS).toISOString().slice(0, 10);
+    if (!out.has(key)) out.set(key, []);
+    out.get(key).push({ list: 'paid', ...p });
+    const a = days.get(key) || { day: key, rows: 0, sats: 0 };
+    a.rows += 1; a.sats += Number(p.sats) || 0; days.set(key, a);
+    addrs.add(p.address); n++;
+  }
+  if (!n) return null;
+  return { paid: keep, paidDays: [...days.values()].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)), paidAddresses: [...addrs] };
+}
 export function foldPlayerBook(book, nowMs = Date.now()) {
   const today = Math.floor(nowMs / DAY_MS);
   const players = (book && Array.isArray(book.players)) ? book.players : [];
@@ -213,7 +247,11 @@ export function foldPlayerBook(book, nowMs = Date.now()) {
     if (!out.has(key)) out.set(key, []);
     out.get(key).push(p);
   }
-  if (!out.size) return { book, archive: out };
+  // kanban #4884: the node faucet's rows fold on their own (their archive rows join the players' days after the players' aggregates are made)
+  const paidOut = new Map(), paidFold = foldPaid(book, today, paidOut);
+  const withPaid = (archive) => { for (const [day, rows] of paidOut) { if (!archive.has(day)) archive.set(day, []); archive.get(day).push(...rows); } return archive; };
+  if (paidFold) book = { ...book, ...paidFold };
+  if (!out.size) return { book, archive: withPaid(out) };
   const days = new Map((Array.isArray(book.playerDays) ? book.playerDays : []).map((x) => [`${x.day}|${x.kind}`, { ...x }]));
   const welcomed = new Set(Array.isArray(book.welcomed) ? book.welcomed : []);
   // THE PAID HASHES STAY KNOWN (kanban #4494, state audit sm1-faucet-1208-1): a folded row's payment hash left every list grant() reads, so an old
@@ -239,7 +277,7 @@ export function foldPlayerBook(book, nowMs = Date.now()) {
     a.grants += 1; a.sats += Number(p.sats) || 0; days.set(k, a);
     if (p.kind === 'welcome' && typeof p.account === 'string') welcomed.add(p.account);
   }
-  return { book: { ...book, players: keep, playerDays: [...days.values()].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)), welcomed: [...welcomed], foldedHashes: [...byDay].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([day, hs]) => ({ day, hashes: [...hs] })) }, archive: out };
+  return { book: { ...book, players: keep, playerDays: [...days.values()].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)), welcomed: [...welcomed], foldedHashes: [...byDay].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([day, hs]) => ({ day, hashes: [...hs] })) }, archive: withPaid(out) };
 }
 
 // THE TEST OPPONENT'S TOP-UP (kanban #947, the owner 2026-11-01: "der bot muss aufgefüllt werden wenn die balance leer ist"): a stake waits in a lock until its round settles, so its wallets run dry

@@ -205,11 +205,13 @@ let playerTotalsKept = null;
 const PAID_KEEP_MS = 5000;
 let paidKept = null;
 const FAUCET_ASKING = new Set();   // kanban #4643: callers (ipKey) with a POST /faucet in the queue
+// kanban #4884: answers { paid, paidAddresses } - the fold moves past days' paid addresses into paidAddresses, which pay-once reads beside `paid`
 const paidCached = () => {
-  if (paidKept && Date.now() - paidKept.atMs < PAID_KEEP_MS) return paidKept.paid;
-  const paid = BOOK_DB ? (() => { try { return BOOK_DB.readList('paid'); } catch (e) { throw new Error(`the book cannot be read just now (${(e && e.code) || 'error'}): try again`); } })() : (readBook().paid || []);
-  paidKept = { atMs: Date.now(), paid };
-  return paid;
+  if (paidKept && Date.now() - paidKept.atMs < PAID_KEEP_MS) return paidKept.book;
+  const book = BOOK_DB ? (() => { try { return { paid: BOOK_DB.readList('paid'), paidAddresses: BOOK_DB.readList('paidAddresses') }; } catch (e) { throw new Error(`the book cannot be read just now (${(e && e.code) || 'error'}): try again`); } })()
+    : (() => { const b = readBook(); return { paid: b.paid || [], paidAddresses: Array.isArray(b.paidAddresses) ? b.paidAddresses : [] }; })();
+  paidKept = { atMs: Date.now(), book };
+  return book;
 };
 const saveBook = (b) => { paidKept = null; if (BOOK_DB) { BOOK_DB.save(b); return; } writeFileSync(`${env.FAUCET_BOOK}.new`, JSON.stringify(b, null, 1)); renameSync(`${env.FAUCET_BOOK}.new`, env.FAUCET_BOOK); };
 const balanceSats = async () => Math.round(Number((await rpc('getbalances')).mine.trusted) * 1e8);
@@ -1520,7 +1522,7 @@ createServer((req, res) => {
   if (req.method === 'GET') {
     return (async () => {
       const day = Math.floor(Date.now() / DAY_MS);
-      const given = paidCached().filter((p) => Math.floor(p.atMs / DAY_MS) === day).reduce((a, p) => a + p.sats, 0);
+      const given = paidCached().paid.filter((p) => Math.floor(p.atMs / DAY_MS) === day).reduce((a, p) => a + p.sats, 0);
       return { ok: true, balanceSats: await balanceCached(), maxSats: FAUCET_MAX_SATS, leftTodaySats: Math.max(0, FAUCET_DAY_CAP_SATS - given) };
     })().then((b) => send(200, b), (e) => send(500, { ok: false, why: e.message }));
   }
@@ -1538,7 +1540,7 @@ createServer((req, res) => {
     const first = faucetDecide({ address: ask.address, sats: ask.sats, ip: ipOf(req) }, { paid: [] }, { balanceSats: Number.MAX_SAFE_INTEGER });
     if (!first.ok) return send(200, first);
     let pre;
-    try { pre = faucetDecide({ address: ask.address, sats: ask.sats, ip: ipOf(req) }, { paid: paidCached() }, { balanceSats: Number.MAX_SAFE_INTEGER }); } catch { return send(503, { ok: false, why: 'try again' }); }
+    try { pre = faucetDecide({ address: ask.address, sats: ask.sats, ip: ipOf(req) }, paidCached(), { balanceSats: Number.MAX_SAFE_INTEGER }); } catch { return send(503, { ok: false, why: 'try again' }); }
     if (!pre.ok) return send(200, pre);
     const callerKey = ipOf(req) ? (ipKey(ipOf(req)) || String(ipOf(req))) : null;
     if (callerKey && FAUCET_ASKING.has(callerKey)) return send(200, { ok: false, why: 'your earlier ask is still being paid: wait for its answer' });
