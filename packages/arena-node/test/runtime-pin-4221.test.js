@@ -12,7 +12,7 @@ after(() => runtimeVersionsForTest(null));
 test('#4221 the release runtime is the build script\'s NODE_VER; on it core answers are signed', () => {
   const built = /^NODE_VER=(\S+)/m.exec(readFileSync(new URL('../../../tools/release/build-release.sh', import.meta.url), 'utf8'))[1];
   assert.equal(PINNED_NODE, built);
-  runtimeVersionsForTest({ node: '24.22.3', v8: '13.6.233.17-node.63' });
+  runtimeVersionsForTest({ node: '24.22.3', v8: '13.6.233.17-node.63', icu: '78.3', unicode: '17.0' }); // kanban #4539: the release's ICU too
   assert.equal(coreAnswersRefused(), null);
   assert.equal(runtimeSaid().coreAnswers, 'signed');
 });

@@ -25,8 +25,8 @@ test('prepub D-02: the release workflow tests on the release Node', () => {
 
 test('prepub D-02: seats on 24.24.0 and on 24.22.3 (same V8) sign core answers; another V8 or Node does not', () => {
   assert.equal(PINNED_NODE, '24.24.0');
-  runtimeVersionsForTest({ node: '24.24.0', v8: '13.6.233.17-node.65' }); assert.equal(coreAnswersRefused(), null);
-  runtimeVersionsForTest({ node: '24.22.3', v8: '13.6.233.17-node.63' }); assert.equal(coreAnswersRefused(), null);
+  runtimeVersionsForTest({ node: '24.24.0', v8: '13.6.233.17-node.65', icu: '78.3', unicode: '17.0' }); assert.equal(coreAnswersRefused(), null);
+  runtimeVersionsForTest({ node: '24.22.3', v8: '13.6.233.17-node.63', icu: '78.3', unicode: '17.0' }); assert.equal(coreAnswersRefused(), null);
   runtimeVersionsForTest({ node: '24.24.0', v8: '14.1.1' }); assert.ok(coreAnswersRefused());
   runtimeVersionsForTest({ node: '24.23.0', v8: '13.6.233.17-node.64' }); assert.ok(coreAnswersRefused());
 });
