@@ -64,7 +64,11 @@ test('#4531 the intro is six short icon rows with a Learn more fold; the list st
   assert.equal((rows.match(/<li><svg class="ic"/g) || []).length, 6);
   for (const w of ['Home base', 'Your wallet', 'Your sats', 'Backup', 'Each round', 'Checked software']) assert.ok(rows.includes(`<b>${w}</b>`), w);
   assert.ok(!/What happens here/.test(html));
-  assert.match(html, /<summary>Learn more<\/summary>[\s\S]*?<p id="limit" class="mute small"><\/p>/, 'the limit sentence is in the fold');
+  assert.match(html, /<summary>Learn more<\/summary>\s*<ul class="how-rows small-rows">/, 'the fold is short icon lines');
+  const fold = html.slice(html.indexOf('<summary>Learn more</summary>'), html.indexOf('</details>', html.indexOf('<summary>Learn more</summary>')));
+  assert.equal((fold.match(/<li><svg class="ic"/g) || []).length, 5);
+  assert.match(fold, /<p id="where" class="hidden"><\/p>/, 'no separate "This page:" line');
+  assert.match(fold, /With your password, any 2 of them give it back/);
   assert.match(html, /<p id="nodes-state" class="mute hidden"><\/p>/);
   assert.match(js, /if \(id === 'nodes-state' && \$\('nodes-info'\)\) \$\('nodes-info'\)\.title = t;/);
   assert.match(js, /if \(!l\.ok && \/not reachable\|another release\/\.test\(l\.line\)\) \{ r\.sw\.textContent = '\\u21bb'; r\.sw\.title = 'Updating';/);

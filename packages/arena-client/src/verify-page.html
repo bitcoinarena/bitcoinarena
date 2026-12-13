@@ -169,6 +169,7 @@ li.node .sw.upd{color:var(--mute)}
 li.node .chip{order:1;font-size:11px;color:var(--mute);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:0 7px}
 li.node .chip.hidden{display:none}
 ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
+.small-rows li{font-size:13px;color:var(--mute)}
 </style>
 </head>
 <body>
@@ -296,10 +297,14 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
       <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.2l-3.5-3.5L4 14.2l5 5 11-11-1.5-1.5z"/></svg><span><b>Checked software</b> &mdash; every file comes from a signed Bitcoin Arena release.</span></li>
     </ul>
     <details><summary>Learn more</summary>
-      <p class="mute small">Your username and password unlock a key in this browser; the wallet backup is encrypted with it and split so that two of the nodes that keep its pieces are needed, and they limit wrong password guesses. Your sats are Fedimint e-cash of a federation: a threshold of its guardians must sign to move them. Each round is run by a group of nodes drawn for it; one of them, ranked for that round, hosts the game.</p>
-      <p id="trust" class="mute small"></p>
-      <p id="where" class="mute small"></p>
-      <p id="limit" class="mute small"></p>
+      <ul class="how-rows small-rows">
+        <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1a5 5 0 0 1 5 5v3h1a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h1V6a5 5 0 0 1 5-5zm0 2a3 3 0 0 0-3 3v3h6V6a3 3 0 0 0-3-3z"/></svg><span>Your password never leaves this browser. It unlocks a key here; your backup is locked with that key and split over several nodes. With your password, any 2 of them give it back &mdash; none of them can read it, and they limit wrong guesses.</span></li>
+        <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l10 5v2H2V7zm-8 9h3v8H4zm6 0h4v8h-4zm7 0h3v8h-3zM2 21h20v2H2z"/></svg><span>Your sats are e-cash held by a group of guardians. Moving them needs most of the guardians to agree.</span></li>
+        <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm3 3.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm8 8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm-4-4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg><span>For each round a group of nodes is drawn; one of them hosts the game.</span></li>
+        <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1l9 4v6c0 5.5-3.8 10.7-9 12-5.2-1.3-9-6.5-9-12V5z"/></svg><span>This page comes from arena-verify.github.io. Want to trust no one? Save a copy and compare its fingerprint (SHA-256) with the one in the signed release.</span></li>
+        <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5c5 0 9 4.5 10 7-1 2.5-5 7-10 7S3 14.5 2 12c1-2.5 5-7 10-7zm0 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg><span>Nodes check each other, but a node could still show only you a fake page &mdash; that is why this page checks every file itself.</span></li>
+      </ul>
+      <p id="trust" class="hidden"></p><p id="where" class="hidden"></p><p id="limit" class="hidden"></p>
     </details>
 </div>
 </main>
