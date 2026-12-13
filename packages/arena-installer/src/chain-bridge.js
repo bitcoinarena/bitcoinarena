@@ -4,7 +4,8 @@
 // reads its chain through bitcoind's JSON-RPC (arena-node/src/chain-rpc.js) and needs whole blocks - a census is read from the bonds
 // and adverts in them - which an Electrum server does not serve. This bridge answers the seat's calls on 127.0.0.1:
 //
-//   headers  from the Electrum server: each linked to its parent and its proof of work checked against its own bits
+//   headers  from the Electrum server: each linked to its parent and its proof of work checked against its own bits, which may name
+//            no target easier than testnet4's limit (kanban #4731)
 //   blocks   from Esplora (mempool.space's testnet4 API): kept only when the 80 bytes hash to the header's block, the
 //            transactions hash to its merkle root and their witnesses to the coinbase's witness commitment (BIP141) - Esplora
 //            cannot hand over a byte the header does not commit to (measured: a flipped witness byte passed the merkle root alone)
@@ -29,11 +30,13 @@ export const BLOCK_CACHE_BYTES = 200 * 1048576;
 const sha256d = (b) => createHash('sha256').update(createHash('sha256').update(b).digest()).digest();
 const display = (b) => Buffer.from(b).reverse().toString('hex');
 
+const targetOf = (bits) => { const exp = bits >>> 24, mant = BigInt(bits & 0x007fffff); return exp <= 3 ? mant >> BigInt(8 * (3 - exp)) : mant << BigInt(8 * (exp - 3)); };
+// TESTNET4'S PROOF-OF-WORK LIMIT (kanban #4731): bits 0x1d00ffff, the easiest target a testnet4 block may name (the 20-minute rule's too)
+export const TESTNET4_POW_LIMIT = targetOf(0x1d00ffff);
+
 /** The proof of work of an 80-byte header: its hash, as a number, at or below the target its bits name. */
 export function powOk(header) {
-  const bits = header.readUInt32LE(72);
-  const exp = bits >>> 24, mant = BigInt(bits & 0x007fffff);
-  const target = exp <= 3 ? mant >> BigInt(8 * (3 - exp)) : mant << BigInt(8 * (exp - 3));
+  const target = targetOf(header.readUInt32LE(72));
   return BigInt('0x' + display(sha256d(header))) <= target;
 }
 
@@ -131,6 +134,13 @@ export function createBridge({ electrum, fallbacks = [], home, esplora = ESPLORA
     const hash = display(sha256d(header));
     if (height === 0 && hash !== TESTNET4_GENESIS) throw new Error('the Electrum server is not on testnet4');
     if (height > 0 && !powOk(header)) throw new Error(`header ${height} fails its own proof of work`);
+    // NO WORK WRITTEN DOWN, NO HEIGHT MADE UP (kanban #4731): one Electrum server served a tip header with bits 0x207fffff (about one hash
+    // mines it) at any height it named, and the seat's tip, best hash and the real headers it held followed. A header naming a target
+    // easier than testnet4's limit is refused, and so is one whose parent the bridge holds at another height than the one below it
+    const bits = header.readUInt32LE(72), mant = bits & 0x00ffffff;
+    if (height > 0 && (!mant || mant & 0x00800000 || targetOf(bits) > TESTNET4_POW_LIMIT)) throw new Error(`header ${height} names a target easier than testnet4 allows`);
+    const prevHeight = heightOf.get(display(header.subarray(4, 36)));
+    if (height > 0 && prevHeight !== undefined && prevHeight !== height - 1) throw new Error(`header ${height} links to block ${prevHeight}: the Electrum server named a height its chain does not reach`);
     const parent = headers.get(height - 1);
     if (parent && display(header.subarray(4, 36)) !== parent.hash) { for (const h of [...headers.keys()]) if (h >= height - 1) { heightOf.delete(headers.get(h).hash); headers.delete(h); } }
     headers.set(height, { hash, header }); heightOf.set(hash, height);
@@ -143,7 +153,12 @@ export function createBridge({ electrum, fallbacks = [], home, esplora = ESPLORA
     putHeader(height, Buffer.from(hex, 'hex'));
     return headers.get(height);
   };
-  const tipNow = async () => { const t = await ask('blockchain.headers.subscribe', []); tip = t.height; putHeader(t.height, Buffer.from(t.hex, 'hex')); return t.height; };
+  // the tip moves only once its header is taken (kanban #4731: a refused header left its height behind as the tip)
+  const tipNow = async () => {
+    const t = await ask('blockchain.headers.subscribe', []);
+    if (!t || !Number.isInteger(t.height) || t.height < 0 || typeof t.hex !== 'string' || t.hex.length !== 160) throw new Error('the Electrum server sent no tip header');
+    putHeader(t.height, Buffer.from(t.hex, 'hex')); tip = t.height; return t.height;
+  };
   // each block API in turn until one answers 200 (a string is one API, as before)
   const esploras = Array.isArray(esplora) ? esplora : [esplora];
   const fromEsplora = async (route, ms) => {
