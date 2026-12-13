@@ -488,8 +488,13 @@ export async function resharePortableWallet({ name, pin, newPin = null, signedIn
   const byNode = new Map((servers || []).map((s) => [s.node, s]));
   const probes = await Promise.all((servers || []).map((s) => probe(fetcher, s, name)));
   const mine = new Set(set);
-  const top = [...probes.filter((p) => p.exists).map((p) => p.rev), ...(holders || []).map((p) => p.rev), BigInt(signedIn.rev)].reduce((a, b) => (a > b ? a : b), 1n);
+  // kanban #4635 (audit wf20 d0-page-client 3): the new rev is set only by the rev the sign-in OPENED and by what the wallet's own set (the
+  // servers named in that opened blob, the only ones it writes over) holds - not by any server that answers exists with a rev: one seat
+  // naming rev 2^64 - 1 for every id made top + 1 wrap to 0 in the record's u64 and every holder refused the re-share (no PIN change).
+  // A rev that would not fit a u64 fails closed with a reason instead of wrapping.
+  const top = [...probes.filter((p) => p.exists && mine.has(p.server.node)).map((p) => p.rev), BigInt(signedIn.rev)].reduce((a, b) => (a > b ? a : b), 1n);
   const rev = top + 1n;
+  if (rev >= (1n << 64n) - 1n) throw new Error(`a server of this wallet's set names rev ${top}: no higher rev fits - re-share refused`);
   const keep = set.filter((n) => byNode.has(n) && (opened.has(n) || probes.some((p) => p.server.node === n && p.exists && p.rev === BigInt(signedIn.rev))))
     .map((n) => byNode.get(n)).slice(0, count);
   const free = probes.filter((p) => p.exists === false && !mine.has(p.server.node)).map((p) => p.server);
