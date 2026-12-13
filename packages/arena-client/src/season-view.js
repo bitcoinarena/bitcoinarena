@@ -172,6 +172,11 @@ export async function fetchSeasonSnapshot({ url, game, days, title = null, viewe
  */
 /** How long the season race waits past its first answer for the seats it asked, to confirm each row's key (kanban #3308). */
 export const SEASON_CONFIRM_MS = 1500;
+// THREE SEATS, AS THE SEASON ITSELF (kanban #4639, audit wf20 c0-collusion-nostr-1): a row's key was confirmed once TWO seats named it, while
+// the season counts a round only when 3 seats agree - two colluding fast seats answered at once with their own key under the leader's name,
+// the honest seats (22-50 s for a cold network season) were past the 1.5 s window, and every zap to the leader paid the colluders. A key now
+// needs the season's agreement of three seats; a row with fewer is keyUnconfirmed (no zap)
+export const SEASON_CONFIRM_SEATS = 3;
 /** The first view, each row's key the one most answering seats give under its name (kanban #3308); unconfirmed rows marked. */
 // ONE SEAT, ONE CONFIRMATION (kanban #3589, audit client-a7-2-2): the views were counted per answering URL, so two paths of one box
 // (https://liar.example/a and /b) were the "second seat" #3308 waits for, and confirmed the box's own key under the leader's name. `seatOf(view)`
@@ -201,7 +206,7 @@ export function confirmRows(views, seatOf = (v) => v.seat) {
     for (const said of bySeat.values()) if (said.size === 1) { const p = [...said][0]; count.set(p, (count.get(p) || 0) + 1); }
     const ranked = [...count].sort((a, b) => b[1] - a[1]);
     const top = ranked[0];
-    if (top && top[1] >= 2 && (ranked.length === 1 || top[1] > ranked[1][1])) return top[0] === r.player ? r : { ...r, player: top[0] };
+    if (top && top[1] >= SEASON_CONFIRM_SEATS && (ranked.length === 1 || top[1] > ranked[1][1])) return top[0] === r.player ? r : { ...r, player: top[0] };
     return { ...r, keyUnconfirmed: true };
   });
   return { ...first, rows };
@@ -225,7 +230,7 @@ export async function fetchSeason({ nodes, game, days, title = null, viewer = []
   };
   // A ROW'S KEY IS NOT ONE SEAT'S WORD (kanban #3308, audit client-a5-2-1): the first seat to answer decided which key a zap to a named leader paid -
   // a fast seat put its own key under "Satoshi" and every zap's e-cash went to it. The race now waits up to SEASON_CONFIRM_MS past the first
-  // answer for the others it asked; a row's key is the one most of the answering seats give under its name (two at least), and a row whose key
+  // answer for the others it asked; a row's key is the one most of the answering seats give under its name (three at least, #4639), and a row whose key
   // no second seat confirms is marked keyUnconfirmed (the page takes no zap to it)
   // (kanban #3589) which seat each URL is, found beside the race: the URLs of one host are one seat unless each proves a seat key
   // ONLY A PROVEN SEAT CONFIRMS (kanban #4785, audit wf20 c2-page-nostr-1): the proofs were asked only where a host had several URLs, and a URL
@@ -247,12 +252,23 @@ export async function fetchSeason({ nodes, game, days, title = null, viewer = []
   };
   const confirmed = async (views) => confirmRows(views, await seatOfUrl());
   seatOfUrl().catch(() => {});   // started with the race, so it is ready when the first answers are
+  // (kanban #4639) LISTENING ON UNTIL CONFIRMED: SEASON_CONFIRM_MS past the first answer the race ends only when every row's key is confirmed;
+  // with a row still unconfirmed it keeps counting each later answer of the seats it asked, and ends when all rows are confirmed, when every
+  // seat asked has answered or failed, or `answerMs` past the race's start (bounded) - then with the unconfirmed rows marked (no zap)
   const raced = (batch) => new Promise((resolve, reject) => {
-    const views = []; let left = batch.length, timer = null, over = false;
-    const finish = () => { if (over) return; over = true; if (timer) clearTimeout(timer); if (!views.length) reject(new Error('none')); else confirmed(views).then(resolve, reject); };
-    for (const seat of batch) ask(seat).then((v) => { if (over) return; views.push(v); if (!timer) timer = setTimeout(finish, SEASON_CONFIRM_MS); },
+    const views = []; let left = batch.length, timer = null, over = false, waiting = false, checking = Promise.resolve();
+    const deadline = setTimeout(() => finish(), answerMs + SEASON_CONFIRM_MS);
+    const finish = () => { if (over) return; over = true; clearTimeout(deadline); if (timer) clearTimeout(timer); if (!views.length) reject(new Error('none')); else confirmed(views.slice()).then(resolve, reject); };
+    const check = () => { checking = checking.then(async () => {
+      if (over) return;
+      const out = await confirmed(views.slice());
+      if (over) return;
+      if (!out || !Array.isArray(out.rows) || out.rows.every((r) => !r.keyUnconfirmed)) { over = true; clearTimeout(deadline); resolve(out); return; }
+      waiting = true;
+    }).catch(() => { waiting = true; }); return checking; };
+    for (const seat of batch) ask(seat).then((v) => { if (over) return; views.push(v); if (!timer) timer = setTimeout(check, SEASON_CONFIRM_MS); else if (waiting) check(); },
       (e) => { tried.push({ seat, why: e && e.message ? e.message : String(e) }); })
-      .finally(() => { if (--left === 0) finish(); });
+      .finally(() => { if (--left === 0) checking.then(finish); });
   });
   // A FEW AT ONCE (kanban #941): the first that answers, so one slow seat costs nothing; the rest one by one as before
   const front = seats.slice(0, race > 1 ? race : 0);
