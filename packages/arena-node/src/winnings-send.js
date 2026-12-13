@@ -575,14 +575,14 @@ export class WinningsSend {
       // seat with an invoice of another node key (a multi-node provider, or an operator on purpose) failed the payee check here, and only an
       // address that did not answer at all was named - the proposer never planned it HELD, and the walk-away's settlement never formed. Any
       // reason a donation row's invoice does not stand here now names the recipient, so it is planned HELD (hole 1 (a)); winners' rows as before.
-      if (!stands.ok && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (its invoice does not stand here: ${stands.why})${this.wordTail(roundIdBytes, w.entryId, w.address)}`);
+      if (!stands.ok && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (its invoice does not stand here: ${stands.why})${await this.answeredTail(roundIdBytes, w, p, { gw, g, seated, pr })}`);
       if (!stands.ok) return refuse(`the send plan does not stand here: ${stands.why}`);
       // AND THE ADDRESS'S OWN PROOF OF THE PLAN'S INVOICE (kanban #3828, from DONATION_PROOF_VERSION): fetched here, before this seat keeps or signs it - a
       // plan that fails it is never kept, so it replaces nothing; named as a recipient this seat cannot use, so the proposer plans the share HELD
       const proven = w.donation && this.provesDonations(roundIdBytes);
       if (proven) {
         const held = await this.proofHolds({ endpoint: pr.endpoint, verify: p.verify, invoice: p.invoice, paymentHash: p.paymentHash });
-        if (!held.ok) return refuse(`the donation recipient does not answer here: ${w.address} (no LUD-21 proof that it issued the plan's invoice: ${held.why})${this.wordTail(roundIdBytes, w.entryId, w.address)}`);
+        if (!held.ok) return refuse(`the donation recipient does not answer here: ${w.address} (no LUD-21 proof that it issued the plan's invoice: ${held.why})${await this.answeredTail(roundIdBytes, w, p, { gw, g, seated, pr })}`);
       }
       rows.push({ entryId: w.entryId, roundId: roundIdBytes, attempt: 0, address: w.address, invoice: p.invoice,
         paymentHash: p.paymentHash, invoiceMsat: stands.invoiceMsat, payoutMsat: w.payout.msat, owedMsat: w.payout.owedMsat,
@@ -611,6 +611,32 @@ export class WinningsSend {
     const pr = gw ? await this.invoiceFor(w.address, sendableInvoiceMsat(w.payout.msat, gw.sendFeeDefault), { proof: this.provesDonations(roundIdBytes) }) : refuse('no gateway');
     if (pr.ok) return ` [${ANSWERS_TAG} ${JSON.stringify({ entry: toHex(w.entryId).toLowerCase(), invoice: pr.invoice, ...(pr.verify ? { verify: pr.verify } : {}) })}]`;
     return this.wordTail(roundIdBytes, w.entryId, w.address);
+  }
+
+  /**
+   * What a version-40 seat says when the recipient ANSWERED it and only the proposer's row failed here (kanban #4807, way around #4311): an
+   * UNREACHABLE word was signed for every such refusal, so one seat sent a broken row (the recipient's real invoice with a wrong expiration or a
+   * bad verify URL, or a garbage invoice), harvested the honest seats' words from their refusals and held a reachable recipient's share on them.
+   * The word is signed only when the recipient is of no use here: this seat's own proven invoice, planned with its own gateway and expiration,
+   * does not stand either - or the plan's invoice is proven the recipient's and stands in all but its payee (an LNURL that answers each seat
+   * with another node key, kanban #4118). Else the refusal carries this seat's own invoice for the asker to plan, as reachTail does.
+   */
+  async answeredTail(roundIdBytes, w, p, { gw, g, seated, pr }) {
+    if (!this.heldNeedsWords(roundIdBytes)) return '';
+    const word = () => this.wordTail(roundIdBytes, w.entryId, w.address);
+    const proof = this.provesDonations(roundIdBytes);
+    const feeMax = this.feeMaxFor(roundIdBytes);
+    const own = await this.invoiceFor(w.address, sendableInvoiceMsat(w.payout.msat, gw.sendFeeDefault), { proof });
+    if (!own.ok) return word();
+    const at = { gatewayUrl: gw.url, gatewayPk: gw.modulePublicKey, expiration: String(proposedExpiration(g.height, gw)) };
+    const standsWith = (plan, payee) => sendPlanStands({ plan, payoutMsat: w.payout.msat, gateways: g.gateways, height: g.height, metadata: own.metadata,
+      network: this.network, payee, payeeOf, seated, payoutId: w.entryId, feeMax });
+    if (!standsWith({ invoice: own.invoice, paymentHash: own.paymentHash, ...at }, own.payee).ok) return word();
+    let theirs = null;
+    try { theirs = String(payeeOf(String(p.invoice))).toLowerCase(); } catch { theirs = null; }
+    if (theirs && theirs !== String(own.payee).toLowerCase() && standsWith({ ...p, ...at }, theirs).ok
+      && (!proof || (await this.proofHolds({ endpoint: pr.endpoint, verify: p.verify, invoice: p.invoice, paymentHash: p.paymentHash })).ok)) return word();
+    return ` [${ANSWERS_TAG} ${JSON.stringify({ entry: toHex(w.entryId).toLowerCase(), invoice: own.invoice, ...(own.verify ? { verify: own.verify } : {}) })}]`;
   }
 
   /**
