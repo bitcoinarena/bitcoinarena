@@ -8241,12 +8241,25 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (theirs.length >= TEST_ASKS_PER_CALLER) return { status: 429, body: { ok: false, why: `at most ${TEST_ASKS_PER_CALLER} tests an hour are run for one asker: ask again later` } };
     if (testAsks.length >= TEST_ASKS_PER_HOUR || mine.length >= 3) return { status: 429, body: { ok: false, why: 'this node ran its share of tests for others this hour: ask again later' } };
     testAsks.push(now); mine.push(now); testAsksBy.set(n, mine); theirs.push(now); testAsksOf.set(who, theirs);
-    if (testAsksBy.size > 2000) testAsksBy.clear();
+    // kanban #4543: a full map drops its stale rows only (it was cleared whole, and every node's 3 an hour with it)
+    if (testAsksBy.size > 2000) for (const [k, v] of testAsksBy) if (!v.some((t) => now - t < 3600000)) testAsksBy.delete(k);
     if (testAsksOf.size > 2000) for (const [k, v] of testAsksOf) if (!v.some((t) => now - t < 3600000)) testAsksOf.delete(k);
-    const r = await runHostingTest({ base: at, subject: n, prober: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret), verify: verifyBip340,
+    // kanban #4543 (audit wf20-d0-outsider-hosting-1): A PLACE IS KEPT ONLY BY AN ASK WHOSE ADDRESS PROVED THE KEY. Anybody can announce fresh
+    // keys (held by key, #2066) at an address that proves nothing and ask from a few addresses: 6 such asks, all failing at step 1, took
+    // every place of the hour and every honest node's Test now got 429 everywhere. The place is held while the test runs (so the bound on
+    // runs at once stands) and given back when it failed at step 1; the caller's own place stays taken (TEST_ASKS_PER_CALLER bounds them).
+    const giveBack = () => {
+      const i = testAsks.lastIndexOf(now); if (i >= 0) testAsks.splice(i, 1);
+      const m = testAsksBy.get(n); if (m) { const j = m.lastIndexOf(now); if (j >= 0) m.splice(j, 1); if (!m.length) testAsksBy.delete(n); }
+    };
+    let r;
+    try {
+      r = await runHostingTest({ base: at, subject: n, prober: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret), verify: verifyBip340,
       // kanban #4640: a run for whoever asks signs its probe ask as "Test now", so it never spends a drawn prober's daily asks at the node
       game, allowHttp: String(chain || '').endsWith('regtest'), kind: HOSTING_ASK_NOW,
       ...(Number(process.env.ARENA_HOSTING_PROBE_BYTES) > 0 && String(chain || '').endsWith('regtest') ? { n: Number(process.env.ARENA_HOSTING_PROBE_BYTES) } : {}) });
+    } catch (e) { giveBack(); throw e; }
+    if (!r || (r.passed === false && r.step === 1)) giveBack();
     return { status: 200, body: { ok: true, prober: toHex(round.pubkey), ...r, ...(r.mbps ? { mbps: Math.round(r.mbps * 10) / 10 } : {}), ...(r.ttfbMs ? { ttfbMs: Math.round(r.ttfbMs) } : {}), ...(r.bodyMs ? { bodyMs: Math.round(r.bodyMs) } : {}) } };
   };
   /** "Test now": three census peers test this node at its public address. { ok, atMs, results: [{ peer, passed, step, why, mbps }] } */
