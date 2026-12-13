@@ -1391,6 +1391,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // A CENSUS OBJECTED (§5A.4): rounds whose census block this seat found, on its own chain, to be another block than an
   // explorer outside the network names - after a client's objection, checked here; such a round takes no new entry and lists it
   const censusObjections = new Map();          // round hex -> { explorer, why, atMs }
+  // THE EXPLORER ASKS A CENSUS OBJECTION COSTS, BOUNDED (kanban #4824): every stranger POST /census-objection made this seat read its
+  // operator's explorer again - N posts, N outbound reads from the seat's address, until the explorer rate-limited the seat and an honest
+  // objection got "not upheld: the explorer answered 429". Now one (round, explorer, census block) is asked at most CENSUS_ASKS_PER_KEY
+  // times a minute (a repeat beyond that is answered from the last verdict), concurrent posts share the one ask in flight, and the seat
+  // asks its explorers at most CENSUS_ASKS_PER_MINUTE times a minute in all (beyond that: 503, ask again later - nothing is upheld unchecked).
+  const censusAsks = new Map();                // `${round hex} ${explorer} ${block hex}` -> { times: [ms], last: verdict|null, inflight: Promise|null }
+  const censusAskTimes = [];                   // ms of every explorer ask in the last minute, all keys
+  const CENSUS_ASK_WINDOW_MS = 60000, CENSUS_ASKS_PER_KEY = 3, CENSUS_ASKS_PER_MINUTE = 60, CENSUS_ASK_KEYS = 1024;
   // THE BOND_MIN A 2026.0.3 ROUND MAY NAME (§27A.2-3): at least the floor in force at its census height - the bond-weighted
   // median of the declared bond_min, a rise counted only once it has held notice_period (bondMinInForce). The median is read at the census
   // height and at six points across the notice before it (a dip between two of them is not seen, so this errs strict), each kept per
@@ -15760,7 +15768,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let view; try { view = await chainFor({ contract: c, roundIdBytes: rid }); } catch (e) { return text(res, 503, `this seat cannot read its chain: ${e.message}`); }
         const h = Number(c.censusHeight), at = view && view.blocks ? view.blocks[h - view.firstHeight] : null;
         if (!at) return text(res, 409, `this seat's chain view does not reach the census height ${h}`);
-        const said = await explorerAgrees({ base: explorer, points: [{ height: h, hash: blockHashOf(at.header) }] });
+        // AN UPHELD OBJECTION STANDS (kanban #4824): it is answered as upheld without asking the explorer again
+        { const ob = censusObjections.get(rh);
+          if (ob) { res.writeHead(200, { 'content-type': 'application/json', ...CORS }); return res.end(JSON.stringify({ upheld: true, round: rh, why: ob.why })); } }
+        // ASKS BOUNDED PER (round, explorer, block), SHARED IN FLIGHT, AND SEAT-WIDE (kanban #4824)
+        const ours = blockHashOf(at.header), now = Date.now();
+        const key = `${rh} ${explorer.replace(/(?<!\/)\/+$/, '')} ${toHex(ours)}`;
+        let slot = censusAsks.get(key);
+        if (!slot) {
+          if (censusAsks.size >= CENSUS_ASK_KEYS) { for (const [k, v] of censusAsks) { if (!v.inflight) { censusAsks.delete(k); break; } } }
+          if (censusAsks.size >= CENSUS_ASK_KEYS) return text(res, 503, 'this seat is checking too many census objections at once: ask again later');
+          slot = { times: [], last: null, inflight: null }; censusAsks.set(key, slot);
+        }
+        while (slot.times.length && now - slot.times[0] >= CENSUS_ASK_WINDOW_MS) slot.times.shift();
+        while (censusAskTimes.length && now - censusAskTimes[0] >= CENSUS_ASK_WINDOW_MS) censusAskTimes.shift();
+        let said;
+        if (slot.inflight) said = await slot.inflight;
+        else if (slot.last && slot.times.length >= CENSUS_ASKS_PER_KEY) said = slot.last;
+        else if (censusAskTimes.length >= CENSUS_ASKS_PER_MINUTE) return text(res, 503, 'this seat has asked its explorers as often as it may this minute: ask again later');
+        else {
+          slot.times.push(now); censusAskTimes.push(now);
+          slot.inflight = explorerAgrees({ base: explorer, points: [{ height: h, hash: ours }] })
+            .catch((e) => ({ ok: false, unreachable: true, checked: 0, why: `the explorer could not be asked: ${e.message}` }));
+          try { said = await slot.inflight; } finally { slot.inflight = null; }
+          slot.last = said;
+        }
         if (said.unreachable) return text(res, 409, `not upheld: ${said.why}`);
         if (!said.mismatch) return text(res, 409, `not upheld: ${said.why} as this seat's chain`);
         if (censusObjections.size >= 512 && !censusObjections.has(rh)) censusObjections.delete(censusObjections.keys().next().value);
