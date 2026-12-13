@@ -71,6 +71,9 @@ const IMPORT = `import{e as ${RESERVED}e,x as ${RESERVED}x,c as ${RESERVED}c}fro
 export const CORE_CALL_ALLOCS = 1000000;
 export const CORE_CALL_STRING_BYTES = 32 * 1024 * 1024;
 export const ALLOCS_SAID = `the core allocated more than ${CORE_CALL_ALLOCS} objects, arrays, functions and strings in one tick`;
+// kanban #4812: an element a built-in makes (Array(n), fill, from, concat ...) is charged as 1/CORE_ELEMENTS_PER_ALLOC of one allocation
+// (an element is 8 bytes, a small object several times that): 1 M allocations hold at most 4 M elements a tick, ~32 MB, far below the heap.
+export const CORE_ELEMENTS_PER_ALLOC = 4;
 export const STRING_SAID = `the core grew its strings by more than ${CORE_CALL_STRING_BYTES} bytes in one tick`;
 // RULED #4483 (comment 13735): THE RUN START has its own bound - a start builds the run once from its inputs (Orange Pill Run's level from the
 // day's candles: 1.25-1.5 M allocations measured), it is not a step. And THE STATE A CORE KEEPS - the state object it hands back and every value
@@ -493,9 +496,12 @@ export const depthLockdown = (v40) => `(() => {
     const START_ALLOCS = ${CORE_START_ALLOCS}, START_BYTES = ${CORE_START_STRING_BYTES};
     const startAllocsSaid = ${JSON.stringify(`the core allocated more than ${CORE_START_ALLOCS} objects, arrays, functions and strings in its run's start`)};
     const startBytesSaid = ${JSON.stringify(`the core grew its strings by more than ${CORE_START_STRING_BYTES} bytes in its run's start`)};
-    let allocs = 0, bytes = 0, limA = ALLOCS, limB = BYTES, saidA = allocsSaid, saidB = bytesSaid;
+    let allocs = 0, bytes = 0, elems = 0, limA = ALLOCS, limB = BYTES, saidA = allocsSaid, saidB = bytesSaid;
     const A = (k) => { if (sticky !== null) throw new RE(sticky); allocs += k; if (allocs > limA) { sticky = saidA; throw new RE(sticky); } };
     const grow = (k) => { if (k > 0) { bytes += 2 * k; if (bytes > limB) { sticky = saidB; throw new RE(sticky); } } };
+    // kanban #4812: the elements a built-in makes, ELEMENTS_PER_ALLOC to one allocation of the count (below 40: nothing is counted)
+    const ELEMS = ${CORE_ELEMENTS_PER_ALLOC}, floor = Math.floor;
+    const E = (k) => { if (!v40 || !(k > 0)) return; if (sticky !== null) throw new RE(sticky); elems += k; if (elems >= ELEMS) { const u = floor(elems / ELEMS); elems -= u * ELEMS; A(u); } };
     const W = (k, v) => { A(k); return v; };
     // a function or class that takes its name from its place: the name the wrapping took from it is given back (its own static 'name' is kept)
     const defProp = Object.defineProperty, isError = typeof Error.isError === 'function' ? Error.isError : (v) => apply(isProto, Error.prototype, [v]), ownName = (f) => ownDesc(f, 'name');
@@ -542,7 +548,7 @@ export const depthLockdown = (v40) => `(() => {
     };
     // RULED #4481 (comment 13722) 1: the count is per TICK - each step of a replay or a warm run (and the start), each decide (one call). The
     // driver calls tick() as each begins; a crossed bound stays sticky. Below 40 nothing reads the counters.
-    const tick = () => { allocs = 0; bytes = 0; top = 0; pLen = -1; limA = ALLOCS; limB = BYTES; saidA = allocsSaid; saidB = bytesSaid; };
+    const tick = () => { allocs = 0; bytes = 0; elems = 0; top = 0; pLen = -1; limA = ALLOCS; limB = BYTES; saidA = allocsSaid; saidB = bytesSaid; };
     const startBegins = () => { tick(); limA = START_ALLOCS; limB = START_BYTES; saidA = startAllocsSaid; saidB = startBytesSaid; };
     // RULED #4483 Q2: THE STATE WALK. Roots: the state object, the core's module namespace (the driver's) and every top-level binding of each
     // module (M, written in by instrumentCore). Sizes by fixed rules: typed arrays, ArrayBuffers and DataViews by byteLength; strings 2 bytes a
@@ -588,6 +594,89 @@ export const depthLockdown = (v40) => `(() => {
       } }.bind;
       defProp(bind, 'length', { value: 1, writable: false, enumerable: false, configurable: true });
       defProp(fnProto, 'bind', { value: bind, writable: true, enumerable: false, configurable: true });
+    }
+    // WHAT THE BUILT-INS ALLOCATE IS COUNTED TOO (kanban #4812, audit a20 wf20-d2-game-hosting-1, a way around #4453): the count saw only the
+    // core's own syntax, so Array(65536).fill(x) - a call, not \`new\`, and a fill - made 512 KiB for no count at all, a v40 decide reached the
+    // heap limit within one tick and V8's GC timing again decided on which seats it answered (#4215). In a version-40 core every element a
+    // built-in makes is now charged on the same per-tick count (E: ELEMENTS_PER_ALLOC elements to one allocation), before it is made where the
+    // size is known from the arguments, and string growth on the string count (grow) - so the bound, not the heap, refuses such a tick, alike
+    // on every seat. Charged: the Array constructor (called or with \`new\`, also as Array.prototype.constructor and so as every species
+    // result: map, slice, splice), Array.from / fromAsync (each element) / of, fill (its range, done here), concat (its arrays' lengths),
+    // filter (its result), flatMap (each array its callback gives), toSorted / toReversed / with / toSpliced (the copy), flat (core-nest.js,
+    // each element), and String.prototype.repeat / padStart / padEnd (the growth) and join (separators and string elements). Each argument the
+    // charge reads is converted once here and handed on converted, so a valueOf cannot answer the charge one size and the built-in another.
+    if (v40) {
+      const Arr0 = Array, AP = Arr0.prototype, SP = String.prototype, trunc = Math.trunc, MAXL = 9007199254740991, Obj = Object, TE = TypeError, PX = Proxy;
+      const toLen = (v) => { const k = +v; return k > 0 ? (k === Infinity ? MAXL : trunc(k) < MAXL ? trunc(k) : MAXL) : 0; };
+      const toInt = (v) => { const k = +v; return k !== k ? 0 : (k === Infinity || k === -Infinity ? k : trunc(k)); };
+      const rel = (v, len) => { const k = toInt(v); return k < 0 ? (len + k > 0 ? len + k : 0) : (k < len ? k : len); };
+      // the length of an array read without running a getter of the core's (an array's length is its own data property); anything else: -1
+      const arrLen = (o) => { if (!isArr(o)) return -1; const d = ownDesc(o, 'length'); return d && typeof d.value === 'number' ? d.value : -1; };
+      const put = (o, k, f) => { const d = ownDesc(o, k); defProp(f, 'length', { value: d.value.length, writable: false, enumerable: false, configurable: true });
+        defProp(o, k, { value: f, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable }); };
+      const elemsOf = (args) => (args.length === 1 && typeof args[0] === 'number' ? (args[0] >= 0 && args[0] === trunc(args[0]) ? args[0] : 0) : args.length);
+      const ArrP = new PX(Arr0, { __proto__: null,
+        apply: (t, self, args) => { E(elemsOf(args)); return apply(Arr0, self, args); },
+        construct: (t, args, nt) => { E(elemsOf(args)); return construct(Arr0, args, nt === ArrP ? Arr0 : nt); } });
+      defProp(globalThis, 'Array', { value: ArrP, writable: true, enumerable: false, configurable: true });
+      defProp(AP, 'constructor', { value: ArrP, writable: true, enumerable: false, configurable: true });
+      const from0 = Arr0.from, of0 = Arr0.of, fromAsync0 = Arr0.fromAsync;
+      const each = (mapFn, thisArg) => function (v, i) { E(1); return mapFn === undefined ? v : apply(mapFn, thisArg, [v, i]); };
+      put(Arr0, 'from', { from(items, mapFn = undefined, thisArg = undefined) {
+        if (mapFn !== undefined && typeof mapFn !== 'function') return apply(from0, this, [items, mapFn, thisArg]);
+        return apply(from0, this, [items, each(mapFn, thisArg)]); } }.from);
+      if (typeof fromAsync0 === 'function') put(Arr0, 'fromAsync', { fromAsync(items, mapFn = undefined, thisArg = undefined) {
+        if (mapFn !== undefined && typeof mapFn !== 'function') return apply(fromAsync0, this, [items, mapFn, thisArg]);
+        return apply(fromAsync0, this, [items, each(mapFn, thisArg)]); } }.fromAsync);
+      put(Arr0, 'of', { of(...items) { E(items.length); return apply(of0, this, items); } }.of);
+      // fill, as ECMA-262 23.1.3.7 gives it, its range charged before the first element is written (strict: a refused write throws)
+      put(AP, 'fill', { fill(value, start = undefined, end = undefined) {
+        if (this === null || this === undefined) throw new TE('Array.prototype.fill called on null or undefined');
+        const O = Obj(this), len = toLen(O.length);
+        let k = rel(start, len);
+        const fin = end === undefined ? len : rel(end, len);
+        if (fin > k) E(fin - k);
+        for (; k < fin; k++) O[k] = value;
+        return O;
+      } }.fill);
+      const concat0 = AP.concat, filter0 = AP.filter, flatMap0 = AP.flatMap, join0 = AP.join;
+      put(AP, 'concat', { concat(...items) {
+        let n = arrLen(this); n = n < 0 ? 1 : n;
+        for (let i = 0; i < items.length; i++) { const l = arrLen(items[i]); n += l < 0 ? 1 : l; }
+        E(n);
+        return apply(concat0, this, items);
+      } }.concat);
+      put(AP, 'filter', { filter(...a) { const r = apply(filter0, this, a); const l = arrLen(r); E(l < 0 ? 1 : l); return r; } }.filter);
+      put(AP, 'flatMap', { flatMap(cb, thisArg = undefined) {
+        if (typeof cb !== 'function') return apply(flatMap0, this, [cb, thisArg]);
+        return apply(flatMap0, this, [function (v, i, o) { const r = apply(cb, thisArg, [v, i, o]); const l = arrLen(r); E(l < 0 ? 1 : l); return r; }]);
+      } }.flatMap);
+      const copying = (k, extra) => { const f0 = AP[k]; if (typeof f0 !== 'function') return;
+        put(AP, k, { [k](...a) { const l = arrLen(this); E((l < 0 ? (this === null || this === undefined ? 0 : toLen(Obj(this).length)) : l) + extra(a)); return apply(f0, this, a); } }[k]); };
+      copying('toSorted', () => 0); copying('toReversed', () => 0); copying('with', () => 0); copying('toSpliced', (a) => (a.length > 2 ? a.length - 2 : 0));
+      // the strings: what the result has past the string it is made from, on the string count
+      const strOf = (v, what) => { if (v === null || v === undefined) throw new TE('String.prototype.' + what + ' called on null or undefined'); return typeof v === 'string' ? v : \`\${v}\`; };
+      const repeat0 = SP.repeat, padStart0 = SP.padStart, padEnd0 = SP.padEnd;
+      put(SP, 'repeat', { repeat(count) {
+        const S = strOf(this, 'repeat'), n = toInt(count);
+        if (n >= 0 && n !== Infinity) grow(S.length * n - S.length);
+        return apply(repeat0, S, [n]);
+      } }.repeat);
+      const pad = (k, f0) => put(SP, k, { [k](maxLength, fillString = undefined) {
+        const S = strOf(this, k), L = toLen(maxLength), F = fillString === undefined ? ' ' : \`\${fillString}\`;
+        if (L > S.length && F !== '') grow(L - S.length);
+        return apply(f0, S, [L, F]);
+      } }[k]);
+      pad('padStart', padStart0); pad('padEnd', padEnd0);
+      put(AP, 'join', { join(sep) {
+        const l = arrLen(this);
+        if (l < 0) return apply(join0, this, [sep]);
+        const S = sep === undefined ? ',' : \`\${sep}\`;
+        let n = l > 1 ? S.length * (l - 1) : 0;
+        for (let i = 0; i < l && n <= limB; i++) { const d = ownDesc(this, i); if (d && typeof d.value === 'string') n += d.value.length; }
+        grow(n);
+        return apply(join0, this, [S]);
+      } }.join);
     }
     const builtins = new WS();
     try { const keep = (v) => { if (v !== null && (typeof v === 'object' || typeof v === 'function')) { apply(wsAdd, builtins, [v]); const p = gProto(v); if (p !== null) apply(wsAdd, builtins, [p]); } };
@@ -648,7 +737,7 @@ export const depthLockdown = (v40) => `(() => {
     };
     // at a mark and at the end of a replay or warm-run call (core-driver.js): below 40 nothing is walked
     const mark = (st, ns) => { if (!v40) return; if (sticky !== null) throw new RE(sticky); stateSizeOf([st, ns]); };
-    return Object.freeze({ e, x, c, n, fits, deny, lift, drop, A, W, K, N, S, P, Q, U, T, R, M, F, tick, startBegins, mark,
+    return Object.freeze({ e, x, c, n, fits, deny, lift, drop, A, E, W, K, N, S, P, Q, U, T, R, M, F, tick, startBegins, mark,
       begin() { d = 0; tick(); }, over: () => sticky });
   })()`;
 /** The depth count's lockdown for a core below version 40 (as before kanban #4453). */

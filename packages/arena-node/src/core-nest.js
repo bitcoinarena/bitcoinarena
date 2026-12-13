@@ -33,6 +33,8 @@ export { DEPTH_MAX as NEST_MAX, NEST_SAID };
 export const NEST_LOCKDOWN = `((depth) => {
   'use strict';
   const n = depth.n, x = depth.x, fits = depth.fits, deny = depth.deny, lift = depth.lift, drop = depth.drop;
+  // kanban #4812: each element flat writes is charged on the version-40 count (depth.E: nothing below 40)
+  const E = depth.E;
   const apply = Reflect.apply, construct = Reflect.construct, has = Reflect.has, get = Reflect.get, del = Reflect.deleteProperty, def = Reflect.defineProperty;
   const dp = Object.defineProperty, gd = Object.getOwnPropertyDescriptor, keysOf = Object.keys, is = Object.is, Obj = Object;
   const isArr = Array.isArray, P = Proxy, WM = WeakMap, wmGet = WeakMap.prototype.get, wmSet = WeakMap.prototype.set;
@@ -189,6 +191,7 @@ export const NEST_LOCKDOWN = `((depth) => {
         if (d > 0 && isArr(el)) t = flatten(target, el, toLength(get(el, 'length')), t, d === Infinity ? d : d - 1);
         else {
           if (t >= MAX_LEN) throw new TypeErr('Array.prototype.flat: the result would be longer than 2^53 - 1');
+          E(1);
           dp(target, '' + t, data(el));
           t++;
         }
