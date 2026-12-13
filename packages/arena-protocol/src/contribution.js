@@ -378,16 +378,20 @@ export function contributionProgress(a, { facts = [], height, network } = {}) {
   const W = a.tranches[0] ? a.tranches[0].windowBlocks : 12960;
   const news = F.news.filter((n) => n.height >= Math.max(a.startHeight, h - W + 1));
   const attributionBps = news.length ? Math.floor((news.filter((n) => n.mine).length * CONTRIB_BPS_TOTAL) / news.length) : 0;
+  // ONE PASS FOR ALL SITE KEYS (kanban #4798): this filtered and sorted every fact once per site key (up to 256), 23 s of a seat's thread
+  // on a busy season's book per share read. Now the facts are sorted once (by height, stable, as before) and each identity's first
+  // entry's key and each key's gross are counted in one pass - the same numbers.
+  const firstOf = new Map(), grossOf = new Map();
+  for (const r of [...(facts || [])].filter((f) => Number(f.height) <= h).sort((x, y) => Number(x.height) - Number(y.height))) {
+    const id = contribHexOf(r.identity), fk = r.frontendPk ? contribHexOf(r.frontendPk) : null;
+    if (!firstOf.has(id)) firstOf.set(id, fk);
+    if (fk) grossOf.set(fk, (grossOf.get(fk) || 0n) + BigInt(r.grossMsat || 0));
+  }
+  const firstsOf = new Map();
+  for (const fk of firstOf.values()) if (fk) firstsOf.set(fk, (firstsOf.get(fk) || 0) + 1);
   const sites = a.siteKeys.map((k) => {
     const kh = contribHexOf(k);
-    const firstOf = new Map();
-    let gross = 0n;
-    for (const r of [...(facts || [])].filter((f) => Number(f.height) <= h).sort((x, y) => Number(x.height) - Number(y.height))) {
-      const id = contribHexOf(r.identity);
-      if (!firstOf.has(id)) firstOf.set(id, r.frontendPk ? contribHexOf(r.frontendPk) : null);
-      if (r.frontendPk && contribHexOf(r.frontendPk) === kh) gross += BigInt(r.grossMsat || 0);
-    }
-    return { siteKey: kh, identities: [...firstOf.values()].filter((x) => x === kh).length, grossMsat: String(gross) };
+    return { siteKey: kh, identities: firstsOf.get(kh) || 0, grossMsat: String(grossOf.get(kh) || 0n) };
   });
   return { scale: S, t1: { have: mineFirsts.length, need: S.t1Identities }, t2: { have: retained, need: S.t2Retained, afterBlocks: S.retentionBlocks },
     attribution: { bps: attributionBps, floorBps: a.attributionFloorBps, windowBlocks: W }, sites };

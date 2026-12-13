@@ -80,12 +80,33 @@ export function createContributionBook({ db, accountsFor, heightOf, now = () => 
     return { kept, counted: merged && merged.ok ? (merged.rounds || []).length : 0, why: merged && !merged.ok ? merged.why : null, fromMs: w ? w.fromMs : null };
   }
 
+  // READ ONCE PER CHANGE OF THE BOOK (kanban #4798): every share read (any stranger's GET /contribution-shares?height=, every paid entry's
+  // donation split) re-read and JSON-parsed every kept round, twice, and nothing was kept: 23 s of the seat's thread on a busy season's
+  // book. The book is append-only, so its facts are now parsed once per change (the count of kept rounds), held sorted by (height,
+  // identity) - stable, so an identity's facts keep the order they had, and contributionFacts' own sort answers the same - and the
+  // facts at a height are their prefix. Answers are kept per (book, agreement, height, network, ends), at most SHARE_CACHE_MAX.
+  const countRounds = db.prepare('SELECT COUNT(*) n FROM contribution_rounds');
+  let allFacts = { n: -1, facts: [] };
+  function factsAll() {
+    const n = Number(countRounds.get().n);
+    if (n === allFacts.n) return allFacts.facts;
+    const rows = db.prepare('SELECT round_id, census_height, round FROM contribution_rounds ORDER BY round_id').all();
+    const heights = new Map(rows.map((x) => [x.round_id, Number(x.census_height)]));
+    const facts = factsFromSeasonRounds(rows.map((x) => JSON.parse(x.round, unbig)), (rid) => heights.get(rid) ?? null)
+      .sort((a, b) => (a.height - b.height) || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
+    allFacts = { n, facts };
+    shares.clear();
+    return facts;
+  }
   /** The facts for a share at `height`: the kept rounds with census height <= height - CONTRIBUTION_LAG_BLOCKS. */
   function factsAt(height, network = 'mainnet') {
-    const rows = db.prepare('SELECT round_id, census_height, round FROM contribution_rounds WHERE census_height <= ? ORDER BY round_id').all(Number(height) - contributionLagOf(network));
-    const heights = new Map(rows.map((x) => [x.round_id, Number(x.census_height)]));
-    return factsFromSeasonRounds(rows.map((x) => JSON.parse(x.round, unbig)), (rid) => heights.get(rid) ?? null);
+    const facts = factsAll(), cut = Number(height) - contributionLagOf(network);
+    let lo = 0, hi = facts.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (facts[m].height <= cut) lo = m + 1; else hi = m; }
+    return facts.slice(0, lo);
   }
+  const SHARE_CACHE_MAX = 512;
+  const shares = new Map();
 
   /**
    * A LEAVE OR A TERMINATION, its signature already checked by the caller (his key; the cold admin key): one kept per agreement and kind.
@@ -116,11 +137,18 @@ export function createContributionBook({ db, accountsFor, heightOf, now = () => 
 
   /** His share at `height` (protocol contributionShare), and the agreement's id; his leave and termination as held here unless given. */
   function shareAt(agreement, height, network, ends = null, { main = network === 'mainnet' } = {}) {
-    const { leftAt, terminatedAt } = ends || endsOf(toHex(contributionAgreementId(agreement)));
-    const s = contributionShare(agreement, { facts: factsAt(height, network), height, network, main, leftAt, terminatedAt });
-    const facts = factsAt(height, network);
-    return { agreementId: toHex(contributionAgreementId(agreement)), height: Number(height), ...s, ends: { leftAt, terminatedAt },
+    const agreementId = toHex(contributionAgreementId(agreement));
+    const { leftAt, terminatedAt } = ends || endsOf(agreementId);
+    const facts = factsAt(height, network);   // first: a changed book empties `shares`
+    const key = JSON.stringify([agreementId, Number(height), String(network), !!main, leftAt ?? null, terminatedAt ?? null]);
+    const got = shares.get(key);
+    if (got) { shares.delete(key); shares.set(key, got); return structuredClone(got); }
+    const s = contributionShare(agreement, { facts, height, network, main, leftAt, terminatedAt });
+    const out = { agreementId, height: Number(height), ...s, ends: { leftAt, terminatedAt },
       progress: contributionProgress(agreement, { facts, height: Number(height) - contributionLagOf(network), network }) };
+    shares.set(key, structuredClone(out));
+    while (shares.size > SHARE_CACHE_MAX) shares.delete(shares.keys().next().value);
+    return out;
   }
 
   const held = () => db.prepare('SELECT COUNT(*) n, MAX(census_height) top FROM contribution_rounds').get();
