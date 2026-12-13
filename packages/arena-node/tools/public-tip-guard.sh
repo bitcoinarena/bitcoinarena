@@ -15,17 +15,42 @@
 # public reorg; RECONSIDER undoes any invalidation the public chain disagrees with afterwards.
 #
 #   GUARD_LOG (default ~/blwp-testnet4/public-tip-guard.log)   GUARD_SETTLE (default 2)   GUARD_EVERY_S (default 20)
+#   GUARD_APIS (default mempool.space and blockstream.info, testnet4 Esplora): PREPUB K-21..K-27 (kanban #4877) - invalidateblock ran on
+#   mempool.space's word alone; one wrong or hijacked answer rolled our nodes off their chain. Now every API is asked, at least two must
+#   answer, and all that answer must name the same block (the public tip: the lowest they give).
 LOG=${GUARD_LOG:-$HOME/blwp-testnet4/public-tip-guard.log}
 SETTLE=${GUARD_SETTLE:-2}
-API=https://mempool.space/testnet4/api
+APIS=${GUARD_APIS:-https://mempool.space/testnet4/api https://blockstream.info/testnet4/api}
 bee() { /srv/arena/bitcoin-31.1/bin/bitcoin-cli -datadir=/srv/arena/tn4 "$@"; }
 mac() { ssh -n -o ConnectTimeout=10 -o BatchMode=yes "${GUARD_SECOND_HOST:-second-host}" "\$HOME/blwp-offload/bin-dl/bitcoin-31.1/bin/bitcoin-cli -datadir=\$HOME/blwp-offload/tn4-mac $*"; }
-public_at() { local h; h=$(curl -s -m 10 $API/block-height/$1) || return 1; [[ "$h" =~ ^[0-9a-f]{64}$ ]] && echo "$h"; }
+# the block at height $1 that at least two APIs name, and every API that answers names the same; else nothing (exit 1)
+public_at() {
+  local a h one="" n=0
+  for a in $APIS; do
+    h=$(curl -s -m 10 "$a/block-height/$1") || continue
+    [[ "$h" =~ ^[0-9a-f]{64}$ ]] || continue
+    [ -z "$one" ] && one=$h
+    [ "$h" = "$one" ] || return 1
+    n=$((n + 1))
+  done
+  [ "$n" -ge 2 ] && echo "$one"
+}
+# the public tip: the lowest height two or more APIs answer
+public_tip() {
+  local a t low="" n=0
+  for a in $APIS; do
+    t=$(curl -s -m 10 "$a/blocks/tip/height") || continue
+    [[ "$t" =~ ^[0-9]+$ ]] || continue
+    { [ -z "$low" ] || [ "$t" -lt "$low" ]; } && low=$t
+    n=$((n + 1))
+  done
+  [ "$n" -ge 2 ] && echo "$low"
+}
 guard() {   # $1 = node name, $2 = cli function
   local n=$1 cli=$2 h ours pub ptip
   h=$($cli getblockcount 2>/dev/null) || return
   ours=$($cli getbestblockhash 2>/dev/null) || return
-  ptip=$(curl -s -m 10 $API/blocks/tip/height) || return
+  ptip=$(public_tip) || return
   [[ "$ptip" =~ ^[0-9]+$ ]] || return
   # RECONSIDER: our own invalidations on this node that the public chain holds now
   [ -f "$LOG" ] && grep " $n invalidateblock " "$LOG" | awk '{print $4, $6}' | sort -u | while read -r hash height; do
@@ -40,6 +65,8 @@ guard() {   # $1 = node name, $2 = cli function
   [ "$pub" = "$ours" ] && return
   $cli invalidateblock "$ours" >/dev/null 2>&1 && echo "$(date -u +%FT%TZ) $n invalidateblock $ours at $h (public $pub)" >> "$LOG"
 }
+# sourced (a test), only the functions are defined
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 while true; do
   guard test-host bee
   guard mac mac
