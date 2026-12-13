@@ -34,7 +34,7 @@ const SLASH = { ...slashEvent({ network: 'testnet4', proof: 'cd'.repeat(32), v: 
   payouts: [{ round: '11'.repeat(32), entry: '22'.repeat(32), refundPk: '02' + '44'.repeat(32), msat: '58000000', txid: '55'.repeat(32), outIdx: 0 }],
   reserves: [{ federation: '66'.repeat(32), reserveKey: '02' + '77'.repeat(32), msat: '37990000', txid: '55'.repeat(32), outIdx: 1 }] } }), firstMs: Date.parse('2026-10-20T10:00:00Z'), atMs: 5000 };
 
-test('the set\'s liquidations and slashes are rows of their own kinds, the newest version any seat holds, found by every transaction they name', async () => {
+test('the set\'s liquidations and slashes are rows of their own kinds, the version two asked seats hold, found by every transaction they name', async () => {
   const { env } = store();
   // a seat that holds the version before the remainder, the others the newest; a seat before GET /liquidations' events lists none
   const before = { ...T2.state, remainderTxid: undefined, remainderMsat: undefined, remainderPayees: undefined, remainderPayouts: undefined };
@@ -50,7 +50,9 @@ test('the set\'s liquidations and slashes are rows of their own kinds, the newes
     if (u.pathname.endsWith('/payments')) return ok({ gifts: [], items: [] });
     return ok({});
   };
-  try { let done; await worker.scheduled({}, env, { waitUntil: (p) => { done = p; } }); await done; } finally { globalThis.fetch = real; }
+  // the minute the seats guardian-1..3 are asked (kanban #4719: a version two of the three asked seats list is kept, so the minute is fixed)
+  const realNow = Date.now, at = Math.floor(realNow() / (14 * 60000)) * 14 * 60000 + 1000; Date.now = () => at;
+  try { let done; await worker.scheduled({}, env, { waitUntil: (p) => { done = p; } }); await done; } finally { globalThis.fetch = real; Date.now = realNow; }
   assert.equal(asked.filter((p) => p.endsWith('/liquidations')).length, 3, 'three seats a minute, in turn: any seat holds every event');
   const page = await ask(env, '/api/recent');
   assert.deepEqual(page.txs.map((t) => [t.kind, t.id.slice(0, 8), t.stakeMsat, t.status, t.federation && t.federation.slice(0, 8)]),

@@ -334,10 +334,11 @@ async function readPayments(env, since, limit, walk = null) {
 // THE ARBITRATION SET'S LIQUIDATIONS AND SLASHES (kanban #723, the owner 2026-10-27: "Sind die Transaktionen alle im Explorer zu sehen als
 // liquidation event?" - "Ja soll es"): the set signs each one as an event with every payout and its transaction and posts it to the seats,
 // which hand it on to each other (packages/arena-node/src/arbitration-events.js), so any seat lists them all at GET /liquidations (`events`).
-// Each minute EVENT_SEATS seats are asked, in turn; the newest version of each event any of them holds is a row of its kind
+// Each minute EVENT_SEATS seats are asked, in turn; the version of each event at least AGREE of them hold is a row of its kind (kanban #4719)
 // (`liquidation`, `slash`) named by its subject - the federation liquidated, the slash proof - with every transaction it names for the search.
 const EVENT_KINDS = ['liquidation', 'slash'];
 const EVENT_SEATS = 3;
+const EVENTS_MAX = 5000;   // one seat's GET /liquidations rows read per minute (kanban #4719)
 const eventSubject = (e) => (e.kind === 'slash' ? e.proof : e.federation);
 /** Every transaction an event names, bitcoin and federation (as arbitration-events.js eventTxids). */
 export function eventTxids(e) {
@@ -362,13 +363,30 @@ async function readEvents(env, now = Date.now()) {
   const from = Math.floor(now / 60000) % SEATS.length;
   const asked = Array.from({ length: Math.min(EVENT_SEATS, SEATS.length) }, (_, i) => SEATS[(from + i) % SEATS.length]);
   const got = await Promise.all(asked.map(async (seat) => ({ seat, ...(await ask(`${seat}/liquidations`, READ_MS)) })));
-  const newest = new Map(), heldBy = new Map();
-  for (const g of got) for (const r of (g.body && Array.isArray(g.body.events) ? g.body.events : [])) {
-    const e = r && r.event;
-    if (!e || !EVENT_KINDS.includes(e.kind) || !hex64.test(String(eventSubject(e) || '')) || !Number.isFinite(Number(e.atMs)) || !Number.isFinite(Number(e.firstMs))) continue;
-    const k = `${e.kind}:${eventSubject(e)}`;
-    if (!newest.has(k) || Number(newest.get(k).atMs) < Number(e.atMs)) newest.set(k, e);
-    heldBy.set(k, (heldBy.get(k) || 0) + 1);
+  // NO ONE SEAT SAYS WHAT A LIQUIDATION OR A SLASH IS (kanban #4719, gap in #1510/#1599 for #723's events): the newest version ANY asked
+  // seat listed was kept, unsigned and unchecked - one seat of fourteen made up a liquidation of a running federation, or replaced a real
+  // one's remainder payout with its own txid (atMs 9e15). A version (byte for byte) is kept only when at least AGREE of the asked seats list
+  // it, each seat counted once; of those the one most seats hold wins, then the newest. Each seat's list is read up to EVENTS_MAX rows.
+  const versions = new Map();   // key -> Map(version json -> { e, seats })
+  for (const g of got) {
+    const seen = new Set();
+    for (const r of (g.body && Array.isArray(g.body.events) ? g.body.events.slice(0, EVENTS_MAX) : [])) {
+      const e = r && r.event;
+      if (!isRow(e) || !EVENT_KINDS.includes(e.kind) || !isHexId(eventSubject(e)) || !Number.isFinite(Number(e.atMs)) || !Number.isFinite(Number(e.firstMs))) continue;
+      const k = `${e.kind}:${eventSubject(e)}`, v = JSON.stringify(e);
+      if (seen.has(k + '\n' + v)) continue;
+      seen.add(k + '\n' + v);
+      if (!versions.has(k)) versions.set(k, new Map());
+      const byV = versions.get(k);
+      if (!byV.has(v)) byV.set(v, { e, seats: 0 });
+      byV.get(v).seats += 1;
+    }
+  }
+  const newest = new Map();
+  for (const [k, byV] of versions) {
+    const held = [...byV.values()].filter((x) => x.seats >= AGREE)
+      .sort((a, b) => b.seats - a.seats || Number(b.e.atMs) - Number(a.e.atMs));
+    if (held.length) newest.set(k, held[0].e);
   }
   const writes = [];
   for (const e of newest.values()) {
