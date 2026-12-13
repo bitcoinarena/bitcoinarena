@@ -60,7 +60,7 @@ test('wf20-d1-pat-gossip-2: one stranger address at the egress door does not use
   const relaySrv = http.createServer((q, r) => { r.statusCode = 404; r.end(); });
   const rWss = new WebSocketServer({ noServer: true });
   const rDoor = createEgressRelay({ heldTarget: (h, p) => h === 'peer.example' && p === dead,
-    dial: () => new Promise((ok, no) => { const s = net.connect(tPort, '127.0.0.1', () => ok(s)); s.once('error', no); }), askerOf: () => '198.51.100.7' });
+    dial: () => new Promise((ok, no) => { const s = net.connect(tPort, '127.0.0.1', () => ok(s)); s.once('error', no); }), askerOf: () => '198.51.100.7', ports: null, requireProof: false });   // kanban #4868: the open door
   relaySrv.on('upgrade', (q, s, h) => { if (q.url.startsWith('/egress-relay')) rDoor.handle(q, s, h, rWss); else s.destroy(); });
   const rPort = await listen(relaySrv);
   const socks = fakeSocks(tPort); const socksPort = await listen(socks);
@@ -71,7 +71,7 @@ test('wf20-d1-pat-gossip-2: one stranger address at the egress door does not use
   const sSrv = http.createServer((q, r) => { r.statusCode = 404; r.end(); });
   const sWss = new WebSocketServer({ noServer: true });
   const sDoor = createEgressRelay({ heldTarget: (h, p) => h === 'peer.example' && p === dead,
-    dial: ({ host, port }) => d.dial({ host, port, tls: false, noRelay: true, noFallback: true }), askerOf: () => '203.0.113.9' });
+    dial: ({ host, port }) => d.dial({ host, port, tls: false, noRelay: true, noFallback: true }), askerOf: () => '203.0.113.9', ports: null, requireProof: false });   // kanban #4868: the open door
   sSrv.on('upgrade', (q, s, h) => { if (q.url.startsWith('/egress-relay')) sDoor.handle(q, s, h, sWss).catch(() => s.destroy()); else s.destroy(); });
   const sPort = await listen(sSrv);
   const strangerAsks = () => new Promise((ok) => { const r = http.get({ host: '127.0.0.1', port: sPort, path: `/egress-relay?host=peer.example&port=${dead}`,

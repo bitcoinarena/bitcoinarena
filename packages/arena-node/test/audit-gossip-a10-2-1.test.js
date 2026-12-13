@@ -36,7 +36,7 @@ test('audit gossip a10-2-1: a refused websocket handshake at /egress-relay gives
   const dialer = createPeerDialer({ proxies: 'off', lookup: lookupTo('127.0.0.1'), log: () => {} });
   const door = createEgressRelay({ heldTarget: (h, p) => h === 'peer.example' && p === 443,
     dial: ({ host }) => dialer.dial({ host, port: tPort, tls: false, noRelay: true }),
-    askerOf: (req) => String(req.headers['x-asker'] || '?'), limits: { all: 4, perAsker: 2 }, log: () => {} });
+    askerOf: (req) => String(req.headers['x-asker'] || '?'), limits: { all: 4, perAsker: 2 }, log: () => {}, requireProof: false });   // kanban #4868: unproven askers, the open door's slots
   const wss = new WebSocketServer({ noServer: true });
   const relay = http.createServer((q, r) => { r.statusCode = 404; r.end(); });
   relay.on('upgrade', (q, s, h) => { s.on('error', () => {}); door.handle(q, s, h, wss).catch(() => s.destroy()); });
@@ -73,7 +73,7 @@ test('audit gossip a10-2-1b: the dialed target resetting after a refused handsha
   const dialer = createPeerDialer({ proxies: 'off', lookup: lookupTo('127.0.0.1'), log: () => {} });
   const door = createEgressRelay({ heldTarget: (h, p) => h === 'peer.example' && p === 443,
     dial: ({ host }) => dialer.dial({ host, port: tPort, tls: false, noRelay: true }),
-    askerOf: () => '203.0.113.5', log: () => {} });
+    askerOf: () => '203.0.113.5', log: () => {}, requireProof: false });   // kanban #4868: an unproven asker, the open door's slots
   const wss = new WebSocketServer({ noServer: true });
   const relay = http.createServer((q, r) => { r.statusCode = 404; r.end(); });
   relay.on('upgrade', (q, s, h) => { s.on('error', () => {}); door.handle(q, s, h, wss).catch(() => s.destroy()); });

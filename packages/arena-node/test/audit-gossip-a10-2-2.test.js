@@ -46,7 +46,7 @@ test('audit gossip a10-2-2: one relay node that passes the handshake and drops t
   const toTarget = () => new Promise((ok, no) => { const s = net.connect(tPort, '127.0.0.1', () => ok(s)); s.once('error', no); });
   // the honest relay node: the stock door
   const goodWss = new WebSocketServer({ noServer: true });
-  const goodDoor = createEgressRelay({ heldTarget: (h, p) => h === 'peer.example' && p === dead, dial: () => toTarget(), askerOf: () => '198.51.100.7', limits: { perAsker: 64, opensPerMinute: 1000 } });
+  const goodDoor = createEgressRelay({ heldTarget: (h, p) => h === 'peer.example' && p === dead, dial: () => toTarget(), askerOf: () => '198.51.100.7', limits: { perAsker: 64, opensPerMinute: 1000 }, ports: null, requireProof: false });   // kanban #4868: the open door
   const good = http.createServer((q, r) => { r.statusCode = 404; r.end(); });
   good.on('upgrade', (q, s, h) => { s.on('error', () => {}); goodDoor.handle(q, s, h, goodWss).catch(() => s.destroy()); });
   const goodPort = await listen(good);

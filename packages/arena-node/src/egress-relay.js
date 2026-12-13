@@ -31,11 +31,20 @@ export const RELAY_DIAL_MS = 10000;
 export const RELAY_UNPROVEN = 4;
 export const RELAY_PROOF_SKEW_MS = 60000;
 export const RELAY_PROOF_HEADER = 'x-arena-relay-proof';
-export const relayProofDigest = (host, port, timeMs, nonceHex) => new Uint8Array(createHash('sha256')
-  .update(`arena/egress-relay-proof/v1|${String(host).toLowerCase()}|${Number(port)}|${Number(timeMs)}|${String(nonceHex).toLowerCase()}`).digest());
-/** The asking side's header: `sign(digest)` -> 64-byte signature by the node key `keyHex`. */
-export function relayProofFor({ host, port, keyHex, sign, nowMs = Date.now(), nonce = randomBytes(16).toString('hex') }) {
-  const sig = sign(relayProofDigest(host, port, nowMs, nonce));
+// THE RELAY'S OWN KEY IN THE PROOF, ONLY PORT 443, ONLY PROVEN ASKERS (kanban #4868, prepub K-11): the v1 digest named no relay, so a relay
+// that was asked (or anyone on its path) could replay a fresh proof at every other relay within the skew window; and the door carried raw TCP
+// for any unproven asker to any port a census member announced. Now the digest (v2) names the relay's census key (relayKeyHex, the door's
+// relayKey) and a door takes no v1 proof; it carries only to port 443 (RELAY_PORTS) and only for a proven census key (requireProof). The
+// header and its format are unchanged: a v1 door reads a v2 proof as no proof and still carries it from its unproven share.
+export const RELAY_PORTS = Object.freeze([443]);
+export const relayProofDigest = (host, port, timeMs, nonceHex, relayKeyHex) => new Uint8Array(createHash('sha256')
+  .update(relayKeyHex === undefined
+    ? `arena/egress-relay-proof/v1|${String(host).toLowerCase()}|${Number(port)}|${Number(timeMs)}|${String(nonceHex).toLowerCase()}`
+    : `arena/egress-relay-proof/v2|${String(relayKeyHex).toLowerCase()}|${String(host).toLowerCase()}|${Number(port)}|${Number(timeMs)}|${String(nonceHex).toLowerCase()}`).digest());
+/** The asking side's header: `sign(digest)` -> 64-byte signature by the node key `keyHex`, for the relay whose census key is `relayKeyHex` (kanban #4868). */
+export function relayProofFor({ host, port, keyHex, relayKeyHex, sign, nowMs = Date.now(), nonce = randomBytes(16).toString('hex') }) {
+  if (!/^[0-9a-f]{64}$/i.test(String(relayKeyHex || ''))) throw new Error('relayProofFor: the relay key is needed (kanban #4868)');
+  const sig = sign(relayProofDigest(host, port, nowMs, nonce, relayKeyHex));
   return `${String(keyHex).toLowerCase()}.${nowMs}.${nonce}.${Buffer.from(sig).toString('hex')}`;
 }
 
@@ -54,7 +63,10 @@ const refuse = (socket, code, why) => { try { socket.end(`HTTP/1.1 ${code} ${why
  * The door. heldTarget(host, port) -> bool (a census node's endpoint); dial({ host, port }) -> a raw TCP socket (the guarded dialer, no relay);
  * askerOf(req) -> the asking address. handle(req, socket, head, wss) answers an upgrade at RELAY_PATH.
  */
-export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Date.now(), env = process.env, limits = {}, log = () => {}, provenKey = null, verify = null }) {
+export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Date.now(), env = process.env, limits = {}, log = () => {}, provenKey = null, verify = null,
+  relayKey = null, ports = RELAY_PORTS, requireProof = true }) {
+  // kanban #4868: the door's own census key (proofs name it); ports null and requireProof false only for tests of the older open door
+  const ownKey = /^[0-9a-f]{64}$/i.test(String(relayKey || '')) ? String(relayKey).toLowerCase() : null;
   const L = { perAsker: RELAY_PER_ASKER, opensPerMinute: RELAY_OPENS_PER_MINUTE, all: RELAY_ALL, bytesMost: RELAY_BYTES_MOST, idleMs: RELAY_IDLE_MS, lifeMs: RELAY_LIFE_MS, dialMs: RELAY_DIAL_MS,
     unproven: RELAY_UNPROVEN, ...limits };
   const open = new Map(); const opens = new Map(); let all = 0, unprovenOpen = 0;
@@ -62,14 +74,14 @@ export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Dat
   const nonces = new Map();    // key.nonce -> time seen (kanban #4172: a proof is used once)
   async function proofOf(req, host, port) {
     const h = req.headers && req.headers[RELAY_PROOF_HEADER];
-    if (typeof h !== 'string' || typeof verify !== 'function' || typeof provenKey !== 'function') return null;
+    if (typeof h !== 'string' || typeof verify !== 'function' || typeof provenKey !== 'function' || !ownKey) return null;   // kanban #4868: no own key, no proof
     const m = /^([0-9a-f]{64})\.(\d{1,16})\.([0-9a-f]{16,64})\.([0-9a-f]{128})$/.exec(h.toLowerCase());
     if (!m) return null;
     const t = Number(m[2]), now = nowMs();
     if (!(Math.abs(now - t) <= RELAY_PROOF_SKEW_MS)) return null;
     const used = `${m[1]}.${m[3]}`;
     if (nonces.has(used)) return null;
-    let ok = false; try { ok = !!verify(Buffer.from(m[4], 'hex'), relayProofDigest(host, port, t, m[3]), Buffer.from(m[1], 'hex')); } catch { ok = false; }
+    let ok = false; try { ok = !!verify(Buffer.from(m[4], 'hex'), relayProofDigest(host, port, t, m[3], ownKey), Buffer.from(m[1], 'hex')); } catch { ok = false; }
     if (!ok) return null;
     let bonded = false; try { bonded = !!(await provenKey(m[1])); } catch { bonded = false; }
     if (!bonded) return null;
@@ -84,12 +96,14 @@ export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Dat
     const host = String(u.searchParams.get('host') || '').toLowerCase().replace(/\.$/, '');
     const port = Number(u.searchParams.get('port') || 443);
     if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !fallbackEligible(host)) { counts.refused++; refuse(socket, 400, 'Bad Request'); return; }
+    if (ports && !ports.includes(port)) { counts.refused++; refuse(socket, 403, 'Forbidden'); return; }   // kanban #4868: 443 only
     let held = false; try { held = !!(await heldTarget(host, port)); } catch { held = false; }
     if (!held) { counts.refused++; refuse(socket, 404, 'Not Found'); return; }
     // kanban #4370: a handshake ws would refuse (it answers 400 itself and never calls back) takes no slot and dials nothing
     if (!handshakeOk(req)) { counts.refused++; refuse(socket, 400, 'Bad Request'); return; }
     const key = await proofOf(req, host, port);
     const proven = key !== null;
+    if (requireProof && !proven) { counts.refused++; refuse(socket, 403, 'Forbidden'); return; }   // kanban #4868: no carry for an unproven asker
     const who = proven ? `key:${key}` : String(askerOf(req) || '?'); const now = nowMs();
     const recent = (opens.get(who) || []).filter((t) => now - t < 60000);
     if ((open.get(who) || 0) >= L.perAsker || recent.length >= L.opensPerMinute) { counts.refused++; refuse(socket, 429, 'Too Many Requests'); return; }

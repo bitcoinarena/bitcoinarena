@@ -54,7 +54,7 @@ test('wf20 d0-seat-gossip-1: a relay that lets the first record of each answer t
   const dead = await closedPort();
   const toTarget = () => new Promise((ok, no) => { const s = net.connect(tPort, '127.0.0.1', () => ok(s)); s.once('error', no); });
   const goodWss = new WebSocketServer({ noServer: true });
-  const goodDoor = createEgressRelay({ heldTarget: (h, p) => h === 'peer.example' && p === dead, dial: () => toTarget(), askerOf: () => '198.51.100.7', limits: { perAsker: 64, opensPerMinute: 1000 } });
+  const goodDoor = createEgressRelay({ heldTarget: (h, p) => h === 'peer.example' && p === dead, dial: () => toTarget(), askerOf: () => '198.51.100.7', limits: { perAsker: 64, opensPerMinute: 1000 }, ports: null, requireProof: false });   // kanban #4868: the open door
   const good = http.createServer((q, r) => { r.statusCode = 404; r.end(); });
   good.on('upgrade', (q, s, h) => { s.on('error', () => {}); goodDoor.handle(q, s, h, goodWss).catch(() => s.destroy()); });
   const goodPort = await listen(good);

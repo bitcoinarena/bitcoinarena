@@ -423,11 +423,11 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
   }
 
   // THROUGH A RELAY NODE (egress-relay.js): the websocket to the relay dialed without relays (no relay of a relay), TLS to the target inside
-  let relayProof = null;   // kanban #4172: (host, port) -> the x-arena-relay-proof header, set by the node (setRelayProof)
+  let relayProof = null;   // kanban #4172: (host, port, relayUrl) -> the x-arena-relay-proof header, set by the node (setRelayProof); kanban #4868: it names the relay
   const relayOpen = openRelay || ((relayUrl, host, port) => new Promise((ok, no) => {
     const u = `${String(relayUrl).replace(/\/+$/, '').replace(/^http/i, 'ws')}${RELAY_PATH}?host=${encodeURIComponent(host)}&port=${port}`;
     // kanban #4172 (ruling #4443): this node's proof of its census key, so the relay carries it ahead of unproven askers
-    let proof = null; try { proof = relayProof ? relayProof(host, port) : null; } catch { proof = null; }
+    let proof = null; try { proof = relayProof ? relayProof(host, port, relayUrl) : null; } catch { proof = null; }
     const ws = new WebSocket(u, { agent: dialerAgent(api, /^wss:/i.test(u), { noRelay: true }), handshakeTimeout: relayMs, maxPayload: 1048576, perMessageDeflate: false,
       ...(typeof proof === 'string' ? { headers: { 'x-arena-relay-proof': proof } } : {}) });
     ws.once('open', () => ok(createWebSocketStream(ws)));

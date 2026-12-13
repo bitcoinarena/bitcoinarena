@@ -213,7 +213,7 @@ test('#3934 nothing installed: another census node relays, TLS end to end; relay
   let carried = [];
   const door = createEgressRelay({ heldTarget: (h, p) => h === 'peer.example' && p === dead,
     dial: ({ host, port }) => new Promise((ok, no) => { carried.push(`${host}:${port}`); const s = net.connect(tPort, '127.0.0.1', () => ok(s)); s.once('error', no); }),
-    askerOf: () => '198.51.100.7', limits: { perAsker: 2 } });
+    askerOf: () => '198.51.100.7', limits: { perAsker: 2 }, ports: null, requireProof: false });   // kanban #4868: the open door's limits
   relaySrv.on('upgrade', (q, s, h) => { if (q.url.startsWith('/egress-relay')) door.handle(q, s, h, wss); else s.destroy(); });
   const rPort = await listen(relaySrv);
   const { srv: socks, seen } = fakeSocks(() => tPort); const socksPort = await listen(socks);

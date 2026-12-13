@@ -15,6 +15,8 @@ const listen = (srv) => new Promise((ok) => srv.listen(0, '127.0.0.1', () => ok(
 const SEAT = new Uint8Array(32).fill(7), SEAT_HEX = Buffer.from(schnorr.getPublicKey(SEAT)).toString('hex');
 const STRANGER = new Uint8Array(32).fill(9), STRANGER_HEX = Buffer.from(schnorr.getPublicKey(STRANGER)).toString('hex');
 const sign = (secret) => (d) => schnorr.sign(d, secret);
+// kanban #4868: the door knows its own census key and proofs name it; the unproven share is tested with requireProof off (the open door)
+const RELAY_HEX = Buffer.from(schnorr.getPublicKey(new Uint8Array(32).fill(11))).toString('hex');
 
 async function world(limits = {}) {
   const target = net.createServer((c) => { c.on('error', () => {}); });
@@ -23,7 +25,7 @@ async function world(limits = {}) {
   const wss = new WebSocketServer({ noServer: true });
   const door = createEgressRelay({ heldTarget: (h, p) => h === 'peer.example' && p === 443, limits,
     dial: () => new Promise((ok, no) => { const s = net.connect(tPort, '127.0.0.1', () => ok(s)); s.once('error', no); }),
-    askerOf: (req) => String(req.headers['x-test-src'] || '?'), provenKey: (k) => k === SEAT_HEX, verify: (s, m, k) => schnorr.verify(s, m, k) });
+    askerOf: (req) => String(req.headers['x-test-src'] || '?'), provenKey: (k) => k === SEAT_HEX, verify: (s, m, k) => schnorr.verify(s, m, k), relayKey: RELAY_HEX, requireProof: false });
   relaySrv.on('upgrade', (q, s, h) => { if (q.url.startsWith('/egress-relay')) door.handle(q, s, h, wss); else s.destroy(); });
   const rPort = await listen(relaySrv);
   const held = [];
@@ -43,7 +45,7 @@ test('#4172 eight stranger addresses hold at most the unproven share; a seat tha
     const strangers = [];
     for (let a = 0; a < 8; a++) for (let i = 0; i < 4; i++) strangers.push(await w.ask(`203.0.113.${a + 1}`));
     assert.equal(strangers.filter((s) => s === 101).length, RELAY_UNPROVEN, `the stranger holds ${strangers.filter((s) => s === 101).length} carries`);
-    const honest = await w.ask('198.51.100.77', relayProofFor({ host: 'peer.example', port: 443, keyHex: SEAT_HEX, sign: sign(SEAT) }));
+    const honest = await w.ask('198.51.100.77', relayProofFor({ host: 'peer.example', port: 443, keyHex: SEAT_HEX, relayKeyHex: RELAY_HEX, sign: sign(SEAT) }));
     assert.equal(honest, 101, `the seat's signed ask was answered ${honest}`);
   } finally { w.close(); }
 });
@@ -53,7 +55,7 @@ test('#4172 a proven ask closes the oldest unproven carry when the pool is full'
   try {
     for (let i = 0; i < 4; i++) assert.equal(await w.ask(`203.0.113.${i + 1}`), 101);
     assert.equal(await w.ask('203.0.113.9'), 503, 'the pool is full for another unproven ask');
-    assert.equal(await w.ask('198.51.100.77', relayProofFor({ host: 'peer.example', port: 443, keyHex: SEAT_HEX, sign: sign(SEAT) })), 101);
+    assert.equal(await w.ask('198.51.100.77', relayProofFor({ host: 'peer.example', port: 443, keyHex: SEAT_HEX, relayKeyHex: RELAY_HEX, sign: sign(SEAT) })), 101);
     assert.equal(w.door.status().open, 4);
   } finally { w.close(); }
 });
@@ -61,10 +63,10 @@ test('#4172 a proven ask closes the oldest unproven carry when the pool is full'
 test('#4172 a proof over another host, an old time, a reused nonce or a key not in the census is no proof', async () => {
   const w = await world({ unproven: 0 });
   try {
-    const p = (o) => relayProofFor({ host: 'peer.example', port: 443, keyHex: SEAT_HEX, sign: sign(SEAT), ...o });
-    assert.equal(await w.ask('198.51.100.1', relayProofFor({ host: 'other.example', port: 443, keyHex: SEAT_HEX, sign: sign(SEAT) })), 503, 'another host');
+    const p = (o) => relayProofFor({ host: 'peer.example', port: 443, keyHex: SEAT_HEX, relayKeyHex: RELAY_HEX, sign: sign(SEAT), ...o });
+    assert.equal(await w.ask('198.51.100.1', relayProofFor({ host: 'other.example', port: 443, keyHex: SEAT_HEX, relayKeyHex: RELAY_HEX, sign: sign(SEAT) })), 503, 'another host');
     assert.equal(await w.ask('198.51.100.2', p({ nowMs: Date.now() - 5 * 60000 })), 503, 'an old time');
-    assert.equal(await w.ask('198.51.100.3', relayProofFor({ host: 'peer.example', port: 443, keyHex: STRANGER_HEX, sign: sign(STRANGER) })), 503, 'a key not in the census');
+    assert.equal(await w.ask('198.51.100.3', relayProofFor({ host: 'peer.example', port: 443, keyHex: STRANGER_HEX, relayKeyHex: RELAY_HEX, sign: sign(STRANGER) })), 503, 'a key not in the census');
     const once = p({ nonce: 'ab'.repeat(16) });
     assert.equal(await w.ask('198.51.100.4', once), 101, 'a fresh proof');
     assert.equal(await w.ask('198.51.100.5', once), 503, 'the same proof again');

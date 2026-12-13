@@ -18,7 +18,7 @@
 // rather than half-built.
 import { runtimeSaid } from './runtime-pin.js';   // kanban #4221
 import { peerWsAgent, peerDialer } from './dial-guard.js';   // kanban #3934: a peer not reached directly, through a fallback egress
-import { createEgressRelay, relayProofFor } from './egress-relay.js';   // kanban #3934, #4172
+import { createEgressRelay, relayProofFor, RELAY_PORTS } from './egress-relay.js';   // kanban #3934, #4172, #4868
 import { RELAY_PATH } from './peer-dial.js';   // kanban #3934
 import { identityBoundDigest as boundIdentityDigest, identityHostKey as boundIdentityHost } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
 import { seasonRoundStands } from './season-stands.js';
@@ -20127,15 +20127,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const me = all.find((e) => e.key === ownHex);
     const target = all.find((e) => e.host === host && e.port === port);
     if (!target) return [];   // only a census node's endpoint is carried by a relay
+    if (!RELAY_PORTS.includes(port)) return [];   // kanban #4868: a relay carries to port 443 only
     return all.filter((e) => e.key !== ownHex && e.key !== target.key && e.operator !== target.operator && (!me || e.operator !== me.operator)
       && peerDialer().pathOf(e.host, e.port) === 'direct').map((e) => e.url);
   });
   // kanban #4172 (ruling #4443): this node proves its census key to the relays it asks, and the door carries proven census keys first
-  try { peerDialer().setRelayProof((host, port) => relayProofFor({ host, port, keyHex: ownHex, sign: (d) => schnorr.sign(d, round.identity.secret) })); } catch { /* unproven, as before */ }
+  // kanban #4868: the proof names the census key of the relay it is sent to, so that relay cannot replay it at another one
+  try { peerDialer().setRelayProof((host, port, relayUrl) => { const r = relayView.entries.find((e) => e.url === String(relayUrl || '').replace(/\/+$/, '')); return r ? relayProofFor({ host, port, keyHex: ownHex, relayKeyHex: r.key, sign: (d) => schnorr.sign(d, round.identity.secret) }) : null; }); } catch { /* unproven, as before */ }
   const egressRelay = createEgressRelay({ heldTarget: async (host, port) => (await freshRelayView()).entries.some((e) => e.host === host && e.port === port && e.key !== ownHex),
     dial: ({ host, port }) => peerDialer().dial({ host, port, tls: false, noRelay: true, noFallback: true }), askerOf: presenceSource,   // kanban #4752: direct only log: (l) => console.log(l),
     provenKey: async (keyHex) => { const v = await freshRelayView(); return (Array.isArray(v.bonded) && v.bonded.includes(keyHex)) || v.entries.some((e) => e.key === keyHex); },
-    verify: (sig, m, k) => { try { return schnorr.verify(sig, m, k); } catch { return false; } } });
+    verify: (sig, m, k) => { try { return schnorr.verify(sig, m, k); } catch { return false; } }, relayKey: ownHex });   // kanban #4868: proofs must name this node
   http.on('upgrade', (req, socket, head) => {
     // AN UPGRADED SOCKET HAS NO ERROR LISTENER OF NODE'S (kanban #1252, measured 2026-11-07 on the second host's fed B seats: "throw er; // Unhandled 'error' event
     // ... read ECONNRESET ... on Socket instance" ended the node, once at seat 3's audit15 start and 8 times on seats 5-7 before): a peer's reset on one, before a
