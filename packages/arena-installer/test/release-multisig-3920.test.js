@@ -110,7 +110,9 @@ test('the transition release: key 1 in SHA256SUMS.sig for the pre-#3920 verifier
     const p1 = pem(k1, 'k1.pem');
     const enc = join(dir, 'k2.enc.pem'); writeFileSync(enc, k2.priv.export({ format: 'pem', type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: 'a long passphrase here' }));
     assert.equal(pubHexOf(await loadKey(enc, { ask: async () => 'a long passphrase here' })), k2.hex, 'an encrypted pem: the passphrase asked, not stored');
-    const out = execFileSync(process.execPath, [join(ROOT, 'tools/release/sign-part.mjs'), join(dir, 'SHA256SUMS'), p1], { encoding: 'utf8' });
+    // kanban #4872 (prepub K-16): the holder signs against his own rebuild, which here gives the same line
+    const mine = join(dir, 'rebuilt'); mkdirSync(mine); writeFileSync(join(mine, 'SHA256SUMS'), sums);
+    const out = execFileSync(process.execPath, [join(ROOT, 'tools/release/sign-part.mjs'), join(dir, 'SHA256SUMS'), p1, '--rebuilt', mine], { encoding: 'utf8' });
     assert.match(out, new RegExp(`SHA256SUMS\\.sig-${k1.hex.slice(0, 16)}: signed by ${k1.hex}`));
     assert.equal(/PRIVATE/.test(out), false);
     writeFileSync(join(dir, `SHA256SUMS.sig-${k2.hex.slice(0, 16)}`), sig(k2, sums) + '\n');   // the second holder's part

@@ -22,9 +22,10 @@ jobs:
   nightly:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # kanban #4872 (prepub K-16): this job holds the products' secrets and runs their code (extensions in Chromium): it may only
+    # read; the results go to main and the issues are opened by the publish job below, which holds no secret
     permissions:
-      contents: write   # the results commit on main
-      issues: write     # the triage issues
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
@@ -56,6 +57,7 @@ jobs:
           if [ "$REQUEST_PAY" = true ] || { [ "$EVENT_NAME" = schedule ] && [ "$(date -u +%u)" = 7 ]; }; then args+=(--pay); fi
           node packages/arena-node/tools/compat-run.mjs --out=compat-report "${args[@]}"
           cat compat-report/report.md >> "$GITHUB_STEP_SUMMARY"
+          cp src/website/www/compatibility/results.json compat-report/results.json   # kanban #4872: handed to the publish job
       - name: Validate the resulting public data
         run: node --test packages/arena-client/test/compatibility-page.test.js
       - name: Keep the report
@@ -65,6 +67,36 @@ jobs:
           name: compatibility-report
           path: compat-report/
           retention-days: 30
+
+  # kanban #4872 (prepub K-16): the only job that writes (the results commit on main, the triage issues). It names no secret and runs
+  # no product: it takes the report from the job above, puts back only results.json, checks it as the page does, and pushes that file.
+  publish:
+    needs: nightly
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write   # the results commit on main
+      issues: write     # the triage issues
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false   # kanban #4850 (prepub D-05): no token left in .git/config for later steps
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24
+      - name: Install the publishing tools
+        working-directory: packages/arena-node
+        run: |
+          rm -f node_modules
+          npm ci --no-audit --no-fund --ignore-scripts   # no package's install script runs in CI (kanban #4851, prepub D-06)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+        with:
+          name: compatibility-report
+          path: compat-report
+      - name: Take only the results file
+        run: cp compat-report/results.json src/website/www/compatibility/results.json
+      - name: Validate the resulting public data
+        run: node --test packages/arena-client/test/compatibility-page.test.js
       - name: Open triage issues in this repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -73,6 +105,7 @@ jobs:
         # #2971 (owner 11-18): the page follows the checks by itself - no PR, no manual merge. The test host deploys main's
         # results.json to bitcoinarena.io within the hour (arena-compat-deploy timer).
         # kanban #4850 (prepub D-05): checkout keeps no credentials, so only this step's pull and push carry the token
+        # kanban #4872 (prepub K-16): from this job without secrets; the owner's #2971 ruling (no PR, no manual merge) stands
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

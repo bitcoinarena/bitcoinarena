@@ -25,8 +25,12 @@ Files of a signed release, beside the assets:
 
 Steps (no key ever on a live host, kanban #3553):
 
-1. Each holder, on his own machine, with his own key:
-   `node tools/release/sign-part.mjs <dir>/SHA256SUMS <key.pem>` - writes `<dir>/SHA256SUMS.sig-<first 16 hex of the key>`.
+1. Each holder, on his own machine, first **rebuilds the release himself** from its tag (below, "Verify a release": every os/arch
+   into a fresh out dir), then signs with his own key against that rebuild:
+   `node tools/release/sign-part.mjs <dir>/SHA256SUMS <key.pem> --rebuilt <his out dir>` - writes `<dir>/SHA256SUMS.sig-<first 16 hex of the key>`.
+   **No signature over what CI drafted alone** (kanban #4872, prepub K-16): without `--rebuilt`, or when an archive (or any other line
+   the rebuild has) differs from CI's or is missing from the rebuild, it refuses. The packaging lines (`.exe`, `.deb`, `.dmg`), which are not
+   reproducible by construction, are named on the terminal as not rebuilt. With 2 keys required, every release is rebuilt by 2 holders.
    An encrypted PKCS#8 pem asks for its passphrase on the terminal (no echo, never stored); an unencrypted pem must be mode 600.
    Plain Node crypto: it works on macOS, whose openssl (LibreSSL) has no Ed25519. `--encrypt <plain pem> <out pem>` encrypts a key.
 2. Bring the `.sig-*` parts (public data) into one directory with `SHA256SUMS` and run
