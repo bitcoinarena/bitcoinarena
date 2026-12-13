@@ -19,12 +19,12 @@ export const SHORT_PHRASE_WORDS = 12;
 export const SHORT_SEED_TAG = 'arena/wallet-seed/12-words/v1';
 const SHORT_ENTROPY_BYTES = 16;
 const seedOfShort = (entropy) => taggedHash(SHORT_SEED_TAG, entropy);
-const wordsOf = (bytes) => { const bits = bitsOf(bytes) + checksumBits(bytes); const words = []; for (let at = 0; at < bits.length; at += 11) words.push(BIP39_ENGLISH[parseInt(bits.slice(at, at + 11), 2)]); return words; };
+const wordsOfEntropy = (bytes) => { const bits = bitsOf(bytes) + checksumBits(bytes); const words = []; for (let at = 0; at < bits.length; at += 11) words.push(BIP39_ENGLISH[parseInt(bits.slice(at, at + 11), 2)]); return words; };
 /** A NEW WALLET (kanban #4889): 16 random bytes as 12 words, and the seed they open. `random(n)` -> n bytes. */
 export function newShortWallet(random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n))) {
   const entropy = random(SHORT_ENTROPY_BYTES);
   if (!(entropy instanceof Uint8Array) || entropy.length !== SHORT_ENTROPY_BYTES) throw new Error('a 12-word wallet starts from 16 random bytes');
-  const words = wordsOf(entropy);
+  const words = wordsOfEntropy(entropy);
   return { entropy, words, phrase: words.join(' '), seed: seedOfShort(entropy) };
 }
 const ENTROPY_BYTES = 32;
