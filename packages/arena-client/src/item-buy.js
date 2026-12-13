@@ -207,6 +207,16 @@ export async function handToSeats({ seats, door, body, fetch, timeoutMs = 60000,
 // `bondedKeys`: the node keys (hex) of a census this page checked (kanban #1896); left out, the newest census this page checked.
 // `payAgain` (kanban #4110, spec #4441 (c)): the player's explicit second step after an answer with `unsure` - only that press drops an
 // earlier write-ahead whose payment the wallet cannot tell, and pays anew.
+// THE SEATS OF NOW AS WELL (kanban #4707, audit #1489 a20 d1-longrun-client-1): a paid record froze the seats of the day it was paid
+// (rec.seats) and every later press and page load handed it only to those URLs - quick-tunnel seat URLs change on every restart and seats
+// leave the census, so a record no two seats kept that day never reached a seat again (the recipient never learned of the payout contract,
+// the paid item never came, the same gift button stayed dead). It is now handed to the seats the page names now first, then to the ones it
+// was paid with: each URL once, at most 64 (handToSeats' bound).
+export function paidRecordSeats(recSeats, seats) {
+  const list = [...(Array.isArray(seats) ? seats : []), ...(Array.isArray(recSeats) ? recSeats : [])];
+  return [...new Set(list.filter((s) => s != null && String(s)).map((s) => String(s).replace(/\/$/, '')))].slice(0, 64);
+}
+
 export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federationId, player, seats, fetch, verify, nowMs = () => Date.now(), devsPct = null, reserveNeeded = 5, storage = null, bondedKeys = null, walletOf = null, wallets = null, drawnOf = null, curve = null, payAgain = false }) {
   const no = (step, why) => ({ ok: false, step, why });
   const item = itemOf(manifest, itemId);
@@ -223,7 +233,7 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
   const legacy = paidRecordFind(storage, `${PAID_PURCHASE_PREFIX}${manifest.gameName}.${itemId}.${toHex(player.pubkey).slice(0, 16)}`);
   const found = paidRecordFind(storage, keptKey) || (legacy && legacy.rec && (legacy.rec.gameDevPubkey == null || legacy.rec.gameDevPubkey === dev) ? legacy : null);
   const kept = found && found.rec;
-  if (kept && kept.submitted) return finishPurchase({ rec: kept, keptKey: found.key, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, fetch, again: true });
+  if (kept && kept.submitted) return finishPurchase({ rec: kept, keptKey: found.key, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, seats, fetch, again: true });
   if (kept) {   // written ahead, the page gone before the federation answered
     // kanban #4110 (spec #4441): the wallet is asked for the payment tagged with this write-ahead - handed on: finished from it, nothing paid
     // again; never handed on: dropped and paid anew; the wallet cannot say: no new payment until the player's explicit second step
@@ -233,7 +243,7 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
       kept.submitted = look.submitted;
       let k = found.key;
       try { k = paidRecordPutIf(storage, found.key, kept); } catch { /* finished below all the same */ }
-      return finishPurchase({ rec: kept, keptKey: k, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, fetch, again: true });
+      return finishPurchase({ rec: kept, keptKey: k, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, seats, fetch, again: true });
     }
     if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('item')} (started ${new Date(Number(kept.boughtAtMs)).toISOString()}; ${look.why})`), unsure: true };
     paidRecordDropIf(storage, found.key, kept);   // kanban #3105: only this record, never one another tab wrote since
@@ -287,12 +297,12 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
   // kanban #3117: never over another tab's payment kept under the key since - beside it then, and finished under that key
   let ownKey = keptKey;
   try { ownKey = paidRecordPutIf(storage, keptKey, rec); } catch { /* the payment stands; the record is built and handed below */ }
-  return finishPurchase({ rec, keptKey: ownKey, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, fetch, again: false });
+  return finishPurchase({ rec, keptKey: ownKey, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, seats, fetch, again: false });
 }
 
 // THE PAID PURCHASE FINISHED (kanban #2274): its acceptance read back, the record signed and kept with its body, handed to every seat
 // (kept when two keep it, #2420); dropped only then. A purchase kept from an earlier press goes on from where it stood - its body as it was.
-async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, terms, wallet, federationId, walletOf = null, wallets = null, player, fetch, again }) {
+async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, terms, wallet, federationId, walletOf = null, wallets = null, player, seats = null, fetch, again }) {
   const no = (step, why) => ({ ok: false, step, why });
   const txid = rec.submitted.txid;
   if (!rec.body) {
@@ -320,7 +330,7 @@ async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, t
   }
   // HANDED TO EVERY SEAT, KEPT ONLY WHEN TWO KEEP IT (kanban #2420): no longer the first seat that answers 200 - one lying seat listed
   // first said 200, dropped the record and never handed it on, the page said "bought" and no honest seat held the paid item
-  const { keptBy, last } = await handToSeats({ seats: rec.seats, door: 'item-purchase', body: rec.body, fetch });
+  const { keptBy, last } = await handToSeats({ seats: paidRecordSeats(rec.seats, seats), door: 'item-purchase', body: rec.body, fetch });   // kanban #4707: today's seats too
   if (!keptBy) return { ok: false, step: 'record', paid: true, why: `${again ? 'an earlier purchase of this item was ' : ''}paid (transaction ${txid}), but no seat kept the record yet: ${last} - it is handed again, never paid again`,
     purchaseId: rec.purchaseId, txid, retry: rec.body };
   paidRecordDropIf(storage, keptKey, rec);   // kanban #3105: a newer payment kept under the key since stays
@@ -328,14 +338,14 @@ async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, t
     devsPct: rec.devsPct, outputs: rec.outputs, keptBy, ...(again ? { earlier: true } : {}), ...(terms.reserves ? { reserveKey: rec.reserveKey, reserveMsat: BigInt(rec.reserveMsat) } : {}) };
 }
 
-/** AT LOAD (kanban #2274): every kept paid record that has its signed body is handed again to the seats it names; the kept ones are
- *  dropped. Answers [{ key, ok, why }]. */
-export async function resendPaidRecords({ storage, fetch }) {
+/** AT LOAD (kanban #2274): every kept paid record that has its signed body is handed again to the seats it names - and to `seats`, the
+ *  seats the page names now (kanban #4707); the kept ones are dropped. Answers [{ key, ok, why }]. */
+export async function resendPaidRecords({ storage, fetch, seats = null }) {
   const said = [];
   for (const key of paidRecordKeys(storage)) {
     const rec = paidRecordGet(storage, key);
     if (!rec || !rec.body) continue;
-    const { keptBy, last } = await handToSeats({ seats: rec.seats, door: key.startsWith(PAID_GIFT_PREFIX) ? 'donation-gift' : 'item-purchase', body: rec.body, fetch });
+    const { keptBy, last } = await handToSeats({ seats: paidRecordSeats(rec.seats, seats), door: key.startsWith(PAID_GIFT_PREFIX) ? 'donation-gift' : 'item-purchase', body: rec.body, fetch });
     if (keptBy) paidRecordDropIf(storage, key, rec);   // kanban #3105
     said.push({ key, ok: !!keptBy, why: keptBy ? `kept by ${keptBy}` : last });
   }

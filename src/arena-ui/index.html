@@ -3861,7 +3861,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // AT LOAD (kanban #2274): every paid purchase or gift whose record the seats did not keep yet is handed again to the seats it names
     setTimeout(() => {
       if (typeof ARENACLIENT === 'undefined' || !ARENACLIENT.resendPaidRecords) return;
-      ARENACLIENT.resendPaidRecords({ storage: vault(), fetch: (u, o) => fetch(u, o) })
+      // kanban #4707: and to the seats this page names now - the seat URLs of the day it was paid may all be gone (tunnels change on restart)
+      const seatsNow = [...new Set([...(Array.isArray(window.ARENA_NODES) ? window.ARENA_NODES : []),
+        ...(window.ARENA_GAMES_FULL || []).flatMap((g) => (Array.isArray(g.nodes) ? g.nodes : []))].filter((u) => typeof u === 'string' && u))];
+      ARENACLIENT.resendPaidRecords({ storage: vault(), fetch: (u, o) => fetch(u, o), seats: seatsNow })
         .then((said) => { for (const r of said) console.log('[arena] paid record ' + r.key + ': ' + (r.ok ? r.why : 'not kept yet, ' + r.why)); })
         .catch(() => { /* handed again on the next load or press */ });
     }, 15000);

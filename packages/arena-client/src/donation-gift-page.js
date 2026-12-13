@@ -7,7 +7,7 @@
 import { encodeDonationGift, donationGiftId, giftOutputs, GIFT_TO_GAME, GIFT_TO_NETWORK, GIFT_TO_PLAYER, GIFT_TO_BOTH, playerGiftRecipients, GIFT_MIN_SAT, GIFT_MAX_SAT } from '../../arena-protocol/src/donation-gift.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { recordDonation } from './page-lock.js';
-import { handToSeats } from './item-buy.js';
+import { handToSeats, paidRecordSeats } from './item-buy.js';
 import { PAID_GIFT_PREFIX, paidRecordGet, paidRecordPut, paidRecordPutIf, paidRecordFind, paidRecordWallet, paidRecordDropIf, paidRecordMark, paidRecordTag, paidRecordSubmittedFor, paidUnsureWhy } from './paid-records.js';
 
 /** Whether a typed amount is one the popup may pay: a whole number of sat from 1 to 10,000,000. Answers { ok, sat } or { ok: false, why }. */
@@ -49,7 +49,7 @@ export async function giftDonation({ game = null, player = null, recipients, net
   // kanban #3117: also a paid gift kept beside the key (paidRecordPutIf), when another tab's payment held it
   const found = paidRecordFind(storage, keptKey);
   const kept = found && found.rec;
-  if (kept && kept.submitted) return finishGift({ rec: kept, keptKey: found.key, storage, wallet, federationId, walletOf, wallets, donor, fetch, again: true });
+  if (kept && kept.submitted) return finishGift({ rec: kept, keptKey: found.key, storage, wallet, federationId, walletOf, wallets, donor, seats, fetch, again: true });
   if (kept) {   // written ahead, the page gone before the federation answered
     // kanban #4110 (spec #4441), as item-buy.js: handed on - finished from it; never handed on - dropped, paid anew; the wallet cannot
     // say - no new gift until the player's explicit second step (`payAgain`)
@@ -59,7 +59,7 @@ export async function giftDonation({ game = null, player = null, recipients, net
       kept.submitted = look.submitted;
       let k = found.key;
       try { k = paidRecordPutIf(storage, found.key, kept); } catch { /* finished below all the same */ }
-      return finishGift({ rec: kept, keptKey: k, storage, wallet, federationId, walletOf, wallets, donor, fetch, again: true });
+      return finishGift({ rec: kept, keptKey: k, storage, wallet, federationId, walletOf, wallets, donor, seats, fetch, again: true });
     }
     if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('gift')} (started ${new Date(Number(kept.atMs)).toISOString()}; ${look.why})`), unsure: true };
     paidRecordDropIf(storage, found.key, kept);   // kanban #3105: only this record, never one another tab wrote since
@@ -84,12 +84,12 @@ export async function giftDonation({ game = null, player = null, recipients, net
   // kanban #3117: never over another tab's gift kept under the key since - beside it then, and finished under that key
   let ownKey = keptKey;
   try { ownKey = paidRecordPutIf(storage, keptKey, rec); } catch { /* the payment stands; the record is built and handed below */ }
-  return finishGift({ rec, keptKey: ownKey, storage, wallet, federationId, walletOf, wallets, donor, fetch, again: false });
+  return finishGift({ rec, keptKey: ownKey, storage, wallet, federationId, walletOf, wallets, donor, seats, fetch, again: false });
 }
 
 // THE PAID GIFT FINISHED (kanban #2274): its acceptance read back (the history row written once, then), the record signed and kept with its
 // body, handed to every seat (kept when two keep it, #2420), and dropped only then. A gift kept from an earlier press goes on from where it stood.
-async function finishGift({ rec, keptKey, storage, wallet, federationId, walletOf = null, wallets = null, donor, fetch, again }) {
+async function finishGift({ rec, keptKey, storage, wallet, federationId, walletOf = null, wallets = null, donor, seats = null, fetch, again }) {
   const no = (step, why) => ({ ok: false, step, why });
   const txid = rec.submitted.txid;
   if (!rec.body) {
@@ -116,7 +116,8 @@ async function finishGift({ rec, keptKey, storage, wallet, federationId, walletO
     try { keptKey = paidRecordPutIf(storage, keptKey, rec); } catch { /* kanban #3117: never over another payment; handed below; a failed hand-over is then kept in nothing but this answer's retry */ }
   }
   // TO EVERY SEAT, KEPT WHEN TWO KEEP IT (kanban #2420): one seat answering 200 first no longer buries the paid gift's record
-  const { keptBy, last } = await handToSeats({ seats: rec.seats, door: 'donation-gift', body: rec.body, fetch });
+  // kanban #4707: and to the seats the page names now - the seat URLs of the day it was paid may all be gone (paidRecordSeats, item-buy.js)
+  const { keptBy, last } = await handToSeats({ seats: paidRecordSeats(rec.seats, seats), door: 'donation-gift', body: rec.body, fetch });
   if (!keptBy) return { ok: false, step: 'record', paid: true, why: `${again ? 'an earlier gift was ' : ''}paid (transaction ${txid}), but no seat kept the record yet: ${last} - it is handed again, never paid again`, txid, retry: rec.body };
   paidRecordDropIf(storage, keptKey, rec);   // kanban #3105: a newer payment kept under the key since stays
   return { ok: true, id: rec.id, txid, sat: rec.sat, outputs: rec.outputs, keptBy, ...(again ? { earlier: true } : {}) };
