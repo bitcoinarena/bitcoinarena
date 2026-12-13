@@ -28,6 +28,10 @@ export function createHeldReads({ me, sign, tip, portOf, setFor, verify, rulesOn
   async function answer(ask) {
     const c = checkHeldAsk(ask, verify);
     if (!c.ok) return refuse(400, c.why);
+    // kanban #4705: the signature covers BigInt(amountMsat) and Number(vout), so '0100000000' or 'txid:00' verify under the gateway's one
+    // signature; each spelling would get its own cache key and use up the gateway's asks. One signed ask has one spelling: refuse the others.
+    if (String(ask.amountMsat) !== BigInt(ask.amountMsat).toString() || ask.outpoint.split(':')[1] !== String(Number(ask.outpoint.split(':')[1])))
+      return refuse(400, 'an ask spells its amount and the outpoint\'s index without leading zeros');
     if (!rulesOn(ask.epoch)) return refuse(409, 'the seating rules do not apply to that epoch on this network');
     let height; try { height = Number(await tip()); } catch { return refuse(503, 'this seat cannot read its Bitcoin tip'); }
     if (!Number.isInteger(height)) return refuse(503, 'this seat cannot read its Bitcoin tip');
