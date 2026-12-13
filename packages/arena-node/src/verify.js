@@ -1751,6 +1751,8 @@ export class Verifier {
       if (receipts >= line.needed) return null;
       // A REFUSAL COUNTS WHERE THIS NODE RECORDED IT (RULED 2026-09-24): strictly before the end block.
       const offers = this.round.firstMarkOfferBlocks(entryId);
+      // kanban #4757: only 'refused' - a forward the peer refused for the player's own reason is recorded 'player-refused'
+      // (forwardFirstMark) and is no up seat's refusal (#2411)
       const refused = Object.values(offers).filter((o) => o.answer === 'refused'
         && (!win || (o.atMs !== null && o.atMs !== undefined && BigInt(o.atMs) < BigInt(win.end.untilMs)))).length;
       if (refused < line.needed - receipts) return null;

@@ -328,7 +328,7 @@ export function offerReceiptTo(peer, receiptBytes, { timeoutMs = 3000 } = {}) {
 export const MAX_FRAME_BYTES = Math.max(
   MAX_SIGNED_INPUT_BATCH_BYTES, SIGNED_CHECKPOINT_BYTES, SIGNED_RECEIPT_BYTES);
 import { CLOSED, relayRowCost } from './store.js';
-import { Round, MARK_LAG_TICKS as DAY_MARK_LAG_TICKS, noteNextblockGames, lockClaimHolds, refusedLockOwnId, LOCKLESS_CAP, ENTRY_PROOF, LOCKLESS_HOLD_MS, TRANSCRIPT_BATCH_MAX_BYTES } from './round.js';
+import { Round, MARK_LAG_TICKS as DAY_MARK_LAG_TICKS, noteNextblockGames, lockClaimHolds, refusedLockOwnId, LOCKLESS_CAP, ENTRY_PROOF, LOCKLESS_HOLD_MS, TRANSCRIPT_BATCH_MAX_BYTES, playerCausedRefusal } from './round.js';
 // kanban #2707: the largest signed batch frame the store could ever take - its type byte, the batch, its signature
 const SIGNED_BATCH_FRAME_MAX_BYTES = 1 + TRANSCRIPT_BATCH_MAX_BYTES + 64;
 import { Verifier, peerEntryVoid } from './verify.js';
@@ -3858,7 +3858,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (r.ok && got.receipt) { try { round.takeReceipt(fromHex(String(got.receipt))); } catch { /* not this mark's */ } answer = 'receipted'; }
         else if (got.entryVoid) answer = 'late';
         else if (got.forfeit) answer = 'FORFEIT';
-        else answer = 'refused';
+        // A REFUSAL THE PLAYER CAUSED IS NO UP SEAT'S REFUSAL (kanban #4757, gap in #2411): a peer that refused the forward
+        // "names inputs this node has not seen" (the player forked his own input chain there with one empty signed batch) keeps
+        // nothing itself (#2411), and here it was recorded 'refused' all the same - #noQuorum then counted it as a signer node
+        // that was up and refused, and decided the entry §13C VOID: a refund the player chose after seeing his start. Recorded
+        // 'player-refused', which no rule counts as an up seat's refusal.
+        else answer = playerCausedRefusal(got.why) ? 'player-refused' : 'refused';
         said.push({ peer: at, status: r.status, answer, why });
       } catch (e) { answer = 'unanswered'; said.push({ peer: at, status: 0, answer, why: e.message }); }
       // WHAT THE PEER ANSWERED THE ON-TIME FIRST MARK is §16's evidence (entry-void.js).
@@ -3880,7 +3885,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // - pull its proof, and on two first marks gather the shares while the signer nodes
     // are up. Not on a 404 (a signer node that has not taken the entry yet holds no
     // mark of it): measured, payout-second-signer node pulled twice per run for nothing.
-    if (said.some((s) => (s.answer === 'refused' && s.status === 409) || s.answer === 'FORFEIT')) gatherOnProof(c.roundId, c.entryId, { pull: true });
+    if (said.some((s) => ((s.answer === 'refused' || s.answer === 'player-refused') && s.status === 409) || s.answer === 'FORFEIT')) gatherOnProof(c.roundId, c.entryId, { pull: true });
     return said;
   }
 
@@ -3990,7 +3995,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!f || !line) return null;
     const d = outageOutcome({ firstMark: true, lateStart: f.c.tick > line.lastTick, deadlinePassed: true,
       receipts: round.receiptCount(checkpointId(f.c)), needed: line.needed,
-      offers: Object.values(round.firstMarkOffers(eid)), state: resultFinality(round, rid, eid).state });
+      // kanban #4757: a 'player-refused' peer was up all the same - it answered - so it is no outage either (§16 reads it as refused)
+      offers: Object.values(round.firstMarkOffers(eid)).map((a) => (a === 'player-refused' ? 'refused' : a)), state: resultFinality(round, rid, eid).state });
     if (d.outcome !== ENTRY_VOID) return null;
     round.putEntryVoid({ entryId: eid, roundId: rid, firstMark: f.bytes, evidenceKind, evidence, why: d.why });
     return round.entryVoid(eid);
