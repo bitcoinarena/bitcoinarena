@@ -150,16 +150,26 @@ export function mergeBadgeAwards(answers, { player, game, voiceOf = null } = {})
   // share one tunnel host, so both honest seats were ONE voice, and one outside seat answering on:true with no awards at one address of its own
   // made need 2 - the honest week hidden on every row. A URL that proves a key of the checked census (badgeBook's `keys` and `verify`, the
   // season board's #3589 proofs) is that key's voice, whatever host it sits behind; an unproven URL is still its host's one voice (#4319)
-  const hostOf = (u) => {
+  // ONE BOX, ONE VOICE WHATEVER ITS PORTS OR NAMES (kanban #4661, audit wf20 c0-pat-nostr-1, bypass of #4319): the host was URL.host, port and
+  // all, so one box at https://evil.example and https://evil.example:8443 was two voices next to the honest seats' one tunnel host and alone
+  // carried 40 made-up 'Season top 3' awards. An unproven URL is now its host NAME's voice (no port); and a box under several names (its
+  // Funnel name and its tunnel) no URL can unmask, so once any answering URL proves a census key, unproven URLs carry no voice at all here
+  const provenOf = (u) => {
     let v = null;
     try { v = typeof voiceOf === 'function' ? voiceOf(u) : null; } catch { v = null; }
-    if (typeof v === 'string' && v) return `seat ${v}`;
-    try { const x = new URL(u); return x.host.toLowerCase(); } catch { return u; }
+    return typeof v === 'string' && v ? v : null;
   };
+  const hostOf = (u) => {
+    const v = provenOf(u);
+    if (v) return `seat ${v}`;
+    try { const x = new URL(u); return `host ${x.hostname.toLowerCase().replace(/\.+$/, '')}`; } catch { return `host ${u}`; }
+  };
+  const anyProven = [...answered].some((u) => provenOf(u) !== null);
+  const counts = (u) => !anyProven || provenOf(u) !== null;           // kanban #4661
   const answeredBy = new Map();                  // host -> its answering addresses
-  for (const u of answered) { const h = hostOf(u); answeredBy.set(h, (answeredBy.get(h) || 0) + 1); }
+  for (const u of answered) { if (!counts(u)) continue; const h = hostOf(u); answeredBy.set(h, (answeredBy.get(h) || 0) + 1); }
   const hostsNaming = (seats) => {
-    const by = new Map(); for (const u of seats) { const h = hostOf(u); by.set(h, (by.get(h) || 0) + 1); }
+    const by = new Map(); for (const u of seats) { if (!counts(u)) continue; const h = hostOf(u); by.set(h, (by.get(h) || 0) + 1); }
     return [...by].filter(([h, n]) => n > (answeredBy.get(h) || 0) / 2).map(([h]) => h);
   };
   const need = Math.max(1, Math.min(BADGES_AGREE, Math.floor(answeredBy.size / 2) + 1));
