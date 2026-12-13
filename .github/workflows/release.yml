@@ -28,11 +28,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24.24.0   # the release's runtime (build-release.sh NODE_VER; kanban #4847, prepub D-02)
-      # the tracked node_modules links point at a developer's checkout: CI installs the two pinned dependencies instead
+      # a package's node_modules is no longer tracked (kanban #739): CI installs arena-node's from its lock file
       - name: dependencies
         run: |
-          rm packages/arena-node/node_modules
+          rm -f packages/arena-node/node_modules
           (cd packages/arena-node && npm ci --omit=dev --no-audit --no-fund --ignore-scripts)
+          ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+          ln -sfn ../arena-node/node_modules packages/arena-client/node_modules
+      # kanban #4853 (prepub H-06): `rm` of the untracked path failed this step on every fresh checkout (now rm -f), and the installer
+      # tests had no node_modules (nor arena-client, whose sources they import): the installer and arena-client get arena-node's, as in
+      # the release (build-release.sh links them the same way); ws, which own-chain-api.test imports, is in it
       # from the lock file, no install script (kanban #4851, prepub D-06): npm ci installs exactly packages/arena-node/package-lock.json, each
       # version and sha512 integrity, or fails - no transitive dependency floats
       # ws 8.23.2, not 8.21.3 (kanban #4846, prepub D-01): GHSA-37g9-w4hg-h9qr, unbounded automatic pongs on the public WebSocketServer

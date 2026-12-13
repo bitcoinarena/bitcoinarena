@@ -12,5 +12,8 @@
   "dependencies": {
     "@noble/curves": "^2.4.0",
     "bcryptjs": "^3.0.3"
+  },
+  "devDependencies": {
+    "ws": "^8.23.2"
   }
 }
