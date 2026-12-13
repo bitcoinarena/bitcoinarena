@@ -43,7 +43,7 @@ import {
   decodeCheckpoint as decodeMark, checkpointId as markIdOf,
 } from '../../arena-protocol/src/checkpoint.js';
 import { ed25519 as sessionCurve } from '@noble/curves/ed25519.js';
-import { requiresRevealProof, revealProofHolds } from '../../arena-protocol/src/entry-proof.js';
+import { requiresRevealProof, revealProofHolds, revealProofNeeded, UNSIGNED_REVEAL_GAMES } from '../../arena-protocol/src/entry-proof.js';
 import { resultFinality as finalityOf, chainIndex, resultWindow } from './finality.js';
 import { holdsRun } from './finality.js';
 
@@ -1289,13 +1289,15 @@ export class Verifier {
     if (!found) return null;
     const out = new Set([hex(transcriptBytesHash(this.#revealRecord(entryIdBytes, null)))]);
     // kanban #4381: a round of version 40 or later - and signed by the entry's session key (its own reveals were taken so at the door)
-    let signedOnly = false;
-    try { signedOnly = requiresRevealProof(decodeRoundContract(new Uint8Array(row.contract))); } catch { signedOnly = false; }
+    let signedOnly = false, contractOf = null;
+    try { contractOf = decodeRoundContract(new Uint8Array(row.contract)); signedOnly = requiresRevealProof(contractOf); } catch { signedOnly = false; }
+    const games = this.unsignedRevealGames || UNSIGNED_REVEAL_GAMES;
     const opens = (move, salt, proof = undefined) => {
       if (!(entry.commit instanceof Uint8Array) || !Number.isInteger(move) || move < 0 || move > 254) return false;
       // kanban #4669: the cheap commitment check first - a row that does not open it never buys a curve check
       try { if (hex(headToHeadCommit({ roundId: entry.roundId, entryKey: entry.sessionPubkey, move, salt })) !== hex(entry.commit)) return false; } catch { return false; }
-      if (signedOnly && proof !== undefined && !revealProofHolds({ roundId: entry.roundId, entryId: entryIdBytes, move, salt, sessionPubkey: entry.sessionPubkey, proof,
+      // kanban #4885: an unsigned reveal of a round of a game whose client cannot sign (UNSIGNED_REVEAL_GAMES) opens it as below 40
+      if (signedOnly && proof !== undefined && revealProofNeeded(contractOf, proof, games) && !revealProofHolds({ roundId: entry.roundId, entryId: entryIdBytes, move, salt, sessionPubkey: entry.sessionPubkey, proof,
         verify: (sg, m, k) => sessionCurve.verify(sg, m, k) })) return false;
       return true;
     };
@@ -1521,10 +1523,10 @@ export class Verifier {
   async carryReveals(roundIdBytes, entries, moveCount) {
     const down = [];
     // kanban #4381: a round of version 40 or later carries only reveals its entry's session key signed
-    let signedOnly = false, win = null;
+    let signedOnly = false, win = null, contractOf = null;
     try {
       const row = this.round.get(roundIdBytes), c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
-      signedOnly = !!c && requiresRevealProof(c);
+      signedOnly = !!c && requiresRevealProof(c); contractOf = c;
       try { if (c) win = { from: Number(c.entryCloseMs), to: Number(roundEndMs(c)) }; } catch { win = null; }
     } catch { signedOnly = false; }
     // A CARRIED REVEAL KEEPS THE TIME IT STOOD, NOT THE CARRY TIME (kanban #4637): putReveal stamped Date.now() - at this close, always after the
@@ -1580,7 +1582,8 @@ export class Verifier {
         if (hex(c) !== hex(entry.commit)) continue;
         // VERSION 40 (kanban #4381, ruling #4439 (a)): and signed by the entry's session key, as the reveal door takes it - an unsigned peer reveal is not carried
         let proof = null;
-        if (signedOnly) {
+        // kanban #4885: a peer's unsigned reveal of a round of a game whose client cannot sign (UNSIGNED_REVEAL_GAMES) is carried as below 40
+        if (signedOnly && revealProofNeeded(contractOf, r.proof, this.unsignedRevealGames || UNSIGNED_REVEAL_GAMES)) {
           proof = /^[0-9a-f]{128}$/i.test(String(r.proof)) ? new Uint8Array(Buffer.from(String(r.proof), 'hex')) : null;
           if (!revealProofHolds({ roundId: roundIdBytes, entryId: new Uint8Array(Buffer.from(r.entry, 'hex')), move: r.move, salt, sessionPubkey: entry.sessionPubkey, proof,
             verify: (sg, m, k) => sessionCurve.verify(sg, m, k) })) continue;

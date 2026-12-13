@@ -342,7 +342,7 @@ import { setDialLocalOk } from './dial-guard.js';
 import { thresholdOf as thresholdOfFederation, recordStatusName } from '../../arena-protocol/src/federation-record.js';
 import { Roster, endpointsOf, endpointKeysOf, NO_CHAIN_VIEW_WHY, findSeriesPublication as findSeriesPublicationIndexed } from './roster.js';
 import { createSeriesPull, PULL_EVERY_MS } from './series-pull.js';
-import { requiresEntryProof, entryProofHolds, entryProofFromHeader, ENTRY_PROOF_HEADER, requiresRevealProof, revealProofHolds } from '../../arena-protocol/src/entry-proof.js';
+import { requiresEntryProof, entryProofHolds, entryProofFromHeader, ENTRY_PROOF_HEADER, revealProofHolds, revealProofNeeded, UNSIGNED_REVEAL_GAMES } from '../../arena-protocol/src/entry-proof.js';
 import { createEntryRelay, RELAY_HEADER, lookAtMembers, seatView, LOCKS_MAX_BYTES } from './entry-relay.js';
 import { peerBody, peerJsonUpTo } from './peer-body.js';
 import { bytesUpTo } from './peer-read.js';
@@ -908,6 +908,8 @@ export function listingBounds(params, bareNext = 8) {
 }
 
 export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FUNDED, seatingOn = null, h2hHandoutLeadMs = 0,
+  // kanban #4885: the game ids whose signed client cannot sign a reveal (entry-proof.js); a test names its own
+  unsignedRevealGames = UNSIGNED_REVEAL_GAMES,
   // THE NEWEST RELEASE'S READER (release-latest.js), for a test; none given, the Arena site's, checked with the installer's release key
   latestRelease: givenLatestRelease = null,
   // THE GENESIS THIS SEAT BINDS CONTRACTS TO, for a test: none given, the chain's own (genesisFor)
@@ -5919,6 +5921,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const lockSetVerifyEntry = lockSetEntryCheck({ round, peersOf: (rid) => verifier.peersOf(rid), portOf: (fid) => portOfFederation(fid) });
   const lockSets = new LockSetBook({ round, peersOf: (rid) => verifier.peersOf(rid), roundOf: lockSetRound, viewOf: lockSetView, verifyEntry: lockSetVerifyEntry, log: (l) => console.log(l), doorWaitMs: H2H_DOOR_TIME_KEPT_MS });   // kanban #4342
   verifier.lockSets = lockSets;
+  verifier.unsignedRevealGames = unsignedRevealGames;   // kanban #4885
   verifier.lockSetRound = lockSetRound;
   // kanban #4137: match.js reads the certified set (undefined: the round plays under none; null: none certified here yet)
   round.certifiedLockSetOf = (rid) => (lockSetRound(rid) ? (lockSets.certified(rid) || null) : undefined);
@@ -16823,8 +16826,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!stands.ok) return text(res, 409, stands.why);
         // VERSION 40: SIGNED BY THE ENTRY'S SESSION KEY (kanban #4381, ruling #4439 (a)): `proof`, 64 bytes hex, over (round, entry, move, salt) - a copy of
         // another player's session key and commitment cannot reveal that player's move as its own; an unsigned reveal of a 40 round is refused
+        // kanban #4885: a round of a game whose signed client cannot sign (RPS v16, entry-proof.js UNSIGNED_REVEAL_GAMES) takes an unsigned reveal
         let revealProof = null;
-        if (requiresRevealProof(c)) {
+        if (revealProofNeeded(c, body.proof, unsignedRevealGames)) {
           revealProof = /^[0-9a-f]{128}$/i.test(String(body.proof)) ? fromHex(String(body.proof).toLowerCase()) : null;
           if (!revealProofHolds({ roundId: entry.roundId, entryId: new Uint8Array(eid), move: body.move, salt, sessionPubkey: entry.sessionPubkey, proof: revealProof, verify: (sg, m, k) => ed25519.verify(sg, m, k) }))
             return text(res, 403, 'a reveal of this round is signed by the entry\'s session key over (round, entry, move, salt) - "proof": 64 bytes hex (kanban #4381)');
