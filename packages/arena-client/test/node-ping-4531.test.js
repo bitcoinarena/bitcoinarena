@@ -23,3 +23,12 @@ test('#4531 the cards: ping shown, sorted fastest first, the fastest passed node
   assert.match(js, /const arrange = \(\) => \{\n\s+if \(frozen\) return;/);
   assert.ok(!/\$\('nodes'\)\.prepend\(r\.li\); statusOf\(n\); \}/.test(js), 'the first that passed is no longer put on top whatever its ping');
 });
+
+test('#4531 the suggested card says it could be the home base, with a fold that says what a home base is - as the design does it', () => {
+  assert.match(js, /el\('p', \{ text: 'This is the fastest node for your connection and could be your home base\.' \}\)/);
+  assert.match(js, /el\('summary', \{ text: 'What is a home base\?' \}\)/);
+  assert.match(js, /best\.li\.insertBefore\(homeNote\(\), best\.li\.lastChild\)/, 'only on the suggested card');
+  assert.match(js, /const h = r\.li\.querySelector\('\.home'\); if \(h\) h\.remove\(\);/, 'gone from a card no longer suggested');
+  assert.match(js, /HOME_BASE_TEXT = 'Like a Mastodon server, your home base is where you open the arena/);
+});
+
