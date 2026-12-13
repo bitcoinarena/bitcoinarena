@@ -18,9 +18,9 @@ import { key, ev, hex, publish, open, ask } from './_r22-common.mjs';
 
 // kanban #2987: since #2988 a key new to the state pool pays NIP-13 proof of work while that pool is nearly full, as an honest client does;
 // the new player's profile is mined to the relay's top difficulty here so the test checks room, not the PoW gate
-const mined = (k, { kind = 0, at, content = '{}' }, bits) => {
+const mined = (k, { kind = 0, at, content = '{}', tags = [] }, bits) => {
   for (let n = 0; ; n++) {
-    const e = { pubkey: k.pub, created_at: at, kind, tags: [['nonce', String(n), String(bits)]], content };
+    const e = { pubkey: k.pub, created_at: at, kind, tags: [...tags, ['nonce', String(n), String(bits)]], content };
     e.id = eventId(e);
     if (leadingZeroBits(e.id) >= bits) { e.sig = hex(schnorr.sign(Buffer.from(e.id, 'hex'), k.s)); return e; }
   }
@@ -36,10 +36,11 @@ test('audit nostr-r1 #1: strangers with 7-day-old seeds of their own fill the po
     const strangers = [key(), key(), key()];
     const seeds = await publish(r.port, strangers.map((k, i) => ev(k, { kind: 30078, at: at0 + i, tags: [['d', 'bitcoin-arena/seed']], content: 'junk' })), socks);
     assert.ok(seeds.every((m) => m[2] === true), JSON.stringify(seeds));
-    // 2. a week later those keys have standing; each fills its share of the state pool (no proof of work: they are seen authors)
+    // 2. a week later those keys have standing; each fills its share of the state pool. kanban #4733: a new (kind, d) into a nearly full
+    // pool pays the proof of work even from a key the pool has seen, so the strangers mine theirs (the test checks room, not the gate)
     t += STANDING_SEED_MS + 60000;
     const bulk = [];
-    for (const [i, k] of strangers.entries()) for (let j = 0; j < 4; j++) bulk.push(ev(k, { kind: 30009, at: at0 + 10 + i * 4 + j, tags: [['d', `junk-${j}`]], content: '' }));
+    for (const [i, k] of strangers.entries()) for (let j = 0; j < 4; j++) bulk.push(mined(k, { kind: 30009, at: at0 + 10 + i * 4 + j, tags: [['d', `junk-${j}`]], content: '' }, 10));
     const oks = await publish(r.port, bulk, socks);
     assert.ok(oks.every((m) => m[2] === true), JSON.stringify(oks.find((m) => m[2] !== true)));
     // 3. a new player arrives: its seed, then its first profile (the lobby name)

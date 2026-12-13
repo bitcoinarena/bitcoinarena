@@ -1082,7 +1082,11 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
             // evicted newcomers' profiles. An author is "seen" only while it holds an event in that pool. kanban #3600 (audit nostr a7-3-2): the seed
             // pool too: one free kind 0 into the state pool made a fresh key "seen", and its unmined seed then filled the priced last 10 % of the seed
             // pool. A player replacing their own seed still holds one; otherwise only standing (hasStanding, #3377) waives the work
-            const seenHere = !!holderUse.get(e.pubkey, poolOf(e.kind));
+            // kanban #4733 (wf20 c1-outsider-nostr-1): in the seed and state pools every event is (parameterized) replaceable, and a key that held
+            // ONE seed wrote any number of further 30078s under NEW d values into the priced last 10 % without work - a few such keys kept the
+            // pool full for free while every newcomer mined POW_MAX. There the work is waived only for a write that REPLACES the author's own
+            // kept event of the same (kind, d), i.e. does not grow the pool; a new (kind, d) pays like an unseen author. The log pool keeps #3600
+            const seenHere = poolOf(e.kind) === 1 ? !!holderUse.get(e.pubkey, 1) : !!newest.get(e.pubkey, e.kind, d);
             if (pow && !seenHere && !hasStanding(e.pubkey, ids)) {
               const fill = Math.max(before.n / (seed ? lim.seedEvents : lim.totalEvents), before.b / (seed ? lim.seedBytes : lim.totalBytes));
               const need = powRequired(fill, lim);   // lim.powFill / powBase / powMax: the defaults above unless a test sets them
