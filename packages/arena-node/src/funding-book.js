@@ -141,6 +141,16 @@ export function fundingPaymentStep(row, ev) {
 // in force at a height - what a round of that census height settles with.
 /** kanban #2722: the unsignalled proposals of one kind a seat keeps, whatever the author keys */
 export const FUNDING_UNSIGNALED_MAX = 256;
+/**
+ * kanban #4741 (wf20 c1 longrun/custody 1; the #2522 comment bound 1.9 had, ported): a stranger's comments on any held proposal were kept for good,
+ * forwarded to every seat and BIP-340 checked again on every GET /funding - 1500 from one key, all kept. A seat now keeps at most
+ * FUNDING_COMMENTS_PER_AUTHOR_MAX comments by one key on one proposal and, keys being free, FUNDING_COMMENTS_PER_PROPOSAL_MAX on one proposal
+ * in all; it takes at most FUNDING_NEW_NAMES_PER_HOUR names of players it holds no name of per hour (a player's rename is never refused).
+ * One past a bound is refused (429), so the server never forwards it. Kept comments and names are verified once (heldVerify), not on every list.
+ */
+export const FUNDING_COMMENTS_PER_AUTHOR_MAX = 32;
+export const FUNDING_COMMENTS_PER_PROPOSAL_MAX = 256;
+export const FUNDING_NEW_NAMES_PER_HOUR = 128;
 export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedule = FUNDING_SCHEDULES.spec, log = () => {}, now = () => Date.now(),
   voteChain = null, maxBlocksPerPass = 64, seasonedNodes = null, devKeysOf = null, pull = null, feeChainFrom = () => null, endTimeAt = null, bindHeightFor = null, seatKeyOf = null }) {
   db.exec(FUNDING_SQL);
@@ -767,6 +777,14 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
         const waiting = db.prepare("SELECT COUNT(*) AS n FROM funding_items p WHERE p.kind = ? AND NOT EXISTS (SELECT 1 FROM funding_items s WHERE s.kind = 'signal' AND s.proposal = p.id)").get(kind).n;
         if (waiting >= FUNDING_UNSIGNALED_MAX) return { ok: false, status: 429, why: `this seat holds ${FUNDING_UNSIGNALED_MAX} ${kind} proposals no node has signalled yet: try again once one is` };
       }
+      // kanban #4741: comments bounded per author and proposal, and per proposal whatever the keys (the author at its fixed place in the signed bytes)
+      if (kind === 'comment') {
+        const pidHex = toHex(r.obj.proposalId);
+        const mine = db.prepare("SELECT COUNT(*) AS n FROM funding_items WHERE kind = 'comment' AND proposal = ? AND substr(hex, 135, 64) = ?").get(pidHex, toHex(r.obj.author)).n;
+        if (mine >= FUNDING_COMMENTS_PER_AUTHOR_MAX) return { ok: false, status: 429, why: `this seat keeps at most ${FUNDING_COMMENTS_PER_AUTHOR_MAX} comments of one author on one proposal` };
+        const all = db.prepare("SELECT COUNT(*) AS n FROM funding_items WHERE kind = 'comment' AND proposal = ?").get(pidHex).n;
+        if (all >= FUNDING_COMMENTS_PER_PROPOSAL_MAX) return { ok: false, status: 429, why: `this seat keeps at most ${FUNDING_COMMENTS_PER_PROPOSAL_MAX} comments on one proposal` };
+      }
       const height = await Promise.resolve(tip()).catch(() => null);
       // A PLAYER'S NAME (PIP, player-name.js): the newest per player is kept, the one it replaces dropped; one dated
       // more than the skew ahead of this seat's clock is refused, so nobody pins a name by dating it in the future
@@ -774,6 +792,11 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
         if (r.obj.atMs > BigInt(now() + PLAYER_NAME_SKEW_MS)) return { ok: false, status: 422, why: 'that name is dated ahead of this seat\'s clock' };
         const key = 'name:' + toHex(r.obj.player);
         const held = db.prepare("SELECT id, hex FROM funding_items WHERE kind = 'name' AND proposal = ?").get(key);
+        // kanban #4741: identity keys are free - a new player's name is taken at most FUNDING_NEW_NAMES_PER_HOUR times an hour
+        if (!held) {
+          const recent = db.prepare("SELECT COUNT(*) AS n FROM funding_items WHERE kind = 'name' AND at_ms > ?").get(now() - 3600_000).n;
+          if (recent >= FUNDING_NEW_NAMES_PER_HOUR) return { ok: false, status: 429, why: `this seat takes at most ${FUNDING_NEW_NAMES_PER_HOUR} new players' names an hour: try again later` };
+        }
         if (held) {
           const h = read('name', held.hex);
           const keep = newerPlayerName(h.ok ? { ...h, idHex: held.id } : null, { ...r, idHex: id });
@@ -781,6 +804,7 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
           db.prepare('DELETE FROM funding_items WHERE id = ?').run(held.id);
         }
         db.prepare('INSERT OR IGNORE INTO funding_items (id, kind, proposal, hex, at_ms) VALUES (?, ?, ?, ?, ?)').run(id, kind, key, String(hex).toLowerCase(), now());
+        rememberGood(r.signature, r.id, r.obj.player);   // kanban #4741: checked here, not again on every names()
         return { ok: true, fresh: true, id, player: toHex(r.obj.player) };
       }
       let proposal;
@@ -838,6 +862,7 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
         }
       }
       db.prepare('INSERT OR IGNORE INTO funding_items (id, kind, proposal, hex, at_ms) VALUES (?, ?, ?, ?, ?)').run(id, kind, proposal, String(hex).toLowerCase(), kind === 'signal' ? atMs : now());
+      if (kind === 'comment') rememberGood(r.signature, r.id, r.obj.author);   // kanban #4741: checked here, not again on every list()
       claim();
       return { ok: true, fresh: true, id, proposal };
     },
@@ -846,7 +871,7 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
         const p = read('proposal', row.hex); if (!p.ok) return null;
         const o = p.obj;
         const comments = db.prepare("SELECT hex FROM funding_items WHERE kind = 'comment' AND proposal = ? ORDER BY at_ms, id").all(row.id)
-          .map((c) => ({ c: read('comment', c.hex), hex: c.hex })).filter((x) => x.c.ok)
+          .map((c) => ({ c: readSignedFunding('comment', fromHex(c.hex), heldVerify), hex: c.hex }))   // kanban #4741: each checked once.filter((x) => x.c.ok)
           // each comment's signed hex beside it (kanban #2138, #2203, #2294): the page checks a comment itself, never one seat's JSON
           .map(({ c, hex }) => ({ id: toHex(c.id), parent: toHex(c.obj.parentId), author: toHex(c.obj.author), atHeight: c.obj.atHeight, text: c.obj.text, hex }));
         const signals = signalsOf(row.id);
@@ -858,7 +883,7 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
     },
     /** Every player's newest name this seat holds (PIP): the player's identity key, the name ('' = its generated one), when, the hex. */
     names() {
-      return db.prepare("SELECT hex FROM funding_items WHERE kind = 'name' ORDER BY at_ms, id").all().map((x) => ({ x, r: read('name', x.hex) })).filter(({ r }) => r.ok)
+      return db.prepare("SELECT hex FROM funding_items WHERE kind = 'name' ORDER BY at_ms, id").all().map((x) => ({ x, r: readSignedFunding('name', fromHex(x.hex), heldVerify) })).filter(({ r }) => r.ok)
         .map(({ x, r }) => ({ player: toHex(r.obj.player), name: r.obj.name, atMs: String(r.obj.atMs), network: toHex(r.obj.networkId), hex: x.hex }));
     },
     /** The objects of one proposal as hex - what another seat is handed to hold it too. */
