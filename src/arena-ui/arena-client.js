@@ -45647,6 +45647,63 @@ function backupLine(storage, seed) {
 
 
 
+// ---- arena-client/src/log-scrub.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A LOG LINE WITH NO SECRET IN IT (prepub K-24, kanban #4877). The page keeps its console lines in this browser's store and hands them out
+// ("Copy client logs", the feedback form). It cut only this browser's own seeds and phrases, by exact value, at copy time - a phrase cut
+// short by the line limit, typed with other separators or in capitals, another wallet's or a mistyped one, and keys of every other
+// spelling went through, and the kept copy was raw. scrubLogLine removes them by their shape:
+//   a run of 6 or more BIP-39 words (any case, any separators of up to 8 non-letters between them - list numbers, commas, JSON quotes),
+//   with at most one non-word among them (a typo);
+//   nsec/ncryptsec keys, extended private keys, WIF keys, hex runs of 32 or more digits, fedimint e-cash notes.
+// Ordinary log lines stay as they are.
+
+
+const WORDS = new Set(BIP39_ENGLISH);
+const RUN_LEAST = 6, GAP_MOST = 8;
+const KEYS = [
+  [/\b(?:nsec|ncryptsec)1[0-9a-z]{20,}\b/gi, '[key]'],
+  [/\b[xtyzuvXYZUV]prv[1-9A-HJ-NP-Za-km-z]{100,112}\b/g, '[key]'],
+  [/fedimint[0-9a-z]{40,}/gi, '[ecash]'],
+  [/\b[5KLc9][1-9A-HJ-NP-Za-km-z]{50,51}\b/g, '[key]'],
+  [/(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])/gi, '[hex]'],
+];
+
+/** The [from, to) spans of phrase-like runs of BIP-39 words in `s`. */
+function wordRunSpans(s) {
+  const spans = [];
+  let run = null;   // { from, to, words, miss: { from, to } | null, missUsed }
+  const close = () => { if (run && run.words >= RUN_LEAST) spans.push([run.from, run.to]); run = null; };
+  let prevEnd = -1;
+  for (const m of s.matchAll(/[A-Za-z]+/g)) {
+    const from = m.index, to = from + m[0].length;
+    const gapOk = prevEnd >= 0 && from - prevEnd <= GAP_MOST;
+    prevEnd = to;
+    // a line's tag ("[arena]") is not part of a phrase
+    if (s[from - 1] === '[' && s[to] === ']') { close(); continue; }
+    const word = WORDS.has(m[0].toLowerCase());
+    if (run && !gapOk) close();
+    if (word) {
+      if (!run) run = { from, to, words: 1, miss: null, missUsed: false };
+      else { run.to = to; run.words++; if (run.miss) { run.missUsed = true; run.miss = null; } }
+    } else if (run) {
+      if (run.miss || run.missUsed) close();
+      else run.miss = { from, to };
+    }
+  }
+  close();
+  return spans;
+}
+
+/** `line` with phrase-like word runs and keys removed. */
+function scrubLogLine(line) {
+  let s = String(line ?? '');
+  for (const [re, by] of KEYS) s = s.replace(re, by);
+  for (const [a, b] of wordRunSpans(s).reverse()) s = s.slice(0, a) + '[words]' + s.slice(b);
+  return s;
+}
+
 // ---- arena-protocol/src/trusted-guardian-keys.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -46023,6 +46080,18 @@ const FEDERATION_ROWS_PER_SEAT = 2, FEDERATIONS_PER_SEAT = 16;   // kanban #1684
  * refused - a made-up far height would otherwise be the newest record for good. */
 const CENSUS_TIP_SLACK = 1008;
 
+/** HOW MANY OF `n` ASKED SEATS MUST NAME ONE MARK BEFORE THE PAGE ACTS ON IT (kanban #4574): f+1 of 3f+1, at least one. */
+const alarmSeatsOf = (n) => Math.floor((Math.max(1, n) - 1) / 3) + 1;
+const ALARM_HEX64 = /^[0-9a-f]{64}$/;
+/** The mark a seat's alarm names ('inflation:session:<n>' | 'unbacked-spend:<txid>'), or null when it is not a standing alarm of `fid` (kanban #4574). */
+function alarmMarkOf(fid, a) {
+  if (!a || typeof a !== 'object' || (a.state !== 'RAISED' && a.state !== 'CONFIRMED')) return null;
+  if (a.federation !== undefined && String(a.federation).toLowerCase() !== fid) return null;
+  if (a.kind === 'inflation') return Number.isInteger(a.session) && a.session >= 0 ? `inflation:session:${a.session}` : null;
+  if (a.kind === 'unbacked-spend') { const t = String(a.txid ?? '').toLowerCase(); return ALARM_HEX64.test(t) ? `unbacked-spend:${t}` : null; }
+  return null;
+}
+
 /**
  * EVERY FEDERATION THE SEATS LIST, EACH AS federationStatus ANSWERS IT (§23A.3,: Move is offered against the
  * others' loads): one read of each seat's /federations, every record checked against the same census. A Map, federation
@@ -46056,13 +46125,23 @@ async function federationStatuses({ nodes, census, verify, fetcher = fetch, only
       for (const f of Array.isArray(j.federations) ? j.federations : []) {
         const fid = String(f && f.federation).toLowerCase();
         if (only && fid !== only) continue;
-        // A RESERVE ALARM (kanban #1093 part 5): a seat that saw a mark of theft in the federation's signed history names it; one seat is
-        // enough to stop deposits - stopping is the safe side, and the mark carries its own proof for anyone who acts on it
         if (!f) continue;
-        if (f.alarm && typeof f.alarm === 'object' && !alarms.has(fid)) alarms.set(fid, { ...f.alarm, from: u });
         const n = rows.get(fid) || 0;
         if (n >= FEDERATION_ROWS_PER_SEAT || (!n && rows.size >= FEDERATIONS_PER_SEAT)) continue;
         rows.set(fid, n + 1);
+        // A RESERVE ALARM (kanban #1093 part 5): a seat that saw a mark of theft in the federation's signed history names it. COUNTED, NOT
+        // TAKEN FROM ONE SEAT (kanban #4574): the first alarm object any one seat sent was copied as it was (no state, no mark, no other seat),
+        // so one seat of seven serving a made-up {kind, state: 'WITHDRAWN'} beside the guardians' OPEN record stopped deposits, showed a theft
+        // accusation and kept a draining federation's notes out of its named successor. Now only a standing alarm (RAISED or CONFIRMED) with
+        // its mark (the inflation's session, the unbacked spend's txid) counts, once per seat, from a row inside the seat's row limits; it acts
+        // when ALARM_SEATS_OF of the asked seats name the same mark (below). Each seat still refuses money into it at its own door (alarmRefusal)
+        const mark = alarmMarkOf(fid, f.alarm);
+        if (mark) {
+          if (!alarms.has(fid)) alarms.set(fid, new Map());
+          const m = alarms.get(fid);
+          if (!m.has(mark)) m.set(mark, { alarm: { ...f.alarm, from: u }, seats: new Set() });
+          m.get(mark).seats.add(String(u));
+        }
         if (Number.isInteger(f.firstHeight)) add(firsts, fid, f.firstHeight);
         const hex = String(f.record).toLowerCase();
         // THE RECORD IS FILED UNDER THE FEDERATION IT NAMES, NEVER UNDER THE SEAT'S LABEL (kanban #2154, #2222, a44 refute of #1684): one seat
@@ -46078,6 +46157,13 @@ async function federationStatuses({ nodes, census, verify, fetcher = fetch, only
     } catch (e) { if (!closed) failed.push(`${u}: ${e.message}`); }
   }), COMPARE_GRACE_MS);
   closed = true;
+  // the alarms that stand for this read (kanban #4574): a mark named by more than a third of the distinct seats asked (f+1 of n = 3f+1) -
+  // at least one honest seat; one seat alone suffices only when one seat is asked
+  const alarmNeed = alarmSeatsOf(new Set((nodes || []).map(String)).size);
+  for (const [fid, marks] of [...alarms]) {
+    const best = [...marks.values()].sort((a, b) => b.seats.size - a.seats.size)[0];
+    if (best && best.seats.size >= alarmNeed) alarms.set(fid, { ...best.alarm, seats: best.seats.size }); else alarms.delete(fid);
+  }
   // THE TRUSTED KEYS (kanban #2609): a guardianKeysOf carrying learn/wait (trusted-guardian-keys.js) is handed every record's invite - where its
   // fetch asks first; never trusted, the federation id decides - and waited for at most TRUSTED_KEYS_WAIT_MS, every federation at once. Not
   // there in time: this read is judged by the keyless rules, and the keys are there for the next
@@ -55142,6 +55228,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          verifyPhrase: verifyPhrase, verifyAndRecord: verifyAndRecord,
          isVerified: isVerified, backupLine: backupLine, NO_BACKUP_LINE: NO_BACKUP_LINE,
          phraseFromSeed: phraseFromSeed, seedFromPhrase: seedFromPhrase, seedHexFromInput: seedHexFromInput, PHRASE_WORDS: PHRASE_WORDS,
+         scrubLogLine: scrubLogLine,
          fetchRound: fetchRound, bondProvider: bondProvider, advertInTransaction: advertInTransaction,
          fetchRandomness: fetchRandomness, worldSeedFor: worldSeedFor,
          seedWordForEntry: seedWordForEntry, worldSeedWord: worldSeedWord, worldIsShared: worldIsShared, sharedWorldOf: sharedWorldOf,
