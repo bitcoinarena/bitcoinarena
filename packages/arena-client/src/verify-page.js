@@ -666,6 +666,8 @@ function startLogin() {
     if (b) { e.preventDefault(); e.stopPropagation(); tipOpen(b); return; }
     if (tipFor && !(tipBox && tipBox.contains(e.target))) tipClose();
   }, true);
+  // iOS Safari sends no click for a tap on text that is not a control: the outside tap is read as it starts
+  document.addEventListener('pointerdown', (e) => { if (tipFor && !(e.target && e.target.closest && (e.target.closest('button.info') || (tipBox && tipBox.contains(e.target))))) tipClose(); }, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') tipClose(); });
   const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step card' : 'hidden'; if (id === 'app-step') $('app-step').className = 'step'; };
   // THE PROGRESS BAR (kanban #4531, owner: "mach eine progress bar und er soll sagen was er gerade macht")
