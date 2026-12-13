@@ -3258,7 +3258,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // kanban #4573: never g.info.title - g.info is the first seat's object as handed and no signature covers a title in it; the
         // name is g.title, the signed manifest's gameName or a title more than half of the answering seats agree on (games.js, #2033)
         const titleOf = (g) => (g && typeof g.title === 'string' && g.title) || 'The game';
-        const feeOf = (g) => { const b = Number(g && g.manifest && (g.manifest.feeBps ?? g.manifest.marketFeeBps)); return Number.isInteger(b) && b >= 0 && b <= 10000 ? b : 100; };
+        // kanban #4767: THE MARKET'S OWN SIGNED FEE (fee.js entryFeeBpsOf: marketTerms node fee + donation, each 0.5 % by default). A decoded
+        // manifest has no feeBps/marketFeeBps, so every order was confirmed and locked at 1 % while the book took the terms' rate (up to 10 %).
+        // No held market (no game, or a game that is not ATTESTED), or a rate that is not a whole 0..9999 bps: null, and no order is confirmed
+        const feeOf = (g) => { const m = g && g.manifest, t = m && m.marketTerms; if (!m || m.resultType !== 2) return null; const n = t && Number.isInteger(t.nodeFeeBps) ? t.nodeFeeBps : 50, d = t && Number.isInteger(t.donationBps) ? t.donationBps : 50; return n >= 0 && d >= 0 && n + d < 10000 ? n + d : null; };
         // THE ALLOWANCE (12083 (3), §24A): the player's, set here and never asked for by a game; up to it this window signs stake and order
         // requests without a question and shows each act as it happens, staying open. Default none.
         const allowanceLines = () => {
@@ -3300,7 +3303,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             if (sats !== null && sats !== req.stake) { busy = false; answer(event.origin, C.confirmAnswer({ id: req.id, ok: false, why: 'the request named a stake of ' + req.stake + ' sat; this round stakes ' + sats + ' sat' })); return; }
             if (sats !== null) req.roundStakeSats = sats;
           }
-          const g = game(), feeBps = feeOf(g), cost = C.confirmCostSats(req, { feeBps });
+          const g = game(), feeBps = feeOf(g);
+          // kanban #4767: an order is confirmed only for a round whose game is a held market with a known fee rate (feeOf above)
+          if (req.kind === 'order' && feeBps === null) { busy = false; answer(event.origin, C.confirmAnswer({ id: req.id, ok: false, why: 'this page holds no market with a known fee for that round: no order is confirmed' })); return; }
+          const cost = C.confirmCostSats(req, { feeBps });
           req.costSats = cost;   // what the words said it may cost: an order stakes exactly that
           const outcomes = g && g.manifest && Array.isArray(g.manifest.outcomes) ? g.manifest.outcomes : [];
           // A PICK IS SHOWN BY ITS LABEL FROM THE GAME'S SIGNED TERMS (ruling 12093): one the terms do not name is not confirmed

@@ -55046,9 +55046,12 @@ const CONFIRM_FIELDS = Object.freeze({
  * the order's whole commitment, which is what it stakes (order-book.js: "its whole commitment, fees included"). Rounded up.
  */
 function confirmOrderMost({ size, price, feeBps = 100 }) {
+  // kanban #4767: the book takes its fee OFF the stake (order-book.js orderNetMsat: stake - floor(stake * fee)), so the stake is the cost
+  // grossed up, ceil(cost / (1 - fee)) - cost + cost * fee left the net short (1 share of 1,000 at 1 %, ~10 shares of 1,000 at 10 %)
+  if (!(Number.isInteger(feeBps) && feeBps >= 0 && feeBps < 10000)) throw new Error('a market fee is a whole number of basis points below 100 %');
   const costMsat = (BigInt(size) * 1000n * BigInt(price) + BigInt(CONFIRM_PRICE_SCALE) - 1n) / BigInt(CONFIRM_PRICE_SCALE);
-  const feeMsat = (costMsat * BigInt(feeBps) + 9999n) / 10000n;
-  return Number((costMsat + feeMsat + 999n) / 1000n);
+  const stakeMsat = (costMsat * 10000n + BigInt(9999 - feeBps)) / BigInt(10000 - feeBps);
+  return Number((stakeMsat + 999n) / 1000n);
 }
 
 /** What a request may cost the wallet, in sat: a stake's stake, an order's most; a top-up costs nothing here (it adds). */

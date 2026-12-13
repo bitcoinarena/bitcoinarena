@@ -64,7 +64,7 @@ test('#3978b (3) the order request: side, price, size, expiry - shown with the m
   // 10 shares at 0.74: 7.4 sat, 1 % fee on it: 7.474 sat, so at most 8 sat
   assert.equal(confirmOrderMost({ size: 10, price: 74000 }), 8);
   assert.equal(confirmOrderMost({ size: 1000, price: 50000, feeBps: 0 }), 500);
-  assert.equal(confirmOrderMost({ size: 1000, price: 50000, feeBps: 200 }), 510);
+  assert.equal(confirmOrderMost({ size: 1000, price: 50000, feeBps: 200 }), 511);   // kanban #4767: grossed up, 500 / 0.98
   assert.equal(confirmWords(ok.request, { title: 'Bitcoin Up or Down', outcomes: ['Up', 'Down'] }),
     `Bitcoin Up or Down asks to place an order in round ${RID.slice(0, 8)}: buy Up, 10 shares at a price of at most 0.74, until 2026-11-29 12:00 UTC.\nThe most you can lose: 8 sat.`);
 });
