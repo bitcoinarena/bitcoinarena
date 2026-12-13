@@ -595,7 +595,16 @@ export function federationPorts({ home, bin, baseDir, inviteOf = () => null, mak
   };
   const ports = new Map();       // federation id hex -> port
   const joining = new Map();     // federation id hex -> Promise
+  // THE REASONS ARE BOUNDED (kanban #4658: a stranger's GET/POST /exchange names up to 8 made-up federation ids per request, and each
+  // left a row here for the life of the seat - a loop grew the heap without end): at most WHY_NOT_MAX rows, the oldest dropped first;
+  // a reason is only a hint for an error message, so a dropped one just means the message names no reason
+  const WHY_NOT_MAX = 256;
   const whyNot = new Map();
+  const noteWhy = (fid, reason) => {
+    whyNot.delete(fid);
+    whyNot.set(fid, reason);
+    while (whyNot.size > WHY_NOT_MAX) whyNot.delete(whyNot.keys().next().value);
+  };
   let homeId = null;
   const homeFederation = async () => {
     if (homeId) return homeId;
@@ -611,13 +620,13 @@ export function federationPorts({ home, bin, baseDir, inviteOf = () => null, mak
     if (!exists(join(dir, 'client.db'))) {
       if (!joining.has(fid)) {
         const invite = inviteOf(fid);
-        if (!invite) { whyNot.set(fid, 'this node holds no signed record, so no invite, of that federation'); return null; }
+        if (!invite) { noteWhy(fid, 'this node holds no signed record, so no invite, of that federation'); return null; }
         joining.set(fid, runJoin(['--mode', 'join', '--data-dir', dir, '--invite', invite])
           .then((j) => { if (String(j.federation_id) !== fid) throw new Error(`that invite joined ${String(j.federation_id).slice(0, 16)}`); log(`[federations] joined ${fid.slice(0, 16)}`); },
             (e) => { throw new Error(`could not join federation ${fid.slice(0, 16)}: ${e.message}`); })
           .finally(() => joining.delete(fid)));
       }
-      try { await joining.get(fid); } catch (e) { whyNot.set(fid, e.message); return null; }
+      try { await joining.get(fid); } catch (e) { noteWhy(fid, e.message); return null; }
     }
     if (ports.has(fid)) return ports.get(fid);           // a caller that waited on the same join
     const port = makePort({ bin, dataDir: dir, readDataDir: readCopyOf(dir) });
