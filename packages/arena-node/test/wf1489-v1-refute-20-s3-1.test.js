@@ -37,7 +37,7 @@ test('#1489 v1-refute-20-s3-1: a seat announced on a trusted host but another po
   const base = `http://127.0.0.1:${port}`;
   try {
     for (let i = 0; i < 80; i++) { try { await fetch(`${base}/feedback/rewards`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
-    const r = await fetch(`${base}/feedback/node-check?node=${'ab'.repeat(32)}`, { headers: { origin: 'https://bounty.page.example', 'x-arena-ip': '203.0.113.7' } });
+    const r = await fetch(`${base}/feedback/node-check?node=${'ab'.repeat(32)}`, { headers: { origin: 'https://bounty.page.example', 'x-forwarded-for': '203.0.113.7' } });
     const answer = await r.json();
     console.log('  FACTS v1-refute-20-s3-1:', JSON.stringify({ status: r.status, passes: answer.passes, internalRequests: internalPaths.length, paths: internalPaths.slice(0, 4) }));
     assert.equal(internalPaths.length, 0, `an announced endpoint on the trusted host's other port got ${internalPaths.length} GET(s) from the faucet (${internalPaths.slice(0, 3).join(', ')})`);

@@ -34,7 +34,7 @@ test('#1489 sm9-faucet-1: one malformed request target kills the faucet, and its
     for (let i = 0; i < 80; i++) { try { await fetch(`${base}/feedback/rewards`); return c; } catch { await sleep(100); } }
     return c;
   };
-  const send = async (i) => (await (await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-ip': '10.7.7.7' },
+  const send = async (i) => (await (await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.7.7.7' },
     body: JSON.stringify({ text: `the lobby froze again after the second round, report ${i}` }) })).json());
   let faucet = await start(), second = null;
   try {
@@ -72,7 +72,7 @@ test('#2284: an address that sent its day\'s reports is still refused after the 
     for (let i = 0; i < 80; i++) { try { await fetch(`${base}/feedback/rewards`); return c; } catch { await sleep(100); } }
     return c;
   };
-  const send = async (i, ip = '10.7.7.7') => (await (await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-ip': ip },
+  const send = async (i, ip = '10.7.7.7') => (await (await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip },
     body: JSON.stringify({ text: `the lobby froze again after the second round, report ${i}` }) })).json());
   let faucet = await start(), second = null;
   try {

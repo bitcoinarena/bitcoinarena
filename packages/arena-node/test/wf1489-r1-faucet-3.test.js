@@ -36,7 +36,7 @@ test('#1489 r1-faucet-3: one address cannot make the faucet fetch an outside URL
     const answers = [];
     const SENDS = FEEDBACK_PER_IP_PER_DAY + 20;
     for (let i = 0; i < SENDS; i++) {
-      const r = await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-ip': '10.9.9.9' },
+      const r = await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.9.9.9' },
         body: JSON.stringify({ text: `the round froze again, number ${i}\nBounty address: ${lnurl}` }) });
       answers.push((await r.json()).why || 'ok');
     }

@@ -44,7 +44,7 @@ console.log('{}');
     // 40 welcomes of fresh accounts, from 40 /64s of one /48 (well inside the hour's per-network share of 666,666 sat), one at a time
     for (let i = 0; i < 40; i++) {
       const account = (i + 1).toString(16).padStart(64, '0');
-      const r = await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-arena-ip': `2001:db8:77:${(i + 1).toString(16)}::1` },
+      const r = await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': `2001:db8:77:${(i + 1).toString(16)}::1` },
         body: JSON.stringify({ kind: 'welcome', account, invoice: `lntb30u1p${String(i).padStart(4, 'q').replace(/\d/g, (d) => 'acdefghjkl'[d])}${'q'.repeat(40)}` }) });
       answers.push(await r.json());
     }

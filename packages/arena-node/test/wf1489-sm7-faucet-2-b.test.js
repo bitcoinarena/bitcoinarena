@@ -33,7 +33,7 @@ test('#1489 sm7-faucet-2: a screenshot file cut by a crash mid-write is never wr
   try {
     for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/rewards`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
     // the player (after the restart) uploads the image again: the faucet answers it as kept
-    const r = await fetch(`${base}/feedback/screenshot`, { method: 'POST', headers: { 'content-type': 'image/png', 'x-arena-ip': '10.0.0.8' }, body: png });
+    const r = await fetch(`${base}/feedback/screenshot`, { method: 'POST', headers: { 'content-type': 'image/png', 'x-forwarded-for': '10.0.0.8' }, body: png });
     const up = { status: r.status, ...(await r.json()) };
     const served = await fetch(`${base}/feedback/admin/screenshot/${h}`, { headers: { 'x-arena-admin': CODE } });
     const bytes = Buffer.from(await served.arrayBuffer());

@@ -36,7 +36,7 @@ test('#1489 sm5-faucet-2: a report answered "could not be kept" is kept, and the
   const base = `http://127.0.0.1:${port}`;
   try {
     for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/mine`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
-    const post = async (body) => { const r = await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-ip': '10.0.0.9' }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
+    const post = async (body) => { const r = await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.0.0.9' }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
     const alice = key(3);
     const words = JSON.stringify({ happened: 'The reveal never came back after the countdown reached zero in the lobby', expected: 'the result' });
     const now = Math.floor(Date.now() / 1000);
@@ -64,7 +64,7 @@ test('#1985: with the chat unreachable a signed report is answered kept once, an
   const base = `http://127.0.0.1:${port}`;
   try {
     for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/mine`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
-    const post = async (body) => { const r = await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-ip': '10.0.0.8' }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
+    const post = async (body) => { const r = await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.0.0.8' }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
     const bob = key(4);
     const ev = signed(bob, FEEDBACK_KIND, [['t', 'bug'], ['build', 'UI 633']], JSON.stringify({ happened: 'The market price froze after the second block and never moved again', expected: 'a live price' }));
     const a = await post({ event: ev });

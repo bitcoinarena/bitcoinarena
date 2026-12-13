@@ -228,8 +228,11 @@ const balanceCached = () => {
 // the tunnel - is the address the tunnel itself added last to x-forwarded-for, whatever the caller wrote before it
 const WORKER_KEY = String(env.FAUCET_WORKER_KEY || '');
 const fromWorker = (req) => { const k = String(req.headers['x-arena-worker'] || ''); return !!WORKER_KEY && k.length === WORKER_KEY.length && timingSafeEqual(Buffer.from(k), Buffer.from(WORKER_KEY)); };
+// NO KEY, NO NAMED ADDRESS (kanban #4870, pre-release audit K-13): without FAUCET_WORKER_KEY the faucet took x-arena-ip (else the FIRST
+// x-forwarded-for hop) from any caller as its address - every per-address limit and the admin code's per-caller lockout were reset by a
+// made-up header. Without the key a caller is now what it is with a wrong key: the hop the tunnel added last, else the socket's address
+if (!WORKER_KEY) console.log(`${new Date().toISOString()} FAUCET_WORKER_KEY is not set: x-arena-ip is ignored, callers are counted by the tunnel's own x-forwarded-for hop (kanban #4870)`);
 const ipOf = (req) => {
-  if (!WORKER_KEY) return String(req.headers['x-arena-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim() || null;
   if (fromWorker(req)) return String(req.headers['x-arena-ip'] || '').trim() || null;
   const hops = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
   return hops.length ? hops[hops.length - 1] : (req.socket && req.socket.remoteAddress) || null;
@@ -898,7 +901,8 @@ createServer((req, res) => {
     req.on('end', async () => {
       try {
         const b = JSON.parse(raw || '{}'), want = readFileSync(env.FAUCET_REFILL_TOKEN_FILE, 'utf8').trim(), got = Buffer.from(String(b.token || ''));
-        if (got.length !== want.length || !timingSafeEqual(got, Buffer.from(want))) return send(403, { ok: false, why: 'no' });
+        // AN EMPTY TOKEN FILE IS NO TOKEN (kanban #4870, pre-release audit K-13): '' equalled a request with no token at all and the refill paid
+        if (!want || got.length !== want.length || !timingSafeEqual(got, Buffer.from(want))) return send(403, { ok: false, why: 'no' });
         if (!/^lntb[0-9a-z]{20,1500}$/.test(String(b.invoice || ''))) return send(200, { ok: false, why: 'that is not a testnet invoice' });
         const read = await decodeAny(b.invoice);
         if (!read.ok) return send(200, { ok: false, why: 'that invoice cannot be read' });

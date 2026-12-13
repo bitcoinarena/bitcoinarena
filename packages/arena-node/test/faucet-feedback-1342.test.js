@@ -37,7 +37,7 @@ test('#1342 the faucet keeps a signed report, still posts every report to the ch
   const base = `http://127.0.0.1:${port}`;
   try {
     for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/mine`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
-    const post = async (body) => (await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-ip': '10.0.0.1' }, body: JSON.stringify(body) })).json();
+    const post = async (body) => (await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.0.0.1' }, body: JSON.stringify(body) })).json();
     const alice = key(1), bob = key(2);
     const report = signed(alice, FEEDBACK_KIND, [['t', 'bug'], ['game', 'rock-paper-scissors'], ['build', 'UI 577']], JSON.stringify({ happened: 'The reveal never came back after the countdown reached zero in the lobby', expected: 'the result' }));
     const unsigned = await post({ text: 'an old-style report, no key', build: 'UI 577' });
@@ -147,7 +147,7 @@ test('#1342 the review list behind the admin code: who played and who is ours, a
     const ids = {};
     for (const [name, k] of [['alice', alice], ['bob', bob], ['carol', carol]]) {
       const ev = signed(k, FEEDBACK_KIND, [['t', 'bug'], ['game', 'rock-paper-scissors']], JSON.stringify({ happened: `${name}: the lobby froze after the join and never came back` }));
-      await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-ip': `10.0.0.${ids[name] ? 9 : Object.keys(ids).length + 1}` }, body: JSON.stringify({ event: ev }) });
+      await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': `10.0.0.${ids[name] ? 9 : Object.keys(ids).length + 1}` }, body: JSON.stringify({ event: ev }) });
       ids[name] = ev.id;
     }
     const get = async (p, c = CODE) => { const r = await fetch(`${base}/feedback/admin/${p}`, { headers: c ? { 'x-arena-admin': c } : {} }); return { status: r.status, body: r.headers.get('content-type').includes('json') ? await r.json() : await r.text() }; };
@@ -231,7 +231,7 @@ test('#1342 a screenshot goes up before the report, by its bytes; the report nam
   const base = `http://127.0.0.1:${port}`;
   try {
     for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/mine`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
-    const up = async (bytes, type = 'image/png') => { const r = await fetch(`${base}/feedback/screenshot`, { method: 'POST', headers: { 'content-type': type, 'x-arena-ip': '10.0.0.7' }, body: bytes }); return { status: r.status, ...(await r.json()) }; };
+    const up = async (bytes, type = 'image/png') => { const r = await fetch(`${base}/feedback/screenshot`, { method: 'POST', headers: { 'content-type': type, 'x-forwarded-for': '10.0.0.7' }, body: bytes }); return { status: r.status, ...(await r.json()) }; };
     const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 7)]);
     const good = await up(png);
     const notImage = await up(Buffer.from('<svg onload=alert(1)></svg>'), 'image/png');
@@ -342,7 +342,7 @@ test('#1342 a node report: the review list reads its checklist from the seats; "
     const ids = {};
     for (const [name, k] of [['dave', dave], ['erin', erin]]) {
       const ev = signed(k, FEEDBACK_KIND, [['t', 'bug'], ['source', 'node'], ['node', NODE]], JSON.stringify({ happened: `${name}: the installer stopped at the bond step and needed a restart twice` }));
-      const r = await (await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-ip': `10.0.1.${Object.keys(ids).length + 1}` }, body: JSON.stringify({ event: ev }) })).json();
+      const r = await (await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': `10.0.1.${Object.keys(ids).length + 1}` }, body: JSON.stringify({ event: ev }) })).json();
       assert.equal(r.ok, true, r.why); ids[name] = ev.id;
     }
     const get = async (p) => (await fetch(`${base}/feedback/admin/${p}`, { headers: { 'x-arena-admin': CODE } })).json();

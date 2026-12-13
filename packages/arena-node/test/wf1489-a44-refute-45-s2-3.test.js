@@ -33,7 +33,7 @@ test('#1489-a44-45-s2 the same signed report sent again is counted and posted ag
   const base = `http://127.0.0.1:${port}`;
   try {
     for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/mine`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
-    const post = async (body) => (await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-ip': '198.51.100.7' }, body: JSON.stringify(body) })).json();
+    const post = async (body) => (await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.7' }, body: JSON.stringify(body) })).json();
     const alice = key(7);
     const report = signed(alice, FEEDBACK_KIND, [['t', 'bug'], ['build', 'UI 577']], JSON.stringify({ happened: 'The deposit screen stays on waiting after the payment went through' }));
     const first = await post({ event: report });
