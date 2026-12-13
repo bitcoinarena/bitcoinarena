@@ -63,7 +63,7 @@ test('the scan: code that loads modules, evaluates, reaches the network, the fil
     cores: [{ hash: core.hash, name: 'bad', configs: ['11'.repeat(32)], source: Buffer.from(bad).toString('base64') }], clients: [] };
   const v = verifyPackage(pkg, { verify: verifyEd25519 });
   assert.equal(v.ok, false);
-  assert.match(v.why, /the scan refuses it: reaches the network \(line 1\)/);
+  assert.match(v.why, /the code lint refuses it [^:]*: reaches the network \(line 1\)/);   // kanban #4878: called a lint
 });
 
 test('install from another seat: signed by the owner, checked, kept; loaded at the next start, its adapter plays', async () => {

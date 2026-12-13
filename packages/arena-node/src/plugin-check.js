@@ -7,7 +7,8 @@
 //   - the manifest stands (its developer's signature over its body, as every seat checks a game);
 //   - the donation set is the one the manifest names;
 //   - every core and client is byte for byte the file the manifest names by sha-256;
-//   - every core passes the scan (below);
+//   - every core passes the scan (below) - a LINT by pattern, not a security boundary (kanban #4878, prepub K-28): the seat's sandbox
+//     and its trial run are the boundary, and the report says so (SCAN_LABEL, SCAN_REFUSES);
 //   - an update is the same developer's next version of the game it replaces.
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { decodeManifest, gameIdOf, manifestStands, developerSigned, hasKeySet } from '../../arena-protocol/src/manifest.js';
@@ -451,6 +452,12 @@ export const MAX_PACKAGE_CORES = 32;   // kanban #2824
 // (each manifest's hex) then passed PEER_LISTING_BYTES: every other seat dropped that seat's whole listing, every honest game on it. A seat hosts
 // and takes only a manifest of at most MAX_MANIFEST_BYTES encoded - 512 hashes' room; the largest real one (Next Block, 5 cores) is far below it.
 export const MAX_MANIFEST_BYTES = 16384;
+// A LINT, NOT A SECURITY BOUNDARY (kanban #4878, prepub K-28): the scan is regular expressions over a core's text. It catches the obvious
+// (fetch, eval, import, process, globalThis ...) and nothing an author who means harm cannot write around - the seat's sandbox and its
+// trial run are what hold a core. The report the owner page shows before Install named it "passes the scan" / "the scan refuses it", read
+// as a verdict on malicious code; each core's row and the refusal now call it what it is.
+const SCAN_LABEL = 'passes the code lint (patterns only, not a security boundary: the sandbox is)';
+const SCAN_REFUSES = 'the code lint refuses it (patterns only, not a security boundary)';
 // `assets` (kanban #3975): 'listed' (default), 'all' (a package taken in to host: every asset's body here) or 'none' (to judge) - assetsRefusal
 // `hosting` (kanban #4019, ruling 12447 (1)): the package is taken in to host. For a manifest that requires protocol 40 or later it must then
 // hold EVERY client the manifest lists and every asset those clients reference (the closure of #3975) - none missing, none more, each hashing
@@ -577,7 +584,7 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
         return out(`core ${String(c.hash).slice(0, 16)}: its files are not the tree its manifest names (tree hash ${th.slice(0, 16)})`, who);
       let found = 0;
       for (const x of scanTree(t.files, lexBudget)) { findings.push({ core: String(c.hash).slice(0, 16), ...x }); found++; }
-      add(`core ${String(c.hash).slice(0, 12)}… passes the scan`, !found, findings.filter((x) => x.core === String(c.hash).slice(0, 16)).map((x) => `${x.file}: ${x.rule} (line ${x.line})`).join('; '));
+      add(`core ${String(c.hash).slice(0, 12)}… ${SCAN_LABEL}`, !found, findings.filter((x) => x.core === String(c.hash).slice(0, 16)).map((x) => `${x.file}: ${x.rule} (line ${x.line})`).join('; '));
       continue;
     }
     const src = fromBase64(c.source);
@@ -591,7 +598,7 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
       return out(`core ${String(c.hash).slice(0, 16)}: its source is not the file its manifest names (sha-256 ${h.slice(0, 16)})`, who);
     const f = scanSource(utf8(src));
     for (const x of f) findings.push({ core: String(c.hash).slice(0, 16), ...x });
-    add(`core ${String(c.hash).slice(0, 12)}… passes the scan`, !f.length, f.map((x) => `${x.rule} (line ${x.line})`).join('; '));
+    add(`core ${String(c.hash).slice(0, 12)}… ${SCAN_LABEL}`, !f.length, f.map((x) => `${x.rule} (line ${x.line})`).join('; '));
   }
   const clientsNamed = new Set(manifest.clients.map(toHex));
   for (const k of pkg.clients || []) {
@@ -613,7 +620,7 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
   }
   // kanban #3975: a v2 package's assets, held to the clients just checked
   { const why = assetsRefusal(pkg, (pkg.clients || []).map((k) => fromBase64(k.body)), hostsClients ? 'all' : assets, add); if (why) return out(why, who); }
-  if (findings.length) return out(`the scan refuses it: ${findings.map((f) => `${f.rule} (line ${f.line})`).join('; ')}`, who);
+  if (findings.length) return out(`${SCAN_REFUSES}: ${findings.map((f) => `${f.rule} (line ${f.line})`).join('; ')}`, who);
   // ITS DESCRIPTION AND WEBSITE: shown when its developer key signed them for this game id; never a reason to
   // refuse the game - a package with none, or with an unsigned one, installs the same game (the id is the manifest's)
   const info = pkg.info ? gameInfoStands(pkg.info, { gameId: gameIdOf(manifest), manifest, verify }) : null;
