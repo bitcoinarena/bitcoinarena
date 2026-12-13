@@ -379,7 +379,7 @@ import { genesisFor, committeesStand } from '../../arena-protocol/src/genesis.js
 import { nonceGen as musigNonceGen, bondSigningContext as musigBondContext, bondPartialSign as musigBondPartial } from './musig2.js';
 import { marketWindowOf, decodeAttestation, attestationStands, attestationBodyId, outcomeStanding, marketTerminal, attestationTimely, roundTermsOf, backupOpensAtMs, marketCutOf, MARKET_CUT_GRACE_MS } from '../../arena-protocol/src/attested.js';
 import { verifyEd25519 } from './ed25519.js';
-import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync, createReadStream, rmSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync, createReadStream, rmSync, mkdtempSync } from 'node:fs';
 import { join as joinPath, dirname as dirnamePath, basename as basenamePath } from 'node:path';
 import { parseConf } from './arena-conf.js';   // kanban #3929: the installer home's arena.conf (release_publishers)
 // kanban #4332 (audit #4138 n90-fixbypass-hosting-1, bypass of #3830): the static doors (GET /replay/client.js, /replay/core.js, /replay, /owner/*)
@@ -7556,7 +7556,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const judgeGames = new Map();          // game id hex -> hosted-shaped entry, oldest judged first
   const judgeMisses = new Map();         // game id hex -> ms until which no seat is asked for it again
   const judgeFetching = new Map();
-  const judgeDir = () => (pluginsDir ? `${pluginsDir}-judge` : joinPath(os.tmpdir(), `arena-judge-${toHex(round.pubkey).slice(0, 16)}`));
+  // prepub K-26 (kanban #4877): without a plugins directory, a mkdtemp directory of its own (0700, a random name), made once - a name from
+  // the seat's key in the shared temp directory could be made first by another user, and the game code in it run as the seat
+  let judgeTmp = null;
+  const judgeDir = () => (pluginsDir ? `${pluginsDir}-judge` : (judgeTmp ||= mkdtempSync(joinPath(os.tmpdir(), 'arena-judge-'))));
   const judgeKeep = (game, entry) => {
     judgeGames.delete(game); judgeGames.set(game, entry);
     while (judgeGames.size > JUDGE_GAMES_MAX) judgeGames.delete(judgeGames.keys().next().value);

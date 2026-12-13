@@ -14,7 +14,7 @@
 // The federation is the page's own wasm lock client (donor.json wasmPkg), run in Node; each federation's wallet state is
 // kept in <dir>/wallet-<federation id 16>.json. The LND is the dev's own, through lncli. Invites: donor.json `invites`
 // (federation id -> invite), and the `testnet.federation` invite of every `invitesFrom` daily.json.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, chmodSync, renameSync, readdirSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, chmodSync, renameSync, readdirSync, unlinkSync, mkdtempSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -96,11 +96,14 @@ let LockClient = null;
 async function lockClient() {
   if (LockClient) return LockClient;
   if (typeof globalThis.window === 'undefined') globalThis.window = globalThis;
-  const esm = join(tmpdir(), `arena-donor-lock-client-${process.pid}.mjs`);
+  // prepub K-26 (kanban #4877): a fresh mkdtemp directory (0700, a random name) - a pid-named file in the shared temp directory could be
+  // made first by another user of the machine (a symlink), and its code imported as the donor
+  const dir = mkdtempSync(join(tmpdir(), 'arena-donor-'));
+  const esm = join(dir, 'lock-client.mjs');
   copyFileSync(join(cfg.wasmPkg, 'blwp_lock_client.js'), esm);
   const m = await import(esm);
   // loaded: the copy is not read again (kanban #587, 2026-10-23: 42 of them in /tmp, one per start, none removed)
-  try { unlinkSync(esm); } catch { /* gone */ }
+  try { unlinkSync(esm); rmdirSync(dir); } catch { /* gone */ }
   await m.default({ module_or_path: readFileSync(join(cfg.wasmPkg, 'blwp_lock_client_bg.wasm')) });
   LockClient = m.LockClient;
   return LockClient;
