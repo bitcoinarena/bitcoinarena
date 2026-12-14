@@ -743,27 +743,35 @@ export function createDayDuty(o) {
    * posted; every seat refuses a second, round.js lateDayHeld) and only when the day has no playable day round (`o.dayPlayable(dayStartMs)`:
    * { playable: false } - unknown waits).
    */
-  const lateDay = o.lateDay && o.lateDay.ok && !backup ? o.lateDay : null;
+  // one day or a list of days (kanban #4912: today's replacement and tomorrow's)
+  const lateDays = backup ? [] : [].concat(o.lateDay || []).filter((d) => d && d.ok);
+  const lateDay = lateDays.length ? lateDays : null;
   let lateSaid = '';
   const sayLate = (line) => { const k = JSON.stringify(line); if (k !== lateSaid) { say(line); lateSaid = k; } };
   const lateStep = async (view, idx, marks, ready) => {
     if (!lateDay) return;
     const nowMs = now();
-    if (daySlotOf(nowMs) !== daySlotOf(lateDay.dayStartMs)) return;
-    const slot = daySlotOf(lateDay.dayStartMs) - 1;   // the day's markers name the duty day before it
-    const day = new Date(lateDay.dayStartMs).toISOString().slice(0, 10);
-    if (keptOf(slot).some((k) => k.late)) return;
+    const named = lateDays.find((d) => daySlotOf(nowMs) === daySlotOf(d.dayStartMs));
+    if (!named) return;
+    const slot = daySlotOf(named.dayStartMs) - 1;   // the day's markers name the duty day before it
+    const day = new Date(named.dayStartMs).toISOString().slice(0, 10);
+    // WHETHER THE DAY HAS A PLAYABLE ROUND, AND WHICH OF ITS SERIES ARE NOT (kanban #4912): a late posting all of whose series are held above
+    // the game's client (04a7a92e: 41, Orange Pill Run v3 speaks up to 40) is no late day of the game - a replacement may be posted
+    let p = null;
+    if (typeof o.dayPlayable === 'function') { try { p = await o.dayPlayable(named.dayStartMs); } catch (e) { p = { why: e.message }; } }
+    const dead = new Set(p && Array.isArray(p.unplayable) ? p.unplayable.map((x) => String(x).toLowerCase()) : []);
+    const counts = (series) => !(Array.isArray(series) && series.length && series.every((x) => dead.has(String(x).toLowerCase())));
+    if (keptOf(slot).some((k) => k.late && counts(k.series))) return;
     const own = ownTxids(slot);
-    const other = marks.find((m) => m.counts && m.slot === slot && m.tag === lateTag && !own.has(m.txid));
+    const other = marks.find((m) => m.counts && m.slot === slot && m.tag === lateTag && !own.has(m.txid) && counts(m.series));
     if (other) { sayLate({ dutyDay: 'late day not posted', item, day, why: `another node's late day of it is posted (${String(other.txid).slice(0, 16)}): one a game a day` }); return; }
-    if (typeof o.dayPlayable === 'function') {
-      let p = null; try { p = await o.dayPlayable(lateDay.dayStartMs); } catch (e) { p = { why: e.message }; }
-      if (!p || p.playable !== false) { sayLate({ dutyDay: 'late day not posted', item, day, why: p && p.playable ? `the day has a playable day round (${p.why || 'held'})` : `whether the day has a playable round is not known yet${p && p.why ? `: ${p.why}` : ''}` }); return; }
+    if (typeof o.dayPlayable === 'function' && (!p || p.playable !== false)) {
+      sayLate({ dutyDay: 'late day not posted', item, day, why: p && p.playable ? `the day has a playable day round (${p.why || 'held'})` : `whether the day has a playable round is not known yet${p && p.why ? `: ${p.why}` : ''}` }); return;
     }
     if (!ready.ok) { sayLate({ dutyDay: 'late day waits', item, day, why: ready.why }); return; }
     const headers = view.blocks.map((b) => b.header);
     const mtpMs = (medianTimePast(headers, view.firstHeight, idx.tip) || 0) * 1000;
-    const plan = guard.lateDayPlan({ nowMs, mtpMs, dayStartMs: lateDay.dayStartMs, hour: lateDay.hour });
+    const plan = guard.lateDayPlan({ nowMs, mtpMs, dayStartMs: named.dayStartMs, hour: named.hour });
     if (!plan.ok) { fail(`late day ${day}: ${plan.why}`); sayLate({ dutyDay: 'LATE DAY NOT POSTED', item, day, why: plan.why }); return; }
     const pay = await canPay();
     if (!pay.ok) { seen.wouldPost.push({ app: game, slot, why: `late day; ${pay.why}` }); sayLate({ dutyDay: 'LATE DAY, CANNOT PAY', item, day, why: pay.why }); return; }

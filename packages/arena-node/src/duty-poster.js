@@ -159,6 +159,20 @@ export function gridClientRefusal(templates, check) {
 }
 
 /**
+ * THE RAISE TO THE VERSION IN FORCE, NEVER PAST THE GAME (kanban #4912; #4502 ruling 13892: a round is written at min(network, the version its game's
+ * client speaks)): measured 2026-12-14, Orange Pill Run v2's day d1d716af and v3's late day 04a7a92e were raised to 41 with their pinned clients
+ * speaking up to 40 (apps.lock protocolMost), and neither could be played. `written` the grid's version, `inForce` the seat's version in force at
+ * its first round, `most` the game version's (game-protocol-most.js; null: none), `required` its manifest's floor.
+ * -> { version, held }: held when the version in force was above the game's most and the grid stays at max(written, most)
+ */
+export function raiseToInForce({ written, inForce, most = null, required = 0 }) {
+  const v = Number(written);
+  if (!Number.isInteger(inForce) || inForce <= v) return { version: v, held: false };
+  if (Number.isInteger(most) && most >= Number(required || 0) && inForce > most) return { version: Math.max(v, most), held: true };
+  return { version: inForce, held: false };
+}
+
+/**
  * THE VERSION A GRID IS WRITTEN IN (kanban #1486): the day's template's, or the newest app version's requirement when higher, raised to the
  * floor only when the census at the floor can draw the app's committee (`drawableAt(version)` -> { ok, why }) - the census seats a round only
  * on nodes whose advertisement speaks its version, so a floor named before the adverts are deep posts the day at the old version, said loudly,
@@ -639,9 +653,12 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       let w = null;
       try { w = await seat.versionInForceAt(seriesRound(built.templates[0], 0), Number(kind.fields.censusHeight)); } catch { w = null; }
       if (w && w.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
-      if (Number.isInteger(w) && w > protocolVersion) {
-        say({ dutyDay: 'RAISED TO THE VERSION IN FORCE', game, from: protocolVersion, to: w, censusHeight: Number(kind.fields.censusHeight) });
-        protocolVersion = w;
+      // NEVER PAST THE GAME'S CLIENT (kanban #4912, #4502 ruling 13892): raised to the version in force only up to the most the game version speaks
+      const r = raiseToInForce({ written: protocolVersion, inForce: w, most: base.protocolMost, required: base.requiredProtocol });
+      if (r.held) say({ dutyDay: 'NOT RAISED PAST THE GAME', game, written: protocolVersion, inForce: w, most: base.protocolMost, censusHeight: Number(kind.fields.censusHeight) });
+      if (r.version > protocolVersion) {
+        say({ dutyDay: 'RAISED TO THE VERSION IN FORCE', game, from: protocolVersion, to: r.version, censusHeight: Number(kind.fields.censusHeight) });
+        protocolVersion = r.version;
         contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
         census = await censusFor({ ...contract, ...kind.fields });
         await lessAbsent();
@@ -669,7 +686,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     announceGrid({ lines: built.lines, tx: sent.hex, targets, fetchFn, creatorSecret: kind.creatorSecret || null })
       .then((s) => say({ dutyDay: 'announced', txid: sent.txid.slice(0, 16), seats: `${s.took}/${s.of}` })).catch(() => {});
     // the seats it went to are kept with the posting: a fee raise is announced to the same ones (kanban #1126)
-    return { ok: true, published: true, txid: sent.txid, series: built.ids.map(toHex), lines: built.lines, rounds: built.rounds, lastCloseMs: built.lastCloseMs, firstStartMs: built.start,
+    return { ok: true, published: true, protocolVersion, txid: sent.txid, series: built.ids.map(toHex), lines: built.lines, rounds: built.rounds, lastCloseMs: built.lastCloseMs, firstStartMs: built.start,
       announcedTo: targets };
   };
   // A FEE RAISE ANNOUNCED AGAIN (kanban #1126): to the seats the first announcement went to and every seat known now
@@ -729,9 +746,14 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     // posts one day round for what is left of that UTC day, once (duty-day.js lateStep); refused by name on any other network
     let lateDay = null;
     if (dayFam && role === 'primary' && env.ARENA_DUTY_LATE_DAY) {
-      const ls = guard.lateDaySetting(env.ARENA_DUTY_LATE_DAY, fromHex(nid));
-      if (ls && !ls.ok) say({ dutyDay: 'LATE DAY REFUSED', game, why: ls.why });
-      else if (ls && guard.lateDayNames(ls, game, fam)) { lateDay = ls; say({ dutyDay: 'late day named', game, day: new Date(ls.dayStartMs).toISOString().slice(0, 10), hour: ls.hour }); }
+      // kanban #4912: a comma-separated list names several days (today's replacement and tomorrow's)
+      const named = [];
+      for (const raw of String(env.ARENA_DUTY_LATE_DAY).split(',').map((x) => x.trim()).filter(Boolean)) {
+        const ls = guard.lateDaySetting(raw, fromHex(nid));
+        if (ls && !ls.ok) say({ dutyDay: 'LATE DAY REFUSED', game, why: ls.why });
+        else if (ls && guard.lateDayNames(ls, game, fam)) { named.push(ls); say({ dutyDay: 'late day named', game, day: new Date(ls.dayStartMs).toISOString().slice(0, 10), hour: ls.hour }); }
+      }
+      if (named.length) lateDay = named;
     }
     const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}),
       ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
@@ -762,16 +784,20 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     if (!cat || !cat.size) return { why: 'no seat answered GET /games' };
     const ids = await familyOf(game, gridBaseOf());
     const from = BigInt(dayStartMs), to = from + 86400000n;
+    // kanban #4912: and the series that are NOT playable (a late day posted above its client - 04a7a92e at 41 - counts for no late day of the game)
+    const unplayable = [];
+    let playable = null;
     for (const t of seat.heldTemplates()) {
       if (!t || !t.gameId || !ids.has(toHex(t.gameId))) continue;
       const start = BigInt(t.startTimeMs);
       if (start < from || start >= to) continue;
       const g = cat.get(toHex(t.gameId));
       const most = g && g.manifest ? protocolMostOf(g.manifest) : null;
-      let sid = '?'; try { sid = toHex(seriesId(t)).slice(0, 16); } catch { /* none */ }
-      if (!Number.isInteger(most) || Number(t.protocolVersion) <= most) return { playable: true, why: `series ${sid}: protocol ${t.protocolVersion}, ${g ? `version ${g.version} speaks up to ${most ?? '?'}` : 'its version not in the catalog'}` };
+      let sid = null; try { sid = toHex(seriesId(t)); } catch { /* none */ }
+      if (!Number.isInteger(most) || Number(t.protocolVersion) <= most) { playable = playable || { playable: true, why: `series ${String(sid).slice(0, 16)}: protocol ${t.protocolVersion}, ${g ? `version ${g.version} speaks up to ${most ?? '?'}` : 'its version not in the catalog'}` }; continue; }
+      if (sid) unplayable.push(sid);
     }
-    return { playable: false };
+    return { ...(playable || { playable: false }), unplayable };
   };
   // THE CREATOR OF A SERIES THIS SEAT HOLDS (its line's signature checked when it was taken), else of one announced to it (POST /expected)
   let creators = new Map(), creatorsAt = -1;

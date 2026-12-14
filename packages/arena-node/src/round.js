@@ -70,6 +70,7 @@ import { H2H_REVEAL_MIN_MS, marketOfRound } from '../../arena-protocol/src/manif
 import { marketWindowOf, decodeAttestation, encodeAttestation, attestationBodyId } from '../../arena-protocol/src/attested.js';
 import { isValueAttestationBytes, decodeValueAttestation, encodeValueAttestation, valueAttestationBodyId } from '../../arena-protocol/src/scalar.js';
 import { pluginForRound, hostedPlugins, runLengthFits } from './plugins.js';
+import { protocolMostOf } from './game-protocol-most.js';   // kanban #4912
 import { dayRoundOf, dayEntryFits } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { chainIndex } from './finality.js';
 import { withinTolerance } from '../../arena-protocol/src/window.js';
@@ -676,9 +677,17 @@ export class Round {
       let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
       if (!(c.gameId instanceof Uint8Array) || toHex(c.gameId) !== gidHex) continue;
       const d = this.dayOf(c);
-      if (d && d.late && d.endMs === day.endMs) return h;
+      // kanban #4912: a late round above the version its game's client speaks (04a7a92e: 41 over Orange Pill Run v3's 40) is no late day of the game
+      if (d && d.late && d.endMs === day.endMs && !this.aboveGameMost(c)) return h;
     }
     return null;
+  }
+
+  /** Is the round written above the most its game version speaks (game-protocol-most.js, kanban #4502/#4912)? false when no most is known. */
+  aboveGameMost(c) {
+    const f = pluginForRound(c, this.plugins);
+    const most = f && f.plugin && f.plugin.manifest ? protocolMostOf(f.plugin.manifest) : null;
+    return Number.isInteger(most) && Number(c.protocolVersion) > most;
   }
 
   get(id) {
