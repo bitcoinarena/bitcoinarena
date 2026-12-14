@@ -19011,6 +19011,68 @@ function mergeServedRounds(held, { own = true, bonded = null, drawn = null } = {
     conflicts: [...conflicts] };
 }
 
+/**
+ * SERVEDNODES IN TWO STEPS, FOR A READER'S OWN ROUNDS (kanban #4020, follow-up of #3947): what servedNodes asks of one FINAL - it is one,
+ * it is about its round, its signer is of the committee, it verifies - does not depend on the window; only "signed inside [fromMs, toMs)"
+ * does. servedFinalFacts answers the first part once per FINAL; servedNodesOfFacts reads one window over those facts. GET /served
+ * (server.js) keeps the facts of a window rounded out to a coarse step and answers every window inside it from them, so a stranger
+ * moving `to` by a millisecond no longer costs a decode and a check of every FINAL the seat holds.
+ *
+ * ONLY ROUNDS WITH NO `sources`: a round merged from other seats' answers (mergeServedRounds) is checked under each answer's budget, in
+ * order, and goes through servedNodes itself. For rounds without `sources`, servedNodesOfFacts(servedFinalFacts(x), window) gives exactly
+ * what servedNodes(x, window) gives - the same nodes, rounds, root and refusals in the same order (served-nodes-facts.test.js holds the
+ * two side by side). A change to servedNodes's rules for such rounds belongs here too.
+ *
+ * `rounds` as servedNodes reads them; each FINAL may be { bytes, ...anything } instead of its bytes, and the fact keeps the rest
+ * (server.js keeps its arrival there). -> [{ roundId, rid, committee, bad, finals: [fact] }], a fact { final, key, at, why, unverified }.
+ */
+function servedFinalFacts({ rounds, verify }) {
+  if (typeof verify !== 'function') throw new Error('reading who served needs a verifier, and none was injected');
+  return (rounds || []).map((round) => {
+    if (!round || !snIs32(round.roundId) || !Array.isArray(round.committee))
+      return { roundId: round && round.roundId, rid: null, committee: round && Array.isArray(round.committee) ? round.committee : [], bad: true, finals: (round && round.finals || []).map((final) => ({ final })) };
+    const rid = toHex(round.roundId);
+    const committee = new Map(round.committee.map((k) => { const h = toHex(k); return [h, h]; }));   // each fact's key is its committee key's string
+    const finals = (round.finals || []).map((final) => {
+      const bytes = final instanceof Uint8Array ? final : final && final.bytes;
+      let x, signature;
+      try { ({ signature } = splitSignedFinalSig(bytes)); x = decodeFinalSig(bytes.subarray(0, bytes.length - signature.length)); }
+      catch (e) { return { final, key: null, at: null, why: `not a FINAL signature: ${e.message}`, unverified: false }; }
+      const key = committee.get(toHex(x.signerPubkey)) || toHex(x.signerPubkey);
+      if (toHex(x.roundId) !== rid) return { final, key, at: null, why: `a FINAL about another round (${toHex(x.roundId).slice(0, 16)})`, unverified: false };
+      if (!committee.has(key)) return { final, key, at: null, why: `${key.slice(0, 16)} is not of this round's committee`, unverified: false };
+      let good = false;
+      try { good = !!verify(signature, finalSigId(x), x.signerPubkey); } catch { good = false; }
+      return { final, key, at: x.signedAtMs, why: good ? null : `${key.slice(0, 16)}'s FINAL does not verify`, unverified: !good };
+    });
+    return { roundId: round.roundId, rid, committee: round.committee, bad: false, finals };
+  });
+}
+
+/** One window [fromMs, toMs) over servedFinalFacts' rounds (each round's `finals` any part of its facts, in their order): servedNodes's answer. */
+function servedNodesOfFacts({ rounds, fromMs, toMs }) {
+  const from = BigInt(fromMs), to = BigInt(toMs);
+  if (!(to > from)) throw new Error('a served window ends after it starts');
+  const served = new Map(), refused = [];
+  let counted = 0;
+  for (const round of rounds || []) {
+    if (round.bad) { refused.push({ round: null, why: 'a round is named by its id and committee' }); continue; }
+    const rid = round.rid, signers = new Set(), inWindow = [];
+    for (const f of round.finals) {
+      if (f.why && !f.unverified) { refused.push({ round: rid, why: f.why }); continue; }
+      if (served.get(f.key)?.has(rid) || signers.has(f.key)) continue;   // a round counts once per node: as servedNodes, no second check
+      if (f.unverified) { refused.push({ round: rid, why: f.why }); continue; }
+      signers.add(f.key);
+      if (f.at < from || f.at >= to) continue;
+      inWindow.push(f.key);
+    }
+    for (const key of inWindow) { if (!served.has(key)) served.set(key, new Set()); served.get(key).add(rid); }
+    if (inWindow.length) counted++;
+  }
+  const nodes = [...served.entries()].map(([key, s]) => ({ key, rounds: s.size })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return { fromMs: from, toMs: to, nodes, rounds: counted, root: toHex(servedNodesRoot({ fromMs: from, toMs: to, nodes })), refused };
+}
+
 // ---- arena-protocol/src/stake-lock.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -22771,6 +22833,7 @@ function lockClaimKeyOf(entry) {
 
 
 
+
 const namesNothing = (b) => !(b instanceof Uint8Array) || b.every((x) => x === 0);
 
 /**
@@ -24792,6 +24855,7 @@ function ledgerRows(storage, federationId) {
 }
 function ledgerRowsKept(storage, federationId) {
   if (!storage) return [];
+  const fed = fedHexOf(federationId);
   const base = ledgerKey(federationId);
   let rows = [];
   try { const raw = storage.getItem(base); const l = raw ? JSON.parse(raw) : []; rows = Array.isArray(l) ? l : []; } catch { rows = []; }
@@ -24803,7 +24867,39 @@ function ledgerRowsKept(storage, federationId) {
   // kanban #4452: a row whose month's roll-up already names it (a tidy that stopped between the roll-up and the removal) is counted there, once
   if (rolled.size) for (let i = own.length - 1; i >= 0; i--) if (own[i].r.kind !== LEDGER_ROLLUP_KIND && rolled.has(own[i].k)) own.splice(i, 1);
   own.sort((a, b) => (Number(a.r.atMs) || 0) - (Number(b.r.atMs) || 0) || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
-  return [...rows, ...own.map((x) => x.r)];
+  const all = [...rows, ...own.map((x) => x.r)];
+  if (!fed || !all.some((r) => r && r.kind === 'stake' && r.read === true && r.round)) return all;
+  // kanban #3717: hide any earlier `read: true` stake row copied into this federation by an older page when the lock belongs
+  // to another federation (named on the saved lock, or already recorded as a non-read stake row in another federation's ledger)
+  const otherStakes = new Set();
+  const otherRounds = new Set();
+  for (const k of storageKeys(storage)) {
+    if (!k.startsWith(LEDGER_PREFIX) || k.startsWith(LEDGER_READ_PREFIX)) continue;
+    const kFed = ledgerFedOfKey(k);
+    if (!kFed || kFed === fed) continue;
+    let l; try { l = JSON.parse(storage.getItem(k)); } catch { continue; }
+    for (const r of Array.isArray(l) ? l : [l]) {
+      if (r && r.kind === 'stake' && !r.read && r.round) {
+        const rr = String(r.round).toLowerCase();
+        if (r.player) otherStakes.add(`${rr}.${String(r.player).toLowerCase()}`);
+        else otherRounds.add(rr);
+      }
+    }
+  }
+  return all.filter((r) => {
+    if (!(r && r.kind === 'stake' && r.read === true && r.round)) return true;
+    const rr = String(r.round).toLowerCase();
+    const pp = r.player ? String(r.player).toLowerCase() : '';
+    if (otherRounds.has(rr) || (pp && otherStakes.has(`${rr}.${pp}`))) return false;
+    if (pp) {
+      try {
+        const j = JSON.parse(storage.getItem(`arena.lock.saved.${rr}.${pp}`) || 'null');
+        const lockFed = j && j.federationId ? fedHexOf(j.federationId) : '';
+        if (lockFed && lockFed !== fed) return false;
+      } catch { /* unreadable saved lock */ }
+    }
+    return true;
+  });
 }
 /**
  * WHAT THE WALLET HISTORY DRAWS (2026-10-04 15:45: "One line: Stake round xxx -100 sat. The 100 is the
@@ -24943,21 +25039,60 @@ const lockTotalMsat = (j) => BigInt(j.fields && j.fields.amountMsat ? j.fields.a
   + BigInt(j.feeLock && j.feeLock.fields && j.feeLock.fields.amountMsat ? j.feeLock.fields.amountMsat : 0);
 /**
  * THE STAKES THIS TAB KEPT BEFORE THE HISTORY EXISTED, READ ONCE (per federation): every arena.lock.saved.<round>.<player>
- * without a stake row becomes one, its time unknown (null). A saved lock does not name its federation; the tab's paying
- * rounds are of the one federation it deposits into, which is the one asked for here.
+ * without a stake row becomes one, its time unknown (null). A saved lock that names its federation is read only into that
+ * federation; a legacy saved lock without one is skipped when any federation's ledger already holds a stake row for that
+ * round and player (kanban #3717).
  */
 function ledgerReadSavedStakes(storage, federationId) {
-  if (!storage || !fedHexOf(federationId)) return 0;
-  const flag = `${LEDGER_READ_PREFIX}${fedHexOf(federationId)}`;
+  const fed = fedHexOf(federationId);
+  if (!storage || !fed) return 0;
+  const flag = `${LEDGER_READ_PREFIX}${fed}`;
   try { if (storage.getItem(flag)) return 0; } catch { return 0; }
-  const rows = ledgerRows(storage, federationId);
+  const ownSeen = new Set();
+  const ownRounds = new Set();
+  const anySeen = new Set();
+  const anyRounds = new Set();
+  const note = (r, isOwn) => {
+    if (!(r && r.kind === 'stake' && r.round)) return;
+    const rr = String(r.round).toLowerCase();
+    if (r.player) {
+      const tag = `${rr}.${String(r.player).toLowerCase()}`;
+      anySeen.add(tag);
+      if (isOwn) ownSeen.add(tag);
+    } else {
+      anyRounds.add(rr);
+      if (isOwn) ownRounds.add(rr);
+    }
+  };
+  for (const r of ledgerRows(storage, federationId)) note(r, true);
+  const base = ledgerKey(federationId);
+  for (const k of storageKeys(storage)) {
+    if (!k.startsWith(LEDGER_PREFIX) || k.startsWith(LEDGER_READ_PREFIX)) continue;
+    const kFed = ledgerFedOfKey(k);
+    const isOwn = kFed === fed || k === base || k.startsWith(`${base}.`);
+    let l; try { l = JSON.parse(storage.getItem(k)); } catch { continue; }
+    for (const r of Array.isArray(l) ? l : [l]) note(r, isOwn);
+  }
   let added = 0;
   for (const k of storageKeys(storage)) {
     const m = /^arena\.lock\.saved\.([0-9a-f]{64})\.([0-9a-f]{16})$/.exec(k);
-    if (!m || rows.some((r) => r.kind === 'stake' && r.round === m[1] && r.player === m[2])) continue;
+    if (!m) continue;
     let j; try { j = JSON.parse(storage.getItem(k)); } catch { continue; }
+    if (!j || typeof j !== 'object') continue;
+    const lockFed = j.federationId ? fedHexOf(j.federationId) : '';
+    const tag = `${m[1]}.${m[2]}`;
+    if (lockFed) {
+      if (lockFed !== fed) continue;
+      if (ownSeen.has(tag) || ownRounds.has(m[1])) continue;
+    } else {
+      if (anySeen.has(tag) || anyRounds.has(m[1])) continue;
+    }
     // EACH ITS OWN ROW (kanban #1179), keyed by its round and player: two tabs reading at once write one
-    if (ledgerAppend(storage, federationId, { atMs: null, kind: 'stake', round: m[1], player: m[2], entry: j.committedTo || null, msat: String(lockTotalMsat(j)), read: true }, `read-${m[1]}-${m[2]}`)) added++;
+    if (ledgerAppend(storage, federationId, { atMs: null, kind: 'stake', round: m[1], player: m[2], entry: j.committedTo || null, msat: String(lockTotalMsat(j)), read: true }, `read-${m[1]}-${m[2]}`)) {
+      ownSeen.add(tag);
+      anySeen.add(tag);
+      added++;
+    }
   }
   try { storage.setItem(flag, String(Date.now())); } catch { return 0; }
   return added;
@@ -25137,8 +25272,12 @@ async function keptLockStake(ask) {
       console.error(`[arena] #1162 the stake lock is made and could not be kept in this browser (${e && e.message}): the entry still names it; the intent keeps its transaction`);
     }
     if (made.accepted && kept) {
-      made.accepted.then(() => { try { stepLockRecord(storage, who, 'accepted', { acceptedMs: Date.now() }, { expect: ['submitted'] }); } catch { /* committed already */ } }, () => {
+      made.accepted.then(() => { try { stepLockRecord(storage, who, 'accepted', { acceptedMs: Date.now() }, { expect: ['submitted'] }); } catch { /* committed already */ } }, (e) => {
         // the lock client's refusal is its word only; the record stays submitted and the next load reads the federation (reconcileKeptLock)
+        // kanban #3782: but a transaction the guardians rejected moved nothing - the stake row saveLock wrote is booked back
+        if (federationId && lockRefusedByFederation(e)) {
+          try { recordRefusedLock(storage, federationId, { roundId, playerPubkey, txid: toHex(made.outpoint.txid), msat: lockRowMsat(made) }); } catch { /* no row, the money is not touched */ }
+        }
       });
     }
     return Object.assign(made, { kept });
@@ -25151,6 +25290,33 @@ async function keptLockStake(ask) {
  * preimage is kept where the player's seed already is (the tab's storage), and
  * its handout as the bytes the signer nodes took. `state` (kanban #1162): submitted while the guardians' acceptance is still to come.
  */
+/**
+ * A STAKE LOCK THE GUARDIANS REJECTED, BOOKED BACK (kanban #3782, feedback #512, round a045a388): saveLock writes the stake row (and the donation
+ * row) when the lock is submitted, before the guardians answer. A lock they then rejected ("The note is already spent", #3665, past the relock
+ * window) moved nothing: its good input notes come back by the mint client's own refund (fedimint#9497, build-wasm.sh), with no page code
+ * involved, so no row was ever written for them - the balance grew back by the inputs while the history kept the stake taken off. One
+ * 'returned' row naming the round and the rejected transaction books back what the history took off for it (`msat`: stake, fee lock and
+ * donations, as saveLock's rows). Keyed by that transaction (refused-<txid>), so two tabs write it once; and written only while this round and
+ * player have more stake rows than rows booked back, so a stake row the browser refused is never booked back. Rescan's reissue (recoverStuck,
+ * #3087) books only what the history still lacks (#3139), so this row is not counted twice there. Answers whether it was written.
+ */
+const lockRefusedByFederation = (e) => /did not accept the lock transaction/i.test(String((e && e.message) || e));
+function lockRowMsat(lock) {
+  const lockMsat = BigInt(lock.fields && lock.fields.amountMsat ? lock.fields.amountMsat : 0n)
+    + BigInt(lock.feeLock && lock.feeLock.fields && lock.feeLock.fields.amountMsat ? lock.feeLock.fields.amountMsat : 0n);
+  return lockMsat + (lock.donations || []).reduce((t, d) => t + BigInt(d.amountMsat), 0n);
+}
+function recordRefusedLock(storage, federationId, { roundId, playerPubkey, txid, msat }) {
+  if (!storage || !fedHexOf(federationId) || !/^[0-9a-f]{64}$/i.test(String(txid || '')) || !(BigInt(msat) > 0n)) return false;
+  const round = toHex(roundId), player = toHex(playerPubkey).slice(0, 16), tx = String(txid).toLowerCase();
+  const rows = ledgerRowsKept(storage, federationId);
+  if (rows.some((r) => r && r.kind === 'returned' && r.refusedTx === tx)) return false;
+  const staked = rows.filter((r) => r && r.kind === 'stake' && r.round === round && r.player === player).length;
+  const back = rows.filter((r) => r && r.kind === 'returned' && r.refusedTx && r.round === round && r.player === player).length;
+  if (staked <= back) return false;
+  return ledgerAppend(storage, federationId, { kind: 'returned', msat: String(BigInt(msat)), round, player, refusedTx: tx }, `refused-${tx}`);
+}
+
 function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = null, state = 'accepted' }) {
   const lockMsat = BigInt(lock.fields && lock.fields.amountMsat ? lock.fields.amountMsat : 0n)
     + BigInt(lock.feeLock && lock.feeLock.fields && lock.feeLock.fields.amountMsat ? lock.feeLock.fields.amountMsat : 0n);
@@ -25158,8 +25324,10 @@ function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = 
   // a new lock takes the place of none or of a refused one; a kept lock is never written over by another
   lockRecordStep(was === 'none' || was === 'refused' ? 'intent' : was, state);
   // THE RECORD FIRST, WITH ROOM (kanban #1162: a raw write the browser refused lost a lock already made); the history after it
+  const fed = fedHexOf(federationId);
   putRoomy(storage, savedLockKey(roundId, playerPubkey), JSON.stringify({
     v: 2, state, stateMs: Date.now(),
+    ...(fed ? { federationId: fed } : {}),
     preimage: toHex(stake.preimage), body: toHex(stake.body),
     outpoint: { txid: toHex(lock.outpoint.txid), outIdx: String(lock.outpoint.outIdx) },
     fields: lockFieldsToJson(lock.fields), committedTo: null, entry: null,
@@ -25593,12 +25761,12 @@ async function redeemStake({ round, roundId, invite, seed, curve, LockClient, st
   // EVERY NAMED LOCK'S FORFEIT FIRST, nothing asked of the lock client when none is given (a loser's page); then only the locks the federation
   // holds are redeemed, each with its forfeit checked again against the id stored at its outpoint (kanban #1238: one seat's invented lock,
   // listed first and forfeited by that seat, stood in for the real one and the real one's refused forfeit threw for ever)
-  const asked = [];
-  for (const l of named) {
-    onStep('asking the seats for the forfeit of the lock');
-    asked.push({ lock: l, forfeit: await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher,
-      check: forfeitCheck({ curve, fields: l.fields, contractIdOf: contractIdVia(LockClient) }) }) });
-  }
+  // ALL NAMED LOCKS' FORFEITS ASKED AT ONCE (kanban #4369, audit #4138 client a10-1-1, gap in #1531/#3745): one after another, one seat's 8
+  // made-up locks whose GET /forfeit it never answers held the redeem 8 x SEAT_READ_MS (120 s) - past COLLECT_RECORD_MS on every pass. At once,
+  // the asks take one SEAT_READ_MS however many locks a seat names (at most LOCKS_PER_SEAT each, findLock)
+  onStep('asking the seats for the forfeit of the lock');
+  const asked = await Promise.all(named.map(async (l) => ({ lock: l, forfeit: await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher,
+    check: forfeitCheck({ curve, fields: l.fields, contractIdOf: contractIdVia(LockClient) }) }) })));
   if (!asked.some((a) => a.forfeit.ok)) throw new Error(asked[0].forfeit.why);
   const secret = lockSecretFor(seed, roundId);
   const store = storage ? lockStoreFor(storage, roundId, secret) : unkeptLockStore();
@@ -26431,6 +26599,12 @@ const owedKeyOf = (seed, id, order, curve) => {
 };
 // ONE READ OF THE OWED SCAN, GIVEN UP AFTER SEAT_READ_MS (kanban #1489): null when the seat failed, refused or did not answer in time
 const OWED_LIST_MAX = 500, OWED_NEXT_MS = 2000, OWED_ROUND_READS = 4;
+// ONE SEAT'S /settled AND /round?id= ANSWERS ARE READ UP TO A BOUND (kanban #3945, gap in #3834): the owed scan took `r.json()` and
+// `r.arrayBuffer()` whole, at every page load - one seat's gzip answer inflating to ~100 MB was held and parsed before the signature
+// or the OWED_LIST_MAX check. A seat lists at most OWED_LIST_MAX rounds, each an id, a state, a time and the keys it paid and refunds
+// (at most MAX_PLAYERS_PER_ROUND = 64 of each, 69 bytes a key in JSON: ~9 KB): 16 KB a round is twice that. A round contract is under
+// 1 kB; 64 KiB is the bound join.js fetchRound and the seats' own GET /round read keep (#3848). Over a bound = that seat said nothing.
+const OWED_SETTLED_BYTES_MAX = OWED_LIST_MAX * 16 * 1024, OWED_ROUND_BYTES_MAX = 64 * 1024;
 // a valid /round?id= answer within OWED_FAST_MS puts its seat first in the owed scan's order; a slower one sends it back (kanban #2041, #2061)
 const OWED_FAST_MS = 250;
 // ONE SEAT'S LIST, NEWEST cap ENTRIES IN ONE PASS (kanban #1772, #1489 refute 14): the cap was taken after the whole list was
@@ -26523,7 +26697,7 @@ async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fetcher =
   nodes = scanNodes;
   const lists = await Promise.all(nodes.map((node) => owedRead(async (signal) => {
     const r = await fetcher(`${base(node)}/settled?since=${since}`, { signal });
-    return r.ok ? r.json() : null;
+    return r.ok ? readJsonUpTo(r, OWED_SETTLED_BYTES_MAX) : null;   // kanban #3945
   })));
   // ONLY SIGNED ANSWERS COUNT, ONE ALLOWANCE PER NODE KEY (kanban #2108, #2123, decided 2026-11-14 "/settled signed by the census key"):
   // a site was the unit, and the live federation's seats share one host - so they tied with liar domains and shared one 500-id
@@ -26643,7 +26817,7 @@ async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fetcher =
       owedRead(async (signal) => {
         const r = await fetcher(`${base(node)}/round?id=${id}`, { signal });
         if (!r.ok) return null;
-        const c = decodeRoundContract(new Uint8Array(await r.arrayBuffer()));
+        const c = decodeRoundContract(await bytesUpTo(r, OWED_ROUND_BYTES_MAX));   // kanban #3945
         return toHex(roundId(c)) === id && roundLocks(c) ? c : null;
       }).then((c) => {
         answered = true; open -= 1;
@@ -39827,23 +40001,35 @@ function loadSays(fed) {
  * federations, number of federations we have and total health before we will stop accepting deposits ... green/yellow/red
  * ... Show the total possible capacity"). From the verified statuses (federationStatuses), the ones with a signed cap:
  *   reserveSats  every federation's signed reserve, summed (the funds held)
- *   capSats      every federation's exposure cap, summed (the possible capacity)
+ *   capSats      the OPEN federations' exposure caps, summed (the possible capacity) - ONE SUM FOR EVERY SURFACE (kanban #3788, feedback
+ *                #574: the wallet's Federations box said 450,000 sat while the Health caps of the open federations made 400,000 - a
+ *                federation that takes no deposit any more, DRAINING, CRITICAL, HALTED or CLOSED, was counted as capacity)
  *   freeSats     what OPEN federations can still take before each reaches load 1 - where a deposit stops (§23A.3, ruled A:
  *                on mainnet; a test network shows and refuses nothing)
- *   load         reserve / cap over all of them; band green below 0.7, yellow from 0.7, red from 0.9 (Move is offered there)
+ *   load         the OPEN federations' reserve / their cap; band green below 0.7, yellow from 0.7, red from 0.9 (Move is offered there)
  */
 function custodySummary(statuses, { networkTest = false } = {}) {
   const list = [...(statuses || [])].filter((f) => f && f.status !== 'unverified' && f.exposureCapSats !== undefined);
-  let reserve = 0n, cap = 0n, free = 0n;
+  let reserve = 0n, openReserve = 0n, cap = 0n, free = 0n;
   for (const f of list) {
     const r = BigInt(f.reserveSats || 0), c = BigInt(f.exposureCapSats || 0);
-    reserve += r; cap += c;
-    if (f.status === 'OPEN' && c > r) free += c - r;
+    reserve += r;
+    if (f.status !== 'OPEN') continue;
+    openReserve += r; cap += c;
+    if (c > r) free += c - r;
   }
-  const load = cap > 0n ? Number((reserve * 10000n) / cap) / 10000 : null;
+  const load = cap > 0n ? Number((openReserve * 10000n) / cap) / 10000 : null;
   const band = load === null ? 'unknown' : load >= 0.9 ? 'red' : load >= 0.7 ? 'yellow' : 'green';
   return { federations: list.length, open: list.filter((f) => f.status === 'OPEN').length, reserveSats: String(reserve), capSats: String(cap),
     freeSats: String(free), load, band, networkTest };
+}
+
+/** What the possible capacity counts, said the same way wherever the sum is shown (kanban #3788). */
+function capacitySays(c) {
+  const sat = (x) => `${Number(BigInt(x || 0)).toLocaleString('en-US')} sat`;
+  const n = c && c.open ? c.open : 0;
+  return `Possible capacity, what the guardians' bonds of the ${n} open federation${n === 1 ? '' : 's'} cover: ${sat(c && c.capSats)}.`
+    + (c && c.federations > n ? ` A federation that takes no deposit (draining, critical, halted or closed) is not counted.` : '');
 }
 
 /** The deposit screen's line and its tooltip for a custodySummary. */
@@ -39852,11 +40038,11 @@ function custodySays(c) {
   const sat = (x) => `${Number(BigInt(x)).toLocaleString('en-US')} sat`;
   const pct = c.load === null ? '-' : `${Math.round(c.load * 100)} %`;
   const line = `${c.federations} federation${c.federations === 1 ? '' : 's'} · ${sat(c.reserveSats)} held · health ${pct} · capacity ${sat(c.capSats)} (${sat(c.freeSats)} free)`;
-  const tip = `Funds held in all federations: ${sat(c.reserveSats)}. Possible capacity, what the guardians' bonds cover: ${sat(c.capSats)}. `
+  const tip = `Funds held in all federations: ${sat(c.reserveSats)}. ${capacitySays(c)} `
     + `Still free before deposits stop: ${sat(c.freeSats)}. A federation takes no deposit once its load reaches 100 % (its funds equal its cover). `
     + `Green below 70 %, yellow from 70 %, red from 90 % (Move is offered there).`
     + (c.networkTest ? ' This is a test network: the load is shown, and no deposit is refused for it.' : '');
-  return { line, tip, band: c.band };
+  return { line, tip, band: c.band, capacity: capacitySays(c) };
 }
 
 /** The sentence a page shows when Move is offered (moveOffer's answer), else ''. */
