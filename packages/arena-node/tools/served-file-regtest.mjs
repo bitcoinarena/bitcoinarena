@@ -35,6 +35,14 @@ import { arbitrationCommitmentIn } from '../../arena-protocol/src/arbitration-tx
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { servedFileStands, readSlashMark, SERVED_FILE_HEADER } from '../../arena-protocol/src/served-file.js';
 import { createEvidenceBook } from '../../arena-client/src/verify-page.js';
+import { NEXTBLOCK, TRUCK_CORE_HASH, TRUCK_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
+import { RUN_82_TICKS } from './round-2of2.mjs';
+import { CENSUS_KEY_VERSION } from '../../arena-protocol/src/constants.js';
+import { roundId } from '../../arena-protocol/src/contracts.js';
+import { pocketTicketId } from '../../arena-protocol/src/pocket.js';
+import { slashClaimDigest } from '../../arena-protocol/src/served-file.js';
+import { fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
+import { tweakPoint } from '../src/curve.js';
 
 const env = process.env;
 const BIN = env.BITCOIN_BIN || '/srv/arena/bitcoin-31.1/bin';
@@ -43,7 +51,7 @@ const dir = mkdtempSync(join(env.SFF_DIR || '/tmp', 'served-file-regtest-'));
 const RT = join(dir, 'chain');
 mkdirSync(RT); mkdirSync(join(dir, 'app'));
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
-const NODES = 8, FIRST = 100000, BAD = 4, REPORTER_SEATS = [5, 0, 1, 2], RUN = [0, 1, 2, 3, 4, 5];
+const NODES = 8, FIRST = 100000, BAD = 4, REPORTER_SEATS = [5, 0, 1, 2, 3], RUN = [0, 1, 2, 3, 4, 5];
 const ports = Array.from({ length: NODES }, (_, i) => BASE + 10 + i);
 const stores = ports.map((_, i) => join(dir, `seat-${i + 1}.db`));
 const url = (i) => `http://127.0.0.1:${ports[i]}`;
@@ -74,7 +82,7 @@ const kids = new Map();
 function startSeat(i) {
   const log = openSync(`${stores[i]}.log`, 'a');
   kids.set(i, spawn('nice', ['-n', '15', process.execPath, 'src/main.js', String(ports[i]), stores[i]], { cwd: new URL('..', import.meta.url).pathname, stdio: ['ignore', log, log],
-    env: { ...env, ARENA_BITCOIND_URL: `http://127.0.0.1:${RPC}`, ARENA_BITCOIND_COOKIE: `${RT}/regtest/.cookie`, ARENA_DONATION_NETWORK: 'regtest',
+    env: { ...env, ARENA_BITCOIND_URL: `http://127.0.0.1:${RPC}`, ARENA_BITCOIND_COOKIE: `${RT}/regtest/.cookie`, ARENA_DONATION_NETWORK: 'regtest', ARENA_FUND_FREE_ROUNDS: '1',
       ARENA_CENSUS_KEY_FIRST_HEIGHT: String(FIRST), ARENA_CENSUS_KEY_0: join(dir, `key0-${i}.json`), ARENA_CENSUS_KEY_EVERY_MS: '1500', ARENA_SLASH_FILE_STEP_MS: '500',
       ARENA_BOND_CLI: [join(BIN, 'bitcoin-cli'), ...rpcWords, '-rpcwallet=arena'].join(','), ARENA_DUTY_POST: 'on', ARENA_DUTY_WALLET: 'arena', ARENA_DUTY_APPS: 'none', ARENA_PAGE_CHECK: '0',
       ARENA_APP_DIR: join(dir, 'app'), ARENA_PAGE_CHECK_PUBLISHERS: join(dir, 'trust.json'), ARENA_SERVED_FILE_VERSION_IN_FORCE: String(TWO_ZERO_VERSION), ARENA_SERVED_FILE_GOSSIP_MS: '2000',
@@ -124,6 +132,27 @@ try {
   await wait(8000); mining.on = false; await wait(2000);
   console.log(`#4894 ${RUN.length} seats up at height ${rt.height()}`);
 
+  // 0. A ROUND THE BAD NODE HOSTS A PLAYER'S POCKET FOR: its seats (holders 1..4 and node 6) name it; the pocket ticket is signed by them as
+  // POST /pocket-ticket signs it - here by their own keys, because a federation-less regtest has no paid round of 40 for the door to sign on
+  const H0 = rt.height(), now0 = BigInt(Date.now());
+  const seatIdx = [0, 1, 2, 3, 5];
+  const rbase = { networkId: NETWORK_ID_REGTEST, configHash: TRUCK_CONFIG_HASH, censusConfirmations: 1, gameVerifySlots: 7, settlementSlots: 7, gameId: NEXTBLOCK.gameId, simCoreHash: TRUCK_CORE_HASH, randomnessRule: 'bitcoin-block-hash',
+    objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT', federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example/sff'],
+    donationSetId: donationSetId(TEST_DONATION_SET_REGTEST.recipients), censusHeight: H0, censusRoot: new Uint8Array(32), stakeMsat: 0n, bondMinSats: 50000n, blockTicks: RUN_82_TICKS, exposureReference: 1000,
+    corridorHalfWidth: 40, spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4, protocolVersion: CENSUS_KEY_VERSION, nodes: seatIdx.map((i) => pub[i]),
+    committeeTimeMs: now0 + 5000n, startTimeMs: now0 + 900000n, entryCloseMs: now0 + 900000n };
+  const rcen = censusOfView(rt.blocksFrom(0, H0), decodeRoundContract(encodeRoundContract(rbase)), standing);
+  const rbody = encodeRoundContract({ ...rbase, censusRoot: rcen.root });
+  const rid = toHex(roundId(decodeRoundContract(rbody)));
+  const posted = await Promise.all(RUN.map((i) => fetch(`${url(i)}/round`, { method: 'POST', body: rbody, signal: AbortSignal.timeout(30000) }).then(async (x) => `${x.status}${x.ok ? '' : ` ${(await x.text()).slice(0, 120)}`}`, (e) => `error ${e.message}`)));
+  console.log(`#4894 the round ${rid.slice(0, 16)} posted: ${posted.join(' | ')}`);
+  const playerSecret = Uint8Array.from(taggedHash('ARENA/test/SffPlayer', Uint8Array.of(1)));
+  const player = toHex(schnorr.getPublicKey(playerSecret));
+  const ticket = { hoster: toHex(pub[BAD]), round: rid, player, amountMsat: '50000000', expiryMs: String(rbase.entryCloseMs) };
+  const tid = pocketTicketId({ hoster: pub[BAD], round: fromHex(rid), player: fromHex(player), amountMsat: 50000000n, expiryMs: rbase.entryCloseMs });
+  const ticketSigs = seatIdx.map((i) => ({ seat: toHex(pub[i]), sig: toHex(schnorr.sign(tid, ids[i].secret)) }));
+  const payTo = toHex(Uint8Array.from([0x51, 0x20, ...tweakPoint(fromHex(player), taggedHash('TapTweak', fromHex(player))).outputKey]));
+
   // 1. THE BROWSER NOTICES: the bad node's own answer, its signature checked as the login page checks it
   let t = Date.now();
   const r = await fetch(`${url(BAD)}/site/a.js`);
@@ -158,6 +187,19 @@ try {
   ask('Bitcoin took it', JSON.parse(cli('getrawtransaction', started.x, '1')).confirmations === 1);
   step('4 start confirmed', t, 1);
 
+  // THE PLAYER CLAIMS ITS STAKE at once, to every seat, with its pocket ticket and its key's signature over (slash, payout)
+  t = Date.now();
+  const claimSig = toHex(schnorr.sign(slashClaimDigest({ slashId: rep.proof, payTo }), playerSecret));
+  const claimed = await until('the seats take the claim', async () => {
+    const got = await Promise.all(REPORTER_SEATS.map((i) => fetch(`${url(i)}/slash-claim`, { method: 'POST', body: JSON.stringify({ slash: rep.proof, ticket, sigs: ticketSigs, payTo, sig: claimSig }) })
+      .then(async (x) => ({ ok: x.ok, why: x.ok ? '' : (await x.json().catch(() => ({}))).why }))));
+    const n = got.filter((g) => g.ok).length;
+    if (n < REPORTER_SEATS.length) console.log(`#4894 claim: ${n} of ${REPORTER_SEATS.length} - ${got.map((g) => g.why).filter(Boolean)[0] || ''}`);
+    return n === REPORTER_SEATS.length ? n : null;
+  }, 60, 2000);
+  ask('every honest seat holds the player\'s claim', claimed === REPORTER_SEATS.length);
+  step('5 claim held at every seat', t);
+
   // 5. THE CENSUS BAR at 6 deep, read off the chain
   t = Date.now();
   rt.mine(4);
@@ -180,6 +222,18 @@ try {
   ask('the fallback took the whole hold into the escrow', JSON.parse(cli('getrawtransaction', fallback.x, '1')).confirmations === 1, `${fallback.d.vout.length} outputs`);
   step('6 fallback confirmed (whole bond in the escrow)', t, rt.height() - startHeight);
   console.log(`#4894 clocks: hold ${clocks.holdBlocks}, fallback ${clocks.fallbackBlocks}, return ${clocks.returnBlocks} blocks (regtest)`);
+
+  // 7. THE STAKE BACK: once the escrow's leaf opens, the holders sign the payout their own claims build, and Bitcoin pays the player
+  t = Date.now();
+  const fallbackHeight = rt.height();
+  const paid = await until('the stake paid back', async () => {
+    for (const x of JSON.parse(cli('getrawmempool'))) { const d = JSON.parse(cli('getrawtransaction', x, '1')); const o = d.vout.find((v) => v.scriptPubKey.hex === payTo); if (o) return { x, d, sats: Math.round(o.value * 1e8) }; }
+    rt.mine(1); return null;
+  }, 240, 1500);
+  rt.mine(1);
+  ask('the player is paid its stake back', paid.sats === 50000 && JSON.parse(cli('getrawtransaction', paid.x, '1')).confirmations === 1, `${paid.sats} sat to its own key, tx ${paid.x.slice(0, 16)}, ${paid.d.vout.length} outputs`);
+  ask('the payout names the slash it pays', paid.d.vout[0].scriptPubKey.hex.includes(`41524e02${rep.proof}`));
+  step('7 stake paid back (escrow leaf + FROST payout) confirmed', t, rt.height() - fallbackHeight);
 } catch (e) { wrong += 1; console.error(`#4894 stopped: ${e.stack}`); }
 console.log(`#4894 logs and chain in ${dir}`);
 console.log(JSON.stringify({ totalMs: Date.now() - T0, times }));

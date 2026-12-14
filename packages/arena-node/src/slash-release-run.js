@@ -33,6 +33,7 @@ import { gatherCensusSignature } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
 import { createLiquidationEscrow } from './liquidation-escrow-run.js';
+import { createServedFilePayout } from './served-file-payout-run.js';   // kanban #4894
 import { roundlessTableInputs } from '../../arena-protocol/src/liquidation-escrow.js';
 import { keyedPay, payoutOf, PAYOUT } from './keyed-payout.js';
 
@@ -74,7 +75,7 @@ export const fallbackRank = (proofId, keys, me) => [...keys].sort((a, b) => (toH
  * `urlOf(key hex)`; `heldKey(publicKey)` CensusKeyStore's; `thresholdOf(key hex)`; `holdersOf(key hex, height)` -> [{ key, shares }]; `signer()` this node's census signer or null.
  * `send(hex)`. `claimsOf(fid hex)` the one claims ledger of a liquidating federation, for a slash with no round (liquidation-escrow-run.js).
  */
-export function createSlashRelease({ asker = null, key, secret, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, rawTx, unspent, fetchProof, judge, panelsOf, seatsOf = () => [], lossesFor, handles = () => true,
+export function createSlashRelease({ servedFilePayoutOf = () => null, asker = null, key, secret, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, rawTx, unspent, fetchProof, judge, panelsOf, seatsOf = () => [], lossesFor, handles = () => true,
   federations = async () => [], retired = [], portFor = async () => null, scriptOf, reserveKeyOf = () => null, keepReserveRow = () => {}, urlOf = () => null, heldKey = () => null,
   thresholdOf = () => null, holdersOf = async () => [], signer = () => null, send, claimsOf = async () => null, stepMs = 600000, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = async (txid, vout) => ((await unspent(txid, vout)) ? { confirmations: 1 } : null), federationsAt = async () => federations(), carrierMarginMsat = carrierMarginOf(networkId),
@@ -730,6 +731,9 @@ export function createSlashRelease({ asker = null, key, secret, networkId, clock
     payoutFeeMsat: carrierPayoutFeeMsat });
   const escrow = createSlashEscrow({ asker, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf, signer, urlOf,
     fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, payOn });
+  // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
+  const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
+    payoutOf: servedFilePayoutOf, now, log });
   const unhandled = new Set();                    // starts whose offence no loss rule reads: dropped once (pass)
   async function pass() {
     if (passing) return [];
@@ -776,6 +780,7 @@ export function createSlashRelease({ asker = null, key, secret, networkId, clock
       }
       done.push(...await escrow.pass().catch((x) => { log(`[slash] the escrow pass did not run: ${x.message}`); return []; }));
       done.push(...await liquidation.pass().catch((x) => { log(`[liquidation] the escrow pass did not run: ${x.message}`); return []; }));
+      done.push(...await servedFile.pass().catch((x) => { log(`[served-file] the payout pass did not run: ${x.message}`); return []; }));
     } finally { passing = false; }
     return done;
   }
@@ -818,9 +823,9 @@ export function createSlashRelease({ asker = null, key, secret, networkId, clock
   const list = () => db.prepare('SELECT start, height, round_id, proof_id, node, bond FROM slash_holds ORDER BY height DESC LIMIT 64').all().map((r) => ({ ...r, ...served(r.start) }));
 
   /** A census key ask that is not a start: a fallback of a hold, or an escrow spend (kind `escrow`). */
-  const checkOther = (request) => (request && request.kind === 'escrow' ? escrow.checkEscrow(request) : request && request.kind === 'liquidation-escrow' ? liquidation.checkLiquidationEscrow(request) : checkFallback(request));
+  const checkOther = (request) => (request && request.kind === 'escrow' ? escrow.checkEscrow(request) : request && request.kind === 'liquidation-escrow' ? liquidation.checkLiquidationEscrow(request) : request && request.kind === 'served-file-payout' ? servedFile.check(request) : checkFallback(request));
   // A CarrierPegIn names a table: a round's escrow's, or a roundless one's (the liquidation's)
   const takeCarrierPegIn = async (tableId, rec) => { const r = await escrow.takeCarrierPegIn(tableId, rec); return r.ok || r.status !== 503 ? r : liquidation.takeCarrierPegIn(tableId, rec); };
   const servedCarriers = (tableId) => { const a = escrow.servedCarriers(tableId); return a.carriers.length ? a : liquidation.servedCarriers(tableId); };
-  return { pass, carry, checkFallback, checkEscrow: escrow.checkEscrow, checkOther, served, tableById, list, ownPegIn, confirmedOf, takeCarrierPegIn, servedCarriers, liquidation };
+  return { pass, carry, checkFallback, checkEscrow: escrow.checkEscrow, checkOther, served, tableById, list, ownPegIn, confirmedOf, takeCarrierPegIn, servedCarriers, liquidation, servedFile };
 }

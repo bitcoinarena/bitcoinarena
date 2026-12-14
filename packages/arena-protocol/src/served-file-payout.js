@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE STAKES BACK FROM A SERVED_FOREIGN_FILE ESCROW (kanban #4894, owner decisions 2026-12-14, spec 14810 points 5-6). The fallback put the whole
+// bond into the census-key escrow (its leaf: slash_fallback_blocks CSV, the census key). The census key's holders spend it by a list every one of
+// them rebuilds from its own claims (served-file.js slashPayoutDue under SLASH_PAYOUT_RULE): each due claim to its payout script, and
+//   - while the claims window is open, the rest to the PAYOUT ESCROW: the census key alone, no wait, so the next claim is paid at once;
+//   - at the window's end, the rest to the RESERVES OUTPUT: a leaf under the census key behind a tag, which a holder signs a spend of only
+//     when a passed and activated §27A.7 ballot proposal names that very spend (reservesSpendStands) - no operator, seat or owner key alone.
+// Every spend opens with OP_RETURN 'ARN' 0x02 (PAYOUT) || the slash's proof id, so anyone reads which slash it pays.
+import { taggedHash, toHex, fromHex } from './hash.js';
+import { tapLeafHash, tapTweak, HOLD_INTERNAL_KEY, TAPLEAF_VERSION } from './bond-script.js';
+import { tapSighash } from './bond-spend.js';
+import { Writer } from './encode.js';
+
+export const PAYOUT_MARK = Object.freeze([0x41, 0x52, 0x4e, 0x02]);
+export const PAYOUT_DUST_SATS = 330n;
+export const RESERVES_TAG = 'ARENA/v1/SlashReserves';
+const is32 = (b) => b instanceof Uint8Array && b.length === 32;
+
+function leafOutput(leaf, { tweakPoint }) {
+  const leafHash = tapLeafHash(leaf);
+  const q = tweakPoint(HOLD_INTERNAL_KEY, tapTweak(HOLD_INTERNAL_KEY, leafHash));
+  return { script: Uint8Array.from([0x51, 0x20, ...q.outputKey]), leaf, leafHash, controlBlock: Uint8Array.from([TAPLEAF_VERSION | q.parity, ...HOLD_INTERNAL_KEY]) };
+}
+/** The payout escrow: `<census key> CHECKSIG`, no wait. */
+export function payoutEscrowOutput({ censusKey }, curve) {
+  if (!is32(censusKey)) throw new Error('a payout escrow is under a 32-byte census key');
+  return leafOutput(Uint8Array.from([0x20, ...censusKey, 0xac]), curve);
+}
+/** The reserves output: `<tag> DROP <census key> CHECKSIG` - a script of its own, so a holder knows it signs a reserves spend. */
+export function reservesOutput({ censusKey }, curve) {
+  if (!is32(censusKey)) throw new Error('a reserves output is under a 32-byte census key');
+  return leafOutput(Uint8Array.from([0x20, ...taggedHash(RESERVES_TAG, new Uint8Array(0)), 0x75, 0x20, ...censusKey, 0xac]), curve);
+}
+
+/**
+ * THE SPEND, as every holder builds it. `escrow` { txid (internal order), vout, value (sats), leafHash, sequence (the CSV its leaf waits, 0 for
+ * none), script }; `due` [{ ticket, payTo (hex), msat }]; `reservesMsat` null while the window is open; `change`/`reserves` outputs; `feeSats`.
+ * A due claim under dust stays in the escrow (paid with the next). -> { ok, tx, prevouts, digest, paid: [ticket ids], outputsId } | { ok: false, why }
+ */
+export function servedFilePayoutSpend({ escrow, proofId, due, reservesMsat, change, reserves, feeSats }) {
+  if (typeof feeSats !== 'bigint' || feeSats < 0n) return { ok: false, why: 'the fee is BigInt satoshi' };
+  const outputs = [{ value: 0n, script: Uint8Array.from([0x6a, 36, ...PAYOUT_MARK, ...(typeof proofId === 'string' ? fromHex(proofId) : proofId)]) }];
+  const paid = [];
+  let out = 0n;
+  for (const d of due) {
+    const sats = BigInt(d.msat) / 1000n;
+    if (sats < PAYOUT_DUST_SATS) continue;
+    outputs.push({ value: sats, script: fromHex(String(d.payTo)) }); paid.push(String(d.ticket)); out += sats;
+  }
+  const rest = escrow.value - out - feeSats;
+  if (rest < 0n) return { ok: false, why: `${out} sat and a ${feeSats} sat fee out of an escrow of ${escrow.value}` };
+  const closing = reservesMsat !== null && reservesMsat !== undefined;
+  if (!paid.length && !closing) return { ok: false, due: false, why: 'no claim is due' };
+  if (rest >= PAYOUT_DUST_SATS) outputs.push({ value: rest, script: closing ? reserves.script : change.script });
+  const tx = { version: 2, locktime: 0, inputs: [{ txid: escrow.txid, vout: escrow.vout, sequence: escrow.sequence || 0xfffffffd }], outputs };
+  const prevouts = [{ value: escrow.value, script: escrow.script }];
+  const digest = tapSighash({ ...tx, prevouts, inputIndex: 0, leafHash: escrow.leafHash });
+  const w = new Writer();
+  for (const o of outputs) { w.u64(o.value); w.u16(o.script.length); w.bytes(o.script, o.script.length); }
+  return { ok: true, tx, prevouts, digest, paid, closing, outputsId: toHex(taggedHash('ARENA/v1/SlashPayoutOutputs', w.finish())) };
+}
+
+/**
+ * MAY THE RESERVES BE SPENT SO (spec 14810 point 6): only when a §27A.7 ballot proposal that names this spend has passed and activated on the
+ * chain. `spend` the transaction's outputs [{ value, script }]; `proposals` [{ phase, spend: { sats, script (hex) } }] as GET /proposals reads them.
+ */
+export function reservesSpendStands({ outputs, proposals }) {
+  const named = (proposals || []).filter((p) => p && p.phase === 'activated' && p.spend);
+  const want = (outputs || []).filter((o) => o.value > 0n);
+  if (!want.length) return { ok: false, why: 'a reserves spend pays something' };
+  for (const o of want) {
+    if (!named.some((p) => BigInt(p.spend.sats) === o.value && String(p.spend.script).toLowerCase() === toHex(o.script))) return { ok: false, why: `no passed and activated proposal names ${o.value} sat to that script` };
+  }
+  return { ok: true, why: null };
+}
