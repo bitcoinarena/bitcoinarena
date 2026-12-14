@@ -257,10 +257,12 @@ export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }
   if (!t) return { ok: false, why: 'no pocket ticket' };
   if (String(t.hoster).toLowerCase() !== String(slash.node).toLowerCase()) return { ok: false, why: 'that ticket\'s hoster is not the slashed node' };
   const from = Number(slash.offenceMs) - SERVED_FILE_WINDOW_MS, to = Number(slash.slashMs);
-  if (!(Number(t.issuedMs) <= to && Number(t.expiryMs) >= from)) return { ok: false, why: 'that ticket was not live between 30 days before the offence and the slash' };
+  // a pocket ticket (#4895) names no issue time: it was live up to its expiry (the round's entry close); one that names one is held to it too
+  if (!(Number(t.expiryMs) >= from && (t.issuedMs == null || Number(t.issuedMs) <= to))) return { ok: false, why: 'that ticket was not live between 30 days before the offence and the slash' };
   if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
   let good = false;
-  try { good = verify(fromHex(claim.sig), slashClaimDigest({ slashId: slash.id, payTo: claim.payTo }), fromHex(t.claimKey)) === true; } catch { good = false; }
+  // the ticket's claim key (spec 14810 point 2); until #4895's ticket carries one, its player key
+  try { good = verify(fromHex(claim.sig), slashClaimDigest({ slashId: slash.id, payTo: claim.payTo }), fromHex(t.claimKey || t.player)) === true; } catch { good = false; }
   if (!good) return { ok: false, why: 'the claim is not signed by that ticket\'s claim key' };
   const locked = BigInt(lockedMsat(t) || 0n), amount = BigInt(t.amountMsat);
   const stakeMsat = amount > locked ? amount - locked : 0n;
@@ -286,5 +288,63 @@ export function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () =>
   return { paid, reservesMsat: escrowMsat - paid.reduce((a, p) => a + p.msat, 0n), refused, proRata };
 }
 
+// THE SLASH MARK (spec 14807 point 1, kept by 14810): the slash start that spends the bond carries in its OP_RETURN hint
+//   'ARN' || 0x01 (SLASH) || offence code (1 byte; SERVED_FOREIGN_FILE = 0x01) || the barred node key (32, x-only)  = 37 bytes
+// so every seat reads the bar off the chain alike (census.js barredByMarks): a start is a path-B spend of that node's own template-3 bond,
+// which Bitcoin only takes with the census key's threshold signature - a mark anywhere else is no mark.
+export const SLASH_MARK_PREFIX = Object.freeze([0x41, 0x52, 0x4e, 0x01]);
+export const SLASH_OFFENCE_CODE = Object.freeze({ SERVED_FOREIGN_FILE: 0x01 });
+export const SLASH_MARK_BYTES = 37;
+/** The census bar waits for the mark this deep (spec 14807: "confirmed (6 deep)"). */
+export const SLASH_MARK_DEPTH = 6;
+export function slashMark({ offence = SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE, key }) {
+  const k = typeof key === 'string' ? fromHex(key) : key;
+  if (!is32(k)) throw new Error('a slash mark names a 32-byte node key');
+  return Uint8Array.from([...SLASH_MARK_PREFIX, offence, ...k]);
+}
+/** A hint read as a slash mark: { offence, key } or null. */
+export function readSlashMark(hint) {
+  if (!(hint instanceof Uint8Array) || hint.length !== SLASH_MARK_BYTES) return null;
+  for (let i = 0; i < 4; i++) if (hint[i] !== SLASH_MARK_PREFIX[i]) return null;
+  return { offence: hint[4], key: hint.slice(5) };
+}
+
 /** The node keys barred from the census for good: every key a SERVED_FOREIGN_FILE proof that slashed names (hex set). */
 export const servedFileBarred = (proofs) => new Set((proofs || []).filter((p) => p && p.slashed).map((p) => (typeof p.nodePubkey === 'string' ? p.nodePubkey : toHex(p.nodePubkey)).toLowerCase()));
+
+
+// ---- WHEN THE STAKES ARE PAID (owner to decide, coordinator 2026-12-14): ONE RULE POINT ----
+// 'window-end'  (spec 14810 point 5): one payout list when the 30-day claims window has ended - in full, or pro rata when the escrow is short.
+// 'as-claimed'  (the owner's other option): every valid claim is paid in full as soon as the slash stands (its start confirmed), first come
+//               first paid while the escrow lasts; what is left goes to the reserves when the window ends.
+// Changing the decision is this one line. OWNER DECISION 2026-12-14: paid right after the slash confirms (the window stays open for further claims).
+export const SLASH_PAYOUT_RULE = 'as-claimed';
+/**
+ * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat }], reservesMsat (only once the window ended, else null), waitUntilMs, rule }. `paid` the
+ * ticket ids already paid (as-claimed), `escrowMsat` what the escrow still holds.
+ */
+export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify }) {
+  const end = Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
+  if (rule === 'window-end') {
+    if (!over) return { due: [], reservesMsat: null, waitUntilMs: end, rule };
+    const r = servedFileClaims({ slash, claims, escrowMsat, lockedMsat, verify });
+    return { due: r.paid, reservesMsat: r.reservesMsat, refused: r.refused, proRata: r.proRata, waitUntilMs: null, rule };
+  }
+  if (rule !== 'as-claimed') throw new Error(`no payout rule ${rule}`);
+  const done = new Set(paid.map(String));
+  const r = servedFileClaims({ slash, claims: (claims || []).filter((c) => c && c.ticket && !done.has(String(c.ticket.id))).sort((a, b) => Number(a.atMs) - Number(b.atMs)), escrowMsat: 1n << 62n, lockedMsat, verify });
+  let left = escrowMsat; const due = [];
+  for (const p of r.paid) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
+  return { due, reservesMsat: over ? left : null, refused: r.refused, waitUntilMs: over ? null : end, rule };
+}
+
+/** THE PAYOUT LIST, SIGNED (the set's word on what an escrow pays): digest over slash id, each (ticket id, pay_to, msat) in order, reserves msat. */
+export const SLASH_PAYOUT_TAG = 'ARENA/v1/SlashPayoutList';
+export function slashPayoutDigest({ slashId, due, reservesMsat }) {
+  const w = new Writer();
+  w.bytes32(typeof slashId === 'string' ? fromHex(slashId) : slashId);
+  w.u32(due.length);
+  for (const d of due) { w.str(String(d.ticket)); const sc = fromHex(d.payTo); w.u16(sc.length); w.bytes(sc, sc.length); w.u64(BigInt(d.msat)); }
+  w.u64(BigInt(reservesMsat ?? 0n));
+  return taggedHash(SLASH_PAYOUT_TAG, w.finish());
+}

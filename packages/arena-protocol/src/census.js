@@ -41,6 +41,8 @@ import { poolOfRole, GAME_VERIFY } from './fee.js';
 import { genesisFor } from './genesis.js';
 import { dropsAbsent, withoutAbsent, absenceWithinCap, ABSENT_WHY } from './presence.js';
 import { isPartialBlock, markPartial } from './partial-view.js';
+import { readSlashMark, SLASH_OFFENCE_CODE, SLASH_MARK_DEPTH } from './served-file.js';
+import { TWO_ZERO_VERSION } from './constants.js';
 export { isPartialBlock, positionIn, txCountOf, branchIn, partialViewOf } from './partial-view.js';
 
 /**
@@ -890,6 +892,36 @@ function startOf(facts, key, nodeKey) {
   const hold = tx.outputs[0], bond = facts.outputAt.get(key);
   if (!hold || !bond || hold.value !== bond.value || hold.script.length !== 34 || hold.script[0] !== 0x51 || hold.script[1] !== 0x20) return null;
   return txidHexOf(tx);
+}
+
+/**
+ * THE KEYS A SLASH MARK BARS (kanban #4894, spec 14807 point 1): every transaction confirmed SLASH_MARK_DEPTH deep at `censusHeight` whose
+ * OP_RETURN hint is a SERVED_FOREIGN_FILE slash mark and whose input 0 is a path-B spend (the slash-start leaf) by the very node key it names -
+ * Bitcoin took that spend only with the census key's signature, so nobody else can bar a key. -> Set of node key hex.
+ */
+export function barredByMarks(blocks, censusHeight) {
+  const out = new Set();
+  for (const block of blocks || []) {
+    if (!(block.height <= censusHeight - SLASH_MARK_DEPTH + 1)) continue;
+    for (const raw of block.transactions) {
+      const tx = parsedTx(raw);
+      let mark = null;
+      for (const o of tx.outputs) {
+        const sc = o.script;
+        if (!sc || sc[0] !== 0x6a || sc.length !== 2 + sc[1] || sc[1] < 36) continue;
+        mark = readSlashMark(sc.subarray(2 + 36));
+        if (mark) break;
+      }
+      if (!mark || mark.offence !== SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE) continue;
+      const stack = tx.witnesses && tx.witnesses[0];
+      if (!stack) continue;
+      const items = stack.length > 2 && stack[stack.length - 1][0] === 0x50 ? stack.slice(0, -1) : stack;
+      const leaf = items[items.length - 2];
+      if (!leaf || leaf.length !== 68 || toHex(slashStartLeaf(mark.key, leaf.slice(35, 67))) !== toHex(leaf)) continue;
+      out.add(toHex(mark.key));
+    }
+  }
+  return out;
 }
 
 /**
@@ -1872,6 +1904,17 @@ export function deriveCensus(views, { contract, candidates, resolve, verifyAdver
     eligible = eligible.filter((e) => !wantsPresig(e));
   }
 
+  // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1, version 40): a SERVED_FOREIGN_FILE slash start 6 deep at the census height takes
+  // its node out of every census for good - the slashed bond and every later bond of that key. Read off the chain, so every seat draws alike.
+  const barredOut = [];
+  if (Number(contract.protocolVersion) >= TWO_ZERO_VERSION) {
+    const barred = barredByMarks(chain.blocks, contract.censusHeight);
+    if (barred.size) {
+      for (const e of eligible) if (barred.has(toHex(e.pubkey))) barredOut.push({ ...e, why: 'its node key is barred by a SERVED_FOREIGN_FILE slash mark' });
+      eligible = eligible.filter((e) => !barred.has(toHex(e.pubkey)));
+    }
+  }
+
   // AND THE FLOOR ON THE SUMS AGAIN (protocol 19): an output the re-affirmation or the update left out no longer counts toward its node
   const sumOut = [];
   if (sumsBonds(contract)) {
@@ -1924,6 +1967,7 @@ export function deriveCensus(views, { contract, candidates, resolve, verifyAdver
       ...updatedOut.map((e) => ({ ...e, step: 'update' })),
       ...sumOut.map((e) => ({ ...e, step: 'sum' })),
       ...absentOut.map((e) => ({ ...e, step: 'absent' })),
+      ...barredOut.map((e) => ({ ...e, step: 'barred' })),
     ],
     unchecked: resolved.unchecked,
     chainChecked: resolved.chainChecked,

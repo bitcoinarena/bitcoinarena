@@ -1278,6 +1278,13 @@ export function openStore(path = ':memory:') {
       seen_ms     INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS served_file_proofs_node ON served_file_proofs (node_pubkey);
+    -- A PLAYER'S CLAIM ON A SERVED_FOREIGN_FILE SLASH (kanban #4894, spec 14810): one per pocket ticket, the claim as taken (JSON)
+    CREATE TABLE IF NOT EXISTS served_file_claims (
+      ticket_id TEXT PRIMARY KEY,
+      proof_id  TEXT NOT NULL,
+      body      TEXT NOT NULL,
+      at_ms     INTEGER NOT NULL
+    );
     -- ONE PROOF PER SIGNED TUPLE (kanban #4894): the one kept (paid stays 0: a report earns nothing)
     CREATE TABLE IF NOT EXISTS served_file_tuples (
       tuple_sig TEXT PRIMARY KEY,

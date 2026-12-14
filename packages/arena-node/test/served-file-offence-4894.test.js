@@ -174,3 +174,33 @@ test('#4894 a proof names the bond the census gives the accused', () => {
   const b = servedFileProofOf({ tuple: t, bondTxid: Buffer.alloc(32, 9), bondVout: 3 });
   assert.equal(b[0], 0x5a);
 });
+
+test('#4894 the claim door: a pocket ticket of the slashed hoster, signed by its claim key, kept once; paid in the signed list right after the slash confirms; another hoster or key refused', async () => {
+  const { slashClaimDigest, slashPayoutDigest } = await import('../../arena-protocol/src/served-file.js');
+  const T0 = Date.now() - 60000;
+  const PROOF = 'ab'.repeat(32);
+  const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 70 + i));
+  const tickets = new Map();
+  const ticketOf = (i, o = {}) => { const t = { id: `t${i}`, hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i))), amountMsat: 2_000_000n * BigInt(i), expiryMs: T0 + 3600e3, ...o }; tickets.set(t.id, t); return { id: t.id }; };
+  const s = await joinedWithLock({ servedFileGiven: { peers: () => [],
+    slashOf: (p) => (p === PROOF ? { id: PROOF, node: BAD, offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0, escrowMsat: 5_000_000n } : null),
+    ticketStands: (json) => tickets.get(json.id) || null } });
+  try {
+    const base = `http://127.0.0.1:${s.d.port}`;
+    const claim = async (i, t, secret = keyOf(i)) => { const payTo = '5120' + hex(Buffer.alloc(32, i)); const r = await fetch(`${base}/slash-claim`, { method: 'POST',
+      body: JSON.stringify({ slash: PROOF, ticket: t, sigs: [], payTo, sig: hex(schnorr.sign(slashClaimDigest({ slashId: PROOF, payTo }), secret)) }) }); return { status: r.status, body: await r.json() }; };
+    const a = await claim(1, ticketOf(1));
+    assert.equal(a.status, 201, a.body.why); assert.equal(a.body.stakeMsat, '2000000'); assert.equal(a.body.rule, 'as-claimed');
+    assert.equal((await claim(1, { id: 't1' })).status, 200, 'one claim per ticket');
+    assert.equal((await claim(2, ticketOf(2))).status, 201);
+    assert.equal((await claim(3, ticketOf(3, { hoster: 'ef'.repeat(32) }))).status, 409, 'a ticket of another hoster');
+    assert.equal((await claim(4, ticketOf(4), keyOf(9))).status, 409, 'signed by another key');
+    assert.equal((await fetch(`${base}/slash-claim`, { method: 'POST', body: JSON.stringify({ slash: 'cc'.repeat(32), ticket: ticketOf(5), payTo: '5120' + 'aa'.repeat(32), sig: '00'.repeat(64) }) })).status, 409, 'no such slash');
+    const list = await (await fetch(`${base}/slash-payout?proof=${PROOF}`)).json();
+    assert.equal(list.rule, 'as-claimed');
+    assert.deepEqual(list.due.map((d) => [d.ticket, d.msat]), [['t1', '2000000'], ['t2', '3000000']], 'paid at once; the second only what the escrow still holds');
+    assert.equal(list.reservesMsat, null, 'the rest waits for the window end');
+    const digest = slashPayoutDigest({ slashId: PROOF, due: list.due.map((d) => ({ ...d, msat: BigInt(d.msat) })), reservesMsat: 0n });
+    assert.equal(schnorr.verify(Buffer.from(list.sig, 'hex'), digest, Buffer.from(list.signer, 'hex')), true, 'the list is signed by the seat');
+  } finally { await s.d.close(); }
+});

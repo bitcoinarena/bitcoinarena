@@ -202,7 +202,7 @@ import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
-  servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
+  servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { pocketTicketAsk } from './pocket-door.js';   // kanban #4895
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
@@ -8343,9 +8343,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // accused's key; its release resolved from the release files that travel with it (only when they hash to the id and this seat's own publisher
   // list holds their signatures) or from this seat's own release; the window (bond held, else 30 days); slashed only with version 40 in force -
   // before, recorded and named. -> { verdict: true | false | undefined, why, proof, entry, bondHeld, slashable }
-  const servedFileEntryOf = (nodeHex) => (servedFileGiven && servedFileGiven.censusEntryOf ? servedFileGiven.censusEntryOf(nodeHex) : (pageCensus && pageCensus.get(nodeHex)) || null);
+  // the accused's bond: the census this seat read for addresses, else the census at the tip its census key reads (a seat of a slashing devnet)
+  const servedFileEntryOf = async (nodeHex) => {
+    if (servedFileGiven && servedFileGiven.censusEntryOf) return servedFileGiven.censusEntryOf(nodeHex);
+    const hit = pageCensus && pageCensus.get(nodeHex);
+    if (hit) return hit;
+    try { const es = censusKey && typeof entriesAtTipForStart === 'function' ? await entriesAtTipForStart() : null; return (es || []).find((e) => toHex(e.pubkey) === nodeHex && !e.hold) || null; } catch { return null; }
+  };
   const servedFileVersionNow = async () => {
     if (servedFileGiven && servedFileGiven.versionNow) return servedFileGiven.versionNow();
+    // a private regtest's harness names the version in force (ARENA_SERVED_FILE_VERSION_IN_FORCE, regtest/local seats only)
+    if (seatsLocalOk() && Number.isInteger(Number(process.env.ARENA_SERVED_FILE_VERSION_IN_FORCE)) && process.env.ARENA_SERVED_FILE_VERSION_IN_FORCE) return Number(process.env.ARENA_SERVED_FILE_VERSION_IN_FORCE);
     const net = typeof chainNetworkId === 'function' ? chainNetworkId() : null;
     if (!net) return null;
     const tip = await floorTipNow();
@@ -8357,7 +8365,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const servedFileJudge = async (bytes, { nowMs = Date.now() } = {}) => {
     let proof; try { proof = decodeServedFileProof(bytes); } catch (e) { return { verdict: false, why: `not a SERVED_FOREIGN_FILE proof: ${e.message}` }; }
     const node = toHex(proof.nodePubkey);
-    const entry = servedFileEntryOf(node);
+    const entry = await servedFileEntryOf(node);
     const bondHeld = !!entry && toHex(entry.txid) === toHex(proof.bondTxid) && Number(entry.vout) === proof.bondVout;
     const w = servedFileInWindow({ timeMs: proof.timeMs, nowMs, bondHeld });
     if (!w.ok) return { verdict: false, why: w.why, proof };
@@ -8418,12 +8426,69 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const h64 = (x) => /^[0-9a-f]{64}$/.test(String(x || ''));
     if (!t || !h64(t.node) || !h64(t.bodyHash) || !h64(t.releaseId) || !/^[0-9a-f]{128}$/.test(String(t.sig || '')) || typeof t.origin !== 'string' || typeof t.path !== 'string' || !Number.isSafeInteger(t.timeMs))
       return { status: 400, body: { ok: false, why: 'JSON { tuple: { node, origin, path, bodyHash, releaseId, timeMs, sig }, sums?, sigs?, pageHashes? } - the tuple as the guard kept it' } };
-    const entry = servedFileEntryOf(String(t.node));
+    const entry = await servedFileEntryOf(String(t.node));
     let bytes;
     try { bytes = servedFileProofOf({ tuple: t, bondTxid: entry ? Uint8Array.from(entry.txid) : new Uint8Array(32), bondVout: entry ? Number(entry.vout) : 0,
       sums: typeof b.sums === 'string' ? b.sums : null, sigs: typeof b.sigs === 'string' ? b.sigs : null, pageHashes: typeof b.pageHashes === 'string' ? b.pageHashes : null }); }
     catch (e) { return { status: 400, body: { ok: false, why: e.message } }; }
     return keepServedFile(bytes);
+  };
+  // THE STAKES PAID BACK (kanban #4894, owner decision 2026-12-14, spec 14810): an affected player's page claims with its pocket ticket (#4895)
+  // and the ticket's claim key's signature over (slash id, payout script); kept once per ticket, pushed to the other census seats like the
+  // offence; GET /slash-payout?proof= this seat's payout list for a standing slash, by SLASH_PAYOUT_RULE (one rule point), signed by its node key.
+  /** The slash a proof id stands as here: { id, node, offenceMs, slashMs, confirmedMs, escrowMsat } or null (no start of it seen). */
+  const servedFileSlashOf = (proofHex) => {
+    if (servedFileGiven && servedFileGiven.slashOf) return servedFileGiven.slashOf(proofHex);
+    const p = round.servedFileProofs({ limit: 500 }).find((x) => toHex(x.proofId) === proofHex && x.slashable);
+    if (!p) return null;
+    let h = null; try { h = round.db.prepare('SELECT * FROM slash_holds WHERE proof_id = ?').get(proofHex); } catch { h = null; }
+    if (!h) return null;
+    return { id: proofHex, node: toHex(p.nodePubkey), offenceMs: p.signedMs, slashMs: Number(h.seen_ms), confirmedMs: Number(h.seen_ms), escrowMsat: BigInt(h.hold_value || 0) * 1000n };
+  };
+  /** A pocket ticket with its seat signatures, verified: the ticket object or null. */
+  const servedFileTicket = async (json, sigs) => {
+    if (servedFileGiven && servedFileGiven.ticketStands) return servedFileGiven.ticketStands(json, sigs);
+    let P; try { P = await import('../../arena-protocol/src/pocket.js'); } catch { return null; }   // kanban #4895's tickets
+    try {
+      const t = P.pocketTicketFromJson(json);
+      const rid = t.round, row = round.get(rid);
+      const contract = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
+      if (!contract) return null;
+      const seats = roster.committeeFor(rid, 'game', { posted: contract });
+      if (!seats.ok || !P.pocketTicketStands(t, sigs, { seats: seats.committee, need: P.pocketThreshold(contract), verify: verifyBip340 }).ok) return null;
+      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs), ...(t.claimKey ? { claimKey: toHex(t.claimKey) } : {}) };
+    } catch { return null; }
+  };
+  /** What a player's verified lock in the ticket's round holds (this seat's entries of that player). */
+  const servedFileLockedMsat = (t) => {
+    try { return round.entriesOf(fromHex(t.round)).filter((e) => toHex(e.entry.playerPubkey) === String(t.player)).reduce((a, e) => a + BigInt(e.entry.stakeMsat || 0n), 0n); } catch { return 0n; }
+  };
+  const servedFileClaimsOf = (proofHex) => round.db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms').all(proofHex).map((r) => JSON.parse(r.body)).map((c) => ({ ...c, ticket: { ...c.ticket, amountMsat: BigInt(c.ticket.amountMsat) } }));
+  const takeSlashClaim = async (b, { gossip = true } = {}) => {
+    const proofHex = String((b && b.slash) || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(proofHex) || !b.ticket || !/^([0-9a-f]{2}){2,80}$/.test(String(b.payTo || '')) || !/^[0-9a-f]{128}$/.test(String(b.sig || '')))
+      return { status: 400, body: { ok: false, why: 'JSON { slash: proof id, ticket, sigs, payTo (script hex), sig (the claim key over slash id and payTo) }' } };
+    const slash = servedFileSlashOf(proofHex);
+    if (!slash) return { status: 409, body: { ok: false, why: 'no SERVED_FOREIGN_FILE slash of that proof stands here (yet)' } };
+    const t = await servedFileTicket(b.ticket, b.sigs || []);
+    if (!t) return { status: 409, body: { ok: false, why: 'that pocket ticket does not stand under its round\'s seats here' } };
+    const claim = { ticket: t, payTo: String(b.payTo), sig: String(b.sig), atMs: Number.isSafeInteger(b.atMs) && b.atMs <= Date.now() ? b.atMs : Date.now() };
+    const st = slashClaimStands({ claim, slash, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
+    if (!st.ok) return { status: 409, body: { ok: false, why: st.why } };
+    const r = round.db.prepare('INSERT OR IGNORE INTO served_file_claims (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)')
+      .run(t.id, proofHex, JSON.stringify({ ...claim, ticket: { ...t, amountMsat: String(t.amountMsat) }, raw: { ticket: b.ticket, sigs: b.sigs || [] } }), claim.atMs);
+    const fresh = Number(r.changes) > 0;
+    if (fresh && gossip) for (const p of servedFilePeers()) fetch(`${p.base}/slash-claim`, { method: 'POST', body: JSON.stringify({ ...b, atMs: claim.atMs, relayed: true }), signal: AbortSignal.timeout(15000) }).catch(() => {});
+    return { status: fresh ? 201 : 200, body: { ok: true, ticket: t.id, stakeMsat: String(st.stakeMsat), rule: SLASH_PAYOUT_RULE } };
+  };
+  const slashPayoutNow = (proofHex, nowMs = Date.now()) => {
+    const slash = servedFileSlashOf(proofHex);
+    if (!slash) return null;
+    const got = slashPayoutDue({ slash, claims: servedFileClaimsOf(proofHex), escrowMsat: slash.escrowMsat, nowMs, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
+    const due = got.due.map((d) => ({ ticket: d.ticket, payTo: d.payTo, msat: String(d.msat) }));
+    const digest = slashPayoutDigest({ slashId: proofHex, due: got.due, reservesMsat: got.reservesMsat ?? 0n });
+    return { slash: proofHex, rule: got.rule, due, reservesMsat: got.reservesMsat === null ? null : String(got.reservesMsat), waitUntilMs: got.waitUntilMs, proRata: !!got.proRata,
+      signer: toHex(round.pubkey), sig: toHex(schnorr.sign(digest, round.identity.secret)) };
   };
   // THE ASSETS OF THE GAMES THIS NODE HOSTS (kanban #3975, hosted-client.js): GET /asset/<sha256>
   const hostedAssets = assetIndex(() => hosted.values());
@@ -18946,6 +19011,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let b; try { b = JSON.parse(Buffer.from(await read(req, 4 * 1048576)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'JSON { tuple, sums, sigs, pageHashes } or { proof }'); }
         const r = await takeServedFileProof(b || {});
         return json(res, r.status, r.body);
+      }
+      if (url.pathname === '/slash-claim' && req.method === 'POST') {
+        let b; try { b = JSON.parse(Buffer.from(await read(req, 65536)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'JSON { slash, ticket, sigs, payTo, sig }'); }
+        const r = await takeSlashClaim(b || {}, { gossip: !(b && b.relayed) });
+        return json(res, r.status, r.body);
+      }
+      if (url.pathname === '/slash-payout' && req.method === 'GET') {
+        const p = String(url.searchParams.get('proof') || '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(p)) return text(res, 400, 'GET /slash-payout?proof=<proof id>');
+        const got = slashPayoutNow(p);
+        return got ? json(res, 200, got) : text(res, 404, 'no SERVED_FOREIGN_FILE slash of that proof stands here');
       }
       if (url.pathname === '/served-file-proofs' && req.method === 'GET') {
         const rows = round.servedFileProofs({ limit: 500 });

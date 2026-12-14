@@ -16,9 +16,13 @@ import { tweakPoint } from './curve.js';
 import { bondKeyOf } from './bond-withdraw.js';
 import { createCensusSigner, gatherCensusSignature, rosterOfRecord } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
+import { slashMark, SLASH_OFFENCE_CODE } from '../../arena-protocol/src/served-file.js';
+import { arbitrationCommitmentIn } from '../../arena-protocol/src/arbitration-tx.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const HINT = new TextEncoder().encode('arena');
+/** The hint a start carries (kanban #4894, spec 14807): a SERVED_FOREIGN_FILE start the SLASH mark naming its node key, every other start 'arena'. */
+export const startHintOf = (said, nodeKey) => (said && said.kind === 'served-file' ? slashMark({ offence: SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE, key: nodeKey }) : HINT);
 const txJson = (tx) => ({ version: tx.version, locktime: tx.locktime, inputs: tx.inputs.map((i) => ({ txid: toHex(i.txid), vout: i.vout, sequence: i.sequence })), outputs: tx.outputs.map((o) => ({ value: String(o.value), script: toHex(o.script) })) });
 const txOfJson = (t) => ({ version: t.version, locktime: t.locktime, inputs: t.inputs.map((i) => ({ txid: fromHex(i.txid), vout: i.vout, sequence: i.sequence })), outputs: t.outputs.map((o) => ({ value: BigInt(o.value), script: fromHex(o.script) })) });
 const coinsJson = (p) => p.map((x) => ({ value: String(x.value), script: toHex(x.script) }));
@@ -69,6 +73,8 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
     if (!holds.length) return { ok: false, why: why || 'that bond has no hold output here yet' };
     const c = checkSlashStart({ tx, prevouts, bond: bondOf(entry), nodeKey: entry.pubkey, censusKey: entry.advert.censusKey, holds, presig, proofId: fraudProofHash(bytes), verify: verifySig });
     if (!c.ok) return c;
+    // kanban #4894: a SERVED_FOREIGN_FILE start carries the SLASH mark of its node, or a holder signs nothing (the census bar is read from it)
+    if (said.kind === 'served-file') { const m = arbitrationCommitmentIn(tx.outputs); if (!m || toHex(m.hint) !== toHex(startHintOf(said, entry.pubkey))) return { ok: false, why: 'a SERVED_FOREIGN_FILE start carries the SLASH mark naming its node key' }; }
     const height = slashHeightIsValid({ slashHeight: c.slashHeight, censusHeight: said.floorHeight, tipHeight: await tipHeight() });
     if (!height.ok) return height;
     const j = await judge(bytes);
@@ -184,7 +190,7 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
     if (!fee.ok) return fee;
     const censusKey = entry.advert.censusKey, nodeKey = entry.pubkey, keyHex = toHex(censusKey);
     const tip = await tipHeight();
-    const { tx, prevouts } = buildSlashStart({ bond: bondOf(entry), holdScript, proofId, slashHeight: tip, hint: HINT, fee });
+    const { tx, prevouts } = buildSlashStart({ bond: bondOf(entry), holdScript, proofId, slashHeight: tip, hint: startHintOf(said, entry.pubkey), fee });
     const threshold = thresholdOf(keyHex);
     if (!threshold) return { ok: false, why: `this seat reads no threshold for key ${keyHex.slice(0, 16)}` };
     const request = { proof: toHex(bytes), presig: toHex(presig), tx: txJson(tx), prevouts: coinsJson(prevouts) };
