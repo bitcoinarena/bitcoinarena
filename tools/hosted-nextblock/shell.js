@@ -146,6 +146,10 @@
     if (u.protocol === 'data:' || u.protocol === 'blob:') return null;
     var o = u.protocol === 'ws:' ? 'http://' + u.host : u.protocol === 'wss:' ? 'https://' + u.host : u.origin;
     if ((inside || []).indexOf(o) >= 0) return null;
+    // A BASE WITH A PATH (kanban #4902: a committee member's proven door, https://host/guardian-5) is inside for its own path only: the other
+    // nodes behind the same host (one tailnet Funnel serves many) stay outside
+    var at = o + u.pathname;
+    if ((inside || []).some(function (b) { return /^https?:\/\/[^/]+\/./.test(b) && (at === b || at.indexOf(b + '/') === 0); })) return null;
     var host = u.host, p = u.pathname;
     if (EXPLORERS.indexOf(u.hostname) >= 0) {
       if (/\/api\/blocks\/tip\/height$/.test(p)) return { kind: 'tip', host: host };
@@ -183,7 +187,24 @@
     return null;
   }
 
-  W.NB_HOSTED = { httpOf: httpOf, bondEntriesOf: bondEntriesOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
+  /**
+   * THE DOOR THE SESSION PROVED IS INSIDE THE ROUND (kanban #4902, live 2026-12-14 Next Block v12: "the seats refused the session: a hosted client
+   * asks nobody outside the round (beelink.tail1723e2.ts.net)"): Client.at reaches a committee member at the endpoint its bond's advertisement
+   * names - proven into the agreed chain, signed by the node key, that key one of the round contract's committee (the contract bound to the round
+   * id) - and a seat's advert may name another address than the one the handoff lists for it (seat5 is reached at seat5.testnet.bitcoinarena.io and
+   * advertises a tailnet Funnel path). That endpoint is a seat of the committee, as the play policy already lets the page reach it (#4888,
+   * playPeersOf): it joins `inside` as its http(s) base, path kept - nothing else does. Answers the base admitted, or null.
+   */
+  function admitProven(inside, base) {
+    var u; try { u = new URL(String(base).replace(/^ws(s?):/, 'http$1:')); } catch (e) { return null; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    var b = (u.origin + u.pathname).replace(/\/+$/, '');
+    if (inside.indexOf(u.origin) >= 0 || inside.indexOf(b) >= 0) return null;
+    inside.push(b);
+    return b;
+  }
+
+  W.NB_HOSTED = { httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
     joinAt: joinAt, lobbyOf: lobbyOf, outsideOf: outsideOf, klinesOf: klinesOf, tickerOf: tickerOf, headerOf: headerOf, heightsOf: heightsOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
@@ -212,7 +233,13 @@
   (function () {
     var at = C.Client.at.bind(C.Client);
     C.Client.at = function (discovery, opts) {
-      return at(Object.assign({}, discovery, { nodes: (discovery && discovery.nodes) || W.ARENA_NODES }), Object.assign({}, opts, { verify: verify }));
+      return at(Object.assign({}, discovery, { nodes: (discovery && discovery.nodes) || W.ARENA_NODES }), Object.assign({}, opts, { verify: verify }))
+        .then(function (client) {
+          // kanban #4902: the member's door Client.at proved (its bond's advertised endpoint) is inside the round from here on
+          var b = client && client.base ? admitProven(INSIDE, client.base) : null;
+          if (b) console.log('[hosted] the session proved a seat of the committee at ' + b + ': inside the round');
+          return client;
+        });
     };
   })();
 
