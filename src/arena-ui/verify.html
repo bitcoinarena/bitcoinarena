@@ -150,8 +150,8 @@ input,textarea{padding:8px 10px}
 #signin-main h2{font-size:15px;margin:2px 0}
 .hint{margin:2px 0 0;font-size:12px}
 .info{cursor:help;color:var(--accent)}
-#nwc-box{margin:8px 0 0;border:0;padding:0}
-#nwc-box>summary.nwc-go{display:block;list-style:none;text-align:center;font-weight:600;color:#b98cff;border:1px solid #6e4bb8;border-radius:10px;padding:8px 12px}
+#nwc-box{margin:0;border:0;padding:0;flex:1 1 180px}#nwc-box[open]{flex-basis:100%}
+#nwc-box>summary.nwc-go{display:block;list-style:none;text-align:center;font-weight:600;color:#b98cff;border:1px solid #6e4bb8;border-radius:10px;padding:10px 12px;cursor:pointer;white-space:nowrap}
 #nwc-box>summary.nwc-go::-webkit-details-marker{display:none}
 #restore{margin-top:6px;padding-top:6px}
 ul.list li.node{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;min-height:44px;padding:5px 12px;margin:6px 0;cursor:pointer;line-height:1.3}
@@ -275,12 +275,13 @@ button.info::before{content:"";position:absolute;inset:-14px -12px}
         <label for="pin">Password <span class="mute">(at least 6 characters)</span></label>
         <input id="pin" type="password" autocomplete="current-password">
         <p class="mute small hint" id="pin-hint">Never leaves this device. <button type="button" class="info" aria-label="About your password" aria-expanded="false" data-tip="The nodes keep only encrypted pieces of your wallet backup and limit wrong guesses. This page cannot change the password. Keep it safe - with your username it opens your wallet.">&#9432;</button></p>
-        <div class="row"><button id="signin" type="button">Sign in</button> <button id="create" type="button" class="primary">Create my wallet</button></div>
-        <details id="nwc-box"><summary class="nwc-go">Connect with Nostr Wallet Connect</summary>
+        <div class="row"><button id="signin" type="button">Sign in</button> <button id="create" type="button" class="primary">Create my wallet</button>
+        <details id="nwc-box"><summary class="nwc-go">Nostr Wallet Connect</summary>
           <label for="nwc-in">Your wallet's connection link (nostr+walletconnect://…)</label>
           <input id="nwc-in" type="password" autocomplete="off" spellcheck="false" placeholder="nostr+walletconnect://…">
           <p class="mute small hint">From your Lightning wallet's "connect an app" page (Alby Hub, Coinos, Primal, …). It pays deposits and entries; kept encrypted in your backup, set up once.</p>
-        </details>
+        </details></div>
+        
         <label class="check"><input id="remember" type="checkbox" checked> Keep me signed in on this device</label>
         <details id="restore"><summary>Restore with your 12 or 24 words</summary>
           <label for="words-in">Your 12 or 24 words</label>
