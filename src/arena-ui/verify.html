@@ -162,7 +162,7 @@ li.node .tag{order:2;font-size:11px;color:var(--accent);border:1px solid var(--a
 li.node details.more{order:9;flex-basis:100%;margin:0;border:0;padding:0;font-size:11px}li.node details.more summary{font-size:11px}
 li.node .home{display:none}
 .how-rows{list-style:none;padding:0;margin:0}
-.how-rows li{display:flex;gap:10px;align-items:flex-start;margin:6px 0;font-size:14px;color:var(--fg)}
+.how-rows li{display:flex;gap:8px;align-items:flex-start;margin:3px 0;font-size:13px;line-height:1.35;color:var(--fg)}
 .how-rows .ic{flex:none;width:18px;height:18px;margin-top:2px;fill:var(--accent)}
 .how details{margin-top:8px}
 li.node .sw.upd{color:var(--mute)}
@@ -215,7 +215,7 @@ button.info::before{content:"";position:absolute;inset:-14px -12px}
     <p class="small">Compare this checksum with the one on GitHub. If they differ, don't continue.</p>
     <p class="small"><a href="https://github.com/arena-verify/arena-verify.github.io/blob/main/FINGERPRINTS.md" target="_blank" rel="noopener noreferrer">FINGERPRINTS.md on GitHub</a> &middot; <a href="https://github.com/arena-verify/arena-verify.github.io" target="_blank" rel="noopener noreferrer">the repository</a></p>
     <div class="row"><button id="trust-yes" type="button" class="primary">I trust this page</button></div>
-    <details id="trust-how"><summary>How to check</summary><ol class="small mute"><li>Open FINGERPRINTS.md on GitHub and check the checksum there is the same as above. (A fake page could show any number &mdash; so the number on GitHub is the one that counts.)</li><li>Want to check the page yourself? Download it: <code>curl -O https://arena-verify.github.io/login.html</code></li><li>Work out its checksum: <code>shasum -a 256 login.html</code> &mdash; it must be the same as the one on GitHub.</li><li>To also check Bitcoin Arena&rsquo;s signature on that list, follow <a href="https://arena-verify.github.io/self-host.html" target="_blank" rel="noopener noreferrer">Host it yourself</a>, steps 2 and 3.</li></ol></details>
+    <details id="trust-how"><summary>How to check</summary><ol class="small mute"><li>Open FINGERPRINTS.md on GitHub and check the checksum there is the same as above. (A fake page could show a wrong number, so always compare with GitHub.)</li><li>Want to check the page yourself? Download it: <code>curl -O https://arena-verify.github.io/login.html</code></li><li>Work out its checksum: <code>shasum -a 256 login.html</code> &mdash; it must be the same as the one on GitHub.</li><li>To also check Bitcoin Arena&rsquo;s signature on that list, follow <a href="https://arena-verify.github.io/self-host.html" target="_blank" rel="noopener noreferrer">Host it yourself</a>, steps 2 and 3.</li></ol></details>
   </section>
   <div id="trust-explain" class="hidden" aria-label="why this step">
     <ul class="how-rows">
@@ -320,12 +320,12 @@ button.info::before{content:"";position:absolute;inset:-14px -12px}
   </section>
   <div id="how-general" class="card how hidden">
     <ul class="how-rows">
-      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1z"/></svg><span><b>Home base</b> &mdash; the node you start from: lobby, wallet, balance. Switch anytime with Change.</span></li>
-      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14a5 5 0 1 1 4.9-6H22v4h-2v3h-3v-3h-5.1A5 5 0 0 1 7 14zm0-3a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/></svg><span><b>Your wallet</b> opens in this browser with your username and password. Nostr Wallet Connect can pay into it.</span></li>
-      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l10 5v2H2V7zm-8 9h3v8H4zm6 0h4v8h-4zm7 0h3v8h-3zM2 21h20v2H2z"/></svg><span><b>Your sats</b> are held by a federation of guardians, not by one node &mdash; no single guardian can take them. <span class="mute">(Testnet: all guardians are run by Bitcoin Arena.)</span></span></li>
-      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l4 4v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm2 2v5h9V5zm5 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg><span><b>Backup</b> &mdash; locked in this browser, the locked pieces kept by several nodes. They cannot open them; your password can. That is how you sign in on a new phone.</span></li>
-      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm3 3.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm8 8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm-4-4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg><span><b>Each round</b> is hosted by a node picked for that round &mdash; usually a different one. You are taken there and back.</span></li>
-      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.2l-3.5-3.5L4 14.2l5 5 11-11-1.5-1.5z"/></svg><span><b>Checked software</b> &mdash; every file comes from a signed Bitcoin Arena release.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1z"/></svg><span><b>Home base</b> &mdash; your start node. Change it anytime.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14a5 5 0 1 1 4.9-6H22v4h-2v3h-3v-3h-5.1A5 5 0 0 1 7 14zm0-3a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/></svg><span><b>Wallet</b> &mdash; opens here with your username and password. Nostr Wallet Connect can top it up.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l10 5v2H2V7zm-8 9h3v8H4zm6 0h4v8h-4zm7 0h3v8h-3zM2 21h20v2H2z"/></svg><span><b>Sats</b> &mdash; held by a group of guardians; no single one can take them. <span class="mute">(Testnet: run by Bitcoin Arena.)</span></span></span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l4 4v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm2 2v5h9V5zm5 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg><span><b>Backup</b> &mdash; locked here; several nodes keep the locked pieces. Only your password opens them.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm3 3.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm8 8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm-4-4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg><span><b>Rounds</b> &mdash; each one is hosted by a node picked for it. You are taken there and back.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.2l-3.5-3.5L4 14.2l5 5 11-11-1.5-1.5z"/></svg><span><b>Checked software</b> &mdash; every file is from a signed release.</span></li>
     </ul>
     <details><summary>Learn more</summary>
       <ul class="how-rows small-rows">
@@ -338,7 +338,7 @@ button.info::before{content:"";position:absolute;inset:-14px -12px}
       <p id="trust" class="hidden"></p><p id="where" class="hidden"></p><p id="limit" class="hidden"></p>
     </details>
 </div>
-  <p class="foot mute">Source: <a href="https://github.com/arena-verify/arena-verify.github.io" target="_blank" rel="noopener noreferrer">github.com/arena-verify/arena-verify.github.io</a> &middot; Fingerprint (SHA-256): <span id="foot-fp">&hellip;</span> &middot; <a href="https://github.com/arena-verify/arena-verify.github.io/blob/main/FINGERPRINTS.md" target="_blank" rel="noopener noreferrer">How to check</a> (the number on GitHub is the one that counts)</p>
+  <p class="foot mute">Source: <a href="https://github.com/arena-verify/arena-verify.github.io" target="_blank" rel="noopener noreferrer">github.com/arena-verify/arena-verify.github.io</a> &middot; Fingerprint (SHA-256): <span id="foot-fp">&hellip;</span> &middot; <a href="https://github.com/arena-verify/arena-verify.github.io/blob/main/FINGERPRINTS.md" target="_blank" rel="noopener noreferrer">How to check</a></p>
 </main>
 </div>
 <div id="tip" class="hidden" role="tooltip"></div>

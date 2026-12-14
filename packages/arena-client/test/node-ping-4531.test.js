@@ -65,7 +65,7 @@ test('#4531 the intro is six short icon rows with a Learn more fold; the list st
   const gen = html.indexOf('<div id="how-general"'), at = html.indexOf('<ul class="how-rows">', gen);   // the general explainer (the trust step has its own rows)
   const rows = html.slice(at, html.indexOf('</ul>', at));
   assert.equal((rows.match(/<li><svg class="ic"/g) || []).length, 6);
-  for (const w of ['Home base', 'Your wallet', 'Your sats', 'Backup', 'Each round', 'Checked software']) assert.ok(rows.includes(`<b>${w}</b>`), w);
+  for (const w of ['Home base', 'Wallet', 'Sats', 'Backup', 'Rounds', 'Checked software']) assert.ok(rows.includes(`<b>${w}</b>`), w);
   assert.ok(!/What happens here/.test(html));
   assert.match(html, /<summary>Learn more<\/summary>\s*<ul class="how-rows small-rows">/, 'the fold is short icon lines');
   const fold = html.slice(html.indexOf('<summary>Learn more</summary>'), html.indexOf('</details>', html.indexOf('<summary>Learn more</summary>')));
@@ -100,7 +100,7 @@ test('#4531 the tags: "Fastest · selected home base", the node chosen before "S
   assert.match(js, /chosen \? 'Fastest ' : 'Fastest \\u00b7 selected home base '/);
   assert.match(js, /'Selected home base '/);
   assert.match(js, /if \(chosen && chosen\.node === n\.node\) li\.insertBefore\(chosenTag\(\), li\.querySelector\('\.ping'\)\);/);
-  assert.match(html, /<b>Your wallet<\/b> opens in this browser with your username and password\. Nostr Wallet Connect can pay into it\./);
+  assert.match(html, /<b>Wallet<\/b> &mdash; opens here with your username and password\. Nostr Wallet Connect can top it up\./);
 });
 
 test('#4531 without a frame the login page holds only its directory\'s arena-client.js to the node, so the root index.html may forward to it', () => {

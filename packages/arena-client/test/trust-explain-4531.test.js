@@ -35,9 +35,9 @@ test('#4531 the general explainer only beside the node list and the sign-in', ()
   assert.ok(built.includes('<div id="trust-explain"') && built.includes('id="how-general"'), 'verify.html rebuilt from the source');
 });
 
-test('#4531 "How to check" in plain words: the number on GitHub is the one that counts', () => {
+test('#4531 "How to check" in plain words: always compare with GitHub', () => {
   const how = html.slice(html.indexOf('<details id="trust-how">'), html.indexOf('</details>', html.indexOf('<details id="trust-how">')));
   assert.doesNotMatch(how, /not with this card/);
-  assert.match(how, /Open FINGERPRINTS\.md on GitHub and check the checksum there is the same as above\. \(A fake page could show any number &mdash; so the number on GitHub is the one that counts\.\)/);
+  assert.match(how, /Open FINGERPRINTS\.md on GitHub and check the checksum there is the same as above\. \(A fake page could show a wrong number, so always compare with GitHub\.\)/);
   assert.doesNotMatch(html, /not with this line/);
 });
