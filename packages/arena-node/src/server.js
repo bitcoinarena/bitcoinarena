@@ -12952,7 +12952,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         if (req.method === 'GET' && url.pathname === '/hosting/standing') {
           const b = hostingBook.bundleBody(url.searchParams.get('root'));
-          return b ? json(res, 200, b) : text(res, 404, 'no hosting bundle is held here for that root');
+          // kanban #4911 (measured 2026-12-14 12:4xZ): `json` is declared further down this handler (TDZ) - every GET /hosting/standing threw
+          // "Cannot access 'json' before initialization", no seat served a hosting bundle, and every root but the poster's stayed missing
+          return b ? hjson(200, b) : text(res, 404, 'no hosting bundle is held here for that root');
         }
         if (req.method === 'GET' && url.pathname === '/hosting/state') return hjson(200, { prober: hostingProber ? hostingProber.state() : null });
       }
