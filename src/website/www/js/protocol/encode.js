@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Hand-written fixed-layout binary encoding.
 //
 // Not JSON: key order, number formatting, -0 and unicode escaping are
@@ -66,6 +68,17 @@ export class Writer {
     if (!Number.isInteger(v) || v < -2147483648 || v > 2147483647)
       throw new Error('i32 out of range: ' + v);
     return this.u32(v >>> 0);
+  }
+
+  /**
+   * 64-bit SIGNED, BigInt only, two's complement (feature 8: a scalar market's bounds and an attested value may be
+   * below zero - a temperature, a price change). Written as the u64 with the same bits, so a reader that knows the field is
+   * signed reads it back exactly; nothing written before uses it.
+   */
+  i64(v) {
+    if (typeof v !== 'bigint') throw new Error('i64 needs a BigInt, got ' + typeof v);
+    if (v < -0x8000000000000000n || v > 0x7fffffffffffffffn) throw new Error('i64 out of range: ' + v);
+    return this.u64(v < 0n ? v + 0x10000000000000000n : v);
   }
 
   bytes(b, expected) {
@@ -142,6 +155,7 @@ export class Reader {
   u16() { const b = this._take(2); return (b[0] << 8) | b[1]; }
   u32() { const b = this._take(4); return ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0; }
   i32() { return this.u32() | 0; }
+  i64() { const v = this.u64(); return v >= 0x8000000000000000n ? v - 0x10000000000000000n : v; }
 
   u64() {
     const b = this._take(8);
