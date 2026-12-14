@@ -56,6 +56,11 @@ export const SYNC_FIND_MS = 2500, SYNC_SEATS_ASKED = 8, SYNC_SEATS_QUORUM = 3, S
 /** kanban #4531: each node's last light verdict, by the bundle it ran ({ node: { bundle, ok, line, at } }), shown at once on a repeat visit. */
 /** kanban #4531: how long the login page reads the federation records for the handover. */
 export const FED_PICK_MS = 5000;
+// A FAILED CENSUS CHECK IS TRIED AGAIN (kanban #4901, the daily playtest #5112 2026-12-14 19:02Z): the check starts once two nodes answered, and
+// one of them had no census for the round asked ("only 1 provider handed over the census ... seat6: 404") - the page left its automatic mode
+// and listed the nodes again over the sign-in the player had already tapped. Up to CHAIN_TRIES checks, CHAIN_RETRY_MS apart, each with the
+// nodes known by then; the list comes back only after the last, and never over a node tapped or picked.
+export const CHAIN_TRIES = 3, CHAIN_RETRY_MS = 2000;
 let checkedCensus = null;   // kanban #4531: the census this visit checked against the chain (entries), for the federation records
 export const LIGHT_KEY = 'arena.verify.light';
 export const LIGHT_KEPT_MS = 24 * 3600 * 1000;
@@ -1138,7 +1143,7 @@ function startLogin() {
         el('span', { cls: 'ping', text: Number.isFinite(n.pingMs) ? `${n.pingMs} ms` : '' }), use, more);
       let busy = false;
       const choose = async () => {
-        if (busy) return; busy = true;
+        if (busy) return; busy = true; tapped = true;   // kanban #4901
         // a tap before the census was checked against the chain waits for it, and for this node's verdict (kanban #4531: tapped early, the
         // full check ran with no network named and refused a testnet test build - "no publisher in your list signed the release")
         if (!keys && facts.size) { sw.textContent = '\u2026'; try { await checkChain(); } catch { /* the list says it */ } }
@@ -1204,7 +1209,7 @@ function startLogin() {
       const li = el('li', { cls: 'node offline', 'data-node': k.node }, sw, el('span', { cls: 'host', text: hostName(endpoint).split('.')[0] }), el('span', { cls: 'chip', text: 'Offline' }));
       rows.set(k.node, { li, sw, n: { node: k.node, endpoint, pingMs: Infinity }, offline: true }); $('nodes').append(li); arrange(); shown();
     };
-    let chainP = null;
+    let chainP = null, chainTries = 0, tapped = false;   // kanban #4901
     const checkChain = () => {
       if (chainP) return chainP;
       chainP = censusFromChain([...facts.values()].map((f) => f.endpoint), { localOk }).then((ch) => {
@@ -1212,7 +1217,13 @@ function startLogin() {
         if (ch && ch.ok && census && census.network === ch.network && Number(census.height) > ch.height) { T(`census at height ${ch.height} is older than the kept one (${census.height}): kept`); chainDone = true; return; }
         if (ch && ch.ok && ch.entries) checkedCensus = ch;   // kanban #4531
         T(`census checked against the chain: ${ch.ok ? 'height ' + ch.height : ch.why}`);
-        if (!ch.ok || ch.network !== TESTNET_DEV.network) { if (!keys) { auto = false; progress(null); listNodes(); } return; }
+        if (!ch.ok || ch.network !== TESTNET_DEV.network) {
+          if (keys) return;
+          // kanban #4901: tried again with the nodes known by then; the list never comes back over a node tapped or picked
+          if (!ch.ok && ++chainTries < CHAIN_TRIES) return new Promise((r) => setTimeout(r, CHAIN_RETRY_MS)).then(() => { chainP = null; return checkChain(); });
+          if (picked || tapped) return;
+          auto = false; progress(null); listNodes(); return;
+        }
         listNetwork = ch.network; keys = ch.keys; censusKeys = keys; chainDone = true;
         store.set(CENSUS_KEY, JSON.stringify({ height: ch.height, network: ch.network, keys: [...ch.keys], atMs: Date.now() }));
         for (const [k, r] of rows) if (!keys.has(k)) { r.li.remove(); rows.delete(k); }
