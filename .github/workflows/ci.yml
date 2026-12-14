@@ -78,6 +78,9 @@ jobs:
           if [ -f "packages/$PKG/package-lock.json" ] && [ "$PKG" != arena-installer ]; then (cd "packages/$PKG" && npm ci --no-audit --no-fund --ignore-scripts); fi
           # the installer runs on arena-node's node_modules, as in the release (build-release.sh links it the same way)
           ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+      # the apps at their pins (kanban #575: this repository tracks none) - arena-web's build bundles their views before its tests run
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
       - name: npm test
         working-directory: packages/${{ matrix.package }}
         run: npm test
