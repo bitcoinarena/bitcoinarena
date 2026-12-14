@@ -857,7 +857,7 @@ function startLogin() {
     // kanban #4531 (the owner 2026-12-13: the old badge text read as a contradiction): what was checked, plainly
     say('bar-release', c.release.testBuild ? '\u2713 Test build, files verified' : `\u2713 Release ${c.release.version || ''}, files verified`.replace('  ', ' '));   // kanban #4795
     say('bar-files', `${c.verified} files verified`); $('bar-test').className = c.release.testBuild ? 'testb' : 'hidden';
-    say('bar-detail', `operator id ${n.operatorId || '(none named)'} · signed by ${c.release.publisherName} (${c.release.publisherId.slice(0, 16)}) · page bundle ${String(c.bundle || '').slice(0, 16)} · ${n.endpoint}`);
+    say('bar-detail', `${/^[0-9a-f]{64}$/i.test(String(n.operatorId || '')) ? `operator key ${String(n.operatorId).slice(0, 16)} · ` : ''}signed by ${c.release.publisherName} · page bundle ${String(c.bundle || '').slice(0, 16)} · ${n.endpoint}`);
     say('bar-time', new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z');
     $('bar').className = 'bar';
     if (refusal) { say('signin-state', refusal); $('signin-state').className = 'bad'; return true; }
