@@ -30,9 +30,11 @@ test('#4189 openGrid asks the version in force on the built template and builds 
   const src = readFileSync(new URL('../src/duty-poster.js', import.meta.url), 'utf8');
   const at = src.indexOf('seat.versionInForceAt(seriesRound(built.templates[0], 0)');
   assert.ok(at > 0, 'asked on the built template');
-  const after = src.slice(at, at + 1200);
-  // kanban #4912: raised to the version in force, never past the most the game version speaks (raiseToInForce)
-  assert.match(after, /raiseToInForce\(\{ written: protocolVersion, inForce: w, most: base\.protocolMost/);
+  const after = src.slice(at, at + 1600);
+  // kanban #4912: raised to the version in force, never past the most the game version speaks (raiseToInForce) - kanban #5111: nor past its
+  // pinned client's
+  assert.match(after, /const most = mostOfGame\(base\.protocolMost, clientMostOf\(/);
+  assert.match(after, /raiseToInForce\(\{ written: protocolVersion, inForce: w, most, required/);
   assert.match(after, /r\.version > protocolVersion/);
   assert.match(after, /built = buildGrid\(/);
   assert.ok(at < src.indexOf('publishGridTx({ outs: built.outs'), 'before anything is sent');
