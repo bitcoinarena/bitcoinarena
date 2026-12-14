@@ -16,7 +16,9 @@
 'use strict';
 const ARENA_SW = (() => {
   const STORE = 'arena-verify-sw', KEY = 'config', FILES = 'arena-verify-files';   // kanban #4531: the verified files, by sha256
-  const EVIDENCE = 'arena-verify-evidence', SIGNED_HEADER = 'x-arena-served-file', SKEW_MS = 5 * 60 * 1000;   // kanban #4894
+  const EVIDENCE = 'arena-verify-evidence', SIGNED_HEADER = 'x-arena-served-file', SKEW_MS = 5 * 60 * 1000;
+  // kanban #4914: NOT YET REQUIRED - until every seat signs, an unsigned file is served on its hash alone (as before #4894)
+  const SIGNED_REQUIRED = false;
   const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
   const sha256 = async (bytes) => hex(await crypto.subtle.digest('SHA-256', bytes));
   // ---- BIP-340 verification (kanban #4894), plain BigInt: the guard loads nothing ----
@@ -162,7 +164,8 @@ const ARENA_SW = (() => {
       const got = await sha256(bytes);
       // kanban #4894: no signature by the node navigated to, no bytes; a signed answer the list does not name is kept as evidence
       const signed = await signedBy(r.headers.get(SIGNED_HEADER), { node: cfg.node, origin: self.location.origin, path: base + rel, bodyHash: got, nowMs: Date.now() });
-      if (!signed.ok) return stop(`the node did not sign this file: ${signed.why}`);
+      if (!signed.ok && SIGNED_REQUIRED) return stop(`the node did not sign this file: ${signed.why}`);
+      if (!signed.ok && (bytes.byteLength !== want.size || got !== want.sha256)) return stop(`its bytes are not the signed ones (sha256 ${got.slice(0, 16)}…, the release says ${want.sha256.slice(0, 16)}…)`);
       if (bytes.byteLength !== want.size || got !== want.sha256) {
         const ev = await keepEvidence(cfg, signed.tuple, { fetcher, sleep: opts.sleep });
         ev.sending.catch(() => 0); if (opts.onReport) opts.onReport(ev.sending); else if (opts.event && opts.event.waitUntil) opts.event.waitUntil(ev.sending);
@@ -185,10 +188,10 @@ const ARENA_SW = (() => {
     if (!files['verify-sw.js'] || files['verify-sw.js'].sha256 !== msg.selfHash) throw new Error('the signed list does not name this guard');
     // kanban #4894: the key of the node the player was sent to (every file must carry its signature), the release's files and the seats
     // evidence goes to, the login page it is handed back to (no payout target: reporting earns nothing)
-    if (!/^[0-9a-f]{64}$/.test(String(msg.node || ''))) throw new Error('the login page named no node key for this node');
+    if (SIGNED_REQUIRED && !/^[0-9a-f]{64}$/.test(String(msg.node || ''))) throw new Error('the login page named no node key for this node');
     const h64 = (x) => (/^[0-9a-f]{64}$/.test(String(x || '')) ? String(x) : null);
     const seats = (Array.isArray(msg.seats) ? msg.seats : []).map(String).filter((u) => /^https:\/\/[^/]+$/.test(u) && u !== self.location.origin).slice(0, 16);
-    const cfg = { files, release: String(msg.release || ''), bundle: String(msg.bundle || ''), selfHash: msg.selfHash, atMs: Date.now(), node: String(msg.node), releaseId: h64(msg.releaseId),
+    const cfg = { files, release: String(msg.release || ''), bundle: String(msg.bundle || ''), selfHash: msg.selfHash, atMs: Date.now(), node: String(msg.node || ''), releaseId: h64(msg.releaseId),
       list: String(msg.list), sums: typeof msg.sums === 'string' && msg.sums.length <= 65536 ? msg.sums : null, sigs: typeof msg.sigs === 'string' && msg.sigs.length <= 8192 ? msg.sigs : null,
       back: /^https:\/\/[^\s#]+$/.test(String(msg.back || '')) ? String(msg.back) : null, seats };
     await save(cfg);

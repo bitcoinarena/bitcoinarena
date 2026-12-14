@@ -281,6 +281,9 @@ async function getWithHeader(url, name, { ms = 15000, most = READ_MOST } = {}) {
 // checked, the time in ms), the time at most 5 minutes off this clock. An answer without it is refused like other bytes; a signed answer the
 // release's list does not name is SERVED_FOREIGN_FILE, kept and reported to the census seats (createEvidenceBook, POST /served-file-proof).
 const EVIDENCE_SLACK = 65536;
+// kanban #4914 (coordinator 12-14): NOT YET REQUIRED - the refusal of an unsigned page file waits until every seat signs (7ac846ea30). Until then
+// an unsigned answer is taken on its hash alone, as before #4894; a signed foreign answer is still kept and reported.
+const SIGNED_FILES_REQUIRED = false;
 const verifyBip340 = (sg, m, k) => pageCurve.verify(sg, m, k);
 /** A page file read with its signature: { bytes, got, signed: { ok, tuple, why } }. */
 async function signedFile(url, { base, path, node, most, ms = 60000 }) {
@@ -627,12 +630,12 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
     let origin = null; try { origin = new URL(base).origin; } catch { origin = null; }
     const signed = !b ? { ok: false, why: 'no answer' } : !/^[0-9a-f]{64}$/.test(String(node.node || '')) ? { ok: false, why: 'this page knows no key for that node' }
       : servedFileStands(a.fileHeader, { origin, path: `/app/${bundle}/${path}`, bodyHash: got, node: node.node, nowMs: Date.now(), verify: verifyBip340 });
-    if (b && !signed.ok) { if (!bad) bad = { ok: false, why: `the node did not sign a file of its page (${signed.why})`, path, expected: want.sha256, got }; return; }
+    if (b && !signed.ok && SIGNED_FILES_REQUIRED) { if (!bad) bad = { ok: false, why: `the node did not sign a file of its page (${signed.why})`, path, expected: want.sha256, got }; return; }
     // the release it signs under is the one it serves at /release/sums (read just now) - a node saying "another release" is refused here
-    if (b && signed.tuple.releaseId !== releaseId && b.length === want.size && got === want.sha256) { if (!bad) bad = { ok: false, why: 'the node signed a file of its page under another release than the one it serves', path, expected: want.sha256, got }; return; }
+    if (b && signed.ok && signed.tuple.releaseId !== releaseId && b.length === want.size && got === want.sha256) { if (!bad) bad = { ok: false, why: 'the node signed a file of its page under another release than the one it serves', path, expected: want.sha256, got }; return; }
     if (!b || b.length !== want.size || got !== want.sha256) {
       // SERVED_FOREIGN_FILE (kanban #4894): the signed tuple and the public release files, nothing else
-      const servedFile = b ? { tuple: signed.tuple, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
+      const servedFile = b && signed.ok ? { tuple: signed.tuple, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
       // A SIGNED WRONG ANSWER IS EVIDENCE (ruling 12713 Q5, §25B.7): the node's own serving header over a body the release does not list, posted
       // to the census seats, who check it themselves; an answer without that header proves nothing and is not sent - the node is only skipped
       const proof = b && a.header ? { header: a.header, path, bodyHash: got, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
@@ -1352,7 +1355,7 @@ function startLogin() {
       const f = await signedFile(url, { base, path: at, node: n.node, most: want.size + EVIDENCE_SLACK, ms: 15000 });
       // kanban #4894: a signed guard file the list does not name is reported like any other
       if (f.bytes && f.signed.ok && (f.bytes.length !== want.size || f.got !== want.sha256)) { reportServed({ tuple: f.signed.tuple, sums: c.sumsText, sigs: c.sigsText, pageHashes: c.listText }); say('notice', SERVED_FILE_NOTICE); $('notice').className = 'notice bad'; }
-      return !!(f.bytes && f.signed.ok && f.bytes.length === want.size && f.got === want.sha256);
+      return !!(f.bytes && (f.signed.ok || !SIGNED_FILES_REQUIRED) && f.bytes.length === want.size && f.got === want.sha256);
     };
     for (const [i, path] of ['verify-sw.js', 'verify-sw.html'].entries()) {
       progress(25 + i * 25, `Checking that ${hostName(n.endpoint)} is safe (${i + 1} of 2)…`);
