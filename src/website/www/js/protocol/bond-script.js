@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE BOND OUTPUT KEY, AND WHY IT IS THE ONLY THING A VERIFIER CAN CHECK.
 //
 // 5A.3B builds the bond as a P2TR output with three spend paths:
@@ -46,7 +48,7 @@
 //
 // Both say what 5A.3B says - the node alone after maturity, the quorum before
 // it - in bytes that a node can actually spend with.
-import { taggedHash } from './hash.js';
+import { taggedHash, fromHex } from './hash.js';
 
 /** BIP-341's leaf version for tapscript. */
 export const TAPLEAF_VERSION = 0xc0;
@@ -81,6 +83,9 @@ export const BOND_SCRIPT_TEMPLATE_VERSION = 1;
  */
 export const BOND_TEMPLATE_V2 = 2;
 
+/** Template 3 (spec 5A.3B): written out below, beside its leaves. Here because the readers above name it. */
+export const BOND_TEMPLATE_V3 = 3;
+
 /** Blocks from a template-2 bond's confirmation to its maturity: ~30 days, ~1 day, regtest's 100 (5A.3B networks table). */
 export const BOND_MATURITY_OFFSET = Object.freeze({ mainnet: 4320, testnet4: 144, regtest: 100 });
 
@@ -90,6 +95,61 @@ export const BOND_MATURITY_OFFSET = Object.freeze({ mainnet: 4320, testnet4: 144
  * a bond withdrawable the block it is posted, which is the Sybil door 5A.3 exists to shut.
  */
 export const BOND_V1_READABLE = Object.freeze(['regtest', 'testnet4']);
+
+/**
+ * WHICH TEMPLATE-1 BONDS STILL COUNT (kanban #3548, feedback #404). Template 1's recovery leaf carries genesis' maturity
+ * (testnet4: 100), so a template-1 bond is withdrawable the block it confirms: a 50,000-sat one confirmed at 162,909 was
+ * counted at census 162,912 and its recovery leaf spent at 162,920. On testnet4 template 1 is read for the seven legacy
+ * genesis bonds only: by outpoint, or by a confirmation before the block their template-2 re-bonds spent them in (156,038,
+ * read off the chain 2026-11-23). Any other template-1 bond is not stake. Regtest keeps reading template 1 (its fixtures).
+ */
+export const BOND_V1_BEFORE = Object.freeze({ testnet4: 156038 });
+
+/** The seven legacy testnet4 genesis bonds (display txid:vout), all spent by their template-2 re-bonds at 156,038. */
+export const TESTNET4_LEGACY_V1_BONDS = Object.freeze([
+  '0c82db5990331a62f91f5cd10678a1d51b1dacafeea3ae6adebc2b803689b99d:0',
+  '42a50fb691d2c204f4308710f54cca3742a55e1434ddebaf454511d47e499326:0',
+  '696dff16f0988f6a3427be2332aa18b84edaf206f22c256e8e60aefbac520d94:0',
+  '60924213c3d11edce374c546438d50df2e37638e8555be5efe8a8940b5e29d57:0',
+  '0d0fb9b063769da06a81d500c302432b5ff92901c2ed196a137a7f73f293f842:0',
+  '2a5e6afe08c8e7d55c39b7bcd0d17c41083a0d7eb1d44a12685c4e9fef472de9:0',
+  '565a7ba30d89ba5be935151782ea4a52c23ca653c861314af4fb41ab69f27806:0',
+]);
+
+const legacyTxidHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+/** A txid as given (internal-order bytes, or display hex) and its vout, in TESTNET4_LEGACY_V1_BONDS' form. */
+function legacyOutpoint(outpoint) {
+  if (!outpoint || !Number.isInteger(outpoint.vout)) return null;
+  const t = outpoint.txid;
+  const display = t instanceof Uint8Array && t.length === 32 ? legacyTxidHex(Uint8Array.from(t).reverse())
+    : typeof t === 'string' && /^[0-9a-f]{64}$/i.test(t) ? t.toLowerCase() : null;
+  return display ? `${display}:${outpoint.vout}` : null;
+}
+
+/** Whether a template-1 bond counts on `network`: everywhere it is read without a cutoff, else a listed outpoint or an early one. */
+/**
+ * FROM WHICH CENSUS HEIGHT THE #3548 RULE IS READ (kanban #3669). The seats posted Next Block and Up/Down rounds up to 72 h ahead
+ * with census heights 163,017-163,068 before #3548 reached them (the roll of 2026-11-24 ended 22:51Z); those roots count a template-1
+ * bond confirmed at 162,922. A client reading #3548 refused that bond, its census hash differed from the round's, and no paid join was
+ * seated. A census below this height is read as it was written (template 1 counts, as before #3548); from it on, #3548's rule. No
+ * posted round names a census height at or above it, so the seats' censuses from here on and the clients agree.
+ */
+// 163197 (not 163069, measured 2026-11-25 03:18-04:05Z): a Next Block series with census height 163196 was posted ~21:20Z by a seat not yet
+// rolled to #3548, so its root counts the bond; the 7 seats rolled before it refused the series and its rounds never seated (4 of 9 drawn).
+// Every root written after the roll ended (22:51Z) is at 163227 or later and leaves the bond out.
+export const BOND_V1_RULE_FROM_CENSUS = Object.freeze({ testnet4: 163197 });
+
+export function legacyV1Counts(network, confirmationHeight, outpoint, censusHeight) {
+  const before = BOND_V1_BEFORE[network];
+  if (before === undefined) return { ok: true };
+  const from = BOND_V1_RULE_FROM_CENSUS[network];
+  if (Number.isInteger(from) && Number.isInteger(censusHeight) && censusHeight < from) return { ok: true };   // kanban #3669
+  const op = legacyOutpoint(outpoint);
+  if (op && network === 'testnet4' && TESTNET4_LEGACY_V1_BONDS.includes(op)) return { ok: true };
+  if (Number.isInteger(confirmationHeight) && confirmationHeight < before) return { ok: true };
+  return { ok: false, why: `bond script template 1 is counted on ${network} only for the legacy genesis bonds (confirmed before ${before}): `
+    + `its recovery leaf carries genesis' maturity, so ${Number.isInteger(confirmationHeight) ? `a bond confirmed at ${confirmationHeight}` : 'that bond'} is withdrawable at once` };
+}
 
 /** BIP-65: a CLTV argument at or above this is a time, not a height. */
 const LOCKTIME_THRESHOLD = 500000000;
@@ -108,23 +168,25 @@ export function bondMaturityOf(advert, { genesisMaturity, network } = {}) {
       return { ok: false, why: 'no bond maturity was given to rebuild the bond with' };
     return { ok: true, maturity: genesisMaturity };
   }
-  if (v === BOND_TEMPLATE_V2) {
+  if (v === BOND_TEMPLATE_V2 || v === BOND_TEMPLATE_V3) {
     const h = advert.bondMaturityHeight;
     if (!Number.isInteger(h) || h < 1 || h >= LOCKTIME_THRESHOLD)
       return { ok: false, why: `that advertisement's bond_maturity_height ${h} is not a block height` };
     return { ok: true, maturity: h };
   }
-  return { ok: false, why: `that advertisement names bond script template ${v}, and this code reads templates 1 and 2` };
+  return { ok: false, why: `that advertisement names bond script template ${v}, and this code reads templates 1, 2 and 3` };
 }
 
 /**
  * WHETHER A TEMPLATE-2 BOND'S MATURITY IS FAR ENOUGH FROM ITS CONFIRMATION (5A.3B): at least `confirmationHeight` plus
  * this network's offset. A later height is the node's own choice and only keeps its money longer; an earlier one is a
- * bond the node can take back before the network's maturity, and is not counted. Template 1 answers ok where it is
- * still read (`bondMaturityOf` refuses it elsewhere).
+ * bond the node can take back before the network's maturity, and is not counted. Template 1 answers `legacyV1Counts`
+ * (kanban #3548: on testnet4 only the legacy genesis bonds; `bondMaturityOf` refuses it on mainnet). `outpoint` is
+ * { txid, vout }, the txid as internal-order bytes or display hex.
  */
-export function maturityStands(advert, confirmationHeight, network) {
-  if (!advert || advert.bondScriptTemplateVersion !== BOND_TEMPLATE_V2) return { ok: true };
+export function maturityStands(advert, confirmationHeight, network, outpoint, censusHeight) {
+  if (advert && advert.bondScriptTemplateVersion === BOND_SCRIPT_TEMPLATE_VERSION) return legacyV1Counts(network, confirmationHeight, outpoint, censusHeight);
+  if (!advert || (advert.bondScriptTemplateVersion !== BOND_TEMPLATE_V2 && advert.bondScriptTemplateVersion !== BOND_TEMPLATE_V3)) return { ok: true };
   const offset = BOND_MATURITY_OFFSET[network];
   if (!Number.isInteger(offset)) return { ok: false, why: `no bond maturity offset is set for ${network}` };
   if (!Number.isInteger(confirmationHeight))
@@ -144,6 +206,9 @@ export function maturityHeightFor(tipHeight, network, { slackBlocks = 6 } = {}) 
 }
 
 const OP_CHECKLOCKTIMEVERIFY = 0xb1;
+const OP_CHECKSEQUENCEVERIFY = 0xb2;
+const OP_CHECKSIGVERIFY = 0xad;
+const OP_NUMEQUALVERIFY = 0x9d;
 const OP_DROP = 0x75;
 const OP_CHECKSIG = 0xac;
 const OP_CHECKSIGADD = 0xba;
@@ -236,8 +301,10 @@ export function slashLeaf(arbitrationKeys, k) {
 
 /** BIP-341: tagged_hash("TapLeaf", version || compact_size(script) || script). */
 export function tapLeafHash(script, version = TAPLEAF_VERSION) {
-  if (script.length > 252) throw new RangeError('this template writes no script that long');
-  return taggedHash('TapLeaf', cat(Uint8Array.from([version, script.length]), script));
+  // Template 3's release leaf holds 14 keys, over the 252 bytes one length byte can say, and a census key's anchor at most 683 signers, over two bytes. Every shorter leaf hashes as it always did.
+  const n = script.length;
+  const size = n <= 252 ? [n] : n <= 0xffff ? [0xfd, n & 255, n >>> 8] : [0xfe, n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24];
+  return taggedHash('TapLeaf', cat(Uint8Array.from([version, ...size]), script));
 }
 
 /** BIP-341: tagged_hash("TapBranch", the two children in lexicographic order). */
@@ -313,9 +380,30 @@ const ONE_COEFFICIENT = (() => {
 /**
  * The aggregate itself, with the caller's curve doing the sum.
  */
+// AGGREGATES KEPT, PER CURVE (kanban #573: a page reading the census spent ~4 s of 6 s in this, with a game open - every bond aggregates the
+// same arbitration set again, and a bond is recognized more than once): the aggregate is a pure function of the keys and the curve, so a
+// set seen before is answered from here. Bounded: past 4096 sets the store starts over.
+const AGGREGATES = new WeakMap();   // combine -> Map(keys hex -> { ok, key, terms })
+const keysHex = (keys) => {
+  if (!Array.isArray(keys) || !keys.every((k) => k instanceof Uint8Array)) return null;
+  let h = ''; for (const k of keys) { for (const b of k) h += (b < 16 ? '0' : '') + b.toString(16); h += '.'; }
+  return h;
+};
 export function aggregateKeys(keys, { combine } = {}) {
   if (typeof combine !== 'function')
     return { ok: false, why: 'no curve was given to add the keys with' };
+  const id = keysHex(keys);
+  let kept = AGGREGATES.get(combine);
+  if (id && kept && kept.has(id)) { const k = kept.get(id); return { ok: true, key: k.key.slice(), terms: k.terms }; }
+  const made = aggregateKeysNow(keys, combine);
+  if (id && made.ok) {
+    if (!kept) AGGREGATES.set(combine, (kept = new Map()));
+    if (kept.size >= 4096) kept.clear();
+    kept.set(id, { key: made.key.slice(), terms: made.terms });
+  }
+  return made;
+}
+function aggregateKeysNow(keys, combine) {
   let terms;
   try { terms = keyAggCoefficients(keys); }
   catch (e) { return { ok: false, why: e.message }; }
@@ -502,4 +590,200 @@ export function bondOutputKeyMatches(onChain, inputs, { tweakPoint, combine } = 
     };
   }
   return { ok: true, ...built };
+}
+
+/**
+ * TEMPLATE 3 (spec 5A.3B "A false slash does not pay", RULED 2026-11-02, kanban #971, #974): new bonds and mainnet. The key path and
+ * path A are templates 1 and 2's, and path B needs the node's advance signature AND the census key, so the only place a bond can
+ * go without its node is a hold output the node signed for that round.
+ *
+ * Read through `bondMaturityOf` and `maturityStands` as template 2 is, and rebuilt in chain.js `bondKeyMatches` from the census key its
+ * advertisement names. A started bond stays in the census by its hold output, census.js holdOfStart.
+ */
+
+/**
+ * THE HOLD OUTPUT'S INTERNAL KEY: BIP-341's own point with no known discrete log, x of the hash of G. The spec says "an unspendable
+ * internal key, rebuilt by anyone", and one fixed key is the one everybody rebuilds; a random r*G would have to be carried.
+ */
+export const HOLD_INTERNAL_KEY = fromHex('50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0');
+
+/**
+ * THE PANEL SIZE (5A.3B, RULED 2026-11-02, kanban #1021): a small census gets smaller panels, and no round is refused for it. `eligible` is
+ * |E|, the nodes left in the round's order. Under 3 there are no panels (0), and the hold output has no release leaf.
+ */
+export const PANEL_SEATS_MAX = 7;
+export const PANEL_SEATS_MIN = 3;
+export function panelSeats(eligible) {
+  const n = Math.min(PANEL_SEATS_MAX, Math.floor(eligible / 2));
+  return n < PANEL_SEATS_MIN ? 0 : n;
+}
+/** t = floor(2n / 3) + 1: n 3..7 -> t 3, 3, 4, 5, 5. */
+export const panelThreshold = (n) => Math.floor((2 * n) / 3) + 1;
+
+/** A height a CLTV can compare with a block, or a refusal: a time here would compare with the wrong clock. */
+const blockHeight = (h) => {
+  if (!Number.isInteger(h) || h < 1 || h >= LOCKTIME_THRESHOLD) throw new RangeError(`${h} is not a block height`);
+  return h;
+};
+
+/** BIP-68 counts blocks in 16 bits. Above that the sequence check reads other bits, and the leaf would mean something else. */
+const relativeBlocks = (n) => {
+  if (!Number.isInteger(n) || n < 1 || n > 0xffff) throw new RangeError(`${n} is not a block count CHECKSEQUENCEVERIFY can wait for`);
+  return n;
+};
+
+const relativeLock = (n) => cat(pushNumber(relativeBlocks(n)), Uint8Array.from([OP_CHECKSEQUENCEVERIFY, OP_DROP]));
+
+/** PATH B OF TEMPLATE 3: `<node_key> CHECKSIGVERIFY <census_key(e)> CHECKSIG`, the spec's script as written. */
+export function slashStartLeaf(nodeKey, censusKey) {
+  return cat(pushKey(nodeKey), Uint8Array.from([OP_CHECKSIGVERIFY]), pushKey(censusKey), Uint8Array.from([OP_CHECKSIG]));
+}
+
+/**
+ * THE TEMPLATE-3 TREE (kanban #1093 part 1, ruling #1103, 2026-11-03: "no hot key reaches a bond"): path A the owner key's recovery after
+ * maturity - the §23A.5a key from the 24 words, kept off the node - and path B the slash start (node key's advance signature AND the census
+ * key). The internal key is unspendable (NUMS, the hold's): template 3 has no arbitration set, and a MuSig2 of the node with a derivable test
+ * set was a door for the node key. A node leaves by path A after maturity, signed by its owner. Answers the names `bondTapTree` does.
+ */
+export function bond3TapTree({ nodeKey, ownerKey, censusKey, bondMaturity }) {
+  if (!isKey32(ownerKey)) throw new TypeError('a template-3 bond names its owner key (32 bytes): path A is signed with it');
+  if (!isKey32(nodeKey)) throw new TypeError('the node key is 32 bytes');
+  const internalKey = HOLD_INTERNAL_KEY;
+  const a = tapLeafHash(recoveryLeaf(ownerKey, blockHeight(bondMaturity)));
+  const b = tapLeafHash(slashStartLeaf(nodeKey, censusKey));
+  const merkleRoot = tapBranchHash(a, b);
+  return { internalKey, recovery: a, slash: b, merkleRoot, tweak: tapTweak(internalKey, merkleRoot) };
+}
+
+/** Q = P + t*G for a tree already built, with the parity a control block needs. */
+function outputOfTree(tree, tweakPoint) {
+  let answer;
+  try { answer = tweakPoint(tree.internalKey, tree.tweak); }
+  catch (e) { return { ok: false, why: `that curve refused the tweak: ${e.message}` }; }
+  const outputKey = answer && answer.outputKey;
+  const parity = answer && answer.parity;
+  if (!isKey32(outputKey)) return { ok: false, why: 'that curve did not return a 32-byte key' };
+  if (parity !== 0 && parity !== 1) return { ok: false, why: 'that curve did not say whether the output key is even or odd' };
+  return { ok: true, outputKey, parity, ...tree };
+}
+
+export function bond3OutputKey(inputs, { tweakPoint } = {}) {
+  if (typeof tweakPoint !== 'function') return { ok: false, why: 'no curve was given to add the tweak with' };
+  let tree;
+  try { tree = bond3TapTree(inputs); } catch (e) { return { ok: false, why: e.message }; }
+  return outputOfTree(tree, tweakPoint);
+}
+
+export function bond3OutputKeyMatches(onChain, inputs, curve = {}) {
+  if (!isKey32(onChain)) return { ok: false, why: 'that is not a 32-byte taproot output key' };
+  const built = bond3OutputKey(inputs, curve);
+  if (!built.ok) return built;
+  if (!sameKey(built.outputKey, onChain)) return { ok: false, why: 'that output key is not the template-3 tweak of the owner key, node key, census key and maturity it declares' };
+  return { ok: true, ...built };
+}
+
+const sortedPanel = (keys) => [...keys].sort((a, b) => {
+  for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+});
+
+/** t of these keys, BIP-342's counting form, left on the stack for `close` to compare. */
+function panelCount(keys, close) {
+  const [first, ...rest] = sortedPanel(keys);
+  return cat(pushKey(first), Uint8Array.from([OP_CHECKSIG]),
+    ...rest.map((key) => cat(pushKey(key), Uint8Array.from([OP_CHECKSIGADD]))),
+    smallNumber(panelThreshold(keys.length)), Uint8Array.from([close]));
+}
+
+function checkPanels(panelA, panelB) {
+  for (const panel of [panelA, panelB]) {
+    if (!Array.isArray(panel) || panel.length < PANEL_SEATS_MIN || panel.length > PANEL_SEATS_MAX)
+      throw new RangeError(`a panel is ${PANEL_SEATS_MIN} to ${PANEL_SEATS_MAX} keys`);
+    for (const key of panel) if (!isKey32(key)) throw new TypeError('a panel key is 32 bytes');
+  }
+  if (panelA.length !== panelB.length) throw new RangeError('the two panels of a round are one size');
+  const all = [...panelA, ...panelB];
+  for (let i = 0; i < all.length; i++)
+    for (let j = i + 1; j < all.length; j++)
+      if (sameKey(all[i], all[j])) throw new RangeError('one key sits twice in the two panels, so two panels would be fewer signers');
+}
+
+/**
+ * RELEASE: `<slash_hold_blocks> CHECKSEQUENCEVERIFY DROP <t-of-n panel A> <t-of-n panel B>`. Each panel's keys sorted, for the reason
+ * `slashLeaf` sorts: one set, one leaf. Panel A's count ends in NUMEQUALVERIFY so that B's is what the leaf leaves true.
+ */
+export function releaseLeaf({ panelA, panelB, holdBlocks }) {
+  checkPanels(panelA, panelB);
+  return cat(relativeLock(holdBlocks), panelCount(panelA, OP_NUMEQUALVERIFY), panelCount(panelB, OP_NUMEQUAL));
+}
+
+/**
+ * AN ESCROW'S RELEASE (RULED 2026-11-03, kanban #1085): `<t-of-n panel A> <t-of-n panel B>`, the hold's release with no wait. Money a slash left in escrow is
+ * already owed to players and the reserves, so the panels that made it spend it as soon as there is somewhere to pay.
+ */
+export function escrowReleaseLeaf({ panelA, panelB }) {
+  checkPanels(panelA, panelB);
+  return cat(panelCount(panelA, OP_NUMEQUALVERIFY), panelCount(panelB, OP_NUMEQUAL));
+}
+
+/**
+ * RETURN: `<slash_return_blocks> CHECKSEQUENCEVERIFY DROP <bond_maturity> CHECKLOCKTIMEVERIFY DROP <owner_key> CHECKSIG` (kanban #1093 part 1,
+ * ruling #1103: "owner key only. The owner signs it; there is no automatic return"): a false start nobody releases is taken back by the owner
+ * with the 24 words; the node prepares the transaction and shows it. A node-key leaf would put the hot key back on the bond in exactly that case.
+ */
+export function returnLeaf({ ownerKey, bondMaturity, returnBlocks }) {
+  if (!isKey32(ownerKey)) throw new TypeError('the hold\'s return is signed by the owner key (32 bytes)');
+  return cat(relativeLock(returnBlocks), recoveryLeaf(ownerKey, blockHeight(bondMaturity)));
+}
+
+/** FALLBACK: `<slash_fallback_blocks> CHECKSEQUENCEVERIFY DROP <census_key(e)> CHECKSIG`. */
+export function fallbackLeaf({ censusKey, fallbackBlocks }) {
+  return cat(relativeLock(fallbackBlocks), pushKey(censusKey), Uint8Array.from([OP_CHECKSIG]));
+}
+
+/**
+ * THE HOLD OUTPUT, AS HASHES, rebuilt by anyone from the bond and the round: `{ ownerKey, censusKey, panelA, panelB, bondMaturity,
+ * holdBlocks, returnBlocks, fallbackBlocks }`. The spec names the three leaves and not their shape: the release sits one level
+ * down, because it is the spend the design expects, and the two leaves that should never run share the deeper branch. A round
+ * with no panels (both empty) has no release leaf, and the tree is those two alone.
+ *
+ * 5A.3B (RULED 2026-11-07, kanban #1287, withdrawing #1021's "a mature node can leave first"): the fallback opens before the return, so the
+ * census key gets its turn on every bond, mature or not: hold < fallback < return.
+ */
+export function holdTapTree({ ownerKey, censusKey, panelA, panelB, bondMaturity, holdBlocks, returnBlocks, fallbackBlocks }) {
+  if (!(holdBlocks < fallbackBlocks && fallbackBlocks < returnBlocks))
+    throw new RangeError(`the clocks ${holdBlocks} / ${fallbackBlocks} / ${returnBlocks} do not run hold, then fallback, then return (kanban #1287)`);
+  const noPanels = (panelA || []).length === 0 && (panelB || []).length === 0;
+  const scripts = {
+    ...(noPanels ? {} : { release: releaseLeaf({ panelA, panelB, holdBlocks }) }),
+    return: returnLeaf({ ownerKey, bondMaturity, returnBlocks }),
+    fallback: fallbackLeaf({ censusKey, fallbackBlocks }),
+  };
+  const leaves = { return: tapLeafHash(scripts.return), fallback: tapLeafHash(scripts.fallback) };
+  if (!noPanels) leaves.release = tapLeafHash(scripts.release);
+  const lower = tapBranchHash(leaves.return, leaves.fallback);
+  const merkleRoot = noPanels ? lower : tapBranchHash(leaves.release, lower);
+  return { internalKey: HOLD_INTERNAL_KEY, scripts, leaves, lower, merkleRoot, tweak: tapTweak(HOLD_INTERNAL_KEY, merkleRoot) };
+}
+
+/** The output key of a hold, and the P2TR script a slash start pays it with. */
+export function holdOutputKey(inputs, { tweakPoint } = {}) {
+  if (typeof tweakPoint !== 'function') return { ok: false, why: 'no curve was given to add the tweak with' };
+  let tree;
+  try { tree = holdTapTree(inputs); } catch (e) { return { ok: false, why: e.message }; }
+  const built = outputOfTree(tree, tweakPoint);
+  if (!built.ok) return built;
+  return { ...built, script: cat(Uint8Array.from([0x51, 0x20]), built.outputKey) };
+}
+
+/** The control block of one leaf. With a release leaf it proves one level and the other two prove two; with none, those two prove one. */
+export function holdControlBlock(path, { internalKey, leaves, lower, parity }) {
+  if (path !== 'release' && path !== 'return' && path !== 'fallback')
+    return { ok: false, why: `a hold output has a release, a return and a fallback, not ${path}` };
+  if (parity !== 0 && parity !== 1) return { ok: false, why: 'a control block carries the output key parity, and none was given' };
+  if (path === 'release' && !leaves.release) return { ok: false, why: 'that hold output has no panels, so it has no release leaf' };
+  const above = leaves.release ? [leaves.release] : [];
+  const proof = path === 'release' ? [lower]
+    : path === 'return' ? [leaves.fallback, ...above] : [leaves.return, ...above];
+  return { ok: true, path, controlBlock: cat(Uint8Array.from([TAPLEAF_VERSION | parity]), internalKey, ...proof) };
 }

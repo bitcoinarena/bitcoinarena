@@ -20,13 +20,16 @@ var ARENA_CURVE_EXPORTS = (() => {
   // src/page-curve.js
   var page_curve_exports = {};
   __export(page_curve_exports, {
+    bondCombine: () => bondCombine,
+    bondTweakPoint: () => bondTweakPoint,
     combinePoints: () => combinePoints,
     ecdhShared: () => ecdhShared,
     pageCurve: () => pageCurve,
     pointFromScalar: () => pointFromScalar,
     pointX: () => pointX,
     signSchnorr: () => signSchnorr,
-    verify: () => verify
+    verify: () => verify,
+    verifyEcdsa: () => verifyEcdsa
   });
 
   // node_modules/@noble/hashes/_u64.js
@@ -2747,6 +2750,13 @@ var ARENA_CURVE_EXPORTS = (() => {
     }
     return sum === null ? new Uint8Array(33) : sum.toBytes(true);
   };
+  var verifyEcdsa = (sig, digest, key) => {
+    try {
+      return secp256k1.verify(sig, digest, key);
+    } catch {
+      return false;
+    }
+  };
   var verify = (sig, msg, key) => {
     try {
       return schnorr.verify(sig, msg, key);
@@ -2762,13 +2772,27 @@ var ARENA_CURVE_EXPORTS = (() => {
     return Uint8Array.from(x.match(/../g).map((h) => parseInt(h, 16)));
   };
   var signSchnorr = (message, secret) => schnorr.sign(message, secret);
+  var bondTweakPoint = (P, t) => {
+    const Q = schnorr.utils.lift_x(big(P)).add(secp256k1.Point.BASE.multiply(big(t)));
+    return { outputKey: schnorr.utils.pointToBytes(Q), parity: Number(Q.toAffine().y & 1n) };
+  };
+  var bondCombine = (terms) => {
+    let sum = null;
+    for (const { key, coefficient } of terms) {
+      const p = schnorr.utils.lift_x(big(key)).multiply(big(coefficient));
+      sum = sum === null ? p : sum.add(p);
+    }
+    return schnorr.utils.pointToBytes(sum);
+  };
   var pageCurve = {
     pointX,
     ecdhShared,
     pointFromScalar,
     combinePoints,
     verify,
-    signSchnorr
+    signSchnorr,
+    bondTweakPoint,
+    bondCombine
   };
   return __toCommonJS(page_curve_exports);
 })();
