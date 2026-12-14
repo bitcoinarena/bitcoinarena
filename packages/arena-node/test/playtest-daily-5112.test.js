@@ -44,7 +44,9 @@ test('#5112 a step\'s verdict: its STEP line and exit code; a kill or a crash is
   assert.equal(verdictOf('#5112 STEP {"ok":true,"step":"play"}', 1).ok, false);
   assert.match(verdictOf('#2905 timeout after 1500 s', 124).why, /timed out/);
   assert.match(verdictOf('Error: boom\n', 1).why, /exited 1 without a verdict: Error: boom/);
-  assert.deepEqual(STEPS.map((s) => s[0]), ['rps-free', 'rps-paid', 'updown-free', 'updown-paid', 'nextblock-free', 'nextblock-paid', 'opr-free']);
+  // kanban #4901: no updown-free - Up/Down's day template posts only paid order-book rounds (2026-12-14 19:47Z: 31 Up/Down rounds listed, none
+  // free), so that step could never pass ("no seated open free round of btc-updown-15m listed")
+  assert.deepEqual(STEPS.map((s) => s[0]), ['rps-free', 'rps-paid', 'updown-paid', 'nextblock-free', 'nextblock-paid', 'opr-free']);
 });
 
 test('#5112 the watcher alerts a failed run once per run, and no run for 26 h; a pass is one quiet line', () => {
