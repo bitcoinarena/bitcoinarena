@@ -1256,12 +1256,12 @@ function startLogin() {
   };
   const goNodeSite = async () => {
     const c = checked, n = picked, base = c.base;
-    crumb('lobby'); stateOk('Checking the guard of your node…'); progress(15, `Checking ${hostName(n.endpoint)}: its guard`);
+    crumb('lobby'); stateOk(`Checking that ${hostName(n.endpoint)} is safe…`); progress(15, `Checking that ${hostName(n.endpoint)} is safe…`);
     const fileOk = async (url, path) => { const want = c.files.get(path); const b = want ? await get(url, { ms: 15000, most: want.size }) : null; return !!(b && b.length === want.size && await sha256(b) === want.sha256); };
     for (const [i, path] of ['verify-sw.js', 'verify-sw.html'].entries()) {
-      progress(25 + i * 25, `Checking ${hostName(n.endpoint)}: ${path === 'verify-sw.js' ? 'the guard' : 'the hand-over page'} against the signed release`);
+      progress(25 + i * 25, `Checking that ${hostName(n.endpoint)} is safe (${i + 1} of 2)…`);
       if (!(await fileOk(`${base}/app/${c.bundle}/${path}`, path)) || !(await fileOk(`${base}/site/${path}`, path))) {
-        progress(null); stateBad(`Stopped: the node does not serve the signed guard (${path}). Change node.`); return;
+        progress(null); stateBad(`${hostName(n.endpoint)} did not pass the safety check, so we stopped. Please choose another node.`); return;
       }
     }
     // kanban #4708: this page's own public routes (daily.json testnet.alt: a seat the census names by a tailnet path -> its public host), for the lobby there
@@ -1270,11 +1270,11 @@ function startLogin() {
     // first drew a paid round's committee to read the federation records): the census this page checked against the chain names the
     // guardians; their signed records are read from the verified nodes and the OPEN one of lowest load is handed over (an invite only - the
     // app reads the records again and checks the invite names that federation). At most FED_PICK_MS; none found, none handed
-    progress(80, 'Preparing your wallet for the node…');
+    progress(80, 'Getting your wallet ready…');
     const federation = await federationForHandover([...verifiedAt.values()]);
     const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
-    stateOk(`Guard checked - going to ${hostName(n.endpoint)}…`); progress(100, `All checked - opening ${hostName(n.endpoint)}…`);
+    stateOk(`All good - opening ${hostName(n.endpoint)}…`); progress(100, `All good - opening ${hostName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
     location.assign(`${base}/site/verify-sw.html#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
   };
