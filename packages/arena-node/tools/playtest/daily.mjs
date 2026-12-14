@@ -103,7 +103,7 @@ const readJson = (f, d) => { try { return JSON.parse(readFileSync(f, 'utf8')); }
 const writeJson = (f, o) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(`${f}.tmp`, JSON.stringify(o, null, 1)); renameSync(`${f}.tmp`, f); };
 
 async function runSteps(names, trigger) {
-  const atMs = Date.now(), stamp = new Date(atMs).toISOString().replace(/[:.]/g, '').slice(0, 15);
+  const atMs = Date.now(), stamp = new Date(atMs).toISOString().replace(/[:.]/g, '').slice(0, 17);
   const steps = [];
   for (const [name, script, env, secs] of STEPS) {
     if (names && !names.includes(name)) continue;
