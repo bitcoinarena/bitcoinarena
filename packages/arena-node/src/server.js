@@ -6468,6 +6468,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   function peerMakesEpoch(epochId) {
     const hex = toHex(epochId);
     if (claimKeyRuns.has(hex) || Date.now() - (epochMissedAt.get(hex) || 0) < 60000) return;
+    // kanban #3937: an epoch whose share is held is made already - a post for it starts nothing
+    const held = round.epoch(epochId);
+    if (held && held.share) return;
     let found = null;
     try {
       for (const w of writers) {
@@ -20117,10 +20120,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
        */
       if (req.method === 'POST' && url.pathname === '/dkg') {
         const dealt = await read(req);
-        try { peerMakesEpoch(decodeContribution(dealt).epochId); } catch { /* accept says what is wrong with it */ }
         // kanban #3852: the Dkg that ran this epoch (the round's, or a federation's reserve key's) knows the committee's peers to ask
+        // (kanban #3937: the body decoded once)
         let door = dkg;
-        try { const e = toHex(decodeContribution(dealt).epochId); for (const d of reserveDkgs.values()) if (d.asksFor(e)) { door = d; break; } } catch { /* accept says what is wrong with it */ }
+        try {
+          const ep = decodeContribution(dealt).epochId;
+          peerMakesEpoch(ep);
+          const e = toHex(ep);
+          for (const d of reserveDkgs.values()) if (d.asksFor(e)) { door = d; break; }
+        } catch { /* accept says what is wrong with it */ }
         // kanban #4090 (ruling #4353 1): the dealer's signature beside the deal - checked in take(); a signed deal is kept from anyone
         const took = await door.accept(dealt, req.headers[DEAL_SIG_HEADER] || null);
         // kanban #3852: a checked contribution not held yet is not kept from a post; this node's run fetches it from its dealer
