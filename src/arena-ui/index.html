@@ -1176,7 +1176,8 @@
       display: block; position: fixed; right: 6px; bottom: calc(min(env(safe-area-inset-bottom, 0px), 4px) + 3px); z-index: 9992; height: 24px; width: 92px; padding: 0;
       border: 1px solid #2fd38a; border-radius: 8px; background: #12352a; color: #d7ffe9; font: 600 12px system-ui, sans-serif; white-space: nowrap; cursor: pointer; }
     #arena-foot-topup:hover, #arena-foot-topup:focus-visible { background: #17473a; }
-    #arena-foot-topup:disabled { opacity: .6; cursor: default; }
+    #arena-foot-topup:disabled, #arena-foot-topup[aria-disabled="true"] { opacity: .6; cursor: default; }
+    #arena-deposit .dep-notice .dep-notice-go { display: inline-block; margin: 0 12px 0 0; color: #f7a83b; font-weight: 600; }
     body.arena-topup-on #arena-donate-go { right: 104px !important; }
     body.arena-topup-on #arena-social { right: 198px !important; }
     html body.arena-topup-on #arena-build { padding-right: 358px !important; }   /* kanban #2763: five links at right 198 - 198 + 144 + 16 */
@@ -7231,17 +7232,27 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             if (!asking && !opened) window.ARENA_OPR_TOPUP_SATS = now; }
           document.body.classList.toggle('arena-topup-on', hasWallet());
           if (opened && !(dep && dep._deposit)) opened = false;
-          b.disabled = asking || opened;
+          // NEVER A DEAD BUTTON (kanban #4899): a disabled button takes no tap at all, so the rest is only shown - the tap still comes here and is answered
+          b.disabled = false; b.setAttribute('aria-disabled', asking || opened ? 'true' : 'false');
         };
+        // NEVER SILENT (kanban #4899, the owner 2026-12-14 ~08:40Z, iPhone, seat3's lobby at 0 sat, UI 2026.2.0-rc.5: "Wenn ich auf Get 300 sats klicke passiert
+        // nix"): every tap opens a window or says why not, in plain words - no wallet in this tab, a top-up already on its way, its window still open (brought
+        // forward), a wallet that does not open in time
+        const notice = (text, link) => { if (window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Test sats', text, link); };
         b.addEventListener('click', async () => {
-          if (asking || opened || !hasWallet()) return;
-          asking = true; paint(); window.ARENA_TRACK('topup-open');
+          if (!hasWallet()) { notice('Sign in first: the test sats go into your wallet, and this tab holds none yet.', { href: 'https://arena-verify.github.io/login.html?net=testnet', label: 'Sign in' }); return; }
+          if (asking && dep && dep._deposit) { if (window.ARENA_FRONT_DEPOSIT) window.ARENA_FRONT_DEPOSIT(); return; }
+          if (asking) { notice('Your test sats are already being asked for. The deposit window opens as soon as your wallet is ready - this can take up to 20 s.'); return; }
+          if (opened && dep && dep._deposit) { if (window.ARENA_FRONT_DEPOSIT) window.ARENA_FRONT_DEPOSIT(); return; }
+          asking = true; opened = false; paint(); window.ARENA_TRACK('topup-open');
           let said = '';
-          const r = await openMoney('deposit', (t) => { if (t) said = t; window.ArenaText.say(document.getElementById('arena-money-why'), t); }, { faucetNow: true })
-            .catch((e) => ({ ok: false, why: e && e.message ? e.message : String(e) }));
+          // A WALLET THAT DOES NOT OPEN IN TIME is said, and the button takes the next tap (the late window still opens when the wallet does)
+          const late = new Promise((res) => setTimeout(() => res({ ok: false, why: 'Your wallet has not opened within 60 s. The deposit window still opens when it does; if nothing comes, check your connection and tap Get ' + ARENACLIENT.FAUCET_GRANTS.topup.sats + ' sats again.' }), 60000));
+          const r = await Promise.race([openMoney('deposit', (t) => { if (t) said = t; window.ArenaText.say(document.getElementById('arena-money-why'), t); }, { faucetNow: true })
+            .catch((e) => ({ ok: false, why: e && e.message ? e.message : String(e) })), late]);
           asking = false; opened = !!(dep && dep._deposit);
           // NOT OPENED AT ALL (no federation named yet, a federation that takes no deposits, the browser's storage): said in the deposit window's place
-          if ((!r || !r.ok) && !opened && window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Test sats', (r && r.why) || said || 'The faucet could not be asked now.');
+          if ((!r || !r.ok) && !opened) notice((r && r.why) || said || 'The faucet could not be asked now. Tap again in a moment.');
           paint();
         });
         paint(); setInterval(paint, 1000);
@@ -7417,9 +7428,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     window.ARENA_SHOW_DEPOSIT = showDepositOffer;
     // A WINDOW THAT ONLY SAYS SOMETHING (kanban #578 playtest 2026-10-22: money still merging is said, not asked as a deposit): a title, the
     // text, Close - in the deposit window's place, so one window shows at a time
-    window.ARENA_SHOW_NOTICE = (title, text) => {
+    // ON TOP OF THE PAGE (kanban #4899, measured on seat3's games screen in WebKit, iPhone 13: the box sat in #boot, under the games screen - every refusal of
+    // "Get 300 sats" was drawn where no one sees it, the tap "did nothing"): out of #boot's stacking context to the page itself, as the deposit's wait goes.
+    // `link` { href, label }: what to do, as a link beside Close
+    window.ARENA_SHOW_NOTICE = (title, text, link) => {
       const el = document.getElementById('arena-deposit');
       if (!el) return;
+      if (el.parentElement !== document.body) document.body.appendChild(el);
       if (el._deposit) { try { el._deposit.unmount(); } catch { /* cleared */ } el._deposit = null; }
       el.textContent = ''; el.className = 'deposit-modal';
       const box = document.createElement('div'); box.className = 'dep-notice';
@@ -7427,7 +7442,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const p = document.createElement('p'); p.textContent = text;
       const b = document.createElement('button'); b.type = 'button'; b.className = 'primary'; b.textContent = 'Close';
       b.onclick = () => { el.textContent = ''; el.className = ''; };
-      box.append(h, p, b); el.appendChild(box);
+      box.append(h, p);
+      if (link && /^https:\/\//.test(String(link.href || ''))) { const a = document.createElement('a'); a.className = 'dep-notice-go'; a.href = String(link.href); a.textContent = String(link.label || link.href); box.append(a); }
+      box.append(b); el.appendChild(box);
+    };
+    // A DEPOSIT WINDOW STILL OPEN, BROUGHT FORWARD (kanban #4899): a second tap on "Get 300 sats" shows the window it opened, on top of the page
+    window.ARENA_FRONT_DEPOSIT = () => {
+      const el = document.getElementById('arena-deposit');
+      if (!el) return;
+      if (el.parentElement !== document.body) document.body.appendChild(el);
+      try { el.scrollIntoView({ block: 'center' }); } catch { /* shown either way */ }
     };
     // WHAT SETTINGS' DEPOSIT AND WITHDRAW WORK ON: the lobby's paying round (its stake sets the tabs), the invite of the
     // federation that holds the funds, its funded gateway, and this tab's seed.
