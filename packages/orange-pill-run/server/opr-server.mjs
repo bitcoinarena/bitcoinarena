@@ -6,7 +6,7 @@
 //   OPR_PORT (18877), OPR_DB (the sqlite file), OPR_ADMIN_SHA256 (sha256 hex of the admin code), OPR_WORKER_KEY (the Worker's x-arena-worker key)
 //   OPR_PUBLIC_BASES (comma list of public /api/opr URLs the NIP-98 sign-in may name; default the testnet stage)
 //   OPR_ENTRY_SATS (0 only: the 2.0 rounds are free, kanban #4061 - any other value and the service does not start)
-//   OPR_LNCLI, OPR_LND=<lnddir>|<rpc host:port>, OPR_LN_NETWORK (testnet4): the lnd that makes and reads the entry invoices (optional: free rounds need none)
+//   OPR_LNCLI, OPR_LND=<lnddir>|<rpc host:port>, OPR_LN_NETWORK (testnet4; or testnet, signet, regtest - kanban #4059): the lnd that makes and reads the entry invoices (optional: free rounds need none)
 //   OPR_BITCOIN_CLI, OPR_BITCOIN_DATADIR, OPR_BITCOIN_CHAIN (optional), OPR_WALLET (arena-opr), OPR_FEE_RATE (sat/vB, 1),
 //   OPR_BITCOIN_RPCPORT, OPR_BITCOIN_RPCCONNECT, OPR_BITCOIN_RPCCOOKIEFILE (optional, kanban #4062): bitcoin-cli's -rpcport (1-65535), -rpcconnect
 //     (a host) and -rpccookiefile on every call, for a bitcoind whose RPC is set on its command line, not in the datadir; unset: none; bad: no start
