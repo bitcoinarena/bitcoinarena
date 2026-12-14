@@ -1338,6 +1338,8 @@ const TYPE_HEARTBEAT_HEARD = 0x3a;
 const TYPE_HOSTING_ATTEST = 0x58;
 /** A false-client slash proof (§25B.7, protocol 41, kanban #3983): a node's signed serving header over a body its manifest does not name - its own type byte. */
 const TYPE_CLIENT_SLASH_PROOF = 0x59;
+/** SERVED_FOREIGN_FILE (§5A.3, kanban #4894, spec ruling 14786): a node's signed page-file tuple its claimed release does not list - served-file.js. */
+const TYPE_SERVED_FILE_PROOF = 0x5a;
 // MAKING THE CENSUS KEY (5A.3B, census-dkg.js): never read as the claim key's messages, or the other way round.
 const TYPE_CENSUS_DEAL = 0x3b;
 const TYPE_CENSUS_COMPLAINT = 0x3d;
@@ -15300,6 +15302,358 @@ function checkAbsenceProof(claims, { census = null, window, certOf, drawOf, veri
   return { ok: true };
 }
 
+// ---- arena-protocol/src/served-file.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A SEAT SIGNS EVERY PAGE FILE IT SERVES (kanban #4894, spec ruling 14786, §5A.3 SERVED_FOREIGN_FILE). Every answer of /site/ and /app/ - every
+// path the login page or the node-origin guard loads code or markup from - carries SERVED_FILE_HEADER: the node key's BIP-340 signature over
+//
+//   digest = taggedHash("ARENA/v1/ServedFile", u16 len || origin (utf8) || u16 len || path (utf8) || sha256(body) (32) || release id (32) || time ms (u64 BE))
+//   header = "v1 <node key hex 64> <release id hex 64> <time ms decimal> <signature hex 128>"
+//
+// origin   the page's origin as the browser sees it ("https://seat2.example"), no trailing slash;
+// path     the file's path at that origin, decoded: "/site/<file>" ("/site/" itself is "/site/index.html") or "/app/<bundle id>/<file>";
+// release  the release the node claims to serve: SHA-256 of that release's SHA256SUMS, the file its publisher's 2-of-3 set signs. Without
+//          it a node could say "another release". 32 zero bytes: the node holds no SHA256SUMS (a checkout) - never a signed release;
+// time     unix milliseconds. The login page and the guard refuse a time more than SERVED_FILE_SKEW_MS from their clock.
+//
+// The two lengths keep an origin's tail from being read as a path's head. A tuple signed this way is the node's own word: a file whose hash
+// the claimed release does not list is SERVED_FOREIGN_FILE, provable by the tuple and the public release lists alone (served-file-offence).
+
+
+
+
+const SERVED_FILE_HEADER = 'x-arena-served-file';
+const SERVED_FILE_TAG = 'ARENA/v1/ServedFile';
+/** The login page and the guard take a signed time at most this far from their own clock (ruling 14786 point 2). */
+const SERVED_FILE_SKEW_MS = 5 * 60 * 1000;
+const NO_RELEASE = new Uint8Array(32);
+const MOST_TEXT = 1024;
+
+const sfIs32 = (b) => b instanceof Uint8Array && b.length === 32;
+const sfUtf8 = (s) => new TextEncoder().encode(String(s));
+
+/** The origin as it is signed: scheme://host[:port], lower case, no path. Throws on anything else. */
+function servedOrigin(origin) {
+  const u = new URL(String(origin));
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) throw new Error('a served origin is http(s)://host[:port]');
+  return u.origin.toLowerCase();
+}
+
+/** The digest the node signs. */
+function servedFileDigest({ origin, path, bodyHash, releaseId, timeMs }) {
+  const o = sfUtf8(origin), p = sfUtf8(path);
+  if (!o.length || o.length > MOST_TEXT || !p.length || p.length > MOST_TEXT || !String(path).startsWith('/')) throw new Error('a served file names an origin and an absolute path of at most 1024 bytes each');
+  if (!sfIs32(bodyHash) || !sfIs32(releaseId)) throw new Error('a served file names a 32-byte body hash and a 32-byte release id');
+  if (!Number.isSafeInteger(timeMs) || timeMs < 0) throw new Error('a served file\'s time is whole unix milliseconds');
+  const m = new Uint8Array(2 + o.length + 2 + p.length + 32 + 32 + 8);
+  const v = new DataView(m.buffer);
+  let at = 0;
+  v.setUint16(at, o.length); at += 2; m.set(o, at); at += o.length;
+  v.setUint16(at, p.length); at += 2; m.set(p, at); at += p.length;
+  m.set(bodyHash, at); at += 32; m.set(releaseId, at); at += 32;
+  v.setBigUint64(at, BigInt(timeMs));
+  return taggedHash(SERVED_FILE_TAG, m);
+}
+
+/** The header's value; `sign(digest)` answers the 64-byte BIP-340 signature of `nodeKey` (32-byte x-only). */
+function servedFileHeader({ origin, path, bodyHash, releaseId, timeMs, nodeKey, sign }) {
+  if (!sfIs32(nodeKey)) throw new Error('a served file is signed by a 32-byte node key');
+  const sig = sign(servedFileDigest({ origin, path, bodyHash, releaseId, timeMs }));
+  if (!(sig instanceof Uint8Array) || sig.length !== 64) throw new Error('a served-file signature is 64 bytes');
+  return `v1 ${toHex(nodeKey)} ${toHex(releaseId)} ${timeMs} ${toHex(sig)}`;
+}
+
+/** The header read: { node, releaseId, timeMs, sig } (bytes) or null. */
+function parseServedFileHeader(value) {
+  const m = /^v1 ([0-9a-f]{64}) ([0-9a-f]{64}) (0|[1-9][0-9]{0,15}) ([0-9a-f]{128})$/.exec(String(value ?? '').trim());
+  if (!m || !Number.isSafeInteger(Number(m[3]))) return null;
+  return { node: fromHex(m[1]), releaseId: fromHex(m[2]), timeMs: Number(m[3]), sig: fromHex(m[4]) };
+}
+
+/**
+ * Does `value` stand for this answer? { ok, node, releaseId, timeMs, tuple, why }. `node` (32 bytes or hex) the key expected - the node the
+ * browser navigated to; `nowMs` + `skewMs` the clock check (left out: no clock check, as a judge reads an old tuple); `verify(sig, digest, key)`
+ * BIP-340. `tuple` is what is kept as evidence: { node, origin, path, bodyHash, releaseId, timeMs, sig } as hex/strings/numbers.
+ */
+function servedFileStands(value, { origin, path, bodyHash, node = null, nowMs = null, skewMs = SERVED_FILE_SKEW_MS, verify }) {
+  const h = parseServedFileHeader(value);
+  if (!h) return { ok: false, why: `no ${SERVED_FILE_HEADER} header of the form "v1 <node> <release> <time ms> <signature>"` };
+  const want = node == null ? null : (typeof node === 'string' ? node.toLowerCase() : toHex(node));
+  if (want && want !== toHex(h.node)) return { ok: false, why: 'signed by another key than the node navigated to' };
+  if (nowMs != null && Math.abs(Number(nowMs) - h.timeMs) > skewMs) return { ok: false, why: `its signed time is more than ${Math.round(skewMs / 60000)} minutes off this clock` };
+  let o; try { o = servedOrigin(origin); } catch (e) { return { ok: false, why: e.message }; }
+  const bh = typeof bodyHash === 'string' ? fromHex(bodyHash) : bodyHash;
+  let ok = false;
+  try { ok = verify(h.sig, servedFileDigest({ origin: o, path, bodyHash: bh, releaseId: h.releaseId, timeMs: h.timeMs }), h.node) === true; } catch { ok = false; }
+  if (!ok) return { ok: false, why: 'the signature does not stand for this answer' };
+  return { ok: true, node: h.node, releaseId: h.releaseId, timeMs: h.timeMs, why: null,
+    tuple: { node: toHex(h.node), origin: o, path: String(path), bodyHash: toHex(bh), releaseId: toHex(h.releaseId), timeMs: h.timeMs, sig: toHex(h.sig) } };
+}
+
+/** The release id of a release: SHA-256 of its SHA256SUMS bytes. `sha256` injected (bytes -> 32 bytes). */
+const releaseIdOf = (sums, sha256) => (sums && sums.length ? sha256(sums) : NO_RELEASE);
+
+
+// ======================================================================================================================================
+// SERVED_FOREIGN_FILE (§5A.3, kanban #4894, spec ruling 14786 points 3-4, PENALTY, VERSION). Objective, anyone may submit.
+//
+// THE OFFENCE IS PROVEN BY THE SIGNED TUPLE ALONE (point 3): the tuple stands under the node's key, and
+//   (a) the release id is not a release signed by the publisher's 2-of-3 set, or
+//   (b) the path is not in that release's list, or
+//   (c) that release's list holds another sha256 for the path.
+// A file of an older signed release is no offence (a node mid-roll): only the release the tuple NAMES is read. Nothing else is needed - no
+// body, no player data. The release's public files (SHA256SUMS, its signatures, PAGE-SHA256SUMS) may travel with the proof; a checker takes
+// them only when they hash to the release id and its own publisher list holds their signatures - a submitter cannot make a release "unsigned"
+// by leaving signatures out. A release id no checker can resolve is UNDECIDED (not slashed): the one release id that is unsigned by
+// construction is 32 zero bytes (a node with no SHA256SUMS).
+//
+// THE EVIDENCE WINDOW (point 4): submittable while the node's bond is held, and in any case for 30 days after the signed time.
+// PENALTY (owner decision 2026-12-14, spec 14810, replacing 14786's split): the WHOLE bond; it first pays back every affected player their
+// stake - their live pocket tickets at that node (#4895) less what reached their round's lock - and NO ONE is rewarded, the reporter
+// included; the rest goes to the reserves, spent only by a passed §27A.7 ballot proposal (servedFileClaims below). The node key is barred
+// from the census. VERSION: the slash is a version-40 rule (TWO_ZERO_VERSION); before 40 in force an offence is recorded and named.
+// Reporting is automatic and carries no payout target.
+//
+//   proof  TYPE_SERVED_FILE_PROOF u8, version u16, node 32, bond txid 32, bond vout u32, origin str, path str, body hash 32, release id 32,
+//          time ms u64, sig 64, sums (u32 len + bytes), sigs (u32 len + bytes), page hashes (u32 len + bytes)
+const SERVED_FOREIGN_FILE = 'SERVED_FOREIGN_FILE';
+const SERVED_FILE_WINDOW_MS = 30 * 24 * 3600 * 1000;
+/** The version from which a proven offence slashes (ruling 14786 VERSION); below it the offence is recorded, not slashed. */
+const SERVED_FILE_SLASH_VERSION = TWO_ZERO_VERSION;
+const MOST_RELEASE_FILE = 1048576;
+
+const enc8 = (s) => new TextEncoder().encode(String(s ?? ''));
+const varOut = (w, b) => { w.u32(b.length); if (b.length) w.bytes(b, b.length); };
+
+const isServedFileProof = (bytes) => bytes instanceof Uint8Array && bytes.length > 3 && bytes[0] === TYPE_SERVED_FILE_PROOF;
+
+function encodeServedFileProof(p) {
+  const w = new Writer();
+  w.u8(TYPE_SERVED_FILE_PROOF); w.u16(PROTOCOL_VERSION);
+  w.bytes32(p.nodePubkey); w.bytes32(p.bondTxid); w.u32(p.bondVout);
+  w.str(p.origin); w.str(p.path);
+  w.bytes32(p.bodyHash); w.bytes32(p.releaseId); w.u64(BigInt(p.timeMs)); w.bytes(p.signature, 64);
+  varOut(w, p.sums || new Uint8Array(0)); varOut(w, p.sigs || new Uint8Array(0)); varOut(w, p.pageHashes || new Uint8Array(0));
+  return w.finish();
+}
+function decodeServedFileProof(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_SERVED_FILE_PROOF) throw new Error('not a SERVED_FOREIGN_FILE proof');
+  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
+  const p = { nodePubkey: r.bytes32(), bondTxid: r.bytes32(), bondVout: r.u32(), origin: r.str(), path: r.str(), bodyHash: r.bytes32(), releaseId: r.bytes32(),
+    timeMs: Number(r.u64()), signature: r.bytes(64) };
+  const big = () => { const n = r.u32(); if (n > MOST_RELEASE_FILE) throw new Error('a release file in a proof is at most 1 MiB'); return r.bytes(n); };
+  p.sums = big(); p.sigs = big(); p.pageHashes = big();
+  r.end();
+  if (!Number.isSafeInteger(p.timeMs)) throw new Error('a served file\'s time is whole unix milliseconds');
+  return p;
+}
+
+/**
+ * THE PROOF FROM WHAT A PLAYER KEPT: the tuple (served-file stands' `tuple`: hex/strings), the accused's bond as the census names it and the
+ * release files it holds (text or bytes; any may be missing). No payout target: reporting earns nothing (owner decision 2026-12-14).
+ */
+function servedFileProofOf({ tuple, bondTxid, bondVout, sums = null, sigs = null, pageHashes = null }) {
+  const b = (x) => (x == null ? new Uint8Array(0) : x instanceof Uint8Array ? x : enc8(x));
+  const h = (x, n) => { const v = typeof x === 'string' ? fromHex(x) : x; if (!(v instanceof Uint8Array) || v.length !== n) throw new Error(`a tuple field of ${n} bytes is missing`); return v; };
+  return encodeServedFileProof({ nodePubkey: h(tuple.node, 32), bondTxid, bondVout, origin: String(tuple.origin), path: String(tuple.path), bodyHash: h(tuple.bodyHash, 32),
+    releaseId: h(tuple.releaseId, 32), timeMs: Number(tuple.timeMs), signature: h(tuple.sig, 64), sums: b(sums), sigs: b(sigs), pageHashes: b(pageHashes) });
+}
+
+/** PAGE-SHA256SUMS (arena-page-hashes/1) bytes -> Map path -> { sha256, size }; throws on anything else. */
+function readPageList(bytes) {
+  const lines = new TextDecoder().decode(bytes).split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  if (lines[0] !== 'arena-page-hashes/1') throw new Error('not a PAGE-SHA256SUMS');
+  const files = new Map();
+  for (const l of lines.slice(1)) {
+    if (/^(csp|csp-legacy|entry) /.test(l)) continue;
+    const m = /^([0-9a-f]{64}) {2}(\d+) {2}(.+)$/.exec(l);
+    if (!m) throw new Error('not a PAGE-SHA256SUMS line');
+    files.set(m[3], { sha256: m[1], size: Number(m[2]) });
+  }
+  return files;
+}
+/** The line SHA256SUMS holds for `name`, or null. */
+function sumsLineOf(sums, name) {
+  for (const l of new TextDecoder().decode(sums).split('\n')) { const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(l.replace(/\r$/, '')); if (m && m[2] === name) return m[1]; }
+  return null;
+}
+/** The file a served path names in a release's list: "/site/<file>" or "/app/<bundle>/<file>" (that release's bundle) -> "<file>"; else null. */
+function listPathOf(path, bundle) {
+  const p = String(path);
+  if (p.startsWith('/site/')) return p.slice('/site/'.length) || 'index.html';
+  const m = /^\/app\/([0-9a-f]{64})\/(.+)$/.exec(p);
+  return m && m[1] === bundle ? m[2] : null;
+}
+
+/**
+ * THE RELEASE THE TUPLE NAMES, as a checker holds it: { signed: true, sums, pageHashes } | { signed: false, why } (unsigned by construction)
+ * | null (this checker cannot say). `attached` the proof's release files; `isSigned({ sums, sigs })` the checker's own publisher check (2 of 3);
+ * `known(releaseIdHex)` -> { sums, pageHashes } of a release this checker verified itself, or null. `sha256(bytes)` -> 32 bytes.
+ */
+function releaseOfTuple({ releaseId, attached = null, isSigned, known = () => null, sha256 }) {
+  const id = toHex(releaseId);
+  if (id === toHex(NO_RELEASE)) return { signed: false, why: 'the node signed under no release (32 zero bytes): no signed release holds that file' };
+  const a = attached && attached.sums && attached.sums.length ? attached : null;
+  if (a && toHex(sha256(a.sums)) === id) {
+    let ok = false; try { ok = isSigned({ sums: a.sums, sigs: a.sigs }) === true; } catch { ok = false; }
+    if (ok && a.pageHashes && a.pageHashes.length) return { signed: true, sums: a.sums, pageHashes: a.pageHashes };
+  }
+  const k = known(id);
+  if (k && k.sums && toHex(sha256(k.sums)) === id) return { signed: true, sums: k.sums, pageHashes: k.pageHashes };
+  return null;
+}
+
+/**
+ * IS THIS TUPLE THE OFFENCE? Mechanical: one signature and comparisons. `proof` decoded; `release` releaseOfTuple's answer; `verify` BIP-340;
+ * `sha256`. -> { offence: true, why } | { offence: false, why } | { offence: undefined, why } (the release cannot be resolved here).
+ */
+function servedFileOffence({ proof, release, verify, sha256 }) {
+  if (!proof) return { offence: false, why: 'no proof' };
+  if (typeof verify !== 'function') return { offence: false, why: 'checking a served-file signature needs a verifier, and none was injected' };
+  let good = false, o = null;
+  try { o = servedOrigin(proof.origin); good = o === proof.origin && verify(proof.signature, servedFileDigest({ origin: o, path: proof.path, bodyHash: proof.bodyHash, releaseId: proof.releaseId, timeMs: proof.timeMs }), proof.nodePubkey) === true; } catch { good = false; }
+  if (!good) return { offence: false, why: 'the signature is not the accused node\'s over that tuple' };
+  if (release === null || release === undefined) return { offence: undefined, why: 'this checker knows no signed release with that id, and none travels with the proof: undecided' };
+  if (!release.signed) return { offence: true, why: release.why || 'the release the node named is not one the publisher\'s set signed' };
+  let files, bundle;
+  try { bundle = toHex(sha256(release.pageHashes)); files = readPageList(release.pageHashes); } catch (e) { return { offence: undefined, why: `that release's page list does not read: ${e.message}` }; }
+  if (sumsLineOf(release.sums, 'PAGE-SHA256SUMS') !== bundle) return { offence: undefined, why: 'that release\'s page list is not a line of its signed sums' };
+  const at = listPathOf(proof.path, bundle);
+  const line = at === null ? null : files.get(at);
+  if (!line) return { offence: true, why: `the node signed ${proof.path} under release ${toHex(proof.releaseId).slice(0, 16)}, whose list holds no such file` };
+  if (line.sha256 !== toHex(proof.bodyHash)) return { offence: true, why: `the node signed ${proof.path} as ${toHex(proof.bodyHash).slice(0, 16)}…, and its release lists ${line.sha256.slice(0, 16)}…` };
+  return { offence: false, why: 'the file is the one the release the node named lists: no offence (an older signed release is none either)' };
+}
+
+/** THE WINDOW (point 4): { ok, why }. `bondHeld` whether the accused's bond is held now; a signed time ahead of `nowMs` by more than the skew is no tuple. */
+function servedFileInWindow({ timeMs, nowMs, bondHeld }) {
+  if (timeMs > nowMs + SERVED_FILE_SKEW_MS) return { ok: false, why: 'the signed time is ahead of this clock' };
+  if (bondHeld) return { ok: true, why: 'the node\'s bond is held' };
+  if (nowMs - timeMs <= SERVED_FILE_WINDOW_MS) return { ok: true, why: 'within 30 days of the signed time' };
+  return { ok: false, why: 'more than 30 days after the signed time, and the node\'s bond is no longer held' };
+}
+
+/** Whether a proven offence slashes under the version in force (point VERSION): { slash, why }. */
+function servedFileSlashes(versionInForce) {
+  return Number(versionInForce) >= SERVED_FILE_SLASH_VERSION ? { slash: true, why: `version ${versionInForce} in force: the whole bond is slashed` }
+    : { slash: false, why: `version ${versionInForce ?? 'none'} in force, below ${SERVED_FILE_SLASH_VERSION}: the offence is recorded and named, not slashed` };
+}
+
+// ---- THE CLAIMS (spec 14810 points 2-5): affected players are proven by pocket tickets (#4895) ----
+// A ticket (already verified by the caller against its threshold of seat signatures): { id (hex), hoster (hex), round (hex), amountMsat (BigInt),
+// issuedMs, expiryMs, claimKey (hex, x-only) }. It counts if its hoster is the slashed node and it was live at any time from 30 days before the
+// offence's signed time to the slash. A claim: { ticket, payTo (hex script), sig (hex) } - the claim key's BIP-340 signature over
+// taggedHash("ARENA/v1/SlashClaim", slash id || u16 len || pay_to). The claimable stake is the ticket's amount less what that player's verified
+// lock in the ticket's round holds (`lockedMsat(ticket)`); one claim per ticket. The window: 30 days from the slash's confirmation.
+const SLASH_CLAIM_TAG = 'ARENA/v1/SlashClaim';
+const SLASH_CLAIM_WINDOW_MS = 30 * 24 * 3600 * 1000;
+function slashClaimDigest({ slashId, payTo }) {
+  const id = typeof slashId === 'string' ? fromHex(slashId) : slashId, s = typeof payTo === 'string' ? fromHex(payTo) : payTo;
+  if (!sfIs32(id) || !(s instanceof Uint8Array) || s.length < 2 || s.length > 80) throw new Error('a slash claim names a 32-byte slash id and a payout script');
+  const m = new Uint8Array(32 + 2 + s.length); m.set(id, 0); new DataView(m.buffer).setUint16(32, s.length); m.set(s, 34);
+  return taggedHash(SLASH_CLAIM_TAG, m);
+}
+/** One claim judged: { ok, stakeMsat, why }. */
+function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
+  const t = claim && claim.ticket;
+  if (!t) return { ok: false, why: 'no pocket ticket' };
+  if (String(t.hoster).toLowerCase() !== String(slash.node).toLowerCase()) return { ok: false, why: 'that ticket\'s hoster is not the slashed node' };
+  const from = Number(slash.offenceMs) - SERVED_FILE_WINDOW_MS, to = Number(slash.slashMs);
+  // a pocket ticket (#4895) names no issue time: it was live up to its expiry (the round's entry close); one that names one is held to it too
+  if (!(Number(t.expiryMs) >= from && (t.issuedMs == null || Number(t.issuedMs) <= to))) return { ok: false, why: 'that ticket was not live between 30 days before the offence and the slash' };
+  if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
+  let good = false;
+  // the ticket's claim key (spec 14810 point 2); until #4895's ticket carries one, its player key
+  try { good = verify(fromHex(claim.sig), slashClaimDigest({ slashId: slash.id, payTo: claim.payTo }), fromHex(t.claimKey || t.player)) === true; } catch { good = false; }
+  if (!good) return { ok: false, why: 'the claim is not signed by that ticket\'s claim key' };
+  const locked = BigInt(lockedMsat(t) || 0n), amount = BigInt(t.amountMsat);
+  const stakeMsat = amount > locked ? amount - locked : 0n;
+  return stakeMsat > 0n ? { ok: true, stakeMsat, why: null } : { ok: false, why: 'all of that ticket reached its round\'s lock: nothing was lost to the node' };
+}
+/**
+ * THE PAYOUT LIST at the window's end (point 5): every valid claim in full if the escrow covers them, else pro rata (rounded down to the msat);
+ * the rest to the reserves. No reward to anyone. -> { paid: [{ ticket id, payTo, msat }], reservesMsat, refused: [{ ticket id, why }], proRata }
+ */
+function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () => 0n, verify }) {
+  if (typeof escrowMsat !== 'bigint' || escrowMsat < 0n) throw new Error('the escrow is BigInt msat');
+  const seen = new Set(), ok = [], refused = [];
+  for (const c of claims || []) {
+    const id = c && c.ticket && String(c.ticket.id);
+    if (!id || seen.has(id)) { refused.push({ ticket: id || null, why: 'one claim per ticket' }); continue; }
+    const st = slashClaimStands({ claim: c, slash, lockedMsat, verify });
+    if (!st.ok) { refused.push({ ticket: id, why: st.why }); continue; }
+    seen.add(id); ok.push({ ticket: id, payTo: String(c.payTo), owed: st.stakeMsat, player: c.ticket.player || null });
+  }
+  const owed = ok.reduce((a, c) => a + c.owed, 0n);
+  const proRata = owed > escrowMsat;
+  const paid = ok.map((c) => ({ ticket: c.ticket, payTo: c.payTo, player: c.player, msat: proRata ? (c.owed * escrowMsat) / owed : c.owed }));
+  return { paid, reservesMsat: escrowMsat - paid.reduce((a, p) => a + p.msat, 0n), refused, proRata };
+}
+
+// THE SLASH MARK (spec 14807 point 1, kept by 14810): the slash start that spends the bond carries in its OP_RETURN hint
+//   'ARN' || 0x01 (SLASH) || offence code (1 byte; SERVED_FOREIGN_FILE = 0x01) || the barred node key (32, x-only)  = 37 bytes
+// so every seat reads the bar off the chain alike (census.js barredByMarks): a start is a path-B spend of that node's own template-3 bond,
+// which Bitcoin only takes with the census key's threshold signature - a mark anywhere else is no mark.
+const SLASH_MARK_PREFIX = Object.freeze([0x41, 0x52, 0x4e, 0x01]);
+const SLASH_OFFENCE_CODE = Object.freeze({ SERVED_FOREIGN_FILE: 0x01 });
+const SLASH_MARK_BYTES = 37;
+/** The census bar waits for the mark this deep (spec 14807: "confirmed (6 deep)"). */
+const SLASH_MARK_DEPTH = 6;
+function slashMark({ offence = SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE, key }) {
+  const k = typeof key === 'string' ? fromHex(key) : key;
+  if (!sfIs32(k)) throw new Error('a slash mark names a 32-byte node key');
+  return Uint8Array.from([...SLASH_MARK_PREFIX, offence, ...k]);
+}
+/** A hint read as a slash mark: { offence, key } or null. */
+function readSlashMark(hint) {
+  if (!(hint instanceof Uint8Array) || hint.length !== SLASH_MARK_BYTES) return null;
+  for (let i = 0; i < 4; i++) if (hint[i] !== SLASH_MARK_PREFIX[i]) return null;
+  return { offence: hint[4], key: hint.slice(5) };
+}
+
+/** The node keys barred from the census for good: every key a SERVED_FOREIGN_FILE proof that slashed names (hex set). */
+const servedFileBarred = (proofs) => new Set((proofs || []).filter((p) => p && p.slashed).map((p) => (typeof p.nodePubkey === 'string' ? p.nodePubkey : toHex(p.nodePubkey)).toLowerCase()));
+
+
+// ---- WHEN THE STAKES ARE PAID (owner to decide, coordinator 2026-12-14): ONE RULE POINT ----
+// 'window-end'  (spec 14810 point 5): one payout list when the 30-day claims window has ended - in full, or pro rata when the escrow is short.
+// 'as-claimed'  (the owner's other option): every valid claim is paid in full as soon as the slash stands (its start confirmed), first come
+//               first paid while the escrow lasts; what is left goes to the reserves when the window ends.
+// Changing the decision is this one line. OWNER DECISION 2026-12-14: paid right after the slash confirms (the window stays open for further claims).
+const SLASH_PAYOUT_RULE = 'as-claimed';
+/**
+ * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat }], reservesMsat (only once the window ended, else null), waitUntilMs, rule }. `paid` the
+ * ticket ids already paid (as-claimed), `escrowMsat` what the escrow still holds.
+ */
+function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify }) {
+  const end = Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
+  if (rule === 'window-end') {
+    if (!over) return { due: [], reservesMsat: null, waitUntilMs: end, rule };
+    const r = servedFileClaims({ slash, claims, escrowMsat, lockedMsat, verify });
+    return { due: r.paid, reservesMsat: r.reservesMsat, refused: r.refused, proRata: r.proRata, waitUntilMs: null, rule };
+  }
+  if (rule !== 'as-claimed') throw new Error(`no payout rule ${rule}`);
+  const done = new Set(paid.map(String));
+  const r = servedFileClaims({ slash, claims: (claims || []).filter((c) => c && c.ticket && !done.has(String(c.ticket.id))).sort((a, b) => Number(a.atMs) - Number(b.atMs)), escrowMsat: 1n << 62n, lockedMsat, verify });
+  let left = escrowMsat; const due = [];
+  for (const p of r.paid) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
+  return { due, reservesMsat: over ? left : null, refused: r.refused, waitUntilMs: over ? null : end, rule };
+}
+
+/** THE PAYOUT LIST, SIGNED (the set's word on what an escrow pays): digest over slash id, each (ticket id, pay_to, msat) in order, reserves msat. */
+const SLASH_PAYOUT_TAG = 'ARENA/v1/SlashPayoutList';
+function slashPayoutDigest({ slashId, due, reservesMsat }) {
+  const w = new Writer();
+  w.bytes32(typeof slashId === 'string' ? fromHex(slashId) : slashId);
+  w.u32(due.length);
+  for (const d of due) { w.str(String(d.ticket)); const sc = fromHex(d.payTo); w.u16(sc.length); w.bytes(sc, sc.length); w.u64(BigInt(d.msat)); }
+  w.u64(BigInt(reservesMsat ?? 0n));
+  return taggedHash(SLASH_PAYOUT_TAG, w.finish());
+}
+
 // ---- arena-protocol/src/census.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -15331,6 +15685,8 @@ function txidHexOf(tx) {
   if (h === undefined) { h = toHex(tx.txid); txidHexKept.set(tx, h); }
   return h;
 }
+
+
 
 
 
@@ -16188,6 +16544,36 @@ function startOf(facts, key, nodeKey) {
   const hold = tx.outputs[0], bond = facts.outputAt.get(key);
   if (!hold || !bond || hold.value !== bond.value || hold.script.length !== 34 || hold.script[0] !== 0x51 || hold.script[1] !== 0x20) return null;
   return txidHexOf(tx);
+}
+
+/**
+ * THE KEYS A SLASH MARK BARS (kanban #4894, spec 14807 point 1): every transaction confirmed SLASH_MARK_DEPTH deep at `censusHeight` whose
+ * OP_RETURN hint is a SERVED_FOREIGN_FILE slash mark and whose input 0 is a path-B spend (the slash-start leaf) by the very node key it names -
+ * Bitcoin took that spend only with the census key's signature, so nobody else can bar a key. -> Set of node key hex.
+ */
+function barredByMarks(blocks, censusHeight) {
+  const out = new Set();
+  for (const block of blocks || []) {
+    if (!(block.height <= censusHeight - SLASH_MARK_DEPTH + 1)) continue;
+    for (const raw of block.transactions) {
+      const tx = parsedTx(raw);
+      let mark = null;
+      for (const o of tx.outputs) {
+        const sc = o.script;
+        if (!sc || sc[0] !== 0x6a || sc.length !== 2 + sc[1] || sc[1] < 36) continue;
+        mark = readSlashMark(sc.subarray(2 + 36));
+        if (mark) break;
+      }
+      if (!mark || mark.offence !== SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE) continue;
+      const stack = tx.witnesses && tx.witnesses[0];
+      if (!stack) continue;
+      const items = stack.length > 2 && stack[stack.length - 1][0] === 0x50 ? stack.slice(0, -1) : stack;
+      const leaf = items[items.length - 2];
+      if (!leaf || leaf.length !== 68 || toHex(slashStartLeaf(mark.key, leaf.slice(35, 67))) !== toHex(leaf)) continue;
+      out.add(toHex(mark.key));
+    }
+  }
+  return out;
 }
 
 /**
@@ -17170,6 +17556,17 @@ function deriveCensus(views, { contract, candidates, resolve, verifyAdvert, bond
     eligible = eligible.filter((e) => !wantsPresig(e));
   }
 
+  // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1, version 40): a SERVED_FOREIGN_FILE slash start 6 deep at the census height takes
+  // its node out of every census for good - the slashed bond and every later bond of that key. Read off the chain, so every seat draws alike.
+  const barredOut = [];
+  if (Number(contract.protocolVersion) >= TWO_ZERO_VERSION) {
+    const barred = barredByMarks(chain.blocks, contract.censusHeight);
+    if (barred.size) {
+      for (const e of eligible) if (barred.has(toHex(e.pubkey))) barredOut.push({ ...e, why: 'its node key is barred by a SERVED_FOREIGN_FILE slash mark' });
+      eligible = eligible.filter((e) => !barred.has(toHex(e.pubkey)));
+    }
+  }
+
   // AND THE FLOOR ON THE SUMS AGAIN (protocol 19): an output the re-affirmation or the update left out no longer counts toward its node
   const sumOut = [];
   if (sumsBonds(contract)) {
@@ -17222,6 +17619,7 @@ function deriveCensus(views, { contract, candidates, resolve, verifyAdvert, bond
       ...updatedOut.map((e) => ({ ...e, step: 'update' })),
       ...sumOut.map((e) => ({ ...e, step: 'sum' })),
       ...absentOut.map((e) => ({ ...e, step: 'absent' })),
+      ...barredOut.map((e) => ({ ...e, step: 'barred' })),
     ],
     unchecked: resolved.unchecked,
     chainChecked: resolved.chainChecked,
@@ -29955,9 +30353,24 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     } finally { clearTimeout(said); }
   }
   const store = storage ? walletStoreFor(storage, round.federationId, secret) : unkeptLockStore();
-  const kept = JSON.parse(store.entries()).length;
-  const recover = !kept && !ancestor && typeof LockClient.recover === 'function' && seedRecovers(storage, seed);
+  let kept = JSON.parse(store.entries()).length;
+  // A KEPT WALLET THAT WAS JOINED EMPTY IS RECOVERED ONCE (kanban #4904, after #4903: a browser that signed in before the fix joined the wallet of a
+  // signed-in seed empty and keeps that store - "reopening" it read 0 sat for good, while the federation held the seed's notes). A wallet of a seed
+  // marked to recover that this browser keeps but never recovered (no arena.wallet.recovered.<fed16>.<secret16>) is recovered from the federation
+  // into its store, emptied first; what it held is kept beside it (arena.walletstale.<fed16>.<secret16>.joined). Not while a deposit of this federation
+  // is still being claimed here (its operation lives in that store): the next open does it.
+  const recoveredKey = `arena.wallet.recovered.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`;
+  const marked = !ancestor && !!storage && typeof LockClient.recover === 'function' && seedRecovers(storage, seed);
+  let again = false;
+  if (kept && marked && storage.getItem(recoveredKey) === null && !pendingDeposits(storage, round.federationId).length) {
+    const rows = JSON.parse(store.entries());
+    let keptAside = false;
+    try { putRoomy(storage, `arena.walletstale.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}.joined`, JSON.stringify({ atMs: Date.now(), rows })); keptAside = true; } catch { /* no room for the copy: reopened as kept */ }
+    if (keptAside) { for (const [k] of rows) store.remove(k); kept = 0; again = true; }
+  }
+  const recover = !kept && marked;
   onStep(kept ? 'reopening the player wallet this tab keeps for this federation'
+    : again ? 'this wallet was joined empty here before - recovering it from the federation once'
     : recover ? 'recovering the player wallet of this seed from the federation' : 'joining the federation with the player wallet');
   // AND A JOIN THAT NEVER ANSWERS IS REFUSED BY NAME after `joinWaitMs`, so PLAY can be pressed again
   let timer = null;
@@ -29998,6 +30411,8 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     new Promise((_, no) => { timer = setTimeout(() => no(new Error(`the federation did not open the player wallet in ${Math.round(joinWaitMs / 1000)} s - press PLAY again`)), joinWaitMs); }),
   ]).finally(() => clearTimeout(timer));
   joining.then((c) => noteClientFederation(c, toHex(round.federationId)), () => {});
+  // kanban #4904: a wallet recovered here (or of a seed not marked to recover, joined) is never recovered again by the step above
+  if (storage && (recover || !marked)) joining.then(() => { try { storage.setItem(recoveredKey, '1'); } catch { /* recovered again on the next open */ } }, () => {});
   joining.then((c) => { try { feedTweaks(c); } catch { /* the lock client grinds its own */ } }, () => {});
   if (byStore) {
     const m = open || new Map(); if (!open) byStore.set(storage, m);
@@ -55247,7 +55662,10 @@ const DAY_JOIN_LEAD_MS = 20000;
  * when a majority list it; a join tick further than every attempt's run from now is refused in words rather than sent.
  */
 function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
-  const all = (Array.isArray(boards) ? boards : [board]).filter((b) => b && b.day && Array.isArray(b.runs));
+  // A BOARD WITHOUT THE LEVEL IS NOT THE ROUND'S (kanban #4898, measured 2026-12-14): seats not drawn for the round answered its day without a level,
+  // and counted among the asked they outvoted the seats that hold it - every entry refused. Once any board names the level, only those count.
+  const raw = (Array.isArray(boards) ? boards : [board]).filter((b) => b && b.day && Array.isArray(b.runs));
+  const all = raw.some((b) => b.level) ? raw.filter((b) => b.level) : raw;
   const asked = Math.max(Number.isInteger(seats) ? seats : 0, all.length);
   const need = Math.floor(asked / 2) + 1;
   if (all.length < need) return { ok: false, why: 'too few of the round\'s nodes said its day: try again in a minute' };
