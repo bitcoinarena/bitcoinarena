@@ -12615,6 +12615,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     } catch (e) {
       // The message is the reason - "the round is closed", "no such entry" -
       // because a node that answers "400" to everything makes a client guess.
+      // kanban #4928: a door that threw after its head went out (a body JSON.stringify could not write) has no answer left to give: writing a
+      // head again threw ERR_HTTP_HEADERS_SENT out of this async listener, an unhandled rejection the node exited on. That one answer is cut off.
+      if (res.headersSent) { res.destroy(); return undefined; }
       if (e && e.tooLarge) { try { return text(res, 413, e.message); } catch { return undefined; } }   // kanban #1469
       if (e && e.busy) { try { return text(res, 503, e.message); } catch { return undefined; } }   // kanban #1724, #1794
       return text(res, 400, e.message);
@@ -18992,7 +18995,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // mirrors the newest record of every federation its census knows"); ?fresh=1 gathers again now
       // RESERVE SEATS (§5A.7): PRESENT in and out, this node's seating signature, the certificate, a proof of
       // equivocation
-      const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS }); return res.end(JSON.stringify(body)); };
+      // kanban #4928: the body is made before the head is written, so a body that cannot be written is refused whole
+      const json = (res, code, body) => { const out = JSON.stringify(body); res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS }); return res.end(out); };
       // kanban #4455: the STALLED words this seat holds for a table, and its early reseats of it (each signed by this seat)
       if (req.method === 'GET' && (url.pathname === '/claim-key-stalled' || url.pathname === '/reseat')) {
         const t = String(url.searchParams.get('table') || '').toLowerCase();
