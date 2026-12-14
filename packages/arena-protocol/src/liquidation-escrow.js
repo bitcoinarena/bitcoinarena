@@ -39,8 +39,8 @@ const varBytes = (w, b) => { w.u32(b.length); w.bytes(b); };
 const readVarBytes = (r) => r.bytes(r.u32());
 
 /** The table of a slash with no round, as slashHoldSpend takes it: no entries, no carriers, no federations, so its outputs are the filer and the escrow. */
-export const roundlessTableInputs = ({ networkId, bond, filer, escrowScript, marginMsat = 0n }) => ({ networkId, roundId: roundlessRoundId(), bond, filer, carriers: [], federations: [], retired: [],
-  escrowScript, marginMsat, entriesFor: () => [] });
+export const roundlessTableInputs = ({ networkId, bond, filer, escrowScript, marginMsat = 0n, submitterFor = null }) => ({ networkId, roundId: roundlessRoundId(), bond, filer, carriers: [], federations: [], retired: [],
+  escrowScript, marginMsat, entriesFor: () => [], ...(submitterFor ? { submitterFor } : {}) });
 
 /** A claim as the ledger names it: { nonce (hex), payoutPk (66 hex, compressed), msat (BigInt, what this escrow owes it) }. */
 const claimKey = (c) => String(c.nonce).toLowerCase();

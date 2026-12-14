@@ -15,6 +15,8 @@
 // The two lengths keep an origin's tail from being read as a path's head. A tuple signed this way is the node's own word: a file whose hash
 // the claimed release does not list is SERVED_FOREIGN_FILE, provable by the tuple and the public release lists alone (served-file-offence).
 import { taggedHash, toHex, fromHex } from './hash.js';
+import { Writer, Reader } from './encode.js';
+import { TYPE_SERVED_FILE_PROOF, PROTOCOL_VERSION, speaksVersion, TWO_ZERO_VERSION } from './constants.js';
 
 export const SERVED_FILE_HEADER = 'x-arena-served-file';
 export const SERVED_FILE_TAG = 'ARENA/v1/ServedFile';
@@ -97,3 +99,160 @@ export function servedFileRewardScript(seed, { pointX, tweakPoint }) {
   const { outputKey } = tweakPoint(P, taggedHash('TapTweak', P));
   return Uint8Array.from([0x51, 0x20, ...outputKey]);
 }
+
+
+// ======================================================================================================================================
+// SERVED_FOREIGN_FILE (§5A.3, kanban #4894, spec ruling 14786 points 3-4, PENALTY, VERSION). Objective, anyone may submit.
+//
+// THE OFFENCE IS PROVEN BY THE SIGNED TUPLE ALONE (point 3): the tuple stands under the node's key, and
+//   (a) the release id is not a release signed by the publisher's 2-of-3 set, or
+//   (b) the path is not in that release's list, or
+//   (c) that release's list holds another sha256 for the path.
+// A file of an older signed release is no offence (a node mid-roll): only the release the tuple NAMES is read. Nothing else is needed - no
+// body, no player data. The release's public files (SHA256SUMS, its signatures, PAGE-SHA256SUMS) may travel with the proof; a checker takes
+// them only when they hash to the release id and its own publisher list holds their signatures - a submitter cannot make a release "unsigned"
+// by leaving signatures out. A release id no checker can resolve is UNDECIDED (not slashed): the one release id that is unsigned by
+// construction is 32 zero bytes (a node with no SHA256SUMS).
+//
+// THE EVIDENCE WINDOW (point 4): submittable while the node's bond is held, and in any case for 30 days after the signed time.
+// PENALTY: the WHOLE bond - half to the submitter (its payout script travels in the proof), half to the reserves; the node key barred from
+// the census for good. VERSION: the slash is a version-40 rule (TWO_ZERO_VERSION); before 40 in force an offence is recorded and named.
+//
+//   proof  TYPE_SERVED_FILE_PROOF u8, version u16, node 32, bond txid 32, bond vout u32, origin str, path str, body hash 32, release id 32,
+//          time ms u64, sig 64, pay_to (u16 len + script), sums (u32 len + bytes), sigs (u32 len + bytes), page hashes (u32 len + bytes)
+export const SERVED_FOREIGN_FILE = 'SERVED_FOREIGN_FILE';
+export const SERVED_FILE_WINDOW_MS = 30 * 24 * 3600 * 1000;
+/** The version from which a proven offence slashes (ruling 14786 VERSION); below it the offence is recorded, not slashed. */
+export const SERVED_FILE_SLASH_VERSION = TWO_ZERO_VERSION;
+const MOST_RELEASE_FILE = 1048576;
+
+const enc8 = (s) => new TextEncoder().encode(String(s ?? ''));
+const varOut = (w, b, wide = true) => { if (wide) w.u32(b.length); else w.u16(b.length); if (b.length) w.bytes(b, b.length); };
+
+export const isServedFileProof = (bytes) => bytes instanceof Uint8Array && bytes.length > 3 && bytes[0] === TYPE_SERVED_FILE_PROOF;
+
+export function encodeServedFileProof(p) {
+  const w = new Writer();
+  w.u8(TYPE_SERVED_FILE_PROOF); w.u16(PROTOCOL_VERSION);
+  w.bytes32(p.nodePubkey); w.bytes32(p.bondTxid); w.u32(p.bondVout);
+  w.str(p.origin); w.str(p.path);
+  w.bytes32(p.bodyHash); w.bytes32(p.releaseId); w.u64(BigInt(p.timeMs)); w.bytes(p.signature, 64);
+  varOut(w, p.payTo || new Uint8Array(0), false);
+  varOut(w, p.sums || new Uint8Array(0)); varOut(w, p.sigs || new Uint8Array(0)); varOut(w, p.pageHashes || new Uint8Array(0));
+  return w.finish();
+}
+export function decodeServedFileProof(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_SERVED_FILE_PROOF) throw new Error('not a SERVED_FOREIGN_FILE proof');
+  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
+  const p = { nodePubkey: r.bytes32(), bondTxid: r.bytes32(), bondVout: r.u32(), origin: r.str(), path: r.str(), bodyHash: r.bytes32(), releaseId: r.bytes32(),
+    timeMs: Number(r.u64()), signature: r.bytes(64) };
+  p.payTo = r.bytes(r.u16());
+  const big = () => { const n = r.u32(); if (n > MOST_RELEASE_FILE) throw new Error('a release file in a proof is at most 1 MiB'); return r.bytes(n); };
+  p.sums = big(); p.sigs = big(); p.pageHashes = big();
+  r.end();
+  if (!Number.isSafeInteger(p.timeMs)) throw new Error('a served file\'s time is whole unix milliseconds');
+  return p;
+}
+
+/**
+ * THE PROOF FROM WHAT A PLAYER KEPT: the tuple (served-file stands' `tuple`: hex/strings), the accused's bond as the census names it, the
+ * submitter's payout script and the release files it holds (text or bytes; any may be missing).
+ */
+export function servedFileProofOf({ tuple, bondTxid, bondVout, payTo = null, sums = null, sigs = null, pageHashes = null }) {
+  const b = (x) => (x == null ? new Uint8Array(0) : x instanceof Uint8Array ? x : enc8(x));
+  const h = (x, n) => { const v = typeof x === 'string' ? fromHex(x) : x; if (!(v instanceof Uint8Array) || v.length !== n) throw new Error(`a tuple field of ${n} bytes is missing`); return v; };
+  return encodeServedFileProof({ nodePubkey: h(tuple.node, 32), bondTxid, bondVout, origin: String(tuple.origin), path: String(tuple.path), bodyHash: h(tuple.bodyHash, 32),
+    releaseId: h(tuple.releaseId, 32), timeMs: Number(tuple.timeMs), signature: h(tuple.sig, 64), payTo: typeof payTo === 'string' ? fromHex(payTo) : b(payTo), sums: b(sums), sigs: b(sigs), pageHashes: b(pageHashes) });
+}
+
+/** PAGE-SHA256SUMS (arena-page-hashes/1) bytes -> Map path -> { sha256, size }; throws on anything else. */
+export function readPageList(bytes) {
+  const lines = new TextDecoder().decode(bytes).split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  if (lines[0] !== 'arena-page-hashes/1') throw new Error('not a PAGE-SHA256SUMS');
+  const files = new Map();
+  for (const l of lines.slice(1)) {
+    if (/^(csp|csp-legacy|entry) /.test(l)) continue;
+    const m = /^([0-9a-f]{64}) {2}(\d+) {2}(.+)$/.exec(l);
+    if (!m) throw new Error('not a PAGE-SHA256SUMS line');
+    files.set(m[3], { sha256: m[1], size: Number(m[2]) });
+  }
+  return files;
+}
+/** The line SHA256SUMS holds for `name`, or null. */
+export function sumsLineOf(sums, name) {
+  for (const l of new TextDecoder().decode(sums).split('\n')) { const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(l.replace(/\r$/, '')); if (m && m[2] === name) return m[1]; }
+  return null;
+}
+/** The file a served path names in a release's list: "/site/<file>" or "/app/<bundle>/<file>" (that release's bundle) -> "<file>"; else null. */
+export function listPathOf(path, bundle) {
+  const p = String(path);
+  if (p.startsWith('/site/')) return p.slice('/site/'.length) || 'index.html';
+  const m = /^\/app\/([0-9a-f]{64})\/(.+)$/.exec(p);
+  return m && m[1] === bundle ? m[2] : null;
+}
+
+/**
+ * THE RELEASE THE TUPLE NAMES, as a checker holds it: { signed: true, sums, pageHashes } | { signed: false, why } (unsigned by construction)
+ * | null (this checker cannot say). `attached` the proof's release files; `isSigned({ sums, sigs })` the checker's own publisher check (2 of 3);
+ * `known(releaseIdHex)` -> { sums, pageHashes } of a release this checker verified itself, or null. `sha256(bytes)` -> 32 bytes.
+ */
+export function releaseOfTuple({ releaseId, attached = null, isSigned, known = () => null, sha256 }) {
+  const id = toHex(releaseId);
+  if (id === toHex(NO_RELEASE)) return { signed: false, why: 'the node signed under no release (32 zero bytes): no signed release holds that file' };
+  const a = attached && attached.sums && attached.sums.length ? attached : null;
+  if (a && toHex(sha256(a.sums)) === id) {
+    let ok = false; try { ok = isSigned({ sums: a.sums, sigs: a.sigs }) === true; } catch { ok = false; }
+    if (ok && a.pageHashes && a.pageHashes.length) return { signed: true, sums: a.sums, pageHashes: a.pageHashes };
+  }
+  const k = known(id);
+  if (k && k.sums && toHex(sha256(k.sums)) === id) return { signed: true, sums: k.sums, pageHashes: k.pageHashes };
+  return null;
+}
+
+/**
+ * IS THIS TUPLE THE OFFENCE? Mechanical: one signature and comparisons. `proof` decoded; `release` releaseOfTuple's answer; `verify` BIP-340;
+ * `sha256`. -> { offence: true, why } | { offence: false, why } | { offence: undefined, why } (the release cannot be resolved here).
+ */
+export function servedFileOffence({ proof, release, verify, sha256 }) {
+  if (!proof) return { offence: false, why: 'no proof' };
+  if (typeof verify !== 'function') return { offence: false, why: 'checking a served-file signature needs a verifier, and none was injected' };
+  let good = false, o = null;
+  try { o = servedOrigin(proof.origin); good = o === proof.origin && verify(proof.signature, servedFileDigest({ origin: o, path: proof.path, bodyHash: proof.bodyHash, releaseId: proof.releaseId, timeMs: proof.timeMs }), proof.nodePubkey) === true; } catch { good = false; }
+  if (!good) return { offence: false, why: 'the signature is not the accused node\'s over that tuple' };
+  if (release === null || release === undefined) return { offence: undefined, why: 'this checker knows no signed release with that id, and none travels with the proof: undecided' };
+  if (!release.signed) return { offence: true, why: release.why || 'the release the node named is not one the publisher\'s set signed' };
+  let files, bundle;
+  try { bundle = toHex(sha256(release.pageHashes)); files = readPageList(release.pageHashes); } catch (e) { return { offence: undefined, why: `that release's page list does not read: ${e.message}` }; }
+  if (sumsLineOf(release.sums, 'PAGE-SHA256SUMS') !== bundle) return { offence: undefined, why: 'that release\'s page list is not a line of its signed sums' };
+  const at = listPathOf(proof.path, bundle);
+  const line = at === null ? null : files.get(at);
+  if (!line) return { offence: true, why: `the node signed ${proof.path} under release ${toHex(proof.releaseId).slice(0, 16)}, whose list holds no such file` };
+  if (line.sha256 !== toHex(proof.bodyHash)) return { offence: true, why: `the node signed ${proof.path} as ${toHex(proof.bodyHash).slice(0, 16)}…, and its release lists ${line.sha256.slice(0, 16)}…` };
+  return { offence: false, why: 'the file is the one the release the node named lists: no offence (an older signed release is none either)' };
+}
+
+/** THE WINDOW (point 4): { ok, why }. `bondHeld` whether the accused's bond is held now; a signed time ahead of `nowMs` by more than the skew is no tuple. */
+export function servedFileInWindow({ timeMs, nowMs, bondHeld }) {
+  if (timeMs > nowMs + SERVED_FILE_SKEW_MS) return { ok: false, why: 'the signed time is ahead of this clock' };
+  if (bondHeld) return { ok: true, why: 'the node\'s bond is held' };
+  if (nowMs - timeMs <= SERVED_FILE_WINDOW_MS) return { ok: true, why: 'within 30 days of the signed time' };
+  return { ok: false, why: 'more than 30 days after the signed time, and the node\'s bond is no longer held' };
+}
+
+/** Whether a proven offence slashes under the version in force (point VERSION): { slash, why }. */
+export function servedFileSlashes(versionInForce) {
+  return Number(versionInForce) >= SERVED_FILE_SLASH_VERSION ? { slash: true, why: `version ${versionInForce} in force: the whole bond is slashed` }
+    : { slash: false, why: `version ${versionInForce ?? 'none'} in force, below ${SERVED_FILE_SLASH_VERSION}: the offence is recorded and named, not slashed` };
+}
+
+/** PENALTY: the whole bond, half to the submitter (rounded down), the rest to the reserves. BigInt satoshi. */
+export function servedFileDistribution({ bondSats }) {
+  if (typeof bondSats !== 'bigint' || bondSats < 0n) throw new Error('a bond is BigInt satoshi');
+  const toSubmitter = bondSats / 2n;
+  return { toSubmitter, toReserves: bondSats - toSubmitter };
+}
+
+/** The node keys barred from the census for good: every key a SERVED_FOREIGN_FILE proof that slashed names (hex set). */
+export const servedFileBarred = (proofs) => new Set((proofs || []).filter((p) => p && p.slashed).map((p) => (typeof p.nodePubkey === 'string' ? p.nodePubkey : toHex(p.nodePubkey)).toLowerCase()));

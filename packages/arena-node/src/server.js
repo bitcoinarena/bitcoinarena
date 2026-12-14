@@ -55,7 +55,7 @@ import { createSyncBook, gossipSyncAnnouncements } from './sync-book.js';
 import { createPageCheckBook, createCheckPlan, checkNode, checkPlace, signCheck, httpBaseOf, appServedSubject, compareFiles, pathsToCheck, browserGet, LIGHT_WINDOW_MS, FULL_WINDOW_MS, SELF_CHECK_MS, REQUEST_SPACING_MS } from './page-checks.js';
 import { decodePageCheck, placeSubjectOf, pathHashOf, pageStateLine, RESULT as PAGE_RESULT, RESULT_NAME as PAGE_RESULT_NAME } from '../../arena-client/src/page-check.js';
 import { createReachProbe } from './reach-probe.js';   // kanban #3798
-import { ownBondOf, ownBondsOf, outputOfEntry, ownOutputsOnChain, lockAt, withdrawSpend, withdrawToSign, withdrawWithOwnerSignature } from './bond-withdraw.js';
+import { ownBondOf, ownBondsOf, outputOfEntry, ownOutputsOnChain, lockAt, withdrawSpend, withdrawToSign, withdrawWithOwnerSignature, servedFileWait } from './bond-withdraw.js';
 import { BOND_TEMPLATE_V2, BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
 import { createReachSelf } from './reach-self.js';   // kanban #3932
 import { stepDecision } from './auto-step-out.js';   // kanban #3932
@@ -201,7 +201,8 @@ import { hostingMarkerOutput, hosterOrder, HOSTING_MISS_RANKS } from '../../aren
 import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '../../arena-protocol/src/client-slash.js';   // kanban #3983
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
-import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
+import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
+  servedFileSlashes, SERVED_FOREIGN_FILE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
@@ -925,6 +926,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   randomnessFor, chainFor, peers = [], headerBytes, bondProof, proposals: givenProposals = null,
   // THE VERSION IN FORCE AT A CENSUS HEIGHT (kanban #4189): (contract, height) -> number | null | { pending: true }; none: read off this seat's census
   inForceAt: givenInForceAt = null,
+  // SERVED_FOREIGN_FILE (kanban #4894): a test's { censusEntryOf(nodeHex), versionNow() } in place of this seat's census and version in force
+  servedFileGiven = null,
   // THE BALLOT'S PROPOSALS: { confirmedTx(txidHex, blockHashHex), lowestBondMinSats } - main.js reads bitcoind
   ballot = null,
   // THE SYNC SERVICE (kanban #3994, spec §24C.1): { oprf: { secretKey, publicKey } } - main.js keeps the key in a file beside the store,
@@ -7775,6 +7778,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // A BOUND PROOF's halt is void once this seat saw a session after it, as haltAbandoned's is (kanban #4649)
     bound: async (bytes, beforeHeight) => (fedRecords ? fedRecords.boundVerdict(bytes, (inv) => { const f = fedOfInvite(inv); return f ? fromHex(String(f)) : null; }, beforeHeight,
       (fid) => { const s = halts && typeof halts.seen === 'function' ? halts.seen(fid) : null; return s && Number.isInteger(s.session) ? s.session : null; }) : { verdict: undefined, why: 'this seat holds no federation records yet' }),
+    // SERVED_FOREIGN_FILE (kanban #4894): this seat's own judge - a holder signs a start only on a proof that slashes now (version 40, bond held)
+    servedFile: async (bytes) => { const j = await servedFileJudge(bytes); return j.verdict === true && !j.slashable ? { verdict: false, why: j.why } : { verdict: j.verdict, why: j.why }; },
     theft: async (bytes, beforeHeight) => (fedRecords ? fedRecords.theftVerdict(bytes, (inv) => { const f = fedOfInvite(inv); return f ? fromHex(String(f)) : null; }, beforeHeight) : { verdict: undefined, why: 'this seat holds no federation records yet' }),
     coreOf: (contract, rid) => coreForRound(contract, rid, hosted), beaconOf: (contract, rid, entry, eid) => verifier.proofBeacon(contract, rid, entry, eid), replayRunOf: (rid, eid, core) => verifier.proofReplay(rid, eid, core), vrf: auditVrf,
     // WHO COULD AUDIT, AS THE DESK TOOK IT: the round's census less its drawn nodes. Its players come out where this seat holds the round: a seat that does not cannot name them, and an AUDIT a player signed was refused at every door that held it
@@ -7912,7 +7917,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE FILER'S SIGNED ASK (kanban #1386, audit 2 #1204 RES-7): every census-sign ask this seat files goes signed by its node key
   const censusAsker = { node: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret) };
   const slashStarter = holdWatch && censusKey.feeCoin ? createSlashStarter({ asker: censusAsker, key: round.pubkey, network: censusKey.network, db: round.db, store: new CensusKeyStore(round.db), thresholdOf: censusKey.scan.thresholdOf, totalOf: censusKey.scan.totalOf, tipHeight: censusKey.tipHeight, entriesAtTip: entriesAtTipForStart,
-    heldProofs: async () => [...round.allSlashProofs(), ...round.allRerunSlashProofs(), ...round.auditSlashProofs(), ...round.doubleSlashProofs(), ...round.tableSlashProofs(), ...round.namedClaimProofs(), ...round.clientSlashProofs(), ...(await abandonedHeld()), ...(await theftHeld()), ...(await boundHeld()), ...(await haltAbandonedHeld())].flatMap((p) => { const bytes = round.relayGet(Buffer.from(p.proofId)); return bytes ? [{ proofId: p.proofId, bytes, seenMs: p.seenMs }] : []; }), bytesOf: (id) => round.relayGet(Buffer.from(id)), judge: judgeProofBytes, holdsFor: holdsForStart, feeCoin: censusKey.feeCoin, feeFind: typeof censusKey.feeCoin.find === 'function' ? censusKey.feeCoin.find : null, send: (hex) => chainSend(hex), urlsOf: () => censusUrls || [],
+    heldProofs: async () => [...round.allSlashProofs(), ...round.allRerunSlashProofs(), ...round.auditSlashProofs(), ...round.doubleSlashProofs(), ...round.tableSlashProofs(), ...round.namedClaimProofs(), ...round.clientSlashProofs(), ...round.servedFileProofs({ slashableOnly: true }), ...(await abandonedHeld()), ...(await theftHeld()), ...(await boundHeld()), ...(await haltAbandonedHeld())].flatMap((p) => { const bytes = round.relayGet(Buffer.from(p.proofId)); return bytes ? [{ proofId: p.proofId, bytes, seenMs: p.seenMs }] : []; }), bytesOf: (id) => round.relayGet(Buffer.from(id)), judge: judgeProofBytes, holdsFor: holdsForStart, feeCoin: censusKey.feeCoin, feeFind: typeof censusKey.feeCoin.find === 'function' ? censusKey.feeCoin.find : null, send: (hex) => chainSend(hex), urlsOf: () => censusUrls || [],
     stepMs: Number(process.env.ARENA_SLASH_FILE_STEP_MS || 600000), log: (l) => console.log(l),
     checkOther: (request) => (slashRelease ? slashRelease.checkOther(request) : { ok: false, why: 'this seat runs no release or fallback' }),
     feeSecret: (proofId) => taggedHash('ARENA/v1/SlashFeeKey', Uint8Array.from([...round.identity.secret, ...proofId])),
@@ -8332,6 +8337,62 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       sign: (d) => schnorr.sign(d, round.identity.secret) });
     try { round.markServedFile(timeMs); } catch { /* the wait is counted from the last one kept */ }
     return { [SERVED_FILE_HEADER]: value };
+  };
+  // SERVED_FOREIGN_FILE, JUDGED HERE (kanban #4894, spec ruling 14786 points 3-4, PENALTY, VERSION; served-file.js): a proof's tuple under the
+  // accused's key; its release resolved from the release files that travel with it (only when they hash to the id and this seat's own publisher
+  // list holds their signatures) or from this seat's own release; the window (bond held, else 30 days); slashed only with version 40 in force -
+  // before, recorded and named. -> { verdict: true | false | undefined, why, proof, entry, bondHeld, slashable }
+  const servedFileEntryOf = (nodeHex) => (servedFileGiven && servedFileGiven.censusEntryOf ? servedFileGiven.censusEntryOf(nodeHex) : (pageCensus && pageCensus.get(nodeHex)) || null);
+  const servedFileVersionNow = async () => {
+    if (servedFileGiven && servedFileGiven.versionNow) return servedFileGiven.versionNow();
+    const net = typeof chainNetworkId === 'function' ? chainNetworkId() : null;
+    if (!net) return null;
+    const tip = await floorTipNow();
+    if (!Number.isSafeInteger(tip)) return null;
+    const v = await inForceAtTip({ networkId: fromHex(net) }, tip - NEW_ROUND_TIP_GRACE_BLOCKS);
+    return Number.isInteger(v) ? v : null;
+  };
+  const sha256Bytes = (b) => Uint8Array.from(createHash('sha256').update(b).digest());
+  const servedFileJudge = async (bytes, { nowMs = Date.now() } = {}) => {
+    let proof; try { proof = decodeServedFileProof(bytes); } catch (e) { return { verdict: false, why: `not a SERVED_FOREIGN_FILE proof: ${e.message}` }; }
+    const node = toHex(proof.nodePubkey);
+    const entry = servedFileEntryOf(node);
+    const bondHeld = !!entry && toHex(entry.txid) === toHex(proof.bondTxid) && Number(entry.vout) === proof.bondVout;
+    const w = servedFileInWindow({ timeMs: proof.timeMs, nowMs, bondHeld });
+    if (!w.ok) return { verdict: false, why: w.why, proof };
+    const verifyRel = await pageTrustVerify();
+    const own = async (idHex) => {
+      const rs = await releaseSumsHere().catch(() => ({ sums: null }));
+      const ab = frontend.held();
+      return rs.sums && ab.ok && toHex(sha256Bytes(rs.sums)) === idHex ? { sums: rs.sums, pageHashes: ab.list } : null;
+    };
+    const ownRel = await own(toHex(proof.releaseId));
+    const release = releaseOfTuple({ releaseId: proof.releaseId, attached: { sums: proof.sums, sigs: Buffer.from(proof.sigs).toString('utf8'), pageHashes: proof.pageHashes },
+      isSigned: ({ sums, sigs }) => { const v = verifyRel({ sums: Buffer.from(sums), sigs }); return !!(v && v.ok); }, known: () => ownRel, sha256: sha256Bytes });
+    const o = servedFileOffence({ proof, release, verify: verifyBip340, sha256: sha256Bytes });
+    if (o.offence !== true) return { verdict: o.offence === undefined ? undefined : false, why: o.why, proof };
+    const v = servedFileSlashes(await servedFileVersionNow());
+    return { verdict: true, why: `${SERVED_FOREIGN_FILE}: ${o.why}; ${v.why}`, proof, entry, bondHeld, slashable: v.slash && bondHeld };
+  };
+  /** POST /served-file-proof: { tuple, sums, sigs, pageHashes, payTo } - a kept tuple, judged here and kept as this seat's proof. { status, body } */
+  const takeServedFileProof = async (b) => {
+    const t = b && b.tuple;
+    const h64 = (x) => /^[0-9a-f]{64}$/.test(String(x || ''));
+    if (!t || !h64(t.node) || !h64(t.bodyHash) || !h64(t.releaseId) || !/^[0-9a-f]{128}$/.test(String(t.sig || '')) || typeof t.origin !== 'string' || typeof t.path !== 'string' || !Number.isSafeInteger(t.timeMs))
+      return { status: 400, body: { ok: false, why: 'JSON { tuple: { node, origin, path, bodyHash, releaseId, timeMs, sig }, sums?, sigs?, pageHashes?, payTo? } - the tuple as the guard kept it' } };
+    if (b.payTo != null && b.payTo !== '' && !/^[0-9a-f]{4,160}$/.test(String(b.payTo))) return { status: 400, body: { ok: false, why: 'payTo is an output script, hex' } };
+    const entry = servedFileEntryOf(String(t.node));
+    let bytes;
+    try { bytes = servedFileProofOf({ tuple: t, bondTxid: entry ? Uint8Array.from(entry.txid) : new Uint8Array(32), bondVout: entry ? Number(entry.vout) : 0, payTo: b.payTo || null,
+      sums: typeof b.sums === 'string' ? b.sums : null, sigs: typeof b.sigs === 'string' ? b.sigs : null, pageHashes: typeof b.pageHashes === 'string' ? b.pageHashes : null }); }
+    catch (e) { return { status: 400, body: { ok: false, why: e.message } }; }
+    const j = await servedFileJudge(bytes);
+    if (j.verdict !== true) return { status: j.verdict === undefined ? 503 : 409, body: { ok: false, why: j.why } };
+    const id = fraudProofHash(bytes);
+    round.relayPut(id, bytes);
+    const fresh = round.fileServedFileProof(Uint8Array.from(j.proof.nodePubkey), id, bytes, j.proof.timeMs, j.slashable);
+    if (fresh) console.log(`#4894 [slash] ${SERVED_FOREIGN_FILE} ${String(t.node).slice(0, 16)} ${t.path}: proof ${toHex(id).slice(0, 16)} ${j.slashable ? 'filed for the slash' : 'recorded (not slashed)'}`);
+    return { status: fresh ? 201 : 200, body: { ok: true, offence: SERVED_FOREIGN_FILE, proof: toHex(id), slashed: !!j.slashable, recorded: true, why: j.why } };
   };
   // THE ASSETS OF THE GAMES THIS NODE HOSTS (kanban #3975, hosted-client.js): GET /asset/<sha256>
   const hostedAssets = assetIndex(() => hosted.values());
@@ -14410,6 +14471,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               const lock = first === null ? null : lockAt({ maturity: first }, tip);
               return answer(409, { ok: false, why: `the bond is locked until block ${first ?? '?'}: ${lock ? lock.blocksLeft : '?'} blocks from now, about ${lock ? new Date(lock.estimatedMs).toISOString() : '?'}`, lock });
             }
+            // kanban #4894 (ruling 14786 point 4): 30 days after the last signed page file
+            { const sw = servedFileWait(round.servedFileLast()); if (!sw.ok) return answer(409, { ok: false, why: sw.why, servedFileWaitUntil: new Date(sw.untilMs).toISOString() }); }
             const script = addressScript((body.args || {}).address, HRP_OF[own.network] || 'tb');
             if (!script) return answer(400, { ok: false, why: `that is not a ${own.network} address` });
             let spend;
@@ -14456,6 +14519,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           }
           const lock = lockAt(found.bond, tip);
           if (!lock || !lock.withdrawable) return answer(409, { ok: false, why: `the bond is locked until block ${found.bond.maturity}: ${lock ? lock.blocksLeft : '?'} blocks from now, about ${lock ? new Date(lock.estimatedMs).toISOString() : '?'}`, lock });
+          // kanban #4894 (ruling 14786 point 4): 30 days after the last signed page file
+          { const sw = servedFileWait(round.servedFileLast()); if (!sw.ok) return answer(409, { ok: false, why: sw.why, servedFileWaitUntil: new Date(sw.untilMs).toISOString() }); }
           const script = addressScript((body.args || {}).address, HRP_OF[found.network] || 'tb');
           if (!script) return answer(400, { ok: false, why: `that is not a ${found.network} address` });
           // A TEMPLATE-3 BOND IS TAKEN BACK WITH THE OWNER KEY (kanban #1093 part 1, ruling #1103: "Path A: owner key alone"): prepared here, signed
@@ -18832,6 +18897,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // those sums, the path listed under another hash, and the subject's own x-arena-served signature over (that path, the wrong body); then it
       // is this seat's own proof - signed as a PAGE_CHECK (result mismatch, the header beside it), kept, served and handed to every census seat.
       // The page's word alone is nothing: an answer without a valid header is refused.
+      // SERVED_FOREIGN_FILE (kanban #4894): a kept page-file tuple in (POST, judged here), every one this seat holds out (GET) with the keys it convicted
+      if (url.pathname === '/served-file-proof' && req.method === 'POST') {
+        let b; try { b = JSON.parse(Buffer.from(await read(req, 4 * 1048576)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'JSON { tuple, sums, sigs, pageHashes, payTo }'); }
+        const r = await takeServedFileProof(b || {});
+        return json(res, r.status, r.body);
+      }
+      if (url.pathname === '/served-file-proofs' && req.method === 'GET') {
+        const rows = round.servedFileProofs({ limit: 500 });
+        return json(res, 200, { offence: SERVED_FOREIGN_FILE, proofs: rows.map((p) => ({ node: toHex(p.nodePubkey), proof: toHex(p.proofId), signedMs: p.signedMs, slashed: p.slashable, seenMs: p.seenMs })),
+          barred: [...new Set(rows.filter((p) => p.slashable).map((p) => toHex(p.nodePubkey)))] });
+      }
       if (url.pathname === '/served-proof' && req.method === 'POST') {
         let b; try { b = JSON.parse(Buffer.from(await read(req, 2 * 1048576)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'JSON { header, path, bodyHash, sums, sigs, pageHashes }'); }
         const r = await servedProofTake(b || {});

@@ -34,6 +34,13 @@ import { answersUpTo } from './peer-read.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
 import { createLiquidationEscrow } from './liquidation-escrow-run.js';
 import { roundlessTableInputs } from '../../arena-protocol/src/liquidation-escrow.js';
+import { servedFileDistribution } from '../../arena-protocol/src/served-file.js';
+import { P2TR_DUST_SATS as SUBMITTER_DUST } from '../../arena-protocol/src/arbitration-tx.js';
+/** SERVED_FOREIGN_FILE's submitter (kanban #4894, ruling 14786): half the hold to the script its proof names; none (or under dust) - nothing. */
+export const servedFileSubmitter = (payTo, holdSats) => {
+  const half = servedFileDistribution({ bondSats: BigInt(holdSats) }).toSubmitter;
+  return payTo instanceof Uint8Array && payTo.length >= 2 && payTo.length <= 80 && half >= SUBMITTER_DUST ? { script: payTo, sats: half } : null;
+};
 import { keyedPay, payoutOf, PAYOUT } from './keyed-payout.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -134,7 +141,8 @@ export function createSlashRelease({ asker = null, key, secret, networkId, clock
       if (bytes && same(fraudProofHash(bytes), info.proofId)) {
         const read = judge.read(bytes);
         // A ROUND'S PROOF, OR ONE WITH NO ROUND: a theft's or an abandonment's (kanban #1093 part 2, ruling #1111)
-        if (read.ok && (read.roundId || read.kind === 'theft' || read.kind === 'abandoned')) Object.assign(info, { bytes, read });
+        // and a SERVED_FOREIGN_FILE's (kanban #4894): half to its submitter, the rest in the census-key escrow for the reserves
+        if (read.ok && (read.roundId || read.kind === 'theft' || read.kind === 'abandoned' || read.kind === 'served-file')) Object.assign(info, { bytes, read });
       }
     }
     starts.set(start, info);
@@ -473,7 +481,8 @@ export function createSlashRelease({ asker = null, key, secret, networkId, clock
     const escrow = slashEscrowOutput({ censusKey: e.advert.censusKey, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
     const outpoint = { txid: fromHex(e.hold.txid), vout: 0, value: BigInt(e.bondSats) };
     const built = slashHoldSpend({ path: 'fallback', hold, outpoint, panels: null, proofId: info.proofId, slashHeight: info.slashHeight, rate: info.rate, clocks,
-      table: roundlessTableInputs({ networkId, bond: { txid: e.txid, vout: e.vout }, filer: info.filer, escrowScript: escrow.script, marginMsat: carrierMarginMsat }) });
+      table: roundlessTableInputs({ networkId, bond: { txid: e.txid, vout: e.vout }, filer: info.filer, escrowScript: escrow.script, marginMsat: carrierMarginMsat,
+        ...(info.read.kind === 'served-file' ? { submitterFor: (holdSats) => servedFileSubmitter(info.read.payTo, holdSats) } : {}) }) });
     return built.ok ? { ...built, carriers: [], outpoint } : built;
   }
 

@@ -90,6 +90,19 @@ export async function ownOutputsOnChain({ outputs, nodeKey, network, txOut }) {
   return kept;
 }
 
+/**
+ * THE WAIT AFTER THE LAST SIGNED PAGE FILE (kanban #4894, spec ruling 14786 point 4): "a bond withdrawal waits out 30 days after its last
+ * signed page response" - so a SERVED_FOREIGN_FILE tuple can still reach the bond it names. The bond's own unlock (lockAt) stands beside it:
+ * both must have passed. `lastServedMs` this node's last signed /site/ or /app/ answer (null: none). -> { ok, untilMs, why }
+ */
+export const SERVED_FILE_WAIT_MS = 30 * 24 * 3600 * 1000;
+export function servedFileWait(lastServedMs, nowMs = Date.now()) {
+  if (!Number.isSafeInteger(lastServedMs)) return { ok: true, untilMs: null, why: 'this node signed no page file' };
+  const untilMs = lastServedMs + SERVED_FILE_WAIT_MS;
+  return nowMs >= untilMs ? { ok: true, untilMs, why: '30 days have passed since its last signed page file' }
+    : { ok: false, untilMs, why: `this node signed a page file at ${new Date(lastServedMs).toISOString()}: its bond can be withdrawn 30 days after its last one, from ${new Date(untilMs).toISOString()} (a SERVED_FOREIGN_FILE tuple may reach it until then)` };
+}
+
 /** The lock, said plainly, at a tip: { maturity, blocksLeft, estimatedMs, withdrawable }. */
 export function lockAt(bond, tip, nowMs = Date.now()) {
   if (!bond || !Number.isInteger(bond.maturity)) return null;

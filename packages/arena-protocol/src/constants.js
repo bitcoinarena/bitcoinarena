@@ -744,6 +744,8 @@ export const TYPE_HEARTBEAT_HEARD = 0x3a;
 export const TYPE_HOSTING_ATTEST = 0x58;
 /** A false-client slash proof (§25B.7, protocol 41, kanban #3983): a node's signed serving header over a body its manifest does not name - its own type byte. */
 export const TYPE_CLIENT_SLASH_PROOF = 0x59;
+/** SERVED_FOREIGN_FILE (§5A.3, kanban #4894, spec ruling 14786): a node's signed page-file tuple its claimed release does not list - served-file.js. */
+export const TYPE_SERVED_FILE_PROOF = 0x5a;
 // MAKING THE CENSUS KEY (5A.3B, census-dkg.js): never read as the claim key's messages, or the other way round.
 export const TYPE_CENSUS_DEAL = 0x3b;
 export const TYPE_CENSUS_COMPLAINT = 0x3d;

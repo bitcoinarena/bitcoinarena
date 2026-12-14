@@ -1256,17 +1256,20 @@ export function escrowTableSpend({ escrow, tableId, loadHeight = 0, marginMsat =
  * Players owed and no carrier to take it (kanban #1034 answer 6): all of it goes to the escrow, with no player_carrier output and no reserves. This is
  * not a refusal: the entries stay pending, and the money leaves by an escrow spend when a carrier publishes a signed peg-in.
  */
-export function buildSlashPayoutTable({ networkId, roundId, proofId, bond, entries = [], filer = null, carriers = [], federations = [], retired = [], feeSats, escrowScript = null, marginMsat = 0n }) {
+// `submitter` (kanban #4894, SERVED_FOREIGN_FILE): { script, sats } - the half of the bond its submitter is paid, written after the filer under the same pays byte
+export function buildSlashPayoutTable({ networkId, roundId, proofId, bond, entries = [], filer = null, submitter = null, carriers = [], federations = [], retired = [], feeSats, escrowScript = null, marginMsat = 0n }) {
   const no = (why) => ({ ok: false, why });
   if (typeof feeSats !== 'bigint' || feeSats < 0n) return no('the fee is BigInt satoshi');
   if (typeof marginMsat !== 'bigint' || marginMsat < 0n) return no('the carrier margin is BigInt msat');
   const outputs = [];
   if (filer && filer.sats > 0n) outputs.push({ value: filer.sats, script: filer.script, pays: 'filer' });
+  if (submitter && submitter.sats > 0n) outputs.push({ value: submitter.sats, script: submitter.script, pays: 'filer' });
+  const paidFirst = (filer ? filer.sats : 0n) + (submitter && submitter.sats > 0n ? submitter.sats : 0n);
   const owedMsat = entries.reduce((a, e) => a + e.lossMsat, 0n);
   const owedSats = (owedMsat + 999n) / 1000n;
   const head = { networkId, roundId, proofId, bondTxid: bond.txid, bondVout: bond.vout, entries: [...entries].sort(ascendingBy('entryId')) };
   if (owedSats > 0n && !carriers.some((c) => c.bondSats >= P2TR_DUST_SATS)) {
-    const held = bond.value - feeSats - (filer ? filer.sats : 0n);
+    const held = bond.value - feeSats - paidFirst;
     if (held < owedSats) return no(`a bond of ${bond.value} sat cannot carry ${owedSats} sat and a ${feeSats} sat fee: the losses are this bond's share of them`);
     if (!(escrowScript instanceof Uint8Array)) return no(`${held} sat wait for a carrier and no escrow script was given`);
     if (held < P2TR_DUST_SATS) return no(`${held} sat is left for an escrow, below dust`);
@@ -1286,7 +1289,7 @@ export function buildSlashPayoutTable({ networkId, roundId, proofId, bond, entri
       carried.push({ value: sats < P2TR_DUST_SATS ? P2TR_DUST_SATS : sats, script: c.script, pays: 'player_carrier', exact: part });
       owed -= part;
     }
-    const room = () => bond.value - feeSats - (filer ? filer.sats : 0n) - carried.reduce((a, o) => a + o.value, 0n) - owed;
+    const room = () => bond.value - feeSats - paidFirst - carried.reduce((a, o) => a + o.value, 0n) - owed;
     if (room() < 0n && carried.length > 1 && carried[carried.length - 1].exact + margin < P2TR_DUST_SATS) {
       const last = carried.pop();
       carried[carried.length - 1].value += last.exact;
