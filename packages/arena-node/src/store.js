@@ -1248,6 +1248,23 @@ export function openStore(path = ':memory:') {
       seen_ms     INTEGER NOT NULL
     );
 
+    -- THE LAST PAGE FILE THIS NODE SIGNED (kanban #4894, ruling 14786 point 4): a bond withdrawal waits out 30 days after it; one row, written at most once a minute
+    CREATE TABLE IF NOT EXISTS served_file_last (
+      k     INTEGER PRIMARY KEY CHECK (k = 1),
+      at_ms INTEGER NOT NULL
+    );
+    -- SERVED_FOREIGN_FILE (§5A.3, kanban #4894, ruling 14786): a node's signed page-file tuple its claimed release does not list; kept once by its id,
+    -- with the submitter's payout script (half the bond) and whether it was slashed (version 40+) or recorded only
+    CREATE TABLE IF NOT EXISTS served_file_proofs (
+      proof_id    BLOB PRIMARY KEY,
+      node_pubkey BLOB NOT NULL,
+      bytes       BLOB NOT NULL,
+      signed_ms   INTEGER NOT NULL,
+      slashable   INTEGER NOT NULL,
+      seen_ms     INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS served_file_proofs_node ON served_file_proofs (node_pubkey);
+
     -- A NAMED CLAIM'S OFFENCE, FILED (§5A.3 rows (a), (b), protocol 27, kanban #1044 B1): one proof per named signer, row 1 (a), 2 (b) or 3 (a) at level 2.
     CREATE TABLE IF NOT EXISTS named_claim_proofs (
       proof_id    BLOB PRIMARY KEY,

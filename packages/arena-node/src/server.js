@@ -201,6 +201,7 @@ import { hostingMarkerOutput, hosterOrder, HOSTING_MISS_RANKS } from '../../aren
 import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '../../arena-protocol/src/client-slash.js';   // kanban #3983
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
+import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
@@ -660,7 +661,8 @@ const CORS = {
     'x-state, x-ticks, x-transcript-hash, x-checkpoints, x-receipts, x-claim-key-epoch, x-claim-key-epoch-open, '   // kanban #4450
     + 'x-marks, x-dropped, x-through-tick, x-equivocations, x-ticks-at, x-no-quorum, '
     + 'x-foreign-receipts, x-nostr-published, x-question, x-outcomes, x-resolve-at-ms, x-entry-close-in-ms, retry-after, '
-    + 'x-arena-served',   // kanban #4396 Q5: the login page keeps a node's signed serving header of a wrong /app/ answer as the proof it posts
+    + 'x-arena-served, '   // kanban #4396 Q5: the login page keeps a node's signed serving header of a wrong /app/ answer as the proof it posts
+    + 'x-arena-served-file',   // kanban #4894: every page file signed over (origin, path, sha256, release id, time ms); the login page refuses one without it
 };
 
 // kanban #4506 (3): the preflight of the entry door (POST /entry) alone allows the entry proof header
@@ -8304,6 +8306,33 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { sigs = readFileSync(joinPath(appDirPath, 'SHA256SUMS.sigs'), 'utf8'); } catch { sigs = null; }
     return { sums, sigs, publisher: null, from: 'app_dir' };
   };
+  // EVERY PAGE FILE SIGNED (kanban #4894, ruling 14786 point 1, served-file.js): the release id it claims - SHA-256 of the SHA256SUMS this
+  // node serves at /release/sums (32 zero bytes without one: no signed release), read again at most once a minute - and the origin the
+  // browser asked at: the Host it was asked by, https unless a proxy says otherwise or the host is this machine (a local seat, http)
+  let releaseIdKept = { atMs: 0, id: NO_RELEASE };
+  const releaseIdHere = async () => {
+    if (Date.now() - releaseIdKept.atMs < 60000) return releaseIdKept.id;
+    const rs = await releaseSumsHere().catch(() => ({ sums: null }));
+    releaseIdKept = { atMs: Date.now(), id: rs.sums ? Uint8Array.from(createHash('sha256').update(rs.sums).digest()) : NO_RELEASE };
+    return releaseIdKept.id;
+  };
+  const servedOriginOf = (req) => {
+    const host = String(req.headers.host || '').trim();
+    const fwd = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i.test(host);
+    const proto = fwd === 'http' || fwd === 'https' ? fwd : (req.socket && req.socket.encrypted) || !local ? 'https' : 'http';
+    try { return servedOrigin(`${proto}://${host}`); } catch { return null; }
+  };
+  /** The x-arena-served-file header of one page file, or {} when the origin cannot be named (no Host). */
+  const servedFileHeaders = async (req, path, sha256Hex) => {
+    const origin = servedOriginOf(req);
+    if (!origin) return {};
+    const timeMs = Date.now();
+    const value = servedFileHeader({ origin, path, bodyHash: fromHex(sha256Hex), releaseId: await releaseIdHere(), timeMs, nodeKey: round.pubkey,
+      sign: (d) => schnorr.sign(d, round.identity.secret) });
+    try { round.markServedFile(timeMs); } catch { /* the wait is counted from the last one kept */ }
+    return { [SERVED_FILE_HEADER]: value };
+  };
   // THE ASSETS OF THE GAMES THIS NODE HOSTS (kanban #3975, hosted-client.js): GET /asset/<sha256>
   const hostedAssets = assetIndex(() => hosted.values());
   // THE HOSTING TEST'S DOORS (kanban #3976, hosting-doors.js): GET /hosting/ready (signed: this node serves the round's client now) and GET
@@ -12651,7 +12680,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // kanban #3997 (spec §24C.2 "the subject's own signed serving header (§25B.7, also on /app/)"): what this node serves, signed
         const servedApp = servedHeader({ kind: SERVED_KIND.APP, subject: appServedSubject(ab.bundle, path), bodyHash: fromHex(f.sha256),
           time: Math.floor(Date.now() / 1000), nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
-        res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': f.csp, [SERVED_HEADER]: servedApp,
+        const servedFileApp = await servedFileHeaders(req, `/app/${ab.bundle}/${path}`, f.sha256);   // kanban #4894
+        res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': f.csp, [SERVED_HEADER]: servedApp, ...servedFileApp,
           'cache-control': 'public, max-age=31536000, immutable, no-transform', 'x-content-type-options': 'nosniff', etag: `"${f.sha256}"`,
           ...(isHtml(path) ? { 'content-disposition': `attachment; filename="${path.split('/').pop()}"` } : {}), ...CORS });
         if (req.method === 'HEAD') return res.end();
@@ -12678,7 +12708,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const enc = siteEncodingOf(req.headers['accept-encoding'], f.type, f.size);
         const packed = enc ? siteCompressed(f.abs, f.sha256, enc) : null;
         res.writeHead(200, { 'content-type': f.type, 'content-length': packed ? packed.length : f.size, ...(packed ? { 'content-encoding': enc } : {}), vary: 'accept-encoding',
-          'content-security-policy': csp, [SERVED_HEADER]: servedSite,
+          'content-security-policy': csp, [SERVED_HEADER]: servedSite, ...(await servedFileHeaders(req, `/site/${path}`, f.sha256)),   // kanban #4894
           'cache-control': path === 'verify-sw.js' || path === 'verify-sw.html' ? 'no-cache' : 'public, max-age=300, no-transform', 'x-content-type-options': 'nosniff',
           etag: `"${f.sha256}${packed ? `-${enc}` : ''}"`, ...CORS });
         if (req.method === 'HEAD') return res.end();

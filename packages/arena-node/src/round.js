@@ -3611,6 +3611,36 @@ export class Round {
       .map((r) => ({ roundId: new Uint8Array(r.round_id), nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), seenMs: Number(r.seen_ms) }));
   }
 
+  /** SERVED_FOREIGN_FILE (kanban #4894): a proof kept once by its id; `slashable` whether version 40 was in force (else recorded only). */
+  fileServedFileProof(nodePubkey, proofId, bytes, signedMs, slashable) {
+    return this.db.prepare('INSERT OR IGNORE INTO served_file_proofs (proof_id, node_pubkey, bytes, signed_ms, slashable, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(proofId, nodePubkey, bytes, signedMs, slashable ? 1 : 0, this.now()).changes;
+  }
+
+  /** Every SERVED_FOREIGN_FILE proof this node holds (newest first); `slashableOnly` the ones the slash starter files. */
+  servedFileProofs({ limit = 500, slashableOnly = false } = {}) {
+    return this.db.prepare(`SELECT node_pubkey, proof_id, bytes, signed_ms, slashable, seen_ms FROM served_file_proofs ${slashableOnly ? 'WHERE slashable = 1 ' : ''}ORDER BY seen_ms DESC LIMIT ?`).all(limit)
+      .map((r) => ({ nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), signedMs: Number(r.signed_ms), slashable: r.slashable === 1, seenMs: Number(r.seen_ms) }));
+  }
+
+  /** The node keys a SERVED_FOREIGN_FILE proof convicted (kanban #4894: barred from the census for good), hex. */
+  servedFileConvicted() {
+    return new Set(this.db.prepare('SELECT DISTINCT node_pubkey FROM served_file_proofs').all().map((r) => Buffer.from(r.node_pubkey).toString('hex')));
+  }
+
+  /** When this node last signed a page file (ms), or null. */
+  servedFileLast() {
+    const r = this.db.prepare('SELECT at_ms FROM served_file_last WHERE k = 1').get();
+    return r ? Number(r.at_ms) : null;
+  }
+
+  /** It signed one now: kept at most once a minute. */
+  markServedFile(atMs) {
+    if (this._servedFileMark && atMs - this._servedFileMark < 60000) return;
+    this._servedFileMark = atMs;
+    this.db.prepare('INSERT INTO served_file_last (k, at_ms) VALUES (1, ?) ON CONFLICT(k) DO UPDATE SET at_ms = excluded.at_ms WHERE excluded.at_ms > at_ms').run(atMs);
+  }
+
   /** A proof of a named claim's offence (§5A.3 rows (a), (b), kanban #1044 B1): kept once by its id. */
   fileNamedClaimProof(roundIdBytes, nodePubkey, row, proofId, bytes) {
     return this.db.prepare('INSERT OR IGNORE INTO named_claim_proofs (proof_id, round_id, node_pubkey, row, bytes, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')
