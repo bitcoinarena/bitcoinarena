@@ -160,3 +160,25 @@ export function resultModel({ res, parTime, timePerS = 20, entry, entryWhy, befo
 
 /** The leaderboard rows: [[rank, name, score, time]] */
 export const boardRows = (board, me = null) => (board || []).map((r) => ({ rank: String(r.rank), name: String(r.name || ""), score: fmtSats(r.score), time: fmtTime(r.timeS), replay: r.replay || null, me: isMine(r, me) }));
+
+/**
+ * THE CHART'S PRICE, ONE LINE FOR THE INTRO AND THE RUN (kanban #3793, feedback #518: the intro said "BTC $59,014 ▼ 4.7% in 24 h" and the run
+ * a few seconds later "BTC $59,741 24 h -2.4%"). The intro read the practice chart built into the page (an older day), the run the round's
+ * own day - both said "24 h", as if it were today's live price. Both now read the chart they show the same way: its last close, its move
+ * from the first candle's open to the last close, and the UTC day it is from, so two different charts are told apart by their day.
+ * `candles`: [[t, o, h, l, c], ...] (t in s) or the level's meta [{ t, o, c }, ...]. Null when there is no chart.
+ */
+export function chartPrice(candles) {
+  const cs = Array.isArray(candles) ? candles : [];
+  if (!cs.length) return null;
+  const pick = (x) => (Array.isArray(x) ? { t: x[0], o: x[1], c: x[4] } : { t: x.t, o: x.o, c: x.c });
+  const first = pick(cs[0]), last = pick(cs[cs.length - 1]);
+  const open = Number(first.o), close = Number(last.c);
+  if (!(open > 0) || !(close > 0)) return null;
+  const change = (close - open) / open * 100;
+  const d = new Date(Number(first.t) * 1000);
+  const day = Number.isFinite(d.getTime()) ? d.getUTCDate() + " " + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()] : "";
+  const usd = "$" + Math.round(close).toLocaleString("en-US");
+  const move = (change >= 0 ? "▲ " : "▼ ") + Math.abs(change).toFixed(1) + "%";
+  return { close, change, day, usd, move, up: change >= 0, text: "BTC " + usd + "  " + (day ? day + " " : "") + move };
+}
