@@ -5516,8 +5516,20 @@ export class Round {
     const refunds = this.db.prepare('SELECT fields FROM stake_locks WHERE round_id = ?');
     // THE NEWEST `limit` of the window (kanban #4200), still answered oldest first: past 500 a day the oldest were kept and every later
     // settlement - the rounds a player most likely still has to collect - fell out of the answer
-    return this.db.prepare('SELECT round_id, state, made_ms FROM lock_settlements WHERE made_ms >= ? ORDER BY made_ms DESC, round_id DESC LIMIT ?')
-      .all(Number(sinceMs), limit).reverse()
+    const settled = this.db.prepare('SELECT round_id, state, made_ms FROM lock_settlements WHERE made_ms >= ? ORDER BY made_ms DESC, round_id DESC LIMIT ?')
+      .all(Number(sinceMs), limit);
+    // AND THE ROUNDS CLOSED IN THE WINDOW WHOSE LOCKS NO SETTLEMENT OF THIS NODE MOVED (kanban #3791, feedback #554/#555/#570): a head-to-head
+    // round nobody was played against is FINAL VOID and settles nothing (#2872: its stake comes back at once by forfeit), as does a VOID market
+    // or an order that never filled - so it has no lock_settlements row, and this list never named it. Spec §24's scan is "for contracts not
+    // yet redeemed", and these locks are such contracts: a page that does not keep the round's record finds them only here. Listed at its close
+    // time (state 'NONE', no payouts) with the refund keys of the locks this node verified; a round that settles later is listed again by its
+    // settlement's time. Together the newest `limit` rounds, oldest first.
+    const unsettled = this.db.prepare(`SELECT r.round_id, 'NONE' AS state, r.closed_ms AS made_ms FROM rounds r
+      WHERE r.state = ? AND r.closed_ms >= ?
+        AND EXISTS (SELECT 1 FROM stake_locks s WHERE s.round_id = r.round_id)
+        AND NOT EXISTS (SELECT 1 FROM lock_settlements l WHERE l.round_id = r.round_id)
+      ORDER BY r.closed_ms DESC, r.round_id DESC LIMIT ?`).all(CLOSED, Number(sinceMs), limit);
+    return [...settled, ...unsettled].sort((a, b) => Number(b.made_ms) - Number(a.made_ms)).slice(0, limit).reverse()
       .map((x) => ({ roundId: new Uint8Array(x.round_id), state: x.state, madeMs: Number(x.made_ms),
         // THE REFUND KEYS OF THE LOCKS THIS SIGNER NODE VERIFIED - each a player key's, public in its entry.
         refunds: refunds.all(x.round_id).map((l) => String(JSON.parse(l.fields).refundPk).toLowerCase()) }));
