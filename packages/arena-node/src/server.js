@@ -104,6 +104,7 @@ import { maxPlayersPerRound } from '../../arena-protocol/src/replay-budget.js';
 import { bondWeightedMedian, bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
 import { versionInForce, writtenVersionRefusal, SERIES_RUN_OUT_BLOCKS } from '../../arena-protocol/src/version-in-force.js';
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4502   // kanban #4189
+import { clientGate, gameMostOf } from './client-reads.js';   // kanban #5110
 import { publicationFee, publisherPayoutMsat } from '../../arena-protocol/src/publisher-payout.js';
 import { seriesRoundIdOf, stakePointIsTheHandouts, entryId as idOfEntry } from '../../arena-protocol/src/contracts.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
@@ -9000,7 +9001,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
     // kanban #4502 (ruling 13892): a game version that speaks no higher version is taken at its own highest
     let gameMost = null;
-    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? protocolMostOf(f.plugin.manifest) : null; }
+    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110: the pinned client's own range first
     let before = null;
     if (series) {
       before = inForceAt(contract, H - SERIES_RUN_OUT_BLOCKS);
@@ -9050,12 +9051,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (w && w.pending) return { status: 503, why: 'the version in force at this seat\'s chain tip is not known here yet - ask again shortly' };
     if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
     let gameMost = null;
-    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? protocolMostOf(f.plugin.manifest) : null; }
+    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110: the pinned client's own range first
     if (!writtenVersionRefusal({ written: contract.protocolVersion, inForce: w, gameMost })) return null;
     return { status: 409, why: `round written at version ${Number(contract.protocolVersion)}, the version in force at this seat's chain tip (height ${ref}) is ${w}: `
       + `a new round is refused below it whatever census height it names (census height ${Number(contract.censusHeight)})` };
   };
-  const offerRefusal = (contract, { held = false } = {}) => seriesRefusal(contract) || droppedRefusal(contract) || donationInForceRefusal(contract) || reserveRefusal(contract)
+  // A ROUND ITS GAME'S PINNED CLIENT CANNOT READ (kanban #5110, 2026-12-14: Orange Pill Run v2/v3 rounds at 41, their client reads up to 40):
+  // not created, taken, listed, entered or seated here - refused by name, the client's range read off the client's own scripts (client-reads.js),
+  // and said once per round in a "[client-reads] REFUSED" line; the last ones are in GET /duty's clientRefusals, which the health watcher reads
+  const clientGateOf = clientGate({ hosted, idOf: (c) => toHex(roundIdOf(c)) });
+  const clientRefusal = clientGateOf.refusal;
+  // (a held entry's locks are not refused by it: a stake already dealt settles or comes back, #1848)
+  const offerRefusal = (contract, { held = false } = {}) => (held ? null : clientRefusal(contract)) || seriesRefusal(contract) || droppedRefusal(contract) || donationInForceRefusal(contract) || reserveRefusal(contract)
     || namedClaimRefusalOf(contract)
     // A FEDERATION THIS SEAT HOLDS A RESERVE ALARM FOR (kanban #1108): no stake goes into it here, whatever the client picked
     || alarmRefusal(reserveAlarms, contract)
@@ -10280,6 +10287,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const r0 = seriesRound(t, 0); const f = writtenVersionFloor(r0, { series: true });
       if (f) return { ok: false, code: f.status, why: `series ${id.slice(0, 16)}: ${f.why}` };
     }
+    // AND ONLY A SERIES ITS GAME'S PINNED CLIENT READS (kanban #5110): a grid announced or posted at a version the client cannot read is not taken
+    if (persist || published) { const why = clientRefusal(seriesRound(t, 0)); if (why) return { ok: false, code: 409, why: `series ${id.slice(0, 16)}: ${why}` }; }
     if (refuseSeries(t)) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} is not written here: its game is not hosted, or its donation set or federation is refused` };
     if (persist && !published && !funded({ kind: 'series', contract: { stakeMsat: t.stakeMsat, seriesIdBytes: sid }, node: fundingView }))
       return { ok: false, code: 402, why: `this node stores nothing for a series nobody has funded (series ${id.slice(0, 16)})` };
@@ -13166,7 +13175,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // did, this node's own postings, whether its wallet can pay, its last error - from what its poster last looked at (cheap, no chain read)
       if (req.method === 'GET' && url.pathname === '/duty') {
         if (!duty) return claimJson(404, { ok: false, why: 'this node runs no round poster' });
-        return claimJson(200, duty.status());
+        // kanban #5110: and the rounds this seat refused because their game's pinned client cannot read them (the health watcher alerts on any)
+        return claimJson(200, { ...duty.status(), clientRefusals: clientGateOf.refusals() });
       }
       if (req.method === 'GET' && url.pathname === '/liquidity-claim') {
         // an installed node that became a provider from its owner page (kanban #567) serves its home's claim before its next restart
