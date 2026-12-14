@@ -26,7 +26,7 @@
 //       none - and answers its own signature. With the threshold, the certificate goes to every seat.
 //   Only certified batches are in the book (book-ledger.js): a fill moves nothing in the federation, it closes the order's
 //   locks to the return door; a cancel of an unfilled order opens it; at resolution every filled lock is claimed whole.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { signOnce } from './sign-memo.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { decodeRoundContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';

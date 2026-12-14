@@ -14,7 +14,7 @@
 // THE ID IS THE PLAN, NOT ITS ORDER KEY. `planKey` names a plan by its payment hashes only; the id here covers every
 // field a seat checked - the entry, the attempt, the address, the invoice, the amounts, the gateway, the expiration -
 // so a signature over one plan is never a vote for another with the same invoices and different money.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
 

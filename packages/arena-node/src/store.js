@@ -16,7 +16,7 @@
 // Verification arrives with the checkpoints and is measured on its own.
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync } from 'node:fs';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 
 export const OPEN = 0, CLOSED = 1;
 // WHAT ONE ROW OF `relayed` COSTS BEYOND ITS BYTES (kanban #2055, #2073, refute 3 of #1532): its hash, entry_id, round_id, seen_ms,

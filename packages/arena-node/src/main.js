@@ -67,7 +67,7 @@ import { departuresInBlock } from '../../arena-protocol/src/absence.js';
 import { chainHashReader } from './ballot-tally.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
 import { censusOfView, censusReplacer, censusReviver, censusEvidenceOf, warmCensusView } from './roster.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { createCensusKeyScan } from './census-key-chain.js';
 import { CensusKeyStore } from './census-key-store.js';
 import { createCensusKeyPoster, createFeeCoin } from './census-key-anchor.js';

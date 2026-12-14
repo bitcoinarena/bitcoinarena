@@ -23,7 +23,8 @@
 // A RECIPIENT THAT DOES NOT ANSWER (RULED 2026-09-30, hole 1 (a)) is planned HELD - a row with no invoice - and its
 // share is settled into a pre-expired contract under the committee claim key; the proposer's sweep retries that same
 // recipient, and once it answers, the held contract is spent (the re-send's refund) into the send to its invoice.
-import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { lightningAddressEndpoint, payRequestStands, callbackFor, invoiceAnswersPayRequest } from '../../arena-protocol/src/lnurl-pay.js';
 import { sendableInvoiceMsat, lowestLiveGateway, sendPlanStands, proposedExpiration, provesDonationInvoice, verifyUrlRefusal, donationProofStands, payoutGateway, gatewayUrlKey } from '../../arena-protocol/src/winnings-send.js';
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';

@@ -14,7 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { encodeSpentSet, signSpentSet } from '../../arena-protocol/src/spent-set.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { wsGuardianCall } from './halts.js';

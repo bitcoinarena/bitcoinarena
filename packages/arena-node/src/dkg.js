@@ -28,7 +28,7 @@ import {
   censusRecordAgreed, combineCensusKey, encodeCensusDeal, decodeCensusDeal, checkReshareDeals, encodeCensusComplaint, decodeCensusComplaint,
 } from '../../arena-protocol/src/census-dkg.js';
 import { censusKeyRecordId } from '../../arena-protocol/src/census-key.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { signOnce } from './sign-memo.js';
 import { createHash } from 'node:crypto';
 import { scalarFrom32, scalarTo32, FIELD, shareOpensTo } from '../../arena-protocol/src/shares.js';

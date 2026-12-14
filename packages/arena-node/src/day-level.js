@@ -23,7 +23,7 @@
 //   GATE.   `levelHeld(roundId)` is the attested value or null: a seat takes an entry of a day round only once it holds it (item 2;
 //           the entry door is the day round's, kanban #3990). With none by start_time + VOID_AFTER_MS the round is VOID (`voided`).
 import { durably } from './store.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';

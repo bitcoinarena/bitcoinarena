@@ -408,7 +408,8 @@ import { verifyStakeLock, verifyFeeLock, lockFieldsFromJson, roundMintsFees, fed
 import { lockSetEntryCheck } from './lock-set-entry-check.js';
 import { refundKeyOf, lockFieldsToJson, lockMatchesEntry } from '../../arena-protocol/src/stake-lock.js';
 import { encodeClaimKeyAttestation, claimKeyAttestationId, decodeClaimKeyAttestation, claimKeyIsAttested } from '../../arena-protocol/src/claim-key.js';
-import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { signOnce, signMemo } from './sign-memo.js';
 import { LiveMemo } from './live-memo.js';
 import { createDonationBallots } from './donation-ballots.js';

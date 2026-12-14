@@ -26,7 +26,8 @@
 //   NOT HERE      a re-try after a refund, a payout split over federations, giving up on an LNURL that stays silent.
 //
 // The transport is injected: `peers` are objects with commit / share (the seat's HTTP doors; direct calls in a test).
-import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { signShare340, aggregate340, nonceGenerate340, verifyShare340 } from '../../arena-protocol/src/frost-bip340.js';
 import { sendableInvoiceMsat, lowestLiveGateway, sendPlanStands, proposedExpiration, payoutGateway, payoutDelta, gatewayUrlKey, verifyUrlRefusal, donationProofStands } from '../../arena-protocol/src/winnings-send.js';
 import { GATEWAY_EPOCH_BLOCKS } from '../../arena-protocol/src/gateway-seats.js';
