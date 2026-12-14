@@ -3280,6 +3280,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // kanban #4767: THE MARKET'S OWN SIGNED FEE (fee.js entryFeeBpsOf: marketTerms node fee + donation, each 0.5 % by default). A decoded
         // manifest has no feeBps/marketFeeBps, so every order was confirmed and locked at 1 % while the book took the terms' rate (up to 10 %).
         // No held market (no game, or a game that is not ATTESTED), or a rate that is not a whole 0..9999 bps: null, and no order is confirmed
+        // kanban #4901: the round's game once the page's games have answered (window.ARENA_GAMES_FULL set), or undefined after `maxMs`
+        const GAMES_WAIT_MS = 70000;
+        const gameWhenKnown = (find, maxMs) => new Promise((resolve) => { const t0 = Date.now(); const look = () => { const g = find(); if (g || window.ARENA_GAMES_FULL || Date.now() - t0 >= maxMs) resolve(g); else setTimeout(look, 200); }; look(); });
         const feeOf = (g) => { const m = g && g.manifest, t = m && m.marketTerms; if (!m || m.resultType !== 2) return null; const n = t && Number.isInteger(t.nodeFeeBps) ? t.nodeFeeBps : 50, d = t && Number.isInteger(t.donationBps) ? t.donationBps : 50; return n >= 0 && d >= 0 && n + d < 10000 ? n + d : null; };
         // THE ALLOWANCE (12083 (3), §24A): the player's, set here and never asked for by a game; up to it this window signs stake and order
         // requests without a question and shows each act as it happens, staying open. Default none.
@@ -3322,9 +3325,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             if (sats !== null && sats !== req.stake) { busy = false; answer(event.origin, C.confirmAnswer({ id: req.id, ok: false, why: 'the request named a stake of ' + req.stake + ' sat; this round stakes ' + sats + ' sat' })); return; }
             if (sats !== null) req.roundStakeSats = sats;
           }
-          const g = game(), feeBps = feeOf(g);
+          // kanban #4901 (live 2026-12-14, Up/Down v28: every tip "Not entered: this page holds no market with a known fee for that round"): each
+          // tip opens this page afresh, it says ready at once, and the request came 0.5 s later - before the page's games had answered (they
+          // took seconds; three seconds on, the same page held the market and its fee). A request waits for the page's games, as long as the
+          // page asks for them (about a minute); only a list that has come and holds no such market refuses an order (#4767, unchanged)
+          if (!game() && !window.ARENA_GAMES_FULL) card('A request from your round', [{ id: 'arena-confirm-words', text: 'Reading the round\'s game from its nodes …' }], []);
+          const g = await gameWhenKnown(game, GAMES_WAIT_MS), feeBps = feeOf(g);
           // kanban #4767: an order is confirmed only for a round whose game is a held market with a known fee rate (feeOf above)
-          if (req.kind === 'order' && feeBps === null) { busy = false; answer(event.origin, C.confirmAnswer({ id: req.id, ok: false, why: 'this page holds no market with a known fee for that round: no order is confirmed' })); return; }
+          if (req.kind === 'order' && feeBps === null) { busy = false; answer(event.origin, C.confirmAnswer({ id: req.id, ok: false, why: window.ARENA_GAMES_FULL ? 'this page holds no market with a known fee for that round: no order is confirmed' : 'this page could not read the round\'s game from its nodes: no order is confirmed' })); idle(); return; }
           const cost = C.confirmCostSats(req, { feeBps });
           req.costSats = cost;   // what the words said it may cost: an order stakes exactly that
           const outcomes = g && g.manifest && Array.isArray(g.manifest.outcomes) ? g.manifest.outcomes : [];
