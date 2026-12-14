@@ -134,16 +134,55 @@ export function clearBatch({ orders, feeBps }) {
   const sides = [book.filter((o) => o.outcome === YES), book.filter((o) => o.outcome === NO)];
   const want = (o, q) => (o.fixed !== undefined ? (q <= o.price ? o.fixed : 0n) : demandAt(o, q));
 
-  // THE CANDIDATE PRICES: every limit, as the price of YES it means
+  // THE CANDIDATE PRICES: every limit, as the price of YES it means (sorted ascending).
+  // YES demand d0(pi) is monotonically non-increasing in pi; NO demand d1(pi) is monotonically non-decreasing.
+  // Binary-search the crossing index k (first index where d0 <= d1) in O(log P) evaluations, then check the
+  // leftmost index of any exact (v, gap) plateau on the left side (< k) so tie-breaking (highest v, lowest gap,
+  // lowest pi) is bit-identical to scanning all candidates (kanban #4908).
   const candidates = [...new Set(book.map((o) => String(o.outcome === YES ? o.price : PRICE_SCALE - o.price)))].map(BigInt).sort((a, b) => (a < b ? -1 : 1));
+  const evalCache = new Map();
+  const evalAt = (idx) => {
+    let r = evalCache.get(idx);
+    if (r !== undefined) return r;
+    const pi = candidates[idx];
+    const q0 = pi, q1 = PRICE_SCALE - pi;
+    let d0 = 0n, d1 = 0n;
+    for (const o of sides[0]) d0 += want(o, q0);
+    for (const o of sides[1]) d1 += want(o, q1);
+    const v = d0 < d1 ? d0 : d1;
+    const gap = d0 > d1 ? d0 - d1 : d1 - d0;
+    r = { pi, v, gap, d: [d0, d1] };
+    evalCache.set(idx, r);
+    return r;
+  };
   let best = null;
-  for (const pi of candidates) {
-    const q = [pi, PRICE_SCALE - pi];
-    const d = sides.map((s, k) => s.reduce((t, o) => t + want(o, q[k]), 0n));
-    const v = d[0] < d[1] ? d[0] : d[1];
-    if (v === 0n) continue;
-    const gap = d[0] > d[1] ? d[0] - d[1] : d[1] - d[0];
-    if (!best || v > best.v || (v === best.v && gap < best.gap)) best = { pi, v, gap, d };
+  const consider = (cand) => {
+    if (cand.v === 0n) return;
+    if (!best || cand.v > best.v || (cand.v === best.v && (cand.gap < best.gap || (cand.gap === best.gap && cand.pi < best.pi)))) {
+      best = cand;
+    }
+  };
+  if (candidates.length > 0) {
+    let lo = 0, hi = candidates.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const r = evalAt(mid);
+      if (r.d[0] <= r.d[1]) hi = mid;
+      else lo = mid + 1;
+    }
+    if (lo < candidates.length) consider(evalAt(lo));
+    if (lo > 0) {
+      const rightEdge = evalAt(lo - 1);
+      // If a flat plateau of identical (d0, d1) precedes lo - 1, its leftmost index has the smallest pi.
+      let pLo = 0, pHi = lo - 1;
+      while (pLo < pHi) {
+        const mid = (pLo + pHi) >> 1;
+        const r = evalAt(mid);
+        if (r.d[0] === rightEdge.d[0] && r.d[1] === rightEdge.d[1]) pHi = mid;
+        else pLo = mid + 1;
+      }
+      consider(evalAt(pLo));
+    }
   }
   const fills = new Map(book.map((o) => [o.id, 0n]));
   if (best) {
