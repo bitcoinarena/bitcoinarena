@@ -12,7 +12,7 @@
 // already carried through the determinism harness, and a hash that pins money
 // should not gain a dependency whose version could change its output.
 
-import { sha256bytes } from './sha256.js';
+import { sha256bytes, sha256pair } from './sha256.js';
 import { utf8Encode } from './utf8.js';
 
 const tagCache = new Map();
@@ -42,11 +42,7 @@ function tagPrefix(tag) {
 export const sha256 = (bytes) => sha256bytes(bytes);
 
 export function taggedHash(tag, bytes) {
-  const prefix = tagPrefix(tag);
-  const buf = new Uint8Array(prefix.length + bytes.length);
-  buf.set(prefix, 0);
-  buf.set(bytes, prefix.length);
-  return sha256bytes(buf);
+  return sha256pair(tagPrefix(tag), bytes);
 }
 
 // ONE FLAT STRING, NOT A ROPE (2026-10-15: "Do everything you can to lower the load"). `s +=` two characters a byte
