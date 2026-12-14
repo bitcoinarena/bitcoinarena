@@ -20,21 +20,30 @@ const bytesOf = (h) => Uint8Array.from(String(h).match(/../g) || [], (x) => pars
 /** Seal { seed (32 bytes), nwc } on this device under a fresh non-extractable key; the key and the sealed bytes go to `kv`. */
 export async function rememberLogin(kv, { seed, nwc = null }, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)), nowMs = () => Date.now() } = {}) {
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('a wallet seed is 32 bytes');
-  const key = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   const iv = random(12), atMs = nowMs();
   const plain = new TextEncoder().encode(JSON.stringify({ seed: hexOf(seed), nwc: typeof nwc === 'string' && nwc ? nwc : null, atMs }));
+  const key = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   const sealed = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
-  await kv.put(REMEMBER_ID, { key, iv, sealed, atMs });
-  return true;
+  try { await kv.put(REMEMBER_ID, { key, iv, sealed, atMs }); return true; } catch (e) {
+    // A BROWSER THAT CANNOT KEEP A KEY OBJECT (kanban #4895, measured in WebKit: "The object can not be cloned" from IndexedDB for a CryptoKey):
+    // the key's raw bytes beside the sealed bytes instead - still only in this origin's own storage
+    if (!/clone/i.test(String((e && e.message) || e)) && !(e && e.name === 'DataCloneError')) throw e;
+    const rawKey = random(32);
+    const k2 = await subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['encrypt']);
+    const sealed2 = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, k2, plain));
+    await kv.put(REMEMBER_ID, { rawKey, iv, sealed: sealed2, atMs });
+    return true;
+  }
 }
 
 /** The remembered login, opened: { seed, nwc, atMs } - or null when none is kept, it is older than REMEMBER_MS, or it does not open. */
 export async function recallLogin(kv, { subtle = globalThis.crypto.subtle, nowMs = () => Date.now() } = {}) {
   let r; try { r = await kv.get(REMEMBER_ID); } catch { return null; }
-  if (!r || !r.key || !r.iv || !r.sealed) return null;
+  if (!r || !(r.key || r.rawKey) || !r.iv || !r.sealed) return null;
   if (!(nowMs() - Number(r.atMs) < REMEMBER_MS)) { try { await kv.del(REMEMBER_ID); } catch { /* gone anyway */ } return null; }
   try {
-    const j = JSON.parse(new TextDecoder().decode(await subtle.decrypt({ name: 'AES-GCM', iv: r.iv }, r.key, r.sealed)));
+    const key = r.key || await subtle.importKey('raw', r.rawKey, { name: 'AES-GCM' }, false, ['decrypt']);
+    const j = JSON.parse(new TextDecoder().decode(await subtle.decrypt({ name: 'AES-GCM', iv: r.iv }, key, r.sealed)));
     if (!/^[0-9a-f]{64}$/.test(String(j.seed))) return null;
     return { seed: bytesOf(j.seed), nwc: typeof j.nwc === 'string' && j.nwc ? j.nwc : null, atMs: Number(j.atMs) };
   } catch { return null; }

@@ -127,3 +127,14 @@ test('#4895 the node\'s hand-over page keeps the frame\'s two addresses only whe
   assert.match(html, /wf\.origin === lg\.origin\) \{ localStorage\.setItem\('arena\.wallet\.frame', wf\.href\); localStorage\.setItem\('arena\.wallet\.login', lg\.href\);/);
   assert.match(html, /localStorage\.setItem\('arena\.wallet\.sealed', handover\.walletSealed\)/, 'the sealed wallet kept, ciphertext only');
 });
+
+test('#4895 a browser that cannot keep a key object (WebKit: "The object can not be cloned") still keeps the login, under raw key bytes', async () => {
+  const { rememberLogin, recallLogin } = await import('../src/remember-login.js');
+  const m = new Map();
+  const kv = { put: async (id, v) => { if (v.key) { const e = new Error('The object can not be cloned.'); e.name = 'DataCloneError'; throw e; } m.set(id, v); },
+    get: async (id) => m.get(id), del: async (id) => m.delete(id) };
+  const seed = new Uint8Array(32).fill(7);
+  assert.equal(await rememberLogin(kv, { seed, nwc: null }), true);
+  assert.ok([...m.values()][0].rawKey, 'kept with raw key bytes');
+  assert.deepEqual((await recallLogin(kv)).seed, seed);
+});

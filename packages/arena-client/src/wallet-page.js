@@ -21,6 +21,8 @@ const SELF = location.origin;
 const NODES_KEY = 'arena.wallet.nodes';
 const PARENT = originOf((location.ancestorOrigins && location.ancestorOrigins.length ? location.ancestorOrigins[0] : '') || document.referrer || '');
 const kv = (() => { try { return idbKv({ db: 'arena-wallet-frame' }); } catch { return null; } })();
+// THE WALLET KEY, KEPT HERE TOO (sealed like the seed): a later hand-over's sealed wallet - a newer list of verified nodes - opens without asking again
+const keyKv = (() => { try { return idbKv({ db: 'arena-wallet-frame-key' }); } catch { return null; } })();
 const t0 = Date.now();
 const tell = (o) => { if (PARENT && window.parent !== window) window.parent.postMessage({ proto: WALLET_FRAME_PROTO, t: 'state', ...o, ms: Date.now() - t0 }, PARENT); };
 
@@ -61,7 +63,8 @@ function start({ seedHex, nwc, nodes }, how) {
   };
   server = walletFrameServer({ nodes, parentOrigin: PARENT, wallet: mainWalletOf(seed), identity, committeeOf, verify: pageCurve.verify,
     nwc: nwc ? { pay: async () => { throw new Error('NWC payments from the frame come with the lobby part'); } } : null });
-  tell({ paired: true, hoster: server.hoster, keepWhy, how });
+  server.nodes = nodes;
+  tell({ paired: true, hoster: server.hoster, keepWhy, how, wantsSealed: true });
 }
 
 async function paired(w, how) {
@@ -76,7 +79,20 @@ async function fromCookie(how) {
   if (!key || !sealed) return false;
   const w = await openSealedWallet(key, sealed);
   if (!w) return false;
+  if (keyKv) { try { await rememberLogin(keyKv, { seed: fromHex(key) }); } catch { /* asked again next time */ } }
   await paired(w, how);
+  return true;
+}
+// A NEWER SEALED WALLET (another hand-over: a newer node list), opened by the kept key: the frame starts again with its nodes
+async function refresh() {
+  if (!keyKv || !sealed) return false;
+  let k = null; try { k = await recallLogin(keyKv); } catch { k = null; }
+  const w = k && k.seed ? await openSealedWallet(toHex(k.seed), sealed) : null;
+  if (!w) return false;
+  const was = JSON.stringify(server ? server.nodes || [] : []);
+  if (server && JSON.stringify(w.nodes) === was) return true;
+  try { localStorage.setItem(NODES_KEY, JSON.stringify(w.nodes)); } catch { /* this visit only */ }
+  server = null; start({ seedHex: w.seed, nwc: w.nwc, nodes: w.nodes }, 'kept-key');
   return true;
 }
 // THE PLAYER'S TAP, LAID OVER THE LOBBY'S BUTTON (mountWalletFrame overlay): storage access asked on it; refused (or no key there), the pairing
@@ -93,7 +109,9 @@ document.addEventListener('click', async () => {
   if (server) return;
   // refused before (this visit, or the browser says denied): the pairing popup on this tap, while the tap still counts
   let state = null; try { state = navigator.permissions ? (await navigator.permissions.query({ name: 'storage-access' })).state : null; } catch { state = null; }
-  if (refused || state === 'denied' || typeof document.requestStorageAccess !== 'function') { popup(false, refused ? 'refused before' : state === 'denied' ? 'denied' : 'no Storage Access API'); return; }
+  // WEBKIT (Safari, every iOS browser): its Storage Access API is a browser question; the pairing popup asks nothing - it is used first there
+  const webkit = /Apple/.test(String(navigator.vendor || ''));
+  if (webkit || refused || state === 'denied' || typeof document.requestStorageAccess !== 'function') { popup(false, webkit ? 'webkit: no browser question' : refused ? 'refused before' : state === 'denied' ? 'denied' : 'no Storage Access API'); return; }
   tell({ paired: false, tapped: true, permission: state });
   let granted = false, why = null;
   try { await document.requestStorageAccess(); granted = true; } catch (e) { why = String((e && e.name) || e); }
@@ -114,6 +132,7 @@ window.addEventListener('message', async (ev) => {
   if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'sealed' && ev.source === window.parent && originOf(ev.origin) === PARENT) {
     if (typeof d.sealed === 'string') sealed = d.sealed;
     if (originOf(d.login) === originOf(SELF)) login = String(d.login);
+    if (await refresh()) return;
     if (!server && !(await fromCookie('cookie'))) {
       let has = false; try { has = typeof document.hasStorageAccess === 'function' ? await document.hasStorageAccess() : false; } catch { has = false; }
       tell({ paired: false, needsTap: true, storageAccess: has, sealed: !!sealed });
