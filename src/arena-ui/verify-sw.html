@@ -114,6 +114,9 @@ window.ARENA_LOGOUT_HERE = () => {
             if (/^v1\.[A-Za-z0-9+/=]{40,16000}$/.test(String(handover.walletSealed || ''))) localStorage.setItem('arena.wallet.sealed', handover.walletSealed); } } catch { /* no wallet frame handed over */ }
         // kanban #4888: a wallet the login page just made gets the faucet's start grant in the lobby (asked once; the faucet pays one per account)
         if (handover.welcome === true && !localStorage.getItem('arena.welcome.pending')) localStorage.setItem('arena.welcome.pending', '1');
+        // kanban #4903: a wallet the player signed in to (not one just made) is recovered from each federation on its first open in this browser - joined
+        // empty, it read "0 sat" (measured: an account holding 3,300 sat, signed in from a fresh WebKit and Chrome, 0 sat for 90 s and after a reload)
+        if (handover.welcome !== true) sessionStorage.setItem('arena.player.seed.recover', '1'); else sessionStorage.removeItem('arena.player.seed.recover');
       } catch (e) { stop('this browser keeps nothing for this node (' + ((e && e.message) || e) + ')'); return; }
       say('Opening your lobby…', false, 100);
       const q = typeof handover.search === 'string' && /^\?[\w=&%.,-]*$/.test(handover.search) ? handover.search : '';

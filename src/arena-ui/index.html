@@ -3938,6 +3938,21 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     function vault() {
       try { const s = window.localStorage; s.getItem('arena.vault'); return s; } catch { return window.sessionStorage; }
     }
+    // A WALLET SIGNED IN TO AT THE LOGIN PAGE IS RECOVERED, NOT JOINED EMPTY (kanban #4903, the owner 2026-12-14 ~08:40Z, iPhone, seat3's lobby at "0 sat";
+    // measured on the MacBook in WebKit and Chrome: an account holding 3,300 sat signed in from a fresh browser read 0 sat for 90 s and after a reload - the
+    // hand-over's seed was kept as imported but never marked to recover, so each federation's wallet was joined empty and only the lobby's one was read).
+    // The registrar (verify-sw.html) notes a sign-in that is not a new wallet; its seed is marked here (markSeedRecover: a hash of it, never the seed) before
+    // any wallet opens, so every listed federation's wallet is recovered and summed (ARENA_SUM_BALANCES, kanban #603). A wallet this browser keeps opens as before.
+    window.ARENA_MARK_SIGNED_IN = () => {
+      try {
+        if (sessionStorage.getItem('arena.player.seed.recover') !== '1' || typeof ARENACLIENT === 'undefined' || !ARENACLIENT.markSeedRecover) return false;
+        const hex = sessionStorage.getItem('arena.player.seed') || '';
+        if (!/^[0-9a-f]{64}$/i.test(hex) || sessionStorage.getItem('arena.player.seed.from') !== 'imported') return false;
+        const ok = ARENACLIENT.markSeedRecover(vault(), hex);
+        if (ok) sessionStorage.removeItem('arena.player.seed.recover');
+        return ok;
+      } catch { return false; }
+    };
     // AT LOAD (kanban #2274): every paid purchase or gift whose record the seats did not keep yet is handed again to the seats it names
     setTimeout(() => {
       if (typeof ARENACLIENT === 'undefined' || !ARENACLIENT.resendPaidRecords) return;
@@ -11160,6 +11175,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       window.ARENA_SUM_BALANCES = () => summing || (summing = (async () => {
         try {
           const seed = walletSeed();
+          window.ARENA_MARK_SIGNED_IN();   // kanban #4903
           const statuses = window.ARENA_FED_LOADS && window.ARENA_FED_LOADS.size ? [...window.ARENA_FED_LOADS.values()] : [];
           const held = ARENACLIENT.ledgerFederations ? ARENACLIENT.ledgerFederations(vault()) : [];
           // AN IMPORTED SEED IS LOOKED FOR IN EVERY LISTED FEDERATION (kanban #603, measured 2026-10-24 02:44Z on UI 353: a fresh browser that
@@ -11508,6 +11524,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (window.ARENA_WALLET_EARLY || !lobby || !lobby.federation || !ARENACLIENT.openPlayerWallet) return;
         const seed = walletSeed();
         if (!seed) { setTimeout(() => openWalletEarly(lobby), 1000); return; }
+        window.ARENA_MARK_SIGNED_IN();   // kanban #4903: a signed-in wallet is recovered, not joined empty
         // NOT WHILE THE WELCOME ASKS THE FAUCET (kanban #1381): the join holds the page's thread, and the faucet's answer is what the player waits for
         if (window.ARENA_WELCOME_ASKING) { setTimeout(() => openWalletEarly(lobby), 100); return; }
         const t0 = Date.now();
