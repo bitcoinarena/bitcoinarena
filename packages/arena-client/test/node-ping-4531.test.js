@@ -103,8 +103,9 @@ test('#4531 the tags: "Fastest · selected home base", the node chosen before "S
   assert.match(html, /<b>Wallet<\/b> &mdash; opens here with your username and password\. Nostr Wallet Connect can top it up\./);
 });
 
-test('#4531 without a frame the login page holds only its directory\'s arena-client.js to the node, so the root index.html may forward to it', () => {
-  assert.match(js, /const ownFiles = \(\) => \(auto && new URLSearchParams\(location\.search\)\.get\('redirect'\) !== '0' && typeof navigator !== 'undefined' && 'serviceWorker' in navigator \? \['arena-client\.js'\] : \['index\.html', 'arena-client\.js'\]\);/);
+test('#4531 the root index.html may forward to the login page: the app\'s index.html is checked as lobby.html beside it (kanban #4893)', () => {
+  assert.match(js, /const ownFiles = \(\) => \['index\.html', 'arena-client\.js'\];/);
+  assert.match(js, /export const OWN_ENTRY = \['lobby\.html', 'index\.html'\];/);;
   assert.ok(!/\['index\.html', 'arena-client\.js'\]\.filter\(/.test(js), 'every own-directory check goes through ownFiles()');
 });
 

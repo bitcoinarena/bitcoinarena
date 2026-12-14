@@ -52,7 +52,7 @@ export const SIGNIN_LIMIT_MS = 120000;
 // waited for at most SYNC_PRE_MS; each sync server's record SIGNIN_PROBE_MS
 export const SYNC_FIND_MS = 2500, SYNC_SEATS_ASKED = 8, SYNC_SEATS_QUORUM = 3, SYNC_PRE_MS = 1200, SIGNIN_PROBE_MS = 4000;
 /** kanban #4531: each node's last light verdict, by the bundle it ran ({ node: { bundle, ok, line, at } }), shown at once on a repeat visit. */
-/** kanban #4531: how long the login page reads the federation records for the handover. */
+/** kanban #4531: how long the login page reads the federation records for the lobby (kanban #4893: written into its frame's store). */
 export const FED_PICK_MS = 5000;
 let checkedCensus = null;   // kanban #4531: the census this visit checked against the chain (entries), for the federation records
 export const LIGHT_KEY = 'arena.verify.light';
@@ -295,14 +295,26 @@ export async function inPool(items, n, fn) {
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } }));
   return out;
 }
+// THE APP'S ENTRY IN THIS PAGE'S DIRECTORY (kanban #4893): the release's index.html. On the login site the root index.html forwards to the login
+// page (kanban #4531, the owner 2026-12-13), so the app's index.html is published beside it as lobby.html; on a seat's /app/<bundle>/ it is
+// index.html itself. The first of these whose bytes are the list's index.html is the one the frame is given.
+export const OWN_ENTRY = ['lobby.html', 'index.html'];
 export async function checkOwnDirectory(files, base) {
   const list = [...files].filter(([path]) => !path.startsWith('legacy/'));
-  const got = await inPool(list, 8, ([path]) => ownFile(new URL(path.split('/').map(encodeURIComponent).join('/'), base).href));
+  const urlOf = (path) => new URL(path.split('/').map(encodeURIComponent).join('/'), base).href;
+  const same = (g, want) => !!(g && g.size === want.size && g.sha256 === want.sha256);
+  let entry = null;
+  const got = await inPool(list, 8, async ([path, want]) => {
+    if (path !== 'index.html') return ownFile(urlOf(path));
+    let g = null;
+    for (const name of OWN_ENTRY) { g = await ownFile(urlOf(name)); if (same(g, want)) { entry = urlOf(name); return g; } }
+    return g;
+  });
   for (let k = 0; k < list.length; k++) {
     const [path, want] = list[k], g = got[k];
-    if (!g || g.size !== want.size || g.sha256 !== want.sha256) return { ok: false, path, expected: want.sha256, got: g ? g.sha256 : null, why: g ? 'this page\'s own directory holds another file than the release the node runs' : 'this page\'s own directory does not hold a file of that release' };
+    if (!same(g, want)) return { ok: false, path, expected: want.sha256, got: g ? g.sha256 : null, why: g ? 'this page\'s own directory holds another file than the release the node runs' : 'this page\'s own directory does not hold a file of that release' };
   }
-  return { ok: true, checked: list.length };
+  return { ok: true, checked: list.length, entry };
 }
 async function get(url, { ms = 15000, most = READ_MOST } = {}) {   // kanban #4568: bounded, see bodyCapped
   try {
@@ -589,6 +601,41 @@ async function frameStore(seed) {
   };
 }
 
+// WHAT THE LOBBY GETS BESIDES THE SEED (kanban #4893): the hand-over to a node's /site/ (kanban #4708) carried these with the seed; the seed now
+// never leaves this page (the frame gets it in its boot), and these go into the frame's own store - the app reads them from its localStorage
+// as it did on /site/. Each as { value, keep }: `keep` leaves a value the app already holds standing. Nothing that is not one is handed on.
+export function framePrefs({ nwc = null, welcome = false, federation = null, alt = null, nodes = [] } = {}) {
+  const o = {};
+  if (typeof nwc === 'string' && /^nostr\+walletconnect:\/\/[0-9a-f]{64}\?/i.test(nwc) && nwc.length <= 1024) o['arena.nwc'] = { value: nwc };
+  if (welcome === true) o['arena.welcome.pending'] = { value: '1', keep: true };
+  if (typeof federation === 'string' && /^fed1[0-9a-z]{20,}$/.test(federation)) o['arena.wallet.invite'] = { value: federation, keep: true };
+  const routes = {};
+  if (alt && typeof alt === 'object') for (const [k, v] of Object.entries(alt).slice(0, 256)) if (typeof v === 'string' && /^[a-z0-9.-]+(:\d+)?$/i.test(v)) routes[String(k).slice(0, 255)] = v;
+  o['arena.routes.alt'] = { value: JSON.stringify(routes) };
+  const list = (Array.isArray(nodes) ? nodes : []).filter((n) => n && /^https:\/\//.test(String(n.endpoint))).slice(0, 64)
+    .map((n) => ({ endpoint: String(n.endpoint), node: /^[0-9a-f]{64}$/.test(String(n.node || '')) ? String(n.node) : null }));
+  o['arena.nodes.testnet'] = { value: JSON.stringify(list) };
+  return o;
+}
+// The frame's store as index.html's arena-frame/1 keeps it: FRAME_INDEX holds { next, slots: { app key: slot } }, each value at its slot. A
+// key the frame never keeps (its seed, the kept phrases, their holds) is never written, whoever asks. -> true when every value was kept.
+export const FRAME_INDEX = 'arena-frame.index';
+const FRAME_NEVER = /^arena\.(player\.seed|seeds$|seed\.held\.)/;
+export async function preloadFrameStore(fs, prefs) {
+  let ix = null; try { ix = JSON.parse((await fs.get(FRAME_INDEX)) || 'null'); } catch { ix = null; }
+  const slots = ix && ix.slots && typeof ix.slots === 'object' && !Array.isArray(ix.slots) ? { ...ix.slots } : {};
+  let next = Math.max(1, Number(ix && ix.next) || 1);
+  for (const v of Object.values(slots)) { const m = /^s(\d+)$/.exec(String(v)); if (m) next = Math.max(next, Number(m[1]) + 1); }
+  let moved = false;
+  for (const [k, p] of Object.entries(prefs || {})) {
+    if (FRAME_NEVER.test(k) || !p || typeof p.value !== 'string') continue;
+    if (p.keep && slots[k] && (await fs.get(slots[k])) !== null) continue;
+    if (!slots[k]) { slots[k] = `s${next++}`; moved = true; }
+    if (!(await fs.put(slots[k], p.value))) return false;
+  }
+  return moved ? fs.put(FRAME_INDEX, JSON.stringify({ next, slots })) : true;
+}
+
 // ONE WALLET, ONE FRAMED APP (kanban #4415, follow-up of #4406): the app's frame has an opaque origin, so its own one-tab-per-phrase guard
 // (#1164: navigator.locks + the arena.seed.held.* heartbeats) guards nothing across frames - two tabs of this page on one wallet would run
 // two apps, each with the wallet's keys in its own memory, and could spend the same e-cash note twice. This page holds the wallet's lock at
@@ -725,12 +772,10 @@ function startLogin() {
   // kanban #4530; #4813: the same page hosted elsewhere (arena-verify.github.io) is told it is the testnet page by ?net=testnet - still only a
   // census checked against the chain as testnet4's lets a testnet test build pass
   let auto = (/(^|[.-])testnet[.-]/.test(location.hostname) || new URLSearchParams(location.search).get('net') === 'testnet') && !confirmRound;
-  // THE ROOT IS THE LOGIN PAGE (kanban #4531, the owner 2026-12-13: arena-verify.github.io/ showed a white "Open your login page"): with no
-  // frame (the redirect to the node's guarded /site/, the default here) the app never runs from this page's directory, so only arena-client.js
-  // there - which this page itself loads - is held to the node's release; the directory's index.html may then forward to this page. Framed
-  // (?redirect=0) both are checked, as before.
-  const ownFiles = () => (auto && new URLSearchParams(location.search).get('redirect') !== '0' && typeof navigator !== 'undefined' && 'serviceWorker' in navigator ? ['arena-client.js'] : ['index.html', 'arena-client.js']);
-  if (auto) for (const f of ownFiles()) ownFile(new URL(f, location.href).href);   // kanban #4531: read while the nodes are found
+  // THE APP RUNS FROM THIS PAGE'S DIRECTORY (kanban #4893): its entry (the release's index.html - lobby.html beside the forwarding root of
+  // the login site, kanban #4531) and arena-client.js are held to the node's release before the node is offered
+  const ownFiles = () => ['index.html', 'arena-client.js'];
+  if (auto) for (const f of [...OWN_ENTRY, 'arena-client.js']) ownFile(new URL(f, location.href).href);   // kanban #4531: read while the nodes are found
   const back = confirmRound ? null : returnedOfSearch(location.search);   // kanban #4506 (4): the way back, handed to the frame in the boot
   if (confirmRound && !window.opener) say('returned', 'The game page that asked for this confirmation is closed. Nothing is signed here: go back to the game and ask again.');
   else if (confirmRound) say('returned', 'Enter your PIN to confirm this stake.');
@@ -939,13 +984,9 @@ function startLogin() {
     if (picked && picked.node === n.node) return;
     applyPick(n, light);
     checkOwnDirectory(light.files, location.href).then((o) => T(`this page's own files ${o.ok ? 'match' : 'differ'}`));   // read while the player signs in (runApp checks them, from memory)
-    // NO 52-FILE DOWNLOAD BEFORE THE MOVE (kanban #4531, the owner 2026-12-12: "verifying files 23/52" too slow): on the node's own /site/ its
-    // guard (verify-sw.js) holds every file to the signed list as the browser loads it, so the page checks no file here; framed (?redirect=0,
-    // no service workers) the node's files are checked in the background as before
-    if (redirectMode) { fullCheck = null; say('bar-files', `${light.files.size} files, each checked by the guard as it loads`); return; }
-    $('bar-files').textContent = 'verifying files…';
-    fullCheck = checkPick(n, { localOk, network: listNetwork, onStep: (t, k, of) => { if (of) say('bar-files', `verifying files ${k}/${of}`); } })
-      .then((f) => { T(`files of ${hostName(n.endpoint)} ${f.ok ? 'verified' : 'refused: ' + f.why}`); say('bar-files', f.ok ? `${f.verified} files verified` : `files refused: ${f.why}`); return f; });
+    // NO 52-FILE DOWNLOAD FROM THE NODE (kanban #4531, the owner 2026-12-12: "verifying files 23/52" too slow; kanban #4893): the lobby runs
+    // from this page's own directory, each of its files held to the signed list before the frame gets its URL - no file of the node runs here
+    fullCheck = null; say('bar-files', `${light.files.size} files, checked here before the lobby starts`);
   };
   const fastStart = async () => {
     let chosen = null; try { chosen = choosing ? null : JSON.parse(store.get(CHOSEN_KEY) || 'null'); } catch { chosen = null; }
@@ -1238,49 +1279,27 @@ function startLogin() {
   $('choose-signin').onclick = () => setMode('signin');
   $('signin-back').onclick = () => { say('signin-state', ''); setMode('signin'); };
   setMode(store.get(MODE_KEY) === 'signin' ? 'signin' : 'choice');
-  // NO FRAME (kanban #4531; the default on the testnet page since kanban #4708, owner 2026-12-12: "hidden iframe verifies everything, then a
-  // top-level redirect to https://seatN.testnet.bitcoinarena.io/site/ with NO visible iframe", the wallet handed to the node's origin): the
-  // guard and its registrar are held to the signed list first, at the node's /app/ and at /site/ where the browser will load them; then the
-  // page moves to the registrar itself with the list, the guard's sha256, the seed and the verified node addresses in the fragment (never sent
-  // to the node). A browser keeps a framed page's storage and service worker apart per top site, so the node's own origin is set up only by
-  // a page opened as itself. ?redirect=0 keeps the framed lobby; a browser without service workers gets it too.
-  const redirectMode = auto && new URLSearchParams(location.search).get('redirect') !== '0' && typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
-  const federationForHandover = async (nodes) => {
+  // THE SEED NEVER GOES TO A NODE (kanban #4893, the owner 2026-12-14: "a node page that checks itself proves nothing"). From kanban #4708 to
+  // #4893 the page moved the top window to https://<node>/site/verify-sw.html, the seed in the fragment, once it had hashed the node's
+  // guard and registrar. The browser fetches that page again at the move, and fetches the guard from the node at register() and at every
+  // update check - bytes no other origin can read or pin, and a copy of the guard answers any check as the honest one does. So whatever the
+  // node sent there could read the seed. Now the lobby always runs here: the app from this page's own directory, checked against the signed
+  // list, in a sandboxed frame booted with the seed over its MessageChannel (spec §25B.4: the seed and the wallet stay at this origin). The
+  // node is only the server the app talks to; a round goes to its hoster with the entry's session key only, as before.
+  const federationForLobby = async (nodes) => {
     const ch = checkedCensus; if (!ch || !ch.entries || !nodes.length) return null;
     try {
       const all = await Promise.race([federationStatuses({ nodes, census: ch.entries, verify: pageCurve.verify, censusHeight: ch.height }), new Promise((res) => setTimeout(() => res(null), FED_PICK_MS))]);
       const pick = all ? pickFederation([...all.values()].filter((f) => f && f.invite), { need: 'deposit' }) : null;
-      if (pick && typeof pick.invite === 'string') T(`the wallet's federation for the handover: ${String(pick.federation || '').slice(0, 16)}`);
+      if (pick && typeof pick.invite === 'string') T(`the wallet's federation for the lobby: ${String(pick.federation || '').slice(0, 16)}`);
       return pick && typeof pick.invite === 'string' ? pick.invite : null;
     } catch { return null; }
-  };
-  const goNodeSite = async () => {
-    const c = checked, n = picked, base = c.base;
-    crumb('lobby'); stateOk('Checking the guard of your node…');
-    const fileOk = async (url, path) => { const want = c.files.get(path); const b = want ? await get(url, { ms: 15000, most: want.size }) : null; return !!(b && b.length === want.size && await sha256(b) === want.sha256); };
-    for (const path of ['verify-sw.js', 'verify-sw.html']) {
-      if (!(await fileOk(`${base}/app/${c.bundle}/${path}`, path)) || !(await fileOk(`${base}/site/${path}`, path))) {
-        stateBad(`Stopped: the node does not serve the signed guard (${path}). Change node.`); return;
-      }
-    }
-    // kanban #4708: this page's own public routes (daily.json testnet.alt: a seat the census names by a tailnet path -> its public host), for the lobby there
-    let alt = {}; try { const r = await fetch('daily.json', { cache: 'no-store' }); const d = r.ok ? await r.json() : null; if (d && d.testnet && d.testnet.alt && typeof d.testnet.alt === 'object') alt = d.testnet.alt; } catch { alt = {}; }
-    // THE WALLET'S FEDERATION, AS THE APP WOULD PICK IT (kanban #4531, measured: the first visit's balance came ~45 s after the move - the app
-    // first drew a paid round's committee to read the federation records): the census this page checked against the chain names the
-    // guardians; their signed records are read from the verified nodes and the OPEN one of lowest load is handed over (an invite only - the
-    // app reads the records again and checks the invite names that federation). At most FED_PICK_MS; none found, none handed
-    const federation = await federationForHandover([...verifiedAt.values()]);
-    const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
-      nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
-    stateOk(`Guard checked - going to ${hostName(n.endpoint)}…`);
-    T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
-    location.assign(`${base}/site/verify-sw.html#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
   };
   const signed = async (s, how) => {
     seed = s; say('signin-state', how);
     // kanban #4887: kept on this device (the box is ticked by default), sealed under a key this browser cannot hand out
     if (rememberKv && (!$('remember') || $('remember').checked)) { try { await rememberLogin(rememberKv, { seed: s, nwc }); } catch (e) { console.log(`[arena] #4887 login not remembered: ${e.message}`); } }
-    if (redirectMode && checked && checked.listText) goNodeSite(); else runApp();
+    runApp();
   };
   // EVERY STEP OF A SIGN-IN OR A NEW ACCOUNT SHOWN, AN ERROR AS A RED CARD (kanban #4708, the owner 2026-12-12 on his phone: "Signing in..."
   // and then nothing for a while; errors must be clearly red): the steps go to the list under the form, done ones checked; a failure marks
@@ -1451,9 +1470,15 @@ function startLogin() {
     // the picked release - that is what makes it safe to start. Whether the node itself serves those files (~30 MB) is checked beside it; a
     // node found serving other bytes is named at once and the player is told to change node
     if (fullCheck) fullCheck.then((f) => { if (!f.ok) { say('notice', `This node serves a file that is not in its signed release (${f.path || f.why}). Change node.`); $('notice').className = 'notice bad'; } });
-    // the app's files, from this page's own directory, each held to the picked release's list before the frame gets its URL (ruling 12713 Q1)
+    // the app's files, from this page's own directory, each held to the picked release's list before the frame gets its URL (ruling 12713 Q1);
+    // kanban #4893: read beside them, the wallet's federation and this page's public routes for the lobby (no secret: the seed goes in the boot)
+    const prefsP = (async () => {
+      let alt = {}; try { const r = await fetch('daily.json', { cache: 'no-store' }); const d = r.ok ? await r.json() : null; if (d && d.testnet && d.testnet.alt && typeof d.testnet.alt === 'object') alt = d.testnet.alt; } catch { alt = {}; }
+      const federation = await federationForLobby([...verifiedAt.values()]);
+      return framePrefs({ nwc, welcome: justCreated, federation, alt, nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })) });
+    })();
     const own = await checkOwnDirectory(checked.files, location.href);
-    if (!own.ok) { launchError(picked, own); return; }
+    if (!own.ok || !own.entry) { launchError(picked, own); return; }
     say('bar-files', `${checked.verified} files verified at the node, ${own.checked} here`);
     // one wallet, one framed app (kanban #4415): this tab holds the wallet before the app gets its keys
     if (waiting) waiting.abort();
@@ -1467,8 +1492,9 @@ function startLogin() {
     held = h;
     if (h.waited) { say('notice', ''); $('notice').className = 'hidden'; }
     fstore = await frameStore(seed);
+    try { if (!(await preloadFrameStore(fstore, await prefsP))) T('the lobby\'s settings were not all kept'); } catch (e) { T(`the lobby's settings not kept: ${e.message}`); }
     frame = el('iframe', { sandbox: 'allow-scripts', title: 'Bitcoin Arena', referrerpolicy: 'no-referrer' });
-    frame.src = new URL('index.html', location.href).href;
+    frame.src = own.entry;
     $('app').replaceChildren(frame);
     // kanban #4859 (prepub K-02): this frame's line, bound to the app's own document (frameLink)
     if (link) link.close();
@@ -1499,7 +1525,7 @@ function startLogin() {
       say('notice', `This round is operated by its drawn nodes and hosted by node ${String(h.hoster).slice(0, 8)} at ${new URL(url).host}. You are leaving this page for it; a node never asks for your name, PIN or words.`);
       $('notice').className = 'notice';
       setTimeout(() => location.assign(url), 2000);
-    } else if (m.t === 'sign-out') { seed = null; fstore = null; l.close(); link = null; frame.remove(); frame = null; if (held) { held.release(); held = null; } show('signin-step'); say('signin-state', 'Signed out.'); }
+    } else if (m.t === 'sign-out') { seed = null; fstore = null; l.close(); link = null; frame.remove(); frame = null; if (held) { held.release(); held = null; } show('signin-step'); say('signin-state', 'Signed out.'); logOut(); }   // kanban #4893: the remembered login too
   };
   const returned = new URLSearchParams(location.search).get('returned');
   if (returned && /^[0-9a-f]{64}$/.test(returned)) say('returned', `Back from round ${returned.slice(0, 16)}. Sign in again to see your result.`);

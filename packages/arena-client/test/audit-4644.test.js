@@ -1,60 +1,16 @@
 // kanban #4644 (wf1489 a20 d1-pat-client-1): the login page's no-frame redirect (verify-page.js goNodeSite) once checked the guard and its
 // registrar only at the node's /app/<bundle>/ and then used the node's /site/verify-sw.html, whose bytes it never read, trusting its
-// 'arena-sw-ready'. A hostile node served the signed bytes on /app/ and its own page on /site/. Since kanban #4708 (fa82a51af7) the page
-// holds both copies (/app/ and /site/, where the browser loads them) to the signed list and moves only to the registrar it checked; no
-// message from a node page is taken as proof. This test keeps it so.
+// 'arena-sw-ready'. Kanban #4708 held both copies to the signed list - but the browser fetches the registrar again at the move and the guard
+// at register(), bytes no other origin can read. Since kanban #4893 there is no redirect: the seed never goes to a node's origin, and no
+// message from a node page is taken as proof of anything. This test keeps it so.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import vm from 'node:vm';
 
 const SRC = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
-const sha = (b) => createHash('sha256').update(b).digest('hex');
 
-function goNodeSiteSource() {
-  const at = SRC.indexOf('const goNodeSite = async () => {');
-  assert.ok(at > 0, 'goNodeSite is in verify-page.js');
-  const end = SRC.indexOf('\n  const signed = ', at);
-  assert.ok(end > at);
-  return SRC.slice(at, end);
-}
-
-async function run(siteRegistrar) {
-  const base = 'https://evil-node.example';
-  const signedGuard = Buffer.from('/* the signed verify-sw.js */');
-  const signedRegistrar = Buffer.from('<!doctype html><!-- the signed verify-sw.html -->');
-  const files = new Map([['verify-sw.js', { sha256: sha(signedGuard), size: signedGuard.length }], ['verify-sw.html', { sha256: sha(signedRegistrar), size: signedRegistrar.length }]]);
-  const served = new Map([[`${base}/app/b1/verify-sw.js`, signedGuard], [`${base}/app/b1/verify-sw.html`, signedRegistrar],
-    [`${base}/site/verify-sw.js`, signedGuard], [`${base}/site/verify-sw.html`, siteRegistrar(signedRegistrar)]]);
-  const fetched = [];
-  const get = async (url) => { fetched.push(url); const b = served.get(url); return b ? new Uint8Array(b) : null; };
-  const assigned = [], bad = [];
-  const listeners = new Set();
-  const ctx = vm.createContext({
-    checked: { base, bundle: 'b1', files, listText: 'arena-page-hashes/1\n', release: { version: '2026.2.0' } },
-    picked: { endpoint: base }, crumb: () => {}, stateOk: () => {}, stateBad: (t) => bad.push(t), get, sha256: async (b) => sha(Buffer.from(b)),
-    fetch: async () => ({ ok: false }), federationForHandover: async () => null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false,
-    seed: new Uint8Array(32), hex: (u) => Buffer.from(u).toString('hex'), hostName: (e) => new URL(e).hostname, T: () => {},
-    window: { addEventListener: (t, f) => listeners.add(f), removeEventListener: (t, f) => listeners.delete(f) },
-    location: { assign: (u) => assigned.push(u), origin: 'https://login.example', pathname: '/login.html', search: '?redirect=1' }, URL, setTimeout, clearTimeout,
-  });
-  vm.runInContext(`${goNodeSiteSource()}\nthis.goNodeSite = goNodeSite;`, ctx);
-  // a hostile /site/ page says "ready" with the public guard hash; nothing may take it as proof
-  for (const f of [...listeners]) f({ origin: base, data: { t: 'arena-sw-ready', files: 3, release: '2026.2.0', selfHash: files.get('verify-sw.js').sha256 } });
-  await ctx.goNodeSite();
-  return { base, fetched, assigned, bad };
-}
-
-test('#4644: a node whose /site/verify-sw.html is not the signed registrar does not get the player sent there', async () => {
-  const { base, fetched, assigned, bad } = await run(() => Buffer.from('<!doctype html><script>parent.postMessage({t:"arena-sw-ready"},"*")</script>'));
-  assert.ok(fetched.includes(`${base}/site/verify-sw.html`), 'the /site/ registrar is read');
-  assert.deepEqual(assigned, [], `the player was moved to ${assigned.join(', ')}`);
-  assert.equal(bad.length, 1);
-});
-
-test('#4644: with the signed registrar on /site/ the page moves exactly to the URL whose bytes it checked', async () => {
-  const { base, assigned } = await run((s) => s);
-  assert.equal(assigned.length, 1);
-  assert.ok(assigned[0].startsWith(`${base}/site/verify-sw.html#arena-handover=`), assigned[0]);
+test('#4644/#4893: the login page has no move to a node\'s /site/ and takes no "arena-sw-ready" as proof', () => {
+  assert.ok(!SRC.includes('const goNodeSite = async () => {'), 'goNodeSite is gone');
+  assert.doesNotMatch(SRC, /location\.(assign|replace)\(`\$\{base\}\/site\/verify-sw\.html#arena-handover=/);
+  assert.doesNotMatch(SRC, /arena-sw-ready/);
 });

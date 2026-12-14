@@ -63,10 +63,11 @@ test('#4708 another guard, or a refused one: nothing is kept, no move to the lob
   assert.equal(bad.session.size, 0); assert.deepEqual(bad.posted, []);
 });
 
-test('#4708 the testnet login page moves to the node\'s registrar by default, the guard checked at /app/ and at /site/ first', () => {
-  assert.match(VP, /get\('redirect'\) !== '0'/);
-  assert.match(VP, /fileOk\(`\$\{base\}\/app\/\$\{c\.bundle\}\/\$\{path\}`, path\)\) \|\| !\(await fileOk\(`\$\{base\}\/site\/\$\{path\}`, path\)\)/);
-  assert.match(VP, /location\.assign\(`\$\{base\}\/site\/verify-sw\.html#arena-handover=\$\{encodeURIComponent\(JSON\.stringify\(handover\)\)\}`\)/);
+// kanban #4893: the login page no longer moves to the registrar with the seed (the browser fetches that page again from the node at the move);
+// the registrar's own behaviour above stays for pages that still arrive there (and for its log out)
+test('#4893 the testnet login page does not move to the node\'s registrar at all', () => {
+  assert.doesNotMatch(VP, /get\('redirect'\) !== '0'/);
+  assert.doesNotMatch(VP, /verify-sw\.html#arena-handover=/);
 });
 
 // kanban #4708 (measured on seat 6 at f928f432a, MacBook Chrome): the handover reached /site/ under the guard and the app said "Open your login
@@ -88,7 +89,7 @@ test('#4708 the app runs as a tab on a node\'s /site/ under the guard, and only 
 test('#4708 the app on /site/ takes the routes the login page handed over', () => {
   const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   assert.match(INDEX, /JSON\.parse\(window\.localStorage\.getItem\('arena\.routes\.alt'\) \|\| 'null'\)/);
-  assert.match(VP, /const handover = \{ alt, \.\.\.\(federation \? \{ federation \} : \{\}\),[^}]*\}[^]*?list: c\.listText/);
+  assert.match(VP, /o\['arena\.routes\.alt'\] = \{ value: JSON\.stringify\(routes\) \};/);   // kanban #4893: into the framed app's store
 });
 
 // kanban #4708 (live on seat 6's /site/ 2026-12-12 10:2xZ): the hosted join found "no node of this round's committee proves its key at an
