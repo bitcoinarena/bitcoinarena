@@ -40,7 +40,7 @@ export const CFG = {
 export const STEPS = [
   ['rps-free', 'play-rps2.mjs', {}, 1500],
   ['rps-paid', 'play-rps2.mjs', { PAID: '1' }, 1500],
-  ['updown-free', 'play-one.mjs', { GAMENAME: 'btc-updown-15m', TILE: 'Bitcoin Up or Down', CLICKS: '^\\s*(▲\\s*)?Up\\b', MAXMIN: '40' }, 3000],
+  // kanban #4901: no updown-free - Up/Down's day template posts only paid order-book rounds (none free listed), so it could never pass
   ['updown-paid', 'play-one.mjs', { GAMENAME: 'btc-updown-15m', TILE: 'Bitcoin Up or Down', CLICKS: '^\\s*(▲\\s*)?Up\\b', MAXMIN: '40', PAID: '1' }, 3000],
   ['nextblock-free', 'play-one.mjs', { GAMENAME: 'nextblock', TILE: 'Tick Tock, Next Block', LOADONLY: '1', MAXMIN: '8' }, 1200],
   ['nextblock-paid', 'play-one.mjs', { GAMENAME: 'nextblock', TILE: 'Tick Tock, Next Block', LOADONLY: '1', MAXMIN: '8', PAID: '1' }, 1200],
