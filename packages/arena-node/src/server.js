@@ -4609,6 +4609,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!found.ok) return { ok: false, status: 409, why: found.why };
     const now = BigInt(round.now()), final = now >= day.endMs && row.state === CLOSED;
     const level = dayLevelFor(contract, found.core, found.config);
+    // A SEAT WITHOUT THE DAY'S LEVEL SAYS NO BOARD (kanban #4898, measured 2026-12-14 10:2xZ): the seven old-Mac seats, not drawn for Orange Pill
+    // Run's day round d1d716af, answered its day and runs with no level; the page counted 14 answers, 7 with a level, and refused every entry
+    // ("the round's nodes do not hold the day's level yet"). A board without the level is no board of that day here.
+    if (!level) return { ok: false, status: 409, why: 'this seat holds no level of that day yet' };
     let holdAbove = null; try { holdAbove = h2hSandboxFor(found.core).meta.botHoldAbove; } catch { holdAbove = null; }
     const runs = [];
     for (const { entryId: eid, entry } of round.entriesOf(rid)) {
