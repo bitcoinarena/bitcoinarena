@@ -725,6 +725,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // not kept, so the same junk naming a drawn node was verified again at every tick. Bounded: the oldest is forgotten first
   const badPresents = new Set();
   const BAD_PRESENTS_KEPT = 8192;
+  // AT MOST THIS MANY PRESENTs THAT DO NOT VERIFY in one POST /presents body (kanban #2699) or in one drawn seat's answers of one tick (kanban #4018):
+  // past it, the rest is not read. An honest seat sends only PRESENTs signed by their nodes, so its answers never come near it
+  const BAD_VERIFIES_PER_BATCH = 8;
   function takePresent(bytes, { afterClose = false, once = null, under = null } = {}) {
     // A PRESENT IS PRESENT_BYTES, AND A REFUSED ONE IS REMEMBERED BY ITS DIGEST (kanban #3050, audit census r4-1-1): measured, 48 junk 1 MiB
     // POST /present bodies left 97 MiB held - each refused body's whole hex went into badPresents (8192 kept). Any other length is refused
@@ -1125,6 +1128,20 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       await Promise.all(work.flatMap((w) => (holds(w) || w.confirm ? [] : w.others.filter((b) => answers.get(b) === null && !rests(b)))
         .map(async (b) => { single.set(`${b}|${w.ridHex}|${w.role}`, await askOne(b, w)); })));
       lap('single');
+      // A DRAWN SEAT'S ANSWERS STOP BEING READ AFTER BAD_VERIFIES_PER_BATCH PRESENTs THAT DO NOT VERIFY (kanban #4018, the second idea of #3951), as one
+      // POST /presents body does (#2699): with #3951 and #1565 each (round, role, node) costs one check per peer per tick, but one drawn seat listing a junk
+      // PRESENT - fresh bytes each tick - for every open (round, role) of a drawn node not held yet still cost 2 x R BIP-340 checks per tick. Counted per
+      // seat over all its answers of this tick (its batch, or its single answers); past the bound its other PRESENTs wait for the next tick
+      const badOf = new Map();
+      const takeFrom = (b, a, w, opts = {}) => {
+        const once = new Set();
+        for (const p of presentsIn(a, w.role)) {
+          if ((badOf.get(b) || 0) >= BAD_VERIFIES_PER_BATCH) return;
+          if (!takePresent(p, { ...opts, once, under: w }).refusedVerify) continue;
+          badOf.set(b, (badOf.get(b) || 0) + 1);
+          if (badOf.get(b) === BAD_VERIFIES_PER_BATCH) log(`[seating] ${BAD_VERIFIES_PER_BATCH} PRESENTs from ${b} do not verify: the rest of its answers is not read this tick`);
+        }
+      };
       for (const w of work) {
         if (w.confirm) { confirmRead(w, answers); continue; }
         const said = []; const sigs = [];
@@ -1134,11 +1151,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           if (!a || typeof a !== 'object') continue;
           // ANOTHER ATTEMPT'S ANSWER (kanban #4900 Q1): its PRESENTs and signatures do not count in this one; a certificate is one whatever brought it
           if (w.t.attempt && Number(a.attempt || 0) !== w.t.attempt) { const cert = hexOf(a.cert && a.cert[w.role]); if (cert) { try { keepCert(w.t.rid, w.role, cert); } catch { /* refused */ } } continue; }
-          said.push(a);
+          said.push([b, a]);
           // one peer's answer, contained (kanban #2512): whatever it holds, the next peer and certify() below still run
           try {
             // a round already started is read for its certificate only: its PRESENTs are not taken (b5e8b412's late read)
-            if (!w.late) { const once = new Set(); for (const p of presentsIn(a, w.role)) takePresent(p, { once, under: w }); }
+            if (!w.late) takeFrom(b, a, w);
             const cert = hexOf(a.cert && a.cert[w.role]);
             if (cert) keepCert(w.t.rid, w.role, cert);
             const sig = a.sig && a.sig[w.role];
@@ -1155,7 +1172,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           // A SEATING THAT CAN NEVER STAND (kanban #738): the PRESENTs the others held at the close are taken late, here only
           // (kanban #3919: asked as #738 asks it, before #2140's PRESENTs-held filter - below 22 that filter needs the very PRESENTs this takes, so a
           // seat that signed the seating of 5 never read the other two and never re-signed; a seating no PRESENT can be read for still moves nothing)
-          if (canNeverStand(w, { late: true })) for (const a of said) { const once = new Set(); for (const p of presentsIn(a, w.role)) takePresent(p, { afterClose: true, once, under: w }); }
+          if (canNeverStand(w, { late: true })) for (const [b, a] of said) takeFrom(b, a, w, { afterClose: true });
           signMine(w); { const was = mySignature(w.t.rid, w.role); resign(w); const now2 = mySignature(w.t.rid, w.role);
             // ONCE (kanban #4891 rule 3): a member #738 moved follows no leading list after it (its own #738 chain goes on, #744)
             if (was && now2 && was.seated.join(',') !== now2.seated.join(',')) db.prepare('INSERT OR IGNORE INTO seat_moved (round_id, role) VALUES (?, ?)').run(w.t.rid, w.role);
@@ -1835,7 +1852,6 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     }
   }
 
-  const BAD_VERIFIES_PER_BATCH = 8;
   /** THE BATCH DOORS' SIDE. POST /presents: the PRESENTs of one body, each taken as POST /present takes it. */
   function takePresents(bytes) {
     if (!bytes.length || bytes.length % PRESENT_BYTES !== 0) return { ok: false, why: `a batch of PRESENTs is a whole number of ${PRESENT_BYTES}-byte PRESENTs` };
