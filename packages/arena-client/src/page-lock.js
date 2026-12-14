@@ -791,9 +791,24 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     } finally { clearTimeout(said); }
   }
   const store = storage ? walletStoreFor(storage, round.federationId, secret) : unkeptLockStore();
-  const kept = JSON.parse(store.entries()).length;
-  const recover = !kept && !ancestor && typeof LockClient.recover === 'function' && seedRecovers(storage, seed);
+  let kept = JSON.parse(store.entries()).length;
+  // A KEPT WALLET THAT WAS JOINED EMPTY IS RECOVERED ONCE (kanban #4904, after #4903: a browser that signed in before the fix joined the wallet of a
+  // signed-in seed empty and keeps that store - "reopening" it read 0 sat for good, while the federation held the seed's notes). A wallet of a seed
+  // marked to recover that this browser keeps but never recovered (no arena.wallet.recovered.<fed16>.<secret16>) is recovered from the federation
+  // into its store, emptied first; what it held is kept beside it (arena.walletstale.<fed16>.<secret16>.joined). Not while a deposit of this federation
+  // is still being claimed here (its operation lives in that store): the next open does it.
+  const recoveredKey = `arena.wallet.recovered.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`;
+  const marked = !ancestor && !!storage && typeof LockClient.recover === 'function' && seedRecovers(storage, seed);
+  let again = false;
+  if (kept && marked && storage.getItem(recoveredKey) === null && !pendingDeposits(storage, round.federationId).length) {
+    const rows = JSON.parse(store.entries());
+    let keptAside = false;
+    try { putRoomy(storage, `arena.walletstale.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}.joined`, JSON.stringify({ atMs: Date.now(), rows })); keptAside = true; } catch { /* no room for the copy: reopened as kept */ }
+    if (keptAside) { for (const [k] of rows) store.remove(k); kept = 0; again = true; }
+  }
+  const recover = !kept && marked;
   onStep(kept ? 'reopening the player wallet this tab keeps for this federation'
+    : again ? 'this wallet was joined empty here before - recovering it from the federation once'
     : recover ? 'recovering the player wallet of this seed from the federation' : 'joining the federation with the player wallet');
   // AND A JOIN THAT NEVER ANSWERS IS REFUSED BY NAME after `joinWaitMs`, so PLAY can be pressed again
   let timer = null;
@@ -834,6 +849,8 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     new Promise((_, no) => { timer = setTimeout(() => no(new Error(`the federation did not open the player wallet in ${Math.round(joinWaitMs / 1000)} s - press PLAY again`)), joinWaitMs); }),
   ]).finally(() => clearTimeout(timer));
   joining.then((c) => noteClientFederation(c, toHex(round.federationId)), () => {});
+  // kanban #4904: a wallet recovered here (or of a seed not marked to recover, joined) is never recovered again by the step above
+  if (storage && (recover || !marked)) joining.then(() => { try { storage.setItem(recoveredKey, '1'); } catch { /* recovered again on the next open */ } }, () => {});
   joining.then((c) => { try { feedTweaks(c); } catch { /* the lock client grinds its own */ } }, () => {});
   if (byStore) {
     const m = open || new Map(); if (!open) byStore.set(storage, m);

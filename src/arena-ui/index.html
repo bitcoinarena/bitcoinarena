@@ -11175,7 +11175,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       window.ARENA_SUM_BALANCES = () => summing || (summing = (async () => {
         try {
           const seed = walletSeed();
-          window.ARENA_MARK_SIGNED_IN();   // kanban #4903
+          if (window.ARENA_MARK_SIGNED_IN) window.ARENA_MARK_SIGNED_IN();   // kanban #4903
           const statuses = window.ARENA_FED_LOADS && window.ARENA_FED_LOADS.size ? [...window.ARENA_FED_LOADS.values()] : [];
           const held = ARENACLIENT.ledgerFederations ? ARENACLIENT.ledgerFederations(vault()) : [];
           // AN IMPORTED SEED IS LOOKED FOR IN EVERY LISTED FEDERATION (kanban #603, measured 2026-10-24 02:44Z on UI 353: a fresh browser that
@@ -11524,7 +11524,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (window.ARENA_WALLET_EARLY || !lobby || !lobby.federation || !ARENACLIENT.openPlayerWallet) return;
         const seed = walletSeed();
         if (!seed) { setTimeout(() => openWalletEarly(lobby), 1000); return; }
-        window.ARENA_MARK_SIGNED_IN();   // kanban #4903: a signed-in wallet is recovered, not joined empty
+        if (window.ARENA_MARK_SIGNED_IN) window.ARENA_MARK_SIGNED_IN();   // kanban #4903: a signed-in wallet is recovered, not joined empty
         // NOT WHILE THE WELCOME ASKS THE FAUCET (kanban #1381): the join holds the page's thread, and the faucet's answer is what the player waits for
         if (window.ARENA_WELCOME_ASKING) { setTimeout(() => openWalletEarly(lobby), 100); return; }
         const t0 = Date.now();
