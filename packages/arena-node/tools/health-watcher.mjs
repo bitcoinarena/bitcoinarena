@@ -95,6 +95,7 @@ export function config(env = process.env, argv = []) {
     chat: { url: env.HW_CHAT_URL || 'https://seat.example.com/arenachat/api/channels/1/messages', tokenFile: env.HW_CHAT_TOKEN_FILE || `${H}/.config/blwp/arenachat-token`,
       mention: env.HW_MENTION || '@owner' },
     probeCensus: env.HW_PROBE_CENSUS !== '0',
+    playtestFile: env.HW_PLAYTEST_FILE || `${H}/blwp-testnet4/ops/playtest-5112.json`,   // kanban #5112: the daily play test's last run (pushed by the test laptop)
     wallet: walletConfig(env),                          // the posting wallet's days of postings (./health-watcher-wallet.mjs, #4475)
     pubs: pubsConfig(env, H),
     bots: botsConfig(env),                              // g. the testnet LNDs and the test bots' top-ups (./health-watcher-bots.mjs, kanban #3893)                           // f. the round publications on both chains (./health-watcher-pubs.mjs)
@@ -189,6 +190,8 @@ export async function gather(io, cfg, state, nowMs) {
   f.planned = io.planned ? await io.planned().catch(() => []) : [];
   f.rolls = io.rolls ? await io.rolls().catch(() => []) : [];
   // the posting wallet's balance against ~10 days of postings (kanban #4475), read only
+  // the daily play test's last run (kanban #5112), read only
+  f.playtest = io.playtest ? await io.playtest(cfg.playtestFile).catch(() => null) : null;
   f.wallet = io.wallet && cfg.wallet && cfg.wallet.on ? await io.wallet(cfg.wallet, nowMs).catch((e) => ({ error: e.message })) : null;
   return f;
 }
@@ -661,6 +664,7 @@ export function realIo(cfg) {
       } catch { return null; }
     },
     // as ops/pending-to-minerc.sh / minerc-727.sh: a backup, the txids appended once each, then the miner stopped - loop-c.sh starts it again with the list
+    playtest: async (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } },   // kanban #5112
     wallet: (c, nowMs) => readWallet((cmd, args, timeout) => run(cmd, args, { timeout }), c, nowMs),
     chainLook: async (chain, opts) => parseLook(await onChain(chain, lookScript(cliOf(chain), opts), 300000)),
     publicHttp: cfg.pubs.esplora.length ? publicHttp : undefined,
