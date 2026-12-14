@@ -33,6 +33,7 @@ import { peerEndpointRefusal } from './address-book.js';
 import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS, familyItemBase, legacyAppOf, DUTY_PROOF_APP_DEVS } from '../../arena-protocol/src/duty.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
 import { seriesId, seriesRound, isGridSeries } from '../../arena-protocol/src/series.js';
+import { protocolMostOf } from './game-protocol-most.js';   // kanban #4911: a day round its game version cannot speak is not playable
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 // kanban #3218
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
@@ -400,7 +401,8 @@ export async function peerTablesOf({ listings = [], local = [], order = [], nowM
  *   chainBlocks(from, to)     the blocks over [from, to] (header, transactions), cached
  *   dir                       where its postings are kept (<store>.duty)
  *   env                       ARENA_DUTY_POST, ARENA_DUTY_WALLET, ARENA_DUTY_FEE_RATE, ARENA_DUTY_MAX_FEE_RATE, ARENA_DUTY_APPS,
- *                             ARENA_DUTY_ITEM_<APP>, ARENA_DUTY_PROTOCOL_<APP> (#1486), ARENA_FUNDED_ROUNDS_FILE, ARENA_DUTY_EMERGENCY
+ *                             ARENA_DUTY_ITEM_<APP>, ARENA_DUTY_PROTOCOL_<APP> (#1486), ARENA_FUNDED_ROUNDS_FILE, ARENA_DUTY_EMERGENCY,
+ *                             ARENA_DUTY_LATE_DAY (#4911: <game>:<YYYY-MM-DD>[:<HH>], a testnet4 late day posted once)
  *   nodeSecret                this node's identity secret: it signs the series it creates
  * and, once its seat listens, attach({ port, host, endpoint, heldTemplates, nameFunded, donationSetAt, nodeKey, lessAbsent, endpointOf, ballotFor }) from server.js
  * (endpointOf: the seat's address book resolver, entry -> URL | null, kanban #3090/#3093; ballotFor(contract): the seat's ballot for a day's
@@ -667,7 +669,16 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (!c.ok) throw new Error(`${nameOf(game)}: ${c.why}`);
       clock = c.clock;
     }
-    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
+    // A TESTNET4 LATE DAY (kanban #4911, owner decision 2026-12-14): ARENA_DUTY_LATE_DAY=<game>:<YYYY-MM-DD>[:<HH>] - this day family's primary duty
+    // posts one day round for what is left of that UTC day, once (duty-day.js lateStep); refused by name on any other network
+    let lateDay = null;
+    if (dayFam && role === 'primary' && env.ARENA_DUTY_LATE_DAY) {
+      const ls = guard.lateDaySetting(env.ARENA_DUTY_LATE_DAY, fromHex(nid));
+      if (ls && !ls.ok) say({ dutyDay: 'LATE DAY REFUSED', game, why: ls.why });
+      else if (ls && guard.lateDayNames(ls, game, fam)) { lateDay = ls; say({ dutyDay: 'late day named', game, day: new Date(ls.dayStartMs).toISOString().slice(0, 10), hour: ls.hour }); }
+    }
+    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}),
+      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
       extraFields: extraOf,
       postedPrimary: async (slot) => { const p = engines.get(game); return !!p && (p.state().mine || []).some((x) => x.slot === slot && !x.emergency); },
       local: new Set([toHex(seat.nodeKey)]), dir: join(dir, role === 'backup' ? `${game}-backup` : game),
@@ -683,6 +694,28 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       hostingMarkerFor: async () => (seat && typeof seat.hostingMarkerFor === 'function' ? seat.hostingMarkerFor() : null) });
     engines.set(key, e);
     return e;
+  };
+  /**
+   * DOES THE DAY HAVE A PLAYABLE DAY ROUND OF THIS FAMILY (kanban #4911, spec comment 14849 point 2: a late day only "when the day has no playable day
+   * round")? A series this seat holds of the family's game versions starting in the UTC day is playable unless its protocol is above the most its
+   * game version speaks (#4502 protocolMostOf - d1d716af: protocol 41, Orange Pill Run v2 speaks up to 40). -> { playable, why } ; a version the
+   * catalog does not hold, or one that names no most, counts as playable (nothing posted on a guess).
+   */
+  const dayPlayableOf = async (game, dayStartMs) => {
+    const cat = await gridBaseOf().seatCatalog().catch(() => null);
+    if (!cat || !cat.size) return { why: 'no seat answered GET /games' };
+    const ids = await familyOf(game, gridBaseOf());
+    const from = BigInt(dayStartMs), to = from + 86400000n;
+    for (const t of seat.heldTemplates()) {
+      if (!t || !t.gameId || !ids.has(toHex(t.gameId))) continue;
+      const start = BigInt(t.startTimeMs);
+      if (start < from || start >= to) continue;
+      const g = cat.get(toHex(t.gameId));
+      const most = g && g.manifest ? protocolMostOf(g.manifest) : null;
+      let sid = '?'; try { sid = toHex(seriesId(t)).slice(0, 16); } catch { /* none */ }
+      if (!Number.isInteger(most) || Number(t.protocolVersion) <= most) return { playable: true, why: `series ${sid}: protocol ${t.protocolVersion}, ${g ? `version ${g.version} speaks up to ${most ?? '?'}` : 'its version not in the catalog'}` };
+    }
+    return { playable: false };
   };
   // THE CREATOR OF A SERIES THIS SEAT HOLDS (its line's signature checked when it was taken), else of one announced to it (POST /expected)
   let creators = new Map(), creatorsAt = -1;

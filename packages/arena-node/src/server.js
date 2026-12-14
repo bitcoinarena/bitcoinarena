@@ -4609,6 +4609,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!found.ok) return { ok: false, status: 409, why: found.why };
     const now = BigInt(round.now()), final = now >= day.endMs && row.state === CLOSED;
     const level = dayLevelFor(contract, found.core, found.config);
+    // A SEAT WITHOUT THE DAY'S LEVEL SAYS NO BOARD (kanban #4898, measured 2026-12-14 10:2xZ): the seven old-Mac seats, not drawn for Orange Pill
+    // Run's day round d1d716af, answered its day and runs with no level; the page counted 14 answers, 7 with a level, and refused every entry
+    // ("the round's nodes do not hold the day's level yet"). A board without the level is no board of that day here.
+    if (!level) return { ok: false, status: 409, why: 'this seat holds no level of that day yet' };
     let holdAbove = null; try { holdAbove = h2hSandboxFor(found.core).meta.botHoldAbove; } catch { holdAbove = null; }
     const runs = [];
     for (const { entryId: eid, entry } of round.entriesOf(rid)) {
@@ -4639,7 +4643,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const boards = dayRanking(runs.filter((x) => x.outcome && x.outcome !== 'STOPPED' || final), { holdAbove });
     return { ok: true, round: ridHex, node: toHex(round.pubkey), final, provisional: !final,
       day: { start: new Date(Number(day.startMs)).toISOString(), end: new Date(Number(day.endMs)).toISOString(), entryOpen: new Date(Number(day.entryOpenMs)).toISOString(),
-        entryClose: new Date(Number(day.entryCloseMs)).toISOString(), attempts: day.attempts, runTicks: day.runTicks },
+        entryClose: new Date(Number(day.entryCloseMs)).toISOString(), attempts: day.attempts, runTicks: day.runTicks,
+        // a testnet4 late day (kanban #4911, spec comment 14849 point 5): its own board, labelled
+        ...(day.late ? { late: true, label: `late round, from ${new Date(Number(day.startMs)).toISOString().slice(11, 13)}:00Z` } : {}) },
       level: level ? { levelHash: level.levelHash, candlesHash: level.candlesHash, seed: level.seed, dayStartS: level.dayStartS, candles: level.cents } : null, holdAbove, runs, boards };
   };
   let dayLevelTimer = null;
@@ -12956,7 +12962,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         if (req.method === 'GET' && url.pathname === '/hosting/standing') {
           const b = hostingBook.bundleBody(url.searchParams.get('root'));
-          return b ? json(res, 200, b) : text(res, 404, 'no hosting bundle is held here for that root');
+          // kanban #4911 (measured 2026-12-14 12:4xZ): `json` is declared further down this handler (TDZ) - every GET /hosting/standing threw
+          // "Cannot access 'json' before initialization", no seat served a hosting bundle, and every root but the poster's stayed missing
+          return b ? hjson(200, b) : text(res, 404, 'no hosting bundle is held here for that root');
         }
         if (req.method === 'GET' && url.pathname === '/hosting/state') return hjson(200, { prober: hostingProber ? hostingProber.state() : null });
       }
