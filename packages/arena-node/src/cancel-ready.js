@@ -10,7 +10,7 @@
 //     only before cancelReadyCutMs), then every cancel with 2f + 1 seats' READY marks stands here (market_cancels); the others stay out. Decided once: a mark that comes later changes nothing at this seat.
 // Below version 40 nothing here runs, and GET /cancels answers as before.
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { ed25519 } from '@noble/curves/ed25519.js';
+import { verifyEd25519Compat } from './ed25519.js';
 import { decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';
 import { cancelReadyId, cancelListId, cancelReadyRule } from '../../arena-protocol/src/cancel-ready.js';
@@ -106,7 +106,7 @@ export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (
     if (!raw) return false;
     let e; try { e = decodeEntryContract(raw); } catch { return false; }
     if (toHex(e.roundId) !== toHex(roundIdBytes)) return false;
-    try { return ed25519.verify(signature, cancelId({ roundId: roundIdBytes, entryId }), e.sessionPubkey); } catch { return false; }
+    return verifyEd25519Compat(signature, cancelId({ roundId: roundIdBytes, entryId }), e.sessionPubkey);
   };
   const unitOf = (entryId, signature) => {
     const k = toHex(entryId);

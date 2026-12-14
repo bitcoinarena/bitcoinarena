@@ -363,7 +363,6 @@ import { attemptTimingOf, claimKeyFormedLate, DKG_VOID_BEFORE_ENTRY_CLOSE_MS, ma
 import { receiptsNeeded as roundThreshold, donationKeysForNetworkId } from '../../arena-protocol/src/genesis.js';
 import { authorityAt, donationSetSignedBy, donationSetInForce, encodeDonationSetBody, encodeAuthorityRotation, donationSetBodyId, authorityRotationId } from '../../arena-protocol/src/authority.js';
 import { donationSetId, donationOutputsExpected, encodeDonationSet, vestedShares } from '../../arena-protocol/src/donation.js';
-import { ed25519 } from '@noble/curves/ed25519.js';
 import { timed, watchLoop } from './slow.js';
 import { resultFinality, finalSignatureNow, finalRerunResult, NO_RUN } from './finality.js';
 import { standingOf, marketStandingOf, settledOutcomeOf } from './standing.js';
@@ -383,7 +382,7 @@ import { gameTypeOf, gameInfoStands } from '../../arena-protocol/src/game-info.j
 import { genesisFor, committeesStand } from '../../arena-protocol/src/genesis.js';
 import { nonceGen as musigNonceGen, bondSigningContext as musigBondContext, bondPartialSign as musigBondPartial } from './musig2.js';
 import { marketWindowOf, decodeAttestation, attestationStands, attestationBodyId, outcomeStanding, marketTerminal, attestationTimely, roundTermsOf, backupOpensAtMs, marketCutOf, MARKET_CUT_GRACE_MS } from '../../arena-protocol/src/attested.js';
-import { verifyEd25519 } from './ed25519.js';
+import { verifyEd25519, verifyEd25519Compat } from './ed25519.js';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync, createReadStream, rmSync, mkdtempSync } from 'node:fs';
 import { join as joinPath, dirname as dirnamePath, basename as basenamePath } from 'node:path';
 import { parseConf } from './arena-conf.js';   // kanban #3929: the installer home's arena.conf (release_publishers)
@@ -4096,7 +4095,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const digest = inputsReadDigest(rid, eid, h.atMs), sig = Buffer.from(h.signature, 'hex'), key = Buffer.from(h.signer, 'hex');
     try {
       const raw = round.entry(new Uint8Array(eid)), e = raw ? decodeEntryContract(raw) : null;
-      if (e && toHex(e.sessionPubkey) === h.signer && ed25519.verify(sig, digest, key)) return null;
+      if (e && toHex(e.sessionPubkey) === h.signer && verifyEd25519Compat(sig, digest, key)) return null;
     } catch { /* not that */ }
     try {
       const seats = [...(rc.nodes || []), ...(typeof round.signerNodes === 'function' ? round.signerNodes(rid) : [])];
@@ -9807,7 +9806,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       for (const named of await ofPeers(`/payout-address?entry=${entryHex}`, (r) => peerJsonUpTo(r, PEER_PART_BYTES))) {   // capped (#1870, #1901)
         try {
           const signed = new TextEncoder().encode(String(named.signed)), sig = fromHex(String(named.signature));
-          if (!ed25519.verify(sig, signed, entry.sessionPubkey)) continue;
+          if (!verifyEd25519Compat(sig, signed, entry.sessionPubkey)) continue;
           const address = Buffer.from(signed).toString('utf8').trim();
           if (payoutAddressRefusal(address, { localHosts: lnurlLocalHosts })) continue; // a peer's copy is held to the same door (kanban #2236)
           round.putPayoutAddress({ entryId: eid, roundId: entry.roundId, address, signature: Buffer.concat([Buffer.from(signed), Buffer.from(sig)]) });
@@ -10521,7 +10520,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const networksHeld = new Map();          // network id hex -> { pkg, report, seriesIds: Set, setIds: Set }
   const inviteFor = (nid) => (networksHeld.has(nid) ? networksHeld.get(nid).pkg.invite : federationInvite);
   const hostsGameHex = (id) => hosted.has(id);
-  const verifyNet = (sig, msg, pub) => { try { return ed25519.verify(sig, msg, pub); } catch { return false; } };
+  const verifyNet = verifyEd25519Compat;
   // THIS SEAT'S NETWORK AS A PACKAGE: its chain's network, the sets and rotations it holds, the series it holds, its invite
   const ownNetwork = (nidHex) => {
     const nid = fromHex(nidHex);
@@ -16109,7 +16108,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const entryProof = entryProofFromHeader(req.headers[ENTRY_PROOF_HEADER]);
         { const pr = round.get(contract.roundId);
           if (pr && requiresEntryProof(decodeRoundContract(new Uint8Array(pr.contract)))
-            && !entryProofHolds({ entryId: idOfEntry(contract), sessionPubkey: contract.sessionPubkey, proof: entryProof, verify: (sig, msg, pk) => ed25519.verify(sig, msg, pk) }))
+            && !entryProofHolds({ entryId: idOfEntry(contract), sessionPubkey: contract.sessionPubkey, proof: entryProof, verify: verifyEd25519Compat }))
             return text(res, 400, `entry refused: that round takes an entry only with its entry proof - the session key's signature over the entry id (ARENA/v1/EntryProof, header ${ENTRY_PROOF_HEADER})${entryProof ? ': this one does not verify' : ': none came with it'} (kanban #3824)`); }
         // AN ENTRY INTO A ROUND OF A GAME THIS NODE DOES NOT HOST: that round was never stored, and the node
         // says which game, from what it refused at /round or in a series of that game
@@ -17179,7 +17178,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let revealProof = null;
         if (revealProofNeeded(c, body.proof, unsignedRevealGames)) {
           revealProof = /^[0-9a-f]{128}$/i.test(String(body.proof)) ? fromHex(String(body.proof).toLowerCase()) : null;
-          if (!revealProofHolds({ roundId: entry.roundId, entryId: new Uint8Array(eid), move: body.move, salt, sessionPubkey: entry.sessionPubkey, proof: revealProof, verify: (sg, m, k) => ed25519.verify(sg, m, k) }))
+          if (!revealProofHolds({ roundId: entry.roundId, entryId: new Uint8Array(eid), move: body.move, salt, sessionPubkey: entry.sessionPubkey, proof: revealProof, verify: verifyEd25519Compat }))
             return text(res, 403, 'a reveal of this round is signed by the entry\'s session key over (round, entry, move, salt) - "proof": 64 bytes hex (kanban #4381)');
         }
         // AND ITS IDENTITY, if the player names one: its identity key's signature over (round, entry, key) -
@@ -17370,7 +17369,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           return res.end(JSON.stringify({ cancelled: false, inNextBatch: true, id: got.id }));
         }
         let good = false;
-        try { good = ed25519.verify(signature, cancelId({ roundId: entry.roundId, entryId: new Uint8Array(eid) }), entry.sessionPubkey); } catch { good = false; }
+        try { good = verifyEd25519Compat(signature, cancelId({ roundId: entry.roundId, entryId: new Uint8Array(eid) }), entry.sessionPubkey); } catch { good = false; }
         if (!good) return text(res, 403, 'that cancel is not signed by the entry\'s session key');
         if (round.cancelled(eid)) { res.writeHead(200, { 'content-type': 'application/json', ...CORS }); return res.end(JSON.stringify({ cancelled: true, fresh: false })); }
         const twoStep = runsCancelReady(c) && typeof round.putProvisionalCancel === 'function';   // kanban #4181: version 40
@@ -18009,7 +18008,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const all = new Uint8Array(await read(req));
         if (all.length <= 64) return text(res, 400, 'that is too short to be an address and a signature');
         const signed = all.subarray(0, all.length - 64);
-        if (!ed25519.verify(all.subarray(all.length - 64), signed, entry.sessionPubkey))
+        if (!verifyEd25519Compat(all.subarray(all.length - 64), signed, entry.sessionPubkey))
           return text(res, 403, 'that address is not signed by the session key this entry was played with');
         const address = Buffer.from(signed).toString('utf8').trim();
         // ON A PUBLIC HTTPS NAME ONLY (kanban #2236): every signer node fetches this address at settlement, so no port, IP literal, local
@@ -19739,7 +19738,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               const key = decodeEntryContract(raw).sessionPubkey;
               for (const m of t.marks) {
                 const sp = splitSigned(m);
-                if (!ed25519.verify(sp.signature, checkpointId(decodeCheckpoint(sp.body)), key)) return false;
+                if (!verifyEd25519Compat(sp.signature, checkpointId(decodeCheckpoint(sp.body)), key)) return false;
               }
             }
             // what this entry already has here, named or not (a transcript's bytes: type, version u16, round id, entry id - so the round
