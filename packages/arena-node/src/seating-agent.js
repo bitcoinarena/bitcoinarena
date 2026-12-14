@@ -584,9 +584,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // .all() - 869,467 contracts, 858 MB of BLOBs, each its own malloc'd buffer, all alive together - so glibc's heap reached ~1.3 GB in the
   // first minutes of every start and kept it for good (a seat at ~2.4 GB resident within 20 min), larger with every round stored.
   // INDEX_PAGE rows a statement now; the rows and their order are the same.
-  const index = () => {
-    for (let rows; !rows || rows.length === INDEX_PAGE;) {
-    rows = db.prepare('SELECT rowid, round_id, contract FROM rounds WHERE rowid > ? ORDER BY rowid LIMIT ?').all(lastRow, INDEX_PAGE);
+  // AND THE LOOP LET GO BETWEEN PAGES (kanban #4784, measured 2026-12-14 on Beelink seat 1's restart: the first tick read ~900,000 rows in one
+  // turn, 20 s of a cold store's disk on the seat's thread while /identity and every peer's ask waited): one page a turn, the tick awaits them all
+  const indexPage = () => {
+    const rows = db.prepare('SELECT rowid, round_id, contract FROM rounds WHERE rowid > ? ORDER BY rowid LIMIT ?').all(lastRow, INDEX_PAGE);
     for (const r of rows) {
       lastRow = r.rowid;
       let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
@@ -630,8 +631,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       starts.set(toHex(new Uint8Array(r.round_id)), { rid: new Uint8Array(r.round_id), start: c.startTimeMs, close: seatingCloseMs(c, windowOf(c)), contract: c,
         tableFirst: !!(anchor && anchor.first), askedMs: -Infinity });
     }
-    }
+    return rows.length === INDEX_PAGE;
   };
+  const index = async () => { while (indexPage()) await new Promise((r) => setImmediate(r)); };
 
   // A NODE THAT RUNS NO SEATING IS NOT ASKED EVERY TICK (kanban #791, measured 2026-10-30 01:1xZ on second-host seat 3: 1,150 GET /seating and
   // /seating-sig a minute to each of two installed nodes drawn into its rounds, every answer 404 "no such door" - they run without
@@ -958,7 +960,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const took = { unwritten: 0, presents: 0, reads: 0, single: 0, 'take+certify': 0 };
     let mark = Date.now(); const lap = (k) => { const n = Date.now(); took[k] += n - mark; mark = n; };
     try {
-      index();
+      await index();
       // OFF UNTIL THE CHECK-INS ARE DRAWN RIGHT (kanban #2564, measured 2026-11-12 on fed2-1: 46,626 of 46,728 held check-in seatings fail verifySeating
       // against the table's draw - check-ins are signed out of draw order on every table; skipping them all moved every table back to its first seating,
       // replaced nodes and all). ARENA_CHECKIN_DRAW_CHECK=1 turns it on for a measurement

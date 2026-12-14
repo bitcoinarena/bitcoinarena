@@ -1458,6 +1458,12 @@ export function openStore(path = ':memory:') {
       round_id BLOB PRIMARY KEY,
       shares   TEXT NOT NULL
     );
+    -- AND WHEN A START LAST PLANNED AN EMPTY ONE AGAIN WITHOUT FILLING IT (kanban #4784): the backfill plans such a round again a day later,
+    -- not at every start (440 rounds planned at each start of a testnet4 seat, none ever filled)
+    CREATE TABLE IF NOT EXISTS lock_settlement_shares_tried (
+      round_id BLOB PRIMARY KEY,
+      tried_ms INTEGER NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS forfeits (
       entry_id     BLOB PRIMARY KEY,

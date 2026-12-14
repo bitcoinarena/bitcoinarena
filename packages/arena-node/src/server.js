@@ -142,6 +142,7 @@ import { revealStands, headToHeadCommit } from '../../arena-protocol/src/head-to
 import { certifiesLockSet, LOCK_SET_WINDOW_MS, LOCK_SET_MAX_ENTRIES, lockSetViewsAllSeen, certifiedSeats } from '../../arena-protocol/src/lock-set.js';   // kanban #2561, #3257
 import { LockSetBook } from './lock-set-book.js';
 import { toHex, fromHex, sha256, taggedHash } from '../../arena-protocol/src/hash.js';
+import { rowsCatchUp, firstRowidOpenedAfter } from './rows-catch-up.js';
 import { playOwnerDigest, PLAY_OWNER_NONCE_BYTES } from '../../arena-protocol/src/play-owner.js';
 import { advertInTransaction, nodeBondOf } from '../../arena-protocol/src/census.js';
 
@@ -5196,11 +5197,40 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // ITS SOURCES ARE JUDGED BY THE LIST LIVE AT ITS CENSUS HEIGHT (kanban #921): the same answer on every seat, whenever the seat asks
   const listedSources = (entries) => ({ hosts: entries.map((e) => e.host), inits: Object.fromEntries(entries.filter((e) => e.init).map((e) => [e.host, e.init])) });
   const sourcesOfRound = (c) => listedSources(ballotTally && c.networkId instanceof Uint8Array ? ballotTally.entriesAt(toHex(c.networkId), c.censusHeight) : SOURCE_ENTRIES);
-  let drawnAfterRowid = 0;             // the rounds row read last (kanban #791)
+  // rows a due pass reads per statement while it catches up, one statement a turn (kanban #4784)
+  const DUE_PAGE = 1024;
+  let drawnAfterRowid = null;          // the rounds row read last (kanban #791); null: not yet started (kanban #4784)
   // THE DRAWN ATTESTOR'S WORDS AND OPENING VALUES, KEPT (kanban #1376): a restarted seat serves the word it signed - never a second one from a later read
   // the drawn attestor's words and starts in the seat's database (kanban #1376; drawn-attestor.js drawnStoreOf)
   const drawnStore = drawnHosted ? drawnStoreOf(round.db) : null;
   const drawnDelivered = new Map();   // round hex -> the seats' base URLs that took its combined attestation (200/201, kanban #1989)
+  // THE DRAWN ROUNDS' ROWS, ONE PAGE A TURN UNTIL CAUGHT UP (kanban #4784, rows-catch-up.js): a start's first pass read every row of the last
+  // 40 days (the whole rounds table on a testnet4 seat, contracts included) in one .all() - ~30 s of the seat's thread on Beelink seat 1
+  // (2026-12-14). It starts at the first row opened in the band (the opened_ms index); `+opened_ms` keeps SQLite on the rowid order
+  const drawnPage = () => {
+    const now = round.now();
+    const drawnBand = sourceHosted ? 40 * 86400000 : DRAWN_KEEP_MS;
+    const back = now - Math.max(drawnBand, DRAWN_KEEP_MS + Number(SERIES_WRITE_AHEAD_MS));
+    if (drawnAfterRowid === null) drawnAfterRowid = firstRowidOpenedAfter(round.db, back);
+    const drawnIds = [...hosted.entries()].filter(([, h]) => h && h.manifest && isDrawnAttest(h.manifest)).map(([k]) => k.toLowerCase());
+    // the page by rowid; the band's filter on what it handed back, as the one statement had it
+    const rows = round.db.prepare('SELECT rowid AS n, opened_ms AS at, lower(hex(round_id)) AS h, lower(hex(substr(contract, 36, 32))) AS g FROM rounds WHERE rowid > ? ORDER BY rowid LIMIT ?')
+      .all(drawnAfterRowid, DUE_PAGE);
+    const ids = new Set(drawnIds);
+    for (const r of rows) {
+      if (r.n > drawnAfterRowid) drawnAfterRowid = r.n;
+      if (!(Number(r.at) > back)) continue;
+      if (!(Number(r.at) > now - drawnBand) && !ids.has(r.g)) continue;
+      try {
+        const c = round.contractOf(fromHex(r.h)), plugin = c ? attestedOf(c) : null;
+        // a one-off market runs on no grid: its window is entry close to the moment its round names
+        if (plugin && plugin.manifest.source && plugin.manifest.roundPeriodMs === 0n && c.event) drawnContracts.set(r.h, { c, window: { startMs: c.entryCloseMs, endMs: c.event.resolveAtMs }, source: plugin.manifest.source, outcomes: c.event.outcomes, openedMs: Number(r.at) });
+        else if (plugin && isDrawnAttest(plugin.manifest)) { const w = marketWindowOf(c, plugin.manifest); if (w.ok && w.window) drawnContracts.set(r.h, { c, window: w.window, ...(plugin.manifest.source ? { source: plugin.manifest.source, outcomes: plugin.manifest.outcomes } : {}), openedMs: Number(r.at) }); }
+      } catch { /* not a drawn round */ }
+    }
+    return rows.length === DUE_PAGE;
+  };
+  const drawnRows = rowsCatchUp(drawnPage);
   const drawnAttestor = drawnHosted ? new DrawnAttestor({
     store: drawnStore,
     readPrice: () => prices.readPrice(), selfKey: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret),
@@ -5222,19 +5252,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // so a seat restarted inside a long window still holds its round when it falls due
       // kanban #3315: and a drawn game's rows opened up to SERIES_WRITE_AHEAD_MS before that - the series writer opens each round 72 h
       // ahead of its start and never again, so a restarted seat left out (and signed no word for) every drawn round of the next ~47 h
-      const drawnBand = sourceHosted ? 40 * 86400000 : DRAWN_KEEP_MS;
-      const drawnIds = [...hosted.entries()].filter(([, h]) => h && h.manifest && isDrawnAttest(h.manifest)).map(([k]) => k.toLowerCase());
-      for (const r of round.db.prepare(`SELECT rowid AS n, lower(hex(round_id)) AS h, opened_ms AS at FROM rounds WHERE rowid > ? AND opened_ms > ?
-          AND (opened_ms > ? OR lower(hex(substr(contract, 36, 32))) IN (${drawnIds.map(() => '?').join(', ') || "''"}))`)
-        .all(drawnAfterRowid, now - Math.max(drawnBand, DRAWN_KEEP_MS + Number(SERIES_WRITE_AHEAD_MS)), now - drawnBand, ...drawnIds)) {
-        if (r.n > drawnAfterRowid) drawnAfterRowid = r.n;
-        try {
-          const c = round.contractOf(fromHex(r.h)), plugin = c ? attestedOf(c) : null;
-          // a one-off market runs on no grid: its window is entry close to the moment its round names
-          if (plugin && plugin.manifest.source && plugin.manifest.roundPeriodMs === 0n && c.event) drawnContracts.set(r.h, { c, window: { startMs: c.entryCloseMs, endMs: c.event.resolveAtMs }, source: plugin.manifest.source, outcomes: c.event.outcomes, openedMs: Number(r.at) });
-          else if (plugin && isDrawnAttest(plugin.manifest)) { const w = marketWindowOf(c, plugin.manifest); if (w.ok && w.window) drawnContracts.set(r.h, { c, window: w.window, ...(plugin.manifest.source ? { source: plugin.manifest.source, outcomes: plugin.manifest.outcomes } : {}), openedMs: Number(r.at) }); }
-        } catch { /* not a drawn round */ }
-      }
+      drawnRows.step();
       for (const [k, d] of drawnContracts) {
         if (Number(d.window.endMs) <= now - DUE_AFTER_END_MS) { drawnContracts.delete(k); continue; }
         if (Number(d.window.endMs) <= now && Number(d.window.endMs) > now - DUE_AFTER_END_MS) out.push({ roundId: fromHex(k), window: d.window, ...(d.source ? { source: d.source, outcomes: d.outcomes, listed: sourcesOfRound(d.c) } : {}) });
@@ -5669,7 +5687,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE HEAD-TO-HEAD AUDIT BEFORE FINAL (§13A.1 RULED 2026-11-10, kanban #1400, build #1412): a head-to-head round on the short window (60 s; 5 s on
   // regtest) is FINAL in it only with two drawn auditors' H2H_AUDITs over this seat's own agreed results; the desk keeps them (h2h-audit-desk.js). Who may
   // audit is the §13A.1 eligible set (auditSetFor) less the round's players; the window's start is its close less W (the contract's own).
-  const h2hShortRound = (c) => { if (!c) return false; const f = pluginForRound(c, hosted); return f.ok && f.headToHead === true && BigInt(c.objectionWindowMs) < 600_000n; };
+  // the window first (kanban #4784): pluginForRound of a day round asks its core's levelSeed in the sandbox, on the thread - at a start, for
+  // every round of the last 78 h (~12 % of Beelink seat 1's thread for a minute, 2026-12-14); a round on the long window is no such round anyway
+  const h2hShortRound = (c) => {
+    if (!c) return false;
+    let w = null; try { w = BigInt(c.objectionWindowMs); } catch { w = null; }
+    if (w !== null && !(w < 600_000n)) return false;
+    const f = pluginForRound(c, hosted); return f.ok && f.headToHead === true && BigInt(c.objectionWindowMs) < 600_000n;
+  };
   const h2hContext = (rid) => {
       const c = contractOfRound(rid);
       if (!c) return { ok: false, why: 'this seat holds no such round' };
@@ -5857,12 +5882,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // window, never 60 s). Only rows new since the last pass are read (by rowid, as the drawn-attestation pass does, kanban #791); the
   // short-window head-to-head rounds among them are kept with their window until it has closed (bounded, the nearest close kept)
   const h2hWindows = new Map();   // round hex -> { rid, c, startMs, closeMs }
-  let h2hAfterRowid = 0;
+  let h2hAfterRowid = null;
   const H2H_KEEP_MAX = 20000;
-  const h2hDue = () => {
-    const now = round.now(), out = [];
-    for (const r of round.db.prepare('SELECT rowid AS n, round_id, contract FROM rounds WHERE rowid > ? AND opened_ms > ? ORDER BY rowid')
-      .all(h2hAfterRowid, now - Number(SERIES_WRITE_AHEAD_MS) - 6 * 3600000)) {
+  const h2hBackMs = () => Number(SERIES_WRITE_AHEAD_MS) + 6 * 3600000;
+  // ONE PAGE A TURN UNTIL CAUGHT UP (kanban #4784, rows-catch-up.js): a start's first pass read every row of the last 78 h in one .all() - 30+ s of
+  // the seat's thread on Beelink seat 1 (2026-12-14); it starts at the first row opened in the window (the opened_ms index), not at row 1.
+  // `+opened_ms` keeps SQLite on the rowid order (no sort of the whole window before the first page)
+  const h2hPage = () => {
+    const now = round.now();
+    if (h2hAfterRowid === null) h2hAfterRowid = firstRowidOpenedAfter(round.db, now - h2hBackMs());
+    const rows = round.db.prepare('SELECT rowid AS n, round_id, contract FROM rounds WHERE rowid > ? AND +opened_ms > ? ORDER BY rowid LIMIT ?')
+      .all(h2hAfterRowid, now - h2hBackMs(), DUE_PAGE);
+    for (const r of rows) {
       if (r.n > h2hAfterRowid) h2hAfterRowid = r.n;
       let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
       if (!h2hShortRound(c)) continue;
@@ -5871,6 +5902,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!Number.isFinite(startMs) || closeMs < now) continue;
       h2hWindows.set(toHex(r.round_id), { rid: new Uint8Array(r.round_id), c, startMs, closeMs });
     }
+    return rows.length === DUE_PAGE;
+  };
+  const h2hRows = rowsCatchUp(h2hPage);
+  const h2hDue = () => {
+    const now = round.now(), out = [];
+    h2hRows.step();
     if (h2hWindows.size > H2H_KEEP_MAX) {   // fail toward the rounds that fall due first
       const keep = [...h2hWindows].sort((a, b) => a[1].closeMs - b[1].closeMs).slice(0, H2H_KEEP_MAX);
       h2hWindows.clear(); for (const [k, v] of keep) h2hWindows.set(k, v);

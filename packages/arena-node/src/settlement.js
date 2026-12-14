@@ -1454,19 +1454,29 @@ export class LockSettlement {
    * round this node signed whose kept shares are empty is planned again from its store (planOf - no preimage opened, no client
    * run), and the shares that plan names are kept when the plan pays as many as the signed one did. Answers how many were filled.
    */
-  async backfillShares({ limit = 500 } = {}) {
+  // ONCE A DAY PER ROUND, AND THE LOOP LET GO BETWEEN ROUNDS (kanban #4784, measured 2026-12-14 on Beelink seat 1's restart: the 440 rounds of
+  // a testnet4 seat whose shares stay empty were planned again at every start, signatures checked, ~30 s of the seat's thread in one go -
+  // and none was ever filled): a round planned without filling is kept with when (lock_settlement_shares_tried) and planned again only
+  // `retryMs` later; one round a turn
+  async backfillShares({ limit = 500, retryMs = 86400000 } = {}) {
     let rows = [];
-    try { rows = this.round.db.prepare("SELECT round_id FROM lock_settlement_shares WHERE shares = '[]' LIMIT ?").all(limit); } catch { return 0; }
+    const now = typeof this.round.now === 'function' ? Number(this.round.now()) : Date.now();
+    try {
+      rows = this.round.db.prepare(`SELECT s.round_id FROM lock_settlement_shares s LEFT JOIN lock_settlement_shares_tried t ON t.round_id = s.round_id
+        WHERE s.shares = '[]' AND (t.tried_ms IS NULL OR t.tried_ms <= ?) LIMIT ?`).all(now - retryMs, limit);
+    } catch { return 0; }
+    const tried = (id) => { try { this.round.db.prepare('INSERT OR REPLACE INTO lock_settlement_shares_tried (round_id, tried_ms) VALUES (?, ?)').run(Buffer.from(id), now); } catch { /* planned again next start */ } };
     let filled = 0;
     for (const { round_id: rid } of rows) {
+      await new Promise((r) => setImmediate(r));
       const id = new Uint8Array(rid);
       const moves = this.round.lockSettlementMoves(id);
-      if (!moves) continue;
+      if (!moves) { tried(id); continue; }
       let got;
-      try { got = await this.planOf(id, { withSends: true }); } catch { continue; }
-      if (!got || !got.ok || !got.plan || got.plan.payouts.length !== moves.payouts) continue;
+      try { got = await this.planOf(id, { withSends: true }); } catch { tried(id); continue; }
+      if (!got || !got.ok || !got.plan || got.plan.payouts.length !== moves.payouts) { tried(id); continue; }
       const shares = got.plan.stakeShares || [];
-      if (!shares.length) continue;
+      if (!shares.length) { tried(id); continue; }
       this.round.putLockSettlementShares(id, shares);
       filled++;
     }
