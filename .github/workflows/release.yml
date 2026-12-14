@@ -44,6 +44,13 @@ jobs:
       # THE APPS (kanban #575): this repository tracks none; the three a node hosts are placed from their public repositories at their pins
       - name: apps at their pins
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      # THE PROTOCOL BUMP GATE (kanban #5113, after 2026-12-14): every hosted game version's pinned client reads the version its rounds would
+      # be created at (min(network, client), at least its floor), and apps.lock's protocolMost says what the client reads - else no release
+      - name: hosted clients read their rounds
+        working-directory: packages/arena-node
+        run: |
+          node tools/client-reads-gate.mjs
+          node --test --test-timeout=120000 test/client-reads-gate-5113.test.js test/client-reads-5110.test.js
       - name: installer tests
         working-directory: packages/arena-installer
         run: for t in test/*.test.js; do node --test --test-timeout=120000 "$t"; done
