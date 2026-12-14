@@ -11,7 +11,7 @@
      It loads nothing but the guard. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bitcoin Arena - checking your node</title></head>
 <style>body{margin:0;background:#0b0f1a;color:#e8eaf0;font:16px/1.5 system-ui,-apple-system,sans-serif}main{max-width:520px;margin:0 auto;padding:48px 20px}h1{margin:0 0 18px;color:#f7931a;font-size:22px}.bar{height:8px;border-radius:99px;background:#1e2638;overflow:hidden;margin:0 0 12px}.bar i{display:block;height:100%;width:8%;background:linear-gradient(90deg,#f7931a,#ffb347);border-radius:99px;transition:width .4s}#state{margin:0 0 22px;color:#c9cfdb}#state.bad{color:#ff6b6b}.why{background:#121a2b;border:1px solid #253049;border-radius:14px;padding:14px 16px;font-size:14px;color:#aab3c5}.why b{color:#e8eaf0}a{color:#f7931a}</style>
-<body><main><h1>Bitcoin Arena</h1><div class="bar"><i id="bar"></i></div><p id="state">Checking the files of this node…</p><div class="why"><b>Why this step?</b> Before your lobby opens, a small guard is set up in your browser. It checks every file this node sends against the signed Bitcoin Arena release. If a file was changed, it stops the page instead of running it.</div></main>
+<body><main><h1>Bitcoin Arena</h1><div class="bar"><i id="bar"></i></div><p id="state">Opening your lobby…</p></main>
 <script>
 // THE LOG OUT OF THIS NODE'S ORIGIN (kanban #4887), one function for the registrar and the lobby's menu: the tab's wallet and the kept list's
 // wallets that came from the login page, the wallet connection and the Nostr login are forgotten here; the wallets' data stays
@@ -64,7 +64,7 @@ window.ARENA_LOGOUT_HERE = () => {
     reg.active.postMessage({ t: 'arena-sw-config', list: String(c.list), release: String(c.release || ''), bundle: String(c.bundle || ''), selfHash: String(c.selfHash || '') }, [ch.port2]);
   });
   if (handover) {
-    say('Setting up the guard in your browser…', false, 35);
+    say('Opening your lobby…', false, 40);
     if (!hex64(handover.seed) || !hex64(handover.selfHash) || typeof handover.list !== 'string') { stop('the login page handed nothing usable'); return; }
     // A GUARD OF AN EARLIER RELEASE IN THIS BROWSER (kanban #4531): it keeps the configuration that named its own bytes, refuses a list
     // naming another guard and refuses to be replaced by bytes it did not name. The configuration is cleared before the register (above),
@@ -74,7 +74,7 @@ window.ARENA_LOGOUT_HERE = () => {
       try { await reg.update(); } catch { /* the one there */ }
       for (let i = 0; i < 8; i++) {
         reg = await navigator.serviceWorker.ready;
-        if (reg.active && !reg.installing && !reg.waiting) { const w = await configure(reg, handover); if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w; if (i === 0) say('Updating the guard to this release…', false, 55); }
+        if (reg.active && !reg.installing && !reg.waiting) { const w = await configure(reg, handover); if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w; if (i === 0) say('Opening your lobby…', false, 60); }
         await new Promise((res) => setTimeout(res, 500));
       }
       return configure(await navigator.serviceWorker.ready, handover);
@@ -102,7 +102,7 @@ window.ARENA_LOGOUT_HERE = () => {
         // kanban #4888: a wallet the login page just made gets the faucet's start grant in the lobby (asked once; the faucet pays one per account)
         if (handover.welcome === true && !localStorage.getItem('arena.welcome.pending')) localStorage.setItem('arena.welcome.pending', '1');
       } catch (e) { stop('this browser keeps nothing for this node (' + ((e && e.message) || e) + ')'); return; }
-      say('All ' + w.files + ' files checked. Opening your lobby…', false, 100);
+      say('Opening your lobby…', false, 100);
       const q = typeof handover.search === 'string' && /^\?[\w=&%.,-]*$/.test(handover.search) ? handover.search : '';
       location.replace('./' + q);
     }, (e) => stop(String((e && e.message) || e)));
