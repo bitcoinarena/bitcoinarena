@@ -137,6 +137,9 @@ const SELL_CHECKED_MAX = 65536;
 const REPLAY_ROUNDS_MAX = 64;
 // at most this many pending items of one seat's proposal are read by a leader (kanban #1934, #1971, #2004)
 const PENDING_PER_PROPOSAL = 64;
+// how many independent bare-ask voids lead() decides concurrently (kanban #3757: bounded fan-out so one seat's held-back k's cost a
+// small multiple of one round trip instead of 64 x 2 serial round trips)
+export const VOID_CONCURRENCY = 8;
 // A SIGNATURE LIST IS BOUNDED WHERE IT IS COUNTED (kanban #2175, #2253; audit a44 refute of #1686): #counted tries at most
 // SIG_TRIES_PER_SEAT signatures per seat and at most that many times the round's seats in one call, whatever list it is handed - a round
 // seat's padded void-ask certificate or padded proposal `pending` list held the leader's event loop 15.6 s and 29.2 s.
@@ -152,10 +155,12 @@ export const SYNC_TAKE_YIELD = 32;
 
 export class OrderBook {
   constructor(round, { plugins, peersFor = () => [], fetcher = (u, o) => fetch(u, o), now = () => Date.now(), intervalMs = Number(BATCH_MS), feesFor = null,
-    syncTimeoutMs = 4000, fetchTimeoutMs = BATCH_FETCH_MS, maxLagMs = null } = {}) {
+    syncTimeoutMs = 4000, fetchTimeoutMs = BATCH_FETCH_MS, maxLagMs = null, voidConcurrency = VOID_CONCURRENCY } = {}) {
     this.round = round;
     // A LEADER'S PEER THAT DOES NOT ANSWER does not hold the batch up (kanban #1150: the proposal fetches had no timeout)
     this.fetchTimeoutMs = fetchTimeoutMs;
+    // how many independent bare-ask voids lead() decides concurrently (kanban #3757)
+    this.voidConcurrency = Math.max(1, Number(voidConcurrency) || VOID_CONCURRENCY);
     // HOW FAR BEHIND NOW A BATCH IS STILL SIGNED (kanban #1150: no bound on k - a leader could post a back-dated free k once the outcome
     // was known): its cutoff no more than this before now - two intervals and one peer's answer (null: from the interval in force)
     this.lagMs = maxLagMs;
@@ -1042,9 +1047,9 @@ export class OrderBook {
   async #proposalOf(base, rid, k) { const a = await this.#ask(`${base}/batch-proposal?round=${rid}&k=${k}`); return a.ok ? a.body : null; }
 
   /** A pending batch decided, from the proposals and if need be the seats' answers: certified, void, or still pending. */
-  async #decide(roundIdBytes, m, k, record, id, sigs, peers, known = { sigs: [], records: new Map() }, live = null) {
+  async #decide(roundIdBytes, m, k, record, id, sigs, peers, known = { sigs: [], records: new Map() }, live = null, countedIn = null) {
     const rid = toHex(roundIdBytes);
-    let counted = this.#counted(m, id, sigs);
+    let counted = countedIn ? [...countedIn] : this.#counted(m, id, sigs);
     if (counted.length < m.needed) {
       // this seat's own signed ask, naming the set k's leader signed (kanban #1167: the seats answer nothing else)
       // with the record and the signatures counted so far (kanban #2103): a seat that never got the set signs it late (#lateSign) -
@@ -1226,15 +1231,54 @@ export class OrderBook {
       const others = q.sigs.filter((s) => String(s.seat).toLowerCase() !== leader);
       if (![...q.ids.keys()].some((bid) => this.#counted(m, bid, others.filter((s) => s.batchId === bid)).length)) pending.delete(pk);
     }
-    const decided = [];
-    for (const [pk, q] of [...pending].sort((a, b) => Number(a[0]) - Number(b[0]))) {
+    const live = new Set(proposals.map((p) => p && p.seat).filter(Boolean));
+    const enough = m.contract.nodes.length - m.needed + 1;
+    const items = [...pending].sort((a, b) => Number(a[0]) - Number(b[0])).map(([pk, q]) => {
       // the set most seats signed (an honest seat signs one set per batch)
       const tally = (bid) => q.sigs.filter((s) => s.batchId === bid).length;
       const [id, record] = [...q.ids].sort((a, b) => tally(b[0]) - tally(a[0]))[0];
-      const d = await this.#decide(roundIdBytes, m, pk, record, id, q.sigs.filter((s) => s.batchId === id), peers, { sigs: q.sigs, records: q.ids },
-        new Set(proposals.map((p) => p && p.seat).filter(Boolean)));
-      decided.push({ k: pk, ...d });
-      if (d.state === 'PENDING') return refuse(`batch ${pk} is still undecided (${d.why}): the book does not move on before it is`);
+      const itemSigs = q.sigs.filter((s) => s.batchId === id);
+      const counted = this.#counted(m, id, itemSigs);
+      const unsigned = [...live].filter((s) => !counted.some((c) => c.seat === s)).length;
+      // INDEPENDENT BARE-ASK VOIDS RUN CONCURRENTLY (kanban #3757, follow-up of #3537): when counted < needed and at least `enough` live
+      // seats never signed, #decide sends a bare void ask (no record/sigs, so #lateSign and #signGuard never run at any seat) and
+      // applies/posts the void for that k alone. Contiguous runs of bare-ask items run concurrently with bounded fan-out (voidConcurrency),
+      // while any item that may trigger #lateSign or already carries the threshold runs in strict ascending k order after every earlier
+      // decision has finished at every seat.
+      return { pk, q, id, record, itemSigs, counted, bareAsk: counted.length < m.needed && unsigned >= enough };
+    });
+    const decided = [];
+    for (let i = 0; i < items.length; ) {
+      if (!items[i].bareAsk) {
+        const it = items[i++];
+        const d = await this.#decide(roundIdBytes, m, it.pk, it.record, it.id, it.itemSigs, peers, { sigs: it.q.sigs, records: it.q.ids }, live, it.counted);
+        decided.push({ k: it.pk, ...d });
+        if (d.state === 'PENDING') return refuse(`batch ${it.pk} is still undecided (${d.why}): the book does not move on before it is`);
+        continue;
+      }
+      let j = i;
+      while (j < items.length && items[j].bareAsk) j++;
+      const run = items.slice(i, j);
+      const results = new Array(run.length);
+      let next = 0, firstPending = Infinity;
+      const worker = async () => {
+        while (true) {
+          const idx = next++;
+          if (idx >= run.length || idx >= firstPending) return;
+          const it = run[idx];
+          const d = await this.#decide(roundIdBytes, m, it.pk, it.record, it.id, it.itemSigs, peers, { sigs: it.q.sigs, records: it.q.ids }, live, it.counted);
+          results[idx] = d;
+          if (d.state === 'PENDING' && idx < firstPending) firstPending = idx;
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(this.voidConcurrency, run.length) }, worker));
+      for (let r = 0; r < run.length; r++) {
+        const d = results[r];
+        if (!d) break;
+        decided.push({ k: run[r].pk, ...d });
+        if (d.state === 'PENDING') return refuse(`batch ${run[r].pk} is still undecided (${d.why}): the book does not move on before it is`);
+      }
+      i = j;
     }
     // A VOID BATCH'S ORDERS ARE UNBATCHED AGAIN at every seat now: the proposals are asked once more, so they count
     if (decided.some((d) => d.state === 'VOID')) {
