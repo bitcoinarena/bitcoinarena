@@ -5441,8 +5441,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               }
             }
             if (thisJoin && !thisJoin.free && Number.isFinite(lastEntryMs) && Date.now() > lastEntryMs) {
-              thisJoin.missed = !h2hHere;   // kanban #1485: a head-to-head order is never retried in another round - its hidden move is this round's
-              throw new Error('the entry closed before the deposit arrived');
+              const marketMissed = !!(marketHere || pickFor(named.roundIdHex) || (named.round && (named.round.market || (named.round.simCoreHash instanceof Uint8Array && named.round.simCoreHash.length > 0 && named.round.simCoreHash.every((b) => b === 0)))));
+              thisJoin.missed = !h2hHere && !marketMissed;   // kanban #1485, #4014: a head-to-head or market order is never retried in another round
+              throw new Error(marketMissed ? 'the window closed before your order went in - pick the new window if you want to bet on it' : 'the entry closed before the deposit arrived');
             }
             if (thisJoin) thisJoin.locking = true;   // from here it holds a lock (busy: finished, never replaced)
             // THE ROUND IS SHOWN LOADED HERE, THE LOCK FINISHES BEHIND IT (2026-10-03: "A paid join of an already-open
@@ -12192,6 +12193,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // which then ends in the refusal of .then, not in .catch - X took no lock and no second invoice, and no next round was joined.
           const moveOnIfMissed = () => {
             if (!join.missed || window.ARENA_JOIN !== join) return;
+            if (r.raw && (r.raw.market || r.raw.marketLike)) return;   // kanban #4014: a market round never falls through to the next window
             const start = Number((r.raw && r.raw.startTimeMs) || 0);
             const after = (window.ARENA_LOBBY_ROWS || []).filter((x) => x.joinable && !x.free && ARENACLIENT.lobbyStakeSats(x) === Number(r.stakeSats)
               && Number(x.startTimeMs) > start && Number(x.entryCloseMs) > Date.now()).sort((a, b) => Number(a.startTimeMs) - Number(b.startTimeMs))[0];
@@ -12815,6 +12817,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       window.ARENA_PENDING_WHEN = pendingWhen;
       const refusedWords = (why) => {
         const w = String(why || '');
+        if (/^the window closed /i.test(w)) return w;   // kanban #4014: a market order's missed window, said in the player's words already
         // AND WHAT IS ON ITS WAY (kanban #1391, measured 2026-11-10: the wallet read 0 sat with 1,980 sat of winnings pending; a payout is spendable once
         // its 10-minute objection window has ended, §13A): the player learns the sats are coming and about when, not only that the wallet is empty
         if (/before the deposit arrived|insufficient funds|does not hold enough|less than this round's stake/i.test(w)) {
