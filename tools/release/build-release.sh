@@ -48,6 +48,12 @@ fetch() { # url sha file [fallback url]
   mv "$CACHE/$3.part" "$CACHE/$3"
 }
 
+# THE NODE'S PARTS, NAMED (kanban #4987, #5069, review 1214): packages/arena-node went in whole - 217 tool files (rehearsals, attack
+# harnesses, canary scripts for an operator's host), perf baselines and 26 tools that import test/ (stripped below) and could not start.
+# Now: its source, pages, package files, the stake-lock tool's source, and the tools a node runs or its messages tell an operator to run -
+# faucet-ecash.mjs (exchange-liquidity.js spawns it) with guardian-ws-local.mjs, guardian-recover.mjs, testnet4-advert-update.mjs (with
+# regtest-bond.mjs) and polymarket-adapter.mjs (with arena-order.mjs, market-order.mjs, entry-locks.mjs). arena-installer/test/archive-shape-4987 holds every carried tool to
+# imports the archive carries.
 # 1. the code, from the commit (git archive: tracked files only, nothing of a working tree)
 # (all of packages/arena-web/dist: every page script the node serves, packed by esbuild - its pages draw only with React, kanban #564;
 # arena-web/test/dist-fresh checks each is the build of its source, arena-installer/test/release-bundles that each is tracked)
@@ -61,7 +67,11 @@ fetch() { # url sha file [fallback url]
 # the seats are; 2026.2.0-rc.2 carried only manifest-sign.js and each seat needed arena-donor copied from git, kanban #3896)
 # (arena-attestor's src: the seat's drawn attestor imports it, kanban #630 - 2026.1.8 shipped without it and its node never started;
 # release-bundles checks that every relative import of an archived module lands inside the archive)
-git -C "$ROOT" archive "$REF" LICENSE apps.lock.json apps.files.json packages/arena-installer packages/arena-node packages/arena-protocol packages/arena-client/src packages/arena-web/dist \
+git -C "$ROOT" archive "$REF" LICENSE apps.lock.json apps.files.json packages/arena-installer \
+  packages/arena-node/src packages/arena-node/pages packages/arena-node/package.json packages/arena-node/package-lock.json packages/arena-node/tools/stake-lock \
+  packages/arena-node/tools/faucet-ecash.mjs packages/arena-node/tools/guardian-ws-local.mjs packages/arena-node/tools/guardian-recover.mjs \
+  packages/arena-node/tools/testnet4-advert-update.mjs packages/arena-node/tools/regtest-bond.mjs packages/arena-node/tools/polymarket-adapter.mjs \
+  packages/arena-node/tools/arena-order.mjs packages/arena-node/tools/market-order.mjs packages/arena-node/tools/entry-locks.mjs packages/arena-protocol packages/arena-client/src packages/arena-web/dist \
   packages/arena-sdk packages/node_modules/arena-sdk packages/arena-donor/package.json packages/arena-donor/src packages/arena-donor/bin packages/arena-attestor/package.json packages/arena-attestor/src \
   packages/orange-pill-run/app.json packages/orange-pill-run/package.json packages/orange-pill-run/plugin packages/orange-pill-run/src/sim packages/orange-pill-run/hosted packages/orange-pill-run/hosted-v2 \
   | tar -x -C "$STAGE"
