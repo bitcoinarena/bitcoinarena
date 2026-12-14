@@ -400,7 +400,8 @@ export async function peerTablesOf({ listings = [], local = [], order = [], nowM
  *   chainBlocks(from, to)     the blocks over [from, to] (header, transactions), cached
  *   dir                       where its postings are kept (<store>.duty)
  *   env                       ARENA_DUTY_POST, ARENA_DUTY_WALLET, ARENA_DUTY_FEE_RATE, ARENA_DUTY_MAX_FEE_RATE, ARENA_DUTY_APPS,
- *                             ARENA_DUTY_ITEM_<APP>, ARENA_DUTY_PROTOCOL_<APP> (#1486), ARENA_FUNDED_ROUNDS_FILE, ARENA_DUTY_EMERGENCY
+ *                             ARENA_DUTY_ITEM_<APP>, ARENA_DUTY_PROTOCOL_<APP> (#1486), ARENA_FUNDED_ROUNDS_FILE, ARENA_DUTY_EMERGENCY,
+ *                             ARENA_DUTY_LATE_DAY (#4911: <game>:<YYYY-MM-DD>[:<HH>], a testnet4 late day posted once)
  *   nodeSecret                this node's identity secret: it signs the series it creates
  * and, once its seat listens, attach({ port, host, endpoint, heldTemplates, nameFunded, donationSetAt, nodeKey, lessAbsent, endpointOf, ballotFor }) from server.js
  * (endpointOf: the seat's address book resolver, entry -> URL | null, kanban #3090/#3093; ballotFor(contract): the seat's ballot for a day's
@@ -667,7 +668,15 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (!c.ok) throw new Error(`${nameOf(game)}: ${c.why}`);
       clock = c.clock;
     }
-    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
+    // A TESTNET4 LATE DAY (kanban #4911, owner decision 2026-12-14): ARENA_DUTY_LATE_DAY=<game>:<YYYY-MM-DD>[:<HH>] - this day family's primary duty
+    // posts one day round for what is left of that UTC day, once (duty-day.js lateStep); refused by name on any other network
+    let lateDay = null;
+    if (dayFam && role === 'primary' && env.ARENA_DUTY_LATE_DAY) {
+      const ls = guard.lateDaySetting(env.ARENA_DUTY_LATE_DAY, fromHex(nid));
+      if (ls && !ls.ok) say({ dutyDay: 'LATE DAY REFUSED', game, why: ls.why });
+      else if (ls && guard.lateDayNames(ls, game, fam)) { lateDay = ls; say({ dutyDay: 'late day named', game, day: new Date(ls.dayStartMs).toISOString().slice(0, 10), hour: ls.hour }); }
+    }
+    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}), ...(lateDay ? { lateDay } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
       extraFields: extraOf,
       postedPrimary: async (slot) => { const p = engines.get(game); return !!p && (p.state().mine || []).some((x) => x.slot === slot && !x.emergency); },
       local: new Set([toHex(seat.nodeKey)]), dir: join(dir, role === 'backup' ? `${game}-backup` : game),
