@@ -6,10 +6,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash, webcrypto } from 'node:crypto';
 import vm from 'node:vm';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { servedFileHeader } from '../../arena-protocol/src/served-file.js';
 
 const SRC = readFileSync(new URL('../../../src/arena-ui/verify-sw.js', import.meta.url));
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const enc = new TextEncoder();
+// kanban #4894: the node signs every /site/ answer (x-arena-served-file); the guard serves nothing unsigned
+const NODE_SECRET = Uint8Array.from(Buffer.alloc(32, 5));
+const NODE = Buffer.from(schnorr.getPublicKey(NODE_SECRET)).toString('hex');
+const signedHeader = (path, bytes) => servedFileHeader({ origin: 'https://node.example', path, bodyHash: Buffer.from(sha(bytes), 'hex'), releaseId: Buffer.alloc(32, 1),
+  timeMs: Date.now(), nodeKey: schnorr.getPublicKey(NODE_SECRET), sign: (d) => schnorr.sign(d, NODE_SECRET) });
 
 /** The guard in a fake worker scope at https://node.example/site/; `net` path -> bytes the "node" serves. */
 function guard(net) {
@@ -21,9 +28,9 @@ function guard(net) {
   const fetchFn = async (req) => {
     const u = new URL(typeof req === 'string' ? req : req.url);
     const b = net.get(u.pathname.replace('/site/', '') || 'index.html');
-    return b ? new Response(b, { status: 200, headers: { 'content-type': 'text/html', 'content-security-policy': "default-src 'none'" } }) : new Response('no', { status: 404 });
+    return b ? new Response(b, { status: 200, headers: { 'content-type': 'text/html', 'content-security-policy': "default-src 'none'", 'x-arena-served-file': signedHeader(`/site/${u.pathname.replace('/site/', '') || 'index.html'}`, b) } }) : new Response('no', { status: 404 });
   };
-  const ctx = vm.createContext({ self, caches, crypto: webcrypto, fetch: fetchFn, Request, Response, Headers, URL, TextEncoder, module: { exports: null }, decodeURIComponent });
+  const ctx = vm.createContext({ self, caches, crypto: webcrypto, fetch: fetchFn, Request, Response, Headers, URL, TextEncoder, DataView, BigInt, Uint8Array, Array, Number, String, Math, Date, JSON, module: { exports: null }, decodeURIComponent });
   vm.runInContext(SRC.toString(), ctx);
   return { sw: ctx.module.exports, told, fetchFn, caches };
 }
@@ -38,8 +45,8 @@ test('#4531 guard: configured by the signed list, serves the signed bytes; other
   const none = await sw.answer(req('index.html', true));
   assert.equal(none.status, 409); assert.match(await none.text(), /open it through the login page/);
   // a configuration that names another guard is refused
-  await assert.rejects(sw.configure({ list: listOf(files), selfHash: sha(enc.encode('other')) }), /not the ones the login page checked/);
-  const ok = await sw.configure({ list: listOf(files), release: '2026.2.0-rc.5', selfHash: sha(SRC) });
+  await assert.rejects(sw.configure({ list: listOf(files), selfHash: sha(enc.encode('other')), node: NODE }), /not the ones the login page checked/);
+  const ok = await sw.configure({ list: listOf(files), release: '2026.2.0-rc.5', selfHash: sha(SRC), node: NODE });
   assert.equal(ok.t, 'arena-sw-ready'); assert.equal(ok.files, 3);
   const a = await sw.answer(req('', true));   // the directory itself is index.html
   assert.equal(a.status, 200); assert.equal(a.headers.get('x-arena-sw'), 'verified'); assert.equal(await a.text(), '<p>app</p>');
@@ -66,7 +73,7 @@ test('#4531 guard: a changed guard script is not installed', async () => {
   const net = new Map(Object.entries(files));
   const { sw } = guard(net);
   assert.equal(await sw.installCheck(), true, 'first install: nothing named yet');
-  await sw.configure({ list: listOf(files), selfHash: sha(SRC) });
+  await sw.configure({ list: listOf(files), selfHash: sha(SRC), node: NODE });
   assert.equal(await sw.installCheck(), true, 'the same bytes');
   net.set('verify-sw.js', Buffer.concat([SRC, enc.encode('\n// changed')]));
   await assert.rejects(sw.installCheck(), /changed guard refused/);
@@ -77,7 +84,7 @@ test('#4531 guard: a kept copy is served without the network, and a tampered cop
   const net = new Map(Object.entries(files));
   const g = guard(net);
   let asked = 0; const counting = async (r) => { asked++; return g.fetchFn(r); };
-  await g.sw.configure({ list: listOf(files), selfHash: sha(SRC) });
+  await g.sw.configure({ list: listOf(files), selfHash: sha(SRC), node: NODE });
   const a = await g.sw.answer(req('index.html', true), { fetcher: counting });
   assert.equal(a.headers.get('x-arena-sw'), 'verified'); assert.equal(asked, 1);
   const b = await g.sw.answer(req('index.html', true), { fetcher: counting });

@@ -8,11 +8,94 @@
 // does not name, other bytes - is not served: a navigation gets a red stop page, a file load fails and the open pages are told.
 // A new version of this script is installed only if its bytes hash to the sha256 the login page gave (a node cannot swap the guard).
 // It loads nothing and keeps its state in one Cache Storage entry. No secret passes through it.
+// NO SIGNATURE, NO BYTES (kanban #4894, spec ruling 14786 points 1-2): a file fetched from the node is served only with the node's
+// x-arena-served-file header - its BIP-340 signature, by the key of the node the login page sent the player to, over (this origin, the
+// file's path, sha256 of its bytes, the release id, the time in ms), the time at most 5 minutes off this clock. A signed answer whose bytes
+// the signed list does not name is SERVED_FOREIGN_FILE: the signed tuple is kept (Cache Storage 'arena-verify-evidence'), the open pages
+// are told, and it is posted to the census seats the login page named (POST /served-file-proof) with the release's files.
 'use strict';
 const ARENA_SW = (() => {
   const STORE = 'arena-verify-sw', KEY = 'config', FILES = 'arena-verify-files';   // kanban #4531: the verified files, by sha256
+  const EVIDENCE = 'arena-verify-evidence', SIGNED_HEADER = 'x-arena-served-file', SKEW_MS = 5 * 60 * 1000;   // kanban #4894
   const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
   const sha256 = async (bytes) => hex(await crypto.subtle.digest('SHA-256', bytes));
+  // ---- BIP-340 verification (kanban #4894), plain BigInt: the guard loads nothing ----
+  const Pm = 2n ** 256n - 0x1000003d1n, Nm = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+  const Gx = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n, Gy = 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n;
+  const md = (a, m = Pm) => { const r = a % m; return r < 0n ? r + m : r; };
+  const pw = (b, e, m = Pm) => { let r = 1n; b = md(b, m); while (e > 0n) { if (e & 1n) r = r * b % m; b = b * b % m; e >>= 1n; } return r; };
+  const unhexB = (s) => Uint8Array.from(String(s).match(/../g) || [], (x) => parseInt(x, 16));
+  const big = (b) => BigInt('0x' + (hex(b) || '0'));
+  const dbl = (p) => {
+    if (!p || p[1] === 0n) return null;
+    const [X, Y, Z] = p, A = X * X % Pm, B = Y * Y % Pm, C = B * B % Pm;
+    const D = md(2n * (md((X + B) * (X + B) - A - C))), E = 3n * A % Pm, F = E * E % Pm;
+    const X3 = md(F - 2n * D); return [X3, md(E * md(D - X3) - 8n * C), 2n * Y * Z % Pm];
+  };
+  const add = (p, q) => {
+    if (!p) return q; if (!q) return p;
+    const [X1, Y1, Z1] = p, [X2, Y2, Z2] = q, Z1Z1 = Z1 * Z1 % Pm, Z2Z2 = Z2 * Z2 % Pm;
+    const U1 = X1 * Z2Z2 % Pm, U2 = X2 * Z1Z1 % Pm, S1 = Y1 * Z2 % Pm * Z2Z2 % Pm, S2 = Y2 * Z1 % Pm * Z1Z1 % Pm;
+    if (U1 === U2) return S1 === S2 ? dbl(p) : null;
+    const H = md(U2 - U1), I = 4n * H * H % Pm, J = H * I % Pm, r = md(2n * (S2 - S1)), V = U1 * I % Pm;
+    const X3 = md(r * r - J - 2n * V);
+    return [X3, md(r * md(V - X3) - 2n * S1 * J), md((Z1 + Z2) * (Z1 + Z2) - Z1Z1 - Z2Z2) * H % Pm];
+  };
+  const affine = (p) => { if (!p) return null; const zi = pw(p[2], Pm - 2n), zi2 = zi * zi % Pm; return [p[0] * zi2 % Pm, p[1] * zi2 % Pm * zi % Pm]; };
+  const liftX = (x) => { if (x >= Pm) return null; const c = md(x * x % Pm * x + 7n); const y = pw(c, (Pm + 1n) / 4n); if (y * y % Pm !== c) return null; return [x, y & 1n ? Pm - y : y, 1n]; };
+  const taggedHash = async (tag, ...parts) => {
+    const t = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(tag)));
+    const n = parts.reduce((a, b) => a + b.length, 0), m = new Uint8Array(64 + n); m.set(t, 0); m.set(t, 32);
+    let at = 64; for (const b of parts) { m.set(b, at); at += b.length; }
+    return new Uint8Array(await crypto.subtle.digest('SHA-256', m));
+  };
+  /** BIP-340 verify: sig 64, msg 32, key 32 (bytes). */
+  const schnorrVerify = async (sig, msg, key) => {
+    if (sig.length !== 64 || msg.length !== 32 || key.length !== 32) return false;
+    const P = liftX(big(key)); if (!P) return false;
+    const r = big(sig.subarray(0, 32)), s = big(sig.subarray(32)); if (r >= Pm || s >= Nm) return false;
+    const e = md(big(await taggedHash('BIP0340/challenge', sig.subarray(0, 32), key, msg)), Nm), ne = md(Nm - e, Nm);
+    const G = [Gx, Gy, 1n], GP = add(G, P);
+    let R = null;
+    for (let i = 255n; i >= 0n; i--) { R = dbl(R); const a = (s >> i) & 1n, b = (ne >> i) & 1n; if (a && b) R = add(R, GP); else if (a) R = add(R, G); else if (b) R = add(R, P); }
+    const A = affine(R); return !!A && (A[1] & 1n) === 0n && A[0] === r;
+  };
+  /** The served-file digest (served-file.js servedFileDigest). */
+  const servedFileDigest = async ({ origin, path, bodyHash, releaseId, timeMs }) => {
+    const o = new TextEncoder().encode(origin), p = new TextEncoder().encode(path);
+    const m = new Uint8Array(2 + o.length + 2 + p.length + 72), v = new DataView(m.buffer); let at = 0;
+    v.setUint16(at, o.length); at += 2; m.set(o, at); at += o.length; v.setUint16(at, p.length); at += 2; m.set(p, at); at += p.length;
+    m.set(unhexB(bodyHash), at); at += 32; m.set(unhexB(releaseId), at); at += 32; v.setBigUint64(at, BigInt(timeMs));
+    return taggedHash('ARENA/v1/ServedFile', m);
+  };
+  /** Does the node's header stand for this answer? { ok, tuple } or { ok: false, why }. */
+  const signedBy = async (value, { node, origin, path, bodyHash, nowMs = Date.now() }) => {
+    const m = /^v1 ([0-9a-f]{64}) ([0-9a-f]{64}) (0|[1-9][0-9]{0,15}) ([0-9a-f]{128})$/.exec(String(value || '').trim());
+    if (!m) return { ok: false, why: 'it carries no signature of the node' };
+    if (!/^[0-9a-f]{64}$/.test(String(node || ''))) return { ok: false, why: 'this browser does not know the key of the node it was sent to' };
+    if (m[1] !== node) return { ok: false, why: 'it is signed by another key than the node\'s' };
+    const timeMs = Number(m[3]);
+    if (!Number.isSafeInteger(timeMs) || Math.abs(nowMs - timeMs) > SKEW_MS) return { ok: false, why: 'its signed time is more than 5 minutes off this clock' };
+    let ok = false;
+    try { ok = await schnorrVerify(unhexB(m[4]), await servedFileDigest({ origin, path, bodyHash, releaseId: m[2], timeMs }), unhexB(m[1])); } catch { ok = false; }
+    return ok ? { ok: true, tuple: { node: m[1], origin, path, bodyHash, releaseId: m[2], timeMs, sig: m[4] } } : { ok: false, why: 'its signature does not stand for these bytes' };
+  };
+  /** A signed foreign file kept, told and posted (kanban #4894). */
+  const keepEvidence = async (cfg, tuple, { fetcher = fetch } = {}) => {
+    const item = { tuple, sums: cfg.sums || null, sigs: cfg.sigs || null, pageHashes: cfg.list || null, payTo: cfg.payTo || null, keptMs: Date.now() };
+    try {
+      const c = await caches.open(EVIDENCE); const r = await c.match('list'); let list = r ? await r.json() : [];
+      if (!Array.isArray(list)) list = [];
+      if (!list.some((x) => x && x.tuple && x.tuple.sig === tuple.sig)) { list.push(item); list = list.slice(-64); }
+      await c.put('list', new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } }));
+    } catch { /* told and posted all the same */ }
+    await tell({ t: 'arena-sw-evidence', tuple });
+    let took = 0;
+    for (const seat of (Array.isArray(cfg.seats) ? cfg.seats : []).slice(0, 16)) {
+      try { const r = await fetcher(new Request(`${seat}/served-file-proof`, { method: 'POST', body: JSON.stringify(item), credentials: 'omit', headers: { 'content-type': 'application/json' } })); if (r.ok) took++; } catch { /* the next */ }
+    }
+    return took;
+  };
   /** PAGE-SHA256SUMS (arena-page-hashes/1) -> { path: { sha256, size } }; throws on anything else. */
   const parseList = (text) => {
     const lines = String(text).split('\n'); if (lines[lines.length - 1] === '') lines.pop();
@@ -58,7 +141,13 @@ const ARENA_SW = (() => {
       if (!r.ok) return stop(`the node answered ${r.status}`);
       bytes = await r.arrayBuffer();
       const got = await sha256(bytes);
-      if (bytes.byteLength !== want.size || got !== want.sha256) return stop(`its bytes are not the signed ones (sha256 ${got.slice(0, 16)}…, the release says ${want.sha256.slice(0, 16)}…)`);
+      // kanban #4894: no signature by the node navigated to, no bytes; a signed answer the list does not name is kept as evidence
+      const signed = await signedBy(r.headers.get(SIGNED_HEADER), { node: cfg.node, origin: self.location.origin, path: base + rel, bodyHash: got, nowMs: Date.now() });
+      if (!signed.ok) return stop(`the node did not sign this file: ${signed.why}`);
+      if (bytes.byteLength !== want.size || got !== want.sha256) {
+        await keepEvidence(cfg, signed.tuple, { fetcher });
+        return stop(`its bytes are not the signed ones (sha256 ${got.slice(0, 16)}…, the release says ${want.sha256.slice(0, 16)}…); the node's signature over them is kept as evidence`);
+      }
     }
     const h = new Headers(); for (const k of ['content-type', 'content-security-policy', 'x-content-type-options']) { const v = r.headers.get(k); if (v) h.set(k, v); }
     h.set('x-arena-sw', fromCache ? 'verified-kept' : 'verified'); h.set('cache-control', 'no-store');
@@ -72,14 +161,23 @@ const ARENA_SW = (() => {
     const mine = await ownHash();
     if (mine !== msg.selfHash) throw new Error(`this guard's bytes are not the ones the login page checked (${mine.slice(0, 16)}…)`);
     if (!files['verify-sw.js'] || files['verify-sw.js'].sha256 !== msg.selfHash) throw new Error('the signed list does not name this guard');
-    const cfg = { files, release: String(msg.release || ''), bundle: String(msg.bundle || ''), selfHash: msg.selfHash, atMs: Date.now() };
+    // kanban #4894: the key of the node the player was sent to (every file must carry its signature), the release's files and the seats
+    // evidence goes to, the submitter's payout script
+    if (!/^[0-9a-f]{64}$/.test(String(msg.node || ''))) throw new Error('the login page named no node key for this node');
+    const h64 = (x) => (/^[0-9a-f]{64}$/.test(String(x || '')) ? String(x) : null);
+    const seats = (Array.isArray(msg.seats) ? msg.seats : []).map(String).filter((u) => /^https:\/\/[^/]+$/.test(u) && u !== self.location.origin).slice(0, 16);
+    const cfg = { files, release: String(msg.release || ''), bundle: String(msg.bundle || ''), selfHash: msg.selfHash, atMs: Date.now(), node: String(msg.node), releaseId: h64(msg.releaseId),
+      list: String(msg.list), sums: typeof msg.sums === 'string' && msg.sums.length <= 65536 ? msg.sums : null, sigs: typeof msg.sigs === 'string' && msg.sigs.length <= 8192 ? msg.sigs : null,
+      payTo: /^[0-9a-f]{2,160}$/.test(String(msg.payTo || '')) ? String(msg.payTo) : null, seats };
     await save(cfg);
-    return { t: 'arena-sw-ready', files: Object.keys(files).length, release: cfg.release, bundle: cfg.bundle, selfHash: mine };
+    return { t: 'arena-sw-ready', files: Object.keys(files).length, release: cfg.release, bundle: cfg.bundle, selfHash: mine, node: cfg.node };
   };
   const ownHash = async () => sha256(await (await fetch(self.location.href, { cache: 'no-store', credentials: 'omit' })).arrayBuffer());
   /** A new version installs only if its bytes are the ones the login page last named (or none was named yet). */
   const installCheck = async () => { const cfg = await load(); if (!cfg) return true; const h = await ownHash(); if (h !== cfg.selfHash) { await tell({ t: 'arena-sw-stop', path: 'verify-sw.js', why: 'a changed guard was refused' }); throw new Error('changed guard refused'); } return true; };
-  return { parseList, answer, configure, installCheck, scopePath, stopPage };
+  /** The evidence this browser keeps (kanban #4894). */
+  const evidence = async () => { try { const c = await caches.open(EVIDENCE); const r = await c.match('list'); const l = r ? await r.json() : []; return Array.isArray(l) ? l : []; } catch { return []; } };
+  return { parseList, answer, configure, installCheck, scopePath, stopPage, schnorrVerify, servedFileDigest, signedBy, evidence };
 })();
 if (typeof self !== 'undefined' && typeof self.addEventListener === 'function' && !self.ARENA_SW_TEST) {
   self.addEventListener('install', (e) => e.waitUntil(ARENA_SW.installCheck().then(() => self.skipWaiting())));

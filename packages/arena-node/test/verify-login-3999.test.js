@@ -20,6 +20,7 @@ import { pageHashesText } from '../src/app-bundle.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
 import { identityBoundDigest, identityHostKey } from '../../arena-protocol/src/identity-proof.js';   // kanban #4618
 import { identityProofDigest } from '../../arena-client/src/seat-identity.js';
+import { servedFileHeader, SERVED_FILE_HEADER } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 
 const ROOT = new URL('../../../', import.meta.url);
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -89,7 +90,13 @@ async function network(P, { tamper = {}, operators = ['A', 'B', 'C', 'D'], extra
       if (u.pathname === '/release/page-hashes') return send(list);
       if (u.pathname === '/page-checks') return send(JSON.stringify({ checks: (checksAbout.get(u.searchParams.get('node')) || []).map((c) => ({ check: c })) }), 'application/json');
       const m = /^\/app\/([0-9a-f]{64})\/(.+)$/.exec(u.pathname);
-      if (m && m[1] === bundle && FILES[decodeURIComponent(m[2])] !== undefined) { const p = decodeURIComponent(m[2]); return send((tamper[i] && tamper[i][p]) ?? FILES[p]); }
+      if (m && m[1] === bundle && FILES[decodeURIComponent(m[2])] !== undefined) {
+        // kanban #4894: each page file signed by the node's key, as server.js signs it
+        const p = decodeURIComponent(m[2]), body = Buffer.from((tamper[i] && tamper[i][p]) ?? FILES[p]);
+        res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*', [SERVED_FILE_HEADER]: servedFileHeader({ origin: `http://${req.headers.host}`, path: `/app/${bundle}/${p}`,
+          bodyHash: Buffer.from(sha(body), 'hex'), releaseId: Buffer.from(sha(sums), 'hex'), timeMs: Date.now(), nodeKey: schnorr.getPublicKey(secrets[i]), sign: (d) => schnorr.sign(d, secrets[i]) }) });
+        return res.end(body);
+      }
       res.writeHead(404); res.end();
     });
     await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -128,18 +135,18 @@ test('#3999 a pick is checked before any name or PIN: signed release, the list a
     const store = new Map();
     globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
     await V.trustPublishers([P.p]);
-    const ok = await V.checkPick({ endpoint: n.servers[0].base, release: { version: '2026.2.0' } }, { localOk: true });
+    const ok = await V.checkPick({ endpoint: n.servers[0].base, node: n.keys[0], release: { version: '2026.2.0' } }, { localOk: true });
     assert.equal(ok.ok, true, ok.why); assert.equal(ok.bundle, n.bundle); assert.equal(ok.verified, 3, 'verify.html, index.html, assets/a.js - legacy/ is not this page\'s');
     assert.equal(ok.release.publisherId, P.id);
     assert.ok(!n.asked.some((a) => a.includes('legacy/')), 'no legacy file fetched');
     const before = n.asked.filter((a) => a.startsWith('0:/app/')).length;
-    await V.checkPick({ endpoint: n.servers[0].base }, { localOk: true });
+    await V.checkPick({ endpoint: n.servers[0].base, node: n.keys[0] }, { localOk: true });
     assert.equal(n.asked.filter((a) => a.startsWith('0:/app/')).length, before, 'a file verified under the same hash is not fetched again');
     store.delete('arena.verify.files');
-    const bad = await V.checkPick({ endpoint: n.servers[1].base }, { localOk: true });
+    const bad = await V.checkPick({ endpoint: n.servers[1].base, node: n.keys[1] }, { localOk: true });
     assert.equal(bad.ok, false); assert.equal(bad.path, 'assets/a.js'); assert.equal(bad.expected, sha('a()')); assert.equal(bad.got, sha('evil()'));
     await V.trustPublishers([Q.p]);
-    const foreign = await V.checkPick({ endpoint: n.servers[0].base }, { localOk: true });
+    const foreign = await V.checkPick({ endpoint: n.servers[0].base, node: n.keys[0] }, { localOk: true });
     assert.equal(foreign.ok, false); assert.match(foreign.why, /no publisher in your list/);
     assert.throws(() => V.nodeBase('http://example.com'), /https/);
   } finally { Reflect.deleteProperty(globalThis, 'localStorage'); await n.close(); }
@@ -216,18 +223,18 @@ test('#4507 testnet test build: one key\'s signature over sums marked TESTNET-DE
   const store = new Map();
   globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
   try {
-    const ok = await V.checkPick({ endpoint: n.servers[0].base }, { localOk: true, network: T4, devKeys });
+    const ok = await V.checkPick({ endpoint: n.servers[0].base, node: n.keys[0] }, { localOk: true, network: T4, devKeys });
     assert.equal(ok.ok, true, ok.why);
     assert.equal(ok.release.testBuild, true);
     assert.match(ok.release.publisherName, /testnet test build, not a release/);
     assert.equal(ok.verified, 3);
     for (const [why, o, node] of [['no checked census', { network: null }, n], ['regtest', { network: hex(NETWORK_ID_REGTEST) }, n], ['no TESTNET-DEV-BUILD line', { network: T4 }, plain]]) {
-      const r = await V.checkPick({ endpoint: node.servers[0].base }, { localOk: true, devKeys, ...o });
+      const r = await V.checkPick({ endpoint: node.servers[0].base, node: node.keys[0] }, { localOk: true, devKeys, ...o });
       assert.equal(r.ok, false, why); assert.match(r.why, /no publisher in your list/, why);
     }
     // a key other than the named one: not taken
     const E = publisher('other');
-    const r = await V.checkPick({ endpoint: n.servers[0].base }, { localOk: true, network: T4, devKeys: [E.p.genesis.keys[0]] });
+    const r = await V.checkPick({ endpoint: n.servers[0].base, node: n.keys[0] }, { localOk: true, network: T4, devKeys: [E.p.genesis.keys[0]] });
     assert.equal(r.ok, false);
   } finally { Reflect.deleteProperty(globalThis, 'localStorage'); await n.close(); await plain.close(); }
 });

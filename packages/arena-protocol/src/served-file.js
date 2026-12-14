@@ -86,3 +86,14 @@ export function servedFileStands(value, { origin, path, bodyHash, node = null, n
 
 /** The release id of a release: SHA-256 of its SHA256SUMS bytes. `sha256` injected (bytes -> 32 bytes). */
 export const releaseIdOf = (sums, sha256) => (sums && sums.length ? sha256(sums) : NO_RELEASE);
+
+// THE SUBMITTER'S HALF (kanban #4894, ruling 14786 "half to the submitter, normally the player whose guard kept the signature"): paid to a
+// key-path P2TR output of a key the wallet's seed derives, so the player needs nothing but the seed to spend it later (BIP-86 tweak, no
+// script path). `pointX(secret)` the x-only key, `tweakPoint(P, t)` -> { outputKey } (the page's and a seat's curve).
+export const SERVED_FILE_REWARD_TAG = 'ARENA/v1/ServedFileReward';
+export const servedFileRewardSecret = (seed) => taggedHash(SERVED_FILE_REWARD_TAG, seed);
+export function servedFileRewardScript(seed, { pointX, tweakPoint }) {
+  const P = pointX(servedFileRewardSecret(seed));
+  const { outputKey } = tweakPoint(P, taggedHash('TapTweak', P));
+  return Uint8Array.from([0x51, 0x20, ...outputKey]);
+}

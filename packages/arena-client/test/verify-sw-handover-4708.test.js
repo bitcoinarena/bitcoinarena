@@ -65,7 +65,8 @@ test('#4708 another guard, or a refused one: nothing is kept, no move to the lob
 
 test('#4708 the testnet login page moves to the node\'s registrar by default, the guard checked at /app/ and at /site/ first', () => {
   assert.match(VP, /get\('redirect'\) !== '0'/);
-  assert.match(VP, /fileOk\(`\$\{base\}\/app\/\$\{c\.bundle\}\/\$\{path\}`, path\)\) \|\| !\(await fileOk\(`\$\{base\}\/site\/\$\{path\}`, path\)\)/);
+  // kanban #4894: each also signed by the node picked, under its path at the node
+  assert.match(VP, /fileOk\(`\$\{base\}\/app\/\$\{c\.bundle\}\/\$\{path\}`, path, `\/app\/\$\{c\.bundle\}\/\$\{path\}`\)\) \|\| !\(await fileOk\(`\$\{base\}\/site\/\$\{path\}`, path, `\/site\/\$\{path\}`\)\)/);
   assert.match(VP, /location\.assign\(`\$\{base\}\/site\/verify-sw\.html#arena-handover=\$\{encodeURIComponent\(JSON\.stringify\(handover\)\)\}`\)/);
 });
 

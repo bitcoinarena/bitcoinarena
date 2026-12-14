@@ -37,6 +37,7 @@ import { federationStatuses, pickFederation } from './federations.js';   // kanb
 import { pageCurve } from './page-curve.js';
 import { provenKeyAt } from './seat-identity.js';   // kanban #4618
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
+import { servedFileStands, servedFileRewardScript, SERVED_FILE_HEADER } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 
 // ---- constants ----
@@ -271,9 +272,38 @@ async function bodyCapped(r, most) {
 async function getWithHeader(url, name, { ms = 15000, most = READ_MOST } = {}) {
   try {
     const r = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(ms) });
-    return r.ok ? { bytes: await bodyCapped(r, most), header: r.headers.get(name) } : { bytes: null, header: null };
+    return r.ok ? { bytes: await bodyCapped(r, most), header: r.headers.get(name), fileHeader: r.headers.get(SERVED_FILE_HEADER) } : { bytes: null, header: null, fileHeader: null };
   } catch { return { bytes: null, header: null }; }
 }
+// NO SIGNATURE, NO BYTES (kanban #4894, spec ruling 14786 points 1-2): every page file this page reads from a node must carry the node's
+// x-arena-served-file signature - by the key of the node picked, over (its origin, the path, sha256 of the bytes, the release id this page
+// checked, the time in ms), the time at most 5 minutes off this clock. An answer without it is refused like other bytes; a signed answer the
+// release's list does not name is SERVED_FOREIGN_FILE, kept (EVIDENCE_KEY) and posted to the census seats (POST /served-file-proof).
+const EVIDENCE_KEY = 'arena.verify.served-evidence';
+const EVIDENCE_SLACK = 65536;
+const verifyBip340 = (sg, m, k) => pageCurve.verify(sg, m, k);
+/** A page file read with its signature: { bytes, got, signed: { ok, tuple, why } }. */
+async function signedFile(url, { base, path, node, most, ms = 60000 }) {
+  const a = await getWithHeader(url, SERVED_FILE_HEADER, { ms, most });
+  const got = a.bytes ? await sha256(a.bytes) : null;
+  let origin = null; try { origin = new URL(base).origin; } catch { origin = null; }
+  const signed = !a.bytes ? { ok: false, why: 'no answer' } : !/^[0-9a-f]{64}$/.test(String(node || '')) ? { ok: false, why: 'this page knows no key for that node' }
+    : servedFileStands(a.header, { origin, path, bodyHash: got, node, nowMs: Date.now(), verify: verifyBip340 });
+  return { bytes: a.bytes, got, signed };
+}
+/** The evidence this browser keeps (newest last, at most 64). */
+export function keptServedEvidence() { try { const l = JSON.parse(store.get(EVIDENCE_KEY) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } }
+/** A signed foreign file: kept here and posted to `seats` (their https addresses); -> how many took it. */
+export async function fileServedEvidence(item, seats, { fetcher = fetch } = {}) {
+  const l = keptServedEvidence();
+  if (!l.some((x) => x && x.tuple && x.tuple.sig === item.tuple.sig)) { l.push({ ...item, keptMs: Date.now() }); store.set(EVIDENCE_KEY, JSON.stringify(l.slice(-64))); }
+  let n = 0;
+  await Promise.all(seats.slice(0, 64).map(async (s) => { try { const r = await fetcher(`${s}/served-file-proof`, { method: 'POST', body: JSON.stringify(item), credentials: 'omit', signal: AbortSignal.timeout(15000) }); if (r.ok) n++; } catch { /* the next */ } }));
+  return n;
+}
+/** The script half a slashed bond pays the submitter (kanban #4894): a P2TR output of a key from the wallet's seed. */
+export const rewardScriptOf = (seed) => toHexStr(servedFileRewardScript(seed, { pointX: pageCurve.pointX, tweakPoint: pageCurve.bondTweakPoint }));
+const toHexStr = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 /** The proof posted to the census seats (POST /served-proof); -> how many took it. */
 export async function postProof(proof, seats) {
   let n = 0;
@@ -541,6 +571,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   }
   if (!p) return { ok: false, why: 'no publisher in your list signed the release this node runs' };
   const bundle = await sha256(hashes);
+  const releaseId = await sha256(sums);   // kanban #4894: the release id a node signs its page files under
   if (sumsLine(sums, 'PAGE-SHA256SUMS') !== bundle) return { ok: false, why: 'the node\'s page hashes are not a line of the signed sums', path: 'PAGE-SHA256SUMS', expected: sumsLine(sums, 'PAGE-SHA256SUMS'), got: bundle };
   let files; try { files = parseList(hashes); } catch (e) { return { ok: false, why: e.message }; }
   // kanban #4795: the version the bar shows as verified is the signed pointer's (a line of the signed sums naming this bundle) or none -
@@ -548,7 +579,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   // light path reads the pointer too
   const version = testBuild ? null : await signedVersion(await get(`${base}/release/pointer?publisher=${p.id}`, { ms }), sums, bundle);
   // `light` (kanban #4531, the testnet page's own pick): the signed release and its list only - the files are fetched for the one node chosen
-  if (light) return { ok: true, light: true, base, bundle, files, testBuild, verified: 0, listText: dec.decode(hashes),
+  if (light) return { ok: true, light: true, base, bundle, files, testBuild, verified: 0, listText: dec.decode(hashes), releaseId, sumsText: dec.decode(sums), sigsText: dec.decode(sigs),
     release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) } };
   let done = new Set(); try { done = new Set(JSON.parse(store.get(VERIFIED_KEY) || '[]')); } catch { done = new Set(); }
   // THE FILES, 8 AT A TIME (kanban #4531: one by one took ~10 s for 50 files): each fetched from the node and hashed; a wrong one ends it
@@ -558,14 +589,24 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   await inPool(todo, 8, async ([path, want]) => {
     if (bad) return;
     if (done.has(`${want.sha256}:${want.size}`)) { verified++; onStep(`verifying release files ${verified}/${todo.length} - ${path}`, verified, todo.length); return; }   // verified under the same hash before: not fetched again
-    const a = await getWithHeader(`${base}/app/${bundle}/${path.split('/').map(encodeURIComponent).join('/')}`, 'x-arena-served', { ms: 60000, most: want.size });   // kanban #4568: never past its signed size
+    // kanban #4568: never far past its signed size - kanban #4894: up to 64 KiB past it, so a short foreign file is hashed and its signature kept
+    const a = await getWithHeader(`${base}/app/${bundle}/${path.split('/').map(encodeURIComponent).join('/')}`, 'x-arena-served', { ms: 60000, most: want.size + EVIDENCE_SLACK });
     const b = a.bytes;
     const got = b ? await sha256(b) : null;
+    // kanban #4894: the node's signature over this answer, by the key picked; none (or a bad one) and the file is refused
+    let origin = null; try { origin = new URL(base).origin; } catch { origin = null; }
+    const signed = !b ? { ok: false, why: 'no answer' } : !/^[0-9a-f]{64}$/.test(String(node.node || '')) ? { ok: false, why: 'this page knows no key for that node' }
+      : servedFileStands(a.fileHeader, { origin, path: `/app/${bundle}/${path}`, bodyHash: got, node: node.node, nowMs: Date.now(), verify: verifyBip340 });
+    if (b && !signed.ok) { if (!bad) bad = { ok: false, why: `the node did not sign a file of its page (${signed.why})`, path, expected: want.sha256, got }; return; }
+    // the release it signs under is the one it serves at /release/sums (read just now) - a node saying "another release" is refused here
+    if (b && signed.tuple.releaseId !== releaseId && b.length === want.size && got === want.sha256) { if (!bad) bad = { ok: false, why: 'the node signed a file of its page under another release than the one it serves', path, expected: want.sha256, got }; return; }
     if (!b || b.length !== want.size || got !== want.sha256) {
+      // SERVED_FOREIGN_FILE (kanban #4894): the signed tuple and the public release files, nothing else
+      const servedFile = b ? { tuple: signed.tuple, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes), payTo: null } : null;
       // A SIGNED WRONG ANSWER IS EVIDENCE (ruling 12713 Q5, §25B.7): the node's own serving header over a body the release does not list, posted
       // to the census seats, who check it themselves; an answer without that header proves nothing and is not sent - the node is only skipped
       const proof = b && a.header ? { header: a.header, path, bodyHash: got, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
-      if (!bad) bad = { ok: false, why: b ? 'a file of the node\'s page is not the one the signed list names' : 'the node did not serve a file of its page', path, expected: want.sha256, got, proof };
+      if (!bad) bad = { ok: false, why: b ? 'a file of the node\'s page is not the one the signed list names' : 'the node did not serve a file of its page', path, expected: want.sha256, got, proof, ...(servedFile ? { servedFile } : {}) };
       return;
     }
     done.add(`${want.sha256}:${want.size}`); verified++;
@@ -573,7 +614,8 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   });
   if (bad) return bad;
   store.set(VERIFIED_KEY, JSON.stringify([...done].slice(-4096)));
-  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, verified, files, listText: dec.decode(hashes) };   // kanban #4708: the list the node's guard is given
+  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, verified, files, listText: dec.decode(hashes),   // kanban #4708: the list the node's guard is given
+    releaseId, sumsText: dec.decode(sums), sigsText: dec.decode(sigs) };   // kanban #4894: what the guard holds signatures to and keeps as evidence
 }
 
 // the wallet's data, kept at this page's origin, encrypted under a key from the seed, one namespace per wallet (§24C.3 (B) 7)
@@ -828,10 +870,12 @@ function startLogin() {
     if (!c.ok) {
       say('signin-state', `Stopped: ${c.why}${c.path ? ` - ${c.path}: expected ${String(c.expected).slice(0, 16)}…, got ${String(c.got || 'nothing').slice(0, 16)}…` : ''}. No name or PIN is taken. Choose another node.`);
       $('signin-state').className = 'bad';
-      if (c.proof) {
+      if (c.proof || c.servedFile) {
         let seats = []; try { seats = (JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint).filter((e) => e && e !== n.endpoint); } catch { seats = []; }
-        const took = await postProof(c.proof, seats);
-        say('check-step', `The node's signed wrong answer was handed to ${took} other node(s) as a proof.`);
+        const took = c.proof ? await postProof(c.proof, seats) : 0;
+        // kanban #4894: the signed tuple as SERVED_FOREIGN_FILE evidence, half the bond to this wallet's script once a seed is in hand
+        const filed = c.servedFile ? await fileServedEvidence({ ...c.servedFile, payTo: seed ? rewardScriptOf(seed) : null }, seats.map((e) => { try { return nodeBase(e); } catch { return null; } }).filter(Boolean)) : 0;
+        say('check-step', `The node's signed wrong answer was handed to ${Math.max(took, filed)} other node(s) as a proof.`);
       }
       return false;
     }
@@ -1257,10 +1301,11 @@ function startLogin() {
   const goNodeSite = async () => {
     const c = checked, n = picked, base = c.base;
     crumb('lobby'); stateOk(`Checking that ${hostName(n.endpoint)} is safe…`); progress(15, `Checking that ${hostName(n.endpoint)} is safe…`);
-    const fileOk = async (url, path) => { const want = c.files.get(path); const b = want ? await get(url, { ms: 15000, most: want.size }) : null; return !!(b && b.length === want.size && await sha256(b) === want.sha256); };
+    // kanban #4894: each signed by the node picked, or refused
+    const fileOk = async (url, path, at) => { const want = c.files.get(path); if (!want) return false; const f = await signedFile(url, { base, path: at, node: n.node, most: want.size, ms: 15000 }); return !!(f.bytes && f.signed.ok && f.bytes.length === want.size && f.got === want.sha256); };
     for (const [i, path] of ['verify-sw.js', 'verify-sw.html'].entries()) {
       progress(25 + i * 25, `Checking that ${hostName(n.endpoint)} is safe (${i + 1} of 2)…`);
-      if (!(await fileOk(`${base}/app/${c.bundle}/${path}`, path)) || !(await fileOk(`${base}/site/${path}`, path))) {
+      if (!(await fileOk(`${base}/app/${c.bundle}/${path}`, path, `/app/${c.bundle}/${path}`)) || !(await fileOk(`${base}/site/${path}`, path, `/site/${path}`))) {
         progress(null); stateBad(`${hostName(n.endpoint)} did not pass the safety check, so we stopped. Please choose another node.`); return;
       }
     }
@@ -1273,6 +1318,8 @@ function startLogin() {
     progress(80, 'Getting your wallet ready…');
     const federation = await federationForHandover([...verifiedAt.values()]);
     const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
+      // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
+      node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, payTo: rewardScriptOf(seed),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
     stateOk(`All good - opening ${hostName(n.endpoint)}…`); progress(100, `All good - opening ${hostName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);

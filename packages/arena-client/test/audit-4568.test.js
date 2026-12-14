@@ -11,10 +11,17 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import * as V from '../src/verify-page.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { servedFileHeader } from '../../arena-protocol/src/served-file.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const hex = (b) => Buffer.from(b).toString('hex');
 const MIB = 1048576;
+// kanban #4894: the node signs each page file it serves (the login page refuses an unsigned one)
+const NODE_SECRET = Uint8Array.from(Buffer.alloc(32, 3));
+const NODE = hex(schnorr.getPublicKey(NODE_SECRET));
+const signedHeaders = (path, b, sums) => ({ 'x-arena-served-file': servedFileHeader({ origin: 'http://127.0.0.1:9', path, bodyHash: Buffer.from(sha(b), 'hex'), releaseId: Buffer.from(sha(sums), 'hex'),
+  timeMs: Date.now(), nodeKey: schnorr.getPublicKey(NODE_SECRET), sign: (d) => schnorr.sign(d, NODE_SECRET) }) });
 
 function publisher() {
   const keys = [0, 1, 2].map(() => generateKeyPairSync('ed25519'));
@@ -49,7 +56,7 @@ function node({ hugeFile = false, hugeSums = false } = {}) {
     if (u.pathname === '/release/page-hashes') return new Response(hashes);
     if (u.pathname.startsWith('/release/pointer')) return new Response('', { status: 404 });
     if (u.pathname === `/app/${bundle}/arena-client.js` && hugeFile) return new Response(endless(64 * MIB, pulled));
-    for (const [p, b] of Object.entries(files)) if (u.pathname === `/app/${bundle}/${p}`) return new Response(b);
+    for (const [p, b] of Object.entries(files)) if (u.pathname === `/app/${bundle}/${p}`) return new Response(b, { headers: signedHeaders(u.pathname, b, sums) });
     return new Response('', { status: 404 });
   };
   return { P, fetcher, pulled };
@@ -65,7 +72,7 @@ async function withPage(fetcher, P, fn) {
 
 test('wf20-d0-1: checkPick never reads a release file past the size its signed line names', async () => {
   const n = node({ hugeFile: true });
-  const r = await withPage(n.fetcher, n.P, () => V.checkPick({ endpoint: 'http://127.0.0.1:9' }, { localOk: true }));
+  const r = await withPage(n.fetcher, n.P, () => V.checkPick({ endpoint: 'http://127.0.0.1:9', node: NODE }, { localOk: true }));
   assert.equal(r.ok, false, 'the oversized file is refused');
   assert.equal(r.path, 'arena-client.js');
   // the signed list names 3 bytes for arena-client.js: reading 64 MiB of it is the node's choice, not the page's
