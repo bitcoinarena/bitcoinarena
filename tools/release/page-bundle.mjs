@@ -216,6 +216,8 @@ function freshness(stage) {
     ['blwp-core.js', 'packages/nextblock/tools/bundle.js', null],
     // kanban #3999: the verify page - its one inline script is the build of packages/arena-client/src/verify-page.js
     ['verify.html', 'packages/arena-client/tools/bundle-verify.js', 'packages/arena-client/node_modules/esbuild/bin/esbuild'],
+    // kanban #4895: the wallet frame's page, next to the login page - its one inline script is the build of packages/arena-client/src/wallet-page.js
+    ['wallet.html', 'packages/arena-client/tools/bundle-wallet.js', 'packages/arena-client/node_modules/esbuild/bin/esbuild'],
   ];
   try {
     for (const [name, tool, needs] of builds) {

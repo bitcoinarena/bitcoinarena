@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="referrer" content="origin">
+<title>Bitcoin Arena wallet</title>
+<!-- kanban #4895: the wallet frame. Served from the login page's own directory (the trusted origin), framed invisibly by a node's lobby.
+     Its policy is the release's strict one (tools/release/page-bundle.mjs puts it first in <head>). It holds the seed, the main wallet and the wallet connection; the node's page asks it over postMessage. Nothing to see here. -->
+</head><body>
+<script>/*@WALLET_PAGE_SCRIPT@*/</script>
+</body></html>

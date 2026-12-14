@@ -193,3 +193,42 @@ export function pairingAnswer(ev, { selfOrigin, pairing }) {
   const p = pairing(); if (!p || !p.seedHex) return null;
   return { proto: WALLET_FRAME_PROTO, t: 'paired', nonce: String(ev.data.nonce || ''), seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] };
 }
+
+/** The keys the node's hand-over page keeps the trusted origin's two addresses under (verify-sw.html, kanban #4895). */
+export const WALLET_FRAME_KEY = 'arena.wallet.frame', WALLET_LOGIN_KEY = 'arena.wallet.login';
+
+/** What the header shows (owner 2026-12-14): the whole balance, and "x sat in play this round" beside it while a pocket is open. */
+export function balanceLabel(b) {
+  if (!b || !b.ok || !/^\d+$/.test(String(b.totalMsat))) return { sats: null, line: null };
+  return { sats: (BigInt(b.totalMsat) / 1000n).toString(), line: b.line || null };
+}
+
+/**
+ * THE LOBBY MOUNTS THE FRAME (the node's page, kanban #4895): an invisible iframe of the wallet page at the trusted origin the hand-over named,
+ * a client that talks to it only, and its state ({ paired, hoster, ms }) as it reports it. `pairPopup()` opens the login page as the pairing
+ * popup - call it from a tap (a window only opens on one). { client, frame, state, ready (promise of the first paired state), pairPopup }.
+ */
+export function mountWalletFrame({ doc = globalThis.document, win = globalThis.window, store = globalThis.localStorage, onState = () => {} } = {}) {
+  let src = null, login = null;
+  try { src = store.getItem(WALLET_FRAME_KEY); login = store.getItem(WALLET_LOGIN_KEY); } catch { src = null; }
+  const origin = originOf(src);
+  if (!origin || originOf(login) !== origin) return null;
+  const frame = doc.createElement('iframe');
+  frame.src = src; frame.title = 'Bitcoin Arena wallet'; frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
+  frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden';
+  doc.body.appendChild(frame);
+  const state = { paired: false, hoster: null, ms: null };
+  let paired; const ready = new Promise((r) => { paired = r; });
+  win.addEventListener('message', (ev) => {
+    if (ev.source !== frame.contentWindow || originOf(ev.origin) !== origin) return;
+    const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || d.t !== 'state') return;
+    Object.assign(state, { paired: !!d.paired, hoster: d.hoster || null, ms: d.ms });
+    onState({ ...state }); if (state.paired) paired({ ...state });
+  });
+  const client = walletFrameClient(frame.contentWindow, origin, { listen: (f) => win.addEventListener('message', f) });
+  const pairPopup = () => {
+    const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1'); u.searchParams.append('node', win.location.origin);
+    return win.open(u.href, 'arena-pair', 'popup,width=420,height=640');
+  };
+  return { client, frame, state, ready, pairPopup };
+}

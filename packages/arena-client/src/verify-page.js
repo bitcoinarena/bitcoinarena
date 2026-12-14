@@ -36,6 +36,7 @@ import { clientCommittee, checkedCensusFor } from './committee.js';
 import { federationStatuses, pickFederation } from './federations.js';   // kanban #4531
 import { pageCurve } from './page-curve.js';
 import { provenKeyAt } from './seat-identity.js';   // kanban #4618
+import { installPocket, pocketFlag } from './verify-pocket.js';   // kanban #4895
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { servedFileStands, SERVED_FILE_HEADER, SERVED_FILE_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
@@ -806,6 +807,10 @@ function startLogin() {
   // kanban #4530; #4813: the same page hosted elsewhere (arena-verify.github.io) is told it is the testnet page by ?net=testnet - still only a
   // census checked against the chain as testnet4's lets a testnet test build pass
   let auto = (/(^|[.-])testnet[.-]/.test(location.hostname) || new URLSearchParams(location.search).get('net') === 'testnet') && !confirmRound;
+  // THE WALLET FRAME (kanban #4895, verify-pocket.js; testnet, ?pocket=1): this page answers the wallet frames of its own origin and opens the lobby in
+  // its own tab at the sign-in click, so the frame inside the node's page is paired through this tab; ?pair=1 is the pairing popup
+  const pocket = typeof installPocket !== 'function' ? null : installPocket({ win: window, on: pocketFlag({ search: location.search, store, testnet: auto }),
+    pairing: () => (seed ? { seedHex: hex(seed), nwc, nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })) } : null) });
   // THE ROOT IS THE LOGIN PAGE (kanban #4531, the owner 2026-12-13: arena-verify.github.io/ showed a white "Open your login page"): with no
   // frame (the redirect to the node's guarded /site/, the default here) the app never runs from this page's directory, so only arena-client.js
   // there - which this page itself loads - is held to the node's release; the directory's index.html may then forward to this page. Framed
@@ -1366,15 +1371,20 @@ function startLogin() {
     const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
       node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText,
-      nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
+      nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(typeof pocket !== 'undefined' && pocket ? pocket.handover() : {}) };
     stateOk(`All good - opening ${hostName(n.endpoint)}…`); progress(100, `All good - opening ${hostName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
+    // kanban #4895: into the lobby's own tab opened at the click (this tab stays, holding the wallet for the frame), else this tab moves
+    if (typeof pocket !== 'undefined' && pocket && pocket.go(`${base}/site/verify-sw.html#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`)) {
+      progress(null); stateOk('Your lobby is open in the next tab. Keep this tab open: it holds your wallet.'); return;
+    }
     location.assign(`${base}/site/verify-sw.html#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
   };
   const signed = async (s, how) => {
     seed = s; say('signin-state', how);
     // kanban #4887: kept on this device (the box is ticked by default), sealed under a key this browser cannot hand out
     if (rememberKv && (!$('remember') || $('remember').checked)) { try { await rememberLogin(rememberKv, { seed: s, nwc }); } catch (e) { console.log(`[arena] #4887 login not remembered: ${e.message}`); } }
+    if (typeof pocket !== 'undefined' && pocket && pocket.pairOnly) { pocket.pairOpener(); return; }   // kanban #4895: the pairing popup hands the seed to its opener's wallet frame and closes
     if (redirectMode && checked && checked.listText) goNodeSite(); else runApp();
   };
   // EVERY STEP OF A SIGN-IN OR A NEW ACCOUNT SHOWN, AN ERROR AS A RED CARD (kanban #4708, the owner 2026-12-12 on his phone: "Signing in..."
