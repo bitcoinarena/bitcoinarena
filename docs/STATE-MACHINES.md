@@ -4,9 +4,12 @@ Every explicit and implicit state machine of Bitcoin Arena: its states, transiti
 Implicit ones count as much as explicit ones: a status column, a nullable field that means "done", an in-memory map or set used as a
 guard, a file on disk, a retry loop, an "already paid" check, browser storage.
 
-**How this file was made.** Three audits read the code (kanban #1148-#1195 on 2026-11-06 morning; #1204 and #1210 that evening). This file
-is their state machine sections, by area (#1204) and by kind of path (#1210), merged without change. Line numbers refer to the 2.0 line
-(worktree-health-199, 6e84fed99 for #1204, 14260fd20 for #1210) unless a section says 1.9 (interim-2026.1.9.17). The findings - the invalid
+**How this file was made.** Three audits read the code (kanban #1148-#1195 on 2026-11-06 morning; #1204 and #1210 that evening). Sections
+1 to 10 are their state machine sections, by area (#1204) and by kind of path (#1210), merged without change; sections 11 and later come
+from the audits after them, each named in its heading. Line numbers refer to the 2.0 line (worktree-health-199, 6e84fed99 for #1204,
+14260fd20 for #1210, else the commit a section names) unless a section says 1.9 (interim-2026.1.9.17). They are those commits' numbers
+and have moved since (checked 2026-12-14: the files named still exist, the line numbers no longer fit): find a machine by the function
+and table names given. The findings - the invalid
 states and transitions the code could reach - are kanban tickets, not this file: "State machine (area, severity): ..." on the board.
 
 **Kept up to date by the release gate** (tools/release/state-machine-audit.md, kanban #1205): before every release the audit runs on the
@@ -27,9 +30,8 @@ release commit and brings this file up to date with it - new machines added, cha
 12. [The page, its storage and its frames](#12-the-page-its-storage-and-its-frames)
 13. [State the 2026-11-10 audits (5, 6) introduced or changed](#13-state-the-2026-11-10-audits-5-6-introduced-or-changed)
 14. [State audit 2026-11-12](#14-state-audit-2026-11-12)
-
-14. [State the 2026-11-10 evening range introduced or changed](#14-state-the-2026-11-10-evening-range-introduced-or-changed-audit-7-base-eb7fd30fc-head-c41b4ac4d)
 15. [State audit 2026-11-12](#15-state-audit-2026-11-12)
+15. [State audit 2026-11-12 (kanban #1489, base f64efd1bb)](#15-state-audit-2026-11-12-kanban-1489-base-f64efd1bb)
 
 ## 1. Rounds and settlement
 
