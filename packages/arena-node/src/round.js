@@ -4664,6 +4664,50 @@ export class Round {
     }
   }
 
+  /**
+   * THE CLOSED ROUNDS THAT CLOSED AT OR AFTER `closedMs` (kanban #4784), in the order they closed (the rounds_by_state_closed index), page by
+   * page as eachClosedRound: a start that kept how far its last walk got reads only the rounds closed since.
+   */
+  *eachClosedRoundSince(closedMs, { page = CLOSED_PAGE } = {}) {
+    let at = null;
+    for (;;) {
+      const rows = at === null
+        ? this.db.prepare('SELECT round_id, contract, closed_ms FROM rounds WHERE state = ? AND closed_ms >= ? ORDER BY closed_ms, round_id LIMIT ?').all(CLOSED, closedMs, page)
+        : this.db.prepare('SELECT round_id, contract, closed_ms FROM rounds WHERE state = ? AND (closed_ms > ? OR (closed_ms = ? AND round_id > ?)) '
+          + 'ORDER BY closed_ms, round_id LIMIT ?').all(CLOSED, at.closedMs, at.closedMs, at.roundId, page);
+      if (!rows.length) return;
+      const last = rows[rows.length - 1];
+      at = { closedMs: last.closed_ms, roundId: last.round_id };
+      const full = rows.length === page;
+      const ids = rows.filter((r) => parses(r.contract)).map((r) => new Uint8Array(r.round_id));
+      rows.length = 0;
+      yield* ids;
+      if (!full) return;
+    }
+  }
+
+  /**
+   * WHAT A START WALKS AGAIN, GIVEN THE LAST WALK'S MARK (kanban #4784): the rounds that walk picked, still closed here, then every round closed
+   * at or after its closedBefore (eachClosedRoundSince); a round may come twice - the walker skips the second.
+   */
+  *closedToResume({ closedBefore, picked = [] }) {
+    for (const h of picked) {
+      if (!/^[0-9a-f]{64}$/.test(String(h))) continue;
+      const rid = fromHex(h), r = this.db.prepare('SELECT state FROM rounds WHERE round_id = ?').get(rid);
+      if (r && r.state === CLOSED) yield rid;
+    }
+    yield* this.eachClosedRoundSince(closedBefore);
+  }
+
+  /** A mark a start kept of one of its passes (kanban #4784), parsed; null when none is kept or it does not parse. */
+  startMark(name) {
+    try { const r = this.db.prepare('SELECT value FROM start_marks WHERE name = ?').get(String(name)); return r ? JSON.parse(r.value) : null; } catch { return null; }
+  }
+
+  putStartMark(name, value) {
+    this.db.prepare('INSERT OR REPLACE INTO start_marks (name, value) VALUES (?, ?)').run(String(name), JSON.stringify(value));
+  }
+
   /** Where this signer node's close of a run stands (M3.3-34), kept across a restart. */
   putCloseHold({ roundId, entryId, state, attempts, sinceMs, lastWhy = null, signedMs = null }) {
     this.db.prepare('INSERT OR REPLACE INTO close_holds (round_id, entry_id, state, attempts, since_ms, last_why, signed_ms) '

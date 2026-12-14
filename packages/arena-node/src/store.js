@@ -1763,6 +1763,9 @@ export function openStore(path = ':memory:') {
     'CREATE INDEX IF NOT EXISTS tx_round_events_by_at ON tx_round_events (at_ms)',
   ]) { try { db.exec(sql); } catch { /* that table is not in this store (yet) */ } }
   db.exec('CREATE TABLE IF NOT EXISTS relayed_tally (k TEXT PRIMARY KEY, n INTEGER NOT NULL)');
+  // WHAT A START KEPT OF ITS OWN PASSES (kanban #4784): a few named marks - how far a start's walk over the store got, so the next start
+  // reads on from there instead of from the first row again (server.js, the closes short of final)
+  db.exec('CREATE TABLE IF NOT EXISTS start_marks (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const rowCost = (t) => `(LENGTH(${t}.bytes) + ${RELAY_ROW_COST})`;
   const tallyOf = (t) => ({
     all: rowCost(t),

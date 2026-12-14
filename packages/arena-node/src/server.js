@@ -7356,16 +7356,33 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // stayed there. Read off the store (results, entries), a start now runs the
   // close logic again for such a round, one at a time, after the stakes' own
   // pick-up. A run decided otherwise (ENTRY_VOID, a late start) does not count.
+  // ONLY WHAT CLOSED SINCE THE LAST START'S WALK, AND THE ROUNDS IT PICKED (kanban #4784, measured 2026-12-14 on Beelink seat 1's restart):
+  // every start walked every closed round of the store (~900,000 on a testnet4 seat), each with its signer row read and its runs' finality
+  // checked signature by signature - 6+ minutes of the seat's thread while peers queued 512 connections deep and /identity timed out. A round
+  // that was not picked (not this node's, every run FINAL or decided, or no entry held past its window) stays so: the walk keeps
+  // { closedBefore, picked } in start_marks, and the next start reads the rounds it picked again plus every round closed at or after
+  // closedBefore - the walk's own start less a day (RESUME_LAG_MS), so a close landing during a walk is read again by the next one.
+  // And the loop is let go every RESUME_SLICE_MS of work, not every 512 rounds (one 512 held it 250-450 ms)
+  const RESUME_MARK = 'close-resume', RESUME_LAG_MS = 86400000, RESUME_SLICE_MS = 20;
   const resumingCloses = Promise.resolve([]).then(async (already) => {
     const picked = [];
     // PAGE BY PAGE, AND THE LOOP LET GO BETWEEN PAGES (kanban #3238): all closed rounds read at once took a seat's heap to 1.3 GB and its
     // malloc to 1.5 GB at start (round.js eachClosedRound)
     const self = toHex(round.pubkey);
-    let seen = 0;
-    for (const rid of round.eachClosedRound()) {
-      if (shuttingDown) break;
-      if (++seen % 512 === 0) await new Promise((r) => setImmediate(r));
+    const walkStart = round.now();
+    const walkWall = Date.now();
+    const mark = round.startMark(RESUME_MARK);
+    const kept = mark && Number.isSafeInteger(mark.closedBefore) && Array.isArray(mark.picked) ? mark : null;
+    const walk = kept ? round.closedToResume(kept) : round.eachClosedRound();
+    // a round can come twice only from a kept mark (picked, then closed since): those few are told apart; a whole walk keeps no set
+    const walked = kept ? new Set() : null;
+    let slice = Date.now(), whole = true, read = 0;
+    for (const rid of walk) {
+      if (shuttingDown) { whole = false; break; }
+      if (Date.now() - slice >= RESUME_SLICE_MS) { await new Promise((r) => setImmediate(r)); slice = Date.now(); }
       const key = toHex(rid);
+      if (walked) { if (walked.has(key)) continue; walked.add(key); }
+      read++;
       if ((already || []).includes(key)) continue;
       if (!round.signerNodes(rid).some((s) => toHex(s) === self)) continue;
       const held = round.entriesOf(rid);
@@ -7390,6 +7407,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       console.log(`[close] ${key.slice(0, 16)} closed with ${short.length} run(s) short of final here: running its close logic again`);
       picked.push(key);
       await afterClose(rid);
+    }
+    console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked${whole ? '' : ', stopped by the shutdown'}`);
+    if (whole) {
+      const closedBefore = Math.max(kept ? kept.closedBefore : 0, walkStart - RESUME_LAG_MS);
+      try { round.putStartMark(RESUME_MARK, { closedBefore, picked }); } catch (e) { console.error(`[close] the walk's mark was not kept: ${e.message}`); }
     }
     return picked;
   }).catch((e) => { console.error(`[close] ${e.message}`); return []; });
