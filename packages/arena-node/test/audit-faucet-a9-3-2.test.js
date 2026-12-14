@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit faucet r3 (a9-3-2): GAP IN #3299 / #2755 - POST /player STILL READS EVERY INVOICE INSIDE THE PLAYERS' QUEUE, BEFORE ANY CHECK.
 // #3299 took the payinvoice out of one(), and #2755 / #2664 put the installer door's checks before its RPC. But POST /player runs grant() inside
 // one(), and grant()'s first step is decodeAny(invoice): an `lncli decodepayreq` per payer (#3893: every payer is asked in turn until one reads it),

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Kanban #3768 (follow-up of #3737): the kept public answers (GET /board, /round, /rounds and the kept board of the unsigned GET /replay/<id>) are
 // stamped with the store's change count minus the bookkeeping writes (#3737). Every other write a stranger can make for free still moved it, so a
 // stranger who sends one such write from a fresh key before each unsigned public read rebuilt the whole board (every scored run parsed) every time:
