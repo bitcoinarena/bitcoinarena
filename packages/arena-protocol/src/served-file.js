@@ -25,8 +25,8 @@ export const SERVED_FILE_SKEW_MS = 5 * 60 * 1000;
 export const NO_RELEASE = new Uint8Array(32);
 const MOST_TEXT = 1024;
 
-const is32 = (b) => b instanceof Uint8Array && b.length === 32;
-const utf8 = (s) => new TextEncoder().encode(String(s));
+const servedIs32 = (b) => b instanceof Uint8Array && b.length === 32;
+const servedUtf8 = (s) => new TextEncoder().encode(String(s));
 
 /** The origin as it is signed: scheme://host[:port], lower case, no path. Throws on anything else. */
 export function servedOrigin(origin) {
@@ -37,9 +37,9 @@ export function servedOrigin(origin) {
 
 /** The digest the node signs. */
 export function servedFileDigest({ origin, path, bodyHash, releaseId, timeMs }) {
-  const o = utf8(origin), p = utf8(path);
+  const o = servedUtf8(origin), p = servedUtf8(path);
   if (!o.length || o.length > MOST_TEXT || !p.length || p.length > MOST_TEXT || !String(path).startsWith('/')) throw new Error('a served file names an origin and an absolute path of at most 1024 bytes each');
-  if (!is32(bodyHash) || !is32(releaseId)) throw new Error('a served file names a 32-byte body hash and a 32-byte release id');
+  if (!servedIs32(bodyHash) || !servedIs32(releaseId)) throw new Error('a served file names a 32-byte body hash and a 32-byte release id');
   if (!Number.isSafeInteger(timeMs) || timeMs < 0) throw new Error('a served file\'s time is whole unix milliseconds');
   const m = new Uint8Array(2 + o.length + 2 + p.length + 32 + 32 + 8);
   const v = new DataView(m.buffer);
@@ -53,7 +53,7 @@ export function servedFileDigest({ origin, path, bodyHash, releaseId, timeMs }) 
 
 /** The header's value; `sign(digest)` answers the 64-byte BIP-340 signature of `nodeKey` (32-byte x-only). */
 export function servedFileHeader({ origin, path, bodyHash, releaseId, timeMs, nodeKey, sign }) {
-  if (!is32(nodeKey)) throw new Error('a served file is signed by a 32-byte node key');
+  if (!servedIs32(nodeKey)) throw new Error('a served file is signed by a 32-byte node key');
   const sig = sign(servedFileDigest({ origin, path, bodyHash, releaseId, timeMs }));
   if (!(sig instanceof Uint8Array) || sig.length !== 64) throw new Error('a served-file signature is 64 bytes');
   return `v1 ${toHex(nodeKey)} ${toHex(releaseId)} ${timeMs} ${toHex(sig)}`;
@@ -247,7 +247,7 @@ export const SLASH_CLAIM_TAG = 'ARENA/v1/SlashClaim';
 export const SLASH_CLAIM_WINDOW_MS = 30 * 24 * 3600 * 1000;
 export function slashClaimDigest({ slashId, payTo }) {
   const id = typeof slashId === 'string' ? fromHex(slashId) : slashId, s = typeof payTo === 'string' ? fromHex(payTo) : payTo;
-  if (!is32(id) || !(s instanceof Uint8Array) || s.length < 2 || s.length > 80) throw new Error('a slash claim names a 32-byte slash id and a payout script');
+  if (!servedIs32(id) || !(s instanceof Uint8Array) || s.length < 2 || s.length > 80) throw new Error('a slash claim names a 32-byte slash id and a payout script');
   const m = new Uint8Array(32 + 2 + s.length); m.set(id, 0); new DataView(m.buffer).setUint16(32, s.length); m.set(s, 34);
   return taggedHash(SLASH_CLAIM_TAG, m);
 }
@@ -299,7 +299,7 @@ export const SLASH_MARK_BYTES = 37;
 export const SLASH_MARK_DEPTH = 6;
 export function slashMark({ offence = SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE, key }) {
   const k = typeof key === 'string' ? fromHex(key) : key;
-  if (!is32(k)) throw new Error('a slash mark names a 32-byte node key');
+  if (!servedIs32(k)) throw new Error('a slash mark names a 32-byte node key');
   return Uint8Array.from([...SLASH_MARK_PREFIX, offence, ...k]);
 }
 /** A hint read as a slash mark: { offence, key } or null. */
