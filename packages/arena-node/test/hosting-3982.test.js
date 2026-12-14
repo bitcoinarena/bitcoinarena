@@ -286,9 +286,10 @@ test('#4392 the floor (ruling 12701 (3)): a set that would bring a role under th
 
 test('#3982 the duty poster writes 41 once its nodes hold 80 % of the capital, else 40', async () => {
   const drawable = async () => ({ ok: true });
-  assert.deepEqual(await gridProtocolOf({ templateVersion: 40, required: 40, floor: null, drawableAt: drawable, capitalAt: async (v) => ({ ok: true, bps: 9000 }) }),
+  // 42 (kanban #5109) is tried before 41 the same way: here its nodes hold under 80 %
+  assert.deepEqual(await gridProtocolOf({ templateVersion: 40, required: 40, floor: null, drawableAt: drawable, capitalAt: async (v) => (v === 42 ? { ok: false, why: 'under 80 %' } : { ok: true, bps: 9000 }) }),
     { version: 41, raised: true, why: null });
-  assert.deepEqual(await gridProtocolOf({ templateVersion: 40, required: 40, floor: null, drawableAt: drawable, capitalAt: async (v) => (v === 41 ? { ok: false, why: 'under 80 %' } : { ok: true }) }),
+  assert.deepEqual(await gridProtocolOf({ templateVersion: 40, required: 40, floor: null, drawableAt: drawable, capitalAt: async (v) => (v >= 41 ? { ok: false, why: 'under 80 %' } : { ok: true }) }),
     { version: 40, raised: false, why: null });
   assert.deepEqual(await gridProtocolOf({ templateVersion: 33, required: 0, floor: null, drawableAt: drawable, capitalAt: async () => ({ ok: true }) }),
     { version: 33, raised: false, why: null }, 'a day below 40 is not raised');
