@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3793, feedback #518: the intro said "BTC $59,014 ▼ 4.7% in 24 h" and the run seconds later "BTC $59,741  24 h -2.4%". The intro read the
 // practice chart built into the page (20 Nov: last close 59,013.52, open 61,911.58), the run the round's own day - each called "24 h", as if both were
 // today's price. Both lines now come from one function over the chart they show, and name its UTC day: one chart says one thing in both places,

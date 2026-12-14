@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit gossip a9-1-1: POST /dkg (server.js:14557, no auth, no rate limit) hands every body to Dkg.accept -> take(bytes, { pushed: true })
 // (dkg.js:224). Every body that decodes runs acceptContribution's proof of knowledge and openMyContribution (a second proof check, the
 // envelope's ECDH and the share against every commitment) on the seat's main thread - also for a dealer whose contribution this node

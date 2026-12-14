@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit faucet r3 (a9-3-1): A SCREENSHOT SENT AGAIN COSTS NO BYTES, SO NOTHING BOUNDS SHOT_UPLOADS, AND EVERY UPLOAD SCANS ALL OF IT PER NETWORK.
 // POST /feedback/screenshot keeps a { ip, atMs, bytes } row in SHOT_UPLOADS for each upload of the day; an image already held is kept with
 // bytes 0 (faucet.mjs:1157), so the #2814 per-network byte share and the day's bytes never trip for it - only the per-/64 count of 10 does. One
