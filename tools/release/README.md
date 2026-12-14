@@ -6,6 +6,21 @@ the commit's tracked files (`git archive`), pinned npm dependencies, and pinned 
 is written as tar with a fixed owner, file order and mtime and `gzip -n` (zip on Windows).
 `sign-part.mjs` signs `SHA256SUMS` with one release key, `combine-sigs.mjs` checks that 2 of the 3 keys signed (below).
 
+## The protocol bump gate: every hosted client reads its rounds (kanban #5113)
+
+On 2026-12-14 the network moved to protocol 41 and Orange Pill Run v2/v3's rounds were written at 41, which the clients their manifests pin
+cannot read ("protocol version 41, this build speaks 1 .. 40"); only a playtest found it. So, in this checklist,
+**before a tag and before every seat roll**, on the tree that ships or rolls:
+
+    node packages/arena-node/tools/client-reads-gate.mjs                       # this tree's apps (packages/<app>/plugin/*.js)
+    ARENA_APPS=<the seat's list> node packages/arena-node/tools/client-reads-gate.mjs --plugins <seat db>.plugins   # what a seat hosts
+
+It reads, for every hosted game version, the version its rounds would be created at - max(its manifest's floor, min(the network's newest,
+the most its pinned client reads)) - and puts it to the client itself (`src/client-reads.js`, the seats' own check). Exit 1 (**no tag, no
+roll**) when a game's newest version cannot read it, or when `apps.lock.json` `protocolMost` says another most than the pinned client reads.
+CI's release test job runs it (`.github/workflows/release.yml`, "hosted clients read their rounds"). A protocol bump (a new
+`SUPPORTED_PROTOCOL_VERSIONS` entry) passes only when every hosted game either reads the new version or is created below it.
+
 ## Sign a release: 2 of 3 keys (kanban #3920)
 
 A node installs a release only when `SHA256SUMS` carries valid Ed25519 signatures from at least **2 distinct keys** of the
