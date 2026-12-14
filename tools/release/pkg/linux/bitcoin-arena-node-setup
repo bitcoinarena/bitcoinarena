@@ -7,6 +7,7 @@
 # THE NAMES SINCE 2026.1.9.8 (kanban #688, 2026-10-26: "Rename the directories and binaries to bitcoinarena, not arenanode everywhere"): the
 # node in ~/.bitcoinarena, the command bitcoinarena - a node set up before stays in ~/.arena-node and is found there, its command arenanode
 # until its update writes bitcoinarena (instance.js homeDefault, launchers.js writeCommand)
+set -u   # kanban #5046 (review 1214)
 REL=$(ls -d /opt/bitcoin-arena-node/*arena-node-* 2>/dev/null | sort | tail -1)
 holds() { [ -f "$1/state.json" ] || [ -f "$1/arena.conf" ]; }
 H="$HOME/.bitcoinarena"
@@ -14,7 +15,7 @@ if ! holds "$H" && holds "$HOME/.arena-node"; then H="$HOME/.arena-node"; fi
 INST=$(sed -n 's/^instance=//p' "$H/arena.conf" 2>/dev/null | head -1)
 CMD="$H/bin/bitcoinarena${INST:+-$INST}"
 [ -x "$CMD" ] || [ ! -x "$H/bin/arenanode${INST:+-$INST}" ] || CMD="$H/bin/arenanode${INST:+-$INST}"
-gui() { [ -n "$DISPLAY$WAYLAND_DISPLAY" ] && command -v zenity >/dev/null 2>&1; }
+gui() { [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v zenity >/dev/null 2>&1; }
 installed() { [ -x "$CMD" ] && [ -f "$H/arena.conf" ]; }
 
 if installed; then
