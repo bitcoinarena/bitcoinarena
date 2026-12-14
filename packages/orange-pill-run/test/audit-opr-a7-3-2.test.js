@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr round 7-3 finding 2 (gap in #3333 / #3353): the X lookup the service runs on (opr-server.mjs: bounty-verify.js xByName with its
 // default gap = spaced(3000)) serves ONE call per 3 s from an unbounded FIFO: every POST /x takes the next free 3-s slot, however far ahead.
 // The service's own caps let far more in than that: 15 lookups per minute per caller address (an IPv6 /64), 150 per minute for all callers -

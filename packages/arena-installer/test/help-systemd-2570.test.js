@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2570 (feedback #021): --help prints the usage and starts nothing; a failed systemctl --user says how to fix it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3012: the card's test
 // Audit gossip r1 #2: a guardian seat of a halted federation posts its spent-set copy to every seat and reads each refusal's body whole
 // (spent-set-producer.js publishSpentSet). One seat answers 500 with an endless body: the guardian buffers all of it (no cap).

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3547 (owner 2026-11-23 ~21:30Z: "Mach die nächste Runde 20 % schwerer"): opr-5 = opr-4 with about 20 % more enemies and
 // 20 % more gaps (rug pits and spikes) placed by the same rules; the speeds, the score and the safe checkpoints (#3275) stay.
 // Older versions build, hash and replay as before.

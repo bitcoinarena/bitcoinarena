@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 wf1489-a45-refute-0-s1-1: the #1806 fix keeps at most 256 pairs per send message and drops the OLDEST. /send-commit answers anyone,
 // so a stranger's 256 commits between an asker's commit and its share push out the asker's pair (the settlement's #1610 hole, fixed there, not
 // here): every seat refuses the honest list ("does not carry this signer node's own commitment") and the winner's auth never forms.

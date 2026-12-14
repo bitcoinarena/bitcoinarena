@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r70-faucet-1: POST /opponent (faucet.mjs, public, unsigned door) adds every caller (its ipKey) to the row's `by` set with no
 // bound. A stranger holding one IPv6 /48 (65,536 /64s - a free tunnel-broker allocation) re-posts the open rounds from each /64: every row
 // keeps every caller, the faucet's memory grows with each new /64, and every GET /opponent (public too, and polled by the test opponent)

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit-4717 (kanban #4717, audit wf20-c1-page-play-2) (gap in #4262 variant b: the deadline went on the re-sent watch, not on the resume's reads).
 // #4262 (b): a home seat that took the new /play socket and never answered the re-sent 'watch' held every later batch from every
 // seat, because drain() returns `this.reconnecting` while a reconnect has a socket open ("it is resuming"). The fix gave the WATCH

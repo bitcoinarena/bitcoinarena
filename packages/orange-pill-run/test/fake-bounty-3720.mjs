@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3720 headless check: the real sim and the real round service on a free test round, the built game page with a stand-in Arena bridge
 // (the sign-in signed by this process for one fixed key), X and the Lightning address check on fakes (X: alice follows @bitcoinarena_io,
 // bob does not). node test/fake-bounty-3720.mjs <port> <host>  -> prints JSON { base, round, pubkey }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4766, from wf20 c1-longrun-census-2 (angle: restarts after long pauses). A guardian node's absence producer keeps last_seen_height across a
 // restart (absence-producer.js load/save). Its last pass before it went down SAW every peer; the node was then down for 300 blocks
 // (more than mainnet abandon_blocks 288; testnet4's is 12). At its first pass after the restart one peer is briefly not in the newest

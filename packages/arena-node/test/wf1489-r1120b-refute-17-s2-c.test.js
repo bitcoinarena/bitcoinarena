@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // control (expected to hold): a census peer M poisons its ?standing=1 answer on the GATEWAY path - the pull is inside try, so S2 goes on to S0
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

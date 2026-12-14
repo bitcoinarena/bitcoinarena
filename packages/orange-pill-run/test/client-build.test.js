@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3246: the client builds to one self-contained page that loads no script from elsewhere.
 import test from "node:test";
 import assert from "node:assert/strict";

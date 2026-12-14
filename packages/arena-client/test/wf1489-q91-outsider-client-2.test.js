@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q91-outsider-client-2: any web page's link joins - and stakes - the visitor into a paying round of the link's choosing, on load, with no
 // press. The boot (index.html) runs showTheLobbyIfOneWasNamed() -> false for any address with round=, then joinOrBackToTheLobby(): with play=1 and a
 // start more than 5 s ahead, heldRoundLink() calls ARENA_LOBBY_ACT.join(id, { link: true }) at once (docs/STATE-MACHINES.md SM-P4: "no press"); the

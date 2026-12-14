@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3921: the Arena lock is version 40 (2.0's own number); 27 is 1.9's and locks stock LNv2.
 // PROTOCOL 27'S GATE, CACHED PER FEDERATION (kanban #1044 B1, ruling #1134 1).
 import { test } from 'node:test';

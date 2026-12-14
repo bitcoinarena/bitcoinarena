@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 n90-crypto-census-1: the liquidity seating's signed hash reads provider node keys with the lenient fromHex
 // (parseInt per pair: "+a" and "0a" are both byte 0x0a), while the standing list groups and returns the node STRINGS as sent.
 // Anyone who relays honest guardians' signed lists (the standing=1 pull takes them from any census node) can re-spell a provider's

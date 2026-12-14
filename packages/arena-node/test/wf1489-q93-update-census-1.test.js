@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 q93 update-census-1 (versions that disagree, P8/P4): from protocol 19 a seat's census lets a node's NEWEST
 // advertisement over all its outputs decide every output (census.js newestPerNode, the d.own branch: "a newer bond beats an older
 // update"/"another output's own (newer) advertisement"). The page's census check (client-committee.js entryFromEvidence) never applies

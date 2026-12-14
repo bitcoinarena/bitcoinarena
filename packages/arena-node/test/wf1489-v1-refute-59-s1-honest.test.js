@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // honest path (not a failure test): a 1 MiB body under the default 8 MiB limit is read; one byte past a small limit answers 413 or ends
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

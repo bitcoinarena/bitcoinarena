@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92 outsider-client 1: a deposit invoice made by a listed Lightning gateway is shown (and handed to the player's
 // NWC / WebLN wallet) without checking that it is an invoice of the federation's network. A testnet4 federation's deposit
 // must be an lntb invoice; a gateway that answers the LNv2 receive with a MAINNET (lnbc) invoice over the contract's payment

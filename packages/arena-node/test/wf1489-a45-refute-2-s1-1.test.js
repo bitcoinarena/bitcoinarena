@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a45 refute-2-s1 failure 1 (kanban #2236) (a second copy of #1809's logic): a WINNER'S payout address (POST /payout-address -> WinningsSend.payRequest /
 // invoiceFor, server.js lnurlFetch = plain fetch) has no internal-host check at all - neither #1511's spelling test nor #1809's resolution test. A
 // player who names x@127.0.0.1:18866 (or x@localtest.me, x@host-a.tail0000aa.ts.net, an lnurl1 for any internal URL, an http:// callback)

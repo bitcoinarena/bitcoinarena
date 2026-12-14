@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1470 ("no message takes the relay down"): the fix wraps the 'message' handler in a catch, but a
 // WebSocket frame the ws library itself rejects (larger than maxPayload, a text frame that is not UTF-8, a frame with a
 // reserved bit set) never reaches 'message' - ws emits 'error' on the socket, the relay has no 'error' listener, and the

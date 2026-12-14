@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r22 h2h-1: GET /lock-set (and GET /reveals, POST /reveal) of an OLD certified round re-verifies its certificate - a threshold of
 // BIP-340 signatures - every time the round's in-memory room was evicted. The rooms map keeps 512 rounds (FIFO by first use), so a stranger
 // who rotates GET /lock-set over 513+ held protocol-28 rounds makes every one of his requests miss the cache and cost the seat a full

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1472 (hexbox #005): a seed numbered WITHOUT punctuation ("1 abandon"), as a tab table, "(1)", "#1" or "1-" still goes through,
 // both in the store's scrubKeys and in the faucet's chat post (feedbackDecide)
 import { test } from 'node:test';

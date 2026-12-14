@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1538 (r2:fix:hosting:1): the trial's ONE deadline does not cover loadCore's own meta ask.
 // trialRun computes `until = now + TRIAL_MS` and passes loadMs: TRIAL_MS AND askMs: TRIAL_MS to loadCore - but loadCore
 // itself asks 'meta' (core-driver.js reads DECIDE.name and DECIDE.decide, both may be getters) with the full askMs, not with

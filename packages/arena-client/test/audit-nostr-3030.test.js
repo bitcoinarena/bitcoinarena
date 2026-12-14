@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3030: the card's test (audit nostr r2-1 of 2026-11-19)
 // Audit nostr r2 #1: one relay of the login list (a public relay: role c, any Nostr peer the page publishes to) answers the new seed event with
 // ["OK", id, false, "pow: difficulty 64 required"]. publishWithPow takes the HIGHEST difficulty any relay asks and calls nostr-tools minePow - a

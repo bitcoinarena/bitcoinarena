@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4592 (wf20 d0-game-hosting-2, gap in #4483 / #4453): the version-40 state walk counted a function as 16 bytes and walked objects
 // by Reflect.ownKeys, so state a core kept in a closure, a function's own property, a bound function's arguments, a private class field (#x)
 // or as a WeakMap value was never measured - a hostile game author kept growing state across ticks past CORE_STATE_BYTES.

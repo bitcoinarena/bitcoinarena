@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a10-2-2 (find-only), gap in #3755 (and #3598): the #3755 fix counts an address's never-played first attempts over the last
 // ipUnplayedWindowMs (one minute) only, so a BURST of 100 no longer locks a shared IPv4 for the round. But a stranger who keeps the rate up -
 // 100 POST /attempt a minute from fresh keys (one every 0.6 s, nothing ever submitted) - keeps the count at 100 for as long as it sends, and

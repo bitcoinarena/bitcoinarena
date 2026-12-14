@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // harness for wf1489-r1120b-refute-17-s2-*.test.js (copy of -s1-h with a poison hook: poison(seatName, asker, standing) -> a JSON text or null): drives server.js's own gatherSeatings (as audit-gossip-r2-1.test.js)
 import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';

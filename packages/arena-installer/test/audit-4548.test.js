@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4548 (audit wf20 c0-update-custody #1).
 // wf20 c0-update-custody #1: a partly unpacked LND (tar stopped midway: disk full, reboot or kill during an update) is taken as
 // "already installed" by every later install/update; the service is then pointed at a truncated binary and custody's LND never starts.

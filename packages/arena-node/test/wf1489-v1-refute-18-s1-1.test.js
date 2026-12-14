@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 v1-refute-18 finding 1: #1507 bounded carryReveals in time AND SIZE ("A huge body did the same by memory"), and #1550
 // says "EVERY PEER PULL HAS A DEADLINE AND A SIZE CAP" - but Verifier.signersNaming (the same file, reached from the entry relay
 // takeAcceptedEntry) still reads a peer's GET /results with a bare answer.arrayBuffer(): no cap. One committee seat answers a

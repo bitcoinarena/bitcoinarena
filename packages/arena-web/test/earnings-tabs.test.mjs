@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #847: the Earnings periods are real tabs, only the chosen one in the tab order, tied to their panel
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2219 (#1489 audit44 refute of #1623): the stack text a core reads names only the core's own realm - never this
 // node's files, its install path or node: frames - and the core cannot get the call sites back by raising
 // Error.stackTraceLimit, replacing the global Error, or redefining the string methods the formatter uses. The honest path:

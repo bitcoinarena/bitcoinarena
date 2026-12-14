@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3358: the card's test (audit hosting a6-2-1); the flip also reads Uint8Array.prototype.toHex (V8 13.8+, Node 25), so a host whose
 // default Node is 25 shows the split without Node 26; RELEASE_NODE defaults to an nvm install of 24.22.3
 // Audit (hosting, round 2, finding 1): a decide adapter can answer by the seat's Node build. The sandbox keeps the language's

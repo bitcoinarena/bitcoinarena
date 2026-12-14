@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4644 (wf1489 a20 d1-pat-client-1): the login page's no-frame redirect (verify-page.js goNodeSite) once checked the guard and its
 // registrar only at the node's /app/<bundle>/ and then used the node's /site/verify-sw.html, whose bytes it never read, trusting its
 // 'arena-sw-ready'. A hostile node served the signed bytes on /app/ and its own page on /site/. Since kanban #4708 (fa82a51af7) the page

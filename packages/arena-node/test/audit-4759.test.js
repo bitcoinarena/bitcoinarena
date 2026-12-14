@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4759 (audit wf20-c1-outsider-faucet-1)
 // wf20 c1 outsider/faucet 1 (gap in #4092): a stranger who read a public open RPS round id taps it first with one fresh key from each of
 // OPPONENT_TAP_KEYS IPv4 /24s (Tor exits, VPS) and re-posts the row. The real player's own verified tap from a ninth network is then dropped:

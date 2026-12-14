@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit (opr r2): the page telemetry `client` of a SCORED run is stored as sent; one field that is an object with its own "toString"
 // (valid JSON) makes deviceOf / scoreRun throw in botsOf at list time, so the round's payout lists are never written and /admin/runs fails.
 import test from 'node:test';

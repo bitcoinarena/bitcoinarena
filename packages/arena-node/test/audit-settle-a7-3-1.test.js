@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit settle r3-1: one guardian's wallet_summary answer with a non-integer amount throws inside the WebSocket 'message'
 // listener of readReserve (federation-reserve.js askOne -> reserveOfSummary -> BigInt). An EventTarget listener's throw is an
 // uncaught exception in Node, so the seat process exits. Safe behaviour: the bad answer counts as no answer, and the three

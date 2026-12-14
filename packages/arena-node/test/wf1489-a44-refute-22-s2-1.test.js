@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 audit44 refute of #1623 (skeptic 2): #1623 took the seat's LOCALE out of a core's reach so one run hashes
 // the same on every seat ("a core must not be able to read the machine it runs on"). The seat's INSTALL PATH is still in
 // reach: V8's default stack text names the host's own frames below the core's (core-host.js, as file:///<install dir>/...),

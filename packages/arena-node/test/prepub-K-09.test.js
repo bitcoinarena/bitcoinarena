@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4866 (prepub K-09): GET /hosting/test?node=&address=&games= fetched the caller's `address` as given - 127.0.0.1, the LAN,
 // link-local, IPv6 or encoded spellings, any port - with the plain fetch, and answered how it went (an SSRF and a port scan oracle); the
 // daily prober's runHostingTest did the same with a census member's word.

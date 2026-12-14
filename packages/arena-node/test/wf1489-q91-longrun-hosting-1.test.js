@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q91-longrun-hosting-1: A RUN LENGTH ASK THAT FAILED ONCE FOR A PASSING REASON IS REFUSED FOR THE LIFE OF THE SEAT.
 // plugins.js runLengthFitsAsync / runLengthFits (POST /round, round.open) remember every failed runTicksFits ask in FITS_FAILED,
 // keyed by the hosted core object - a WeakMap entry that lives as long as the seat hosts the game. Nothing tells a passing failure

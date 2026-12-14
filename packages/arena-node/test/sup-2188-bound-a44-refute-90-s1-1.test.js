@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 fix-refute audit44, item 90 (kanban #1842, "a repeal is kept on the same schedule at every seat, whatever order a
 // seat learned the proposals in"). On 90d57151a the fix's own two tests are marked todo (kanban #2012) and both fail: #1608
 // Adapted to 1.9 by #2536: every deposit here is BOUND (#2125, regtest and mainnet from block 0: it commits to its proposer and body) and votes carry a seq. The test of the card's own grace door (s1-2: refused after its grace) is the #1608 tip check the binding ruling replaced (a bound proposal is taken at any time), and is dropped.

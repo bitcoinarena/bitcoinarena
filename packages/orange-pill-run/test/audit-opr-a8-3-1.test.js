@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr round 8-3 finding 1 (gap in #3598, brings back #3374): the #3598 fix refuses a key's FIRST attempt once the caller's address holds
 // ipUnplayedShare x share (10 x 10 = 100 in a daily round) attempts that keep nothing (opr-service.mjs:322). Keys are free and an attempt that is
 // never sent costs nothing, so a stranger behind a shared public IPv4 (CGNAT, cafe/campus Wi-Fi) opens one attempt from each of 100 fresh keys -

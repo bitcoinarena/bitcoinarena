@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q91-page-census-1: a bypass of the #2532 / #2500 / #2301 fixes. bondKeyOf keys a bond by its transaction AND txidKeyOf(e.reaffirm.transaction);
 // a non-null falsy reaffirm.transaction (0, false, []) is keyed 'raw:0' while entryFromEvidence (bytesOfCC -> null) reads the entry as a plain bond.
 // One seat serving the true census with { reaffirm: { transaction: 0 } } on one bond: its list alone stands, the honest list alone stands, the union

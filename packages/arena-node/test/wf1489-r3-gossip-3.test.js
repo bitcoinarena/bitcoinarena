@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 3 (gossip), kanban #1561: ONE PEER'S GET /evidence-blocks ANSWER WROTE UNBOUNDED evidence_blocks ROWS FOR
 // MADE-UP MARK IDS. Verifier#pullEvidenceBlocks kept every { mark, block } a peer listed, with no count limit, no check that the id
 // is a mark this seat holds for the entry, and no timeout of its own. The safe behaviour: a pulled record is kept only for a mark

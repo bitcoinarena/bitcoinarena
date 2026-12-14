@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 4 (hosting): a core must not be able to read the machine it runs on (spec §0A.6: "the same integers on
 // every machine"; kanban #1539 closed the allocation-history read). The sandbox deletes Intl, but the locale-aware methods of the
 // language stay: Number.prototype.toLocaleString, String.prototype.localeCompare, toLocaleUpperCase ... answer by the seat's

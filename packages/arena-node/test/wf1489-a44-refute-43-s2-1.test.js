@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1684 refute (a44-43, skeptic 2, a PEER SEAT against a seat's mirror path): 1bf6755a6 holds the client to "a record stands only for
 // the federation it names", but a seat's own mirror (federation-records.js mirror, the path a seat takes when it has no invite or its gather
 // fails - and the census-peer fallback when the guardians hold nothing) files a verified row under the row's `federation` LABEL. One guardian

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE NAMED CLAIM'S MUSIG2 (protocol 27, kanban #1044 B1): the seats' session math, held byte for byte to the fork's own output - the stake-lock
 // tool's musig-keyagg / musig-nonce / musig-aggnonce / musig-partial / musig-aggregate (fedimint-lnv2-common arena_lock::musig, the musig2 crate),
 // run on the claim keys of secrets 1..7, signers 0,2,3,5,6, message ab..ab, each seat's nonce seed 0x10+i || cd..cd.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4879 (wf20 f0-seat-halt-1)
 // wf20 f0-seat-halt-1: ONE publication relay (a seat) backdates an AUDIT's relay arrival time. The auditor signs its AUDIT only after the
 // round's window closed (atMs backdated to before the close), the hostile relay lists it as held directly at arrivedMs = atMs, and every

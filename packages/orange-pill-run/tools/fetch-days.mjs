@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Saves the candles of the N UTC days before a given day into test/fixtures/candles-30d.json (kanban #3247).
 // node tools/fetch-days.mjs [lastDay YYYY-MM-DD] [N]
 import fs from "node:fs";

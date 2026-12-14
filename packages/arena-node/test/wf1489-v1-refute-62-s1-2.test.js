@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1472 (hexbox #005): a seed pasted as a JSON array, as quoted words, split by full stops, underscores or "+" still goes through.
 // The tree's own second seed masker (log-level.js redact) already joins quotes, dots and brackets - the feedback scrub does not.
 import { test } from 'node:test';

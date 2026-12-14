@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit gossip r3 #1: the transcript read-back of postTranscript (relay.js:30) reads a relay's GET answer whole, with no
 // size bound and no deadline. Every committee seat publishes each agreed run's transcript to the round's publication
 // relays (and, when none keeps it, to the committee peers' announced addresses) inside settleTheStakes, BEFORE the

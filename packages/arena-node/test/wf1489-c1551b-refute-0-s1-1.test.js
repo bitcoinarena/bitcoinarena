@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 #1551 refute (c1551b-0) 1: A STAKE LOCK WITH ITS FEE LOCK HELD BACK SEATS A RISK-FREE OPPONENT.
 // #1551 closed the fee-lock door of a head-to-head round at its entry close (no grace). A paying RPS entry whose stake lock was verified before
 // the close but whose fee lock never came is still seated (round.js seatedEntriesOf: "its stake lock verified and waiting for its fee lock")

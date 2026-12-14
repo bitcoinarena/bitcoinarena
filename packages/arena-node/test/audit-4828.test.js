@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4828 (audit wf20 f0-outsider-installer 1, a way around #3059): a stranger with ADDRESS_PENDING_MAX self-made keys (no bond, no
 // auth) re-announcing each of them every 20 minutes kept the pending bucket full for good, and every seat refused a newly installed node
 // 503, so the owner page's lookup by key never found it. Now a key from a place holding fewer keys takes the place of a key of the place

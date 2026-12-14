@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 a44 refute 91-s1-1 (kanban #1844 variant): A DRAWN SEAT DOWN 25 MIN AFTER THE WINDOW ENDED, BACK WHILE THE ROUND IS STILL DUE, NEVER SIGNS.
 // server.js due() lists a drawn round until 30 min after its window ends, but drawn-attestor.js KEEP_MS (40 min) - in memory and in the
 // store - drops the reading a minute before the window's start (window 15 min + 1 min) 24 min after the end. Three seats of one host down from

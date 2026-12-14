@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute r1120b-1 skeptic 2 (#3142 / #2994): a replayed signed body decides again once the output that carried the node's newest bodies leaves the census (withdrawn after its lock, the node's added output still bonded)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

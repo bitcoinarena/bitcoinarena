@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 q90 page-hosting 2 (the player page against one malicious seat, P8): a pinned game's tile icon is settled by more than half of
 // the seats agreeing on its PATH (kanban #2033), but its BYTES are loaded from one seat - "the first node, in the lobby's order, that named
 // the agreed one" (games.js fetchGames: got.icon = `${from}/${icon}`). No hash pins the icon. One seat of seven that names the same path

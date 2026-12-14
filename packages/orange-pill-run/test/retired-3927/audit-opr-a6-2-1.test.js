@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // AUDIT opr r2 #1: a stranger's late game X link (POST /x) to a Season 2 fallback winner's public handle takes that winner off a past round's
 // waiting bounty list after the 1-hour grace - the #3286 rule ("a late link cannot change the waiting bounty list") holds only for the
 // linking key itself. SAFE: a link made after r.end_ms + verifyGraceMs never changes who is placed in r.

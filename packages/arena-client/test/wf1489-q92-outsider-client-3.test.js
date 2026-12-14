@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92 outsider-client 3: bypass of #3692 - the page's own NWC client (nostr/nwc.js, bundled as ARENA_NOSTR: nwcPay is what the
 // deposit dialog and the zap / developer-tip dialog call) still reports a payment request that WENT OUT as plainly failed.
 // #3692 taught src/nwc.js nwcCall that once the request is sent, only the wallet's own answer says "not done" (every other ending carries

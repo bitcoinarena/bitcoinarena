@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q91 (update path, find-only): a release host / mirror that serves the pieces latest.json names can answer one piece with
 // an endless body. The updater reads each piece whole into memory (no byte limit), and only then compares the SHA-256, so the
 // release host (or whoever answers for d.base) makes the updater buffer any amount: the seat machine's memory (and, piece after piece,

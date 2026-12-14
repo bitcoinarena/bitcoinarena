@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute (skeptic 2) of #1538: the RETRY path. #1538 bounds ONE trial to TRIAL_MS, but autoUpdate (no owner act;
 // its sources are the network's own seats when none are named) takes every entry of a source's GET /games listing - up to
 // PEER_LISTING_GAMES (64) - and never remembers a version the trial refused. A peer seat that lists ONE refused, developer-

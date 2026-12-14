@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r1-find-h2h candidate 1: ONE SEAT STALLS EVERY HEAD-TO-HEAD CLOSE (P4, P5).
 // Verifier.carryReveals pulls GET /reveals from every peer of the round with a bare fetch - no timeout, no size cap - and
 // #headToHeadClose awaits it before deciding and signing anything. One committee seat that answers 200 and then trickles its

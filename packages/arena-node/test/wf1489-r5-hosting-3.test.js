@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 5 (hosting): THE ARRAY BUDGET TRUSTS THE CORE'S OWN INTRINSICS.
 // core-host.js's LOCKDOWN wraps every typed-array constructor and counts what it allocates, but it measures the allocation
 // with intrinsics the core can replace before it allocates anything: `o.byteLength` is read through

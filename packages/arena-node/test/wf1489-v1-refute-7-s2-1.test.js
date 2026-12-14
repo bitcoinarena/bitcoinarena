@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1-refute-7 skeptic 2 (after #1670 f70433f6e): the reload path. A seat restarts with a BONDED proposer's PASSED
 // proposal in its store. Before #1670 its outcome was live from the first pass with no census read ("a decided proposal's blocks
 // and census are not read again, not after a restart either", ballot-tally.js). Now every kept record reads ORPHANED until the

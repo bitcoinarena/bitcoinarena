@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3062 refute 3: once the upgrade is answered, the bound is RELAY_BUFFERED_BYTES = 64 MiB per relay of bytes the census node does
 // not read - a census node (role b) that answers the upgrade and stops reading lets a stranger pin 64 MiB per connection, times N.
 import { test } from 'node:test';
