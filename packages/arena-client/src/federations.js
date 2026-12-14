@@ -15,7 +15,7 @@ import { verifyFederationRecords, newestRecord, loadReserveOf, splitSignedRecord
 import { networkOf } from '../../arena-protocol/src/constants.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
 import { MAINNET_CLOCKS } from '../../arena-protocol/src/federation-slash.js';
-import { readInvite } from '../../arena-node/src/invite.js';
+import { readInvite } from '../../arena-protocol/src/invite.js';
 import { readWithOneRetry, answerJsonUpTo } from './reread.js';
 // ONE SEAT'S /federations ANSWER IS READ UP TO A BOUND (kanban #4125, audit #1489 r70-client-2): a gzip bomb (~100 KB on the wire, ~100 MB
 // inflated) was held and parsed whole on every balance, deposit pick and evacuation read; over the bound = that seat failed.
