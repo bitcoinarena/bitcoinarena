@@ -14,6 +14,7 @@ export const untilText = async (p, re, ms) => { for (const end = Date.now() + ms
 let shotN = 0;
 export const shot = async (p, OUT, name) => { const f = `${OUT}/${String(++shotN).padStart(2, '0')}-${name}.png`; await p.screenshot({ path: f, fullPage: true }).catch(() => {}); log('SHOT', f); return f; };
 export const ctrls = (p) => p.evaluate(() => [...document.querySelectorAll('button,a,input,select,[role=button]')].filter((e) => e.offsetParent).map((e) => `${e.tagName}#${e.id}.${String(e.className).slice(0, 30)}|${(e.innerText || e.value || e.placeholder || e.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 50)}`).slice(0, 80)).catch(() => []);
+let lastSeat = null;
 export async function player(b, tag, seat, OUT) {
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 } });
   const p = await ctx.newPage();
@@ -26,7 +27,10 @@ export async function player(b, tag, seat, OUT) {
   const rows = await p.evaluate(() => [...document.querySelectorAll('li.pickrow')].map((li) => [li.textContent.replace(/\s+/g, ' ').trim(), !!li.offsetParent]));
   let idx = -1; for (const sx of seat.split(',')) { idx = rows.findIndex(([t]) => new RegExp('^[^a-z]*' + sx + '(\\D|\\d+ ms)').test(t) && !/↻/.test(t)); if (idx >= 0) { seat = sx; break; } }
   log(tag, 'pick index', idx, seat, JSON.stringify(rows.map(([t]) => t.slice(0, 24))).slice(0, 500));
-  if (idx < 0) throw new Error('seat not in list ' + seat);
+  // kanban #5112: a named seat updating (a roll) or not listed: the first seat the page shows ready (✓), another than the last player's
+  if (idx < 0) { idx = rows.findIndex(([t, vis]) => /^✓/.test(t) && !/Updating/.test(t) && !(lastSeat && new RegExp('^✓' + lastSeat + '(\\D|\\d+ ms)').test(t))); if (idx >= 0) { seat = (rows[idx][0].match(/m?seat\d/) || ['?'])[0]; log(tag, 'named seats not ready, took', seat); } }
+  if (idx < 0) throw new Error('no seat ready in the login page list: ' + rows.map(([t]) => t.slice(0, 18)).join(' / '));
+  lastSeat = seat;
   await p.locator('li.pickrow').nth(idx).locator('button.use').click({ timeout: 30000 });
   await p.locator('#choose-create').click({ timeout: 60000 });
   const user = 't5112' + randomBytes(4).toString('hex'), pw = randomBytes(9).toString('base64url');
