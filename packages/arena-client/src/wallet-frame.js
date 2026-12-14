@@ -194,8 +194,34 @@ export function pairingAnswer(ev, { selfOrigin, pairing }) {
   return { proto: WALLET_FRAME_PROTO, t: 'paired', nonce: String(ev.data.nonce || ''), seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] };
 }
 
-/** The keys the node's hand-over page keeps the trusted origin's two addresses under (verify-sw.html, kanban #4895). */
-export const WALLET_FRAME_KEY = 'arena.wallet.frame', WALLET_LOGIN_KEY = 'arena.wallet.login';
+/** The keys the node's hand-over page keeps the trusted origin's two addresses and the sealed wallet under (verify-sw.html, kanban #4895). */
+export const WALLET_FRAME_KEY = 'arena.wallet.frame', WALLET_LOGIN_KEY = 'arena.wallet.login', WALLET_SEALED_KEY = 'arena.wallet.sealed';
+/** The login origin's cookie that holds the wallet key (64 hex). */
+export const WALLET_KEY_COOKIE = 'arena_wk';
+
+const b64 = (u) => { let s = ''; for (let i = 0; i < u.length; i += 4096) s += String.fromCharCode(...u.subarray(i, i + 4096)); return btoa(s); };
+const unb64 = (t) => Uint8Array.from(atob(String(t)), (c) => c.charCodeAt(0));
+const aesKey = (hex, use, subtle) => subtle.importKey('raw', fromHex(hex), { name: 'AES-GCM' }, false, [use]);
+/** THE WALLET SEALED FOR THE HAND-OVER: { seed, nwc, nodes } under the wallet key (AES-GCM), "v1.<base64 iv || ciphertext>". */
+export async function sealWallet(keyHex, w, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) } = {}) {
+  if (!/^[0-9a-f]{64}$/.test(String(keyHex)) || !/^[0-9a-f]{64}$/.test(String(w && w.seed))) throw new Error('a wallet is sealed by a 32-byte key and names a 32-byte seed');
+  const iv = random(12), plain = new TextEncoder().encode(JSON.stringify({ seed: w.seed, nwc: w.nwc || null, nodes: w.nodes || [] }));
+  const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(keyHex, 'encrypt', subtle), plain));
+  const out = new Uint8Array(12 + ct.length); out.set(iv, 0); out.set(ct, 12);
+  return `v1.${b64(out)}`;
+}
+/** The sealed wallet opened by the wallet key: { seed, nwc, nodes } or null (another key, altered, not one). */
+export async function openSealedWallet(keyHex, sealed, { subtle = globalThis.crypto.subtle } = {}) {
+  try {
+    if (!/^[0-9a-f]{64}$/.test(String(keyHex)) || !/^v1\.[A-Za-z0-9+/=]{40,16000}$/.test(String(sealed))) return null;
+    const b = unb64(String(sealed).slice(3));
+    const plain = await subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, await aesKey(keyHex, 'decrypt', subtle), b.subarray(12));
+    const j = JSON.parse(new TextDecoder().decode(plain));
+    return /^[0-9a-f]{64}$/.test(String(j.seed)) ? { seed: j.seed, nwc: j.nwc || null, nodes: Array.isArray(j.nodes) ? j.nodes : [] } : null;
+  } catch { return null; }
+}
+/** The wallet key from a cookie string, or null. */
+export const walletKeyOf = (cookie) => { const m = new RegExp(`(?:^|;\\s*)${WALLET_KEY_COOKIE}=([0-9a-f]{64})`).exec(String(cookie || '')); return m ? m[1] : null; };
 
 /** What the header shows (owner 2026-12-14): the whole balance, and "x sat in play this round" beside it while a pocket is open. */
 export function balanceLabel(b) {
@@ -209,26 +235,38 @@ export function balanceLabel(b) {
  * popup - call it from a tap (a window only opens on one). { client, frame, state, ready (promise of the first paired state), pairPopup }.
  */
 export function mountWalletFrame({ doc = globalThis.document, win = globalThis.window, store = globalThis.localStorage, onState = () => {} } = {}) {
-  let src = null, login = null;
-  try { src = store.getItem(WALLET_FRAME_KEY); login = store.getItem(WALLET_LOGIN_KEY); } catch { src = null; }
+  let src = null, login = null, sealed = null;
+  try { src = store.getItem(WALLET_FRAME_KEY); login = store.getItem(WALLET_LOGIN_KEY); sealed = store.getItem(WALLET_SEALED_KEY); } catch { src = null; }
   const origin = originOf(src);
   if (!origin || originOf(login) !== origin) return null;
   const frame = doc.createElement('iframe');
   frame.src = src; frame.title = 'Bitcoin Arena wallet'; frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
   frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden';
   doc.body.appendChild(frame);
-  const state = { paired: false, hoster: null, ms: null };
+  const state = { paired: false, hoster: null, ms: null, needsTap: false, how: null };
   let paired; const ready = new Promise((r) => { paired = r; });
+  let tapped = null;
   win.addEventListener('message', (ev) => {
     if (ev.source !== frame.contentWindow || originOf(ev.origin) !== origin) return;
     const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || d.t !== 'state') return;
-    Object.assign(state, { paired: !!d.paired, hoster: d.hoster || null, ms: d.ms });
-    onState({ ...state }); if (state.paired) paired({ ...state });
+    // the frame asks for the sealed wallet the hand-over left here (ciphertext: this page cannot open it)
+    if (d.wantsSealed) frame.contentWindow.postMessage({ proto: WALLET_FRAME_PROTO, t: 'sealed', sealed, login }, origin);
+    Object.assign(state, { paired: !!d.paired, hoster: d.hoster || null, ms: d.ms, needsTap: !!d.needsTap, how: d.how || null });
+    onState({ ...state });
+    if (state.paired) { paired({ ...state }); if (tapped) { const t = tapped; tapped = null; unlay(); t({ ...state }); } }
   });
   const client = walletFrameClient(frame.contentWindow, origin, { listen: (f) => win.addEventListener('message', f) });
+  // THE FIRST PAID TAP LANDS IN THE FRAME (the Storage Access API takes a tap in the frame's own document): the frame is laid over the
+  // button for that one tap, nearly invisible; the frame then reaches its own origin's cookie (or opens the pairing popup itself) and says paired
+  const unlay = () => { frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden'; };
+  const overlay = (el) => new Promise((resolve) => {
+    const r = el.getBoundingClientRect();
+    frame.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border:0;opacity:0.01;z-index:2147483647`;
+    tapped = resolve;
+  });
   const pairPopup = () => {
     const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1'); u.searchParams.append('node', win.location.origin);
     return win.open(u.href, 'arena-pair', 'popup,width=420,height=640');
   };
-  return { client, frame, state, ready, pairPopup };
+  return { client, frame, state, ready, pairPopup, overlay };
 }

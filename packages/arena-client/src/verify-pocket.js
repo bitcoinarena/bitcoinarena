@@ -4,17 +4,15 @@
 // ?pocket=0 forgets it). The login page's origin is the trusted origin: wherever it is hosted (GitHub Pages, the player's own copy), it hands
 // that origin to the node page and answers the wallet frames of that origin only.
 //
-// SEAMLESS PAIRING, MEASURED (MacBook headless Chrome, 390 px, 2026-12-14): a frame of the login origin inside a node's page has its storage
-// partitioned by the top site, so it starts empty at every node. This page therefore opens the lobby in a NEW TAB at the Sign in / Create
-// click (the tab is opened at the click - the browser allows a window only on a click - and its address set once the node passed its check)
-// and stays as that tab's opener: the frame asks it over top.opener and is paired 30-50 ms after the node's page loads, at every node the
-// tab moves to, with nothing to click. Without an opener (a remembered sign-in, which opens no window without a click; this tab closed) the
-// lobby opens this page as a small popup on the player's first tap that needs the wallet (?pair=1&node=<the node>): it signs in as always
-// (remembered: nothing to type), hands the seed to the frames of its opener - our own origin as target - and closes itself (1.25 s).
-import { pairingAnswer, originOf, WALLET_FRAME_PROTO } from './wallet-frame.js';
+// SAME TAB (owner 2026-12-14): this tab moves to the node's /site/ as today. A frame of the login origin inside the node's page has its storage
+// partitioned by the top site, so it starts empty at every node; it reaches the login origin's OWN cookie instead (third-party cookies where
+// the browser allows them, else the Storage Access API on the player's first paid tap, which lands in the frame). That cookie holds only a
+// WALLET KEY; the seed, NWC and the verified nodes travel sealed under it in the hand-over (the node keeps only ciphertext it cannot open).
+// The cookie goes nowhere but the trusted origin's own server - which serves the wallet code anyway, so no new party is trusted.
+// Where the browser refuses storage access, the opener/popup path stays: the frame opens this page as a popup (?pair=1) on that same tap.
+import { pairingAnswer, originOf, WALLET_FRAME_PROTO, WALLET_KEY_COOKIE, sealWallet } from './wallet-frame.js';
 
 export const POCKET_FLAG_KEY = 'arena.pocket';
-export const LOBBY_TAB_NAME = 'arena-lobby';
 
 /** Is the pocket flow on in this browser? ?pocket=1 turns it on (kept), ?pocket=0 off; testnet only. */
 export function pocketFlag({ search, store, testnet }) {
@@ -32,46 +30,50 @@ export function loginAddress(loc) {
   return u.href;
 }
 
+/** The wallet key: kept in this origin's cookie (SameSite=None so the frame inside a node's page can read it; 30 days), made once. */
+export function walletKeyCookie(doc, { random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)), secure = true } = {}) {
+  const m = /(?:^|;\s*)arena_wk=([0-9a-f]{64})/.exec(String(doc.cookie || ''));
+  if (m) return m[1];
+  const k = Array.from(random(32), (x) => x.toString(16).padStart(2, '0')).join('');
+  doc.cookie = `${WALLET_KEY_COOKIE}=${k}; Path=/; Max-Age=2592000; SameSite=None${secure ? '; Secure' : ''}`;
+  return k;
+}
+
 /**
  * Install the login page's side. `win` the window; `pairing()` -> { seedHex, nwc, nodes } or null; `on` the flag. Returns:
- *   go(url)     the lobby opened in the tab pre-opened at the click (true), or false (the caller moves this tab as today);
- *   handover()  what the hand-over carries for the frame: { wallet: <wallet.html at this origin>, login: <this page> };
+ *   prepare()   (after sign-in) the wallet key made or read, the wallet sealed under it for the hand-over;
+ *   handover()  what the hand-over carries for the frame: { wallet: <wallet.html at this origin>, login: <this page>, walletSealed };
+ *   go()        always false: this tab moves to the node as today (owner: the same tab);
  *   pairOnly    this page is the pairing popup (?pair=1 with an opener);
- *   pairOpener() hands the seed to the opener's frames of our origin, then closes this popup.
+ *   pairOpener() hands the seed to the opener (the frame that opened it) and its frames, our origin as target, then closes.
  */
 export function installPocket({ win = globalThis.window, pairing, on }) {
   const self = originOf(win.location.href);
   const q = new URLSearchParams(win.location.search);
   const pairOnly = !!(on && q.get('pair') === '1' && win.opener);
-  let tab = null;
-  if (!on) return { on: false, pairOnly: false, go: () => false, handover: () => ({}), pairOpener: () => false };
+  if (!on) return { on: false, pairOnly: false, go: () => false, handover: () => ({}), prepare: async () => false, pairOpener: () => false };
   // the frames of this origin inside a verified node's page ask over top.opener
   win.addEventListener('message', (ev) => {
     const a = pairingAnswer(ev, { selfOrigin: self, pairing });
     if (a && ev.source) { try { ev.source.postMessage(a, self); } catch { /* that frame is gone */ } }
   });
-  // the lobby's tab, opened at the click that signs in (no click, no window: then this tab moves as today)
-  win.document.addEventListener('click', (ev) => {
-    if (pairOnly || (tab && !tab.closed)) return;
-    const t = ev.target && ev.target.closest ? ev.target.closest('#signin, #create, #restore, #restore-go') : null;
-    if (!t) return;
-    try {
-      tab = win.open('', LOBBY_TAB_NAME);
-      if (tab && tab.document) { tab.document.title = 'Bitcoin Arena'; tab.document.body.style.cssText = 'font:16px system-ui;margin:24px;color:#888;background:#111'; tab.document.body.textContent = 'Opening your lobby…'; }
-    } catch { tab = null; }
-  }, true);
-  const go = (url) => {
-    if (!tab || tab.closed) return false;
-    try { tab.location.href = url; } catch { return false; }
-    return true;
+  let sealed = null;
+  const prepare = async () => {
+    const p = pairing(); if (!p || !p.seedHex) return false;
+    try { sealed = await sealWallet(walletKeyCookie(win.document, { secure: win.location.protocol === 'https:' || win.location.hostname === 'localhost' || win.location.hostname.endsWith('.localhost') }),
+      { seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] }); } catch { sealed = null; }
+    return !!sealed;
   };
-  const handover = () => ({ wallet: new URL('wallet.html', win.location.href).href, login: loginAddress(win.location) });
+  const go = () => false;
+  const handover = () => ({ wallet: new URL('wallet.html', win.location.href).href, login: loginAddress(win.location), ...(sealed ? { walletSealed: sealed } : {}) });
   const pairOpener = () => {
     const p = pairing(); if (!p || !p.seedHex || !win.opener) return false;
     let sent = 0;
+    // the frame that opened this popup on the player's tap (storage access refused), else the frames of the page that opened it
+    try { win.opener.postMessage({ proto: WALLET_FRAME_PROTO, t: 'paired', seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] }, self); sent++; } catch { /* not ours */ }
     try { for (let i = 0; i < win.opener.frames.length; i++) { win.opener.frames[i].postMessage({ proto: WALLET_FRAME_PROTO, t: 'paired', seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] }, self); sent++; } } catch { /* the opener went away */ }
     setTimeout(() => { try { win.close(); } catch { /* not ours to close */ } }, 50);
     return sent > 0;
   };
-  return { on: true, pairOnly, go, handover, pairOpener };
+  return { on: true, pairOnly, go, prepare, handover, pairOpener };
 }

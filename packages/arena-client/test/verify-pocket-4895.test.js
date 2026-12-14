@@ -6,8 +6,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { pocketFlag, installPocket, loginAddress, POCKET_FLAG_KEY } from '../src/verify-pocket.js';
-import { mountWalletFrame, balanceLabel, WALLET_FRAME_PROTO, WALLET_FRAME_KEY, WALLET_LOGIN_KEY } from '../src/wallet-frame.js';
+import { pocketFlag, installPocket, loginAddress, walletKeyCookie, POCKET_FLAG_KEY } from '../src/verify-pocket.js';
+import { mountWalletFrame, balanceLabel, sealWallet, openSealedWallet, walletKeyOf, WALLET_FRAME_PROTO, WALLET_FRAME_KEY, WALLET_LOGIN_KEY, WALLET_SEALED_KEY } from '../src/wallet-frame.js';
 
 const kv = () => { const m = new Map(); return { get: (k) => m.get(k) ?? null, set: (k, v) => { m.set(k, v); return true; }, m }; };
 function fakeWin(href, { opener = null } = {}) {
@@ -16,7 +16,7 @@ function fakeWin(href, { opener = null } = {}) {
   const win = {
     location: new URL(href), opener,
     addEventListener: (t, f) => { (listeners[t] = listeners[t] || []).push(f); },
-    document: { addEventListener: (t, f) => clicks.push(f) },
+    document: { addEventListener: (t, f) => clicks.push(f), cookie: '' },
     open: (u, name) => { const tab = { closed: false, name, location: { href: u }, document: { title: '', body: { style: {}, textContent: '' } } }; opened.push(tab); return tab; },
     close: () => { win.closed = true; },
   };
@@ -40,18 +40,29 @@ test('#4895 off: nothing changes - no listener, no tab, the hand-over as before'
   assert.equal(w.opened.length, 0); assert.equal(p.go('https://seat1/site/'), false); assert.deepEqual(p.handover(), {});
 });
 
-test('#4895 on: the lobby\'s tab opened at the sign-in click, the node page opened in it; the hand-over names this page\'s own origin (self-hosted too)', () => {
+test('#4895 on: the same tab - no window at the click; the hand-over carries the wallet sealed under a key kept in this origin\'s cookie (self-hosted too)', async () => {
   const w = fakeWin('http://localhost:8000/arena/login.html?net=testnet&pocket=1#x');
-  const p = installPocket({ win: w.win, on: true, pairing: () => null });
-  assert.equal(p.go('https://seat1/site/'), false, 'no click yet: this tab moves as today');
+  const seed = 'ab'.repeat(32), nodes = [{ node: 'cd'.repeat(32), endpoint: 'https://seat1' }];
+  const p = installPocket({ win: w.win, on: true, pairing: () => ({ seedHex: seed, nwc: null, nodes }) });
   w.click('signin');
-  assert.equal(w.opened.length, 1);
-  assert.equal(p.go('https://seat1/site/verify-sw.html#h'), true);
-  assert.equal(w.opened[0].location.href, 'https://seat1/site/verify-sw.html#h');
-  assert.deepEqual(p.handover(), { wallet: 'http://localhost:8000/arena/wallet.html', login: 'http://localhost:8000/arena/login.html?net=testnet&pocket=1' });
-  w.click('nothing'); w.click('signin');
-  assert.equal(w.opened.length, 1, 'one tab');
+  assert.equal(w.opened.length, 0, 'no new tab, no popup');
+  assert.equal(p.go('https://seat1/site/'), false, 'this tab moves as today');
+  assert.equal(await p.prepare(), true);
+  const h = p.handover();
+  assert.equal(h.wallet, 'http://localhost:8000/arena/wallet.html'); assert.equal(h.login, 'http://localhost:8000/arena/login.html?net=testnet&pocket=1');
+  assert.match(w.win.document.cookie, /^arena_wk=[0-9a-f]{64}; Path=\/; Max-Age=2592000; SameSite=None; Secure$/, 'SameSite=None: the frame in a node page may read it');
+  const key = walletKeyOf(w.win.document.cookie);
+  assert.ok(!h.walletSealed.includes(seed), 'the node gets ciphertext only');
+  assert.deepEqual(await openSealedWallet(key, h.walletSealed), { seed, nwc: null, nodes });
+  assert.equal(await openSealedWallet('00'.repeat(32), h.walletSealed), null, 'another key opens nothing');
+  assert.equal(walletKeyCookie({ cookie: `x=1; arena_wk=${key}` }), key, 'made once, read after');
   assert.equal(loginAddress(new URL('https://a.example/x/login.html?pair=1&node=https%3A%2F%2Fs&logout=1#f')), 'https://a.example/x/login.html?node=https%3A%2F%2Fs');
+});
+
+test('#4895 a sealed wallet altered by the node does not open', async () => {
+  const k = '11'.repeat(32), s = await sealWallet(k, { seed: 'ef'.repeat(32), nodes: [] });
+  const flipped = s.slice(0, -6) + (s.slice(-6, -5) === 'A' ? 'B' : 'A') + s.slice(-5);
+  assert.equal(await openSealedWallet(k, flipped), null);
 });
 
 test('#4895 the login page answers a pairing ask of its own origin only, to the asking frame', () => {
@@ -65,19 +76,19 @@ test('#4895 the login page answers a pairing ask of its own origin only, to the 
   assert.equal(got.length, 1); assert.equal(got[0].o, 'https://arena-verify.github.io', 'posted with our own origin as target'); assert.equal(got[0].m.seed, seed);
 });
 
-test('#4895 the pairing popup posts to its opener\'s frames with our origin as target, then closes', async () => {
+test('#4895 the pairing popup posts to its opener (the frame) and its frames with our origin as target, then closes', async () => {
   const posted = [];
   const frames = [{ postMessage: (m, o) => posted.push({ m, o }) }, { postMessage: (m, o) => posted.push({ m, o }) }];
-  const w = fakeWin('https://arena-verify.github.io/login.html?pair=1&pocket=1&node=https%3A%2F%2Fseat3', { opener: { frames } });
+  const w = fakeWin('https://arena-verify.github.io/login.html?pair=1&pocket=1&node=https%3A%2F%2Fseat3', { opener: { frames, postMessage: (m, o) => posted.push({ m, o }) } });
   const p = installPocket({ win: w.win, on: true, pairing: () => ({ seedHex: 'ef'.repeat(32), nodes: [] }) });
   assert.equal(p.pairOnly, true);
   assert.equal(p.pairOpener(), true);
-  assert.equal(posted.length, 2); assert.ok(posted.every((x) => x.o === 'https://arena-verify.github.io' && x.m.t === 'paired'));
+  assert.equal(posted.length, 3, 'the frame that opened it, and its frames'); assert.ok(posted.every((x) => x.o === 'https://arena-verify.github.io' && x.m.t === 'paired'));
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(w.win.closed, true);
 });
 
-test('#4895 the lobby frames the wallet page only from the handed-over origin, hears it only, the pairing popup is the login page', () => {
+test('#4895 the lobby frames the wallet page only from the handed-over origin, hears it only, hands it the sealed wallet, lays it over the first paid tap', async () => {
   const store = { m: new Map(), getItem(k) { return this.m.get(k) ?? null; } };
   const doc = { body: { appendChild: (f) => { doc.appended = f; } }, createElement: () => ({ style: {}, setAttribute() {}, contentWindow: { postMessage() {} } }) };
   const ls = []; const win = { location: { origin: 'https://seat2.example' }, addEventListener: (t, f) => ls.push(f), open: (u) => { win.openedUrl = u; return {}; } };
@@ -93,6 +104,18 @@ test('#4895 the lobby frames the wallet page only from the handed-over origin, h
   assert.equal(states.length, 0, 'another origin or another window: not heard');
   for (const f of ls) f({ source: w.frame.contentWindow, origin: 'https://arena-verify.github.io', data: { proto: WALLET_FRAME_PROTO, t: 'state', paired: true, hoster: 'aa', ms: 3 } });
   assert.equal(states.length, 1); assert.equal(w.state.paired, true);
+  // the frame asks for the sealed wallet: handed with the login address, to the trusted origin only
+  const sent = []; w.frame.contentWindow.postMessage = (m, o) => sent.push({ m, o });
+  store.m.set(WALLET_SEALED_KEY, 'v1.' + 'A'.repeat(60));
+  const w2 = mountWalletFrame({ doc, win, store }); const sent2 = []; w2.frame.contentWindow.postMessage = (m, o) => sent2.push({ m, o });
+  for (const f of ls) f({ source: w2.frame.contentWindow, origin: 'https://arena-verify.github.io', data: { proto: WALLET_FRAME_PROTO, t: 'state', paired: false, wantsSealed: true } });
+  assert.equal(sent2.length, 1); assert.equal(sent2[0].o, 'https://arena-verify.github.io'); assert.equal(sent2[0].m.sealed, 'v1.' + 'A'.repeat(60));
+  assert.equal(sent2[0].m.login, 'https://arena-verify.github.io/login.html?net=testnet');
+  // the first paid tap: the frame laid over the button until it says paired
+  const tapP = w2.overlay({ getBoundingClientRect: () => ({ left: 10, top: 20, width: 300, height: 80 }) });
+  assert.match(w2.frame.style.cssText, /position:fixed;left:10px;top:20px;width:300px;height:80px/);
+  for (const f of ls) f({ source: w2.frame.contentWindow, origin: 'https://arena-verify.github.io', data: { proto: WALLET_FRAME_PROTO, t: 'state', paired: true, how: 'storage-access' } });
+  assert.equal((await tapP).how, 'storage-access'); assert.match(w2.frame.style.cssText, /visibility:hidden/);
   w.pairPopup();
   const u = new URL(win.openedUrl);
   assert.equal(u.origin + u.pathname, 'https://arena-verify.github.io/login.html'); assert.equal(u.searchParams.get('pair'), '1'); assert.equal(u.searchParams.get('node'), 'https://seat2.example');
@@ -102,4 +125,5 @@ test('#4895 the lobby frames the wallet page only from the handed-over origin, h
 test('#4895 the node\'s hand-over page keeps the frame\'s two addresses only when they share one origin', () => {
   const html = readFileSync(new URL('../../../src/arena-ui/verify-sw.html', import.meta.url), 'utf8');
   assert.match(html, /wf\.origin === lg\.origin\) \{ localStorage\.setItem\('arena\.wallet\.frame', wf\.href\); localStorage\.setItem\('arena\.wallet\.login', lg\.href\);/);
+  assert.match(html, /localStorage\.setItem\('arena\.wallet\.sealed', handover\.walletSealed\)/, 'the sealed wallet kept, ciphertext only');
 });

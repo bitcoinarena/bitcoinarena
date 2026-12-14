@@ -4,13 +4,15 @@
 // or the player's own copy, SELF-HOST.md), framed, invisible, by the node's lobby. It holds the seed, the main wallet and NWC; the node's page asks
 // it over postMessage (wallet-frame.js). Bundled by tools/bundle-wallet.js into one self-contained file next to the login page.
 //
-// PAIRING: kept from an earlier pairing in this frame's own (partitioned) storage, sealed under a key this browser cannot hand out
-// (remember-login.js); else asked of the login page that opened this tab (top.opener, our own origin as target); else the pairing popup
-// (pair: the login page opened with ?pair=1 by the lobby on a tap) posts it to this frame, again only to our own origin.
+// PAIRING, IN THE SAME TAB (owner 2026-12-14): kept from an earlier pairing in this frame's own (partitioned) storage, sealed under a key this
+// browser cannot hand out (remember-login.js); else the sealed wallet the hand-over left at the node (ciphertext, from the parent) opened by the
+// wallet key in OUR OWN ORIGIN'S COOKIE - readable where third-party cookies are allowed, else after the Storage Access API on the player's
+// first paid tap, which the lobby lays over this frame; refused, that same tap opens the login page as the pairing popup (?pair=1), which
+// posts the wallet to this frame, our own origin as target. A login tab that opened this one (top.opener) is still asked too.
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { pageCurve } from './page-curve.js';
-import { walletFrameServer, originOf, WALLET_FRAME_PROTO } from './wallet-frame.js';
+import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet } from './wallet-frame.js';
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
 import { openPlayerWallet } from './page-lock.js';
@@ -43,8 +45,8 @@ function mainWalletOf(seed) {
   };
 }
 
-let server = null, keepWhy = null;
-function start({ seedHex, nwc, nodes }) {
+let server = null, keepWhy = null, sealed = null, login = null;
+function start({ seedHex, nwc, nodes }, how) {
   const seed = fromHex(seedHex), secret = identitySecretFor(seed);
   const identity = { pubkey: pageCurve.pointX(secret), sign: (d) => pageCurve.signSchnorr(d, secret) };
   const endpoints = (nodes || []).map((n) => n.endpoint).filter(Boolean);
@@ -59,17 +61,63 @@ function start({ seedHex, nwc, nodes }) {
   };
   server = walletFrameServer({ nodes, parentOrigin: PARENT, wallet: mainWalletOf(seed), identity, committeeOf, verify: pageCurve.verify,
     nwc: nwc ? { pay: async () => { throw new Error('NWC payments from the frame come with the lobby part'); } } : null });
-  tell({ paired: true, hoster: server.hoster, keepWhy });
+  tell({ paired: true, hoster: server.hoster, keepWhy, how });
 }
+
+async function paired(w, how) {
+  if (server) return;
+  try { localStorage.setItem(NODES_KEY, JSON.stringify(w.nodes || [])); } catch { /* kept for this visit only */ }
+  if (kv) { try { await rememberLogin(kv, { seed: fromHex(w.seed), nwc: w.nwc || null }); } catch (e) { keepWhy = `not kept: ${(e && e.message) || e}`; } }
+  start({ seedHex: w.seed, nwc: w.nwc || null, nodes: w.nodes || [] }, how);
+}
+// THE WALLET KEY IN OUR OWN ORIGIN'S COOKIE: readable here where the browser allows third-party cookies, or once storage access is granted
+async function fromCookie(how) {
+  const key = walletKeyOf(document.cookie);
+  if (!key || !sealed) return false;
+  const w = await openSealedWallet(key, sealed);
+  if (!w) return false;
+  await paired(w, how);
+  return true;
+}
+// THE PLAYER'S TAP, LAID OVER THE LOBBY'S BUTTON (mountWalletFrame overlay): storage access asked on it; refused (or no key there), the pairing
+// popup opened from here on the same tap - it posts to this frame, its opener
+let refused = false;
+const popup = (granted, why) => {
+  if (!login) return false;
+  const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1'); if (PARENT) u.searchParams.append('node', PARENT);
+  const opened = window.open(u.href, 'arena-pair', 'popup,width=420,height=640');
+  tell({ paired: false, needsTap: !opened, popup: !!opened, storageAccess: granted, why });
+  return !!opened;
+};
+document.addEventListener('click', async () => {
+  if (server) return;
+  // refused before (this visit, or the browser says denied): the pairing popup on this tap, while the tap still counts
+  let state = null; try { state = navigator.permissions ? (await navigator.permissions.query({ name: 'storage-access' })).state : null; } catch { state = null; }
+  if (refused || state === 'denied' || typeof document.requestStorageAccess !== 'function') { popup(false, refused ? 'refused before' : state === 'denied' ? 'denied' : 'no Storage Access API'); return; }
+  tell({ paired: false, tapped: true, permission: state });
+  let granted = false, why = null;
+  try { await document.requestStorageAccess(); granted = true; } catch (e) { why = String((e && e.name) || e); }
+  if (granted && await fromCookie('storage-access')) return;
+  // refused now: a refusal takes the tap's activation, so the next tap opens the popup (the frame stays laid over the button)
+  refused = true;
+  tell({ paired: false, needsTap: true, storageAccess: granted, why: why || 'no wallet key in the cookie', popupNext: true });
+});
 
 window.addEventListener('message', async (ev) => {
   const d = ev.data;
   // the pairing: from our own origin only (the login page over the opener, or the pairing popup)
   if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'paired' && originOf(ev.origin) === originOf(SELF) && /^[0-9a-f]{64}$/.test(String(d.seed || ''))) {
-    if (server) return;
-    try { localStorage.setItem(NODES_KEY, JSON.stringify(d.nodes || [])); } catch { /* kept for this visit only */ }
-    if (kv) { try { await rememberLogin(kv, { seed: fromHex(d.seed), nwc: d.nwc || null }); } catch (e) { keepWhy = `not kept: ${(e && e.message) || e}`; } }
-    start({ seedHex: d.seed, nwc: d.nwc || null, nodes: d.nodes || [] });
+    await paired({ seed: d.seed, nwc: d.nwc || null, nodes: d.nodes || [] }, ev.source === window.parent ? 'opener' : 'popup');
+    return;
+  }
+  // the sealed wallet the hand-over left at the node (ciphertext), from the parent; opened by the wallet key in our own origin's cookie
+  if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'sealed' && ev.source === window.parent && originOf(ev.origin) === PARENT) {
+    if (typeof d.sealed === 'string') sealed = d.sealed;
+    if (originOf(d.login) === originOf(SELF)) login = String(d.login);
+    if (!server && !(await fromCookie('cookie'))) {
+      let has = false; try { has = typeof document.hasStorageAccess === 'function' ? await document.hasStorageAccess() : false; } catch { has = false; }
+      tell({ paired: false, needsTap: true, storageAccess: has, sealed: !!sealed });
+    }
     return;
   }
   // the lobby's asks: the parent's origin only (wallet-frame.js checks it is a verified node)
@@ -82,8 +130,8 @@ window.addEventListener('message', async (ev) => {
   let kept = null;
   if (kv) { try { kept = await recallLogin(kv); } catch (e) { kept = null; keepWhy = `not read: ${(e && e.message) || e}`; } }
   let nodes = []; try { nodes = JSON.parse(localStorage.getItem(NODES_KEY) || '[]'); } catch { nodes = []; }
-  if (kept && kept.seed) { start({ seedHex: toHex(kept.seed), nwc: kept.nwc || null, nodes }); return; }
-  tell({ paired: false, kept: !!kv, keepWhy });
+  if (kept && kept.seed) { start({ seedHex: toHex(kept.seed), nwc: kept.nwc || null, nodes }, 'kept'); return; }
+  tell({ paired: false, kept: !!kv, keepWhy, wantsSealed: true });
   let opener = null; try { opener = window.top.opener; } catch { opener = null; }
   if (opener) { try { opener.postMessage({ proto: WALLET_FRAME_PROTO, ask: 'pair', nonce: toHex(crypto.getRandomValues(new Uint8Array(16))) }, SELF); } catch { /* the opener is gone */ } }
 })();
