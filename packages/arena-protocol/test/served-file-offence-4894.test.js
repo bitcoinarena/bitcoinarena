@@ -10,7 +10,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
 import {
   servedFileHeader, servedFileStands, servedFileProofOf, decodeServedFileProof, encodeServedFileProof, isServedFileProof, releaseOfTuple, servedFileOffence,
-  servedFileInWindow, servedFileSlashes, servedFileDistribution, servedFileBarred, listPathOf, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, NO_RELEASE,
+  servedFileInWindow, servedFileSlashes, servedFileClaims, slashClaimDigest, SLASH_CLAIM_WINDOW_MS, servedFileBarred, listPathOf, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, NO_RELEASE,
 } from '../src/served-file.js';
 import { TYPE_SERVED_FILE_PROOF } from '../src/constants.js';
 
@@ -54,11 +54,11 @@ test('#4894 the proof reads back byte for byte under its own type byte 0x5a', ()
   const P = publisher();
   const R = release(P, { 'index.html': Buffer.from('<p>i</p>') });
   const t = tupleOf({ path: '/site/index.html', body: Buffer.from('evil'), releaseId: R.id });
-  const bytes = servedFileProofOf({ tuple: t, ...BOND, payTo: '5120' + 'aa'.repeat(32), sums: R.sums, sigs: R.sigs, pageHashes: R.pageHashes });
+  const bytes = servedFileProofOf({ tuple: t, ...BOND, sums: R.sums, sigs: R.sigs, pageHashes: R.pageHashes });
   assert.equal(TYPE_SERVED_FILE_PROOF, 0x5a); assert.equal(bytes[0], 0x5a); assert.ok(isServedFileProof(bytes));
   const p = decodeServedFileProof(bytes);
   assert.equal(hex(p.nodePubkey), hex(NODE)); assert.equal(p.path, '/site/index.html'); assert.equal(p.origin, 'https://seat9.example');
-  assert.equal(p.timeMs, t.timeMs); assert.equal(hex(p.payTo), '5120' + 'aa'.repeat(32)); assert.equal(Buffer.from(p.sums).toString(), R.sums.toString());
+  assert.equal(p.timeMs, t.timeMs); assert.equal(p.payTo, undefined, 'no payout target: reporting earns nothing'); assert.equal(Buffer.from(p.sums).toString(), R.sums.toString());
   assert.deepEqual(encodeServedFileProof(p), bytes);
   assert.throws(() => decodeServedFileProof(Buffer.concat([bytes, Buffer.from([0])])));
   assert.equal(SERVED_FOREIGN_FILE, 'SERVED_FOREIGN_FILE');
@@ -125,12 +125,45 @@ test('#4894 the evidence window: while the bond is held, else 30 days after the 
   assert.equal(servedFileInWindow({ timeMs: NOW + 10 * 60000, nowMs: NOW, bondHeld: true }).ok, false, 'a time ahead of the clock is no tuple');
 });
 
-test('#4894 the penalty: slashed from version 40 (recorded before), the whole bond half to the submitter and half to the reserves, the key barred', () => {
+test('#4894 the penalty: slashed from version 40 (recorded before); the key barred', () => {
   assert.equal(servedFileSlashes(39).slash, false); assert.match(servedFileSlashes(39).why, /recorded and named, not slashed/);
   assert.equal(servedFileSlashes(40).slash, true); assert.equal(servedFileSlashes(41).slash, true); assert.equal(servedFileSlashes(null).slash, false);
-  assert.deepEqual(servedFileDistribution({ bondSats: 100_000_001n }), { toSubmitter: 50_000_000n, toReserves: 50_000_001n });
-  assert.deepEqual(servedFileDistribution({ bondSats: 0n }), { toSubmitter: 0n, toReserves: 0n });
-  assert.throws(() => servedFileDistribution({ bondSats: 5 }));
   const barred = servedFileBarred([{ nodePubkey: NODE, slashed: true }, { nodePubkey: 'AB'.repeat(32), slashed: false }]);
   assert.deepEqual([...barred], [hex(NODE)]);
+});
+
+// OWNER DECISION 2026-12-14 (spec 14810): the slashed bond pays back affected players' stakes, proven by pocket tickets; no reward; rest to reserves
+const claimKeyOf = (i) => Uint8Array.from(Buffer.alloc(32, 40 + i));
+const SLASH = { id: 'ab'.repeat(32), node: hex(NODE), offenceMs: NOW - DAY, slashMs: NOW + DAY, confirmedMs: NOW + DAY + 3600e3 };
+function ticket(i, o = {}) {
+  return { id: `t${i}`, hoster: hex(NODE), round: 'cd'.repeat(32), amountMsat: 1_000_000n * BigInt(i + 1), issuedMs: NOW - 2 * DAY, expiryMs: NOW + 3600e3, claimKey: hex(schnorr.getPublicKey(claimKeyOf(i))), ...o };
+}
+function claim(i, t = ticket(i), { secret = claimKeyOf(i), atMs = NOW + 2 * DAY } = {}) {
+  const payTo = '5120' + hex(Buffer.alloc(32, i));
+  return { ticket: t, payTo, atMs, sig: hex(schnorr.sign(slashClaimDigest({ slashId: SLASH.id, payTo }), secret)) };
+}
+
+test('#4894 a slashed hoster with three live tickets: the three players are paid their ticket less their lock, the rest to the reserves; the reporter gets nothing', () => {
+  const locked = (t) => (t.id === 't1' ? 500_000n : 0n);
+  const r = servedFileClaims({ slash: SLASH, claims: [claim(0), claim(1), claim(2)], escrowMsat: 100_000_000n, lockedMsat: locked, verify });
+  assert.equal(r.proRata, false);
+  assert.deepEqual(r.paid.map((p) => [p.ticket, p.msat]), [['t0', 1_000_000n], ['t1', 1_500_000n], ['t2', 3_000_000n]]);
+  assert.equal(r.reservesMsat, 100_000_000n - 5_500_000n);
+  assert.equal(r.paid.length, 3, 'only ticket holders are paid - no reporter, no submitter output');
+});
+
+test('#4894 claims above the escrow are paid pro rata; another hoster, expired, a foreign key, late or a second claim are refused', () => {
+  const pr = servedFileClaims({ slash: SLASH, claims: [claim(0), claim(1), claim(2)], escrowMsat: 3_000_000n, verify });
+  assert.equal(pr.proRata, true);
+  assert.deepEqual(pr.paid.map((p) => p.msat), [500_000n, 1_000_000n, 1_500_000n]);
+  assert.equal(pr.reservesMsat, 0n);
+  const bad = servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [
+    claim(3, ticket(3, { hoster: 'ef'.repeat(32) })),
+    claim(4, ticket(4, { issuedMs: NOW - 60 * DAY, expiryMs: NOW - 40 * DAY })),
+    claim(5, ticket(5), { secret: claimKeyOf(9) }),
+    claim(6, ticket(6), { atMs: SLASH.confirmedMs + SLASH_CLAIM_WINDOW_MS + 1 }),
+    claim(7), claim(7),
+  ] });
+  assert.deepEqual(bad.paid.map((p) => p.ticket), ['t7']);
+  assert.deepEqual(bad.refused.map((x) => x.why.split(' ').slice(0, 3).join(' ')), ['that ticket\'s hoster', 'that ticket was', 'the claim is', 'the claims window', 'one claim per']);
 });

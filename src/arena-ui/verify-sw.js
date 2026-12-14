@@ -80,9 +80,14 @@ const ARENA_SW = (() => {
     try { ok = await schnorrVerify(unhexB(m[4]), await servedFileDigest({ origin, path, bodyHash, releaseId: m[2], timeMs }), unhexB(m[1])); } catch { ok = false; }
     return ok ? { ok: true, tuple: { node: m[1], origin, path, bodyHash, releaseId: m[2], timeMs, sig: m[4] } } : { ok: false, why: 'its signature does not stand for these bytes' };
   };
-  /** A signed foreign file kept, told and posted (kanban #4894). */
-  const keepEvidence = async (cfg, tuple, { fetcher = fetch } = {}) => {
-    const item = { tuple, sums: cfg.sums || null, sigs: cfg.sigs || null, pageHashes: cfg.list || null, payTo: cfg.payTo || null, keptMs: Date.now() };
+  /**
+   * A signed foreign file kept, told and REPORTED AT ONCE (kanban #4894, owner: "no user action"): posted to the census seats the login page
+   * named (never this node), again with backoff until one confirms it holds the offence; the stop page hands it back to the login page, which
+   * keeps it in its IndexedDB and resumes it on every visit. No payout target: reporting earns nothing.
+   */
+  const BACKOFF_MS = [0, 1000, 2000, 4000, 8000, 16000];
+  const keepEvidence = async (cfg, tuple, { fetcher = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) => {
+    const item = { tuple, sums: cfg.sums || null, sigs: cfg.sigs || null, pageHashes: cfg.list || null, keptMs: Date.now() };
     try {
       const c = await caches.open(EVIDENCE); const r = await c.match('list'); let list = r ? await r.json() : [];
       if (!Array.isArray(list)) list = [];
@@ -90,11 +95,20 @@ const ARENA_SW = (() => {
       await c.put('list', new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } }));
     } catch { /* told and posted all the same */ }
     await tell({ t: 'arena-sw-evidence', tuple });
-    let took = 0;
-    for (const seat of (Array.isArray(cfg.seats) ? cfg.seats : []).slice(0, 16)) {
-      try { const r = await fetcher(new Request(`${seat}/served-file-proof`, { method: 'POST', body: JSON.stringify(item), credentials: 'omit', headers: { 'content-type': 'application/json' } })); if (r.ok) took++; } catch { /* the next */ }
-    }
-    return took;
+    const seats = (Array.isArray(cfg.seats) ? cfg.seats : []).filter((u) => u !== self.location.origin).slice(0, 16), by = [];
+    const body = JSON.stringify({ tuple: item.tuple, sums: item.sums, sigs: item.sigs, pageHashes: item.pageHashes });
+    const sending = (async () => {
+      for (const wait of BACKOFF_MS) {
+        if (wait) await sleep(wait);
+        await Promise.all(seats.filter((u) => !by.includes(u)).map(async (u) => {
+          try { const r = await fetcher(new Request(`${u}/served-file-proof`, { method: 'POST', body, credentials: 'omit', headers: { 'content-type': 'application/json' } })); const j = r.ok ? await r.json().catch(() => null) : null; if (j && j.ok) by.push(u); } catch { /* the next try */ }
+        }));
+        if (by.length) break;
+      }
+      await tell({ t: 'arena-sw-evidence-reported', sig: tuple.sig, by: [...by] });
+      return by.length;
+    })();
+    return { item, sending };
   };
   /** PAGE-SHA256SUMS (arena-page-hashes/1) -> { path: { sha256, size } }; throws on anything else. */
   const parseList = (text) => {
@@ -112,14 +126,19 @@ const ARENA_SW = (() => {
   const save = async (cfg) => { const c = await caches.open(STORE); await c.put(KEY, new Response(JSON.stringify(cfg), { headers: { 'content-type': 'application/json' } })); };
   const scopePath = () => new URL(self.registration ? self.registration.scope : self.location.href).pathname.replace(/[^/]*$/, '');
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const stopPage = (why, path) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stopped</title>`
+  const NOTICE = 'This node sent a changed file. We stopped it and reported it. If the node is slashed, your stake in this round is paid back.';   // kanban #4894
+  const stopPage = (why, path, ev = null) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stopped</title>`
     + `<body style="margin:0;background:#2a0b0b;color:#fff;font:16px/1.5 system-ui,sans-serif"><div style="max-width:560px;margin:40px auto;padding:24px;border:2px solid #ff6b5e;border-radius:16px;background:#3a1212">`
     + `<h1 style="margin:0 0 8px;color:#ff6b5e">Stopped</h1><p>This node served a file that is not in its signed Bitcoin Arena release, so this page does not run it.</p>`
-    + `<p style="opacity:.8">${esc(why)}${path ? ` - <code>${esc(path)}</code>` : ''}</p><p>Go back to the login page and choose another node.</p></div></body>`,
+    + (ev ? `<p><strong>${esc(NOTICE)}</strong></p>` : '')
+    + `<p style="opacity:.8">${esc(why)}${path ? ` - <code>${esc(path)}</code>` : ''}</p>`
+    + (ev && ev.back ? `<p><a style="color:#fff" href="${esc(ev.back + '#arena-evidence=' + encodeURIComponent(JSON.stringify(ev.item)))}">Back to the login page</a> (it keeps the report and sends it again until a node holds it).</p>` : '<p>Go back to the login page and choose another node.</p>')
+    + '</div></body>',
     { status: 409, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'stopped' } });
   const tell = async (msg) => { try { for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg); } catch { /* none open */ } };
   /** The answer for one request of the scope: { response } served, or stopped. `fetcher` the network. */
-  const answer = async (request, { fetcher = fetch, config = null, files = true } = {}) => {
+  const answer = async (request, { fetcher = fetch, config = null, files = true, ...opts } = {}) => {
+    let why_ = null;
     const url = new URL(request.url), base = scopePath();
     const rel = decodeURIComponent(url.pathname.slice(base.length)) || 'index.html';
     const nav = request.mode === 'navigate' || request.destination === 'document';
@@ -145,8 +164,11 @@ const ARENA_SW = (() => {
       const signed = await signedBy(r.headers.get(SIGNED_HEADER), { node: cfg.node, origin: self.location.origin, path: base + rel, bodyHash: got, nowMs: Date.now() });
       if (!signed.ok) return stop(`the node did not sign this file: ${signed.why}`);
       if (bytes.byteLength !== want.size || got !== want.sha256) {
-        await keepEvidence(cfg, signed.tuple, { fetcher });
-        return stop(`its bytes are not the signed ones (sha256 ${got.slice(0, 16)}…, the release says ${want.sha256.slice(0, 16)}…); the node's signature over them is kept as evidence`);
+        const ev = await keepEvidence(cfg, signed.tuple, { fetcher, sleep: opts.sleep });
+        ev.sending.catch(() => 0); if (opts.onReport) opts.onReport(ev.sending); else if (opts.event && opts.event.waitUntil) opts.event.waitUntil(ev.sending);
+        why_ = `its bytes are not the signed ones (sha256 ${got.slice(0, 16)}…, the release says ${want.sha256.slice(0, 16)}…); the node's signature over them is kept as evidence`;
+        await tell({ t: 'arena-sw-stop', path: rel, why: why_, notice: NOTICE });
+        return nav ? stopPage(why_, rel, { back: cfg.back, item: ev.item }) : new Response(`stopped: ${why_}`, { status: 409, headers: { 'x-arena-sw': 'stopped' } });
       }
     }
     const h = new Headers(); for (const k of ['content-type', 'content-security-policy', 'x-content-type-options']) { const v = r.headers.get(k); if (v) h.set(k, v); }
@@ -162,13 +184,13 @@ const ARENA_SW = (() => {
     if (mine !== msg.selfHash) throw new Error(`this guard's bytes are not the ones the login page checked (${mine.slice(0, 16)}…)`);
     if (!files['verify-sw.js'] || files['verify-sw.js'].sha256 !== msg.selfHash) throw new Error('the signed list does not name this guard');
     // kanban #4894: the key of the node the player was sent to (every file must carry its signature), the release's files and the seats
-    // evidence goes to, the submitter's payout script
+    // evidence goes to, the login page it is handed back to (no payout target: reporting earns nothing)
     if (!/^[0-9a-f]{64}$/.test(String(msg.node || ''))) throw new Error('the login page named no node key for this node');
     const h64 = (x) => (/^[0-9a-f]{64}$/.test(String(x || '')) ? String(x) : null);
     const seats = (Array.isArray(msg.seats) ? msg.seats : []).map(String).filter((u) => /^https:\/\/[^/]+$/.test(u) && u !== self.location.origin).slice(0, 16);
     const cfg = { files, release: String(msg.release || ''), bundle: String(msg.bundle || ''), selfHash: msg.selfHash, atMs: Date.now(), node: String(msg.node), releaseId: h64(msg.releaseId),
       list: String(msg.list), sums: typeof msg.sums === 'string' && msg.sums.length <= 65536 ? msg.sums : null, sigs: typeof msg.sigs === 'string' && msg.sigs.length <= 8192 ? msg.sigs : null,
-      payTo: /^[0-9a-f]{2,160}$/.test(String(msg.payTo || '')) ? String(msg.payTo) : null, seats };
+      back: /^https:\/\/[^\s#]+$/.test(String(msg.back || '')) ? String(msg.back) : null, seats };
     await save(cfg);
     return { t: 'arena-sw-ready', files: Object.keys(files).length, release: cfg.release, bundle: cfg.bundle, selfHash: mine, node: cfg.node };
   };
@@ -186,7 +208,7 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function' &
     const url = new URL(e.request.url);
     if (url.origin !== self.location.origin || !url.pathname.startsWith(ARENA_SW.scopePath()) || e.request.method !== 'GET') return;
     if (url.pathname.endsWith('/verify-sw.js') || url.pathname.endsWith('/verify-sw.html')) return;   // the guard and its registrar: checked by the login page
-    e.respondWith(ARENA_SW.answer(e.request));
+    e.respondWith(ARENA_SW.answer(e.request, { event: e }));
   });
   self.addEventListener('message', (e) => {
     if (!e.data || e.data.t !== 'arena-sw-config') return;

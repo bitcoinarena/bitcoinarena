@@ -89,17 +89,6 @@ export function servedFileStands(value, { origin, path, bodyHash, node = null, n
 /** The release id of a release: SHA-256 of its SHA256SUMS bytes. `sha256` injected (bytes -> 32 bytes). */
 export const releaseIdOf = (sums, sha256) => (sums && sums.length ? sha256(sums) : NO_RELEASE);
 
-// THE SUBMITTER'S HALF (kanban #4894, ruling 14786 "half to the submitter, normally the player whose guard kept the signature"): paid to a
-// key-path P2TR output of a key the wallet's seed derives, so the player needs nothing but the seed to spend it later (BIP-86 tweak, no
-// script path). `pointX(secret)` the x-only key, `tweakPoint(P, t)` -> { outputKey } (the page's and a seat's curve).
-export const SERVED_FILE_REWARD_TAG = 'ARENA/v1/ServedFileReward';
-export const servedFileRewardSecret = (seed) => taggedHash(SERVED_FILE_REWARD_TAG, seed);
-export function servedFileRewardScript(seed, { pointX, tweakPoint }) {
-  const P = pointX(servedFileRewardSecret(seed));
-  const { outputKey } = tweakPoint(P, taggedHash('TapTweak', P));
-  return Uint8Array.from([0x51, 0x20, ...outputKey]);
-}
-
 
 // ======================================================================================================================================
 // SERVED_FOREIGN_FILE (§5A.3, kanban #4894, spec ruling 14786 points 3-4, PENALTY, VERSION). Objective, anyone may submit.
@@ -115,11 +104,14 @@ export function servedFileRewardScript(seed, { pointX, tweakPoint }) {
 // construction is 32 zero bytes (a node with no SHA256SUMS).
 //
 // THE EVIDENCE WINDOW (point 4): submittable while the node's bond is held, and in any case for 30 days after the signed time.
-// PENALTY: the WHOLE bond - half to the submitter (its payout script travels in the proof), half to the reserves; the node key barred from
-// the census for good. VERSION: the slash is a version-40 rule (TWO_ZERO_VERSION); before 40 in force an offence is recorded and named.
+// PENALTY (owner decision 2026-12-14, spec 14810, replacing 14786's split): the WHOLE bond; it first pays back every affected player their
+// stake - their live pocket tickets at that node (#4895) less what reached their round's lock - and NO ONE is rewarded, the reporter
+// included; the rest goes to the reserves, spent only by a passed §27A.7 ballot proposal (servedFileClaims below). The node key is barred
+// from the census. VERSION: the slash is a version-40 rule (TWO_ZERO_VERSION); before 40 in force an offence is recorded and named.
+// Reporting is automatic and carries no payout target.
 //
 //   proof  TYPE_SERVED_FILE_PROOF u8, version u16, node 32, bond txid 32, bond vout u32, origin str, path str, body hash 32, release id 32,
-//          time ms u64, sig 64, pay_to (u16 len + script), sums (u32 len + bytes), sigs (u32 len + bytes), page hashes (u32 len + bytes)
+//          time ms u64, sig 64, sums (u32 len + bytes), sigs (u32 len + bytes), page hashes (u32 len + bytes)
 export const SERVED_FOREIGN_FILE = 'SERVED_FOREIGN_FILE';
 export const SERVED_FILE_WINDOW_MS = 30 * 24 * 3600 * 1000;
 /** The version from which a proven offence slashes (ruling 14786 VERSION); below it the offence is recorded, not slashed. */
@@ -127,7 +119,7 @@ export const SERVED_FILE_SLASH_VERSION = TWO_ZERO_VERSION;
 const MOST_RELEASE_FILE = 1048576;
 
 const enc8 = (s) => new TextEncoder().encode(String(s ?? ''));
-const varOut = (w, b, wide = true) => { if (wide) w.u32(b.length); else w.u16(b.length); if (b.length) w.bytes(b, b.length); };
+const varOut = (w, b) => { w.u32(b.length); if (b.length) w.bytes(b, b.length); };
 
 export const isServedFileProof = (bytes) => bytes instanceof Uint8Array && bytes.length > 3 && bytes[0] === TYPE_SERVED_FILE_PROOF;
 
@@ -137,7 +129,6 @@ export function encodeServedFileProof(p) {
   w.bytes32(p.nodePubkey); w.bytes32(p.bondTxid); w.u32(p.bondVout);
   w.str(p.origin); w.str(p.path);
   w.bytes32(p.bodyHash); w.bytes32(p.releaseId); w.u64(BigInt(p.timeMs)); w.bytes(p.signature, 64);
-  varOut(w, p.payTo || new Uint8Array(0), false);
   varOut(w, p.sums || new Uint8Array(0)); varOut(w, p.sigs || new Uint8Array(0)); varOut(w, p.pageHashes || new Uint8Array(0));
   return w.finish();
 }
@@ -147,7 +138,6 @@ export function decodeServedFileProof(bytes) {
   if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
   const p = { nodePubkey: r.bytes32(), bondTxid: r.bytes32(), bondVout: r.u32(), origin: r.str(), path: r.str(), bodyHash: r.bytes32(), releaseId: r.bytes32(),
     timeMs: Number(r.u64()), signature: r.bytes(64) };
-  p.payTo = r.bytes(r.u16());
   const big = () => { const n = r.u32(); if (n > MOST_RELEASE_FILE) throw new Error('a release file in a proof is at most 1 MiB'); return r.bytes(n); };
   p.sums = big(); p.sigs = big(); p.pageHashes = big();
   r.end();
@@ -156,14 +146,14 @@ export function decodeServedFileProof(bytes) {
 }
 
 /**
- * THE PROOF FROM WHAT A PLAYER KEPT: the tuple (served-file stands' `tuple`: hex/strings), the accused's bond as the census names it, the
- * submitter's payout script and the release files it holds (text or bytes; any may be missing).
+ * THE PROOF FROM WHAT A PLAYER KEPT: the tuple (served-file stands' `tuple`: hex/strings), the accused's bond as the census names it and the
+ * release files it holds (text or bytes; any may be missing). No payout target: reporting earns nothing (owner decision 2026-12-14).
  */
-export function servedFileProofOf({ tuple, bondTxid, bondVout, payTo = null, sums = null, sigs = null, pageHashes = null }) {
+export function servedFileProofOf({ tuple, bondTxid, bondVout, sums = null, sigs = null, pageHashes = null }) {
   const b = (x) => (x == null ? new Uint8Array(0) : x instanceof Uint8Array ? x : enc8(x));
   const h = (x, n) => { const v = typeof x === 'string' ? fromHex(x) : x; if (!(v instanceof Uint8Array) || v.length !== n) throw new Error(`a tuple field of ${n} bytes is missing`); return v; };
   return encodeServedFileProof({ nodePubkey: h(tuple.node, 32), bondTxid, bondVout, origin: String(tuple.origin), path: String(tuple.path), bodyHash: h(tuple.bodyHash, 32),
-    releaseId: h(tuple.releaseId, 32), timeMs: Number(tuple.timeMs), signature: h(tuple.sig, 64), payTo: typeof payTo === 'string' ? fromHex(payTo) : b(payTo), sums: b(sums), sigs: b(sigs), pageHashes: b(pageHashes) });
+    releaseId: h(tuple.releaseId, 32), timeMs: Number(tuple.timeMs), signature: h(tuple.sig, 64), sums: b(sums), sigs: b(sigs), pageHashes: b(pageHashes) });
 }
 
 /** PAGE-SHA256SUMS (arena-page-hashes/1) bytes -> Map path -> { sha256, size }; throws on anything else. */
@@ -247,11 +237,53 @@ export function servedFileSlashes(versionInForce) {
     : { slash: false, why: `version ${versionInForce ?? 'none'} in force, below ${SERVED_FILE_SLASH_VERSION}: the offence is recorded and named, not slashed` };
 }
 
-/** PENALTY: the whole bond, half to the submitter (rounded down), the rest to the reserves. BigInt satoshi. */
-export function servedFileDistribution({ bondSats }) {
-  if (typeof bondSats !== 'bigint' || bondSats < 0n) throw new Error('a bond is BigInt satoshi');
-  const toSubmitter = bondSats / 2n;
-  return { toSubmitter, toReserves: bondSats - toSubmitter };
+// ---- THE CLAIMS (spec 14810 points 2-5): affected players are proven by pocket tickets (#4895) ----
+// A ticket (already verified by the caller against its threshold of seat signatures): { id (hex), hoster (hex), round (hex), amountMsat (BigInt),
+// issuedMs, expiryMs, claimKey (hex, x-only) }. It counts if its hoster is the slashed node and it was live at any time from 30 days before the
+// offence's signed time to the slash. A claim: { ticket, payTo (hex script), sig (hex) } - the claim key's BIP-340 signature over
+// taggedHash("ARENA/v1/SlashClaim", slash id || u16 len || pay_to). The claimable stake is the ticket's amount less what that player's verified
+// lock in the ticket's round holds (`lockedMsat(ticket)`); one claim per ticket. The window: 30 days from the slash's confirmation.
+export const SLASH_CLAIM_TAG = 'ARENA/v1/SlashClaim';
+export const SLASH_CLAIM_WINDOW_MS = 30 * 24 * 3600 * 1000;
+export function slashClaimDigest({ slashId, payTo }) {
+  const id = typeof slashId === 'string' ? fromHex(slashId) : slashId, s = typeof payTo === 'string' ? fromHex(payTo) : payTo;
+  if (!is32(id) || !(s instanceof Uint8Array) || s.length < 2 || s.length > 80) throw new Error('a slash claim names a 32-byte slash id and a payout script');
+  const m = new Uint8Array(32 + 2 + s.length); m.set(id, 0); new DataView(m.buffer).setUint16(32, s.length); m.set(s, 34);
+  return taggedHash(SLASH_CLAIM_TAG, m);
+}
+/** One claim judged: { ok, stakeMsat, why }. */
+export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
+  const t = claim && claim.ticket;
+  if (!t) return { ok: false, why: 'no pocket ticket' };
+  if (String(t.hoster).toLowerCase() !== String(slash.node).toLowerCase()) return { ok: false, why: 'that ticket\'s hoster is not the slashed node' };
+  const from = Number(slash.offenceMs) - SERVED_FILE_WINDOW_MS, to = Number(slash.slashMs);
+  if (!(Number(t.issuedMs) <= to && Number(t.expiryMs) >= from)) return { ok: false, why: 'that ticket was not live between 30 days before the offence and the slash' };
+  if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
+  let good = false;
+  try { good = verify(fromHex(claim.sig), slashClaimDigest({ slashId: slash.id, payTo: claim.payTo }), fromHex(t.claimKey)) === true; } catch { good = false; }
+  if (!good) return { ok: false, why: 'the claim is not signed by that ticket\'s claim key' };
+  const locked = BigInt(lockedMsat(t) || 0n), amount = BigInt(t.amountMsat);
+  const stakeMsat = amount > locked ? amount - locked : 0n;
+  return stakeMsat > 0n ? { ok: true, stakeMsat, why: null } : { ok: false, why: 'all of that ticket reached its round\'s lock: nothing was lost to the node' };
+}
+/**
+ * THE PAYOUT LIST at the window's end (point 5): every valid claim in full if the escrow covers them, else pro rata (rounded down to the msat);
+ * the rest to the reserves. No reward to anyone. -> { paid: [{ ticket id, payTo, msat }], reservesMsat, refused: [{ ticket id, why }], proRata }
+ */
+export function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () => 0n, verify }) {
+  if (typeof escrowMsat !== 'bigint' || escrowMsat < 0n) throw new Error('the escrow is BigInt msat');
+  const seen = new Set(), ok = [], refused = [];
+  for (const c of claims || []) {
+    const id = c && c.ticket && String(c.ticket.id);
+    if (!id || seen.has(id)) { refused.push({ ticket: id || null, why: 'one claim per ticket' }); continue; }
+    const st = slashClaimStands({ claim: c, slash, lockedMsat, verify });
+    if (!st.ok) { refused.push({ ticket: id, why: st.why }); continue; }
+    seen.add(id); ok.push({ ticket: id, payTo: String(c.payTo), owed: st.stakeMsat });
+  }
+  const owed = ok.reduce((a, c) => a + c.owed, 0n);
+  const proRata = owed > escrowMsat;
+  const paid = ok.map((c) => ({ ticket: c.ticket, payTo: c.payTo, msat: proRata ? (c.owed * escrowMsat) / owed : c.owed }));
+  return { paid, reservesMsat: escrowMsat - paid.reduce((a, p) => a + p.msat, 0n), refused, proRata };
 }
 
 /** The node keys barred from the census for good: every key a SERVED_FOREIGN_FILE proof that slashed names (hex set). */

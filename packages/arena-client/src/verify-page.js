@@ -37,7 +37,7 @@ import { federationStatuses, pickFederation } from './federations.js';   // kanb
 import { pageCurve } from './page-curve.js';
 import { provenKeyAt } from './seat-identity.js';   // kanban #4618
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { servedFileStands, servedFileRewardScript, SERVED_FILE_HEADER } from '../../arena-protocol/src/served-file.js';   // kanban #4894
+import { servedFileStands, SERVED_FILE_HEADER, SERVED_FILE_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 
 // ---- constants ----
@@ -278,8 +278,7 @@ async function getWithHeader(url, name, { ms = 15000, most = READ_MOST } = {}) {
 // NO SIGNATURE, NO BYTES (kanban #4894, spec ruling 14786 points 1-2): every page file this page reads from a node must carry the node's
 // x-arena-served-file signature - by the key of the node picked, over (its origin, the path, sha256 of the bytes, the release id this page
 // checked, the time in ms), the time at most 5 minutes off this clock. An answer without it is refused like other bytes; a signed answer the
-// release's list does not name is SERVED_FOREIGN_FILE, kept (EVIDENCE_KEY) and posted to the census seats (POST /served-file-proof).
-const EVIDENCE_KEY = 'arena.verify.served-evidence';
+// release's list does not name is SERVED_FOREIGN_FILE, kept and reported to the census seats (createEvidenceBook, POST /served-file-proof).
 const EVIDENCE_SLACK = 65536;
 const verifyBip340 = (sg, m, k) => pageCurve.verify(sg, m, k);
 /** A page file read with its signature: { bytes, got, signed: { ok, tuple, why } }. */
@@ -291,19 +290,49 @@ async function signedFile(url, { base, path, node, most, ms = 60000 }) {
     : servedFileStands(a.header, { origin, path, bodyHash: got, node, nowMs: Date.now(), verify: verifyBip340 });
   return { bytes: a.bytes, got, signed };
 }
-/** The evidence this browser keeps (newest last, at most 64). */
-export function keptServedEvidence() { try { const l = JSON.parse(store.get(EVIDENCE_KEY) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } }
-/** A signed foreign file: kept here and posted to `seats` (their https addresses); -> how many took it. */
-export async function fileServedEvidence(item, seats, { fetcher = fetch } = {}) {
-  const l = keptServedEvidence();
-  if (!l.some((x) => x && x.tuple && x.tuple.sig === item.tuple.sig)) { l.push({ ...item, keptMs: Date.now() }); store.set(EVIDENCE_KEY, JSON.stringify(l.slice(-64))); }
-  let n = 0;
-  await Promise.all(seats.slice(0, 64).map(async (s) => { try { const r = await fetcher(`${s}/served-file-proof`, { method: 'POST', body: JSON.stringify(item), credentials: 'omit', signal: AbortSignal.timeout(15000) }); if (r.ok) n++; } catch { /* the next */ } }));
-  return n;
+// REPORTED AT ONCE, BY ITSELF, UNTIL A SEAT HOLDS IT (kanban #4894, owner: "slashing must happen actively ... no user action"): a signed foreign
+// file goes to several census seats other than the accused (all others up to EVIDENCE_FANOUT, so at least 3 where there are 3), again with
+// backoff until one confirms it holds the offence, and is kept in this origin's IndexedDB (survives reload and close) until its 30-day window
+// ends; every visit resumes what no seat confirmed yet. No payout target travels: reporting earns nothing (owner decision 2026-12-14).
+export const SERVED_FILE_NOTICE = 'This node sent a changed file. We stopped it and reported it. If the node is slashed, your stake in this round is paid back.';
+export const EVIDENCE_FANOUT = 16;
+export const EVIDENCE_BACKOFF_MS = [0, 1000, 2000, 4000, 8000, 16000, 32000, 60000];
+const EVIDENCE_ID = 'served-evidence';
+/** The evidence IndexedDB of this origin (its own database, beside the remembered login's). */
+export const evidenceKv = () => idbKv({ db: 'arena-verify-evidence', store: 'evidence' });
+/**
+ * The book: `kv` { get, put } (IndexedDB), `fetcher`, `sleep(ms)`, `nowMs()`. add(item) keeps one entry per signed tuple; report(item, seats)
+ * posts it to the seats ([https bases], the accused's origin left out) until one confirms; resume(seats) reports what is unconfirmed and in its
+ * window and lets the rest go. -> report: { confirmed, by: [bases], proof }
+ */
+export function createEvidenceBook({ kv, fetcher = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), nowMs = () => Date.now(), backoff = EVIDENCE_BACKOFF_MS } = {}) {
+  const load = async () => { try { const l = kv ? await kv.get(EVIDENCE_ID) : null; return Array.isArray(l) ? l : []; } catch { return []; } };
+  const save = async (l) => { try { if (kv) await kv.put(EVIDENCE_ID, l.filter((x) => x && x.tuple && nowMs() - Number(x.tuple.timeMs) <= SERVED_FILE_WINDOW_MS).slice(-64)); } catch { /* reported all the same */ } };
+  const keyOf = (item) => String(item.tuple.sig);
+  const add = async (item) => {
+    const l = await load();
+    if (!l.some((x) => x && x.tuple && keyOf(x) === keyOf(item))) l.push({ tuple: item.tuple, sums: item.sums || null, sigs: item.sigs || null, pageHashes: item.pageHashes || null, keptMs: nowMs(), confirmedBy: [] });
+    await save(l);
+  };
+  const mark = async (item, by, proof) => { const l = await load(); const x = l.find((y) => y && y.tuple && keyOf(y) === keyOf(item)); if (x) { x.confirmedBy = [...new Set([...(x.confirmedBy || []), ...by])]; if (proof) x.proof = proof; } await save(l); };
+  const report = async (item, seats) => {
+    let accusedOrigin = null; try { accusedOrigin = new URL(item.tuple.origin).origin; } catch { accusedOrigin = null; }
+    const to = [...new Set((seats || []).map(String).filter((u) => /^https?:\/\//.test(u)).map((u) => u.replace(/\/+$/, '')))].filter((u) => { try { return new URL(u).origin !== accusedOrigin; } catch { return false; } }).slice(0, EVIDENCE_FANOUT);
+    const body = JSON.stringify({ tuple: item.tuple, sums: item.sums, sigs: item.sigs, pageHashes: item.pageHashes });
+    const by = []; let proof = null;
+    for (const wait of backoff) {
+      if (wait) await sleep(wait);
+      await Promise.all(to.filter((u) => !by.includes(u)).map(async (u) => {
+        try { const r = await fetcher(`${u}/served-file-proof`, { method: 'POST', body, credentials: 'omit', signal: AbortSignal.timeout(15000) }); const j = r.ok ? await r.json().catch(() => null) : null; if (j && j.ok) { by.push(u); proof = j.proof || proof; } } catch { /* the next try */ }
+      }));
+      if (by.length) break;
+    }
+    if (by.length) await mark(item, by, proof);
+    return { confirmed: by.length > 0, by, proof, asked: to.length };
+  };
+  const resume = async (seats) => { const out = []; for (const x of await load()) if (x && x.tuple && !(x.confirmedBy || []).length) out.push(await report(x, seats)); return out; };
+  return { add, report, resume, list: load };
 }
-/** The script half a slashed bond pays the submitter (kanban #4894): a P2TR output of a key from the wallet's seed. */
-export const rewardScriptOf = (seed) => toHexStr(servedFileRewardScript(seed, { pointX: pageCurve.pointX, tweakPoint: pageCurve.bondTweakPoint }));
-const toHexStr = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 /** The proof posted to the census seats (POST /served-proof); -> how many took it. */
 export async function postProof(proof, seats) {
   let n = 0;
@@ -602,7 +631,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
     if (b && signed.tuple.releaseId !== releaseId && b.length === want.size && got === want.sha256) { if (!bad) bad = { ok: false, why: 'the node signed a file of its page under another release than the one it serves', path, expected: want.sha256, got }; return; }
     if (!b || b.length !== want.size || got !== want.sha256) {
       // SERVED_FOREIGN_FILE (kanban #4894): the signed tuple and the public release files, nothing else
-      const servedFile = b ? { tuple: signed.tuple, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes), payTo: null } : null;
+      const servedFile = b ? { tuple: signed.tuple, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
       // A SIGNED WRONG ANSWER IS EVIDENCE (ruling 12713 Q5, §25B.7): the node's own serving header over a body the release does not list, posted
       // to the census seats, who check it themselves; an answer without that header proves nothing and is not sent - the node is only skipped
       const proof = b && a.header ? { header: a.header, path, bodyHash: got, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
@@ -755,6 +784,16 @@ function startLogin() {
   // lobby asks the faucet's welcome for it (arena.welcome.pending), which it did only for wallets made in the lobby itself
   let justCreated = false;
   const rememberKv = (() => { try { return idbKv(); } catch { return null; } })();
+  // kanban #4894: the evidence book - what this page or a node's guard caught, reported until a seat holds it, resumed at every visit
+  const evidence = createEvidenceBook({ kv: (() => { try { return evidenceKv(); } catch { return null; } })() });
+  const evidenceSeats = () => { try { return (JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => { try { return nodeBase(x.endpoint); } catch { return null; } }).filter(Boolean); } catch { return []; } };
+  const reportServed = (item) => evidence.add(item).then(() => evidence.report(item, evidenceSeats())).catch(() => null);
+  // A GUARD'S CATCH, HANDED BACK (#arena-evidence=<json> on the guard's stop page link): kept and reported here, on the trusted origin
+  if (location.hash.indexOf('#arena-evidence=') === 0) {
+    try { const got = JSON.parse(decodeURIComponent(location.hash.slice('#arena-evidence='.length))); if (got && got.tuple && typeof got.tuple.sig === 'string') { reportServed(got); setTimeout(() => { try { say('notice', SERVED_FILE_NOTICE); $('notice').className = 'notice bad'; } catch { /* no notice line */ } }, 0); } } catch { /* not one */ }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch { /* kept in the address */ }
+  }
+  evidence.resume(evidenceSeats()).catch(() => null);
   const loggingOut = new URLSearchParams(location.search).get('logout') === '1';
   const rememberedP = !rememberKv ? Promise.resolve(null) : loggingOut ? forgetLogin(rememberKv).then(() => null) : recallLogin(rememberKv);
   // THE WAY HOME (kanban #4887, the owner 2026-12-13): a return visit with a kept node and a remembered login checks that node (its ping and
@@ -873,9 +912,9 @@ function startLogin() {
       if (c.proof || c.servedFile) {
         let seats = []; try { seats = (JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint).filter((e) => e && e !== n.endpoint); } catch { seats = []; }
         const took = c.proof ? await postProof(c.proof, seats) : 0;
-        // kanban #4894: the signed tuple as SERVED_FOREIGN_FILE evidence, half the bond to this wallet's script once a seed is in hand
-        const filed = c.servedFile ? await fileServedEvidence({ ...c.servedFile, payTo: seed ? rewardScriptOf(seed) : null }, seats.map((e) => { try { return nodeBase(e); } catch { return null; } }).filter(Boolean)) : 0;
-        say('check-step', `The node's signed wrong answer was handed to ${Math.max(took, filed)} other node(s) as a proof.`);
+        // kanban #4894: the signed tuple as SERVED_FOREIGN_FILE evidence - kept, reported at once to several seats, retried until one holds it
+        if (c.servedFile) { reportServed(c.servedFile); say('check-step', SERVED_FILE_NOTICE); }
+        else say('check-step', `The node's signed wrong answer was handed to ${took} other node(s) as a proof.`);
       }
       return false;
     }
@@ -948,7 +987,7 @@ function startLogin() {
   const goChosen = async (n) => {
     crumb('check'); progress(78, `Checking your node ${hostName(n.endpoint)}…`);
     const c = await checkPick(n, { localOk, network: listNetwork, onStep: (t, k, of) => { if (of) progress(78 + Math.round(20 * k / of), `Your node ${hostName(n.endpoint)}: ${t}`); } });
-    if (!c.ok) { say('signin-state', `Stopped: ${c.why}`); return false; }
+    if (!c.ok) { if (c.servedFile) { reportServed(c.servedFile); say('notice', SERVED_FILE_NOTICE); $('notice').className = 'notice bad'; } say('signin-state', `Stopped: ${c.why}`); return false; }
     const own = await checkOwnDirectory(new Map(ownFiles().filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
     if (!own.ok) { say('signin-state', 'Stopped: it runs another release than this page'); return false; }
     progress(100, `Node ${hostName(n.endpoint)} verified - connecting…`); applyPick(n, c); setTimeout(() => progress(null), 600);
@@ -1218,6 +1257,7 @@ function startLogin() {
       if (c.ok) { won = { n, c }; break; }
       failed.push(`${host(n)}: ${c.why}, trying next`); say('auto-state', '');
       if (c.proof) { let seats = []; try { seats = (JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint).filter((e) => e && e !== n.endpoint); } catch { seats = []; } postProof(c.proof, seats); }
+      if (c.servedFile) reportServed(c.servedFile);   // kanban #4894
     }
     if (!auto) return;
     if (won) {
@@ -1302,7 +1342,13 @@ function startLogin() {
     const c = checked, n = picked, base = c.base;
     crumb('lobby'); stateOk(`Checking that ${hostName(n.endpoint)} is safe…`); progress(15, `Checking that ${hostName(n.endpoint)} is safe…`);
     // kanban #4894: each signed by the node picked, or refused
-    const fileOk = async (url, path, at) => { const want = c.files.get(path); if (!want) return false; const f = await signedFile(url, { base, path: at, node: n.node, most: want.size, ms: 15000 }); return !!(f.bytes && f.signed.ok && f.bytes.length === want.size && f.got === want.sha256); };
+    const fileOk = async (url, path, at) => {
+      const want = c.files.get(path); if (!want) return false;
+      const f = await signedFile(url, { base, path: at, node: n.node, most: want.size + EVIDENCE_SLACK, ms: 15000 });
+      // kanban #4894: a signed guard file the list does not name is reported like any other
+      if (f.bytes && f.signed.ok && (f.bytes.length !== want.size || f.got !== want.sha256)) { reportServed({ tuple: f.signed.tuple, sums: c.sumsText, sigs: c.sigsText, pageHashes: c.listText }); say('notice', SERVED_FILE_NOTICE); $('notice').className = 'notice bad'; }
+      return !!(f.bytes && f.signed.ok && f.bytes.length === want.size && f.got === want.sha256);
+    };
     for (const [i, path] of ['verify-sw.js', 'verify-sw.html'].entries()) {
       progress(25 + i * 25, `Checking that ${hostName(n.endpoint)} is safe (${i + 1} of 2)…`);
       if (!(await fileOk(`${base}/app/${c.bundle}/${path}`, path, `/app/${c.bundle}/${path}`)) || !(await fileOk(`${base}/site/${path}`, path, `/site/${path}`))) {
@@ -1319,7 +1365,7 @@ function startLogin() {
     const federation = await federationForHandover([...verifiedAt.values()]);
     const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
-      node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, payTo: rewardScriptOf(seed),
+      node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText,
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
     stateOk(`All good - opening ${hostName(n.endpoint)}…`); progress(100, `All good - opening ${hostName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
@@ -1499,7 +1545,7 @@ function startLogin() {
     // THE NODE'S FILES, CHECKED IN THE BACKGROUND (kanban #4531): the app runs from this page's own directory, held below to the signed list of
     // the picked release - that is what makes it safe to start. Whether the node itself serves those files (~30 MB) is checked beside it; a
     // node found serving other bytes is named at once and the player is told to change node
-    if (fullCheck) fullCheck.then((f) => { if (!f.ok) { say('notice', `This node serves a file that is not in its signed release (${f.path || f.why}). Change node.`); $('notice').className = 'notice bad'; } });
+    if (fullCheck) fullCheck.then((f) => { if (!f.ok) { if (f.servedFile) reportServed(f.servedFile); say('notice', f.servedFile ? SERVED_FILE_NOTICE : `This node serves a file that is not in its signed release (${f.path || f.why}). Change node.`); $('notice').className = 'notice bad'; } });
     // the app's files, from this page's own directory, each held to the picked release's list before the frame gets its URL (ruling 12713 Q1)
     const own = await checkOwnDirectory(checked.files, location.href);
     if (!own.ok) { launchError(picked, own); return; }

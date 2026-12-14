@@ -3,7 +3,7 @@
 // NO SIGNATURE, NO BYTES - THE LOGIN PAGE (kanban #4894, spec ruling 14786 point 2): checkPick takes a node's page file only with the node's
 // x-arena-served-file signature by the key of the node picked, over (its origin, the path, the bytes, the release id, a time at most 5 min off);
 // a signed answer the release's list does not name comes back as SERVED_FOREIGN_FILE evidence (the signed tuple and the public release files),
-// which fileServedEvidence keeps and posts to the census seats.
+// which the evidence book keeps (IndexedDB) and reports to several census seats until one holds it - no payout target (owner 2026-12-14).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
@@ -11,8 +11,7 @@ import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import * as V from '../src/verify-page.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
-import { servedFileHeader, servedFileStands, servedFileRewardScript } from '../../arena-protocol/src/served-file.js';
-import { pageCurve } from '../src/page-curve.js';
+import { servedFileHeader, servedFileStands } from '../../arena-protocol/src/served-file.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -103,23 +102,57 @@ test('#4894 a signed foreign file is SERVED_FOREIGN_FILE evidence: the tuple sta
     assert.equal(e.sums, n.sums.toString()); assert.equal(e.pageHashes, n.hashes.toString());
     const st = servedFileStands(`v1 ${e.tuple.node} ${e.tuple.releaseId} ${e.tuple.timeMs} ${e.tuple.sig}`, { origin: e.tuple.origin, path: e.tuple.path, bodyHash: e.tuple.bodyHash, verify: (s, m, k) => schnorr.verify(s, m, k) });
     assert.equal(st.ok, true, st.why);
-    const seed = Uint8Array.from(Buffer.alloc(32, 9));
-    const item = { ...e, payTo: V.rewardScriptOf(seed) };
-    const fetcher = async (url, o) => { posted.push({ url: String(url), body: JSON.parse(o.body) }); return new Response('{}', { status: 201 }); };
-    assert.equal(await V.fileServedEvidence(item, ['https://seat1.example', 'https://seat2.example'], { fetcher }), 2);
-    assert.equal(await V.fileServedEvidence(item, [], { fetcher }), 0);
-    assert.equal(V.keptServedEvidence().length, 1, 'kept once');
-    assert.ok(store.has('arena.verify.served-evidence'));
+    assert.equal(e.payTo, undefined, 'no payout target');
   });
-  assert.deepEqual(posted.map((p) => p.url), ['https://seat1.example/served-file-proof', 'https://seat2.example/served-file-proof']);
-  // the payout script: P2TR of the seed's reward key (BIP-86 tweak), the same at a seat
-  const script = servedFileRewardScript(Uint8Array.from(Buffer.alloc(32, 9)), { pointX: pageCurve.pointX, tweakPoint: pageCurve.bondTweakPoint });
-  assert.equal(posted[0].body.payTo, hex(script)); assert.equal(script.length, 34); assert.equal(script[0], 0x51); assert.equal(script[1], 0x20);
 });
 
-test('#4894 the guard checks and the handover name the node key, the release id and files, and the payout script', () => {
+/** An IndexedDB stand-in that outlives a "reload" (a new book over the same store). */
+const memKv = () => { const m = new Map(); return { get: async (k) => (m.has(k) ? JSON.parse(m.get(k)) : undefined), put: async (k, v) => { m.set(k, JSON.stringify(v)); } }; };
+const itemOf = (i, { origin = ORIGIN, timeMs = Date.now() - 60000 } = {}) => ({ tuple: { node: NODE, origin, path: '/site/a.js', bodyHash: 'ab'.repeat(32), releaseId: 'cd'.repeat(32), timeMs, sig: String(i).padStart(128, '0') }, sums: 'S', sigs: 'G', pageHashes: 'H' });
+
+test('#4894 reported by itself to several seats but never the accused, again with backoff while seats drop it, until one holds it', async () => {
+  const asked = [], waits = [];
+  let n = 0;
+  const fetcher = async (url, o) => { asked.push(String(url)); n++; const body = JSON.parse(o.body);
+    assert.equal(body.payTo, undefined, 'no payout target travels');
+    if (String(url).startsWith('https://seat3.example') && n > 6) return new Response(JSON.stringify({ ok: true, proof: 'ee'.repeat(32) }), { status: 201 });
+    return new Response('{}', { status: 503 }); };
+  const book = V.createEvidenceBook({ kv: memKv(), fetcher, sleep: async (ms) => { waits.push(ms); } });
+  const item = itemOf(1);
+  await book.add(item);
+  const r = await book.report(item, [ORIGIN, 'https://seat1.example', 'https://seat2.example', 'https://seat3.example/']);
+  assert.equal(r.confirmed, true); assert.deepEqual(r.by, ['https://seat3.example']); assert.equal(r.asked, 3, 'three seats, the accused left out');
+  assert.ok(!asked.some((u) => u.startsWith(ORIGIN)), 'never sent to the accused');
+  assert.deepEqual(waits, [1000, 2000], 'backoff between tries until a seat holds it');
+  assert.equal(V.SERVED_FILE_NOTICE, 'This node sent a changed file. We stopped it and reported it. If the node is slashed, your stake in this round is paid back.');
+  assert.ok(V.EVIDENCE_FANOUT >= 3);
+});
+
+test('#4894 the evidence survives a reload: kept in IndexedDB, unconfirmed reports resume on the next visit, an expired one is let go', async () => {
+  const kv = memKv();
+  const down = async () => new Response('{}', { status: 503 });
+  const first = V.createEvidenceBook({ kv, fetcher: down, sleep: async () => {}, backoff: [0, 1] });
+  const a = itemOf(1), old = itemOf(2, { timeMs: Date.now() - 31 * 24 * 3600e3 });
+  await first.add(a); await first.add(a); await first.add(old);
+  assert.equal((await first.report(a, ['https://seat1.example'])).confirmed, false, 'every seat dropped it');
+  // reload: a new page, the same IndexedDB
+  const posted = [];
+  const second = V.createEvidenceBook({ kv, fetcher: async (url, o) => { posted.push({ url: String(url), body: JSON.parse(o.body) }); return new Response(JSON.stringify({ ok: true }), { status: 201 }); }, sleep: async () => {} });
+  const kept = await second.list();
+  assert.equal(kept.length, 1, 'kept once, and the one past its 30-day window let go');
+  const out = await second.resume(['https://seat1.example', 'https://seat2.example']);
+  assert.equal(out.length, 1); assert.equal(out[0].confirmed, true);
+  assert.equal(posted[0].body.tuple.sig, a.tuple.sig);
+  assert.deepEqual((await second.list())[0].confirmedBy.sort(), ['https://seat1.example', 'https://seat2.example']);
+  assert.equal((await second.resume(['https://seat1.example'])).length, 0, 'a confirmed report is not sent again');
+});
+
+test('#4894 the guard checks and the handover name the node key and the release id and files - no payout target', () => {
   const src = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
   const go = src.slice(src.indexOf('const goNodeSite'), src.indexOf('const signed = async'));
   assert.match(go, /signedFile\(url, \{ base, path: at, node: n\.node/, 'verify-sw.js and verify-sw.html are taken only signed');
-  assert.match(go, /node: n\.node, releaseId: c\.releaseId, sums: c\.sumsText, sigs: c\.sigsText, payTo: rewardScriptOf\(seed\)/);
+  assert.match(go, /node: n\.node, releaseId: c\.releaseId, sums: c\.sumsText, sigs: c\.sigsText,/);
+  assert.doesNotMatch(src, /payTo|rewardScriptOf/);
+  assert.match(src, /location\.hash\.indexOf\('#arena-evidence='\) === 0/, 'a guard\'s catch handed back is kept and reported here');
+  assert.match(src, /evidence\.resume\(evidenceSeats\(\)\)/, 'every visit resumes the unconfirmed reports');
 });

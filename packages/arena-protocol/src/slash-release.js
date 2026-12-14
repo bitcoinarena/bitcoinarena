@@ -141,14 +141,12 @@ export const holdSpendDigest = ({ spend, hold, path }) => tapSighash({ ...spend.
 export function slashHoldSpend({ path, hold, outpoint, panels = null, proofId, slashHeight, rate, clocks, table }) {
   if (path !== 'release' && path !== 'fallback') return { ok: false, why: `a hold is left by its release or its fallback, not ${path}` };
   if (path === 'release' && !(panels && hold.leaves.release)) return { ok: false, why: 'that hold has no release leaf' };
-  const { entriesFor, filer = null, submitterFor = null, ...inputs } = table;
+  const { entriesFor, filer = null, ...inputs } = table;
   let fee = 0n;
   for (let round = 0; round < FEE_ROUNDS; round++) {
     const left = outpoint.value - fee - (filer && filer.sats > 0n ? filer.sats : 0n);
     if (left < P2TR_DUST_SATS) return { ok: false, why: `a hold of ${outpoint.value} sat leaves ${left} sat past its fee and the filer` };
-    // kanban #4894: a SERVED_FOREIGN_FILE slash pays its submitter half the hold (submitterFor(hold value)); the fee comes off the reserves' half
-    const submitter = submitterFor ? submitterFor(outpoint.value) : null;
-    const built = buildSlashPayoutTable({ ...inputs, proofId, filer, submitter, entries: entriesFor(left - (submitter ? submitter.sats : 0n)), bond: { ...inputs.bond, value: outpoint.value }, feeSats: fee });
+    const built = buildSlashPayoutTable({ ...inputs, proofId, filer, entries: entriesFor(left), bond: { ...inputs.bond, value: outpoint.value }, feeSats: fee });
     if (!built.ok) return built;
     const tableId = slashPayoutTableId(built.table);
     const spend = holdSlashSpend({ path, hold: { ...outpoint, script: hold.script }, proofId, slashHeight, table: built.table, tableId, clocks });

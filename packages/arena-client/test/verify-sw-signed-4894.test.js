@@ -24,7 +24,7 @@ function headerFor(path, bytes, { secret = NODE_SECRET, timeMs = Date.now(), ori
   return servedFileHeader({ origin, path, bodyHash: Buffer.from(sha(bytes), 'hex'), releaseId: Buffer.from(releaseId, 'hex'), timeMs, nodeKey: schnorr.getPublicKey(secret), sign: (d) => schnorr.sign(d, secret) });
 }
 /** The guard at https://node.example/site/; `net` path -> { bytes, header } (header: a function of (path, bytes), or null for none). */
-function guard(net) {
+function guard(net, { postAnswer = () => false } = {}) {
   const stores = new Map();
   const caches = { open: async (name) => { if (!stores.has(name)) stores.set(name, new Map()); const st = stores.get(name); return { match: async (k) => (st.has(k) ? new Response(st.get(k)) : undefined), put: async (k, r) => { st.set(k, await r.text()); } }; } };
   const told = [], posted = [];
@@ -32,7 +32,7 @@ function guard(net) {
     clients: { matchAll: async () => [{ postMessage: (m) => told.push(m) }] }, addEventListener: () => {} };
   const fetchFn = async (req) => {
     const u = new URL(typeof req === 'string' ? req : req.url);
-    if (req.method === 'POST') { posted.push({ url: u.href, body: JSON.parse(await req.text()) }); return new Response('{}', { status: 200 }); }
+    if (req.method === 'POST') { posted.push({ url: u.href, body: JSON.parse(await req.text()) }); const drop = postAnswer(u.href, posted.length); return drop ? new Response('{}', { status: 503 }) : new Response('{"ok":true}', { status: 201 }); }
     const rel = u.pathname.replace('/site/', '') || 'index.html';
     const f = net.get(rel);
     if (!f) return new Response('no', { status: 404 });
@@ -90,28 +90,35 @@ test('#4894 the guard refuses an unsigned answer, another key\'s, a forged one, 
   assert.equal((await sw.evidence()).length, 0, 'nothing unsigned is evidence');
 });
 
-test('#4894 a signed answer whose bytes the list does not name: stopped, the signed tuple kept, told and posted to the census seats', async () => {
+test('#4894 a signed answer whose bytes the list does not name: stopped, the tuple kept and reported at once to the other seats, again while they drop it; the stop page says so and hands it back', async () => {
   const files = { 'index.html': enc.encode('<p>app</p>'), 'a.js': enc.encode('x=1'), 'verify-sw.js': SRC };
   const evil = enc.encode('steal()');
   const net = new Map(Object.entries(files).map(([p, b]) => [p, { bytes: b, header: (path, bytes) => headerFor(path, bytes) }]));
   net.set('a.js', { bytes: evil, header: (path, bytes) => headerFor(path, bytes) });
-  const { sw, told, posted } = guard(net);
-  await sw.configure({ list: listOf(files), selfHash: sha(SRC), node: NODE, releaseId: RELEASE, sums: 'SUMS', sigs: 'SIGS', payTo: '5120' + 'aa'.repeat(32),
+  // both seats drop the first two tries
+  const { sw, told, posted } = guard(net, { postAnswer: (_u, n) => n <= 4 });
+  await sw.configure({ list: listOf(files), selfHash: sha(SRC), node: NODE, releaseId: RELEASE, sums: 'SUMS', sigs: 'SIGS', back: 'https://login.example/login.html',
     seats: ['https://seat1.example', 'https://seat2.example', 'https://node.example', 'http://plain.example'] });
-  const r = await sw.answer(req('a.js'), { files: false });
-  assert.equal(r.status, 409); assert.match(await r.text(), /kept as evidence/);
+  const waits = []; let sending = null;
+  const r = await sw.answer(req('a.js', true), { files: false, sleep: async (ms) => { waits.push(ms); }, onReport: (p) => { sending = p; } });
+  assert.equal(r.status, 409);
+  const page = await r.text();
+  assert.match(page, /This node sent a changed file\. We stopped it and reported it\. If the node is slashed, your stake in this round is paid back\./);
+  const link = /href="([^"]+)"/.exec(page)[1].replace(/&amp;/g, '&');
+  assert.ok(link.startsWith('https://login.example/login.html#arena-evidence='), 'the stop page hands the evidence back to the login page');
+  const handed = JSON.parse(decodeURIComponent(link.split('#arena-evidence=')[1]));
+  assert.equal(await sending, 2, 'held by both seats in the end');
+  assert.deepEqual(waits, [1000, 2000], 'tried again with backoff while the seats dropped it');
   const kept = await sw.evidence();
   assert.equal(kept.length, 1);
   const t = kept[0].tuple;
+  assert.equal(handed.tuple.sig, t.sig); assert.equal(handed.payTo, undefined, 'no payout target');
   assert.deepEqual({ node: t.node, origin: t.origin, path: t.path, bodyHash: t.bodyHash, releaseId: t.releaseId }, { node: NODE, origin: 'https://node.example', path: '/site/a.js', bodyHash: sha(evil), releaseId: RELEASE });
-  // the tuple alone stands under the node's key (what a judge reads)
   const st = servedFileStands(`v1 ${t.node} ${t.releaseId} ${t.timeMs} ${t.sig}`, { origin: t.origin, path: t.path, bodyHash: t.bodyHash, node: NODE, verify: (s, m, k) => schnorr.verify(s, m, k) });
   assert.equal(st.ok, true, st.why);
-  assert.equal(kept[0].sums, 'SUMS'); assert.equal(kept[0].sigs, 'SIGS'); assert.equal(kept[0].payTo, '5120' + 'aa'.repeat(32)); assert.match(kept[0].pageHashes, /^arena-page-hashes\/1/);
+  assert.equal(kept[0].sums, 'SUMS'); assert.match(kept[0].pageHashes, /^arena-page-hashes\/1/);
   assert.ok(told.some((m) => m.t === 'arena-sw-evidence' && m.tuple.sig === t.sig));
-  assert.deepEqual(posted.map((p) => p.url).sort(), ['https://seat1.example/served-file-proof', 'https://seat2.example/served-file-proof'], 'posted to the other https seats, never to the node itself');
+  assert.ok(told.some((m) => m.t === 'arena-sw-evidence-reported' && m.by.length === 2));
+  assert.deepEqual([...new Set(posted.map((p) => p.url))].sort(), ['https://seat1.example/served-file-proof', 'https://seat2.example/served-file-proof'], 'never to the node itself');
   assert.equal(posted[0].body.tuple.sig, t.sig);
-  // the same answer again: one entry
-  await sw.answer(req('a.js'), { files: false });
-  assert.equal((await sw.evidence()).length, 2, 'a new signature (new time) is a new tuple');
 });

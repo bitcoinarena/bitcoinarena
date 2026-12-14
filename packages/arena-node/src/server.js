@@ -202,7 +202,7 @@ import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
-  servedFileSlashes, SERVED_FOREIGN_FILE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
+  servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
@@ -8374,25 +8374,55 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const v = servedFileSlashes(await servedFileVersionNow());
     return { verdict: true, why: `${SERVED_FOREIGN_FILE}: ${o.why}; ${v.why}`, proof, entry, bondHeld, slashable: v.slash && bondHeld };
   };
-  /** POST /served-file-proof: { tuple, sums, sigs, pageHashes, payTo } - a kept tuple, judged here and kept as this seat's proof. { status, body } */
-  const takeServedFileProof = async (b) => {
-    const t = b && b.tuple;
-    const h64 = (x) => /^[0-9a-f]{64}$/.test(String(x || ''));
-    if (!t || !h64(t.node) || !h64(t.bodyHash) || !h64(t.releaseId) || !/^[0-9a-f]{128}$/.test(String(t.sig || '')) || typeof t.origin !== 'string' || typeof t.path !== 'string' || !Number.isSafeInteger(t.timeMs))
-      return { status: 400, body: { ok: false, why: 'JSON { tuple: { node, origin, path, bodyHash, releaseId, timeMs, sig }, sums?, sigs?, pageHashes?, payTo? } - the tuple as the guard kept it' } };
-    if (b.payTo != null && b.payTo !== '' && !/^[0-9a-f]{4,160}$/.test(String(b.payTo))) return { status: 400, body: { ok: false, why: 'payTo is an output script, hex' } };
-    const entry = servedFileEntryOf(String(t.node));
-    let bytes;
-    try { bytes = servedFileProofOf({ tuple: t, bondTxid: entry ? Uint8Array.from(entry.txid) : new Uint8Array(32), bondVout: entry ? Number(entry.vout) : 0, payTo: b.payTo || null,
-      sums: typeof b.sums === 'string' ? b.sums : null, sigs: typeof b.sigs === 'string' ? b.sigs : null, pageHashes: typeof b.pageHashes === 'string' ? b.pageHashes : null }); }
-    catch (e) { return { status: 400, body: { ok: false, why: e.message } }; }
+  // THE OFFENCE TRAVELS BETWEEN SEATS (kanban #4894, owner: it must reach the slashing path even if the player goes offline): a proof this seat
+  // took fresh is pushed at once to every other census seat ({ proof: hex }), and again every 10 minutes to the ones that have not confirmed it,
+  // for 30 days after its signed time. `servedFileGiven.peers()` stands in for the census in a test.
+  const servedFileConfirmed = new Map();   // proof hex -> Set of seat bases that hold it
+  const servedFilePeers = () => (servedFileGiven && servedFileGiven.peers ? servedFileGiven.peers() : censusSeatsOf());
+  const gossipServedFile = async (bytes, { accused } = {}) => {
+    const id = toHex(fraudProofHash(bytes));
+    if (!servedFileConfirmed.has(id)) servedFileConfirmed.set(id, new Set());
+    const got = servedFileConfirmed.get(id);
+    const to = servedFilePeers().filter((p) => p && p.base && p.node !== accused && !got.has(p.base));
+    await Promise.all(to.map(async (p) => {
+      try { const r = await fetch(`${p.base}/served-file-proof`, { method: 'POST', body: JSON.stringify({ proof: toHex(bytes) }), signal: AbortSignal.timeout(15000) }); if (r.ok) got.add(p.base); } catch { /* again on the next pass */ }
+    }));
+    return got.size;
+  };
+  const servedFileGossipPass = () => Promise.all(round.servedFileProofs({ limit: 200 }).filter((p) => Date.now() - p.signedMs <= SERVED_FILE_WINDOW_MS)
+    .map((p) => gossipServedFile(p.bytes, { accused: toHex(p.nodePubkey) }).catch(() => 0)));
+  { const ms = Number(process.env.ARENA_SERVED_FILE_GOSSIP_MS) > 0 && seatsLocalOk() ? Number(process.env.ARENA_SERVED_FILE_GOSSIP_MS) : 600000;
+    const t = setInterval(() => { servedFileGossipPass().catch(() => {}); }, ms); if (t.unref) t.unref(); }
+  /** One proof judged and kept (one per signed tuple), and gossiped when it is new here. { status, body } */
+  const keepServedFile = async (bytes) => {
     const j = await servedFileJudge(bytes);
     if (j.verdict !== true) return { status: j.verdict === undefined ? 503 : 409, body: { ok: false, why: j.why } };
     const id = fraudProofHash(bytes);
     round.relayPut(id, bytes);
-    const fresh = round.fileServedFileProof(Uint8Array.from(j.proof.nodePubkey), id, bytes, j.proof.timeMs, j.slashable);
-    if (fresh) console.log(`#4894 [slash] ${SERVED_FOREIGN_FILE} ${String(t.node).slice(0, 16)} ${t.path}: proof ${toHex(id).slice(0, 16)} ${j.slashable ? 'filed for the slash' : 'recorded (not slashed)'}`);
-    return { status: fresh ? 201 : 200, body: { ok: true, offence: SERVED_FOREIGN_FILE, proof: toHex(id), slashed: !!j.slashable, recorded: true, why: j.why } };
+    const p = j.proof, node = toHex(p.nodePubkey);
+    const kept = round.keepServedFileProof({ tupleSig: toHex(p.signature), nodePubkey: Uint8Array.from(p.nodePubkey), proofId: id, bytes, signedMs: p.timeMs, slashable: j.slashable, paid: false });
+    if (kept.fresh) {
+      console.log(`#4894 [slash] ${SERVED_FOREIGN_FILE} ${node.slice(0, 16)} ${p.path}: proof ${toHex(id).slice(0, 16)} ${j.slashable ? 'filed for the slash' : 'recorded (not slashed)'}`);
+      gossipServedFile(bytes, { accused: node }).catch(() => {});
+    }
+    return { status: kept.fresh ? 201 : 200, body: { ok: true, offence: SERVED_FOREIGN_FILE, proof: toHex(kept.proofId), slashed: !!j.slashable, recorded: true, why: j.why } };
+  };
+  /** POST /served-file-proof: { tuple, sums, sigs, pageHashes } (a reporter's kept tuple) or { proof: hex } (a seat's gossip). { status, body } */
+  const takeServedFileProof = async (b) => {
+    if (b && typeof b.proof === 'string') {
+      if (!/^([0-9a-f]{2})+$/.test(b.proof) || b.proof.length > 8 * 1048576) return { status: 400, body: { ok: false, why: '{ proof: hex }' } };
+      return keepServedFile(fromHex(b.proof));
+    }
+    const t = b && b.tuple;
+    const h64 = (x) => /^[0-9a-f]{64}$/.test(String(x || ''));
+    if (!t || !h64(t.node) || !h64(t.bodyHash) || !h64(t.releaseId) || !/^[0-9a-f]{128}$/.test(String(t.sig || '')) || typeof t.origin !== 'string' || typeof t.path !== 'string' || !Number.isSafeInteger(t.timeMs))
+      return { status: 400, body: { ok: false, why: 'JSON { tuple: { node, origin, path, bodyHash, releaseId, timeMs, sig }, sums?, sigs?, pageHashes? } - the tuple as the guard kept it' } };
+    const entry = servedFileEntryOf(String(t.node));
+    let bytes;
+    try { bytes = servedFileProofOf({ tuple: t, bondTxid: entry ? Uint8Array.from(entry.txid) : new Uint8Array(32), bondVout: entry ? Number(entry.vout) : 0,
+      sums: typeof b.sums === 'string' ? b.sums : null, sigs: typeof b.sigs === 'string' ? b.sigs : null, pageHashes: typeof b.pageHashes === 'string' ? b.pageHashes : null }); }
+    catch (e) { return { status: 400, body: { ok: false, why: e.message } }; }
+    return keepServedFile(bytes);
   };
   // THE ASSETS OF THE GAMES THIS NODE HOSTS (kanban #3975, hosted-client.js): GET /asset/<sha256>
   const hostedAssets = assetIndex(() => hosted.values());
@@ -18899,7 +18929,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // The page's word alone is nothing: an answer without a valid header is refused.
       // SERVED_FOREIGN_FILE (kanban #4894): a kept page-file tuple in (POST, judged here), every one this seat holds out (GET) with the keys it convicted
       if (url.pathname === '/served-file-proof' && req.method === 'POST') {
-        let b; try { b = JSON.parse(Buffer.from(await read(req, 4 * 1048576)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'JSON { tuple, sums, sigs, pageHashes, payTo }'); }
+        let b; try { b = JSON.parse(Buffer.from(await read(req, 4 * 1048576)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'JSON { tuple, sums, sigs, pageHashes } or { proof }'); }
         const r = await takeServedFileProof(b || {});
         return json(res, r.status, r.body);
       }

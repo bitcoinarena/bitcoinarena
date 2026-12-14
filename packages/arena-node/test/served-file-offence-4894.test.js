@@ -14,9 +14,8 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
 import { pageHashesText } from '../src/app-bundle.js';
 import { servedFileHeader, servedFileStands, servedFileProofOf, SERVED_FOREIGN_FILE } from '../../arena-protocol/src/served-file.js';
-import { buildSlashPayoutTable, decodeSlashPayoutTable, encodeSlashPayoutTable } from '../../arena-protocol/src/slash.js';
 import { createProofJudge } from '../src/proof-judge.js';
-import { servedFileSubmitter } from '../src/slash-release-run.js';
+import http from 'node:http';
 import { servedFileWait, SERVED_FILE_WAIT_MS } from '../src/bond-withdraw.js';
 import { joinedWithLock } from './lock-fixture.js';
 
@@ -63,9 +62,9 @@ test('#4894 the seat judges a kept tuple: SERVED_FOREIGN_FILE slashed at version
     const files = (R) => ({ sums: R.sums.toString(), sigs: R.sigs, pageHashes: R.pageHashes.toString() });
     // a file whose hash is not in its claimed release, version 40 in force, bond held: slashed
     const evil = tupleOf({ path: '/site/a.js', body: Buffer.from('steal()'), releaseId: NEW.id });
-    const a = await post({ tuple: evil, ...files(NEW), payTo: '5120' + 'cc'.repeat(32) });
+    const a = await post({ tuple: evil, ...files(NEW) });
     assert.equal(a.status, 201, a.body.why); assert.equal(a.body.offence, SERVED_FOREIGN_FILE); assert.equal(a.body.slashed, true);
-    assert.equal((await post({ tuple: evil, ...files(NEW), payTo: '5120' + 'cc'.repeat(32) })).status, 200, 'the same proof again: kept once');
+    assert.equal((await post({ tuple: evil, ...files(NEW) })).status, 200, 'the same proof again: kept once');
     const listed = await (await fetch(`${base}/served-file-proofs`)).json();
     assert.deepEqual(listed.barred, [BAD], 'the census key is barred');
     assert.equal(listed.proofs[0].slashed, true);
@@ -76,7 +75,7 @@ test('#4894 the seat judges a kept tuple: SERVED_FOREIGN_FILE slashed at version
       servedFile: async () => ({ verdict: true, why: 'held' }) });
     const r = judge.read(held1[0].bytes);
     assert.equal(r.ok, true); assert.equal(r.kind, 'served-file'); assert.equal(r.roundId, null); assert.equal(hex(r.nodePubkey), BAD);
-    assert.equal(hex(r.bond.txid), hex(BOND.txid)); assert.equal(r.bond.vout, 2); assert.equal(hex(r.payTo), '5120' + 'cc'.repeat(32));
+    assert.equal(hex(r.bond.txid), hex(BOND.txid)); assert.equal(r.bond.vout, 2); assert.equal(r.payTo, undefined, 'no payout target in a proof');
     assert.equal((await judge(held1[0].bytes)).verdict, true);
     // version 39: recorded and named, not slashed
     version = 39;
@@ -112,24 +111,52 @@ test('#4894 the seat judges a kept tuple: SERVED_FOREIGN_FILE slashed at version
   }
 });
 
-test('#4894 the slashed bond is split half/half: half the hold to the submitter\'s script, the rest (less the fee) to the reserves\' escrow', () => {
-  const pay = Buffer.from('5120' + 'cc'.repeat(32), 'hex'), escrow = Buffer.from('5120' + 'ee'.repeat(32), 'hex'), filerScript = Buffer.from('5120' + 'ff'.repeat(32), 'hex');
-  const hold = 100_000_001n;
-  const submitter = servedFileSubmitter(pay, hold);
-  assert.deepEqual(submitter, { script: pay, sats: 50_000_000n });
-  const filer = { script: filerScript, sats: 700n };
-  const t = buildSlashPayoutTable({ networkId: new Uint8Array(32), roundId: new Uint8Array(32), proofId: new Uint8Array(32).fill(7), bond: { txid: new Uint8Array(32).fill(1), vout: 0, value: hold },
-    filer, submitter, feeSats: 300n, escrowScript: escrow });
-  assert.equal(t.ok, true, t.why);
-  assert.deepEqual(t.table.outputs.map((o) => [o.pays, o.value]), [['filer', 700n], ['filer', 50_000_000n], ['escrow', hold - 700n - 50_000_000n - 300n]]);
-  assert.equal(hex(t.table.outputs[1].script), hex(pay));
-  assert.deepEqual(decodeSlashPayoutTable(encodeSlashPayoutTable(t.table)).outputs.map((o) => o.value), t.table.outputs.map((o) => o.value), 'the table reads back');
-  // no payout script, or a half under dust: nothing to the submitter, the whole to the reserves
-  assert.equal(servedFileSubmitter(new Uint8Array(0), hold), null);
-  assert.equal(servedFileSubmitter(pay, 500n), null);
-  // without a submitter the table is byte for byte what it was
-  const plain = buildSlashPayoutTable({ networkId: new Uint8Array(32), roundId: new Uint8Array(32), proofId: new Uint8Array(32).fill(7), bond: { txid: new Uint8Array(32).fill(1), vout: 0, value: hold }, filer, feeSats: 300n, escrowScript: escrow });
-  assert.deepEqual(plain.table.outputs.map((o) => [o.pays, o.value]), [['filer', 700n], ['escrow', hold - 1000n]]);
+test('#4894 the offence travels between seats: pushed at once to the other census seats (never the accused), again to one that dropped it, and taken from a seat as { proof }', async () => {
+  const P = publisher();
+  const NEW = release(P, { 'a.js': 'x=2' });
+  const dir = mkdtempSync(join(tmpdir(), 'sff-g-4894-'));
+  writeFileSync(join(dir, 'trust.json'), JSON.stringify(P.trust));
+  const was = process.env.ARENA_PAGE_CHECK_PUBLISHERS, wasG = process.env.ARENA_SERVED_FILE_GOSSIP_MS;
+  process.env.ARENA_PAGE_CHECK_PUBLISHERS = join(dir, 'trust.json'); process.env.ARENA_SERVED_FILE_GOSSIP_MS = '300';
+  // three peers: one that drops the first two pushes, one that takes them, and the accused itself
+  const got = { drop: [], take: [], accused: [] }; let drops = 2;
+  const peer = (name) => new Promise((ok) => { const srv = http.createServer((req, res) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => {
+    got[name].push(JSON.parse(b)); if (name === 'drop' && drops-- > 0) { res.writeHead(503); return res.end('{}'); } res.writeHead(201, { 'content-type': 'application/json' }); res.end('{"ok":true}'); }); });
+    srv.listen(0, '127.0.0.1', () => ok({ srv, base: `http://127.0.0.1:${srv.address().port}` })); });
+  const peers = { drop: await peer('drop'), take: await peer('take'), accused: await peer('accused') };
+  const BOND = { pubkey: Buffer.from(BAD, 'hex'), txid: Buffer.alloc(32, 0xb1), vout: 2, bondSats: 100_000_000n };
+  const given = { censusEntryOf: (n) => (n === BAD ? BOND : null), versionNow: () => 40,
+    peers: () => [{ node: 'aa'.repeat(32), base: peers.drop.base }, { node: 'bb'.repeat(32), base: peers.take.base }, { node: BAD, base: peers.accused.base }] };
+  const s = await joinedWithLock({ servedFileGiven: given });
+  const s2 = await joinedWithLock({ servedFileGiven: { ...given, peers: () => [] } });
+  try {
+    const t0 = Date.now();
+    const evil = tupleOf({ path: '/site/a.js', body: Buffer.from('steal()'), releaseId: NEW.id });
+    const r = await fetch(`http://127.0.0.1:${s.d.port}/served-file-proof`, { method: 'POST', body: JSON.stringify({ tuple: evil, sums: NEW.sums.toString(), sigs: NEW.sigs, pageHashes: NEW.pageHashes.toString() }) });
+    assert.equal(r.status, 201);
+    const until = async (f, ms = 5000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) return false; await new Promise((x) => setTimeout(x, 50)); } return true; };
+    assert.ok(await until(() => got.take.length >= 1), 'pushed at once');
+    console.log(`#4894 measured: report taken at seat 1 -> held at a peer ${Date.now() - t0} ms`);
+    assert.ok(await until(() => got.drop.length >= 3), 'a seat that dropped it is pushed again until it takes it');
+    console.log(`#4894 measured: the dropping peer took it on push ${got.drop.length} after ${Date.now() - t0} ms (gossip pass 300 ms here, 10 min live)`);
+    assert.equal(got.accused.length, 0, 'never pushed to the accused');
+    const n = got.take.length; await new Promise((x) => setTimeout(x, 800));
+    assert.equal(got.take.length, n, 'a seat that confirmed is not pushed again');
+    // a seat takes the gossiped bytes themselves and judges them on its own: filed for the slash with no player online
+    const t1 = Date.now();
+    const g = await fetch(`http://127.0.0.1:${s2.d.port}/served-file-proof`, { method: 'POST', body: JSON.stringify(got.take[0]) });
+    const gb = await g.json();
+    assert.equal(g.status, 201, gb.why); assert.equal(gb.slashed, true);
+    assert.equal(s2.d.round.servedFileProofs({ slashableOnly: true }).length, 1);
+    console.log(`#4894 measured: a gossiped proof judged and filed at seat 2 in ${Date.now() - t1} ms`);
+    // gossip of other bytes is judged, not trusted
+    const forged = Buffer.from(got.take[0].proof, 'hex'); forged[forged.length - 1] ^= 1;
+    assert.notEqual((await fetch(`http://127.0.0.1:${s2.d.port}/served-file-proof`, { method: 'POST', body: JSON.stringify({ proof: forged.toString('hex') }) })).status, 201);
+  } finally {
+    if (was === undefined) Reflect.deleteProperty(process.env, 'ARENA_PAGE_CHECK_PUBLISHERS'); else process.env.ARENA_PAGE_CHECK_PUBLISHERS = was;
+    if (wasG === undefined) Reflect.deleteProperty(process.env, 'ARENA_SERVED_FILE_GOSSIP_MS'); else process.env.ARENA_SERVED_FILE_GOSSIP_MS = wasG;
+    await s.d.close(); await s2.d.close(); for (const p of Object.values(peers)) p.srv.close(); rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('#4894 a bond withdrawal waits 30 days after the node\'s last signed page file', () => {

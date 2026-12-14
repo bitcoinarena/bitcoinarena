@@ -3617,6 +3617,19 @@ export class Round {
       .run(proofId, nodePubkey, bytes, signedMs, slashable ? 1 : 0, this.now()).changes;
   }
 
+  /**
+   * ONE PROOF PER SIGNED TUPLE (kanban #4894): the first kept stands (a report carries no payout, so two reports of a tuple differ only in
+   * the release files that travel with them). -> { fresh, proofId }
+   */
+  keepServedFileProof({ tupleSig, nodePubkey, proofId, bytes, signedMs, slashable, paid }) {
+    const had = this.db.prepare('SELECT proof_id, paid FROM served_file_tuples WHERE tuple_sig = ?').get(tupleSig);
+    if (had && (had.paid === 1 || !paid)) return { fresh: false, proofId: new Uint8Array(had.proof_id) };
+    if (had) this.db.prepare('UPDATE served_file_proofs SET slashable = 0 WHERE proof_id = ?').run(had.proof_id);
+    this.db.prepare('INSERT INTO served_file_tuples (tuple_sig, proof_id, paid) VALUES (?, ?, ?) ON CONFLICT(tuple_sig) DO UPDATE SET proof_id = excluded.proof_id, paid = excluded.paid').run(tupleSig, proofId, paid ? 1 : 0);
+    this.fileServedFileProof(nodePubkey, proofId, bytes, signedMs, slashable);
+    return { fresh: true, proofId };
+  }
+
   /** Every SERVED_FOREIGN_FILE proof this node holds (newest first); `slashableOnly` the ones the slash starter files. */
   servedFileProofs({ limit = 500, slashableOnly = false } = {}) {
     return this.db.prepare(`SELECT node_pubkey, proof_id, bytes, signed_ms, slashable, seen_ms FROM served_file_proofs ${slashableOnly ? 'WHERE slashable = 1 ' : ''}ORDER BY seen_ms DESC LIMIT ?`).all(limit)

@@ -1264,6 +1264,12 @@ export function openStore(path = ':memory:') {
       seen_ms     INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS served_file_proofs_node ON served_file_proofs (node_pubkey);
+    -- ONE PROOF PER SIGNED TUPLE (kanban #4894): the one kept (paid stays 0: a report earns nothing)
+    CREATE TABLE IF NOT EXISTS served_file_tuples (
+      tuple_sig TEXT PRIMARY KEY,
+      proof_id  BLOB NOT NULL,
+      paid      INTEGER NOT NULL
+    );
 
     -- A NAMED CLAIM'S OFFENCE, FILED (§5A.3 rows (a), (b), protocol 27, kanban #1044 B1): one proof per named signer, row 1 (a), 2 (b) or 3 (a) at level 2.
     CREATE TABLE IF NOT EXISTS named_claim_proofs (

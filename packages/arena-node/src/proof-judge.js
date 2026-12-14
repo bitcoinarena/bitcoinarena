@@ -51,9 +51,9 @@ export function createProofJudge({ committeeOf, censusOf, coreOf, coreFetch = as
       try { const p = decodeTheftProof(bytes); return { ok: true, kind: 'theft', roundId: null, contract: null, nodePubkey: p.nodePubkey, bond: { txid: p.txid, vout: p.vout }, floorHeight: splitSignedRecord(p.record).record.height, federationId: p.federationId, mark: p.mark }; }
       catch (e) { return { ok: false, why: `those bytes are no proof: ${e.message}` }; }
     }
-    // SERVED_FOREIGN_FILE (kanban #4894, ruling 14786): no round; the accused's bond output, the submitter's payout script; no floor height of its own
+    // SERVED_FOREIGN_FILE (kanban #4894, ruling 14786): no round; the accused's bond output; no floor height of its own
     if (isServedFileProof(bytes)) {
-      try { const p = decodeServedFileProof(bytes); return { ok: true, kind: 'served-file', roundId: null, contract: null, nodePubkey: p.nodePubkey, bond: { txid: p.bondTxid, vout: p.bondVout }, floorHeight: 0, payTo: p.payTo, timeMs: p.timeMs }; }
+      try { const p = decodeServedFileProof(bytes); return { ok: true, kind: 'served-file', roundId: null, contract: null, nodePubkey: p.nodePubkey, bond: { txid: p.bondTxid, vout: p.bondVout }, floorHeight: 0, timeMs: p.timeMs }; }
       catch (e) { return { ok: false, why: `those bytes are no proof: ${e.message}` }; }
     }
     let complete, got, contract;
