@@ -93,7 +93,7 @@ test('#3824 new-version round: a copy naming the honest session key without its 
 });
 
 // AN OLD-VERSION ROUND AS TODAY (kanban #3824 gate): no proof asked; the copy is taken, as #1597 left it
-test('#3824 old-version round: no proof is asked - the copy without one is taken and the honest entry refused, as before', async () => {
+test('#3824 old-version round: no proof is asked - the copy without one is taken, and since #3682 (the 1.9 line\'s rule) the honest entry is taken too', async () => {
   holdRelay();
   const w = await lockRound({ stakeMsat: 0n, serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND_OLD, minScore: 2, endMs: testNow() + SPAN_MS + 60000 });
   try {
@@ -110,6 +110,8 @@ test('#3824 old-version round: no proof is asked - the copy without one is taken
     hold.release();
     console.log('  FACTS (#3824 old version):', JSON.stringify({ copy, said }));
     assert.equal(copy, 'taken');
-    assert.match(said, /^400 that session key already has an entry/);
+    // kanban #3682 (1.9 PR #190, ported by #5109): in a free round the copy holds the key only once the key signed for it at that seat - it never can,
+    // so the honest entry is taken beside it, as on a 1.9 seat serving the same round
+    assert.match(said, /^20[01] /);
   } finally { await w.close(); }
 });

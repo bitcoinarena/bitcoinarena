@@ -994,9 +994,16 @@ export class Round {
       // READ BY THE PLAYER KEY, NOT THE WHOLE ROUND (kanban #4310, audit q92-outsider-entry-1): every entry of the round was decoded with its lock rows
       // for each door call, so a stranger's 5,000 free lockless entries in a paid round took the honest POST /entry from 0.95 ms to 32.5 ms. Only the
       // entries of this player key (entriesOfKey) are read; the seats (seatedEntriesOf) only when one of them names the same session key.
+      // AND IN A FREE ROUND ONLY ONCE THE SESSION KEY HAS SIGNED FOR IT HERE (kanban #3682, a bypass of #1479 as #1597/#3825 left it): a player key is
+      // as public as the session key - GET /entry hands both - so a copier who copied the player key too posted an entry of their own (their own preimage
+      // and handout, another entry id) to a seat the honest free entry had not reached yet, and that seat refused the honest entry, its resends and the
+      // relay's copy for good. A free round has no lock to tell them apart, and neither key is signed inside an entry, so an earlier free entry now
+      // holds the key only once the key has signed something for it at this seat (sessionKeySigned: a batch, a mark, a payout address); before that
+      // both are taken - the copy can never play. A player who enters again under a key that already played or named an address is still refused.
       if (!accepted) { const mine = entryId(contract);
         const twins = this.entriesOfKey(contract.roundId, contract.playerPubkey)
-          .filter((x) => same(x.entry.sessionPubkey, contract.sessionPubkey) && !same(x.entryId, mine));
+          .filter((x) => same(x.entry.sessionPubkey, contract.sessionPubkey) && !same(x.entryId, mine))
+          .filter((x) => asks.stakeMsat !== 0n || this.sessionKeySigned(contract.roundId, x.entryId));
         const seatedIds = twins.length && asks.stakeMsat !== 0n ? new Set(this.seatedEntriesOf(contract.roundId, asks.stakeMsat).map((x) => toHex(x.entryId))) : null;
         if (twins.some((x) => !seatedIds || seatedIds.has(toHex(x.entryId))))
           throw new Error('that session key already has an entry in this round: one entry per session key'); }
@@ -1644,6 +1651,20 @@ export class Round {
       throw e;
     }
     return fresh;
+  }
+
+  /**
+   * HAS THIS ENTRY'S SESSION KEY SIGNED ANYTHING FOR IT AT THIS SEAT (kanban #3682)? A batch (taken only through signedBatch or a mark that
+   * endorses it, batchesEndorsedBy), a mark (kept in the chain or refused beside it - both only once their signature verified), or a payout
+   * address with its signature. Not a reveal: it opens a commitment the entry itself named, and a copier makes their own commitment with only
+   * the public key. Read by the /entry door: in a free round an earlier entry holds its session key only once this is true.
+   */
+  sessionKeySigned(roundIdBytes, entryIdBytes) {
+    const rid = Buffer.from(roundIdBytes), eid = Buffer.from(entryIdBytes);
+    return !!(this.db.prepare('SELECT 1 FROM batches WHERE round_id = ? AND entry_id = ? LIMIT 1').get(rid, eid)
+      || this.db.prepare('SELECT 1 FROM checkpoints WHERE round_id = ? AND entry_id = ? LIMIT 1').get(rid, eid)
+      || this.db.prepare('SELECT 1 FROM offered_marks WHERE round_id = ? AND entry_id = ? LIMIT 1').get(rid, eid)
+      || this.db.prepare('SELECT 1 FROM payout_address WHERE entry_id = ? AND signature IS NOT NULL').get(eid));
   }
 
   /**
