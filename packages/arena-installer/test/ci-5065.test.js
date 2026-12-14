@@ -27,7 +27,10 @@ test('ci.yml runs on pushes to the release branches and on pull requests', () =>
 
 test('ci.yml runs npm test in every package that has one, arena-node in shards that cover every test file', () => {
   const t = code(wf('ci.yml'));
-  const withTests = readdirSync(join(repo, 'packages')).filter((p) => {
+  // the apps are not this repository's (kanban #575: placed at their pins by fetch-apps, tested in their own repositories)
+  const lock = JSON.parse(readFileSync(join(repo, 'apps.lock.json'), 'utf8'));
+  const apps = new Set(Object.values(lock.apps).map((a) => a.copy.split('/').pop()));
+  const withTests = readdirSync(join(repo, 'packages')).filter((p) => !apps.has(p) && p !== 'hello-world').filter((p) => {
     try { return !!JSON.parse(readFileSync(join(repo, 'packages', p, 'package.json'), 'utf8')).scripts?.test; } catch { return false; }
   });
   assert.ok(withTests.includes('arena-node') && withTests.includes('arena-protocol'));
