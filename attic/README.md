@@ -9,3 +9,5 @@ Kept for their history only: nothing runs them, no release archives them, and no
   No `blwp-daily-*` unit was found enabled on the Beelink or the MacBook on 2026-12-14.
 - `tools/rename/`, `apps-patches/`: finished one-off renames and an applied app patch.
 - `tools/release/build-linux.sh`: replaced by `tools/release/build-release.sh <version> linux <arch> <out>`.
+- `workflows/core.yml` (kanban #5065): the deterministic-core workflow for packages/core and packages/protocol on branch master - none of
+  them exist any more; `.github/workflows/ci.yml` runs the suites now.
