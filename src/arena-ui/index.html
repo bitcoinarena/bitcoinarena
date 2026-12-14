@@ -3137,6 +3137,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // hoster he came from is asked first - standing, he goes back to it; if not, the next rank with the line of §25B.5 - either way through the
       // short notice with "Stay here" (2 s: the round is running)
       // IN THE LOGIN PAGE'S FRAME (kanban #4406, arena-frame/1): the frame cannot move the tab - the page shows its own notice and goes, the way back being itself
+      // kanban #4902: the ranks [{ node, endpoint }], then one entry for each further http(s) origin the drawn committee's endpoints name (ws(s) as http(s)), at most `max` in all
+      const handoffCommitteeWithDoors = (ranks, drawn, max) => { const orig = (u) => { try { const x = new URL(String(u).replace(/^ws(s?):/i, 'http$1:')); return /^https?:$/.test(x.protocol) ? x.origin : null; } catch { return null; } }; const out = (ranks || []).map((x) => ({ node: x.node, endpoint: x.endpoint || '' })); const have = new Set(out.map((x) => orig(x.endpoint)).filter(Boolean)); for (const c of drawn || []) { const o = c && orig(c.endpoint); if (!o || have.has(o) || out.length >= max) continue; have.add(o); out.push({ node: c.node, endpoint: String(c.endpoint).replace(/^ws(s?):/i, 'http$1:') }); } return out; };
       const goHosted = (url, hoster, h) => { if (window.ARENA_FRAME) window.ARENA_FRAME.openRound(hoster, h); else location.assign(url); };
       window.ARENA_HANDOFF = async (o) => {
         const t0 = Date.now();
@@ -3162,8 +3164,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           return { ok: false, why: pick.why, passed: pick.passed };
         }
         // THE COMMITTEE IN RANK ORDER (kanban #3979): a hosted client whose hoster is gone takes the next of this list - no draw needed there
+        // THE DOORS THE CHAIN NAMES, AFTER THE RANKS (kanban #4902, live 2026-12-14 08:51Z, Next Block v12 at seat5: "the seats refused the session: a
+        // hosted client asks nobody outside the round (beelink.tail1723e2.ts.net)"): the pinned Next Block shell lets its session reach only the
+        // origins of the handoff's committee, and its session proves a member's bond and talks to the endpoint that bond's advert names - every
+        // member's on-chain advert (and its update) names a tailnet Funnel path, while the ranks above carry the members' verified public
+        // addresses. Each origin the drawn committee's own endpoints name that the ranks do not is handed too, after the ranks (a hoster is
+        // still picked from the ranks only; §25B.4 allows 16 entries), so the shell counts the door its session proves as inside the round.
+        // Next Block only: the other hosted games' clients reach the seats at the ranks' addresses and are played as before.
+        const isNextBlock = ((window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === String(o.gameId || '').toLowerCase()) || {}).name === 'nextblock';
+        const handed = isNextBlock ? handoffCommitteeWithDoors(hosters, o.committee, 16) : hosters.map((x) => ({ node: x.node, endpoint: x.endpoint || '' }));
         const h = C.handoffMake({ roundId: o.roundIdHex, entryId: o.entryIdHex || null, gameId: o.gameId, clientHash: pick.hoster.client || o.clientHash, sessionKeyPkcs8: o.sessionKeyPkcs8,
-          committee: hosters.map((x) => ({ node: x.node, endpoint: x.endpoint || '' })), name: o.name || '', hoster: pick.hoster, expiresMs: o.expiresMs, back: C.handoffBackOf(location) });
+          committee: handed, name: o.name || '', hoster: pick.hoster, expiresMs: o.expiresMs, back: C.handoffBackOf(location) });
         const url = C.handoffPlayUrl(pick.hoster.origin, h);
         // KEPT BEFORE THE NAVIGATION (§25B.5): that the player is in this round and where he was sent - for the result page and the confirmation page
         const was = C.handoffRecordOf(store(), o.roundIdHex);
