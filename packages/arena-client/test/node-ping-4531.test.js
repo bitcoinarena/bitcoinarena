@@ -148,3 +148,11 @@ test('#4531 a tap before the census check waits for it and for the node\'s verdi
   assert.match(ch, /if \(!l \|\| l\.kept\) \{ sw\.textContent = '\\u2026'; l = await lightOf\(n\); \}/);
   assert.ok(ch.indexOf('await checkChain()') < ch.indexOf('goFast(n, l.c)'));
 });
+
+test('#4531 a done breadcrumb step is a way back: Trust asks again, Find node opens the list', () => {
+  const js = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
+  assert.match(js, /const crumbBack = \{ trust: \(\) => \{ store\.del\(TRUSTED_KEY\); location\.reload\(\); \}, find: \(\) => changeNode\(\)/);
+  assert.match(js, /if \(el\.className === 'done'\) crumbBack\[x\]\(\)/);
+  const page = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
+  assert.match(page, /\.crumbs span\.done\{[^}]*cursor:pointer/);
+});

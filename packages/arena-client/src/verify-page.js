@@ -689,6 +689,15 @@ function startLogin() {
   // the Bitcoin Arena mark (arena-mark-80.webp), inside this file: the page loads nothing from anywhere (#3998)
   $('logo').src = LOGO_DATA;
   const crumb = (at) => { const order = ['trust', 'find', 'check', 'signin', 'lobby'], k = order.indexOf(at); order.forEach((x, i) => { $(`bc-${x}`).className = i < k ? 'done' : i === k ? 'now' : ''; }); };
+  // a done step of the breadcrumb is a way back (owner 2026-12-14: "man kann auf den Breadcrumb klicken, z.B. auf Trust, dann komm ich zurück"):
+  // Trust asks again (the kept trust is forgotten), Find node opens the node list, Check and Sign in start this node's check again
+  const crumbBack = { trust: () => { store.del(TRUSTED_KEY); location.reload(); }, find: () => changeNode(), check: () => location.reload(), signin: () => location.reload() };
+  for (const x of Object.keys(crumbBack)) {
+    const el = $(`bc-${x}`); if (!el) continue;
+    el.setAttribute('role', 'link'); el.tabIndex = 0;
+    const go = () => { if (el.className === 'done') crumbBack[x](); };
+    el.onclick = go; el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+  }
   const progress = (pct, text) => { if (pct === null) { $('progress').className = 'hidden'; return; } $('progress').className = 'progress card'; $('progress-fill').style.width = `${Math.max(3, Math.min(100, pct))}%`; say('progress-text', text); };
   let listNetwork = null;
   const verifiedAt = new Map();   // kanban #4532: node hex -> the https address its key was verified at, from the node list
