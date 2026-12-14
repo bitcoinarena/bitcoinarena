@@ -33,6 +33,7 @@ import { peerEndpointRefusal } from './address-book.js';
 import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS, familyItemBase, legacyAppOf, DUTY_PROOF_APP_DEVS } from '../../arena-protocol/src/duty.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
 import { seriesId, seriesRound, isGridSeries } from '../../arena-protocol/src/series.js';
+import { protocolMostOf } from './game-protocol-most.js';   // kanban #4911: a day round its game version cannot speak is not playable
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 // kanban #3218
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
@@ -676,7 +677,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (ls && !ls.ok) say({ dutyDay: 'LATE DAY REFUSED', game, why: ls.why });
       else if (ls && guard.lateDayNames(ls, game, fam)) { lateDay = ls; say({ dutyDay: 'late day named', game, day: new Date(ls.dayStartMs).toISOString().slice(0, 10), hour: ls.hour }); }
     }
-    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}), ...(lateDay ? { lateDay } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
+    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}),
+      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
       extraFields: extraOf,
       postedPrimary: async (slot) => { const p = engines.get(game); return !!p && (p.state().mine || []).some((x) => x.slot === slot && !x.emergency); },
       local: new Set([toHex(seat.nodeKey)]), dir: join(dir, role === 'backup' ? `${game}-backup` : game),
@@ -692,6 +694,28 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       hostingMarkerFor: async () => (seat && typeof seat.hostingMarkerFor === 'function' ? seat.hostingMarkerFor() : null) });
     engines.set(key, e);
     return e;
+  };
+  /**
+   * DOES THE DAY HAVE A PLAYABLE DAY ROUND OF THIS FAMILY (kanban #4911, spec comment 14849 point 2: a late day only "when the day has no playable day
+   * round")? A series this seat holds of the family's game versions starting in the UTC day is playable unless its protocol is above the most its
+   * game version speaks (#4502 protocolMostOf - d1d716af: protocol 41, Orange Pill Run v2 speaks up to 40). -> { playable, why } ; a version the
+   * catalog does not hold, or one that names no most, counts as playable (nothing posted on a guess).
+   */
+  const dayPlayableOf = async (game, dayStartMs) => {
+    const cat = await gridBaseOf().seatCatalog().catch(() => null);
+    if (!cat || !cat.size) return { why: 'no seat answered GET /games' };
+    const ids = await familyOf(game, gridBaseOf());
+    const from = BigInt(dayStartMs), to = from + 86400000n;
+    for (const t of seat.heldTemplates()) {
+      if (!t || !t.gameId || !ids.has(toHex(t.gameId))) continue;
+      const start = BigInt(t.startTimeMs);
+      if (start < from || start >= to) continue;
+      const g = cat.get(toHex(t.gameId));
+      const most = g && g.manifest ? protocolMostOf(g.manifest) : null;
+      let sid = '?'; try { sid = toHex(seriesId(t)).slice(0, 16); } catch { /* none */ }
+      if (!Number.isInteger(most) || Number(t.protocolVersion) <= most) return { playable: true, why: `series ${sid}: protocol ${t.protocolVersion}, ${g ? `version ${g.version} speaks up to ${most ?? '?'}` : 'its version not in the catalog'}` };
+    }
+    return { playable: false };
   };
   // THE CREATOR OF A SERIES THIS SEAT HOLDS (its line's signature checked when it was taken), else of one announced to it (POST /expected)
   let creators = new Map(), creatorsAt = -1;

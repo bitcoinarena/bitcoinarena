@@ -654,10 +654,31 @@ export class Round {
 
     const bytes = encodeRoundContract(contract);
     const id = roundId(contract);
+    // ONE LATE DAY A GAME A DAY (kanban #4911, spec comment 14849 point 2): a testnet4 late day round (day-round.js lateDayFits) is refused while
+    // this seat holds another late day round of the same game ending at the same midnight - asked only for a late round not held yet
+    if (runs.day && runs.day.late && !this.has(id)) {
+      const other = this.lateDayHeld(contract, runs.day);
+      if (other) throw new Error(`a late day round of that game for ${new Date(Number(runs.day.startMs)).toISOString().slice(0, 10)} is already held (${other.slice(0, 16)}): one a game a day`);
+    }
     const added = this.db.prepare('INSERT OR IGNORE INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, ?, ?)')
       .run(id, bytes, OPEN, this.now());
     if (added.changes) { this.openSeq++; this.openList.askedMs = 0; }   // this store's own write: the next openHeld asks at once
     return id;
+  }
+
+  /** Another late day round of `contract`'s game ending with `day` (kanban #4911) this seat holds: its id (hex), else null. Reads the rounds opened in the last 48 h that carry the game's id. */
+  lateDayHeld(contract, day) {
+    const own = toHex(roundId(contract)), gid = Buffer.from(contract.gameId), gidHex = toHex(contract.gameId);
+    for (const r of this.db.prepare('SELECT round_id, contract FROM rounds WHERE opened_ms >= ?').iterate(this.now() - 2 * 86400000)) {
+      if (Buffer.from(r.contract).indexOf(gid) < 0) continue;
+      const h = toHex(new Uint8Array(r.round_id));
+      if (h === own) continue;
+      let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
+      if (!(c.gameId instanceof Uint8Array) || toHex(c.gameId) !== gidHex) continue;
+      const d = this.dayOf(c);
+      if (d && d.late && d.endMs === day.endMs) return h;
+    }
+    return null;
   }
 
   get(id) {

@@ -317,6 +317,8 @@ export function createDayDuty(o) {
   // AN EMERGENCY GRID CARRIES ITS OWN MARKER (kanban #689): every machine sees one is on its way, and none is mistaken for the day's posting
   const emergencyItem = `${item}-emergency`, emergencyTag = backup ? 'none' : toHex(itemTag(emergencyItem));
   const emergencyGrids = emergencyOn && !backup;
+  // A LATE DAY IS MARKED LATE (kanban #4911, spec comment 14849 point 2): its own item, `<item>-late`, never the day's primary's nor an emergency grid's
+  const lateItem = `${item}-late`, lateTag = backup ? 'none' : toHex(itemTag(lateItem));
   const leadMs = backup ? DUTY_BACKUP_COMMITTEE_LEAD_MS : clock ? clock.committeeLeadMs : committeeLeadMs;
   mkdirSync(dir, { recursive: true });
   const fileOf = (slot) => join(dir, `${item}-${slot}.json`);
@@ -406,7 +408,7 @@ export function createDayDuty(o) {
   };
   /** ONE GRID FOR THE DAY SLOT `slot` POSTS: the whole next day at the day's timeline - or, `emergency` given, a grid of the rest of it. */
   // `late` (kanban #4911): a testnet4 late day's plan (duty-guard.js lateDayPlan) - one day round from its start to the day's end, under the
-  // day's emergency marker (it is not the day's primary: the day's own posting and its dead-primary repost are left as they are)
+  // day's LATE marker (<item>-late: it is not the day's primary - the day's own posting and its dead-primary repost are left as they are)
   const publish = async (slot, emergency = null, late = null) => {
     const postFeds = await fedsNow();
     if (!postFeds.length) throw new Error('no federation to post the day in');
@@ -427,7 +429,7 @@ export function createDayDuty(o) {
       || { committeeMs: startMs - leadMs, firstStartMs: startMs, slots: Math.floor((endMs - startMs) / shape.periodMs) };
     // "how many a day" (§25A.4): never more than the template names
     if (tpl && times.slots > tpl.perDay) times.slots = tpl.perDay;
-    const marker = backup ? backupMarkerOutput(slot, item) : dutyMarkerOutput(slot, plan || late ? emergencyItem : item);
+    const marker = backup ? backupMarkerOutput(slot, item) : dutyMarkerOutput(slot, late ? lateItem : plan ? emergencyItem : item);
     // THE HOSTING ROOT (§25B.6, protocol 41, kanban #3982): a day's primary - never its backup or an emergency grid - carries the root of the nodes
     // without hosting standing on the last whole test day ("ARN" 'H'); the first confirmed of a day governs every census of 41 after it
     let hostingOut = null;
@@ -735,9 +737,11 @@ export function createDayDuty(o) {
   /**
    * A TESTNET4 LATE DAY, POSTED ONCE (kanban #4911, owner decision 2026-12-14 ~10:55Z: "Mach es dass es heute läuft"): `o.lateDay` (duty-poster.js,
    * from ARENA_DUTY_LATE_DAY, testnet4 only; duty-guard.js lateDaySetting) names a UTC day; on that day this duty posts one day round for what
-   * is left of it - start on a whole hour (lateDayPlan), end at the day's midnight - under the day's emergency marker, kept as <item>-<slot>-e<n>.json
-   * (late: true) so the posting is judged, posted to the seats, kept alive and fee-raised as every other. Once: a kept late posting of the day,
-   * or another node's emergency marker of it that counts, and nothing is posted.
+   * is left of it - start on a whole hour (lateDayPlan), end at the day's midnight - under the day's LATE marker (<item>-late), kept as
+   * <item>-<slot>-e<n>.json (late: true, not the day's primary) so the posting is judged, posted to the seats, kept alive and fee-raised as every
+   * other. Spec comment 14849: at most one a game a day (a kept late posting of the day, or another node's late marker of it, and nothing is
+   * posted; every seat refuses a second, round.js lateDayHeld) and only when the day has no playable day round (`o.dayPlayable(dayStartMs)`:
+   * { playable: false } - unknown waits).
    */
   const lateDay = o.lateDay && o.lateDay.ok && !backup ? o.lateDay : null;
   let lateSaid = '';
@@ -750,8 +754,12 @@ export function createDayDuty(o) {
     const day = new Date(lateDay.dayStartMs).toISOString().slice(0, 10);
     if (keptOf(slot).some((k) => k.late)) return;
     const own = ownTxids(slot);
-    const other = marks.find((m) => m.counts && m.slot === slot && m.tag === emergencyTag && !own.has(m.txid));
-    if (other) { sayLate({ dutyDay: 'late day not posted', item, day, why: `another node's grid of what is left of the day is posted (${String(other.txid).slice(0, 16)})` }); return; }
+    const other = marks.find((m) => m.counts && m.slot === slot && m.tag === lateTag && !own.has(m.txid));
+    if (other) { sayLate({ dutyDay: 'late day not posted', item, day, why: `another node's late day of it is posted (${String(other.txid).slice(0, 16)}): one a game a day` }); return; }
+    if (typeof o.dayPlayable === 'function') {
+      let p = null; try { p = await o.dayPlayable(lateDay.dayStartMs); } catch (e) { p = { why: e.message }; }
+      if (!p || p.playable !== false) { sayLate({ dutyDay: 'late day not posted', item, day, why: p && p.playable ? `the day has a playable day round (${p.why || 'held'})` : `whether the day has a playable round is not known yet${p && p.why ? `: ${p.why}` : ''}` }); return; }
+    }
     if (!ready.ok) { sayLate({ dutyDay: 'late day waits', item, day, why: ready.why }); return; }
     const headers = view.blocks.map((b) => b.header);
     const mtpMs = (medianTimePast(headers, view.firstHeight, idx.tip) || 0) * 1000;
@@ -893,7 +901,7 @@ export function createDayDuty(o) {
         catch (e) { fail(e.message); }
       }
       // THE DAY'S MARKERS AND WHO THEY ARE FROM (kanban #1168): only those that count are postings; the rest are said as ignored
-      const mine = (m) => m.tag === tag || m.tag === emergencyTag;
+      const mine = (m) => m.tag === tag || m.tag === emergencyTag || m.tag === lateTag;
       const marks = await standingOf([...idx.markers, ...mempool].filter(mine), seen.orders);
       seen.markers = marks.filter((m) => m.counts)
         .map((m) => ({ slot: m.slot, emergency: m.tag === emergencyTag, role: backup ? 'backup' : 'primary', txid: m.txid, height: m.height, series: m.series || [], standing: m.standing, creator: m.creator }));
@@ -953,5 +961,5 @@ export function createDayDuty(o) {
   };
   // for the tests: the public sends still running
   const settled = () => Promise.all([...sending]);
-  return { look, state: () => seen, item, tag, emergencyTag, game, role, settled };
+  return { look, state: () => seen, item, tag, emergencyTag, lateTag, game, role, settled };
 }

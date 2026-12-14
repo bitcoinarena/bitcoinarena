@@ -4643,7 +4643,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const boards = dayRanking(runs.filter((x) => x.outcome && x.outcome !== 'STOPPED' || final), { holdAbove });
     return { ok: true, round: ridHex, node: toHex(round.pubkey), final, provisional: !final,
       day: { start: new Date(Number(day.startMs)).toISOString(), end: new Date(Number(day.endMs)).toISOString(), entryOpen: new Date(Number(day.entryOpenMs)).toISOString(),
-        entryClose: new Date(Number(day.entryCloseMs)).toISOString(), attempts: day.attempts, runTicks: day.runTicks },
+        entryClose: new Date(Number(day.entryCloseMs)).toISOString(), attempts: day.attempts, runTicks: day.runTicks,
+        // a testnet4 late day (kanban #4911, spec comment 14849 point 5): its own board, labelled
+        ...(day.late ? { late: true, label: `late round, from ${new Date(Number(day.startMs)).toISOString().slice(11, 13)}:00Z` } : {}) },
       level: level ? { levelHash: level.levelHash, candlesHash: level.candlesHash, seed: level.seed, dayStartS: level.dayStartS, candles: level.cents } : null, holdAbove, runs, boards };
   };
   let dayLevelTimer = null;

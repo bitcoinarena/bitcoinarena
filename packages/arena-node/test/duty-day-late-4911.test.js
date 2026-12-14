@@ -27,7 +27,7 @@ const GAME = `t-orange-pill-run-${DEV.slice(0, 16)}`, ITEM = `${GAME}-day`, RUN 
 const CLOCK = guard.dayClockOf(NETWORK_ID_TESTNET4, 86400000).clock;
 const header = (timeS, n) => { const h = new Uint8Array(80); h[0] = n & 0xff; h[1] = (n >> 8) & 0xff; new DataView(h.buffer).setUint32(68, timeS, true); return h; };
 
-function world({ nowMs, lateDay = null }) {
+function world({ nowMs, lateDay = null, playable = { playable: false } }) {
   const dir = mkdtempSync(join(tmpdir(), 'duty-4911-'));
   const firstHeight = 1000, blocks = [];
   for (let t = T0 - 40 * H, i = 0; t <= nowMs; t += 10 * MIN, i++) blocks.push({ header: header(Math.floor(t / 1000), i), transactions: [], t });
@@ -37,7 +37,7 @@ function world({ nowMs, lateDay = null }) {
   const template = { ...guard.templateShapeOf({ kind: DUTY_KIND.DAY, runTicks: RUN }), stakesSat: [0n], skipped: [] };
   const opts = {
     game: GAME, name: 'orange-pill-run', template: true, item: ITEM, networkId: NETWORK_ID_TESTNET4, local: new Set([toHex(ORDER[0])]), dir, clock: CLOCK, emergencyOn: false,
-    ...(lateDay ? { lateDay } : {}),
+    ...(lateDay ? { lateDay, dayPlayable: async () => playable } : {}),
     chain: { view: async () => ({ blocks, firstHeight }), censusEntriesAt: async () => ENTRIES, seatUrls: async () => ['http://s1'] },
     chainCall: async (m, p) => {
       if (m === 'getrawmempool') return [];
@@ -62,8 +62,8 @@ function world({ nowMs, lateDay = null }) {
   };
   return { opts, did, dir, mtpMs };
 }
-const EMERGENCY_TAG = toHex(itemTag(`${ITEM}-emergency`));
-const lates = (did) => did.published.filter((p) => p.marker.tag === EMERGENCY_TAG);
+const LATE_TAG = toHex(itemTag(`${ITEM}-late`));
+const lates = (did) => did.published.filter((p) => p.marker.tag === LATE_TAG);
 
 test('#4911 lateDayPlan: committee 45 min past the tip\'s median, the start the next whole hour leaving the seed wait and an hour from now, the end midnight', () => {
   const nowMs = T0 + 10 * H + 52 * MIN, mtpMs = nowMs - 60 * MIN;
@@ -94,7 +94,7 @@ test('#4911 ARENA_DUTY_LATE_DAY: <game>:<YYYY-MM-DD>[:<HH>] on testnet4 only; na
   assert.equal(guard.lateDayNames(s, 'nextblock', { name: 'nextblock' }), false);
 });
 
-test('#4911 the day duty posts the named late day once: one free round from the next whole hour to midnight, the day\'s entry close, the emergency marker', async () => {
+test('#4911 the day duty posts the named late day once: one free round from the next whole hour to midnight, the day\'s entry close, marked LATE', async () => {
   const nowMs = T0 + 10 * H + 52 * MIN;
   const w = world({ nowMs, lateDay: guard.lateDaySetting('orange-pill-run:2026-12-14', NETWORK_ID_TESTNET4) });
   const d = createDayDuty(w.opts);
@@ -103,7 +103,7 @@ test('#4911 the day duty posts the named late day once: one free round from the 
   assert.equal(l.length, 1, `one late day: ${JSON.stringify(w.did.published.map((p) => p.marker))} ${JSON.stringify(d.state().error)}`);
   const plan = guard.lateDayPlan({ nowMs, mtpMs: w.mtpMs, dayStartMs: T0 });
   const p = l[0], startMs = p.firstCloseMs - p.entryAfterStartMs;
-  assert.deepEqual(p.marker, { kind: 'D', slot: DAY - 1, tag: EMERGENCY_TAG }, 'the day\'s (slot of the day before) emergency marker, not its primary\'s');
+  assert.deepEqual(p.marker, { kind: 'D', slot: DAY - 1, tag: LATE_TAG }, 'marked LATE: the day\'s (slot of the day before) <item>-late marker, not its primary\'s nor an emergency grid\'s');
   assert.equal(startMs, plan.firstStartMs);
   assert.equal(startMs % H, 0, 'on a whole hour');
   assert.ok(startMs >= nowMs + H);
@@ -129,4 +129,14 @@ test('#4911 no late day without the setting, nor on another day than the one nam
   const w2 = world({ nowMs: T0 + 10 * H + 52 * MIN, lateDay: guard.lateDaySetting('orange-pill-run:2026-12-13', NETWORK_ID_TESTNET4) });
   await createDayDuty(w2.opts).look();
   assert.equal(lates(w2.did).length, 0, 'yesterday named');
+});
+
+test('#4911 (spec 14849 point 2) no late day while the day has a playable day round, nor while that is not known', async () => {
+  const lateDay = guard.lateDaySetting('orange-pill-run:2026-12-14', NETWORK_ID_TESTNET4);
+  const w = world({ nowMs: T0 + 10 * H + 52 * MIN, lateDay, playable: { playable: true, why: 'series 0123: protocol 40, version 2 speaks up to 40' } });
+  await createDayDuty(w.opts).look();
+  assert.equal(lates(w.did).length, 0, 'a playable round');
+  const w2 = world({ nowMs: T0 + 10 * H + 52 * MIN, lateDay, playable: { why: 'no seat answered GET /games' } });
+  await createDayDuty(w2.opts).look();
+  assert.equal(lates(w2.did).length, 0, 'not known');
 });
