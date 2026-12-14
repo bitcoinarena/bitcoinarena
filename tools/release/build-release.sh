@@ -8,7 +8,8 @@
 #
 #     tools/release/build-release.sh <version> <linux|darwin|windows> <x64|arm64> <out dir> [commit]
 #
-# Writes <out>/bitcoin-arena-node-<version>-<os>-<arch>.tar.gz (.zip on Windows) and appends its line to <out>/SHA256SUMS.
+# Writes <out>/bitcoin-arena-node-<version>-<os>-<arch>.tar.gz (.zip on Windows) and adds its line to <out>/SHA256SUMS (sorted by name).
+# <out> must hold the page first (tools/release/page-bundle.mjs; kanban #5039).
 # THE NAME (kanban #635, 2026-10-25: "Es muss bitcoin-arena-node heissen"): ARENA_RELEASE_PREFIX=arena-node builds the
 # files under the name releases before 2026.1.8 had, for the update channel a node before 2026.1.8 reads (auto-update.js).
 set -euo pipefail
@@ -32,6 +33,12 @@ KEY="$OS-$ARCH"
 [[ -n "${NODE_SHA[$KEY]:-}" ]] || { echo "no runtime for $KEY (linux-x64, linux-arm64, darwin-x64, darwin-arm64, windows-x64)" >&2; exit 2; }
 # releases are 2026.xx.yy, a fix 2026.xx.yy.zz (2026-10-19); the older x.y.z(-rc.N) still builds
 [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9.]+)?$ ]] || { echo "version is like 2026.1.0 (a fix: 2026.1.0.1)" >&2; exit 2; }
+
+# THE PAGE IS REQUIRED (kanban #5039 a, review 1214): an archive without app/ was built, signed and published after a warning only.
+# tools/release/page-bundle.mjs <out> --version <version> --ref <commit> first; ARENA_RELEASE_NO_PAGE=1 builds one without a page (tests only).
+if [ "${ARENA_RELEASE_NO_PAGE:-}" != 1 ] && ! { [ -f "$OUT/PAGE-SHA256SUMS" ] && [ -d "$OUT/app" ]; }; then
+  echo "no $OUT/PAGE-SHA256SUMS and $OUT/app: run tools/release/page-bundle.mjs $OUT --version $VER --ref <commit> first (ARENA_RELEASE_NO_PAGE=1: an archive without a page, tests only)" >&2; exit 1
+fi
 
 ROOT="$(git rev-parse --show-toplevel)"
 NAME="${ARENA_RELEASE_PREFIX:-bitcoin-arena-node}-$VER-$OS-$ARCH"
@@ -72,7 +79,7 @@ git -C "$ROOT" archive "$REF" LICENSE apps.lock.json apps.files.json packages/ar
 # and the node says so at GET /app/.
 if [ -f "$OUT/PAGE-SHA256SUMS" ] && [ -d "$OUT/app" ]; then
   cp -R "$OUT/app" "$STAGE/app"; cp "$OUT/PAGE-SHA256SUMS" "$STAGE/app/"; [ -f "$OUT/PAGE-POINTER" ] && cp "$OUT/PAGE-POINTER" "$STAGE/app/"
-else echo "no $OUT/PAGE-SHA256SUMS and $OUT/app: this archive carries no frontend bundle (tools/release/page-bundle.mjs)" >&2; fi
+else echo "ARENA_RELEASE_NO_PAGE=1: this archive carries no frontend bundle (tools/release/page-bundle.mjs)" >&2; fi
 # THE TWO PIN FILES READ AS A NODE READS THEM (kanban #806: v2026.1.9.18 shipped Next Block at 2d75dadb in apps.lock.json and at 5c19be53 in
 # apps.files.json, and every fresh install stopped at "the release's app pins do not read"): no release is built from pins that disagree
 PIN_MOD="$STAGE/packages/arena-node/src/app-fetch.js" PIN_AT="$STAGE" node --input-type=module \
@@ -192,8 +199,12 @@ for BIN in gatewayd fedimintd fedimint-cli fedimint-dbtool arena-stake-lock; do
   [ -n "$PIN" ] || continue
   F="$BIN-$KEY$EXE"
   if [ ! -f "$CACHE/$F" ] || ! echo "$PIN  $CACHE/$F" | sha256sum -c --status; then
-    if [ -n "${ARENA_CUSTODY_DIR:-}" ]; then cp "$ARENA_CUSTODY_DIR/$F" "$CACHE/$F.part"
-    else gh release download "$CUSTODY_TAG" --repo bitcoinarena/bitcoinarena -p "$F" -O "$CACHE/$F.part" --clobber; fi
+    # kanban #5040 (review 1214): a binary is uploaded under a name that carries its digest, <bin>-<os>-<arch>-<first 16 hex of its SHA-256>,
+    # never over an asset a commit pins (gh --clobber broke every commit pinning the earlier digest); the plain name is read for the pins before
+    FA="$BIN-$KEY-${PIN:0:16}$EXE"
+    if [ -n "${ARENA_CUSTODY_DIR:-}" ]; then if [ -f "$ARENA_CUSTODY_DIR/$FA" ]; then cp "$ARENA_CUSTODY_DIR/$FA" "$CACHE/$F.part"; else cp "$ARENA_CUSTODY_DIR/$F" "$CACHE/$F.part"; fi
+    else gh release download "$CUSTODY_TAG" --repo bitcoinarena/bitcoinarena -p "$FA" -O "$CACHE/$F.part" --clobber 2>/dev/null \
+      || gh release download "$CUSTODY_TAG" --repo bitcoinarena/bitcoinarena -p "$F" -O "$CACHE/$F.part" --clobber; fi
     echo "$PIN  $CACHE/$F.part" | sha256sum -c --status || { echo "$F: checksum mismatch" >&2; rm -f "$CACHE/$F.part"; exit 1; }
     mv "$CACHE/$F.part" "$CACHE/$F"
   fi
@@ -243,5 +254,7 @@ else
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$MTIME" -C "$OUT" -cf - "$NAME" | gzip -n -9 > "$OUT/$NAME.tar.gz"
   ASSET="$NAME.tar.gz"
 fi
-( cd "$OUT" && sha256sum "$ASSET" >> SHA256SUMS )
+# kanban #5039 c: SHA256SUMS sorted by file name (C locale), whatever order the assets were built in - its hash (the release id a served-file
+# slash proof names) is the same on every machine
+( cd "$OUT" && sha256sum "$ASSET" >> SHA256SUMS && LC_ALL=C sort -k2,2 -o SHA256SUMS SHA256SUMS )
 echo "$OUT/$ASSET $(du -h "$OUT/$ASSET" | cut -f1)"

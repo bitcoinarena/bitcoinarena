@@ -7,6 +7,7 @@
 # Offline and for every platform (the binaries are not run): each must hold the names the patch adds.
 # usage: custody-check.sh <fedimintd> <fedimint-cli>   (exit 1 names what is missing)
 set -u
+[ $# -eq 2 ] || { echo "usage: custody-check.sh <fedimintd> <fedimint-cli>" >&2; exit 2; }   # kanban #5046
 bad=0
 need() { LC_ALL=C grep -a -q -- "$2" "$1" || { echo "$1: lacks '$2' - not built with fedimint-spent-nonces.patch (kanban #3910)" >&2; bad=1; }; }
 need "$1" blwp_spent_nonces

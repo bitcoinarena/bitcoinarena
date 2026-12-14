@@ -129,6 +129,12 @@ command builds it from the release's source tag, before the archives:
     node tools/release/page-bundle.mjs <out> --version <version> --ref v<version> \
          --publisher <publisher id> --seq <n> [--place https://<main place>/ --place https://<another place>/]
 
+`build-release.sh` refuses an out dir without it (kanban #5039; `ARENA_RELEASE_NO_PAGE=1` builds an archive without a page, for tests
+only), and writes `SHA256SUMS` sorted by file name, so its bytes do not depend on who built in which order. `latest.mjs` takes the
+network and the repository from `ARENA_RELEASE_NETWORK` / `ARENA_RELEASE_REPO`, `unlisted.mjs` the site from `ARENA_RELEASE_SITE`
+(kanban #5048; testnet4, bitcoinarena/bitcoinarena and https://testnet.bitcoinarena.io by default). `custody-build.sh` needs `FORK_HASH`
+(no default) and records `BUILT-FROM.custody`; its binaries are uploaded under digest names, never with `--clobber` (kanban #5040, #5046).
+
 Without `--place` the pointer names the main place, `https://arena-verify.github.io/` (the GitHub organisation arena-verify, which holds
 this one page and nothing else - kanban #3996 ruling 12080 Q5, name fixed in card comment 12085).
 
