@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a8-1-3 (gap in the #3597 fix, the #3353 pattern again): the X lookups in flight are bounded per caller address (xInFlightPerCaller 1)
 // AND for the whole service (xInFlightMost 5), first come first served, with no room kept for anyone (opr-service.mjs:785). The X client answers
 // one call per 3 s (bounty-verify.js spaced(3000)), so a stranger with five addresses (five IPv6 /64s of one /48, or five IPv4s) who sends the

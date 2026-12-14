@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4690 (audit wf20-c1-page-play-1).
 // wf20-c1-page-play-1 (gap in #4262: the fix covers the batches, not the marks).
 // #4262 ruled that a home seat which closes the player's /play socket and refuses every new upgrade must not gate publishing:

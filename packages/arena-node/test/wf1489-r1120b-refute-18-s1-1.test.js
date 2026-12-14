@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Refute of kanban #3016 (wf1489 r1120b item 18): the fix checks the creation body's signature only in inForceOf. The same file's
 // findBond - the runner's bond reuse (round-2of2.mjs attach: "a node's bond is found by its public key"), which then takes
 // b.bondAdvert / b.bondSignature as the node's bond in the round's proof, lobby link (&advert=) and `adverts` - still returns the

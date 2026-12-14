@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r20-play-1: a stranger who knows a round id and one public entry id opens any number of /play sockets and
 // says 'watch' on each. No watcher is bounded per round or per entry, and every honest batch then recomputes the interest set
 // (ghosts.setFor: every entry of the round, each its latest picture) once per watcher, on the seat's play thread.

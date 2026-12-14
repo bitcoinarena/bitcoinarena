@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q91-longrun-nostr-2: THE RELAY'S SIGNATURE BUDGET RUNS ON THE WALL CLOCK, AND A CLOCK STEPPED BACK EMPTIES IT FOR AS LONG.
 // nostr-relay.js take(): k.left = min(burst, k.left + (Date.now() - k.at) * perS / 1000). When the host's wall clock is stepped back
 // (an NTP correction of a clock that ran ahead during days of uptime, a VM restored, an operator fixing the time) Date.now() - k.at is

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2058, #2078 (#1489 refute, skeptic 3, of #1538): the fix's own test for the 'does not load' refusal in autoUpdate.
 import test from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4603 (audit wf20 d0-outsider-gossip-1)
 // wf20 d0-outsider-gossip-1: a stranger's GET /reach-probe?node=<any key>&url=<address of his choice> (kanban #3932) makes the seat's own
 // process fetch (fetch-routes.js cappedFetch, installed as globalThis.fetch) dial that address. cappedFetch keeps one `lanes` row per

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4729 (audit wf20 d1-longrun-hosting-1)
 // wf20 d1-longrun-hosting-1 (gap in the #4301 fix): a core PROCESS (core-supervisor.js, #3732) that the machine kills (OOM killer SIGKILL)
 // while a core loads in it is not the core's fault - as #4301 ruled for the compile-apart child, and #4215 for a heap death at load. Safe

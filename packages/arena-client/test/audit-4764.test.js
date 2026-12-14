@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf20 c1-page-nostr-2 (bypass of #4105): the #4105 fix lets only a seat "whose award of that d was kept" name a badge. A catalogue
 // ROUND badge (arena-first-win ...) is kept on ONE seat's word (#3849), and keptBy holds the FIRST seat in the board's order that sent
 // it. So the seat that #4105 shut out only has to add one award of the same d to its answer: it is then the awarder, its definition is

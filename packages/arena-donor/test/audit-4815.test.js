@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4815 (audit wf20 f0-seat-donate-1, low).
 // wf20 f0-seat-donate-1: ONE SEAT PICKS THE DONOR'S INVITE. invitesFromSeats keeps, for a federation the donor's config does not name
 // (a successor, a new founding), the invite of the FIRST seat that lists it (out[fid] = out[fid] || r.invite), read from a record that

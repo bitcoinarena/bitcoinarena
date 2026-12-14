@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 / #1541 refute variant 2: a package.json kept by a pre-fix build keeps the relaying seat's title after the upgrade (loadInstalled trusts the disk title), and every later update inherits it.
 import test from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3246: the simulation is deterministic and the same log gives the same score everywhere.
 import test from "node:test";
 import assert from "node:assert/strict";

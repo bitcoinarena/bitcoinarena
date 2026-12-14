@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit faucet r3-1: a link code posted on X is public; a stranger who copies it into his own X post links HIS X account to the reporter's key.
 // X's SearchTimeline (product Latest) lists the newest post first, and the link bot's xLoop redeems the posts of one search in that order
 // (tools/bounty-link-bot.mjs:107-112), so the copy - posted seconds after the reporter's, inside the 3-minute poll - is redeemed first.

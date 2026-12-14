@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4010: federation A's guardians answered blwp_spent_nonces with "Response is too big" - the whole spent set in one answer
 // is over the guardian's response limit. The producer reads blwp_spent_nonces_page { after, limit } -> { nonces, next } page by page
 // (guardian stubbed here as the fork's endpoint answers: key order, `next` the last nonce of a full page), on the socket and the CLI.

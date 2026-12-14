@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a44 refute #1695 (skeptic 3): AN ARRAY-LIKE'S LENGTH IS "ONLY A FIRST GUESS, COUNTED AGAIN BELOW" - BUT BELOW
 // NEVER RUNS WHEN THE COPY THROWS. core-host.js's wrapped constructor takes x.length * size before the allocation (a core's
 // array-like answers 0 there), lets V8 allocate the real length (read once more, now N), and counts the real byte length only

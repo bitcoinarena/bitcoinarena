@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3264: the card's test (audit tonight, play-3264)
 // kanban #1489 r22-play-1: A 'watch' OF A CLOSED ROUND RE-SIMULATES EVERY RUN OF IT ON THE SEAT'S THREAD, AND AGAIN ON EVERY REPEAT.
 // The /play 'watch' handler checks only that the round and entry exist - not that the round is open - and then runs the

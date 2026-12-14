@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3921 (RULED 2026-11-28, spec comment 11941): a protocol version number means one rule set on every build. 27..39 are the 1.9
 // line's and run none of 2.0's own rules; those (22-26 and the Arena lock, and the entry proof) are 40; 22..26 are read as they were.
 import { test } from 'node:test';

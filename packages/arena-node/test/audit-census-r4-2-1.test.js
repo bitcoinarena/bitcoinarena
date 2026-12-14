@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit census r4-2 finding 1: a stranger flushes a new (unbonded) node's announcement out of every seat's pending bucket
 // (kanban #2066, ADDRESS_PENDING_MAX) with 256 announcements under fresh keys, so the owner page's lookup by key
 // (GET /address-announcements?node=<key>) finds nothing and the first bond cannot be set up from the link.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit 2026-11-19, module census, round 1, finding 1.
 // THE SEAT RE-SIGNS A STRANGER'S UNSIGNED BOND BODY AS ITS OWN ADVERTISEMENT.
 //

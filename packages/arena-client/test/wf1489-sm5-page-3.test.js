@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 sm5 page-3: a lost round's record never closes. The round's own wallet was read empty while its stake still waited (index.html lookRound
 // writes arena.tabempty.<round> = 1); from then on lookRound looks through the player wallet's lockStatus alone, and lookOwed - handed no
 // balance read - answers inTabMsat null (#1265: "a wallet not read is not empty"). Once the round settles (payout none, stake forfeited: gone)

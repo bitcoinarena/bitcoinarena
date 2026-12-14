@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+# Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 # THE OWNER'S HOW-TO, CUT AT ITS TRUE EDGES (2026-09-14) for the loading screen.
 #
 # The four tiles that came with it (Assets/Art/Resources/lobby-howto-1..4.png,

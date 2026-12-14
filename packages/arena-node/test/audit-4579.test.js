@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4579 (wf1489 a20 d0-longrun-gossip-1): THE DOOR COUNTER (kanban #2901, server.js doorCount) KEEPS ONE ROW PER (METHOD, PATH, CALLER) FOR 60 s, WITH NO BOUND.
 // Every request any HTTP peer sends is counted before anything else is looked at: doorCounts.set(`${method} ${url.pathname} ${ip}`, n),
 // and the map is emptied only by the once-a-minute [doors] log line (which first sorts the whole map on the seat's thread). The

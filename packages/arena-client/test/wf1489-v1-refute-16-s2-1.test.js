@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1-refute-16-s2 (#1508, #1687): THE BOUND MUST NOT CUT HONEST SEATS THAT ARE STILL SENDING.
 // The #1508 fix races each node's fetch AND its whole body read against one 8 s timer (NODE_WAIT_MS), and the page
 // (ARENA_SECURE_RUN) never passes waitMs. secureTranscript downloads the whole transcript from every committee seat at once,

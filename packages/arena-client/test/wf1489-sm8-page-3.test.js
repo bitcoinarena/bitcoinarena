@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 sm8-page-3: TWO TABS RECEIVING ONE KEPT MERGE STRING: THE ONE THAT LOST THE RACE WRITES THE RECORD "REFUSED" OVER A RECEIVE THAT SUCCEEDED.
 // SM-C1 (e-cash in flight, merge): a kept string (arena.ecash.pending.*) with no `to` - a deposit swept from another phrase's wallet, or
 // one whose `to` is older than 2 minutes - is received by ANY tab's merge in that federation (index.html receiveKeptPass), into that tab's

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A SEAT THAT NEVER ANSWERS (measured 2026-10-27: a market bot's collect waited 13 min on one seat that took the connection
 // and never answered): every read collect makes of a seat carries a timeout, so a hung seat is a seat that said nothing
 import { test } from 'node:test';

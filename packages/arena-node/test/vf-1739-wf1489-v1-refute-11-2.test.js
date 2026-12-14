@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of fix:census:2 (c56a218af): the deposit is not bound to its proposer, and "the first kept stays".
 // The honest proposer can post only after the deposit confirms (blockHash), so the deposit is public on the chain first.
 // Any bonded node watching the donation set names that deposit in its own proposal first: the honest proposal is refused 409

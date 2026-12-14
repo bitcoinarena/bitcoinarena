@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 v1-refute-18 skeptic 2, finding 2 (retry path, one seat): #1507's rule is "a peer over a limit is skipped for this pass and the
 // next peer is asked", so one committee seat cannot keep the honest seats from signing a head-to-head round. But a seat short of an
 // entry takes it in membersKnown -> takeAcceptedEntry (server.js), and there a peer that hands over the true entry bytes and then

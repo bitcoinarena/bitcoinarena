@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr round 7-2 finding 2 (gap in #3354): the kept public answers of GET /board, /round and /rounds are keyed by the whole query text
 // (opr-service.mjs:1117 k = `${path}?${url.searchParams}`), and the site Worker passes any query on (worker.js: `${path}${url.search}`). A
 // stranger who adds a junk parameter that changes with every request (/board?z=1, ?z=2, ... or /rounds?z=N, which rebuilds the boards of the

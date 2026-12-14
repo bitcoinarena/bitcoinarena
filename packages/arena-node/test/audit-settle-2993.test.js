@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2993: the card's test (audit settle r2-1)
 // Audit settle-r2 finding 1: a game round that takes any federation is planned without the fees in force at its census height
 // (settlement.js planOf: the one-federation path spreads `...this.roundFees(contract)` into lockSettlement, the any-federation

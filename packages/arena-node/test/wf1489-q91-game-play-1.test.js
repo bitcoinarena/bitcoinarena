@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q91-game-play-1 (malicious game author, bypass of kanban #3316): the #3316 fix promises that "a float typed array's memory
 // is never seen by any other view" - a Float*Array is never made on a buffer, its `buffer` getter is refused, DataView writes the
 // canonical NaN. But %TypedArray%.prototype.subarray builds its result through the species path (TypedArraySpeciesCreate with

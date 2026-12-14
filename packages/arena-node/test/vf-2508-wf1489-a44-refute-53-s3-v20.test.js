@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a44 refute #1695 (skeptic 2): THE SPECIES DEFAULT HANDS OUT THE RAW CONSTRUCTOR.
 // core-host.js wraps each typed-array constructor and locks it as K.prototype.constructor, and says that so `slice`, `map`,
 // `filter` (the species path) are counted. But SpeciesConstructor(O, default) returns the DEFAULT - the realm's intrinsic,

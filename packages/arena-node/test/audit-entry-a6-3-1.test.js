@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit 2026-11-22b entry r3-1: THE #3320 FIX BRINGS BACK THE #2477 SPLIT IN HEAD-TO-HEAD (AND MARKET) ROUNDS.
 // #3320 made a stake seen here "built on" in every round with no receipts (head-to-head, attested): round.stakePlayedOn answers true as
 // soon as stake_seen holds the entry, so yieldEntryLocks never lets it go and a LOWER entry of the same player key is refused. That is the

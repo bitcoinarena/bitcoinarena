@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 audit r1-find-attest, finding 1: THE ATTESTOR DAEMON TAKES A ROUND'S TIMES FROM THE FIRST SEAT THAT ANSWERS.
 // roundsOfGame() returns the /rounds listing of the first seat in --seats that answers 200, and the daemon signs the window
 // [entryCloseMs - period, entryCloseMs] that this ONE seat states - once (words memo), never re-checked. One seat out of 7:

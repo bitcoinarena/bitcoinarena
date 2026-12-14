@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf20 d2-collusion-settle-1: the false-table filer (LockSettlement.fileTableProofs) rebuilds every (table, txid) pair a peer serves at
 // GET /settlement-acks - a stock-client run on the seat's shared write directory (port.settle / port.arenaSettle) - BEFORE it reads a single
 // ack of that pair (P2: used before verified; P5: no limit on the pairs). One seat of the round (two colluding seats double it) serves

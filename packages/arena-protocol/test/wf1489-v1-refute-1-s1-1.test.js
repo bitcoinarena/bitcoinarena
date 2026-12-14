@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 #1668 #1734 refute (fix:census:1, 74ec37bcd): the replayed-vote fix went into ballot.js tally() only. fundingTally
 // (funding.js, §27A.9.3 stage 2 - the bond-weighted vote that releases funding money, used by arena-node funding-book.js)
 // reads the SAME "ARN" 'V' payloads under the SAME signature H(proposal_id || choice) and the same last-vote rule, without the

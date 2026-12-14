@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 5 (hosting): THE STICKY OVERFLOW IS SET ONLY IN A catch CLAUSE (bypass of #2220 / #2476).
 // core-depth.js counts the depth of the core's own functions and makes V8's "Maximum call stack size exceeded" sticky - but
 // only where the core takes the RangeError in a `catch (e)` clause (instrumentCore puts __arena$c(e) there). A builtin that

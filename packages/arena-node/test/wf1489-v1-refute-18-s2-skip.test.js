@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1870, #1901 (fix of #1489 v1-refute-18-s2-2): the SKIP itself, whatever order the peers are asked in. The bad seat stands 20 times ahead of
 // the honest seats, so the take meets it first however the order is turned; the short seat must still take the entry from an honest seat.
 // The original finding 2 (retry path, one seat): #1507's rule is "a peer over a limit is skipped for this pass and the

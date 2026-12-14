@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r50 faucet-1 (find-only): #3729 lists every verified tap key so a stranger's extra tap "must not cost a known player the fast path"
 // (rps-opponent.mjs). A row keeps at most OPPONENT_TAP_KEYS keys, first come - a stranger who reads the public round id and taps it with
 // OPPONENT_TAP_KEYS fresh keys before the real player fills the row, and the real (KNOWN) player's own signed tap is never listed.

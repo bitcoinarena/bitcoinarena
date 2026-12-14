@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4568 regression (from the a20 audit test wf20-d0-update-client-1): the login page reads a node's release files only up to a bound.
 // wf1489 a20 d0-update-client 1 (update/release angle, find-only): the login page (verify-page.js checkPick) downloads a picked node's
 // release files - the signed sums, the page-hashes list and every listed app file - with get(), which reads each answer WHOLE (no byte

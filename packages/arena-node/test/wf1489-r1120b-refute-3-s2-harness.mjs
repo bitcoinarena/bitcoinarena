@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // shared harness for the #3062 refute (skeptic 2) tests: a seat wired as server.js wires /guardian-api (p2pWss 4 MiB, the #2075 budget, carryApi)
 // with one or more census nodes, each its own endpoint
 import { createServer as tcpServer } from 'node:net';

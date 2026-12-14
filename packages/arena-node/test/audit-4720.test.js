@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4720 (wf20 d1-update-donate-1) (update path x donations): AFTER AN APP UPDATE THAT CHANGES ITS DONATION SPLIT, POST /donation-gift still checks
 // a game gift against the OLD version's set. gameSetOf() in server.js takes the FIRST hosted entry with the developer key and game name
 // ([...hosted.values()].find(...)), and an update keeps the replaced version in `hosted` (only superseded.set(old, new)), inserted first.

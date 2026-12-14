@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a7-1-1: #3367/#3382 bypass. A finished round keeps a moved-away key placed (heldFor), but that key's "follows @bitcoinarena_io"
 // (#3534) is read from whatever x_links row holds the account's user id NOW. A stranger moves the winner's account to a throwaway key after
 // the round, then links the throwaway key to another X account: no row holds the user id any more, follows reads null, and the winner drops

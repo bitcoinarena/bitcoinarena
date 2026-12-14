@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit 2026-11-24 gossip r1-1 (kanban #3566): ONE SEAT'S UNSIGNED `staked: true` ON GET /lock-namer BRINGS #3320 BACK (gap in the #3369 fix).
 // #3320: a stranger's LOWER entry under a head-to-head player's public key (no player signature on an entry or a handout) with its own lock
 // made every seat let the honest player's stake go (round.yieldEntryLocks). The fix made a stake seen in a round with no receipts "built on"

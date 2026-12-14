@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3366: the card's test (audit faucet a6-2-2)
 // audit faucet r2 (a6-2-2): THE HOUR'S LINK CODES ARE ONE POOL THIRTY /64s EMPTY. POST /feedback/link (faucet.mjs) counts a caller by its ipKey
 // (an IPv6 /64) - S2_LINK_PER_CALLER_HOUR = 20 - and all callers together S2_LINK_PER_HOUR = 600, with no bound per network. A key costs nothing,

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r22: one peer listing each made-up id several times in its GET /series is still ONE peer (kanban #2424): its ids must not
 // sort ahead of an id two honest peers list, nor escape its solo share, so the real series is still pulled in the same pass.
 import test from 'node:test';

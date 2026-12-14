@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute #1625 skeptic 2 (role: the app/launcher side, not the seat). #1625 framed the node's tree hash
 // (arena-node/src/core-hash.js, re-exported as arena-sdk/core-hash) but Next Block's tools/hash-core.js - which the seats'
 // apps tree runs for truck-cores.js's frozen-core guard, the manifest/known-games hash and archive-replay-cores - still hashes

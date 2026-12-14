@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q90-page-settle #1 (P8, P1 - the gap the #2719 fix left open for MARKETS ON A GAME): one seat's bare VOID on GET /outcome
 // for a market whose outcome is a game's source round (gameSource) is drawn by marketLines as the decided result - state 'void',
 // final, "every stake comes back" - with no evidence and no clock check: the #2719 deadline guard runs only for `!p.market.gameSource`

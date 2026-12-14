@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 / #1541 refute variant 1: GET /network-games (public; the owner page's store) lists a genuine signed game under the title the relaying seat chose.
 import test from 'node:test';
 import assert from 'node:assert/strict';

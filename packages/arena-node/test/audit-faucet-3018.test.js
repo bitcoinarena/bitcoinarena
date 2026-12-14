@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3018: the card's test (audit faucet r1-1 of 2026-11-19)
 // Audit faucet r1-1 (2026-11-19, gap in #3003's fix): the link bot's X search reads ONE page of the newest 40 posts naming the account and "BA-"
 // (xSearch count 40, no cursor), every 3 minutes. #3003 sorts that page oldest first - but a stranger who sees a reporter's public BA- code posts

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a7-1-2: the leader's best run is a public replay during the round (#3336). A stranger opens it, submits the same presses on a fresh
 // key, and the service marks the ORIGINAL run sameLog with review 'pending' (#3249 identical-logs signal): the honest leader is held 'under
 // review' and the waiting bounty row goes to the next placed player - the copier never had to play.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 / #1531 skeptic 3: seatBaseOf (kanban #1876) folds trailing slashes, but a node-list spelling with a fragment
 // ("http://evil#1", "http://evil#2", ...) is not taken as a URL base: it falls back to its own raw string, so each spelling is its own
 // "origin". fetch drops the fragment - all 64 hit the one seat http://evil/ - yet each takes its own LOCKS_PER_SEAT budget, and the

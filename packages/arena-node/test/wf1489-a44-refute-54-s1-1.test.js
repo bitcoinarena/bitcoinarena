@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1691 (audit44, 1.9 90d57151a): THE ANSWER'S SIZE IS BOUNDED, BUT NOT THE FAILURE'S.
 // #1691 bounds `json` (ANSWER_MAX, 4 MB) in core-host.js and core-sandbox.js. A core that THROWS instead of answering has its
 // error message posted as `why` - said(e) is the core's own e.message, any length - copied into the node's thread

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of fix:census:2 (c56a218af): "the first kept stays" is SEAT-LOCAL. Two proposals naming one deposit,
 // each posted to a different seat, never meet: the peer pull refuses the other with 409 at each seat. Two seats then hold and
 // tally different proposals for the same ballot - their live configs can split (before the fix both seats kept both).

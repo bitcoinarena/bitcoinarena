@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 20 (hosting): THE PLUGIN TRIAL'S KEYS ARE FIXED AND RECOGNISABLE (bypass of #2674 / #1538).
 // plugin-trial.js runs decide only with keys 'a0a0...a0', 'a1a1...a1' (one byte repeated 32 times) and at most 4 players.
 // An adapter that tells those keys from a real entry id (random 64 hex), or that spins only for a 5th player of a game that

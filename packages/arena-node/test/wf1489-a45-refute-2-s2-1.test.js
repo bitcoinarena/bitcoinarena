@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a45 refute-2-s2 failure 1 (#1809, #2236): the reserve payout of a passed funding proposal (reserve-payout.js lnurlClient, wired in
 // server.js as lnurlClient({ network }) with the default plain fetch) asks the proposal's LNURL with no #1809 guard at all. Since 2026-10-17 anyone
 // may author a proposal (funding.js), and lnurlStands takes any lnurl1 and any name@host - so x@127.0.0.1.nip.io, x@host-a.tail0000aa.ts.net or an

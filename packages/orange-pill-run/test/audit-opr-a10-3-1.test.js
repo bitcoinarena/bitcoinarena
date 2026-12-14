@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr round 10-3 finding 1 (bypass of the #3277/#3280/#3375 fixes): a player with no chosen name is shown on the public board (GET /board,
 // round.best.name, GET /replay/<id>) as 'player <first 8 hex of the key>' (opr-service.mjs nameOf). #3280 reserved that form for the players
 // without a name, so no key can CHOOSE it - but the label is only 32 bits of the key. A stranger grinds a Nostr key whose x-only public key starts
