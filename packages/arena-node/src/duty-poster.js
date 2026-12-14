@@ -165,6 +165,13 @@ export function gridClientRefusal(templates, check) {
  * its first round, `most` the game version's (game-protocol-most.js; null: none), `required` its manifest's floor.
  * -> { version, held }: held when the version in force was above the game's most and the grid stays at max(written, most)
  */
+/** THE GAME'S MOST FOR THE CAP (kanban #5111, live 19:31Z: OPR v3's manifest names none, its client reads to 40): the lower of the manifest's /
+ * apps.lock's (protocolMostOf) and the pinned client's (client-reads.js); either alone when the other is null. */
+export function mostOfGame(manifestMost, clientMost) {
+  const xs = [manifestMost, clientMost].filter((x) => Number.isInteger(x));
+  return xs.length ? Math.min(...xs) : null;
+}
+
 export function raiseToInForce({ written, inForce, most = null, required = 0 }) {
   const v = Number(written);
   if (!Number.isInteger(inForce) || inForce <= v) return { version: v, held: false };
@@ -465,6 +472,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     try { return seat.clientReads(contract); } catch { return null; }
   };
   const clientDryRun = (tpls) => gridClientRefusal(tpls, clientCheckOf);
+  // the most the game's pinned client reads (kanban #5111), asked with a hosted version so the seat reads the client's range; null: unknown
+  const clientMostOf = (fields) => { const r = clientCheckOf({ ...fields, protocolVersion: HOSTING_VERSION }); return r && Number.isInteger(r.most) ? r.most : null; };
   /**
    * THE POSTINGS ALREADY MADE, READ AGAIN (kanban #5111): every series this seat holds that starts in [fromMs, toMs), its first round put to the
    * client check - so a day posted at committee time that its client cannot read is seen ~24 h before it starts, not at 00:00.
@@ -611,7 +620,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (inForce && inForce.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
     }
     const picked = await gridProtocolOf({ templateVersion: t.contract.protocolVersion, required: base.requiredProtocol, floor: floor.version, inForce: Number.isInteger(inForce) ? inForce : null,
-      most: Number.isInteger(base.protocolMost) ? base.protocolMost : null,   // kanban #4502
+      most: mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields })),   // kanban #4502, #5111: and the pinned client's
       drawableAt: async (v) => {
         const c = { ...t.contract, ...kind.fields, protocolVersion: v, censusHeight: kind.fields.censusHeight };
         return guard.hostsOf((await censusFor(c)).entries, c, kind.fields.gameId);
@@ -654,8 +663,9 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       try { w = await seat.versionInForceAt(seriesRound(built.templates[0], 0), Number(kind.fields.censusHeight)); } catch { w = null; }
       if (w && w.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
       // NEVER PAST THE GAME'S CLIENT (kanban #4912, #4502 ruling 13892): raised to the version in force only up to the most the game version speaks
-      const r = raiseToInForce({ written: protocolVersion, inForce: w, most: base.protocolMost, required: base.requiredProtocol });
-      if (r.held) say({ dutyDay: 'NOT RAISED PAST THE GAME', game, written: protocolVersion, inForce: w, most: base.protocolMost, censusHeight: Number(kind.fields.censusHeight) });
+      const most = mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields }));   // kanban #5111: and the pinned client's
+      const r = raiseToInForce({ written: protocolVersion, inForce: w, most, required: base.requiredProtocol });
+      if (r.held) say({ dutyDay: 'NOT RAISED PAST THE GAME', game, written: protocolVersion, inForce: w, most, censusHeight: Number(kind.fields.censusHeight) });
       if (r.version > protocolVersion) {
         say({ dutyDay: 'RAISED TO THE VERSION IN FORCE', game, from: protocolVersion, to: r.version, censusHeight: Number(kind.fields.censusHeight) });
         protocolVersion = r.version;
@@ -792,7 +802,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       const start = BigInt(t.startTimeMs);
       if (start < from || start >= to) continue;
       const g = cat.get(toHex(t.gameId));
-      const most = g && g.manifest ? protocolMostOf(g.manifest) : null;
+      const most = mostOfGame(g && g.manifest ? protocolMostOf(g.manifest) : null, clientMostOf(t));   // kanban #5111: and the pinned client's
       let sid = null; try { sid = toHex(seriesId(t)); } catch { /* none */ }
       if (!Number.isInteger(most) || Number(t.protocolVersion) <= most) { playable = playable || { playable: true, why: `series ${String(sid).slice(0, 16)}: protocol ${t.protocolVersion}, ${g ? `version ${g.version} speaks up to ${most ?? '?'}` : 'its version not in the catalog'}` }; continue; }
       if (sid) unplayable.push(sid);
