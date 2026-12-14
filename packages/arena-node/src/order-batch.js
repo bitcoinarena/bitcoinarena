@@ -825,14 +825,28 @@ export class OrderBook {
    * THE GUARD OF -> SIGNED (kanban #1150), read inside the move's transaction: no batch held here above k (a seat signs upward only),
    * none below k undecided, and no order, cancel or sell of the set in another batch here (one signed sell executed twice).
    */
-  #signGuard(rid, k, c, record, justified = new Set()) {
+  #signGuard(rid, k, c, record, justified = new Set(), { late = false } = {}) {
     // A BATCH THAT LEAVES OUT AN ORDER THIS SEAT REPORTED BEFORE THE CUTOFF (kanban #1330): refused - a leader that then cannot reach the threshold
     // voids, and the next leader takes the union. NARROWED BY RULING #4361 (b): not an order fewer than the threshold of the carried
     // proposals name as tradable - the threshold cannot trade it in this batch; it stays in the book for the next
     const left = this.#omitted(rid, k, record).filter((id) => !justified.has(id));
     if (left.length) return refuse(`batch ${k} leaves out order ${left[0].slice(0, 16)} this seat reported before the cutoff: it signs no batch without it`);
-    const above = this.db.prepare('SELECT k, certificate FROM market_batches WHERE round_id = ? AND k > ? ORDER BY k DESC LIMIT 1').get(rid, k);
+    // A LATE SIGNATURE IS REFUSED ONLY BY A CERTIFIED BATCH ABOVE (kanban #4080, #1489 sm1-market-5): two overlapping leads (k's leader
+    // still collecting proposals when k+1's started) split the seats - four signed k, three signed k+1 while k was ABSENT there and then
+    // refused k. k's void ask carried its record and four signatures, but the three held k+1 SIGNED above it and declined (3 < needed 5),
+    // k+1 could neither be certified nor void with k pending below it at the four: both pending for good, the book frozen with all seven
+    // seats up. A late signature (#lateSign: n - needed + 1 seats signed k in time, so k was not back-dated) now passes a higher batch that
+    // is only SIGNED here, as long as nothing of k is in it - no order or event (the checks below) and no entry k cancels or sells also
+    // cancelled or sold above. Monotonicity rests on certified batches; k+1 then waits on k as any later batch does.
+    const above = this.db.prepare(`SELECT k, certificate FROM market_batches WHERE round_id = ? AND k > ?${late ? ' AND certificate IS NOT NULL' : ''} ORDER BY k DESC LIMIT 1`).get(rid, k);
     if (above) return refuse(`this seat holds batch ${above.k} (${above.certificate ? 'certified' : 'signed'}): it signs no batch below one it holds`);
+    if (late) {
+      const entryAbove = this.db.prepare('SELECT batch FROM market_book_events WHERE round_id = ? AND entry_id = ? AND batch > ? LIMIT 1');
+      for (const e of [...(record.cancels || []), ...(record.sells || [])]) {
+        const r = e && typeof e.entry === 'string' ? entryAbove.get(rid, e.entry, k) : null;
+        if (r) return refuse(`entry ${e.entry.slice(0, 16)} has a cancel or sell in batch ${r.batch} at this seat: a late batch below it touches no entry it holds`);
+      }
+    }
     // a batch below that has LAPSED (kanban #4123, ruling #4356 part 2) does not hold the book: its orders stay in it (the order check below)
     const pendingBefore = this.db.prepare('SELECT k FROM market_batches WHERE round_id = ? AND k < ? AND certificate IS NULL ORDER BY k').all(rid, k)
       .find((r) => !this.lapsed(r.k));
@@ -958,7 +972,7 @@ export class OrderBook {
     const storedAtMs = this.now();
     let signature = null;
     const moved = this.#move(rid, k, BATCH.SIGNED, {
-      guard: () => this.#signGuard(rid, k, c, record, shown.justified),
+      guard: () => this.#signGuard(rid, k, c, record, shown.justified, { late }),
       write: () => { signature = toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)); this.#store(rid, roundIdBytes, k, c.id, record, signature, null, storedAtMs); },
     });
     if (!moved.ok) return moved;
