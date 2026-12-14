@@ -7,6 +7,7 @@
 // THE WORDS (kanban #635, 2026-10-25: "Texte ... sollen klarer werden und weniger AI Like"): short, plain, one idea a sentence.
 import React from 'react';
 import { Msg } from './WizardSteps.jsx';
+import { addressRefusal, ADDRESS_HOW_TO } from '../../../arena-node/src/address-rules.js';   // kanban #3887 / #3891
 
 const said = (r, okText) => ({ ok: !!r.ok, text: r.ok ? okText : (r.why || 'failed') });
 const gb = (b) => `${Math.round(b / 2 ** 30).toLocaleString('en')} GB`;
@@ -175,11 +176,15 @@ export class ChainStep extends React.Component {
   }
 }
 
-// THE WAYS IN, most permanent first; the direct test picks the default (direct when it reached this machine, Tailscale Funnel when it did not
-// and the machine is on a tailnet - kanban #734 - else the permanent tunnel)
-export const REACH_MODES = Object.freeze(['direct', 'permanent', 'tailscale', 'workers', 'quick']);
-export const defaultMode = (direct) => (direct ? (direct.reached ? 'direct' : direct.tailnet ? 'tailscale' : 'permanent') : null);
-export const directText = (d) => (d.reached ? `Reachable from the internet at ${d.address}:${d.port}. A direct connection is the default.`
+// THE WAYS IN (kanban #3891, after #3887): public https modes first, direct last as local-only. Even when a port is open, http://<ip>:<port>
+// is blocked by browsers on the https Arena page (mixed content) and refused by #3887 for advertisement updates, so direct is never the default
+// (Tailscale Funnel on a tailnet - kanban #734 - else the permanent Cloudflare tunnel).
+export const REACH_MODES = Object.freeze(['permanent', 'tailscale', 'workers', 'quick', 'direct']);
+export const defaultMode = (direct) => (direct ? (direct.tailnet ? 'tailscale' : 'permanent') : null);
+export const directText = (d) => (d.reached
+  ? `Port ${d.port} is reachable at ${d.address}:${d.port}, but http://${d.address}:${d.port} is local-only: browsers on the https Arena page block mixed content and the network refuses to advertise http:// or bare IP addresses.\n${d.tailnet
+    ? `This machine is on your tailnet as ${d.tailnet}. Tailscale Funnel is the default.`
+    : 'The permanent tunnel is the default. To serve through your own open port on the public network, put https on port 443 in front of it.'}`
   : `Not reachable directly from the internet: ${d.diagnosis ? d.diagnosis.advice : d.why}\n${d.tailnet
     ? `This machine is on your tailnet as ${d.tailnet}. Tailscale Funnel is the default: it needs no port opened on your router.`
     : 'The permanent tunnel is the default.'}`);
@@ -243,25 +248,31 @@ export class ReachStep extends React.Component {
   render() {
     const { port, direct, host, cfToken, testing, saving, directMsg, msg } = this.state;
     const rec = defaultMode(direct);
+    const trimmedHost = String(host || '').trim().replace(/^https?:\/\//i, '');
+    const hostRefusal = trimmedHost ? addressRefusal(`https://${trimmedHost}`) : null;
     return (
       <div className="aw">
         <h2>8. How others reach your node</h2>
-        <p className="sub">Players and other nodes connect to your node. First, setup checks whether the internet can reach this computer directly.</p>
+        <p className="sub">Players and other nodes connect to your node over <b>https on port 443</b> (a public name with a valid certificate). Browsers on the https Arena page block <code>http://IP:port</code> addresses, and the network refuses to advertise them.</p>
+        <p className="sub" data-check="https-how-to"><b>Own server or open port?</b> {ADDRESS_HOW_TO}</p>
         <div className="row"><div><label htmlFor="r-port">Port for incoming connections</label><input id="r-port" value={port} onChange={(e) => this.setState({ port: e.target.value })} /></div></div>
         <button type="button" className="ghost" id="r-test" disabled={testing} onClick={this.test}>Test direct connection</button>
         {directMsg ? <Msg r={directMsg} /> : direct ? <div className={`msg ${direct.reached ? 'ok' : 'bad'}`}>{directText(direct)}</div> : null}
         <div className="choices">
-          {this.option('direct', 'Direct connection', 'Your node listens on the port above. The port must be open in your firewall and, behind a router, forwarded to this computer.', null, rec === 'direct' ? 'recommended' : null)}
           {this.option('permanent', 'Permanent Cloudflare tunnel', 'A fixed https name such as node.example.com, through your own free Cloudflare account and a domain on it (Cloudflare sells one for a few dollars a year). No open ports. No domain? Use workers.dev or Tailscale Funnel below.', <>
             <button type="button" className="ghost" onClick={this.login}>Sign up or log in to Cloudflare</button>{this.loginLine()}
             <label htmlFor="r-host">Your node's name (under a domain on that account)</label>
-            <input id="r-host" placeholder="node.example.com" value={host} onChange={(e) => this.setState({ host: e.target.value })} /></>, rec === 'permanent' ? 'recommended' : null)}
-          {this.option('tailscale', 'Permanent Tailscale Funnel', 'A fixed https name such as my-pc.tail1234.ts.net from your free Tailscale account. No domain, no open ports. Install Tailscale and log in (tailscale up) first, and allow Funnel for this computer in your tailnet.')}
+            <input id="r-host" placeholder="node.example.com" value={host} onChange={(e) => this.setState({ host: e.target.value })} />
+            {hostRefusal ? <p className="warn" data-check="hostname-refusal">{hostRefusal.why}</p> : null}</>, rec === 'permanent' ? 'recommended' : null)}
+          {this.option('tailscale', 'Permanent Tailscale Funnel', 'A fixed https name such as my-pc.tail1234.ts.net from your free Tailscale account. No domain, no open ports. Install Tailscale and log in (tailscale up) first, and allow Funnel for this computer in your tailnet.', null, rec === 'tailscale' ? 'recommended' : null)}
           {this.option('workers', 'Permanent Cloudflare name without a domain (workers.dev)', 'A fixed name such as bitcoinarena-1a2b3c.yourname.workers.dev on your own free Cloudflare account. No open ports. A small Worker there forwards to your node, and your node keeps it pointed at the right place. Free up to 100,000 requests a day (Workers Paid: $5 a month).', <>
             <p>1. <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">Create an API token</a> from the template <b>Edit Cloudflare Workers</b>, for your account. 2. Paste it here:</p>
             <label htmlFor="r-cftoken">Cloudflare API token</label>
             <input id="r-cftoken" type="password" autoComplete="off" placeholder="the token Cloudflare shows once" value={cfToken} onChange={(e) => this.setState({ cfToken: e.target.value })} /></>)}
           {this.option('quick', 'Temporary tunnel', 'A random trycloudflare.com name, no account needed. The name changes when the tunnel restarts, and others cannot find your node until it is announced again.')}
+          {this.option('direct', 'Direct connection (local only)', 'Local testing only: saves http://<IP>:<port>, which browsers on the https Arena page block (mixed content) and the network refuses to advertise on chain. For a public node on your own port, put https on port 443 in front of it instead.',
+            <p className="warn" data-check="direct-warning"><b>Local only — not advertised on public networks.</b> Browsers on the https Arena page block an <code>http://IP:port</code> address (mixed content), and the node will not post an advertisement update for it. {ADDRESS_HOW_TO}</p>,
+            'local only')}
         </div>
         <button type="button" disabled={saving} onClick={this.save}>Save and continue</button>
         <Msg r={msg} />
