@@ -203,6 +203,7 @@ import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/sr
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
   servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
+import { pocketTicketAsk } from './pocket-door.js';   // kanban #4895
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
@@ -8606,6 +8607,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (fresh) console.log(`#3983 [slash] FALSE CLIENT ${node.slice(0, 16)} round ${rid.slice(0, 16)} ${kind === SERVED_KIND.PLAY ? '/play' : '/asset'}: proof ${toHex(id).slice(0, 16)} filed`);
     return { status: fresh ? 201 : 200, body: { ok: true, proof: toHex(id), why: held.why } };
   };
+  // A POCKET TICKET (kanban #4895, spec ruling 14792 point 2, version 40): the player's wallet frame (the login page's origin) asks each seat of the
+  // round before it funds the node page's pocket. `o` { ticket: { hoster, round, player, amountMsat, expiryMs }, playerSig (BIP-340 by the player
+  // over the ticket id) }. Signed only by a seat of the round, for a paid round of 40+ whose entry is open, for at most the round's stake and fees,
+  // while the unexpired tickets this seat signed for that hoster (every round) plus this one are at most the hoster's bond in the round's census -
+  // the bond a SERVED_FOREIGN_FILE slash (#4894) takes whole. The player's own earlier ticket of the same round is replaced, not added. { status, body }.
+  const takePocketTicketAsk = (o) => pocketTicketAsk(o, { round, censusFor: (rid) => roster.censusFor(rid), sign: (d) => schnorr.sign(d, round.identity.secret) });
   // THIS SEAT LOOKS AT ITS ROUND'S HOSTERS (§25B.7 "the other seats of the round fetch /play/<round_id> as a browser would and compare"): once a minute,
   // for a round of 41+ it sits on whose entry is open, every other node of its game committee once - the bytes hashed against the manifest, a signed
   // false answer turned into a proof above
@@ -12834,6 +12841,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       if (req.method === 'GET' && url.pathname === '/hosting/probe') return hostingDoors.probe(req, res, { seed: url.searchParams.get('seed'), n: url.searchParams.get('n'),
         prober: url.searchParams.get('prober'), at: url.searchParams.get('at'), sig: url.searchParams.get('sig'), kind: url.searchParams.get('kind') });
+      // A POCKET TICKET (kanban #4895): the wallet frame asks before it funds a node page's pocket
+      if (req.method === 'POST' && url.pathname === '/pocket-ticket') {
+        let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }
+        const got = takePocketTicketAsk(o);
+        res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify(got.body));
+      }
       // A SIGNED ANSWER A CLIENT KEPT (§25B.7, kanban #3983): its body's hash against the round's manifest; a false one is a fraud proof
       if (req.method === 'POST' && url.pathname === '/served-report') {
         let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }   // kanban #3536

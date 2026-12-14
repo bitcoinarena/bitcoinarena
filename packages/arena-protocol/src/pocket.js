@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A BAD NODE NEVER TAKES MORE THAN ITS BOND (kanban #4895, spec ruling 14792). The seed, the main balance and the wallet connection stay with
+// the login page's origin (its wallet frame); the node's page only ever holds a POCKET - one entry's stake and that round's fees, funded just
+// before the entry, handed back at once after it. Per node, the SUM of open pockets is held to the node's bond by the round's seats:
+//
+//   POCKET TICKET   { hoster (32), round (32), player (32), amount msat (u64), expiry ms (u64) = the round's entry close }
+//                   id = taggedHash("ARENA/v1/PocketTicket", hoster || round || player || amount u64 BE || expiry u64 BE)
+//                   each seat of the round signs the id (BIP-340) only while the sum of the unexpired tickets it signed for that hoster (every
+//                   round it sees) plus this one is at most the hoster's bond (pocketTicketDecision); the wallet frame funds only against
+//                   the signatures of a threshold of the round's seats (pocketTicketStands).
+//   POCKET SCOPE    what the node page's session key may ask the wallet frame for: { session key (32), ticket id (32), most msat (u64), expiry ms
+//                   (u64) }, signed by the player's identity key over taggedHash("ARENA/v1/PocketScope", ...).
+//
+// A pocket is bearer e-cash once handed over; the real bound is the ticket's amount and the per-hoster sum. Free rounds need neither.
+import { taggedHash, toHex, fromHex } from './hash.js';
+import { receiptsNeeded } from './threshold.js';
+
+export const POCKET_TICKET_TAG = 'ARENA/v1/PocketTicket';
+export const POCKET_SCOPE_TAG = 'ARENA/v1/PocketScope';
+/** The federation's own fees on the locks (per input and output) and whole notes: what a pocket may hold beyond the stake - 2 % and 20 sat. */
+export const POCKET_FEE_ALLOWANCE_BPS = 200n;
+export const POCKET_FEE_ALLOWANCE_FLOOR_MSAT = 20000n;
+/** The words a seat answers when a hoster's pockets have reached its bond (ruling 14792 tests: "this host is full, choose another"). */
+export const POCKET_HOST_FULL = 'this host is full, choose another';
+
+const is32 = (b) => b instanceof Uint8Array && b.length === 32;
+const b32 = (k, what) => {
+  const b = typeof k === 'string' ? (/^[0-9a-f]{64}$/i.test(k) ? fromHex(k.toLowerCase()) : null) : k;
+  if (!is32(b)) throw new Error(`a pocket names a 32-byte ${what}`);
+  return b;
+};
+const u64 = (v, what) => {
+  const n = BigInt(v);
+  if (n < 0n || n > 0xffffffffffffffffn) throw new Error(`a pocket's ${what} is a u64`);
+  return n;
+};
+
+/**
+ * THE MOST ONE ENTRY'S POCKET MAY HOLD (ruling 14792 point 1: "the stake plus that round's fees"): the stake (the node fee and a donation are
+ * paid out of it: stake lock + fee lock + donation = stake) and the federation's fees on those payments, bounded by POCKET_FEE_ALLOWANCE.
+ * 0 for a free round. `contract` a decoded round contract (stakeMsat).
+ */
+export function pocketCapMsat(contract) {
+  const stake = BigInt((contract && contract.stakeMsat) || 0n);
+  if (stake <= 0n) return 0n;
+  const pct = (stake * POCKET_FEE_ALLOWANCE_BPS + 9999n) / 10000n;
+  return stake + (pct > POCKET_FEE_ALLOWANCE_FLOOR_MSAT ? pct : POCKET_FEE_ALLOWANCE_FLOOR_MSAT);
+}
+
+/** What the player's page funds for one entry: the stake and fees the page computed, never above the cap and never above the player's own limit. */
+export function pocketAmountFor(contract, { needMsat, playerMostMsat = null } = {}) {
+  const cap = pocketCapMsat(contract), need = BigInt(needMsat ?? 0n);
+  if (cap <= 0n) return { ok: false, why: 'a free round needs no pocket' };
+  if (need <= 0n) return { ok: false, why: 'an entry funds a pocket of more than nothing' };
+  if (need > cap) return { ok: false, why: `this entry asks ${need} msat, more than its stake and fees (${cap} msat)` };
+  if (playerMostMsat !== null && need > BigInt(playerMostMsat)) return { ok: false, why: `this entry asks ${need} msat, more than your own limit (${BigInt(playerMostMsat)} msat)` };
+  return { ok: true, amountMsat: need };
+}
+
+/** The ticket's bytes and id. */
+export function pocketTicketBytes({ hoster, round, player, amountMsat, expiryMs }) {
+  const m = new Uint8Array(32 * 3 + 16), v = new DataView(m.buffer);
+  m.set(b32(hoster, 'hoster'), 0); m.set(b32(round, 'round'), 32); m.set(b32(player, 'player'), 64);
+  v.setBigUint64(96, u64(amountMsat, 'amount')); v.setBigUint64(104, u64(expiryMs, 'expiry'));
+  return m;
+}
+export const pocketTicketId = (t) => taggedHash(POCKET_TICKET_TAG, pocketTicketBytes(t));
+
+/** A ticket as JSON (hex and decimal strings) and back. */
+export const pocketTicketToJson = (t) => ({ hoster: toHex(b32(t.hoster, 'hoster')), round: toHex(b32(t.round, 'round')), player: toHex(b32(t.player, 'player')),
+  amountMsat: String(u64(t.amountMsat, 'amount')), expiryMs: String(u64(t.expiryMs, 'expiry')) });
+export function pocketTicketFromJson(j) {
+  if (!j || typeof j !== 'object') throw new Error('a pocket ticket is { hoster, round, player, amountMsat, expiryMs }');
+  if (!/^\d{1,20}$/.test(String(j.amountMsat)) || !/^\d{1,20}$/.test(String(j.expiryMs))) throw new Error('a pocket ticket\'s amount and expiry are decimal strings');
+  const t = { hoster: b32(String(j.hoster || ''), 'hoster'), round: b32(String(j.round || ''), 'round'), player: b32(String(j.player || ''), 'player'),
+    amountMsat: u64(j.amountMsat, 'amount'), expiryMs: u64(j.expiryMs, 'expiry') };
+  return t;
+}
+
+/**
+ * A SEAT'S DECISION (ruling 14792 point 2). `open` the unexpired tickets this seat signed for the same hoster ({ id hex, amountMsat }), in any
+ * round; the same ticket asked again (same id) is not counted twice; `bondMsat` the hoster's bond as the round's census counts it (the whole
+ * bond a #4894 slash takes). { ok, why, openMsat }.
+ */
+export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs }) {
+  const t = ticket, idHex = toHex(pocketTicketId(t));
+  if (!contract) return { ok: false, why: 'this seat holds no such round' };
+  if (BigInt(contract.stakeMsat || 0n) <= 0n) return { ok: false, why: 'a free round needs no pocket ticket' };
+  if (BigInt(t.expiryMs) !== BigInt(contract.entryCloseMs)) return { ok: false, why: 'a pocket ticket expires at its round\'s entry close' };
+  if (!(BigInt(nowMs) < BigInt(contract.entryCloseMs))) return { ok: false, why: 'that round\'s entry is closed' };
+  const cap = pocketCapMsat(contract);
+  if (BigInt(t.amountMsat) <= 0n || BigInt(t.amountMsat) > cap) return { ok: false, why: `a pocket for that round holds at most ${cap} msat (its stake and fees)` };
+  const bond = BigInt(hosterBondMsat || 0n);
+  if (bond <= 0n) return { ok: false, why: 'the hoster holds no bond in that round\'s census' };
+  let openMsat = 0n;
+  for (const o of open) if (o.id !== idHex) openMsat += BigInt(o.amountMsat);
+  if (openMsat + BigInt(t.amountMsat) > bond) return { ok: false, full: true, why: `${POCKET_HOST_FULL} (open pockets ${openMsat} msat + ${BigInt(t.amountMsat)} msat > its bond ${bond} msat)`, openMsat };
+  return { ok: true, why: null, openMsat };
+}
+
+/** The seats a round's ticket needs: the round's own threshold (2 of 2, 5 of 7), else a majority of its seats. */
+export function pocketThreshold(contract) {
+  const n = Array.isArray(contract && contract.nodes) ? new Set(contract.nodes.map((k) => toHex(k))).size : 0;
+  if (!n) return 0;
+  try { return receiptsNeeded(n); } catch { return Math.floor(n / 2) + 1; }
+}
+
+/**
+ * DOES A TICKET STAND (the wallet frame, before it funds): `sigs` [{ seat hex, sig hex }]; only seats of `seats` (the round's committee as the
+ * frame checked it, 32-byte keys or hex) count, each once, and the hoster's own signature never; at least `need` must verify.
+ */
+export function pocketTicketStands(ticket, sigs, { seats, need, verify }) {
+  const id = pocketTicketId(ticket), hoster = toHex(b32(ticket.hoster, 'hoster'));
+  const allowed = new Set((seats || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k))));
+  const good = new Set();
+  for (const s of Array.isArray(sigs) ? sigs : []) {
+    const seat = String((s && s.seat) || '').toLowerCase();
+    if (!allowed.has(seat) || seat === hoster || good.has(seat) || !/^[0-9a-f]{128}$/.test(String(s.sig || ''))) continue;
+    let ok = false; try { ok = verify(fromHex(String(s.sig)), id, fromHex(seat)) === true; } catch { ok = false; }
+    if (ok) good.add(seat);
+  }
+  if (!(need > 0)) return { ok: false, why: 'that round names no seats to sign its pocket ticket', seats: [...good] };
+  return good.size >= need ? { ok: true, id, seats: [...good], why: null }
+    : { ok: false, id, seats: [...good], why: `the pocket ticket is signed by ${good.size} of the round's seats, ${need} are needed` };
+}
+
+/** THE SESSION KEY'S SCOPE (ruling 14792 point 3), signed by the player's identity key. */
+export function pocketScopeDigest({ session, ticketId, mostMsat, expiryMs }) {
+  const m = new Uint8Array(64 + 16), v = new DataView(m.buffer);
+  m.set(b32(session, 'session key'), 0); m.set(b32(ticketId, 'ticket id'), 32);
+  v.setBigUint64(64, u64(mostMsat, 'most')); v.setBigUint64(72, u64(expiryMs, 'expiry'));
+  return taggedHash(POCKET_SCOPE_TAG, m);
+}
+export function pocketScopeStands(scope, { player, verify, nowMs }) {
+  let ok = false;
+  try { ok = verify(fromHex(String(scope.sig)), pocketScopeDigest(scope), b32(player, 'player')) === true; } catch { ok = false; }
+  if (!ok) return { ok: false, why: 'the scope is not signed by this player' };
+  if (!(BigInt(nowMs) < BigInt(scope.expiryMs))) return { ok: false, why: 'the scope has expired' };
+  return { ok: true, why: null };
+}
+
+/**
+ * THE BALANCE THE PLAYER SEES (owner 2026-12-14, coordinator on #4895): always the whole - the main wallet the login page's frame holds and
+ * every open pocket - with what is in play this round on its own line. `pockets` [{ round hex, amountMsat, state }]: 'funded' counts as in
+ * play; 'returned' and 'spent' count nothing (spent went into the round's lock, which pays back to the main wallet).
+ */
+export function wholeBalance({ mainMsat, pockets = [] }) {
+  const main = BigInt(mainMsat || 0n);
+  let inPlay = 0n; const rounds = [];
+  for (const p of pockets) if (p && p.state === 'funded') { inPlay += BigInt(p.amountMsat); rounds.push(String(p.round)); }
+  return { mainMsat: main, pocketMsat: inPlay, totalMsat: main + inPlay, inPlayRounds: rounds,
+    line: inPlay > 0n ? `${(inPlay / 1000n).toString()} sat in play this round` : null };
+}
+

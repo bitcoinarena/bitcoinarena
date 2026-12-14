@@ -3611,6 +3611,22 @@ export class Round {
       .map((r) => ({ roundId: new Uint8Array(r.round_id), nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), seenMs: Number(r.seen_ms) }));
   }
 
+  /** POCKET TICKETS (kanban #4895): the unexpired ones this seat signed for `hoster` (every round), { id hex, amountMsat, round hex, player hex }. */
+  openPocketTickets(hoster, nowMs) {
+    return this.db.prepare('SELECT id, amount_msat, round_id, player FROM pocket_tickets WHERE hoster = ? AND expiry_ms > ?').all(hoster, nowMs)
+      .map((r) => ({ id: Buffer.from(r.id).toString('hex'), amountMsat: BigInt(r.amount_msat), round: Buffer.from(r.round_id).toString('hex'), player: Buffer.from(r.player).toString('hex') }));
+  }
+
+  /** Decide and keep in one step - synchronous, so no other ask runs between the sum and the row: `decide(open)` answers { ok, ... }; kept only when ok. */
+  takePocketTicket({ hoster, roundId, player, id, amountMsat, expiryMs }, decide) {
+    const nowMs = this.now();
+    const d = decide(this.openPocketTickets(hoster, nowMs));
+    if (d.ok) this.db.prepare('INSERT INTO pocket_tickets (hoster, round_id, player, id, amount_msat, expiry_ms, signed_ms) VALUES (?, ?, ?, ?, ?, ?, ?) '
+      + 'ON CONFLICT(hoster, round_id, player) DO UPDATE SET id = excluded.id, amount_msat = excluded.amount_msat, expiry_ms = excluded.expiry_ms, signed_ms = excluded.signed_ms')
+      .run(hoster, roundId, player, id, String(amountMsat), Number(expiryMs), nowMs);
+    return d;
+  }
+
   /** SERVED_FOREIGN_FILE (kanban #4894): a proof kept once by its id; `slashable` whether version 40 was in force (else recorded only). */
   fileServedFileProof(nodePubkey, proofId, bytes, signedMs, slashable) {
     return this.db.prepare('INSERT OR IGNORE INTO served_file_proofs (proof_id, node_pubkey, bytes, signed_ms, slashable, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')

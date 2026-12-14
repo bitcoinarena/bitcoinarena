@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A BAD NODE NEVER TAKES MORE THAN ITS BOND (kanban #4895, spec ruling 14792): one entry's pocket holds its stake and fees only; per hoster the
+// sum of open pocket tickets the round's seats sign is held to the hoster's bond; the wallet frame funds only against a threshold of the round's
+// seats; the session key's scope is the player's; the balance shown is the whole one.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { openStore } from '../src/store.js';
+import { Round } from '../src/round.js';
+import { pocketTicketAsk } from '../src/pocket-door.js';
+import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
+import { pocketCapMsat, pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands,
+  wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
+import { contractFor } from './window-fixture.js';
+import { joinedWithLock } from './lock-fixture.js';
+
+const verify = (s, m, k) => schnorr.verify(s, m, k);
+const key = (n) => { const sk = new Uint8Array(32).fill(n); return { sk, pk: schnorr.getPublicKey(sk) }; };
+const SEATS = [1, 2, 3, 4, 5, 6, 7].map((n) => key(n));
+const HOSTER = SEATS[0], OTHER_HOSTER = SEATS[1];
+const NOW = 1_800_000_000_000;
+const STAKE = 100_000n;   // 100 sat
+const BOND_SATS = 5_000n;   // the hoster's bond: 5000 sat = 5,000,000 msat
+
+const contractV = (version, extra = {}) => ({ ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://127.0.0.1:1']), protocolVersion: version, stakeMsat: STAKE,
+  entryCloseMs: BigInt(NOW + 600000), ...extra });
+
+// One seat's door over a real store: the round is held, the census bonds the hoster BOND_SATS (in two outputs) and OTHER_HOSTER as much.
+function seat(seatKey, contract, { now = () => NOW } = {}) {
+  const r = new Round(openStore(':memory:'), now);
+  Object.defineProperty(r, "pubkey", { value: seatKey.pk });
+  const bytes = encodeRoundContract(contract), rid = roundId(contract);
+  r.get = (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null);
+  const census = { ok: true, entries: [{ pubkey: HOSTER.pk, bondSats: BOND_SATS - 1000n }, { pubkey: HOSTER.pk, bondSats: 1000n }, { pubkey: OTHER_HOSTER.pk, bondSats: BOND_SATS }] };
+  const ask = (t, signer = null) => pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), signer || t.playerSk)) },
+    { round: r, censusFor: () => census, sign: (d) => schnorr.sign(d, seatKey.sk) });
+  return { r, rid, ask };
+}
+const ticketOf = (rid, contract, n, amountMsat, hoster = HOSTER) => {
+  const p = key(100 + (n % 150)); const sk = new Uint8Array(32); sk[0] = 9; sk[1] = n & 0xff; sk[2] = n >> 8;
+  return { hoster: hoster.pk, round: rid, player: schnorr.getPublicKey(sk), playerSk: sk, amountMsat, expiryMs: contract.entryCloseMs, _p: p };
+};
+
+test('#4895 one entry\'s pocket: the stake and that round\'s fees only, never above the player\'s own limit; a free round needs none', () => {
+  const c = contractV(40);
+  const cap = pocketCapMsat(c);
+  assert.equal(cap, STAKE + 20000n, '100 sat stake: 2 % is under the 20 sat floor');
+  assert.equal(pocketCapMsat({ ...c, stakeMsat: 10_000_000n }), 10_200_000n, '10,000 sat: 2 % on top');
+  assert.equal(pocketAmountFor(c, { needMsat: 101_000n }).ok, true);
+  assert.equal(pocketAmountFor(c, { needMsat: cap + 1n }).ok, false, 'more than stake and fees is refused');
+  assert.equal(pocketAmountFor(c, { needMsat: 101_000n, playerMostMsat: 100_000n }).ok, false, 'the player\'s own setting bounds it too');
+  assert.equal(pocketCapMsat({ ...c, stakeMsat: 0n }), 0n);
+  assert.equal(pocketAmountFor({ ...c, stakeMsat: 0n }, { needMsat: 1n }).ok, false, 'a free round needs no pocket');
+});
+
+test('#4895 two hundred players at one node: the seats\' tickets stop at the hoster\'s bond, the next is told "this host is full, choose another"', () => {
+  const c = contractV(40), s = seat(SEATS[2], c), rid = s.rid;
+  const amount = pocketCapMsat(c);   // 120,000 msat each
+  const fits = Number((BOND_SATS * 1000n) / amount);   // 41 of them under a 5,000,000 msat bond
+  let granted = 0, full = 0, firstFull = null;
+  for (let n = 0; n < 200; n++) {
+    const got = s.ask(ticketOf(rid, c, n, amount));
+    if (got.status === 200) granted++;
+    else { full++; if (firstFull === null) firstFull = got; }
+  }
+  assert.equal(granted, fits, `${fits} pockets of ${amount} msat fit a bond of ${BOND_SATS} sat`);
+  assert.equal(full, 200 - fits);
+  assert.equal(firstFull.status, 409); assert.equal(firstFull.body.full, true);
+  assert.ok(firstFull.body.why.startsWith(POCKET_HOST_FULL), firstFull.body.why);
+  const open = s.r.openPocketTickets(HOSTER.pk, NOW).reduce((a, x) => a + x.amountMsat, 0n);
+  assert.ok(open <= BOND_SATS * 1000n, `the sum held (${open}) is at most the bond`);
+  // another hoster is not full
+  assert.equal(s.ask(ticketOf(rid, c, 7, amount, OTHER_HOSTER)).status, 200);
+  // a player already holding a ticket asks again (another amount): replaced, not added - still granted although the host is full
+  const again = s.ask({ ...ticketOf(rid, c, 0, amount - 1000n) });
+  assert.equal(again.status, 200, again.body.why);
+  // and once the round's entry has closed the tickets expire: the hoster has room again (a later round)
+  const later = contractV(40, { entryCloseMs: BigInt(NOW + 1_200_000), startTimeMs: c.startTimeMs + 1n });
+  const s2 = seat(SEATS[2], later, { now: () => NOW + 700000 });
+  s2.r.db = s.r.db;   // the same seat's store
+  assert.equal(s2.ask(ticketOf(s2.rid, later, 300, amount)).status, 200, 'expired tickets count nothing');
+});
+
+test('#4895 the seat refuses: a round before version 40, a round it does not sit on, a closed entry, a ticket over stake and fees, another expiry, no player signature', () => {
+  const c = contractV(40);
+  assert.equal(seat(SEATS[2], contractV(39)).ask(ticketOf(roundId(contractV(39)), c, 1, 100_000n)).status, 409);
+  const outsider = seat(key(77), c);
+  assert.match(outsider.ask(ticketOf(outsider.rid, c, 1, 100_000n)).body.why, /does not sit on that round/);
+  const closed = seat(SEATS[2], c, { now: () => NOW + 600000 });
+  assert.match(closed.ask(ticketOf(closed.rid, c, 1, 100_000n)).body.why, /entry is closed/);
+  const s = seat(SEATS[2], c);
+  assert.match(s.ask(ticketOf(s.rid, c, 1, pocketCapMsat(c) + 1n)).body.why, /stake and fees/);
+  assert.match(s.ask({ ...ticketOf(s.rid, c, 1, 100_000n), expiryMs: c.entryCloseMs + 1n }).body.why, /entry close/);
+  assert.equal(s.ask(ticketOf(s.rid, c, 1, 100_000n), key(55).sk).status, 400, 'signed by someone else than the player');
+  assert.equal(seat(SEATS[2], { ...c, stakeMsat: 0n }).ask(ticketOf(roundId({ ...c, stakeMsat: 0n }), c, 1, 1n)).status, 409, 'a free round');
+});
+
+test('#4895 the wallet frame funds only against a threshold of the round\'s seats; the hoster\'s own and a stranger\'s signature count for nothing', () => {
+  const c = contractV(40), need = pocketThreshold(c);
+  assert.equal(need, 5, '5 of 7');
+  const t = ticketOf(roundId(c), c, 1, 100_000n), id = pocketTicketId(t);
+  const sig = (k) => ({ seat: toHex(k.pk), sig: toHex(schnorr.sign(id, k.sk)) });
+  const seats = c.nodes;
+  // the four other seats and the hoster: four count
+  let st = pocketTicketStands(t, [HOSTER, SEATS[1], SEATS[2], SEATS[3], SEATS[4]].map(sig), { seats, need, verify });
+  assert.equal(st.ok, false); assert.equal(st.seats.length, 4);
+  // a stranger and a copied signature add nothing
+  st = pocketTicketStands(t, [SEATS[1], SEATS[2], SEATS[3], SEATS[4], SEATS[4], key(88)].map(sig), { seats, need, verify });
+  assert.equal(st.ok, false, st.why);
+  // a signature over another ticket (another amount) does not stand for this one
+  const other = pocketTicketId({ ...t, amountMsat: 1n });
+  st = pocketTicketStands(t, [...[SEATS[1], SEATS[2], SEATS[3], SEATS[4]].map(sig), { seat: toHex(SEATS[5].pk), sig: toHex(schnorr.sign(other, SEATS[5].sk)) }], { seats, need, verify });
+  assert.equal(st.ok, false);
+  st = pocketTicketStands(t, [SEATS[1], SEATS[2], SEATS[3], SEATS[4], SEATS[5]].map(sig), { seats, need, verify });
+  assert.equal(st.ok, true, st.why);
+  // the seats' own answers stand: each seat's door signs the same id
+  const answers = [SEATS[1], SEATS[2], SEATS[3], SEATS[4], SEATS[5]].map((k) => seat(k, c).ask(t).body);
+  assert.ok(answers.every((a) => a.ok && a.id === toHex(id)));
+  assert.equal(pocketTicketStands(t, answers, { seats, need, verify }).ok, true);
+});
+
+test('#4895 the session key\'s scope is the player\'s: another signer or an expired scope does not stand', () => {
+  const player = key(40), session = key(41).pk, ticketId = new Uint8Array(32).fill(3);
+  const scope = { session, ticketId, mostMsat: 120_000n, expiryMs: BigInt(NOW + 1000) };
+  const signed = { ...scope, sig: toHex(schnorr.sign(pocketScopeDigest(scope), player.sk)) };
+  assert.equal(pocketScopeStands(signed, { player: player.pk, verify, nowMs: NOW }).ok, true);
+  assert.equal(pocketScopeStands(signed, { player: key(42).pk, verify, nowMs: NOW }).ok, false);
+  assert.equal(pocketScopeStands({ ...signed, mostMsat: 999_999n }, { player: player.pk, verify, nowMs: NOW }).ok, false, 'a raised amount is not signed');
+  assert.equal(pocketScopeStands(signed, { player: player.pk, verify, nowMs: NOW + 1000 }).ok, false, 'expired');
+});
+
+test('#4895 the balance the player sees is the whole: main wallet and open pockets, what is in play on its own line', () => {
+  const b = wholeBalance({ mainMsat: 2_900_000n, pockets: [{ round: 'aa', amountMsat: 120_000n, state: 'funded' }, { round: 'bb', amountMsat: 50_000n, state: 'returned' }] });
+  assert.equal(b.totalMsat, 3_020_000n); assert.equal(b.pocketMsat, 120_000n); assert.equal(b.line, '120 sat in play this round');
+  assert.equal(wholeBalance({ mainMsat: 1000n }).line, null);
+});
+
+test('#4895 a real seat answers POST /pocket-ticket (a round before 40 is refused by name)', async () => {
+  const s = await joinedWithLock({});
+  try {
+    const p = key(60);
+    const t = { hoster: s.c.nodes[1], round: s.rid, player: p.pk, amountMsat: 1000n, expiryMs: s.c.entryCloseMs };
+    const res = await fetch(`http://127.0.0.1:${s.d.port}/pocket-ticket`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), p.sk)) }) });
+    const body = await res.json();
+    if (Number(s.c.protocolVersion) >= 40) assert.notEqual(res.status, 404, body.why);
+    else { assert.equal(res.status, 409); assert.match(body.why, /rule of version 40/); }
+    assert.equal(res.headers.get('access-control-allow-origin'), '*', 'a login page on any origin can ask');
+  } finally { await s.close(); }
+});
