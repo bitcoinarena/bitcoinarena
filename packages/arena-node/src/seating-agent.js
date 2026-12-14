@@ -1283,7 +1283,14 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
    */
   function reseatingOf(w) {
     const prior = tableSeatingAt(w.t.checkIn.anchorHex, w.role, w.t.checkIn.index - 1);
-    if (!prior) return null;
+    // A TABLE NO SEATING STANDS FOR (kanban #4593, measured 2026-12-14 05:00Z: the 12-14 RPS tables, their first round's seats split, held 18 PRESENTs at every
+    // check-in and signed nothing): the check-in seats it as its first round would - the draw's first `slots` of the PRESENTs held that answer (§5A.7, "the
+    // next check-in tries again")
+    if (!prior) {
+      const heldList = db.prepare('SELECT node FROM seat_presents WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node);
+      if (heldList.length < receiptsNeeded(w.slots)) return null;
+      return seatedFrom({ drawn: w.drawnKeys, present: answeringOf(w, heldList), slots: w.slots });
+    }
     const held = new Set(db.prepare('SELECT node FROM seat_presents WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node));
     const silent = silentOf(w);
     const gone = prior.filter((k) => !held.has(k) && silent.has(k));

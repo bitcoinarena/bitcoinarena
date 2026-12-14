@@ -73,3 +73,38 @@ test('#4593 at a check-in a seat whose seating others left re-signs the seating 
   const now2 = agent.mySignature(ridIn, ROLE);
   assert.deepEqual(now2.seated, theirs.map((n) => toHex(n.pubkey)), 'this seat re-signs the seating nodes 1-5 signed (node 7 in):\n' + logs.filter((x) => /seating|check-in/.test(x)).slice(-6).join('\n'));
 });
+
+// A TABLE ITS FIRST ROUND NEVER SEATED (kanban #4593, measured 2026-12-14 05:00Z): the 12-14 RPS table b8966a7a held no certificate of round 0 - its
+// seats had signed different lists - and at every check-in after it all seven held 18 PRESENTs and signed nothing: a check-in moved only a gone
+// member of a seating, and there was none. §5A.7: "If the seats do not meet, nothing changes and the next check-in tries again" - a check-in of a
+// table with no seating seats it as its first round would, from the PRESENTs held.
+test('#4593 a check-in of a table its first round never seated seats it from the PRESENTs held', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
+  const series = new Uint8Array(32).fill(0x7d);
+  const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
+  const Q = 900000n, period = 8000n, t0 = 100n * Q;
+  const c0 = { ...base, roundIndex: 0, startTimeMs: t0 };
+  const index = Number(Q / period) + 1;
+  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period };
+  const rows = new Map();
+  for (const c of [c0, cIn]) { const b = encodeRoundContract(c); rows.set(toHex(roundIdOf(c)), b); db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(roundIdOf(c), b); }
+  const ridIn = roundIdOf(cIn), close = Number(cIn.startTimeMs) - 120000;
+  const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
+  const presentOf = (n) => toHex(signPresent({ roundId: ridIn, role: ROLE, nodePubkey: n.pubkey }, signer(n)));
+  const fetcher = async (url) => {
+    const u = new URL(url);
+    if (u.pathname !== '/seating-batch') return new Response(JSON.stringify({ rounds: {} }), { status: 200 });
+    const presents = nodes.slice(1).map((n) => ({ role: ROLE, node: toHex(n.pubkey), present: presentOf(n) }));
+    const out = {}; for (const h of u.searchParams.get('rounds').split(',')) out[h] = { presents, sig: { game: null, [ROLE]: null }, cert: { game: null, [ROLE]: null } };
+    return new Response(JSON.stringify({ rounds: out }), { status: 200 });
+  };
+  let now = close - 50000;
+  const round = { db, pubkey: nodes[0].pubkey, get: (id) => (rows.has(toHex(id)) ? { contract: rows.get(toHex(id)) } : null) };
+  const agent = seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now, contractOf: () => null,
+    verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } } });
+  for (const at of [close - 50000, close - 15000, close + 1000, close + 5000]) { now = at; await agent.tick(); if (agent.settled) await agent.settled(); }
+  const m = agent.mySignature(ridIn, ROLE);
+  assert.ok(m, 'the check-in signs a seating');
+  assert.deepEqual(m.seated, nodes.slice(0, 7).map((n) => toHex(n.pubkey)), 'the first seven of the draw that checked in');
+});
