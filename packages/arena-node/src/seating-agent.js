@@ -1446,7 +1446,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   }
   /** This node's second seating, when its first can never stand (kanban #738): the rule above. */
   function resign(w) {
-    if (w.t.checkIn) return;      // a check-in that does not meet leaves the table as it is, and the next one tries again (kanban #1020)
+    // A CHECK-IN SIGNS A SECOND SEATING LIKE ANY ROUND (kanban #4593, §5A.7: the check-in's seats sign "under every rule below", #738's among them). It returned
+    // here before (kanban #1020: "a check-in that does not meet leaves the table as it is, and the next one tries again"), so two lists signed at a check-in
+    // met at none: measured 2026-12-14 00:15Z-01:10Z, the 12-14 RPS tables stayed unseated through four check-ins. A check-in that still does not meet
+    // leaves the table as it is, and the next one tries again.
     const never = canNeverStand(w);
     if (!never) return;
     const member = never.node;
