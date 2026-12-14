@@ -1,5 +1,7 @@
 # BTC Logistics War — Multiplayer & Real-Money Architecture (v2)
 
+> **Status (2026-12-14): history.** This is the first, server-run design of the original game, written before the protocol without a server. The specification is `multiplayer_p2p.md` and `FEDERATION.md`; the code is under `packages/`.
+
 Written 2026-08-30, revised 2026-08-30 (v2). This document specifies how the
 single-player prototype becomes an anonymous multiplayer game played for real
 sats: Lightning in, cargo as the stake, payout only on arrival, a 10% target

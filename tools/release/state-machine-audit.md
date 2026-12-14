@@ -7,7 +7,7 @@ A finding that only a protocol release can fix is not skipped quietly: it goes t
 
 ## The audit
 
-Run on the release commit, over every package that ships (`packages/arena-node`, `arena-protocol`, `arena-client`, `arena-web`, `arena-sdk`, `arena-installer`, `arena-attestor`, `arena-donor`):
+Run on the release commit, over every package that ships (`packages/arena-node`, `arena-protocol`, `arena-client`, `arena-web`, `arena-sdk`, `arena-installer`, `arena-attestor`, `arena-donor`, `orange-pill-run`):
 
 > Find the app's explicit and implicit state machines and document their states, invariants, and transition tables in one file.
 > Identify invalid states or transitions the code can actually reach, with evidence, including through retries and concurrency.
