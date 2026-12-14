@@ -30,7 +30,9 @@ const B = 500;
 
 test('a seat that missed a batch certificate reads the other seats\' batches before it settles: it takes the missing one and agrees on the fill; with no peer heard it says "not yet", never "no order filled"; a short certificate is refused', async () => {
   const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, alignCloseMs: P, stakeExpiryFor: (c) => marketExpiryBlocks(c, UPDOWN_TERMS).blocks,
-    endMs: testNow() + 1800000, serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
+    // attestedSettleTimer: false (#3774): step 5 tests lagging seats' planOf/sync before step 7 drives settle(); the background sweep could
+    // otherwise fire mid-step-5 and sync lagging[1] before its missing-batch check runs
+    endMs: testNow() + 1800000, serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false, attestedSettleTimer: false } });
   const base = (d) => `http://127.0.0.1:${d.port}`;
   const rid = toHex(w.rid);
   const book = async (d) => (await fetch(`${base(d)}/book?round=${rid}`)).json();
