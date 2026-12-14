@@ -45,7 +45,11 @@ export function bondMinWarning({ pending, ownBondSats, nowHeight, blockMs = 6000
   return null;
 }
 
-/** notice_period per network (§27A.6's table): ~30 days on mainnet, ~1 day on testnet, 10 blocks on regtest. */
+/**
+ * notice_period per network (§27A.6's table): ~30 days on mainnet, ~1 day on testnet, 10 blocks on regtest.
+ * Regtest's frozen genesis bytes keep noticePeriod 144 so NETWORK_ID_REGTEST stays fixed (genesis.js); runtime reads 10 here.
+ * A devnet uses NETWORK_ID_REGTEST, which networkOf() resolves to 'regtest' (kanban #3907).
+ */
 export const NOTICE_BLOCKS = Object.freeze({ mainnet: 4320, testnet4: 144, testnet: 144, regtest: 10 });
 
 /**
