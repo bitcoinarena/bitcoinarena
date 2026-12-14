@@ -104,7 +104,7 @@ import { maxPlayersPerRound } from '../../arena-protocol/src/replay-budget.js';
 import { bondWeightedMedian, bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
 import { versionInForce, writtenVersionRefusal, SERIES_RUN_OUT_BLOCKS } from '../../arena-protocol/src/version-in-force.js';
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4502   // kanban #4189
-import { clientGate, gameMostOf } from './client-reads.js';   // kanban #5110
+import { clientGate, gameMostOf, clientReadsRound, entryOfRound } from './client-reads.js';   // kanban #5110
 import { publicationFee, publisherPayoutMsat } from '../../arena-protocol/src/publisher-payout.js';
 import { seriesRoundIdOf, stakePointIsTheHandouts, entryId as idOfEntry } from '../../arena-protocol/src/contracts.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
@@ -21197,6 +21197,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return donationSetId(forced.recipients);
     };
     duty.attach({ port: http.address().port, host, endpoint: publicEndpoint, endpointOf: (e) => addressBook.endpointOf(e) /* kanban #3090/#3093 */, heldTemplates: () => series.slice(),
+      // kanban #5111: the duty's dry run before a grid is posted, and its re-check of the postings held - the doors' own check (#5110)
+      clientReads: (c) => { const g = entryOfRound(hosted, c); return { ...clientReadsRound(g, c), game: g && g.manifest ? g.manifest.gameName : null, version: g && g.manifest ? g.manifest.version : null }; },
       nameFunded: (idHex) => { if (typeof funded.nameRound === 'function') funded.nameRound(idHex); }, donationSetAt: inForce, nodeKey: round.pubkey,
       // the creator of a grid announced here (POST /expected, its creator signature checked there) - a day marker's poster (kanban #1168)
       announcedCreatorOf: (idHex) => { const e = announced.get(String(idHex)); return e && e.creator ? String(e.creator) : null; },
