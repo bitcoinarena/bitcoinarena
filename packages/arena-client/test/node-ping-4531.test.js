@@ -57,7 +57,7 @@ test('#4531 compact: one slim node line, a plain check badge, NWC right under Si
   const form = html.slice(html.indexOf('<div id="signin-main">'), html.indexOf('<div id="words-box"'));
   assert.ok(form.indexOf('id="signin"') < form.indexOf('id="nwc-box"') && form.indexOf('id="nwc-box"') < form.indexOf('id="remember"'), 'Sign in, then Nostr Wallet Connect, then the remember box');
   assert.match(html, /<span id="bar-test" class="hidden testb">TESTNET<\/span>/);
-  assert.match(html, /<h2>Choose your node &mdash; fastest first/);
+  assert.match(html, /<h2>Choose your home base &mdash; fastest first/);
 });
 
 test('#4531 the intro is six short icon rows with a Learn more fold; the list state is behind an info sign; a node in a roll is "updating"', () => {
@@ -120,10 +120,10 @@ test('#4531 the trust step: the page\'s own SHA-256, FINGERPRINTS.md signed by k
   assert.match(js, /if \(auto\) trustThisPage\(\)\.then\(/);
 });
 
-test('#4531 the breadcrumb: Trust › Find node › Check › Sign in › Lobby, arrows shown', () => {
+test('#4531 the breadcrumb: 1 Trust › 2 Home base › 3 Check › 4 Sign in › 5 Lobby, numbered, arrows prominent', () => {
   const html = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
-  assert.match(html, /<span id="bc-trust">Trust<\/span><i>&rsaquo;<\/i><span id="bc-find">/);
-  assert.match(html, /\.crumbs i\{font-style:normal;color:var\(--mute\);opacity:\.8\}/);
+  assert.match(html, /<span id="bc-trust">1 Trust<\/span><i>&rsaquo;<\/i><span id="bc-find">2 Home base<\/span><i>&rsaquo;<\/i><span id="bc-check">3 Check<\/span>/);
+  assert.match(html, /\.crumbs i\{font-style:normal;color:var\(--accent\);font-weight:700/);
   assert.match(js, /const order = \['trust', 'find', 'check', 'signin', 'lobby'\]/);
 });
 
