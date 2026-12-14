@@ -18,6 +18,7 @@ import { advertisedVersions } from '../../arena-protocol/src/constants.js';
 import { BOND_TEMPLATE_V2, BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
 import { NO_CENSUS_KEY_READ, readsTemplate3Only } from '../../arena-protocol/src/genesis.js';
 import { bondSetFor } from './curve.js';
+import { regtest } from './bond-wallet-rpc.js';   // kanban #4984: was a dynamic import of tools/regtest-bond.mjs, three times
 
 const CARRIER_FEE = 3000n;
 /** WHAT ADDING COSTS BESIDE THE AMOUNT (kanban #553: the page says "send N sat", worked out): the bond output's dust (330), the carrier's fee and
@@ -132,7 +133,6 @@ export async function addBondFromWallet({ cli, wallet, network = 'testnet4', sec
   if (!censusKey && readsTemplate3Only(network)) return { ok: false, why: NO_CENSUS_KEY_READ };
   let add; try { add = BigInt(String(addSats)); } catch { return { ok: false, why: 'name the sat to add as a whole number' }; }
   if (add < MIN_ADD) return { ok: false, why: `add at least ${MIN_ADD} sat` };
-  const { regtest } = await import('../tools/regtest-bond.mjs');
   const rt = regtest(cli, { network, wallet: wallet || 'arena' });
   const bonds = rt.bondsOf(secret);
   // A STRANGER'S UNSIGNED DUST IS NO BOND (kanban #3178, #3182, #3198, #3207, refute of #3016): inForceOf answers null when no record is the node's, and
@@ -260,7 +260,6 @@ export async function changeRolesFromWallet({ cli, wallet, network = 'testnet4',
   const bad = want.filter((r) => !ADVERT_ROLES.includes(r));
   if (bad.length) return { ok: false, why: `${bad.join(', ')}: not a role an advertisement names (${ADVERT_ROLES.join(', ')})` };
   if (!want.length && !custody) return { ok: false, why: 'a node with no role at all serves nothing: keep at least one' };
-  const { regtest } = await import('../tools/regtest-bond.mjs');
   const rt = regtest(cli, { network, wallet: wallet || 'arena' });
   const bonds = rt.bondsOf(secret);
   const bond = inForceOf(bonds);   // the output whose advertisement is in force (kanban #1836), not bonds[0]
@@ -349,7 +348,6 @@ export function ownAdvertAfter(now, { guardianOf, hostedGames = null, servedOnly
 // `keep`: the guardians the advertisement names stay, those in `guardianOf` added or their keys made current (a seat's own check, kanban #741:
 // one read of the chain answers both the advertisement in force and the update, where the check read it twice); `scan` as regtest takes it
 export async function guardianOfFromWallet({ cli, wallet, network = 'testnet4', secret, guardianOf, hostedGames = null, servedOnly = false, post = false, keep = false, scan = null, ownerRoles = null }) {
-  const { regtest } = await import('../tools/regtest-bond.mjs');
   const rt = regtest(cli, { network, wallet: wallet || 'arena', scan });
   const bonds = rt.bondsOf(secret);
   const bond = inForceOf(bonds);   // the output whose advertisement is in force (kanban #1836), not bonds[0]

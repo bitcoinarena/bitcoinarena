@@ -30,7 +30,7 @@ const ADDED_BODY = { ...base, hostedGames: [G1, G2], timestamp: 2n };
 const SMALL = { txid: 'bb'.repeat(32), vout: 0, height: 200, sats: 32000, advert: ADDED_BODY, bondAdvert: ADDED_BODY };
 
 const captured = [];
-mock.module('../tools/regtest-bond.mjs', { namedExports: { regtest: () => ({
+mock.module('../src/bond-wallet-rpc.js', { namedExports: { regtest: () => ({
   // bondsOf answers newest first, by height (regtest-bond.mjs 215)
   bondsOf: () => [SMALL, LARGE],
   newestUpdateOf: (b) => (b.txid === LARGE.txid ? { advert: STEPPED_OUT, height: 300, txidHex: 'cc'.repeat(32) } : null),
