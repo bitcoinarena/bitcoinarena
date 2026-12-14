@@ -64,10 +64,10 @@ export function proveX(s2, pk, { userId, username = null, nowMs }) {
 
 /** A service on a fake clock: link(pk, linked) gives the key the game's own X link (kanban #3381: the only one that counts; linked false: none).
  *  A Season 2 book in memory is handed to the service as well (w.s2) - the service must ignore it (kanban #3381). */
-export function world({ start = '2026-11-23T00:00:00Z', cfg = {}, chain = fakeChain(), s2On = true, lnCheck = null, xAccounts = null } = {}) {
+export function world({ start = '2026-11-23T00:00:00Z', cfg = {}, chain = fakeChain(), s2On = true, lnCheck = null, xAccounts = null, invoices = null } = {}) {
   let t = at(start);
   const clock = { now: () => t, set: (ms) => { t = ms; }, add: (ms) => { t += ms; } };
-  const lnd = fakeLnd();
+  const lnd = invoices || fakeLnd();   // kanban #4060: invoices, e.g. opr-invoices.mjs on a stand-in lncli, in place of the fake lnd
   const s2 = s2On ? openBountySeason(':memory:') : null;
   const alerts = [], lines = [];
   let xn = 0;
