@@ -54,7 +54,7 @@ test('#4887 the login page: NWC at sign-in and create, the login remembered and 
   assert.match(js, /await rememberLogin\(rememberKv, \{ seed: s, nwc \}\)/);
   assert.match(js, /signed\(r\.seed, 'Signed in - remembered on this device/);
   assert.match(js, /loggingOut \? forgetLogin\(rememberKv\)/);
-  assert.match(js, /return framePrefs\(\{ nwc, welcome: justCreated, federation, alt, nodes: /);   // kanban #4893: into the framed lobby's store
+  assert.match(js, /\.\.\.\(nwc \? \{ nwc \} : \{\}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
   assert.match(js, /#arena-logout=\$\{encodeURIComponent\(here\)\}/);
 });
 
@@ -104,7 +104,7 @@ test('#4887 a return visit with a kept node and a remembered login goes straight
 test('#4888 a wallet made on the login page gets the faucet\'s start grant in the lobby', () => {
   const js = read('../src/verify-page.js'), sw = read('../../../src/arena-ui/verify-sw.html');
   assert.match(js, /justCreated = true; signed\(s, 'Account created\.'\);/);
-  assert.match(js, /return framePrefs\(\{ nwc, welcome: justCreated, federation, alt, nodes: /);   // kanban #4893: into the framed lobby's store
+  assert.match(js, /\.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText,/);
   assert.match(sw, /if \(handover\.welcome === true && !localStorage\.getItem\('arena\.welcome\.pending'\)\) localStorage\.setItem\('arena\.welcome\.pending', '1'\);/);
 });
 

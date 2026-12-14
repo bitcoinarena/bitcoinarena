@@ -31,15 +31,15 @@ test('#4531 a node\'s kept verdict is shown at once, only for the bundle it runs
   assert.match(VP, /if \(l && l\.kept\) \{ b\.textContent = 'Checking…'; l = await lightOf\(n\);/);
 });
 
-test('#4531 no node file is downloaded on the fast start (kanban #4893: the lobby runs from this page\'s own checked files)', () => {
+test('#4531 no node file is downloaded before the move to the node\'s guarded /site/', () => {
   const g = VP.slice(VP.indexOf('const goFast = async'), VP.indexOf('const fastStart = async'));
-  assert.match(g, /fullCheck = null; say\('bar-files'/);
-  assert.doesNotMatch(g, /checkPick\(/);
+  assert.match(g, /if \(redirectMode\) \{ fullCheck = null; say\('bar-files'/);
+  assert.ok(g.indexOf('if (redirectMode)') < g.indexOf('fullCheck = checkPick('));
 });
 
-test('#4531 the lobby gets the federation the verified records name, read within FED_PICK_MS from the checked census', () => {
+test('#4531 the handover carries the federation the verified records name, read within FED_PICK_MS from the checked census', () => {
   assert.equal(FED_PICK_MS, 5000);
-  const f = VP.slice(VP.indexOf('const federationForLobby = async'), VP.indexOf('const signed = async'));
+  const f = VP.slice(VP.indexOf('const federationForHandover = async'), VP.indexOf('const goNodeSite = async'));
   assert.match(f, /federationStatuses\(\{ nodes, census: ch\.entries, verify: pageCurve\.verify, censusHeight: ch\.height \}\)/);
   assert.match(f, /pickFederation\(\[\.\.\.all\.values\(\)\]\.filter\(\(f\) => f && f\.invite\), \{ need: 'deposit' \}\)/);
   assert.match(VP, /if \(ch && ch\.ok && ch\.entries\) checkedCensus = ch;/);
