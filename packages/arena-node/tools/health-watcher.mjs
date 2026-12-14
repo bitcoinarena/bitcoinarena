@@ -15,6 +15,8 @@
  *           c. today or tomorrow with no posting for an app (the seats' GET /duty: the dutyday runners are gone since #702)
  *           d. our pending transactions (GET /pending) old and not on miner C's list, or listed and still unconfirmed; the tip not moving
  *           e. the the test host's 15-min load above HW_LOAD_MAX (12)
+ *           c2. per game, today's and tomorrow's held series read by the game's pinned client, the first round seated 30 min before its
+ *              start, no grid held back and no round refused for its client (kanban #5114, tools/health-watcher-playable.mjs)
  *           g. our Lightning gateways (HW_GATEWAYS, kanban #2773): each one's payment log and balance judged by src/gateway-loss.js -
  *              failed payments "note already spent", e-cash gone with no payment to explain it, dead notes (the JSON
  *              tools/gateway-dead-notes.mjs writes) - red goes to the chat AND to the owner's Signal (HW_SIGNAL_TO), #2771 went unseen 6 days
@@ -47,6 +49,7 @@ import { netMoves } from '../src/gateway-loss.js';
 import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
 import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
+import { playableProblems, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
 
 const H = process.env.HOME || '/home/arena';
@@ -325,6 +328,10 @@ export function assess(f, prev, cfg) {
       }
     }
   }
+
+  // c2. TODAY'S AND TOMORROW'S ROUNDS PLAYABLE (kanban #5114): every held series read by its game's pinned client (the seats' GET /duty
+  // clientCheck, #5111), the day's first round seated 30 min before its start, no grid held back and no round refused for its client
+  playableProblems(f, { problems, streak, confirm: cfg.confirm, nowMs });
 
   // d. PENDING TRANSACTIONS AND MINER C
   // f. the round publications first: their mempool ones join the pending txs for miner C
@@ -735,6 +742,8 @@ export function report(r, cfg) {
   const out = [JSON.stringify({ hw: 'pass', at: new Date(r.facts.nowMs).toISOString(), dry: cfg.dry, load: r.facts.load,
     ...(r.facts.wallet ? { wallet: walletLine(r.facts.wallet, cfg.wallet) } : {}),
     ...(r.facts.mem ? { mem: `${r.facts.mem.availMb} MB available, swap ${r.facts.mem.swapFreeMb}/${r.facts.mem.swapTotalMb} MB free` } : {}),
+    // kanban #5114: one line per game and day - readable by its pinned client, seated 30 min before its start
+    playable: playableLines(r.facts),
     seats: `${r.facts.seats.filter((s) => s.ok).length}/${r.facts.seats.length}`, lists: `${r.facts.lists.filter(Boolean).length}/${r.facts.lists.length}`,
     problems: r.problems.map((p) => `${p.alert ? '!' : '-'} ${p.key}: ${p.title}`),
     ...(r.planned && r.planned.length ? { planned: r.planned.map((w) => `${w.what} until ${new Date(Number(w.untilMs)).toISOString().slice(11, 16)}${w.auto ? ' (roll seen)' : ''}`) } : {}),
