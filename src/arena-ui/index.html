@@ -3010,7 +3010,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       { file: 'legacy/core-0847c99f.js', sha256: '41535dc6159d18464c7911e66984f2dc04ac5f5a593d1f759711f6ea07b1124d' },
       // AND MANIFEST VERSION 7'S (kanban #828): 0847c99f with a door per player in a shared world
       '8cbc74b27bee78727fa395fcc5e5181beb4072f837adbee0e9ea278ff427d387':
-      { file: 'legacy/core-8cbc74b2.js', sha256: '35889f637daf8f829118d751f65e626bfe58464d8a3903e6780e62833b8d9aec' } };
+      { file: 'legacy/core-8cbc74b2.js', sha256: '35889f637daf8f829118d751f65e626bfe58464d8a3903e6780e62833b8d9aec' },
+      // AND NEXT BLOCK VERSION 8'S (kanban #5029, review 1214): the page shipped core-7d197042.js but did not list it, so a version 8 round below
+      // protocol 40 was refused "this page carries no core 7d197042"
+      '7d1970426bc7146ef2cddcf2d4ad1aa1e53647a9dbef3bc1cfc319aae161fca7':
+      { file: 'legacy/core-7d197042.js', sha256: '0e9d8570c716c246dea5f7ddd6a1248abd2e72b9777fb4a9d187edd1a50cd473' } };
     window.ARENA_LOAD_CORE = function (hash) {
       var hex = String(hash || '').toLowerCase();
       if (window.ARENA_CORES[hex]) return Promise.resolve({ ok: true, hex: hex });
