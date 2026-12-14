@@ -107,10 +107,10 @@ function slotOf(entry, core) {
  * against the inputs that cover it. The same state is mark N+1 and ghost N.
  */
 /** The core's sandbox (core-sandbox.js), or why it has none: a core that cannot run in the sandbox is not run. */
-function sandboxOf(core) {
+function sandboxOf(core, options) {
   if (!core || typeof core.url !== 'string') return { ok: false, why: NO_CORE_RULE };
   let s;
-  try { s = sandboxFor(core); } catch (e) { return { ok: false, why: `that run's core is not run outside its sandbox, and it does not load in one: ${e.message}` }; }
+  try { s = sandboxFor(core, options); } catch (e) { return { ok: false, why: `that run's core is not run outside its sandbox, and it does not load in one: ${e.message}` }; }
   return s.meta.start ? { ok: true, s } : { ok: false, why: NO_CORE_RULE };
 }
 
@@ -138,7 +138,7 @@ function runTicksIn(core, s) {
 // `hashTicks` [tick]: the run's state hash at each, clamped to the run - min(t, its last tick) (kanban #1383, an AUDIT's tick hash)
 // `level` (kanban #3987): the round's level for a core that plays one (Orange Pill Run: { candles, seed }), else the core's own `level`
 export function replay(transcript, entry, { core, seedWord, roundRandomness, marks = [], pictures = [], hashTicks = [], level } = {}) {
-  const box = sandboxOf(core);
+  const box = sandboxOf(core, { lazyKept: true });
   if (!box.ok) return { ok: false, why: box.why };
   const s = box.s;
   if (!Number.isInteger(seedWord)) {
@@ -267,6 +267,70 @@ export function replay(transcript, entry, { core, seedWord, roundRandomness, mar
  * anybody. It runs as fast as the machine allows and stops at the last stored
  * tick.
  */
+// PERSISTENT REPLAY WORKERS (kanban #4906): keep a small bounded pool of warm replay.js workers so
+// core-sandbox.js's instrumented source cache, core-compile-apart.js's verdicts, and the confined
+// core-runner.js child stay warm across replays. Every signed replay still runs in its own fresh
+// core-host.js VM isolate inside core-sandbox.js (zero cross-replay state sharing).
+const REPLAY_WORKERS_MAX = 4;
+const REPLAY_WORKER_IDLE_MS = 60000;
+const idleReplayWorkers = [];
+let nextReplayJobId = 1;
+
+function dropIdleSlot(slot) {
+  const idx = idleReplayWorkers.indexOf(slot);
+  if (idx !== -1) idleReplayWorkers.splice(idx, 1);
+  if (slot.timer) { clearTimeout(slot.timer); slot.timer = null; }
+}
+
+function acquireReplayWorker() {
+  while (idleReplayWorkers.length > 0) {
+    const slot = idleReplayWorkers.pop();
+    if (slot.timer) { clearTimeout(slot.timer); slot.timer = null; }
+    if (slot.dead) continue;
+    slot.worker.ref();
+    return slot;
+  }
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { blwpReplayPool: true },
+  });
+  const slot = { worker, dead: false, timer: null };
+  worker.once('exit', () => {
+    slot.dead = true;
+    dropIdleSlot(slot);
+  });
+  return slot;
+}
+
+function releaseReplayWorker(slot) {
+  if (slot.dead) return;
+  if (idleReplayWorkers.length >= REPLAY_WORKERS_MAX) {
+    slot.dead = true;
+    slot.worker.terminate().catch(() => {});
+    return;
+  }
+  slot.worker.unref();
+  slot.timer = setTimeout(() => {
+    dropIdleSlot(slot);
+    if (!slot.dead) {
+      slot.dead = true;
+      slot.worker.terminate().catch(() => {});
+    }
+  }, REPLAY_WORKER_IDLE_MS);
+  slot.timer.unref?.();
+  idleReplayWorkers.push(slot);
+}
+
+/** Terminate all idle pooled replay workers (e.g. on clean shutdown or in tests). */
+export async function closeReplayWorkers() {
+  const slots = idleReplayWorkers.splice(0, idleReplayWorkers.length);
+  await Promise.all(slots.map((slot) => {
+    if (slot.timer) { clearTimeout(slot.timer); slot.timer = null; }
+    if (slot.dead) return Promise.resolve();
+    slot.dead = true;
+    return slot.worker.terminate().catch(() => {});
+  }));
+}
+
 export function replayInWorker(transcript, entry, options = {}) {
   // THE CORE CROSSES AS ITS HASH AND ITS MODULE, not as the object: the worker imports the adapter
   // itself, so no function is ever handed across a thread.
@@ -278,44 +342,87 @@ export function replayInWorker(transcript, entry, options = {}) {
   // trucks does not read them any more. A caller holding a transcript already still hands it over as before.
   const { core, source, ...rest } = options;
   if (!core || typeof core.url !== 'string') return Promise.resolve({ ok: false, why: NO_CORE_RULE });
+  const slot = acquireReplayWorker();
+  const { worker } = slot;
+  const id = nextReplayJobId++;
+  const payload = {
+    id,
+    transcript,
+    entry,
+    source: source || null,
+    options: rest,
+    core: {
+      hash: core.hash, url: core.url, root: core.root ? String(core.root) : undefined, sourceHash: core.sourceHash,
+      ...(core.v40 === true ? { v40: true } : {}),   // kanban #4453
+      name: core.name, config: core.config, runTicks: core.runTicks, world: core.world || null,
+      ...(core.level != null ? { level: core.level } : {}),
+      ...(core.ownClock === true ? { ownClock: true } : {}),
+      // AND THE GAME'S ITEM CATALOGUE (measured live 2026-10-16 05:50Z: every committee seat held the truck entry
+      // 3de8e94c "plays with item "large-truck", which the round's game does not sell" - the worker's core lost `items` here)
+      ...(core.items ? { items: { ...core.items } } : {}),
+    },
+  };
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), {
-      workerData: { blwpReplay: true, transcript, entry, source: source || null, options: rest,
-        core: { hash: core.hash, url: core.url, root: core.root ? String(core.root) : undefined, sourceHash: core.sourceHash, ...(core.v40 === true ? { v40: true } : {}),   // kanban #4453
-          name: core.name, config: core.config, runTicks: core.runTicks, world: core.world || null, ...(core.level != null ? { level: core.level } : {}), ...(core.ownClock === true ? { ownClock: true } : {}),
-          // AND THE GAME'S ITEM CATALOGUE (measured live 2026-10-16 05:50Z: every committee seat held the truck entry
-          // 3de8e94c "plays with item "large-truck", which the round's game does not sell" - the worker's core lost `items` here)
-          ...(core.items ? { items: { ...core.items } } : {}) } },
-    });
-    let answered = false;
-    worker.once('message', (m) => { answered = true; resolve(m); });
-    worker.once('error', reject);
-    worker.once('exit', (code) => {
-      if (!answered) reject(new Error(`the replay worker exited with ${code} before answering`));
-    });
+    let settled = false;
+    const cleanup = () => {
+      worker.off('message', onMessage);
+      worker.off('error', onError);
+      worker.off('exit', onExit);
+    };
+    const onMessage = (m) => {
+      if (!m || m.id !== id) return;
+      settled = true;
+      cleanup();
+      releaseReplayWorker(slot);
+      resolve(m.result);
+    };
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      slot.dead = true;
+      worker.terminate().catch(() => {});
+      reject(err);
+    };
+    const onExit = (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      slot.dead = true;
+      reject(new Error(`the replay worker exited with ${code} before answering`));
+    };
+    worker.on('message', onMessage);
+    worker.once('error', onError);
+    worker.once('exit', onExit);
+    try {
+      worker.postMessage(payload);
+    } catch (err) {
+      onError(err);
+    }
   });
 }
 
 // THE WORKER SIDE OF THE SAME FILE. Only reached when this module is started
 // as a Worker by `replayInWorker`; in the daemon's own thread it does nothing.
-if (!isMainThread && workerData && workerData.blwpReplay) {
-  const { transcript, entry, source, options, core } = workerData;
-  // THE CORE IS NOT IMPORTED HERE: replay() loads it into its sandbox from its checked files
-  Promise.resolve().then(async () => {
-    let inputs = transcript;
-    if (source) {
-      // READ HERE, NOT ON THE DAEMON'S LOOP. Read-only, and only the rows of this one run.
-      const { DatabaseSync } = await import('node:sqlite');
-      const { readTranscript } = await import('./transcript-read.js');
-      const db = new DatabaseSync(source.store, { readOnly: true });
-      try { inputs = readTranscript(db, source.roundId, source.entryId); }
-      finally { try { db.close(); } catch { /* closing */ } }
+if (!isMainThread && workerData && workerData.blwpReplayPool) {
+  let sqliteMod = null;
+  let transcriptReadMod = null;
+  parentPort.on('message', async (job) => {
+    const { id, transcript, entry, source, options, core } = job;
+    try {
+      let inputs = transcript;
+      if (source) {
+        // READ HERE, NOT ON THE DAEMON'S LOOP. Read-only, and only the rows of this one run.
+        if (!sqliteMod) sqliteMod = await import('node:sqlite');
+        if (!transcriptReadMod) transcriptReadMod = await import('./transcript-read.js');
+        const db = new sqliteMod.DatabaseSync(source.store, { readOnly: true });
+        try { inputs = transcriptReadMod.readTranscript(db, source.roundId, source.entryId); }
+        finally { try { db.close(); } catch { /* closing */ } }
+      }
+      parentPort.postMessage({ id, result: replay(inputs, entry, { ...options, core }) });
+    } catch (e) {
+      parentPort.postMessage({ id, result: { ok: false, why: `the core named for that run could not be loaded: ${e.message}` } });
     }
-    parentPort.postMessage(replay(inputs, entry, { ...options, core }));
-    parentPort.close();
-  }, (e) => {
-    parentPort.postMessage({ ok: false, why: `the core named for that run could not be loaded: ${e.message}` });
-    parentPort.close();
   });
 }
 

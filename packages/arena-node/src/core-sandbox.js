@@ -415,7 +415,7 @@ const PURE_MAX = 4096;
  * plugin trial, which wants to see what an adapter keeps across calls). The small asks (PURE) are answered once per input.
  */
 export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS, askMs = ASK_MS, loadMs = LOAD_MS, name = entry,
-  arrayBudget = ARRAY_BUDGET, liveCap = 0, oneThread = false, heap = HEAP_LIMITS, rssBackstop = RSS_BACKSTOP, answerMax = ANSWER_MAX, until = null, lingerAs = null, loadUntil = null,
+  arrayBudget = ARRAY_BUDGET, liveCap = 0, oneThread = false, lazyKept = false, heap = HEAP_LIMITS, rssBackstop = RSS_BACKSTOP, answerMax = ANSWER_MAX, until = null, lingerAs = null, loadUntil = null,
   budget = coreBudget(), v40 = false } = {}) {
   // answerMax (kanban #1691), until (kanban #1719), lingerAs (kanban #1880) and loadUntil (kanban #2058) reach every thread this core starts
   // v40 (kanban #4453, ruling #4445 items 2-3, #4446 (b)): a core named by a manifest that requires protocol 40 or later - instrumented with the
@@ -537,6 +537,9 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   // the meta ask inside the trial's one deadline when one is given (kanban #1719)
   try { meta = revive(kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
   memo.set(`meta\0${plain({})}`, JSON.stringify(meta));
+  // kanban #4906: replay-only sandboxes never use `kept` after `meta`; ending it now drops the idle V8 isolate while
+  // keeping instrumented files, compileApart verdicts, and the confined core-runner child warm. Any later KEPT op restarts it (line 484).
+  if (!oneThread && lazyKept) kept.end('meta answered');
   return Object.freeze({ call, callAsync, meta, end: () => end('ended by the node'), lastEnd: () => last.lastEnd(), endedWhy: () => ended, highWaterMb: () => last.highWaterMb() });
 }
 
