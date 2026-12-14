@@ -1,6 +1,6 @@
 # Release builds
 
-`build-release.sh <version> <os> <arch> <out> <commit>` builds one node archive from one commit:
+`build-release.sh <version> <os> <arch> <out> [commit]` (the commit is HEAD when none is given) builds one node archive from one commit:
 the commit's tracked files (`git archive`), pinned npm dependencies, and pinned downloads
 (Node, cloudflared, Tor, and the custody binaries) checked against their SHA-256. The archive
 is written as tar with a fixed owner, file order and mtime and `gzip -n` (zip on Windows).
@@ -38,10 +38,11 @@ Steps (no key ever on a live host, kanban #3553):
    and `SHA256SUMS.sig` (key 1's), checks the result as a node does and **exits 1 below 2 keys: then nothing is published**.
    It warns when key 1's part is missing: nodes from before #3920 would refuse that release.
    `--check` checks what is there without writing.
-3. `latest.json` the same way: `sign-part.mjs <out>/latest.json <key>` per holder, then `combine-sigs.mjs <out> latest.json`
+3. `node tools/release/unlisted.mjs <version> <dir> <page dir> <folder> <out download.json>` splits the assets into pieces, copies
+   `SHA256SUMS`, `SHA256SUMS.sig`, `SHA256SUMS.sigs` and any `KEYSET-*.json` beside the pieces and names them in `download.json`.
+4. `node tools/release/latest.mjs <version> <commit> <dir> <out> [download.json]` writes `latest.json`. It is signed the same way:
+   `sign-part.mjs <out>/latest.json <key>` per holder, then `combine-sigs.mjs <out> latest.json`
    (a node offers a release when `latest.json.sig` verifies with one key of the set - an offer only; the install needs 2).
-4. `unlisted.mjs` copies `SHA256SUMS`, `SHA256SUMS.sig`, `SHA256SUMS.sigs` and any `KEYSET-*.json` beside the pieces and names them
-   in `download.json`.
 
 **The transition (the first 2-of-3 release).** Every node from before #3920 verifies only `SHA256SUMS.sig` with key 1. So the
 release that brings the 2-of-3 verifier MUST be signed by key 1 (its `SHA256SUMS.sig` and `latest.json.sig`), or those nodes never
@@ -57,7 +58,11 @@ the new set in `<home>/release-keyset.json` and never goes back to a lower seq. 
 `arena-release-keyset/1\n` + the JSON of `{ arenaReleaseKeyset, seq, threshold, keys }`, never the bytes of a `SHA256SUMS`.
 A threshold below 2 is refused. The next release's code should pin the new set too (`PINNED_KEYSET`, its seq).
 
-`sign.sh <dir> <key.pem> [file]` only runs `sign-part.mjs` (one key; it has no default key path any more).
+`sign.sh <dir> <key.pem> [file] [--rebuilt <your out dir>]` only runs `sign-part.mjs` (one key; it has no default key path any more).
+
+**`SHA256SUMS` is signed only against your own rebuild** (kanban #4872): `sign-part.mjs <dir>/SHA256SUMS <key> --rebuilt <your out dir>`
+compares the release's lines with the `SHA256SUMS` of the holder's own rebuild ("Verify a release" below) before it opens the key,
+and stops without `--rebuilt`. `latest.json` and a key-set change need no rebuild.
 
 ## Release publishers (kanban #3929, spec §27A.10)
 
@@ -81,7 +86,7 @@ Arena's id is `519ec93e10cef54a8a53a7a8a982820eeb3d4932e470cef4d3d977bbc94c228b`
        node tools/release/publisher.mjs --name "<name>" --threshold 2 --key <hex> --key <hex> [--key <hex>] --source https://<you>/latest.json
        node tools/release/publisher.mjs --show <arena-publisher:...>     what a string names
 
-4. Sign each release: every key holder runs `node tools/release/sign-part.mjs SHA256SUMS <his pem>`; you combine and check as a node
+4. Sign each release: every key holder runs `node tools/release/sign-part.mjs <dir>/SHA256SUMS <their pem> --rebuilt <their own rebuild's out dir>`; you combine and check as a node
    does, against your own set (no key 1 and no `SHA256SUMS.sig` for old updaters - those belong to Bitcoin Arena's transition):
 
        node tools/release/combine-sigs.mjs <dir> --publisher <arena-publisher:...>
@@ -104,7 +109,7 @@ different publishers never add up). By itself the node installs only the followe
 downgrade (`auto_update` false or `follow` null: never). `arena-install --update <asset>` takes a release of any listed publisher. The
 first install asks (neither answer preselected; headless `--trust-publisher <string or id>` / `--no-publisher`); a node installed before
 the list keeps updating from Bitcoin Arena's set as before and is asked once on its owner page. `GET /release/running` answers
-`{ version, publisher, sums }`. `advertise_up_to=<version>` in `arena.conf` holds back the protocol versions the node lists.
+`{ node, version, commit, publisher, sums, bundle }`. `advertise_up_to=<version>` in `arena.conf` holds back the protocol versions the node lists.
 
 ## The frontend bundle: PAGE-SHA256SUMS and PAGE-POINTER (kanban #3996, spec §24C.2, §24C.4, §24C.5)
 
@@ -143,7 +148,7 @@ Then:
 - `<out>/app/` - the bundle: the files `PAGE-SHA256SUMS` lists and nothing else - the directory the pointer's cid names. `build-release.sh`
   puts it into every archive as `app/`, with `PAGE-SHA256SUMS` and `PAGE-POINTER` put in it for the node; the node serves it at
   `/app/<bundle id>/` (`app_dir=` in `arena.conf` names another).
-- `<out>/PAGE-SHA256SUMS` - `arena-page-hashes/1`, `csp <policy>`, `csp-legacy <policy>` (only when files are under `legacy/`), then
+- `<out>/PAGE-SHA256SUMS` - `arena-page-hashes/1`, `csp <policy>`, `csp-legacy <policy>` (only when files are under `legacy/`), `entry <path>` (the entry document, when one is named), then
   `<sha256>  <size>  <path>` per file, sorted by path. The **bundle id** is its SHA-256.
 - `<out>/PAGE-POINTER` - `arena-page-pointer/1`, `publisher <id>`, `version <version>`, `seq <n, one higher every release>`,
   `place <https address>` (one or more, the first is the main place), `cid <the directory's CIDv1>`, `bundle <bundle id>`. The cid is what
@@ -158,7 +163,7 @@ The same tag gives the same `PAGE-SHA256SUMS` on any machine (no time, host, use
 rebuild to its list is not a release. No operator bytes are in a listed file: what differs per node is its unlisted `/app-config.json`
 (`operator_name=`, `checker_url=` - default the main place's `verify.html#check` - and `frontend_pk=` in `arena.conf`).
 
-What a node answers for the release it runs: `GET /release/running` (`{ version, publisher, sums, bundle }`), `GET /release/sums` and
+What a node answers for the release it runs: `GET /release/running` (`{ node, version, commit, publisher, sums, bundle }`), `GET /release/sums` and
 `/release/sums.sigs` (kept by the update that checked them), `GET /release/page-hashes`, `GET /release/pointer?publisher=<id>` (only a
 pointer of that publisher, naming the bundle the node holds, that is a line of the sums it serves), `GET /app/<bundle id>/<path>` and
 `GET /app-config.json` - with `frontend_pk`, the 33-byte key (66 hex) an entry made through that node names as the bringing site's payout
@@ -169,10 +174,14 @@ listed path and compare size, SHA-256 and the policy.
 ## Verify a release
 
 1. Check out the release's commit (the tag `v<version>` points at it).
-2. For each of `linux x64`, `linux arm64`, `darwin arm64`, `darwin x64`, `windows x64`, run
+2. When the release's `SHA256SUMS` lists `PAGE-SHA256SUMS`, build the frontend bundle into the fresh out dir first
+   (`page-bundle.mjs` as above, with the release's publisher id and seq): `build-release.sh` puts `app/` into an archive only when
+   `<out>/PAGE-SHA256SUMS` and `<out>/app` are there, and says so when they are not. The release workflow does not run
+   `page-bundle.mjs`, so an archive built by CI alone carries no bundle.
+3. For each of `linux x64`, `linux arm64`, `darwin arm64`, `darwin x64`, `windows x64`, run
    `ARENA_RELEASE_PREFIX=bitcoin-arena-node tools/release/build-release.sh <version> <os> <arch> <fresh out dir> <commit>`
    with an empty `ARENA_RELEASE_CACHE`.
-3. Compare each line of the new `<out>/SHA256SUMS` with the release's `SHA256SUMS`.
+4. Compare each line of the new `<out>/SHA256SUMS` with the release's `SHA256SUMS`.
 
 A pinned download whose first host no longer serves it is fetched from its archive URL
 (`archive.torproject.org` for Tor, `nodejs.org/download/release` for Node), and is checked
@@ -198,7 +207,7 @@ reproducible on two machines.
 ## What has not been proven
 
 **The Rust binaries were not rebuilt on a second machine.** fedimintd, gatewayd,
-fedimint-cli and arena-stake-lock enter the archives as prebuilt binaries, pinned by SHA-256 and
+fedimint-cli, fedimint-dbtool and arena-stake-lock enter the archives as prebuilt binaries, pinned by SHA-256 and
 fetched from the `custody-6aae042d` release on the 2.0 line (`custody-5fa01c5d` on 1.9; `tools/release/custody-check.sh` holds each to the liquidation patch, kanban #3910). They were built once, on the main build machine
 (`custody-build.sh`). The only other build machine is kept free of extra jobs, so no second build was made, and the SHA-256 of those binaries has
 **not** been compared with an independent build. The same holds for the lock-client wasm
@@ -209,3 +218,14 @@ Not reproducible by construction, and not claimed: the DMGs, the Windows install
 Debian packages (packaging steps after the archives), the web page, and the Unity WebGL client.
 
 No public page may say more than this file does.
+
+## The other files here
+
+| File | What |
+|---|---|
+| `build-linux.sh` | a wrapper around `build-release.sh` for the Linux assets |
+| `package.sh`, `package-mac.sh`, `pkg/` | the installer packages: the Windows setup `.exe`, the `.deb` and the macOS `.dmg` |
+| `unlisted.mjs`, `latest.mjs` | publishing: the pieces with `download.json`, and `latest.json` (steps 3 and 4 above); `deploy/release-channel/` serves them |
+| `app-frame-chrome.mjs`, `verify-page-chrome.mjs`, `verify-login-chrome.mjs`, `verify-census-chrome.mjs` | checks of the built pages in a real Chromium (Playwright) |
+| `notes-intro.md`, `notes-game-versions-4044.md`, `notes-known-limits-below-40.md` | parts of the release notes |
+| `state-machine-audit.md` | the state machine audit, a gate before every release |
