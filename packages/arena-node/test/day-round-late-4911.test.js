@@ -39,3 +39,11 @@ test('#4911 not on regtest: the same late round is no day round there, and refus
   const r = new Round(openStore(), () => Number(DAY + 11n * H), { plugins: [oprRegistration(OPR_TEST_MANIFEST)] });
   assert.match(why(() => r.open(late(13, { networkId: NETWORK_ID_REGTEST }))), /86,400 s|00:00:00 UTC/);
 });
+
+test('#4912 a held late round above the version its game\'s client speaks is no late day of the game: one at the client\'s version is taken, then no other', () => {
+  const m = { ...OPR_TEST_MANIFEST, maxProtocolVersion: 40 };   // Orange Pill Run v3: its pinned client speaks up to 40
+  const r = new Round(openStore(), () => Number(DAY + 17n * H), { plugins: [oprRegistration(m)] });
+  r.open(late(13, { protocolVersion: 41 }));   // 04a7a92e: written at 41
+  assert.equal(why(() => r.open(late(19, { protocolVersion: 40 }))), 'taken', 'the replacement at 40');
+  assert.match(why(() => r.open(late(20, { protocolVersion: 40 }))), /one a game a day/);
+});

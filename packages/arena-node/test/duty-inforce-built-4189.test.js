@@ -31,7 +31,9 @@ test('#4189 openGrid asks the version in force on the built template and builds 
   const at = src.indexOf('seat.versionInForceAt(seriesRound(built.templates[0], 0)');
   assert.ok(at > 0, 'asked on the built template');
   const after = src.slice(at, at + 1200);
-  assert.match(after, /w > protocolVersion/);
+  // kanban #4912: raised to the version in force, never past the most the game version speaks (raiseToInForce)
+  assert.match(after, /raiseToInForce\(\{ written: protocolVersion, inForce: w, most: base\.protocolMost/);
+  assert.match(after, /r\.version > protocolVersion/);
   assert.match(after, /built = buildGrid\(/);
   assert.ok(at < src.indexOf('publishGridTx({ outs: built.outs'), 'before anything is sent');
 });
