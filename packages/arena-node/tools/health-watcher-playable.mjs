@@ -63,6 +63,11 @@ export function seatedAt(lists, game, startMs) {
 
 /** One line per game and day for the pass's log. */
 export function playableLines(f) {
+  const t = f.playtest && f.playtest.kind === 'playtest-5112' ? f.playtest : null;
+  const pt = t ? [`play test ${new Date(Number(t.atMs)).toISOString().slice(5, 16)}Z (${t.trigger}): ${t.ok ? `PASS ${(t.steps || []).length} steps` : `FAIL ${(t.failed || []).map((x) => x.name).join(', ')}`}`] : [];
+  return [...gameLines(f), ...pt];
+}
+function gameLines(f) {
   const p = playableOf(f.duty);
   if (!p.served) return f.duty && f.duty.length ? ['client check: not served by the duty seats yet (kanban #5111 not rolled)'] : [];
   return p.games.map((g) => {
@@ -114,6 +119,22 @@ export function playableProblems(f, { problems, streak, confirm = 2, nowMs = f.n
       streak(key, true);
       problems.push({ key, ticket: '5110', title: `${nameOf(game)}: ${xs.length} round(s) refused, the pinned client cannot read them`,
         lines: xs.slice(0, 3).map((x) => `round ${String(x.round).slice(0, 8)}: ${x.why}`), tried: ['nothing (the seats refuse them)'], needs: fix(game, new Date(nowMs).toISOString().slice(0, 10)), alert: true });
+    }
+  }
+  // the daily play test (kanban #5112): its last run's failures, once per run; no run for 26 h
+  if (f.playtest && f.playtest.kind === 'playtest-5112') {
+    const t = f.playtest, at = Number(t.atMs);
+    if (!t.ok) {
+      const key = `playtest:${t.atMs}`;
+      streak(key, true);
+      problems.push({ key, ticket: '5112', title: `daily play test FAILED (${t.trigger}, ${hm(at)}Z): ${(t.failed || []).map((x) => x.name).join(', ')}`,
+        lines: (t.failed || []).slice(0, 4).map((x) => `${x.name} at ${x.step}: ${String(x.why || '?').slice(0, 200)}${x.shot ? ` (shot ${x.shot})` : ''}`),
+        tried: ['nothing (read-only)'], needs: 'the failing game checked as a player (the step and the screenshot on the test laptop)', alert: true });
+    }
+    if (nowMs - Number(t.endMs || at) > 26 * 3600000) {
+      const key = 'playtest-stale';
+      const n = streak(key, true);
+      problems.push({ key, ticket: '5112', title: `daily play test: no run since ${new Date(at).toISOString().slice(0, 16)}Z`, lines: [], tried: ['nothing'], needs: 'the test laptop\'s launchd io.bitcoinarena.playtest5112 checked', alert: n >= confirm });
     }
   }
   return problems;

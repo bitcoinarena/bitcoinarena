@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE DAILY SYNTHETIC PLAY TEST (kanban #5112): when a run is due (00:20Z daily, after a seat roll, after a page publish, not at a high load), how
+// a step's verdict is read, and that the health watcher alerts a failed run once and a missing run after 26 h.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { due, verdictOf, summaryOf, STEPS, CFG } from '../tools/playtest/daily.mjs';
+import { playableProblems, playableLines } from '../tools/health-watcher-playable.mjs';
+
+const T = (hhmm, day = '2026-12-15') => Date.parse(`${day}T${hhmm}:00Z`);
+const cfg = { ...CFG, dailyAt: '00:20', loadMax: 19, rollSettleMs: 15 * 60000 };
+
+test('#5112 daily from 00:20Z once a day; held at a high load', () => {
+  assert.equal(due({ nowMs: T('00:10'), state: { lastDailyDay: '2026-12-14' }, cfg }).run, false);
+  const d = due({ nowMs: T('00:20'), state: { lastDailyDay: '2026-12-14' }, cfg });
+  assert.deepEqual([d.run, d.trigger, d.state.lastDailyDay], [true, 'daily', '2026-12-15']);
+  assert.equal(due({ nowMs: T('03:00'), state: d.state, cfg }).run, false, 'once a day');
+  const h = due({ nowMs: T('00:30'), state: { lastDailyDay: '2026-12-14' }, load: 25, cfg });
+  assert.equal(h.run, false); assert.match(h.why, /held: load 25/); assert.equal(h.state.lastDailyDay, '2026-12-14', 'tried again at the next tick');
+});
+
+test('#5112 after a seat roll: every seat restarted since the last run, the newest 15 min ago', () => {
+  const st = { lastDailyDay: '2026-12-15', rollSeenMs: T('09:00') };
+  const rolling = [T('10:00'), T('10:05'), T('09:00')];   // one seat not restarted yet
+  assert.equal(due({ nowMs: T('10:30'), state: st, starts: rolling, cfg }).run, false);
+  const all = [T('10:00'), T('10:05'), T('10:10')];
+  assert.match(due({ nowMs: T('10:20'), state: st, starts: all, cfg }).why, /settling/);
+  const d = due({ nowMs: T('10:26'), state: st, starts: all, cfg });
+  assert.deepEqual([d.run, d.trigger], [true, 'roll']);
+  assert.equal(due({ nowMs: T('10:40'), state: d.state, starts: all, cfg }).run, false, 'the same roll runs once');
+  assert.equal(due({ nowMs: T('10:40'), state: st, starts: [...all.slice(0, 2), null], cfg }).run, false, 'a seat not read: not judged');
+});
+
+test('#5112 after a page publish: the new login page the same on two ticks', () => {
+  const st = { lastDailyDay: '2026-12-15', pageHash: 'aa' };
+  const a = due({ nowMs: T('12:00'), state: st, pageHash: 'bb', cfg });
+  assert.equal(a.run, false); assert.equal(a.state.pageCandidate, 'bb');
+  const b = due({ nowMs: T('12:10'), state: a.state, pageHash: 'bb', cfg });
+  assert.deepEqual([b.run, b.trigger, b.state.pageHash], [true, 'page', 'bb']);
+});
+
+test('#5112 a step\'s verdict: its STEP line and exit code; a kill or a crash is a failure by name', () => {
+  assert.equal(verdictOf('x\n#5112 STEP {"ok":true,"step":"play","why":null}\n', 0).ok, true);
+  assert.equal(verdictOf('#5112 STEP {"ok":true,"step":"play"}', 1).ok, false);
+  assert.match(verdictOf('#2905 timeout after 1500 s', 124).why, /timed out/);
+  assert.match(verdictOf('Error: boom\n', 1).why, /exited 1 without a verdict: Error: boom/);
+  assert.deepEqual(STEPS.map((s) => s[0]), ['rps-free', 'rps-paid', 'updown-free', 'updown-paid', 'nextblock-free', 'nextblock-paid', 'opr-free']);
+});
+
+test('#5112 the watcher alerts a failed run once per run, and no run for 26 h; a pass is one quiet line', () => {
+  const at = T('00:20');
+  const failed = summaryOf({ atMs: at, trigger: 'daily', steps: [{ name: 'rps-free', ok: true }, { name: 'opr-free', ok: false, step: 'play', why: 'the hosted client says: protocol version 41, this build speaks 1, 2', shot: '/x/05-client-error.png' }] });
+  const ps = playableProblems({ nowMs: at + 3600000, duty: [], lists: [], playtest: failed }, { problems: [], streak: () => 1, confirm: 2 });
+  assert.equal(ps.length, 1); assert.equal(ps[0].key, `playtest:${at}`); assert.equal(ps[0].alert, true);
+  assert.match(ps[0].title, /daily play test FAILED \(daily, 00:20Z\): opr-free/);
+  assert.match(ps[0].lines[0], /opr-free at play: the hosted client says: protocol version 41.*shot \/x\/05-client-error\.png/);
+  const passed = { ...summaryOf({ atMs: at, trigger: 'daily', steps: [{ name: 'rps-free', ok: true }] }), endMs: String(at + 600000) };
+  assert.deepEqual(playableProblems({ nowMs: at + 3600000, duty: [], lists: [], playtest: passed }, { problems: [], streak: () => 1 }), []);
+  assert.deepEqual(playableLines({ nowMs: at, duty: [], lists: [], playtest: passed }), ['play test 12-15T00:20Z (daily): PASS 1 steps']);
+  const stale = playableProblems({ nowMs: at + 27 * 3600000, duty: [], lists: [], playtest: passed }, { problems: [], streak: () => 2, confirm: 2 });
+  assert.deepEqual(stale.map((p) => [p.key, p.alert]), [['playtest-stale', true]]);
+});
