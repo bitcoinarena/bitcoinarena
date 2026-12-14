@@ -5868,6 +5868,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }
       const chosen = pickFor(named.roundIdHex);
       if (chosen) {
+        // kanban #4901: an order confirmed from a hosted round counts what was left of its life from now, when its entry is made (after the lock)
+        if (chosen.limitPrice && chosen.orderLifeMs && window.ARENA_ORDER_EXPIRY_AT) { chosen.orderExpiryMs = window.ARENA_ORDER_EXPIRY_AT(chosen); chosen.orderLifeMs = 0; }
         // THE ENTRY IN FULL HERE (the session completes a run's entry with its round id and session key; a pick opens none):
         // a session key of its own, Ed25519 as a run's, that signs nothing - a pick sends no mark
         let sessionPubkey = random(32), sessionKeyPkcs8 = null, sessionPriv = null;
@@ -7395,6 +7397,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       for (const s of ['DRAINING', 'CRITICAL', 'HALTED', 'CLOSED']) document.body.classList.toggle('arena-fed-' + s.toLowerCase(), !!fed && fed.status === s);
     };
     // A TOP-UP ASKED FROM A HOSTED ROUND (kanban #3978, §25B.4): the confirmation page's act - this page's own Deposit, as the wallet bar opens it
+    // AN ORDER'S 60 s ARE COUNTED ON THE BOOK, NOT WHILE ITS STAKE IS LOCKED (kanban #4901, the daily playtest #5112 2026-12-14 19:04Z): a paid
+    // Up/Down order tapped at 19:04:27 with its 60 s expiry (updown.js EXPIRY_MS, ruling 12921 point 3) was confirmed at 19:04:30; the stake's
+    // lock into the round's federation - the wallet was in another one - took until 19:05:47, and every seat refused the entry, "that order's
+    // expiry has passed". What was left of its life at Confirm (orderLifeMs) is counted from the moment its entry is made; never earlier than
+    // the expiry confirmed; 0 (until the market closes) stays 0. An order without a life kept (the lobby's own market page) is unchanged.
+    window.ARENA_ORDER_EXPIRY_AT = (chosen, nowMs = Date.now()) => {
+      const at = Number(chosen && chosen.orderExpiryMs) || 0, life = Number(chosen && chosen.orderLifeMs) || 0;
+      return at > 0 && life > 0 ? Math.max(at, Math.floor(nowMs) + life) : at;
+    };
     // A STAKE AND AN ORDER ASKED FROM A HOSTED ROUND (kanban #3978 ruling 12083 (3)): made by this page's own join, as a pick or a hidden move
     // is - the entry, its locks, the seats - and answered { ok, result: { entry } } once a seat took it
     // THE ROUND'S GAME, OPENED BY THE CONFIRMATION ITSELF (kanban #4506 (1), rc3 smoke #3896 comment 13915): the confirmation window - the login
@@ -7444,9 +7455,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         let orderIndex = 0;
         try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
         window.ARENA_PICKED = null;
+        const lifeMs = Number(req.expiry) > 0 ? Number(req.expiry) - Date.now() : 0;   // kanban #4901
         window.ARENA_PICK_CHOSEN = { round: req.round, pick: req.side, label: String(req.side), gameId: rec.game, confirmed: true, limitPrice: req.price, orderExpiryMs: req.expiry, orderIndex,
-          stakeMsat: String((req.costSats || ARENACLIENT.confirmOrderMost({ size: req.size, price: req.price })) * 1000) };
-      }, () => { const p = window.ARENA_PICKED; return p && p.round === req.round && p.entryIdHex ? { ok: true, result: { entry: p.entryIdHex } } : null; }, 90000, rec && rec.game),
+          orderLifeMs: lifeMs > 0 ? lifeMs : 0, stakeMsat: String((req.costSats || ARENACLIENT.confirmOrderMost({ size: req.size, price: req.price })) * 1000) };
+      }, () => { const p = window.ARENA_PICKED; return p && p.round === req.round && p.entryIdHex ? { ok: true, result: { entry: p.entryIdHex } } : null; }, 180000, rec && rec.game,   // kanban #4901: a lock across federations took 77 s
+        // kanban #4901: confirmed after its expiry - said here, before anything is locked, instead of by every seat after the lock
+        () => (Number(req.expiry) > 0 && Number(req.expiry) <= Date.now() ? 'that order\'s expiry passed before it was confirmed - nothing was locked; tap again for a new order' : null)),
       topup: async () => { if (window.ARENA_HOSTED_CLOSE) window.ARENA_HOSTED_CLOSE(); const r = await openMoney('deposit', window.ARENA_WALLET_BAR_SAY); return r && r.ok === false ? r : { ok: true, result: { opened: 'deposit' } }; },
     });
     function openMoney(which, say = (t) => { window.ArenaText.say(document.getElementById('arena-money-why'), t); }, opts = {}) {
