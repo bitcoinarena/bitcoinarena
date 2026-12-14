@@ -12,6 +12,7 @@
 // - The outcome is the seats' GET /outcome, but believed only once its attestation verifies against the attestors the page
 //   pinned (`checkAttestation`, Ed25519 through WebCrypto); otherwise it is shown as unverified and nothing is concluded.
 import { stakeOf } from './join.js';
+import { reasonUpTo } from './reread.js';   // kanban #3946
 import { decodeManifest, encodeManifest, gameIdOf, isAttested, isScalar, isGameMarket, RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { heldGame } from '../../arena-protocol/src/game-registry.js';
 import { decodeValueAttestation, isValueAttestationBytes, valueAttestationBodyId, valueAttestationStands, scalarPayoutTable } from '../../arena-protocol/src/scalar.js';
@@ -155,7 +156,7 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
     try {
       if (handedOut && handedOut.get(node)) await handedOut.get(node);
       const r = await fetcher(`${String(node).replace(/\/+$/, '')}/entry`, { method: 'POST', body: bytes, ...(proof ? { headers: { 'x-arena-entry-proof': String(proof) } } : {}), signal: AbortSignal.timeout(ENTRY_WAIT_MS) });
-      x = { node, status: r.status, why: r.status === 201 ? null : (await r.text()).trim() };
+      x = { node, status: r.status, why: r.status === 201 ? null : (await reasonUpTo(r)).trim() };   // kanban #3946: read to a bound
       // the player's claim on the entry's locks, beside it (kanban #1897, #1938): no copy of the entry can take them
       if (r.status === 201 && stakeLock && typeof stakeLock.claimFor === 'function') postLockClaim({ node, entryId: eid, claimFor: stakeLock.claimFor, fetcher });   // never throws; not waited on
     } catch (e) { x = { node, status: 0, why: e.message }; }
