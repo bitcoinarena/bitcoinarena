@@ -65,10 +65,28 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts   # packages/arena-web/package-lock.json: esbuild 0.25.12, react and react-dom 19.3.1 (kanban #4851)
           node --test --test-timeout=120000 test/dist-fresh.test.mjs
 
+  # kanban #5065 (review 1214): the money guard, the licence check and the client bundle's freshness ran nowhere, so a release could be cut
+  # from a stale arena-client.js; ci.yml runs them on every change, and no release is built without them (its own job: arena-client's own
+  # node_modules, not the link the test job makes)
+  test-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: money guard, licence headers, client bundle fresh
+        run: |
+          (cd packages/arena-protocol && npm ci --no-audit --no-fund --ignore-scripts && npm run guard)
+          python3 tools/license-headers.py --check
+          (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts && node --test --test-timeout=120000 test/bundle-fresh.test.js)
+
   # EVERY ASSET IS ASSEMBLED ON LINUX (GNU tar and zip, fixed order and times: the same bytes from the same commit), then installed
   # fresh on its own system (smoke)
   build:
-    needs: test
+    needs: [test, test-checks]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
