@@ -8,5 +8,5 @@
 #     tools/release/sign.sh <dir holding SHA256SUMS> <private key pem> [file to sign, SHA256SUMS by default] [--rebuilt <your out dir>]
 # kanban #4872 (prepub K-16): SHA256SUMS is signed only against your own rebuild (--rebuilt, passed on to sign-part.mjs)
 set -euo pipefail
-DIR="$1"; KEY="${2:?private key pem}"; F="${3:-SHA256SUMS}"
+DIR="${1:?dir holding SHA256SUMS}"; KEY="${2:?private key pem}"; F="${3:-SHA256SUMS}"
 exec node "$(dirname "$0")/sign-part.mjs" "$DIR/$F" "$KEY" "${@:4}"
