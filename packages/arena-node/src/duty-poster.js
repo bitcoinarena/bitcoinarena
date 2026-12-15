@@ -595,6 +595,13 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
   const openGrid = (game) => async (kind, opts) => {
     const base = kind.base || {};
     const t = templates.get(game);
+    // NO FREE SERIES BUT THE DAY ROUND (kanban #5121): a grid marked paidOnly posts only its tables whose stake comes out above 0
+    if (kind.paidOnly) {
+      const p = guard.paidTables(kind, t.contract.stakeMsat);
+      if (p.dropped) say({ dutyDay: 'free tables left out', game, dropped: p.dropped, kept: p.kind.tableFields.length });
+      if (!p.kind.tableFields.length) return { ok: false, freeOnly: true, why: 'every table of the grid is free: a free series is posted for a day round only (kanban #5121)' };
+      kind = p.kind;
+    }
     // THE CONFIG LIVE AT THE DAY'S CENSUS HEIGHT (kanban #3218): the app's own (RPS: its manifest's) or the template's, moved on by the ballot
     const named = dutyDayConfig({ configHash: dayConfigOf({ fieldsConfig: kind.fields && kind.fields.configHash, templateConfig: t.contract.configHash, coreConfigs: kind.base && kind.base.configs }), height: Number(kind.fields.censusHeight),
       ballot: seat && typeof seat.ballotFor === 'function' ? seat.ballotFor({ ...t.contract, ...kind.fields }) : null });

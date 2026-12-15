@@ -150,12 +150,30 @@ export function pickTemplateVersion({ name, dev, catalog, entries, contract, sha
 export function templateStakes(shape, { entries, networkId }) {
   const stakesSat = [], skipped = [];
   const test = networkId ? isTestNetwork(networkId) : false;
+  // NO FREE SERIES BUT THE DAY ROUND (kanban #5121, owner 2026-12-15 "Tu alle free rounds raus"): a series or table shape's stake 0 is skipped
+  // on every network; the day round (the Orange Pill Run) keeps its free stake
+  const day = !!shape && shape.kind === DUTY_KIND.DAY;
   for (const k of shape.stakesSat || []) {
+    if (k === 0n && !day) { skipped.push({ stakeSat: '0', why: 'a free series is posted for a day round only (kanban #5121)' }); continue; }
     if (k === 0n || test) { stakesSat.push(k); continue; }
     const c = stakeWithinCeiling({ entries: entries || [], stakeSats: k });
     if (c.ok) stakesSat.push(k); else skipped.push({ stakeSat: String(k), why: c.why });
   }
   return { stakesSat, skipped };
+}
+
+/**
+ * ONLY THE PAID TABLES OF A GRID (kanban #5121): `kind` a grid's kind (duty-day.js), `contractStakeMsat` the stake of the contract it is built
+ * on. A table's stake is the grid's (grid-build.js buildGrid): its own, else the kind's fields', else the kind's, else the contract's; a table
+ * whose stake comes out 0 is dropped. No table list is the one table the grid builds. -> { kind, dropped }
+ */
+export function paidTables(kind, contractStakeMsat) {
+  const k = kind || {};
+  const over = (k.fields && k.fields.stakeMsat !== undefined) ? k.fields.stakeMsat : k.stakeMsat !== undefined ? k.stakeMsat : contractStakeMsat;
+  const stakeOf = (tf) => BigInt((tf && tf.stakeMsat !== undefined ? tf.stakeMsat : over) ?? 0n);
+  const tables = Array.isArray(k.tableFields) && k.tableFields.length ? k.tableFields : [{}];
+  const paid = tables.filter((tf) => stakeOf(tf) > 0n);
+  return { kind: { ...k, tableFields: paid }, dropped: tables.length - paid.length };
 }
 
 /**

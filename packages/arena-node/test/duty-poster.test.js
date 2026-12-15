@@ -581,7 +581,8 @@ test('kanban #3970: a template day posts every stake as its own table, the shape
   await createDayDuty(a.opts).look();
   assert.equal(seen.length, 1);
   const { kind, o2 } = seen[0];
-  assert.deepEqual(kind.tableFields.map((t) => [toHex(t.federationId), t.stakeMsat]), [[FED, 0n], [FED, 100000n]]);
+  // kanban #5121: the template's stake 0 is no table (a free series is a day round's only)
+  assert.deepEqual(kind.tableFields.map((t) => [toHex(t.federationId), t.stakeMsat]), [[FED, 100000n]]);
   assert.equal(kind.stakeMsat, undefined, 'no stake over the tables\' own');
   assert.deepEqual([o2.slots, Number(o2.windowMs), Number(o2.entryAfterStartMs)], [960, 90000, 45000]);
   // a family no legacy app is: its own item, no throw
@@ -594,4 +595,26 @@ test('kanban #3970: a template day posts every stake as its own table, the shape
   assert.equal(got.length, 1);
   assert.equal(toHex(got[0].extraOutputs[0].script.subarray(10, 14)), tagOf('t-stacker-cdcdcdcdcdcdcdcd-day'));
   assert.throws(() => createDayDuty({ ...b.opts, template: false }), /no day duty/);
+});
+
+// kanban #5121 (owner 2026-12-15 "Tu alle free rounds raus"): a template day that is no day round posts no free table, even when its template
+// names stake 0; a day round (the Orange Pill Run) keeps its free one; a legacy day is posted paid-only
+test('kanban #5121: no free table but the day round\'s', async () => {
+  const runs = async (tpl) => {
+    const a = world({ local: [ORDER[0]] });
+    const seen = [];
+    a.opts.openGrid = async (kind, o2) => { seen.push(kind); return { ok: true, txid: 'e'.repeat(64), series: ['ab'.repeat(32)], lines: ['l1'], rounds: o2.slots }; };
+    a.opts.gridBase = async () => ({ ok: true, fields: { gameId: fromHex(GID) }, version: 8, id: GID, censusHeight: a.tip - 6, censusHash: `hash-${a.tip - 6}`,
+      donationSetId: new Uint8Array(32), requiredProtocol: 40, ...(tpl ? { template: tpl } : {}) });
+    await createDayDuty(a.opts).look();
+    return seen;
+  };
+  const series = await runs({ periodMs: 90000, entryAfterStartMs: 45000, perDay: 960, kind: 1, stakesSat: [0n, 100n] });
+  assert.deepEqual(series[0].tableFields.map((t) => t.stakeMsat), [100000n]);
+  assert.equal(series[0].paidOnly, true);
+  const day = await runs({ periodMs: 86400000, entryAfterStartMs: 3600000, perDay: 1, kind: 4, runTicks: 600, stakesSat: [0n] });
+  assert.deepEqual(day[0].tableFields.map((t) => t.stakeMsat), [0n]);
+  assert.equal(day[0].paidOnly, false);
+  const legacy = await runs(null);
+  assert.equal(legacy[0].paidOnly, true, 'the node\'s grid drops a legacy table whose stake comes out 0 (paidTables)');
 });

@@ -57,11 +57,12 @@ test('the version a template day posts is the family\'s newest LISTED one, and o
 test('ruling 12016: a stake over the census\'s bracket is skipped that day, 0 always posts; a test network skips none', () => {
   const shape = NB_DUTY[0];
   const small = guard.templateStakes(shape, { entries: census(10, []), networkId: MAINNETISH });
-  assert.deepEqual(small.stakesSat, [0n]);
-  assert.equal(small.skipped[0].stakeSat, '100');
+  // kanban #5121: stake 0 is no longer posted for a series shape (a day round's only) - skipped first, by its own reason
+  assert.deepEqual(small.stakesSat, []);
+  assert.deepEqual(small.skipped.map((x) => x.stakeSat), ['0', '100']);
   const big = guard.templateStakes(shape, { entries: census(16, [], 100_000_000n), networkId: MAINNETISH });
-  assert.deepEqual(big.stakesSat, [0n, 100n]);
-  assert.deepEqual(guard.templateStakes(shape, { entries: census(3, []), networkId: NETWORK_ID_TESTNET4 }).stakesSat, [0n, 100n]);
+  assert.deepEqual(big.stakesSat, [100n]);
+  assert.deepEqual(guard.templateStakes(shape, { entries: census(3, []), networkId: NETWORK_ID_TESTNET4 }).stakesSat, [100n]);
 });
 
 test('a template version\'s fields come from its manifest by result type alone - no game named', () => {
@@ -99,7 +100,7 @@ test('a listed 2.0 version with a template is the legacy app\'s day at 40 - and 
   const nf = await gb.newestFields('nextblock', { censusHeight: 1994, slot: 1 });
   assert.equal(nf.ok, true, nf.why);
   assert.equal(nf.version, 8);
-  assert.deepEqual(nf.template.stakesSat, [0n, 100n]);
+  assert.deepEqual(nf.template.stakesSat, [100n], 'kanban #5121: no free series stake');
   assert.deepEqual([nf.template.periodMs, nf.template.entryAfterStartMs, nf.template.perDay, nf.template.kind], [90000, 45000, 960, DUTY_KIND.SERIES]);
   assert.equal(nf.requiredProtocol, 40);
   const short = gridBaseWith({ games, entries, capitalAt: async () => ({ ok: false, why: 'the nodes listing 40 hold 60 % of the census\'s bonded capital, under 80 %' }) });

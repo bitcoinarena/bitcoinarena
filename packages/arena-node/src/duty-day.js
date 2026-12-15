@@ -208,7 +208,7 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
         const st = guard.templateStakes(tp.shape, { entries, networkId: contract && contract.networkId });
         if (st.skipped.length) say({ dutyVersion: 'STAKES SKIPPED', game, version: tp.pick.version, skipped: st.skipped });
         if (!f.ok) return { ok: false, why: f.why };
-        if (!st.stakesSat.length) return { ok: false, why: `${name} ${tp.pick.version}: every stake of its duty shape is over this census's bracket (${st.skipped.map((x) => x.why).join('; ')})` };
+        if (!st.stakesSat.length) return { ok: false, why: `${name} ${tp.pick.version}: no stake of its duty shape posts (${st.skipped.map((x) => x.why).join('; ')})` };
         return { ok: true, fields: f.fields, configs: f.configs || null, periodMs: f.periodMs, marketTerms: f.marketTerms, version: tp.pick.version, id: tp.pick.id,
           hosts: `${tp.have}/${tp.need}`, requiredProtocol: f.requiredProtocol, protocolMost: f.protocolMost ?? null, minScoreAtLeast: f.minScoreAtLeast, runTicksMax: f.runTicksMax,
           template: { ...guard.templateShapeOf(tp.shape, fam && fam.dayMs ? { dayMs: fam.dayMs } : {}), stakesSat: st.stakesSat, skipped: st.skipped } };
@@ -445,9 +445,12 @@ export function createDayDuty(o) {
     // or grid"); stake 0 is a free round of the network
     // A DAY ROUND IS ONE ROUND A DAY PER STAKE (kanban #3990 ruling 12090): free, it holds no federation's money - one table, the first federation's
     const dayRound = !!tpl && tpl.kind === DUTY_KIND.DAY;
+    // NO FREE SERIES BUT THE DAY ROUND'S (kanban #5121): a template's stake 0 is never a table of a day that is no day round; a legacy day's
+    // tables (per({}): the contract's stake) are marked paidOnly - the node's grid drops one whose stake comes out 0 (duty-guard.js paidTables)
     const tableFields = dayRound ? tpl.stakesSat.map((k) => ({ donationSetId: base.donationSetId, federationId: fromHex(postFeds[0]), stakeMsat: BigInt(k) * 1000n }))
-      : tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
-    const kind = { ...creator, fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
+      : tpl ? tpl.stakesSat.filter((k) => BigInt(k) > 0n).flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
+    if (tpl && !dayRound && !tableFields.length) { say({ dutyDay: 'no paid stake', item, slot, version: base.version, why: 'its template names stake 0 only: a free series is posted for a day round only (kanban #5121)' }); return null; }
+    const kind = { ...creator, fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, paidOnly: !dayRound, mustDraw: true,
       base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
     const gridAsk = (withHosting) => openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(withHosting && hostingOut ? [hostingOut] : [])], waitBeacon: false,
       slots: times.slots, windowMs: BigInt(shape.periodMs), entryAfterStartMs: BigInt(shape.entryAfterStartMs), firstCloseMs: BigInt(times.firstStartMs + shape.entryAfterStartMs) });
@@ -458,6 +461,7 @@ export function createDayDuty(o) {
       say({ dutyDay: 'hosting root left out', item, slot, why: `the posting with the root was refused as non-standard (${String(got.why || got.reject).slice(0, 160)}): posted without it` });
       got = await gridAsk(false);
     }
+    if (got && got.freeOnly) { say({ dutyDay: 'no paid table', item, slot, version: base.version, why: got.why }); return null; }
     if (got.dry) { say({ dutyDay: 'grid dry', item, slot, emergency: !!plan, version: base.version, accepted: got.accepted, reject: got.reject, rounds: got.rounds, bytes: got.bytes, feeSat: got.feeSat,
       series: (got.series || []).length, firstStart: got.firstStart, lastClose: got.lastClose, committeeTime: got.committeeTime }); return null; }
     if (!got.ok) throw new Error(got.why || 'the grid was not published');
