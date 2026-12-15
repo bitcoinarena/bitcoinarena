@@ -183,12 +183,28 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   };
   /** The members this node left a seating for, as withholders (kanban #1509, kept in seat_withheld): a seating that seats one is never gone back to (#2208). */
   const leftFor = (w) => new Set(db.prepare('SELECT node FROM seat_withheld WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node));
-  const certs = new Map();       // `${rid}:${role}` -> seated hex list (null: equivocated)
-  for (const r of db.prepare('SELECT round_id, role, cert FROM seat_certs').all()) {
-    try { certs.set(`${toHex(new Uint8Array(r.round_id))}:${r.role}`, decodeSeated(new Uint8Array(r.cert))); } catch { /* unread */ }
-  }
-  // kanban #4891 rule 4: an equivocated pair kept from this rule on is seated by its lower list hash (seat_certs holds it), not voided
-  for (const r of db.prepare('SELECT e.round_id, e.role FROM seat_equivocations e WHERE NOT EXISTS (SELECT 1 FROM seat_lower_stands l WHERE l.round_id = e.round_id AND l.role = e.role)').all()) certs.set(`${toHex(new Uint8Array(r.round_id))}:${r.role}`, null);
+  // THE CERTIFICATES HELD, READ WHEN ASKED FOR (kanban #4971): the agent read and decoded every seat_certs row when it was made - one per round and role ever
+  // seated here - and held them all for good. `${rid}:${role}` -> seated hex list, null: equivocated (kanban #4891 rule 4: not where the lower list hash
+  // stands - seat_certs then holds it); a miss reads the store, and its answer (a certificate or none) is kept, the newest CERTS_KEPT. This agent writes
+  // every certificate, equivocation and lower-stands row, and sets each key here after its write; the prune's deletes come through forget.
+  const certs = (() => {
+    const ABSENT = Symbol('no certificate'), kept = new Map(), CERTS_KEPT = 20000;
+    const keep = (key, v) => { kept.delete(key); kept.set(key, v); if (kept.size > CERTS_KEPT) kept.delete(kept.keys().next().value); };
+    const split = (key) => { const at = key.lastIndexOf(':'); return [fromHex(key.slice(0, at)), key.slice(at + 1)]; };
+    const voided = (rid, role) => !!db.prepare('SELECT 1 FROM seat_equivocations e WHERE e.round_id = ? AND e.role = ? AND NOT EXISTS (SELECT 1 FROM seat_lower_stands l WHERE l.round_id = e.round_id AND l.role = e.role)').get(rid, role);
+    const read = (key) => {
+      const [rid, role] = split(key);
+      if (voided(rid, role)) return null;
+      const r = db.prepare('SELECT cert FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, role);
+      try { return r ? decodeSeated(new Uint8Array(r.cert)) : ABSENT; } catch { return ABSENT; }
+    };
+    const look = (key) => { if (kept.has(key)) return kept.get(key); const v = read(key); keep(key, v); return v; };
+    const api = { get: (key) => { const v = look(key); return v === ABSENT ? undefined : v; }, has: (key) => look(key) !== ABSENT,
+      set: (key, v) => { keep(key, v); return api; }, delete: (key) => kept.delete(key),
+      /** Equivocated (null), asked without reading the certificate. */
+      equivocated: (key) => (kept.has(key) ? kept.get(key) === null : voided(...split(key))) };
+    return api;
+  })();
   // a kept certificate was checked before it was kept (keepCert): read back, it names its seated
   function decodeSeated(cert) { return decodeSeatingCertificate(cert).seated.map(seatedHexOf); }
   function seatingIdOfCert(cert) { try { const d = decodeSeatingCertificate(cert); return seatingId({ roundId: d.roundId, role: d.role, seated: d.seated }); } catch { return new Uint8Array(0); } }
@@ -221,7 +237,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   /** Every reseat entry of round `rid` seats `seated` from now on (null: nothing). */
   const setReseat = (rid, seated) => { const h = toHex(rid); for (const list of reseats.values()) for (const x of list) if (toHex(x.rid) === h) x.seated = seated; };
   const listReseat = (anchorHex, role, index, rid, seated) => {
-    if (certs.get(`${toHex(rid)}:${role}`) === null) seated = null;   // kanban #2091: an equivocated check-in seats nothing, read again or not
+    if (certs.equivocated(`${toHex(rid)}:${role}`)) seated = null;   // kanban #2091: an equivocated check-in seats nothing, read again or not
     const key = `${anchorHex}:${role}`;
     const list = reseats.get(key) || reseats.set(key, []).get(key);
     // a seating this seat took instead of the one it held (kanban #2245, keepCert `supersede`) replaces it at its index
@@ -230,9 +246,27 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     list.push({ index, rid, seated });
     list.sort((x, y) => x.index - y.index);
   };
-  for (const r of db.prepare('SELECT round_id, role, cert FROM seat_certs').all()) {
-    try { noteReseat(new Uint8Array(r.round_id), r.role, decodeSeated(new Uint8Array(r.cert))); } catch { /* unread */ }
-  }
+  // THE TABLES' RESEAT LISTS, FROM seat_reseats (kanban #1020); a certificate kept without its reseat row (before #1020, or while its round's contract was
+  // not readable here) is given one by backfillReseats, a page a turn at the first tick - not by decoding every certificate when the agent is made (#4971)
+  let reseatsFilled = null;
+  const backfillReseats = async () => {
+    for (let after = 0; ;) {
+      const rows = db.prepare('SELECT c.rowid, c.round_id, c.role FROM seat_certs c WHERE c.rowid > ? AND NOT EXISTS (SELECT 1 FROM seat_reseats s WHERE s.round_id = c.round_id AND s.role = c.role) ORDER BY c.rowid LIMIT ?').all(after, INDEX_PAGE);
+      for (const r of rows) {
+        after = r.rowid;
+        const rid = new Uint8Array(r.round_id);
+        try {
+          const at = reseatAt(rid);
+          if (!at) continue;
+          const c = db.prepare('SELECT cert FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, r.role);
+          writeReseat(rid, r.role, at);
+          listReseat(at.anchorHex, r.role, at.index, rid, decodeSeated(new Uint8Array(c.cert)));
+        } catch { /* unread */ }
+      }
+      if (rows.length < INDEX_PAGE) return;
+      await new Promise((res) => setImmediate(res));
+    }
+  };
   for (const r of db.prepare('SELECT s.round_id, s.role, s.anchor, s.idx, c.cert FROM seat_reseats s JOIN seat_certs c ON c.round_id = s.round_id AND c.role = s.role').all()) {
     try { listReseat(r.anchor, r.role, Number(r.idx), new Uint8Array(r.round_id), decodeSeated(new Uint8Array(r.cert))); } catch { /* unread */ }
   }
@@ -1038,6 +1072,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     let mark = Date.now(); const lap = (k) => { const n = Date.now(); took[k] += n - mark; mark = n; };
     try {
       await index();
+      await (reseatsFilled ||= backfillReseats().catch((e) => log(`[seating] reseat rows: ${e.message}`)));   // kanban #4971: once a life
       // OFF UNTIL THE CHECK-INS ARE DRAWN RIGHT (kanban #2564, measured 2026-11-12 on fed2-1: 46,626 of 46,728 held check-in seatings fail verifySeating
       // against the table's draw - check-ins are signed out of draw order on every table; skipping them all moved every table back to its first seating,
       // replaced nodes and all). ARENA_CHECKIN_DRAW_CHECK=1 turns it on for a measurement
