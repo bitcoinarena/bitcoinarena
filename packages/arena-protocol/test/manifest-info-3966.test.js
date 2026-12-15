@@ -160,7 +160,12 @@ test('#3966: the games\' old manifests still verify, byte for byte', async () =>
   for (const [i, h] of [...hexes].entries()) {
     const m = all[i];
     assert.equal(toHex(encodeManifest(m)), h, `${m.gameName} v${m.version}: one encoding`);
-    assert.equal(m.info, undefined); assert.equal(m.duty, undefined);
+    if (m.requiredProtocolVersion >= TWO_ZERO_VERSION) {
+      assert.ok(m.info, 'the shipped 2.0 manifest carries signed info');
+      assert.ok(m.duty?.length, 'the shipped 2.0 manifest carries its duty template');
+    } else {
+      assert.equal(m.info, undefined); assert.equal(m.duty, undefined);
+    }
     const st = manifestStands(m, { verify: verifyEd25519, parentOf: (id) => byId.get(toHex(id)) || null });
     if (st.ok) stood++;
     else assert.match(st.why, /parent .* is not a manifest this node holds/, `${m.gameName} v${m.version}: ${st.why}`);
