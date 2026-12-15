@@ -3864,11 +3864,13 @@ export class Round {
   pinHandout(handoutIdBytes, roundIdBytes, outpoint) {
     const id = Buffer.from(handoutIdBytes), rid = Buffer.from(roundIdBytes);
     if (typeof outpoint !== 'string' || !outpoint) return false;
-    this.db.prepare('INSERT OR IGNORE INTO handout_lock_outpoints (round_id, outpoint, handout_id) VALUES (?, ?, ?)').run(rid, outpoint, id);
-    const first = this.db.prepare('SELECT handout_id FROM handout_lock_outpoints WHERE round_id = ? AND outpoint = ?').get(rid, outpoint);
-    if (!first || !Buffer.from(first.handout_id).equals(id)) return false;
-    this.db.prepare('INSERT OR IGNORE INTO handout_locks (handout_id, round_id, pinned_ms) VALUES (?, ?, ?)').run(id, rid, this.now());
-    return true;
+    return transact(this.db, () => {   // the outpoint and the pin in one commit (kanban #4932)
+      this.db.prepare('INSERT OR IGNORE INTO handout_lock_outpoints (round_id, outpoint, handout_id) VALUES (?, ?, ?)').run(rid, outpoint, id);
+      const first = this.db.prepare('SELECT handout_id FROM handout_lock_outpoints WHERE round_id = ? AND outpoint = ?').get(rid, outpoint);
+      if (!first || !Buffer.from(first.handout_id).equals(id)) return false;
+      this.db.prepare('INSERT OR IGNORE INTO handout_locks (handout_id, round_id, pinned_ms) VALUES (?, ?, ?)').run(id, rid, this.now());
+      return true;
+    });
   }
 
   /**
@@ -5204,11 +5206,13 @@ export class Round {
   // `replace` (kanban #4188): the publication this seat's chain now confirms first takes the place of one a reorg took back
   putSeriesPublication(seriesIdBytes, { txid, feeSats, tx = null, parents = null, replace = false }) {
     const how = replace ? 'INSERT OR REPLACE' : 'INSERT OR IGNORE';
-    if (replace) this.db.prepare('DELETE FROM series_publication_proofs WHERE series_id = ?').run(Buffer.from(seriesIdBytes));
-    this.db.prepare(`${how} INTO series_publications (series_id, txid, fee_sats) VALUES (?, ?, ?)`).run(Buffer.from(seriesIdBytes), String(txid), String(feeSats));
-    // THE PROOF KEPT TOO (kanban #2638): what another seat of the round pulls and checks itself - hex, the parents a JSON list
-    if (typeof tx === 'string' && Array.isArray(parents))
-      this.db.prepare(`${how} INTO series_publication_proofs (series_id, tx, parents) VALUES (?, ?, ?)`).run(Buffer.from(seriesIdBytes), tx, JSON.stringify(parents));
+    transact(this.db, () => {   // the publication and its proof in one commit (kanban #4932)
+      if (replace) this.db.prepare('DELETE FROM series_publication_proofs WHERE series_id = ?').run(Buffer.from(seriesIdBytes));
+      this.db.prepare(`${how} INTO series_publications (series_id, txid, fee_sats) VALUES (?, ?, ?)`).run(Buffer.from(seriesIdBytes), String(txid), String(feeSats));
+      // THE PROOF KEPT TOO (kanban #2638): what another seat of the round pulls and checks itself - hex, the parents a JSON list
+      if (typeof tx === 'string' && Array.isArray(parents))
+        this.db.prepare(`${how} INTO series_publication_proofs (series_id, tx, parents) VALUES (?, ?, ?)`).run(Buffer.from(seriesIdBytes), tx, JSON.stringify(parents));
+    });
   }
 
   /** A series' kept publication proof (kanban #2638): { tx, parents } hex, or null - a row kept before the proof was kept has none. */
@@ -5420,8 +5424,10 @@ export class Round {
   putNamedBatch({ roundId, scope = '', bodyId, txid, signers, signatures, slots, standing = true }) {
     const args = [Buffer.from(roundId), String(scope), String(bodyId), String(txid), JSON.stringify(signers), JSON.stringify(signatures.map((x) => Buffer.from(x).toString('hex'))),
       JSON.stringify(slots), this.now()];
-    this.db.prepare('INSERT OR IGNORE INTO named_batch_txids (round_id, scope, body_id, txid, signers, signatures, slots, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(...args);
-    if (standing) this.db.prepare('INSERT OR REPLACE INTO named_batches (round_id, scope, body_id, txid, signers, signatures, slots, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(...args);
+    transact(this.db, () => {   // the history row and the standing one in one commit (kanban #4932)
+      this.db.prepare('INSERT OR IGNORE INTO named_batch_txids (round_id, scope, body_id, txid, signers, signatures, slots, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(...args);
+      if (standing) this.db.prepare('INSERT OR REPLACE INTO named_batches (round_id, scope, body_id, txid, signers, signatures, slots, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(...args);
+    });
   }
 
   /** The batch the scope stands on (named_batches), or null. */

@@ -31,3 +31,24 @@ test('#4932 putFedLockSplit: a throw at the second federation leaves no first on
   assert.throws(() => r.putFedLockSplit(RID, ['fa', 'fb']), /injected/);
   assert.deepEqual(r.fedLockSplitOf(RID), [], 'the split is written whole or not at all');
 });
+
+test('#4932 pinHandout: a throw at the lock row leaves the outpoint unpinned', () => {
+  const r = round();
+  failOn(r.db, 'handout_locks');
+  assert.throws(() => r.pinHandout(b32(5), RID, `${'aa'.repeat(32)}:0`), /injected/);
+  assert.equal(count(r.db, 'handout_lock_outpoints'), 0, 'the outpoint row rolled back with the lock row');
+});
+
+test('#4932 putSeriesPublication: a throw at the proof row leaves no publication row', () => {
+  const r = round();
+  failOn(r.db, 'series_publication_proofs');
+  assert.throws(() => r.putSeriesPublication(b32(6), { txid: 'bb'.repeat(32), feeSats: 500n, tx: '00', parents: [] }), /injected/);
+  assert.equal(count(r.db, 'series_publications'), 0, 'the publication row rolled back with its proof');
+});
+
+test('#4932 putNamedBatch: a throw at the standing row leaves no history row', () => {
+  const r = round();
+  failOn(r.db, 'named_batches');
+  assert.throws(() => r.putNamedBatch({ roundId: RID, bodyId: 'cc'.repeat(32), txid: 'dd'.repeat(32), signers: [], signatures: [], slots: [] }), /injected/);
+  assert.equal(count(r.db, 'named_batch_txids'), 0, 'the history row rolled back with the standing one');
+});
