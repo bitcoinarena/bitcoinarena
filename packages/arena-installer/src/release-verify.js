@@ -134,6 +134,38 @@ export function keepKeyset(home, set) {
   try { writeFileSync(`${f}.tmp`, JSON.stringify(s, null, 2) + '\n', { mode: 0o644 }); renameSync(`${f}.tmp`, f); return true; } catch { return false; }
 }
 
+const SUMS_LINE = /^([0-9a-f]{64}) [ *]([^\s/\\\x00-\x1f\x7f]+)$/;
+
+/**
+ * Parse an outer SHA256SUMS file (`<64 lowercase hex>  <name>` or `<64 lowercase hex> *<name>`) into Map<name, hash>.
+ * Returns null if any line is malformed, contains whitespace or path separators in the name, uses "."/"..", or repeats
+ * a file name (kanban #5041). Accepts string, Buffer, or Uint8Array.
+ */
+export function parseSums(sums) {
+  if (sums == null) return null;
+  const text = typeof sums === 'string' ? sums
+    : Buffer.isBuffer(sums) ? sums.toString('utf8')
+      : ArrayBuffer.isView(sums) ? Buffer.from(sums.buffer, sums.byteOffset, sums.byteLength).toString('utf8')
+        : null;
+  if (text === null) return null;
+  const m = new Map();
+  const lines = text.split('\n');
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  for (const raw of lines) {
+    const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    const x = SUMS_LINE.exec(l);
+    if (!x || x[2] === '.' || x[2] === '..' || m.has(x[2])) return null;
+    m.set(x[2], x[1]);
+  }
+  return m;
+}
+
+/** The SHA-256 a valid outer SHA256SUMS names for `name`, or null when missing, malformed, or repeated. */
+export function sumsHashOf(sums, name) {
+  const m = parseSums(sums);
+  return m && typeof name === 'string' ? (m.get(name) ?? null) : null;
+}
+
 /**
  * Check an asset file against signed sums. Answers { ok, why, sha256, keys, keyset }.
  * `sig`: SHA256SUMS.sig; `sigs`: SHA256SUMS.sigs; `keysets`: parsed key-set change files; `trusted`: the set this node kept.
@@ -143,9 +175,11 @@ export function checkAsset({ file, sums, sig, sigs, keysets = [], trusted = null
   const v = sumsVerdict(sums, { sig, sigs, keyset });
   if (!v.ok) return { ok: false, why: `${v.why}${chainWhy ? ` (${chainWhy})` : ''}`, keys: v.keys, keyset };
   const name = basename(file);
-  const line = String(sums).split('\n').map((l) => l.trim().split(/\s+\*?/)).find((p) => p.length === 2 && p[1] === name);
-  if (!line) return { ok: false, why: `SHA256SUMS names no ${name}`, keys: v.keys, keyset };
+  const map = parseSums(sums);
+  if (!map) return { ok: false, why: 'SHA256SUMS is malformed or repeats a file name', keys: v.keys, keyset };
+  const expected = map.get(name);
+  if (!expected) return { ok: false, why: `SHA256SUMS names no ${name}`, keys: v.keys, keyset };
   const sha256 = createHash('sha256').update(readFileSync(file)).digest('hex');
-  return sha256 === line[0] ? { ok: true, sha256, keys: v.keys, keyset }
-    : { ok: false, why: `${name} is not the signed file (sha256 ${sha256.slice(0, 16)}, signed ${line[0].slice(0, 16)})`, sha256, keys: v.keys, keyset };
+  return sha256 === expected ? { ok: true, sha256, keys: v.keys, keyset }
+    : { ok: false, why: `${name} is not the signed file (sha256 ${sha256.slice(0, 16)}, signed ${expected.slice(0, 16)})`, sha256, keys: v.keys, keyset };
 }

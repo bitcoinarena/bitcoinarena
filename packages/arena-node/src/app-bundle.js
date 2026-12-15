@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync, createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import { isCompressedPoint } from '../../arena-protocol/src/point.js';
+import { sumsHashOf } from '../../arena-installer/src/release-verify.js';
 
 export const PAGE_HASHES_FILE = 'PAGE-SHA256SUMS';
 export const PAGE_HASHES_HEAD = 'arena-page-hashes/1';
@@ -200,11 +201,7 @@ export function parsePagePointer(bytes) {
 
 /** The SHA-256 SHA256SUMS names for `name` ("<hex>  <name>" or "<hex> *<name>"), or null. */
 export function sumsLine(sums, name) {
-  for (const l of Buffer.from(sums).toString('utf8').split('\n')) {
-    const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(l.replace(/\r$/, ''));
-    if (m && m[2] === name) return m[1];
-  }
-  return null;
+  return sumsHashOf(sums, name);
 }
 
 /**

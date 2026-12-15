@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, isAbsolute, basename } from 'node:path';
-import { PINNED_KEYSET, validKeyset, resolveKeyset, sumsVerdict, keptKeyset, keepKeyset } from './release-verify.js';
+import { PINNED_KEYSET, validKeyset, resolveKeyset, sumsVerdict, keptKeyset, keepKeyset, parseSums } from './release-verify.js';
 
 export const PUBLISHERS_FORMAT = 'arena-release-publishers/1';
 export const PUBLISHER_DOMAIN = 'arena-release-publisher/1';
@@ -340,12 +340,14 @@ export function checkAssetTrusted({ file, bytes = null, sums, sig, sigs, keysets
   const v = verifyRelease({ sums, sig, sigs, keysets, trust, only });
   if (!v.ok) return { ok: false, why: v.why, keys: [], keyset: null, publisher: null };
   const name = basename(file);
-  const line = String(sums).split('\n').map((l) => l.trim().split(/\s+\*?/)).find((p) => p.length === 2 && p[1] === name);
-  if (!line) return { ok: false, why: `SHA256SUMS names no ${name}`, keys: v.keys, keyset: v.keyset, publisher: v.publisher };
+  const map = parseSums(sums);
+  if (!map) return { ok: false, why: 'SHA256SUMS is malformed or repeats a file name', keys: v.keys, keyset: v.keyset, publisher: v.publisher };
+  const expected = map.get(name);
+  if (!expected) return { ok: false, why: `SHA256SUMS names no ${name}`, keys: v.keys, keyset: v.keyset, publisher: v.publisher };
   // prepub K-22 (kanban #4877): the caller's bytes, read once, are what is hashed - and what it then unpacks (stageAsset)
   const sha256 = createHash('sha256').update(bytes ?? readFileSync(file)).digest('hex');
-  return sha256 === line[0] ? { ok: true, sha256, keys: v.keys, keyset: v.keyset, publisher: v.publisher }
-    : { ok: false, why: `${name} is not the signed file (sha256 ${sha256.slice(0, 16)}, signed ${line[0].slice(0, 16)})`, sha256, keys: v.keys, keyset: v.keyset, publisher: v.publisher };
+  return sha256 === expected ? { ok: true, sha256, keys: v.keys, keyset: v.keyset, publisher: v.publisher }
+    : { ok: false, why: `${name} is not the signed file (sha256 ${sha256.slice(0, 16)}, signed ${expected.slice(0, 16)})`, sha256, keys: v.keys, keyset: v.keyset, publisher: v.publisher };
 }
 
 /**
