@@ -116,3 +116,40 @@ test('#5126 Up or Down v30\'s market screen is 1.9\'s script with its listed cha
   // no fetch of its own: every read goes through the market it is handed (the round's seats)
   assert.doesNotMatch(src, /\bfetch\(/);
 });
+
+test('#5126 cancel and sell go to the framing lobby too, offered once its ready names them; never from another frame or origin', async () => {
+  const p = page({ framed: true });
+  p.A.ready.catch(() => {});
+  const seen = [];
+  p.A.onLobbyKinds((k) => seen.push(k.join(',')));
+  // another source or origin naming kinds is not taken
+  for (const f of [...p.listeners]) f({ source: {}, origin: ORIGIN, data: { type: 'arena-confirm-ready', v: 1, round: RID, kinds: ['order', 'cancel', 'sell'] } });
+  for (const f of [...p.listeners]) f({ source: p.parent, origin: 'https://evil.example', data: { type: 'arena-confirm-ready', v: 1, round: RID, kinds: ['cancel'] } });
+  assert.deepEqual(seen, ['order,stake']);
+  for (const f of [...p.listeners]) f({ source: p.parent, origin: ORIGIN, data: { type: 'arena-confirm-ready', v: 1, round: RID, kinds: ['order', 'stake', 'cancel', 'sell'] } });
+  assert.deepEqual(seen, ['order,stake', 'order,stake,cancel,sell']);
+  const asked = p.A.askCancel({ entry: 'EE'.repeat(32) });
+  assert.equal(p.opened.length, 0);
+  const req = p.posted[0].m;
+  assert.deepEqual([req.kind, req.entry, p.posted[0].o], ['cancel', 'ee'.repeat(32), ORIGIN]);
+  for (const f of [...p.listeners]) f({ source: p.parent, origin: ORIGIN, data: { type: 'arena-confirm-answer', v: 1, id: req.id, ok: true, result: {} } });
+  assert.equal((await asked).ok, true);
+  const sold = p.A.askSell({ entry: 'ee'.repeat(32), side: 1, price: 40000, size: 25 });
+  const s = p.posted[1].m;
+  assert.deepEqual([s.kind, s.side, s.price, s.size], ['sell', 1, 40000, 25]);
+  for (const f of [...p.listeners]) f({ source: p.parent, origin: ORIGIN, data: { type: 'arena-confirm-answer', v: 1, id: s.id, ok: false, why: 'declined' } });
+  assert.equal((await sold).why, 'declined');
+  await assert.rejects(p.A.askSell({ entry: 'ee'.repeat(32), side: 1, price: 40000, size: 0 }), /at least one share/);
+});
+
+test('#5126 Up or Down v30\'s prices: the round\'s seats\' samples, each as two seats hand it; tick 0 is the price to beat, the newest is BTC now', () => {
+  const W = {};
+  runInNewContext(readFileSync(join(ROOT, 'tools/hosted-games/updown-v30.js'), 'utf8'), { window: W, Math, Number, Object, JSON, Array, String });
+  const P = W.ARENA_UPDOWN_V30.pricesOf;
+  const a = { samples: [{ tick: 0, priceCents: 8650000 }, { tick: 3, priceCents: 8661234 }] };
+  const liar = { samples: [{ tick: 0, priceCents: 1 }, { tick: 4, priceCents: 99999999 }] };
+  assert.deepEqual({ ...P([a, a, liar], 3) }, { beat: 8650000, now: 8661234, tick: 3 });
+  assert.deepEqual({ ...P([a, liar], 2) }, { beat: null, now: null, tick: null }, 'no two seats agree: not known');
+  assert.deepEqual({ ...P([{ samples: [] }, null, { nope: 1 }], 3) }, { beat: null, now: null, tick: null }, 'seats that serve none');
+  assert.deepEqual({ ...P([a], 1) }, { beat: 8650000, now: 8661234, tick: 3 }, 'a one-seat committee');
+});

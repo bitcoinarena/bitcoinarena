@@ -111,6 +111,33 @@
     if (!Number.isSafeInteger(r.expiry) || r.expiry < 0) throw new Error('an order\'s expiry is ms');
     return r;
   }
+  /**
+   * A CANCEL OR A SELL OF AN ORDER THE LOGIN PAGE MADE (kanban #5126): the order's key is the page's (made from the wallet's seed), so the page
+   * signs them, on the player's confirmation, as it signs the order. cancel: { entry } - the order's entry; sell: { entry, side (the outcome
+   * sold), price (at least, on the confirm scale), size (shares, one pays 1 sat) }.
+   */
+  function cancelRequest(C, h, o) {
+    var r = { type: C.CONFIRM_REQUEST, v: 1, id: String(o.id), round: h.round, kind: 'cancel', entry: String(o.entry).toLowerCase() };
+    if (!HEX64.test(r.entry)) throw new Error('a cancel names its order\'s entry');
+    return r;
+  }
+  function sellRequest(C, h, o) {
+    var r = { type: C.CONFIRM_REQUEST, v: 1, id: String(o.id), round: h.round, kind: 'sell', entry: String(o.entry).toLowerCase(), side: Number(o.side), price: Number(o.price), size: Number(o.size) };
+    if (!HEX64.test(r.entry)) throw new Error('a sell names its order\'s entry');
+    if (r.side !== 0 && r.side !== 1) throw new Error('a sell sells outcome 0 or 1');
+    if (!Number.isInteger(r.price) || r.price < 1 || r.price >= C.CONFIRM_PRICE_SCALE) throw new Error('a sell\'s price lies inside the scale');
+    if (!Number.isSafeInteger(r.size) || r.size < 1) throw new Error('a sell sells at least one share');
+    return r;
+  }
+  /**
+   * WHAT THE FRAMING LOBBY CONFIRMS (kanban #5126): its arena-confirm-ready for this round, from window.parent at the login page's origin, may
+   * name `kinds` - the request kinds it does. A lobby that names none does order and stake only. -> [kinds] or null (not that message).
+   */
+  function lobbyKindsOf(event, C, parent, origin, round) {
+    var d = event && event.data;
+    if (!event || !parent || event.source !== parent || event.origin !== origin || !d || d.type !== C.CONFIRM_READY || d.round !== round) return null;
+    return Array.isArray(d.kinds) ? d.kinds.filter(function (k) { return typeof k === 'string'; }).slice(0, 16) : ['order', 'stake'];
+  }
   /** Whether a message is the answer to request `id` from the confirmation window `win` at origin `origin`: the answer, or null. */
   function answerOf(event, C, win, origin, id) {
     if (!event || event.source !== win || event.origin !== origin) return null;
@@ -134,7 +161,7 @@
   function clock(ms) { var s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 
   W.ARENA_HOSTED = { httpOf: httpOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, roundOfPath: roundOfPath, keptKey: keptKey, handoffOf: handoffOf,
-    backOrigin: backOrigin, framedBy: framedBy, HOSTED_BACK: HOSTED_BACK, backMessage: backMessage, stakeRequest: stakeRequest, orderRequest: orderRequest, answerOf: answerOf, readyOf: readyOf, stakeSatsOf: stakeSatsOf, clock: clock };
+    backOrigin: backOrigin, framedBy: framedBy, cancelRequest: cancelRequest, sellRequest: sellRequest, lobbyKindsOf: lobbyKindsOf, HOSTED_BACK: HOSTED_BACK, backMessage: backMessage, stakeRequest: stakeRequest, orderRequest: orderRequest, answerOf: answerOf, readyOf: readyOf, stakeSatsOf: stakeSatsOf, clock: clock };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
   // ------------------------------------------------------------ the page
@@ -184,6 +211,21 @@
   A.askStake = function (o) { return ask(o, 'stake'); };
   /** A market order, asked from a tap (kanban #4414): { side, price, size, expiry }; answered as a stake is, { ok, result: { entry } }. */
   A.askOrder = function (o) { return ask(o, 'order'); };
+  /** A cancel and a sell of an order the login page made (kanban #5126): { entry } and { entry, side, price, size }; answered { ok, why, result }. */
+  A.askCancel = function (o) { return ask(o, 'cancel'); };
+  A.askSell = function (o) { return ask(o, 'sell'); };
+  // THE KINDS THE FRAMING LOBBY CONFIRMS (kanban #5126): order and stake until it names more in its ready; `A.onLobbyKinds(f)` is told each time
+  A.lobbyKinds = ['order', 'stake'];
+  var kindsSeen = [];
+  A.onLobbyKinds = function (f) { kindsSeen.push(f); try { f(A.lobbyKinds); } catch (e) { /* the game's */ } };
+  W.addEventListener('message', function (event) {
+    var h = A.handoff, lobby = framedBy(W);
+    if (!h || !lobby) return;
+    var k = lobbyKindsOf(event, C, lobby, backOrigin(h), h.round);
+    if (!k) return;
+    A.lobbyKinds = k;
+    kindsSeen.forEach(function (f) { try { f(k); } catch (e) { /* the game's */ } });
+  });
   var ask = function (o, kind) {
     var h = A.handoff;
     if (!h) return Promise.reject(new Error('no handoff'));
@@ -192,13 +234,17 @@
     if (!origin) return Promise.reject(new Error('the login page this round came from has no origin a window can answer from'));
     var id = 'r' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
     var req;
-    try { req = kind === 'order' ? orderRequest(C, h, Object.assign({ id: id }, o)) : stakeRequest(C, h, Object.assign({ id: id, session: A.sessionPubHex }, o)); } catch (e) { return Promise.reject(e); }
+    try {
+      req = kind === 'order' ? orderRequest(C, h, Object.assign({ id: id }, o)) : kind === 'cancel' ? cancelRequest(C, h, Object.assign({ id: id }, o))
+        : kind === 'sell' ? sellRequest(C, h, Object.assign({ id: id }, o)) : stakeRequest(C, h, Object.assign({ id: id, session: A.sessionPubHex }, o));
+    } catch (e) { return Promise.reject(e); }
     // IN THE LOBBY'S OWN TAB (kanban #5126): the lobby that frames this client is asked, no window is opened
     var lobby = framedBy(W);
     // else opened on the tap itself (no await before it): a browser opens a window only from a player's gesture
     var win = lobby || W.open(C.confirmUrl(h), 'arena-confirm-' + h.round.slice(0, 16));
     if (!win) return Promise.reject(new Error('this browser did not open your login page\'s window: allow pop-ups for this address and tap again'));
     A.step('asking', kind === 'order' ? { kind: 'order', id: id, side: req.side, price: req.price, size: req.size, expiry: req.expiry }
+      : kind === 'cancel' || kind === 'sell' ? { kind: kind, id: id, entry: req.entry.slice(0, 16), side: req.side, price: req.price, size: req.size }
       : { kind: 'stake', id: id, stake: req.stake, commit: !!req.commit, pick: req.pick === undefined ? null : req.pick });
     asking = new Promise(function (resolve) {
       var sent = false;

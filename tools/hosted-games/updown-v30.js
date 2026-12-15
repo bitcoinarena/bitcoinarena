@@ -12,8 +12,12 @@
 //   - the outcome as more than half of the round's seats name it (GET /outcome, updown.js agreedOutcome, kanban #4780); each order's result
 //     from the round's book positions; the login page reads the result and the payout from the committee itself.
 //
-// What 1.9's screen did through the lobby and a hosted client cannot: Cancel and Sell (an order's key is the login page's) are not offered;
-// the live BTC price and the price to beat are not shown (no exchange is asked, ruling 12099 (1)). The pure parts are on window.ARENA_UPDOWN_V30.
+//   - Cancel and Sell (kanban #5126): the order's key is the login page's, so each goes to it as the order does (askCancel, askSell) - offered
+//     only once the framing lobby names those kinds in its arena-confirm-ready (hosted.js onLobbyKinds); a lobby that does not, none;
+//   - the BTC price (kanban #5126, the owner: "warum kein BTC-Preis"): the round's own seats' attested price samples (GET /price-samples, as
+//     hosted Next Block reads them, tools/hosted-nextblock/prices.js), each sample as most of the round's seats hand it: "price to beat" the
+//     window's first (tick 0), "BTC now" its newest. No exchange is asked (ruling 12099 (1)); seats that serve none: both not known.
+// The pure parts are on window.ARENA_UPDOWN_V30.
 (function () {
   'use strict';
   var W = typeof window !== 'undefined' ? window : globalThis;
@@ -72,8 +76,29 @@
     if (!sh || !(cost > 0)) return Object.assign(base, fin, { state: 'refunded' });
     return Object.assign(base, fin, { state: 'settled', payoutMsat: Math.max(0, sh[outcome.outcome] || 0), netMsat: cost });
   }
+  /**
+   * THE WINDOW'S PRICES FROM THE ROUND'S SEATS (kanban #5126): `answers` their GET /price-samples ({ samples: [{ tick, priceCents }] }); a sample
+   * counts when as many seats hand the same cents at its tick as a book needs (majorityBook's rule: two, one of a one-seat committee).
+   * -> { beat: cents at tick 0 or null, now: the newest agreed cents or null, tick }.
+   */
+  function pricesOf(answers, seats) {
+    var by = {}, need = Number(seats) === 1 ? 1 : 2;
+    (answers || []).forEach(function (a) {
+      var seen = {};
+      ((a && Array.isArray(a.samples)) ? a.samples : []).forEach(function (x) {
+        var t = Number(x && x.tick), c = Number(x && x.priceCents);
+        if (!Number.isSafeInteger(t) || t < 0 || !Number.isSafeInteger(c) || c <= 0 || seen[t]) return;
+        seen[t] = true;
+        var k = t + ':' + c; by[k] = (by[k] || 0) + 1;
+      });
+    });
+    var agreed = {};
+    Object.keys(by).forEach(function (k) { if (by[k] >= need) { var p = k.split(':'), t = Number(p[0]); if (!(t in agreed) || by[k] > agreed[t].n) agreed[t] = { c: Number(p[1]), n: by[k] }; } });
+    var ticks = Object.keys(agreed).map(Number).sort(function (x, y) { return x - y; });
+    return { beat: 0 in agreed ? agreed[0].c : null, now: ticks.length ? agreed[ticks[ticks.length - 1]].c : null, tick: ticks.length ? ticks[ticks.length - 1] : null };
+  }
   var keptKey = function (round) { return 'arena.hosted.updown30.' + round; };
-  W.ARENA_UPDOWN_V30 = { agreedOutcome: agreedOutcome, majorityBook: majorityBook, orderOf: orderOf, lineOf: lineOf, keptKey: keptKey, SHARE: SHARE };
+  W.ARENA_UPDOWN_V30 = { agreedOutcome: agreedOutcome, majorityBook: majorityBook, orderOf: orderOf, lineOf: lineOf, pricesOf: pricesOf, keptKey: keptKey, SHARE: SHARE };
   if (typeof document === 'undefined' || !W.ARENACLIENT || !W.ARENA_HOSTED || !W.ARENA_HOSTED.ready) return;
 
   // ------------------------------------------------------------ the page
@@ -128,14 +153,56 @@
         return true;
       },
       book: function (id) { return id === h.round ? readBook() : Promise.resolve(null); },
-      orders: function () { return orders.slice(); },
+      orders: function () { var sell = !!market.sell; return orders.map(function (o) { return Object.assign({}, o, { canSell: sell && !o.cancelled }); }); },
       exchange: function (el, opts) {
         if (!C.mountExchange) return null;
         return C.mountExchange({ el: el, outcomes: m.outcomes.slice(), fetchBook: function () { return readBook(); }, onPrice: opts && opts.onPrice || null,
           label: opts && opts.label || null, everyMs: 3000, closeMs: function () { return close; } });
       },
     };
+    // CANCEL AND SELL THROUGH THE LOGIN PAGE (kanban #5126), offered once the lobby names them; 1.9's answers: { ok, why, seats }
+    var orderOfEntry = function (e) { return orders.find(function (o) { return o.entry === e; }) || null; };
+    var cancel = function (entry) {
+      var o = orderOfEntry(entry);
+      if (!o) return Promise.resolve({ ok: false, why: 'this tab placed no such order' });
+      return H.askCancel({ entry: entry }).then(function (a) {
+        if (a.ok) { o.cancelled = true; keep(); }
+        return { ok: !!a.ok, why: a.why || null, seats: [] };
+      }, function (e) { return { ok: false, why: e && e.message ? e.message : String(e), seats: [] }; });
+    };
+    var sell = function (entry, outcome, price, sharesMsat) {
+      var o = orderOfEntry(entry);
+      if (!o) return Promise.resolve({ ok: false, why: 'this tab placed no such order' });
+      var size = Math.floor(Number(sharesMsat) / SHARE);
+      return H.askSell({ entry: entry, side: Number(outcome), price: Math.round(Number(price)), size: size }).then(function (a) {
+        if (!a.ok) return { ok: false, why: a.why || 'not sold', seats: [] };
+        var id = a.result && typeof a.result.id === 'string' ? a.result.id : 's' + Date.now().toString(36);
+        o.sells = (o.sells || []).concat([{ id: id, outcome: Number(outcome), price: String(price), sharesMsat: String(size * SHARE), atMs: Date.now() }]);
+        keep();
+        return { ok: true, seats: [], id: id };
+      }, function (e) { return { ok: false, why: e && e.message ? e.message : String(e), seats: [] }; });
+    };
+    if (H.onLobbyKinds) H.onLobbyKinds(function (kinds) {
+      if (kinds.indexOf('cancel') >= 0) market.cancel = cancel; else delete market.cancel;
+      if (kinds.indexOf('sell') >= 0) market.sell = sell; else delete market.sell;
+    });
+    // THE WINDOW'S PRICES (kanban #5126): read from the round's seats at most every 5 s (the screen asks every 5 s)
+    var priced = { at: 0, got: null };
+    var prices = function () {
+      if (Date.now() - priced.at < 4000 && priced.got) return Promise.resolve(priced.got);
+      priced.at = Date.now();
+      return Promise.all(H.seats.map(function (s) {
+        return fetch(s + '/price-samples?round=' + h.round, { signal: AbortSignal.timeout(6000), cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; });
+      })).then(function (a) {
+        var p = pricesOf(a, H.seats.length), out = {};
+        if (p.beat !== null) out.beat = p.beat;
+        if (p.now !== null) out.now = p.now;
+        priced.got = out;
+        return out;
+      });
+    };
     var A = {
+      prices: function () { return prices(); },
       clientHash: (H.handoff && H.handoff.client) || '', game: { id: h.game, outcomes: m.outcomes.slice(), fees: fees },
       back: function () { H.back('the player'); },
       rows: function () { return [row()]; }, allRows: function () { return [row()]; },
