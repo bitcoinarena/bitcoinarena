@@ -88,12 +88,18 @@ export function playableProblems(f, { problems, streak, confirm = 2, nowMs = f.n
   const p = playableOf(f.duty);
   const fix = (g, covers) => `a replacement at the client's version: a late day (ARENA_DUTY_LATE_DAY=${g}:${covers} on the duty seat, kanban #4911/#4912) or an emergency grid (runbook #757)`;
   for (const g of p.games) {
-    if (g.unreadable.length) {
-      const key = `unreadable:${g.covers}:${g.game}`;
+    // kanban #5120: labelled by the UTC day the unreadable series starts (a /duty day entry can carry the previous day's primary), and a day
+    // that already has a readable series of the same game starting at or after it (a late day, #4911) is not alerted again
+    const dayKey = (ms) => new Date(Number(ms)).toISOString().slice(0, 10);
+    const replaced = (x) => p.games.some((o) => o.game === g.game && o.series.some((y) => y.ok !== false && dayKey(y.startMs) === dayKey(x.startMs) && Number(y.startMs) >= Number(x.startMs)));
+    const byDay = new Map();
+    for (const x of g.unreadable) { if (replaced(x)) continue; const k = dayKey(x.startMs); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(x); }
+    for (const [day, xs] of byDay) {
+      const key = `unreadable:${day}:${g.game}`;
       streak(key, true);
-      problems.push({ key, ticket: '5114', title: `${nameOf(g.game)} ${md(g.covers)}: posted round(s) its client cannot read`,
-        lines: g.unreadable.slice(0, 3).map((x) => `series ${String(x.series).slice(0, 8)} at ${hm(x.startMs)}Z: ${x.why || `protocol ${x.protocol}`}`),
-        tried: ['nothing (read-only)'], needs: fix(g.game, g.covers), alert: true });
+      problems.push({ key, ticket: '5114', title: `${nameOf(g.game)} ${md(day)}: posted round(s) its client cannot read`,
+        lines: xs.slice(0, 3).map((x) => `series ${String(x.series).slice(0, 8)} at ${hm(x.startMs)}Z: ${x.why || `protocol ${x.protocol}`}`),
+        tried: ['nothing (read-only)'], needs: fix(g.game, day), alert: true });
     }
     // seated 30 min before the day's first round, until 10 min after it
     if (nowMs >= g.firstStartMs - SEATED_BEFORE_MS && nowMs < g.firstStartMs + SEATED_GRACE_MS) {
