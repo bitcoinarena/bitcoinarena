@@ -916,6 +916,7 @@ export function listingBounds(params, bareNext = 8) {
 // Harness overrides that change agreement, admission, or which destinations a seat may contact.
 // main checks before opening the store. Embedded seats use their actual chain over the process setting.
 const ruleSwitches = [
+  'ARENA_DRAIN_MS', 'ARENA_DRAINING',
   'ARENA_DUTY_DAY_MS', 'ARENA_REGTEST_DONATION_SET', 'ARENA_REGTEST_EXTRA_DONATION_SET',
   'ARENA_CENSUS_KEY_FIRST_HEIGHT', 'ARENA_CENSUS_KEY_0', 'ARENA_BOND_MIN_GUARDIAN', 'ARENA_BOND_LOCK_HEIGHT',
   'ARENA_TEST_SEATING_HOLD', 'ARENA_HOSTING_PROBE_BYTES', 'ARENA_SERVED_FILE_VERSION_IN_FORCE',

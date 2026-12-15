@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { checkRuleSwitches } from '../src/server.js';
 
 const overrides = {
+  ARENA_DRAIN_MS: '1',
+  ARENA_DRAINING: 'test',
   ARENA_DUTY_DAY_MS: '1',
   ARENA_REGTEST_DONATION_SET: 'keys',
   ARENA_REGTEST_EXTRA_DONATION_SET: 'test',
