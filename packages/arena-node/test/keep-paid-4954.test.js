@@ -43,6 +43,22 @@ test('#4954 keepPaid: a throw at the winnings row leaves the send unpaid too', (
   assert.deepEqual(states(round), { send: 'PAID', winnings: 'PAID' });
 });
 
+// review of B1 (Codex): keepPaid ignored a refused PAID move, so a send already REFUNDED here got PAID winnings beside it
+test('#4954 keepPaid: a REFUNDED send stays REFUNDED and its winnings OWED; a send already PAID has its winnings repaired', () => {
+  const round = seeded(':memory:');
+  const row = round.sendAttemptsOf(RID)[0];
+  assert.equal(round.markSend({ entryId: E1, attempt: 0, state: 'SENDING', why: 'asked' }), true);
+  assert.equal(round.markSend({ entryId: E1, attempt: 0, state: 'REFUNDED', why: 'expired unpaid, refund (c) accepted' }), true);
+  assert.equal(new WinningsSend({ round }).keepPaid(row, PREIMAGE, 'a stale row reports a preimage'), false);
+  assert.deepEqual(states(round), { send: 'REFUNDED', winnings: 'OWED' });
+  const r2 = seeded(':memory:');
+  const row2 = r2.sendAttemptsOf(RID)[0];
+  assert.equal(r2.markSend({ entryId: E1, attempt: 0, state: 'PAID', why: 'paid before a stop', preimage: '41'.repeat(32) }), true);
+  assert.deepEqual(states(r2), { send: 'PAID', winnings: 'OWED' }, 'the state a stop between two autocommits left behind');
+  assert.equal(new WinningsSend({ round: r2 }).keepPaid(row2, PREIMAGE, 'the preimage again'), true);
+  assert.deepEqual(states(r2), { send: 'PAID', winnings: 'PAID' });
+});
+
 // THE CHILD: keepPaid on the store file, held between its two writes until the parent kills it
 const CHILD = `
   import { writeSync } from 'node:fs';

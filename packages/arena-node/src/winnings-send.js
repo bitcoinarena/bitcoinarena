@@ -1365,18 +1365,22 @@ export class WinningsSend {
     const row = this.round.sendAttemptsOf(roundIdBytes).filter((r) => toHex(r.entryId) === entryHex)
       .find((r) => r.paymentHash === toHex(sha256(preimage)));
     if (!row) return refuse('that preimage is not the invoice of any send this signer node holds for that entry');
-    this.keepPaid(row, preimage, 'the gateway paid the winner\'s invoice; its preimage checked here');
+    if (!this.keepPaid(row, preimage, 'the gateway paid the winner\'s invoice; its preimage checked here')) return refuse(`that send is ${this.rowOf(row.roundId, entryHex, row.attempt)?.state || 'gone'} here, not one that ends PAID`);
     return { ok: true };
   }
 
-  // THE SEND ROW AND THE WINNINGS ROW IN ONE COMMIT (kanban #4954): a stop between them left the winnings unpaid for good
+  // THE SEND ROW AND THE WINNINGS ROW IN ONE COMMIT (kanban #4954): a stop between them left the winnings unpaid for good. True when the send
+  // is PAID here after it (moved now, or already PAID: the winnings row is then repaired); false, and nothing written, for a send this seat
+  // holds in another final state (review of #4954: a REFUNDED send never gets PAID winnings beside it)
   keepPaid(row, preimage, why) {
-    transact(this.round.db, () => {
-      this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: PAID, why, preimage: toHex(preimage) });
+    return transact(this.round.db, () => {
+      if (this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: PAID, why, preimage: toHex(preimage) }) === false
+        && this.rowOf(row.roundId, toHex(row.entryId), row.attempt)?.state !== PAID) return false;
       // A DONATION SEND IS NO PLAYER'S WINNING: its PAID row is all that is kept.
-      if (row.donation) return;
+      if (row.donation) return true;
       this.round.putWinnings({ entryId: row.entryId, roundId: row.roundId, owedMsat: row.owedMsat, state: PAID, request: row.invoice,
         why, paidMs: this.round.now() });
+      return true;
     });
   }
 
@@ -1392,7 +1396,10 @@ export class WinningsSend {
       if (!r) continue;
       const preimage = await this.gatewayClaimed(roundIdBytes, r, built);
       if (!preimage) continue;
-      this.keepPaid(r, preimage, `the gateway at ${r.gatewayUrl} claimed attempt ${r.attempt}'s contract at the federation; its preimage checked`);
+      if (!this.keepPaid(r, preimage, `the gateway at ${r.gatewayUrl} claimed attempt ${r.attempt}'s contract at the federation; its preimage checked`)) {
+        out.push({ entry: entryHex, attempt: r.attempt, ok: false, why: `the gateway claimed this attempt, but its send is ${this.rowOf(roundIdBytes, entryHex, r.attempt)?.state || 'gone'} here: not marked PAID` });
+        return true;
+      }
       const paidHeaders = sendPlanAskHeaders(this.round, { kind: PLAN_ASK.PAID, roundId: roundIdBytes, lateEntryId: this.round.lateEntryId || null, body: preimage });
       await askPeers(this.peersFor(roundIdBytes), (base, signal) => this.fetcher(`${base}/winnings-paid?round=${toHex(roundIdBytes)}&entry=${entryHex}${this.scopeParam}`,
         { method: 'POST', body: preimage, headers: paidHeaders, signal }), { boundMs: this.peerAskMs, graceMs: this.peerGraceMs, enough: 0 });
@@ -1478,8 +1485,11 @@ export class WinningsSend {
         }
         const tx = await this.resendTx(roundIdBytes, row, built, s.signature);
         if (!tx.accepted) { out.push({ entry: entryHex, attempt: row.attempt, ok: false, why: `the guardians refused the re-send: ${tx.error}` }); continue; }
-        this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.SENDING, txid: tx.txid, outIdx: 0, durable: true,
-          why: `re-sent: the expired attempt refunded to the committee and funded into a contract through ${row.gatewayUrl}` });
+        // a SENDING the row refuses (another writer ended it during the awaits above) stops here: the gateway is not asked (review of #4948)
+        if (this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.SENDING, txid: tx.txid, outIdx: 0, durable: true,
+          why: `re-sent: the expired attempt refunded to the committee and funded into a contract through ${row.gatewayUrl}` }) === false) {
+          out.push({ entry: entryHex, attempt: row.attempt, ok: false, why: `this send is ${this.rowOf(roundIdBytes, entryHex, row.attempt)?.state || 'gone'} here, and the gateway is not asked` }); continue;
+        }
         row.state = SEND.SENDING;
       }
       const at = await this.contractOf(roundIdBytes, row, built);
@@ -1500,7 +1510,9 @@ export class WinningsSend {
       const said = await (await this.portFor(roundIdBytes)).send({ gateway: row.gatewayUrl, outpoint: at, paymentHash: row.paymentHash, amountMsat: row.payoutMsat,
         expiration: row.expiration, claimPk: row.gatewayPk, refundPk: built.claimPk, invoice: row.invoice, auth: a.signature });
       if (said.sent && said.preimage && toHex(sha256(said.preimage)) === row.paymentHash) {
-        this.keepPaid(row, said.preimage, `the gateway at ${row.gatewayUrl} paid the winner's invoice; its preimage checked`);
+        if (!this.keepPaid(row, said.preimage, `the gateway at ${row.gatewayUrl} paid the winner's invoice; its preimage checked`)) {
+          out.push({ entry: entryHex, attempt: row.attempt, ok: false, why: `the gateway paid, but this send is ${this.rowOf(roundIdBytes, entryHex, row.attempt)?.state || 'gone'} here: not marked PAID` }); continue;
+        }
         // EVERY PEER AT ONCE, WITHIN THE BOUND (kanban #1074): a peer that misses it asks again
         // SIGNED BY THIS SEAT'S NODE KEY (kanban #1185): a peer keeps a preimage only from a seat of the round
         const paidHeaders = sendPlanAskHeaders(this.round, { kind: PLAN_ASK.PAID, roundId: roundIdBytes, lateEntryId: this.round.lateEntryId || null, body: said.preimage });
