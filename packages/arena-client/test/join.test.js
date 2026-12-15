@@ -365,7 +365,7 @@ test('the page joins a named round and still invents none', () => {
     'the page joins without dealing a stake');
   assert.ok(page.includes('fetchSettlementSignerNodes'),
     'the page deals a stake without asking who settles the round');
-  assert.ok(!/stakeFor\(\s*named\.round\b/.test(page),
+  assert.ok(!/stakeFor\(\s*named\.round\b/.test(page.replace(/^\s*\/\/.*$/gm, '')),
     'the page deals to the contract\'s flat node list, which is the union of the committees');
   // THE HANDOUT IS PUBLISHED, AND THE COUNT IS ACTED ON. This pinned the
   // string "/handout" in the page, which only proved a URL was written down.

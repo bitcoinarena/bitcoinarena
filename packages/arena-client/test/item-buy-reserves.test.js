@@ -11,6 +11,7 @@ import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
 import { decodePurchase, purchaseStands, PURCHASE_RESERVES_LAYOUT } from '../../arena-protocol/src/purchase.js';
 import { gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { RESERVES_VERSION } from '../../arena-protocol/src/constants.js';
+import { FEES_TODAY } from '../../arena-protocol/src/fee-proposal.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { MANIFEST_V3 } from '../../nextblock/plugin/nextblock-v3.js';
 import { pointKey } from '../../arena-protocol/test/point-key-fixture.js';  // kanban #1675: fixture keys are curve points
@@ -37,6 +38,7 @@ const finals = NODES.map((s) => signFinalSig({ roundId: ROUND, entryId: b32(1), 
 function seatsWith({ naming = 7 } = {}) {
   const posted = [];
   const fetch = async (url, o = {}) => {
+    if (url.endsWith('/fees')) return { ok: true, json: async () => ({ inForce: FEES_TODAY }) };
     if (url.endsWith('/reserves')) { const i = Number(url.match(/s(\d)/)[1]);
       return { ok: true, json: async () => ({ federations: [{ federationId: FED, key: i <= naming ? toHex(RESERVE) : null }] }) }; }
     if (url.includes('/served?')) return { ok: true, json: async () => ({ held: [{ roundId: toHex(ROUND), committee: NODE_KEYS.map(toHex), finals: finals.map(toHex), contract: 'cc' }] }) };

@@ -72,11 +72,12 @@ test('refused: custody switched here, an unknown role, no role at all, the roles
 // a node whose advertisement names Next Block's first version alone gets an update naming every version of its apps; once named, nothing
 test('an update names every game of the node\'s apps when its advertisement does not, and nothing when it does', async () => {
   const { refreshHostedGames } = await import('../src/change-roles.js');
-  const { hostedGameIdsOf } = await import('../src/apps.js');
+  const { appsIn, hostedGameIdsOf } = await import('../src/apps.js');
   const repo = join(import.meta.dirname, '..', '..', '..');
   const n = node(['verify', 'settlement']);
-  n.state.save({ apps: ['nextblock', 'btc-updown', 'rock-paper-scissors'] });
-  const want = await hostedGameIdsOf(repo, ['nextblock', 'btc-updown', 'rock-paper-scissors']);
+  const all = appsIn(repo).map((a) => a.id);
+  n.state.save({ apps: all, appsOff: [] });
+  const want = await hostedGameIdsOf(repo, all);
   assert.ok(want.length > 30, `every version: ${want.length}`);
   const plan = await refreshHostedGames({ home: n.home, release: repo, state: n.state, chainKit: n.chainKit });
   assert.deepEqual([plan.ok, plan.plan.before, plan.plan.after], [true, 1, want.length], plan.why);
@@ -96,11 +97,12 @@ test('an update names every game of the node\'s apps when its advertisement does
 
 test('a node that names its games but declares older protocols is updated to the newest ones', async () => {
   const { refreshHostedGames } = await import('../src/change-roles.js');
-  const { hostedGameIdsOf } = await import('../src/apps.js');
+  const { appsIn, hostedGameIdsOf } = await import('../src/apps.js');
   const repo = join(import.meta.dirname, '..', '..', '..');
   const n = node(['verify']);
   const want = await hostedGameIdsOf(repo, ['nextblock']);
-  n.state.save({ apps: ['nextblock'], hostedGames: want, advertProtocols: [1, 2, 3] });
+  const off = appsIn(repo).map((a) => a.id).filter((id) => id !== 'nextblock');
+  n.state.save({ apps: ['nextblock'], appsOff: off, hostedGames: want, advertProtocols: [1, 2, 3] });
   const r = await refreshHostedGames({ home: n.home, release: repo, state: n.state, chainKit: n.chainKit, post: true });
   assert.deepEqual([r.ok, r.plan.added, r.plan.protocolsBefore], [true, 0, 3], r.why);
   assert.equal(n.sent.length, 2);
@@ -108,11 +110,12 @@ test('a node that names its games but declares older protocols is updated to the
 
 test('the audit role at update (§13A.1, RULED 2026-10-27): added once to a node with verify, never to one without, never again once given', async () => {
   const { refreshHostedGames, auditGrantDue } = await import('../src/change-roles.js');
-  const { hostedGameIdsOf } = await import('../src/apps.js');
+  const { appsIn, hostedGameIdsOf } = await import('../src/apps.js');
   const repo = join(import.meta.dirname, '..', '..', '..');
   const want = await hostedGameIdsOf(repo, ['nextblock']);
   const { SUPPORTED_PROTOCOL_VERSIONS } = await import('../../arena-protocol/src/constants.js');
-  const current = { apps: ['nextblock'], hostedGames: want, advertProtocols: [...SUPPORTED_PROTOCOL_VERSIONS] };
+  const off = appsIn(repo).map((a) => a.id).filter((id) => id !== 'nextblock');
+  const current = { apps: ['nextblock'], appsOff: off, hostedGames: want, advertProtocols: [...SUPPORTED_PROTOCOL_VERSIONS] };
   // games and protocols as they are: only the role is due, and it alone makes the update
   const a = node(['verify']); a.state.save(current);
   const r = await refreshHostedGames({ home: a.home, release: repo, state: a.state, chainKit: a.chainKit, post: true });
