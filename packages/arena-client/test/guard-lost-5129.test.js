@@ -123,3 +123,7 @@ test('#5129 the registrar clears the kept configuration in both stores before a 
   assert.match(REG, /const ready = \(handover \? forget\(\) : Promise\.resolve\(\)\)/);
   assert.match(REG, /try \{ await forget\(\); \} catch/);
 });
+
+test('#5129 a guard stop for daily.json never sends the lobby through the login page', () => {
+  assert.match(PAGE, /m\.t === 'arena-sw-stop' && m\.path !== 'daily\.json' && \/does not list this file/);
+});

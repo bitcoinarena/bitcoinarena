@@ -4328,7 +4328,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     try {
       if (navigator.serviceWorker && /^\/site\//.test(location.pathname)) navigator.serviceWorker.addEventListener('message', (e) => {
         const m = e && e.data;
-        if (m && m.t === 'arena-sw-stop' && /does not list this file|are not the signed ones|no verified release/.test(String(m.why || ''))) window.ARENA_RELOGIN('the guard stopped ' + (m.path || 'a file') + ': ' + m.why);
+        // kanban #5129: not for daily.json - no file of the signed release, read by three optional readers; its stop sent every first landing
+        // once more through the login page (WebKit b9f 21:52Z, after the first reader was skipped)
+        if (m && m.t === 'arena-sw-stop' && m.path !== 'daily.json' && /does not list this file|are not the signed ones|no verified release/.test(String(m.why || ''))) window.ARENA_RELOGIN('the guard stopped ' + (m.path || 'a file') + ': ' + m.why);
       });
     } catch (e) { /* no service workers: nothing to listen to */ }
     let loadSeen = '', loadChangedAt = Date.now();
