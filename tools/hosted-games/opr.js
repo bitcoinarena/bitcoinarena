@@ -12,7 +12,8 @@
 //   0c9501ca8316e6ea packages/orange-pill-run/src/sim/botscore.js
 //   ae3ec2c199aad064 packages/orange-pill-run/src/sim/core.js
 //   f76f67b1f725d6f8 packages/orange-pill-run/client/src/labels.js
-//   37e655962e49f790 packages/orange-pill-run/client/src/render.js
+//   09711c31d19ba48a packages/orange-pill-run/client/src/screens.js
+//   7dd7643425afbff9 packages/orange-pill-run/client/src/render.js
 //   70774724d4562e70 packages/orange-pill-run/client/src/audio.js
 //   3d0b43dc702af6fb packages/orange-pill-run/client/src/frameloop.js
 //   3803c9df28bef425 packages/orange-pill-run/client/src/rules.js
@@ -23,10 +24,10 @@
 //   d598d25572ad360c packages/arena-protocol/src/hash.js
 //   43a6acec9cbbb306 packages/arena-protocol/src/old-series.js
 //   6f4c793364d64821 packages/arena-protocol/src/genesis-ids.js
-//   76d888d28effc567 packages/arena-protocol/src/constants.js
+//   2ebafdf499410fb1 packages/arena-protocol/src/constants.js
 //   8f3b7f294b4ad509 packages/arena-protocol/src/receipt.js
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
-//   dac9c1583fa02ce3 packages/arena-client/src/reread.js
+//   a8eaddde8fbcfe27 packages/arena-client/src/reread.js
 //   3e272e94bf88f2e1 packages/arena-protocol/src/lock-expiry.js
 //   e04022a6149a7989 packages/arena-protocol/src/point.js
 //   2676296dd49c5c8d packages/arena-protocol/src/contracts.js
@@ -1049,6 +1050,193 @@ function layoutTimers(slots, items, padX, gap) {
 
 return { AHEAD_COLS, POP_LIFE, POP_RISE, HINT_LIFE, aheadZone, overlaps, popSize, layoutPops, layoutHint, hintAge, layoutTimers };
 })();
+__m["packages/orange-pill-run/client/src/screens.js"] = (() => {
+// Orange Pill Run - what the intro and result screens say (kanban #3251, #3265). Pure: the models are made from the service's answers and the
+// wallet's state, so node tests check every line and every reason the Play button is off; main.js only puts them on the page.
+
+const fmtSats = (n) => Math.max(0, Math.floor(Number(n) || 0)).toLocaleString("en-US");
+function fmtLeft(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  return h ? h + " h " + m + " min" : m ? m + " min " + x + " s" : x + " s";
+}
+const fmtTime = (t) => (Number.isFinite(Number(t)) ? Number(t).toFixed(1) + " s" : "-");
+
+/**
+ * THE PLAYER'S OWN ROW (kanban #3277, #3280): names are not proof of anything - matched by the row's key (GET /board's `key`, GET /me's `rowKey`),
+ * or its pubkey where a row carries one; never by name.
+ */
+const isMine = (r, me) => !!(r && me && ((r.player && me.pubkey) ? r.player === me.pubkey : (r.key && me.rowKey) ? r.key === me.rowKey : false));
+
+/** The player's own best run of the round and its rank on the board (rows of GET /board, the player's own row by its key from GET /me). */
+function myBest(me, board) {
+  const runs = ((me && me.attempts) || []).filter((a) => a && a.state === "scored" && a.score && Number.isFinite(a.score.total));
+  if (!runs.length) return null;
+  runs.sort((a, b) => (b.score.total - a.score.total) || (a.score.timeS - b.score.timeS));
+  const best = runs[0];
+  const row = (board || []).find((r) => isMine(r, me));
+  return { total: best.score.total, timeS: best.score.timeS, attempt: best.attempt, rank: row ? row.rank : null };
+}
+
+/**
+ * The intro: { line, best, pot, attempts, mine, left, button: { label, disabled, why }, practice }.
+ * wallet: { pubkey, balance: { sats } | null, welcomeComing } or null (no Arena page around the game: practice only).
+ */
+/**
+ * THE RUNS THIS PLAYER OPENED IN THE ROUND (#3251): GET /me's count, and never fewer than the runs it lists plus the ones this tab opened since
+ * (opened: attempt ids from POST /attempt) - a /me read before the run, or one that did not answer, must not show the run as not made.
+ */
+function usedOf(me, opened = []) {
+  const ids = new Set(((me && me.attempts) || []).map((a) => a && a.attempt).filter(Boolean));
+  for (const a of opened || []) if (a) ids.add(a);
+  return Math.max(me ? Number(me.used || 0) : 0, ids.size);
+}
+
+/**
+ * THE INTRO'S LEADERBOARD (#3251, owner 2026-11-22): the top 10 as { rank, name, score, time, me }, the player's own row marked; a player
+ * placed below the 10 gets their row after them (own), behind a divider. me: GET /me (its name); board: GET /board's rows.
+ */
+const INTRO_TOP = 10;
+function introBoard(board, me, n = INTRO_TOP) {
+  const rows = (board || []).map((r) => ({ rank: String(r.rank), name: String(r.name || ""), score: fmtSats(r.score), time: fmtTime(r.timeS), me: isMine(r, me) }));
+  const top = rows.slice(0, n), own = rows.slice(n).find((r) => r.me) || null;
+  return { rows: top, own, empty: top.length ? null : "No run yet - be the first" };
+}
+
+/** A FREE ROUND (kanban #3273, owner 2026-11-22): entry 0 - no wallet, no balance, no faucet. Nothing paid since kanban #3927 (owner 2026-11-28). */
+const isFree = (round) => !!round && !(Number(round.entrySats) > 0);
+const FREE_LABEL = "Play · free";
+function introModel({ round, me, board, wallet, nowMs = Date.now(), loading = false, opened = [], top = INTRO_TOP }) {
+  const m = { line: "Run yesterday's Bitcoin chart. Tap to jump. Don't fall.", practice: false };
+  if (!wallet) {
+    m.practice = true;
+    m.button = { label: "Practice run (free)", disabled: false, why: "Open the game in the Arena to play the daily round." };
+    return m;
+  }
+  // #3251: until the first GET /round has answered, the intro does not say "no round" (it showed for a second before the round loaded)
+  // the game is free (#3273): until a round says otherwise the button says so
+  if (!round && loading) {
+    m.button = { label: FREE_LABEL, disabled: true, why: "Loading the round …" };
+    return m;
+  }
+  if (!round) {
+    m.button = { label: FREE_LABEL, disabled: true, why: "No round is open right now." };
+    return m;
+  }
+  const free = isFree(round), entry = free ? 0 : Number(round.entrySats), max = Number(round.maxAttempts || 5);
+  m.free = free;
+  // kanban #3927 (owner 2026-11-28): the game pays nothing any more - the intro names no reward
+  m.tag = (round.test ? "TEST " : "DAY ") + (round.number || "");
+  m.best = round.best ? fmtSats(round.best.score) + " in " + fmtTime(round.best.timeS) + " by " + round.best.name : "No run yet - be the first";
+  const used = usedOf(me, opened);
+  m.attempts = "Your attempts: " + used + " of " + max;
+  const mine = me ? myBest(me, board) : null;
+  m.mine = mine ? "Your best: " + fmtSats(mine.total) + (mine.rank ? " · rank " + mine.rank : "") : "Your best: no run yet";
+  m.left = round.phase === "soon" ? "Opens in " + fmtLeft(round.startMs - nowMs) : "Time left: " + fmtLeft(round.endMs - nowMs);
+  // the same lines as label and value, for the intro's grid; the owner 2026-11-22: no pot line on the intro, the top 10 instead of "Current best"
+  m.facts = [[round.phase === "soon" ? "Opens in" : "Time left", m.left.replace(/^(Opens in|Time left:) /, ""), "f3"],
+    ["Your attempts", used + " of " + max, "f3"], ["Your best", mine ? fmtSats(mine.total) + (mine.rank ? " · #" + mine.rank : "") : "no run yet", "f3"]];
+  m.board = introBoard(board, me, top);
+  const label = FREE_LABEL;   // kanban #4061: free only - no fee is named
+  const off = (why) => (m.button = { label, disabled: true, why });
+  const pay = free ? { state: "ok", need: 0 } : payableOf(wallet, entry);
+  if (!free) off("This round is not served: the game is free.");   // kanban #4061: a round naming a fee is not played
+  else if (round.phase === "ended") off("This round has ended.");
+  else if (round.phase === "last-call") off("No new attempts in the last 5 minutes of a round.");
+  else if (round.phase === "soon") off("The round opens in " + fmtLeft(round.startMs - nowMs) + ".");
+  else if (round.phase !== "open") off("The round is being prepared - it opens once its level is posted on chain.");
+  else if (used >= max) off("All " + max + " attempts of this round are used.");
+  else if (!wallet.pubkey) off(free ? "Signing you in …" : "Your Arena wallet is opening …");
+  // A NEW, EMPTY WALLET PLAYS AT ONCE (kanban #3265): its welcome sats are on their way and pay the entry in the background; so do sats
+  // merging in from another wallet and a faucet top-up (#3251)
+  else if (pay.state === "short") {
+    off(wallet.canTopUp ? "You need about " + fmtSats(pay.need) + " sats - get 300 free sats" : "Your balance is too low: you need about " + fmtSats(pay.need) + " testnet sats (the entry and the payment's fee).");
+    if (wallet.canTopUp) m.topUp = { label: "Get 300 free sats" };
+  }
+  else m.button = { label, disabled: false, why: pay.state === "coming" ? (wallet.welcomeComing ? "Your welcome sats are on their way" : "Your sats are on their way") + " - they pay the entry while you play." : "" };
+  return m;
+}
+
+/**
+ * CAN THE WALLET PAY AN ENTRY (kanban #3251): { state: 'ok' | 'coming' | 'short' | 'unknown', need }. A Lightning payment leaves from one
+ * federation and costs the gateway's fee on top: balance.payable (what the best federation can send after the fees) when the page has read
+ * it, else balance.best (or sats) less a guessed fee. Sats on their way (the welcome, a top-up, sats merging in) let the run start - the entry
+ * is paid in the background once they land (#3265).
+ */
+const FEE_GUESS_SATS = 3;
+function payableOf(wallet, entry = 100) {
+  const b = wallet && wallet.balance;
+  if (!b) return { state: wallet && (wallet.welcomeComing || wallet.topUpComing) ? "coming" : "unknown", need: entry + FEE_GUESS_SATS };
+  const best = Number.isFinite(Number(b.best)) && b.best != null ? Number(b.best) : Number(b.sats) || 0;
+  const payable = b.payable == null || !Number.isFinite(Number(b.payable)) ? null : Number(b.payable);
+  // the wallet's withdrawableMsat leaves the gateway's fee out when no gateway is named (measured on stage: 3,000 held, 3,000 "payable"),
+  // so the guessed fee is the least taken
+  const fee = Math.max(FEE_GUESS_SATS, payable !== null && best > 0 ? best - payable : 0);
+  const need = entry + fee;
+  if (best >= need) return { state: "ok", need };
+  const coming = Number(b.coming) || 0;
+  if (wallet.welcomeComing || wallet.topUpComing || (coming > 0 && best + coming >= need)) return { state: "coming", need };
+  return { state: "short", need };
+}
+
+/** What the result screen says about the entry (kanban #3265). */
+function entryLine(entry, why) {
+  if (entry === "paid") return { kind: "ok", text: "Entry paid - this run counts." };
+  if (entry === "not-paid") return { kind: "bad", text: "Entry not paid - this run does not count." + (why ? " (" + why + ")" : "") };
+  if (entry === "practice") return { kind: "", text: "Practice run - not sent." };
+  if (entry === "free") return { kind: "", text: "" };   // a free round has no entry to speak of (#3273)
+  return { kind: "wait", text: "Waiting for your entry - the run counts once the 100 sats are paid." };
+}
+
+/**
+ * The result: { title, entry, rows: [[label, value]], total, rank, beat, left, facts }.
+ * res: the run (resultOf); before/after: myBest() before and after the run; me: GET /me after it.
+ */
+function resultModel({ res, parTime, timePerS = 20, entry, entryWhy, before, after, me, max = 5, mode = "play", submitWhy = null, opened = [], round = null, nowMs = Date.now() }) {
+  const out = {};
+  out.title = mode === "replay" ? "Replay: " + (res.finished ? "flag in " + fmtTime(res.timeS) : "time is up") : res.finished ? "Flag reached in " + fmtTime(res.timeS) : "Time is up";
+  out.entry = entryLine(entry, entryWhy);
+  const p = res.parts || {};
+  out.rows = [["Sats (coins and ₿ blocks)", p.sats], ["Shitcoins stomped × 10", p.stomps], ["Flag reached", p.goal], ["Time bonus (" + timePerS + " per second under " + parTime + " s)", p.time], ["Day high", p.high]];
+  if (res.clean) out.rows.push(["No hits", "×1.5"]);
+  out.total = res.total;
+  if (mode !== "play") return out;
+  if (submitWhy) out.refused = "The service did not take this run: " + submitWhy;
+  out.rank = after && after.rank ? "Rank " + after.rank + " after this run" : entry === "paid" || entry === "free" ? "Not on the board yet" : null;
+  out.beat = !before ? (after ? "Your first score of the round" : null) : res.total > before.total ? "New best - you beat your " + fmtSats(before.total) : "Your best stays " + fmtSats(before.total);
+  if (me) out.left = "Attempts left: " + Math.max(0, max - usedOf(me, opened)) + " of " + max;   // #3251: this run counts, whatever /me said before it
+  // the three facts in one row: "Rank 2 · best 218 · 95 of 99 left"
+  if (me) { const best = Math.max(after ? after.total : 0, before ? before.total : 0);
+    out.facts = [after && after.rank ? "Rank " + after.rank : "Not ranked yet", best > 0 ? "best " + fmtSats(best) : null, Math.max(0, max - usedOf(me, opened)) + " of " + max + " left"].filter(Boolean).join(" · "); }
+  return out;
+}
+
+/** The leaderboard rows: [[rank, name, score, time]] */
+const boardRows = (board, me = null) => (board || []).map((r) => ({ rank: String(r.rank), name: String(r.name || ""), score: fmtSats(r.score), time: fmtTime(r.timeS), replay: r.replay || null, me: isMine(r, me) }));
+
+/**
+ * THE CHART'S PRICE, ONE LINE FOR THE INTRO AND THE RUN (kanban #3793, feedback #518: the intro said "BTC $59,014 ▼ 4.7% in 24 h" and the run
+ * a few seconds later "BTC $59,741 24 h -2.4%"). The intro read the practice chart built into the page (an older day), the run the round's
+ * own day - both said "24 h", as if it were today's live price. Both now read the chart they show the same way: its last close, its move
+ * from the first candle's open to the last close, and the UTC day it is from, so two different charts are told apart by their day.
+ * `candles`: [[t, o, h, l, c], ...] (t in s) or the level's meta [{ t, o, c }, ...]. Null when there is no chart.
+ */
+function chartPrice(candles) {
+  const cs = Array.isArray(candles) ? candles : [];
+  if (!cs.length) return null;
+  const pick = (x) => (Array.isArray(x) ? { t: x[0], o: x[1], c: x[4] } : { t: x.t, o: x.o, c: x.c });
+  const first = pick(cs[0]), last = pick(cs[cs.length - 1]);
+  const open = Number(first.o), close = Number(last.c);
+  if (!(open > 0) || !(close > 0)) return null;
+  const change = (close - open) / open * 100;
+  const d = new Date(Number(first.t) * 1000);
+  const day = Number.isFinite(d.getTime()) ? d.getUTCDate() + " " + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()] : "";
+  const usd = "$" + Math.round(close).toLocaleString("en-US");
+  const move = (change >= 0 ? "▲ " : "▼ ") + Math.abs(change).toFixed(1) + "%";
+  return { close, change, day, usd, move, up: change >= 0, text: "BTC " + usd + "  " + (day ? day + " " : "") + move };
+}
+
+return { fmtSats, fmtLeft, fmtTime, isMine, myBest, usedOf, INTRO_TOP, introBoard, isFree, FREE_LABEL, introModel, FEE_GUESS_SATS, payableOf, entryLine, resultModel, boardRows, chartPrice };
+})();
 __m["packages/orange-pill-run/client/src/render.js"] = (() => {
 // Orange Pill Run - the renderer (kanban #3246), moved unchanged from the prototype
 // (marketing/print/game-mockups/orange-pill-run.html). It only reads the world; drawing may use Math.sin etc.
@@ -1056,6 +1244,7 @@ const { T, ROWS, VH, PW, PH, TILE, isSolid, PW_INFO, PW_ORDER } = __m["packages/
 const { tileAt } = __m["packages/orange-pill-run/src/sim/world.js"];
 const { scoreOf } = __m["packages/orange-pill-run/src/sim/score.js"];
 const { layoutPops, layoutHint, hintAge, layoutTimers, aheadZone, popSize, HINT_LIFE } = __m["packages/orange-pill-run/client/src/labels.js"];
+const { chartPrice } = __m["packages/orange-pill-run/client/src/screens.js"];
 
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const COL = { text: css("--text") || "#f6ece4", soft: css("--soft") || "#c8bab2", dim: css("--dim") || "#8c8086", btc: css("--btc") || "#f7931a", gold: css("--gold") || "#ffd166", blue: css("--blue") || "#58a6ff", green: css("--green") || "#3fb950", red: css("--red") || "#f85149" };
@@ -1531,7 +1720,7 @@ function drawHud(W, ghosts) {
   // right end of the price row on a phone, after the speaker on a wide screen; the stats row leaves them their room
   x = placeHud(x, pad, h, small);
   // price of the candle you stand on
-  const ptxt = onChart ? hhmm(m.t) + " UTC  " + usd(m.c) + "  " + (m.move >= 0 ? "▲ " : "▼ ") + Math.abs(m.move * 100).toFixed(2) + "%" : "BTC " + usd(L.meta[L.meta.length - 1].c) + "  24 h " + ((L.meta[L.meta.length - 1].c - L.meta[0].o) / L.meta[0].o * 100).toFixed(1) + "%";
+  const ptxt = onChart ? hhmm(m.t) + " UTC  " + usd(m.c) + "  " + (m.move >= 0 ? "▲ " : "▼ ") + Math.abs(m.move * 100).toFixed(2) + "%" : (chartPrice(L.meta) || { text: "BTC" }).text;   // kanban #3793: the intro's words for the same chart
   const pc = onChart ? (m.green ? COL.green : COL.red) : COL.text;
   ctx.font = "700 " + fs + "px " + FONT; let pw = ctx.measureText(ptxt).width + 24, px = small ? pad : x, py = small ? pad + h + 6 : pad;
   pill(px, py, pw, h); label(ptxt, px + pw / 2, py + h / 2 + 1, fs, pc);
@@ -3171,6 +3360,8 @@ const TYPE_HEARTBEAT_HEARD = 0x3a;
 const TYPE_HOSTING_ATTEST = 0x58;
 /** A false-client slash proof (§25B.7, protocol 41, kanban #3983): a node's signed serving header over a body its manifest does not name - its own type byte. */
 const TYPE_CLIENT_SLASH_PROOF = 0x59;
+/** SERVED_FOREIGN_FILE (§5A.3, kanban #4894, spec ruling 14786): a node's signed page-file tuple its claimed release does not list - served-file.js. */
+const TYPE_SERVED_FILE_PROOF = 0x5a;
 // MAKING THE CENSUS KEY (5A.3B, census-dkg.js): never read as the claim key's messages, or the other way round.
 const TYPE_CENSUS_DEAL = 0x3b;
 const TYPE_CENSUS_COMPLAINT = 0x3d;
@@ -3785,7 +3976,7 @@ const GENESIS_RUN_VERSION = 34;
 /** Whether a round of protocol version `v` decides a run with no committed inputs FORFEIT 0 at the close (kanban #3762). */
 const decidesGenesisRun = (v) => Number.isInteger(v) && v >= GENESIS_RUN_VERSION;
 
-return { ABANDONED_SLASH_HEIGHT, ABSENCE_CAP_BPS, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, AUDITOR_VERSION, BOND_MARKER, BOND_MARKER_MAINNET, BOND_MARKER_REGTEST, BOND_MARKER_TESTNET, BOND_MEDIAN_ALL_VERSION, BOND_SUM_VERSION, CENSUS_KEY_VERSION, CHAIN_CENSUS_SUM_HEIGHT, CLIENT_CENSUS_FLOOR_BPS, COHORT_VERSION, COPIED_RUN_VERSION, CUSTODY, CUSTODY_GATEWAY_VERSION, CUSTODY_VALUES, DISJOINT_RULES_VERSION, DRAW_FREE_VERSION, EMERGENCY_VERSION, FINAL_TOLERANCE_MS, FOUNDING_PRESSURE_VERSION, FRONTEND_FEE_VERSION, GAME_MARKET_VERSION, GATEWAY_SEAT_VERSION, GENESIS_CONFIG_HASH, GENESIS_RUN_VERSION, GIFTS_IN_FEE_LOCK_VERSION, HEARTBEAT_DRAWN, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_THRESHOLD, HOSTING_VERSION, ITEMS_VERSION, KIND_BY_CERTIFICATE_VERSION, LATE_NO_PUBLISHER_VERSION, LEADERBOARD_VERSION, LIQUIDITY_VERSION, LOCK_SET_VERSION, MIN_ENTRY_WINDOW_MS, MIN_PLAYERS_PER_ROUND, MIN_PUBLICATION_LEAD_MS, MULTI_FEDERATION_VERSION, NETWORK_ID, NO_QUORUM_FINAL_GRACE_MS, NO_QUORUM_RERUN_VERSION, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, OBJECTION_WINDOW_MS, OBJECTION_WINDOW_REFERENCE_MS, PEG_IN_MAX_AGE, POOL_FIRST_VERSION, PRESENCE_VERSION, PRESSURE_WEIGHT_VERSION, PRICE_MEDIAN_VERSION, PROTOCOL_VERSION, RERUN_SETTLES_VERSION, RESERVES_VERSION, REVEAL_SET_VERSION, ROLES, ROUND_CLOCK_VERSION, ROUND_PERIOD_MS, SCALAR_TEMPLATE_VERSION, SCALAR_VERSION, SCORE_SCALE, SEATED_GUARDIAN_VERSION, SEATING_RULES_EPOCH, SETTLEMENT_ACK_VERSION, SETTLEMENT_ASK_HEIGHT, SIGNED_INPUT_BATCH_WIRE_BYTE, SLASH_REMAINDERS, SOURCE_HOSTS_VERSION, STAKE_EXPIRY_BLOCKS, STAKE_LOCK_FRESHNESS_BLOCKS, STAKE_NOT_SEEN, STALL_CAP_BPS, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_SETTLEMENT_HEIGHT, STALL_SETTLEMENT_WAIT_MS, STALL_VERSION, STALL_WINDOW_MS, START_DEADLINE_TICKS, SUPPORTED_PROTOCOL_VERSIONS, TAG, TAG_SWITCH_VERSION, TIE_SALT_VERSION, TIE_SPLIT_VERSION, TOP_SPLIT_VERSION, TWO_ZERO_CAPITAL_BPS, TWO_ZERO_VERSION, TYPE_ABANDONED_PROOF, TYPE_ABSENCE_ATTESTATION, TYPE_ADVERT, TYPE_AUDIT, TYPE_AUDIT_SLASH_PROOF, TYPE_AUTHORITY_ROTATION, TYPE_BOUND_PROOF, TYPE_CENSUS_COMPLAINT, TYPE_CENSUS_DEAL, TYPE_CENSUS_LEAF, TYPE_CHECKPOINT, TYPE_CHECKPOINT_RECEIPT, TYPE_CLAIM_KEY_ATTESTATION, TYPE_CLIENT_SLASH_PROOF, TYPE_CONFIG_PROPOSAL, TYPE_CONTRIBUTION_AGREEMENT, TYPE_CONTRIBUTION_LEAVE, TYPE_CONTRIBUTION_TERMINATION, TYPE_DEPARTURE_NOTICE, TYPE_DKG_AGREEMENT, TYPE_DKG_CONTRIBUTION, TYPE_DONATION_APPROVAL, TYPE_DONATION_PROPOSAL, TYPE_DONATION_SET, TYPE_DONATION_SET_KEYS, TYPE_DONATION_SET_KEYS_VESTING, TYPE_EMERGENCY_DEPARTURE, TYPE_ENTRY_CONTRACT, TYPE_FEDERATION_RECORD, TYPE_FEE_APPROVAL, TYPE_FEE_PROPOSAL, TYPE_FEE_TABLE, TYPE_FINAL_SIGNATURE, TYPE_FRAUD_PROOF, TYPE_FUNDING_COMMENT, TYPE_FUNDING_PROPOSAL, TYPE_FUNDING_SIGNAL, TYPE_GAME_MANIFEST, TYPE_GHOST, TYPE_GUARDIAN_HALT_OBSERVATION, TYPE_HALT_ABANDONED_PROOF, TYPE_HALT_OBSERVATION, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD, TYPE_HOSTING_ATTEST, TYPE_INPUT_BATCH, TYPE_LEADERBOARD_PAYOUT, TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_NAMED_CLAIM_EVIDENCE, TYPE_OBJECTION, TYPE_OUTCOME_ATTESTATION, TYPE_PAYOUT_TABLE, TYPE_PLAYER_NAME, TYPE_PRESENT, TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TYPE_RELEASE_EVIDENCE, TYPE_RERUN_RESULT, TYPE_RESULT, TYPE_RESULT_FRONT, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, TYPE_ROUND_CONTRACT, TYPE_ROUND_RESULT, TYPE_SEATING, TYPE_SEATING_SEEN, TYPE_SETTLEMENT_ACK, TYPE_SETTLEMENT_ASK, TYPE_SETTLEMENT_COMMIT, TYPE_SETTLEMENT_TABLE, TYPE_SIGNED_DONATION_SET, TYPE_SIGNED_INPUT_BATCH, TYPE_SLASH_PROOF, TYPE_SPENT_SET, TYPE_STALL_NOTE, TYPE_THEFT_PROOF, TYPE_TRANSCRIPT, TYPE_TRANSCRIPT_POSTING, TYPE_VALUE_ATTESTATION, TYPE_VSS_HANDOUT, VSS_NONCE_BYTES, VSS_SEALED_BYTES, abandonedSlashPoint, acksSettlement, advertisedVersions, bondMarker, chainCensusSumPoint, custodyByte, custodyName, decidesGenesisRun, genesisConfigHash, kindByCertificate, latePaysNoPublisher, mediansAllBonds, mediansPrices, namesNoDraw, networkAnchor, networkOf, noQuorumGoesToRerun, objectionWindowAllowed, objectionWindowFits, pegInMaxAgeOf, poolsFirst, roleByte, runsDisjointRules, runsTwoZeroRule, saltsTies, seatingRulesEpochOf, settlementAskPoint, settlesOnRerun, slashRemainderByte, slashRemainderOf, speaksVersion, splitsTies, stallSettlementPoint, takesAnyFederation, timesByRoundClock };
+return { ABANDONED_SLASH_HEIGHT, ABSENCE_CAP_BPS, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, AUDITOR_VERSION, BOND_MARKER, BOND_MARKER_MAINNET, BOND_MARKER_REGTEST, BOND_MARKER_TESTNET, BOND_MEDIAN_ALL_VERSION, BOND_SUM_VERSION, CENSUS_KEY_VERSION, CHAIN_CENSUS_SUM_HEIGHT, CLIENT_CENSUS_FLOOR_BPS, COHORT_VERSION, COPIED_RUN_VERSION, CUSTODY, CUSTODY_GATEWAY_VERSION, CUSTODY_VALUES, DISJOINT_RULES_VERSION, DRAW_FREE_VERSION, EMERGENCY_VERSION, FINAL_TOLERANCE_MS, FOUNDING_PRESSURE_VERSION, FRONTEND_FEE_VERSION, GAME_MARKET_VERSION, GATEWAY_SEAT_VERSION, GENESIS_CONFIG_HASH, GENESIS_RUN_VERSION, GIFTS_IN_FEE_LOCK_VERSION, HEARTBEAT_DRAWN, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_THRESHOLD, HOSTING_VERSION, ITEMS_VERSION, KIND_BY_CERTIFICATE_VERSION, LATE_NO_PUBLISHER_VERSION, LEADERBOARD_VERSION, LIQUIDITY_VERSION, LOCK_SET_VERSION, MIN_ENTRY_WINDOW_MS, MIN_PLAYERS_PER_ROUND, MIN_PUBLICATION_LEAD_MS, MULTI_FEDERATION_VERSION, NETWORK_ID, NO_QUORUM_FINAL_GRACE_MS, NO_QUORUM_RERUN_VERSION, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, OBJECTION_WINDOW_MS, OBJECTION_WINDOW_REFERENCE_MS, PEG_IN_MAX_AGE, POOL_FIRST_VERSION, PRESENCE_VERSION, PRESSURE_WEIGHT_VERSION, PRICE_MEDIAN_VERSION, PROTOCOL_VERSION, RERUN_SETTLES_VERSION, RESERVES_VERSION, REVEAL_SET_VERSION, ROLES, ROUND_CLOCK_VERSION, ROUND_PERIOD_MS, SCALAR_TEMPLATE_VERSION, SCALAR_VERSION, SCORE_SCALE, SEATED_GUARDIAN_VERSION, SEATING_RULES_EPOCH, SETTLEMENT_ACK_VERSION, SETTLEMENT_ASK_HEIGHT, SIGNED_INPUT_BATCH_WIRE_BYTE, SLASH_REMAINDERS, SOURCE_HOSTS_VERSION, STAKE_EXPIRY_BLOCKS, STAKE_LOCK_FRESHNESS_BLOCKS, STAKE_NOT_SEEN, STALL_CAP_BPS, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_SETTLEMENT_HEIGHT, STALL_SETTLEMENT_WAIT_MS, STALL_VERSION, STALL_WINDOW_MS, START_DEADLINE_TICKS, SUPPORTED_PROTOCOL_VERSIONS, TAG, TAG_SWITCH_VERSION, TIE_SALT_VERSION, TIE_SPLIT_VERSION, TOP_SPLIT_VERSION, TWO_ZERO_CAPITAL_BPS, TWO_ZERO_VERSION, TYPE_ABANDONED_PROOF, TYPE_ABSENCE_ATTESTATION, TYPE_ADVERT, TYPE_AUDIT, TYPE_AUDIT_SLASH_PROOF, TYPE_AUTHORITY_ROTATION, TYPE_BOUND_PROOF, TYPE_CENSUS_COMPLAINT, TYPE_CENSUS_DEAL, TYPE_CENSUS_LEAF, TYPE_CHECKPOINT, TYPE_CHECKPOINT_RECEIPT, TYPE_CLAIM_KEY_ATTESTATION, TYPE_CLIENT_SLASH_PROOF, TYPE_CONFIG_PROPOSAL, TYPE_CONTRIBUTION_AGREEMENT, TYPE_CONTRIBUTION_LEAVE, TYPE_CONTRIBUTION_TERMINATION, TYPE_DEPARTURE_NOTICE, TYPE_DKG_AGREEMENT, TYPE_DKG_CONTRIBUTION, TYPE_DONATION_APPROVAL, TYPE_DONATION_PROPOSAL, TYPE_DONATION_SET, TYPE_DONATION_SET_KEYS, TYPE_DONATION_SET_KEYS_VESTING, TYPE_EMERGENCY_DEPARTURE, TYPE_ENTRY_CONTRACT, TYPE_FEDERATION_RECORD, TYPE_FEE_APPROVAL, TYPE_FEE_PROPOSAL, TYPE_FEE_TABLE, TYPE_FINAL_SIGNATURE, TYPE_FRAUD_PROOF, TYPE_FUNDING_COMMENT, TYPE_FUNDING_PROPOSAL, TYPE_FUNDING_SIGNAL, TYPE_GAME_MANIFEST, TYPE_GHOST, TYPE_GUARDIAN_HALT_OBSERVATION, TYPE_HALT_ABANDONED_PROOF, TYPE_HALT_OBSERVATION, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD, TYPE_HOSTING_ATTEST, TYPE_INPUT_BATCH, TYPE_LEADERBOARD_PAYOUT, TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_NAMED_CLAIM_EVIDENCE, TYPE_OBJECTION, TYPE_OUTCOME_ATTESTATION, TYPE_PAYOUT_TABLE, TYPE_PLAYER_NAME, TYPE_PRESENT, TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TYPE_RELEASE_EVIDENCE, TYPE_RERUN_RESULT, TYPE_RESULT, TYPE_RESULT_FRONT, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, TYPE_ROUND_CONTRACT, TYPE_ROUND_RESULT, TYPE_SEATING, TYPE_SEATING_SEEN, TYPE_SERVED_FILE_PROOF, TYPE_SETTLEMENT_ACK, TYPE_SETTLEMENT_ASK, TYPE_SETTLEMENT_COMMIT, TYPE_SETTLEMENT_TABLE, TYPE_SIGNED_DONATION_SET, TYPE_SIGNED_INPUT_BATCH, TYPE_SLASH_PROOF, TYPE_SPENT_SET, TYPE_STALL_NOTE, TYPE_THEFT_PROOF, TYPE_TRANSCRIPT, TYPE_TRANSCRIPT_POSTING, TYPE_VALUE_ATTESTATION, TYPE_VSS_HANDOUT, VSS_NONCE_BYTES, VSS_SEALED_BYTES, abandonedSlashPoint, acksSettlement, advertisedVersions, bondMarker, chainCensusSumPoint, custodyByte, custodyName, decidesGenesisRun, genesisConfigHash, kindByCertificate, latePaysNoPublisher, mediansAllBonds, mediansPrices, namesNoDraw, networkAnchor, networkOf, noQuorumGoesToRerun, objectionWindowAllowed, objectionWindowFits, pegInMaxAgeOf, poolsFirst, roleByte, runsDisjointRules, runsTwoZeroRule, saltsTies, seatingRulesEpochOf, settlementAskPoint, settlesOnRerun, slashRemainderByte, slashRemainderOf, speaksVersion, splitsTies, stallSettlementPoint, takesAnyFederation, timesByRoundClock };
 })();
 __m["packages/arena-protocol/src/receipt.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -4196,7 +4387,41 @@ async function answerJsonUpTo(r, max) {
   return JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max)));
 }
 
-return { READ_MS, answerJsonUpTo, bytesUpTo, connectionLost, readWithOneRetry };
+// A SEAT'S WORD READ UP TO A BOUND (kanban #3946, gap in #3834 / #3833): a refusal reason or an acceptance line is a line - the page
+// read it with r.text() whole, so one seat's gzip answer inflating to ~100 MB was held by the tab on every paid join and collect pass
+// (seatPost's 4096-character cut came only after the whole body was read). Now the text is read chunk by chunk up to `max` bytes and
+// the stream cancelled past it; what came before the cut is that seat's word, as the cut said before.
+const SEAT_TEXT_MAX = 4096;
+async function reasonUpTo(r, max = SEAT_TEXT_MAX) {
+  const reader = r && r.body && typeof r.body.getReader === 'function' ? r.body.getReader() : null;
+  if (!reader) return r && typeof r.text === 'function' ? String(await r.text()).slice(0, max) : '';   // a stand-in fetch with no body stream (tests)
+  const parts = []; let n = 0;
+  try {
+    while (n < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value.byteLength > max - n ? value.subarray(0, max - n) : value);
+      n += parts[parts.length - 1].byteLength;
+    }
+  } finally { try { await reader.cancel(); } catch { /* gone */ } }
+  const all = new Uint8Array(n); let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return new TextDecoder().decode(all);
+}
+
+// A SEAT'S LINE READ UP TO A BOUND, OR NOT AT ALL (kanban #4017, follow-up of #3945 / #3946): a normal answer that is one line of text
+// (a series template, a signed advertisement) was read with r.text() whole. Unlike a refusal's reason, a line cut short is not that
+// seat's word: over `max` bytes the read is cancelled and this throws, so that seat counts as not answering (bytesUpTo, then decoded).
+async function lineUpTo(r, max) {
+  if (!(r && r.body && typeof r.body.getReader === 'function') && r && typeof r.arrayBuffer !== 'function' && typeof r.text === 'function') {
+    const t = String(await r.text());   // a stand-in fetch with only text() (tests)
+    if (new TextEncoder().encode(t).byteLength > max) throw new Error(`its answer is more than ${max} bytes`);
+    return t;
+  }
+  return new TextDecoder().decode(await bytesUpTo(r, max));
+}
+
+return { READ_MS, SEAT_TEXT_MAX, answerJsonUpTo, bytesUpTo, connectionLost, lineUpTo, readWithOneRetry, reasonUpTo };
 })();
 __m["packages/arena-protocol/src/lock-expiry.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
