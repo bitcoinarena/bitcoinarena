@@ -76,11 +76,14 @@ test('kanban #2091 on 1.9: an ordered pair (#738: re-signed forward) is no equiv
   assert.ok(!o.said[1].equivocation && !o.said[3].equivocation, `one seat took an ordered pair for equivocation: ${JSON.stringify(o.said)}`);
 });
 
-test('kanban #2091 on 1.9: a pair no honest move makes (neither ordered nor a leave-out) is equivocation and seats nothing later, at both seats', () => {
+// RULED #4891 rule 4 (2026-12-14, 48adcd705a): of two certificates the lower list hash seats the round at every seat - the pair is kept as the
+// proof it is and no longer voids the round - so the later rounds of the table are seated by that one list, alike at both seats
+test('kanban #2091 on 1.9: a pair no honest move makes (neither ordered nor a leave-out) is equivocation, and both seats seat the later rounds alike', () => {
   const o = run([...nodes.slice(0, 5), nodes[5], nodes[8]], [...nodes.slice(0, 5), nodes[6], nodes[7]]);
   assert.ok(o.said[1].equivocation && o.said[3].equivocation, `both seats hold the pair and see the equivocation: ${JSON.stringify(o.said)}`);
   assert.equal(o.after1, o.after2, 'two seats holding the same two certificates seat the round after the check-in differently');
-  assert.equal(o.after1, null, 'an equivocated check-in seats the later rounds of its table');
-  assert.equal(o.restart1, null, 'after a restart the equivocated check-in seats the later rounds again');
-  assert.equal(o.restart2, null);
+  assert.ok(o.after1, 'the lower list hash seats the later rounds of its table (#4891 rule 4)');
+  assert.equal(o.said[1].stands, o.said[3].stands, 'one list stands at both seats');
+  assert.equal(o.restart1, o.after1, 'after a restart the same list seats the later rounds');
+  assert.equal(o.restart2, o.after2);
 });

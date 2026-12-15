@@ -72,5 +72,8 @@ test('#1681: two seatings of any other shape are still equivocation', () => {
   agent.keepCert(rid, 'settlement', certOf([0, 2, 3, 4, 5, 6, 7]));
   const r = agent.keepCert(rid, 'settlement', certOf([0, 1, 3, 4, 5, 6, 8]));
   assert.equal(r.equivocation, true);
-  assert.equal(agent.stateOf(rid).settlement.equivocated, true);
+  assert.equal(agent.equivocationOf(rid).length, 1, 'the pair is kept as the proof it is');
+  // RULED #4891 rule 4 (2026-12-14): the lower list hash seats the round, the other is ignored - the pair no longer voids it
+  assert.equal(agent.stateOf(rid).settlement.equivocated, undefined);
+  assert.equal(agent.stateOf(rid).settlement.seated.length, 7);
 });
