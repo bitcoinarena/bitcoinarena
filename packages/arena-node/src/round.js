@@ -5106,11 +5106,11 @@ export class Round {
   }
 
   /** The round's one settlement of its losers' locks (W4): its intent, then where it stands. */
-  putLockSettlement({ roundId, txid, message, signature, state, why }) {
+  putLockSettlement({ roundId, txid, message, signature, state, why, durable = false }) {
     // A SUBMITTING ROW IS ON THE DISK BEFORE ITS SUBMIT (kanban #1243)
     const write = () => this.db.prepare('INSERT OR REPLACE INTO lock_settlements (round_id, txid, message, signature, state, why, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(Buffer.from(roundId), String(txid), Buffer.from(message), Buffer.from(signature), state, why, this.now());
-    const done = state === 'SUBMITTING' ? durably(this.db, write) : write();
+    const done = durable ? durably(this.db, write) : write();
     // ACCEPTED ON A TXID OF THE HISTORY CARRIES THAT TXID'S MOVES (kanban #1249, audit 2 SETTLEMENT-1): a row made ACCEPTED on another seat's landed
     // transaction (recordSubmit, the kept pass, recover) kept the moves of this seat's own txid - its claims, its payouts - so the own-claim guard,
     // the sends, the index of the landed outputs and the late splits all read a transaction that never landed
@@ -5155,11 +5155,11 @@ export class Round {
   }
 
   /** One federation's settlement of a round that takes any federation (2026.0.3): the same row as a round's own. */
-  putFedLockSettlement({ roundId, federation, txid, message, signature, state, why }) {
+  putFedLockSettlement({ roundId, federation, txid, message, signature, state, why, durable = false }) {
     // A SUBMITTING ROW IS ON THE DISK BEFORE ITS SUBMIT (kanban #1243)
     const write = () => this.db.prepare('INSERT OR REPLACE INTO fed_lock_settlements (round_id, federation_id, txid, message, signature, state, why, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(Buffer.from(roundId), String(federation).toLowerCase(), String(txid), Buffer.from(message), Buffer.from(signature), state, why, this.now());
-    return state === 'SUBMITTING' ? durably(this.db, write) : write();
+    return durable ? durably(this.db, write) : write();
   }
 
   fedLockSettlement(roundIdBytes, federation) {
@@ -5493,11 +5493,11 @@ export class Round {
   }
 
   /** A late loser's second settlement (slice C3b-1): its intent, then where it stands. One per (round, entry). */
-  putLateLockSettlement({ roundId, entryId, txid, message, signature, state, why }) {
+  putLateLockSettlement({ roundId, entryId, txid, message, signature, state, why, durable = false }) {
     // A SUBMITTING ROW IS ON THE DISK BEFORE ITS SUBMIT (kanban #1243)
     const write = () => this.db.prepare('INSERT OR REPLACE INTO late_lock_settlements (round_id, entry_id, txid, message, signature, state, why, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(Buffer.from(roundId), Buffer.from(entryId), String(txid), Buffer.from(message), Buffer.from(signature), state, why, this.now());
-    return state === 'SUBMITTING' ? durably(this.db, write) : write();
+    return durable ? durably(this.db, write) : write();
   }
 
   lateLockSettlement(roundIdBytes, entryIdBytes) {
