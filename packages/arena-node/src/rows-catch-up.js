@@ -33,6 +33,30 @@ export function rowsCatchUp(page) {
   };
 }
 
+/** The rows a pass that follows the rounds table reads per statement (kanban #5102: one constant for the seating index and the due passes). */
+export const ROUNDS_PAGE = 1024;
+/** Each page a roundsFollower reads is told to `onPage(name, rows)` when set (kanban #5107: a test counts a pass's pages by its name, not by its SQL). */
+export const pageReads = { onPage: null };
+
+/**
+ * A PASS THAT FOLLOWS THE ROUNDS TABLE BY ROWID (kanban #5102): the cursor and the page read in one place, not one hand copy per pass. `columns` are
+ * read beside the rowid (as `n`); `where` an extra condition on the page (`+opened_ms`: SQLite stays on the rowid order) with `params()`; `from()`
+ * the rowid to read after, asked at the first page; `onRows(rows)` takes each page. -> `page()`, rowsCatchUp's: reads the next page and answers
+ * whether more rows may follow.
+ */
+export function roundsFollower(db, { name, columns, where = '', params = () => [], from = () => 0, page = ROUNDS_PAGE, onRows }) {
+  const sql = `SELECT rowid AS n, ${columns} FROM rounds WHERE rowid > ?${where ? ` AND ${where}` : ''} ORDER BY rowid LIMIT ?`;
+  let after = null;
+  return () => {
+    if (after === null) after = from();
+    const rows = db.prepare(sql).all(after, ...params(), page);
+    if (rows.length) after = Math.max(after, rows[rows.length - 1].n);
+    if (pageReads.onPage) pageReads.onPage(name, rows);
+    onRows(rows);
+    return rows.length === page;
+  };
+}
+
 /**
  * The rowid to read after, for a table followed from the rows opened after `openedAfterMs` (kanban #4784): every row with a lower rowid was
  * opened before it, so none of them is read. One read of the rounds_by_opened index - no row of the table itself.

@@ -33,6 +33,7 @@ import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, sea
   encodeJustification, decodeJustification, verifyJustification, justificationChain, justificationSteps, JUSTIFICATION_DEPTH, SILENT_AFTER_MS,
   signSeatingBound, seatingSignedId, justificationHash, checkSeatingPresigs, seatingIdBelow, leadsSeating } from '../../arena-protocol/src/seating.js';
 import { transact } from './store.js';
+import { roundsFollower, ROUNDS_PAGE } from './rows-catch-up.js';
 import { signSlashPresig, slashPresigVerifies } from '../../arena-protocol/src/slash-presig.js';
 import { endpointsOf } from './roster.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
@@ -81,7 +82,7 @@ export const WITHHELD_SIG_MS = Number(process.env.ARENA_WITHHELD_SIG_MS || 30000
 const TABLE_ENTRY_SCAN = 20000;
 /** How long after its start a table's first round without a certificate is still read, and joined late (kanban #803): its table plays all day. */
 /** Rounds read per statement by the seating agent's index (kanban #3904): never the whole table at once. */
-export const INDEX_PAGE = 1024;
+export const INDEX_PAGE = ROUNDS_PAGE;
 export const TABLE_LATE_MS = BigInt(process.env.ARENA_TABLE_LATE_MS || 24 * 3600000);
 /** A table's check-in (kanban #1020): the first round of the table in each of these periods of UTC time exchanges PRESENTs. */
 export const TABLE_CHECK_IN_MS = 900000n;
@@ -645,7 +646,6 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   const unwritten = new Map();   // anchor hex -> { rid, askedMs }: tables whose round 0 this seat does not hold (or holds uncertified)
   const heldChecked = new Set(); // anchor hex: a held round 0 already looked at for its certificates
   const tables = new Map();      // anchor hex -> { rid, start, askedMs }: the table's latest round held (kanban #1020)
-  let lastRow = 0;
   /**
    * A ROUND OF ONE SEATED AGAIN (kanban #4900 Q1, RULED 2026-12-14; measured 12-14 on the Orange Pill Run day round d1d716af: its first seating split
    * 7/6/5 at 00:00Z, before #4891 was live, no certificate stood, and the day round - a table of one round, entries all day - had no later round and no
@@ -693,10 +693,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // INDEX_PAGE rows a statement now; the rows and their order are the same.
   // AND THE LOOP LET GO BETWEEN PAGES (kanban #4784, measured 2026-12-14 on Beelink seat 1's restart: the first tick read ~900,000 rows in one
   // turn, 20 s of a cold store's disk on the seat's thread while /identity and every peer's ask waited): one page a turn, the tick awaits them all
-  const indexPage = () => {
-    const rows = db.prepare('SELECT rowid, round_id, contract FROM rounds WHERE rowid > ? ORDER BY rowid LIMIT ?').all(lastRow, INDEX_PAGE);
+  const indexPage = roundsFollower(db, { name: 'seating-index', columns: 'round_id, contract', onRows: (rows) => {
     for (const r of rows) {
-      lastRow = r.rowid;
       let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
       if (typeof c.startTimeMs !== 'bigint') continue;
       // A TABLE IS SEATED ONCE, BY ITS FIRST ROUND (pick (c), known-game.js tableAnchorOf): its later rounds exchange no
@@ -738,8 +736,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       starts.set(toHex(new Uint8Array(r.round_id)), { rid: new Uint8Array(r.round_id), start: c.startTimeMs, close: seatingCloseMs(c, windowOf(c)), contract: c,
         tableFirst: !!(anchor && anchor.first), askedMs: -Infinity });
     }
-    return rows.length === INDEX_PAGE;
-  };
+  } });
   const index = async () => { while (indexPage()) await new Promise((r) => setImmediate(r)); };
 
   // A NODE THAT RUNS NO SEATING IS NOT ASKED EVERY TICK (kanban #791, measured 2026-10-30 01:1xZ on second-host seat 3: 1,150 GET /seating and
