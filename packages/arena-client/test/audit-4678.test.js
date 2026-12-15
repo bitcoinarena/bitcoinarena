@@ -36,7 +36,7 @@ test('#4678 (audit c1-page-entry-1): one seat\'s /day-board row pushes the hones
     return { ok: true, json: async () => JSON.parse(JSON.stringify(body)) };
   };
   let joined = null;
-  const w = { console: { log() {}, warn() {}, error() {} }, Object, JSON, String, Number, Array, Math, Promise, Date, AbortSignal, fetch, location: { hostname: 'arena.example' } };
+  const w = { console: { log() {}, warn() {}, error() {} }, Object, JSON, String, Number, Array, Math, Promise, Date, AbortSignal, fetch, setTimeout, clearTimeout, Set, location: { hostname: 'arena.example' } };
   w.window = w;
   Object.assign(w, {
     ARENA_ROUND: { gameId: fromHex(G), startTimeMs: BigInt(START), entryCloseMs: BigInt(START + 86400000 - 400000), nodes: [] },

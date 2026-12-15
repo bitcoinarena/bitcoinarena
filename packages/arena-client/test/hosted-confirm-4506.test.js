@@ -107,5 +107,6 @@ test('#4506 (5) the entry a confirmed stake or order made is kept in the round\'
   const cp = PAGE.slice(a, b);
   assert.match(cp, /const keepEntry = \(out\) => \{/);
   assert.match(cp, /C\.handoffRemember\(store\(\), \{ \.\.\.now, entry \}\)/);
-  assert.equal((cp.match(/keepEntry\(out\);/g) || []).length, 2, 'both the allowance path and the confirmed path keep it');
+  // kanban #5122: and the stake of the entry the player started, entered without a second question
+  assert.equal((cp.match(/keepEntry\(out\);/g) || []).length, 3, 'the started stake, the allowance path and the confirmed path keep it');
 });

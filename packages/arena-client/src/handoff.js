@@ -464,7 +464,8 @@ export function handoffRemember(store, rec) {
   if (rec.session !== undefined && rec.session !== null && !handoffHex(rec.session, 32)) throw new Error('a handoff record keeps the session\'s public key (32 bytes) and nothing else of it');
   // index: the entry's index in the round (its session key's, ruling 12096 (2)); clients: the manifest's client hashes; returned: when the
   // player came back with ?returned (a new tab then has nothing to move on)
-  const allowed = ['round', 'game', 'entry', 'session', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name', 'index', 'clients', 'returned'];
+  // stake (kanban #5122): the round's own stake in sat as the lobby listed it when the player tapped - the entry he started (confirmStakeStarted)
+  const allowed = ['round', 'game', 'entry', 'session', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name', 'index', 'clients', 'returned', 'stake'];
   const extra = Object.keys(rec).filter((k) => !allowed.includes(k));
   if (extra.length) throw new Error(`a handoff record keeps no ${extra.join(', ')}`);
   const all = handoffReadAll(store).filter((r) => r && r.round !== round);
@@ -759,4 +760,96 @@ export function confirmAllowanceSpend(store, round, act) {
 /** The answer the page posts back to the hoster's origin: { type, v, id, ok, why?, result? }. */
 export function confirmAnswer({ id, ok, why = null, result = null }) {
   return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, 200) } : {}), ...(result ? { result } : {}) };
+}
+
+// ------------------------------------------------------------ the hosted lobby in plain words (kanban #5121, #5122)
+
+const hostedSats = (r) => (r.free ? 0 : r.stakeMsat !== undefined ? Number(BigInt(r.stakeMsat) / 1000n) : Number(r.stakeSats) || 0);
+const HOSTED_OPEN_MS = 3000;
+
+/**
+ * THE KINDS A HOSTED GAME OFFERS (kanban #5122, the owner 2026-12-15: "wie in 1.9 die Runde automatisch auswaehlen"): free first, then each stake,
+ * of the rows still open for more than 3 s. [{ stakeSats }]. The player picks a kind; the page picks the round (hostedPick).
+ */
+export function hostedKinds(rows, { nowMs = Date.now() } = {}) {
+  const s = new Set((rows || []).filter((r) => r && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS).map(hostedSats));
+  return [...s].sort((a, b) => a - b).map((stakeSats) => ({ stakeSats }));
+}
+
+/** The button of a kind. */
+export const hostedPlayLabel = (stakeSats) => (Number(stakeSats) > 0 ? `Play for ${Number(stakeSats).toLocaleString('en-US')} sat` : 'Play free');
+
+/**
+ * THE ROUND THE PAGE PICKS FOR A KIND (kanban #5122; measured 14:21-14:22 local: a round tapped with a minute left closed while the move was made at its
+ * node, and its stake was then refused "its lobby does not list it"): the soonest open round of that stake with at least `minLeftMs` left - the time
+ * to reach the node, choose and enter - else the one that closes last. null when none of that stake is open.
+ */
+export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0 } = {}) {
+  const open = (rows || []).filter((r) => r && hostedSats(r) === Number(stakeSats) && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS)
+    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs));
+  if (!open.length) return null;
+  return open.find((r) => Number(r.entryCloseMs) - Number(nowMs) >= Number(minLeftMs)) || open[open.length - 1];
+}
+
+/**
+ * STRAIGHT INTO THE GAME (kanban #5121, the owner: "Beim zweiten sollte er direkt ins Spiel gehen"): a game opened afresh (its tile, not a way back,
+ * not a confirmation) whose only kind is free is joined by itself. A stake is joined only by the player's own tap.
+ */
+export const hostedAutoJoin = (kinds, { fresh = false } = {}) => !!fresh && Array.isArray(kinds) && kinds.length === 1 && Number(kinds[0].stakeSats) === 0;
+
+/**
+ * THE ENTRY THE PLAYER STARTED IS HIS CONSENT (kanban #5122, the owner: "Solche Meldungen sind ueberfluessig"): the stake request of the round he
+ * tapped (no entry made yet - confirmCheck held the round, origin and session key), naming exactly the stake the lobby listed when he tapped it,
+ * and the lobby's stake now too where it still lists the round. Anything else - another amount, an order, a top-up - is still asked.
+ */
+export function confirmStakeStarted(record, request) {
+  if (!record || !request || request.kind !== 'stake' || record.entry) return false;
+  if (!Number.isSafeInteger(record.stake) || request.stake !== record.stake) return false;
+  if (request.roundStakeSats !== undefined && request.roundStakeSats !== request.stake) return false;
+  return true;
+}
+
+/**
+ * THIS PLAYER'S RUN OF A DAY ROUND (kanban #5121) from the seats' GET /day-board answers: the run of `entryId` as most boards list it, with the day's
+ * attempts - { score, attempt, attempts, outcome } - or null. Unsigned: the day's signed ranking comes at its end; this is what the player is told now.
+ */
+export function dayRunOf(boards, entryId) {
+  const id = String(entryId || '').toLowerCase();
+  const votes = new Map();
+  let attempts = null;
+  for (const b of boards || []) {
+    if (!b || !b.day || !Array.isArray(b.runs)) continue;
+    if (attempts === null && Number.isInteger(Number(b.day.attempts))) attempts = Number(b.day.attempts);
+    const r = b.runs.find((x) => x && String(x.entryId || '').toLowerCase() === id);
+    if (!r) continue;
+    const k = JSON.stringify([Number(r.score), Number(r.attempt), String(r.outcome || '')]);
+    const v = votes.get(k) || { n: 0, run: r }; v.n++; votes.set(k, v);
+  }
+  const best = [...votes.values()].sort((a, b) => b.n - a.n)[0];
+  if (!best) return null;
+  return { score: Number(best.run.score), attempt: Number(best.run.attempt), attempts, outcome: best.run.outcome || null };
+}
+
+/**
+ * THE CARD AFTER A ROUND, IN PLAIN WORDS (kanban #5121, the owner: "Der erste Screenshot macht keinen Sinn, der User versteht das nicht"):
+ * { title, lines, again }. A day round: the run saved, its score and attempt, the day final at midnight UTC (`again` while attempts are left).
+ * Another round: its result (`got` from handoffSignedResult), or that it is not in yet. Which nodes signed stays on the page's Details line.
+ */
+export function hostedResult({ day = false, run = null, attempt = 0, got = null, headToHead = false } = {}) {
+  if (day) {
+    const n = run && Number.isInteger(run.attempt) ? run.attempt : Number(attempt) || 0;
+    const of = run && Number.isInteger(run.attempts) && run.attempts > 0 ? run.attempts : null;
+    const which = of ? `attempt ${n + 1} of ${of}` : `attempt ${n + 1}`;
+    return { title: 'Run saved',
+      lines: [run && Number.isFinite(run.score) ? `Your score: ${run.score} (${which}).` : `Your run is saved (${which}). Its score shows here once it is counted.`,
+        'The day\'s ranking is final at 00:00 UTC.'],
+      again: of === null || n + 1 < of };
+  }
+  if (!got || !got.ok) return { title: 'Your result is not in yet', lines: ['It shows here as soon as the round is counted. You can close this and play on.'], again: true };
+  const o = String(got.outcome || '').toUpperCase(), sc = Number(got.score);
+  const later = got.final ? [] : ['It may still change while the round is counted.'];
+  if (o === 'VOID') return { title: 'Round called off', lines: ['Nobody won this round. A stake goes back to your wallet.', ...later], again: true };
+  if (o === 'FORFEIT' || o === 'FORFEITED') return { title: 'Round forfeited', lines: ['No move was made in time.', ...later], again: true };
+  if (headToHead) return { title: sc === 2 ? 'You won' : sc === 0 ? 'You lost' : 'Draw', lines: later, again: true };
+  return { title: 'Your result', lines: [`Score: ${Number.isFinite(sc) ? sc : '-'}.`, ...later], again: true };
 }

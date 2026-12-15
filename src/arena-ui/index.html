@@ -3181,7 +3181,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         C.handoffRemember(store(), { round: o.roundIdHex, game: h.game, entry: h.entry, session: o.sessionPubHex || null, name: h.name, drawn: o.committee.map((c) => String(c.node).toLowerCase()), threshold: o.threshold,
           index: Number.isSafeInteger(o.index) ? o.index : ((was && was.index) || 0), clients,
           hosters: hosters.map((x) => ({ node: x.node, endpoint: x.endpoint, origin: x.origin, rank: x.rank })),
-          sent: [...((was && was.sent) || []), { node: pick.hoster.node, origin: pick.hoster.origin, rank: pick.hoster.rank, atMs: Date.now() }], expires: o.expiresMs });
+          sent: [...((was && was.sent) || []), { node: pick.hoster.node, origin: pick.hoster.origin, rank: pick.hoster.rank, atMs: Date.now() }], expires: o.expiresMs,
+          ...(Number.isSafeInteger(o.stakeSats) ? { stake: o.stakeSats } : (was && Number.isSafeInteger(was.stake) ? { stake: was.stake } : {})) });
         console.log('[arena] #3979 round ' + o.roundIdHex.slice(0, 8) + ' hosted by node ' + pick.hoster.node.slice(0, 8) + ' (rank ' + pick.hoster.rank + ') at ' + pick.hoster.origin
           + ' after ' + (Date.now() - t0) + ' ms' + (pick.passed.length ? '; passed over: ' + pick.passed.map((p) => p.node.slice(0, 8) + ' ' + p.why).join('; ') : ''));
         if (o.moved) {
@@ -3257,15 +3258,36 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const unname = () => { const q = new URLSearchParams(location.search); q.delete('returned'); q.delete('via'); history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q.toString() : '')); };
         if (!rec) { unname(); console.log('[arena] #3978 back from round ' + rid.slice(0, 8) + ', which this page sent nobody to'); return; }
         console.log('[arena] #3978 back from round ' + rid.slice(0, 8) + ', hosted by ' + (rec.sent || []).map((x) => x.node.slice(0, 8)).join(', then '));
-        card('Back from your round - result', [{ id: 'arena-hosted-result', text: 'Reading the result the round\'s nodes signed …' }, { id: 'arena-hosted-line', text: C.handoffResultLine({ signers: [], hosters: rec.sent, reported }) }],
-          [{ label: 'Close', id: 'arena-hosted-close', onclick: () => { unname(); close(); } }], roundCrumbs('result', ((rec.sent || [])[(rec.sent || []).length - 1] || {}).node));
+        // IN PLAIN WORDS (kanban #5121, the owner 2026-12-15: "Der erste Screenshot macht keinen Sinn, der User versteht das nicht"): what happened and what
+        // to do next; which nodes signed, where it was played and what the game said stay behind Details (§25B.1's line, unchanged)
+        const gameOf = () => (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === rec.game);
+        for (const t0 = Date.now(); !gameOf() && !window.ARENA_GAMES_FULL && Date.now() - t0 < 8000;) await new Promise((r) => setTimeout(r, 200));
+        const g = gameOf(), m = g && g.manifest;
+        const day = !!(m && C.dayGameOf && C.dayGameOf(m)), headToHead = !!(m && Number(m.resultType) === 3);
+        const playAgain = () => { unname(); close();
+          if (window.ARENA_HOSTED_PLAY && window.ARENA_LOBBY_ACT) { window.ARENA_HOSTED_PLAY(Number.isSafeInteger(rec.stake) ? rec.stake : 0); return; }
+          location.assign(location.pathname + '?game=' + encodeURIComponent(rec.game)); };
+        const show = (said, detail) => {
+          const c = card(said.title, [...said.lines.map((text, i) => ({ id: 'arena-hosted-result' + (i ? '-' + i : ''), text })), { id: 'arena-hosted-line', text: detail }],
+            [{ label: 'Details', id: 'arena-hosted-details', onclick: () => { const d = document.getElementById('arena-hosted-line'); if (d) d.style.display = d.style.display === 'none' ? '' : 'none'; } },
+              ...(said.again ? [{ label: 'Play again', id: 'arena-hosted-again', go: true, onclick: playAgain }] : []),
+              { label: 'Close', id: 'arena-hosted-close', onclick: () => { unname(); close(); } }]);
+          const d = c.querySelector('#arena-hosted-line'); if (d) { d.style.display = 'none'; d.style.fontSize = '13px'; d.style.color = '#8b949e'; }
+          return c;
+        };
+        show({ title: day ? 'Run saved' : 'Your round', lines: ['Reading your result …'], again: false }, C.handoffResultLine({ signers: [], hosters: rec.sent, reported }));
         const committee = (rec.hosters || []).filter((x) => x.endpoint).map((x) => ({ node: x.node, endpoint: window.ARENA_VIA_ALT ? window.ARENA_VIA_ALT(x.endpoint) : x.endpoint }));
+        if (day) {
+          // A DAY ROUND (kanban #5121): its result is signed at the day's end; the run, its score and its attempt are what the seats' boards say now
+          const boards = (await Promise.all(committee.map(async (c) => { try { const r = await fetch(String(c.endpoint).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + rid, { cache: 'no-store', signal: AbortSignal.timeout(6000) }); return r.ok ? await r.json() : null; } catch (e) { return null; } }))).filter(Boolean);
+          const run = rec.entry ? C.dayRunOf(boards, rec.entry) : null;
+          window.ARENA_HANDOFF_RETURNED = { round: rid, day: true, run, sent: rec.sent, reported };
+          show(C.hostedResult({ day: true, run, attempt: Number(rec.index) || 0 }), C.handoffResultLine({ signers: [], hosters: rec.sent, reported }));
+          return;
+        }
         const got = rec.entry ? await C.handoffSignedResult({ roundId: rid, entryId: rec.entry, committee, verify }) : { ok: false, why: 'no entry kept for that round' };
         window.ARENA_HANDOFF_RETURNED = { round: rid, got, sent: rec.sent, reported };
-        const res = document.getElementById('arena-hosted-result'), line = document.getElementById('arena-hosted-line');
-        if (res) res.textContent = got.ok ? (got.final ? 'Result: ' : 'Result so far (' + got.signers.length + ' of ' + got.needed + ' nodes signed): ') + String(got.outcome).toLowerCase() + ', score ' + got.score
-          : 'No signed result yet: ' + got.why + '. It is read again when you open this round.';
-        if (line) line.textContent = C.handoffResultLine({ signers: got.ok ? got.signers : [], hosters: rec.sent, reported });
+        show(C.hostedResult({ got, headToHead }), (got.ok ? '' : got.why + '. ') + C.handoffResultLine({ signers: got.ok ? got.signers : [], hosters: rec.sent, reported }));
       };
 
       // THE CONFIRMATION PAGE (§25B.4): ?confirm=<round>, opened by the game from the hoster's page. A request is taken only from this window's
@@ -3277,7 +3299,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // (the origin the browser gave the login page), the answers go back through it. Every check below is this page's, as before
         const framed = !!(window.ARENA_FRAME && window.ARENA_FRAME.confirm === rid);
         const opener = framed ? window.ARENA_FRAME.confirmOpener : window.opener;
-        card('A request from your round', [{ id: 'arena-confirm-words', text: rec && opener ? 'Waiting for the game to say what it asks …' : 'This page sent you to no node for that round: nothing is asked here.' }],
+        card(rec && opener ? 'One moment …' : 'Nothing to confirm', [{ id: 'arena-confirm-words', text: rec && opener ? 'Waiting for your game …' : 'This page did not start that round, so nothing is asked here.' }],
           [{ label: 'Close', id: 'arena-confirm-close', onclick: () => window.close() }]);
         window.ARENA_CONFIRM_SEEN = [];
         if (!rec || !opener) return;
@@ -3299,8 +3321,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // requests without a question and shows each act as it happens, staying open. Default none.
         const allowanceLines = () => {
           const a = C.confirmAllowanceOf(store(), rid);
-          return [{ id: 'arena-allowance', text: a ? 'Allowance for this round: ' + (a.sats - a.spent).toLocaleString('en-US') + ' of ' + a.sats.toLocaleString('en-US') + ' sat left. Requests within it are signed without asking; each is shown here.'
-            : 'No allowance for this round: every request is asked here.' },
+          // kanban #5122 (the owner: "Solche Meldungen sind ueberfluessig"): nothing said when the player set none
+          return [...(a ? [{ id: 'arena-allowance', text: 'Allowance for this round: ' + (a.sats - a.spent).toLocaleString('en-US') + ' of ' + a.sats.toLocaleString('en-US') + ' sat left. Requests within it are signed without asking; each is shown here.' }] : []),
             ...((a && a.acts) || []).slice(-8).map((x, i) => ({ id: 'arena-allowance-act-' + i, text: new Date(x.atMs).toISOString().slice(11, 19) + ' ' + x.kind + ' ' + x.sats.toLocaleString('en-US') + ' sat ' + (x.ok ? 'done' : 'not done') }))];
         };
         const allowanceButtons = () => [{ label: 'Set an allowance', id: 'arena-allowance-set', onclick: () => {
@@ -3310,6 +3332,23 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           C.confirmAllowanceSet(store(), { round: rid, sats: n, expires: Number(rec.expires) || 0 });
           idle();
         } }, { label: 'Close', id: 'arena-confirm-close', onclick: () => window.close() }];
+        // NOT ENTERED, IN PLAIN WORDS (kanban #5122, the owner 2026-12-15 14:22: "Not done - Nothing was signed or paid: this page could not start the
+        // entry for that round: its lobby does not list it ..."): what happened, that nothing was paid, and the next round of the same kind one tap away;
+        // the technical reason behind Details
+        const plainWhy = (why) => /does not list|closed|too late|is over|expiry passed/i.test(why) ? 'This round closed while you were choosing.'
+          : /declined/i.test(why) ? 'You declined.' : /enough|balance|deposit|spendable|CRITICAL/i.test(why) ? 'Your wallet does not hold enough for this stake.'
+          : /stake of|stakes/i.test(why) ? 'The game asked for another stake than this round\'s.' : 'The round could not be entered right now.';
+        const notDone = (out) => {
+          const why = String((out && out.why) || 'not done');
+          const recNow = C.handoffRecordOf(store(), rid);
+          const next = () => { close(); if (window.ARENA_HOSTED_PLAY && window.ARENA_LOBBY_ACT) window.ARENA_HOSTED_PLAY(recNow && Number.isSafeInteger(recNow.stake) ? recNow.stake : 0);
+            else location.assign(location.pathname + '?game=' + encodeURIComponent(rec.game)); };
+          const c = card('Not entered', [plainWhy(why) + ' Nothing was paid.', { id: 'arena-confirm-detail', text: why }],
+            [{ label: 'Details', id: 'arena-confirm-details', onclick: () => { const d = document.getElementById('arena-confirm-detail'); if (d) d.style.display = d.style.display === 'none' ? '' : 'none'; } },
+              { label: 'Close', id: 'arena-confirm-close', onclick: () => close() },
+              { label: 'Try the next round', id: 'arena-confirm-next', go: true, onclick: next }]);
+          const d = c.querySelector('#arena-confirm-detail'); if (d) { d.style.display = 'none'; d.style.fontSize = '13px'; d.style.color = '#8b949e'; }
+        };
         const idle = () => card('Your round\'s requests', [{ id: 'arena-confirm-words', text: 'Waiting for the game\'s next request …' }, ...allowanceLines()], allowanceButtons());
         let busy = false;
         const act = async (req) => {
@@ -3360,6 +3399,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const now = C.handoffRecordOf(store(), rid);
             if (entry && req.kind === 'stake' && now && !now.entry) { try { C.handoffRemember(store(), { ...now, entry }); } catch (e) { console.warn('[arena] #4506 the entry was not kept: ' + (e && e.message ? e.message : e)); } }
           };
+          // THE ENTRY THE PLAYER STARTED (kanban #5122, the owner 2026-12-15 14:21: "Confirm on seat3 ... asks to enter round 2eb3bc32" right after he tapped
+          // Play and chose his move - "Solche Meldungen sind ueberfluessig"): the stake of the round he tapped, the amount he tapped, is his consent -
+          // entered without a second question; any other request is asked as before
+          if (C.confirmStakeStarted(C.handoffRecordOf(store(), rid), req)) {
+            card('Entering your round …', [req.stake > 0 ? 'Stake: ' + req.stake.toLocaleString('en-US') + ' sat.' : 'A free round.'], []);
+            const out = await act(req);
+            counted(out); keepEntry(out);
+            window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, started: true, out };
+            done(result(out));
+            if (out && out.ok) close(); else notDone(out);
+            return;
+          }
           // WITHIN THE ALLOWANCE: signed without a question, shown as it happens
           if (C.confirmAllowanceCovers(C.confirmAllowanceOf(store(), rid), req, { feeBps })) {
             card('Signing within your allowance', [{ id: 'arena-confirm-words', text: words }, 'Within the allowance you set for this round: signed without asking.', ...allowanceLines()], []);
@@ -3377,7 +3428,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               counted(out); keepEntry(out);
               window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, allowance: false, out };
               done(result(out));
-              card(out && out.ok ? 'Done' : 'Not done', [out && out.ok ? 'Done as confirmed.' : 'Nothing was signed or paid: ' + ((out && out.why) || 'not done') + '.', ...allowanceLines()], allowanceButtons());
+              if (out && out.ok) card('Done', ['Done as confirmed.', ...allowanceLines()], allowanceButtons()); else notDone(out);
             } }]);
         };
         // kanban #4501: framed, the requests come as arena-confirm-in from the login page (the asker's origin the browser gave it); as a window of its own, as before
@@ -6865,6 +6916,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (!round || !entry0) throw new Error('this page holds no entry for that round');
       if (!c || !c.headers || !c.bonds) throw new Error('this page has not proved the round\'s chain');
       const nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(roundIdHex) : null) || window.ARENA_NODES || [];
+      // THE COMMITTEE DRAWN BESIDE THE JOIN (kanban #5121, measured 2026-12-15 13:25Z on Orange Pill Run: the draw took 4.5 s after the entry was in,
+      // before the hoster was asked) - started now, awaited after the join
+      const tGo = Date.now();
+      const committeeP = window.ARENA_HOSTED_COMMITTEE(roundIdHex, round, nodes);
+      committeeP.catch(() => {});
       // A DAY ROUND (kanban #3991, #3990: Orange Pill Run's day): each entry one attempt, its index the lowest this player has not played, its run from its
       // own join tick - the hand-over's lead from now, after the player's last run. Read from the round's seats (GET /day-board); the seats check it again.
       // The session key is the wallet's for that entry index (ruling 12096 (2): "the attempt index of a day round").
@@ -6873,7 +6929,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (dayGame && ARENACLIENT.dayGameOf(dayGame.manifest)) {
         // EVERY SEAT'S BOARD, NOT THE FIRST (kanban #4678): one seat's unsigned answer moved the run to the day's end; dayEntryOf counts the day and
         // this player's rows only where a majority of the seats asked agree.
-        const boards = (await Promise.all(nodes.map(async (n) => { try { const r = await fetch(String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex, { cache: 'no-store', signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; } catch (e) { return null; } }))).filter(Boolean);
+        // FIRST MAJORITY WINS (kanban #5121): every seat is asked at once and the read ends once more than half of the round's seats answered with
+        // the day's level (or all answered, or 10 s) - a slow seat no longer holds the entry
+        const needBoards = Math.floor((Number(round.gameVerifySlots) > 0 ? Number(round.gameVerifySlots) : nodes.length) / 2) + 1;
+        const boards = await new Promise((resolve) => {
+          const got = []; let left = nodes.length, done = false, timer = null;
+          const end = () => { if (!done) { done = true; if (timer) clearTimeout(timer); resolve(got.slice()); } };
+          const keys = new Set();
+          if (!left) end(); else timer = setTimeout(end, 10000);
+          for (const n of nodes) (async () => { try { const r = await fetch(String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex, { cache: 'no-store', signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; } catch (e) { return null; } })()
+            .then((b) => { if (b) { got.push(b); if (b.level && /^[0-9a-f]{64}$/.test(String(b.node || ''))) keys.add(String(b.node)); } if (--left <= 0 || keys.size >= needBoards + 1) end(); });
+        });
+        console.log('[arena] #5121 day board: ' + boards.length + ' of ' + nodes.length + ' seats in ' + (Date.now() - tGo) + ' ms');
         // kanban #4888 (measured 2026-12-13: "too few of the round's nodes said its day" on every Orange Pill Run entry): the addresses asked are
         // every node this lobby knows - 63, one node often twice (its public host and its tailnet path) - and the majority was counted over all
         // of them; 14 answered. A board counts once per node (its `node`), and the majority is over the round's own seats (its game committee)
@@ -6912,7 +6979,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       await client.openRound(round);
       await client.join(entry);
       const entryIdHex = ARENACLIENT.toHex(ARENACLIENT.entryId(entry));
-      const committee = await window.ARENA_HOSTED_COMMITTEE(roundIdHex, round, nodes);
+      console.log('[arena] #5121 hosted entry in after ' + (Date.now() - tGo) + ' ms');
+      const committee = await committeeP;
+      console.log('[arena] #5121 committee ready after ' + (Date.now() - tGo) + ' ms');
       const game = (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === ARENACLIENT.toHex(round.gameId)) || window.ARENA_GAME_CHOSEN || null;
       // THE CLIENT EXPECTED: the manifest's, in the order a node serves them (hosted-client.js clientOf: the first by hash it holds); #3979 checks the
       // hoster's /hosting/ready names one of them
@@ -6923,7 +6992,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       return window.ARENA_HANDOFF({ roundIdHex, entryIdHex, gameId: ARENACLIENT.toHex(round.gameId), clientHash: clients[0], clients, sessionKeyPkcs8, committee,
         sessionPubHex: ARENACLIENT.toHex(sessionPubkey), running: Date.now() >= Number(round.startTimeMs || Infinity),
         threshold: committee.length === 7 ? 5 : committee.length === 2 ? 2 : Math.floor((2 * committee.length) / 3) + 1,
-        name: (window.ARENA_IDENTITY && window.ARENA_IDENTITY.name) || '', expiresMs: lastMs + 3600000 });
+        name: (window.ARENA_IDENTITY && window.ARENA_IDENTITY.name) || '', expiresMs: lastMs + 3600000,
+        // kanban #5121: the entry's index (a day round's attempt) kept in the record - its session key is made again with it, and the result card counts it
+        index: entryIndex });
     };
     // LOOKING (kanban #3978 ruling 12083 (3)): a game whose entry needs a choice made in the game (a move, a pick, an order) - the player goes
     // to the hoster BEFORE he has an entry. This page makes the session key for the round and hands it over with no entry (handoff entry
@@ -6932,6 +7003,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     window.ARENA_HOSTED_LOOK = async (roundIdHex, round) => {
       round = round || window.ARENA_ROUND;
       if (!round) throw new Error('this page holds no round of that id');
+      // THE BOT IS ASKED AS THE PLAYER HEADS TO THE ROUND (kanban #5122, the owner 2026-12-15: "es fehlt auch der Bot"): the page's tap went only from
+      // the in-page client (ARENA_GAME.hide / here), which a hosted round never runs - so no opponent came since hosting went live
+      if (window.ARENA_OPPONENT_URL && window.ARENA_BOTS_ON && window.ARENA_BOTS_ON()) { let tap = null;
+        try { tap = ARENACLIENT.presenceProofFor({ roundIdHex, storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)), curve: window.ARENA_CURVE }); } catch (e) { tap = null; }
+        fetch(window.ARENA_OPPONENT_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(tap ? { round: roundIdHex, tap } : { round: roundIdHex }), keepalive: true }).catch(() => {}); }
       const nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(roundIdHex) : null) || window.ARENA_NODES || [];
       const k = await window.ARENA_HOSTED_SESSION_KEY(roundIdHex, 0, 0);   // from the wallet (ruling 12096 (2))
       if (!k) throw new Error('this page cannot make the round\'s session key from the wallet (this tab holds none, or this browser has no Ed25519)');
@@ -6941,7 +7017,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const clients = (game && game.manifest && Array.isArray(game.manifest.clients) ? game.manifest.clients : []).map((x) => (typeof x === 'string' ? x.toLowerCase() : ARENACLIENT.toHex(x))).sort();
       if (!clients.length) throw new Error('that round\'s game names no client in its manifest, so no node can host it');
       const lastMs = Math.max(Number(round.startTimeMs) || 0, Number(round.entryCloseMs) || 0, Number(round.resolveAtMs) || 0);
-      return window.ARENA_HANDOFF({ roundIdHex, entryIdHex: null, gameId: ARENACLIENT.toHex(round.gameId), clientHash: clients[0], clients, sessionKeyPkcs8, committee,
+      // THE STAKE THE PLAYER TAPPED (kanban #5122): the round's own, as the lobby lists it now - kept in the record, so the stake request of this
+      // entry is signed without a second question (confirmStakeStarted)
+      const row = (window.ARENA_LOBBY_ROWS || []).find((x) => x && x.id === roundIdHex);
+      const stakeSats = row ? (row.free ? 0 : ARENACLIENT.lobbyStakeSats(row)) : null;
+      return window.ARENA_HANDOFF({ roundIdHex, entryIdHex: null, gameId: ARENACLIENT.toHex(round.gameId), clientHash: clients[0], clients, sessionKeyPkcs8, committee, stakeSats,
         sessionPubHex: ARENACLIENT.toHex(sessionPubkey), running: Date.now() >= Number(round.startTimeMs || Infinity),
         threshold: committee.length === 7 ? 5 : committee.length === 2 ? 2 : Math.floor((2 * committee.length) / 3) + 1,
         name: (window.ARENA_IDENTITY && window.ARENA_IDENTITY.name) || '', expiresMs: lastMs + 3600000 });
@@ -7183,6 +7263,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // join waits until that lobby lists the round (at most `ms`). A page that already has a lobby open is left as it is.
     const confirmLobbyFor = async (round, game, ms = 30000) => {
       if (window.ARENA_LOBBY_ACT || !/^[0-9a-f]{64}$/.test(String(game || ''))) return;
+      window.ARENA_HOSTED_NO_AUTO = true;   // kanban #5121: the lobby opened for a confirmation never joins by itself
       const q = new URLSearchParams(location.search.replace(/^\?/, '')); q.set('game', String(game));
       history.replaceState(history.state, '', location.pathname + '?' + q.toString());
       if (!(await showTheLobbyIfOneWasNamed())) return;
@@ -9622,9 +9703,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     function hostedGameLobby(game) {
       const el = document.getElementById('arena-games');
       window.ArenaText.say(el.querySelector('h2'), game.title || game.name);
-      window.ArenaText.say(el.querySelector('.why'), ARENACLIENT.handoffEntersInGame && ARENACLIENT.handoffEntersInGame(game.manifest)
-        ? 'Its rounds are played at one of their nodes. Pick a round: you go there to make your choice, and you confirm the stake here.'
-        : 'Its rounds are played at one of their nodes. Pick a round: you enter it here and play it there.');
+      // kanban #5121 / #5122 (the owner 2026-12-15: "Den Spruch versteht keiner"): no line about nodes; the page picks the round itself
+      window.ArenaText.say(el.querySelector('.why'), '');
       const list = el.querySelector('.list'); list.textContent = '';
       const rows = document.createElement('div'); rows.id = 'arena-hosted-rows'; list.append(rows);
       const line = document.createElement('p'); line.id = 'arena-hosted-join'; list.append(line);
@@ -9637,57 +9717,71 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // no Play shown, "noch geht's nicht"): a row of any version of the tile's family (same name and developer, ARENA_GAME_FAMILY) that is played
       // at its nodes stands - PLAY hands the player to that round's hoster, which serves that round's own version
       const ids = new Set([id, ...(window.ARENA_GAME_FAMILY || []).map((x) => String(x).toLowerCase())]);
-      let shown = '', tapped = null;
-      // kanban #5119: a game entered here (Next Block) stakes before the way to the hoster - no lead counted for it; each card's #5118 line kept by round
+      let shown = '', tapped = null, autoDone = false;
+      // kanban #5119: a game entered here (Next Block) stakes before the way to the hoster - no lead counted for it; each kind's #5118 line kept
       const entersInGame = !!(ARENACLIENT.handoffEntersInGame && ARENACLIENT.handoffEntersInGame(game.manifest));
+      // THE ROUND PICKED BY THE PAGE, AS 1.9 DID (kanban #5122, the owner 2026-12-15 14:23: "Wir wollen, dass er wie in 1.9 die Runde automatisch
+      // auswaehlt"): one card per kind - free, or each stake - and its Play joins the soonest round of that kind with time left to reach the node,
+      // choose and enter (45 s where the choice is made in the game: a round tapped with a minute left closed during the move, 14:21-14:22 local)
+      const minLeftMs = entersInGame ? 45000 : 20000;
+      // STRAIGHT IN (kanban #5121): a game opened afresh by its tile - not a way back from a round, not a confirmation - whose only kind is free
+      const fresh = !(ARENACLIENT.handoffReturned && ARENACLIENT.handoffReturned(location.search)) && !(ARENACLIENT.confirmRoundOf && ARENACLIENT.confirmRoundOf(location.search))
+        && !(window.ARENA_FRAME && (window.ARENA_FRAME.returned || window.ARENA_FRAME.confirm)) && !window.ARENA_HOSTED_NO_AUTO;
       const notes = new Map();
+      const openRows = () => (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000);
+      const join = (stakeSats) => {
+        const r = ARENACLIENT.hostedPick(openRows(), { stakeSats, minLeftMs });
+        if (!r) { notes.set(stakeSats, 'No round of this kind is open right now - try again in a moment.'); return; }
+        // kanban #5118: a paid round its stake cannot reach in time (a move across federations) is not joined - the next table's round is, said here
+        const go = () => { const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: entersInGame ? 30000 : 0 }) : { id: r.id, why: '' };
+          notes.set(stakeSats, fit.why || '');
+          if (fit.why) console.log('[arena] #5118 ' + fit.why);
+          if (!fit.id) return;
+          tapped = fit.id; window.ARENA_HOSTED_TAPPED = { round: fit.id, stakeSats }; window.ARENA_LOBBY_ACT.join(fit.id); };
+        go();
+      };
+      window.ARENA_HOSTED_PLAY = join;
       const paint = () => {
-        const open = (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000)
-          .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs)).slice(0, 12);
-        const key = open.map((r) => r.id).join(',');
+        const open = openRows();
+        const kinds = ARENACLIENT.hostedKinds(open);
+        const key = kinds.map((k) => k.stakeSats).join(',');
         if (key !== shown) {
           shown = key; rows.textContent = '';
-          if (!open.length) { const p = document.createElement('p'); p.textContent = 'No round of this game is open on its nodes right now.'; rows.append(p); }
-          // EACH ROUND AN ARENA CARD WITH A JOIN BUTTON (kanban #4531, the owner 2026-12-13 21:24Z: one grey chip "Round 0de34812 · free · Play"):
-          // its name, free or its stake, when its entry closes; the card and its orange Join both join; the join's words go under the card tapped
-          for (const r of open) {
-            const card = document.createElement('div'); card.className = 'arena-hosted-card'; card.dataset.round = r.id; card.setAttribute('role', 'button'); card.tabIndex = 0;
-            const name = document.createElement('div'); name.className = 'arena-hosted-name'; name.textContent = r.line || ('Round ' + r.id.slice(0, 8));
-            const meta = document.createElement('div'); meta.className = 'arena-hosted-meta'; meta.dataset.close = String(Number(r.entryCloseMs));
-            const price = r.free ? 'Free' : ARENACLIENT.lobbyStakeSats(r).toLocaleString('en-US') + ' sat';
-            const left = () => { const s = Math.max(0, Math.round((Number(r.entryCloseMs) - Date.now()) / 1000)); return s >= 3600 ? Math.floor(s / 3600) + ' h ' + Math.floor((s % 3600) / 60) + ' min' : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
-            meta.textContent = price + ' · closes in ' + left();
-            meta.arenaTick = () => { meta.textContent = price + ' · closes in ' + left(); };
-            const join = document.createElement('button'); join.type = 'button'; join.className = 'arena-hosted-join-btn'; join.textContent = 'Join';
+          if (!kinds.length) { const p = document.createElement('p'); p.textContent = 'No round of this game is open right now. A new one opens shortly.'; rows.append(p); }
+          // ONE CARD PER KIND (kanban #5122): free or its stake and a Play button; the card and its Play both join; the join's words go under it
+          for (const k of kinds) {
+            const card = document.createElement('div'); card.className = 'arena-hosted-card'; card.dataset.stake = String(k.stakeSats); card.setAttribute('role', 'button'); card.tabIndex = 0;
+            const name = document.createElement('div'); name.className = 'arena-hosted-name'; name.textContent = k.stakeSats > 0 ? k.stakeSats.toLocaleString('en-US') + ' sat' : 'Free';
+            const meta = document.createElement('div'); meta.className = 'arena-hosted-meta'; meta.textContent = k.stakeSats > 0 ? 'Win your opponent’s stake' : 'No stake';
+            const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'arena-hosted-join-btn'; btn.textContent = 'Play';
             const said = document.createElement('div'); said.className = 'arena-hosted-said';
             const text = document.createElement('div'); text.className = 'arena-hosted-text'; text.append(name, meta);
-            card.append(text, join, said);
-            // kanban #5118: a paid round its stake cannot reach in time (a move across federations) is not joined - the next table's round is, said here
-            const go = () => { const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: entersInGame ? 30000 : 0 }) : { id: r.id, why: '' };
-              notes.set(r.id, fit.why || '');
-              if (fit.why) { said.textContent = fit.why; console.log('[arena] #5118 ' + fit.why); }
-              if (!fit.id) return;
-              tapped = fit.id; window.ARENA_LOBBY_ACT.join(fit.id); };
-            card.onclick = go; join.onclick = (e) => { e.stopPropagation(); go(); };
+            card.append(text, btn, said);
+            const go = () => join(k.stakeSats);
+            card.onclick = go; btn.onclick = (e) => { e.stopPropagation(); go(); };
             card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
             rows.append(card);
           }
         }
-        const j = window.ARENA_JOIN;
-        const words = j && j.round && shown.includes(j.round) ? (j.state === 'refused' ? 'Not entered: ' + j.why : j.stage || '') : '';
+        if (!autoDone && kinds.length) {
+          autoDone = true;
+          if (ARENACLIENT.hostedAutoJoin(kinds, { fresh })) { console.log('[arena] #5121 ' + (game.name || id.slice(0, 8)) + ': one free kind open - joined straight away'); join(kinds[0].stakeSats); }
+        }
+        const j = window.ARENA_JOIN, t = window.ARENA_HOSTED_TAPPED;
+        const mine = j && j.round && t && j.round === t.round && tapped === j.round;
+        // PLAIN WORDS (kanban #5121): starting, or why not - never a stage's technical name
+        const words = mine ? (j.state === 'refused' ? 'Could not start: ' + j.why : (j.state === 'joining' || j.state === 'hosted') && !/stayed/.test(j.stage || '') ? 'Starting your game …' : '') : '';
         line.textContent = '';
-        for (const m of rows.querySelectorAll('.arena-hosted-meta')) if (m.arenaTick) m.arenaTick();
         for (const c of rows.querySelectorAll('.arena-hosted-card')) {
-          const here = j && c.dataset.round === j.round;
-          const note = notes.get(c.dataset.round) || '';   // kanban #5119: the tap's line stays (paint wiped it within a second)
+          const k = Number(c.dataset.stake), here = !!(mine && t.stakeSats === k);
+          const note = notes.get(k) || '';
           const s = c.querySelector('.arena-hosted-said'); if (s) { s.textContent = here ? (words || note) : note; s.classList.toggle('bad', !!(here && j.state === 'refused')); }
           c.classList.toggle('busy', !!(here && j.state !== 'refused' && words));
-          const b = c.querySelector('.arena-hosted-join-btn'); if (b) b.textContent = here && j.state !== 'refused' && words ? 'Joining…' : (here && j.state === 'refused' ? 'Try again' : 'Join');
+          const b = c.querySelector('.arena-hosted-join-btn'); if (b) b.textContent = here && j.state !== 'refused' && words ? 'Starting…' : (here && j.state === 'refused' ? 'Try again' : 'Play');
         }
-        if (j && j.round && !rows.querySelector('[data-round="' + j.round + '"]') && tapped === j.round) line.textContent = words;
       };
       paint(); setInterval(paint, 1000);
-      console.log('[arena] #3981 ' + (game.name || id.slice(0, 8)) + ' is played at its nodes: its rounds listed here, no client in this page');
+      console.log('[arena] #3981 ' + (game.name || id.slice(0, 8)) + ' is played at its nodes: the page picks its round');
       return new Promise(() => {});
     }
     window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;
