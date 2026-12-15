@@ -28,7 +28,8 @@ const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'gatewayWatches', 'ownSeating
   // 2.0's gatherSeatings also judges each epoch by the record in force then and floors the peg-ins (its own helpers, the real ones)
   'seatingEpochAt', 'paidSeatsOf', 'provedPegInsOf', 'seatedFeesOf', 'seatingRecordFor', 'seatingRulesActive', 'seatingRulesEpochOf', 'seatedOfRecord', 'seatingNetwork',
   'dialEntryOf'];   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)
-const makeGather = new Function(...NAMES, `${body}\nreturn gatherSeatings;`);
+const makeGather = new Function(...NAMES, `const seatingKeepFrom = (epoch) => epoch - 6;   // kanban #4459 keeps older epochs only for an open send (none here)
+${body}\nreturn gatherSeatings;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const fid = 'f0'.repeat(32);

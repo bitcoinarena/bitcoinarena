@@ -130,7 +130,10 @@ const listed = (contract, draw, committeeKeys = null) => {
 };
 
 test('q93 collusion-gossip-1: two colluding seats grind an invented free round whose draw names them both, and are listed as served', () => {
-  const { bareDraw, servedDraw } = reader();
+  const { servedDraw } = reader();
+  // offline, with their own code: no seat's per-minute budget for rounds it does not hold (kanban #4374) slows the colluders' grind - a fresh
+  // reader per draw (one roster's budget refuses all but 8 a minute)
+  const bareDraw = (rid, b) => reader().bareDraw(rid, b);
   const colluderKeys = COLLUDERS.map((n) => toHex(keyFor(n)));
 
   // THE COLLUDERS, OFFLINE, after the beacon block is public: vary a free field of a free round until the draw names them both
