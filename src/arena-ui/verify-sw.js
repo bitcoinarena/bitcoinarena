@@ -124,8 +124,27 @@ const ARENA_SW = (() => {
     }
     return files;
   };
-  const load = async () => { try { const c = await caches.open(STORE); const r = await c.match(KEY); return r ? await r.json() : null; } catch { return null; } };
-  const save = async (cfg) => { const c = await caches.open(STORE); await c.put(KEY, new Response(JSON.stringify(cfg), { headers: { 'content-type': 'application/json' } })); };
+  // THE CONFIGURATION ALSO IN IndexedDB (kanban #5129, measured WebKit iPhone 2026-12-15 21:22Z and 21:26Z: 40 s with no page of this origin open -
+  // at a game's hoster - and the Cache Storage entry was gone, its cache name kept; IndexedDB and localStorage kept their values; the way back
+  // got the stop page): kept in both, read from the Cache first and from IndexedDB when the Cache lost it. One record; a page of this origin
+  // could write either store as it could the Cache before - the files are still hashed against the list before they are served.
+  const IDB = 'arena-verify-sw', IDB_STORE = 'kv';
+  const idb = (fn) => new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') { reject(new Error('no IndexedDB')); return; }
+    const o = indexedDB.open(IDB, 1);
+    o.onupgradeneeded = () => { o.result.createObjectStore(IDB_STORE); };
+    o.onerror = () => reject(o.error || new Error('IndexedDB not opened'));
+    o.onsuccess = () => { const db = o.result; let out; try { fn(db, (v) => { out = v; }, (e) => { db.close(); reject(e); }, () => { db.close(); resolve(out); }); } catch (e) { db.close(); reject(e); } };
+  });
+  const idbGet = (k) => idb((db, set, fail, done) => { const tx = db.transaction(IDB_STORE, 'readonly'); const g = tx.objectStore(IDB_STORE).get(k); g.onsuccess = () => set(g.result); tx.oncomplete = done; tx.onerror = () => fail(tx.error); });
+  const idbPut = (k, v) => idb((db, set, fail, done) => { const tx = db.transaction(IDB_STORE, 'readwrite'); tx.objectStore(IDB_STORE).put(v, k); tx.oncomplete = done; tx.onerror = () => fail(tx.error); });
+  const load = async () => {
+    try { const c = await caches.open(STORE); const r = await c.match(KEY); if (r) return await r.json(); } catch { /* IndexedDB next */ }
+    try { const t = await idbGet(KEY); if (typeof t !== 'string') return null; const cfg = JSON.parse(t);
+      try { const c = await caches.open(STORE); await c.put(KEY, new Response(t, { headers: { 'content-type': 'application/json' } })); } catch { /* read from IndexedDB again */ }
+      return cfg; } catch { return null; }
+  };
+  const save = async (cfg) => { const t = JSON.stringify(cfg); const c = await caches.open(STORE); await c.put(KEY, new Response(t, { headers: { 'content-type': 'application/json' } })); try { await idbPut(KEY, t); } catch { /* the Cache alone, as before */ } };
   const scopePath = () => new URL(self.registration ? self.registration.scope : self.location.href).pathname.replace(/[^/]*$/, '');
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const NOTICE = 'This node sent a changed file. We stopped it and reported it. If the node is slashed, your stake in this round is paid back.';   // kanban #4894
@@ -137,6 +156,17 @@ const ARENA_SW = (() => {
     + (ev && ev.back ? `<p><a style="color:#fff" href="${esc(ev.back + '#arena-evidence=' + encodeURIComponent(JSON.stringify(ev.item)))}">Back to the login page</a> (it keeps the report and sends it again until a node holds it).</p>` : '<p>Go back to the login page and choose another node.</p>')
     + '</div></body>',
     { status: 409, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'stopped' } });
+  // NO CONFIGURATION KEPT IS NOT A DEAD END (kanban #5129, WebKit iPhone 2026-12-15 18:54Z: back from a game at mseat1 to this node's
+  // /site/?returned=, the guard had nothing kept and the player saw this red page): a navigation goes through the login page this browser came
+  // from (arena.login.back, kept by the registrar at the hand-over), which checks the node again and hands the guard its list - at most once a
+  // minute in a tab; a second time the page says so and links it. Only an https address; the page loads nothing.
+  const reloginPage = (path) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bitcoin Arena</title>`
+    + `<body style="margin:0;background:#0b0f1a;color:#e8eaf0;font:16px/1.5 system-ui,-apple-system,sans-serif"><main style="max-width:520px;margin:0 auto;padding:48px 20px">`
+    + `<h1 style="margin:0 0 18px;color:#f7931a;font-size:22px">Bitcoin Arena</h1><p>Checking this node again through your login page…</p>`
+    + `<p id="arena-sw-again" hidden>This browser has no verified release for this node${path ? ` (<code>${esc(path)}</code>)` : ''}. Open it through the login page.</p></main>`
+    + `<script>(function(){var el=document.getElementById('arena-sw-again');try{var b=String(localStorage.getItem('arena.login.back')||''),k='arena.relogin.guard.at',l=Number(sessionStorage.getItem(k)||0);`
+    + `var u=null;try{u=new URL(b);}catch(e){u=null;}if(!u||u.protocol!=='https:'||!/[^ ]/.test(b)||Date.now()-l<60000){el.hidden=false;return;}sessionStorage.setItem(k,String(Date.now()));location.replace(b);}catch(e){el.hidden=false;}})();</script></body>`,
+    { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'relogin' } });
   const tell = async (msg) => { try { for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg); } catch { /* none open */ } };
   // A NEWER SIGNED RELEASE OF THIS NODE (kanban #5121b, the owner's iPhone 2026-12-15: the page was swapped five times that day and a guard kept the
   // list the login page gave at sign-in - every new file "not the signed ones" and the lobby stopped at "Finding the nodes" until the login page
@@ -184,7 +214,7 @@ const ARENA_SW = (() => {
     const nav = request.mode === 'navigate' || request.destination === 'document';
     const stop = async (why) => { await tell({ t: 'arena-sw-stop', path: rel, why }); return nav ? stopPage(why, rel) : new Response(`stopped: ${why}`, { status: 409, headers: { 'x-arena-sw': 'stopped' } }); };
     const cfg = config || await load();
-    if (!cfg || !cfg.files) return stop('this browser has no verified release for this node - open it through the login page');
+    if (!cfg || !cfg.files) { const why = 'this browser has no verified release for this node - open it through the login page'; if (!nav) return stop(why); await tell({ t: 'arena-sw-stop', path: rel, why }); return reloginPage(rel); }   // kanban #5129
     const want = cfg.files[rel];
     const again = async () => { if (opts.refreshed) return null; const next = await refresh(cfg, fetcher); return next && (!want || !next.files[rel] || next.files[rel].sha256 !== want.sha256) ? answer(request, { fetcher, config: next, files, ...opts, refreshed: true }) : null; };
     if (!want) return (await again()) || stop('the signed release does not list this file');

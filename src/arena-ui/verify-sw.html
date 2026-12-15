@@ -56,7 +56,9 @@ window.ARENA_LOGOUT_HERE = () => {
   };
   if (!('serviceWorker' in navigator)) { stop('this browser has no service workers'); return; }
   // kanban #4531: with a handover the guard's kept configuration is cleared first (it is sent again below), so a new release's guard installs
-  const ready = (handover ? caches.delete('arena-verify-sw').catch(() => false) : Promise.resolve())
+  // kanban #5129: the guard keeps it in IndexedDB too - cleared there as well
+  const forget = () => Promise.all([caches.delete('arena-verify-sw').catch(() => false), new Promise((res) => { try { const d = indexedDB.deleteDatabase('arena-verify-sw'); d.onsuccess = d.onerror = d.onblocked = () => res(true); setTimeout(() => res(false), 3000); } catch { res(false); } })]);
+  const ready = (handover ? forget() : Promise.resolve())
     .then(() => navigator.serviceWorker.register('verify-sw.js', { scope: './', updateViaCache: 'none' })).then(() => navigator.serviceWorker.ready);
   // NEVER A SILENT WAIT (kanban #5121b, the owner 2026-12-15 17:30 local: "Opening your lobby..." at 40 % and nothing): every wait on the service
   // worker has a limit - its registration 10 s, its answer to the configuration 5 s
@@ -102,7 +104,7 @@ window.ARENA_LOGOUT_HERE = () => {
       say('Opening your lobby…', false, 70);
       console.warn('[arena] #5121b the guard did not take the list (' + (w.why || w.t) + '): registered afresh');
       try { for (const r of await within(navigator.serviceWorker.getRegistrations(), 5000, [])) await within(r.unregister(), 5000); } catch { /* none to drop */ }
-      try { await caches.delete('arena-verify-sw'); } catch { /* nothing kept */ }
+      try { await forget(); } catch { /* nothing kept */ }
       return tries(navigator.serviceWorker.register('verify-sw.js', { scope: './', updateViaCache: 'none' }).then(() => navigator.serviceWorker.ready));
     };
     fresh().then((w) => {

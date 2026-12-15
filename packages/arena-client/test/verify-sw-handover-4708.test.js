@@ -76,7 +76,7 @@ test('#4708 the testnet login page moves to the node\'s registrar by default, th
 test('#4708 the app runs as a tab on a node\'s /site/ under the guard, and only there', () => {
   const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   const from = INDEX.indexOf('(function () {\n    if (window.ARENA_FRAME) return;');
-  const code = INDEX.slice(from, INDEX.indexOf("d.write('<plaintext hidden>');", from));
+  const code = INDEX.slice(from, INDEX.indexOf("if (top) { d.write(NOTICE", from)) + "if (top) { d.write(NOTICE + '<plaintext hidden>'); return; }";
   const run = (pathname, sw) => { const written = []; const win = {}; win.top = win; win.parent = win;
     vm.runInNewContext(code + '})();', { window: win, document: { write: (x) => written.push(x) }, location: { pathname }, URL,
       navigator: { serviceWorker: sw ? { controller: { scriptURL: 'https://seat6.example' + sw } } : undefined } });

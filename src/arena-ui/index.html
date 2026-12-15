@@ -2694,7 +2694,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     try { const kept = JSON.parse(window.ARENA_BROWSER_STORE().getItem('arena.routes.alt') || 'null'); if (kept && typeof kept === 'object' && !Array.isArray(kept)) for (const [k, v] of Object.entries(kept)) if (typeof v === 'string' && /^[a-z0-9.-]+(:\d+)?$/i.test(v) && typeof k === 'string' && k.length < 256) routes[k] = v; } catch (e) { /* none kept */ }
     // KNOWN FROM THE PAGE'S START (PAID-NIGHT-2155, measured: a page opened on a round link never read the lobby's
     // daily.json, so its play socket went to the Funnel host alone and failed, 1006): read here at once.
-    fetch('daily.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
+    // kanban #5129: not on a node's /site/ - daily.json is not a file of the signed release, the guard stops it and the lobby went once more
+    // through the login page on every first landing (measured WebKit 2026-12-15 21:19Z: 2 of 2 landings bounced)
+    if (!/^\/site\//.test(location.pathname)) fetch('daily.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
       .then((d) => { if (d && d.testnet && d.testnet.alt && typeof d.testnet.alt === 'object') Object.assign(routes, d.testnet.alt);
         // NO SHARE FOR THIS SITE (kanban #3928, the owner 2026-11-28: "Bei der Webseite wird bitcoinarena.io ausgeschlossen"): the page never
         // names its own payout key on an entry - daily.json `frontend` is not read, and an entry with no referral link names no website
