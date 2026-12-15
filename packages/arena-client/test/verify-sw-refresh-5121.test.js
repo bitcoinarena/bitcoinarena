@@ -102,3 +102,11 @@ test('#5121b the login page hands its keys to the guard; the lobby goes back thr
   assert.match(PAGE, /m\.t === 'arena-sw-stop' && \/does not list this file\|are not the signed ones\|no verified release\//);
   assert.match(PAGE, /if \(window\.ARENA_RELOGIN && window\.ARENA_RELOGIN\('arena-client\.js did not load'\)\)/);
 });
+
+test('#5121b the registrar never waits silently: limits on the guard, a stale guard dropped and the current one registered once more', () => {
+  assert.match(REG, /const within = \(p, ms, v\) => Promise\.race/);
+  assert.match(REG, /\}\), 5000, \{ t: 'arena-sw-refused', why: 'the guard did not answer within 5 s' \}\);/);
+  assert.match(REG, /let reg = await within\(first, 10000, null\);/);
+  assert.match(REG, /navigator\.serviceWorker\.getRegistrations\(\), 5000, \[\]\)\) await within\(r\.unregister\(\), 5000\)/);
+  assert.match(REG, /return tries\(navigator\.serviceWorker\.register\('verify-sw\.js'/);
+});
