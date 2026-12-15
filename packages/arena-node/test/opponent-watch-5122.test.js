@@ -2,12 +2,12 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5122: a hosted round's page says its want once (ARENA_HOSTED_LOOK) and the faucet keeps it 12 s; the player's stake comes 20-40 s
 // later. The test opponent keeps reading a wanted round until its entry closes, so the bot still comes once the player's lock is at a seat.
-// And a free round gets the bot once a seat holds exactly one other entry (no lock to wait for), never on a tap alone.
+// The owner (2026-12-15, "Nur bezahlte Runden RPS"): the bot joins paid rounds only - a free round is never entered.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { opponentWant, opponentWants, OPPONENT_WANT_MS } from '../src/faucet.js';
-import { tablesToRead, WATCH_FIRST_MS, WATCH_MOST, freeBotMayEnter } from '../src/opponent-trigger.js';
+import { tablesToRead, WATCH_FIRST_MS, WATCH_MOST } from '../src/opponent-trigger.js';
 
 const R = (n) => n.toString(16).padStart(64, '0');
 
@@ -47,17 +47,15 @@ test('the bot reads its tables through tablesToRead and watches a round to its o
   assert.match(src, /x\.untilMs = Number\(k\.c\.entryCloseMs\)/);
 });
 
-test('a free round: the bot joins one other entry at a seat, not an empty table, not a full one, not too late', () => {
-  const bot = new Set(['b0']), at = { closeMs: 100000, nowMs: 50000 };
-  assert.equal(freeBotMayEnter({ entries: [], botKeys: bot, ...at }).go, false);
-  assert.equal(freeBotMayEnter({ entries: [{ entry: 'e0', player: 'b0' }], botKeys: bot, ...at }).go, false);
-  assert.equal(freeBotMayEnter({ entries: [{ entry: 'e1', player: 'p1' }], botKeys: bot, ...at }).go, true);
-  assert.equal(freeBotMayEnter({ entries: [{ entry: 'e1', player: 'p1' }, { entry: 'e2', player: 'p2' }], botKeys: bot, ...at }).go, false);
-  assert.equal(freeBotMayEnter({ entries: [{ entry: 'e1', player: 'p1' }], botKeys: bot, closeMs: 100000, nowMs: 97000, minLeftMs: 4050 }).go, false);
+test('paid rounds only: a free round is skipped before any entry decision and enter() refuses one (the owner: "Nur bezahlte Runden RPS")', async () => {
+  const trigger = await import('../src/opponent-trigger.js');
+  assert.equal(trigger.freeBotMayEnter, undefined);
   const src = readFileSync(new URL('../tools/rps-opponent.mjs', import.meta.url), 'utf8');
-  assert.match(src, /const free = BigInt\(c\.stakeMsat\) === 0n;/);
-  assert.match(src, /const entry = free \? \{ roundId: rid, playerPubkey: s\.player, sessionPubkey: ed25519\.getPublicKey\(session\), stakeCommitment: rand\(32\), stakeMsat: 0n, feeMsat: 0n,/);
-  assert.match(src, /freeBotMayEnter\(\{ entries, botKeys/);
+  const skip = src.indexOf('if (BigInt(k.c.stakeMsat) === 0n) { watched.delete(w.round); continue; }');
+  const tap = src.indexOf("go(w, k, 'a known player tapped')"), ask = src.indexOf('/api/round-result?round=');
+  assert.ok(skip > 0 && skip < tap && skip < ask, 'a free round is left before the tap path and the seats are asked');
+  assert.match(src, /if \(BigInt\(c\.stakeMsat\) === 0n\) return \{ ok: false, why: 'a free round: the bot plays paid rounds only' \};/);
+  assert.doesNotMatch(src, /enterFree|freeBotMayEnter|const entry = free \?/);
 });
 
 test('the bot sends the entry proof a round of protocol 40 requires (measured: every seat refused its entry without it)', () => {
@@ -73,6 +71,6 @@ test('the bot plays Rock Paper Scissors only: a want of another hosted game is s
   assert.deepEqual(gameIdsNamed(games), ['f'.repeat(64), 'a'.repeat(64)]);
   assert.deepEqual(gameIdsNamed(undefined), []);
   const src = readFileSync(new URL('../tools/rps-opponent.mjs', import.meta.url), 'utf8');
-  const skip = src.indexOf('if (!rpsGames.has(toHex(k.c.gameId))) { watched.delete(w.round); continue; }'), free = src.indexOf('if (BigInt(k.c.stakeMsat) === 0n) {');
-  assert.ok(skip > 0 && free > skip, 'the game is checked before any entry decision');
+  const skip = src.indexOf('if (!rpsGames.has(toHex(k.c.gameId))) { watched.delete(w.round); continue; }'), ask = src.indexOf('/api/round-result?round=');
+  assert.ok(skip > 0 && ask > skip, 'the game is checked before any entry decision');
 });
