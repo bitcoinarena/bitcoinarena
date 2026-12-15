@@ -11,7 +11,7 @@
 //   header = "v1 <node key hex 64> <time decimal> <signature hex 128>"
 //
 // The kind byte keeps a /play answer from being read as an /asset answer of the same 32 bytes.
-import { taggedHash } from './hash.js';
+import { taggedHash, fromHex } from './hash.js';
 
 export const SERVED_HEADER = 'x-arena-served';
 export const SERVED_TAG = 'ARENA/v1/Served';
@@ -31,7 +31,6 @@ export function servedDigest({ kind, subject, bodyHash, time }) {
 }
 
 const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-const unhex = (s) => Uint8Array.from(s.match(/../g) || [], (x) => parseInt(x, 16));
 
 /** The header's value: `sign(digest)` answers the 64-byte BIP-340 signature with `nodeKey` (32-byte x-only key). */
 export function servedHeader({ kind, subject, bodyHash, time, nodeKey, sign }) {
@@ -45,7 +44,7 @@ export function servedHeader({ kind, subject, bodyHash, time, nodeKey, sign }) {
 export function parseServedHeader(value) {
   const m = /^v1 ([0-9a-f]{64}) (0|[1-9][0-9]{0,15}) ([0-9a-f]{128})$/.exec(String(value ?? ''));
   if (!m || !Number.isSafeInteger(Number(m[2]))) return null;
-  return { node: unhex(m[1]), time: Number(m[2]), sig: unhex(m[3]) };
+  return { node: fromHex(m[1]), time: Number(m[2]), sig: fromHex(m[3]) };
 }
 
 /**

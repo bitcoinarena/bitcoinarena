@@ -20,6 +20,7 @@
 // change the endpoints without changing the id, and it is not a threshold of them. The invite only says where to ask first; an invite
 // naming strangers' URLs gets nothing past the id check.
 import { sha256bytes } from './sha256.js';
+import { fromHex } from './hash.js';
 import { utf8Encode } from './utf8.js';
 import { thresholdOf, splitSignedRecord, federationRecordId } from './federation-record.js';
 import { readInvite } from '../../arena-node/src/invite.js';
@@ -269,7 +270,6 @@ async function tgkFetchKeys(fid, e, fetcher, timeoutMs, now) {
  */
 export function createTrustedGuardianKeys({ fetcher = wsAskClientConfig, timeoutMs = 6000, keepMs = 3600000, missMs = 60000, now = () => Date.now(), onKeys = null } = {}) {
   const cache = new Map();
-  const fromHex = (h) => Uint8Array.from(h.match(/../g).map((x) => parseInt(x, 16)));
   async function of(fidHex, inv = []) {
     const fid = String(fidHex).toLowerCase();
     const before = cache.get(fid);

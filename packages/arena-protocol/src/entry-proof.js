@@ -8,7 +8,7 @@
 // The session key is the key the run's marks are signed with (Ed25519, round.js), so the proof is a signature of that key's scheme.
 // Every round, free and paid, of every game; gated by the round's protocol version (ENTRY_PROOF_VERSION): a round of an earlier version is taken and
 // relayed as before, so a mixed committee agrees per round. Old seats ignore the extra header.
-import { taggedHash } from './hash.js';
+import { taggedHash, fromHex } from './hash.js';
 
 export const ENTRY_PROOF_VERSION = 40;   // kanban #3921: 37 is the 1.9 line's (late settlement, no publisher) and 1.9 has no entry proof - 2.0-only, so 40
 export const ENTRY_PROOF_TAG = 'ARENA/v1/EntryProof';
@@ -36,9 +36,7 @@ export function entryProofHolds({ entryId, sessionPubkey, proof, verify }) {
 export function entryProofFromHeader(value) {
   const s = String(Array.isArray(value) ? value[0] : (value || '')).trim().toLowerCase();
   if (!/^(?:[0-9a-f]{128}|[0-9a-f]{256})$/.test(s)) return null;
-  const out = new Uint8Array(s.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
-  return out;
+  return fromHex(s);
 }
 
 // A DAY ROUND'S ENTRY IS ITS PLAYER'S OWN (kanban #4601, audit wf20 c0-outsider-entry-1): a day round (#3990) counts a player's attempts and his

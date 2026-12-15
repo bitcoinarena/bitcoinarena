@@ -28,7 +28,7 @@
 // off from a peer would sign one in good faith. What bounds it: a note needs a real failed round, which costs the signers that round's fee in the
 // open; 3 rounds an hour apart, each a fresh draw and a duty posting's; the cap; and the victim loses fees for the window and nothing else.
 import { Writer, Reader } from './encode.js';
-import { taggedHash, toHex } from './hash.js';
+import { taggedHash, toHex, fromHex } from './hash.js';
 import { TAG, TYPE_STALL_NOTE, PROTOCOL_VERSION, speaksVersion, networkOf, STALL_VERSION, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_WINDOW_MS, STALL_CAP_BPS,
   STALL_SETTLEMENT_WAIT_MS, STALL_SETTLEMENT_HEIGHT, stallSettlementPoint, ABSENCE_PROOF_SPACING_MS, runsTwoZeroRule } from './constants.js';
 import { windowsOf } from './window.js';
@@ -78,7 +78,7 @@ export const stallNoteCounts = (note, contract, pointOf = stallSettlementPoint) 
 export const STALLED_WHY = `named by ${STALL_NOTE_QUORUM} seats of each of ${STALL_PROOF_ROUNDS} failed duty rounds at least 1 h apart in the 72 h before the census: left out of the census, its bond untouched`;
 
 const hexOfStall = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
-const bytesOfStall = (h) => Uint8Array.from(String(h).match(/../g) || [], (x) => parseInt(x, 16));
+const bytesOfStall = (h) => fromHex(String(h));
 const is32Stall = (b) => b instanceof Uint8Array && b.length === 32;
 const cmpStall = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
 
@@ -311,7 +311,9 @@ export function checkStallProof(claims, { census = null, window, roundOf, drawOf
       if (!seated.includes(node)) return wrong('not-seated', `${short} was not seated in round ${rid.slice(0, 16)}`);
       const notes = [];
       for (const h of Array.isArray(p.notes) ? p.notes : []) {
-        const v = verifyStallNote(bytesOfStall(h), { verify });
+        let nb;
+        try { nb = bytesOfStall(h); } catch (e) { return wrong('note', `a note that names ${short} does not stand: ${e.message}`); }
+        const v = verifyStallNote(nb, { verify });
         if (!v.ok) return wrong('note', `a note that names ${short} does not stand: ${v.why}`);
         if (v.note.roundId !== rid) return wrong('note', `a note that names ${short} at ${rid.slice(0, 16)} is about another round`);
         if (stallNoteCounts(v.note, contract, settlementPointOf)) notes.push(v.note);

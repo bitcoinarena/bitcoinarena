@@ -61,10 +61,23 @@ export const toHex = (bytes) => {
   return out.join('');
 };
 
+const HEX_NIBBLE = new Int8Array(128).fill(-1);
+for (let i = 0; i < 10; i++) HEX_NIBBLE[48 + i] = i;
+for (let i = 0; i < 6; i++) { HEX_NIBBLE[65 + i] = 10 + i; HEX_NIBBLE[97 + i] = 10 + i; }
+
 export function fromHex(hex) {
-  if (hex.length & 1) throw new Error('odd-length hex');
-  const out = new Uint8Array(hex.length >> 1);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i << 1, 2), 16);
+  if (typeof hex !== 'string') throw new Error('hex must be a string');
+  const len = hex.length;
+  if (len & 1) throw new Error('odd-length hex');
+  const out = new Uint8Array(len >> 1);
+  for (let i = 0, j = 0; i < len; i += 2, j++) {
+    const c1 = hex.charCodeAt(i);
+    const c2 = hex.charCodeAt(i + 1);
+    const hi = c1 < 128 ? HEX_NIBBLE[c1] : -1;
+    const lo = c2 < 128 ? HEX_NIBBLE[c2] : -1;
+    if ((hi | lo) < 0) throw new Error('invalid hex');
+    out[j] = (hi << 4) | lo;
+  }
   return out;
 }
 

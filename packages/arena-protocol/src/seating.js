@@ -58,7 +58,7 @@
 // its justifications, so whoever holds the certificate holds what a slash needs and a seat has one thing to check. A seating with no template-3 bond in it carries none, byte for byte as
 // before. The signature over the seating does not cover them: they sign a transaction, not a seating, and a seating can be signed again without touching them.
 import { Writer, Reader } from './encode.js';
-import { taggedHash, toHex } from './hash.js';
+import { taggedHash, toHex, fromHex } from './hash.js';
 import { TAG, TYPE_PRESENT, TYPE_SEATING, TYPE_SEATING_SEEN, PROTOCOL_VERSION, PRESENCE_VERSION, speaksVersion, runsTwoZeroRule } from './constants.js';
 
 /** seating_close is this long before the round's start: round i+1 is seated before round i (90 s earlier) starts. */
@@ -84,7 +84,7 @@ export const seatedThreshold = (slots) => (slots === 7 ? 5 : slots === 2 ? 2 : M
 const is32Seat = (b) => b instanceof Uint8Array && b.length === 32;
 const sameBytesSeat = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 const cmpSeat = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
-const keyBytes = (k) => (typeof k === 'string' ? Uint8Array.from(k.match(/../g).map((h) => parseInt(h, 16))) : k);
+const keyBytes = (k) => (typeof k === 'string' ? fromHex(k) : k);
 const sortedKeys = (list) => [...new Map((list || []).map(keyBytes).map((k) => [toHex(k), k])).values()].sort(cmpSeat);
 const strictlySorted = (list) => list.every((k, i) => i === 0 || cmpSeat(list[i - 1], k) < 0);
 const presigOrder = (a, b) => cmpSeat(a.nodePubkey, b.nodePubkey) || cmpSeat(a.txid, b.txid) || a.vout - b.vout;

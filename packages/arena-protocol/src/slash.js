@@ -1751,9 +1751,7 @@ function concat(a, b) {
 export function operatorKeyOf(advert) {
   const said = advert && advert.operatorId;
   if (typeof said !== 'string' || !/^[0-9a-f]{64}$/.test(said)) return null;
-  const key = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) key[i] = parseInt(said.slice(i * 2, i * 2 + 2), 16);
-  return key;
+  return fromHex(said);
 }
 
 /**
