@@ -100,3 +100,16 @@ test('#5121 #5122 the committee of each kind\'s next round is drawn before the t
   assert.match(lobby, /window\.ARENA_HOSTED_COMMITTEE\(r\.id, c, nodes\)/);
   assert.match(TEXT, /else if \(window\.ARENA_STAKE_DONE && window\.ARENA_STAKE_DONE\.round === id && window\.ARENA_STAKE_DONE\.ok\) \{ join\.held = false; join\.state = 'hosted';/);
 });
+
+test('#5121b no result card for a day run nor on a later lobby load; a day game joins from its tile with no window', () => {
+  const back = TEXT.slice(TEXT.indexOf('      const returned = async (rid) => {'), TEXT.indexOf('      // THE CONFIRMATION PAGE (§25B.4)'));
+  assert.match(back, /const firstBack = !!\(rec && !rec\.returned\);/);
+  assert.ok(back.indexOf('if (day || !firstBack) { unname();') > 0 && back.indexOf('if (day || !firstBack) { unname();') < back.indexOf('show({ title:'), 'returns before any card');
+  assert.match(TEXT, /const quietDay = !!\(ARENACLIENT\.dayGameOf && game\.manifest && ARENACLIENT\.dayGameOf\(game\.manifest\)\)/);
+  assert.match(TEXT, /t\.classList\.add\('arena-tile-busy'\)/);
+  const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
+  assert.match(lobby, /if \(!quiet\) drawPage\(\);/);
+  const handoff = TEXT.slice(TEXT.indexOf('window.ARENA_HANDOFF = async (o) => {'), TEXT.indexOf('const text = C.handoffNotice('));
+  assert.match(handoff, /const quiet = !!window\.ARENA_HOSTED_QUIET && !o\.moved;/);
+  assert.match(handoff, /if \(quiet\) \{ C\.handoffPendingKeep\(tab\(\), h, \{ clients, threshold: o\.threshold \}\); [^\n]*goHosted\(url, pick\.hoster\.origin, h\);/);
+});

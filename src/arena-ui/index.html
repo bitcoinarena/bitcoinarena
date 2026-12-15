@@ -643,6 +643,11 @@
     #arena-games .grid { display: grid; gap: 14px; grid-template-columns: 1fr; }
     @media (min-width: 560px) { #arena-games .grid { grid-template-columns: repeat(2, 1fr); } }
     @media (min-width: 900px) { #arena-games .grid { grid-template-columns: repeat(3, 1fr); } }
+    /* kanban #5121b: a day game's tile spins while the page joins its round - no page of its own */
+    #arena-games button.tile.arena-tile-busy { pointer-events: none; border-color: #f7931a; }
+    #arena-games button.tile.arena-tile-busy::after { content: ''; position: absolute; top: 12px; right: 12px; width: 18px; height: 18px; box-sizing: border-box;
+      border: 2px solid rgba(247,147,26,.3); border-top-color: #f7931a; border-radius: 50%; animation: arena-tile-spin .8s linear infinite; }
+    @keyframes arena-tile-spin { to { transform: rotate(360deg); } }
     #arena-games button.tile { position: relative; display: flex; flex-direction: column; gap: 12px; padding: 16px; text-align: left; cursor: pointer;
       background: linear-gradient(180deg, #171d26, #12171e); color: #e6edf3; border: 1px solid #2a313c; border-radius: 16px;
       font: 400 14px/1.45 system-ui, sans-serif; box-shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 8px 24px rgba(0,0,0,.25);
@@ -3151,7 +3156,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         try { for (const k of ['arena.nodes.testnet', 'arena.nodes.lobby']) for (const x of JSON.parse(store().getItem(k) || '[]')) if (x && typeof x === 'object' && /^[0-9a-f]{64}$/i.test(String(x.node || '')) && /^https:\/\/[^/]+\/?$/.test(String(x.endpoint || '')) && !verifiedAddr.has(String(x.node).toLowerCase())) verifiedAddr.set(String(x.node).toLowerCase(), String(x.endpoint).replace(/\/+$/, '')); } catch (e) { /* none kept */ }
         const committeeAt = (o.committee || []).map((c) => { const at = c && verifiedAddr.get(String(c.node || '').toLowerCase()); return at ? { ...c, endpoint: at } : c; });
         const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: committeeAt, dayEntryId: o.dayEntryHex || null });
-        card(o.moved ? 'Your game node did not answer' : 'Finding the game node for your round', ['Asking the round\'s game nodes one by one, in the order the draw gave them …'], [], roundCrumbs(o.moved ? 'moved' : 'find'));
+        // kanban #5121b: a day game joined from its tile shows no window on the way to its node (the owner: "ohne ein Fenster anzuzeigen")
+        const quiet = !!window.ARENA_HOSTED_QUIET && !o.moved;
+        if (!quiet) card(o.moved ? 'Your game node did not answer' : 'Finding the game node for your round', ['Asking the round\'s game nodes one by one, in the order the draw gave them …'], [], roundCrumbs(o.moved ? 'moved' : 'find'));
         // THE PROBES (kanban #3979, §25B.5): per rank /identity bound to its host and a signed /hosting/ready for this round under the drawn key, for
         // a client of the manifest, each within 2 s - late, unsigned, another client or another key and the next rank is asked
         const clients = (o.clients && o.clients.length ? o.clients : [o.clientHash]).map((x) => String(x).toLowerCase());
@@ -3199,6 +3206,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           goHosted(url, pick.hoster.origin, h);
           return { ok: true, hoster: pick.hoster, moved: line, back: !!pick.back };
         }
+        if (quiet) { C.handoffPendingKeep(tab(), h, { clients, threshold: o.threshold }); window.ARENA_HANDOFF_LAST.shownMs = 0; goHosted(url, pick.hoster.origin, h); return { ok: true, hoster: pick.hoster }; }
         const text = C.handoffNotice({ drawn: o.committee.map((c) => c.node), threshold: o.threshold, hoster: pick.hoster });
         const times = C.handoffNoticeTimes({ running: !!o.running });
         const said = await notice({ text, leaving: C.handoffLeaving(frontendName()), ms: Number.isFinite(o.noticeMs) ? o.noticeMs : times.goNowMs, autoMs: times.autoMs, crumbs: roundCrumbs('go', pick.hoster.node) });
@@ -3254,6 +3262,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const rec = C.handoffRecordOf(store(), rid);
         // THE HOSTERS THE GAME SAYS IT USED (ruling 12096 (3)): ?via=, a key only of the round's committee; the game's word, shown as such
         const reported = rec ? C.handoffReturnedVia(returnedSearch(), (rec.hosters || []).map((x) => x.node)) : [];
+        const firstBack = !!(rec && !rec.returned);   // kanban #5121b: the card is shown once, on the way back itself - never on a later lobby load
         if (rec && !rec.returned) { try { C.handoffRemember(store(), { ...rec, returned: Date.now() }); } catch (e) { /* the record stays as it was */ } }
         // THE ADDRESS KEEPS ?returned UNTIL THE PLAYER CLOSES THE CARD (measured in Chrome: a reload of the page in the meantime - a phrase lock taken
         // by the confirmation window - came back without it, and the result was never shown)
@@ -3266,6 +3275,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         for (const t0 = Date.now(); !gameOf() && !window.ARENA_GAMES_FULL && Date.now() - t0 < 8000;) await new Promise((r) => setTimeout(r, 200));
         const g = gameOf(), m = g && g.manifest;
         const day = !!(m && C.dayGameOf && C.dayGameOf(m)), headToHead = !!(m && Number(m.resultType) === 3);
+        // NO CARD FOR A DAY RUN, AND NONE TWICE (kanban #5121b, the owner 2026-12-15 17:03 local on entering the lobby: "Run saved - Your score: 273
+        // (attempt 3 of 5) ..." - "das ist unnötig. Raus"): the game showed the run itself; a day round's way back and any later load show nothing
+        if (day || !firstBack) { unname(); console.log('[arena] #5121b back from round ' + rid.slice(0, 8) + ': no result card (' + (day ? 'a day run' : 'shown before') + ')'); return; }
         const playAgain = () => { unname(); close();
           if (window.ARENA_HOSTED_PLAY && window.ARENA_LOBBY_ACT) { window.ARENA_HOSTED_PLAY(Number.isSafeInteger(rec.stake) ? rec.stake : 0); return; }
           location.assign(location.pathname + '?game=' + encodeURIComponent(rec.game)); };
@@ -4276,7 +4288,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (window.unityInstance || !document.getElementById('boot') || err.classList.contains('show')) { clearInterval(loadWatch); return; }
       const now = pct.textContent + ' | ' + stage.textContent;
       if (now !== loadSeen || !LOADING_LINES.has(stage.textContent) || loadWaitsOnPlayer()) { loadSeen = now; loadChangedAt = Date.now(); return; }
-      if (Date.now() - loadChangedAt < LOAD_STALL_S * 1000) return;
+      // "FINDING THE NODES" IS SECONDS, NOT MINUTES (kanban #5121b, the owner's iPhone 2026-12-15 15:08Z and 16:00Z at 8 % while every seat answered at
+      // once; Chrome and WebKit on the MacBook read the games in 1-2 s): 20 s there is a stall - said with its reason (the page's code missing, or
+      // the step that waits), not after 90 s of an empty bar
+      const nodesStep = stage.textContent === 'Finding the nodes …';
+      if (nodesStep && typeof ARENACLIENT === 'undefined' && Date.now() - loadChangedAt >= 8000) {
+        clearInterval(loadWatch);
+        window.ARENA_LOAD_STALLED = { stage: stage.textContent, pct: bootPct + ' %', afterS: 8, why: 'arena-client.js not loaded' };
+        console.error('[arena] #5121b the page\'s code (arena-client.js) did not load on this device');
+        fail('This page\'s code did not load on this device. Reload the page; if it stays, open your login page again.');
+        return;
+      }
+      if (Date.now() - loadChangedAt < (nodesStep ? 20 : LOAD_STALL_S) * 1000) return;
       clearInterval(loadWatch);
       // THE PERCENT THE BAR SHOWS (kanban #3703, report #467: '"Opening your wallet …" (0%)' under a bar at ~60 %): before Unity's own
       // progress the bar is drawn from the boot step (--boot = bootPct) while #pct still holds Unity's 0
@@ -9578,17 +9601,31 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           { const small = document.querySelector('#arena-settings .settings-head h2 small'); if (small) window.ArenaText.say(small, 'Bitcoin Arena'); }
           console.log('[arena] choose a game: ' + got.games.map((g) => g.name).join(' / '));
         });
-        el.classList.remove('show');
-        document.body.classList.remove('arena-picking');
-        { const line = document.getElementById('stage'); if (line && line.textContent === 'Choose a game') window.ArenaText.say(line, 'Finding the nodes …'); }   // kanban #2765
+        // NO WINDOW FOR A DAY GAME (kanban #5121b, the owner 2026-12-15 17:04 local: "Das ganze Fenster ist unnötig, er soll sofort die Runde joinen
+        // ... ohne ein Fenster anzuzeigen"): the tile of a game played in day rounds (Orange Pill Run) stays on the chooser with a spinner while the
+        // page joins its round; the next thing the player sees is the game. A refused join shows the game's own page with the reason.
+        const quietDay = !!(ARENACLIENT.dayGameOf && game.manifest && ARENACLIENT.dayGameOf(game.manifest)) && !window.ARENA_HOSTED_NO_AUTO
+          && !(ARENACLIENT.handoffReturned && ARENACLIENT.handoffReturned(location.search)) && !(window.ARENA_FRAME && (window.ARENA_FRAME.returned || window.ARENA_FRAME.confirm));
+        if (quietDay) {
+          window.ARENA_HOSTED_QUIET = String(game.id).toLowerCase();
+          for (const t of el.querySelectorAll('button.tile')) if ((t.textContent || '').includes(game.title || game.name)) { t.classList.add('arena-tile-busy'); t.setAttribute('aria-busy', 'true'); }
+        } else {
+          el.classList.remove('show');
+          document.body.classList.remove('arena-picking');
+          { const line = document.getElementById('stage'); if (line && line.textContent === 'Choose a game') window.ArenaText.say(line, 'Finding the nodes …'); }   // kanban #2765
+        }
         // THE GAME'S NAME IN THE LINK, its id only when two listed games share the name: the loading screen
         // reads the name before anything loads, and a reload shows this game's splash, not Next Block's
         // (kanban #1132: the versions of one game are one tile, so the name is unique among the tiles; counting every version put a version's
         // id in the link, and that link kept opening the version after the seats had moved on)
         const byName = tiles.filter((g) => g.name === game.name).length === 1;
         try { window.ARENA_BROWSER_STORE().setItem('arena.game-name.' + game.id, game.name); } catch (e) { /* storage blocked */ }
-        const q = new URLSearchParams(location.search.replace(/^\?/, '')); q.set('game', byName ? game.name : game.id);
-        history.replaceState(null, '', location.pathname + '?' + q.toString());
+        // NOT FOR A GAME PLAYED AT ITS NODES (kanban #5121b, the owner 2026-12-15: "Wenn man wieder auf testnet geht, landet man im selben Spiel, wo man
+        // war, aber man soll in die Lobby"): the address keeps no ?game= of a tile tapped, so a reload or a return opens the games, not the last game
+        if (!(game.manifest && Number(game.manifest.requiredProtocolVersion || 0) >= 40)) {
+          const q = new URLSearchParams(location.search.replace(/^\?/, '')); q.set('game', byName ? game.name : game.id);
+          history.replaceState(null, '', location.pathname + '?' + q.toString());
+        }
       }
       if (!game) return null;
       window.ARENA_GAME_CHOSEN = game;
@@ -9705,16 +9742,26 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // runs here. This page lists its open rounds and PLAY hands the player to the round's hoster (ARENA_LOBBY_ACT.join -> ARENA_HOSTED_LOOK).
     function hostedGameLobby(game) {
       const el = document.getElementById('arena-games');
-      window.ArenaText.say(el.querySelector('h2'), game.title || game.name);
-      // kanban #5121 / #5122 (the owner 2026-12-15: "Den Spruch versteht keiner"): no line about nodes; the page picks the round itself
-      window.ArenaText.say(el.querySelector('.why'), '');
-      const list = el.querySelector('.list'); list.textContent = '';
-      const rows = document.createElement('div'); rows.id = 'arena-hosted-rows'; list.append(rows);
-      const line = document.createElement('p'); line.id = 'arena-hosted-join'; list.append(line);
-      el.classList.add('show');
-      document.body.classList.add('arena-picking');
-      const bootEl = document.getElementById('boot'); if (bootEl && bootEl.parentNode) bootEl.remove();
       const id = String(game.id).toLowerCase();
+      // kanban #5121b: a day game tapped on the chooser joins with no page of its own (ARENA_HOSTED_QUIET, the tile spins); the page below is drawn
+      // only when that join is refused or finds no round
+      let quiet = window.ARENA_HOSTED_QUIET === id;
+      const rows = document.createElement('div'); rows.id = 'arena-hosted-rows';
+      const line = document.createElement('p'); line.id = 'arena-hosted-join';
+      const drawPage = () => {
+        quiet = false; window.ARENA_HOSTED_QUIET = null;
+        for (const t of el.querySelectorAll('button.tile.arena-tile-busy')) { t.classList.remove('arena-tile-busy'); t.removeAttribute('aria-busy'); }
+        window.ArenaText.say(el.querySelector('h2'), game.title || game.name);
+        // kanban #5121 / #5122 (the owner 2026-12-15: "Den Spruch versteht keiner"): no line about nodes; the page picks the round itself
+        window.ArenaText.say(el.querySelector('.why'), '');
+        const list = el.querySelector('.list'); list.textContent = '';
+        list.append(rows, line);
+        el.classList.add('show');
+        document.body.classList.add('arena-picking');
+        const bootEl = document.getElementById('boot'); if (bootEl && bootEl.parentNode) bootEl.remove();
+      };
+      if (!quiet) drawPage();
+      const quietSince = Date.now();
       // EVERY HOSTED VERSION OF THE TILE (kanban #4885, measured 2026-12-13 15:3xZ: RPS v17, Up or Down v29 and Orange Pill Run v3 went on the seats
       // while the day's rounds were v16/v28/v2 - the tile showed the newest version and this list kept its rounds alone: 54 open v16 rows held,
       // no Play shown, "noch geht's nicht"): a row of any version of the tile's family (same name and developer, ARENA_GAME_FAMILY) that is played
@@ -9749,6 +9796,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const open = openRows();
         const kinds = ARENACLIENT.hostedKinds(open);
         const key = kinds.map((k) => k.stakeSats).join(',');
+        if (quiet) {
+          const jq = window.ARENA_JOIN;
+          if (!autoDone && kinds.length) { autoDone = true; if (ARENACLIENT.hostedAutoJoin(kinds, { fresh: true })) { console.log('[arena] #5121b ' + (game.name || id.slice(0, 8)) + ': joined from its tile, no page'); join(kinds[0].stakeSats); } else drawPage(); }
+          if (quiet && ((jq && tapped && jq.round === tapped && jq.state === 'refused') || (!autoDone && Date.now() - quietSince > 20000) || (autoDone && !tapped))) drawPage();
+          if (quiet) return;
+        }
         if (key !== shown) {
           shown = key; rows.textContent = '';
           if (!kinds.length) { const p = document.createElement('p'); p.textContent = 'No round of this game is open right now. A new one opens shortly.'; rows.append(p); }
