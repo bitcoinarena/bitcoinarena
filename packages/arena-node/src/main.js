@@ -50,6 +50,8 @@ import { chainBeacon } from './beacon-source.js';
 import { lightningFromEnv } from './node-start.js';
 import { stakeLocksFromEnv } from './stake-lock-port.js';
 import { fundingFromEnv } from './funding.js';
+import { checkRuleSwitches } from './server.js';
+import { bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
 import { startNode } from './node-start.js';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { resolve as resolvePath } from 'node:path';
@@ -133,6 +135,8 @@ if (!ln.ok) {
 // REGTEST TEST SWITCHES, REFUSED ANYWHERE ELSE (kanban #1044 B1 phase 4): the named claim's offences (test-named-offence.js) and regtest's own
 // NAMED_CLAIM_HEIGHT (arena-lock.js). A seat started with either on another network does not start.
 {
+  try { checkRuleSwitches(process.env); }
+  catch (e) { console.error(e.message); process.exit(2); }
   const { namedOffenceSwitch } = await import('./test-named-offence.js');
   const { namedClaimHeightOverride } = await import('../../arena-protocol/src/arena-lock.js');
   for (const check of [namedOffenceSwitch, namedClaimHeightOverride]) {
@@ -140,6 +144,7 @@ if (!ln.ok) {
     catch (e) { console.error(e.message); process.exit(2); }
   }
 }
+const lowestBondMinSats = BigInt(process.env.ARENA_LOWEST_BOND_MIN_SATS || bondMinDefaultSats(process.env.ARENA_DONATION_NETWORK));
 const db = openStore(path);
 // THE GAMES THIS NODE HOSTS (§0A.4): the registration modules ARENA_APPS names, each exporting GAME -
 // a manifest as its developer signed it with the dev client (public bytes only), the cores installed for it, its replay
@@ -280,7 +285,7 @@ if (process.env.ARENA_SERIES_FILE) {
 // THE GRID SERIES POSTED TO THIS SEAT (POST /series), kept beside its store so a restart holds them again
 options.gridSeriesFile = process.env.ARENA_GRID_SERIES_FILE || `${path}.grid-series`;
 // AN ENTRY NEW TO THIS SEAT IS TAKEN UNTIL ITS ROUND'S ENTRY CLOSE + 15 s (kanban #1216, round.js ENTRY_CLOSE_GRACE_MS), every game
-options.entryCloseGraceMs = process.env.ARENA_ENTRY_CLOSE_GRACE_MS !== undefined ? Number(process.env.ARENA_ENTRY_CLOSE_GRACE_MS) : Number(ENTRY_CLOSE_GRACE_MS);
+options.entryCloseGraceMs = process.env.ARENA_ENTRY_CLOSE_GRACE_MS ? Number(process.env.ARENA_ENTRY_CLOSE_GRACE_MS) : Number(ENTRY_CLOSE_GRACE_MS);
 // WHERE THE OTHER SIGNER NODES ANSWER, as the operator knows it (serve's `peers`; ORDER-2116, measured on the free pair):
 // with none named, a node finds its peers off the round's census - the bond adverts at its census height - and a seat
 // whose address moved since answers there no more. The free pair's nodes run as their own units (2026-10-01) and
@@ -518,7 +523,7 @@ if (url) {
   // THE CHAIN'S OWN CENSUS AT A HEIGHT, ONE READ FOR EVERYTHING THAT NAMES NO ROUND (census.js chainCensusContract, kanban #1063, #1064). A summed one is kept under its own kind: a census kept as
   // 'ballot' applied the floor per output, which is the right answer below the network's point and only there
   const chainRead = (networkIdHex, height, opts) => {
-    const contract = chainCensusContract({ networkId: fromHex(networkIdHex), height, bondMinSats: BigInt(process.env.ARENA_LOWEST_BOND_MIN_SATS || 50000) });
+    const contract = chainCensusContract({ networkId: fromHex(networkIdHex), height, bondMinSats: lowestBondMinSats });
     return chainCensusKept(contract.sumsBonds ? 'sum' : 'ballot', networkIdHex, height, contract, opts);
   };
   const reading = new Map();                   // view key -> its one read in flight
@@ -572,7 +577,7 @@ if (url) {
       },
       // a block's height from its header alone (kanban #2670: POST /proposal checks the proposer's bond there before the block is read)
       blockHeightOf: async (blockHash) => { try { const head = await call('getblockheader', [blockHash]); return head && Number(head.confirmations) >= 1 ? Number(head.height) : null; } catch { return null; } },
-      lowestBondMinSats: BigInt(process.env.ARENA_LOWEST_BOND_MIN_SATS || 50000),
+      lowestBondMinSats,
       // AND THE TALLY'S READS OF THIS SEAT'S OWN CHAIN (ballot-tally.js, §27A.7.3): the tip; the vote outputs of one block, read
       // raw and kept as votes only (the tally asks each height once); and the bonds
       // active at a proposal's publication height, each with its amount - derived as a round's census is (roster.js censusOfView),
@@ -836,7 +841,7 @@ if (url) {
           if (anchors.size > 16) anchors.delete(anchors.keys().next().value);
         }
         h = kept.h;
-        const contract = { ...chainCensusContract({ networkId: nid, height: h, bondMinSats: BigInt(process.env.ARENA_LOWEST_BOND_MIN_SATS || 50000) }), protocolVersion: HOSTING_VERSION };
+        const contract = { ...chainCensusContract({ networkId: nid, height: h, bondMinSats: lowestBondMinSats }), protocolVersion: HOSTING_VERSION };
         const subjects = await chainCensusKept('hosting-subjects', toHexMain(nid), h, contract, { hold: false, hosting: false });
         if (!subjects.ok) return { ok: false, why: subjects.why };
         const probers = await chainCensusKept('hosting-probers', toHexMain(nid), h, contract, { hold: false, hosting: true });
