@@ -925,14 +925,22 @@ const ruleSwitches = [
   'ARENA_HANDOUTS_LOOSE_CEILING', 'ARENA_HANDOUTS_UNENTERED_MAX', 'ARENA_HANDOUT_ENTRY_GRACE_MS',
   'ARENA_UNENTERED_GRACE_MS', 'ARENA_NO_ENTRY_SETTLE_WAIT_MS', 'ARENA_ENTRY_CLOSE_GRACE_MS',
   'ARENA_SILENT_AFTER_MS', 'ARENA_KEY_EPOCH_SHORT_MS', 'ARENA_ALARM_CONFIRM_SEATS',
-  'ARENA_FUNDING_SCHEDULE', 'ARENA_CONTRIBUTION_MAIN', 'ARENA_LNURL_LOCAL', 'ARENA_LNURL_LOCAL_HOSTS',
+  'ARENA_CONTRIBUTION_MAIN', 'ARENA_LNURL_LOCAL', 'ARENA_LNURL_LOCAL_HOSTS',
   'ARENA_LOWEST_BOND_MIN_SATS', 'ARENA_LOCAL_SEATS',
 ];
+// Settings a live proof uses on testnet4 too (spec 27A: ARENA_FUNDING_SCHEDULE=short is the live end-to-end proof's 1-block signal on the
+// throwaway T federation, which runs on testnet4), refused on mainnet and on an unnamed network
+const testnetSwitches = ['ARENA_FUNDING_SCHEDULE'];
 export function checkRuleSwitches(env, chain) {
   const network = chain ? String(chain).replace(/^bitcoin-/, '') : env.ARENA_DONATION_NETWORK;
   if (network === 'regtest' || network === 'devnet') return;
+  const set = (name) => env[name] !== undefined && env[name] !== '';
   for (const name of ruleSwitches) {
-    if (env[name] !== undefined && env[name] !== '') throw new Error(`${name} is for regtest or devnet only: refused`);
+    if (set(name)) throw new Error(`${name} is for regtest or devnet only: refused`);
+  }
+  if (network === 'testnet4') return;
+  for (const name of testnetSwitches) {
+    if (set(name)) throw new Error(`${name} is for regtest, devnet or a testnet4 proof only: refused`);
   }
 }
 

@@ -36,7 +36,6 @@ const overrides = {
   ARENA_SILENT_AFTER_MS: '1000',
   ARENA_KEY_EPOCH_SHORT_MS: '1',
   ARENA_ALARM_CONFIRM_SEATS: '1',
-  ARENA_FUNDING_SCHEDULE: 'short',
   ARENA_CONTRIBUTION_MAIN: '1',
   ARENA_LNURL_LOCAL: '1',
   ARENA_LNURL_LOCAL_HOSTS: 'local.invalid',
@@ -58,6 +57,19 @@ for (const [name, value] of Object.entries(overrides)) {
     }
   });
 }
+
+// ARENA_FUNDING_SCHEDULE=short is the live funding proof's 1-block signal on the throwaway T federation, which runs on testnet4 (spec 27A):
+// taken on testnet4, refused on mainnet and an unnamed or unknown network
+test('ARENA_FUNDING_SCHEDULE is taken on test networks and testnet4, refused on mainnet', () => {
+  const name = 'ARENA_FUNDING_SCHEDULE';
+  for (const network of ['mainnet', '', 'unknown']) {
+    assert.throws(() => checkRuleSwitches({ ARENA_DONATION_NETWORK: network, [name]: 'short' }), new RegExp(name));
+    assert.doesNotThrow(() => checkRuleSwitches({ ARENA_DONATION_NETWORK: network, [name]: '' }));
+  }
+  assert.throws(() => checkRuleSwitches({ ARENA_DONATION_NETWORK: 'regtest', [name]: 'short' }, 'bitcoin-mainnet'), new RegExp(name));
+  for (const network of ['regtest', 'devnet', 'testnet4']) assert.doesNotThrow(() => checkRuleSwitches({ ARENA_DONATION_NETWORK: network, [name]: 'short' }));
+  assert.doesNotThrow(() => checkRuleSwitches({ [name]: 'short' }, 'bitcoin-testnet4'));
+});
 
 // review of slot w2b: tools/run-testnet4-paid.mjs serves its seven seats in its own process, with no chain handed to serve() and no
 // ARENA_DONATION_NETWORK, so serve()'s check was skipped there; the runner now checks before anything starts
