@@ -2114,6 +2114,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     /** The panels of every hold this node signed for one bond: [{ a, b }] of key bytes. `txid` as the census' bytes, hex. */
     ownHoldPanels: ({ txid, vout }) => db.prepare('SELECT panel_a, panel_b FROM own_hold_panels WHERE txid = ? AND vout = ?').all(txid, vout)
       .map((r) => ({ a: JSON.parse(r.panel_a).map(fromHex), b: JSON.parse(r.panel_b).map(fromHex) })),
+    /** The other members' seating signatures this seat holds of a round's role: { node, seated } each (kanban #5107: read here, not off the table by SQL). */
+    sigsOf: (rid, role) => db.prepare('SELECT node, seated FROM seat_sigs WHERE round_id = ? AND role = ?').all(rid, role).map((r) => {
+      let seated = null; try { seated = JSON.parse(r.seated); } catch { seated = null; } return { node: r.node, seated }; }),
     takePresent, presentsOf, mySignature, certOf: (rid, role, at = rid) => certOf(seatRoundOf(at, role), role), keepCert, equivocationOf, takePresents, batchOf,
     /** The round whose certificate seats `rid`: itself, its table's first, or a later check-in (kanban #1020). */
     seatRoundOf: (rid, role = 'settlement') => seatRoundOf(rid, role),

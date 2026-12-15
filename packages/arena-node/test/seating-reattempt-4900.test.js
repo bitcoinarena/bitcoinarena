@@ -51,7 +51,7 @@ function fixture({ me = 0, split, fresh = [1, 2, 3, 4, 5, 6], joined = 0, entryC
     verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } } });
   const tick = async (at) => { now = at; await agent.tick(); if (agent.settled) await agent.settled(); };
   const mine = (role = 'game') => { const m = agent.mySignature(rid, role); return m ? m.seated : null; };
-  const sigsOn = (list, role = 'game') => db.prepare('SELECT node FROM seat_sigs WHERE round_id = ? AND role = ? AND seated = ?').all(rid, role, JSON.stringify(hx(list))).length;
+  const sigsOn = (list, role = 'game') => agent.sigsOf(rid, role).filter((x) => JSON.stringify(x.seated) === JSON.stringify(hx(list))).length;   // kanban #5107
   return { agent, rid, tick, mine, logs, db, sigsOn };
 }
 const run = async (f, ds) => { for (const d of ds) await f.tick(d); };
