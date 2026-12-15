@@ -136,3 +136,9 @@ test('#5121b the way back shows the plain lobby: returned() draws no card', () =
   assert.match(ret, /unname\(\);/);
   assert.match(ret, /shown: false/);
 });
+
+// kanban #5121b (measured on b9c: Next Block's card said "Win your opponent's stake"): only a head-to-head game's card names an opponent
+test('#5121b the card under a paid kind: an opponent only for a head-to-head game', () => {
+  assert.match(TEXT, /k\.stakeSats > 0 \? \(headToHead \? 'Win your opponent’s stake' : 'The best scores win the pot'\)/);
+  assert.match(TEXT, /const headToHead = !!\(game\.manifest && Number\(game\.manifest\.resultType\) === 3\);/);
+});

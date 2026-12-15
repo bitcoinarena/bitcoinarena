@@ -9919,6 +9919,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // a day game (Orange Pill Run) is free by its rule - a day round stakes nothing - and keeps it
       const freeOffered = !!(ARENACLIENT.dayGameOf && game.manifest && ARENACLIENT.dayGameOf(game.manifest));
       const market = !!(game.manifest && Number(game.manifest.resultType) === 2);   // kanban #5121b: an order market - no fixed stake to show
+      const headToHead = !!(game.manifest && Number(game.manifest.resultType) === 3);
       const openRows = () => (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000
         && (freeOffered || !r.free));
       const join = (stakeSats) => {
@@ -9950,7 +9951,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           for (const k of kinds) {
             const card = document.createElement('div'); card.className = 'arena-hosted-card'; card.dataset.stake = String(k.stakeSats); card.setAttribute('role', 'button'); card.tabIndex = 0;
             const name = document.createElement('div'); name.className = 'arena-hosted-name'; name.textContent = market ? 'This window\u2019s market' : k.stakeSats > 0 ? k.stakeSats.toLocaleString('en-US') + ' sat' : 'Free';
-            const meta = document.createElement('div'); meta.className = 'arena-hosted-meta'; meta.textContent = market ? 'You set your order in the game' : k.stakeSats > 0 ? 'Win your opponent’s stake' : 'No stake';
+            const meta = document.createElement('div'); meta.className = 'arena-hosted-meta'; meta.textContent = market ? 'You set your order in the game' : k.stakeSats > 0 ? (headToHead ? 'Win your opponent’s stake' : 'The best scores win the pot') : 'No stake';   // kanban #5121b: only a head-to-head game has an opponent
             const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'arena-hosted-join-btn'; btn.textContent = 'Play';
             const said = document.createElement('div'); said.className = 'arena-hosted-said';
             const text = document.createElement('div'); text.className = 'arena-hosted-text'; text.append(name, meta);
