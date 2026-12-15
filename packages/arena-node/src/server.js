@@ -5256,7 +5256,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // (2026-12-14). It starts at the first row opened in the band (the opened_ms index); `+opened_ms` keeps SQLite on the rowid order
   const drawnPage = () => {
     const now = round.now();
-    const drawnBand = sourceHosted ? 40 * 86400000 : DRAWN_KEEP_MS;
+    const drawnBand = sourceHosted ? 40 * DAY_MS : DRAWN_KEEP_MS;
     const back = now - Math.max(drawnBand, DRAWN_KEEP_MS + Number(SERIES_WRITE_AHEAD_MS));
     if (drawnAfterRowid === null) drawnAfterRowid = firstRowidOpenedAfter(round.db, back);
     const drawnIds = [...hosted.entries()].filter(([, h]) => h && h.manifest && isDrawnAttest(h.manifest)).map(([k]) => k.toLowerCase());
@@ -5736,11 +5736,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // audit is the §13A.1 eligible set (auditSetFor) less the round's players; the window's start is its close less W (the contract's own).
   // the window first (kanban #4784): pluginForRound of a day round asks its core's levelSeed in the sandbox, on the thread - at a start, for
   // every round of the last 78 h (~12 % of Beelink seat 1's thread for a minute, 2026-12-14); a round on the long window is no such round anyway
+  const H2H_SHORT_WINDOW_MS = 600_000n;   // a head-to-head round on the short window: W under 10 min
   const h2hShortRound = (c) => {
     if (!c) return false;
-    let w = null; try { w = BigInt(c.objectionWindowMs); } catch { w = null; }
-    if (w !== null && !(w < 600_000n)) return false;
-    const f = pluginForRound(c, hosted); return f.ok && f.headToHead === true && BigInt(c.objectionWindowMs) < 600_000n;
+    // the window read once, before the plugin is asked (kanban #4784); one that does not parse is no short window (kanban #5106)
+    let w; try { w = BigInt(c.objectionWindowMs); } catch { return false; }
+    if (!(w < H2H_SHORT_WINDOW_MS)) return false;
+    const f = pluginForRound(c, hosted); return f.ok && f.headToHead === true;
   };
   const h2hContext = (rid) => {
       const c = contractOfRound(rid);
@@ -6214,7 +6216,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // AN ENDED HOLD IS NOT KEPT FOR EVER (kanban #4804, audit 20 c2-longrun-play-1: 40,000 holds ended ~120 days ago were read back at
   // every start and one stranger GET /closing serialised all of them - 17.7 MB, ~100 ms on this thread): a run SIGNED or decided more
   // than CLOSE_HOLD_KEEP_MS ago is deleted from the store and the map, at start and hourly. A HOLDING run is always kept.
-  const CLOSE_HOLD_KEEP_MS = 30 * 86400000;
+  const CLOSE_HOLD_KEEP_MS = 30 * DAY_MS;
   const pruneClosing = () => {
     const before = Date.now() - CLOSE_HOLD_KEEP_MS;
     try { round.pruneCloseHolds(before); } catch { /* next time */ }
@@ -7450,7 +7452,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // { closedBefore, picked } in start_marks, and the next start reads the rounds it picked again plus every round closed at or after
   // closedBefore - the walk's own start less a day (RESUME_LAG_MS), so a close landing during a walk is read again by the next one.
   // And the loop is let go every RESUME_SLICE_MS of work, not every 512 rounds (one 512 held it 250-450 ms)
-  const RESUME_MARK = 'close-resume', RESUME_LAG_MS = 86400000, RESUME_SLICE_MS = 20;
+  const RESUME_MARK = 'close-resume', RESUME_LAG_MS = DAY_MS, RESUME_SLICE_MS = 20;
   const resumingCloses = Promise.resolve([]).then(async (already) => {
     const picked = [];
     // PAGE BY PAGE, AND THE LOOP LET GO BETWEEN PAGES (kanban #3238): all closed rounds read at once took a seat's heap to 1.3 GB and its

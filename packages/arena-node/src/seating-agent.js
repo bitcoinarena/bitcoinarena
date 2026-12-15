@@ -88,6 +88,8 @@ export const TABLE_CHECK_IN_MS = 900000n;
 /** A round of one (a day round, kanban #4900 Q1): while no certificate stands and no entry is taken, its seats run the first seating again every this long
  * after its start, attempt 1, 2, ... - fresh PRESENTs, the grace, #4891's convergence; nothing of an earlier attempt counts. */
 export const REATTEMPT_MS = 900000n;
+/** A round started this long ago is LONG STARTED: nothing is left to seat in it, it is only read for a certificate it lacks (a table's first round aside). */
+export const LONG_STARTED_MS = 600000n;
 /** What a seat holds of one seating of a round and role (kanban #4900, #5099): set aside together when an attempt begins. A new per-seating table goes here. */
 export const PER_SEATING_TABLES = Object.freeze(['seat_presents', 'seat_signed', 'seat_sigs', 'seat_seatings', 'seat_seen', 'seat_signed_at', 'seat_switched', 'seat_moved',
   'seat_withheld', 'seat_lower_stands']);
@@ -183,6 +185,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   };
   /** The members this node left a seating for, as withholders (kanban #1509, kept in seat_withheld): a seating that seats one is never gone back to (#2208). */
   const leftFor = (w) => new Set(db.prepare('SELECT node FROM seat_withheld WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node));
+  /** Does this seat hold a certificate of the round's role (of every role)? (kanban #5106: the probe was written out 15 times) */
+  const hasCert = (rid, role) => !!db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, role);
+  const allCerts = (rid) => SEATING_ROLES.every((role) => hasCert(rid, role));
   // THE CERTIFICATES HELD, READ WHEN ASKED FOR (kanban #4971): the agent read and decoded every seat_certs row when it was made - one per round and role ever
   // seated here - and held them all for good. `${rid}:${role}` -> seated hex list, null: equivocated (kanban #4891 rule 4: not where the lower list hash
   // stands - seat_certs then holds it); a miss reads the store, and its answer (a certificate or none) is kept, the newest CERTS_KEPT. This agent writes
@@ -657,7 +662,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (now + REATTEMPT_MS >= BigInt(t.contract.entryCloseMs)) return 0;
     const n = Number((now - t.start) / REATTEMPT_MS);
     if (n < 1) return 0;
-    if (SEATING_ROLES.every((role) => db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(t.rid, role))) return 0;
+    if (allCerts(t.rid)) return 0;
     if (entriesTaken(t.rid)) return 0;
     return n;
   };
@@ -669,7 +674,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   const setAttempt = (t, n) => { const from = t.start + BigInt(n) * REATTEMPT_MS; t.attempt = n; t.close = from + PRESENT_WINDOW_MS; t.attemptEnd = from + REATTEMPT_MS; };
   const attemptHeld = (rid) => { const r = db.prepare('SELECT attempt FROM seat_attempts WHERE round_id = ?').get(rid); return r ? Number(r.attempt) : 0; };
   const beginAttempt = (t, ridHex, n) => {
-    const roles = SEATING_ROLES.filter((role) => !db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(t.rid, role));
+    const roles = SEATING_ROLES.filter((role) => !hasCert(t.rid, role));
     transact(db, () => {
       for (const role of roles) for (const tb of PER_SEATING_TABLES) db.prepare(`DELETE FROM ${tb} WHERE round_id = ? AND role = ?`).run(t.rid, role);
       db.prepare('INSERT OR REPLACE INTO seat_attempts (round_id, attempt) VALUES (?, ?)').run(t.rid, n);
@@ -700,7 +705,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // long started: nothing left to seat, never held (at a start that was every round in the store, 53,658
       // contracts on seat 1, of which 5,950 had not started 10 min ago) - but a table's first round is read all day while no certificate
       // of it stands (kanban #803, below)
-      if (c.startTimeMs + (anchor && anchor.first ? TABLE_LATE_MS : 600000n) < BigInt(nowMs()) && !(!anchor && c.entryCloseMs > BigInt(nowMs()) + REATTEMPT_MS)) continue;
+      if (c.startTimeMs + (anchor && anchor.first ? TABLE_LATE_MS : LONG_STARTED_MS) < BigInt(nowMs()) && !(!anchor && c.entryCloseMs > BigInt(nowMs()) + REATTEMPT_MS)) continue;
       if (anchor && !anchor.first) {
         const known = tables.get(toHex(anchor.anchorId));
         // first asked a minute from now; `from`: the table's earliest round held, so a table of a later day is not asked
@@ -709,7 +714,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         if (checkInOf(c, anchor)) starts.set(toHex(new Uint8Array(r.round_id)), { rid: new Uint8Array(r.round_id), start: c.startTimeMs, close: seatingCloseMs(c, windowOf(c)), contract: c,
           tableFirst: false, checkIn: { anchorHex: toHex(anchor.anchorId), index: c.roundIndex }, askedMs: -Infinity });
       }
-      if (anchor && anchor.first && c.startTimeMs + 600000n < BigInt(nowMs()) && SEATING_ROLES.every((role) => db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(new Uint8Array(r.round_id), role))) continue;
+      if (anchor && anchor.first && c.startTimeMs + LONG_STARTED_MS < BigInt(nowMs()) && allCerts(new Uint8Array(r.round_id))) continue;
       if (anchor && !anchor.first) {
         // A TABLE WHOSE FIRST ROUND THIS SEAT NEVER WROTE (kanban #604): its certificate is asked of the table's seats
         const a = toHex(anchor.anchorId);
@@ -722,7 +727,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           // seating has closed, and for 3 h from then
           else if (!heldChecked.has(a)) {
             heldChecked.add(a);
-            if (SEATING_ROLES.some((role) => !db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(anchor.anchorId, role))) {
+            if (SEATING_ROLES.some((role) => !hasCert(anchor.anchorId, role))) {
               let closeMs = 0; try { const c0 = decodeRoundContract(new Uint8Array(held.contract)); closeMs = Number(seatingCloseMs(c0, windowOf(c0))); } catch { /* asked now */ }
               unwritten.set(a, { rid: anchor.anchorId, askedMs: -Infinity, sinceMs: Math.max(nowMs(), closeMs), held: true, closeMs });
             }
@@ -1087,10 +1092,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         const attempt = attemptOf(t, now);
         if (attempt && t.attempt !== attempt) { if (attemptHeld(t.rid) === attempt) setAttempt(t, attempt); else beginAttempt(t, ridHex, attempt); }   // kanban #5099
         else if (!attempt && t.attempt && !(now + REATTEMPT_MS < BigInt(t.contract.entryCloseMs) && !entriesTaken(t.rid))) t.attempt = 0;
-        const long = t.start + 600000n < now && !t.attempt;
+        const long = t.start + LONG_STARTED_MS < now && !t.attempt;
         // long started: nothing left to seat - but a table's first round is kept while it lacks a certificate (kanban #803)
-        if (long && !(t.start + 600000n < now && now + REATTEMPT_MS < BigInt(t.contract.entryCloseMs) && !t.checkIn && !t.tableFirst && !SEATING_ROLES.every((role) => db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(t.rid, role)) && !entriesTaken(t.rid))
-          && (!t.tableFirst || t.start + TABLE_LATE_MS < now || SEATING_ROLES.every((role) => db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(t.rid, role)))) { starts.delete(ridHex); continue; }
+        if (long && !(t.start + LONG_STARTED_MS < now && now + REATTEMPT_MS < BigInt(t.contract.entryCloseMs) && !t.checkIn && !t.tableFirst && !allCerts(t.rid) && !entriesTaken(t.rid))
+          && (!t.tableFirst || t.start + TABLE_LATE_MS < now || allCerts(t.rid))) { starts.delete(ridHex); continue; }
         if (now < t.close - PRESENT_WINDOW_MS) continue;
         // and read once a minute from then on, not every tick
         if (long) { if (nowMs() - t.askedMs < 60000) continue; t.askedMs = nowMs(); }
@@ -1116,7 +1121,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           // certificate stays unconfirmed until a confirm read sees more than half of the drawn hold it, whenever it was taken (the `confirmed` set is lost
           // at a restart, which is fine: the read runs again). It ends with the round's index, 10 min after the start (a long round once a minute, above).
           const key = `${ridHex}:${role}`;
-          const certified = certs.has(key) && !!db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(t.rid, role);
+          const certified = certs.has(key) && hasCert(t.rid, role);
           // A CONFIRMED CERTIFICATE IS READ AGAIN UNTIL THE ROUND STARTS (kanban #2552, the owner 2026-11-13): a seat that took the withholder's late S1
           // while the members briefly held it saw a majority on S1 and confirmed it - "read no more" - and stayed on S1 when the members moved to S2.
           // Before the start it is read at the same CONFIRM_ASK_MS pace as an unconfirmed one; from the start on a confirmed one is read no more (#2245)
@@ -1288,7 +1293,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         for (const b of w.others) {
           const a = answerOf(b, w);
           if (!a) continue;
-          if (otherAttempt(w, a)) { const cert = hexOf(a.cert && a.cert[w.role]); if (cert) { try { keepCert(w.t.rid, w.role, cert); } catch { /* refused */ } } continue; }
+          if (otherAttempt(w, a)) {
+            const cert = hexOf(a.cert && a.cert[w.role]);
+            if (cert) { try { keepCert(w.t.rid, w.role, cert); } catch { /* refused */ } }
+            continue;
+          }
           said.push([b, a]);
           // one peer's answer, contained (kanban #2512): whatever it holds, the next peer and certify() below still run
           try {
@@ -1320,7 +1329,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         // read again for it; short of a majority, the confirm read above asks again in CONFIRM_ASK_MS
         const key = `${w.ridHex}:${w.role}`;
         const beforeStart = BigInt(Math.floor(nowMs())) <= w.t.start;   // kanban #2552: a confirmed one is read again until the start
-        if (certs.get(key) && (!confirmed.has(key) || beforeStart) && db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(w.t.rid, w.role)) {
+        if (certs.get(key) && (!confirmed.has(key) || beforeStart) && hasCert(w.t.rid, w.role)) {
           confirmRead(w, answers);
           if (!confirmed.has(key) || beforeStart) confirmAsked.set(key, nowMs());
         }
@@ -1376,7 +1385,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     for (const [key, p] of pending) {
       if (starts.has(p.ridHex)) continue;          // the tick reads it (#2245, #2321)
       if (certs.get(key) === null || confirmed.has(key)) { pending.delete(key); continue; }
-      if (!db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(p.rid, p.role)) { pending.delete(key); continue; }
+      if (!hasCert(p.rid, p.role)) { pending.delete(key); continue; }
       if (t - p.askedMs < Math.min(CONFIRM_ASK_MS * 2 ** Math.min(p.tries, 16), CONFIRM_REST_MAX_MS)) continue;
       due.push(p);
       if (due.length >= CONFIRM_PASS_ROUNDS) break;
@@ -1442,7 +1451,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       }));
     }
     for (const [a, u] of unwritten) {
-      const lacking = SEATING_ROLES.filter((role) => !db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(u.rid, role));
+      const lacking = SEATING_ROLES.filter((role) => !hasCert(u.rid, role));
       // asked for at most 3 h: a table nobody certified is not asked for all day
       if (!lacking.length || (!u.held && round.get(u.rid)) || t - u.sinceMs > 3 * 3600000) { unwritten.delete(a); continue; }
       if (u.held && t < u.closeMs) continue;     // its seating still open: the exchange above seats it
@@ -1457,7 +1466,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         await Promise.all(endpointsOf(c.drawn, round.pubkey, endpointOf).filter((b) => !rests(b)).map(async (b) => {
           const j = await getJson(b, `/seating?round=${a}&role=${role}`);
           const cert = hexOf(j && j.cert);   // kanban #2512: even-length hex only
-          if (cert && !db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(u.rid, role)) { try { keepCert(u.rid, role, cert); } catch { /* says nothing */ } }
+          if (cert && !hasCert(u.rid, role)) { try { keepCert(u.rid, role, cert); } catch { /* says nothing */ } }
         }));
       }));
     }
@@ -1511,7 +1520,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   }
   /** At seating_close: the seated from the PRESENTs held, and this node's signature over that seating - once, if seated. */
   function signMine(w) {
-    if (db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(w.t.rid, w.role)) return;
+    if (hasCert(w.t.rid, w.role)) return;
     if (mySignature(w.t.rid, w.role)) return;
     const held = db.prepare('SELECT node FROM seat_presents WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node);
     const seated = w.t.checkIn ? reseatingOf(w) : seatedFrom({ drawn: w.drawnKeys, present: answeringOf(w, held), slots: w.slots });
@@ -1643,7 +1652,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   const seatsWithheld = (list, withheld) => list.some((k) => withheld.has(k));
   /** The member of this node's seating that signed a seating not before it, and that seating's id (kanban #738), or null while it may still stand. */
   function canNeverStand(w, { late = false } = {}) {
-    if (db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(w.t.rid, w.role)) return null;
+    if (hasCert(w.t.rid, w.role)) return null;
     const signed = mySignature(w.t.rid, w.role);
     if (!signed) return null;
     const known = withheldOf(w);   // kanban #1887
@@ -1686,7 +1695,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
    * switch). -> whether it signed
    */
   function followLeading(w) {
-    if (db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(w.t.rid, w.role)) return false;
+    if (hasCert(w.t.rid, w.role)) return false;
     if (db.prepare('SELECT 1 FROM seat_switched WHERE round_id = ? AND role = ?').get(w.t.rid, w.role)) return false;
     if (db.prepare('SELECT 1 FROM seat_moved WHERE round_id = ? AND role = ?').get(w.t.rid, w.role)) return false;
     if (BigInt(Math.floor(nowMs())) >= movesUntil(w)) return false;   // an attempt's end (kanban #4900)
@@ -1939,7 +1948,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
 
   /** With every seated node's signature: the certificate, kept and handed to every other drawn node. */
   async function certify(w) {
-    if (db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(w.t.rid, w.role)) return;
+    if (hasCert(w.t.rid, w.role)) return;
     const signed = mySignature(w.t.rid, w.role);
     if (!signed) return;
     const list = signed.seated.map(fromHex);
