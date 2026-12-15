@@ -36,10 +36,12 @@ export function operatorHosts(env = process.env) {
 const tailnetAddress = (a) => { const s = String(a).toLowerCase(); return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(s) || s.startsWith('fd7a:115c:a1e0:'); };
 
 /** Why `hostname` may not be dialed at the resolved `addresses` ([{ address }]), or null. */
-export function resolvedRefusal(hostname, addresses, { localOk = false, operator = operatorHosts() } = {}) {
+export function resolvedRefusal(hostname, addresses, { localOk = false, operator = operatorHosts(), strict = false } = {}) {
   const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (localOk || !h || h === 'localhost' || localHostName(h) || operator.has(h)) return null;
-  const tailnet = h.endsWith('.ts.net');
+  if (localOk) return null;
+  // kanban #4401: strict (the egress relay's carry for an asker) keeps no exception - no local name, no operator target, no tailnet name
+  if (!strict && (!h || h === 'localhost' || localHostName(h) || operator.has(h))) return null;
+  const tailnet = !strict && h.endsWith('.ts.net');
   const bad = (addresses || []).find((x) => internalAddress(x.address) && !(tailnet && tailnetAddress(x.address)));
   return bad ? `${h} resolves to ${bad.address}, a loopback or private address` : null;
 }
@@ -57,6 +59,33 @@ export function guardedLookup(hostname, options, callback) {
     if (why) { callback(Object.assign(new Error(`not dialed: ${why} (kanban #3133)`), { code: 'EARENA_INTERNAL_ADDRESS', hostname })); return; }
     callback(null, address, family);
   });
+}
+
+// THE EGRESS RELAY CARRIES TO PUBLIC ADDRESSES ONLY (kanban #4401, audit gossip a10-3-1): the door (egress-relay.js) carries a census node's
+// announced endpoint, and the carry was dialed with guardedLookup - whose tailnet exception let an announced https://<device>.<tailnet>.ts.net
+// reach the relay operator's tailnet (MagicDNS answers 100.64/10 there) for any asker. A relay never carries to its own tailnet: an honest
+// target of another operator resolves to a public address from here (its Funnel name answers Funnel ingress addresses outside its tailnet),
+// and peer-dial.js never asks a relay of the target's own operator. So the carry's lookup refuses every internal address, tailnet ones,
+// the operator's own targets and local names included (resolvedRefusal strict); only a devnet's local seats (localOk) are left as before.
+/** A dns.lookup for the egress relay's carry: resolvedRefusal with strict. `resolve` is the system's lookup (a test stands it in). */
+export function relayLookupWith(resolve = dnsLookup) {
+  return function relayLookup(hostname, options, callback) {
+    if (typeof options === 'function') { callback = options; options = {}; }
+    const opts = typeof options === 'number' ? { family: options } : { ...(options || {}) };
+    resolve(hostname, opts, (err, address, family) => {
+      if (err) { callback(err); return; }
+      const list = Array.isArray(address) ? address : [{ address, family }];
+      let localOk = false; try { localOk = !!localOkFn(); } catch { localOk = false; }
+      const why = resolvedRefusal(hostname, list, { localOk, strict: true });
+      if (why) { callback(Object.assign(new Error(`not carried: ${why} (kanban #4401)`), { code: 'EARENA_INTERNAL_ADDRESS', hostname })); return; }
+      callback(null, address, family);
+    });
+  };
+}
+/** The egress door's dial (server.js createEgressRelay): direct only, raw TCP, through the strict lookup. */
+export function relayCarryDial(dialer, { resolve = dnsLookup } = {}) {
+  const lookup = relayLookupWith(resolve);
+  return ({ host, port }) => (typeof dialer === 'function' ? dialer() : dialer).dial({ host, port, tls: false, noRelay: true, noFallback: true, lookup });
 }
 
 // AND A PEER NOT REACHED DIRECTLY IS DIALED THROUGH A FALLBACK EGRESS (kanban #3934, peer-dial.js): the process's one dialer - direct with

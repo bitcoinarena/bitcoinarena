@@ -292,6 +292,7 @@ export function answerWatch() {
 export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES, env = process.env, lookup = dnsLookup, operator = () => new Set(), nowMs = () => Date.now(),
   detect = (o) => detectProxies(o), publicResolve = null, relays: relaysGiven = () => [], openRelay = null, relayMs = FALLBACK_CONNECT_MS, directMs = DIRECT_CONNECT_MS, fallbackMs = FALLBACK_CONNECT_MS, log = (l) => console.log(l), limits = {} } = {}) {
   const conf = parseFallbackProxies(proxies);
+  const lookupAll = lookup;
   let relays = relaysGiven;
   const envNum = (k, d) => { const n = Number(env && env[k]); return Number.isFinite(n) && n > 0 ? n : d; };
   const L = { perMinute: FALLBACK_PER_MINUTE, hostPerMinute: FALLBACK_HOST_PER_MINUTE, inFlight: FALLBACK_IN_FLIGHT, holdMs: FALLBACK_HOLD_MS, rememberMs: FALLBACK_REMEMBER_MS, directRetryMs: DIRECT_RETRY_MS,
@@ -392,6 +393,7 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
 
   function directSocket(t, ms = directMs) {
     const host = strip(t.host);
+    const lookup = typeof t.lookup === 'function' ? t.lookup : lookupAll;   // kanban #4401: a dial may bring its own (stricter) lookup
     const autoSelectFamilyAttemptTimeout = L.attemptMs;   // kanban #4064: one connection, one attempt per address that answers within it
     if (!t.tls) return settle(net.connect({ host, port: t.port, lookup, autoSelectFamilyAttemptTimeout }), 'connect', ms, `${host}:${t.port}`);
     const servername = t.servername || (net.isIP(host) ? undefined : host);

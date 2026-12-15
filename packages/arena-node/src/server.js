@@ -17,7 +17,7 @@
 // and no committee; those are M2.1 steps 4 and later, and each is refused
 // rather than half-built.
 import { runtimeSaid } from './runtime-pin.js';   // kanban #4221
-import { peerWsAgent, peerDialer } from './dial-guard.js';   // kanban #3934: a peer not reached directly, through a fallback egress
+import { peerWsAgent, peerDialer, relayCarryDial } from './dial-guard.js';   // kanban #3934: a peer not reached directly, through a fallback egress
 import { createEgressRelay, relayProofFor, RELAY_PORTS } from './egress-relay.js';   // kanban #3934, #4172, #4868
 import { RELAY_PATH } from './peer-dial.js';   // kanban #3934
 import { identityBoundDigest as boundIdentityDigest, identityHostKey as boundIdentityHost } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
@@ -20750,7 +20750,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #4868: the proof names the census key of the relay it is sent to, so that relay cannot replay it at another one
   try { peerDialer().setRelayProof((host, port, relayUrl) => { const r = relayView.entries.find((e) => e.url === String(relayUrl || '').replace(/(?<!\/)\/+$/, '')); return r ? relayProofFor({ host, port, keyHex: ownHex, relayKeyHex: r.key, sign: (d) => schnorr.sign(d, round.identity.secret) }) : null; }); } catch { /* unproven, as before */ }
   const egressRelay = createEgressRelay({ heldTarget: async (host, port) => (await freshRelayView()).entries.some((e) => e.host === host && e.port === port && e.key !== ownHex),
-    dial: ({ host, port }) => peerDialer().dial({ host, port, tls: false, noRelay: true, noFallback: true }), askerOf: presenceSource,   // kanban #4752: direct only log: (l) => console.log(l),
+    dial: relayCarryDial(peerDialer), askerOf: presenceSource,   // kanban #4401: public addresses only, no tailnet exception   // kanban #4752: direct only log: (l) => console.log(l),
     provenKey: async (keyHex) => { const v = await freshRelayView(); return (Array.isArray(v.bonded) && v.bonded.includes(keyHex)) || v.entries.some((e) => e.key === keyHex); },
     verify: (sig, m, k) => { try { return schnorr.verify(sig, m, k); } catch { return false; } }, relayKey: ownHex });   // kanban #4868: proofs must name this node
   http.on('upgrade', (req, socket, head) => {
