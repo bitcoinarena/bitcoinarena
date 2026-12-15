@@ -9630,7 +9630,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // NO WINDOW FOR A DAY GAME (kanban #5121b, the owner 2026-12-15 17:04 local: "Das ganze Fenster ist unnötig, er soll sofort die Runde joinen
         // ... ohne ein Fenster anzuzeigen"): the tile of a game played in day rounds (Orange Pill Run) stays on the chooser with a spinner while the
         // page joins its round; the next thing the player sees is the game. A refused join shows the game's own page with the reason.
-        const quietDay = !!(ARENACLIENT.dayGameOf && game.manifest && ARENACLIENT.dayGameOf(game.manifest)) && !window.ARENA_HOSTED_NO_AUTO
+        // AND A MARKET (kanban #5121b, the owner 2026-12-15 17:33 local on Up or Down's "100 sat - Win your opponent's stake": "Das muss raus ... jeder
+        // eine Order macht"): straight into the current window's market, the order's amount set there
+        const quietDay = (!!(ARENACLIENT.dayGameOf && game.manifest && ARENACLIENT.dayGameOf(game.manifest)) || !!(game.manifest && Number(game.manifest.resultType) === 2)) && !window.ARENA_HOSTED_NO_AUTO
           && !(ARENACLIENT.handoffReturned && ARENACLIENT.handoffReturned(location.search)) && !(window.ARENA_FRAME && (window.ARENA_FRAME.returned || window.ARENA_FRAME.confirm));
         if (quietDay) {
           window.ARENA_HOSTED_QUIET = String(game.id).toLowerCase();
@@ -9808,6 +9810,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // NO FREE ROUNDS (kanban #5121b, the owner 2026-12-15: "Tu alle free rounds raus"): RPS, Next Block and Up or Down offer their paid rounds only;
       // a day game (Orange Pill Run) is free by its rule - a day round stakes nothing - and keeps it
       const freeOffered = !!(ARENACLIENT.dayGameOf && game.manifest && ARENACLIENT.dayGameOf(game.manifest));
+      const market = !!(game.manifest && Number(game.manifest.resultType) === 2);   // kanban #5121b: an order market - no fixed stake to show
       const openRows = () => (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000
         && (freeOffered || !r.free));
       const join = (stakeSats) => {
@@ -9828,7 +9831,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const key = kinds.map((k) => k.stakeSats).join(',');
         if (quiet) {
           const jq = window.ARENA_JOIN;
-          if (!autoDone && kinds.length) { autoDone = true; if (ARENACLIENT.hostedAutoJoin(kinds, { fresh: true })) { console.log('[arena] #5121b ' + (game.name || id.slice(0, 8)) + ': joined from its tile, no page'); join(kinds[0].stakeSats); } else drawPage(); }
+          if (!autoDone && kinds.length) { autoDone = true; if (market || ARENACLIENT.hostedAutoJoin(kinds, { fresh: true })) { console.log('[arena] #5121b ' + (game.name || id.slice(0, 8)) + ': joined from its tile, no page'); join(kinds[0].stakeSats); } else drawPage(); }
           if (quiet && ((jq && tapped && jq.round === tapped && jq.state === 'refused') || (!autoDone && Date.now() - quietSince > 20000) || (autoDone && !tapped))) drawPage();
           if (quiet) return;
         }
@@ -9838,8 +9841,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // ONE CARD PER KIND (kanban #5122): free or its stake and a Play button; the card and its Play both join; the join's words go under it
           for (const k of kinds) {
             const card = document.createElement('div'); card.className = 'arena-hosted-card'; card.dataset.stake = String(k.stakeSats); card.setAttribute('role', 'button'); card.tabIndex = 0;
-            const name = document.createElement('div'); name.className = 'arena-hosted-name'; name.textContent = k.stakeSats > 0 ? k.stakeSats.toLocaleString('en-US') + ' sat' : 'Free';
-            const meta = document.createElement('div'); meta.className = 'arena-hosted-meta'; meta.textContent = k.stakeSats > 0 ? 'Win your opponent’s stake' : 'No stake';
+            const name = document.createElement('div'); name.className = 'arena-hosted-name'; name.textContent = market ? 'This window\u2019s market' : k.stakeSats > 0 ? k.stakeSats.toLocaleString('en-US') + ' sat' : 'Free';
+            const meta = document.createElement('div'); meta.className = 'arena-hosted-meta'; meta.textContent = market ? 'You set your order in the game' : k.stakeSats > 0 ? 'Win your opponent’s stake' : 'No stake';
             const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'arena-hosted-join-btn'; btn.textContent = 'Play';
             const said = document.createElement('div'); said.className = 'arena-hosted-said';
             const text = document.createElement('div'); text.className = 'arena-hosted-text'; text.append(name, meta);

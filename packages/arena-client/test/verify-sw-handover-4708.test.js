@@ -53,7 +53,8 @@ test('#4708 the registrar keeps the seed and the nodes only after the guard says
 test('#4708 another guard, or a refused one: nothing is kept, no move to the lobby', async () => {
   for (const says of [() => ({ t: 'arena-sw-ready', files: 52, selfHash: '00'.repeat(32) }), () => ({ t: 'arena-sw-refused', why: 'changed guard refused' })]) {
     const r = registrar({ hash: handover(), guardSays: says });
-    await new Promise((res) => setTimeout(res, 4500));   // kanban #4531: the registrar retries a guard that is not this release's for ~4 s
+    // kanban #4531: the registrar retries a guard that is not this release's for ~4 s; kanban #5121b: then registers the guard afresh and asks ~4 s more
+    await new Promise((res) => setTimeout(res, 9500));
     assert.equal(r.session.size + r.local.size, 0);
     assert.deepEqual(r.replaced, []);
     assert.match(r.el.textContent, /^Stopped/);

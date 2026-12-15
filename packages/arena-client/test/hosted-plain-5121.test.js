@@ -105,7 +105,7 @@ test('#5121b no result card for a day run nor on a later lobby load; a day game 
   const back = TEXT.slice(TEXT.indexOf('      const returned = async (rid) => {'), TEXT.indexOf('      // THE CONFIRMATION PAGE (§25B.4)'));
   assert.match(back, /const firstBack = !!\(rec && !rec\.returned\);/);
   assert.ok(back.indexOf('if (day || !firstBack) { unname();') > 0 && back.indexOf('if (day || !firstBack) { unname();') < back.indexOf('show({ title:'), 'returns before any card');
-  assert.match(TEXT, /const quietDay = !!\(ARENACLIENT\.dayGameOf && game\.manifest && ARENACLIENT\.dayGameOf\(game\.manifest\)\)/);
+  assert.match(TEXT, /const quietDay = \(!!\(ARENACLIENT\.dayGameOf && game\.manifest && ARENACLIENT\.dayGameOf\(game\.manifest\)\)/);
   assert.match(TEXT, /t\.classList\.add\('arena-tile-busy'\)/);
   const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
   assert.match(lobby, /if \(!quiet\) drawPage\(\);/);
@@ -118,4 +118,11 @@ test('#5121b no free rounds offered but a day game\'s', () => {
   const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
   assert.match(lobby, /const freeOffered = !!\(ARENACLIENT\.dayGameOf && game\.manifest && ARENACLIENT\.dayGameOf\(game\.manifest\)\);/);
   assert.match(lobby, /&& \(freeOffered \|\| !r\.free\)\);/);
+});
+
+test('#5121b a market (Up or Down) goes straight into its window from the tile, with no fixed-stake card', () => {
+  assert.match(TEXT, /\|\| !!\(game\.manifest && Number\(game\.manifest\.resultType\) === 2\)\) && !window\.ARENA_HOSTED_NO_AUTO/);
+  const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
+  assert.match(lobby, /if \(market \|\| ARENACLIENT\.hostedAutoJoin\(kinds, \{ fresh: true \}\)\)/);
+  assert.match(lobby, /name\.textContent = market \? 'This window\\u2019s market'/);
 });
