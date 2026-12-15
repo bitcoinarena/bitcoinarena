@@ -113,3 +113,9 @@ test('#5121b no result card for a day run nor on a later lobby load; a day game 
   assert.match(handoff, /const quiet = !o\.moved;/);
   assert.match(handoff, /if \(quiet\) \{ C\.handoffPendingKeep\(tab\(\), h, \{ clients, threshold: o\.threshold \}\); [^\n]*goHosted\(url, pick\.hoster\.origin, h\);/);
 });
+
+test('#5121b no free rounds offered but a day game\'s', () => {
+  const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
+  assert.match(lobby, /const freeOffered = !!\(ARENACLIENT\.dayGameOf && game\.manifest && ARENACLIENT\.dayGameOf\(game\.manifest\)\);/);
+  assert.match(lobby, /&& \(freeOffered \|\| !r\.free\)\);/);
+});

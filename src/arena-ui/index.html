@@ -9780,7 +9780,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const fresh = !(ARENACLIENT.handoffReturned && ARENACLIENT.handoffReturned(location.search)) && !(ARENACLIENT.confirmRoundOf && ARENACLIENT.confirmRoundOf(location.search))
         && !(window.ARENA_FRAME && (window.ARENA_FRAME.returned || window.ARENA_FRAME.confirm)) && !window.ARENA_HOSTED_NO_AUTO;
       const notes = new Map();
-      const openRows = () => (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000);
+      // NO FREE ROUNDS (kanban #5121b, the owner 2026-12-15: "Tu alle free rounds raus"): RPS, Next Block and Up or Down offer their paid rounds only;
+      // a day game (Orange Pill Run) is free by its rule - a day round stakes nothing - and keeps it
+      const freeOffered = !!(ARENACLIENT.dayGameOf && game.manifest && ARENACLIENT.dayGameOf(game.manifest));
+      const openRows = () => (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000
+        && (freeOffered || !r.free));
       const join = (stakeSats) => {
         const r = ARENACLIENT.hostedPick(openRows(), { stakeSats, minLeftMs });
         if (!r) { notes.set(stakeSats, 'No round of this kind is open right now - try again in a moment.'); return; }
