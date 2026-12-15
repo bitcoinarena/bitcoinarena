@@ -44,6 +44,15 @@ export const LIBS = Object.freeze([
 export const LIBS_BOOK = Object.freeze(LIBS.map((l) => (l[0] === 'client'
   ? ['client', 'tools/hosted-games/lib/arena-client-182b1d4e.js', '182b1d4e4787263eb1b42bc86f8852ed85aec534ef9ff18a2b769ca1ef1e168d'] : l)));
 
+/**
+ * ROCK PAPER SCISSORS' 3D TABLE (kanban #5122, owner playtest 2026-12-15: "no 3D hands any more"): its client loads, after the frozen libraries,
+ * three.js r160 as its own pinned asset (lib/three-0.160.0.js, made by three-classic.mjs from the build the in-page client v14 pinned) and
+ * the stage of v14 (rps-stage.js), then its game script. A new client, so a new game version (v18); the libraries above stay frozen.
+ */
+export const LIBS_RPS = Object.freeze([...LIBS,
+  ['three', 'tools/hosted-games/lib/three-0.160.0.js', 'a1d40c0e797f879de6b030b8b3146799399dd25bc1f48f598291538796a513f1'],
+  ['stage', 'tools/hosted-games/rps-stage.js', null]]);
+
 const STYLE = `:root{color-scheme:dark;--bg:#0b0e13;--panel:#141922;--line:#2a3242;--dim:#8b95a5;--btc:#f7931a;--win:#2fd38a;--loss:#ff5d5d;--draw:#9aa7ff}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:#e6edf3;font:15px/1.45 system-ui,-apple-system,sans-serif}
 main{max-width:560px;margin:0 auto;padding:16px}
@@ -63,13 +72,35 @@ button:disabled{opacity:.45;cursor:default}
 #price{font-size:28px;font-weight:700}#strike{color:var(--dim)}
 #say{color:var(--dim);margin:10px 0 0;white-space:pre-line}#say.bad{color:#ff8a80}`;
 
+/** ROCK PAPER SCISSORS' LOOK (kanban #5122): the shared look and v14's stage - the 3D table, the hands on the move buttons, the big verdict. */
+const RPS_STYLE = () => `${STYLE}
+main{display:flex;flex-direction:column;min-height:100dvh;padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
+#arena{padding:8px}#arena .stagehost{display:none}
+body.stage-on #arena .stagehost{display:block}
+.stage{position:relative;height:min(46vh,420px);min-height:220px;margin:0 0 8px;border-radius:12px;overflow:hidden;background:radial-gradient(90% 70% at 50% 35%,#1d2a44 0%,#0f1524 55%,#090c14 100%)}
+.stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.stage .ov{position:absolute;inset:0;pointer-events:none}
+.moves{position:relative}.moves button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.moves button span.ic{display:none}.moves button span.gl{display:block;font-size:34px;margin-bottom:4px}
+body.stage-on .moves button span.ic{display:block;width:72px;height:72px;margin:-6px auto 0;font-size:0}
+body.stage-on .moves button span.gl{display:none}
+body.stage-on .moves button{padding:4px 4px 10px}
+.moves canvas.hand-icons{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}
+.moves button.chosen,.moves button.chosen:disabled{opacity:1;border-color:var(--btc);box-shadow:0 0 0 3px rgba(247,147,26,.25)}
+.verdict-big{position:fixed;inset:0;z-index:50;display:grid;place-items:center;pointer-events:none;background:radial-gradient(60% 40% at 50% 50%,rgba(0,0,0,.55),rgba(0,0,0,0) 70%);animation:vb 2.7s ease-out forwards}
+.verdict-big b{font:900 clamp(56px,20vw,180px)/1 system-ui,-apple-system,sans-serif;letter-spacing:.06em;animation:vbIn .35s cubic-bezier(.2,1.6,.4,1) both}
+.verdict-big.win b{color:#2fd38a;text-shadow:0 0 28px rgba(47,211,138,.85),0 6px 0 #0b5a3a}.verdict-big.loss b{color:#ff4d4d;text-shadow:0 0 28px rgba(255,77,77,.8),0 6px 0 #6a1010}
+.verdict-big.draw b{color:#9aa7ff;text-shadow:0 0 24px rgba(154,167,255,.75),0 6px 0 #2b3170}
+@keyframes vb{0%{opacity:0}8%{opacity:1}78%{opacity:1}100%{opacity:0}}@keyframes vbIn{from{transform:scale(1.8);opacity:0}to{transform:scale(1);opacity:1}}`;
+
 /** Each game's hosted client: its title, the body it shows, its own script. */
 export const GAMES = Object.freeze({
-  'rock-paper-scissors': { title: 'Rock Paper Scissors', script: 'tools/hosted-games/rps.js', body: `<main>
+  'rock-paper-scissors': { title: 'Rock Paper Scissors', script: 'tools/hosted-games/rps.js', libs: LIBS_RPS, style: RPS_STYLE, card: 5122, body: `<main>
 <header><h1>Rock Paper Scissors</h1><span id="stake" class="chip">…</span></header>
 <button id="back" type="button">Back to the lobby</button>
 <p id="who">Reading the round from its nodes …</p>
-<section class="card"><div class="moves"><button id="move-0" type="button">✊ Rock</button><button id="move-1" type="button">✋ Paper</button><button id="move-2" type="button">✌️ Scissors</button></div>
+<section class="card" id="arena"><div class="stagehost" id="stagehost"></div>
+<div class="moves" id="moves"><button id="move-0" type="button"><span class="ic"></span><span class="gl">✊</span>Rock</button><button id="move-1" type="button"><span class="ic"></span><span class="gl">✋</span>Paper</button><button id="move-2" type="button"><span class="ic"></span><span class="gl">✌️</span>Scissors</button></div>
 <p id="clock"></p></section>
 <section class="card"><div class="table"><div>You<b id="mine">?</b></div><div>Opponent<b id="theirs">?</b></div></div><p id="verdict" class="verdict"></p></section>
 <p id="say">Loading …</p>

@@ -43,14 +43,15 @@ for (const game of Object.keys(GAMES)) {
     assert.deepEqual(html, again, 'the same tree gives the same bytes');
     assert.equal(clientHash(game), sha(html));
     const s = scriptsOf(game);
-    assert.deepEqual(s.map((x) => x.key), ['curve', 'client', 'hosted', 'game']);
+    // kanban #5122: Rock Paper Scissors loads three.js and its 3D table (v14's stage) between the hosted part and its game script
+    assert.deepEqual(s.map((x) => x.key), game === 'rock-paper-scissors' ? ['curve', 'client', 'hosted', 'three', 'stage', 'game'] : ['curve', 'client', 'hosted', 'game']);
     // FROZEN (ruling 12099 (4)): the client library and the curve are the game's own copies, held to their pinned hashes - not the page's bundle
     // each game's own frozen libraries (GAMES[game].libs): Up or Down's newer one since #4414 (812f62f50, ruling 12921 point 3), LIBS for the others
     for (const [key, path, pinned] of (GAMES[game].libs || LIBS).filter((l) => l[2])) {
       assert.match(path, /^tools\/hosted-games\/lib\//, `${key} is a copy of the game's own`);
       assert.equal(s.find((x) => x.key === key).hash, pinned);
     }
-    assert.deepEqual(assetRefsOf(html), new Set(s.map((x) => x.hash)), 'it references exactly its four scripts');
+    assert.deepEqual(assetRefsOf(html), new Set(s.map((x) => x.hash)), 'it references exactly its scripts');
     const t = html.toString('utf8');
     const tags = [...t.matchAll(/<script src="\/asset\/([0-9a-f]{64})" integrity="sha256-([A-Za-z0-9+/=]+)"><\/script>/g)];
     assert.deepEqual(tags.map((x) => x[1]), s.map((x) => x.hash), 'curve, library, the hosted part, then the game');
@@ -90,7 +91,7 @@ test('#3981 a seat hosts Rock Paper Scissors\' hosted client with its scripts an
   const body = { ...(await bodyOf('rock-paper-scissors', undefined, PUB)), version: 1, parentManifestId: NO_PARENT };
   const m = decodeManifest(encodeManifest({ ...body, signature: new Uint8Array(edSign(null, Buffer.from(manifestBodyId(body)), KEY)) }));
   const reg = { ...RPS_V14, manifest: m, gameId: gameIdOf(m), ...registrationOf(out) };
-  assert.equal(hostedPlugins([...HOSTED, reg]).get(toHex(reg.gameId)).assets.size, 4, 'its four scripts read and hashed at the start');
+  assert.equal(hostedPlugins([...HOSTED, reg]).get(toHex(reg.gameId)).assets.size, 6, 'its six scripts (kanban #5122: three.js and the 3D table) read and hashed at the start');
   const slot = bondedChainSlot();
   const d = await serve(openStore(':memory:'), { plugins: [...HOSTED, reg], port: 0, ...opts, stakeLocks: slot.port, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor });
   try {
