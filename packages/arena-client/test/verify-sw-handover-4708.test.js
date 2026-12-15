@@ -88,7 +88,8 @@ test('#4708 the app runs as a tab on a node\'s /site/ under the guard, and only 
 
 test('#4708 the app on /site/ takes the routes the login page handed over', () => {
   const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  assert.match(INDEX, /JSON\.parse\(window\.localStorage\.getItem\('arena\.routes\.alt'\) \|\| 'null'\)/);
+  // kanban #5121: through the page's one store door (join.test.js)
+  assert.match(INDEX, /JSON\.parse\(window\.ARENA_BROWSER_STORE\(\)\.getItem\('arena\.routes\.alt'\) \|\| 'null'\)/);
   assert.match(VP, /const handover = \{ alt, \.\.\.\(federation \? \{ federation \} : \{\}\),[^}]*\}[^]*?list: c\.listText/);
 });
 

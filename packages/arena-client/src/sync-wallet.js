@@ -174,6 +174,13 @@ function below(n, random) {
 const operatorOfServer = (s) => s.operatorId || `node:${s.node}`;
 
 /**
+ * THE DRAW THAT REPLACES A SERVER WHICH REFUSED ITS SHARE (kanban #5121): one server of `free` by the rule the set was drawn with - `sameOperator`
+ * (testnet, #4532: any operator, distinct hosts) or the operator rule. Read when called, so a set whose rule was settled after this was made
+ * is replaced by that rule. -> ({ keep, avoid }) => [server].
+ */
+export const replacementDraw = (free, o = {}) => ({ keep = [], avoid = [] } = {}) => drawSyncServers(free, { count: 1, keep, avoid, ...(o.random ? { random: o.random } : {}), ...(o.sameOperator ? { anyOperator: true } : {}) });
+
+/**
  * `count` servers of `servers`, at random weighted by bond, no two of one operator_id and no two on one host (§24C.1 C5 - never derived
  * from the name). `keep`: servers already in the set (their operators and hosts are taken); `avoid`: node hexes not to draw.
  * -> the drawn servers (keep not included). Throws when the census has too few distinct operators.
@@ -349,7 +356,10 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
   // two holders) - one server's word alone does not make every fresh name taken; that server is only left out of the draw (not 'free')
   if (probes.filter((p) => p.exists && p.rev >= 2n).length >= HOLDERS_TAKEN_LEAST) throw new Error('this sign-in name is taken - choose another (it is private: never your display name)');
   const free = probes.filter((p) => p.exists === false).map((p) => p.server);
-  const draw = (o) => drawSyncServers(free, { count: 1, random, ...o });
+  // kanban #5121: a refused share's replacement is drawn by the set's own rule (any operator on testnet) - with the operator rule it threw
+  // "the census has 2 sync servers of different operators and hosts ..., 3 are needed" whenever one testnet seat refused (live 2026-12-15)
+  let sameOperator = false;
+  const draw = replacementDraw(free, { random, get sameOperator() { return sameOperator; } });
   // TESTNET ONLY (kanban #4532, owner 2026-12-10 "3 fuer testnet erstmal ignorieren"; 12-11 "Das muss auch auf testnet gehen"): `fewOk`, which only
   // the login page on a checked testnet4 census sets, takes the smallest set the record format allows (2 of 2, sync-crypto: threshold >= 2)
   // when the census has too few distinct operators and hosts for the default; a census that has them still gets the default
@@ -357,7 +367,7 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
   // operator - "3 fuer testnet erstmal ignorieren" (owner 2026-12-10)
   // kanban #4531 (playtest 2026-12-12 07:56 local: an account made 2 of 2 could not be opened while one of its two seats restarted): on testnet,
   // with too few operators, 2 of 3 over three hosts first - one seat may be down at sign-in - and 2 of 2 only when three are not there
-  let drawn, sameOperator = false;
+  let drawn;
   const tries = [{ count, threshold }, { count: 3, threshold: 2, anyOperator: true }, { count: 2, threshold: 2 }, { count: 2, threshold: 2, anyOperator: true }];
   let last = null;
   for (const [k, t] of tries.entries()) {
