@@ -4,7 +4,7 @@
 // tools/release/latest.mjs and signed with the release key), read when the owner page asks (/owner/version) and kept for six hours.
 // Offered only when the signature verifies with the release key and its version is newer than this node's; anything else says why.
 import { createHash } from 'node:crypto';
-import { parseSums } from '../../arena-installer/src/release-verify.js';
+import { parseSums } from '../../arena-protocol/src/release-sums.js';
 const LATEST_URL = 'https://testnet.bitcoinarena.io/release/latest.json';
 const TTL_MS = 6 * 3600_000;
 // THE UPDATER SERVICE KEEPS A READ ONE MINUTE (kanban #765, measured 2026-10-29: 2026.1.9.12 live on the channel from ~12:14Z, and the

@@ -17,6 +17,9 @@
 import { createPublicKey, verify, createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { basename, join } from 'node:path';
+// The one outer SHA256SUMS reader lives in arena-protocol (kanban #5041), so the node loads it without the installer.
+import { parseSums, sumsHashOf } from '../../arena-protocol/src/release-sums.js';
+export { parseSums, sumsHashOf };
 
 /** Key 1: the one key a node from before #3920 trusts (deploy/release/arena-release-key.pub.pem, https://testnet.bitcoinarena.io/release-key.txt). */
 export const RELEASE_KEY_HEX = 'ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892';
@@ -132,38 +135,6 @@ export function keepKeyset(home, set) {
   if (!home || !s || (had && had.seq >= s.seq) || s.seq <= PINNED_KEYSET.seq) return false;
   const f = join(home, 'release-keyset.json');
   try { writeFileSync(`${f}.tmp`, JSON.stringify(s, null, 2) + '\n', { mode: 0o644 }); renameSync(`${f}.tmp`, f); return true; } catch { return false; }
-}
-
-const SUMS_LINE = /^([0-9a-f]{64}) [ *]([^\s/\\\x00-\x1f\x7f]+)$/;
-
-/**
- * Parse an outer SHA256SUMS file (`<64 lowercase hex>  <name>` or `<64 lowercase hex> *<name>`) into Map<name, hash>.
- * Returns null if any line is malformed, contains whitespace or path separators in the name, uses "."/"..", or repeats
- * a file name (kanban #5041). Accepts string, Buffer, or Uint8Array.
- */
-export function parseSums(sums) {
-  if (sums == null) return null;
-  const text = typeof sums === 'string' ? sums
-    : Buffer.isBuffer(sums) ? sums.toString('utf8')
-      : ArrayBuffer.isView(sums) ? Buffer.from(sums.buffer, sums.byteOffset, sums.byteLength).toString('utf8')
-        : null;
-  if (text === null) return null;
-  const m = new Map();
-  const lines = text.split('\n');
-  if (lines.length && lines[lines.length - 1] === '') lines.pop();
-  for (const raw of lines) {
-    const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    const x = SUMS_LINE.exec(l);
-    if (!x || x[2] === '.' || x[2] === '..' || m.has(x[2])) return null;
-    m.set(x[2], x[1]);
-  }
-  return m;
-}
-
-/** The SHA-256 a valid outer SHA256SUMS names for `name`, or null when missing, malformed, or repeated. */
-export function sumsHashOf(sums, name) {
-  const m = parseSums(sums);
-  return m && typeof name === 'string' ? (m.get(name) ?? null) : null;
 }
 
 /**

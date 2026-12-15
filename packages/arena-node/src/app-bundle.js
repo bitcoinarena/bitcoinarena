@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync, createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import { isCompressedPoint } from '../../arena-protocol/src/point.js';
-import { sumsHashOf } from '../../arena-installer/src/release-verify.js';
+import { sumsHashOf } from '../../arena-protocol/src/release-sums.js';
 
 export const PAGE_HASHES_FILE = 'PAGE-SHA256SUMS';
 export const PAGE_HASHES_HEAD = 'arena-page-hashes/1';
