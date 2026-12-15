@@ -855,23 +855,31 @@ export function hostedResult({ day = false, run = null, attempt = 0, got = null,
 }
 
 // THE GAME IN THE LOBBY'S TAB (kanban #5121, owner ruling #5128 2026-12-15: "Spiel wird in die Lobby eingebettet"; "Keine neuen Tabs fuer
-// Einsaetze"): the lobby opens the hoster's /play/<round> in a full-size frame of its own tab. The framed client (hosted.js, framed when its
-// window has a parent) says FRAME_HELLO { type, v: 1, round } to its parent at once; asks a stake or an order from the parent with the
-// confirmation request of §25B.4 as before (CONFIRM_READY / CONFIRM_ANSWER, the parent being the window that answers); and goes back with
-// FRAME_BACK { type, v: 1, round, via: [node keys] } instead of navigating. No hello within FRAME_HELLO_MS (an old client, or a hoster
-// whose /play refuses to be framed): the lobby sends the tab to the play page as before.
-export const FRAME_HELLO = 'arena-hosted-hello';
+// Einsaetze"; the client side kanban #5126, PR #285): the lobby opens the hoster's /play/<round> in a full-size frame of its own tab - only for
+// a client that asks its parent (FRAME_FROM: Rock Paper Scissors from v18, Up or Down from v30); an older one keeps the navigation. The framed
+// client sends its stake or order request (§25B.4, the confirmation window's messages, unchanged) to window.parent at once on the tap - the lobby
+// listens before it frames - and takes the answer only from its parent; it goes back with FRAME_BACK { type, v: 1, round, url }, the url the
+// lobby's own ?returned= address.
 export const FRAME_BACK = 'arena-hosted-back';
-export const FRAME_HELLO_MS = 10000;
-/** Whether this page opens a round in its own frame: the default; not when switched off, nor inside the login page's frame (it opens the round). */
-export function frameSpeaks({ off = false, loginFrame = false } = {}) { return !off && !loginFrame; }
+export const FRAME_FROM = Object.freeze({ 'rock-paper-scissors': 18, 'btc-updown-15m': 30 });
 /**
- * A message from the play frame: only from `win` (the frame's window), from `origin` (its hoster), for `round`, of a known type.
- * -> { type, via } | null; `via` the node keys (64 hex) the game says it used, the rest left out.
+ * Whether this page opens a round of `game` ({ name, version }: the signed manifest's) in its own frame: a client from FRAME_FROM's version on;
+ * not when switched off, nor inside the login page's frame (the login page opens the round).
  */
-export function frameMessageOf(event, { win, origin, round }) {
+export function frameSpeaks({ off = false, loginFrame = false, game = null } = {}) {
+  if (off || loginFrame || !game) return false;
+  const from = Object.prototype.hasOwnProperty.call(FRAME_FROM, game.name) ? FRAME_FROM[game.name] : null;
+  return from !== null && Number(game.version) >= from;
+}
+/**
+ * The way back from the play frame: only from `win` (the frame's window), from `origin` (its hoster), for `round`, its url this page's own
+ * (`here`: { origin, pathname }) naming ?returned=<round>. -> { search } (the url's query, for this page's address) | null
+ */
+export function frameBackOf(event, { win, origin, round, here }) {
   if (!event || event.source !== win || event.origin !== origin) return null;
   const d = event.data;
-  if (!d || typeof d !== 'object' || d.v !== 1 || d.round !== round || (d.type !== FRAME_HELLO && d.type !== FRAME_BACK)) return null;
-  return { type: d.type, via: Array.isArray(d.via) ? d.via.filter((k) => /^[0-9a-f]{64}$/.test(String(k))).slice(0, 16) : [] };
+  if (!d || typeof d !== 'object' || d.type !== FRAME_BACK || d.v !== 1 || d.round !== round || typeof d.url !== 'string') return null;
+  let u; try { u = new URL(d.url); } catch { return null; }
+  if (!here || u.origin !== here.origin || u.pathname !== here.pathname || u.searchParams.get('returned') !== round) return null;
+  return { search: u.search };
 }

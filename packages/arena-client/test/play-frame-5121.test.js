@@ -7,42 +7,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { FRAME_HELLO, FRAME_BACK, FRAME_HELLO_MS, frameSpeaks, frameMessageOf } from '../src/handoff.js';
+import { FRAME_BACK, FRAME_FROM, frameSpeaks, frameBackOf } from '../src/handoff.js';
 
 const TEXT = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const BUNDLE = readFileSync(new URL('../tools/bundle.js', import.meta.url), 'utf8');
 const ROUND = 'ab'.repeat(32), HOSTER = 'https://seat3.testnet.bitcoinarena.io';
+const HERE = { origin: 'https://seat2.testnet.bitcoinarena.io', pathname: '/site/' };
 
-test('#5121 the message names and the wait for a hello', () => {
-  assert.equal(FRAME_HELLO, 'arena-hosted-hello');
+test('#5121 the message of the way back (kanban #5126 PR #285) and the clients framed', () => {
   assert.equal(FRAME_BACK, 'arena-hosted-back');
-  assert.ok(FRAME_HELLO_MS >= 5000 && FRAME_HELLO_MS <= 15000);
+  assert.deepEqual({ ...FRAME_FROM }, { 'rock-paper-scissors': 18, 'btc-updown-15m': 30 });
 });
 
-test('#5121 a frame message is taken only from the frame, from the hoster\'s origin, for its round, of a known type', () => {
+test('#5121 only a client that asks its parent is framed: RPS from v18, Up or Down from v30; switched off or in the login page\'s frame never', () => {
+  assert.equal(frameSpeaks({ game: { name: 'rock-paper-scissors', version: 18 } }), true);
+  assert.equal(frameSpeaks({ game: { name: 'rock-paper-scissors', version: 17 } }), false, 'v17 opens a window: the navigation as before');
+  assert.equal(frameSpeaks({ game: { name: 'btc-updown-15m', version: 30 } }), true);
+  assert.equal(frameSpeaks({ game: { name: 'btc-updown-15m', version: 29 } }), false);
+  assert.equal(frameSpeaks({ game: { name: 'orange-pill-run', version: 99 } }), false);
+  assert.equal(frameSpeaks({ game: null }), false, 'a game the page does not hold');
+  assert.equal(frameSpeaks({ off: true, game: { name: 'rock-paper-scissors', version: 18 } }), false);
+  assert.equal(frameSpeaks({ loginFrame: true, game: { name: 'rock-paper-scissors', version: 18 } }), false);
+});
+
+test('#5121 the way back is taken only from the frame, from its hoster, for its round, to this page\'s own ?returned=', () => {
   const win = {};
+  const url = HERE.origin + HERE.pathname + '?returned=' + ROUND + '&via=' + 'cd'.repeat(32);
   const ev = (data, o = {}) => ({ source: win, origin: HOSTER, data, ...o });
-  assert.deepEqual(frameMessageOf(ev({ type: FRAME_HELLO, v: 1, round: ROUND }), { win, origin: HOSTER, round: ROUND }), { type: FRAME_HELLO, via: [] });
-  assert.deepEqual(frameMessageOf(ev({ type: FRAME_BACK, v: 1, round: ROUND, via: ['cd'.repeat(32), 'x'] }), { win, origin: HOSTER, round: ROUND }), { type: FRAME_BACK, via: ['cd'.repeat(32)] });
-  assert.equal(frameMessageOf(ev({ type: FRAME_HELLO, v: 1, round: ROUND }, { source: {} }), { win, origin: HOSTER, round: ROUND }), null, 'another window');
-  assert.equal(frameMessageOf(ev({ type: FRAME_HELLO, v: 1, round: ROUND }, { origin: 'https://evil.example' }), { win, origin: HOSTER, round: ROUND }), null, 'another origin');
-  assert.equal(frameMessageOf(ev({ type: FRAME_HELLO, v: 1, round: 'cd'.repeat(32) }), { win, origin: HOSTER, round: ROUND }), null, 'another round');
-  assert.equal(frameMessageOf(ev({ type: 'arena-other', v: 1, round: ROUND }), { win, origin: HOSTER, round: ROUND }), null);
-  assert.equal(frameMessageOf(ev('hello'), { win, origin: HOSTER, round: ROUND }), null);
-});
-
-test('#5121 the frame is the default: only a page switched off sends to the play page in the tab', () => {
-  assert.equal(frameSpeaks({}), true);
-  assert.equal(frameSpeaks({ off: true }), false);
-  assert.equal(frameSpeaks({ loginFrame: true }), false, 'in the login page\'s own frame the login page opens the round, as before');
+  const ok = { win, origin: HOSTER, round: ROUND, here: HERE };
+  assert.deepEqual(frameBackOf(ev({ type: FRAME_BACK, v: 1, round: ROUND, url }), ok), { search: '?returned=' + ROUND + '&via=' + 'cd'.repeat(32) });
+  assert.equal(frameBackOf(ev({ type: FRAME_BACK, v: 1, round: ROUND, url }, { source: {} }), ok), null, 'another window');
+  assert.equal(frameBackOf(ev({ type: FRAME_BACK, v: 1, round: ROUND, url }, { origin: 'https://evil.example' }), ok), null, 'another origin');
+  assert.equal(frameBackOf(ev({ type: FRAME_BACK, v: 1, round: 'cd'.repeat(32), url }), ok), null, 'another round');
+  assert.equal(frameBackOf(ev({ type: FRAME_BACK, v: 1, round: ROUND, url: 'https://evil.example/site/?returned=' + ROUND }), ok), null, 'another page');
+  assert.equal(frameBackOf(ev({ type: FRAME_BACK, v: 1, round: ROUND, url: HERE.origin + '/site/?returned=' + 'ef'.repeat(32) }), ok), null, 'another round in the url');
+  assert.equal(frameBackOf(ev({ type: 'arena-other', v: 1, round: ROUND, url }), ok), null);
+  assert.equal(frameBackOf(ev('back'), ok), null);
 });
 
 test('#5121 the lobby frames the play page, answers its requests in the tab and takes its way back as a message', () => {
   assert.match(TEXT, /id = 'arena-play-frame'/);
   assert.match(TEXT, /confirmPage\(h\.round, \{ opener: f\.contentWindow, embedded: true \}\)/);
-  assert.match(TEXT, /C\.FRAME_BACK/);
-  assert.match(TEXT, /C\.FRAME_HELLO_MS/);
-  // an old client sends the frame back to the lobby with ?returned=: the lobby in the frame hands the address to its own top
-  assert.match(TEXT, /window\.top !== window/);
-  assert.match(BUNDLE, /FRAME_HELLO: FRAME_HELLO, FRAME_BACK: FRAME_BACK, FRAME_HELLO_MS: FRAME_HELLO_MS, frameSpeaks: frameSpeaks, frameMessageOf: frameMessageOf/);
+  // listening before the frame loads: the request comes on the tap, no ready is waited for
+  const pf = TEXT.slice(TEXT.indexOf('const playFrame = '), TEXT.indexOf('const gameOfHandoff = '));
+  assert.ok(pf.indexOf('confirmPage(h.round') < pf.indexOf('f.src = url'));
+  assert.match(pf, /C\.frameBackOf/);
+  assert.match(TEXT, /window\.top\.location\.replace\(location\.href\)/, 'an old client navigating the frame back hands the address to the top');
+  assert.match(BUNDLE, /FRAME_BACK: FRAME_BACK, FRAME_FROM: FRAME_FROM, frameSpeaks: frameSpeaks, frameBackOf: frameBackOf/);
 });
