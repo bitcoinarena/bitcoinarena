@@ -91,6 +91,17 @@ export const TABLE_CHECK_IN_MS = 900000n;
 export const REATTEMPT_MS = 900000n;
 /** A round started this long ago is LONG STARTED: nothing is left to seat in it, it is only read for a certificate it lacks (a table's first round aside). */
 export const LONG_STARTED_MS = 600000n;
+/**
+ * WHERE A SEATING WORK ITEM IS (kanban #4966): one phase, computed once when the tick lists it, where four booleans (closed, late, joins, confirm) were
+ * combined at every guard - five of their sixteen combinations reachable. OPEN: PRESENTs are exchanged, before the close. CLOSED: after the close and
+ * before the start (or inside an attempt, #4900): signatures, certificates, #738's moves. STARTED: a round already started, read for the certificate
+ * this node lacks only (kanban #576). JOINING: a table's first round started without its certificate, joined late (kanban #803). CONFIRMING: a held
+ * certificate read against the drawn seats (kanban #2245, #2360).
+ */
+export const PHASE = Object.freeze({ OPEN: 'open', CLOSED: 'closed', STARTED: 'started', JOINING: 'joining-late', CONFIRMING: 'confirming' });
+const phaseOf = ({ closed, late, joins }) => (joins ? PHASE.JOINING : late ? PHASE.STARTED : closed ? PHASE.CLOSED : PHASE.OPEN);
+/** Past the PRESENT exchange: every phase but OPEN. */
+const pastClose = (w) => w.phase !== PHASE.OPEN;
 /** What a seat holds of one seating of a round and role (kanban #4900, #5099): set aside together when an attempt begins. A new per-seating table goes here. */
 export const PER_SEATING_TABLES = Object.freeze(['seat_presents', 'seat_signed', 'seat_sigs', 'seat_seatings', 'seat_seen', 'seat_signed_at', 'seat_switched', 'seat_moved',
   'seat_withheld', 'seat_lower_stands']);
@@ -1129,14 +1140,14 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
             confirmAsked.set(key, nowMs());
             if (confirmAsked.size > 20000) confirmAsked.delete(confirmAsked.keys().next().value);
             work.push({ t, ridHex, role, c, drawnKeys: c.drawn.map((e) => e.pubkey), amDrawn: c.drawn.some((e) => toHex(e.pubkey) === me),
-              others: endpointsOf(c.drawn, round.pubkey, endpointOf), slots: slotsForRole(t.contract, role), closed: true, late: false, joins: false, confirm: true });
+              others: endpointsOf(c.drawn, round.pubkey, endpointOf), slots: slotsForRole(t.contract, role), phase: PHASE.CONFIRMING });
             continue;
           }
           const drawnKeys = c.drawn.map((e) => e.pubkey);
           const w = { t, ridHex, role, c, drawnKeys, amDrawn: drawnKeys.some((k) => toHex(k) === me), others: endpointsOf(c.drawn, round.pubkey, endpointOf),
-            slots: slotsForRole(t.contract, role), closed: now >= t.close, late, joins };
+            slots: slotsForRole(t.contract, role), phase: phaseOf({ closed: now >= t.close, late, joins }) };
           // A CHECK-IN NOBODY MISSED ends at its close: no seating is signed, so none is waited for (kanban #1020)
-          if (t.checkIn && (late || (w.closed && !mySignature(t.rid, role) && !reseatingOf(w)))) continue;
+          if (t.checkIn && (late || (pastClose(w) && !mySignature(t.rid, role) && !reseatingOf(w)))) continue;
           work.push(w);
         }
       }
@@ -1144,7 +1155,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // 1. THIS NODE'S PRESENTs, once each, kept, and handed to every other drawn node: one POST per node
       const outbox = new Map();
       for (const w of work) {
-        if (w.closed || !w.amDrawn || leftNode(me)) continue;
+        if (pastClose(w) || !w.amDrawn || leftNode(me)) continue;
         { let serves = true; try { serves = servesRound(w.t.contract) !== false; } catch { serves = true; } if (!serves) continue; }   // kanban #2780
         if (db.prepare('SELECT 1 FROM seat_presents WHERE round_id = ? AND role = ? AND node = ?').get(w.t.rid, w.role, me)) continue;
         const p = signPresent({ roundId: w.t.rid, role: w.role, nodePubkey: round.pubkey }, sign);
@@ -1163,13 +1174,13 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       }));
       lap('presents');
       // 2. THIS NODE'S SEATING SIGNATURE for each closed round it is seated in, before the reads
-      for (const w of work) if (w.closed && !w.late && !w.confirm) signMine(w);
+      for (const w of work) if (w.phase === PHASE.CLOSED) signMine(w);
       // 3. ONE READ PER NODE, for every round of this tick it is drawn for
       // ONLY WHAT THIS NODE STILL LACKS (measured 2026-10-12 21:3x local on seat 3: GET /seating-batch 88 times in 30 s,
       // 14.3 MB of JSON out - every round of the window asked of every node each tick, its PRESENTs sent back though held - the
       // seat's largest cost with the garbage it made): a round before its close whose PRESENTs from every drawn node are held
       // has nothing more to learn until then; after the close it is asked until its certificate stands (the work above)
-      const holds = (w) => !w.closed && db.prepare('SELECT COUNT(*) AS n FROM seat_presents WHERE round_id = ? AND role = ?').get(w.t.rid, w.role).n >= w.drawnKeys.length;
+      const holds = (w) => w.phase === PHASE.OPEN && db.prepare('SELECT COUNT(*) AS n FROM seat_presents WHERE round_id = ? AND role = ?').get(w.t.rid, w.role).n >= w.drawnKeys.length;
       // BUT A DRAWN NODE WHOSE LAST REQUEST FAILED IS ASKED AGAIN BEFORE THE CLOSE once its rest is over (kanban #1119): a node whose address died this window
       // pushed its PRESENT out, and with every PRESENT held nothing else was asked of it - its one failure, the PRESENT post, is not the two that leave it out
       // of the seating (#979, silentOf). The second try, 30 s later, comes before the close (the window opens 60 s before it): it is left out, the next reserve in
@@ -1190,7 +1201,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // 4. WHAT EACH SAID: their PRESENTs, certificates and seating signatures; then this node's certificate where it can
       // a node that answered no batch is asked the old way - every round of it at once, not one after another
       const single = new Map();
-      await Promise.all(work.flatMap((w) => (holds(w) || w.confirm ? [] : w.others.filter((b) => answers.get(b) === null && !rests(b)))
+      await Promise.all(work.flatMap((w) => (holds(w) || w.phase === PHASE.CONFIRMING ? [] : w.others.filter((b) => answers.get(b) === null && !rests(b)))
         .map(async (b) => { single.set(`${b}|${w.ridHex}|${w.role}`, await askOne(b, w)); })));
       lap('single');
       // A DRAWN SEAT'S ANSWERS STOP BEING READ AFTER BAD_VERIFIES_PER_BATCH PRESENTs THAT DO NOT VERIFY (kanban #4018, the second idea of #3951), as one
@@ -1280,12 +1291,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // a round already started is read for its certificate only: its PRESENTs are not taken (b5e8b412's late read)
       const openEntries = [];
       for (const w of work) {
-        if (w.confirm || w.late) continue;
+        if (w.phase !== PHASE.OPEN && w.phase !== PHASE.CLOSED) continue;
         for (const b of w.others) { const a = answerOf(b, w); if (a && !otherAttempt(w, a)) openEntries.push({ b, a, w }); }
       }
       takePresentsAll(openEntries);
       for (const w of work) {
-        if (w.confirm) { confirmRead(w, answers); continue; }
+        if (w.phase === PHASE.CONFIRMING) { confirmRead(w, answers); continue; }
         const said = []; const sigs = [];
         for (const b of w.others) {
           const a = answerOf(b, w);
@@ -1302,15 +1313,15 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
             if (cert) keepCert(w.t.rid, w.role, cert);
             const sig = a.sig && a.sig[w.role];
             if (sig && typeof sig === 'object') {
-              if (w.closed && !w.late) keepSig(w, sig);
-              if (w.joins || (w.closed && !w.late && !mySignature(w.t.rid, w.role))) sigs.push(sig);
+              if (w.phase === PHASE.CLOSED) keepSig(w, sig);
+              if (w.phase === PHASE.JOINING || (w.phase === PHASE.CLOSED && !mySignature(w.t.rid, w.role))) sigs.push(sig);
             }
           } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: an answer of ${b} refused: ${e.message}`); }
         }
-        if (w.joins && w.closed) { joinLate(w, sigs); for (const s of sigs) keepSig(w, s); await certify(w); }
+        if (w.phase === PHASE.JOINING) { joinLate(w, sigs); for (const s of sigs) keepSig(w, s); await certify(w); }
         // A RESERVE TAKEN IN FOR A WITHHOLDING (OR SILENT) MEMBER (kanban #1509): not seated by its own seating, it signs the one every other member of it signed already
-        if (w.closed && !w.late && !w.joins && !mySignature(w.t.rid, w.role)) { joinLate(w, sigs, { everyOther: true }); for (const s of sigs) keepSig(w, s); }
-        if (w.closed && !w.late) {
+        if (w.phase === PHASE.CLOSED && !mySignature(w.t.rid, w.role)) { joinLate(w, sigs, { everyOther: true }); for (const s of sigs) keepSig(w, s); }
+        if (w.phase === PHASE.CLOSED) {
           // A SEATING THAT CAN NEVER STAND (kanban #738): the PRESENTs the others held at the close are taken late, here only
           // (kanban #3919: asked as #738 asks it, before #2140's PRESENTs-held filter - below 22 that filter needs the very PRESENTs this takes, so a
           // seat that signed the seating of 5 never read the other two and never re-signed; a seating no PRESENT can be read for still moves nothing)
@@ -1470,7 +1481,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
 
   async function askOne(b, w) {
     const rid = w.ridHex;
-    if (!w.closed) { const got = await getJson(b, `/present?round=${rid}`); return got ? { presents: Array.isArray(got.presents) ? got.presents : [] } : null; }   // kanban #2512
+    if (w.phase === PHASE.OPEN) { const got = await getJson(b, `/present?round=${rid}`); return got ? { presents: Array.isArray(got.presents) ? got.presents : [] } : null; }   // kanban #2512
     const c = await getJson(b, `/seating?round=${rid}&role=${w.role}`);
     const s = await getJson(b, `/seating-sig?round=${rid}&role=${w.role}`);
     return { cert: { [w.role]: c && c.cert ? c.cert : null }, sig: { [w.role]: s && s.signature ? s : null } };
