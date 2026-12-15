@@ -32,6 +32,7 @@
 // per membership to 8 others; a seat keeps its memberships' certificates. See §5A.3 for the numbers.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex, fromHex } from './hash.js';
+import { bytesEqual, compareBytes, isBytes32 } from './bytes.js';
 import { TAG, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD, PROTOCOL_VERSION, speaksVersion,
   HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_DRAWN, HEARTBEAT_THRESHOLD, PRESENCE_VERSION, runsTwoZeroRule } from './constants.js';
 import { selectCommittee } from './sortition.js';
@@ -51,9 +52,9 @@ export const heartbeatSlotOf = (role) => {
   return j !== null && j < HEARTBEAT_SLOTS_PER_ROUND ? j : null;
 };
 
-const is32Beat = (b) => b instanceof Uint8Array && b.length === 32;
-const sameBeat = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-const cmpBeat = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+const is32Beat = isBytes32;
+const sameBeat = bytesEqual;
+const cmpBeat = compareBytes;
 const keyBytesBeat = (k) => (typeof k === 'string' ? fromHex(k) : k);
 const hexOfBeat = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
 const sortedKeysBeat = (list) => [...new Map((list || []).map(keyBytesBeat).map((k) => [toHex(k), k])).values()].sort(cmpBeat);

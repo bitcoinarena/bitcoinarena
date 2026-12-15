@@ -9,6 +9,7 @@
 // reusing a neighbour's.
 
 import { taggedHash } from './hash.js';
+import { bytesEqual, isBytes32 } from './bytes.js';
 import { isOldTestnet4Id } from './old-series.js';
 import { utf8Encode } from './utf8.js';
 import {
@@ -1209,10 +1210,9 @@ export function networkAnchor(network) {
  * so beats guessing regtest.
  */
 export function networkOf(networkId) {
-  if (!(networkId instanceof Uint8Array) || networkId.length !== 32) return null;
-  const same = (a) => a.every((b, i) => b === networkId[i]);
-  if (same(NETWORK_ID_REGTEST)) return 'regtest';
-  if (same(NETWORK_ID_TESTNET4)) return 'testnet4';
+  if (!isBytes32(networkId)) return null;
+  if (bytesEqual(NETWORK_ID_REGTEST, networkId)) return 'regtest';
+  if (bytesEqual(NETWORK_ID_TESTNET4, networkId)) return 'testnet4';
   // PICK B (old-series.js): testnet4 under its id before genesis_series_start, for series 3cfbe516 alone
   if (isOldTestnet4Id(networkId)) return 'testnet4';
   return null;

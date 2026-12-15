@@ -25,6 +25,7 @@
 // (ballot.js, 2026-10-13), 77 bytes: the kind byte keeps them apart.
 import { commitmentsOf, parseTransaction, OP_RETURN } from './tx.js';
 import { fromHex } from './hash.js';
+import { bytesEqual } from './bytes.js';
 import { MIN_PUBLICATION_LEAD_MS } from './constants.js';
 
 export const PUBLICATION_MAGIC = Uint8Array.from([0x41, 0x52, 0x4e]);   // "ARN"
@@ -56,8 +57,7 @@ export function publicationOutput(roundIdBytes) {
 /** Does this parsed transaction publish that round? */
 export function publishesRound(tx, roundIdBytes) {
   const want = publicationPayload(roundIdBytes);
-  return commitmentsOf(tx).some((p) => p.length === PUBLICATION_BYTES
-    && p.every((b, i) => b === want[i]));
+  return commitmentsOf(tx).some((p) => bytesEqual(p, want));
 }
 
 /**

@@ -11,17 +11,13 @@
 //   0xfe  ECVRF-SECP256K1-SHA256-TAI  (the same construction on secp256k1, the suite byte other implementations use)
 
 import { sha256bytes } from './sha256.js';
+import { joinBytes } from './bytes.js';
 
 export const SUITE_P256_TAI = 0x01;
 export const SUITE_SECP256K1_TAI = 0xfe;
 const C_LEN = 16, Q_LEN = 32, PT_LEN = 33;
 
-const cat = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
+const cat = joinBytes;
 const toInt = (b) => b.reduce((n, x) => (n << 8n) | BigInt(x), 0n);
 const toBytes = (n, len) => { const out = new Uint8Array(len); for (let i = len - 1; i >= 0; i--) { out[i] = Number(n & 0xffn); n >>= 8n; } return out; };
 
@@ -39,13 +35,13 @@ function nonce6979(x, m, q) {
   let z = bits2int(h1); if (z >= q) z -= q;
   const xb = toBytes(x, Q_LEN), hb = toBytes(z, Q_LEN);
   let V = new Uint8Array(32).fill(1), K = new Uint8Array(32);
-  K = hmac(K, cat(V, [0x00], xb, hb)); V = hmac(K, V);
-  K = hmac(K, cat(V, [0x01], xb, hb)); V = hmac(K, V);
+  K = hmac(K, cat(V, Uint8Array.of(0x00), xb, hb)); V = hmac(K, V);
+  K = hmac(K, cat(V, Uint8Array.of(0x01), xb, hb)); V = hmac(K, V);
   for (;;) {
     V = hmac(K, V);
     const k = bits2int(V);
     if (k >= 1n && k < q) return k;
-    K = hmac(K, cat(V, [0x00])); V = hmac(K, V);
+    K = hmac(K, cat(V, Uint8Array.of(0x00))); V = hmac(K, V);
   }
 }
 
@@ -58,19 +54,19 @@ export function makeVrf({ Point, suite }) {
   const strPt = (b) => { try { const P = Point.fromBytes(b); return P.equals(Point.ZERO) ? null : P; } catch { return null; } };
   const encodeToCurve = (pk, alpha) => {
     for (let ctr = 0; ctr < 256; ctr++) {
-      const H = strPt(cat(Uint8Array.of(0x02), sha256bytes(cat(S, [0x01], pk, alpha, [ctr], [0x00]))));
+      const H = strPt(cat(Uint8Array.of(0x02), sha256bytes(cat(S, Uint8Array.of(0x01), pk, alpha, Uint8Array.of(ctr, 0x00)))));
       if (H) return H;
     }
     throw new Error('no curve point for that input');
   };
-  const challenge = (...pts) => toInt(sha256bytes(cat(S, [0x02], ...pts.map(ptStr), [0x00])).subarray(0, C_LEN));
+  const challenge = (...pts) => toInt(sha256bytes(cat(S, Uint8Array.of(0x02), ...pts.map(ptStr), Uint8Array.of(0x00))).subarray(0, C_LEN));
   const decode = (pi) => {
     if (!(pi instanceof Uint8Array) || pi.length !== PT_LEN + C_LEN + Q_LEN) return null;
     const Gamma = strPt(pi.subarray(0, PT_LEN)); if (!Gamma) return null;
     const c = toInt(pi.subarray(PT_LEN, PT_LEN + C_LEN)), s = toInt(pi.subarray(PT_LEN + C_LEN));
     return s >= q ? null : { Gamma, c, s };
   };
-  const proofToHash = (pi) => { const d = decode(pi); if (!d) throw new Error('not a VRF proof'); return sha256bytes(cat(S, [0x03], ptStr(d.Gamma), [0x00])); };
+  const proofToHash = (pi) => { const d = decode(pi); if (!d) throw new Error('not a VRF proof'); return sha256bytes(cat(S, Uint8Array.of(0x03), ptStr(d.Gamma), Uint8Array.of(0x00))); };
 
   function prove(secret, alpha) {
     const x = typeof secret === 'bigint' ? secret : toInt(secret);

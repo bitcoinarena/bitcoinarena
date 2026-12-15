@@ -31,15 +31,13 @@
 // keeps it adjacent so the commitment and the id are both stable.
 import { Writer, Reader } from './encode.js';
 import { taggedHash } from './hash.js';
+import { bytesEqual, compareBytes } from './bytes.js';
 import { PROTOCOL_VERSION, speaksVersion, TYPE_ADVERT, TAG, ROLES, roleByte } from './constants.js';
 
 /** A Fedimint guardian's broadcast key: a compressed secp256k1 point. */
 export const GUARDIAN_KEY_BYTES = 33;
 
-const guardianBytesOrder = (a, b) => {
-  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
-  return a.length - b.length;
-};
+const guardianBytesOrder = compareBytes;
 const compareGuardian = (a, b) =>
   guardianBytesOrder(a.federationId, b.federationId) || guardianBytesOrder(a.guardianKey, b.guardianKey);
 
@@ -106,7 +104,7 @@ export function encodeAdvert(a) {
       // in every template-3 advertisement, absent from every other"; the §23A.5a key, from the 24 words): path A and the hold's return are
       // signed with it, so a reader cannot rebuild the output key without it, and no hot key reaches the bond
       if (!(a.ownerPubkey instanceof Uint8Array) || a.ownerPubkey.length !== 32) throw new Error('a template-3 advertisement names its owner_pubkey (32 bytes)');
-      if (a.emergencyPubkey instanceof Uint8Array && !a.emergencyPubkey.every((b, i) => b === a.ownerPubkey[i]))
+      if (a.emergencyPubkey instanceof Uint8Array && !bytesEqual(a.emergencyPubkey, a.ownerPubkey))
         throw new Error('a template-3 advertisement\'s emergency key is its owner key: the two differ');
       w.bytes32(a.ownerPubkey);
     }
@@ -204,8 +202,7 @@ export const NOT_SERVING_MARKER = 0x5f;
 
 /** Two game ids in byte order; equal is not an order (a game is hosted once). */
 function compareGameIds(x, y) {
-  for (let i = 0; i < 32; i++) if (x[i] !== y[i]) return x[i] - y[i];
-  return 0;
+  return compareBytes(x, y);
 }
 
 /** Whether an advertisement (or a census entry carrying its list) hosts this game. */

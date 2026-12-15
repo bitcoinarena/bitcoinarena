@@ -29,6 +29,7 @@
 // open; 3 rounds an hour apart, each a fresh draw and a duty posting's; the cap; and the victim loses fees for the window and nothing else.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex, fromHex } from './hash.js';
+import { compareBytes, isBytes32 } from './bytes.js';
 import { TAG, TYPE_STALL_NOTE, PROTOCOL_VERSION, speaksVersion, networkOf, STALL_VERSION, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_WINDOW_MS, STALL_CAP_BPS,
   STALL_SETTLEMENT_WAIT_MS, STALL_SETTLEMENT_HEIGHT, stallSettlementPoint, ABSENCE_PROOF_SPACING_MS, runsTwoZeroRule } from './constants.js';
 import { windowsOf } from './window.js';
@@ -79,8 +80,8 @@ export const STALLED_WHY = `named by ${STALL_NOTE_QUORUM} seats of each of ${STA
 
 const hexOfStall = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
 const bytesOfStall = (h) => fromHex(String(h));
-const is32Stall = (b) => b instanceof Uint8Array && b.length === 32;
-const cmpStall = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+const is32Stall = isBytes32;
+const cmpStall = compareBytes;
 
 /**
  * A STALLED NODE IS OUT FOR A SEASON FROM ITS THIRD PROOF (§5A.3, RULED 2026-11-07 kanban #1304): 12,960 blocks from H3, the census height of the

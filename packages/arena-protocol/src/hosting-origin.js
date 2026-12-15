@@ -16,6 +16,8 @@
 // address-announcement.js endpointOf; the page's checked announcements, kanban #3968). This file imports nothing, so the page bundle can
 // hold it beside any other module (its top-level names are its own).
 
+import { toHex } from './bytes.js';
+
 /**
  * The hosting origin of one address: { origin: "https://host[:port]" (ws -> http, wss -> https; the default port dropped, the host lower case),
  * why: null } or { origin: null, why }.
@@ -33,7 +35,7 @@ export function hostingOriginOf(address) {
   return { origin: `${tls ? 'https' : 'http'}://${u.host.toLowerCase()}`, why: null };
 }
 
-const hostingKeyHex = (k) => (typeof k === 'string' ? k.toLowerCase() : [...k].map((b) => b.toString(16).padStart(2, '0')).join(''));
+const hostingKeyHex = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
 
 /**
  * The hosting origins of a set of nodes: `rows` [{ node (hex or bytes), endpoint (where it answers now) }], answered in the same order as

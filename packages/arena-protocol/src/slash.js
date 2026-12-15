@@ -28,6 +28,7 @@
 import { SIGNED_RERUN_BYTES, splitSignedRerun, decodeRerunResult, rerunResultId, runOf, signedRerunBytesOf } from './rerun.js';
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex, fromHex } from './hash.js';
+import { joinBytes } from './bytes.js';
 import { parseTransaction } from './tx.js';
 import { tapSighash, scriptPathSigners } from './bond-spend.js';
 import { tapLeafHash, releaseLeaf } from './bond-script.js';
@@ -1738,10 +1739,7 @@ function remainderKeys(roundId, keys) {
 }
 
 function concat(a, b) {
-  const out = new Uint8Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
+  return joinBytes(a, b);
 }
 
 /**

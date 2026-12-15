@@ -17,6 +17,7 @@
 import { Writer, Reader } from './encode.js';
 import { TAG, PROTOCOL_VERSION, speaksVersion, TYPE_CENSUS_DEAL, TYPE_CENSUS_COMPLAINT, VSS_SEALED_BYTES } from './constants.js';
 import { taggedHash, toHex, fromHex, bytesToBigInt } from './hash.js';
+import { bytesEqual } from './bytes.js';
 import { FIELD, splitSecret, shareOpensTo, scalarFrom32, scalarTo32 } from './shares.js';
 import { sealShare, openShare } from './seal.js';
 import { proveKnowledge, knowledgeIsProven, groupKeyOf } from './dkg.js';
@@ -30,7 +31,7 @@ const glue = (...parts) => {
   return out;
 };
 const u32Bytes = (n) => Uint8Array.of(n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);
-const sameBytes = (a, b) => toHex(a) === toHex(b);
+const sameBytes = bytesEqual;
 
 /**
  * WHICH RUN THIS IS: the network, the key's epoch, the census height, every holder with the x of its shares, the threshold. A drawn key's x are

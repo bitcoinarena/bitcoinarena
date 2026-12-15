@@ -49,37 +49,8 @@ export function taggedHash(tag, bytes) {
   return sha256bytes(buf);
 }
 
-// ONE FLAT STRING, NOT A ROPE (2026-10-15: "Do everything you can to lower the load"). `s +=` two characters a byte
-// built a V8 cons string - a tree of up to 79 string objects for a 32-byte id - and every id kept as a Map key, a Set entry or
-// in a list kept the whole tree: a testnet4 seat's heap held 722,473 such trees in lists and 121,912 in maps and sets,
-// 1,096 MB of its 1,260 MB (heap snapshot of seat 3, measured). The pieces joined once make one sequential string of the
-// same characters, about 80 bytes for an id.
-const HEX_PAIRS = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
-export const toHex = (bytes) => {
-  const out = new Array(bytes.length);
-  for (let i = 0; i < bytes.length; i++) out[i] = HEX_PAIRS[bytes[i]];
-  return out.join('');
-};
-
-const HEX_NIBBLE = new Int8Array(128).fill(-1);
-for (let i = 0; i < 10; i++) HEX_NIBBLE[48 + i] = i;
-for (let i = 0; i < 6; i++) { HEX_NIBBLE[65 + i] = 10 + i; HEX_NIBBLE[97 + i] = 10 + i; }
-
-export function fromHex(hex) {
-  if (typeof hex !== 'string') throw new Error('hex must be a string');
-  const len = hex.length;
-  if (len & 1) throw new Error('odd-length hex');
-  const out = new Uint8Array(len >> 1);
-  for (let i = 0, j = 0; i < len; i += 2, j++) {
-    const c1 = hex.charCodeAt(i);
-    const c2 = hex.charCodeAt(i + 1);
-    const hi = c1 < 128 ? HEX_NIBBLE[c1] : -1;
-    const lo = c2 < 128 ? HEX_NIBBLE[c2] : -1;
-    if ((hi | lo) < 0) throw new Error('invalid hex');
-    out[j] = (hi << 4) | lo;
-  }
-  return out;
-}
+import { toHex, fromHex } from './bytes.js';
+export { toHex, fromHex };
 
 /** Big-endian bytes to BigInt. Used for sortition tickets. */
 export function bytesToBigInt(bytes) {

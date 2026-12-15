@@ -21,11 +21,12 @@
 // naming strangers' URLs gets nothing past the id check.
 import { sha256bytes } from './sha256.js';
 import { fromHex } from './hash.js';
+import { toHex } from './bytes.js';
 import { utf8Encode } from './utf8.js';
 import { thresholdOf, splitSignedRecord, federationRecordId } from './federation-record.js';
 import { readInvite } from '../../arena-node/src/invite.js';
 
-const tgkHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const tgkHex = toHex;
 function tgkBigSize(n) {
   if (n < 0xfd) return [n];
   if (n <= 0xffff) return [0xfd, n >> 8, n & 255];

@@ -59,6 +59,7 @@
 // before. The signature over the seating does not cover them: they sign a transaction, not a seating, and a seating can be signed again without touching them.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex, fromHex } from './hash.js';
+import { bytesEqual, compareBytes, isBytes32 } from './bytes.js';
 import { TAG, TYPE_PRESENT, TYPE_SEATING, TYPE_SEATING_SEEN, PROTOCOL_VERSION, PRESENCE_VERSION, speaksVersion, runsTwoZeroRule } from './constants.js';
 
 /** seating_close is this long before the round's start: round i+1 is seated before round i (90 s earlier) starts. */
@@ -81,9 +82,9 @@ export const seatingListsPresent = (contract) => !!contract && runsTwoZeroRule(c
 /** The threshold a seated committee needs (receiptsNeeded): 5 of 7, 2 of 2. */
 export const seatedThreshold = (slots) => (slots === 7 ? 5 : slots === 2 ? 2 : Math.floor(slots / 2) + 1);
 
-const is32Seat = (b) => b instanceof Uint8Array && b.length === 32;
-const sameBytesSeat = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-const cmpSeat = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+const is32Seat = isBytes32;
+const sameBytesSeat = bytesEqual;
+const cmpSeat = compareBytes;
 const keyBytes = (k) => (typeof k === 'string' ? fromHex(k) : k);
 const sortedKeys = (list) => [...new Map((list || []).map(keyBytes).map((k) => [toHex(k), k])).values()].sort(cmpSeat);
 const strictlySorted = (list) => list.every((k, i) => i === 0 || cmpSeat(list[i - 1], k) < 0);

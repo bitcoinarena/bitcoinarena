@@ -9,6 +9,7 @@
 // Every round, free and paid, of every game; gated by the round's protocol version (ENTRY_PROOF_VERSION): a round of an earlier version is taken and
 // relayed as before, so a mixed committee agrees per round. Old seats ignore the extra header.
 import { taggedHash, fromHex } from './hash.js';
+import { toHex, isBytes32 } from './bytes.js';
 
 export const ENTRY_PROOF_VERSION = 40;   // kanban #3921: 37 is the 1.9 line's (late settlement, no publisher) and 1.9 has no entry proof - 2.0-only, so 40
 export const ENTRY_PROOF_TAG = 'ARENA/v1/EntryProof';
@@ -76,7 +77,7 @@ export const requiresRevealProof = requiresEntryProof;
  * creator writes; the list is only ever the signed versions whose client predates #4736.
  */
 export const UNSIGNED_REVEAL_GAMES = Object.freeze(['8842175c7ff0a02d32f20686f50fc847f5d1dba2dd55729eca45c0d78f138ccf']);
-const hexOf32 = (b) => (b instanceof Uint8Array && b.length === 32 ? Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('') : '');
+const hexOf32 = (b) => (isBytes32(b) ? toHex(b) : '');
 /** Does a reveal of this round need the session key's proof, `proof` given or not (null/undefined: none)? `games`: the game ids whose client
  *  cannot sign (UNSIGNED_REVEAL_GAMES). A round below 40: never; a round of such a game without a proof: no; otherwise as requiresRevealProof. */
 export function revealProofNeeded(contract, proof, games = UNSIGNED_REVEAL_GAMES) {
