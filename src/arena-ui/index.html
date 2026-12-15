@@ -3156,8 +3156,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         try { for (const k of ['arena.nodes.testnet', 'arena.nodes.lobby']) for (const x of JSON.parse(store().getItem(k) || '[]')) if (x && typeof x === 'object' && /^[0-9a-f]{64}$/i.test(String(x.node || '')) && /^https:\/\/[^/]+\/?$/.test(String(x.endpoint || '')) && !verifiedAddr.has(String(x.node).toLowerCase())) verifiedAddr.set(String(x.node).toLowerCase(), String(x.endpoint).replace(/\/+$/, '')); } catch (e) { /* none kept */ }
         const committeeAt = (o.committee || []).map((c) => { const at = c && verifiedAddr.get(String(c.node || '').toLowerCase()); return at ? { ...c, endpoint: at } : c; });
         const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: committeeAt, dayEntryId: o.dayEntryHex || null });
-        // kanban #5121b: a day game joined from its tile shows no window on the way to its node (the owner: "ohne ein Fenster anzuzeigen")
-        const quiet = !!window.ARENA_HOSTED_QUIET && !o.moved;
+        // kanban #5121b: no window on the way to the round's node (the owner 2026-12-15: OPR "ohne ein Fenster anzuzeigen"; RPS "the Free/100 sat
+        // choice, but nothing else in between") - no "Finding the game node" card and no notice; a node that cannot be found is still said
+        const quiet = !o.moved;
         if (!quiet) card(o.moved ? 'Your game node did not answer' : 'Finding the game node for your round', ['Asking the round\'s game nodes one by one, in the order the draw gave them …'], [], roundCrumbs(o.moved ? 'moved' : 'find'));
         // THE PROBES (kanban #3979, §25B.5): per rank /identity bound to its host and a signed /hosting/ready for this round under the drawn key, for
         // a client of the manifest, each within 2 s - late, unsigned, another client or another key and the next rank is asked

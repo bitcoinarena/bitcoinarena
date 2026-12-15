@@ -110,6 +110,6 @@ test('#5121b no result card for a day run nor on a later lobby load; a day game 
   const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
   assert.match(lobby, /if \(!quiet\) drawPage\(\);/);
   const handoff = TEXT.slice(TEXT.indexOf('window.ARENA_HANDOFF = async (o) => {'), TEXT.indexOf('const text = C.handoffNotice('));
-  assert.match(handoff, /const quiet = !!window\.ARENA_HOSTED_QUIET && !o\.moved;/);
+  assert.match(handoff, /const quiet = !o\.moved;/);
   assert.match(handoff, /if \(quiet\) \{ C\.handoffPendingKeep\(tab\(\), h, \{ clients, threshold: o\.threshold \}\); [^\n]*goHosted\(url, pick\.hoster\.origin, h\);/);
 });
