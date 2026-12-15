@@ -47,11 +47,24 @@ test('#5121 the way back is taken only from the frame, from its hoster, for its 
 
 test('#5121 the lobby frames the play page, answers its requests in the tab and takes its way back as a message', () => {
   assert.match(TEXT, /id = 'arena-play-frame'/);
-  assert.match(TEXT, /confirmPage\(h\.round, \{ opener: f\.contentWindow, embedded: true \}\)/);
+  assert.match(TEXT, /confirmPage\(h\.round, \{ opener: f\.contentWindow, embedded: true, frame: f \}\)/);
   // listening before the frame loads: the request comes on the tap, no ready is waited for
   const pf = TEXT.slice(TEXT.indexOf('const playFrame = '), TEXT.indexOf('const gameOfHandoff = '));
   assert.ok(pf.indexOf('confirmPage(h.round') < pf.indexOf('f.src = url'));
   assert.match(pf, /C\.frameBackOf/);
   assert.match(TEXT, /window\.top\.location\.replace\(location\.href\)/, 'an old client navigating the frame back hands the address to the top');
   assert.match(BUNDLE, /FRAME_BACK: FRAME_BACK, FRAME_FROM: FRAME_FROM, frameSpeaks: frameSpeaks, frameBackOf: frameBackOf/);
+});
+
+// kanban #5121b, #5126 (PR #285 918469eab3): the lobby names the kinds it confirms in its ready, and does a cancel and a sell of an order this
+// tab placed in that round through the 1.9 market's own acts (window.ARENA_ORDER_ACTS, which ARENA_GAME.market.cancel/sell call)
+test('#5121b the ready names the kinds; cancel and sell are confirm acts over the page\'s own order acts', () => {
+  assert.match(TEXT, /type: C\.CONFIRM_READY, v: 1, round: rid, kinds: kinds\(\)/);
+  assert.match(TEXT, /window\.ARENA_ORDER_ACTS = \(\(\) => \{/);
+  assert.match(TEXT, /cancel: \(entryIdHex\) => window\.ARENA_ORDER_ACTS\.cancel\(entryIdHex\)/);
+  const acts = TEXT.slice(TEXT.indexOf('window.ARENA_CONFIRM_ACTS = Object.assign('), TEXT.indexOf('function openMoney('));
+  assert.match(acts, /cancel: async \(req\) =>/);
+  assert.match(acts, /sell: async \(req\) =>/);
+  assert.match(acts, /x\.roundIdHex !== req\.round/, 'only an order of that round');
+  assert.match(acts, /req\.size \* 1000/, 'shares to the payout units the sell signs');
 });

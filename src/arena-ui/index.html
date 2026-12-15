@@ -3174,7 +3174,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         document.body.appendChild(f);   // its window exists from here on: the listeners below take it as the only sender
         window.addEventListener('message', onMsg);
         close();
-        confirmPage(h.round, { opener: f.contentWindow, embedded: true });
+        confirmPage(h.round, { opener: f.contentWindow, embedded: true, frame: f });
         document.documentElement.classList.add('arena-playing');
         window.ARENA_PLAY_FRAME_AT = { round: h.round, hoster, t0: Date.now() };
         f.src = url;
@@ -3306,39 +3306,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const unname = () => { const q = new URLSearchParams(location.search); q.delete('returned'); q.delete('via'); history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q.toString() : '')); };
         if (!rec) { unname(); console.log('[arena] #3978 back from round ' + rid.slice(0, 8) + ', which this page sent nobody to'); return; }
         console.log('[arena] #3978 back from round ' + rid.slice(0, 8) + ', hosted by ' + (rec.sent || []).map((x) => x.node.slice(0, 8)).join(', then '));
-        // IN PLAIN WORDS (kanban #5121, the owner 2026-12-15: "Der erste Screenshot macht keinen Sinn, der User versteht das nicht"): what happened and what
-        // to do next; which nodes signed, where it was played and what the game said stay behind Details (§25B.1's line, unchanged)
-        const gameOf = () => (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === rec.game);
-        for (const t0 = Date.now(); !gameOf() && !window.ARENA_GAMES_FULL && Date.now() - t0 < 8000;) await new Promise((r) => setTimeout(r, 200));
-        const g = gameOf(), m = g && g.manifest;
-        const day = !!(m && C.dayGameOf && C.dayGameOf(m)), headToHead = !!(m && Number(m.resultType) === 3);
-        // NO CARD FOR A DAY RUN, AND NONE TWICE (kanban #5121b, the owner 2026-12-15 17:03 local on entering the lobby: "Run saved - Your score: 273
-        // (attempt 3 of 5) ..." - "das ist unnötig. Raus"): the game showed the run itself; a day round's way back and any later load show nothing
-        if (day || !firstBack) { unname(); console.log('[arena] #5121b back from round ' + rid.slice(0, 8) + ': no result card (' + (day ? 'a day run' : 'shown before') + ')'); return; }
-        const playAgain = () => { unname(); close();
-          if (window.ARENA_HOSTED_PLAY && window.ARENA_LOBBY_ACT) { window.ARENA_HOSTED_PLAY(Number.isSafeInteger(rec.stake) ? rec.stake : 0); return; }
-          location.assign(location.pathname + '?game=' + encodeURIComponent(rec.game)); };
-        const show = (said, detail) => {
-          const c = card(said.title, [...said.lines.map((text, i) => ({ id: 'arena-hosted-result' + (i ? '-' + i : ''), text })), { id: 'arena-hosted-line', text: detail }],
-            [{ label: 'Details', id: 'arena-hosted-details', onclick: () => { const d = document.getElementById('arena-hosted-line'); if (d) d.style.display = d.style.display === 'none' ? '' : 'none'; } },
-              ...(said.again ? [{ label: 'Play again', id: 'arena-hosted-again', go: true, onclick: playAgain }] : []),
-              { label: 'Close', id: 'arena-hosted-close', onclick: () => { unname(); close(); } }]);
-          const d = c.querySelector('#arena-hosted-line'); if (d) { d.style.display = 'none'; d.style.fontSize = '13px'; d.style.color = '#8b949e'; }
-          return c;
-        };
-        show({ title: day ? 'Run saved' : 'Your round', lines: ['Reading your result …'], again: false }, C.handoffResultLine({ signers: [], hosters: rec.sent, reported }));
+        // NO RESULT IN THE LOBBY (kanban #5121b, the owner 2026-12-15 18:22 local on the pending-result modal after coming back: "Das entfernen
+        // heute, das muss, wenn, ins aktive App"): the way back shows the
+        // plain lobby - no card, no overlay, on the way back or on any later load. The game shows its result itself (framed, the player stays in it
+        // until he leaves). The signed result is still read, quietly, for the record (window.ARENA_HANDOFF_RETURNED); nothing is drawn from it.
+        unname();
         const committee = (rec.hosters || []).filter((x) => x.endpoint).map((x) => ({ node: x.node, endpoint: window.ARENA_VIA_ALT ? window.ARENA_VIA_ALT(x.endpoint) : x.endpoint }));
-        if (day) {
-          // A DAY ROUND (kanban #5121): its result is signed at the day's end; the run, its score and its attempt are what the seats' boards say now
-          const boards = (await Promise.all(committee.map(async (c) => { try { const r = await fetch(String(c.endpoint).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + rid, { cache: 'no-store', signal: AbortSignal.timeout(6000) }); return r.ok ? await r.json() : null; } catch (e) { return null; } }))).filter(Boolean);
-          const run = rec.entry ? C.dayRunOf(boards, rec.entry) : null;
-          window.ARENA_HANDOFF_RETURNED = { round: rid, day: true, run, sent: rec.sent, reported };
-          show(C.hostedResult({ day: true, run, attempt: Number(rec.index) || 0 }), C.handoffResultLine({ signers: [], hosters: rec.sent, reported }));
-          return;
-        }
-        const got = rec.entry ? await C.handoffSignedResult({ roundId: rid, entryId: rec.entry, committee, verify }) : { ok: false, why: 'no entry kept for that round' };
-        window.ARENA_HANDOFF_RETURNED = { round: rid, got, sent: rec.sent, reported };
-        show(C.hostedResult({ got, headToHead }), (got.ok ? '' : got.why + '. ') + C.handoffResultLine({ signers: got.ok ? got.signers : [], hosters: rec.sent, reported }));
+        if (!firstBack || !rec.entry) { window.ARENA_HANDOFF_RETURNED = { round: rid, sent: rec.sent, reported, shown: false }; return; }
+        const got = await C.handoffSignedResult({ roundId: rid, entryId: rec.entry, committee, verify }).catch((e) => ({ ok: false, why: e && e.message ? e.message : String(e) }));
+        window.ARENA_HANDOFF_RETURNED = { round: rid, got, sent: rec.sent, reported, shown: false };
+        console.log('[arena] #5121b back from round ' + rid.slice(0, 8) + ': ' + (got.ok ? 'result signed by ' + got.signers.length + ' nodes' : 'no signed result yet (' + got.why + ')') + ' - not shown in the lobby');
       };
 
       // THE CONFIRMATION PAGE (§25B.4): ?confirm=<round>, opened by the game from the hoster's page. A request is taken only from this window's
@@ -3358,7 +3335,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         window.ARENA_CONFIRM_SEEN = [];
         if (!rec || !opener) return;
         const answer = (origin, a) => { try { opener.postMessage(a, origin); } catch { /* that window is gone */ } };
-        for (const s of rec.sent || []) answer(s.origin, { type: C.CONFIRM_READY, v: 1, round: rid });
+        // THE KINDS THIS PAGE CONFIRMS (kanban #5126): named in its ready - a framed Up or Down offers Cancel and Sell only when they are named
+        const kinds = () => C.CONFIRM_KINDS.filter((k) => typeof (window.ARENA_CONFIRM_ACTS || {})[k] === 'function');
+        const ready = () => { for (const s of rec.sent || []) answer(s.origin, { type: C.CONFIRM_READY, v: 1, round: rid, kinds: kinds() }); };
+        ready();
+        // framed in this tab, the game's document comes after this page listens: told again at each load of the frame
+        if (emb && emb.frame) emb.frame.addEventListener('load', ready);
         const game = () => (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === rec.game);
         // THE GAME'S TITLE FROM ITS SIGNED INFO (12083 (3)); the market's fee rate for an order's most
         // kanban #4573: never g.info.title - g.info is the first seat's object as handed and no signature covers a title in it; the
@@ -7386,6 +7368,86 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (Date.now() - t0 > ms) { clearInterval(tick); resolve({ ok: false, why: 'no seat took the entry in ' + Math.round(ms / 1000) + ' s' }); }
       }, 200);
     });
+    // THE CANCEL AND THE SELL OF AN ORDER THIS TAB HOLDS (kanban #5121b, #5126): the 1.9 market's own (ARENA_GAME.market.cancel/sell call these),
+    // here so a hosted Up or Down framed in the lobby asks them through the confirmation (ARENA_CONFIRM_ACTS.cancel/sell below)
+    window.ARENA_ORDER_ACTS = (() => {
+      // THE KEY AN ORDER IS CANCELLED AND SOLD WITH: the one kept with it, else made again from this tab's wallet seed (kanban #592)
+      const orderKeyOf = async (x) => {
+        if (x.order.sessionKeyPkcs8) return x.order.sessionKeyPkcs8;
+        let seed = null;
+        try { if (window.sessionStorage.getItem('arena.player.seed')) seed = ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)) }); } catch { seed = null; }
+        return seed ? (await window.ARENA_ORDER_SESSION_KEY(seed, x.roundIdHex, Number(x.order.index) || 0)).pkcs8Hex : null;
+      };
+      return {
+          cancel: async (entryIdHex) => {
+            const x = readPicks().find((p) => p.entryIdHex === entryIdHex && p.order);
+            if (!x) return { ok: false, why: 'this tab placed no such order' };
+            // A RESTORED ORDER: read back from the seats, without the session key it is cancelled with
+            const pk8 = await orderKeyOf(x);
+            if (!pk8) return { ok: false, why: 'this browser holds no wallet seed to make the order\'s key with' };
+            const key = await crypto.subtle.importKey('pkcs8', ARENACLIENT.fromHex(pk8), { name: 'Ed25519' }, false, ['sign']);
+            const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, key, ARENACLIENT.orderCancelId({ roundId: ARENACLIENT.fromHex(x.roundIdHex), entryId: ARENACLIENT.fromHex(entryIdHex) })));
+            // A DEADLINE PER SEAT (kanban #3352, audit client a6-1-3): one seat that took the POST and never answered held the press for good - the
+            // honest seat's 200 was never read and the order never marked cancelled; each seat now has 15 s, its answer's body read inside them
+            // A CANCEL A BATCH ALREADY CARRIES IS DONE (kanban #3276): the seats answer 409 "that cancel is already carried by batch N" to a
+            // second tap - the order is cancelled, not refused
+            const cancelTaken = (r) => (r.status >= 200 && r.status < 300) || (r.status === 409 && /already carried by batch/.test(String(r.why || '')));
+            const seats = await Promise.all(x.nodes.map((n) => fetch(String(n).replace(/\/+$/, '') + '/cancel?entry=' + entryIdHex, { method: 'POST', body: sig, signal: AbortSignal.timeout(15000) })
+              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
+            // NOT ON ONE SEAT'S WORD (kanban #3880, audit r40-client-93): any one 2xx marked the order cancelled for good, so a seat that
+            // answered 200 and kept nothing while the book seats were busy (503) or slow left the order resting - and filling - in every honest
+            // seat's book. The cancel stands only when two hosts of the round took it (one when all its seats sit on one host; one host is
+            // one vote, as the round result read counts them); otherwise the order stays open and a second tap posts it again (a seat that
+            // already holds it answers the #3276 409, which counts)
+            const hostKey = (n) => { try { const u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return String(n).replace(/\/+$/, ''); };
+            const hosts = new Set(x.nodes.map(hostKey)), took = new Set(seats.filter(cancelTaken).map((r) => hostKey(r.node)));
+            // TWO ADDRESSES ON A ONE-HOST LIST (kanban #4157, audit #4138 q90-page-gossip-2; the rule #3829 uses for reveals): the live seats
+            // share one tunnel host and differ by path, so the bar above was 1 and one seat path's 200 against four 503s cancelled the order
+            const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
+            const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(seats.filter(cancelTaken).map((r) => addrKey(r.node)));
+            // A MAJORITY OF THE ROUND'S SEATS, NOT TWO (kanban #4272, audit #4138 q92-collusion-client-3): two colluding seats of seven, each on its
+            // own host, answered 200 and kept nothing while the five book seats were busy - the bar of two marked the order cancelled for good and
+            // it filled in every honest book. The cancel stands when more than half of the round's hosts took it (on a one-host list, more than
+            // half of its addresses); otherwise the order stays open and the next tap posts it again
+            const ok = took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2);
+            if (ok) { x.order.cancelled = true; rememberPick(x); }
+            return { ok, seats };
+          },
+          // SELL SHARES AN ORDER OF THIS TAB HOLDS (Polymarket's Sell, 2026-10-23: "wir brauchen bid und asks und auch die UI
+          // funktionen dafür"): `outcome` the side sold, at least `price` of the scale a share, `sharesMsat` the payout units sold.
+          // Signed with the order's kept session key over sellId and posted to every seat of its round: it rests in the book as an
+          // ask until it fills or the market closes; what it sold is paid out at settlement, less its fee. Kept with the order, so
+          // the client counts what is still offered.
+          sell: async (entryIdHex, outcome, price, sharesMsat) => {
+            const x = readPicks().find((p) => p.entryIdHex === entryIdHex && p.order);
+            if (!x) return { ok: false, why: 'this tab placed no such order' };
+            const pk8 = await orderKeyOf(x);
+            if (!pk8) return { ok: false, why: 'this browser holds no wallet seed to make the order\'s key with' };
+            if (outcome !== 0 && outcome !== 1) return { ok: false, why: 'a sell sells outcome 0 or 1' };
+            let id;
+            const nonce = BigInt(Date.now()) * 1000n + BigInt(Math.floor(Math.random() * 1000));
+            try { id = ARENACLIENT.orderSellId({ roundId: ARENACLIENT.fromHex(x.roundIdHex), entryId: ARENACLIENT.fromHex(entryIdHex), outcome, price: BigInt(price), sharesMsat: BigInt(sharesMsat), nonce }); }
+            catch (e) { return { ok: false, why: e.message }; }
+            const key = await crypto.subtle.importKey('pkcs8', ARENACLIENT.fromHex(pk8), { name: 'Ed25519' }, false, ['sign']);
+            const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, key, id));
+            const body = JSON.stringify({ entry: entryIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), nonce: String(nonce), signature: ARENACLIENT.toHex(sig) });
+            const seats = await Promise.all(x.nodes.map((n) => fetch(String(n).replace(/\/+$/, '') + '/sell?round=' + x.roundIdHex, { method: 'POST', body, signal: AbortSignal.timeout(15000) })   // kanban #3352
+              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
+            // NOT ON ONE SEAT'S WORD (kanban #4161, audit #4138 q90-page-gossip-1, the gap #3880 left): one seat answering 200 and keeping nothing
+            // while the book seats answered 503 recorded the sell as resting - its shares counted as offered, the ask in no honest book. The
+            // cancel's bar (#3880, #4157): two hosts of the round took it, and on a one-host list two of its addresses
+            const hostKey = (n) => { try { const u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return String(n).replace(/\/+$/, ''); };
+            const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
+            const taken = seats.filter((r) => r.status >= 200 && r.status < 300);
+            const hosts = new Set(x.nodes.map(hostKey)), took = new Set(taken.map((r) => hostKey(r.node)));
+            const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(taken.map((r) => addrKey(r.node)));
+            const ok = took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2);   // kanban #4272: a majority, as the cancel
+            const sellIdHex = ARENACLIENT.toHex(id);
+            if (ok) { x.order.sells = [...(x.order.sells || []), { id: sellIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), atMs: Date.now() }]; rememberPick(x); }
+            return { ok, seats, id: sellIdHex };
+          },
+      };
+    })();
     window.ARENA_CONFIRM_ACTS = Object.assign(window.ARENA_CONFIRM_ACTS || {}, {
       stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, index: (rec && rec.index) || 0, commit: req.commit, pick: req.pick, stakeSats: req.stake }; },
         () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }, 90000, rec && rec.game,
@@ -7405,6 +7467,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }, () => { const p = window.ARENA_PICKED; return p && p.round === req.round && p.entryIdHex ? { ok: true, result: { entry: p.entryIdHex } } : null; }, 180000, rec && rec.game,   // kanban #4901: a lock across federations took 77 s
         // kanban #4901: confirmed after its expiry - said here, before anything is locked, instead of by every seat after the lock
         () => (Number(req.expiry) > 0 && Number(req.expiry) <= Date.now() ? 'that order\'s expiry passed before it was confirmed - nothing was locked; tap again for a new order' : null)),
+      // kanban #5121b, #5126: a cancel or a sell of an order this tab placed in that round, signed with the order's key
+      cancel: async (req) => { const x = readPicks().find((p) => p.entryIdHex === req.entry && p.order);
+        if (!x || x.roundIdHex !== req.round) return { ok: false, why: 'this page placed no such order in that round' };
+        const r = await window.ARENA_ORDER_ACTS.cancel(req.entry); return r && r.ok ? { ok: true, result: { entry: req.entry, cancelled: true } } : { ok: false, why: (r && r.why) || 'not enough of the round\'s seats took the cancel' }; },
+      sell: async (req) => { const x = readPicks().find((p) => p.entryIdHex === req.entry && p.order);
+        if (!x || x.roundIdHex !== req.round) return { ok: false, why: 'this page placed no such order in that round' };
+        const r = await window.ARENA_ORDER_ACTS.sell(req.entry, req.side, req.price, req.size * 1000); return r && r.ok ? { ok: true, result: { entry: req.entry, sell: r.id } } : { ok: false, why: (r && r.why) || 'not enough of the round\'s seats took the sell' }; },
       topup: async () => { if (window.ARENA_HOSTED_CLOSE) window.ARENA_HOSTED_CLOSE(); const r = await openMoney('deposit', window.ARENA_WALLET_BAR_SAY); return r && r.ok === false ? r : { ok: true, result: { opened: 'deposit' } }; },
     });
     function openMoney(which, say = (t) => { window.ArenaText.say(document.getElementById('arena-money-why'), t); }, opts = {}) {
@@ -10324,13 +10393,6 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // lock as a pick; the round's cleared book; this tab's orders; cancel one (signed with its kept session key, posted to
         // every seat of its round). Which outcome is which, and how a price is shown, is the client's.
         market: game.attested ? (() => {
-          // THE KEY AN ORDER IS CANCELLED AND SOLD WITH: the one kept with it, else made again from this tab's wallet seed (kanban #592)
-          const orderKeyOf = async (x) => {
-            if (x.order.sessionKeyPkcs8) return x.order.sessionKeyPkcs8;
-            let seed = null;
-            try { if (window.sessionStorage.getItem('arena.player.seed')) seed = ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)) }); } catch { seed = null; }
-            return seed ? (await window.ARENA_ORDER_SESSION_KEY(seed, x.roundIdHex, Number(x.order.index) || 0)).pkcs8Hex : null;
-          };
           return {
           // `stakeMsat`: the order's own amount, msat - from 1 sat to the cap (order-book.js); none: the round's stake
           order: (id, pick, limitPrice, orderExpiryMs = 0, stakeMsat = null) => {
@@ -10399,73 +10461,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             // (kanban #619: from the press, ms - submitted to the first seat, placed on enough seats, its lock accepted by the guardians)
             timing: x.order.timing || {},
             canSell: true, sells: x.order.sells || [] })); },
-          cancel: async (entryIdHex) => {
-            const x = readPicks().find((p) => p.entryIdHex === entryIdHex && p.order);
-            if (!x) return { ok: false, why: 'this tab placed no such order' };
-            // A RESTORED ORDER: read back from the seats, without the session key it is cancelled with
-            const pk8 = await orderKeyOf(x);
-            if (!pk8) return { ok: false, why: 'this browser holds no wallet seed to make the order\'s key with' };
-            const key = await crypto.subtle.importKey('pkcs8', ARENACLIENT.fromHex(pk8), { name: 'Ed25519' }, false, ['sign']);
-            const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, key, ARENACLIENT.orderCancelId({ roundId: ARENACLIENT.fromHex(x.roundIdHex), entryId: ARENACLIENT.fromHex(entryIdHex) })));
-            // A DEADLINE PER SEAT (kanban #3352, audit client a6-1-3): one seat that took the POST and never answered held the press for good - the
-            // honest seat's 200 was never read and the order never marked cancelled; each seat now has 15 s, its answer's body read inside them
-            // A CANCEL A BATCH ALREADY CARRIES IS DONE (kanban #3276): the seats answer 409 "that cancel is already carried by batch N" to a
-            // second tap - the order is cancelled, not refused
-            const cancelTaken = (r) => (r.status >= 200 && r.status < 300) || (r.status === 409 && /already carried by batch/.test(String(r.why || '')));
-            const seats = await Promise.all(x.nodes.map((n) => fetch(String(n).replace(/\/+$/, '') + '/cancel?entry=' + entryIdHex, { method: 'POST', body: sig, signal: AbortSignal.timeout(15000) })
-              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
-            // NOT ON ONE SEAT'S WORD (kanban #3880, audit r40-client-93): any one 2xx marked the order cancelled for good, so a seat that
-            // answered 200 and kept nothing while the book seats were busy (503) or slow left the order resting - and filling - in every honest
-            // seat's book. The cancel stands only when two hosts of the round took it (one when all its seats sit on one host; one host is
-            // one vote, as the round result read counts them); otherwise the order stays open and a second tap posts it again (a seat that
-            // already holds it answers the #3276 409, which counts)
-            const hostKey = (n) => { try { const u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return String(n).replace(/\/+$/, ''); };
-            const hosts = new Set(x.nodes.map(hostKey)), took = new Set(seats.filter(cancelTaken).map((r) => hostKey(r.node)));
-            // TWO ADDRESSES ON A ONE-HOST LIST (kanban #4157, audit #4138 q90-page-gossip-2; the rule #3829 uses for reveals): the live seats
-            // share one tunnel host and differ by path, so the bar above was 1 and one seat path's 200 against four 503s cancelled the order
-            const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
-            const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(seats.filter(cancelTaken).map((r) => addrKey(r.node)));
-            // A MAJORITY OF THE ROUND'S SEATS, NOT TWO (kanban #4272, audit #4138 q92-collusion-client-3): two colluding seats of seven, each on its
-            // own host, answered 200 and kept nothing while the five book seats were busy - the bar of two marked the order cancelled for good and
-            // it filled in every honest book. The cancel stands when more than half of the round's hosts took it (on a one-host list, more than
-            // half of its addresses); otherwise the order stays open and the next tap posts it again
-            const ok = took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2);
-            if (ok) { x.order.cancelled = true; rememberPick(x); }
-            return { ok, seats };
-          },
-          // SELL SHARES AN ORDER OF THIS TAB HOLDS (Polymarket's Sell, 2026-10-23: "wir brauchen bid und asks und auch die UI
-          // funktionen dafür"): `outcome` the side sold, at least `price` of the scale a share, `sharesMsat` the payout units sold.
-          // Signed with the order's kept session key over sellId and posted to every seat of its round: it rests in the book as an
-          // ask until it fills or the market closes; what it sold is paid out at settlement, less its fee. Kept with the order, so
-          // the client counts what is still offered.
-          sell: async (entryIdHex, outcome, price, sharesMsat) => {
-            const x = readPicks().find((p) => p.entryIdHex === entryIdHex && p.order);
-            if (!x) return { ok: false, why: 'this tab placed no such order' };
-            const pk8 = await orderKeyOf(x);
-            if (!pk8) return { ok: false, why: 'this browser holds no wallet seed to make the order\'s key with' };
-            if (outcome !== 0 && outcome !== 1) return { ok: false, why: 'a sell sells outcome 0 or 1' };
-            let id;
-            const nonce = BigInt(Date.now()) * 1000n + BigInt(Math.floor(Math.random() * 1000));
-            try { id = ARENACLIENT.orderSellId({ roundId: ARENACLIENT.fromHex(x.roundIdHex), entryId: ARENACLIENT.fromHex(entryIdHex), outcome, price: BigInt(price), sharesMsat: BigInt(sharesMsat), nonce }); }
-            catch (e) { return { ok: false, why: e.message }; }
-            const key = await crypto.subtle.importKey('pkcs8', ARENACLIENT.fromHex(pk8), { name: 'Ed25519' }, false, ['sign']);
-            const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, key, id));
-            const body = JSON.stringify({ entry: entryIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), nonce: String(nonce), signature: ARENACLIENT.toHex(sig) });
-            const seats = await Promise.all(x.nodes.map((n) => fetch(String(n).replace(/\/+$/, '') + '/sell?round=' + x.roundIdHex, { method: 'POST', body, signal: AbortSignal.timeout(15000) })   // kanban #3352
-              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
-            // NOT ON ONE SEAT'S WORD (kanban #4161, audit #4138 q90-page-gossip-1, the gap #3880 left): one seat answering 200 and keeping nothing
-            // while the book seats answered 503 recorded the sell as resting - its shares counted as offered, the ask in no honest book. The
-            // cancel's bar (#3880, #4157): two hosts of the round took it, and on a one-host list two of its addresses
-            const hostKey = (n) => { try { const u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return String(n).replace(/\/+$/, ''); };
-            const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
-            const taken = seats.filter((r) => r.status >= 200 && r.status < 300);
-            const hosts = new Set(x.nodes.map(hostKey)), took = new Set(taken.map((r) => hostKey(r.node)));
-            const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(taken.map((r) => addrKey(r.node)));
-            const ok = took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2);   // kanban #4272: a majority, as the cancel
-            const sellIdHex = ARENACLIENT.toHex(id);
-            if (ok) { x.order.sells = [...(x.order.sells || []), { id: sellIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), atMs: Date.now() }]; rememberPick(x); }
-            return { ok, seats, id: sellIdHex };
-          },
+          // kanban #5121b: the cancel and the sell are the page's own (window.ARENA_ORDER_ACTS), so a hosted game framed in the lobby asks them too
+          cancel: (entryIdHex) => window.ARENA_ORDER_ACTS.cancel(entryIdHex),
+          sell: (entryIdHex, outcome, price, sharesMsat) => window.ARENA_ORDER_ACTS.sell(entryIdHex, outcome, price, sharesMsat),
         }; })() : null,
         // KANBAN #3074 (feedback #350): a game client knows the states it was built with; 'refund in transit' (#3009) is new, so a client
         // before it read the row as "waiting for the result". It is handed over as 'refunded' (the stake is coming back, not final yet: final

@@ -84,7 +84,7 @@ test('#5121 #5122 the page: no round list sentence, the plain result card, the s
   assert.doesNotMatch(TEXT, /Its rounds are played at one of their nodes/);
   assert.doesNotMatch(TEXT, /No allowance for this round: every request is asked here/);
   assert.match(TEXT, /C\.confirmStakeStarted\(/);
-  assert.match(TEXT, /C\.hostedResult\(/);
+  assert.doesNotMatch(TEXT, /C\.hostedResult\(/, 'kanban #5121b: no result card in the lobby at all');
   assert.match(TEXT, /ARENACLIENT\.hostedPick\(/);
   assert.match(TEXT, /ARENACLIENT\.hostedAutoJoin\(/);
   // the committee is drawn beside the join, not after it (#5121 speed)
@@ -104,7 +104,7 @@ test('#5121 #5122 the committee of each kind\'s next round is drawn before the t
 test('#5121b no result card for a day run nor on a later lobby load; a day game joins from its tile with no window', () => {
   const back = TEXT.slice(TEXT.indexOf('      const returned = async (rid) => {'), TEXT.indexOf('      // THE CONFIRMATION PAGE (§25B.4)'));
   assert.match(back, /const firstBack = !!\(rec && !rec\.returned\);/);
-  assert.ok(back.indexOf('if (day || !firstBack) { unname();') > 0 && back.indexOf('if (day || !firstBack) { unname();') < back.indexOf('show({ title:'), 'returns before any card');
+  assert.doesNotMatch(back, /show\(\{ title:/, 'kanban #5121b: no card at all');
   assert.match(TEXT, /const quietDay = \(!!\(ARENACLIENT\.dayGameOf && game\.manifest && ARENACLIENT\.dayGameOf\(game\.manifest\)\)/);
   assert.match(TEXT, /t\.classList\.add\('arena-tile-busy'\)/);
   const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
@@ -125,4 +125,14 @@ test('#5121b a market (Up or Down) goes straight into its window from the tile, 
   const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
   assert.match(lobby, /if \(market \|\| ARENACLIENT\.hostedAutoJoin\(kinds, \{ fresh: true \}\)\)/);
   assert.match(lobby, /name\.textContent = market \? 'This window\\u2019s market'/);
+});
+
+// kanban #5121b (owner playtest 2026-12-15 18:22 local, "Your result is not in yet ... [Details] [Play again] [Close]" on coming back: "Das
+// entfernen heute, das muss, wenn, ins aktive App"): the way back draws nothing in the lobby - no card, no overlay
+test('#5121b the way back shows the plain lobby: returned() draws no card', () => {
+  const ret = TEXT.slice(TEXT.indexOf('      const returned = async (rid) => {'), TEXT.indexOf('      // THE CONFIRMATION PAGE (§25B.4)'));
+  assert.ok(ret.length > 500);
+  assert.doesNotMatch(ret, /\bcard\(|\bshow\(|hostedResult|Play again|not in yet|Run saved|Reading your result/);
+  assert.match(ret, /unname\(\);/);
+  assert.match(ret, /shown: false/);
 });
