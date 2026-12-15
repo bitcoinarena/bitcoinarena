@@ -2007,23 +2007,25 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   // the login page sent this browser here (it named its address, arena.login.back). The login this browser keeps for this node is
   // forgotten - the tab's wallet, the wallets taken over from the login page, the wallet connection, the Nostr login; the wallets' data
   // stays (the seed opens it again) - and the login page is opened with ?logout=1, which forgets its remembered login too
+  // through the page's one store door (ARENA_BROWSER_STORE): in a hosted game's frame it is the login page's store (kanban #5121, join.test.js)
+  const logoutStore = () => { const x = window.ARENA_BROWSER_STORE && window.ARENA_BROWSER_STORE(); if (!x) throw new Error('no store'); return x; };
   window.ARENA_LOG_OUT = () => {
-    let back = ''; try { back = localStorage.getItem('arena.login.back') || ''; } catch { back = ''; }
+    let back = ''; try { back = logoutStore().getItem('arena.login.back') || ''; } catch { back = ''; }
     try {
       const cur = (sessionStorage.getItem('arena.player.seed') || '').toLowerCase();
-      let kept = []; try { kept = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { kept = []; }
+      let kept = []; try { kept = JSON.parse(logoutStore().getItem('arena.seeds') || '[]'); } catch { kept = []; }
       if (!Array.isArray(kept)) kept = [];
       const gone = kept.filter((x) => x && (x.from === 'imported' || String(x.hex || '').toLowerCase() === cur));
-      localStorage.setItem('arena.seeds', JSON.stringify(kept.filter((x) => !gone.includes(x))));
-      for (const x of gone) localStorage.removeItem('arena.seed.held.' + String(x.hex || '').toLowerCase().slice(0, 16));
-      for (const k of ['arena.nwc', 'arena.nostr', 'arena.login.back']) localStorage.removeItem(k);
+      logoutStore().setItem('arena.seeds', JSON.stringify(kept.filter((x) => !gone.includes(x))));
+      for (const x of gone) logoutStore().removeItem('arena.seed.held.' + String(x.hex || '').toLowerCase().slice(0, 16));
+      for (const k of ['arena.nwc', 'arena.nostr', 'arena.login.back']) logoutStore().removeItem(k);
       for (const k of ['arena.player.seed', 'arena.player.seed.from', 'arena.nostr.showWords']) sessionStorage.removeItem(k);
       sessionStorage.setItem('arena.wallet.fresh', '1');
     } catch { /* storage blocked: nothing kept */ }
     if (/^https:\/\/[^/]+\//.test(back)) { const u = new URL(back); u.searchParams.set('logout', '1'); u.searchParams.delete('returned'); location.assign(u.href); }
     else location.reload();
   };
-  { let back = ''; try { back = localStorage.getItem('arena.login.back') || ''; } catch { back = ''; }
+  { let back = ''; try { back = logoutStore().getItem('arena.login.back') || ''; } catch { back = ''; }
     for (const a of document.querySelectorAll('.arena-nav-logout')) { a.hidden = !back; a.addEventListener('click', (e) => { e.preventDefault(); window.ARENA_LOG_OUT(); }); } }
   // else or on Escape
   for (const nav of document.querySelectorAll('.arena-nav')) {
@@ -2679,7 +2681,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     const routes = window.ARENA_ALT_ROUTES = window.ARENA_ALT_ROUTES || {};
     // kanban #4708: on a node's /site/ there is no daily.json (the guard serves only the signed files) - the login page handed over its own
     // routes (arena.routes.alt): a seat named in the census only by a tailnet path goes over the public route the login page knows for it
-    try { const kept = JSON.parse(window.localStorage.getItem('arena.routes.alt') || 'null'); if (kept && typeof kept === 'object' && !Array.isArray(kept)) for (const [k, v] of Object.entries(kept)) if (typeof v === 'string' && /^[a-z0-9.-]+(:\d+)?$/i.test(v) && typeof k === 'string' && k.length < 256) routes[k] = v; } catch (e) { /* none kept */ }
+    try { const kept = JSON.parse(window.ARENA_BROWSER_STORE().getItem('arena.routes.alt') || 'null'); if (kept && typeof kept === 'object' && !Array.isArray(kept)) for (const [k, v] of Object.entries(kept)) if (typeof v === 'string' && /^[a-z0-9.-]+(:\d+)?$/i.test(v) && typeof k === 'string' && k.length < 256) routes[k] = v; } catch (e) { /* none kept */ }
     // KNOWN FROM THE PAGE'S START (PAID-NIGHT-2155, measured: a page opened on a round link never read the lobby's
     // daily.json, so its play socket went to the Funnel host alone and failed, 1006): read here at once.
     fetch('daily.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
@@ -3408,7 +3410,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             counted(out); keepEntry(out);
             window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, started: true, out };
             done(result(out));
-            if (out && out.ok) close(); else notDone(out);
+            // entered: this window has nothing more to say - back to the game (a window the game opened closes; the login page's frame just hides it)
+            if (out && out.ok) { close(); if (!framed) setTimeout(() => { try { window.close(); } catch { /* a window the game did not open stays */ } }, 300); } else notDone(out);
             return;
           }
           // WITHIN THE ALLOWANCE: signed without a question, shown as it happens
@@ -5642,7 +5645,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const askedPick = askedStake.pick !== undefined ? askedStake.pick : null;
         if (commit && commit.length !== 32) { said({ ok: false, why: 'a commit is exactly 32 bytes (' + commit.length + ' asked)' }); return; }
         if (commit && askedPick !== null) { said({ ok: false, why: 'a stake carries a commit or a pick, not both' }); return; }
-        // THE STAKE CONFIRMED IS THE STAKE LOCKED (kanban #4511/#4514/#4516): the entry locks the round's own stake (stakeFor(named.round)); a
+        // THE STAKE CONFIRMED IS THE STAKE LOCKED (kanban #4511/#4514/#4516): the entry locks the round's own stake (what stakeFor deals for the round); a
         // request that named another amount - what the window showed and the allowance counted - makes no entry and locks nothing
         const roundSats = Number(BigInt(named.round.stakeMsat || 0) / 1000n);
         if (!Number.isSafeInteger(askedStake.stakeSats) || askedStake.stakeSats !== roundSats) {
@@ -9718,6 +9721,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // at its nodes stands - PLAY hands the player to that round's hoster, which serves that round's own version
       const ids = new Set([id, ...(window.ARENA_GAME_FAMILY || []).map((x) => String(x).toLowerCase())]);
       let shown = '', tapped = null, autoDone = false;
+      const warmed = new Set();
       // kanban #5119: a game entered here (Next Block) stakes before the way to the hoster - no lead counted for it; each kind's #5118 line kept
       const entersInGame = !!(ARENACLIENT.handoffEntersInGame && ARENACLIENT.handoffEntersInGame(game.manifest));
       // THE ROUND PICKED BY THE PAGE, AS 1.9 DID (kanban #5122, the owner 2026-12-15 14:23: "Wir wollen, dass er wie in 1.9 die Runde automatisch
@@ -9762,6 +9766,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
             rows.append(card);
           }
+        }
+        // THE COMMITTEE DRAWN BEFORE THE TAP (kanban #5121, measured 2026-12-15 13:51Z: RPS Play -> its node 18.4 s, 17.5 s of it this page's own draw of
+        // the round's committee): the round each kind would pick now is drawn while the player looks at the cards (prepRound keeps it by round id)
+        if (!(window.ARENA_JOIN && window.ARENA_JOIN.state === 'joining') && window.ARENA_HOSTED_COMMITTEE) for (const k of kinds) {
+          const r = ARENACLIENT.hostedPick(open, { stakeSats: k.stakeSats, minLeftMs });
+          if (!r || warmed.has(r.id)) continue;
+          warmed.add(r.id);
+          const c = (r.raw && r.raw.contract) || r.contract, nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(r.id) : null) || window.ARENA_NODES || [];
+          Promise.resolve().then(() => window.ARENA_HOSTED_COMMITTEE(r.id, c, nodes)).catch(() => {});
         }
         if (!autoDone && kinds.length) {
           autoDone = true;
@@ -10672,7 +10685,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // THE WALLET'S FEDERATION FROM THIS BROWSER'S LAST VISIT (kanban #4708, measured on seat 2's /site/: the balance read "0 sat" ~40 s
       // after the lobby - the invite comes only after the games screen drew a paid round's committee, ~20 s, and read the federation records):
       // the invite the verified records named last time opens the wallet at once; the records are read again as before and name it anew
-      { const lob = window.ARENA_LEDGER_LOBBY; let kept = null; try { kept = window.localStorage.getItem('arena.wallet.invite'); } catch (e) { kept = null; }
+      { const lob = window.ARENA_LEDGER_LOBBY; let kept = null; try { kept = window.ARENA_BROWSER_STORE().getItem('arena.wallet.invite'); } catch (e) { kept = null; }
         if (lob && !lob.federation && typeof kept === 'string' && /^fed1[0-9a-z]{20,}$/.test(kept)) { lob.federation = kept; window.ARENA_WALLET_INVITE_KEPT = true; console.log('[arena] #4708 the wallet opens on the federation this browser used last'); } }
       // THE PLAYER WALLET OPENS BEFORE ANY ROUND IS LISTED (2026-10-12: the cold first deposit waited 41.5 s,
       // the federation join starting at the Deposit tap): from the invite daily.json names, as soon as this tab has a seed (the
@@ -10754,7 +10767,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
                   const pick = ARENACLIENT.pickFederation([...all.values()].filter((f) => f && f.invite), { need: 'deposit' }) || [...all.values()].find((f) => f && f.invite && f.status === 'OPEN');
                   if (pick && pick.invite) {
                     lob.federation = pick.invite;
-                    try { window.localStorage.setItem('arena.wallet.invite', pick.invite); } catch (e) { /* not kept */ }   // kanban #4708
+                    try { window.ARENA_BROWSER_STORE().setItem('arena.wallet.invite', pick.invite); } catch (e) { /* not kept */ }   // kanban #4708
                     console.log('[arena] the wallet\'s federation from its verified record: ' + String(pick.federation || '').slice(0, 16));
                     if (window.ARENA_OPEN_WALLET_EARLY) window.ARENA_OPEN_WALLET_EARLY(lob);
                     if (window.ARENA_FIND_OWED) window.ARENA_FIND_OWED(lob.nodes, lob.federation);
@@ -12508,6 +12521,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               // left `no session yet: the page has named no node` and NOTHING else - 98 console events, 0
               // exceptions, and not one line naming why, because every refusal below the first set
               // `ARENA_JOIN_REFUSED` and returned in silence. A headless client can only read a log line.
+              // THE STAKE A HOSTED GAME ASKED FOR (kanban #5122, measured 2026-12-15 13:51Z): its entry went to the seats from the join's stake path
+              // (ARENA_STAKE_DONE ok, 14 seats 201) and holds no ARENA_ENTRY of this page - it was said as "join refused: this page did not join
+              // that round" and raised "Something went wrong: report it" over a round that was entered
+              else if (window.ARENA_STAKE_DONE && window.ARENA_STAKE_DONE.round === id && window.ARENA_STAKE_DONE.ok) { join.held = false; join.state = 'hosted'; join.stage = 'entered at its node'; }
               else { refuse(window.ARENA_JOIN_REFUSED || 'this page did not join that round');
                      console.error('[arena] join refused: ' + join.why); moveOnIfMissed(); }
             })

@@ -93,3 +93,10 @@ test('#5121 #5122 the page: no round list sentence, the plain result card, the s
   // the day attempt's index goes into the record (its session key and the result card)
   assert.match(go, /index: entryIndex/);
 });
+
+test('#5121 #5122 the committee of each kind\'s next round is drawn before the tap; an entered hosted stake is no refused join', () => {
+  const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
+  assert.match(lobby, /warmed\.add\(r\.id\)/);
+  assert.match(lobby, /window\.ARENA_HOSTED_COMMITTEE\(r\.id, c, nodes\)/);
+  assert.match(TEXT, /else if \(window\.ARENA_STAKE_DONE && window\.ARENA_STAKE_DONE\.round === id && window\.ARENA_STAKE_DONE\.ok\) \{ join\.held = false; join\.state = 'hosted';/);
+});
