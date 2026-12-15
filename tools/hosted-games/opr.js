@@ -21,17 +21,18 @@
 //   c44b2ff17d4002d1 packages/arena-protocol/src/utf8.js
 //   3ba39b03f462208b packages/arena-protocol/src/encode.js
 //   03cf3f8efa98f133 packages/arena-protocol/src/sha256.js
-//   d598d25572ad360c packages/arena-protocol/src/hash.js
+//   3d9727361acb2f35 packages/arena-protocol/src/bytes.js
+//   cb39718053970060 packages/arena-protocol/src/hash.js
 //   43a6acec9cbbb306 packages/arena-protocol/src/old-series.js
 //   6f4c793364d64821 packages/arena-protocol/src/genesis-ids.js
-//   2ebafdf499410fb1 packages/arena-protocol/src/constants.js
+//   9333948ed722fb7e packages/arena-protocol/src/constants.js
 //   8f3b7f294b4ad509 packages/arena-protocol/src/receipt.js
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
 //   a8eaddde8fbcfe27 packages/arena-client/src/reread.js
-//   3e272e94bf88f2e1 packages/arena-protocol/src/lock-expiry.js
+//   65c74bcb88576f02 packages/arena-protocol/src/lock-expiry.js
 //   e04022a6149a7989 packages/arena-protocol/src/point.js
-//   2676296dd49c5c8d packages/arena-protocol/src/contracts.js
-//   97b414948db141ca packages/arena-protocol/src/payout.js
+//   6bd8bf1129ee7c74 packages/arena-protocol/src/contracts.js
+//   85b2337cb70e172e packages/arena-protocol/src/payout.js
 //   569208b5a74074fc packages/arena-protocol/src/tick.js
 //   d8359b5128f28b1f packages/arena-protocol/src/first-mark.js
 //   246f70f04cc61368 packages/arena-protocol/src/batch.js
@@ -2380,6 +2381,84 @@ function words(bytes) {
 
 return { sha256bytes, sha256hex };
 })();
+__m["packages/arena-protocol/src/bytes.js"] = (() => {
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// Canonical byte utilities shared across arena-protocol (kanban #5003, #5011).
+// Strictest behaviour everywhere: exact Uint8Array checks, exact lengths, strict hex.
+
+// ONE FLAT STRING, NOT A ROPE (2026-10-15: "Do everything you can to lower the load"). `s +=` two characters a byte
+// built a V8 cons string - a tree of up to 79 string objects for a 32-byte id - and every id kept as a Map key, a Set entry or
+// in a list kept the whole tree. The pieces joined once make one sequential string of the same characters.
+const HEX_PAIRS = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+
+const HEX_NIBBLE = new Int8Array(128).fill(-1);
+for (let i = 0; i < 10; i++) HEX_NIBBLE[48 + i] = i;
+for (let i = 0; i < 6; i++) { HEX_NIBBLE[65 + i] = 10 + i; HEX_NIBBLE[97 + i] = 10 + i; }
+
+/** Lowercase hex string for `bytes` (Uint8Array). */
+function toHex(bytes) {
+  const out = new Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) out[i] = HEX_PAIRS[bytes[i]];
+  return out.join('');
+}
+
+/** Strict hex decoder: even-length [0-9a-fA-F]* string -> Uint8Array; throws on any non-hex or non-string input. */
+function fromHex(hex) {
+  if (typeof hex !== 'string') throw new Error('hex must be a string');
+  const len = hex.length;
+  if (len & 1) throw new Error('odd-length hex');
+  const out = new Uint8Array(len >> 1);
+  for (let i = 0, j = 0; i < len; i += 2, j++) {
+    const c1 = hex.charCodeAt(i);
+    const c2 = hex.charCodeAt(i + 1);
+    const hi = c1 < 128 ? HEX_NIBBLE[c1] : -1;
+    const lo = c2 < 128 ? HEX_NIBBLE[c2] : -1;
+    if ((hi | lo) < 0) throw new Error('invalid hex');
+    out[j] = (hi << 4) | lo;
+  }
+  return out;
+}
+
+/** Whether `v` is a Uint8Array (and, if `len` is given, of exact length `len`). */
+const isBytes = (v, len) => v instanceof Uint8Array && (len === undefined || v.length === len);
+
+/** Whether `v` is a 32-byte Uint8Array. */
+const isBytes32 = (v) => v instanceof Uint8Array && v.length === 32;
+
+/** Strict byte equality: both must be Uint8Array of identical length and content. */
+function bytesEqual(a, b) {
+  if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Lexicographical unsigned byte comparison over two Uint8Arrays, with length tie-break. */
+function compareBytes(a, b) {
+  if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array)) throw new TypeError('compareBytes expects Uint8Array');
+  const n = a.length < b.length ? a.length : b.length;
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+}
+
+/** Concatenate zero or more Uint8Arrays into a single new Uint8Array. */
+function joinBytes(...parts) {
+  let len = 0;
+  for (const p of parts) {
+    if (!(p instanceof Uint8Array)) throw new TypeError('joinBytes expects Uint8Array');
+    len += p.length;
+  }
+  const out = new Uint8Array(len);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+return { bytesEqual, compareBytes, fromHex, isBytes, isBytes32, joinBytes, toHex };
+})();
 __m["packages/arena-protocol/src/hash.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -2432,24 +2511,8 @@ function taggedHash(tag, bytes) {
   return sha256bytes(buf);
 }
 
-// ONE FLAT STRING, NOT A ROPE (2026-10-15: "Do everything you can to lower the load"). `s +=` two characters a byte
-// built a V8 cons string - a tree of up to 79 string objects for a 32-byte id - and every id kept as a Map key, a Set entry or
-// in a list kept the whole tree: a testnet4 seat's heap held 722,473 such trees in lists and 121,912 in maps and sets,
-// 1,096 MB of its 1,260 MB (heap snapshot of seat 3, measured). The pieces joined once make one sequential string of the
-// same characters, about 80 bytes for an id.
-const HEX_PAIRS = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
-const toHex = (bytes) => {
-  const out = new Array(bytes.length);
-  for (let i = 0; i < bytes.length; i++) out[i] = HEX_PAIRS[bytes[i]];
-  return out.join('');
-};
+const { toHex, fromHex } = __m["packages/arena-protocol/src/bytes.js"];
 
-function fromHex(hex) {
-  if (hex.length & 1) throw new Error('odd-length hex');
-  const out = new Uint8Array(hex.length >> 1);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i << 1, 2), 16);
-  return out;
-}
 
 /** Big-endian bytes to BigInt. Used for sortition tickets. */
 function bytesToBigInt(bytes) {
@@ -2628,6 +2691,7 @@ __m["packages/arena-protocol/src/constants.js"] = (() => {
 // reusing a neighbour's.
 
 const { taggedHash } = __m["packages/arena-protocol/src/hash.js"];
+const { bytesEqual, isBytes32 } = __m["packages/arena-protocol/src/bytes.js"];
 const { isOldTestnet4Id } = __m["packages/arena-protocol/src/old-series.js"];
 const { utf8Encode } = __m["packages/arena-protocol/src/utf8.js"];
 const { GENESIS_CONFIG_HASH, NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } = __m["packages/arena-protocol/src/genesis-ids.js"];
@@ -3439,7 +3503,7 @@ const TYPE_LEADERBOARD_PAYOUT = 0x34;
 const VSS_SEALED_BYTES = 48;
 const VSS_NONCE_BYTES = 12;
 
-const TAG = {
+const TAG = Object.freeze({
   roundContract: 'ARENA/v1/RoundContract',
   // round_id(i) = H(series_id || i) (multiplayer_p2p.md "Round i of a series is derived, never authored"; ALL-BUT-MIN-1727)
   seriesRound: 'ARENA/v1/SeriesRound',
@@ -3703,7 +3767,19 @@ const TAG = {
   dayLevelCertificate: 'ARENA/v1/DayLevelCertificate',
   // the id a day round's duty shape names its level by (kanban #3989): the kind of value the level is, not one day's bytes
   dayLevelValue: 'ARENA/v1/DayLevelValue',
-};
+});
+
+/** Load-time guard (kanban #5005): every protocol hash tag string must be non-empty and unique across objects. */
+function assertUniqueTags(tagMap) {
+  const seen = new Map();
+  for (const [name, value] of Object.entries(tagMap)) {
+    if (typeof value !== 'string' || !value.length) throw new Error(`protocol tag ${name} must be a non-empty string`);
+    if (seen.has(value)) throw new Error(`duplicate tag "${value}" shared by ${seen.get(value)} and ${name}`);
+    seen.set(value, name);
+  }
+  return tagMap;
+}
+assertUniqueTags(TAG);
 
 /**
  * WHERE THE OTHER HALF OF A SLASHED BOND GOES, and it is the one thing 5A.3
@@ -3825,10 +3901,9 @@ function networkAnchor(network) {
  * so beats guessing regtest.
  */
 function networkOf(networkId) {
-  if (!(networkId instanceof Uint8Array) || networkId.length !== 32) return null;
-  const same = (a) => a.every((b, i) => b === networkId[i]);
-  if (same(NETWORK_ID_REGTEST)) return 'regtest';
-  if (same(NETWORK_ID_TESTNET4)) return 'testnet4';
+  if (!isBytes32(networkId)) return null;
+  if (bytesEqual(NETWORK_ID_REGTEST, networkId)) return 'regtest';
+  if (bytesEqual(NETWORK_ID_TESTNET4, networkId)) return 'testnet4';
   // PICK B (old-series.js): testnet4 under its id before genesis_series_start, for series 3cfbe516 alone
   if (isOldTestnet4Id(networkId)) return 'testnet4';
   return null;
@@ -3976,7 +4051,7 @@ const GENESIS_RUN_VERSION = 34;
 /** Whether a round of protocol version `v` decides a run with no committed inputs FORFEIT 0 at the close (kanban #3762). */
 const decidesGenesisRun = (v) => Number.isInteger(v) && v >= GENESIS_RUN_VERSION;
 
-return { ABANDONED_SLASH_HEIGHT, ABSENCE_CAP_BPS, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, AUDITOR_VERSION, BOND_MARKER, BOND_MARKER_MAINNET, BOND_MARKER_REGTEST, BOND_MARKER_TESTNET, BOND_MEDIAN_ALL_VERSION, BOND_SUM_VERSION, CENSUS_KEY_VERSION, CHAIN_CENSUS_SUM_HEIGHT, CLIENT_CENSUS_FLOOR_BPS, COHORT_VERSION, COPIED_RUN_VERSION, CUSTODY, CUSTODY_GATEWAY_VERSION, CUSTODY_VALUES, DISJOINT_RULES_VERSION, DRAW_FREE_VERSION, EMERGENCY_VERSION, FINAL_TOLERANCE_MS, FOUNDING_PRESSURE_VERSION, FRONTEND_FEE_VERSION, GAME_MARKET_VERSION, GATEWAY_SEAT_VERSION, GENESIS_CONFIG_HASH, GENESIS_RUN_VERSION, GIFTS_IN_FEE_LOCK_VERSION, HEARTBEAT_DRAWN, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_THRESHOLD, HOSTING_VERSION, ITEMS_VERSION, KIND_BY_CERTIFICATE_VERSION, LATE_NO_PUBLISHER_VERSION, LEADERBOARD_VERSION, LIQUIDITY_VERSION, LOCK_SET_VERSION, MIN_ENTRY_WINDOW_MS, MIN_PLAYERS_PER_ROUND, MIN_PUBLICATION_LEAD_MS, MULTI_FEDERATION_VERSION, NETWORK_ID, NO_QUORUM_FINAL_GRACE_MS, NO_QUORUM_RERUN_VERSION, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, OBJECTION_WINDOW_MS, OBJECTION_WINDOW_REFERENCE_MS, PEG_IN_MAX_AGE, POOL_FIRST_VERSION, PRESENCE_VERSION, PRESSURE_WEIGHT_VERSION, PRICE_MEDIAN_VERSION, PROTOCOL_VERSION, RERUN_SETTLES_VERSION, RESERVES_VERSION, REVEAL_SET_VERSION, ROLES, ROUND_CLOCK_VERSION, ROUND_PERIOD_MS, SCALAR_TEMPLATE_VERSION, SCALAR_VERSION, SCORE_SCALE, SEATED_GUARDIAN_VERSION, SEATING_RULES_EPOCH, SETTLEMENT_ACK_VERSION, SETTLEMENT_ASK_HEIGHT, SIGNED_INPUT_BATCH_WIRE_BYTE, SLASH_REMAINDERS, SOURCE_HOSTS_VERSION, STAKE_EXPIRY_BLOCKS, STAKE_LOCK_FRESHNESS_BLOCKS, STAKE_NOT_SEEN, STALL_CAP_BPS, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_SETTLEMENT_HEIGHT, STALL_SETTLEMENT_WAIT_MS, STALL_VERSION, STALL_WINDOW_MS, START_DEADLINE_TICKS, SUPPORTED_PROTOCOL_VERSIONS, TAG, TAG_SWITCH_VERSION, TIE_SALT_VERSION, TIE_SPLIT_VERSION, TOP_SPLIT_VERSION, TWO_ZERO_CAPITAL_BPS, TWO_ZERO_VERSION, TYPE_ABANDONED_PROOF, TYPE_ABSENCE_ATTESTATION, TYPE_ADVERT, TYPE_AUDIT, TYPE_AUDIT_SLASH_PROOF, TYPE_AUTHORITY_ROTATION, TYPE_BOUND_PROOF, TYPE_CENSUS_COMPLAINT, TYPE_CENSUS_DEAL, TYPE_CENSUS_LEAF, TYPE_CHECKPOINT, TYPE_CHECKPOINT_RECEIPT, TYPE_CLAIM_KEY_ATTESTATION, TYPE_CLIENT_SLASH_PROOF, TYPE_CONFIG_PROPOSAL, TYPE_CONTRIBUTION_AGREEMENT, TYPE_CONTRIBUTION_LEAVE, TYPE_CONTRIBUTION_TERMINATION, TYPE_DEPARTURE_NOTICE, TYPE_DKG_AGREEMENT, TYPE_DKG_CONTRIBUTION, TYPE_DONATION_APPROVAL, TYPE_DONATION_PROPOSAL, TYPE_DONATION_SET, TYPE_DONATION_SET_KEYS, TYPE_DONATION_SET_KEYS_VESTING, TYPE_EMERGENCY_DEPARTURE, TYPE_ENTRY_CONTRACT, TYPE_FEDERATION_RECORD, TYPE_FEE_APPROVAL, TYPE_FEE_PROPOSAL, TYPE_FEE_TABLE, TYPE_FINAL_SIGNATURE, TYPE_FRAUD_PROOF, TYPE_FUNDING_COMMENT, TYPE_FUNDING_PROPOSAL, TYPE_FUNDING_SIGNAL, TYPE_GAME_MANIFEST, TYPE_GHOST, TYPE_GUARDIAN_HALT_OBSERVATION, TYPE_HALT_ABANDONED_PROOF, TYPE_HALT_OBSERVATION, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD, TYPE_HOSTING_ATTEST, TYPE_INPUT_BATCH, TYPE_LEADERBOARD_PAYOUT, TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_NAMED_CLAIM_EVIDENCE, TYPE_OBJECTION, TYPE_OUTCOME_ATTESTATION, TYPE_PAYOUT_TABLE, TYPE_PLAYER_NAME, TYPE_PRESENT, TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TYPE_RELEASE_EVIDENCE, TYPE_RERUN_RESULT, TYPE_RESULT, TYPE_RESULT_FRONT, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, TYPE_ROUND_CONTRACT, TYPE_ROUND_RESULT, TYPE_SEATING, TYPE_SEATING_SEEN, TYPE_SERVED_FILE_PROOF, TYPE_SETTLEMENT_ACK, TYPE_SETTLEMENT_ASK, TYPE_SETTLEMENT_COMMIT, TYPE_SETTLEMENT_TABLE, TYPE_SIGNED_DONATION_SET, TYPE_SIGNED_INPUT_BATCH, TYPE_SLASH_PROOF, TYPE_SPENT_SET, TYPE_STALL_NOTE, TYPE_THEFT_PROOF, TYPE_TRANSCRIPT, TYPE_TRANSCRIPT_POSTING, TYPE_VALUE_ATTESTATION, TYPE_VSS_HANDOUT, VSS_NONCE_BYTES, VSS_SEALED_BYTES, abandonedSlashPoint, acksSettlement, advertisedVersions, bondMarker, chainCensusSumPoint, custodyByte, custodyName, decidesGenesisRun, genesisConfigHash, kindByCertificate, latePaysNoPublisher, mediansAllBonds, mediansPrices, namesNoDraw, networkAnchor, networkOf, noQuorumGoesToRerun, objectionWindowAllowed, objectionWindowFits, pegInMaxAgeOf, poolsFirst, roleByte, runsDisjointRules, runsTwoZeroRule, saltsTies, seatingRulesEpochOf, settlementAskPoint, settlesOnRerun, slashRemainderByte, slashRemainderOf, speaksVersion, splitsTies, stallSettlementPoint, takesAnyFederation, timesByRoundClock };
+return { ABANDONED_SLASH_HEIGHT, ABSENCE_CAP_BPS, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, AUDITOR_VERSION, BOND_MARKER, BOND_MARKER_MAINNET, BOND_MARKER_REGTEST, BOND_MARKER_TESTNET, BOND_MEDIAN_ALL_VERSION, BOND_SUM_VERSION, CENSUS_KEY_VERSION, CHAIN_CENSUS_SUM_HEIGHT, CLIENT_CENSUS_FLOOR_BPS, COHORT_VERSION, COPIED_RUN_VERSION, CUSTODY, CUSTODY_GATEWAY_VERSION, CUSTODY_VALUES, DISJOINT_RULES_VERSION, DRAW_FREE_VERSION, EMERGENCY_VERSION, FINAL_TOLERANCE_MS, FOUNDING_PRESSURE_VERSION, FRONTEND_FEE_VERSION, GAME_MARKET_VERSION, GATEWAY_SEAT_VERSION, GENESIS_CONFIG_HASH, GENESIS_RUN_VERSION, GIFTS_IN_FEE_LOCK_VERSION, HEARTBEAT_DRAWN, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_THRESHOLD, HOSTING_VERSION, ITEMS_VERSION, KIND_BY_CERTIFICATE_VERSION, LATE_NO_PUBLISHER_VERSION, LEADERBOARD_VERSION, LIQUIDITY_VERSION, LOCK_SET_VERSION, MIN_ENTRY_WINDOW_MS, MIN_PLAYERS_PER_ROUND, MIN_PUBLICATION_LEAD_MS, MULTI_FEDERATION_VERSION, NETWORK_ID, NO_QUORUM_FINAL_GRACE_MS, NO_QUORUM_RERUN_VERSION, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, OBJECTION_WINDOW_MS, OBJECTION_WINDOW_REFERENCE_MS, PEG_IN_MAX_AGE, POOL_FIRST_VERSION, PRESENCE_VERSION, PRESSURE_WEIGHT_VERSION, PRICE_MEDIAN_VERSION, PROTOCOL_VERSION, RERUN_SETTLES_VERSION, RESERVES_VERSION, REVEAL_SET_VERSION, ROLES, ROUND_CLOCK_VERSION, ROUND_PERIOD_MS, SCALAR_TEMPLATE_VERSION, SCALAR_VERSION, SCORE_SCALE, SEATED_GUARDIAN_VERSION, SEATING_RULES_EPOCH, SETTLEMENT_ACK_VERSION, SETTLEMENT_ASK_HEIGHT, SIGNED_INPUT_BATCH_WIRE_BYTE, SLASH_REMAINDERS, SOURCE_HOSTS_VERSION, STAKE_EXPIRY_BLOCKS, STAKE_LOCK_FRESHNESS_BLOCKS, STAKE_NOT_SEEN, STALL_CAP_BPS, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_SETTLEMENT_HEIGHT, STALL_SETTLEMENT_WAIT_MS, STALL_VERSION, STALL_WINDOW_MS, START_DEADLINE_TICKS, SUPPORTED_PROTOCOL_VERSIONS, TAG, TAG_SWITCH_VERSION, TIE_SALT_VERSION, TIE_SPLIT_VERSION, TOP_SPLIT_VERSION, TWO_ZERO_CAPITAL_BPS, TWO_ZERO_VERSION, TYPE_ABANDONED_PROOF, TYPE_ABSENCE_ATTESTATION, TYPE_ADVERT, TYPE_AUDIT, TYPE_AUDIT_SLASH_PROOF, TYPE_AUTHORITY_ROTATION, TYPE_BOUND_PROOF, TYPE_CENSUS_COMPLAINT, TYPE_CENSUS_DEAL, TYPE_CENSUS_LEAF, TYPE_CHECKPOINT, TYPE_CHECKPOINT_RECEIPT, TYPE_CLAIM_KEY_ATTESTATION, TYPE_CLIENT_SLASH_PROOF, TYPE_CONFIG_PROPOSAL, TYPE_CONTRIBUTION_AGREEMENT, TYPE_CONTRIBUTION_LEAVE, TYPE_CONTRIBUTION_TERMINATION, TYPE_DEPARTURE_NOTICE, TYPE_DKG_AGREEMENT, TYPE_DKG_CONTRIBUTION, TYPE_DONATION_APPROVAL, TYPE_DONATION_PROPOSAL, TYPE_DONATION_SET, TYPE_DONATION_SET_KEYS, TYPE_DONATION_SET_KEYS_VESTING, TYPE_EMERGENCY_DEPARTURE, TYPE_ENTRY_CONTRACT, TYPE_FEDERATION_RECORD, TYPE_FEE_APPROVAL, TYPE_FEE_PROPOSAL, TYPE_FEE_TABLE, TYPE_FINAL_SIGNATURE, TYPE_FRAUD_PROOF, TYPE_FUNDING_COMMENT, TYPE_FUNDING_PROPOSAL, TYPE_FUNDING_SIGNAL, TYPE_GAME_MANIFEST, TYPE_GHOST, TYPE_GUARDIAN_HALT_OBSERVATION, TYPE_HALT_ABANDONED_PROOF, TYPE_HALT_OBSERVATION, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD, TYPE_HOSTING_ATTEST, TYPE_INPUT_BATCH, TYPE_LEADERBOARD_PAYOUT, TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_NAMED_CLAIM_EVIDENCE, TYPE_OBJECTION, TYPE_OUTCOME_ATTESTATION, TYPE_PAYOUT_TABLE, TYPE_PLAYER_NAME, TYPE_PRESENT, TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TYPE_RELEASE_EVIDENCE, TYPE_RERUN_RESULT, TYPE_RESULT, TYPE_RESULT_FRONT, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, TYPE_ROUND_CONTRACT, TYPE_ROUND_RESULT, TYPE_SEATING, TYPE_SEATING_SEEN, TYPE_SERVED_FILE_PROOF, TYPE_SETTLEMENT_ACK, TYPE_SETTLEMENT_ASK, TYPE_SETTLEMENT_COMMIT, TYPE_SETTLEMENT_TABLE, TYPE_SIGNED_DONATION_SET, TYPE_SIGNED_INPUT_BATCH, TYPE_SLASH_PROOF, TYPE_SPENT_SET, TYPE_STALL_NOTE, TYPE_THEFT_PROOF, TYPE_TRANSCRIPT, TYPE_TRANSCRIPT_POSTING, TYPE_VALUE_ATTESTATION, TYPE_VSS_HANDOUT, VSS_NONCE_BYTES, VSS_SEALED_BYTES, abandonedSlashPoint, acksSettlement, advertisedVersions, assertUniqueTags, bondMarker, chainCensusSumPoint, custodyByte, custodyName, decidesGenesisRun, genesisConfigHash, kindByCertificate, latePaysNoPublisher, mediansAllBonds, mediansPrices, namesNoDraw, networkAnchor, networkOf, noQuorumGoesToRerun, objectionWindowAllowed, objectionWindowFits, pegInMaxAgeOf, poolsFirst, roleByte, runsDisjointRules, runsTwoZeroRule, saltsTies, seatingRulesEpochOf, settlementAskPoint, settlesOnRerun, slashRemainderByte, slashRemainderOf, speaksVersion, splitsTies, stallSettlementPoint, takesAnyFederation, timesByRoundClock };
 })();
 __m["packages/arena-protocol/src/receipt.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -4439,8 +4514,9 @@ __m["packages/arena-protocol/src/lock-expiry.js"] = (() => {
 const { STAKE_EXPIRY_BLOCKS } = __m["packages/arena-protocol/src/constants.js"];
 const { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } = __m["packages/arena-protocol/src/genesis-ids.js"];
 const { OBJECTION_WINDOW_MS } = __m["packages/arena-protocol/src/constants.js"];
+const { toHex } = __m["packages/arena-protocol/src/bytes.js"];
 
-const lxHex = (b) => Array.from(b || [], (x) => x.toString(16).padStart(2, '0')).join('');
+const lxHex = (b) => (b ? toHex(b) : '');
 
 /**
  * THE FASTEST A CHAIN MAKES BLOCKS, per network: the demo's regtest chain is mined every 10 s; testnet4's are 10 min on
@@ -4550,6 +4626,7 @@ __m["packages/arena-protocol/src/contracts.js"] = (() => {
 
 const { Writer, Reader } = __m["packages/arena-protocol/src/encode.js"];
 const { taggedHash } = __m["packages/arena-protocol/src/hash.js"];
+const { bytesEqual, compareBytes, isBytes32 } = __m["packages/arena-protocol/src/bytes.js"];
 const { stakeExpiryFits } = __m["packages/arena-protocol/src/lock-expiry.js"];
 const { utf8Encode } = __m["packages/arena-protocol/src/utf8.js"];
 const { isCompressedPoint } = __m["packages/arena-protocol/src/point.js"];
@@ -5153,13 +5230,13 @@ function contractIsForThisBuild(contract, { anchor, config } = {}) {
   if (!is32(config))
     return { ok: false, why: 'this build names no config to check it against' };
 
-  if (!contract.networkId.every((b, i) => b === anchor[i]))
+  if (!bytesEqual(contract.networkId, anchor))
     return {
       ok: false,
       why: 'that contract is for another network: a fork that changes the '
         + 'donation authority is a different network, not a theft',
     };
-  if (!contract.configHash.every((b, i) => b === config[i]))
+  if (!bytesEqual(contract.configHash, config))
     return {
       ok: false,
       why: 'that round runs a config this build is not running, so it is not '
@@ -5168,7 +5245,7 @@ function contractIsForThisBuild(contract, { anchor, config } = {}) {
   return { ok: true, why: 'that contract is for this network and this config' };
 }
 
-const is32 = (v) => v instanceof Uint8Array && v.length === 32;
+const is32 = isBytes32;
 
 // A WEBSITE PAYOUT KEY IS A POINT, NOT JUST A PREFIX (kanban #1489). The settlement pays it as an output of the round's ONE
 // settlement transaction (fee.js frontendShares), and the settlement tool parses every payout key as a secp256k1 point: an x
@@ -5587,8 +5664,7 @@ function runTicksForEntry(joinTick, blockTicks, ownClock = false) {
 
 
 function compare32(a, b) {
-  for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i];
-  return 0;
+  return compareBytes(a, b);
 }
 
 /**
@@ -5803,7 +5879,7 @@ function entryFederation(round, entry) {
     return { ok: true, federationId: named };
   }
   if (!is32(round.federationId) || round.federationId.every((b) => b === 0)) return { ok: false, why: 'that round names no federation, so its stake is not a lock' };
-  if (named && !named.every((b, i) => b === round.federationId[i]))
+  if (named && !bytesEqual(named, round.federationId))
     return { ok: false, why: 'that entry names another federation than its round\'s, which takes one federation only' };
   return { ok: true, federationId: round.federationId };
 }
@@ -5822,6 +5898,7 @@ __m["packages/arena-protocol/src/payout.js"] = (() => {
 
 const { Writer, Reader } = __m["packages/arena-protocol/src/encode.js"];
 const { taggedHash, bytesToBigInt } = __m["packages/arena-protocol/src/hash.js"];
+const { toHex, compareBytes } = __m["packages/arena-protocol/src/bytes.js"];
 const { TAG, TYPE_PAYOUT_TABLE, PROTOCOL_VERSION, speaksVersion, saltsTies, splitsTies } = __m["packages/arena-protocol/src/constants.js"];
 
 const DELIVERED = 'DELIVERED';
@@ -5860,7 +5937,7 @@ const isRefund = (outcome) => REFUNDS.includes(outcome);
 function withGoneStakes(entries, gone) {
   const keys = gone instanceof Set ? gone : new Set(gone instanceof Map ? gone.keys() : (gone || []));
   if (!keys.size) return entries;
-  const hexOf = (k) => (k instanceof Uint8Array ? [...k].map((b) => b.toString(16).padStart(2, '0')).join('') : String(k).toLowerCase());
+  const hexOf = (k) => (k instanceof Uint8Array ? toHex(k) : String(k).toLowerCase());
   return entries.map((e) => (e && !isRefund(e.outcome) && keys.has(hexOf(e.pubkey || e.playerPubkey)) ? { ...e, outcome: ENTRY_VOID, stakeGone: true } : e));
 }
 
@@ -6254,11 +6331,7 @@ const payoutTableId = (t) => taggedHash(TAG.payoutTable, encodePayoutTable(t));
 // Exported because `interest.js` needs the same total order over ids, and a
 // second copy of a comparator is a second place for it to drift - the reason
 // `slotsForRole` imports 22A's pool mapping rather than restating it.
-function compareBytes(a, b) {
-  for (let i = 0; i < a.length && i < b.length; i++)
-    if (a[i] !== b[i]) return a[i] - b[i];
-  return a.length - b.length;
-}
+
 
 /**
  * WHAT AN ENTRY BECOMES WHEN THE COMMITTEE COULD NOT AGREE.

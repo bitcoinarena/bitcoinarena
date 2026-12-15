@@ -364,6 +364,82 @@ function words(bytes) {
   return out;
 }
 
+// ---- arena-protocol/src/bytes.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// Canonical byte utilities shared across arena-protocol (kanban #5003, #5011).
+// Strictest behaviour everywhere: exact Uint8Array checks, exact lengths, strict hex.
+
+// ONE FLAT STRING, NOT A ROPE (2026-10-15: "Do everything you can to lower the load"). `s +=` two characters a byte
+// built a V8 cons string - a tree of up to 79 string objects for a 32-byte id - and every id kept as a Map key, a Set entry or
+// in a list kept the whole tree. The pieces joined once make one sequential string of the same characters.
+const HEX_PAIRS = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+
+const HEX_NIBBLE = new Int8Array(128).fill(-1);
+for (let i = 0; i < 10; i++) HEX_NIBBLE[48 + i] = i;
+for (let i = 0; i < 6; i++) { HEX_NIBBLE[65 + i] = 10 + i; HEX_NIBBLE[97 + i] = 10 + i; }
+
+/** Lowercase hex string for `bytes` (Uint8Array). */
+function toHex(bytes) {
+  const out = new Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) out[i] = HEX_PAIRS[bytes[i]];
+  return out.join('');
+}
+
+/** Strict hex decoder: even-length [0-9a-fA-F]* string -> Uint8Array; throws on any non-hex or non-string input. */
+function fromHex(hex) {
+  if (typeof hex !== 'string') throw new Error('hex must be a string');
+  const len = hex.length;
+  if (len & 1) throw new Error('odd-length hex');
+  const out = new Uint8Array(len >> 1);
+  for (let i = 0, j = 0; i < len; i += 2, j++) {
+    const c1 = hex.charCodeAt(i);
+    const c2 = hex.charCodeAt(i + 1);
+    const hi = c1 < 128 ? HEX_NIBBLE[c1] : -1;
+    const lo = c2 < 128 ? HEX_NIBBLE[c2] : -1;
+    if ((hi | lo) < 0) throw new Error('invalid hex');
+    out[j] = (hi << 4) | lo;
+  }
+  return out;
+}
+
+/** Whether `v` is a Uint8Array (and, if `len` is given, of exact length `len`). */
+const isBytes = (v, len) => v instanceof Uint8Array && (len === undefined || v.length === len);
+
+/** Whether `v` is a 32-byte Uint8Array. */
+const isBytes32 = (v) => v instanceof Uint8Array && v.length === 32;
+
+/** Strict byte equality: both must be Uint8Array of identical length and content. */
+function bytesEqual(a, b) {
+  if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Lexicographical unsigned byte comparison over two Uint8Arrays, with length tie-break. */
+function compareBytes(a, b) {
+  if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array)) throw new TypeError('compareBytes expects Uint8Array');
+  const n = a.length < b.length ? a.length : b.length;
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+}
+
+/** Concatenate zero or more Uint8Arrays into a single new Uint8Array. */
+function joinBytes(...parts) {
+  let len = 0;
+  for (const p of parts) {
+    if (!(p instanceof Uint8Array)) throw new TypeError('joinBytes expects Uint8Array');
+    len += p.length;
+  }
+  const out = new Uint8Array(len);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
 // ---- arena-protocol/src/hash.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -416,24 +492,7 @@ function taggedHash(tag, bytes) {
   return sha256bytes(buf);
 }
 
-// ONE FLAT STRING, NOT A ROPE (2026-10-15: "Do everything you can to lower the load"). `s +=` two characters a byte
-// built a V8 cons string - a tree of up to 79 string objects for a 32-byte id - and every id kept as a Map key, a Set entry or
-// in a list kept the whole tree: a testnet4 seat's heap held 722,473 such trees in lists and 121,912 in maps and sets,
-// 1,096 MB of its 1,260 MB (heap snapshot of seat 3, measured). The pieces joined once make one sequential string of the
-// same characters, about 80 bytes for an id.
-const HEX_PAIRS = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
-const toHex = (bytes) => {
-  const out = new Array(bytes.length);
-  for (let i = 0; i < bytes.length; i++) out[i] = HEX_PAIRS[bytes[i]];
-  return out.join('');
-};
 
-function fromHex(hex) {
-  if (hex.length & 1) throw new Error('odd-length hex');
-  const out = new Uint8Array(hex.length >> 1);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i << 1, 2), 16);
-  return out;
-}
 
 /** Big-endian bytes to BigInt. Used for sortition tickets. */
 function bytesToBigInt(bytes) {
@@ -604,6 +663,7 @@ const ARBITRATION_KEYS_TESTNET4 = [
 // RoundContract digest can never collide with an Advert digest even if their
 // bodies happen to encode identically. Adding a type means adding a tag, not
 // reusing a neighbour's.
+
 
 
 
@@ -1417,7 +1477,7 @@ const TYPE_LEADERBOARD_PAYOUT = 0x34;
 const VSS_SEALED_BYTES = 48;
 const VSS_NONCE_BYTES = 12;
 
-const TAG = {
+const TAG = Object.freeze({
   roundContract: 'ARENA/v1/RoundContract',
   // round_id(i) = H(series_id || i) (multiplayer_p2p.md "Round i of a series is derived, never authored"; ALL-BUT-MIN-1727)
   seriesRound: 'ARENA/v1/SeriesRound',
@@ -1681,7 +1741,19 @@ const TAG = {
   dayLevelCertificate: 'ARENA/v1/DayLevelCertificate',
   // the id a day round's duty shape names its level by (kanban #3989): the kind of value the level is, not one day's bytes
   dayLevelValue: 'ARENA/v1/DayLevelValue',
-};
+});
+
+/** Load-time guard (kanban #5005): every protocol hash tag string must be non-empty and unique across objects. */
+function assertUniqueTags(tagMap) {
+  const seen = new Map();
+  for (const [name, value] of Object.entries(tagMap)) {
+    if (typeof value !== 'string' || !value.length) throw new Error(`protocol tag ${name} must be a non-empty string`);
+    if (seen.has(value)) throw new Error(`duplicate tag "${value}" shared by ${seen.get(value)} and ${name}`);
+    seen.set(value, name);
+  }
+  return tagMap;
+}
+assertUniqueTags(TAG);
 
 /**
  * WHERE THE OTHER HALF OF A SLASHED BOND GOES, and it is the one thing 5A.3
@@ -1803,10 +1875,9 @@ function networkAnchor(network) {
  * so beats guessing regtest.
  */
 function networkOf(networkId) {
-  if (!(networkId instanceof Uint8Array) || networkId.length !== 32) return null;
-  const same = (a) => a.every((b, i) => b === networkId[i]);
-  if (same(NETWORK_ID_REGTEST)) return 'regtest';
-  if (same(NETWORK_ID_TESTNET4)) return 'testnet4';
+  if (!isBytes32(networkId)) return null;
+  if (bytesEqual(NETWORK_ID_REGTEST, networkId)) return 'regtest';
+  if (bytesEqual(NETWORK_ID_TESTNET4, networkId)) return 'testnet4';
   // PICK B (old-series.js): testnet4 under its id before genesis_series_start, for series 3cfbe516 alone
   if (isOldTestnet4Id(networkId)) return 'testnet4';
   return null;
@@ -2196,6 +2267,7 @@ const itemsHex = (items) => (items || []).map((it) => ({ ...it, priceSat: String
 
 
 
+
 const INFO_MARKER = 0x0c;
 const DUTY_MARKER = 0x0d;
 const FACTS_MARKER = 0x0e;
@@ -2224,8 +2296,8 @@ const DUTY_LATE_JOIN_MS = Object.freeze([0, 45000]);
 const DUTY_PER_DAY_MAX = 1440;
 const INFO_DAY_MS = 86400000n;
 const INFO_CATEGORY = /^([a-z0-9][a-z0-9-]{0,31})?$/;
-const infoIs32 = (b) => b instanceof Uint8Array && b.length === 32;
-const infoSame = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const infoIs32 = isBytes32;
+const infoSame = bytesEqual;
 const infoNameOf = (v, r) => Object.keys(r).find((k) => r[k] === v);
 const infoTwoZero = (m, what) => (Number.isInteger(m && m.requiredProtocolVersion) && m.requiredProtocolVersion >= TWO_ZERO_VERSION ? null
   : `a manifest with ${what} requires protocol version ${protocolVersionName(TWO_ZERO_VERSION)} or later (kanban #3921): no 1.9 node hosts it`);
@@ -2302,11 +2374,11 @@ function dayFits(s, m, at) {
 function factsFits(f, m) {
   if (!f || typeof f !== 'object') return { ok: false, why: 'a game\'s round facts are an object' };
   if (!Array.isArray(f.sharedWorld) || f.sharedWorld.length > FACTS_SHARED_MAX) return { ok: false, why: `shared-world configs are a list of at most ${FACTS_SHARED_MAX}` };
-  const configs = new Set(((m && m.cores) || []).flatMap((c) => (c.configs || []).map((x) => (infoIs32(x) ? [...x].map((y) => y.toString(16).padStart(2, '0')).join('') : ''))));
+  const configs = new Set(((m && m.cores) || []).flatMap((c) => (c.configs || []).map((x) => (infoIs32(x) ? toHex(x) : ''))));
   let prev = '';
   for (const c of f.sharedWorld) {
     if (!infoIs32(c)) return { ok: false, why: 'a shared-world config is named by its 32-byte hash' };
-    const h = [...c].map((y) => y.toString(16).padStart(2, '0')).join('');
+    const h = toHex(c);
     if (!configs.has(h)) return { ok: false, why: `shared-world config ${h.slice(0, 16)} is none of this manifest's configs` };
     if (!(h > prev)) return { ok: false, why: 'the shared-world configs ascend by hash, each once' };
     prev = h;
@@ -2350,15 +2422,15 @@ function readDuty(r) {
 
 function writeFacts(w, f) { w.u8(FACTS_MARKER); w.vec(f.sharedWorld, (c, ww) => ww.bytes32(c)); w.u8(f.seatsPerTable); }
 const readFacts = (r) => ({ sharedWorld: r.vec((rr) => rr.bytes32()), seatsPerTable: r.u8() });
-const factsJson = (f) => (f ? { sharedWorld: f.sharedWorld.map((c) => [...c].map((y) => y.toString(16).padStart(2, '0')).join('')), seatsPerTable: f.seatsPerTable } : null);
+const factsJson = (f) => (f ? { sharedWorld: f.sharedWorld.map(toHex), seatsPerTable: f.seatsPerTable } : null);
 
 /** The info and duty template as JSON carries them (hex, decimal strings), or null for a manifest without them. */
-const infoJson = (info) => (info ? { title: info.title, icon: [...info.icon].map((x) => x.toString(16).padStart(2, '0')).join(''), category: info.category,
+const infoJson = (info) => (info ? { title: info.title, icon: toHex(info.icon), category: info.category,
   orientation: infoNameOf(info.orientation, ORIENTATION), olderSelectable: info.olderSelectable, liveCount: infoNameOf(info.liveCount, LIVE_COUNT) } : null);
 const dutyJson = (duty) => (duty ? duty.map((s) => ({ kind: infoNameOf(s.kind, DUTY_KIND), roundMs: String(s.roundMs), entryMs: String(s.entryMs),
   lateJoinMs: s.lateJoinMs, players: s.players, stakesSat: s.stakesSat.map(String), perDay: s.perDay,
   ...(s.kind === DUTY_KIND.DAY ? { runTicks: s.runTicks, attempts: s.attempts, entryOpenAfterS: s.entryOpenAfterS,
-    levelValueId: [...s.levelValueId].map((x) => x.toString(16).padStart(2, '0')).join('') } : {}),
+    levelValueId: toHex(s.levelValueId) } : {}),
   ...(s.kind === DUTY_KIND.MARKET_PERIOD ? { marketKind: s.marketKind } : {}) })) : null);   // kanban #4410
 
 // ---- arena-protocol/src/lock-expiry.js
@@ -2378,7 +2450,8 @@ const dutyJson = (duty) => (duty ? duty.map((s) => ({ kind: infoNameOf(s.kind, D
 
 
 
-const lxHex = (b) => Array.from(b || [], (x) => x.toString(16).padStart(2, '0')).join('');
+
+const lxHex = (b) => (b ? toHex(b) : '');
 
 /**
  * THE FASTEST A CHAIN MAKES BLOCKS, per network: the demo's regtest chain is mined every 10 s; testnet4's are 10 min on
@@ -2481,6 +2554,7 @@ const isCompressedPoint = (k) => k instanceof Uint8Array && k.length === 33 && (
 // Field order is protocol. Adding a field means a new version, not an append -
 // an old implementation reading a new contract must fail rather than silently
 // mis-parse, which is why the version comes second, right after the type.
+
 
 
 
@@ -3087,13 +3161,13 @@ function contractIsForThisBuild(contract, { anchor, config } = {}) {
   if (!is32(config))
     return { ok: false, why: 'this build names no config to check it against' };
 
-  if (!contract.networkId.every((b, i) => b === anchor[i]))
+  if (!bytesEqual(contract.networkId, anchor))
     return {
       ok: false,
       why: 'that contract is for another network: a fork that changes the '
         + 'donation authority is a different network, not a theft',
     };
-  if (!contract.configHash.every((b, i) => b === config[i]))
+  if (!bytesEqual(contract.configHash, config))
     return {
       ok: false,
       why: 'that round runs a config this build is not running, so it is not '
@@ -3102,7 +3176,7 @@ function contractIsForThisBuild(contract, { anchor, config } = {}) {
   return { ok: true, why: 'that contract is for this network and this config' };
 }
 
-const is32 = (v) => v instanceof Uint8Array && v.length === 32;
+const is32 = isBytes32;
 
 // A WEBSITE PAYOUT KEY IS A POINT, NOT JUST A PREFIX (kanban #1489). The settlement pays it as an output of the round's ONE
 // settlement transaction (fee.js frontendShares), and the settlement tool parses every payout key as a secp256k1 point: an x
@@ -3521,8 +3595,7 @@ function runTicksForEntry(joinTick, blockTicks, ownClock = false) {
 
 
 function compare32(a, b) {
-  for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i];
-  return 0;
+  return compareBytes(a, b);
 }
 
 /**
@@ -3737,7 +3810,7 @@ function entryFederation(round, entry) {
     return { ok: true, federationId: named };
   }
   if (!is32(round.federationId) || round.federationId.every((b) => b === 0)) return { ok: false, why: 'that round names no federation, so its stake is not a lock' };
-  if (named && !named.every((b, i) => b === round.federationId[i]))
+  if (named && !bytesEqual(named, round.federationId))
     return { ok: false, why: 'that entry names another federation than its round\'s, which takes one federation only' };
   return { ok: true, federationId: round.federationId };
 }
@@ -3751,6 +3824,7 @@ function entryFederation(round, entry) {
 // a share, not for a rank weight, not for a percentage. Every division here is
 // integer division with an explicit remainder, and the remainder is then
 // distributed by a rule rather than dropped.
+
 
 
 
@@ -3792,7 +3866,7 @@ const isRefund = (outcome) => REFUNDS.includes(outcome);
 function withGoneStakes(entries, gone) {
   const keys = gone instanceof Set ? gone : new Set(gone instanceof Map ? gone.keys() : (gone || []));
   if (!keys.size) return entries;
-  const hexOf = (k) => (k instanceof Uint8Array ? [...k].map((b) => b.toString(16).padStart(2, '0')).join('') : String(k).toLowerCase());
+  const hexOf = (k) => (k instanceof Uint8Array ? toHex(k) : String(k).toLowerCase());
   return entries.map((e) => (e && !isRefund(e.outcome) && keys.has(hexOf(e.pubkey || e.playerPubkey)) ? { ...e, outcome: ENTRY_VOID, stakeGone: true } : e));
 }
 
@@ -4186,11 +4260,6 @@ const payoutTableId = (t) => taggedHash(TAG.payoutTable, encodePayoutTable(t));
 // Exported because `interest.js` needs the same total order over ids, and a
 // second copy of a comparator is a second place for it to drift - the reason
 // `slotsForRole` imports 22A's pool mapping rather than restating it.
-function compareBytes(a, b) {
-  for (let i = 0; i < a.length && i < b.length; i++)
-    if (a[i] !== b[i]) return a[i] - b[i];
-  return a.length - b.length;
-}
 
 /**
  * WHAT AN ENTRY BECOMES WHEN THE COMMITTEE COULD NOT AGREE.
@@ -4492,6 +4561,7 @@ function privateAddress(ip) {
 //
 // NO CURVE, as everywhere in this package: `verify(signature, digest, key)` is injected (Ed25519, the scheme the
 // donation authority signs with), and a manifest with no verifier to check it is not a game.
+
 
 
 
@@ -4834,7 +4904,7 @@ const isAttested = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED;
  */
 function attestorsBondedFor(manifest, network, bonded = () => false) {
   if (network !== 'mainnet' || !isAttested(manifest) || isDrawnAttest(manifest)) return { ok: true };
-  const keys = (manifest.attestors || []).map((k) => Array.from(k, (b) => b.toString(16).padStart(2, '0')).join(''));
+  const keys = (manifest.attestors || []).map(toHex);
   const unbonded = keys.filter((k) => !bonded(k));
   return unbonded.length ? { ok: false, why: `on mainnet an attested game's attestor keys each post a bond (§0A.7a): ${unbonded.length} of ${keys.length} of game "${manifest.gameName}" post none` } : { ok: true };
 }
@@ -4857,10 +4927,10 @@ const H2H_DRAW_SCORE = 1;
 const MANIFEST_SIGNATURE_BYTES = 64;
 const NO_PARENT = new Uint8Array(32);
 
-const manIs32 = (b) => b instanceof Uint8Array && b.length === 32;
-const manSame = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const manIs32 = isBytes32;
+const manSame = bytesEqual;
 const manIsZero = (b) => b.every((x) => x === 0);
-const manCompare32 = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+const manCompare32 = compareBytes;
 const manNameOf = (v, r) => Object.keys(r).find((k) => r[k] === v);
 
 /**
@@ -5658,6 +5728,7 @@ const commitHex = (c) => toHex(c);
 // relayed as before, so a mixed committee agrees per round. Old seats ignore the extra header.
 
 
+
 const ENTRY_PROOF_VERSION = 40;   // kanban #3921: 37 is the 1.9 line's (late settlement, no publisher) and 1.9 has no entry proof - 2.0-only, so 40
 const ENTRY_PROOF_TAG = 'ARENA/v1/EntryProof';
 /** The header POST /entry, the relay and GET /entry carry the proof in: 64 bytes as hex (a day round's: 128, kanban #4601). */
@@ -5684,9 +5755,7 @@ function entryProofHolds({ entryId, sessionPubkey, proof, verify }) {
 function entryProofFromHeader(value) {
   const s = String(Array.isArray(value) ? value[0] : (value || '')).trim().toLowerCase();
   if (!/^(?:[0-9a-f]{128}|[0-9a-f]{256})$/.test(s)) return null;
-  const out = new Uint8Array(s.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
-  return out;
+  return fromHex(s);
 }
 
 // A DAY ROUND'S ENTRY IS ITS PLAYER'S OWN (kanban #4601, audit wf20 c0-outsider-entry-1): a day round (#3990) counts a player's attempts and his
@@ -5726,7 +5795,7 @@ const requiresRevealProof = requiresEntryProof;
  * creator writes; the list is only ever the signed versions whose client predates #4736.
  */
 const UNSIGNED_REVEAL_GAMES = Object.freeze(['8842175c7ff0a02d32f20686f50fc847f5d1dba2dd55729eca45c0d78f138ccf']);
-const hexOf32 = (b) => (b instanceof Uint8Array && b.length === 32 ? Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('') : '');
+const hexOf32 = (b) => (isBytes32(b) ? toHex(b) : '');
 /** Does a reveal of this round need the session key's proof, `proof` given or not (null/undefined: none)? `games`: the game ids whose client
  *  cannot sign (UNSIGNED_REVEAL_GAMES). A round below 40: never; a round of such a game without a proof: no; otherwise as requiresRevealProof. */
 function revealProofNeeded(contract, proof, games = UNSIGNED_REVEAL_GAMES) {
@@ -7407,11 +7476,12 @@ function exactTicksForMs(ms) {
 
 
 
+
 /** One sample every 5 s of round time (§11); the tape before the start is 64 of them. */
 const PRICE_SAMPLE_EVERY_MS = 5000;
 const PRICE_TAPE_LENGTH = 64;
 
-const isBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
+// isBytes32 imported from bytes.js
 const cents = (p) => { if (!Number.isInteger(p) || p <= 0 || p > 0x7fffffff) throw new Error('a price is a whole, positive number of cents'); return p; };
 
 function encodePriceSample({ roundId, tick, priceCents }) {
@@ -9044,13 +9114,11 @@ function blockMerkleRoot(txids) {
 
 
 
+
 /** A Fedimint guardian's broadcast key: a compressed secp256k1 point. */
 const GUARDIAN_KEY_BYTES = 33;
 
-const guardianBytesOrder = (a, b) => {
-  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
-  return a.length - b.length;
-};
+const guardianBytesOrder = compareBytes;
 const compareGuardian = (a, b) =>
   guardianBytesOrder(a.federationId, b.federationId) || guardianBytesOrder(a.guardianKey, b.guardianKey);
 
@@ -9117,7 +9185,7 @@ function encodeAdvert(a) {
       // in every template-3 advertisement, absent from every other"; the §23A.5a key, from the 24 words): path A and the hold's return are
       // signed with it, so a reader cannot rebuild the output key without it, and no hot key reaches the bond
       if (!(a.ownerPubkey instanceof Uint8Array) || a.ownerPubkey.length !== 32) throw new Error('a template-3 advertisement names its owner_pubkey (32 bytes)');
-      if (a.emergencyPubkey instanceof Uint8Array && !a.emergencyPubkey.every((b, i) => b === a.ownerPubkey[i]))
+      if (a.emergencyPubkey instanceof Uint8Array && !bytesEqual(a.emergencyPubkey, a.ownerPubkey))
         throw new Error('a template-3 advertisement\'s emergency key is its owner key: the two differ');
       w.bytes32(a.ownerPubkey);
     }
@@ -9215,8 +9283,7 @@ const NOT_SERVING_MARKER = 0x5f;
 
 /** Two game ids in byte order; equal is not an order (a game is hosted once). */
 function compareGameIds(x, y) {
-  for (let i = 0; i < 32; i++) if (x[i] !== y[i]) return x[i] - y[i];
-  return 0;
+  return compareBytes(x, y);
 }
 
 /** Whether an advertisement (or a census entry carrying its list) hosts this game. */
@@ -9429,6 +9496,7 @@ function decodeAncestorAdvert(body) {
 // it - in bytes that a node can actually spend with.
 
 
+
 /** BIP-341's leaf version for tapscript. */
 const TAPLEAF_VERSION = 0xc0;
 
@@ -9495,7 +9563,7 @@ const TESTNET4_LEGACY_V1_BONDS = Object.freeze([
   '565a7ba30d89ba5be935151782ea4a52c23ca653c861314af4fb41ab69f27806:0',
 ]);
 
-const legacyTxidHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const legacyTxidHex = toHex;
 /** A txid as given (internal-order bytes, or display hex) and its vout, in TESTNET4_LEGACY_V1_BONDS' form. */
 function legacyOutpoint(outpoint) {
   if (!outpoint || !Number.isInteger(outpoint.vout)) return null;
@@ -9593,17 +9661,12 @@ const OP_CHECKSIG = 0xac;
 const OP_CHECKSIGADD = 0xba;
 const OP_NUMEQUAL = 0x9c;
 
-const cat = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
+const cat = joinBytes;
 
 // Named for this file: the bundler flattens every module into one scope, so a
 // helper called is32 here and is32 in contracts.js would be two values under
 // one name for whoever reads it last.
-const isKey32 = (b) => b instanceof Uint8Array && b.length === 32;
+const isKey32 = isBytes32;
 
 /** Bitcoin's minimal push of a number, as a script encodes a locktime. */
 function pushNumber(n) {
@@ -9749,7 +9812,7 @@ function keyAggCoefficients(keys) {
   }));
 }
 
-const sameKey = (a, b) => a.every((v, i) => v === b[i]);
+const sameKey = bytesEqual;
 const ONE_COEFFICIENT = (() => {
   const one = new Uint8Array(32);
   one[31] = 1;
@@ -9765,8 +9828,7 @@ const ONE_COEFFICIENT = (() => {
 const AGGREGATES = new WeakMap();   // combine -> Map(keys hex -> { ok, key, terms })
 const keysHex = (keys) => {
   if (!Array.isArray(keys) || !keys.every((k) => k instanceof Uint8Array)) return null;
-  let h = ''; for (const k of keys) { for (const b of k) h += (b < 16 ? '0' : '') + b.toString(16); h += '.'; }
-  return h;
+  return keys.map(toHex).join('.') + '.';
 };
 function aggregateKeys(keys, { combine } = {}) {
   if (typeof combine !== 'function')
@@ -9962,7 +10024,7 @@ function bondOutputKeyMatches(onChain, inputs, { tweakPoint, combine } = {}) {
   if (!isKey32(onChain)) return { ok: false, why: 'that is not a 32-byte taproot output key' };
   const built = bondOutputKey(inputs, { tweakPoint, combine });
   if (!built.ok) return built;
-  if (!built.outputKey.every((b, i) => b === onChain[i])) {
+  if (!bytesEqual(built.outputKey, onChain)) {
     return {
       ok: false,
       why: 'that output key is not the taproot tweak of the keys and maturity it declares',
@@ -10199,6 +10261,7 @@ function holdControlBlock(path, { internalKey, leaves, lower, parity }) {
 
 
 
+
 /** A block header is exactly this, and a shorter one is not a header. */
 const HEADER_BYTES = 80;
 
@@ -10254,7 +10317,7 @@ const BITCOIN_MAINNET_GENESIS_HEADER = fromHex(
   + '03ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a29ab5f'
   + '49ffff001d1dac2b7c');
 
-const sameBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sameBytes = bytesEqual;
 
 function header(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length !== HEADER_BYTES)
@@ -10563,7 +10626,7 @@ const BOND_UNCHECKED = [
   'the advertisement signature (no curve in this package)',
 ];
 
-const sameScript = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sameScript = bytesEqual;
 
 function paysBondMarker(tx, network = 'regtest') {
   return paysMarkerProgram(tx, bondMarker(network));
@@ -10617,7 +10680,7 @@ function recognizeBond(tx, vout, advert, { network = 'regtest', bond, ancestor =
     };
 
   const carriesUs = advert.bondTxid.every((b) => b === 0);
-  if (!carriesUs && !advert.bondTxid.every((b, i) => b === tx.txid[i]))
+  if (!carriesUs && !bytesEqual(advert.bondTxid, tx.txid))
     return { ok: false, why: 'that advertisement names a different bond transaction' };
 
   // AND THE KEY ITSELF, when the caller brought what it takes to rebuild one.
@@ -11233,12 +11296,6 @@ function roleFloorSats(contract, role) {
 
 
 
-const joinBytes = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
 
 const leU32 = (n) => Uint8Array.from([n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]);
 const leU64 = (v) => {
@@ -11430,7 +11487,7 @@ function commitmentIn(outputs) {
 function spendCommitsTo(outputs, commitment) {
   const found = commitmentIn(outputs);
   if (!found) return { ok: false, why: 'that spend carries no proof commitment, so no slash it makes is auditable' };
-  if (!found.commitment.every((b, i) => b === commitment[i]))
+  if (!bytesEqual(found.commitment, commitment))
     return { ok: false, why: 'that spend commits to a different proof than the one offered' };
   return { ok: true, hint: found.hint };
 }
@@ -11459,6 +11516,7 @@ function spendCommitsTo(outputs, commitment) {
 //                         plus the halt itself, which anyone can see.
 //
 // Amounts are msat as BigInt, like every other money number in this protocol.
+
 
 /** The smallest number of guardians whose loss halts a federation of `nominal` with threshold `2f + 1`. */
 
@@ -11697,7 +11755,7 @@ function settleClaims({ escrowMsat, claims = [], spentNonces = null, haltHeight,
     claimWindowCloses: when.claimWindowCloses, remainderSplitsAt: when.remainderSplitsAt };
 }
 
-const hexKey = (k) => (k instanceof Uint8Array ? Array.from(k, (b) => b.toString(16).padStart(2, '0')).join('') : String(k || '')).toLowerCase();
+const hexKey = (k) => (k instanceof Uint8Array ? toHex(k) : String(k || '')).toLowerCase();
 
 /**
  * MAY A GONE GUARDIAN'S BOND BE SLASHED (§23A.5's table, FEDERATION.md rehearsal 14). `proof`: abandonmentProof's or bondSpentProof's answer for the
@@ -11750,6 +11808,7 @@ function guardianSlashStands({ proof, departure = null, emergency = null, abando
 // 27A.6: genesis is a block, not a word. 27A.4: network_id is the tagged hash
 // of that block plus the donation authority and recovery pubkeys. Changing any
 // of it later is a different network.
+
 
 
 
@@ -11853,7 +11912,7 @@ const readsTemplate3Only = (network) => network === 'mainnet';
  * key's, floor(2 x shares / 3) + 1, and the founders are at least the census minimum. Answers { ok } or { ok: false, why }.
  */
 function censusKey0Stands(k0, { minHolders, sharesMax }) {
-  const is32 = (x) => x instanceof Uint8Array && x.length === 32;
+  const is32 = isBytes32;
   if (!k0 || !is32(k0.publicKey)) return { ok: false, why: 'census key 0 names its public key' };
   if (!Array.isArray(k0.holders) || !k0.holders.every(is32)) return { ok: false, why: 'census key 0 names its holders, the founders\' node keys' };
   if (new Set(k0.holders.map(toHex)).size !== k0.holders.length) return { ok: false, why: 'census key 0 names a holder twice: one share each' };
@@ -11982,7 +12041,7 @@ function encodeGenesisParameters(p) {
  * governance 1008 / 1440 / 2016 (upgrades 2016 / 2016 / 4320, ballot.js).
  */
 function mainnetGenesis({ bondMarker: marker, arbitrationKeys, authorityPubkey, recoveryPubkey, genesisSeriesStartMs, bondMinGuardianSats, censusKey0, censusKeyBondMinSats, genesisHeight } = {}) {
-  const is32 = (x) => x instanceof Uint8Array && x.length === 32;
+  const is32 = isBytes32;
   if (!is32(marker)) throw new Error('mainnet genesis needs its bond marker (32 bytes, §25.1): it has not been chosen');
   if (!Array.isArray(arbitrationKeys) || arbitrationKeys.length !== 7 || !arbitrationKeys.every(is32)) throw new Error('mainnet genesis needs its 7 arbitration keys');
   if (!is32(authorityPubkey) || !is32(recoveryPubkey)) throw new Error('mainnet genesis needs the donation authority and the cold recovery key (§27A.4)');
@@ -12080,13 +12139,7 @@ function compareGenesis32(a, b) {
   return 0;
 }
 
-const concat = (...parts) => {
-  const n = parts.reduce((s, p) => s + p.length, 0);
-  const out = new Uint8Array(n);
-  let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
-  return out;
-};
+const concat = joinBytes;
 
 const zeros32 = () => new Uint8Array(32);
 
@@ -12855,6 +12908,7 @@ function operatorOf(e) {
 
 
 
+
 /**
  * 5.00% (Bitcoin Arena, §0A.8 and §22A, RULED 2026-10-06; BLWP's was 2.00%), mandatory, and what each pool takes
  * of it: three equal pools of 5/3 % when the round's guardians are named, else two halves of 2.50% (* 2026-10-07: the 2% table's 1% + 1%, scaled up - no guardian third is left unallocated).
@@ -13098,11 +13152,7 @@ const feeOwed = (table, nodePubkey, role) => {
   return pool ? (table.signerNodes.get(signerNodeKey(pool, nodePubkey)) || 0n) : 0n;
 };
 
-const hex = (bytes) => {
-  let out = '';
-  for (const b of bytes) out += b.toString(16).padStart(2, '0');
-  return out;
-};
+const hex = toHex;
 
 /**
  * THE TABLE AS ONE HASH, so a proof can be bound to it.
@@ -13261,13 +13311,9 @@ function feeMatchesEntry(entry, { feeBps = NODE_FEE_BPS, donationInFee: inFee = 
 
 
 
-const catSeedParts = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
-const isSeedPart32 = (b) => b instanceof Uint8Array && b.length === 32;
+
+const catSeedParts = joinBytes;
+const isSeedPart32 = isBytes32;
 
 /**
  * THE SEED, EXACTLY AS 5A.5 WRITES IT.
@@ -13323,14 +13369,10 @@ function committeeSeedFrom({
 
 
 
-const cat_beacon = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
 
-const is32_beacon = (b) => b instanceof Uint8Array && b.length === 32;
+const cat_beacon = joinBytes;
+
+const is32_beacon = isBytes32;
 
 // committeeSeedFrom lives in committee-seed.js (one copy; seed.js needs it for the round's world)
 
@@ -13693,6 +13735,7 @@ function beaconIsTheChains(contract, beacon, view) {
 
 
 
+
 /** seating_close is this long before the round's start: round i+1 is seated before round i (90 s earlier) starts. */
 const SEATING_LEAD_MS = 120000n;
 const ROLE_BYTE = Object.freeze({ game: 1, settlement: 2 });
@@ -13713,10 +13756,10 @@ const seatingListsPresent = (contract) => !!contract && runsTwoZeroRule(contract
 /** The threshold a seated committee needs (receiptsNeeded): 5 of 7, 2 of 2. */
 const seatedThreshold = (slots) => (slots === 7 ? 5 : slots === 2 ? 2 : Math.floor(slots / 2) + 1);
 
-const is32Seat = (b) => b instanceof Uint8Array && b.length === 32;
-const sameBytesSeat = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-const cmpSeat = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
-const keyBytes = (k) => (typeof k === 'string' ? Uint8Array.from(k.match(/../g).map((h) => parseInt(h, 16))) : k);
+const is32Seat = isBytes32;
+const sameBytesSeat = bytesEqual;
+const cmpSeat = compareBytes;
+const keyBytes = (k) => (typeof k === 'string' ? fromHex(k) : k);
 const sortedKeys = (list) => [...new Map((list || []).map(keyBytes).map((k) => [toHex(k), k])).values()].sort(cmpSeat);
 const strictlySorted = (list) => list.every((k, i) => i === 0 || cmpSeat(list[i - 1], k) < 0);
 const presigOrder = (a, b) => cmpSeat(a.nodePubkey, b.nodePubkey) || cmpSeat(a.txid, b.txid) || a.vout - b.vout;
@@ -14457,11 +14500,7 @@ function selectCommittee({ entries, contract, role, exclude, committeeSeed, coun
 /** THE DRAW (§5A.7): the role's `drawnForRole` lowest scores, in score order - of whom at most `slots` are seated. */
 const drawCommittee = (args) => selectCommittee({ ...args, count: drawnForRole(args.contract, args.role) });
 
-const outpointKey = (e) => {
-  let s = '';
-  for (let i = 0; i < 32; i++) s += e.txid[i].toString(16).padStart(2, '0');
-  return s + ':' + e.vout;
-};
+const outpointKey = (e) => `${toHex(e.txid.subarray(0, 32))}:${e.vout}`;
 
 /**
  * A ROUND'S ATTESTORS (kanban #630, protocol 21): ATTESTORS_DRAWN node keys of its census, drawn as its committees are (one key one
@@ -14871,6 +14910,7 @@ function tableAnchorOf(contract) {
 
 
 
+
 /** A HEARTBEAT's length: type, version, round id, slot, node key, signature. */
 const HEARTBEAT_BYTES = 1 + 2 + 32 + 1 + 32 + 64;
 /** The slots of a round, as the proof names them (presence.js): `heartbeat-0` .. `heartbeat-2`. */
@@ -14883,10 +14923,10 @@ const heartbeatSlotOf = (role) => {
   return j !== null && j < HEARTBEAT_SLOTS_PER_ROUND ? j : null;
 };
 
-const is32Beat = (b) => b instanceof Uint8Array && b.length === 32;
-const sameBeat = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-const cmpBeat = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
-const keyBytesBeat = (k) => (typeof k === 'string' ? Uint8Array.from(k.match(/../g).map((h) => parseInt(h, 16))) : k);
+const is32Beat = isBytes32;
+const sameBeat = bytesEqual;
+const cmpBeat = compareBytes;
+const keyBytesBeat = (k) => (typeof k === 'string' ? fromHex(k) : k);
 const hexOfBeat = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
 const sortedKeysBeat = (list) => [...new Map((list || []).map(keyBytesBeat).map((k) => [toHex(k), k])).values()].sort(cmpBeat);
 const strictlySortedBeat = (list) => list.every((k, i) => i === 0 || cmpBeat(list[i - 1], k) < 0);
@@ -15119,8 +15159,8 @@ const inWindow = (w, ms) => BigInt(ms) > w.fromMs && BigInt(ms) <= w.toMs;
  * Answers { ok, seating: { roundId, role, closeMs, drawn, seated, present, leftOut } } (keys hex) or { ok: false, why }.
  */
 function provenSeating(bytes, { roundId, role, drawn, slots, closeMs, verify }) {
-  const v = verifySeating(bytes, { roundId: typeof roundId === 'string' ? Uint8Array.from(roundId.match(/../g).map((h) => parseInt(h, 16))) : roundId,
-    role, drawn: drawn.map((k) => (typeof k === 'string' ? Uint8Array.from(k.match(/../g).map((h) => parseInt(h, 16))) : k)), slots, verify, listsPresent: true });
+  const v = verifySeating(bytes, { roundId: typeof roundId === 'string' ? fromHex(roundId) : roundId,
+    role, drawn: drawn.map((k) => (typeof k === 'string' ? fromHex(k) : k)), slots, verify, listsPresent: true });
   if (!v.ok) return v;
   return { ok: true, seating: { roundId: toHex(v.seating.roundId), role: v.seating.role, closeMs: BigInt(closeMs), drawn: drawn.map(hexOfPresence),
     seated: v.seating.seated.map(toHex), present: v.present, leftOut: v.leftOut } };
@@ -17503,7 +17543,8 @@ function deriveCensus(views, { contract, candidates, resolve, verifyAdvert, bond
     eligible = [];
     for (const raw of before) {
       let e = raw;
-      let u = updates.get(`${Array.from(e.txid).join(',')}:${e.vout}`);
+      const rawKey = `${Array.from(raw.txid).join(',')}:${raw.vout}`;
+      let u = updates.get(rawKey);
       // FROM PROTOCOL 19 THE NODE'S NEWEST ADVERTISEMENT, over all its outputs, decides for each of them (kanban #544): an update
       // of another output, or another output's own (newer) advertisement - each output keeping its own maturity
       if (deciders) {
@@ -17527,9 +17568,9 @@ function deriveCensus(views, { contract, candidates, resolve, verifyAdvert, bond
             + `round runs ${protocolVersionName(contract.protocolVersion)}` });
           continue;
         }
-        // NODE-SIGNED (kanban #3348): whether the body that decides this entry is one its node signed - a stranger's own bond to a node's key
-        // under another operator id carries an unsigned body, and the emergency doors take no emergency key from it
-        eligible.push({ ...e, nodeSigned: signedOwn.has(e.decidedBy ? `${Array.from(e.decidedBy.txid).join(',')}:${e.decidedBy.vout}` : `${Array.from(raw.txid).join(',')}:${raw.vout}`) });
+        // NODE-SIGNED (kanban #3348, #3806): whether this output's OWN creation body is one its node signed - never inherited from the
+        // group's decider (a stranger's unsigned bond copying the victim's public operator id joins the group for advert fields only)
+        eligible.push({ ...e, nodeSigned: signedOwn.has(rawKey) });
         continue;
       }
       const roles = u.advert.roles || [];
@@ -17549,9 +17590,10 @@ function deriveCensus(views, { contract, candidates, resolve, verifyAdvert, bond
           + `${versions.map(protocolVersionName).join(', ') || 'no version'} and this round runs ${protocolVersionName(contract.protocolVersion)}` });
         continue;
       }
-      // the update's games replace the bond's first advertisement's (a hosted-games change is an update)
+      // the update's games replace the bond's first advertisement's (a hosted-games change is an update); nodeSigned stays on this
+      // output's own creation body (kanban #3806), so a decider's update for another output of the group never marks an unsigned bond signed
       eligible.push({ ...e, advert: sumsBonds(contract) ? ownMaturity(u.advert, e.advert) : u.advert, advertId: u.advertId, roles, hostedGames: u.advert.hostedGames,
-        updatedBy: { txid: u.txid, height: u.height, position: u.position }, nodeSigned: true });   // an update is checked against the node key
+        updatedBy: { txid: u.txid, height: u.height, position: u.position }, nodeSigned: signedOwn.has(rawKey) });
     }
   } else if (eligible.some(wantsPresig)) {
     // no signature check, so no update is read, so no presig was: the bond is named, as an ancestor's is above, and not counted
@@ -18268,6 +18310,7 @@ function acceptAncestorEndpoint({ chain, transaction, branch, position, update, 
 
 
 
+
 /**
  * WHEN THE RULE APPLIES: one height per network, named by the release after every seat of the network runs it (#1052); null is not named. Mainnet from
  * genesis. A devnet runs on NETWORK_ID_REGTEST, which networkOf() resolves to 'regtest' (0); STALL_HEIGHT itself is kept frozen (#3929).
@@ -18309,9 +18352,9 @@ const stallNoteCounts = (note, contract, pointOf = stallSettlementPoint) => (not
 const STALLED_WHY = `named by ${STALL_NOTE_QUORUM} seats of each of ${STALL_PROOF_ROUNDS} failed duty rounds at least 1 h apart in the 72 h before the census: left out of the census, its bond untouched`;
 
 const hexOfStall = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
-const bytesOfStall = (h) => Uint8Array.from(String(h).match(/../g) || [], (x) => parseInt(x, 16));
-const is32Stall = (b) => b instanceof Uint8Array && b.length === 32;
-const cmpStall = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+const bytesOfStall = (h) => fromHex(String(h));
+const is32Stall = isBytes32;
+const cmpStall = compareBytes;
 
 /**
  * A STALLED NODE IS OUT FOR A SEASON FROM ITS THIRD PROOF (§5A.3, RULED 2026-11-07 kanban #1304): 12,960 blocks from H3, the census height of the
@@ -18542,7 +18585,9 @@ function checkStallProof(claims, { census = null, window, roundOf, drawOf, certO
       if (!seated.includes(node)) return wrong('not-seated', `${short} was not seated in round ${rid.slice(0, 16)}`);
       const notes = [];
       for (const h of Array.isArray(p.notes) ? p.notes : []) {
-        const v = verifyStallNote(bytesOfStall(h), { verify });
+        let nb;
+        try { nb = bytesOfStall(h); } catch (e) { return wrong('note', `a note that names ${short} does not stand: ${e.message}`); }
+        const v = verifyStallNote(nb, { verify });
         if (!v.ok) return wrong('note', `a note that names ${short} does not stand: ${v.why}`);
         if (v.note.roundId !== rid) return wrong('note', `a note that names ${short} at ${rid.slice(0, 16)} is about another round`);
         if (stallNoteCounts(v.note, contract, settlementPointOf)) notes.push(v.note);
@@ -19095,6 +19140,8 @@ function seriesCreatorStands(template, signature, { verify, seriesIdOf }) {
 
 
 
+
+
 const PUBLICATION_MAGIC = Uint8Array.from([0x41, 0x52, 0x4e]);   // "ARN"
 const PUBLICATION_KIND_ROUND = 0x52;                             // 'R'
 const PUBLICATION_BYTES = 36;
@@ -19124,8 +19171,7 @@ function publicationOutput(roundIdBytes) {
 /** Does this parsed transaction publish that round? */
 function publishesRound(tx, roundIdBytes) {
   const want = publicationPayload(roundIdBytes);
-  return commitmentsOf(tx).some((p) => p.length === PUBLICATION_BYTES
-    && p.every((b, i) => b === want[i]));
+  return commitmentsOf(tx).some((p) => bytesEqual(p, want));
 }
 
 /**
@@ -19150,7 +19196,7 @@ function findPublication(view, roundIdBytes) {
 
 /** The time in a block header, in ms: four little-endian bytes at offset 68. */
 function headerTimeMs(header) {
-  const h = typeof header === 'string' ? Uint8Array.from(header.match(/../g).map((x) => parseInt(x, 16))) : header;
+  const h = typeof header === 'string' ? fromHex(header) : header;
   return BigInt(new DataView(h.buffer, h.byteOffset, h.byteLength).getUint32(68, true)) * 1000n;
 }
 
@@ -19227,6 +19273,7 @@ function publicationIsBeforeBeacon({ roundId, tx, txHeight, beaconHeight } = {})
 
 
 
+
 // THE GRID ITSELF LIVES IN constants.js (the manifest reads it there, so a client bundle carrying manifests
 // does not carry the series code); every series reader takes it from here as before.
 
@@ -19285,7 +19332,7 @@ const SERIES_CLOCKS = Object.freeze({
   mainnet: Object.freeze({ censusLeadMs: 72n * HOUR, committeeLeadMs: 72n * HOUR, leadMinMs: 72n * HOUR }),
   testnet4: Object.freeze({ censusLeadMs: 36n * HOUR, committeeLeadMs: 24n * HOUR, leadMinMs: 24n * HOUR }),
 });
-const seriesSameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
+const seriesSameBytes = bytesEqual;
 /** The clock a contract's network runs: testnet4's for its network id, mainnet's for every other. */
 const seriesClockFor = (networkId) => (seriesSameBytes(networkId, NETWORK_ID_TESTNET4) || isOldTestnet4Id(networkId)
   ? SERIES_CLOCKS.testnet4 : SERIES_CLOCKS.mainnet);
@@ -19458,7 +19505,7 @@ function seriesRoundCheck(contract, templates, { periodMs, count: given } = {}) 
   if (!contract || contract.seriesId === undefined || contract.seriesId === null) return { ok: true, series: false };
   const t = (templates || []).find((x) => seriesSameBytes(seriesId(x, { periodMs, count: given }), contract.seriesId));
   const count = t ? countOf(t, given) : ROUNDS_PER_SERIES;
-  const hex = Array.from(contract.seriesId.subarray(0, 8), (b) => b.toString(16).padStart(2, '0')).join('');
+  const hex = toHex(contract.seriesId.subarray(0, 8));
   if (!t) return { ok: false, series: true, why: `that round names series ${hex}, and this node holds no such series` };
   if (!Number.isInteger(contract.roundIndex) || contract.roundIndex < 0 || contract.roundIndex >= count)
     return { ok: false, series: true, why: `round ${contract.roundIndex} is outside series ${hex}'s 0 .. ${count - 1}` };
@@ -19519,7 +19566,7 @@ function findSeriesPublication(view, seriesIdBytes, { signed = null } = {}) {
   return null;
 }
 
-const seriesHexOf = (u) => Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('');
+const seriesHexOf = toHex;
 
 /**
  * A SERIES' PUBLICATION IS THE ONE ITS CREATOR SIGNED (kanban #4284, spec ruling #4447 comment 13483): for a series whose contracts name
@@ -23763,7 +23810,7 @@ function servedNodesRoot({ fromMs, toMs, nodes }) {
   w.u64(BigInt(fromMs)); w.u64(BigInt(toMs));
   const sorted = [...nodes].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   for (let i = 1; i < sorted.length; i++) if (sorted[i].key === sorted[i - 1].key) throw new Error(`node ${sorted[i].key.slice(0, 16)} is listed twice`);
-  w.vec(sorted, (n, ww) => { ww.bytes32(Uint8Array.from(n.key.match(/../g).map((h) => parseInt(h, 16)))); ww.u32(n.rounds); });
+  w.vec(sorted, (n, ww) => { ww.bytes32(fromHex(n.key)); ww.u32(n.rounds); });
   return taggedHash(TAG_SERVED_NODES, w.finish());
 }
 
@@ -24395,6 +24442,7 @@ function contributionProgress(a, { facts = [], height, network } = {}) {
 
 
 
+
 /** Basis points, and 22A's MUST: the shares sum to exactly this. */
 const DONATION_BPS_TOTAL = 10000;
 
@@ -24886,7 +24934,7 @@ function donationSetMatchesRound(contract, recipients) {
   try { id = donationSetId(recipients); }
   catch (e) { return { ok: false, why: e.message }; }
 
-  const same = id.every((b, i) => b === contract.donationSetId[i]);
+  const same = bytesEqual(id, contract.donationSetId);
   return same
     ? { ok: true, why: 'that is the set this round named' }
     : {
@@ -26970,7 +27018,7 @@ function feeProposalOutcome({ proposal, current = FEES_TODAY, signal, tally, app
 // A TIE AT ONE ACTIVATION HEIGHT IS NEVER WON BY ARRAY ORDER (kanban #2931, feedback #243): two sets accepted for one height were taken by
 // the order a caller held them in. The seats fold proposals in activation order with ties by proposal id (funding-book.js feeFold, #2313), so
 // the set in force at a tied height is the one with the higher proposal id (hex); an entry without an id loses a tie to one with an id.
-const proposalKey = (a) => { const p = a && a.proposal; return typeof p === 'string' ? p.toLowerCase() : p instanceof Uint8Array ? [...p].map((v) => v.toString(16).padStart(2, '0')).join('') : ''; };
+const proposalKey = (a) => { const p = a && a.proposal; return typeof p === 'string' ? p.toLowerCase() : p instanceof Uint8Array ? toHex(p) : ''; };
 function feesAt({ height, accepted = [], base = FEES_TODAY }) {
   let at = null;
   for (const a of accepted) {
@@ -27566,6 +27614,7 @@ function readInvite(invite) {
 
 
 
+
 const FEDERATION_STATUS = Object.freeze({ OPEN: 1, DRAINING: 2, CRITICAL: 3, CLOSED: 4, HALTED: 5 });
 const GONE = Object.freeze({ DEPARTED: 1, ABANDONED: 2 });
 /** The capacity band a record names (§23A.3a), after its height; a record that names none ends at its height, as every record before did. */
@@ -27584,7 +27633,7 @@ const capacityBandPoint = (network) => { const n = network === 'testnet' ? 'test
 const nameOf = (table, v) => Object.keys(table).find((k) => table[k] === v);
 /** A record's status by name, whether it was decoded or kept. */
 const recordStatusName = (r) => nameOf(FEDERATION_STATUS, r.status);
-const cmp = (a, b) => { for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i]; return a.length - b.length; };
+const cmp = compareBytes;
 
 /** n guardians tolerate f = floor((n - 1) / 3); the stock threshold n - f, which is 2f + 1 wherever §23A writes it. */
 const faultsOf = (n) => Math.floor((n - 1) / 3);
@@ -28499,6 +28548,7 @@ function lockActions({ roundId, entries, minScore = 0, payoutShares = null, prot
 
 
 
+
 /** BIP-341 P2TR: OP_1, a 32-byte push, the key. */
 const P2TR_BYTES = 34;
 
@@ -28635,7 +28685,7 @@ function payoutOutputs({ rows, poolSats, dustSats = DUST_SATS, feeSats }) {
   return { ok: true, outputs, paidSats: paid, feeSats: left, owed, owedSats };
 }
 
-const hexOf = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+const hexOf = toHex;
 
 /** A row's key has to be a key, which is what makes it a destination. */
 const payableKey = (pubkey) => {
@@ -36137,7 +36187,7 @@ function matchRecordId({ gameId, roundId, identities, score, previousRoundId = n
   if (!mIs32(gameId) || !mIs32(roundId)) throw new Error('a match record names its 32-byte game and round');
   const w = new Writer();
   w.bytes32(gameId); w.bytes32(roundId);
-  for (const k of identities) w.bytes32(typeof k === 'string' ? Uint8Array.from(k.match(/../g).map((x) => parseInt(x, 16))) : k);
+  for (const k of identities) w.bytes32(typeof k === 'string' ? fromHex(k) : k);
   w.u32(score[0]); w.u32(score[1]);
   w.bytes32(previousRoundId || new Uint8Array(32));
   return taggedHash(TAG.matchRecord, w.finish());
@@ -40652,11 +40702,10 @@ function playOwnerDigest({ seatPubkey, nonce, entryId }) {
 
 
 
+
 function donationKeysForNetworkId(networkId) {
-  const is = (known) => networkId instanceof Uint8Array && networkId.length === 32
-    && networkId.every((x, i) => x === known[i]);
-  if (is(NETWORK_ID_REGTEST)) return { network: 'regtest', authority: AUTHORITY_PUBKEY_REGTEST, recovery: RECOVERY_PUBKEY_REGTEST };
-  if (is(NETWORK_ID_TESTNET4)) return { network: 'testnet4', authority: AUTHORITY_PUBKEY_TESTNET4, recovery: RECOVERY_PUBKEY_TESTNET4 };
+  if (bytesEqual(networkId, NETWORK_ID_REGTEST)) return { network: 'regtest', authority: AUTHORITY_PUBKEY_REGTEST, recovery: RECOVERY_PUBKEY_REGTEST };
+  if (bytesEqual(networkId, NETWORK_ID_TESTNET4)) return { network: 'testnet4', authority: AUTHORITY_PUBKEY_TESTNET4, recovery: RECOVERY_PUBKEY_TESTNET4 };
   // PICK B (old-series.js): the same testnet4 authority signed the set series 3cfbe516 names under the old id
   if (isOldTestnet4Id(networkId)) return { network: 'testnet4', authority: AUTHORITY_PUBKEY_TESTNET4, recovery: RECOVERY_PUBKEY_TESTNET4 };
   return null;
@@ -40826,11 +40875,12 @@ function invoiceAnswersPayRequest({ invoice, amountMsat, metadata, network } = {
 
 
 
+
 /** The 64 bytes beside the object, as for every other signature in here. */
 const DONATION_SIGNATURE_BYTES = 64;
 
-const isDonationBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
-const sameDonationBytes32 = (a, b) => a.every((x, i) => x === b[i]);
+const isDonationBytes32 = isBytes32;
+const sameDonationBytes32 = bytesEqual;
 
 /**
  * THE BYTES THE AUTHORITY SIGNS.
@@ -46703,7 +46753,9 @@ function scrubLogLine(line) {
 
 
 
-const tgkHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+
+
+const tgkHex = toHex;
 function tgkBigSize(n) {
   if (n < 0xfd) return [n];
   if (n <= 0xffff) return [0xfd, n >> 8, n & 255];
@@ -46948,7 +47000,6 @@ async function tgkFetchKeys(fid, e, fetcher, timeoutMs, now) {
  */
 function createTrustedGuardianKeys({ fetcher = wsAskClientConfig, timeoutMs = 6000, keepMs = 3600000, missMs = 60000, now = () => Date.now(), onKeys = null } = {}) {
   const cache = new Map();
-  const fromHex = (h) => Uint8Array.from(h.match(/../g).map((x) => parseInt(x, 16)));
   async function of(fidHex, inv = []) {
     const fid = String(fidHex).toLowerCase();
     const before = cache.get(fid);
@@ -47635,6 +47686,7 @@ const warningsSay = (codes) => (codes || []).map((k) => WARNING_SAYS[k]).filter(
 
 
 
+
 const EVENT_KINDS = ['liquidation', 'slash'];
 const EVENT_SUBJECT_HEX = /^[0-9a-f]{64}$/;
 const MAX_EVENT_BYTES = 512 * 1024;
@@ -47649,7 +47701,7 @@ const eventMessage = (event) => taggedHash('BLWP/v1/ArbitrationEvent', new TextE
 const subjectOf = (event) => (event && event.kind === 'slash' ? event.proof : event ? event.federation : null);
 const eventKey = (event) => `${event.kind}:${subjectOf(event)}`;
 
-const arbitrationKeyHex = (x) => (typeof x === 'string' ? x.toLowerCase() : Array.from(x, (b) => b.toString(16).padStart(2, '0')).join(''));
+const arbitrationKeyHex = (x) => (typeof x === 'string' ? x.toLowerCase() : toHex(x));
 
 /** Does a published event stand: its shape, and k valid signatures of distinct members of `keys` over it? */
 function eventStands(said, { keys, k, verify }) {
@@ -52239,7 +52291,7 @@ function orderToJson(o) {
     nonce: String(o.nonce), expiryMs: String(o.expiryMs || 0n), signature: toHex(o.signature) };
 }
 function orderFromJson(j) {
-  const hex = (s, n) => { if (typeof s !== 'string' || s.length !== 2 * n || !/^[0-9a-f]+$/i.test(s)) throw new Error(`an order's bytes are ${n} hex bytes`); return Uint8Array.from(s.match(/../g).map((x) => parseInt(x, 16))); };
+  const hex = (s, n) => { if (typeof s !== 'string' || s.length !== 2 * n) throw new Error(`an order's bytes are ${n} hex bytes`); try { return fromHex(s); } catch { throw new Error(`an order's bytes are ${n} hex bytes`); } };
   const int = (s) => { if (typeof s !== 'string' || !/^[0-9]{1,20}$/.test(s)) throw new Error('an order\'s amounts are decimal strings'); return BigInt(s); };
   if (!j || typeof j !== 'object') throw new Error('an order is a JSON object');
   return { roundId: hex(j.roundId, 32), playerKey: hex(j.playerKey, 32), outcome: j.outcome, price: int(j.price), stakeMsat: int(j.stakeMsat),
@@ -52258,7 +52310,7 @@ function bookBatchId({ roundId, k, orderIds }) {
   if (new Set(ids).size !== ids.length) throw new Error('an order is in a batch once');
   const w = new Writer();
   w.bytes32(roundId); w.u64(k); w.u32(ids.length);
-  for (const id of ids) w.bytes32(Uint8Array.from(id.match(/../g).map((x) => parseInt(x, 16))));
+  for (const id of ids) w.bytes32(fromHex(id));
   return taggedHash(TAG.marketBatch, w.finish());
 }
 
@@ -54747,9 +54799,8 @@ function nostrEventSigned(e, { verify } = {}) {
     return { ok: false, why: 'every tag is a list of strings' };
   if (nostrEventId(e) !== e.id) return { ok: false, why: 'its id is not the hash of its own fields' };
   if (typeof verify !== 'function') return { ok: false, why: 'no verifier to check its signature' };
-  const hex = (h) => Uint8Array.from(h.match(/../g).map((b) => parseInt(b, 16)));
   let good = false;
-  try { good = verify(hex(e.sig), hex(e.id), hex(e.pubkey)) === true; } catch { good = false; }
+  try { good = verify(fromHex(e.sig), fromHex(e.id), fromHex(e.pubkey)) === true; } catch { good = false; }
   return good ? { ok: true } : { ok: false, why: `its signature is not ${e.pubkey.slice(0, 16)}'s` };
 }
 
@@ -54877,7 +54928,7 @@ function zapReceiptStands(receipt, { nostrPubkey, lnurl = null, verify, recipien
   }
   const preimage = zapTagValue(receipt, 'preimage');
   if (preimage !== undefined) {
-    if (!ZAP_HEX64.test(String(preimage)) || toHex(sha256(Uint8Array.from(preimage.match(/../g).map((b) => parseInt(b, 16))))) !== toHex(paid.paymentHash))
+    if (!ZAP_HEX64.test(String(preimage)) || toHex(sha256(fromHex(preimage))) !== toHex(paid.paymentHash))
       return { ok: false, why: 'the receipt\'s preimage is not the invoice\'s' };
   }
   return { ok: true, sender: request.pubkey, recipient: stands.recipient, amountMsat: stands.amountMsat, comment: request.content,
@@ -55274,6 +55325,7 @@ function checkHostingReady(a, { round, nonce, node = null, client = null, verify
 
 
 
+
 /** The four fates a round can end in, and the byte each is written as. */
 const OUTCOMES = [DELIVERED, FAILED, FORFEIT, VOID];
 const outcomeByte = (outcome) => {
@@ -55432,7 +55484,7 @@ function splitSignedResult(bytes) {
  * question - it is a set - which is why it belongs here and is done here.
  */
 function provisionallyFinal(signedBy, { committee, needed = RESULTS_FOR_FINAL } = {}) {
-  const hex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const hex = toHex;
   if (!Array.isArray(committee) || !committee.length)
     return { final: false, signers: 0, why: 'no committee to check the signers against' };
 
