@@ -9938,7 +9938,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // measured live) and only then posts the entry; inside this grace no other handout pushes it out. Past the cap, young ones are kept up to
   // HANDOUTS_LOOSE_CEILING (then the oldest young one goes): to push a player's handout out inside its gap a stranger must post that many per
   // seat in those seconds - 8192 in 20 s is ~400 a second per seat, more than one seat's door opens (256 in 0.75-1.3 s measured)
-  const HANDOUT_ENTRY_GRACE_MS = Number(process.env.ARENA_HANDOUT_ENTRY_GRACE_MS || 60000);
+  const HANDOUT_ENTRY_GRACE_MS = Number([undefined, ''].includes(process.env.ARENA_HANDOUT_ENTRY_GRACE_MS) ? 60000 : process.env.ARENA_HANDOUT_ENTRY_GRACE_MS);   // "0" is a zero grace (regtest)
   const HANDOUTS_LOOSE_CEILING = Math.max(HANDOUTS_UNENTERED_MAX, Number(process.env.ARENA_HANDOUTS_LOOSE_CEILING || 32 * HANDOUTS_UNENTERED_MAX));
   // WHETHER ONE OF THE ROUND'S OTHER SEATS ALREADY HOLDS THIS VERY HANDOUT (kanban #1595, #1485): its GET /handout answers the same bytes
   const aPeerHoldsHandout = async (rid, handout) => {

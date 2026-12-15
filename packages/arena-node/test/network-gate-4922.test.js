@@ -3,6 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkRuleSwitches } from '../src/server.js';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const overrides = {
   ARENA_DRAIN_MS: '1',
@@ -56,3 +58,18 @@ for (const [name, value] of Object.entries(overrides)) {
     }
   });
 }
+
+// review of slot w2b: tools/run-testnet4-paid.mjs serves its seven seats in its own process, with no chain handed to serve() and no
+// ARENA_DONATION_NETWORK, so serve()'s check was skipped there; the runner now checks before anything starts
+test('the testnet4 paid runner refuses a rule switch before it starts, and a regtest run gets past the check', () => {
+  const runner = fileURLToPath(new URL('../tools/run-testnet4-paid.mjs', import.meta.url));
+  const run = (extra) => spawnSync(process.execPath, [runner], { env: { PATH: process.env.PATH, HOME: process.env.HOME, ...extra }, encoding: 'utf8', timeout: 60000 });
+  const refused = run({ ARENA_TN4_NETWORK: 'testnet4', ARENA_SEEN_REACH: '0' });
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.match(refused.stderr, /ARENA_SEEN_REACH is for regtest or devnet only/);
+  const unnamed = run({ ARENA_SEEN_REACH: '0' });   // no network named: the runner's testnet4 default
+  assert.equal(unnamed.status, 2, unnamed.stderr);
+  const regtest = run({ ARENA_TN4_NETWORK: 'regtest', ARENA_SEEN_REACH: '0' });
+  assert.notEqual(regtest.status, 2, regtest.stderr);
+  assert.doesNotMatch(regtest.stderr, /is for regtest or devnet only/);
+});

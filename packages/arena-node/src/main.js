@@ -285,7 +285,7 @@ if (process.env.ARENA_SERIES_FILE) {
 // THE GRID SERIES POSTED TO THIS SEAT (POST /series), kept beside its store so a restart holds them again
 options.gridSeriesFile = process.env.ARENA_GRID_SERIES_FILE || `${path}.grid-series`;
 // AN ENTRY NEW TO THIS SEAT IS TAKEN UNTIL ITS ROUND'S ENTRY CLOSE + 15 s (kanban #1216, round.js ENTRY_CLOSE_GRACE_MS), every game
-options.entryCloseGraceMs = process.env.ARENA_ENTRY_CLOSE_GRACE_MS ? Number(process.env.ARENA_ENTRY_CLOSE_GRACE_MS) : Number(ENTRY_CLOSE_GRACE_MS);
+options.entryCloseGraceMs = [undefined, ''].includes(process.env.ARENA_ENTRY_CLOSE_GRACE_MS) ? Number(ENTRY_CLOSE_GRACE_MS) : Number(process.env.ARENA_ENTRY_CLOSE_GRACE_MS);   // "0" is a zero grace (regtest)
 // WHERE THE OTHER SIGNER NODES ANSWER, as the operator knows it (serve's `peers`; ORDER-2116, measured on the free pair):
 // with none named, a node finds its peers off the round's census - the bond adverts at its census height - and a seat
 // whose address moved since answers there no more. The free pair's nodes run as their own units (2026-10-01) and
