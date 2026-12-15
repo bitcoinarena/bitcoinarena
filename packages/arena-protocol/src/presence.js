@@ -38,7 +38,7 @@
 // day's duty order (duty.js dutyRoundStands) - which an attacker cannot be on demand: that order is the chain census's rank. A round of
 // any other series proves nothing; its certificate still keeps the nodes it lists in. Every seat and the client decide it the same way
 // (`dutyOf` below: presence-book.js at a seat, client-committee.js at the client).
-import { toHex } from './hash.js';
+import { toHex, fromHex } from './hash.js';
 import { PRESENCE_VERSION, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, ABSENCE_CAP_BPS, runsTwoZeroRule } from './constants.js';
 import { medianTimePast } from './beacon.js';
 import { verifySeating } from './seating.js';
@@ -84,8 +84,8 @@ export const inWindow = (w, ms) => BigInt(ms) > w.fromMs && BigInt(ms) <= w.toMs
  * Answers { ok, seating: { roundId, role, closeMs, drawn, seated, present, leftOut } } (keys hex) or { ok: false, why }.
  */
 export function provenSeating(bytes, { roundId, role, drawn, slots, closeMs, verify }) {
-  const v = verifySeating(bytes, { roundId: typeof roundId === 'string' ? Uint8Array.from(roundId.match(/../g).map((h) => parseInt(h, 16))) : roundId,
-    role, drawn: drawn.map((k) => (typeof k === 'string' ? Uint8Array.from(k.match(/../g).map((h) => parseInt(h, 16))) : k)), slots, verify, listsPresent: true });
+  const v = verifySeating(bytes, { roundId: typeof roundId === 'string' ? fromHex(roundId) : roundId,
+    role, drawn: drawn.map((k) => (typeof k === 'string' ? fromHex(k) : k)), slots, verify, listsPresent: true });
   if (!v.ok) return v;
   return { ok: true, seating: { roundId: toHex(v.seating.roundId), role: v.seating.role, closeMs: BigInt(closeMs), drawn: drawn.map(hexOfPresence),
     seated: v.seating.seated.map(toHex), present: v.present, leftOut: v.leftOut } };

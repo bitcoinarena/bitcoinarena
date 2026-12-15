@@ -11,13 +11,14 @@
 //   header = "v1 <node key hex 64> <time decimal> <signature hex 128>"
 //
 // The kind byte keeps a /play answer from being read as an /asset answer of the same 32 bytes.
-import { taggedHash } from './hash.js';
+import { taggedHash, fromHex } from './hash.js';
+import { toHex, bytesEqual, isBytes32 } from './bytes.js';
 
 export const SERVED_HEADER = 'x-arena-served';
 export const SERVED_TAG = 'ARENA/v1/Served';
 export const SERVED_KIND = Object.freeze({ PLAY: 1, ASSET: 2, APP: 3 });
 
-const is32 = (b) => b instanceof Uint8Array && b.length === 32;
+const is32 = isBytes32;
 
 /** The digest the node signs. `time` is whole unix seconds, 0 to 2^53-1. */
 export function servedDigest({ kind, subject, bodyHash, time }) {
@@ -30,8 +31,7 @@ export function servedDigest({ kind, subject, bodyHash, time }) {
   return taggedHash(SERVED_TAG, m);
 }
 
-const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-const unhex = (s) => Uint8Array.from(s.match(/../g) || [], (x) => parseInt(x, 16));
+const hex = toHex;
 
 /** The header's value: `sign(digest)` answers the 64-byte BIP-340 signature with `nodeKey` (32-byte x-only key). */
 export function servedHeader({ kind, subject, bodyHash, time, nodeKey, sign }) {
@@ -45,7 +45,7 @@ export function servedHeader({ kind, subject, bodyHash, time, nodeKey, sign }) {
 export function parseServedHeader(value) {
   const m = /^v1 ([0-9a-f]{64}) (0|[1-9][0-9]{0,15}) ([0-9a-f]{128})$/.exec(String(value ?? ''));
   if (!m || !Number.isSafeInteger(Number(m[2]))) return null;
-  return { node: unhex(m[1]), time: Number(m[2]), sig: unhex(m[3]) };
+  return { node: fromHex(m[1]), time: Number(m[2]), sig: fromHex(m[3]) };
 }
 
 /**
@@ -55,7 +55,7 @@ export function parseServedHeader(value) {
 export function servedStands(value, { kind, subject, bodyHash, node = null, verify }) {
   const h = parseServedHeader(value);
   if (!h) return { ok: false, why: `no ${SERVED_HEADER} header of the form "v1 <node> <time> <signature>"` };
-  if (node && hex(node) !== hex(h.node)) return { ok: false, why: 'signed by another node key than the one asked' };
+  if (node && !bytesEqual(node, h.node)) return { ok: false, why: 'signed by another node key than the one asked' };
   let ok = false;
   try { ok = verify(h.sig, servedDigest({ kind, subject, bodyHash, time: h.time }), h.node) === true; } catch { ok = false; }
   return ok ? { ok: true, node: h.node, time: h.time, why: null } : { ok: false, why: 'the signature does not stand for this answer' };
