@@ -53,6 +53,27 @@ export const LIBS_RPS = Object.freeze([...LIBS,
   ['three', 'tools/hosted-games/lib/three-0.160.0.js', 'a1d40c0e797f879de6b030b8b3146799399dd25bc1f48f598291538796a513f1'],
   ['stage', 'tools/hosted-games/rps-stage.js', null]]);
 
+/**
+ * UP OR DOWN v30's SCRIPTS (kanban #5126): Up or Down's frozen libraries (LIBS_BOOK), then version 26's React view as 1.9 signed it inline
+ * (lib/updown-view-v26.js, the bytes of index-v26.html's first script) and its market screen (updown-v30-market.js), then the game script.
+ */
+export const LIBS_UPDOWN_V30 = Object.freeze([...LIBS_BOOK,
+  ['view', 'tools/hosted-games/lib/updown-view-v26.js', '228e87327049089a94d3e30636631743fdd2abaaa605efc1c5c2a657f823895e'],
+  ['market', 'tools/hosted-games/updown-v30-market.js', null]]);
+/** Up or Down v30's look: version 26's own <style> as 1.9 signed it, and what the hosted page adds (no inline style attributes under the play policy). */
+export function updownStyle(root = ROOT) {
+  return `${readFileSync(join(root, 'tools/hosted-games/lib/updown-v26.css'), 'utf8')}
+/* the hosted client (kanban #5126): the view's hosts take no layout of their own; a refusal in red */
+.v30-contents{display:contents}.v30-say{color:var(--dim,#8b95a5);font-size:13px;margin:8px 16px;white-space:pre-line}.v30-say:empty{display:none}.v30-say.bad{color:#ff8a80}#poly:not([href]){display:none}
+`;
+}
+/** The exchange's look as the frozen library draws it (its XV_CSS), so the page carries it by hash and the library finds it (#xv-style). */
+export function xvCss(root = ROOT) {
+  const m = /\nconst XV_CSS = `([^`]*)`;/.exec(readFileSync(join(root, 'tools/hosted-games/lib/arena-client-182b1d4e.js'), 'utf8'));
+  if (!m) throw new Error('the frozen library has no XV_CSS');
+  return m[1];
+}
+
 const STYLE = `:root{color-scheme:dark;--bg:#0b0e13;--panel:#141922;--line:#2a3242;--dim:#8b95a5;--btc:#f7931a;--win:#2fd38a;--loss:#ff5d5d;--draw:#9aa7ff}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:#e6edf3;font:15px/1.45 system-ui,-apple-system,sans-serif}
 main{max-width:560px;margin:0 auto;padding:16px}
@@ -105,15 +126,15 @@ export const GAMES = Object.freeze({
 <section class="card"><div class="table"><div>You<b id="mine">?</b></div><div>Opponent<b id="theirs">?</b></div></div><p id="verdict" class="verdict"></p></section>
 <p id="say">Loading …</p>
 </main>` },
-  'btc-updown-15m': { title: 'Up or Down', script: 'tools/hosted-games/updown.js', libs: LIBS_BOOK, card: 4414, body: `<main>
-<header><h1>Up or Down</h1><span id="stake" class="chip">…</span></header>
-<button id="back" type="button">Back to the lobby</button>
-<p id="who">Reading the market from its nodes …</p>
-<section class="card"><div id="price">–</div><div id="strike"></div><p id="clock"></p></section>
-<section class="card"><div class="sides"><button id="side-0" type="button">▲ Up</button><button id="side-1" type="button">▼ Down</button></div></section>
-<section class="card"><div class="table"><div>Your pick<b id="mine">–</b></div><div>Outcome<b id="outcome">–</b></div></div><p id="verdict" class="verdict"></p></section>
-<p id="say">Loading …</p>
-</main>` },
+  // UP OR DOWN v30 (kanban #5126, the owner 2026-12-15: "Es muss auch die alte UI her aus 1.9, die war perfekt"): version 26's screen - its
+  // markup and look (arena-app-up-or-down client/index-v26.html, its <style> as signed in 1.9, updown-v26.css), its React view (lib/updown-view-v26.js)
+  // and its script (updown-v30-market.js) - over v28/v29's order and settlement (updown-v30.js). The exchange's look (chart, depth, book) as the
+  // frozen library draws it, inline here so its hash is allowed (the play policy takes no injected style). v28/v29's updown.js stays as it was.
+  'btc-updown-15m': { title: 'Bitcoin Up or Down · 15 min', script: 'tools/hosted-games/updown-v30.js', libs: LIBS_UPDOWN_V30, style: updownStyle, card: 5126, body: `<button class="back" type="button" id="back" title="Back to Bitcoin Arena">&larr; Arena</button>
+<header><h1>Bitcoin Up or Down<span class="arrows" aria-hidden="true"><span class="up">&#9650;</span><span class="down">&#9660;</span></span></h1><span id="kind-host" class="v30-contents"></span></header>
+<div id="view" class="v30-contents"></div>
+<p id="say" class="v30-say">Reading the market from its nodes …</p>
+<style id="xv-style">${xvCss()}</style>` },
   // ORANGE PILL RUN (kanban #3991 part 2, #3926 step 6): the game's own screen - its canvas, its sheets and its look (the style of its page,
   // packages/orange-pill-run/client/index.template.html, without the font sheet: the play policy loads nothing from elsewhere) - and one game
   // script built from the game's tree (opr-build.mjs): the simulation, the core, the renderer and the run's wire to the seats
