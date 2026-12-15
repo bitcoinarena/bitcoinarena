@@ -6274,13 +6274,10 @@ export class Round {
   relaySlashPut(accused, proofId, bytes, of = {}) {
     const was = this.relaySlashOf(accused);
     if (was) return Buffer.from(was).equals(Buffer.from(proofId)) ? 'same' : 'other';
-    const own = !this.db.isTransaction;
-    if (own) this.db.exec('BEGIN IMMEDIATE');
-    try {
+    transact(this.db, () => {
       this.db.prepare('INSERT INTO relayed_slash (accused, proof_id) VALUES (?, ?)').run(accused, proofId);
       this.relayPut(proofId, bytes, of);
-      if (own) this.db.exec('COMMIT');
-    } catch (e) { if (own) this.db.exec('ROLLBACK'); throw e; }
+    });
     return 'kept';
   }
 
@@ -6289,14 +6286,11 @@ export class Round {
    * kept beside the old ones (nothing is removed). Returns 'kept', or 'other' when the slot no longer names `wasId` (a racing PUT took it).
    */
   relaySlashReplace(accused, wasId, proofId, bytes, of = {}) {
-    const own = !this.db.isTransaction;
-    if (own) this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return transact(this.db, () => {
       const n = this.db.prepare('UPDATE relayed_slash SET proof_id = ? WHERE accused = ? AND proof_id = ?').run(proofId, accused, wasId).changes;
       if (n) this.relayPut(proofId, bytes, of);
-      if (own) this.db.exec('COMMIT');
       return n ? 'kept' : 'other';
-    } catch (e) { if (own) this.db.exec('ROLLBACK'); throw e; }
+    });
   }
 
   /** The id of the slash proof kept as a relay in this slot (relaySlashPut's key: round || accused node || player || door), or null. */
