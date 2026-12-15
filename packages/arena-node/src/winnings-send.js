@@ -56,6 +56,7 @@ import { NoncePool, SignerLists, sharesRefused, BOUND_ELSEWHERE } from './nonce-
 import { sendHoldOn } from './test-named-offence.js';
 import { invoicePayee } from '../../arena-protocol/src/bolt11.js';
 import { SEND } from './send-state.js';
+import { transact } from './store.js';
 import { PLAN_ASK, sendPlanAskHeaders, checkSendPlanAsk, sendCommitAskBody } from './send-plan-ask.js';
 import { readJsonBounded } from './lnurl-read.js';
 import { misnamedSigners, spoiltShares } from './signer-guard.js';
@@ -1368,12 +1369,15 @@ export class WinningsSend {
     return { ok: true };
   }
 
+  // THE SEND ROW AND THE WINNINGS ROW IN ONE COMMIT (kanban #4954): a stop between them left the winnings unpaid for good
   keepPaid(row, preimage, why) {
-    this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: PAID, why, preimage: toHex(preimage) });
-    // A DONATION SEND IS NO PLAYER'S WINNING: its PAID row is all that is kept.
-    if (row.donation) return;
-    this.round.putWinnings({ entryId: row.entryId, roundId: row.roundId, owedMsat: row.owedMsat, state: PAID, request: row.invoice,
-      why, paidMs: this.round.now() });
+    transact(this.round.db, () => {
+      this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: PAID, why, preimage: toHex(preimage) });
+      // A DONATION SEND IS NO PLAYER'S WINNING: its PAID row is all that is kept.
+      if (row.donation) return;
+      this.round.putWinnings({ entryId: row.entryId, roundId: row.roundId, owedMsat: row.owedMsat, state: PAID, request: row.invoice,
+        why, paidMs: this.round.now() });
+    });
   }
 
   /**
