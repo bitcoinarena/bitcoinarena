@@ -6,6 +6,7 @@
 // reaches a seat drop the honest pair, and the asker's list is refused ("does not carry this signer node's own commitment") at every seat he
 // reached. The round's losers' locks are never settled while he keeps doing it.
 // Safe behaviour: the honest seats still settle.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -32,7 +33,7 @@ const seatOf = (u) => Number(new URL(u).hostname.slice(4));
 /** What a stub round keeps, enough for a settlement, a late settlement and one federation's. */
 function stubRound() {
   const rows = { settlement: null, late: null, fed: null };
-  return {
+  return { ...moneyWriters(),
     get: () => null, lockSettlement: () => rows.settlement, putLockSettlement: (r) => { rows.settlement = r; }, putLockSettlementMoves: () => {},
     lateLockSettlement: () => rows.late, putLateLockSettlement: (r) => { rows.late = r; },
     fedLockSettlement: () => rows.fed, putFedLockSettlement: (r) => { rows.fed = r; },

@@ -4,6 +4,7 @@
 // signed sessions from the round's funding floor (session-export) and has the stake-lock tool read them offline (arena-claim-read); a claim of a lock
 // its own acked body claims, under another body, is filed against each named signer but itself (row a); a forfeit of a lock whose entry a named signer
 // signed as lost is filed against that signer (row b). The federation here is the tool's answers as it prints them; the round store is held in memory.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
@@ -62,7 +63,7 @@ const lostResult = (seat, score = 0, outcome = 'FAILED') => {
 function fakeRound({ floor = 3, nobodyWon = false } = {}) {
   const filed = [];
   return {
-    filed,
+    ...moneyWriters(), filed,
     now: () => Date.now(),
     signerNodes: () => committee,
     settlementState: () => 'ACCEPTED',

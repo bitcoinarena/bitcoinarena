@@ -180,7 +180,6 @@ export function lockFateOf(round, roundIdBytes, outpoint) {
 export function markLockFate(round, { roundId, outpoint, state, txid = null, why }) {
   const st = lockFateStep(lockFateOf(round, roundId, outpoint), state);
   if (!st.ok) return st;
-  if (typeof round.putLockFate !== 'function') return { ok: true };
   return round.putLockFate({ outpoint: String(outpoint), roundId, state, txid, why })
     ? { ok: true } : { ok: false, why: lockFateStep(lockFateOf(round, roundId, outpoint), state).why || 'another fate was written for that lock meanwhile' };
 }
@@ -193,6 +192,7 @@ export class Forfeit {
    */
   constructor(round, { dkg, port, curve, random, peersFor = () => [], fetcher = (u, o) => fetch(u, o), onVoid = null, pullProof = null, refusedNow = null, bookStanding = null, isBook = null, lockSetOut = null, kindPending = null,
     peerAskMs = PEER_ASK_MS, peerGraceMs = PEER_GRACE_MS } = {}) {
+    if (typeof round?.putLockFate !== 'function') throw new TypeError('Forfeit requires round.putLockFate');
     this.round = round;
     // HOW LONG A SEAT IS WAITED FOR (peer-ask.js, kanban #1074 as #1061)
     this.peerAskMs = peerAskMs;
