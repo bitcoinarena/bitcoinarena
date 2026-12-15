@@ -3088,25 +3088,28 @@ export class Round {
 
   // `atMs` (kanban #1805): the time the seat's door took the lock that counts the stake, when a door did (stake-lock-signer-node.js); else now
   putStakeSeen({ entryId, paidMsat, atMs }) {
-    this.db.prepare('INSERT OR IGNORE INTO stake_seen (entry_id, paid_msat, seen_ms) VALUES (?, ?, ?)')
-      .run(Buffer.from(entryId), String(paidMsat), lockDoorMs(atMs, this.now()));
-    // AND THE TICK THE PLAYER HAD REACHED BY THEN, which is where §15's start window opens. Written in the
-    // same breath and once, because it is a fact about this instant: any later reading would be a different
-    // tick. The highest tick already RECEIVED - not one the client asserts - so it is pinned by the same
-    // replay as the rest of the transcript. A player who has sent nothing yet gets 0, which is where its run
-    // begins anyway, so nothing changes for a free round or for an entry that never played.
-    let reached = 0;
-    try {
-      const last = this.db.prepare('SELECT bytes FROM batches WHERE entry_id = ? ORDER BY seq DESC LIMIT 1')
-        .get(Buffer.from(entryId));
-      if (last) {
-        const b = decodeInputBatch(new Uint8Array(last.bytes));
-        const ticks = batchTicks(b);
-        if (ticks.length) reached = ticks[ticks.length - 1];
-      }
-    } catch { reached = 0; }
-    this.db.prepare('INSERT OR IGNORE INTO stake_seen_tick (entry_id, tick, seen_ms) VALUES (?, ?, ?)')
-      .run(Buffer.from(entryId), reached, this.now());
+    // ONE COMMIT FOR THE STAKE SEEN AND ITS TICK (kanban #4942): a stop between them left the stake seen with no tick
+    transact(this.db, () => {
+      this.db.prepare('INSERT OR IGNORE INTO stake_seen (entry_id, paid_msat, seen_ms) VALUES (?, ?, ?)')
+        .run(Buffer.from(entryId), String(paidMsat), lockDoorMs(atMs, this.now()));
+      // AND THE TICK THE PLAYER HAD REACHED BY THEN, which is where §15's start window opens. Written in the
+      // same breath and once, because it is a fact about this instant: any later reading would be a different
+      // tick. The highest tick already RECEIVED - not one the client asserts - so it is pinned by the same
+      // replay as the rest of the transcript. A player who has sent nothing yet gets 0, which is where its run
+      // begins anyway, so nothing changes for a free round or for an entry that never played.
+      let reached = 0;
+      try {
+        const last = this.db.prepare('SELECT bytes FROM batches WHERE entry_id = ? ORDER BY seq DESC LIMIT 1')
+          .get(Buffer.from(entryId));
+        if (last) {
+          const b = decodeInputBatch(new Uint8Array(last.bytes));
+          const ticks = batchTicks(b);
+          if (ticks.length) reached = ticks[ticks.length - 1];
+        }
+      } catch { reached = 0; }
+      this.db.prepare('INSERT OR IGNORE INTO stake_seen_tick (entry_id, tick, seen_ms) VALUES (?, ?, ?)')
+        .run(Buffer.from(entryId), reached, this.now());
+    });
     this.#lateStakeVoid(entryId);
   }
 
