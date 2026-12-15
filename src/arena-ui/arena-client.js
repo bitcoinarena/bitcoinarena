@@ -55757,6 +55757,36 @@ function hostedResult({ day = false, run = null, attempt = 0, got = null, headTo
   return { title: 'Your result', lines: [`Score: ${Number.isFinite(sc) ? sc : '-'}.`, ...later], again: true };
 }
 
+// THE GAME IN THE LOBBY'S TAB (kanban #5121, owner ruling #5128 2026-12-15: "Spiel wird in die Lobby eingebettet"; "Keine neuen Tabs fuer
+// Einsaetze"; the client side kanban #5126, PR #285): the lobby opens the hoster's /play/<round> in a full-size frame of its own tab - only for
+// a client that asks its parent (FRAME_FROM: Rock Paper Scissors from v18, Up or Down from v30); an older one keeps the navigation. The framed
+// client sends its stake or order request (§25B.4, the confirmation window's messages, unchanged) to window.parent at once on the tap - the lobby
+// listens before it frames - and takes the answer only from its parent; it goes back with FRAME_BACK { type, v: 1, round, url }, the url the
+// lobby's own ?returned= address.
+const FRAME_BACK = 'arena-hosted-back';
+const FRAME_FROM = Object.freeze({ 'rock-paper-scissors': 18, 'btc-updown-15m': 30 });
+/**
+ * Whether this page opens a round of `game` ({ name, version }: the signed manifest's) in its own frame: a client from FRAME_FROM's version on;
+ * not when switched off, nor inside the login page's frame (the login page opens the round).
+ */
+function frameSpeaks({ off = false, loginFrame = false, game = null } = {}) {
+  if (off || loginFrame || !game) return false;
+  const from = Object.prototype.hasOwnProperty.call(FRAME_FROM, game.name) ? FRAME_FROM[game.name] : null;
+  return from !== null && Number(game.version) >= from;
+}
+/**
+ * The way back from the play frame: only from `win` (the frame's window), from `origin` (its hoster), for `round`, its url this page's own
+ * (`here`: { origin, pathname }) naming ?returned=<round>. -> { search } (the url's query, for this page's address) | null
+ */
+function frameBackOf(event, { win, origin, round, here }) {
+  if (!event || event.source !== win || event.origin !== origin) return null;
+  const d = event.data;
+  if (!d || typeof d !== 'object' || d.type !== FRAME_BACK || d.v !== 1 || d.round !== round || typeof d.url !== 'string') return null;
+  let u; try { u = new URL(d.url); } catch { return null; }
+  if (!here || u.origin !== here.origin || u.pathname !== here.pathname || u.searchParams.get('returned') !== round) return null;
+  return { search: u.search };
+}
+
 // ---- arena-client/src/day-entry.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -55900,6 +55930,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HANDOFF_HOSTER_GONE_MS, HANDOFF_ASKS_PER_MIN: HANDOFF_ASKS_PER_MIN, HANDOFF_FAIL_KEEP_MS: HANDOFF_FAIL_KEEP_MS, handoffReadyAt: handoffReadyAt, handoffPendingKeep: handoffPendingKeep, handoffPendingOf: handoffPendingOf, handoffPendingDone: handoffPendingDone, handoffMovedLine: handoffMovedLine, handoffWayBack: handoffWayBack, handoffSessionSecret: handoffSessionSecret, handoffSessionPkcs8: handoffSessionPkcs8, HANDOFF_SESSION_TAG: HANDOFF_SESSION_TAG, handoffReturnedVia: handoffReturnedVia, handoffRecordToResume: handoffRecordToResume, handoffRanksOf: handoffRanksOf, handoffFailover: handoffFailover, handoffHosterFetch: handoffHosterFetch, checkHostingReady: checkHostingReady,
          handoffEntersInGame: handoffEntersInGame,
          hostedKinds: hostedKinds, hostedPick: hostedPick, hostedAutoJoin: hostedAutoJoin, hostedPlayLabel: hostedPlayLabel, confirmStakeStarted: confirmStakeStarted, dayRunOf: dayRunOf, hostedResult: hostedResult,
+         FRAME_BACK: FRAME_BACK, FRAME_FROM: FRAME_FROM, frameSpeaks: frameSpeaks, frameBackOf: frameBackOf,
          dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
