@@ -65,3 +65,17 @@ export function tablesToRead({ wants = [], watched = new Map(), nowMs = Date.now
   const named = new Set(fresh.map((w) => w.round));
   return [...fresh, ...[...watched.entries()].filter(([r]) => !named.has(r)).map(([, x]) => x.row)];
 }
+
+/**
+ * WHEN THE BOT JOINS A FREE ROUND (kanban #5122, the owner 2026-12-15: RPS "kann ich nicht mehr vernünftig spielen" - no bot): a free round
+ * risks nothing, so the stake-lock rule of #2842 (a tap is no reason to STAKE) has nothing to stand on; the bot still joins only on the seats'
+ * own fact - exactly one entry of a player key that is not the bot's, at a seat (GET /api/round-result) - never on a tap alone, so a free
+ * table nobody entered gets no bot. `entries` as botMayEnter's (every entry: none of a free round pays). Returns { go, why }.
+ */
+export function freeBotMayEnter({ entries = [], botKeys = new Set(), closeMs, nowMs, minLeftMs = 4050 }) {
+  const others = entries.filter((e) => e && e.entry && !botKeys.has(String(e.player || '')));
+  if (others.length === 0) return { go: false, why: 'no entry but the bot\'s' };
+  if (others.length > 1) return { go: false, why: 'two players already: no seat for the bot' };
+  if (Number(closeMs) - nowMs < minLeftMs) return { go: false, why: 'too little left to enter' };
+  return { go: true, why: 'a player entered the free round' };
+}

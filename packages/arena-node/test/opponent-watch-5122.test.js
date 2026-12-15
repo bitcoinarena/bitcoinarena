@@ -2,11 +2,12 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5122: a hosted round's page says its want once (ARENA_HOSTED_LOOK) and the faucet keeps it 12 s; the player's stake comes 20-40 s
 // later. The test opponent keeps reading a wanted round until its entry closes, so the bot still comes once the player's lock is at a seat.
+// And a free round gets the bot once a seat holds exactly one other entry (no lock to wait for), never on a tap alone.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { opponentWant, opponentWants, OPPONENT_WANT_MS } from '../src/faucet.js';
-import { tablesToRead, WATCH_FIRST_MS, WATCH_MOST } from '../src/opponent-trigger.js';
+import { tablesToRead, WATCH_FIRST_MS, WATCH_MOST, freeBotMayEnter } from '../src/opponent-trigger.js';
 
 const R = (n) => n.toString(16).padStart(64, '0');
 
@@ -44,4 +45,17 @@ test('the bot reads its tables through tablesToRead and watches a round to its o
   const src = readFileSync(new URL('../tools/rps-opponent.mjs', import.meta.url), 'utf8');
   assert.match(src, /const wants = tablesToRead\(\{ wants: /);
   assert.match(src, /x\.untilMs = Number\(k\.c\.entryCloseMs\)/);
+});
+
+test('a free round: the bot joins one other entry at a seat, not an empty table, not a full one, not too late', () => {
+  const bot = new Set(['b0']), at = { closeMs: 100000, nowMs: 50000 };
+  assert.equal(freeBotMayEnter({ entries: [], botKeys: bot, ...at }).go, false);
+  assert.equal(freeBotMayEnter({ entries: [{ entry: 'e0', player: 'b0' }], botKeys: bot, ...at }).go, false);
+  assert.equal(freeBotMayEnter({ entries: [{ entry: 'e1', player: 'p1' }], botKeys: bot, ...at }).go, true);
+  assert.equal(freeBotMayEnter({ entries: [{ entry: 'e1', player: 'p1' }, { entry: 'e2', player: 'p2' }], botKeys: bot, ...at }).go, false);
+  assert.equal(freeBotMayEnter({ entries: [{ entry: 'e1', player: 'p1' }], botKeys: bot, closeMs: 100000, nowMs: 97000, minLeftMs: 4050 }).go, false);
+  const src = readFileSync(new URL('../tools/rps-opponent.mjs', import.meta.url), 'utf8');
+  assert.match(src, /const free = BigInt\(c\.stakeMsat\) === 0n;/);
+  assert.match(src, /const entry = free \? \{ roundId: rid, playerPubkey: s\.player, sessionPubkey: ed25519\.getPublicKey\(session\), stakeCommitment: rand\(32\), stakeMsat: 0n, feeMsat: 0n,/);
+  assert.match(src, /freeBotMayEnter\(\{ entries, botKeys/);
 });

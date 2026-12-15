@@ -40,7 +40,7 @@ import { matchProofId, presenceId } from '../../arena-protocol/src/match.js';
 import { encodeLobbyName, lobbyNameId } from '../../arena-protocol/src/lobby-name.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { lockClaimDigest } from '../../arena-protocol/src/lock-claim.js';
-import { botMayEnter, BOT_LEAD_MS, tapKeysOf, tapKeyToLearn, tablesToRead } from '../src/opponent-trigger.js';   // kanban #2842: it stakes only on a verified stake lock
+import { botMayEnter, BOT_LEAD_MS, tapKeysOf, tapKeyToLearn, tablesToRead, freeBotMayEnter } from '../src/opponent-trigger.js';   // kanban #2842: it stakes only on a verified stake lock
 
 const env = process.env;
 const nodes = String(env.NODES || '').split(',').map((u) => u.trim().replace(/\/+$/, '')).filter(Boolean);
@@ -137,15 +137,21 @@ const splitFor = async (c, roundHex) => {
 };
 async function enter(c, rid, ready) {
   const roundHex = toHex(rid), t0 = Date.now(), steps = {};
+  // A FREE ROUND (kanban #5122): no stake, so no handout, no lock, no fee - the page's own free entry (join.js: stakeCommitment random,
+  // vss_shares_ref, stake point, fee preimage, outpoints and claim-key reference all zeros); the move hidden and revealed as in a paid round
+  const free = BigInt(c.stakeMsat) === 0n;
   const w = wallets.get(toHex(c.federationId));
-  if (!w) return { ok: false, why: `no wallet in federation ${toHex(c.federationId).slice(0, 8)}` };
-  log({ step: 'entering', round: roundHex.slice(0, 8), leftMs: Number(c.entryCloseMs) - Date.now() });
-  const att = await (ready || claimKeyOf(c, rid));
+  if (!w && !free) return { ok: false, why: `no wallet in federation ${toHex(c.federationId).slice(0, 8)}` };
+  log({ step: 'entering', round: roundHex.slice(0, 8), ...(free ? { free } : {}), leftMs: Number(c.entryCloseMs) - Date.now() });
+  let att = null, split = { feeMsat: 0n, donationMsat: 0n }, gate = null, dealt = null, order = null, locks = null, accepted = Promise.resolve();
+  if (!free) {
+  att = await (ready || claimKeyOf(c, rid));
     if (!att.ok) return { ok: false, why: `claim key: ${att.why}` };
   steps.claimKey = ms(t0);
-  const gate = feeLockPays({ contract: c, fees: { ppm: BigInt(w.rule.fee_ppm), baseMsat: BigInt(w.rule.fee_base_msat) } });
-  const split = await splitFor(c, roundHex);
+  gate = feeLockPays({ contract: c, fees: { ppm: BigInt(w.rule.fee_ppm), baseMsat: BigInt(w.rule.fee_base_msat) } });
+  split = await splitFor(c, roundHex);
   steps.split = ms(t0);
+  }
   // NOT UNDER THE SEATS' KEPT LEAD (kanban #2043): a handout posted with less than ceil(h2hHandoutLeadMs * 1.5) left is refused by every seat
   if (Number(c.entryCloseMs) - Date.now() < 4050) return { ok: false, why: 'too late to enter' };
   const me = evenPlayer();
@@ -154,7 +160,8 @@ async function enter(c, rid, ready) {
   s.point = feldmanGroup.pointFromScalar(scalarFrom32(s.p) % FIELD);
   const needed = receiptsNeeded(c.settlementSlots ?? c.gameVerifySlots);
   const e = rand(32);
-  const dealt = await dealHandout({ preimage: s.p, signerNodes: c.nodes, roundId: rid, playerPubkey: s.player, ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e),
+  if (!free) {
+  dealt = await dealHandout({ preimage: s.p, signerNodes: c.nodes, roundId: rid, playerPubkey: s.player, ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e),
     coefficients: Array.from({ length: needed - 1 }, () => scalarFrom32(rand(32)) % FIELD), needed, curve: feldmanGroup });
   // THE HANDOUT FIRST, THE LOCK AFTER, AS THE PAGE (kanban #2043, #1489 refute 3 of #1485/#1742/#1892, feedback #010): POST /handout to every seat, and the stake and
   // fee lock only once `needed` seats took it and the time left on the seats' clock (their 201s' x-entry-close-in-ms) still covers the lock and the entry
@@ -168,15 +175,20 @@ async function enter(c, rid, ready) {
   const pre = lockEntry({ lc: w.lc, c, split, stakePoint: s.point, player: s.player, claimPk: att.claimPk, gate, rand, expiry: Number(c.stakeExpiryBlocks), submitOnly: true })
     .then((l) => { const sub = Date.now() - tLock; lockMsSeen.push(sub); if (lockMsSeen.length > 8) lockMsSeen.shift(); log({ step: "lock submitted", round: roundHex.slice(0, 8), submitMs: sub }); if (l && l.accepted) l.accepted.then(() => log({ step: "lock accepted", round: roundHex.slice(0, 8), acceptedMs: Date.now() - tLock }), () => {}); return l; });
   pre.catch(() => {});
-  const order = await handoutThenLock({ body: encodeHandout(dealt.handout), needed, nodes, entryCloseMs: c.entryCloseMs, leadMs: botLeadMs(lockMsSeen), waitMs: POST_MS,
+  order = await handoutThenLock({ body: encodeHandout(dealt.handout), needed, nodes, entryCloseMs: c.entryCloseMs, leadMs: botLeadMs(lockMsSeen), waitMs: POST_MS,
     lock: () => pre });
   steps.handout = ms(t0);
   if (!order.ok) return { ok: false, why: order.why };
-  const locks = order.locks;
-  const accepted = (locks.accepted || Promise.resolve()).then(() => { steps.accepted = ms(t0); });
+  locks = order.locks;
+  accepted = (locks.accepted || Promise.resolve()).then(() => { steps.accepted = ms(t0); });
   steps.locked = ms(t0);
+  }
   const session = ed25519.utils.randomSecretKey();
-  const entry = { roundId: rid, playerPubkey: s.player, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: sha256(s.p), stakeMsat: BigInt(c.stakeMsat), feeMsat: split.feeMsat,
+  const zero = { txid: new Uint8Array(32), outIdx: 0n };
+  const entry = free ? { roundId: rid, playerPubkey: s.player, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: rand(32), stakeMsat: 0n, feeMsat: 0n,
+    donationMsat: 0n, joinTick: 0, worldSecret: worldIsShared(c, sharedWorldOf(c.gameId)) ? new Uint8Array(32) : rand(32), vssSharesRef: new Uint8Array(32),
+    stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: zero, feeLockOutpoint: zero, claimKeyAttestationRef: new Uint8Array(32) }
+    : { roundId: rid, playerPubkey: s.player, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: sha256(s.p), stakeMsat: BigInt(c.stakeMsat), feeMsat: split.feeMsat,
     donationMsat: split.donationMsat, joinTick: 0, worldSecret: worldIsShared(c, sharedWorldOf(c.gameId)) ? new Uint8Array(32) : rand(32), vssSharesRef: handoutId(dealt.handout),
     stakePoint: dealt.handout.commitments[0], ...locks.entryFields, claimKeyAttestationRef: att.ref };
   const hidden = hiddenMove(randomInt(3), rand);      // evenly: rock, paper, scissors
@@ -184,17 +196,17 @@ async function enter(c, rid, ready) {
   const eid = entryId(entry);
   // MARKED BOT IN THE EXPLORER AS IT GOES OUT (kanban #2035): by the admin code, so the real-player count stays true
   markBot(entryKeys(eid, entry)).then((m) => { if (!m.ok) log({ step: 'not marked bot', entry: toHex(eid).slice(0, 8), why: m.why }); });
-  appendFileSync(join(DIR, 'keys.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), round: roundHex, entry: toHex(eid), player: 'bot', secret: toHex(me.secret),
+  if (!free) appendFileSync(join(DIR, 'keys.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), round: roundHex, entry: toHex(eid), player: 'bot', secret: toHex(me.secret),
     stake: `${toHex(locks.stake.outpoint.txid)}:${locks.stake.outpoint.outIdx}`, fee: locks.fee ? `${toHex(locks.fee.outpoint.txid)}:${locks.fee.outpoint.outIdx}` : null })}\n`);
-  const hand = locks.fee ? locks.fee.fields : null;
+  const hand = locks && locks.fee ? locks.fee.fields : null;
   // ENOUGH SEATS, NOT ALL OF THEM: a seat that is restarting never answered and held the bot for minutes (measured 2026-11-01). The rest go on behind.
   // Each seat's entry after its own handout post (a seat still answering its handout gets the entry once it did)
   const posts = nodes.map(async (n) => {
-    await order.put.posted.get(n);
+    if (order) await order.put.posted.get(n);
     const en = await fetch(`${n}/entry`, { method: 'POST', signal: AbortSignal.timeout(POST_MS), body: encodeEntryContract(entry) }).catch(() => ({ status: 0, text: async () => 'no answer' }));
     // THE PLAYER'S LOCK CLAIM (kanban #2069, #2088): a signature by the stake point over the entry id, as the page sends it - a seat then hands
     // these locks only to a claimed entry, never to a copy under another stake point. Never fatal.
-    if (en.status >= 200 && en.status < 300) { try { await fetch(`${n}/lock-claim?entry=${toHex(eid)}`, { method: 'POST', signal: AbortSignal.timeout(POST_MS), body: schnorr.sign(lockClaimDigest(eid), s.p) }).then((r) => r.text()); } catch { /* the seats show it to each other */ } }
+    if (!free && en.status >= 200 && en.status < 300) { try { await fetch(`${n}/lock-claim?entry=${toHex(eid)}`, { method: 'POST', signal: AbortSignal.timeout(POST_MS), body: schnorr.sign(lockClaimDigest(eid), s.p) }).then((r) => r.text()); } catch { /* the seats show it to each other */ } }
     return { node: n, entry: en.status, why: en.text ? (await en.text().catch(() => '')).trim().slice(0, 120) : '' };
   });
   const said = [];
@@ -202,7 +214,7 @@ async function enter(c, rid, ready) {
   await new Promise((done) => { for (const p of posts) p.then((x) => { said.push(x); if (tookOf() >= needed || said.length === nodes.length) done(); }); });
   steps.entry = ms(t0);
   // AND ITS LOCKS, once the federation holds them
-  const handed = accepted.then(() => Promise.all(nodes.map(async (n, i) => {
+  const handed = free ? null : accepted.then(() => Promise.all(nodes.map(async (n, i) => {
     // ONLY THE SEATS THAT TOOK THE ENTRY, NOT THE OTHERS FOR 45 S (kanban #947, measured 2026-11-01: 14 seats, two asks each, every 0.7 s, after every round)
     const inn = await posts[i];
     if (!(inn.entry >= 200 && inn.entry < 300)) return 0;
@@ -220,7 +232,7 @@ async function enter(c, rid, ready) {
     }
     return l.status;
   })));
-  handed.then((st) => log({ step: 'locks handed', round: roundHex.slice(0, 8), took: st.filter((x) => x >= 200 && x < 300).length, of: st.length, ms: { accepted: steps.accepted, all: ms(t0) } }), (e) => log({ step: 'locks not accepted', round: roundHex.slice(0, 8), why: String(e.message || e).slice(0, 200) }));
+  if (handed) handed.then((st) => log({ step: 'locks handed', round: roundHex.slice(0, 8), took: st.filter((x) => x >= 200 && x < 300).length, of: st.length, ms: { accepted: steps.accepted, all: ms(t0) } }), (e) => log({ step: 'locks not accepted', round: roundHex.slice(0, 8), why: String(e.message || e).slice(0, 200) }));
   const took = tookOf();
   // ITS NAME, signed with the round key as a page's is
   const rec = { roundId: rid, playerPubkey: s.player, identityPubkey: identityKey, name: NAME, atMs: BigInt(Date.now()) };
@@ -228,7 +240,7 @@ async function enter(c, rid, ready) {
   const nameBody = JSON.stringify({ record: toHex(encodeLobbyName(rec)), sig: toHex(schnorr.sign(lobbyNameId(rec), me.secret)),
     identitySig: toHex(schnorr.sign(matchProofId({ roundId: rid, entryId: s.player, identityKey }), identity)) });
   for (const n of nodes) fetch(`${n}/name`, { method: 'POST', signal: AbortSignal.timeout(POST_MS), body: nameBody }).catch(() => null);
-  log({ step: 'entered', round: roundHex.slice(0, 8), entry: toHex(eid).slice(0, 8), took, of: said.length, needed, ms: steps, leftAtEndMs: Number(c.entryCloseMs) - Date.now(),
+  log({ step: 'entered', round: roundHex.slice(0, 8), ...(free ? { free } : {}), entry: toHex(eid).slice(0, 8), took, of: said.length, needed, ms: steps, leftAtEndMs: Number(c.entryCloseMs) - Date.now(),
     ...(took < needed ? { refused: [...new Set(said.map((x) => x.why).filter(Boolean))].slice(0, 2) } : {}) });
   // THE REVEAL AFTER THE ENTRY CLOSE, as a page's - from protocol 28 once the lock set is certified (kanban #2658: one revealMove at close + 150 ms
   // was refused 409 by every seat, the bot FORFEITED and the player at its table won every paid round)
@@ -333,6 +345,22 @@ const pass = async () => {
     // ANY KNOWN KEY AMONG THE ROUND'S TAPS (kanban #3729): a stranger's extra tap on the round leaves it no single tap key, and must not cost a known player the fast path
     if (w.tapped && tapKeysOf(w).some((t) => KNOWN.has(t)) && left >= Math.max(MIN_LEFT_MS, botLeadMs(lockMsSeen) + 1000)) { go(w, k, 'a known player tapped'); continue; }
     if (k.asking) continue;
+    // A FREE ROUND (kanban #5122): the bot joins once a seat holds exactly one other entry (freeBotMayEnter) - no lock to wait for
+    if (BigInt(k.c.stakeMsat) === 0n) {
+      k.asking = true;
+      Promise.any(nodes.slice(0, 5).map(async (n) => {
+        const j = await (await fetch(`${n}/api/round-result?round=${w.round}`, { signal: AbortSignal.timeout(2500) })).json();
+        const entries = ((j && j.players) || []).map((p) => ({ entry: p.entry, player: p.player }));
+        if (!entries.length) throw new Error('none');
+        return entries;
+      })).then((entries) => {
+        if (k.entered || busy) return;
+        const d = freeBotMayEnter({ entries, botKeys, closeMs: Number(k.c.entryCloseMs), nowMs: Date.now(), minLeftMs: MIN_LEFT_MS });
+        if (d.go) go(w, k, 'a player entered a free round');
+        else if (k.said !== d.why) { k.said = d.why; log({ step: 'not entered', round: w.round.slice(0, 8), free: true, why: d.why }); }
+      }, () => {}).finally(() => { k.asking = false; });
+      continue;
+    }
     k.asking = true;
     Promise.any(nodes.slice(0, 5).map(async (n) => {
       const j = await (await fetch(`${n}/api/round-result?round=${w.round}`, { signal: AbortSignal.timeout(2500) })).json();
