@@ -65,3 +65,29 @@ test('transact: an async fn is refused before anything commits', () => {
   assert.throws(() => transact(db, async () => { put(db, 1); }), /synchronous/);
   assert.deepEqual(keys(db), []);
 });
+
+// review of B1 (Codex): an async fn was refused only after it ran, so its writes after an await committed outside any transaction, and a
+// joined call skipped the check altogether; a durable call whose FULL could not be set committed at NORMAL
+test('transact: an async fn is refused before it runs, inside a caller\'s transaction too; a joined fn that returns a promise throws', async () => {
+  const db = store();
+  let ran = false;
+  assert.throws(() => transact(db, async () => { ran = true; await null; put(db, 1); }), /synchronous/);
+  db.exec('BEGIN');
+  assert.throws(() => transact(db, async () => { ran = true; await null; put(db, 2); }), /synchronous/);
+  assert.throws(() => transact(db, () => Promise.resolve().then(() => {})), /synchronous/);
+  db.exec('ROLLBACK');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(ran, false, 'neither async fn ran');
+  assert.deepEqual(keys(db), [], 'nothing committed after a microtask turn');
+});
+
+test('transact durable fails closed: when FULL cannot be set, or does not take effect, nothing is written', () => {
+  for (const mode of ['throws', 'ignored']) {
+    const db = store();
+    const exec = db.exec.bind(db);
+    db.exec = (sql) => { if (/synchronous = FULL/.test(sql)) { if (mode === 'throws') throw new Error('not authorized'); return undefined; } return exec(sql); };
+    assert.throws(() => transact(db, () => put(db, 1), { durable: true }), mode === 'throws' ? /not authorized/ : /did not take effect/);
+    assert.deepEqual(keys(db), [], `${mode}: no row written at NORMAL in place of FULL`);
+    assert.equal(db.isTransaction, false);
+  }
+});

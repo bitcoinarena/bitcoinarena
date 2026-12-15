@@ -71,8 +71,14 @@ export function durably(db, fn) {
   let was = null;
   try { const r = db.prepare('PRAGMA synchronous').get(); was = r ? Number(Object.values(r)[0]) : null; } catch { was = null; }
   if (was !== null && was >= 2) return fn();
-  try { db.exec('PRAGMA synchronous = FULL'); } catch { return fn(); }
-  try { return fn(); } finally { try { db.exec(`PRAGMA synchronous = ${was === null ? 1 : was}`); } catch { /* the next open sets it again */ } }
+  // FAIL CLOSED (review of kanban #4948): a write-ahead record that cannot be made FULL is not written at NORMAL in its place
+  db.exec('PRAGMA synchronous = FULL');
+  if (was !== null) {
+    let now = null;
+    try { const r = db.prepare('PRAGMA synchronous').get(); now = r ? Number(Object.values(r)[0]) : null; } catch { now = null; }
+    if (now === null || now < 2) throw new Error('durably: synchronous = FULL did not take effect, so the write-ahead record is not written');
+  }
+  try { return fn(); } finally { try { db.exec(`PRAGMA synchronous = ${was === null ? 1 : was}`); } catch { /* left at FULL: safe, and the next open sets it again */ } }
 }
 
 /**
@@ -82,13 +88,20 @@ export function durably(db, fn) {
  * `durable` is the caller saying its rows are a write-ahead record (on the disk before an effect that leaves this seat): the outer
  * transaction commits at synchronous = FULL (durably). SQLite cannot switch it inside an open transaction, so there the outer one decides.
  */
+const SYNC_ONLY = 'transact takes a synchronous fn: an await would commit before its writes';
 export function transact(db, fn, { durable = false } = {}) {
-  if (!db || typeof db.exec !== 'function' || db.isTransaction) return fn();
+  // an async fn is refused before it runs (review of kanban #4932): its writes after an await would land outside any transaction
+  if (typeof fn !== 'function' || fn.constructor?.name === 'AsyncFunction') throw new TypeError(SYNC_ONLY);
+  if (!db || typeof db.exec !== 'function' || db.isTransaction) {
+    const out = fn();
+    if (out && typeof out.then === 'function') throw new TypeError(SYNC_ONLY);   // the caller's transaction then rolls back
+    return out;
+  }
   const run = () => {
     db.exec('BEGIN IMMEDIATE');
     try {
       const out = fn();
-      if (out && typeof out.then === 'function') throw new TypeError('transact takes a synchronous fn: an await would commit before its writes');
+      if (out && typeof out.then === 'function') throw new TypeError(SYNC_ONLY);
       db.exec('COMMIT');
       return out;
     } catch (e) {
