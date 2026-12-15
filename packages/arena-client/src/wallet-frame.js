@@ -14,24 +14,27 @@
 //     the amount is the entry's stake and fees, at most the player's own limit (arena-protocol pocket.js);
 //   - shows the WHOLE balance: main wallet + open pockets, "x sat in play this round" (owner 2026-12-14).
 //
-// PAIRING (storage partitioning: a frame's storage is kept apart per top site, so the frame at seat1 starts empty): the frame asks the login
-// page that opened this tab (top.opener, our own origin as target - a hostile node can cut the opener, never read the answer), else waits for
-// the pairing popup the lobby opens on the player's first tap; what it gets is kept in its own partitioned storage, which the node cannot read.
+// PAIRING (storage partitioning: a frame's storage is kept apart per top site, so the frame at seat1 starts empty): the sealed wallet the
+// hand-over left at the node (ciphertext) opened by the wallet key in the login origin's own cookie, else - on the player's first paid tap - the
+// Storage Access API or the pairing popup the frame opens itself (wallet-page.js); what it gets is kept in its own partitioned storage.
+//
+// THE LOBBY (pocket-lobby.js, kanban #4895 part 4): with the flag on the hand-over carries no seed and no wallet connection; the lobby runs
+// on a session seed made at the node origin, whose wallet is the pocket, mounts this frame (mountWalletFrame) and asks it for the balance,
+// deposits and each entry's pocket; what the pocket still holds afterwards goes back here (receive).
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
-import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
+import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
 
 export const WALLET_FRAME_PROTO = 'arena-wallet/1';
 export const WALLET_FRAME_FILE = 'wallet.html';
-export const WALLET_PAIR_FILE = 'pair.html';
 /** How long the lobby waits for one answer of the frame (a pocket's tickets ask every seat). */
 export const WALLET_CALL_MS = 20000;
 /** Each seat is asked for its ticket signature at most this long; a threshold answering is enough. */
 export const POCKET_TICKET_ASK_MS = 6000;
 
 /** An origin as compared here: scheme://host[:port], lower case; null for anything else. */
-export function originOf(u) {
+export function walletOriginOf(u) {
   try { const x = new URL(String(u)); if (x.protocol !== 'https:' && x.protocol !== 'http:') return null; return x.origin.toLowerCase(); } catch { return null; }
 }
 
@@ -74,22 +77,25 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher
  * `handle(data, origin)` answers one ask (a promise of the reply, or null for a message that is not ours).
  */
 export function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf, verify, nwc = null, playerMostMsat = null, fetcher = fetch, now = () => Date.now(),
-  askTicket = askPocketTicket }) {
-  const parent = originOf(parentOrigin);
-  const hosterOf = new Map((nodes || []).map((n) => [originOf(n.endpoint), String(n.node).toLowerCase()]).filter(([o, k]) => o && /^[0-9a-f]{64}$/.test(k)));
+  askTicket = askPocketTicket, pockets: given = undefined }) {
+  const parent = walletOriginOf(parentOrigin);
+  const hosterOf = new Map((nodes || []).map((n) => [walletOriginOf(n.endpoint), String(n.node).toLowerCase()]).filter(([o, k]) => o && /^[0-9a-f]{64}$/.test(k)));
   const hoster = parent ? hosterOf.get(parent) || null : null;
-  const pockets = new Map();   // round hex -> { round, amountMsat, state, ticketId, scope, paidMsat }
+  const pockets = given instanceof Map ? given : new Map();   // round hex -> { round, amountMsat, state, ticketId, scope, paidMsat } (kept across a restart)
+  // A MAIN WALLET THAT DOES NOT OPEN IS SAID, NEVER SHOWN AS 0 SAT (review #4916 F10)
   const balance = async () => {
-    let main = 0n; try { main = BigInt(await wallet.balanceMsat()); } catch { main = 0n; }
+    let main; try { main = BigInt(await wallet.balanceMsat()); } catch (e) { return { ok: false, why: `the main wallet did not open: ${(e && e.message) || e}` }; }
     const b = wholeBalance({ mainMsat: main, pockets: [...pockets.values()] });
-    return { mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line };
+    return { ok: true, mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line };
   };
+  const withBalance = async (o) => { const b = await balance(); return b.ok ? { ...o, balance: b } : o; };
   const refuse = (why, extra = {}) => ({ ok: false, why, ...extra });
   const asks = {
     hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
-    balance: async () => ({ ok: true, ...(await balance()) }),
-    // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key) }
+    balance: async () => balance(),
+    // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key) }; no session key, no pocket (review #4916 F1d)
     'pocket.fund': async ({ contract: hexContract, needMsat, session }) => {
+      if (!/^[0-9a-f]{64}$/.test(String(session || ''))) return refuse('a pocket is funded only for the node page\'s session key (32 bytes hex)');
       let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
       const rid = roundId(c), ridHex = toHex(rid);
       const amount = pocketAmountFor(c, { needMsat: BigInt(String(needMsat || 0)), playerMostMsat });
@@ -106,12 +112,10 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       if (!st.ok) return refuse(asked.full ? POCKET_HOST_FULL : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7) });
       let sent; try { sent = JSON.parse(await wallet.sendEcash(String(amount.amountMsat))); } catch (e) { return refuse(`the main wallet could not pay the pocket: ${(e && e.message) || e}`); }
       if (!sent || typeof sent.ecash !== 'string') return refuse('the main wallet answered no notes');
-      const scope = { session: String(session || ''), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
-      let scopeSig = null;
-      if (/^[0-9a-f]{64}$/.test(scope.session)) scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
-      pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs) });
-      return { ok: true, round: ridHex, amountMsat: String(amount.amountMsat), ecash: sent.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig },
-        balance: await balance() };
+      const scope = { session: String(session), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
+      const scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
+      pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs), scope: { ...scope, sig: scopeSig } });
+      return withBalance({ ok: true, round: ridHex, amountMsat: String(amount.amountMsat), ecash: sent.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig } });
     },
     // WHAT THE POCKET STILL HOLDS, BACK AT ONCE (ruling point 1): the notes received into the main wallet
     'pocket.return': async ({ round, ecash }) => {
@@ -122,26 +126,52 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
         if (!got || (got.state !== 'Success' && got.state !== 'AlreadyReceived')) return refuse(`the notes were not taken: ${got && got.state}`);
       }
       p.state = 'returned';
-      return { ok: true, balance: await balance() };
+      return withBalance({ ok: true });
     },
     // THE POCKET WENT INTO THE ROUND'S LOCK (the payout names the main wallet): no longer shown as in play
     'pocket.spent': async ({ round }) => {
       const p = pockets.get(String(round || '').toLowerCase());
       if (!p) return refuse('no pocket of that round');
       if (p.state === 'funded') p.state = 'spent';
-      return { ok: true, balance: await balance() };
+      return withBalance({ ok: true });
+    },
+    // WHAT THE NODE PAGE HANDS BACK (the rest of a pocket after its lock, a round's payout or refund collected into the session wallet): notes
+    // into the main wallet. Giving money is no risk, so no pocket is needed; a round named marks its pocket returned.
+    receive: async ({ ecash, round }) => {
+      if (typeof ecash !== 'string' || !ecash) return refuse('no notes to take');
+      let got; try { got = JSON.parse(await wallet.receiveEcash(ecash)); } catch (e) { return refuse(`the notes were not taken: ${(e && e.message) || e}`); }
+      if (!got || (got.state !== 'Success' && got.state !== 'AlreadyReceived')) return refuse(`the notes were not taken: ${got && got.state}`);
+      const p = round ? pockets.get(String(round).toLowerCase()) : null;
+      if (p && p.state === 'funded') p.state = 'returned';
+      return withBalance({ ok: true });
+    },
+    // THE POCKETS THIS FRAME FUNDED (a lobby that missed an answer learns what exists: review #4916 F10)
+    pockets: async () => ({ ok: true, pockets: [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, closeMs: p.closeMs })) }),
+    // A DEPOSIT INTO THE MAIN WALLET: an invoice of the main wallet (money in; the lobby shows it)
+    deposit: async ({ msat }) => {
+      if (typeof wallet.depositInvoice !== 'function') return refuse('this wallet makes no deposit invoices');
+      let m; try { m = BigInt(String(msat)); } catch { return refuse('a deposit names its amount in msat'); }
+      if (m <= 0n) return refuse('a deposit is more than 0 sat');
+      try { const d = await wallet.depositInvoice(m); return { ok: true, invoice: String(d.invoice), amountMsat: String(d.amountMsat ?? m) }; }
+      catch (e) { return refuse(`no deposit invoice: ${(e && e.message) || e}`); }
     },
     // NWC STAYS HERE (ruling point 4): the node page asks per payment; paid only within a live pocket's amount
     pay: async ({ round, bolt11 }) => {
       if (!nwc) return refuse('no wallet connection');
       const p = pockets.get(String(round || '').toLowerCase());
       if (!p || p.state !== 'funded' || !(now() < p.closeMs)) return refuse('no live pocket of that round to pay from');
+      // THE SCOPE THIS FRAME SIGNED STILL STANDS (ruling 14792 point 3): signed by this player, not expired
+      const sc = pocketScopeStands(p.scope || {}, { player: identity.pubkey, verify, nowMs: now() });
+      if (!sc.ok) return refuse(`that pocket's scope does not stand: ${sc.why}`);
       let inv; try { inv = decodeBolt11(String(bolt11)); } catch { inv = null; }
       const msat = inv && inv.amountMsat != null ? BigInt(inv.amountMsat) : null;
       if (msat === null || msat <= 0n) return refuse('an invoice without an amount is not paid');
       if (p.paidMsat + msat > p.amountMsat) return refuse(`that invoice asks more than the pocket's ticket (${p.amountMsat - p.paidMsat} msat left)`);
       p.paidMsat += msat;
-      try { return { ok: true, paid: await nwc.pay(String(bolt11)) }; } catch (e) { p.paidMsat -= msat; return refuse(`not paid: ${(e && e.message) || e}`); }
+      let paid; try { paid = await nwc.pay(String(bolt11)); } catch (e) { p.paidMsat -= msat; return refuse(`not paid: ${(e && e.message) || e}`); }
+      // a wallet that may have paid (the relay failed after the request went out) keeps the amount counted against the pocket
+      if (paid && paid.ok === false) { if (!paid.unknown) p.paidMsat -= msat; return refuse(`not paid: ${paid.why}`, { unknown: !!paid.unknown }); }
+      return { ok: true, paid };
     },
   };
   return {
@@ -150,7 +180,7 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
     /** One message: from the parent's origin only, which must be a verified node; null when it is not ours to answer. */
     async handle(data, origin) {
       if (!data || data.proto !== WALLET_FRAME_PROTO || typeof data.ask !== 'string') return null;
-      if (!parent || originOf(origin) !== parent) return null;
+      if (!parent || walletOriginOf(origin) !== parent) return null;
       const reply = (o) => ({ proto: WALLET_FRAME_PROTO, id: data.id, ...o });
       if (!hoster) return reply(refuse('this page is not at a node the login page verified'));
       const f = Object.prototype.hasOwnProperty.call(asks, data.ask) ? asks[data.ask] : null;
@@ -165,11 +195,11 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
  * with that origin as target; a reply is taken only from that window and that origin.
  */
 export function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.addEventListener('message', f), ms = WALLET_CALL_MS } = {}) {
-  const origin = originOf(trustedOrigin);
+  const origin = walletOriginOf(trustedOrigin);
   if (!origin) throw new Error('the wallet frame\'s origin is the login page\'s own, and none was handed over');
   const waiting = new Map(); let n = 0;
   listen((ev) => {
-    if (!ev || ev.source !== frame || originOf(ev.origin) !== origin) return;
+    if (!ev || ev.source !== frame || walletOriginOf(ev.origin) !== origin) return;
     const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || !waiting.has(d.id)) return;
     const w = waiting.get(d.id); waiting.delete(d.id); clearTimeout(w.t); w.resolve(d);
   });
@@ -180,7 +210,8 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
     frame.postMessage({ proto: WALLET_FRAME_PROTO, id, ask: name, args }, origin);
   });
   return { origin, ask, balance: () => ask('balance'), hello: () => ask('hello'),
-    fund: (o) => ask('pocket.fund', o), giveBack: (round, ecash) => ask('pocket.return', { round, ecash }), spent: (round) => ask('pocket.spent', { round }), pay: (round, bolt11) => ask('pay', { round, bolt11 }) };
+    fund: (o) => ask('pocket.fund', o), giveBack: (round, ecash) => ask('pocket.return', { round, ecash }), spent: (round) => ask('pocket.spent', { round }), pay: (round, bolt11) => ask('pay', { round, bolt11 }),
+    receive: (ecash, round = null) => ask('receive', { ecash, round }), pockets: () => ask('pockets'), deposit: (msat) => ask('deposit', { msat: String(msat) }) };
 }
 
 /**
@@ -189,9 +220,14 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
  * `ev` a message event at the login page; `pairing()` -> { seedHex, nwc, nodes } or null (not signed in).
  */
 export function pairingAnswer(ev, { selfOrigin, pairing }) {
-  if (!ev || originOf(ev.origin) !== originOf(selfOrigin) || !ev.data || ev.data.proto !== WALLET_FRAME_PROTO || ev.data.ask !== 'pair') return null;
+  if (!ev || walletOriginOf(ev.origin) !== walletOriginOf(selfOrigin) || !ev.data || ev.data.proto !== WALLET_FRAME_PROTO || ev.data.ask !== 'pair') return null;
   const p = pairing(); if (!p || !p.seedHex) return null;
-  return { proto: WALLET_FRAME_PROTO, t: 'paired', nonce: String(ev.data.nonce || ''), seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] };
+  return pairedMessage(p, String(ev.data.nonce || ''));
+}
+/** THE ONE PAIRING MESSAGE (review #4916 F3): the seed, the wallet connection, the verified nodes and the federation, to a frame of our origin only. */
+export function pairedMessage(p, nonce = '') {
+  return { proto: WALLET_FRAME_PROTO, t: 'paired', nonce, seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [], federation: p.federation || null,
+    ...(/^[0-9a-f]{64}$/.test(String(p.walletKey || '')) ? { walletKey: p.walletKey } : {}) };
 }
 
 /** The keys the node's hand-over page keeps the trusted origin's two addresses and the sealed wallet under (verify-sw.html, kanban #4895). */
@@ -199,25 +235,25 @@ export const WALLET_FRAME_KEY = 'arena.wallet.frame', WALLET_LOGIN_KEY = 'arena.
 /** The login origin's cookie that holds the wallet key (64 hex). */
 export const WALLET_KEY_COOKIE = 'arena_wk';
 
-const b64 = (u) => { let s = ''; for (let i = 0; i < u.length; i += 4096) s += String.fromCharCode(...u.subarray(i, i + 4096)); return btoa(s); };
-const unb64 = (t) => Uint8Array.from(atob(String(t)), (c) => c.charCodeAt(0));
+const b64P = (u) => { let s = ''; for (let i = 0; i < u.length; i += 4096) s += String.fromCharCode(...u.subarray(i, i + 4096)); return btoa(s); };
+const unb64P = (t) => Uint8Array.from(atob(String(t)), (c) => c.charCodeAt(0));
 const aesKey = (hex, use, subtle) => subtle.importKey('raw', fromHex(hex), { name: 'AES-GCM' }, false, [use]);
-/** THE WALLET SEALED FOR THE HAND-OVER: { seed, nwc, nodes } under the wallet key (AES-GCM), "v1.<base64 iv || ciphertext>". */
+/** THE WALLET SEALED FOR THE HAND-OVER: { seed, nwc, nodes, federation } under the wallet key (AES-GCM), "v1.<base64 iv || ciphertext>". */
 export async function sealWallet(keyHex, w, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) } = {}) {
   if (!/^[0-9a-f]{64}$/.test(String(keyHex)) || !/^[0-9a-f]{64}$/.test(String(w && w.seed))) throw new Error('a wallet is sealed by a 32-byte key and names a 32-byte seed');
-  const iv = random(12), plain = new TextEncoder().encode(JSON.stringify({ seed: w.seed, nwc: w.nwc || null, nodes: w.nodes || [] }));
+  const iv = random(12), plain = new TextEncoder().encode(JSON.stringify({ seed: w.seed, nwc: w.nwc || null, nodes: w.nodes || [], federation: w.federation || null }));
   const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(keyHex, 'encrypt', subtle), plain));
   const out = new Uint8Array(12 + ct.length); out.set(iv, 0); out.set(ct, 12);
-  return `v1.${b64(out)}`;
+  return `v1.${b64P(out)}`;
 }
 /** The sealed wallet opened by the wallet key: { seed, nwc, nodes } or null (another key, altered, not one). */
 export async function openSealedWallet(keyHex, sealed, { subtle = globalThis.crypto.subtle } = {}) {
   try {
     if (!/^[0-9a-f]{64}$/.test(String(keyHex)) || !/^v1\.[A-Za-z0-9+/=]{40,16000}$/.test(String(sealed))) return null;
-    const b = unb64(String(sealed).slice(3));
+    const b = unb64P(String(sealed).slice(3));
     const plain = await subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, await aesKey(keyHex, 'decrypt', subtle), b.subarray(12));
     const j = JSON.parse(new TextDecoder().decode(plain));
-    return /^[0-9a-f]{64}$/.test(String(j.seed)) ? { seed: j.seed, nwc: j.nwc || null, nodes: Array.isArray(j.nodes) ? j.nodes : [] } : null;
+    return /^[0-9a-f]{64}$/.test(String(j.seed)) ? { seed: j.seed, nwc: j.nwc || null, nodes: Array.isArray(j.nodes) ? j.nodes : [], federation: typeof j.federation === 'string' ? j.federation : null } : null;
   } catch { return null; }
 }
 /** The wallet key from a cookie string, or null. */
@@ -231,14 +267,14 @@ export function balanceLabel(b) {
 
 /**
  * THE LOBBY MOUNTS THE FRAME (the node's page, kanban #4895): an invisible iframe of the wallet page at the trusted origin the hand-over named,
- * a client that talks to it only, and its state ({ paired, hoster, ms }) as it reports it. `pairPopup()` opens the login page as the pairing
- * popup - call it from a tap (a window only opens on one). { client, frame, state, ready (promise of the first paired state), pairPopup }.
+ * a client that talks to it only, and its state ({ paired, hoster, ms }) as it reports it; `overlay(el)` lays the frame over a button for the
+ * player's first paid tap (the frame asks storage access or opens the pairing popup itself). { client, frame, state, ready, overlay }.
  */
 export function mountWalletFrame({ doc = globalThis.document, win = globalThis.window, store = globalThis.localStorage, onState = () => {} } = {}) {
   let src = null, login = null, sealed = null;
   try { src = store.getItem(WALLET_FRAME_KEY); login = store.getItem(WALLET_LOGIN_KEY); sealed = store.getItem(WALLET_SEALED_KEY); } catch { src = null; }
-  const origin = originOf(src);
-  if (!origin || originOf(login) !== origin) return null;
+  const origin = walletOriginOf(src);
+  if (!origin || walletOriginOf(login) !== origin) return null;
   const frame = doc.createElement('iframe');
   frame.src = src; frame.title = 'Bitcoin Arena wallet'; frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
   frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden';
@@ -247,7 +283,7 @@ export function mountWalletFrame({ doc = globalThis.document, win = globalThis.w
   let paired; const ready = new Promise((r) => { paired = r; });
   let tapped = null;
   win.addEventListener('message', (ev) => {
-    if (ev.source !== frame.contentWindow || originOf(ev.origin) !== origin) return;
+    if (ev.source !== frame.contentWindow || walletOriginOf(ev.origin) !== origin) return;
     const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || d.t !== 'state') return;
     // the frame asks for the sealed wallet the hand-over left here (ciphertext: this page cannot open it)
     if (d.wantsSealed) frame.contentWindow.postMessage({ proto: WALLET_FRAME_PROTO, t: 'sealed', sealed, login }, origin);
@@ -264,9 +300,5 @@ export function mountWalletFrame({ doc = globalThis.document, win = globalThis.w
     frame.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border:0;opacity:0.01;z-index:2147483647`;
     tapped = resolve;
   });
-  const pairPopup = () => {
-    const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1'); u.searchParams.append('node', win.location.origin);
-    return win.open(u.href, 'arena-pair', 'popup,width=420,height=640');
-  };
-  return { client, frame, state, ready, pairPopup, overlay };
+  return { client, frame, state, ready, overlay };
 }
