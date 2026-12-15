@@ -66,7 +66,8 @@ test('#5003 arena-protocol/src has no hand-written toHex loops or length-uncheck
   const badToHex = [];
   const badEq = [];
   for (const f of readdirSync(SRC_DIR).filter((x) => x.endsWith('.js')).sort()) {
-    if (f === 'bytes.js' || f === 'census.js') continue;
+    // hosting-origin.js imports nothing by design (the page bundle holds it beside any other module), so it keeps its own hex helper
+    if (f === 'bytes.js' || f === 'census.js' || f === 'hosting-origin.js') continue;
     const lines = readFileSync(join(SRC_DIR, f), 'utf8').split('\n');
     lines.forEach((line, idx) => {
       const code = line.replace(/\/\/.*$/, '');
