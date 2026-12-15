@@ -138,6 +138,44 @@ const ARENA_SW = (() => {
     + '</div></body>',
     { status: 409, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'stopped' } });
   const tell = async (msg) => { try { for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg); } catch { /* none open */ } };
+  // A NEWER SIGNED RELEASE OF THIS NODE (kanban #5121b, the owner's iPhone 2026-12-15: the page was swapped five times that day and a guard kept the
+  // list the login page gave at sign-in - every new file "not the signed ones" and the lobby stopped at "Finding the nodes" until the login page
+  // ran again): on a file the kept list does not name or whose bytes differ, the node's own signed release is read again (/release/sums,
+  // /release/sums.sigs, /release/page-hashes) and taken only when the release keys the login page configured (`trust`: keys, threshold, and for a
+  // testnet test build its mark line) signed it, its page list is the sums' PAGE-SHA256SUMS line, and it names this very guard (a new guard needs
+  // the login page). At most once a minute; anything less and the file is stopped as before.
+  const b64 = (s) => Uint8Array.from(atob(String(s)), (c) => c.charCodeAt(0));
+  const sumsLineOf = (text, name) => { for (const l of String(text).split('\n')) { const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(l.replace(/\r$/, '')); if (m && m[2] === name) return m[1]; } return null; };
+  const ed25519 = async (keyHex, sigB64, bytes) => { try { const k = await crypto.subtle.importKey('raw', unhexB(keyHex), { name: 'Ed25519' }, false, ['verify']); return await crypto.subtle.verify({ name: 'Ed25519' }, k, b64(sigB64), bytes); } catch { return false; } };
+  const REFRESH_MS = 60000;
+  let refreshing = null;
+  const refresh = (cfg, fetcher) => {
+    const t = cfg && cfg.trust;
+    if (!t || !Array.isArray(t.keys) || !t.keys.length || !(Number(t.threshold) >= 1)) return Promise.resolve(null);
+    if (Date.now() - (Number(cfg.refreshedAtMs) || 0) < REFRESH_MS) return Promise.resolve(null);
+    if (refreshing) return refreshing;
+    refreshing = (async () => {
+      try {
+        const get = async (p) => { const r = await fetcher(new Request(self.location.origin + p, { method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error' })); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; };
+        const [sums, sigs, hashes] = await Promise.all([get('/release/sums'), get('/release/sums.sigs'), get('/release/page-hashes')]);
+        await save({ ...cfg, refreshedAtMs: Date.now() });
+        if (!sums || !sigs || !hashes) return null;
+        const dec = new TextDecoder(), sumsText = dec.decode(sums), sigsText = dec.decode(sigs), listText = dec.decode(hashes);
+        if (t.devMark && sumsLineOf(sumsText, 'TESTNET-DEV-BUILD') !== t.devMark) return null;
+        const good = new Set();
+        for (const l of sigsText.split('\n')) { const [k, sg] = l.trim().split(/\s+/); const key = String(k || '').toLowerCase(); if (sg && t.keys.includes(key) && !good.has(key) && await ed25519(key, sg, sums)) good.add(key); }
+        if (good.size < Number(t.threshold)) return null;
+        if (sumsLineOf(sumsText, 'PAGE-SHA256SUMS') !== await sha256(hashes)) return null;
+        const files = parseList(listText);
+        if (!files['verify-sw.js'] || files['verify-sw.js'].sha256 !== cfg.selfHash) return null;
+        const next = { ...cfg, files, list: listText, sums: sumsText, sigs: sigsText, releaseId: await sha256(sums), bundle: await sha256(hashes), atMs: Date.now(), refreshedAtMs: Date.now() };
+        await save(next);
+        await tell({ t: 'arena-sw-refreshed', bundle: next.bundle });
+        return next;
+      } catch { return null; } finally { refreshing = null; }
+    })();
+    return refreshing;
+  };
   /** The answer for one request of the scope: { response } served, or stopped. `fetcher` the network. */
   const answer = async (request, { fetcher = fetch, config = null, files = true, ...opts } = {}) => {
     let why_ = null;
@@ -148,7 +186,8 @@ const ARENA_SW = (() => {
     const cfg = config || await load();
     if (!cfg || !cfg.files) return stop('this browser has no verified release for this node - open it through the login page');
     const want = cfg.files[rel];
-    if (!want) return stop('the signed release does not list this file');
+    const again = async () => { if (opts.refreshed) return null; const next = await refresh(cfg, fetcher); return next && (!want || !next.files[rel] || next.files[rel].sha256 !== want.sha256) ? answer(request, { fetcher, config: next, files, ...opts, refreshed: true }) : null; };
+    if (!want) return (await again()) || stop('the signed release does not list this file');
     // A FILE VERIFIED BEFORE IS SERVED FROM THIS BROWSER (kanban #4531, measured on seat 2's /site/: a reload took 3.4-5.7 s to the page's
     // DOMContentLoaded - every file fetched again with no-cache and hashed): kept by its sha256 in Cache Storage, and hashed again before it
     // is served (a page of this origin outside the guard could have written the cache); a miss or other bytes go to the node as before
@@ -165,6 +204,7 @@ const ARENA_SW = (() => {
       // kanban #4894: no signature by the node navigated to, no bytes; a signed answer the list does not name is kept as evidence
       const signed = await signedBy(r.headers.get(SIGNED_HEADER), { node: cfg.node, origin: self.location.origin, path: base + rel, bodyHash: got, nowMs: Date.now() });
       if (!signed.ok && SIGNED_REQUIRED) return stop(`the node did not sign this file: ${signed.why}`);
+      if (bytes.byteLength !== want.size || got !== want.sha256) { const r2 = await again(); if (r2) return r2; }
       if (!signed.ok && (bytes.byteLength !== want.size || got !== want.sha256)) return stop(`its bytes are not the signed ones (sha256 ${got.slice(0, 16)}…, the release says ${want.sha256.slice(0, 16)}…)`);
       if (bytes.byteLength !== want.size || got !== want.sha256) {
         const ev = await keepEvidence(cfg, signed.tuple, { fetcher, sleep: opts.sleep });
@@ -180,6 +220,9 @@ const ARENA_SW = (() => {
     return new Response(bytes, { status: 200, headers: h });
   };
   /** The login page's configuration (through verify-sw.html): the signed list, the release, this script's sha256. */
+  const trustOf = (t) => { if (!t || typeof t !== 'object') return null; const keys = (Array.isArray(t.keys) ? t.keys : []).map((k) => String(k).toLowerCase()).filter((k) => /^[0-9a-f]{64}$/.test(k)).slice(0, 8);
+    const threshold = Number(t.threshold); if (!keys.length || !Number.isInteger(threshold) || threshold < 1 || threshold > keys.length) return null;
+    return { keys, threshold, devMark: /^[0-9a-f]{64}$/.test(String(t.devMark || '')) ? String(t.devMark) : null }; };
   const configure = async (msg) => {
     const files = parseList(msg.list);
     if (!/^[0-9a-f]{64}$/.test(String(msg.selfHash))) throw new Error('no sha256 for the guard itself');
@@ -193,7 +236,9 @@ const ARENA_SW = (() => {
     const seats = (Array.isArray(msg.seats) ? msg.seats : []).map(String).filter((u) => /^https:\/\/[^/]+$/.test(u) && u !== self.location.origin).slice(0, 16);
     const cfg = { files, release: String(msg.release || ''), bundle: String(msg.bundle || ''), selfHash: msg.selfHash, atMs: Date.now(), node: String(msg.node || ''), releaseId: h64(msg.releaseId),
       list: String(msg.list), sums: typeof msg.sums === 'string' && msg.sums.length <= 65536 ? msg.sums : null, sigs: typeof msg.sigs === 'string' && msg.sigs.length <= 8192 ? msg.sigs : null,
-      back: /^https:\/\/[^\s#]+$/.test(String(msg.back || '')) ? String(msg.back) : null, seats };
+      back: /^https:\/\/[^\s#]+$/.test(String(msg.back || '')) ? String(msg.back) : null, seats,
+      // kanban #5121b: the release keys the login page checked this release with - a newer release of this node is taken only under them
+      trust: trustOf(msg.trust) };
     await save(cfg);
     return { t: 'arena-sw-ready', files: Object.keys(files).length, release: cfg.release, bundle: cfg.bundle, selfHash: mine, node: cfg.node };
   };
@@ -202,7 +247,7 @@ const ARENA_SW = (() => {
   const installCheck = async () => { const cfg = await load(); if (!cfg) return true; const h = await ownHash(); if (h !== cfg.selfHash) { await tell({ t: 'arena-sw-stop', path: 'verify-sw.js', why: 'a changed guard was refused' }); throw new Error('changed guard refused'); } return true; };
   /** The evidence this browser keeps (kanban #4894). */
   const evidence = async () => { try { const c = await caches.open(EVIDENCE); const r = await c.match('list'); const l = r ? await r.json() : []; return Array.isArray(l) ? l : []; } catch { return []; } };
-  return { parseList, answer, configure, installCheck, scopePath, stopPage, schnorrVerify, servedFileDigest, signedBy, evidence };
+  return { parseList, answer, configure, refresh, installCheck, scopePath, stopPage, schnorrVerify, servedFileDigest, signedBy, evidence };
 })();
 if (typeof self !== 'undefined' && typeof self.addEventListener === 'function' && !self.ARENA_SW_TEST) {
   self.addEventListener('install', (e) => e.waitUntil(ARENA_SW.installCheck().then(() => self.skipWaiting())));

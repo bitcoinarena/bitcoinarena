@@ -4284,6 +4284,30 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     let bootPct = 0;
     window.ARENA_BOOT_STEP = (at, words) => { if (at <= bootPct || window.unityInstance) return; const line = document.getElementById('stage'), bar = document.getElementById('bar'); if (!line || !LOADING_LINES.has(line.textContent)) return; bootPct = at; line.textContent = words; document.documentElement.classList.add('arena-boot-steps'); if (bar) bar.style.setProperty('--boot', at / 100); };
     window.ARENA_BOOT_STEP(8, 'Finding the nodes …');
+    // BACK THROUGH THE LOGIN PAGE WHEN THE GUARD HOLDS AN OLDER LIST (kanban #5121b, the owner's iPhone 2026-12-15 17:25 local: "This page's code did
+    // not load on this device" - the node's guard kept the file list of the sign-in, and five page swaps later the new files were not on it; a
+    // reload never asks the login page): a guard's stop for a file not on its list, or the page's code missing, sends the tab once through the
+    // login page this browser came from (arena.login.back), which checks the node again and hands the guard the current list - then back here.
+    // At most once in two minutes: a second stop is shown as before.
+    window.ARENA_RELOGIN = (why) => {
+      try {
+        if (!/^\/site\//.test(location.pathname)) return false;
+        const back = String((window.ARENA_BROWSER_STORE && window.ARENA_BROWSER_STORE() && window.ARENA_BROWSER_STORE().getItem('arena.login.back')) || '');
+        if (!/^https:\/\/[^/\s]+\//.test(back)) return false;
+        const last = Number(sessionStorage.getItem('arena.relogin.at') || 0);
+        if (Date.now() - last < 120000) return false;
+        sessionStorage.setItem('arena.relogin.at', String(Date.now()));
+        console.warn('[arena] #5121b back through the login page: ' + why);
+        location.replace(back);
+        return true;
+      } catch (e) { return false; }
+    };
+    try {
+      if (navigator.serviceWorker && /^\/site\//.test(location.pathname)) navigator.serviceWorker.addEventListener('message', (e) => {
+        const m = e && e.data;
+        if (m && m.t === 'arena-sw-stop' && /does not list this file|are not the signed ones|no verified release/.test(String(m.why || ''))) window.ARENA_RELOGIN('the guard stopped ' + (m.path || 'a file') + ': ' + m.why);
+      });
+    } catch (e) { /* no service workers: nothing to listen to */ }
     let loadSeen = '', loadChangedAt = Date.now();
     const loadWatch = setInterval(() => {
       if (window.unityInstance || !document.getElementById('boot') || err.classList.contains('show')) { clearInterval(loadWatch); return; }
@@ -4294,6 +4318,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // the step that waits), not after 90 s of an empty bar
       const nodesStep = stage.textContent === 'Finding the nodes …';
       if (nodesStep && typeof ARENACLIENT === 'undefined' && Date.now() - loadChangedAt >= 8000) {
+        if (window.ARENA_RELOGIN && window.ARENA_RELOGIN('arena-client.js did not load')) { clearInterval(loadWatch); return; }
         clearInterval(loadWatch);
         window.ARENA_LOAD_STALLED = { stage: stage.textContent, pct: bootPct + ' %', afterS: 8, why: 'arena-client.js not loaded' };
         console.error('[arena] #5121b the page\'s code (arena-client.js) did not load on this device');

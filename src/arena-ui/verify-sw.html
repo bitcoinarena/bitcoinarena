@@ -70,7 +70,7 @@ window.ARENA_LOGOUT_HERE = () => {
     const seats = nodes.map((n) => n && originOf(n.endpoint)).filter((o) => o && /^https:/.test(o) && o !== location.origin);
     reg.active.postMessage({ t: 'arena-sw-config', list: String(c.list), release: String(c.release || ''), bundle: String(c.bundle || ''), selfHash: String(c.selfHash || ''),
       node, releaseId: hex64(c.releaseId) ? String(c.releaseId) : '', sums: typeof c.sums === 'string' ? c.sums : '', sigs: typeof c.sigs === 'string' ? c.sigs : '',
-      back: typeof c.back === 'string' ? c.back : '', seats }, [ch.port2]);
+      back: typeof c.back === 'string' ? c.back : '', seats, ...(c.trust && typeof c.trust === 'object' ? { trust: c.trust } : {}) }, [ch.port2]);   // kanban #5121b
   });
   if (handover) {
     say('Opening your lobby…', false, 40);

@@ -608,6 +608,8 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
     if (dev) { p = dev; testBuild = true; }
   }
   if (!p) return { ok: false, why: 'no publisher in your list signed the release this node runs' };
+  // kanban #5121b: the keys this release was taken under, handed to the node's guard - a newer release of that node is taken there only under them
+  const trust = { keys: [...p.keys], threshold: p.threshold, ...(testBuild ? { devMark: TESTNET_DEV.mark } : {}) };
   const bundle = await sha256(hashes);
   const releaseId = await sha256(sums);   // kanban #4894: the release id a node signs its page files under
   if (sumsLine(sums, 'PAGE-SHA256SUMS') !== bundle) return { ok: false, why: 'the node\'s page hashes are not a line of the signed sums', path: 'PAGE-SHA256SUMS', expected: sumsLine(sums, 'PAGE-SHA256SUMS'), got: bundle };
@@ -618,7 +620,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   const version = testBuild ? null : await signedVersion(await get(`${base}/release/pointer?publisher=${p.id}`, { ms }), sums, bundle);
   // `light` (kanban #4531, the testnet page's own pick): the signed release and its list only - the files are fetched for the one node chosen
   if (light) return { ok: true, light: true, base, bundle, files, testBuild, verified: 0, listText: dec.decode(hashes), releaseId, sumsText: dec.decode(sums), sigsText: dec.decode(sigs),
-    release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) } };
+    release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, trust };
   let done = new Set(); try { done = new Set(JSON.parse(store.get(VERIFIED_KEY) || '[]')); } catch { done = new Set(); }
   // THE FILES, 8 AT A TIME (kanban #4531: one by one took ~10 s for 50 files): each fetched from the node and hashed; a wrong one ends it
   const todo = [...files].filter(([path]) => !path.startsWith('legacy/'));
@@ -652,7 +654,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   });
   if (bad) return bad;
   store.set(VERIFIED_KEY, JSON.stringify([...done].slice(-4096)));
-  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, verified, files, listText: dec.decode(hashes),   // kanban #4708: the list the node's guard is given
+  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, trust, verified, files, listText: dec.decode(hashes),   // kanban #4708: the list the node's guard is given
     releaseId, sumsText: dec.decode(sums), sigsText: dec.decode(sigs) };   // kanban #4894: what the guard holds signatures to and keeps as evidence
 }
 
@@ -1384,7 +1386,7 @@ function startLogin() {
     const federation = await federationForHandover([...verifiedAt.values()]);
     const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
-      node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText,
+      node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, ...(c.trust ? { trust: c.trust } : {}),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(typeof pocket !== 'undefined' && pocket ? pocket.handover() : {}) };
     stateOk(`All good - opening ${hostName(n.endpoint)}…`); progress(100, `All good - opening ${hostName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
