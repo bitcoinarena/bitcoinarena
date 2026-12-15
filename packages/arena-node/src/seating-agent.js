@@ -1315,10 +1315,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           // (kanban #3919: asked as #738 asks it, before #2140's PRESENTs-held filter - below 22 that filter needs the very PRESENTs this takes, so a
           // seat that signed the seating of 5 never read the other two and never re-signed; a seating no PRESENT can be read for still moves nothing)
           if (canNeverStand(w, { late: true })) takePresentsAll(said.map(([b, a]) => ({ b, a, w })), { afterClose: true });
-          signMine(w); { const was = mySignature(w.t.rid, w.role); resign(w); const now2 = mySignature(w.t.rid, w.role);
-            // ONCE (kanban #4891 rule 3): a member #738 moved follows no leading list after it (its own #738 chain goes on, #744)
-            if (was && now2 && was.seated.join(',') !== now2.seated.join(',')) db.prepare('INSERT OR IGNORE INTO seat_moved (round_id, role) VALUES (?, ?)').run(w.t.rid, w.role);
-            else if (was && now2) followLeading(w); }
+          // ONCE (kanban #4891 rule 3): a member #738 moved follows no leading list after it (its own #738 chain goes on, #744) - resign writes
+          // seat_moved when it signs (kanban #5100: not a diff of this seat's signature before and after it), and followLeading reads it
+          signMine(w); resign(w); followLeading(w);
           await certify(w);
         }
         // THE SAME READ CONFIRMS WHAT IT LEFT HELD (kanban #2321, wf1489 a45 refute 5 s2): the drawn seats' certificates are in these answers already, so
@@ -1728,6 +1727,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   }
 
   /** This node's second seating, when its first can never stand (kanban #738): the rule above. */
+  /** This node re-signed under #738 (resign, past a silent or a withholding member): from now on it follows no leading list (kanban #4891 rule 3, #5100). */
+  const markMoved = (w) => db.prepare('INSERT OR IGNORE INTO seat_moved (round_id, role) VALUES (?, ?)').run(w.t.rid, w.role);
   function resign(w) {
     // ONCE (kanban #4891 rule 3): a member that followed the leading list moves no further
     if (db.prepare('SELECT 1 FROM seat_switched WHERE round_id = ? AND role = ?').get(w.t.rid, w.role)) return;
@@ -1790,6 +1791,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       justification = encodeJustification(j);
     }
     if (!signSeatingOf(w, seated, held, justification)) return;
+    markMoved(w);
     log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: re-signed the seating of ${list.length} (member ${member.slice(0, 8)} signed another; the seating of ${signed.seated.length} can never stand)`);
   }
 
@@ -1809,6 +1811,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       ...(before ? { prior: { signature: fromHex(signed.signature), justification: before } } : {}) };
     if (justificationSteps(j) > JUSTIFICATION_DEPTH) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: no second signature - its justification would carry ${justificationSteps(j)} steps`); return; }
     if (!signSeatingOf(w, list.map(fromHex), held, encodeJustification(j))) return;
+    markMoved(w);
     log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: re-signed the seating of ${list.length} past ${never.silent.length} silent member(s) ${never.silent.map((k) => k.slice(0, 8)).join(', ')} (nothing signed by close + ${SILENT_AFTER_MS / 1000} s)`);
   }
 
@@ -1841,6 +1844,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // the members left out are kept by name: a certificate seating any of them is refused here from now on (kanban #1707)
     for (const k of withheld) db.prepare('INSERT OR IGNORE INTO seat_withheld (round_id, role, node) VALUES (?, ?, ?)').run(w.t.rid, w.role, k);
     if (!signSeatingOf(w, best.list.map(fromHex), held)) return;
+    markMoved(w);
     log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: re-signed the seating of ${best.list.length} (member(s) ${[...withheld].map((k) => k.slice(0, 8)).join(', ')} signed nothing in ${WITHHELD_SIG_MS / 1000} s; ${withheld.size} left out in all)`);
   }
 
