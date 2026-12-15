@@ -115,6 +115,8 @@ export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_
   // kanban #4931: a peer's SEEN (#3932), this seat's seating moves and lower-list-hash flags (#4891), heartbeats (hb_*) and presence
   // certificates - what the committee wrote about the round, never a mark that anyone used it
   'seat_seen', 'seat_switched', 'seat_moved', 'seat_lower_stands', 'hb_beats', 'hb_heard', 'hb_certs', 'presence_certs',
+  // the seating attempt a round of one is in (kanban #5099)
+  'seat_attempts',
   // a loose handout (kanban #4199, audit #4138 q91-longrun-entry-1): POST /handout is free and open, so one stranger's handout kept any round
   // from the prune forever; a handout an entry used or a lock shows marks the round by that entry or lock table, never by itself
   'handouts']);

@@ -88,6 +88,9 @@ export const TABLE_CHECK_IN_MS = 900000n;
 /** A round of one (a day round, kanban #4900 Q1): while no certificate stands and no entry is taken, its seats run the first seating again every this long
  * after its start, attempt 1, 2, ... - fresh PRESENTs, the grace, #4891's convergence; nothing of an earlier attempt counts. */
 export const REATTEMPT_MS = 900000n;
+/** What a seat holds of one seating of a round and role (kanban #4900, #5099): set aside together when an attempt begins. A new per-seating table goes here. */
+export const PER_SEATING_TABLES = Object.freeze(['seat_presents', 'seat_signed', 'seat_sigs', 'seat_seatings', 'seat_seen', 'seat_signed_at', 'seat_switched', 'seat_moved',
+  'seat_withheld', 'seat_lower_stands']);
 /** How often a seat asks the seats of its tables for a newer seating it missed (kanban #1020). */
 const TABLE_RESEAT_ASK_MS = 300000;
 /** How often a seat reads the drawn seats' certificates of a round it holds one of, until most of them name the same seating (kanban #2245). */
@@ -142,6 +145,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     CREATE TABLE IF NOT EXISTS seat_switched (round_id BLOB NOT NULL, role TEXT NOT NULL, seating TEXT NOT NULL, PRIMARY KEY (round_id, role));
     CREATE TABLE IF NOT EXISTS seat_lower_stands (round_id BLOB NOT NULL, role TEXT NOT NULL, PRIMARY KEY (round_id, role));
     CREATE TABLE IF NOT EXISTS seat_moved (round_id BLOB NOT NULL, role TEXT NOT NULL, PRIMARY KEY (round_id, role));
+    CREATE TABLE IF NOT EXISTS seat_attempts (round_id BLOB NOT NULL PRIMARY KEY, attempt INTEGER NOT NULL);
   `);
   // when each PRESENT arrived (kanban #1248)
   if (!db.prepare('PRAGMA table_info(seat_presents)').all().some((c) => c.name === 'received_ms')) db.exec('ALTER TABLE seat_presents ADD COLUMN received_ms INTEGER');
@@ -625,15 +629,19 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   };
   /** Attempt `n` begins (kanban #4900 Q1): what this seat holds of the round's earlier seating of each role without a certificate is set aside - its own
    * PRESENT and signature, the PRESENTs and signatures it took, its moves - so none of it counts; the attempt closes PRESENT_WINDOW_MS from its start. */
+  // KEPT IN THE STORE (kanban #5099): the attempt lived only on the in-memory starts entry, so a seat restarted inside attempt n began it again at its
+  // first tick and set aside what it held of the attempt in progress - its own PRESENT and signature, the PRESENTs and signatures it took. The set-aside
+  // and the attempt's row are one transaction (kanban #4932): a crash between the deletes left signatures without their seatings.
+  const setAttempt = (t, n) => { const from = t.start + BigInt(n) * REATTEMPT_MS; t.attempt = n; t.close = from + PRESENT_WINDOW_MS; t.attemptEnd = from + REATTEMPT_MS; };
+  const attemptHeld = (rid) => { const r = db.prepare('SELECT attempt FROM seat_attempts WHERE round_id = ?').get(rid); return r ? Number(r.attempt) : 0; };
   const beginAttempt = (t, ridHex, n) => {
     const roles = SEATING_ROLES.filter((role) => !db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(t.rid, role));
-    for (const role of roles) {
-      for (const tb of ['seat_presents', 'seat_signed', 'seat_sigs', 'seat_seatings', 'seat_seen', 'seat_signed_at', 'seat_switched', 'seat_moved', 'seat_withheld', 'seat_lower_stands'])
-        db.prepare(`DELETE FROM ${tb} WHERE round_id = ? AND role = ?`).run(t.rid, role);
-      certs.delete(`${ridHex}:${role}`); pending.delete(`${ridHex}:${role}`); signedAt.delete(`${ridHex}:${role}`);
-    }
-    const from = t.start + BigInt(n) * REATTEMPT_MS;
-    t.attempt = n; t.attemptStart = from; t.close = from + PRESENT_WINDOW_MS; t.attemptEnd = from + REATTEMPT_MS;
+    transact(db, () => {
+      for (const role of roles) for (const tb of PER_SEATING_TABLES) db.prepare(`DELETE FROM ${tb} WHERE round_id = ? AND role = ?`).run(t.rid, role);
+      db.prepare('INSERT OR REPLACE INTO seat_attempts (round_id, attempt) VALUES (?, ?)').run(t.rid, n);
+    });
+    for (const role of roles) { certs.delete(`${ridHex}:${role}`); pending.delete(`${ridHex}:${role}`); signedAt.delete(`${ridHex}:${role}`); }
+    setAttempt(t, n);
     log(`[seating] ${ridHex.slice(0, 16)}: no certificate and no entry since its start - seating attempt ${n} (${roles.join(', ')}), its PRESENTs until ${new Date(Number(t.close)).toISOString()} (kanban #4900)`);
   };
   /** The close a seating's rules read: an attempt's own (kanban #4900), else the contract's. */
@@ -1042,7 +1050,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       for (const [ridHex, t] of starts) {
         // A ROUND OF ONE WITHOUT A CERTIFICATE (kanban #4900 Q1): its seating again, attempt by attempt
         const attempt = attemptOf(t, now);
-        if (attempt && t.attempt !== attempt) beginAttempt(t, ridHex, attempt);
+        if (attempt && t.attempt !== attempt) { if (attemptHeld(t.rid) === attempt) setAttempt(t, attempt); else beginAttempt(t, ridHex, attempt); }   // kanban #5099
         else if (!attempt && t.attempt && !(now + REATTEMPT_MS < BigInt(t.contract.entryCloseMs) && !entriesTaken(t.rid))) t.attempt = 0;
         const long = t.start + 600000n < now && !t.attempt;
         // long started: nothing left to seat - but a table's first round is kept while it lacks a certificate (kanban #803)
