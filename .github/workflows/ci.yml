@@ -36,6 +36,7 @@ jobs:
       # from the lock files, no install script (kanban #4851, prepub D-06)
       - name: dependencies
         run: |
+          rm -f packages/arena-node/node_modules
           (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
           (cd packages/arena-protocol && npm ci --no-audit --no-fund --ignore-scripts)
           (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
@@ -74,6 +75,7 @@ jobs:
         env:
           PKG: ${{ matrix.package }}
         run: |
+          rm -f packages/arena-node/node_modules
           (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
           # Installer tests also load arena-client/src/sync-crypto.js, which resolves dependencies from arena-client.
           if [ "$PKG" = arena-installer ]; then
@@ -105,6 +107,7 @@ jobs:
           node-version: 24.24.0
       - name: dependencies
         run: |
+          rm -f packages/arena-node/node_modules
           (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
           ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
           # The verify page freshness test needs the client's own esbuild.
