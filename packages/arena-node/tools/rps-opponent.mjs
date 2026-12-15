@@ -40,7 +40,7 @@ import { matchProofId, presenceId } from '../../arena-protocol/src/match.js';
 import { encodeLobbyName, lobbyNameId } from '../../arena-protocol/src/lobby-name.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { lockClaimDigest } from '../../arena-protocol/src/lock-claim.js';
-import { botMayEnter, BOT_LEAD_MS, tapKeysOf, tapKeyToLearn } from '../src/opponent-trigger.js';   // kanban #2842: it stakes only on a verified stake lock
+import { botMayEnter, BOT_LEAD_MS, tapKeysOf, tapKeyToLearn, tablesToRead } from '../src/opponent-trigger.js';   // kanban #2842: it stakes only on a verified stake lock
 
 const env = process.env;
 const nodes = String(env.NODES || '').split(',').map((u) => u.trim().replace(/\/+$/, '')).filter(Boolean);
@@ -304,8 +304,10 @@ const sayAtTables = () => {
   }
 };
 setInterval(sayAtTables, 2000);
+const watched = new Map();   // kanban #5122: round -> { row, untilMs }, the wanted rounds read again until their entry closes
 const pass = async () => {
-  const wants = (await (await fetch(env.WANTS, { signal: AbortSignal.timeout(3000) })).json()).wants || [];
+  // kanban #5122: a hosted round's want is said once and gone in 12 s - the round stays watched until its entry closes (tablesToRead)
+  const wants = tablesToRead({ wants: (await (await fetch(env.WANTS, { signal: AbortSignal.timeout(3000) })).json()).wants || [], watched, nowMs: Date.now() });
   // FOUR REAL TABLES, NOT THE FIRST FOUR ROWS (kanban #1718, #1781): the list is anyone's, so the reading never stops at row 4 - it walks up to 16
   // rows and reads the first 4 whose contract is a real round, a made-up round skipped without counting
   let real = 0;
@@ -315,6 +317,7 @@ const pass = async () => {
     const k = await contractOf(w.round).catch(() => null);
     if (!k) continue;
     const left = Number(k.c.entryCloseMs) - Date.now();
+    { const x = watched.get(w.round); if (x) x.untilMs = Number(k.c.entryCloseMs); }   // kanban #5122: watched until its own close
     // ONLY AN OPEN TABLE COUNTS (kanban #1912, #1954, #1991): a real round that is over is still served by the seats, so four re-posted past
     // rounds were counted as the 4 tables and the real player's table was never read; one that is over or already entered is skipped uncounted
     if (left <= 0 || k.entered) continue;
