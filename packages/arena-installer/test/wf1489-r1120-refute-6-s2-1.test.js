@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { firstBondOnNode } from '../src/add-bond.js';
 import { nodeState } from '../src/state.js';
-import { hostedGameIdsOf } from '../src/apps.js';
+import { appsIn, hostedGameIdsOf } from '../src/apps.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -29,11 +29,12 @@ test('#3068 refute s2: a new first bond over a withdrawn (spent) recorded bond n
   db.close();
   const state = nodeState(home);
   const apps = ['nextblock', 'rock-paper-scissors'];
+  const appsOff = appsIn(repo).map((a) => a.id).filter((id) => !apps.includes(id));
   const want = await hostedGameIdsOf(repo, apps);
   const old = want.slice(0, 2);   // the list the old bond named (an older release)
   const oldBond = { txid: '7c'.repeat(32), vout: 0, fundingTxid: '7d'.repeat(32), sats: '300000', maturity: 150000, advertId: 'aa'.repeat(32), postedAtTip: 140000 };
   state.save({ chain: { kind: 'core' }, owner: { pubkey: 'ab'.repeat(32) }, roles: ['verify', 'settlement'], reach: { url: 'https://node.example.com' },
-    apps, hostedGames: old, done: { service: 1, bond: 1 }, bond: oldBond, release: { path: repo } });
+    apps, appsOff, hostedGames: old, done: { service: 1, bond: 1 }, bond: oldBond, release: { path: repo } });
   const sent = [];
   const chainKit = { coinsOf: async () => ({ tip: 157070, coins: [{ txid: '5a'.repeat(32), vout: 1, sats: 400000, height: 157060 }] }),
     txOut: async (txid) => (txid === oldBond.txid ? null : { value: 1 }),   // the old bond: spent (withdrawn)
