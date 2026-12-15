@@ -74,6 +74,12 @@ test('#5121 a round\'s result in plain words, the technical line behind Details 
   for (const r of [won, wait]) for (const l of [r.title, ...r.lines]) assert.doesNotMatch(l, /committee|signed|node|not checked|its own word/i, l);
 });
 
+test('#5121 #5122 the page bundle carries the helpers the page calls', () => {
+  const BUNDLE = readFileSync(new URL('../../../src/arena-ui/arena-client.js', import.meta.url), 'utf8');
+  for (const n of ['hostedKinds', 'hostedPick', 'hostedAutoJoin', 'hostedPlayLabel', 'confirmStakeStarted', 'dayRunOf', 'hostedResult', 'dayGameOf'])
+    assert.match(BUNDLE, new RegExp(`${n}: ${n}`), n);
+});
+
 test('#5121 #5122 the page: no round list sentence, the plain result card, the started stake not asked again', () => {
   assert.doesNotMatch(TEXT, /Its rounds are played at one of their nodes/);
   assert.doesNotMatch(TEXT, /No allowance for this round: every request is asked here/);
