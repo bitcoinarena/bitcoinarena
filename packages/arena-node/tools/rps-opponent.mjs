@@ -41,7 +41,7 @@ import { matchProofId, presenceId } from '../../arena-protocol/src/match.js';
 import { encodeLobbyName, lobbyNameId } from '../../arena-protocol/src/lobby-name.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { lockClaimDigest } from '../../arena-protocol/src/lock-claim.js';
-import { botMayEnter, BOT_LEAD_MS, tapKeysOf, tapKeyToLearn, tablesToRead, freeBotMayEnter } from '../src/opponent-trigger.js';   // kanban #2842: it stakes only on a verified stake lock
+import { botMayEnter, BOT_LEAD_MS, tapKeysOf, tapKeyToLearn, tablesToRead, freeBotMayEnter, gameIdsNamed } from '../src/opponent-trigger.js';   // kanban #2842: it stakes only on a verified stake lock
 
 const env = process.env;
 const nodes = String(env.NODES || '').split(',').map((u) => u.trim().replace(/\/+$/, '')).filter(Boolean);
@@ -320,6 +320,13 @@ const sayAtTables = () => {
   }
 };
 setInterval(sayAtTables, 2000);
+const rpsGames = new Set();   // kanban #5122: the game ids of every Rock Paper Scissors version a seat lists
+const readGames = async () => {
+  const games = await Promise.any(nodes.slice(0, 5).map(async (n) => { const r = await fetch(`${n}/games`, { signal: AbortSignal.timeout(6000) }); if (!r.ok) throw new Error(String(r.status)); return (await r.json()).games || []; }));
+  for (const id of gameIdsNamed(games)) rpsGames.add(id);
+};
+await readGames().catch((e) => log({ step: 'games not read', why: String(e && e.message).slice(0, 120) }));
+setInterval(() => { readGames().catch(() => {}); }, 60000);
 const watched = new Map();   // kanban #5122: round -> { row, untilMs }, the wanted rounds read again until their entry closes
 const pass = async () => {
   // kanban #5122: a hosted round's want is said once and gone in 12 s - the round stays watched until its entry closes (tablesToRead)
@@ -332,6 +339,8 @@ const pass = async () => {
     // ONE BAD ROUND IS NOT THE WHOLE PASS (kanban #1535): a made-up round anyone posted throws here; skip it and read the next table
     const k = await contractOf(w.round).catch(() => null);
     if (!k) continue;
+    // ONLY ROCK PAPER SCISSORS (kanban #5122): a want of another hosted game is no table for this bot (gameIdsNamed, GET /games)
+    if (!rpsGames.has(toHex(k.c.gameId))) { watched.delete(w.round); continue; }
     const left = Number(k.c.entryCloseMs) - Date.now();
     { const x = watched.get(w.round); if (x) x.untilMs = Number(k.c.entryCloseMs); }   // kanban #5122: watched until its own close
     // ONLY AN OPEN TABLE COUNTS (kanban #1912, #1954, #1991): a real round that is over is still served by the seats, so four re-posted past

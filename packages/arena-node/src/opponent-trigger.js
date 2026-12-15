@@ -79,3 +79,13 @@ export function freeBotMayEnter({ entries = [], botKeys = new Set(), closeMs, no
   if (Number(closeMs) - nowMs < minLeftMs) return { go: false, why: 'too little left to enter' };
   return { go: true, why: 'a player entered the free round' };
 }
+
+/**
+ * THE GAMES THE BOT PLAYS (kanban #5122, measured 2026-12-15 15:32Z): a hosted page now says a want for every hosted game it heads to (Up or Down,
+ * Orange Pill Run too), and the bot - which before only ever heard the in-page RPS client - locked 100 sat for an Up or Down round the seats then
+ * refused. It reads only rounds of a game a seat lists (GET /games) under `name`: every version of Rock Paper Scissors, the next one included.
+ * Answers the game ids (lowercase hex) of `games` named `name`.
+ */
+export const RPS_GAME_NAME = 'rock-paper-scissors';
+export const gameIdsNamed = (games, name = RPS_GAME_NAME) => (Array.isArray(games) ? games : [])
+  .filter((g) => g && g.name === name && /^[0-9a-f]{64}$/i.test(String(g.id || ''))).map((g) => String(g.id).toLowerCase());

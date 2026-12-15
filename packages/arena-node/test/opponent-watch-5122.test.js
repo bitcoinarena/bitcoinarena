@@ -65,3 +65,14 @@ test('the bot sends the entry proof a round of protocol 40 requires (measured: e
   assert.match(src, /const proofHeader = \{ \[ENTRY_PROOF_HEADER\]: toHex\(ed25519\.sign\(entryProofDigest\(eid\), session\)\) \};/);
   assert.match(src, /body: encodeEntryContract\(entry\), headers: proofHeader \}/);
 });
+
+test('the bot plays Rock Paper Scissors only: a want of another hosted game is skipped (measured: it locked for an Up or Down round)', async () => {
+  const { gameIdsNamed } = await import('../src/opponent-trigger.js');
+  const games = [{ name: 'rock-paper-scissors', id: 'F'.repeat(64) }, { name: 'rock-paper-scissors', id: 'a'.repeat(64) }, { name: 'btc-updown-15m', id: 'b'.repeat(64) },
+    { name: 'rock-paper-scissors', id: 'short' }, null];
+  assert.deepEqual(gameIdsNamed(games), ['f'.repeat(64), 'a'.repeat(64)]);
+  assert.deepEqual(gameIdsNamed(undefined), []);
+  const src = readFileSync(new URL('../tools/rps-opponent.mjs', import.meta.url), 'utf8');
+  const skip = src.indexOf('if (!rpsGames.has(toHex(k.c.gameId))) { watched.delete(w.round); continue; }'), free = src.indexOf('if (BigInt(k.c.stakeMsat) === 0n) {');
+  assert.ok(skip > 0 && free > skip, 'the game is checked before any entry decision');
+});
