@@ -25,6 +25,7 @@ import { attestedClaimKey } from '../../arena-client/src/join.js';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { hiddenMove, moveCommitment } from '../../arena-client/src/head-to-head.js';
 import { revealAsPage } from './h2h-reveal.mjs';
+import { ENTRY_PROOF_HEADER, entryProofDigest } from '../../arena-protocol/src/entry-proof.js';   // kanban #5122: a round of 40 takes an entry only with its proof
 import { gatewaysOf, topUp } from './bot-topup.mjs';   // kanban #3893: the next working gateway   // kanban #2658: from protocol 28 the reveal waits for the certified lock set
 import { decodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { markBot, entryKeys } from './mark-bot.mjs';   // kanban #2035: every live entry marked bot in the explorer
@@ -194,6 +195,9 @@ async function enter(c, rid, ready) {
   const hidden = hiddenMove(randomInt(3), rand);      // evenly: rock, paper, scissors
   entry.commit = moveCommitment({ roundId: rid, sessionPubkey: entry.sessionPubkey, move: hidden.move, salt: hidden.salt });
   const eid = entryId(entry);
+  // THE ENTRY PROOF (kanban #5122, measured 2026-12-15 15:21Z round 1a979e31: every seat refused the bot's entry "that round takes an entry only
+  // with its entry proof"): the session key's signature over the entry id, as the page sends it (entry-proof.js, #3824)
+  const proofHeader = { [ENTRY_PROOF_HEADER]: toHex(ed25519.sign(entryProofDigest(eid), session)) };
   // MARKED BOT IN THE EXPLORER AS IT GOES OUT (kanban #2035): by the admin code, so the real-player count stays true
   markBot(entryKeys(eid, entry)).then((m) => { if (!m.ok) log({ step: 'not marked bot', entry: toHex(eid).slice(0, 8), why: m.why }); });
   if (!free) appendFileSync(join(DIR, 'keys.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), round: roundHex, entry: toHex(eid), player: 'bot', secret: toHex(me.secret),
@@ -203,7 +207,7 @@ async function enter(c, rid, ready) {
   // Each seat's entry after its own handout post (a seat still answering its handout gets the entry once it did)
   const posts = nodes.map(async (n) => {
     if (order) await order.put.posted.get(n);
-    const en = await fetch(`${n}/entry`, { method: 'POST', signal: AbortSignal.timeout(POST_MS), body: encodeEntryContract(entry) }).catch(() => ({ status: 0, text: async () => 'no answer' }));
+    const en = await fetch(`${n}/entry`, { method: 'POST', signal: AbortSignal.timeout(POST_MS), body: encodeEntryContract(entry), headers: proofHeader }).catch(() => ({ status: 0, text: async () => 'no answer' }));
     // THE PLAYER'S LOCK CLAIM (kanban #2069, #2088): a signature by the stake point over the entry id, as the page sends it - a seat then hands
     // these locks only to a claimed entry, never to a copy under another stake point. Never fatal.
     if (!free && en.status >= 200 && en.status < 300) { try { await fetch(`${n}/lock-claim?entry=${toHex(eid)}`, { method: 'POST', signal: AbortSignal.timeout(POST_MS), body: schnorr.sign(lockClaimDigest(eid), s.p) }).then((r) => r.text()); } catch { /* the seats show it to each other */ } }

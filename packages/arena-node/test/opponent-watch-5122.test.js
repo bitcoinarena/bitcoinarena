@@ -59,3 +59,9 @@ test('a free round: the bot joins one other entry at a seat, not an empty table,
   assert.match(src, /const entry = free \? \{ roundId: rid, playerPubkey: s\.player, sessionPubkey: ed25519\.getPublicKey\(session\), stakeCommitment: rand\(32\), stakeMsat: 0n, feeMsat: 0n,/);
   assert.match(src, /freeBotMayEnter\(\{ entries, botKeys/);
 });
+
+test('the bot sends the entry proof a round of protocol 40 requires (measured: every seat refused its entry without it)', () => {
+  const src = readFileSync(new URL('../tools/rps-opponent.mjs', import.meta.url), 'utf8');
+  assert.match(src, /const proofHeader = \{ \[ENTRY_PROOF_HEADER\]: toHex\(ed25519\.sign\(entryProofDigest\(eid\), session\)\) \};/);
+  assert.match(src, /body: encodeEntryContract\(entry\), headers: proofHeader \}/);
+});
