@@ -73,13 +73,14 @@ test('#5118 (a) a round whose federation already holds the stake is joined as it
   assert.deepEqual([pref.id, pref.move, pref.swapped], [rows2[1].id, false, true]);
 });
 
-test('#5118 (b) no table far enough ahead: said plainly, nothing joined; a wallet with nothing to move keeps its own join (the deposit)', () => {
+test('#5118 (b) no table far enough ahead: said plainly, the one that closes last joined (kanban #5119); a wallet with nothing to move keeps its own join (the deposit)', () => {
   const now = 1797283157000;
   const { w } = block();
   const rows = [row('34', B, 63000, now), row('bd', B, 100000, now)];
   const none = w.ARENA_PAID_CHOICE({ rows, parts: [{ federation: A, sats: 3000 }], nowMs: now, moveMs: 90000, marginMs: 20000, wanted: rows[0].id });
-  assert.equal(none.id, null);
-  assert.match(none.why, /no round of this stake closes late enough/i);
+  // kanban #5119: none was joined at all before - Next Block's paid rounds never fitted; now the one closing last, the move started
+  assert.deepEqual([none.id, none.move, none.fallback], [rows[1].id, true, true]);
+  assert.match(none.why, /no round of this stake closes later - you join round bdbdbdbd/i);
   const empty = w.ARENA_PAID_CHOICE({ rows, parts: [], nowMs: now, moveMs: 90000, marginMs: 20000, wanted: rows[0].id });
   assert.deepEqual([empty.id, empty.move, empty.swapped], [rows[0].id, false, false]);
   // a CRITICAL federation is never drawn from: nothing to move, the join says why as before
