@@ -169,6 +169,7 @@ const SELL_CHECKED_MAX = 65536;
 const REPLAY_ROUNDS_MAX = 64;
 // at most this many pending items of one seat's proposal are read by a leader (kanban #1934, #1971, #2004)
 const PENDING_PER_PROPOSAL = 64;
+export const VOID_CONCURRENCY = 8;
 // A SIGNATURE LIST IS BOUNDED WHERE IT IS COUNTED (kanban #2175, #2253; audit a44 refute of #1686): #counted tries at most
 // SIG_TRIES_PER_SEAT signatures per seat and at most that many times the round's seats in one call, whatever list it is handed - a round
 // seat's padded void-ask certificate or padded proposal `pending` list held the leader's event loop 15.6 s and 29.2 s.
@@ -1464,16 +1465,12 @@ export class OrderBook {
   async #proposalOf(base, rid, k) { const a = await this.#ask(`${base}/batch-proposal?round=${rid}&k=${k}`); return a.ok ? a.body : null; }
 
   /** A pending batch decided, from the proposals and if need be the seats' answers: certified, void, or still pending. */
-  async #decide(roundIdBytes, m, k, record, id, sigs, peers, known = { sigs: [], records: new Map() }, live = null) {
+  async #decide(roundIdBytes, m, k, record, id, sigs, peers, known = { sigs: [], records: new Map() }) {
     const rid = toHex(roundIdBytes);
     let counted = this.#counted(m, id, sigs);
     if (counted.length < m.needed) {
       // this seat's own signed ask, naming the set k's leader signed (kanban #1167: the seats answer nothing else)
-      // with the record and the signatures counted so far (kanban #2103): a seat that never got the set signs it late (#lateSign) -
-      // only when the seats that answered the proposals without a signature (`live`) are too few to void k; else k is voided as before
       const bare = this.voidAskFor(roundIdBytes, k, record);
-      // kanban #3384: a void needs `needed` decliners that signed nothing, so once n - needed + 1 seats signed the set it can never be
-      // void - the only way on is the late signatures (#lateSign), and the ask always carries the record and the signatures then
       // NO BARE VOID ASK (kanban #4123, ruling #4356 part 1): the ask always carries the asker's view of k - its record and every signature
       // over it the asker holds; a seat that holds the record signs it (it was only absent) instead of declining
       const ask = bare && { ...bare, record, sigs: counted };
@@ -1681,25 +1678,35 @@ export class OrderBook {
     const decided = [], heldOut = new Set();
     // kanban #4466: the cancels and sells a lapsed batch's sets name (id -> its entry), held out as its orders are - see below
     const lapsedEvents = new Map();
-    for (const [pk, q] of [...pending].sort((a, b) => Number(a[0]) - Number(b[0]))) {
-      // the set most seats signed (an honest seat signs one set per batch)
+    const sorted = [...pending].sort((a, b) => Number(a[0]) - Number(b[0]));
+    const decide = async ([pk, q]) => {
+      // The set most seats signed (an honest seat signs one set per batch).
       const tally = (bid) => q.sigs.filter((s) => s.batchId === bid).length;
       const [id, record] = [...q.ids].sort((a, b) => tally(b[0]) - tally(a[0]))[0];
-      const d = await this.#decide(roundIdBytes, m, pk, record, id, q.sigs.filter((s) => s.batchId === id), peers, { sigs: q.sigs, records: q.ids },
-        new Set(proposals.map((p) => p && p.seat).filter(Boolean)));
-      // A LAPSED BATCH DOES NOT HOLD THE BOOK (kanban #4123, ruling #4356 part 2): undecided BATCH_LAPSE_MS past its cutoff, it is passed over
-      // and every order its sets name is held out of this batch - never matched twice, should its certificate appear later
-      if (d.state === 'PENDING' && this.lapsed(pk)) {
-        for (const rec of q.ids.values()) for (const o of (rec && Array.isArray(rec.orders) ? rec.orders : [])) heldOut.add(String(o));
-        for (const rec of q.ids.values()) {
-          for (const c of (rec && Array.isArray(rec.cancels) ? rec.cancels : [])) { try { lapsedEvents.set(toHex(cancelId({ roundId: roundIdBytes, entryId: fromHex(String(c.entry)) })), String(c.entry)); } catch { /* unread */ } }
-          for (const x of (rec && Array.isArray(rec.sells) ? rec.sells : [])) { try { lapsedEvents.set(toHex(sellId({ roundId: roundIdBytes, entryId: fromHex(String(x.entry)), outcome: x.outcome, price: BigInt(x.price), sharesMsat: BigInt(x.sharesMsat), nonce: BigInt(x.nonce) })), String(x.entry)); } catch { /* unread */ } }
+      return this.#decide(roundIdBytes, m, pk, record, id, q.sigs.filter((s) => s.batchId === id), peers, { sigs: q.sigs, records: q.ids });
+    };
+    // #3757: every 2.0 ask carries the record (#4123). Only lapsed batches cannot be signed late (#4317).
+    // Finish each group before a later batch can reach its signing guard. Apply results in ascending order.
+    for (let i = 0; i < sorted.length;) {
+      let end = i + 1;
+      while (end < sorted.length && end - i < VOID_CONCURRENCY && this.lapsed(sorted[end][0])) end++;
+      const results = await Promise.all(sorted.slice(i, end).map(decide));
+      for (const d of results) {
+        const [pk, q] = sorted[i++];
+        // A LAPSED BATCH DOES NOT HOLD THE BOOK (kanban #4123, ruling #4356 part 2): undecided BATCH_LAPSE_MS past its cutoff, it is passed over
+        // and every order its sets name is held out of this batch - never matched twice, should its certificate appear later
+        if (d.state === 'PENDING' && this.lapsed(pk)) {
+          for (const rec of q.ids.values()) for (const o of (rec && Array.isArray(rec.orders) ? rec.orders : [])) heldOut.add(String(o));
+          for (const rec of q.ids.values()) {
+            for (const c of (rec && Array.isArray(rec.cancels) ? rec.cancels : [])) { try { lapsedEvents.set(toHex(cancelId({ roundId: roundIdBytes, entryId: fromHex(String(c.entry)) })), String(c.entry)); } catch { /* unread */ } }
+            for (const x of (rec && Array.isArray(rec.sells) ? rec.sells : [])) { try { lapsedEvents.set(toHex(sellId({ roundId: roundIdBytes, entryId: fromHex(String(x.entry)), outcome: x.outcome, price: BigInt(x.price), sharesMsat: BigInt(x.sharesMsat), nonce: BigInt(x.nonce) })), String(x.entry)); } catch { /* unread */ } }
+          }
+          decided.push({ k: pk, state: 'LAPSED', why: d.why });
+          continue;
         }
-        decided.push({ k: pk, state: 'LAPSED', why: d.why });
-        continue;
+        decided.push({ k: pk, ...d });
+        if (d.state === 'PENDING') return refuse(`batch ${pk} is still undecided (${d.why}): the book does not move on before it is`);
       }
-      decided.push({ k: pk, ...d });
-      if (d.state === 'PENDING') return refuse(`batch ${pk} is still undecided (${d.why}): the book does not move on before it is`);
     }
     // A VOID BATCH'S ORDERS ARE UNBATCHED AGAIN at every seat now: the proposals are asked once more, so they count
     if (decided.some((d) => d.state === 'VOID')) {
