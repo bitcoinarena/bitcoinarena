@@ -4500,6 +4500,7 @@ function privateAddress(ip) {
 
 
 
+
 /**
  * What a game's result is (§0A.7, §0A.7a): a replayed run, or an outcome its attestors sign (a price, an
  * event - a prediction market), with no core and no run.
@@ -5093,13 +5094,38 @@ function manSignedPlan(dev, list) {
   }
   return { plan, threshold };
 }
-function manSignedVerdict(p, results) {
+function manSignedVerdict(p, results, m = null) {
   if (p.why) return { ok: false, why: p.why };
   const bad = results.findIndex((x) => x !== true);
   if (bad >= 0) return { ok: false, why: `its signature by key ${toHex(p.plan[bad].key).slice(0, 16)} does not verify` };
   const by = [...new Set(p.plan.map((x) => toHex(x.key)))];
-  if (by.length < p.threshold) return { ok: false, why: `${by.length} distinct key${by.length === 1 ? '' : 's'} signed it, ${p.threshold} needed` };
+  if (by.length < p.threshold) {
+    // kanban #5124: a developer's own manifest (never a handover) of the release set, signed by key 2, on a testnet4 build
+    if (m && testnetKey2Stands(m, by)) return { ok: true, by, testnetKey2: true };
+    return { ok: false, why: `${by.length} distinct key${by.length === 1 ? '' : 's'} signed it, ${p.threshold} needed` };
+  }
   return { ok: true, by };
+}
+
+/**
+ * A TESTNET GAME VERSION BY RELEASE KEY 2 ALONE (kanban #5124, the owner's decision 2026-12-15 "A ja", as #4507's testnet test builds): on a
+ * build for testnet4 a manifest whose developer is the release key set of #3920 (2 of 3; its id below) stands when its signatures - every one
+ * verifying - include release key 2's, though fewer than the threshold. Nothing else: another key set keeps its threshold, key 1 or key 3
+ * alone does not stand, a handover (continuesFamily) keeps its parent's threshold. THE NETWORK IS THE BUILD'S OWN CONSTANT (constants.js
+ * NETWORK_ID, 27A.9: never a value from a manifest, a round or a setting): a mainnet build has another id, and there the 2-of-3 rule is the
+ * only one. `networkId` is for the tests alone; no caller passes it.
+ */
+const TESTNET_KEY2_MANIFESTS = Object.freeze({
+  developer: '2688a7e16858e564f310c5ce4d00845bee70d9da0024e168b139541fb97801a7',   // devKeySetId of the release set, 2 of 3, keys ascending
+  key: '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e',         // release key 2
+  network: toHex(NETWORK_ID_TESTNET4) });
+function testnetKey2Stands(m, by, networkId = NETWORK_ID) {
+  try {
+    if (!(networkId instanceof Uint8Array) || toHex(networkId) !== TESTNET_KEY2_MANIFESTS.network) return false;
+    if (!hasKeySet(m) || toHex(m.gameDevPubkey) !== TESTNET_KEY2_MANIFESTS.developer) return false;
+    if (toHex(devKeySetId(m.devKeySet)) !== TESTNET_KEY2_MANIFESTS.developer) return false;
+    return Array.isArray(by) && by.includes(TESTNET_KEY2_MANIFESTS.key);
+  } catch { return false; }
 }
 const manTryCheck = (check, sig, digest, key) => { try { return check(sig, digest, key) === true; } catch { return false; } };
 const manSigsOf = (m) => (hasKeySet(m) ? m.signatures : [{ index: 0, signature: m.signature }]);
@@ -5109,7 +5135,7 @@ function developerSigned(m, verify, digest = null) {
   let d; try { d = digest || manifestBodyId(m); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
   if (typeof verify !== 'function') return { ok: false, why: 'no verifier to check its developer\'s signature' };
   const p = manSignedPlan(m, manSigsOf(m));
-  return manSignedVerdict(p, p.why ? [] : p.plan.map((x) => manTryCheck(verify, x.sig, d, x.key)));
+  return manSignedVerdict(p, p.why ? [] : p.plan.map((x) => manTryCheck(verify, x.sig, d, x.key)), m);
 }
 async function developerSignedAsync(m, verify, digest = null) {
   let d; try { d = digest || manifestBodyId(m); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
@@ -5117,7 +5143,7 @@ async function developerSignedAsync(m, verify, digest = null) {
   const p = manSignedPlan(m, manSigsOf(m));
   const results = [];
   if (!p.why) for (const x of p.plan) { let v = false; try { v = (await verify(x.sig, d, x.key)) === true; } catch { v = false; } results.push(v); }
-  return manSignedVerdict(p, results);
+  return manSignedVerdict(p, results, m);
 }
 
 /**
