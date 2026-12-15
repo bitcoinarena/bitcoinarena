@@ -853,3 +853,25 @@ export function hostedResult({ day = false, run = null, attempt = 0, got = null,
   if (headToHead) return { title: sc === 2 ? 'You won' : sc === 0 ? 'You lost' : 'Draw', lines: later, again: true };
   return { title: 'Your result', lines: [`Score: ${Number.isFinite(sc) ? sc : '-'}.`, ...later], again: true };
 }
+
+// THE GAME IN THE LOBBY'S TAB (kanban #5121, owner ruling #5128 2026-12-15: "Spiel wird in die Lobby eingebettet"; "Keine neuen Tabs fuer
+// Einsaetze"): the lobby opens the hoster's /play/<round> in a full-size frame of its own tab. The framed client (hosted.js, framed when its
+// window has a parent) says FRAME_HELLO { type, v: 1, round } to its parent at once; asks a stake or an order from the parent with the
+// confirmation request of §25B.4 as before (CONFIRM_READY / CONFIRM_ANSWER, the parent being the window that answers); and goes back with
+// FRAME_BACK { type, v: 1, round, via: [node keys] } instead of navigating. No hello within FRAME_HELLO_MS (an old client, or a hoster
+// whose /play refuses to be framed): the lobby sends the tab to the play page as before.
+export const FRAME_HELLO = 'arena-hosted-hello';
+export const FRAME_BACK = 'arena-hosted-back';
+export const FRAME_HELLO_MS = 10000;
+/** Whether this page opens a round in its own frame: the default; not when switched off, nor inside the login page's frame (it opens the round). */
+export function frameSpeaks({ off = false, loginFrame = false } = {}) { return !off && !loginFrame; }
+/**
+ * A message from the play frame: only from `win` (the frame's window), from `origin` (its hoster), for `round`, of a known type.
+ * -> { type, via } | null; `via` the node keys (64 hex) the game says it used, the rest left out.
+ */
+export function frameMessageOf(event, { win, origin, round }) {
+  if (!event || event.source !== win || event.origin !== origin) return null;
+  const d = event.data;
+  if (!d || typeof d !== 'object' || d.v !== 1 || d.round !== round || (d.type !== FRAME_HELLO && d.type !== FRAME_BACK)) return null;
+  return { type: d.type, via: Array.isArray(d.via) ? d.via.filter((k) => /^[0-9a-f]{64}$/.test(String(k))).slice(0, 16) : [] };
+}

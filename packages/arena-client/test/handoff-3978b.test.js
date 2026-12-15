@@ -130,6 +130,7 @@ test('#3978b the page: the notice\'s times, the running flag, a looking handoff,
   const handoff = html.slice(html.indexOf('window.ARENA_HANDOFF = async (o) => {'), html.indexOf('// THE WAY BACK (§25B.4)'));
   // the navigation goes through goHosted (kanban #4406): the url as before, or in the login page's frame the handoff to the page, which navigates
   assert.match(handoff, /goHosted\(url, pick\.hoster\.origin, h\);/);
-  assert.match(html, /const goHosted = \(url, hoster, h\) => \{ if \(window\.ARENA_FRAME\) window\.ARENA_FRAME\.openRound\(hoster, h\); else location\.assign\(url\); \};/);
+  // kanban #5121 (owner ruling #5128 "Spiel wird in die Lobby eingebettet"): else the play page in this tab's frame, or the url as before when it is switched off
+  assert.match(html, /const goHosted = \(url, hoster, h\) => \{ if \(window\.ARENA_FRAME\) window\.ARENA_FRAME\.openRound\(hoster, h\);\s+else if \(C\.frameSpeaks\(\{ off: window\.ARENA_PLAY_FRAME === false \}\)\) playFrame\(url, hoster, h\); else location\.assign\(url\); \};/);
   assert.doesNotMatch(handoff, /console\.[a-z]+\([^;]*\burl\b/, 'no log line carries the handoff address');
 });

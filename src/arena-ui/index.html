@@ -22,6 +22,11 @@
     var guarded = false;
     try { var c = navigator.serviceWorker && navigator.serviceWorker.controller; guarded = !!(c && /\/site\/verify-sw\.js$/.test(new URL(c.scriptURL).pathname) && /^\/site\//.test(location.pathname)); } catch (e) { guarded = false; }
     if (top && guarded) return;
+    // AN OLD CLIENT IN THE LOBBY'S PLAY FRAME (kanban #5121) goes back by navigating its frame to this page's ?returned=: this page, framed by
+    // the lobby of its own origin, hands the address to that lobby, which shows the result as a way back always did
+    var handed = false;
+    try { if (!top && /[?&]returned=[0-9a-f]{64}/.test(location.search) && window.top.location.origin === location.origin) { window.top.location.replace(location.href); handed = true; } } catch (e) { handed = false; /* a top of another origin: as before */ }
+    if (handed) { d.write('<plaintext hidden>'); return; }
     if (top) { d.write(NOTICE + '<plaintext hidden>'); return; }
     d.write('<plaintext hidden>');
     // kanban #4859 (prepub K-02): "ready" says port: 1; a login page that hands a MessageChannel port with the boot is spoken to over it only
@@ -3063,6 +3068,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     #arena-hosted { position: fixed; inset: 0; z-index: 2147483000; display: none; align-items: center; justify-content: center; padding: 16px;
       box-sizing: border-box; background: rgba(9, 11, 15, 0.94); color: #eef1f5; font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; }
     #arena-hosted.show { display: flex; }
+    #arena-play-frame { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; border: 0; z-index: 2147482000; background: #0d1117; }
+    html.arena-playing, html.arena-playing body { overflow: hidden; }
     #arena-hosted .card { width: 100%; max-width: 560px; box-sizing: border-box; padding: 20px; border-radius: 12px; background: #151922; border: 1px solid #2b3242; }
     #arena-hosted h2 { margin: 0 0 12px; font-size: 18px; line-height: 1.3; }
     #arena-hosted p { margin: 8px 0; white-space: pre-line; overflow-wrap: anywhere; }
@@ -3146,7 +3153,39 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // IN THE LOGIN PAGE'S FRAME (kanban #4406, arena-frame/1): the frame cannot move the tab - the page shows its own notice and goes, the way back being itself
       // kanban #4902: the ranks [{ node, endpoint }], then one entry for each further http(s) origin the drawn committee's endpoints name (ws(s) as http(s)), at most `max` in all
       const handoffCommitteeWithDoors = (ranks, drawn, max) => { const orig = (u) => { try { const x = new URL(String(u).replace(/^ws(s?):/i, 'http$1:')); return /^https?:$/.test(x.protocol) ? x.origin : null; } catch { return null; } }; const out = (ranks || []).map((x) => ({ node: x.node, endpoint: x.endpoint || '' })); const have = new Set(out.map((x) => orig(x.endpoint)).filter(Boolean)); for (const c of drawn || []) { const o = c && orig(c.endpoint); if (!o || have.has(o) || out.length >= max) continue; have.add(o); out.push({ node: c.node, endpoint: String(c.endpoint).replace(/^ws(s?):/i, 'http$1:') }); } return out; };
-      const goHosted = (url, hoster, h) => { if (window.ARENA_FRAME) window.ARENA_FRAME.openRound(hoster, h); else location.assign(url); };
+      // THE GAME IN THE LOBBY'S TAB (kanban #5121, owner ruling #5128 2026-12-15: "Spiel wird in die Lobby eingebettet"; "Keine neuen Tabs fuer
+      // Einsaetze"): the hoster's /play/<round> in a full-size frame of this tab (handoff.js FRAME_*). Its stake and order requests are answered
+      // here, as an overlay over the game, by the confirmation page's own checks and acts (confirmPage, embedded); its way back is a message.
+      // No hello from the frame within FRAME_HELLO_MS (an old client, or a hoster that refuses the frame): the tab goes to the play page as before.
+      // window.ARENA_PLAY_FRAME = false switches the frame off.
+      const playFrame = (url, hoster, h) => {
+        const was = document.getElementById('arena-play-frame'); if (was) was.remove();
+        const f = document.createElement('iframe'); f.id = 'arena-play-frame';
+        f.setAttribute('allow', 'fullscreen; autoplay; clipboard-write'); f.referrerPolicy = 'no-referrer'; f.title = 'Your game';
+        const t0 = Date.now(); let hello = false;
+        const done = () => { window.removeEventListener('message', onMsg); f.remove(); document.documentElement.classList.remove('arena-playing'); window.ARENA_PLAY_FRAME_AT = null; };
+        const onMsg = (event) => {
+          const m = C.frameMessageOf(event, { win: f.contentWindow, origin: hoster, round: h.round });
+          if (!m) return;
+          if (m.type === C.FRAME_HELLO) { if (!hello) console.log('[arena] #5121 the game said hello from its frame after ' + (Date.now() - t0) + ' ms'); hello = true; return; }
+          if (m.type !== C.FRAME_BACK) return;
+          // THE WAY BACK: the address the way back of a navigation names (?returned=&via=), then the result card - the frame is gone
+          done();
+          const q = new URLSearchParams(location.search); q.delete('game'); q.set('returned', h.round); if (m.via.length) q.set('via', m.via.join(','));
+          history.replaceState(null, '', location.pathname + '?' + q.toString());
+          returned(h.round).catch((e) => console.error('[arena] #5121 the way back from the frame: ' + (e && e.message ? e.message : e)));
+        };
+        window.addEventListener('message', onMsg);
+        f.addEventListener('load', () => { for (const s of (C.handoffRecordOf(store(), h.round) || {}).sent || []) { try { f.contentWindow.postMessage({ type: C.CONFIRM_READY, v: 1, round: h.round }, s.origin); } catch { /* gone */ } } });
+        f.src = url;
+        document.body.appendChild(f); document.documentElement.classList.add('arena-playing');
+        window.ARENA_PLAY_FRAME_AT = { round: h.round, hoster, t0 };
+        close();
+        confirmPage(h.round, { opener: f.contentWindow, embedded: true });
+        setTimeout(() => { if (!hello && f.isConnected) { console.warn('[arena] #5121 no hello from the game\'s frame in ' + C.FRAME_HELLO_MS + ' ms: to the play page in this tab'); done(); location.assign(url); } }, C.FRAME_HELLO_MS);
+      };
+      const goHosted = (url, hoster, h) => { if (window.ARENA_FRAME) window.ARENA_FRAME.openRound(hoster, h);
+        else if (C.frameSpeaks({ off: window.ARENA_PLAY_FRAME === false })) playFrame(url, hoster, h); else location.assign(url); };
       window.ARENA_HANDOFF = async (o) => {
         const t0 = Date.now();
         // A HOSTER AT THE ADDRESS ITS KEY WAS VERIFIED AT (kanban #4708, live on seat 6's /site/ 2026-12-12 10:2xZ: "no node of this round's committee
@@ -3308,14 +3347,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // THE CONFIRMATION PAGE (§25B.4): ?confirm=<round>, opened by the game from the hoster's page. A request is taken only from this window's
       // opener, from the origin of a hoster this page sent the player to in that round, before its expiry, of a known kind; it is shown in this
       // page's words and acted on only when the player confirms. The acts are the page's own (window.ARENA_CONFIRM_ACTS[kind](request, record)).
-      const confirmPage = (rid) => {
+      // `emb` (kanban #5121): { opener, embedded } - the game in this tab's frame (playFrame): its window the opener, the cards an overlay over it
+      const confirmPage = (rid, emb = null) => {
         const rec = C.handoffRecordOf(store(), rid);
         // IN THE LOGIN PAGE'S FRAME (kanban #4501, RULED comment 13888): the game page is the login page's opener; its requests come as arena-confirm-in
         // (the origin the browser gave the login page), the answers go back through it. Every check below is this page's, as before
-        const framed = !!(window.ARENA_FRAME && window.ARENA_FRAME.confirm === rid);
-        const opener = framed ? window.ARENA_FRAME.confirmOpener : window.opener;
-        card(rec && opener ? 'One moment …' : 'Nothing to confirm', [{ id: 'arena-confirm-words', text: rec && opener ? 'Waiting for your game …' : 'This page did not start that round, so nothing is asked here.' }],
-          [{ label: 'Close', id: 'arena-confirm-close', onclick: () => window.close() }]);
+        const framed = !!emb || !!(window.ARENA_FRAME && window.ARENA_FRAME.confirm === rid);
+        const opener = emb ? emb.opener : framed ? window.ARENA_FRAME.confirmOpener : window.opener;
+        // embedded, "Close" hides the overlay over the game; a window of its own closes
+        const winClose = () => { if (emb) close(); else window.close(); };
+        if (!emb) card(rec && opener ? 'One moment …' : 'Nothing to confirm', [{ id: 'arena-confirm-words', text: rec && opener ? 'Waiting for your game …' : 'This page did not start that round, so nothing is asked here.' }],
+          [{ label: 'Close', id: 'arena-confirm-close', onclick: () => winClose() }]);
         window.ARENA_CONFIRM_SEEN = [];
         if (!rec || !opener) return;
         const answer = (origin, a) => { try { opener.postMessage(a, origin); } catch { /* that window is gone */ } };
@@ -3346,7 +3388,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const n = Math.floor(Number(String(v).replace(/[^0-9]/g, '')) || 0);
           C.confirmAllowanceSet(store(), { round: rid, sats: n, expires: Number(rec.expires) || 0 });
           idle();
-        } }, { label: 'Close', id: 'arena-confirm-close', onclick: () => window.close() }];
+        } }, { label: 'Close', id: 'arena-confirm-close', onclick: () => winClose() }];
         // NOT ENTERED, IN PLAIN WORDS (kanban #5122, the owner 2026-12-15 14:22: "Not done - Nothing was signed or paid: this page could not start the
         // entry for that round: its lobby does not list it ..."): what happened, that nothing was paid, and the next round of the same kind one tap away;
         // the technical reason behind Details
@@ -3433,7 +3475,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const out = await act(req);
             counted(out); keepEntry(out);
             window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, allowance: true, out };
-            done(result(out)); idle();
+            done(result(out)); if (emb) setTimeout(close, 1500); else idle();
             return;
           }
           card('Confirm on ' + frontendName(), [{ id: 'arena-confirm-words', text: words }, 'Nothing is signed or paid unless you confirm here.', ...allowanceLines()], [
@@ -3444,11 +3486,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               counted(out); keepEntry(out);
               window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, allowance: false, out };
               done(result(out));
-              if (out && out.ok) card('Done', ['Done as confirmed.', ...allowanceLines()], allowanceButtons()); else notDone(out);
+              if (out && out.ok) { if (emb) close(); else card('Done', ['Done as confirmed.', ...allowanceLines()], allowanceButtons()); } else notDone(out);
             } }]);
         };
         // kanban #4501: framed, the requests come as arena-confirm-in from the login page (the asker's origin the browser gave it); as a window of its own, as before
-        if (framed) window.addEventListener('arena-confirm-in', (e) => onRequest({ data: e.detail && e.detail.data, origin: e.detail && e.detail.origin, source: opener }));
+        if (framed && !emb) window.addEventListener('arena-confirm-in', (e) => onRequest({ data: e.detail && e.detail.data, origin: e.detail && e.detail.origin, source: opener }));
         else window.addEventListener('message', onRequest);
       };
 

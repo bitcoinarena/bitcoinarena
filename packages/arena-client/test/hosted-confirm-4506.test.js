@@ -103,7 +103,7 @@ test('#4506 (4) the login page boots its frame with ?returned= and ?via= (the wa
 // found by the #4506 devnet smoke: the stake was taken (entry 41e87143), the way back showed "No signed result yet: no entry kept for that
 // round" - the handoff record (a "looking" handoff names no entry) never learned the entry the confirmation made
 test('#4506 (5) the entry a confirmed stake or order made is kept in the round\'s handoff record, so the way back reads its result', () => {
-  const a = PAGE.indexOf('      const confirmPage = (rid) => {'), b = PAGE.indexOf('      const start = () => {', a);
+  const a = PAGE.indexOf('      const confirmPage = (rid, emb = null) => {'), b = PAGE.indexOf('      const start = () => {', a);
   const cp = PAGE.slice(a, b);
   assert.match(cp, /const keepEntry = \(out\) => \{/);
   assert.match(cp, /C\.handoffRemember\(store\(\), \{ \.\.\.now, entry \}\)/);
