@@ -75,6 +75,32 @@ export function durably(db, fn) {
   try { return fn(); } finally { try { db.exec(`PRAGMA synchronous = ${was === null ? 1 : was}`); } catch { /* the next open sets it again */ } }
 }
 
+/**
+ * SEVERAL ROWS, ONE COMMIT (kanban #4932, #4940, #4948): `fn`'s writes land together or none of them do. Inside a caller's open transaction
+ * `fn` joins it, and the caller's commit or rollback decides. A ROLLBACK that throws never replaces the error that caused it: that error is
+ * rethrown with the rollback's attached as `rollbackError`; a transaction SQLite already rolled back is not rolled back again.
+ * `durable` is the caller saying its rows are a write-ahead record (on the disk before an effect that leaves this seat): the outer
+ * transaction commits at synchronous = FULL (durably). SQLite cannot switch it inside an open transaction, so there the outer one decides.
+ */
+export function transact(db, fn, { durable = false } = {}) {
+  if (!db || typeof db.exec !== 'function' || db.isTransaction) return fn();
+  const run = () => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      if (out && typeof out.then === 'function') throw new TypeError('transact takes a synchronous fn: an await would commit before its writes');
+      db.exec('COMMIT');
+      return out;
+    } catch (e) {
+      if (db.isTransaction) {
+        try { db.exec('ROLLBACK'); } catch (r) { if (e && typeof e === 'object') e.rollbackError = r; }
+      }
+      throw e;
+    }
+  };
+  return durable ? durably(db, run) : run();
+}
+
 export function openStore(path = ':memory:') {
   const db = new DatabaseSync(path);
   // WHERE THIS STORE IS, kept on the handle (2026-09-17 19:15, the ghost lag): a replay worker opens the same

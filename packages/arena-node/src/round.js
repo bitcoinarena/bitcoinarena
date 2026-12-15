@@ -10,7 +10,7 @@
 // It does not step the core. There is no `step` in this package and no import
 // of one; a round is a list of inputs until something verifies it, and that
 // something is the checkpoints in step 3.
-import { durably, RELAY_ROW_COST, FEDERATION_PROOF_KEEP_MS } from './store.js';
+import { durably, transact, RELAY_ROW_COST, FEDERATION_PROOF_KEEP_MS } from './store.js';
 import { createInterner } from './intern.js';
 import {
   encodeRoundContract, roundId, encodeEntryContract, entryId, decodeEntryContract,
@@ -380,14 +380,11 @@ export class Round {
     // ONE TRANSACTION FOR THE WRITE-IN (kanban #786, measured 2026-10-30 03:2xZ on second-host seat 3 over 60 s: 71 write-ins a minute, each an
     // UPDATE, a DELETE and ~6 INSERTs - 8 commits writing the same table and index pages into the WAL 8 times): one commit, unless the
     // caller already holds a transaction
-    const own = !this.db.isTransaction;
-    if (own) this.db.exec('BEGIN');
-    try {
+    transact(this.db, () => {
       this.db.prepare('UPDATE rounds SET contract = ? WHERE round_id = ?').run(bytes, roundIdBytes);
       this.db.prepare('DELETE FROM signer_nodes WHERE round_id = ?').run(roundIdBytes);
       this.recordSignerNodes(roundIdBytes, keys);
-      if (own) this.db.exec('COMMIT');
-    } catch (e) { if (own) { try { this.db.exec('ROLLBACK'); } catch { /* none open */ } } throw e; }
+    });
     this.contracts.delete(this.hexOf(roundIdBytes));
     this.openSeq++;
     return true;
@@ -1648,15 +1645,15 @@ export class Round {
     // thread that also pushes other players' trucks: measured live on the Daily, `batch stored` held the loop 24-46 ms
     // and the frames around it made stalls of 263-280 ms. The rows are the same rows and the checks above are
     // unchanged; what changes is that they land together, which is also what a batch means.
-    this.db.exec('BEGIN IMMEDIATE');
-    let fresh = 0;
-    try {
+    // NOTHING HALF-STORED: a batch that threw leaves the store as it was, and the client is told, as before.
+    const fresh = transact(this.db, () => {
+      let stored = 0;
       for (let i = 0; i < b.ticks.length; i++) {
         const words = new Uint8Array(new Int32Array(b.ticks[i]).buffer);
-        fresh += put.run(b.roundId, b.entryId, at[i], words).changes;
+        stored += put.run(b.roundId, b.entryId, at[i], words).changes;
       }
       // kanban #4570: the first time this seat held the run's inputs through this batch's last tick (the first arrival is kept)
-      if (fresh > 0 && at.length)
+      if (stored > 0 && at.length)
         this.db.prepare('INSERT OR IGNORE INTO input_arrivals (round_id, entry_id, last_tick, received_ms) VALUES (?, ?, ?, ?)')
           .run(Buffer.from(b.roundId), Buffer.from(b.entryId), Math.max(...at), Number(this.now()));
       for (const [tick, size] of b.liquidations) putLiq.run(b.roundId, b.entryId, tick, size);
@@ -1681,13 +1678,9 @@ export class Round {
         this.db.prepare('UPDATE batches SET signature = ? WHERE round_id = ? AND entry_id = ? AND batch_id = ? AND signature IS NULL')
           .run(signature, b.roundId, b.entryId, id);
       }
-      this.db.exec('COMMIT');
-      if (!seen && run) { run.n += 1; run.bytes += bytes.length; }   // kanban #4688: the carried totals follow the row just stored
-    } catch (e) {
-      // NOTHING HALF-STORED: a batch that threw leaves the store as it was, and the client is told, as before.
-      try { this.db.exec('ROLLBACK'); } catch { /* already rolled back */ }
-      throw e;
-    }
+      return stored;
+    });
+    if (!seen && run) { run.n += 1; run.bytes += bytes.length; }   // kanban #4688: the carried totals follow the row just stored
     return fresh;
   }
 
@@ -3751,12 +3744,15 @@ export class Round {
    * the release files that travel with them). -> { fresh, proofId }
    */
   keepServedFileProof({ tupleSig, nodePubkey, proofId, bytes, signedMs, slashable, paid }) {
-    const had = this.db.prepare('SELECT proof_id, paid FROM served_file_tuples WHERE tuple_sig = ?').get(tupleSig);
-    if (had && (had.paid === 1 || !paid)) return { fresh: false, proofId: new Uint8Array(had.proof_id) };
-    if (had) this.db.prepare('UPDATE served_file_proofs SET slashable = 0 WHERE proof_id = ?').run(had.proof_id);
-    this.db.prepare('INSERT INTO served_file_tuples (tuple_sig, proof_id, paid) VALUES (?, ?, ?) ON CONFLICT(tuple_sig) DO UPDATE SET proof_id = excluded.proof_id, paid = excluded.paid').run(tupleSig, proofId, paid ? 1 : 0);
-    this.fileServedFileProof(nodePubkey, proofId, bytes, signedMs, slashable);
-    return { fresh: true, proofId };
+    // ONE COMMIT (kanban #4932): the tuple never names a proof row that is not there
+    return transact(this.db, () => {
+      const had = this.db.prepare('SELECT proof_id, paid FROM served_file_tuples WHERE tuple_sig = ?').get(tupleSig);
+      if (had && (had.paid === 1 || !paid)) return { fresh: false, proofId: new Uint8Array(had.proof_id) };
+      if (had) this.db.prepare('UPDATE served_file_proofs SET slashable = 0 WHERE proof_id = ?').run(had.proof_id);
+      this.db.prepare('INSERT INTO served_file_tuples (tuple_sig, proof_id, paid) VALUES (?, ?, ?) ON CONFLICT(tuple_sig) DO UPDATE SET proof_id = excluded.proof_id, paid = excluded.paid').run(tupleSig, proofId, paid ? 1 : 0);
+      this.fileServedFileProof(nodePubkey, proofId, bytes, signedMs, slashable);
+      return { fresh: true, proofId };
+    });
   }
 
   /** Every SERVED_FOREIGN_FILE proof this node holds (newest first); `slashableOnly` the ones the slash starter files. */
@@ -5092,13 +5088,10 @@ export class Round {
     if (this.identity && this.hasResult(rid, eid, Buffer.from(this.pubkey))) return false;
     if (this.stakePlayedOn(eid, { peerStakedLower })) return false;
     if (this.orderInBatch(eid)) return false;   // kanban #3319
-    const own = !this.db.isTransaction;
-    if (own) this.db.exec('BEGIN');
-    try {
+    transact(this.db, () => {
       for (const t of ['stake_seen', 'stake_seen_tick', 'stake_locks', 'fee_locks', 'donation_outputs'])
         this.db.prepare(`DELETE FROM ${t} WHERE entry_id = ?`).run(eid);
-      if (own) this.db.exec('COMMIT');
-    } catch (e) { if (own) { try { this.db.exec('ROLLBACK'); } catch { /* none open */ } } throw e; }
+    });
     return true;
   }
 
@@ -5192,7 +5185,7 @@ export class Round {
     const fresh = [...new Set(federations.map((f) => String(f).toLowerCase()))].filter((f) => !have.has(f));
     if (!fresh.length) return;
     const put = this.db.prepare('INSERT OR IGNORE INTO fed_lock_split (round_id, federation_id) VALUES (?, ?)');
-    durably(this.db, () => { for (const f of fresh) put.run(Buffer.from(roundIdBytes), f); });
+    transact(this.db, () => { for (const f of fresh) put.run(Buffer.from(roundIdBytes), f); }, { durable: true });   // one commit (kanban #4932)
   }
 
   fedLockSplitOf(roundIdBytes) {
