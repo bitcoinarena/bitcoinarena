@@ -824,7 +824,7 @@ export const TYPE_LEADERBOARD_PAYOUT = 0x34;
 export const VSS_SEALED_BYTES = 48;
 export const VSS_NONCE_BYTES = 12;
 
-export const TAG = {
+export const TAG = Object.freeze({
   roundContract: 'ARENA/v1/RoundContract',
   // round_id(i) = H(series_id || i) (multiplayer_p2p.md "Round i of a series is derived, never authored"; ALL-BUT-MIN-1727)
   seriesRound: 'ARENA/v1/SeriesRound',
@@ -1088,7 +1088,19 @@ export const TAG = {
   dayLevelCertificate: 'ARENA/v1/DayLevelCertificate',
   // the id a day round's duty shape names its level by (kanban #3989): the kind of value the level is, not one day's bytes
   dayLevelValue: 'ARENA/v1/DayLevelValue',
-};
+});
+
+/** Load-time guard (kanban #5005): every protocol hash tag string must be non-empty and unique across objects. */
+export function assertUniqueTags(tagMap) {
+  const seen = new Map();
+  for (const [name, value] of Object.entries(tagMap)) {
+    if (typeof value !== 'string' || !value.length) throw new Error(`protocol tag ${name} must be a non-empty string`);
+    if (seen.has(value)) throw new Error(`duplicate tag "${value}" shared by ${seen.get(value)} and ${name}`);
+    seen.set(value, name);
+  }
+  return tagMap;
+}
+assertUniqueTags(TAG);
 
 /**
  * WHERE THE OTHER HALF OF A SLASHED BOND GOES, and it is the one thing 5A.3
