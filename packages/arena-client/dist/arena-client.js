@@ -46807,7 +46807,10 @@ function pickFederation(statuses, { known = () => true, need = 'deposit' } = {})
   // a federation whose deposits are stopped (an alarm, or its load on mainnet) is not picked (kanban #1093 part 5, #807); AND ITS allows SAY
   // SO for what is asked (kanban #2611, feedback #040): a federation #2605 holds (OPEN, but a record says HALTED or CLOSED and this client has
   // no guardian keys) is OPEN with deposit and join off - the lock picker and the evacuation target read only the status and took it
-  const open = (statuses || []).filter((f) => f && f.status === 'OPEN' && known(f.federation) && !(need === 'deposit' && f.alarm) && !(f.allows && f.allows[need] === false));
+  // AND NEVER, FOR A DEPOSIT, ONE THAT TAKES NO NEW DEPOSITS (kanban #5121, live 2026-12-15 ~14:50Z: the login page handed every new wallet
+  // 4dc88be7 - noNewDeposits since #807, load 8 % so always the lowest - and its welcome found no e-cash ready and no invoice allowed: 0 sat)
+  const open = (statuses || []).filter((f) => f && f.status === 'OPEN' && known(f.federation) && !(need === 'deposit' && f.alarm) && !(f.allows && f.allows[need] === false)
+    && !(need === 'deposit' && !takesDeposits(f.federation)));
   if (!open.length) return null;
   const loadOf = (f) => (typeof f.load === 'number' ? f.load : Infinity);
   return [...open].sort((a, b) => loadOf(a) - loadOf(b) || (b.height || 0) - (a.height || 0))[0];
@@ -52915,6 +52918,8 @@ const GAMES_ANSWER_MAX_BYTES = 2 * 1024 * 1024;
 const GAMES_ANSWER_MS = 6000;
 /** How long GET /games waits for the last seats once three quarters of them answered (kanban #3289). */
 const GAMES_MOST_MS = 500;
+/** kanban #5121: once half the seats answered, the rest are waited for this long at most. */
+const GAMES_HALF_MS = 1000;
 // ONE SEAT'S ANSWER IS BOUNDED (kanban #2558, audit #1489 r13: one seat listing 2000 made-up manifests cost one games read 2001
 // developer-signature checks and 2002 refusals, and - signed under its own throwaway key - would have filled the lobby with tiles):
 // at most this many of a seat's games are decoded and checked, the census-listed ids first. An honest seat lists every VERSION it
@@ -52961,7 +52966,10 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
     const abort = new AbortController();
     const one = fetcher(`${node}/games`, { signal: AbortSignal.any ? AbortSignal.any([abort.signal, AbortSignal.timeout(answerMs)]) : AbortSignal.timeout(answerMs) })
       .then(async (r) => ({ r, body: r.ok ? await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
-    one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS); });
+    // AND HALF IN, THE REST GET 1 s MORE (kanban #5121, the owner 2026-12-15 15:08Z on his phone: "Finding the nodes …" stayed at 8 % while the
+    // Beelink's seven seats answered in 3-8 s under load and the other seven at once - three quarters were never in before the read's own limit)
+    one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS);
+      else if (unique.length >= 4 && answeredCount * 2 >= unique.length) setTimeout(settle, GAMES_HALF_MS); });
     return Promise.race([one, settled.then(() => { abort.abort(); return { e: new Error(`did not answer within ${GAMES_MOST_MS} ms of three quarters of the seats`) }; })]);
   }));
   for (const [k, node] of unique.entries()) {

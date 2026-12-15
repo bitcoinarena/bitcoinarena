@@ -9467,7 +9467,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // THE ROOT ASKS AS LONG AS A NAMED GAME (kanban #2957, feedback #296): two tries left the bare root on "try 2 of 2" for good when the
       // seats were slow; every page now asks for about a minute, and after the last try the stage says so with a Try again button
       void named0;
-      const waits = [2500, 4000, 6000, 8000, 8000, 8000, 8000, 8000];
+      const waits = [2000, 4000, 6000, 8000, 8000, 8000, 8000, 8000];   // kanban #5121: 2 s a seat on the first try (half in + 1 s ends it sooner)
       for (let i = 0; i < waits.length; i++) {
         try { got = await ARENACLIENT.fetchGames({ nodes, answerMs: waits[i] }); } catch (e) { console.warn('[arena] games: ' + e.message); got = null; }
         if (got && got.games && got.games.length) break;

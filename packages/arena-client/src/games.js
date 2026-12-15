@@ -26,6 +26,8 @@ export const GAMES_ANSWER_MAX_BYTES = 2 * 1024 * 1024;
 const GAMES_ANSWER_MS = 6000;
 /** How long GET /games waits for the last seats once three quarters of them answered (kanban #3289). */
 export const GAMES_MOST_MS = 500;
+/** kanban #5121: once half the seats answered, the rest are waited for this long at most. */
+export const GAMES_HALF_MS = 1000;
 // ONE SEAT'S ANSWER IS BOUNDED (kanban #2558, audit #1489 r13: one seat listing 2000 made-up manifests cost one games read 2001
 // developer-signature checks and 2002 refusals, and - signed under its own throwaway key - would have filled the lobby with tiles):
 // at most this many of a seat's games are decoded and checked, the census-listed ids first. An honest seat lists every VERSION it
@@ -72,7 +74,10 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
     const abort = new AbortController();
     const one = fetcher(`${node}/games`, { signal: AbortSignal.any ? AbortSignal.any([abort.signal, AbortSignal.timeout(answerMs)]) : AbortSignal.timeout(answerMs) })
       .then(async (r) => ({ r, body: r.ok ? await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
-    one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS); });
+    // AND HALF IN, THE REST GET 1 s MORE (kanban #5121, the owner 2026-12-15 15:08Z on his phone: "Finding the nodes …" stayed at 8 % while the
+    // Beelink's seven seats answered in 3-8 s under load and the other seven at once - three quarters were never in before the read's own limit)
+    one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS);
+      else if (unique.length >= 4 && answeredCount * 2 >= unique.length) setTimeout(settle, GAMES_HALF_MS); });
     return Promise.race([one, settled.then(() => { abort.abort(); return { e: new Error(`did not answer within ${GAMES_MOST_MS} ms of three quarters of the seats`) }; })]);
   }));
   for (const [k, node] of unique.entries()) {

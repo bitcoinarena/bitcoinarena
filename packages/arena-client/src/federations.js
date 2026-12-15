@@ -305,7 +305,10 @@ export function pickFederation(statuses, { known = () => true, need = 'deposit' 
   // a federation whose deposits are stopped (an alarm, or its load on mainnet) is not picked (kanban #1093 part 5, #807); AND ITS allows SAY
   // SO for what is asked (kanban #2611, feedback #040): a federation #2605 holds (OPEN, but a record says HALTED or CLOSED and this client has
   // no guardian keys) is OPEN with deposit and join off - the lock picker and the evacuation target read only the status and took it
-  const open = (statuses || []).filter((f) => f && f.status === 'OPEN' && known(f.federation) && !(need === 'deposit' && f.alarm) && !(f.allows && f.allows[need] === false));
+  // AND NEVER, FOR A DEPOSIT, ONE THAT TAKES NO NEW DEPOSITS (kanban #5121, live 2026-12-15 ~14:50Z: the login page handed every new wallet
+  // 4dc88be7 - noNewDeposits since #807, load 8 % so always the lowest - and its welcome found no e-cash ready and no invoice allowed: 0 sat)
+  const open = (statuses || []).filter((f) => f && f.status === 'OPEN' && known(f.federation) && !(need === 'deposit' && f.alarm) && !(f.allows && f.allows[need] === false)
+    && !(need === 'deposit' && !takesDeposits(f.federation)));
   if (!open.length) return null;
   const loadOf = (f) => (typeof f.load === 'number' ? f.load : Infinity);
   return [...open].sort((a, b) => loadOf(a) - loadOf(b) || (b.height || 0) - (a.height || 0))[0];
