@@ -28,9 +28,15 @@ const file = join(DIR, 'core-1.mjs');
 writeFileSync(file, SRC);
 const core = { name: 'honest fits', hash: createHash('sha256').update(SRC).digest('hex'), url: pathToFileURL(file).href };
 
-const coreProcesses = () => execFileSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).split('\n')
-  .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter((m) => m && Number(m[2]) === process.pid && /core-runner\.js/.test(m[3]))
-  .map((m) => Number(m[1]));
+// the core process and every process under it: where bwrap runs it (kanban #3557) this process's child is bwrap, and the node that runs the
+// core is two levels below - a SIGSTOP to bwrap alone pauses nothing
+const coreProcesses = () => {
+  const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).split('\n')
+    .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), command: m[3] }));
+  const out = rows.filter((r) => r.ppid === process.pid && /core-runner\.js/.test(r.command)).map((r) => r.pid);
+  for (let i = 0; i < out.length; i++) for (const r of rows) if (r.ppid === out[i] && !out.includes(r.pid)) out.push(r.pid);
+  return out;
+};
 
 test('q91-1: a run length refused while the core process was paused fits again once it answers again', { timeout: 60000 }, async () => {
   const box = sandbox.sandboxFor(core);          // loaded: its core process runs
