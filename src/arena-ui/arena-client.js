@@ -53086,7 +53086,7 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
   for (const got of byId.values()) {
     const named = got.named || [];
     const title = agreed(named, (n) => n.title);
-    if (title !== null) got.title = title;
+    if (title !== null) { got.title = title; got.titleAgreed = true; }   // kanban #5121b: a tile takes its words from a version that has them
     const icon = agreed(named, (n) => n.icon);
     // A LISTED GAME THE PAGE HAS AN ICON FOR SHOWS THE PAGE'S OWN (kanban #4156): its bytes came from the first seat in the lobby's order that
     // named the agreed path, so that one seat chose the image; a listed game the page has no copy of keeps the #2033 rule
@@ -53128,15 +53128,22 @@ function oneTilePerGame(games) {
   const out = [];
   for (const versions of groups.values()) {
     versions.sort((a, b) => ((b.manifest && b.manifest.version) || 0) - ((a.manifest && a.manifest.version) || 0));
-    const shown = versions[0];
+    // THE NEWEST VERSION THAT HAS ROUNDS (kanban #5121b, 2026-12-15 live: RPS v18 and Up/Down v30 were hosted while the day's grids were posted at
+    // v17/v29 - the tile showed the new version with 0 rounds and its raw name "btc-updown-15m"): the tile plays the newest version with live
+    // rounds, the newest when none has any; its title and icon are the newest version's that the seats agree on, never a bare gameName while
+    // an older version has its words
+    const played = versions.find((g) => Number(g.live && g.live.rounds) > 0) || versions[0];
+    const worded = played.titleAgreed ? played : (versions.find((g) => g.titleAgreed) || played);
+    const shown = worded === played ? played : Object.assign({}, played, { title: worded.title, icon: played.icon || worded.icon || null });
     // `older`: the other versions, each with its own info - a description its developer signed for that version's id, which
     // the tile shows while the shown version carries none that stands (checkedGameInfoOfTile)
     // WHAT THE LOBBY LISTS, THE TILE COUNTS (2026-10-31: "keine Runden fuer next block", while the seats held v6's rounds and hosted v7
     // with none): Next Block's lobby shows every version's rounds (ARENA_GAME_IDS), so its tile adds them up.
     // ROCK PAPER SCISSORS THE SAME (the owner 2026-11-12 ~06:50Z "Es wird keine rps runde angezeigt": RPS v10 was hosted before any v10 table
     // was posted, its lobby read every version - index.html everyVersion - but the tile counted v10 alone: "14 | 0 | 0" beside 44 open v9 rounds)
+    // Up or Down's lobby lists one version (its tile, now the newest with rounds - kanban #5121b), so its tile counts that version's
     const live = (shown.name === 'nextblock' || shown.name === 'rock-paper-scissors') && shown.live ? { live: versions.reduce((n, g) => ({ rounds: n.rounds + (Number(g.live && g.live.rounds) || 0), players: n.players + (Number(g.live && g.live.players) || 0) }), { rounds: 0, players: 0 }) } : {};
-    out.push(Object.assign({}, shown, live, { versions: versions.map((g) => g.id), older: versions.filter((g) => g !== shown) }));
+    out.push(Object.assign({}, shown, live, { versions: versions.map((g) => g.id), older: versions.filter((g) => g !== played) }));
   }
   return out;
 }
