@@ -9905,7 +9905,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // no Play shown, "noch geht's nicht"): a row of any version of the tile's family (same name and developer, ARENA_GAME_FAMILY) that is played
       // at its nodes stands - PLAY hands the player to that round's hoster, which serves that round's own version
       const ids = new Set([id, ...(window.ARENA_GAME_FAMILY || []).map((x) => String(x).toLowerCase())]);
-      let shown = '', tapped = null, autoDone = false;
+      // kanban #5130: null, not '' - '' is the key of no kinds, and "no round open" was never drawn (WebKit 18:49Z: a title and nothing for 240 s)
+      let shown = null, tapped = null, autoDone = false;
       const warmed = new Set();
       // kanban #5119: a game entered here (Next Block) stakes before the way to the hoster - no lead counted for it; each kind's #5118 line kept
       const entersInGame = !!(ARENACLIENT.handoffEntersInGame && ARENACLIENT.handoffEntersInGame(game.manifest));
