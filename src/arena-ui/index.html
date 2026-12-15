@@ -2008,8 +2008,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   // forgotten - the tab's wallet, the wallets taken over from the login page, the wallet connection, the Nostr login; the wallets' data
   // stays (the seed opens it again) - and the login page is opened with ?logout=1, which forgets its remembered login too
   // through the page's one store door (ARENA_BROWSER_STORE): in a hosted game's frame it is the login page's store (kanban #5121, join.test.js)
-  const logoutStore = () => { const x = window.ARENA_BROWSER_STORE && window.ARENA_BROWSER_STORE(); if (!x) throw new Error('no store'); return x; };
   window.ARENA_LOG_OUT = () => {
+    const logoutStore = () => { const x = window.ARENA_BROWSER_STORE && window.ARENA_BROWSER_STORE(); if (!x) throw new Error('no store'); return x; };
     let back = ''; try { back = logoutStore().getItem('arena.login.back') || ''; } catch { back = ''; }
     try {
       const cur = (sessionStorage.getItem('arena.player.seed') || '').toLowerCase();
@@ -2025,7 +2025,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     if (/^https:\/\/[^/]+\//.test(back)) { const u = new URL(back); u.searchParams.set('logout', '1'); u.searchParams.delete('returned'); location.assign(u.href); }
     else location.reload();
   };
-  { let back = ''; try { back = logoutStore().getItem('arena.login.back') || ''; } catch { back = ''; }
+  { let back = ''; try { back = window.ARENA_BROWSER_STORE().getItem('arena.login.back') || ''; } catch { back = ''; }
     for (const a of document.querySelectorAll('.arena-nav-logout')) { a.hidden = !back; a.addEventListener('click', (e) => { e.preventDefault(); window.ARENA_LOG_OUT(); }); } }
   // else or on Escape
   for (const nav of document.querySelectorAll('.arena-nav')) {

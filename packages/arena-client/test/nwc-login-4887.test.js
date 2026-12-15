@@ -82,7 +82,8 @@ test('#4887 the lobby\'s menu: Log out clears this origin and opens the login pa
   const localStorage = storage({ 'arena.seeds': JSON.stringify([{ hex: 'aa'.repeat(32), from: 'imported' }]), 'arena.nwc': NWC, 'arena.login.back': 'https://arena-verify.github.io/login.html?net=testnet' });
   const sessionStorage = storage({ 'arena.player.seed': 'aa'.repeat(32) });
   let went = null;
-  const ctx = vm.createContext({ window: {}, localStorage, sessionStorage, JSON, String, Array, URL, location: { assign: (u) => { went = u; }, reload: () => { went = 'reload'; } } });
+  // kanban #5121: the page reaches the browser's store through its one door, ARENA_BROWSER_STORE (join.test.js counts the direct uses)
+  const ctx = vm.createContext({ window: { ARENA_BROWSER_STORE: () => localStorage }, localStorage, sessionStorage, JSON, String, Array, URL, location: { assign: (u) => { went = u; }, reload: () => { went = 'reload'; } } });
   vm.runInContext(fn, ctx); ctx.window.ARENA_LOG_OUT();
   assert.equal(went, 'https://arena-verify.github.io/login.html?net=testnet&logout=1');
   assert.equal(localStorage.getItem('arena.nwc'), null);
