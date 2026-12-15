@@ -4134,9 +4134,10 @@ export class Round {
    * Where a send stands: its contract (txid, output), its preimage once the gateway paid, and its state - MOVED ONLY AS send-state.js
    * ALLOWS (kanban #1154): a compare-and-set on the row's state, so a final row never moves and nothing jumps a step. True if it moved.
    */
-  markSend(args) {
-    // A SEND MARKED FUNDING IS ON THE DISK BEFORE ITS FUNDING (kanban #1243): a lost FUNDING row funded the send a second time
-    return args && args.state === 'FUNDING' ? durably(this.db, () => this.#markSendRow(args)) : this.#markSendRow(args);
+  // `durable` (kanban #4948): the caller's word that this row is a write-ahead record - FUNDING before the guardians are handed the re-send,
+  // SENDING before the gateway is asked (kanban #1154, #1243: a lost FUNDING row funded the send a second time); it commits at FULL
+  markSend({ durable = false, ...args }) {
+    return transact(this.db, () => this.#markSendRow(args), { durable });
   }
 
   #markSendRow({ entryId, attempt = 0, state, why, txid = null, outIdx = null, preimage = null }) {
@@ -4992,10 +4993,14 @@ export class Round {
     return r ? { state: r.state, roundId: new Uint8Array(r.round_id), txid: r.txid, why: r.why } : null;
   }
 
-  /** A lock's fate, written once (kanban #1184): true if this row is now the one held, i.e. it was written or it was already this state. */
+  /**
+   * A lock's fate, written once (kanban #1184): true if this row is now the one held, i.e. it was written or it was already this state.
+   * ALWAYS A WRITE-AHEAD RECORD (kanban #4948): every caller writes it before the ack, share or forfeit leaves this seat (forfeit.js
+   * LOCK_FATE), so it commits at FULL - a CLAIMING row lost to a power loss let a forfeit of the same lock be signed.
+   */
   putLockFate({ outpoint, roundId, state, txid = null, why }) {
-    this.db.prepare('INSERT OR IGNORE INTO lock_fates (outpoint, round_id, state, txid, why, made_ms) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(String(outpoint), Buffer.from(roundId), String(state), txid === null ? null : String(txid), String(why), this.now());
+    transact(this.db, () => this.db.prepare('INSERT OR IGNORE INTO lock_fates (outpoint, round_id, state, txid, why, made_ms) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(String(outpoint), Buffer.from(roundId), String(state), txid === null ? null : String(txid), String(why), this.now()), { durable: true });
     const held = this.lockFate(outpoint);
     return !!held && held.state === state;
   }
@@ -5526,14 +5531,14 @@ export class Round {
             state, String(why), now, now).changes > 0;
       },
       // AS THE ROUND'S OWN (kanban #1154): a compare-and-set by send-state.js, true if it moved
-      markSend({ entryId, attempt = 0, state, why, txid = null, outIdx = null, preimage = null }) {
+      markSend({ entryId, attempt = 0, state, why, txid = null, outIdx = null, preimage = null, durable = false }) {
         const from = statesBefore(state);
         if (!from.length) return false;
-        // FUNDING on the disk before its funding (kanban #1243)
+        // a write-ahead record when the caller says so (kanban #1243, #4948)
         const write = () => base.db.prepare('UPDATE late_winnings_sends SET state = ?, why = ?, txid = COALESCE(?, txid), out_idx = COALESCE(?, out_idx), '
           + `preimage = COALESCE(?, preimage), updated_ms = ? WHERE late_entry_id = ? AND entry_id = ? AND attempt = ? AND state IN (${from.map(() => '?').join(', ')})`)
           .run(state, String(why), txid, outIdx === null ? null : Number(outIdx), preimage, base.now(), late, Buffer.from(entryId), attempt, ...from).changes > 0;
-        return state === 'FUNDING' ? durably(base.db, write) : write();
+        return transact(base.db, write, { durable });
       },
       sendAttemptsOf(roundIdBytes) { return all(roundIdBytes).map(rowOf); },
       sendPlansOf(roundIdBytes) {

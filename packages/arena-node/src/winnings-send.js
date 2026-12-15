@@ -1451,7 +1451,7 @@ export class WinningsSend {
           // attempt's own contract, claimed) ends PAID, and this attempt is never marked SENDING over a contract that was never made
           if (f.fate === CONTRACT_FATE.GONE && await this.#paidByClaim(roundIdBytes, row, built, out)) continue;
           if (f.fate !== CONTRACT_FATE.NEVER) {
-            if (this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.SENDING, txid: row.txid, outIdx: 0,
+            if (this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.SENDING, txid: row.txid, outIdx: 0, durable: true,
               why: `the re-send ${String(row.txid).slice(0, 12)} went in before (${f.fate}): not submitted again` }) !== false) row.state = SEND.SENDING;
           }
         }
@@ -1468,20 +1468,20 @@ export class WinningsSend {
         // rebuild's - the nonce is the round's, the entry's and the attempt's, so it is the same transaction every time
         const unsigned = await this.resendTx(roundIdBytes, row, built);
         if (!unsigned || !unsigned.txid) { out.push({ entry: entryHex, attempt: row.attempt, ok: false, why: 'the re-send does not rebuild here' }); continue; }
-        if (this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.FUNDING, txid: String(unsigned.txid), outIdx: 0,
+        if (this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.FUNDING, txid: String(unsigned.txid), outIdx: 0, durable: true,
           why: `the re-send is signed and handed to the guardians: attempt ${row.attempt - 1} refunded into a contract through ${row.gatewayUrl}` }) === false) {
           out.push({ entry: entryHex, attempt: row.attempt, ok: false, why: `this send is ${row.state} here, not one a re-send is funded from` }); continue;
         }
         const tx = await this.resendTx(roundIdBytes, row, built, s.signature);
         if (!tx.accepted) { out.push({ entry: entryHex, attempt: row.attempt, ok: false, why: `the guardians refused the re-send: ${tx.error}` }); continue; }
-        this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.SENDING, txid: tx.txid, outIdx: 0,
+        this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.SENDING, txid: tx.txid, outIdx: 0, durable: true,
           why: `re-sent: the expired attempt refunded to the committee and funded into a contract through ${row.gatewayUrl}` });
         row.state = SEND.SENDING;
       }
       const at = await this.contractOf(roundIdBytes, row, built);
       if (!at) { out.push({ entry: entryHex, attempt: row.attempt, ok: false, why: 'no contract for this attempt' }); continue; }
       // SENDING IS ON DISK BEFORE THE GATEWAY IS ASKED (kanban #1154): a row that does not move there (a final one) is not sent
-      if (row.state !== SEND.SENDING && this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.SENDING,
+      if (row.state !== SEND.SENDING && this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.SENDING, durable: true,
         txid: row.txid ? null : toHex(at.txid), outIdx: row.txid ? null : Number(at.outIdx),
         why: 'the settlement is accepted; the committee signs the invoice and the gateway is asked' }) === false) {
         out.push({ entry: entryHex, attempt: row.attempt, ok: false, why: `this send is ${row.state} here, and the gateway is not asked` }); continue;
