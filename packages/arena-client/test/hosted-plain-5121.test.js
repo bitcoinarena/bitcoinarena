@@ -142,3 +142,11 @@ test('#5121b the card under a paid kind: an opponent only for a head-to-head gam
   assert.match(TEXT, /k\.stakeSats > 0 \? \(headToHead \? 'Win your opponent’s stake' : 'The best scores win the pot'\)/);
   assert.match(TEXT, /const headToHead = !!\(game\.manifest && Number\(game\.manifest\.resultType\) === 3\);/);
 });
+
+// kanban #5121b (OPR live: "Could not start: you played all 5 attempts of today's round" under "Try again")
+test('#5121b all of today\'s attempts played: no "Try again" - come back tomorrow, the button off', () => {
+  assert.match(TEXT, /const usedUp = !!\(mine && j\.state === 'refused' && \/played all \\d\+ attempts\//);
+  assert.match(TEXT, /usedUp \? 'You played all of today\\'s attempts\. Come back tomorrow for a new round\.'/);
+  assert.match(TEXT, /here && usedUp \? 'Come back tomorrow'/);
+  assert.match(TEXT, /b\.disabled = !!\(here && usedUp\)/);
+});

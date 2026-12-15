@@ -9978,14 +9978,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const j = window.ARENA_JOIN, t = window.ARENA_HOSTED_TAPPED;
         const mine = j && j.round && t && j.round === t.round && tapped === j.round;
         // PLAIN WORDS (kanban #5121): starting, or why not - never a stage's technical name
-        const words = mine ? (j.state === 'refused' ? 'Could not start: ' + j.why : (j.state === 'joining' || j.state === 'hosted') && !/stayed/.test(j.stage || '') ? 'Starting your game …' : '') : '';
+        // ALL OF TODAY'S ATTEMPTS PLAYED (kanban #5121b, OPR live: "Could not start: you played all 5 attempts of today's round" under "Try again"):
+        // nothing to try - said plainly, the button says when the next day's round comes
+        const usedUp = !!(mine && j.state === 'refused' && /played all \d+ attempts/.test(String(j.why || '')));
+        const words = mine ? (usedUp ? 'You played all of today\'s attempts. Come back tomorrow for a new round.' : j.state === 'refused' ? 'Could not start: ' + j.why : (j.state === 'joining' || j.state === 'hosted') && !/stayed/.test(j.stage || '') ? 'Starting your game …' : '') : '';
         line.textContent = '';
         for (const c of rows.querySelectorAll('.arena-hosted-card')) {
           const k = Number(c.dataset.stake), here = !!(mine && t.stakeSats === k);
           const note = notes.get(k) || '';
           const s = c.querySelector('.arena-hosted-said'); if (s) { s.textContent = here ? (words || note) : note; s.classList.toggle('bad', !!(here && j.state === 'refused')); }
           c.classList.toggle('busy', !!(here && j.state !== 'refused' && words));
-          const b = c.querySelector('.arena-hosted-join-btn'); if (b) b.textContent = here && j.state !== 'refused' && words ? 'Starting…' : (here && j.state === 'refused' ? 'Try again' : 'Play');
+          const b = c.querySelector('.arena-hosted-join-btn'); if (b) { b.textContent = here && j.state !== 'refused' && words ? 'Starting…' : (here && usedUp ? 'Come back tomorrow' : here && j.state === 'refused' ? 'Try again' : 'Play'); b.disabled = !!(here && usedUp); }
         }
       };
       paint(); setInterval(paint, 1000);
