@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RULED, shippedManifests, newestOf } from '../manifest-v40.mjs';
-import { decodeManifest, gameIdOf, manifestStands } from '../../packages/arena-protocol/src/manifest.js';
+import { decodeManifest, gameIdOf, manifestStands, developerSigned } from '../../packages/arena-protocol/src/manifest.js';
 import { verifyEd25519 } from './combine-sigs.mjs';
 import { fromHex, toHex } from '../../packages/arena-protocol/src/hash.js';
 
@@ -26,7 +26,9 @@ export async function pluginModule(game, hex, { root = ROOT, card = 5122 } = {})
   const prev = newestOf(await shippedManifests(game, root));
   const st = manifestStands(m, { verify: verifyEd25519, parentOf: (pid) => (toHex(pid) === toHex(gameIdOf(prev)) ? prev : null) });
   if (!st.ok) throw new Error(`the manifest does not stand: ${st.why}`);
-  if (!m.signatures || m.signatures.length < 2) throw new Error('fewer than 2 signatures of the release key set');
+  st.testnetKey2Ok = developerSigned(m, verifyEd25519).testnetKey2 === true;
+  // below the set's threshold only as manifestStands takes it: release key 2 alone on a testnet4 build (kanban #5124)
+  if (!m.signatures || (m.signatures.length < m.devKeySet.threshold && !st.testnetKey2Ok)) throw new Error(`fewer than ${m.devKeySet.threshold} signatures of the release key set`);
   if (m.version !== prev.version + 1) throw new Error(`version ${m.version} is not the one after the newest placed (${prev.version})`);
   if (toHex(m.parentManifestId) !== toHex(gameIdOf(prev))) throw new Error('its parent is not the newest placed version');
   const hosted = join(dir, `hosted-v${m.version}`, 'hosted.json');
@@ -37,7 +39,7 @@ export async function pluginModule(game, hex, { root = ROOT, card = 5122 } = {})
   const file = join(dir, 'plugin', `${app}-v${N}.js`);
   writeFileSync(file, `// GENERATED for bitcoin-arena kanban #${card} by tools/manifest-v40/plugin-module.mjs from the combined manifest - do not edit by hand. PUBLIC BYTES ONLY.
 // ${game}'s GameManifest version ${N} (protocol ${m.requiredProtocolVersion}): version ${P} with the hosted client the tree builds,
-// its developer the release key set 2 of 3${keys.length ? `, signed by keys ${keys.join(' and ')}` : ''}; the same developer as version ${P}, so no handover.
+// its developer the release key set 2 of 3${keys.length ? `, signed by key${keys.length > 1 ? 's' : ''} ${keys.join(' and ')}` : ''}${st.testnetKey2Ok ? ' - RELEASE KEY 2 ALONE: TESTNET ONLY (kanban #5124)' : ''}; the same developer as version ${P}, so no handover.
 // game_id ${id}
 import { readFileSync } from 'node:fs';
 import { GAME as PREV } from './${app}-v${P}.js';
