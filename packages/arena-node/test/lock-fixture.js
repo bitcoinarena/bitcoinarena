@@ -367,6 +367,6 @@ export async function joinedWithLock(extra = {}, { federationId = TEST_FEDERATIO
     // number the test asserts the number it was written to assert.
     port.asked = 0;
     return { d, port, c, rid, entry, eid, fields, outpoint, feeFields, feeLockOutpoint, close: () => d.close() };
-  } catch (e) { await d.close(); throw e; }
+  } catch (e) { try { await d.close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
 

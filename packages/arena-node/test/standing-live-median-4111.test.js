@@ -21,6 +21,7 @@ import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-proto
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { signAddressAnnouncement } from '../../arena-protocol/src/address-announcement.js';
+import { closeEach } from './close-each.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const dir0 = mkdtempSync(join(tmpdir(), 'wf1489-r60-hosting-1-'));
@@ -67,7 +68,7 @@ async function seatWith(endpoints) {
 const standing = async (B) => (await (await realFetch(`${B}/owner/standing`)).json());
 
 test('#4111 (r60-hosting-1): one seat\'s made-up GET /games live counts do not hide the warning that the node is left out of 90 % of the rounds', { timeout: 60000 }, async () => {
-  let a, b;
+  let a, b, failed = false;
   try {
     a = await seatWith(['https://honest-1.example', 'https://honest-2.example']);
     b = await seatWith(['https://honest-1.example', 'https://honest-2.example', 'https://malicious.example']);
@@ -81,5 +82,7 @@ test('#4111 (r60-hosting-1): one seat\'s made-up GET /games live counts do not h
     console.log('  with one forging seat:', JSON.stringify({ share: g && g.share, warnings: (got.warnings || []).map((w) => w.kind), rows: (got.games || []).map((x) => `${x.name}:${x.rounds}`) }));
     assert.ok((got.warnings || []).some((w) => w.kind === 'missing standgame'), 'one seat\'s unsigned counts must not hide the left-out warning');
     assert.ok(!(got.games || []).some((x) => x.name === 'invented'), 'a game only one seat claims is not shown as most of the network\'s rounds');
-  } finally { if (a) await a.s.close(); if (b) await b.s.close(); globalThis.fetch = realFetch; }
+  } catch (e) { failed = true; throw e; } finally {
+    await closeEach([a && (() => a.s.close()), b && (() => b.s.close()), () => { globalThis.fetch = realFetch; }], failed);
+  }
 });
