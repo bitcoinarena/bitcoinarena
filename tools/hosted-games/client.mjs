@@ -66,9 +66,15 @@ export const LIBS_RPS = Object.freeze(withKey2Lib([...LIBS,
  * UP OR DOWN v30's SCRIPTS (kanban #5126): Up or Down's frozen libraries (LIBS_BOOK), then version 26's React view as 1.9 signed it inline
  * (lib/updown-view-v26.js, the bytes of index-v26.html's first script) and its market screen (updown-v30-market.js), then the game script.
  */
-export const LIBS_UPDOWN_V30 = Object.freeze(withKey2Lib([...LIBS_BOOK,
+/**
+ * UP OR DOWN v33's CLIENT LIBRARY (kanban #3666, owner 2026-12-16 20:55Z): the same source as da745bfc built again after its comments were made
+ * neutral (b675455b52: no machine names in the shipped bytes; a comment-only change, the code is the same). Up or Down's newest client takes it;
+ * Rock Paper Scissors keeps LIB_KEY2 (its signed versions name their clients), and Up or Down v31/v32 keep their built packages on disk.
+ */
+export const LIB_UPDOWN = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-89b93f40.js', '89b93f4015eb1bc08b135a086c48cbe9a5b13e9f32e54dd9f1f5ce65b411b8a0']);
+export const LIBS_UPDOWN_V30 = Object.freeze([...LIBS_BOOK.map((l) => (l[0] === 'client' ? LIB_UPDOWN : l)),
   ['view', 'tools/hosted-games/lib/updown-view-v26.js', '228e87327049089a94d3e30636631743fdd2abaaa605efc1c5c2a657f823895e'],
-  ['market', 'tools/hosted-games/updown-v30-market.js', null]]));
+  ['market', 'tools/hosted-games/updown-v30-market.js', null]]);
 /** Up or Down v30's look: version 26's own <style> as 1.9 signed it, and what the hosted page adds (no inline style attributes under the play policy). */
 export function updownStyle(root = ROOT) {
   return `${readFileSync(join(root, 'tools/hosted-games/lib/updown-v26.css'), 'utf8')}
