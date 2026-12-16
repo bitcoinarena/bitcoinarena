@@ -9927,8 +9927,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const headToHead = !!(game.manifest && Number(game.manifest.resultType) === 3);
       const openRows = () => (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000
         && (freeOffered || !r.free));
+      // THE TILE'S OWN VERSION FIRST (kanban #5131, Chrome live 2026-12-16 02:40Z: the RPS tile plays v18, framed in this tab, but its 100 sat card
+      // joined the soonest round of the family - a v17 one, 36 open beside 18 of v18 - and the tab left for the hoster): the family's other
+      // versions only when the tile's has no round of that kind
+      const pickOf = (rows, stakeSats) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); return ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs }) || ARENACLIENT.hostedPick(rows, { stakeSats, minLeftMs }); };
       const join = (stakeSats) => {
-        const r = ARENACLIENT.hostedPick(openRows(), { stakeSats, minLeftMs });
+        const r = pickOf(openRows(), stakeSats);
         if (!r) { notes.set(stakeSats, 'No round of this kind is open right now - try again in a moment.'); return; }
         // kanban #5118: a paid round its stake cannot reach in time (a move across federations) is not joined - the next table's round is, said here
         const go = () => { const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: entersInGame ? 30000 : 0 }) : { id: r.id, why: '' };
@@ -9970,7 +9974,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // THE COMMITTEE DRAWN BEFORE THE TAP (kanban #5121, measured 2026-12-15 13:51Z: RPS Play -> its node 18.4 s, 17.5 s of it this page's own draw of
         // the round's committee): the round each kind would pick now is drawn while the player looks at the cards (prepRound keeps it by round id)
         if (!(window.ARENA_JOIN && window.ARENA_JOIN.state === 'joining') && window.ARENA_HOSTED_COMMITTEE) for (const k of kinds) {
-          const r = ARENACLIENT.hostedPick(open, { stakeSats: k.stakeSats, minLeftMs });
+          const r = pickOf(open, k.stakeSats);
           if (!r || warmed.has(r.id)) continue;
           warmed.add(r.id);
           const c = (r.raw && r.raw.contract) || r.contract, nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(r.id) : null) || window.ARENA_NODES || [];
