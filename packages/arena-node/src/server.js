@@ -18559,7 +18559,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // (GET /lock-namer, a lockTaken pass of GET /order-locks), with no limit. Nothing is new, so nothing is asked or relayed
         { const held = round.stakeLock(eid);
           if (held && JSON.stringify(held.fields) === JSON.stringify(lockFieldsToJson(fields)))
-            return text(res, 201, `stake lock verified: contract ${held.contractId} holds ${fields.amountMsat} msat - already verified here`); }
+            return text(res, 201, `stake lock verified: contract ${held.contractId} holds ${fields.amountMsat} msat - already verified here`
+              + (!round.stakeSeen(eid) ? ' - counted once its fee lock is verified (this round mints fee locks)' : '')); }
         // WHERE A SLOW LOCK'S TIME WENT (kanban #605: POST /lock took up to 107 s on the test host seats, 0 ms on the loop)
         // AND EVERY LOCK'S STEPS, NOT ONLY A SLOW ONE'S (kanban #618, step-log.js): the federation's own steps (verifyStakeLock's timing) with them
         const steps = stepLog('lock', toHex(eid), { keep: txRecord.keep }).on(res); steps.at('entry');
