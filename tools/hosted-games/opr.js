@@ -25,19 +25,21 @@
 //   cb39718053970060 packages/arena-protocol/src/hash.js
 //   43a6acec9cbbb306 packages/arena-protocol/src/old-series.js
 //   6f4c793364d64821 packages/arena-protocol/src/genesis-ids.js
-//   9333948ed722fb7e packages/arena-protocol/src/constants.js
+//   f01aadff0e75735c packages/arena-protocol/src/constants.js
 //   8f3b7f294b4ad509 packages/arena-protocol/src/receipt.js
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
 //   a8eaddde8fbcfe27 packages/arena-client/src/reread.js
-//   65c74bcb88576f02 packages/arena-protocol/src/lock-expiry.js
+//   0af8a2faa1ba1fd7 packages/arena-protocol/src/network-manifests.js
+//   410374e1c1d9ede1 packages/arena-protocol/src/network-manifest.js
+//   9157420c51c72baa packages/arena-protocol/src/lock-expiry.js
 //   e04022a6149a7989 packages/arena-protocol/src/point.js
 //   6bd8bf1129ee7c74 packages/arena-protocol/src/contracts.js
 //   85b2337cb70e172e packages/arena-protocol/src/payout.js
 //   569208b5a74074fc packages/arena-protocol/src/tick.js
 //   d8359b5128f28b1f packages/arena-protocol/src/first-mark.js
-//   246f70f04cc61368 packages/arena-protocol/src/batch.js
-//   8db3ec83709c8528 packages/orange-pill-run/client/src/hosted-plan.js
-//   c1ca99ba87c02e8f packages/orange-pill-run/client/src/hosted-run.js
+//   fe9e208208601567 packages/arena-protocol/src/batch.js
+//   9e5aca65c0d4d6c8 packages/orange-pill-run/client/src/hosted-plan.js
+//   297256b13ead6e0f packages/orange-pill-run/client/src/hosted-run.js
 (() => {
 "use strict";
 const __m = Object.create(null);
@@ -2705,7 +2707,7 @@ const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982)
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982); 42: HELD_FIXES_VERSION (kanban #5109, #4895); 43: PAID_DAY_VERSION (kanban #5125)
 // 39 (kanban #3680 ruling #3704, kanban #3612 rulings #3615/#3663): 1.9's number, the same rules here - the round clock from the join tick and the
 // copied run (§13D); 40 runs them too (cumulative, #3921). Written only once the page and every seat list it.
 // 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
@@ -2753,6 +2755,46 @@ const TWO_ZERO_CAPITAL_BPS = 8000n;
  * census's capital (the rule 40 is written by, duty-poster.js gridProtocolOf).
  */
 const HOSTING_VERSION = 41;
+/**
+ * THREE 1.9 FIXES IN ONE 2.0 VERSION (kanban #5109, RULED 2026-12-14 comment 14897): 40 and 41 are live on the 2.0 line, so a rule added to
+ * them would change rounds already made under them. 42 carries, together (one version, one activation):
+ *   - #3864 one committee-certified price sample per tick (certifiesPrices: a round rule - the round's own version, 42+; 1.9's 39 as on 1.9);
+ *   - #3739 the gateway claim's Lightning-key proof (gateway-claim.js gatewayLnProofRequiredAt: a gateway-seating rule, required from the
+ *     census height at which 42 is in force - version-in-force.js - and accepted, not required, before);
+ *   - #3801 the federation record body lists only node-signed guardian entries (federation-record.js listsSignedGuardiansAt: from the census
+ *     height at which 42 is in force).
+ * 42 includes 40 and 41 (runsTwoZeroRule, runsHostingRule). It is activated as every 2.0 version: a creator writes it only where the nodes
+ * listing it meet the census minimum and TWO_ZERO_CAPITAL_BPS of the census's capital (duty-poster.js gridProtocolOf), and a round is made
+ * at it only when its game version speaks it (#4502/#4911). No height, no date (§27A.10 point 4). The 1.9 line's gates for the same fixes
+ * (its protocol 39 and 34, GATEWAY_LN_PROOF_FROM) are 1.9 history here, read only for rounds below 40 (no-compiled-switch-3929).
+ */
+const HELD_FIXES_VERSION = 42;
+/** Whether version `v` (a round's, or the version in force at a census height) runs the rules of 42 (kanban #5109). */
+const runsHeldFixes = (v) => { const n = Number(v); return Number.isInteger(n) && n >= HELD_FIXES_VERSION; };
+/**
+ * A BAD NODE NEVER TAKES MORE THAN ITS BOND (kanban #4895 + #4894; owner 2026-12-16 "als Protokoll mit consensus", and later the same evening: #5109 and
+ * #4895 ship together as ONE protocol 42, one activation - the paid Orange Pill Run day round (#5125) comes later as 43; spec rulings 14792, 14810, 14836, 14838). 42 carries, besides HELD_FIXES_VERSION's:
+ *   - the POCKET TICKET (pocket.js): a seat signs a ticket for one paid entry's pocket only for a round of 42+ it sits on, only while the
+ *     unexpired tickets it signed for that hoster plus this one stay within the hoster's bond; the ticket names the player's CLAIM KEY.
+ *     A round rule: the round's own version (runsPocketRule(contract.protocolVersion)).
+ *   - the SERVED_FOREIGN_FILE SLASH (served-file.js servedFileSlashes): a proven offence slashes the whole bond only where 42 is in force
+ *     at the judging seat; below it the offence is recorded and named, as today.
+ *   - the CHAIN SLASH BAR (census.js): a census of a 42+ round leaves out a key a confirmed SLASH marker bars (6 deep).
+ *   - the STAKES BACK (served-file.js slashClaimStands): a claim is a pocket ticket of a 42+ round, signed by the ticket's claim key.
+ * Activated as 42 is (duty-poster.js gridProtocolOf: the census minimum and TWO_ZERO_CAPITAL_BPS of the capital listing it; a round is made at it
+ * only when its game version speaks it). No height, no date. Below 42 every one of these is today's behaviour: no ticket, no slash, no bar.
+ */
+const POCKET_VERSION = HELD_FIXES_VERSION;
+/** Whether version `v` (a round's, or the version in force at a census height) runs the pocket rules (kanban #4895): 42 and on. */
+const runsPocketRule = (v) => { const n = Number(v); return Number.isInteger(n) && n >= POCKET_VERSION; };
+/**
+ * THE PAID DAY ROUND (kanban #5125, spec ruling 14997; owner decision 2026-12-16 ~18:40Z: not in 42's activation, its own version 43): a day
+ * round may stake (Orange Pill Run: 100 sat a player a day), its pot split by the day's ranking (day-pot.js). Activated as every 2.0 version
+ * (written only where the nodes listing it meet the census minimum and capital); a round below it is a free day round as before.
+ */
+const PAID_DAY_VERSION = 43;
+/** Whether a round of version `v` may be a paid day round (kanban #5125). */
+const runsPaidDay = (v) => { const n = Number(v); return Number.isInteger(n) && n >= PAID_DAY_VERSION; };
 /**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
@@ -2984,6 +3026,29 @@ const timesByRoundClock = (v) => Number.isInteger(v) && v >= ROUND_CLOCK_VERSION
  * runs a build that lists it, as for 38.
  */
 const COPIED_RUN_VERSION = 39;
+/**
+ * THE CERTIFIED PRICE SAMPLE (kanban #3864, audit #1489 r30-attest-1; spec §11, ruling comment 11911; on 2.0 kanban #5109, ruling 14897).
+ * In protocol 5..38 any threshold-sized subset of committee readings stood, letting a modified player client pick
+ * the five lowest or five highest readings per tick and steer the median within the honest spread. Under the rule:
+ *   1. each tick has ONE committee-certified sample (leader rank (t / interval) mod n at SERVE_AFTER_MS builds from
+ *      all readings it holds >= threshold, sorted by key, and signs H(round_id, tick, readings' ids));
+ *   2. another seat countersigns only if every reading verifies under a distinct committee key, the set contains
+ *      every reading of that tick this seat itself holds, and it has signed no other sample for that tick;
+ *   3. leader + countersignatures >= threshold certifies the sample; price is the lower-middle median of that set;
+ *   4. a silent leader is passed over after the wait window and the next rank builds and leads it;
+ *   5. signing two different samples for the same (round_id, tick) is slashable equivocation;
+ *   6. batches carry kind 4 (certified sample) and kind 5 (certified tape); kind 2/3 player-assembled samples are refused.
+ * WHICH ROUNDS (ruling 14897): 1.9 ships it at 39, so a round of 39 - a 1.9 round, served by a 2.0 seat - runs it exactly as a 1.9 seat does;
+ * rounds of 40 and 41 (activated and live on the 2.0 line before it) keep today's rule; on 2.0 it is version 42 (HELD_FIXES_VERSION) and on.
+ * CERTIFIED_SAMPLE_VERSION (39) is also the version field of the certified sample's and tape's signed bytes, the same at 39 and at 42+, so one
+ * certified body has one id on both lines.
+ */
+const CERTIFIED_SAMPLE_VERSION = 39;
+/** Whether a price round of protocol version `v` (or contract `c`) requires committee-certified price samples (kanban #3864, #5109): 39, or 42+. */
+const certifiesPrices = (c) => {
+  const v = typeof c === 'number' ? c : (c && c.protocolVersion);
+  return Number.isInteger(v) && (v === CERTIFIED_SAMPLE_VERSION || v >= HELD_FIXES_VERSION);
+};
 /**
  * 2026.0.2 - A ROUND CONTRACT THAT DOES NOT NAME ITS DRAW (RULED 2026-10-13, path 1: "The contract stops
  * naming the draw. The node list leaves the hashed contract bytes. Seats and the page work out who serves from the census
@@ -3455,6 +3520,11 @@ const TYPE_LOCK_SET_CERTIFICATE = 0x51;
  * used on neither line. Written at REVEAL_SET_VERSION, which no build speaks yet (it is not in SUPPORTED_PROTOCOL_VERSIONS): prepared, not rolled. */
 const TYPE_REVEAL_SET = 0x52;
 const TYPE_REVEAL_SET_CERTIFICATE = 0x53;
+/** THE CERTIFIED PRICE SAMPLE AND TAPE OF A TICK (1.9's protocol 39 and 2.0's 42, kanban #3864/#5109, price-sample.js). 1.9's bytes, kept so one
+ * certified body reads the same on both lines. On 2.0 arena-client's sync records (sync-crypto.js) also start 0x54/0x55; the two never meet -
+ * a certified body is only ever read by decodeCertifiedPriceSample/Tape and signed under its own tag (TAG.certifiedPriceSample/Tape). */
+const TYPE_CERTIFIED_PRICE_SAMPLE = 0x54;
+const TYPE_CERTIFIED_PRICE_TAPE = 0x55;
 // A GUARDIAN'S COPY OF A HALTED FEDERATION'S SPENT-NOTE SET (§23A.5 liquidation step 1); 0x23 is the
 // ballot's, 0x24 and 0x25 absence and departure
 const TYPE_SPENT_SET = 0x26;
@@ -3742,6 +3812,9 @@ const TAG = Object.freeze({
   // seat alone; nobody signs anyone else's price
   priceReading: 'ARENA/v1/PriceReading',
   priceTapeReading: 'ARENA/v1/PriceTapeReading',
+  // protocol 39 (kanban #3864): ONE committee-certified price sample (and tape) per tick
+  certifiedPriceSample: 'ARENA/v1/CertifiedPriceSample',
+  certifiedPriceTape: 'ARENA/v1/CertifiedPriceTape',
   // THE BALLOT (§27A.7.2-3): a proposal's body the proposer signs, its id, and what a bond key signs to vote
   configProposalBody: 'ARENA/v1/ConfigProposalBody',
   configProposal: 'ARENA/v1/ConfigProposal',
@@ -4051,7 +4124,7 @@ const GENESIS_RUN_VERSION = 34;
 /** Whether a round of protocol version `v` decides a run with no committed inputs FORFEIT 0 at the close (kanban #3762). */
 const decidesGenesisRun = (v) => Number.isInteger(v) && v >= GENESIS_RUN_VERSION;
 
-return { ABANDONED_SLASH_HEIGHT, ABSENCE_CAP_BPS, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, AUDITOR_VERSION, BOND_MARKER, BOND_MARKER_MAINNET, BOND_MARKER_REGTEST, BOND_MARKER_TESTNET, BOND_MEDIAN_ALL_VERSION, BOND_SUM_VERSION, CENSUS_KEY_VERSION, CHAIN_CENSUS_SUM_HEIGHT, CLIENT_CENSUS_FLOOR_BPS, COHORT_VERSION, COPIED_RUN_VERSION, CUSTODY, CUSTODY_GATEWAY_VERSION, CUSTODY_VALUES, DISJOINT_RULES_VERSION, DRAW_FREE_VERSION, EMERGENCY_VERSION, FINAL_TOLERANCE_MS, FOUNDING_PRESSURE_VERSION, FRONTEND_FEE_VERSION, GAME_MARKET_VERSION, GATEWAY_SEAT_VERSION, GENESIS_CONFIG_HASH, GENESIS_RUN_VERSION, GIFTS_IN_FEE_LOCK_VERSION, HEARTBEAT_DRAWN, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_THRESHOLD, HOSTING_VERSION, ITEMS_VERSION, KIND_BY_CERTIFICATE_VERSION, LATE_NO_PUBLISHER_VERSION, LEADERBOARD_VERSION, LIQUIDITY_VERSION, LOCK_SET_VERSION, MIN_ENTRY_WINDOW_MS, MIN_PLAYERS_PER_ROUND, MIN_PUBLICATION_LEAD_MS, MULTI_FEDERATION_VERSION, NETWORK_ID, NO_QUORUM_FINAL_GRACE_MS, NO_QUORUM_RERUN_VERSION, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, OBJECTION_WINDOW_MS, OBJECTION_WINDOW_REFERENCE_MS, PEG_IN_MAX_AGE, POOL_FIRST_VERSION, PRESENCE_VERSION, PRESSURE_WEIGHT_VERSION, PRICE_MEDIAN_VERSION, PROTOCOL_VERSION, RERUN_SETTLES_VERSION, RESERVES_VERSION, REVEAL_SET_VERSION, ROLES, ROUND_CLOCK_VERSION, ROUND_PERIOD_MS, SCALAR_TEMPLATE_VERSION, SCALAR_VERSION, SCORE_SCALE, SEATED_GUARDIAN_VERSION, SEATING_RULES_EPOCH, SETTLEMENT_ACK_VERSION, SETTLEMENT_ASK_HEIGHT, SIGNED_INPUT_BATCH_WIRE_BYTE, SLASH_REMAINDERS, SOURCE_HOSTS_VERSION, STAKE_EXPIRY_BLOCKS, STAKE_LOCK_FRESHNESS_BLOCKS, STAKE_NOT_SEEN, STALL_CAP_BPS, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_SETTLEMENT_HEIGHT, STALL_SETTLEMENT_WAIT_MS, STALL_VERSION, STALL_WINDOW_MS, START_DEADLINE_TICKS, SUPPORTED_PROTOCOL_VERSIONS, TAG, TAG_SWITCH_VERSION, TIE_SALT_VERSION, TIE_SPLIT_VERSION, TOP_SPLIT_VERSION, TWO_ZERO_CAPITAL_BPS, TWO_ZERO_VERSION, TYPE_ABANDONED_PROOF, TYPE_ABSENCE_ATTESTATION, TYPE_ADVERT, TYPE_AUDIT, TYPE_AUDIT_SLASH_PROOF, TYPE_AUTHORITY_ROTATION, TYPE_BOUND_PROOF, TYPE_CENSUS_COMPLAINT, TYPE_CENSUS_DEAL, TYPE_CENSUS_LEAF, TYPE_CHECKPOINT, TYPE_CHECKPOINT_RECEIPT, TYPE_CLAIM_KEY_ATTESTATION, TYPE_CLIENT_SLASH_PROOF, TYPE_CONFIG_PROPOSAL, TYPE_CONTRIBUTION_AGREEMENT, TYPE_CONTRIBUTION_LEAVE, TYPE_CONTRIBUTION_TERMINATION, TYPE_DEPARTURE_NOTICE, TYPE_DKG_AGREEMENT, TYPE_DKG_CONTRIBUTION, TYPE_DONATION_APPROVAL, TYPE_DONATION_PROPOSAL, TYPE_DONATION_SET, TYPE_DONATION_SET_KEYS, TYPE_DONATION_SET_KEYS_VESTING, TYPE_EMERGENCY_DEPARTURE, TYPE_ENTRY_CONTRACT, TYPE_FEDERATION_RECORD, TYPE_FEE_APPROVAL, TYPE_FEE_PROPOSAL, TYPE_FEE_TABLE, TYPE_FINAL_SIGNATURE, TYPE_FRAUD_PROOF, TYPE_FUNDING_COMMENT, TYPE_FUNDING_PROPOSAL, TYPE_FUNDING_SIGNAL, TYPE_GAME_MANIFEST, TYPE_GHOST, TYPE_GUARDIAN_HALT_OBSERVATION, TYPE_HALT_ABANDONED_PROOF, TYPE_HALT_OBSERVATION, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD, TYPE_HOSTING_ATTEST, TYPE_INPUT_BATCH, TYPE_LEADERBOARD_PAYOUT, TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_NAMED_CLAIM_EVIDENCE, TYPE_OBJECTION, TYPE_OUTCOME_ATTESTATION, TYPE_PAYOUT_TABLE, TYPE_PLAYER_NAME, TYPE_PRESENT, TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TYPE_RELEASE_EVIDENCE, TYPE_RERUN_RESULT, TYPE_RESULT, TYPE_RESULT_FRONT, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, TYPE_ROUND_CONTRACT, TYPE_ROUND_RESULT, TYPE_SEATING, TYPE_SEATING_SEEN, TYPE_SERVED_FILE_PROOF, TYPE_SETTLEMENT_ACK, TYPE_SETTLEMENT_ASK, TYPE_SETTLEMENT_COMMIT, TYPE_SETTLEMENT_TABLE, TYPE_SIGNED_DONATION_SET, TYPE_SIGNED_INPUT_BATCH, TYPE_SLASH_PROOF, TYPE_SPENT_SET, TYPE_STALL_NOTE, TYPE_THEFT_PROOF, TYPE_TRANSCRIPT, TYPE_TRANSCRIPT_POSTING, TYPE_VALUE_ATTESTATION, TYPE_VSS_HANDOUT, VSS_NONCE_BYTES, VSS_SEALED_BYTES, abandonedSlashPoint, acksSettlement, advertisedVersions, assertUniqueTags, bondMarker, chainCensusSumPoint, custodyByte, custodyName, decidesGenesisRun, genesisConfigHash, kindByCertificate, latePaysNoPublisher, mediansAllBonds, mediansPrices, namesNoDraw, networkAnchor, networkOf, noQuorumGoesToRerun, objectionWindowAllowed, objectionWindowFits, pegInMaxAgeOf, poolsFirst, roleByte, runsDisjointRules, runsTwoZeroRule, saltsTies, seatingRulesEpochOf, settlementAskPoint, settlesOnRerun, slashRemainderByte, slashRemainderOf, speaksVersion, splitsTies, stallSettlementPoint, takesAnyFederation, timesByRoundClock };
+return { ABANDONED_SLASH_HEIGHT, ABSENCE_CAP_BPS, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, AUDITOR_VERSION, BOND_MARKER, BOND_MARKER_MAINNET, BOND_MARKER_REGTEST, BOND_MARKER_TESTNET, BOND_MEDIAN_ALL_VERSION, BOND_SUM_VERSION, CENSUS_KEY_VERSION, CERTIFIED_SAMPLE_VERSION, CHAIN_CENSUS_SUM_HEIGHT, CLIENT_CENSUS_FLOOR_BPS, COHORT_VERSION, COPIED_RUN_VERSION, CUSTODY, CUSTODY_GATEWAY_VERSION, CUSTODY_VALUES, DISJOINT_RULES_VERSION, DRAW_FREE_VERSION, EMERGENCY_VERSION, FINAL_TOLERANCE_MS, FOUNDING_PRESSURE_VERSION, FRONTEND_FEE_VERSION, GAME_MARKET_VERSION, GATEWAY_SEAT_VERSION, GENESIS_CONFIG_HASH, GENESIS_RUN_VERSION, GIFTS_IN_FEE_LOCK_VERSION, HEARTBEAT_DRAWN, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_THRESHOLD, HELD_FIXES_VERSION, HOSTING_VERSION, ITEMS_VERSION, KIND_BY_CERTIFICATE_VERSION, LATE_NO_PUBLISHER_VERSION, LEADERBOARD_VERSION, LIQUIDITY_VERSION, LOCK_SET_VERSION, MIN_ENTRY_WINDOW_MS, MIN_PLAYERS_PER_ROUND, MIN_PUBLICATION_LEAD_MS, MULTI_FEDERATION_VERSION, NETWORK_ID, NO_QUORUM_FINAL_GRACE_MS, NO_QUORUM_RERUN_VERSION, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, OBJECTION_WINDOW_MS, OBJECTION_WINDOW_REFERENCE_MS, PAID_DAY_VERSION, PEG_IN_MAX_AGE, POCKET_VERSION, POOL_FIRST_VERSION, PRESENCE_VERSION, PRESSURE_WEIGHT_VERSION, PRICE_MEDIAN_VERSION, PROTOCOL_VERSION, RERUN_SETTLES_VERSION, RESERVES_VERSION, REVEAL_SET_VERSION, ROLES, ROUND_CLOCK_VERSION, ROUND_PERIOD_MS, SCALAR_TEMPLATE_VERSION, SCALAR_VERSION, SCORE_SCALE, SEATED_GUARDIAN_VERSION, SEATING_RULES_EPOCH, SETTLEMENT_ACK_VERSION, SETTLEMENT_ASK_HEIGHT, SIGNED_INPUT_BATCH_WIRE_BYTE, SLASH_REMAINDERS, SOURCE_HOSTS_VERSION, STAKE_EXPIRY_BLOCKS, STAKE_LOCK_FRESHNESS_BLOCKS, STAKE_NOT_SEEN, STALL_CAP_BPS, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_SETTLEMENT_HEIGHT, STALL_SETTLEMENT_WAIT_MS, STALL_VERSION, STALL_WINDOW_MS, START_DEADLINE_TICKS, SUPPORTED_PROTOCOL_VERSIONS, TAG, TAG_SWITCH_VERSION, TIE_SALT_VERSION, TIE_SPLIT_VERSION, TOP_SPLIT_VERSION, TWO_ZERO_CAPITAL_BPS, TWO_ZERO_VERSION, TYPE_ABANDONED_PROOF, TYPE_ABSENCE_ATTESTATION, TYPE_ADVERT, TYPE_AUDIT, TYPE_AUDIT_SLASH_PROOF, TYPE_AUTHORITY_ROTATION, TYPE_BOUND_PROOF, TYPE_CENSUS_COMPLAINT, TYPE_CENSUS_DEAL, TYPE_CENSUS_LEAF, TYPE_CERTIFIED_PRICE_SAMPLE, TYPE_CERTIFIED_PRICE_TAPE, TYPE_CHECKPOINT, TYPE_CHECKPOINT_RECEIPT, TYPE_CLAIM_KEY_ATTESTATION, TYPE_CLIENT_SLASH_PROOF, TYPE_CONFIG_PROPOSAL, TYPE_CONTRIBUTION_AGREEMENT, TYPE_CONTRIBUTION_LEAVE, TYPE_CONTRIBUTION_TERMINATION, TYPE_DEPARTURE_NOTICE, TYPE_DKG_AGREEMENT, TYPE_DKG_CONTRIBUTION, TYPE_DONATION_APPROVAL, TYPE_DONATION_PROPOSAL, TYPE_DONATION_SET, TYPE_DONATION_SET_KEYS, TYPE_DONATION_SET_KEYS_VESTING, TYPE_EMERGENCY_DEPARTURE, TYPE_ENTRY_CONTRACT, TYPE_FEDERATION_RECORD, TYPE_FEE_APPROVAL, TYPE_FEE_PROPOSAL, TYPE_FEE_TABLE, TYPE_FINAL_SIGNATURE, TYPE_FRAUD_PROOF, TYPE_FUNDING_COMMENT, TYPE_FUNDING_PROPOSAL, TYPE_FUNDING_SIGNAL, TYPE_GAME_MANIFEST, TYPE_GHOST, TYPE_GUARDIAN_HALT_OBSERVATION, TYPE_HALT_ABANDONED_PROOF, TYPE_HALT_OBSERVATION, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD, TYPE_HOSTING_ATTEST, TYPE_INPUT_BATCH, TYPE_LEADERBOARD_PAYOUT, TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_NAMED_CLAIM_EVIDENCE, TYPE_OBJECTION, TYPE_OUTCOME_ATTESTATION, TYPE_PAYOUT_TABLE, TYPE_PLAYER_NAME, TYPE_PRESENT, TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TYPE_RELEASE_EVIDENCE, TYPE_RERUN_RESULT, TYPE_RESULT, TYPE_RESULT_FRONT, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, TYPE_ROUND_CONTRACT, TYPE_ROUND_RESULT, TYPE_SEATING, TYPE_SEATING_SEEN, TYPE_SERVED_FILE_PROOF, TYPE_SETTLEMENT_ACK, TYPE_SETTLEMENT_ASK, TYPE_SETTLEMENT_COMMIT, TYPE_SETTLEMENT_TABLE, TYPE_SIGNED_DONATION_SET, TYPE_SIGNED_INPUT_BATCH, TYPE_SLASH_PROOF, TYPE_SPENT_SET, TYPE_STALL_NOTE, TYPE_THEFT_PROOF, TYPE_TRANSCRIPT, TYPE_TRANSCRIPT_POSTING, TYPE_VALUE_ATTESTATION, TYPE_VSS_HANDOUT, VSS_NONCE_BYTES, VSS_SEALED_BYTES, abandonedSlashPoint, acksSettlement, advertisedVersions, assertUniqueTags, bondMarker, certifiesPrices, chainCensusSumPoint, custodyByte, custodyName, decidesGenesisRun, genesisConfigHash, kindByCertificate, latePaysNoPublisher, mediansAllBonds, mediansPrices, namesNoDraw, networkAnchor, networkOf, noQuorumGoesToRerun, objectionWindowAllowed, objectionWindowFits, pegInMaxAgeOf, poolsFirst, roleByte, runsDisjointRules, runsHeldFixes, runsPaidDay, runsPocketRule, runsTwoZeroRule, saltsTies, seatingRulesEpochOf, settlementAskPoint, settlesOnRerun, slashRemainderByte, slashRemainderOf, speaksVersion, splitsTies, stallSettlementPoint, takesAnyFederation, timesByRoundClock };
 })();
 __m["packages/arena-protocol/src/receipt.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -4498,6 +4571,179 @@ async function lineUpTo(r, max) {
 
 return { READ_MS, SEAT_TEXT_MAX, answerJsonUpTo, bytesUpTo, connectionLost, lineUpTo, readWithOneRetry, reasonUpTo };
 })();
+__m["packages/arena-protocol/src/network-manifests.js"] = (() => {
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// GENERATED by tools/network-manifest.mjs - do not edit. The signed network manifests this build ships (network-manifest.js, kanban #5125):
+// each network's body and its release-key signatures, hex. A seat verifies them when it starts; only a verified one is read.
+const SIGNED_NETWORK_MANIFESTS = Object.freeze({
+  regtest: '019855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b380000000a0101ebfd601144042ab8dbc0e52ce3302202ddae834639bc24d671365fb028c4c94b5f7bc35f9b24d7a901020fe305d0c5183dd8e55482a040b7481cefdd446ff907',
+  testnet4: '011060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a150000003c0101ebf6a52778adf6efd8568c522a098437c5c95a608d81ade74ac098aeabf4fa23cb31e7fc1e34e9b94ae3ac6d477b55eaa8cead39f55506f2983e2174ac8b1f00',
+});
+
+return { SIGNED_NETWORK_MANIFESTS };
+})();
+__m["packages/arena-protocol/src/network-manifest.js"] = (() => {
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE SIGNED NETWORK MANIFEST (kanban #5125, spec ruling on #5202 point 1, 2026-12-16): the facts of a network that a rule reads and that are
+// neither a constant in code nor a setting - signed by the release key set, as a game manifest of the release developer set is. Its first
+// (and so far only) fact is the network's FASTEST BLOCK INTERVAL: mainnet 5 min, testnet4 1 min (its 20-minute rule bursts), regtest 10 s.
+// A paid day round's lock expiry is read from it (lock-expiry.js dayExpiryBlocks):
+//     expiry height = the posting's census height + 2 x (1,440 min / the fastest block interval) + 144
+//
+// THE BYTES (all big-endian):
+//     body      u8 format (1) | network_id (32) | fastest_block_interval_s u32
+//     id        tagged_hash("ARENA/v1/NetworkManifest", body)          - what every key signs
+//     signed    body | u8 n | n x (u8 key index, 64-byte Ed25519 signature over the id), indices ascending and distinct
+// A manifest stands with the release key set's threshold of distinct keys (2 of 3) on mainnet; on testnet4 and regtest with one key of the set
+// (the owner's ruling for test builds, kanban #5124: release key 2 alone signs testnet). The key indices are the set's keys in ascending order,
+// as manifest.js orders a developer key set.
+//
+// NO CURVE HERE, as everywhere in this package: `verify(signature, digest, key)` is handed in (arena-node ed25519.js). The signed manifests the
+// build ships are in network-manifests.js; a seat verifies them when it starts (registerNetworkManifests) and only a verified one is read. A
+// network without a standing manifest has no fastest block interval, and a rule that needs it refuses by name.
+const { Writer, Reader } = __m["packages/arena-protocol/src/encode.js"];
+const { taggedHash } = __m["packages/arena-protocol/src/hash.js"];
+const { toHex, fromHex, isBytes32 } = __m["packages/arena-protocol/src/bytes.js"];
+const { SIGNED_NETWORK_MANIFESTS } = __m["packages/arena-protocol/src/network-manifests.js"];
+
+const TAG_NETWORK_MANIFEST = 'ARENA/v1/NetworkManifest';
+const NETWORK_MANIFEST_FORMAT = 1;
+const SIG_BYTES = 64;
+
+/** The body's bytes: { networkId (32 bytes), fastestBlockIntervalS (whole seconds, 1 .. 86,400) }. */
+function encodeNetworkManifestBody(m) {
+  if (!m || !isBytes32(m.networkId)) throw new Error('a network manifest names its 32-byte network id');
+  const s = m.fastestBlockIntervalS;
+  if (!Number.isInteger(s) || s < 1 || s > 86400) throw new Error('a network manifest names its fastest block interval: 1 to 86,400 whole seconds');
+  const w = new Writer();
+  w.u8(NETWORK_MANIFEST_FORMAT);
+  w.bytes32(m.networkId);
+  w.u32(s);
+  return w.finish();
+}
+
+/** What the keys sign: the tagged hash of the body. */
+const networkManifestId = (m) => taggedHash(TAG_NETWORK_MANIFEST, encodeNetworkManifestBody(m));
+
+/** The manifest on the wire: its body, then its signatures. */
+function encodeSignedNetworkManifest(m) {
+  const body = encodeNetworkManifestBody(m);
+  const sigs = Array.isArray(m.signatures) ? m.signatures : [];
+  if (!sigs.length || sigs.length > 16) throw new Error('a signed network manifest carries 1 to 16 signatures');
+  let last = -1;
+  for (const s of sigs) {
+    if (!s || !Number.isInteger(s.index) || s.index <= last || s.index > 15) throw new Error('its signatures name key indices 0 to 15, ascending and distinct');
+    if (!(s.signature instanceof Uint8Array) || s.signature.length !== SIG_BYTES) throw new Error(`each signature is ${SIG_BYTES} bytes`);
+    last = s.index;
+  }
+  const out = new Uint8Array(body.length + 1 + sigs.length * (1 + SIG_BYTES));
+  out.set(body, 0);
+  let at = body.length;
+  out[at++] = sigs.length;
+  for (const s of sigs) { out[at++] = s.index; out.set(s.signature, at); at += SIG_BYTES; }
+  return out;
+}
+
+/** -> { networkId, fastestBlockIntervalS, signatures: [{ index, signature }] }; throws on anything else (trailing bytes too). */
+function decodeSignedNetworkManifest(bytes) {
+  const r = new Reader(bytes instanceof Uint8Array ? bytes : fromHex(String(bytes)));
+  const format = r.u8();
+  if (format !== NETWORK_MANIFEST_FORMAT) throw new Error(`network manifest format ${format} is not ${NETWORK_MANIFEST_FORMAT}`);
+  const networkId = r.bytes32();
+  const fastestBlockIntervalS = r.u32();
+  const n = r.u8();
+  const signatures = [];
+  for (let i = 0; i < n; i++) signatures.push({ index: r.u8(), signature: r.bytes(SIG_BYTES) });
+  r.end();
+  const m = { networkId, fastestBlockIntervalS, signatures };
+  encodeSignedNetworkManifest(m);   // the same checks as writing it (range, order, count)
+  return m;
+}
+
+/**
+ * DOES IT STAND? `keySet` { threshold, keys: [32-byte keys, ascending] } - the release key set; `network` 'mainnet' | 'testnet4' | 'regtest' |
+ * 'devnet' (the name of the network it names, constants.js networkOf); `verify(sig, digest, key)` Ed25519. -> { ok, by } | { ok: false, why }.
+ * Mainnet needs the set's threshold of distinct keys; a test network one key of the set (kanban #5124).
+ */
+function networkManifestStands(m, { keySet, network, verify }) {
+  if (!m || !Array.isArray(m.signatures) || !m.signatures.length) return { ok: false, why: 'that network manifest carries no signature' };
+  if (!keySet || !Array.isArray(keySet.keys) || !Number.isInteger(keySet.threshold)) return { ok: false, why: 'no release key set to check it against' };
+  if (typeof verify !== 'function') return { ok: false, why: 'no verifier to check its signatures' };
+  let id; try { id = networkManifestId(m); } catch (e) { return { ok: false, why: `that network manifest does not encode: ${e.message}` }; }
+  const by = new Set();
+  for (const s of m.signatures) {
+    const key = keySet.keys[s.index];
+    if (!key) return { ok: false, why: `a signature names key ${s.index}, which is not one of the release key set's` };
+    let ok = false; try { ok = verify(s.signature, id, key) === true; } catch { ok = false; }
+    if (!ok) return { ok: false, why: `its signature by key ${toHex(key).slice(0, 16)} does not verify` };
+    by.add(toHex(key));
+  }
+  const need = network === 'mainnet' ? keySet.threshold : 1;
+  if (by.size < need) return { ok: false, why: `${by.size} release key(s) signed that ${network} network manifest, ${need} needed` };
+  return { ok: true, by: [...by] };
+}
+
+/**
+ * THE RELEASE KEY SET (the installer's pinned set, release-verify.js PINNED_KEYSET; a test holds the two equal): 2 of 3, its Ed25519 public keys
+ * in ascending order - a signature's key index is its place here.
+ */
+const RELEASE_KEY_SET = Object.freeze({ threshold: 2, keys: Object.freeze([
+  '5fca22462162d1b75cea8cee12684243eac20ddaba11466c6dc392e5b6c7fe95',
+  '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e',
+  'ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892',
+].map(fromHex)) });
+
+// THE MANIFESTS THIS PROCESS HOLDS, VERIFIED: network id hex -> { fastestBlockIntervalS }. Filled by registerNetworkManifest only.
+const held = new Map();
+
+/** Verify a signed network manifest and hold it (a seat at start, a test). -> { ok, networkId } | { ok: false, why }. Never holds one that does not stand. */
+function registerNetworkManifest(bytes, { keySet, network, verify }) {
+  let m; try { m = decodeSignedNetworkManifest(bytes); } catch (e) { return { ok: false, why: `that network manifest does not decode: ${e.message}` }; }
+  const s = networkManifestStands(m, { keySet, network, verify });
+  if (!s.ok) return s;
+  held.set(toHex(m.networkId), Object.freeze({ fastestBlockIntervalS: m.fastestBlockIntervalS, by: s.by }));
+  return { ok: true, networkId: toHex(m.networkId), fastestBlockIntervalS: m.fastestBlockIntervalS };
+}
+
+/** The fastest block interval of `networkId` in ms (BigInt) from a held, verified network manifest - or null when none is held. */
+function manifestFastestBlockMs(networkId) {
+  let k; try { k = typeof networkId === 'string' ? networkId.toLowerCase() : toHex(networkId); } catch { return null; }
+  const h = held.get(k);
+  return h ? BigInt(h.fastestBlockIntervalS) * 1000n : null;
+}
+
+/**
+ * A SEAT AT START: verify every network manifest this build ships (network-manifests.js) and hold those that stand. `keySet` the release key
+ * set (manifest order: keys ascending), `verify` Ed25519, `networkOf(networkIdBytes)` -> network name. -> [{ network, ok, why? }].
+ */
+function registerShippedNetworkManifests({ keySet = RELEASE_KEY_SET, verify, networkOf }) {
+  const out = [];
+  for (const [network, hex] of Object.entries(SIGNED_NETWORK_MANIFESTS)) {
+    let named = null; try { named = networkOf(decodeSignedNetworkManifest(fromHex(hex)).networkId); } catch { named = null; }
+    if (named !== network) { out.push({ network, ok: false, why: `the manifest shipped as ${network} names network ${named}` }); continue; }
+    const r = registerNetworkManifest(fromHex(hex), { keySet, network, verify });
+    out.push({ network, ...r });
+  }
+  return out;
+}
+
+/**
+ * THE LOGIN PAGE'S CLIENT: the shipped manifests held as the build carries them. The page has no curve; its whole bundle is the signed,
+ * checked artifact (the login page verifies its hash), and every seat checks the same numbers again at its door with the signatures verified.
+ */
+function holdShippedNetworkManifestsAsBuilt() {
+  for (const hex of Object.values(SIGNED_NETWORK_MANIFESTS)) {
+    try { const m = decodeSignedNetworkManifest(fromHex(hex)); held.set(toHex(m.networkId), Object.freeze({ fastestBlockIntervalS: m.fastestBlockIntervalS, by: ['build'] })); } catch { /* not held */ }
+  }
+}
+
+/** Forget every held manifest (tests only). */
+function forgetNetworkManifests() { held.clear(); }
+
+return { NETWORK_MANIFEST_FORMAT, RELEASE_KEY_SET, TAG_NETWORK_MANIFEST, decodeSignedNetworkManifest, encodeNetworkManifestBody, encodeSignedNetworkManifest, forgetNetworkManifests, holdShippedNetworkManifestsAsBuilt, manifestFastestBlockMs, networkManifestId, networkManifestStands, registerNetworkManifest, registerShippedNetworkManifests };
+})();
 __m["packages/arena-protocol/src/lock-expiry.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -4511,10 +4757,11 @@ __m["packages/arena-protocol/src/lock-expiry.js"] = (() => {
 // its committee time (the earliest an entry can lock) to the latest it can be settled - window end, resolution delay, void
 // deadline, objection window - and a margin. The page locks for exactly the round's number (page-lock.js, as before); every
 // seat checks the round's number at its door and every lock against it. A game round keeps the ruled 144.
-const { STAKE_EXPIRY_BLOCKS } = __m["packages/arena-protocol/src/constants.js"];
+const { STAKE_EXPIRY_BLOCKS, runsPaidDay } = __m["packages/arena-protocol/src/constants.js"];
 const { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } = __m["packages/arena-protocol/src/genesis-ids.js"];
 const { OBJECTION_WINDOW_MS } = __m["packages/arena-protocol/src/constants.js"];
 const { toHex } = __m["packages/arena-protocol/src/bytes.js"];
+const { manifestFastestBlockMs } = __m["packages/arena-protocol/src/network-manifest.js"];
 
 const lxHex = (b) => (b ? toHex(b) : '');
 
@@ -4529,6 +4776,36 @@ const LOCK_EXPIRY_MARGIN_MS = 30n * 60n * 1000n;
 const SERIES_DAY_MS = 24n * 3600n * 1000n;
 
 const fastestBlockMsOf = (networkId) => FASTEST_BLOCK_MS[lxHex(networkId)] ?? null;
+
+/** A day's 86,400 s (day-round.js DAY_ROUND_MS; not imported, so the contract check stays free of the day round's file). */
+const DAY_MS = 86400000n;
+/**
+ * A PAID DAY ROUND'S LOCK SPAN FROM ITS CENSUS HEIGHT (kanban #5125; ruling on #5202 point 1): 2 x (a day / the network's FASTEST BLOCK
+ * INTERVAL) + 144 - mainnet (5 min) 720, testnet4 (1 min) 3,024, regtest (10 s) 17,424 blocks. The interval is the SIGNED NETWORK MANIFEST's
+ * (network-manifest.js), never a constant here nor a setting: a network without a held, verified manifest has none, and the answer is null
+ * (no paid day round can be made or taken there).
+ */
+function dayExpiryBlocks(networkId) {
+  const blockMs = manifestFastestBlockMs(networkId);
+  if (blockMs === null || blockMs <= 0n) return null;
+  return Number(2n * ((DAY_MS + blockMs - 1n) / blockMs)) + STAKE_EXPIRY_BLOCKS;
+}
+/**
+ * THE ABSOLUTE EXPIRY HEIGHT OF A PAID DAY ROUND'S LOCKS (ruling on #5202 point 1): the posting's census height + its stake_expiry_blocks, both
+ * in the signed round contract - one number for the round, the same at the page and every seat. Every lock of the round carries exactly it.
+ */
+function dayLockExpiryHeight(contract) {
+  if (!contract || !Number.isInteger(contract.censusHeight) || !Number.isInteger(contract.stakeExpiryBlocks)) return null;
+  return contract.censusHeight + contract.stakeExpiryBlocks;
+}
+/**
+ * THE FEWEST BLOCKS A PAID DAY ROUND'S LOCK MUST STILL HAVE WHEN IT IS TAKEN (the settlement's margin, ruling 14997 rule 6): the ruled 144. A lock
+ * taken closer to the round's expiry height is refused by name; the committee refunds an entry whose lock nears it before the settlement.
+ */
+const DAY_LOCK_MIN_LEFT = STAKE_EXPIRY_BLOCKS;
+/** Does the manifest's day template stake (a paid day round's game, kanban #5125)? Read off the duty template alone (manifest-info.js DUTY_KIND.DAY = 4). */
+const paidDayShape = (manifest) => !!manifest && Array.isArray(manifest.duty)
+  && manifest.duty.some((s) => s && Number(s.kind) === 4 && Array.isArray(s.stakesSat) && s.stakesSat.length === 1 && BigInt(s.stakesSat[0]) > 0n);
 
 /** The latest a market round can be settled: its entry close, its resolution delay, its void deadline, its objection window. */
 function marketSettledByMs(contract, terms) {
@@ -4551,6 +4828,14 @@ function marketExpiryBlocks(contract, terms) {
  * pinned it; none - the ruled 144.
  */
 function stakeExpiryFits(contract, { manifest = null } = {}) {
+  // A PAID DAY ROUND (kanban #5125 rule 6): exactly dayExpiryBlocks - its locks outlive the day and its settlement
+  if (paidDayShape(manifest) && runsPaidDay(contract.protocolVersion) && typeof contract.stakeMsat === 'bigint' && contract.stakeMsat > 0n) {
+    const want = dayExpiryBlocks(contract.networkId);
+    if (want === null) return { ok: false, why: 'no signed network manifest names this network\'s fastest block interval: no paid day round is taken on it (kanban #5125)' };
+    if (contract.stakeExpiryBlocks !== want)
+      return { ok: false, why: `that paid day round names stake_expiry_blocks ${contract.stakeExpiryBlocks}, and its locks expire ${want} blocks after its census height (2 x a day at the network's fastest block interval + 144, kanban #5125)` };
+    return { ok: true, blocks: want, expiryHeight: dayLockExpiryHeight(contract) };
+  }
   const terms = manifest && manifest.resultType === 2 && manifest.marketTerms ? manifest.marketTerms : null;
   if (!terms) {
     if (contract.stakeExpiryBlocks !== STAKE_EXPIRY_BLOCKS)
@@ -4581,7 +4866,7 @@ function stakeExpiryFits(contract, { manifest = null } = {}) {
   return { ok: true, blocks: contract.stakeExpiryBlocks, need: need.blocks };
 }
 
-return { FASTEST_BLOCK_MS, LOCK_EXPIRY_MARGIN_MS, SERIES_DAY_MS, fastestBlockMsOf, marketExpiryBlocks, marketSettledByMs, stakeExpiryFits };
+return { DAY_LOCK_MIN_LEFT, FASTEST_BLOCK_MS, LOCK_EXPIRY_MARGIN_MS, SERIES_DAY_MS, dayExpiryBlocks, dayLockExpiryHeight, fastestBlockMsOf, marketExpiryBlocks, marketSettledByMs, stakeExpiryFits };
 })();
 __m["packages/arena-protocol/src/point.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -6775,9 +7060,9 @@ function encodeInputBatch(b) {
   const rooms = loads.filter((l) => l.length > 3 && l[3] !== undefined && l[3] !== null).map((l) => [l[0], l[3] | 0]);
   if (new Set(rooms.map((r) => r[0])).size !== rooms.length) throw new Error('a batch carries one room a load tick');
   const attests = [...(b.attests || [])].sort((x, y) => x[1] - y[1] || x[0] - y[0]);
-  const sampleTicks = attests.filter((a) => a[1] === 0 || a[1] === 2).map((a) => a[0]);
-  if (new Set(sampleTicks).size !== sampleTicks.length || sampleTicks.length > MAX_ATTESTED_SAMPLES || attests.filter((a) => a[1] === 1 || a[1] === 3).length > 1
-    || attests.some((a) => a[1] !== 0 && a[1] !== 1 && a[1] !== 2 && a[1] !== 3))
+  const sampleTicks = attests.filter((a) => a[1] === 0 || a[1] === 2 || a[1] === 4).map((a) => a[0]);
+  if (new Set(sampleTicks).size !== sampleTicks.length || sampleTicks.length > MAX_ATTESTED_SAMPLES || attests.filter((a) => a[1] === 1 || a[1] === 3 || a[1] === 5).length > 1
+    || attests.some((a) => a[1] !== 0 && a[1] !== 1 && a[1] !== 2 && a[1] !== 3 && a[1] !== 4 && a[1] !== 5))
     throw new Error(`a batch carries one attested sample a tick (at most ${MAX_ATTESTED_SAMPLES}) and at most one attested tape`);
   if (samples.length || tapes.length || rooms.length || attests.length) w.vec(samples, (l, ww) => { ww.u32(l[0]); ww.i32(l[1]); });
   if (tapes.length || rooms.length || attests.length) w.vec(tapes, (l, ww) => {
@@ -6786,15 +7071,20 @@ function encodeInputBatch(b) {
   });
   if (rooms.length || attests.length) w.vec(rooms, (l, ww) => { ww.u32(l[0]); ww.i32(l[1]); });
   if (attests.length) w.vec(attests, (a, ww) => {
-    const [tick, kind, cents, sigs] = a;
+    const [tick, kind, cents, sigs, certSigs] = a;
     const tapeOf = (ps) => { if (!Array.isArray(ps) || ps.length !== TAPE_PRICES) throw new Error(`an attested tape carries ${TAPE_PRICES} prices`); return ps; };
     ww.u32(tick); ww.u8(kind);
-    if (kind === 0 || kind === 2) ww.i32(cents);
+    if (kind === 0 || kind === 2 || kind === 4) ww.i32(cents);
     else for (const c of tapeOf(cents)) ww.i32(c);
     if (!Array.isArray(sigs) || sigs.length > MAX_ATTEST_SIGS) throw new Error(`an attestation carries at most ${MAX_ATTEST_SIGS} signatures`);
     if (kind < 2) ww.vec(sigs, (sg, w3) => { w3.bytes32(sg[0]); w3.bytes(sg[1], 64); });
-    // protocol 5: each reading its key, its own price(s) and its signature
-    else ww.vec(sigs, (sg, w3) => { w3.bytes32(sg[0]); if (kind === 2) w3.i32(sg[1]); else for (const c of tapeOf(sg[1])) w3.i32(c); w3.bytes(sg[2], 64); });
+    // protocol 5 (kinds 2, 3) and protocol 39 (kinds 4, 5): each reading its key, its own price(s) and its signature
+    else ww.vec(sigs, (sg, w3) => { w3.bytes32(sg[0]); if (kind === 2 || kind === 4) w3.i32(sg[1]); else for (const c of tapeOf(sg[1])) w3.i32(c); w3.bytes(sg[2], 64); });
+    // protocol 39 (kanban #3864): kinds 4 and 5 also carry the committee's certification signatures [key32, sig64]
+    if (kind === 4 || kind === 5) {
+      if (!Array.isArray(certSigs) || certSigs.length > MAX_ATTEST_SIGS) throw new Error(`a certified attestation carries at most ${MAX_ATTEST_SIGS} signatures`);
+      ww.vec(certSigs, (sg, w3) => { w3.bytes32(sg[0]); w3.bytes(sg[1], 64); });
+    }
   });
   return w.finish();
 }
@@ -6827,10 +7117,15 @@ function decodeInputBatch(bytes) {
     b.attests = r.at < bytes.length ? r.vec((rr) => {
       const tick = rr.u32(); const kind = rr.u8();
       const tape = () => Array.from({ length: TAPE_PRICES }, () => rr.i32());
-      const cents = kind === 0 || kind === 2 ? rr.i32() : kind === 1 || kind === 3 ? tape() : (() => { throw new Error('kind'); })();
+      const cents = kind === 0 || kind === 2 || kind === 4 ? rr.i32() : kind === 1 || kind === 3 || kind === 5 ? tape() : (() => { throw new Error('kind'); })();
       const sigs = kind < 2 ? rr.vec((r3) => [r3.bytes32(), r3.bytes(64)])
-        : rr.vec((r3) => { const key = r3.bytes32(); const own = kind === 2 ? r3.i32() : Array.from({ length: TAPE_PRICES }, () => r3.i32()); return [key, own, r3.bytes(64)]; });
+        : rr.vec((r3) => { const key = r3.bytes32(); const own = kind === 2 || kind === 4 ? r3.i32() : Array.from({ length: TAPE_PRICES }, () => r3.i32()); return [key, own, r3.bytes(64)]; });
       if (sigs.length > MAX_ATTEST_SIGS) throw new Error('sigs');
+      if (kind === 4 || kind === 5) {
+        const certSigs = rr.vec((r3) => [r3.bytes32(), r3.bytes(64)]);
+        if (certSigs.length > MAX_ATTEST_SIGS) throw new Error('certSigs');
+        return [tick, kind, cents, sigs, certSigs];
+      }
       return [tick, kind, cents, sigs];
     }) : [];
   } catch { throw new Error('trailing bytes after the batch'); }
@@ -6886,10 +7181,11 @@ const MAX_INPUT_BATCH_BYTES =
   + 2 + MAX_BATCH_TICKS * 12 + 2 + MAX_BATCH_TICKS * 8 + 2 + (4 + 4 * TAPE_PRICES)
   // the rooms (a load's bed fill, 2026-10-04), one a load at most
   + 2 + MAX_BATCH_TICKS * 8
-  // the attested sample and tape (§11): tick, kind, price(s), and up to MAX_ATTEST_SIGS (key, signature) each - at their
-  // largest the protocol-5 kinds 2 and 3, whose readings also carry each seat's own price(s): 100 bytes a sample
-  // reading (key, cents, signature), 352 a tape reading (key, 64 prices, signature)
-  + 2 + MAX_ATTESTED_SAMPLES * (4 + 1 + 4 + 2 + MAX_ATTEST_SIGS * 100) + (4 + 1 + 4 * TAPE_PRICES + 2 + MAX_ATTEST_SIGS * (32 + 4 * TAPE_PRICES + 64));
+  // the attested sample and tape (§11): tick, kind, price(s), and up to MAX_ATTEST_SIGS readings + MAX_ATTEST_SIGS cert
+  // signatures each - at their largest the protocol-39 certified kinds 4 and 5 (kanban #3864): 100 bytes a sample reading,
+  // 352 a tape reading, plus 2 + MAX_ATTEST_SIGS * 96 bytes of committee certification signatures each
+  + 2 + MAX_ATTESTED_SAMPLES * (4 + 1 + 4 + 2 + MAX_ATTEST_SIGS * 100 + 2 + MAX_ATTEST_SIGS * 96)
+  + (4 + 1 + 4 * TAPE_PRICES + 2 + MAX_ATTEST_SIGS * (32 + 4 * TAPE_PRICES + 64) + 2 + MAX_ATTEST_SIGS * 96);
 
 /** The absolute tick numbers a batch covers, in order. */
 const batchTicks = (b) =>
@@ -7067,6 +7363,40 @@ function agreedBoard(boards, needed) {
   if (best.seats < needed) return { ok: false, why: `only ${best.seats} of the round's nodes name the same board, ${needed} are needed` };
   return { ok: true, board: best.board, seats: best.seats };
 }
+/**
+ * A PAID DAY'S POT THE SEATS AGREE ON (kanban #5125 rule 9): a protocol-43 day round's GET /day-board carries `pot` - the stake, the players,
+ * the pot, the share of each place and each place's payout so far. Unsigned like the board, so it is shown only when at least `needed` seats
+ * name it identically (as agreedBoard), never one seat's word; a free day (no `pot`) answers { ok: false, free: true }. Amounts in sat.
+ * -> { ok, pot: { stakeSat, attempts, minPlayers, maxPlayers, players, potSat, shares, refunded, decided, full, ranking }, seats }
+ *    | { ok: false, free?, why }
+ */
+function agreedPot(boards, needed) {
+  const sat = (v) => { try { return Number(BigInt(String(v)) / 1000n); } catch (e) { return NaN; } };
+  const groups = new Map();
+  let seen = 0;
+  for (const b of boards || []) {
+    const p = b && b.pot;
+    if (!p || typeof p !== "object") continue;
+    seen++;
+    if (p.why) continue;
+    const ranking = (Array.isArray(p.ranking) ? p.ranking : []).filter((r) => r && typeof r === "object")
+      .map((r) => ({ place: Number(r.place) || 0, player: String(r.player || ""), best: Number(r.best) || 0, payoutSat: sat(r.payoutMsat || 0), bot: r.bot === true }));
+    const pot = { stakeSat: sat(p.stakeMsat), attempts: Number(p.attempts) || 0, minPlayers: Number(p.minPlayers) || 0, maxPlayers: Number(p.maxPlayers) || 0,
+      players: Number(p.players) || 0, potSat: sat(p.potMsat || 0), shares: Array.isArray(p.shares) ? p.shares.map(Number) : [], refunded: p.refunded === true,
+      decided: p.decided === true, full: p.full === true, ranking };
+    if (!Number.isFinite(pot.stakeSat) || !Number.isFinite(pot.potSat)) continue;
+    const k = JSON.stringify(pot);
+    const g = groups.get(k) || { pot, seats: 0 }; g.seats++; groups.set(k, g);
+  }
+  const best = [...groups.values()].sort((a, b) => b.seats - a.seats)[0];
+  if (!best) return seen ? { ok: false, why: "no node of the round names a readable pot" } : { ok: false, free: true, why: "a free day round" };
+  if (best.seats < needed) return { ok: false, why: `only ${best.seats} of the round's nodes name the same pot, ${needed} are needed` };
+  return { ok: true, pot: best.pot, seats: best.seats };
+}
+/** The paid day's terms in one line: "100 sat per day, 5 attempts, refunded if fewer than 3 players". */
+const potTerms = (pot) => `${pot.stakeSat} sat per day, ${pot.attempts} attempts, refunded if fewer than ${pot.minPlayers} players`;
+/** The share of a place in percent ("60 %"), from the basis points the seats name. */
+const sharePct = (bp) => (Number(bp) / 100).toLocaleString("en-US", { maximumFractionDigits: 2 }) + " %";
 /** The core's candles (dollars) from the board's (cents), as arena-protocol day-level.js coreCandles. */
 const coreCandles = (cents) => cents.map(([t, ...p]) => [t, ...p.map((c) => c / 100)]);
 
@@ -7131,7 +7461,7 @@ function readKept(k) {
     pending: pending.map((p) => ({ from: p.from, to: p.to, mark: !!p.mark, msgs: p.msgs.map(hexBytes) })) };
 }
 
-return { BATCH_TICKS, FIRST_MARK, FIRST_PREVIOUS_MARK, LAG_MS, agreedBoard, agreedLevel, batchEnd, batchMessages, boardRows, clock, coreCandles, cutsOf, dueMs, entryRefusal, heldAt, keptRun, marksAt, readKept, runOf, ticksDue };
+return { BATCH_TICKS, FIRST_MARK, FIRST_PREVIOUS_MARK, LAG_MS, agreedBoard, agreedLevel, agreedPot, batchEnd, batchMessages, boardRows, clock, coreCandles, cutsOf, dueMs, entryRefusal, heldAt, keptRun, marksAt, potTerms, readKept, runOf, sharePct, ticksDue };
 })();
 __m["packages/orange-pill-run/client/src/hosted-run.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -7164,14 +7494,14 @@ const { receiptsNeeded } = __m["packages/arena-protocol/src/threshold.js"];
 const { SIGNED_RECEIPT_BYTES, splitSignedReceipt, decodeCheckpointReceipt, receiptId } = __m["packages/arena-protocol/src/receipt.js"];
 const { splitSigned, decodeCheckpoint, checkpointId } = __m["packages/arena-protocol/src/checkpoint.js"];
 const { bytesUpTo } = __m["packages/arena-client/src/reread.js"];
-// THE ENTRY AS THE TREE DECODES IT (measured on dn3991: the games' frozen client library, built before #3990, refuses a day round's entry -
+// THE ENTRY AS THE TREE DECODES IT (measured on a devnet: the games' frozen client library, built before #3990, refuses a day round's entry -
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
 const { decodeEntryContract, entryId, runTicksForEntry } = __m["packages/arena-protocol/src/contracts.js"];
 const { roundEndMs } = __m["packages/arena-protocol/src/first-mark.js"];
-const { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, agreedBoard, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf } = __m["packages/orange-pill-run/client/src/hosted-plan.js"];
+const { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, agreedBoard, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf, agreedPot, potTerms, sharePct } = __m["packages/orange-pill-run/client/src/hosted-plan.js"];
 
 const W0 = window;
-W0.ARENA_OPR_HOSTED = { cutsOf, batchEnd, marksAt, dueMs, ticksDue, agreedLevel, agreedBoard, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, FIRST_MARK, LAG_MS };
+W0.ARENA_OPR_HOSTED = { cutsOf, batchEnd, marksAt, dueMs, ticksDue, agreedLevel, agreedBoard, agreedPot, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, FIRST_MARK, LAG_MS };
 const C = W0.ARENACLIENT, A = W0.ARENA_HOSTED;
 const O = W0.ARENA_OPR_HOSTED;
 const $ = (id) => document.getElementById(id);
@@ -7269,6 +7599,8 @@ else A.ready.then(async () => {
   try { runTicks = Math.min(CORE.RUN_TICKS, runTicksForEntry(join, round.blockTicks, true)); endMs = Number(roundEndMs(round)); } catch (e) { return stop("the round names no run length: " + e.message); }
   const named = new Map(); for (const b of bs) { const n = b && b.day ? Number(b.day.attempts) : NaN; if (Number.isInteger(n) && n > 0) named.set(n, (named.get(n) || 0) + 1); }
   const attempts = ([...named].find(([, c]) => c >= needed) || [0])[0];
+  // A PAID DAY (kanban #5125 rule 9): the stake, the players and the pot as `needed` seats name them; a free day shows none of it
+  const ap = agreedPot(bs, needed);
   const candles = coreCandles(lv.level.candles);
   // the seed derived here again: the same candles and round give the same level at every seat and in every page (CORE.levelSeed, ruling 12050 Q2)
   say("Building the level …");
@@ -7286,7 +7618,11 @@ else A.ready.then(async () => {
     bb.textContent = "BTC " + usd(lastC); sp.className = ch >= 0 ? "up" : "dn"; sp.textContent = (ch >= 0 ? "▲ " : "▼ ") + Math.abs(ch).toFixed(1) + "% in 24 h";
     sm.textContent = "the day's chart, as " + lv.seats + " of the round's nodes hold it"; el.append(bb, sp, sm);
     const dl = $("iFacts"); dl.textContent = ""; dl.hidden = false;
-    for (const [k, v] of [["Attempt", attempts ? (Number(entry.attempt) + 1) + " of " + attempts : String(Number(entry.attempt) + 1)], ["Run", Math.round(runTicks / 60) + " s at most"], ["Board until", Number.isFinite(endMs) ? new Date(endMs).toISOString().slice(11, 16) + " UTC" : "-"]]) {
+    const facts = [["Attempt", attempts ? (Number(entry.attempt) + 1) + " of " + attempts : String(Number(entry.attempt) + 1)], ["Run", Math.round(runTicks / 60) + " s at most"], ["Board until", Number.isFinite(endMs) ? new Date(endMs).toISOString().slice(11, 16) + " UTC" : "-"]];
+    if (ap.ok) facts.push(["Stake", ap.pot.stakeSat.toLocaleString("en-US") + " sat"], ["Pot", ap.pot.potSat.toLocaleString("en-US") + " sat · " + ap.pot.players + " players"]);
+    O.pot = ap.ok ? ap.pot : null;
+    if (ap.ok) $("iLine").textContent = "Run yesterday's Bitcoin chart. " + potTerms(ap.pot) + ".";
+    for (const [k, v] of facts) {
       const d = document.createElement("div"), dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = v; d.append(dt, dd); dl.append(d);
     }
   }
@@ -7466,10 +7802,31 @@ else A.ready.then(async () => {
     };
     // kanban #4597: only a board `needed` seats name identically is painted (final only when they all say final), never one seat's answer
     const showBoard = (got) => {
+      showPot(got);
       const ab = agreedBoard(got, needed);
       if (!ab.ok) { if (!O.board) $("bLine").textContent = "Today's board: " + ab.why; return; }
       const b = ab.board; paintBoard(b);
       O.board = { final: b.final === true, players: (b.boards.players || []).length, rank: ((b.boards.players || []).find((r) => r.entryId === h.entry) || {}).rank || null };
+    };
+    // THE PAID DAY'S POT (kanban #5125 rule 9): stake, players, pot, each place's share and payout so far, and this player's place - only as
+    // `needed` seats name it, and only where this client's page has the room for it (a client without #potLine shows none)
+    const showPot = (got) => {
+      const line = $("potLine"), tb = $("pTable");
+      if (!line) return;
+      const ap2 = agreedPot(got, needed);
+      if (!ap2.ok) { if (!ap2.free && !O.potShown) line.textContent = "Today's pot: " + ap2.why; return; }
+      const p = ap2.pot, me = C.toHex(entry.playerPubkey), mineAt = p.ranking.find((r) => r.player === me);
+      O.pot = p; O.potShown = true;
+      line.hidden = false;
+      line.textContent = p.refunded ? "Today's pot: " + p.players + " players - every stake is refunded (" + potTerms(p) + ")."
+        : "Today's pot: " + p.potSat.toLocaleString("en-US") + " sat from " + p.players + " players" + (p.decided ? ", final" : ", provisional") + (mineAt ? " · your place " + mineAt.place : "") + ". " + potTerms(p) + ".";
+      if (!tb) return;
+      tb.textContent = ""; tb.hidden = false;
+      p.shares.forEach((bp, i) => {
+        const r = p.ranking.find((x) => x.place === i + 1), tr = tb.insertRow();
+        if (r && r.player === me) tr.className = "me";
+        for (const v of ["#" + (i + 1), sharePct(bp), r ? short(r.player) : "-", r ? r.payoutSat.toLocaleString("en-US") + " sat" : "-"]) { const td = tr.insertCell(); td.textContent = v; }
+      });
     };
     let mine = null, agreeing = 0;
     for (let n = 0; n < 40 && !(mine && agreeing >= needed); n++) {

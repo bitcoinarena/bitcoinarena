@@ -106,6 +106,40 @@ export function agreedBoard(boards, needed) {
   if (best.seats < needed) return { ok: false, why: `only ${best.seats} of the round's nodes name the same board, ${needed} are needed` };
   return { ok: true, board: best.board, seats: best.seats };
 }
+/**
+ * A PAID DAY'S POT THE SEATS AGREE ON (kanban #5125 rule 9): a protocol-43 day round's GET /day-board carries `pot` - the stake, the players,
+ * the pot, the share of each place and each place's payout so far. Unsigned like the board, so it is shown only when at least `needed` seats
+ * name it identically (as agreedBoard), never one seat's word; a free day (no `pot`) answers { ok: false, free: true }. Amounts in sat.
+ * -> { ok, pot: { stakeSat, attempts, minPlayers, maxPlayers, players, potSat, shares, refunded, decided, full, ranking }, seats }
+ *    | { ok: false, free?, why }
+ */
+export function agreedPot(boards, needed) {
+  const sat = (v) => { try { return Number(BigInt(String(v)) / 1000n); } catch (e) { return NaN; } };
+  const groups = new Map();
+  let seen = 0;
+  for (const b of boards || []) {
+    const p = b && b.pot;
+    if (!p || typeof p !== "object") continue;
+    seen++;
+    if (p.why) continue;
+    const ranking = (Array.isArray(p.ranking) ? p.ranking : []).filter((r) => r && typeof r === "object")
+      .map((r) => ({ place: Number(r.place) || 0, player: String(r.player || ""), best: Number(r.best) || 0, payoutSat: sat(r.payoutMsat || 0), bot: r.bot === true }));
+    const pot = { stakeSat: sat(p.stakeMsat), attempts: Number(p.attempts) || 0, minPlayers: Number(p.minPlayers) || 0, maxPlayers: Number(p.maxPlayers) || 0,
+      players: Number(p.players) || 0, potSat: sat(p.potMsat || 0), shares: Array.isArray(p.shares) ? p.shares.map(Number) : [], refunded: p.refunded === true,
+      decided: p.decided === true, full: p.full === true, ranking };
+    if (!Number.isFinite(pot.stakeSat) || !Number.isFinite(pot.potSat)) continue;
+    const k = JSON.stringify(pot);
+    const g = groups.get(k) || { pot, seats: 0 }; g.seats++; groups.set(k, g);
+  }
+  const best = [...groups.values()].sort((a, b) => b.seats - a.seats)[0];
+  if (!best) return seen ? { ok: false, why: "no node of the round names a readable pot" } : { ok: false, free: true, why: "a free day round" };
+  if (best.seats < needed) return { ok: false, why: `only ${best.seats} of the round's nodes name the same pot, ${needed} are needed` };
+  return { ok: true, pot: best.pot, seats: best.seats };
+}
+/** The paid day's terms in one line: "100 sat per day, 5 attempts, refunded if fewer than 3 players". */
+export const potTerms = (pot) => `${pot.stakeSat} sat per day, ${pot.attempts} attempts, refunded if fewer than ${pot.minPlayers} players`;
+/** The share of a place in percent ("60 %"), from the basis points the seats name. */
+export const sharePct = (bp) => (Number(bp) / 100).toLocaleString("en-US", { maximumFractionDigits: 2 }) + " %";
 /** The core's candles (dollars) from the board's (cents), as arena-protocol day-level.js coreCandles. */
 export const coreCandles = (cents) => cents.map(([t, ...p]) => [t, ...p.map((c) => c / 100)]);
 
