@@ -9114,9 +9114,15 @@ and the rules are:
   stock backup under that seed (AS BUILT,: through Fedimint's
   own recovery under that seed, in the browser, with no backup kept by the
   guardians, §23A.7). For contracts not yet redeemed, the client
-  asks each seat for the rounds it settled in the last 24 hours
-  (`GET /settled?since=`), each listed with the keys its settlement pays and
-  the refund keys of its verified locks - both public already. The client
+  asks each seat for its rounds since a time (`GET /settled?since=`: the page
+  asks for the last 24 hours when it loads and for 7 days on Rescan, and a
+  seat answers at most 7 days back). The answer lists the rounds the seat
+  settled and the rounds it closed whose locks came back without a
+  settlement (a refund, such as a head-to-head round with no opponent:
+  state `NONE`, no payouts), each with the keys its settlement pays and the
+  refund keys of its verified locks - both public already (#3791). Both kinds
+  share one limit of 500 rounds per answer, so on a busy seat refunded rounds
+  can push settled ones out of it (#5135). The client
   derives its key per round from the seed and matches it there; it asks
   nothing per round, so no seat learns which rounds it looks for. A matched
   round's contract comes from `/round` and must hash to its id; the round
