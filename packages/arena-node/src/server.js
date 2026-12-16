@@ -7484,13 +7484,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // check-in at or below its index (seat_reseats), never under its own id. A seat that runs no seating (its
     // seat_certs are empty: presence-book.js makes the table) or holds no such table cannot tell whether a round was seated: it lapses nothing
     // A check-in's certificate kept without its reseat row gets one from the seating agent's first tick (seating-agent.js backfillReseats), so such
-    // a round is decided once that has run; if it failed, the round is kept this start
-    const seated = async (rid, c) => {
+    // a round is decided once that has run (null here until then); if it failed, the round is kept this start
+    const seatedNow = (rid, c) => {
       if (!certHeld || certHeld.get(rid)) return true;
       let a = null; try { a = tableAnchorOf(c); } catch { a = null; }
       if (!a || a.first) return false;
-      const at = () => !!certHeld.get(a.anchorId) || !reseatHeld || !!reseatHeld.get(toHex(a.anchorId), c.roundIndex) || gatheredAt(toHex(a.anchorId), c.roundIndex);
-      return at() || !(await seating.reseatsReady()) || at();
+      return certHeld.get(a.anchorId) || !reseatHeld || reseatHeld.get(toHex(a.anchorId), c.roundIndex) || gatheredAt(toHex(a.anchorId), c.roundIndex) ? true : null;
     };
     const held = [
       db.prepare('SELECT 1 FROM stake_locks WHERE round_id = ? LIMIT 1'),
@@ -7500,13 +7499,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       db.prepare('SELECT 1 FROM results WHERE round_id = ? LIMIT 1'),
     ];
     const feeLock = db.prepare('SELECT 1 FROM fee_locks WHERE entry_id = ?');
-    return async (rid, entries) => {
+    // true: lapsed; false: kept; null: a later table round that only the seating agent's backfill can decide (afterBackfill)
+    const check = async (rid, entries) => {
       const c = round.contractOf(rid);
       if (!c || typeof c.entryCloseMs !== 'bigint' || c.entryCloseMs > BigInt(walkStart - LAPSE_MS)) return false;
       if (held.some((q) => q.get(rid)) || entries.some(({ entryId }) => feeLock.get(entryId))) return false;
       const b = await lapseBefore();
-      return b !== null && c.entryCloseMs <= BigInt(Math.floor(b)) && !(await seated(rid, c));
+      if (b === null || c.entryCloseMs > BigInt(Math.floor(b))) return false;
+      const s = seatedNow(rid, c);
+      return s === null ? null : !s;
     };
+    const afterBackfill = async (rids) => {
+      const ready = await seating.reseatsReady();
+      return rids.map((rid) => ready && seatedNow(rid, round.contractOf(rid)) === null);
+    };
+    return { check, afterBackfill };
   };
   const resumingCloses = Promise.resolve([]).then(async (already) => {
     const picked = [], lapsed = [];
@@ -7519,7 +7526,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const kept = mark && Number.isSafeInteger(mark.closedBefore) && Array.isArray(mark.picked) ? mark : null;
     const keptLapsed = kept && Array.isArray(kept.lapsed) ? kept.lapsed.filter((h) => /^[0-9a-f]{64}$/.test(String(h))).map(fromHex) : [];
     const walk = kept ? (function* () { yield* keptLapsed; yield* round.closedToResume(kept); })() : round.eachClosedRound();
-    const lapsedHere = lapseCheck(walkStart);
+    const lapses = lapseCheck(walkStart);
+    // THE ROUNDS THAT WAIT ON THE BACKFILL ARE DECIDED AT THE WALK'S END (kanban #4784): the walk is serial, and a paying head-to-head round
+    // behind such a round waited with it past its result window (#3811 below). The other rounds keep their order and timing
+    const undecided = [];
+    const rerun = async (rid, key, runs) => {
+      console.log(`[close] ${key.slice(0, 16)} closed with ${runs} run(s) short of final here: running its close logic again`);
+      picked.push(key);
+      await afterClose(rid);
+    };
     // a round can come twice only from a kept mark (picked, then closed since): those few are told apart; a whole walk keeps no set
     const walked = kept ? new Set() : null;
     let slice = Date.now(), whole = true, read = 0;
@@ -7550,12 +7565,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         continue;
       }
       if (!short.length) continue;
-      const gone = await lapsedHere(rid, held);
+      const gone = await lapses.check(rid, held);
       if (shuttingDown) { whole = false; break; }   // kanban #4784: a closed server's walk keeps no mark and runs no close
+      if (gone === null) { undecided.push({ rid, key, runs: short.length }); continue; }
       if (gone) { lapsed.push(key); continue; }
-      console.log(`[close] ${key.slice(0, 16)} closed with ${short.length} run(s) short of final here: running its close logic again`);
-      picked.push(key);
-      await afterClose(rid);
+      await rerun(rid, key, short.length);
+    }
+    if (whole && undecided.length) {
+      const gone = await lapses.afterBackfill(undecided.map((u) => u.rid));
+      for (const [i, { rid, key, runs }] of undecided.entries()) {
+        if (shuttingDown) { whole = false; break; }
+        if (gone[i]) lapsed.push(key); else await rerun(rid, key, runs);
+      }
     }
     console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${whole ? '' : ', stopped by the shutdown'}`);
     if (whole && !shuttingDown) {

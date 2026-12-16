@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore, CLOSED, adoptIdentity } from '../src/store.js';
 import { serve } from '../src/server.js';
-import { encodeRoundContract, encodeEntryContract } from '../../arena-protocol/src/contracts.js';
+import { encodeRoundContract, encodeEntryContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
@@ -18,6 +18,8 @@ import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { LEGACY_GAME_FACTS } from '../../arena-protocol/src/legacy-game-facts.js';
+import { windowsOf } from '../../arena-protocol/src/window.js';
+import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 
 const DAY = 86400000;
 const TABLE_GAME_ID = Object.keys(LEGACY_GAME_FACTS).find((id) => LEGACY_GAME_FACTS[id].seatsPerTable);   // a game seated per table
@@ -284,4 +286,38 @@ test('#4784 a closed server\'s walk never overwrites a newer start\'s mark', asy
   const mark = JSON.parse(db.prepare("SELECT value FROM start_marks WHERE name = 'close-resume'").get().value);
   db.close();
   assert.deepEqual(mark, newer);
+});
+
+// THE WALK'S WAIT ON THE BACKFILL HOLDS UP NO OTHER ROUND (kanban #4784): a later table round that nothing held seats waits on the seating
+// agent's first tick. The walk leaves such a round to its end, so a round behind it is walked at once
+const TABLE = { protocolVersion: 2, gameId: fromHex(TABLE_GAME_ID), seriesId: b32(0x77) };
+const serveTicking = async (tickMs, db, opts) => {
+  const tick = process.env.ARENA_SEATING_TICK_MS;
+  process.env.ARENA_SEATING_TICK_MS = String(tickMs);
+  try { return await serve(db, { plugins: [], port: 0, seatingOn: true, ...opts }); }
+  finally { if (tick === undefined) delete process.env.ARENA_SEATING_TICK_MS; else process.env.ARENA_SEATING_TICK_MS = tick; }
+};
+const markOf = async (t, a) => {
+  const seen = walkDone(t);
+  try { await until(() => seen.lines >= 1 && a.round.startMark('close-resume')); } finally { await a.close(); }
+  const mark = a.round.startMark('close-resume');
+  assert.ok(mark, 'the start kept no mark of its walk');
+  return mark;
+};
+
+test('#4784 a paying head-to-head round walked behind an undecided old table round is picked inside its result window (kanban #3811)', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  putRound(db, 9, now - 4 * DAY, { ...TABLE, roundIndex: 9 });     // walked first: nothing seats it, so it waits on the backfill (5 s here)
+  // closed here with no entry held, its result window ending 2.5 s from now: its close logic must run again inside it
+  const paying = { minScore: 2, gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: 600, startDeadlineTicks: 300, stakeMsat: 100000n };
+  const lag = Number(windowsOf(decodeRoundContract(contractClosingAt(now, paying))).finalAfterMs) - now;
+  const bytes = contractClosingAt(now + 2500 - lag, paying), rid = roundId(decodeRoundContract(bytes));
+  db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms, closed_ms) VALUES (?, ?, ?, ?, ?)').run(rid, bytes, CLOSED, now - 900000, now - 600000);
+  db.prepare('INSERT INTO signer_nodes (round_id, pubkey) VALUES (?, ?)').run(rid, self);
+  const mark = await markOf(t, await serveTicking(5000, db, { plugins: [RPS], ...DAY_CHAIN(now) }));
+  db.close();
+  assert.deepEqual({ paying: mark.picked.includes(toHex(rid)), lapsed: mark.lapsed }, { paying: true, lapsed: [toHex(ridOf(9))] });
 });
