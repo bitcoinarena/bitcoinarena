@@ -110,10 +110,10 @@ test('#3995 a wrong PIN costs at most three tries in all (threshold + 1, kanban 
   const net = network(4);
   await W.createPortableWallet({ name: 'bob', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
   const before = net.evals();
-  await assert.rejects(W.signInPortableWallet({ name: 'bob', pin: '000000', servers: net.servers, fetcher: net.fetcher }), /wrong sign-in name or PIN/);
+  await assert.rejects(W.signInPortableWallet({ name: 'bob', pin: '000000', servers: net.servers, fetcher: net.fetcher }), (e) => e.message === 'Wrong username or password.' && e.code === W.SIGNIN_CODE.WRONG);
   // kanban #4588: no server refuses a wrong PIN (none can test one alone); the page asks threshold + 1 holders before it says so
   assert.equal(net.evals() - before, 3);
-  await assert.rejects(W.signInPortableWallet({ name: 'nobody', pin: PIN, servers: net.servers, fetcher: net.fetcher }), /no wallet under this sign-in name/);
+  await assert.rejects(W.signInPortableWallet({ name: 'nobody', pin: PIN, servers: net.servers, fetcher: net.fetcher }), (e) => /no wallet with this username/.test(e.message) && e.code === W.SIGNIN_CODE.NO_WALLET);
   await assert.rejects(W.createPortableWallet({ name: 'bob', pin: '999999', seed: fill(32, 1), servers: net.servers, fetcher: net.fetcher, random: rng }), /taken/);
   await assert.rejects(W.createPortableWallet({ name: 'bo', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher }), /3 to 32/);
   await assert.rejects(W.createPortableWallet({ name: 'carol', pin: '12345', seed: SEED, servers: net.servers, fetcher: net.fetcher }), /at least 6/);
@@ -164,7 +164,7 @@ test('#3995 a new PIN by re-share: the old PIN opens nothing, the new one opens 
   const a = await W.signInPortableWallet({ name: 'frank', pin: PIN, servers: net.servers, fetcher: net.fetcher });
   const r = await W.resharePortableWallet({ name: 'frank', pin: PIN, newPin: 'correct horse battery', signedIn: a, servers: net.servers, fetcher: net.fetcher, random: rng });
   assert.equal(r.failed, null);
-  await assert.rejects(W.signInPortableWallet({ name: 'frank', pin: PIN, servers: net.servers, fetcher: net.fetcher }), /wrong sign-in name or PIN/);
+  await assert.rejects(W.signInPortableWallet({ name: 'frank', pin: PIN, servers: net.servers, fetcher: net.fetcher }), (e) => e.code === W.SIGNIN_CODE.WRONG);
   const b = await W.signInPortableWallet({ name: 'frank', pin: 'correct horse battery', servers: net.servers, fetcher: net.fetcher });
   assert.deepEqual(b.seed, SEED);
 });
@@ -221,7 +221,8 @@ test('#3995 a server that evaluates under another key than it announced is skipp
 
 test('#4532 testnet: a census of 2 operators creates 2 of 2 only when the page asks for it (fewOk); signs in; the default is refused as before', async () => {
   const net = network(4, { operators: ['ours', 'ours', 'ours', 'other'] });
-  await assert.rejects(W.createPortableWallet({ name: 'tina', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng }), /2 sync servers of different operators and hosts .* 3 are needed/);
+  await assert.rejects(W.createPortableWallet({ name: 'tina', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng }),
+    (e) => e.code === W.SAVE_CODE.FEW_SERVERS && /^Not enough backup nodes are online/.test(e.message) && /2 sync servers of different operators and hosts .* 3 are needed/.test(e.detail));
   const c = await W.createPortableWallet({ name: 'tina', pin: 'abcdef', seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng, fewOk: true });
   // (#4531: 2 of 3 over three hosts now comes first, one operator allowed on testnet)
   assert.equal(c.threshold, 2); assert.equal(c.count, 3); assert.equal(c.set.length, 3);
@@ -245,7 +246,7 @@ test('#4532 a sync server is asked at the https address its key was verified at,
 
 test('#4532 testnet: one operator on many hosts still makes 2 of 2 on two hosts (fewOk), marked as one operator; never without fewOk', async () => {
   const net = network(3, { operators: ['ours', 'ours', 'ours'] });
-  await assert.rejects(W.createPortableWallet({ name: 'uma', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng }), /3 are needed/);
+  await assert.rejects(W.createPortableWallet({ name: 'uma', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng }), (e) => /3 are needed/.test(e.detail));
   const c = await W.createPortableWallet({ name: 'uma', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng, fewOk: true });
   assert.equal(c.count, 3); assert.equal(c.sameOperator, true);   // #4531: 2 of 3 when three hosts are there
   assert.equal(new Set(net.servers.filter((s) => c.set.includes(s.node)).map((s) => s.host)).size, 3, 'three hosts');
@@ -260,4 +261,98 @@ test('#4531 testnet: one operator on three hosts makes 2 of 3 (one seat may be d
   net.down.add(net.nodes[0].host);
   const got = await W.signInPortableWallet({ name: 'vera', pin: PIN, servers: net.servers, fetcher: net.fetcher });
   assert.deepEqual(got.seed, SEED);
+});
+
+// kanban #5186 (owner playtest 2026-12-16: the login page showed "opening the share at <a node's host>" - "versteht keiner"): every step and
+// every error a player reads is plain words - no shares, sync servers, revs, thresholds, censuses, node ids or host names; the technical
+// detail goes with it (onStep's second argument, an error's .detail) for the console only
+const JARGON_5186 = /\bshares?\b|sync server|\brev\b|threshold|census|placeholder|evaluat|SYNC_|\.example\.org|[0-9a-f]{16}/i;
+test('#5186 create, sign in, a wrong password, a name not there: every text a player reads is plain words; the hosts only in the detail', async () => {
+  const net = network(5);
+  const steps = [], details = [];
+  const onStep = (t, d) => { steps.push(t); if (d) details.push(d); };
+  await W.createPortableWallet({ name: 'plain.words', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng, onStep });
+  await W.signInPortableWallet({ name: 'plain.words', pin: PIN, servers: net.servers, fetcher: net.fetcher, onStep });
+  const errors = [];
+  for (const run of [() => W.signInPortableWallet({ name: 'plain.words', pin: '000000', servers: net.servers, fetcher: net.fetcher }),
+    () => W.signInPortableWallet({ name: 'nobody.here', pin: PIN, servers: net.servers, fetcher: net.fetcher }),
+    () => W.createPortableWallet({ name: 'plain.words', pin: PIN, seed: fill(32, 1), servers: net.servers, fetcher: net.fetcher, random: rng }),
+    () => W.createPortableWallet({ name: 'too.few', pin: PIN, seed: SEED, servers: net.servers.slice(0, 2), fetcher: net.fetcher, random: rng })]) {
+    try { await run(); errors.push('(no error)'); } catch (e) { errors.push(e.message); }
+  }
+  console.log(`  MEASURED #5186 steps: ${JSON.stringify(steps)}\n  errors: ${JSON.stringify(errors)}\n  console details: ${details.length}`);
+  assert.deepEqual(steps.slice(0, 2), ['Checking that your username is free…', 'Preparing your encrypted backup (1 of 3)…']);
+  assert.ok(steps.includes('Saving your encrypted backup (3 of 3)…'));
+  assert.ok(steps.includes('Looking for your wallet…') && steps.some((t) => /^Loading your wallet \(backup 1 of \d\)…$/.test(t)));
+  for (const t of [...steps, ...errors]) assert.ok(!JARGON_5186.test(t), `plain words: "${t}"`);
+  // the words of the form: "Username", "Password" (kanban #4531)
+  assert.deepEqual(errors.slice(0, 3), ['Wrong username or password.', 'There is no wallet with this username. Check the username, or create a new wallet.',
+    'This username is already taken. Please choose another one.']);
+  assert.match(errors[3], /^Not enough backup nodes are online right now/);
+  assert.ok(details.some((d) => /opening the share at s\d\.sync\.example\.org/.test(d)) && details.some((d) => /writing share 1 of 3 to s\d\.sync\.example\.org/.test(d)), 'the hosts in the detail');
+});
+
+test('#5186 every seat at its limit of new records for this address (429): the player is told that, not "a backup node did not answer"', async () => {
+  const net = network(5);
+  const limited = async (url, init = {}) => {
+    if ((init.method || 'GET') === 'PUT' && new URL(url).pathname === '/sync/record') {
+      const h = new Map([['retry-after', '3600']]);
+      return { status: 429, json: async () => ({ why: 'too many new records from this address' }), headers: { get: (k) => h.get(k) ?? null } };
+    }
+    return net.fetcher(url, init);
+  };
+  const details = [];
+  let err = null;
+  try { await W.createPortableWallet({ name: 'limited.here', pin: PIN, seed: SEED, servers: net.servers, fetcher: limited, random: rng, onStep: (t, d) => { if (d) details.push(d); } }); } catch (e) { err = e; }
+  console.log(`  MEASURED #5186 limited: "${err && err.message}" (${err && err.code}); detail: ${err && err.detail}`);
+  assert.equal(err && err.code, W.SAVE_CODE.LIMITED);
+  assert.equal(err.message, 'Too many new wallets were created from your internet connection recently. Please try again in about 60 minutes.');   // kanban #5193: retry-after 3600
+  assert.match(err.detail, /too many new records from this address/);
+  // one seat at its limit, the others take it: the wallet is made (a replacement drawn)
+  let first = true;
+  const oneLimited = async (url, init = {}) => {
+    if (first && (init.method || 'GET') === 'PUT' && new URL(url).pathname === '/sync/record') { first = false; return { status: 429, json: async () => ({ why: 'too many new records from this address' }), headers: { get: () => null } }; }
+    return net.fetcher(url, init);
+  };
+  const c = await W.createPortableWallet({ name: 'limited.once', pin: PIN, seed: SEED, servers: net.servers, fetcher: oneLimited, random: rng });
+  assert.equal(c.set.length, 3);
+});
+
+// kanban #5193 (measured on the live login page 2026-12-16 17:42Z: 7 of 9 seats answered 429 "too many new records from this address"): the
+// player is told the limit and the seats' soonest wait, also when some seats were silent besides; a wait unknown says "later"
+test('#5193 the limit of new records per address: said with the soonest wait, and when most refusals were it among silent seats', async () => {
+  const net = network(7, { operators: Array(7).fill('op') });
+  const hosts = net.nodes.map((x) => x.host);
+  const withLimits = ({ limited, silent = new Set(), wait = (h) => '3600' }) => async (url, init = {}) => {
+    const u = new URL(url), h = u.hostname, method = init.method || 'GET';
+    if (silent.has(h) && method === 'PUT') throw new Error('fetch failed');
+    if (limited.has(h) && method === 'PUT' && u.pathname === '/sync/record') {
+      const hd = new Map(wait(h) === null ? [] : [['retry-after', wait(h)]]);
+      return { status: 429, json: async () => ({ why: 'too many new records from this address' }), headers: { get: (k) => hd.get(k) ?? null } };
+    }
+    return net.fetcher(url, init);
+  };
+  const create = async (fetcher, name) => { try { await W.createPortableWallet({ name, pin: PIN, seed: SEED, servers: net.servers, fetcher, random: rng, fewOk: true }); return null; } catch (e) { return e; } };
+  // every seat at its limit, different waits: the soonest one is named
+  const waits = new Map(hosts.map((h, i) => [h, String(600 + 300 * i)]));
+  let e = await create(withLimits({ limited: new Set(hosts), wait: (h) => waits.get(h) }), 'limit.waits');
+  assert.equal(e && e.code, W.SAVE_CODE.LIMITED);
+  const named = Number(/in about (\d+) minutes/.exec(e.message)[1]);
+  assert.ok(named >= 10 && named <= 10 + 5 * 7, `a wait in minutes from the seats' answers: ${e.message}`);
+  assert.match(e.detail, /\d+ of \d+ refusals were the limit of new records per address/);
+  // five at the limit, two silent: the limit is still what the player reads (before: "A backup node did not answer")
+  e = await create(withLimits({ limited: new Set(hosts.slice(0, 5)), silent: new Set(hosts.slice(5)) }), 'limit.mixed');
+  assert.equal(e && e.code, W.SAVE_CODE.LIMITED, `mixed: ${e && e.message}`);
+  assert.match(e.message, /Too many new wallets .* Please try again in about 60 minutes\./);
+  // no retry-after: "later"
+  e = await create(withLimits({ limited: new Set(hosts), wait: () => null }), 'limit.nowait');
+  assert.equal(e.message, 'Too many new wallets were created from your internet connection recently. Please try again later.');
+  // most seats silent, one at the limit: that is not the reason the player is given
+  e = await create(withLimits({ limited: new Set(hosts.slice(0, 1)), silent: new Set(hosts.slice(1)) }), 'limit.silent');
+  assert.notEqual(e && e.code, W.SAVE_CODE.LIMITED, `mostly silent: ${e && e.message}`);
+  // the words for the waits
+  assert.equal(W.limitedSay(30), 'Too many new wallets were created from your internet connection recently. Please try again in about a minute.');
+  assert.match(W.limitedSay(2400), /in about 40 minutes\.$/);
+  assert.match(W.limitedSay(86400), /in about 24 hours\.$/);
+  assert.match(W.limitedSay(null), /again later\.$/);
 });

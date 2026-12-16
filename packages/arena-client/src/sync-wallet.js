@@ -36,6 +36,31 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 export const PORTABLE_SECRET_MIN = 6;
+
+/**
+ * IN PLAIN WORDS (kanban #5186, owner playtest 2026-12-16: "opening the share at <a node's host>" - "versteht keiner"): what the login page
+ * shows a player is plain English - no shares, sync servers, revs, thresholds, node ids or host names. An error a player reads carries the
+ * technical reason in `detail` (the page logs it to the console only) and a `code` the page's retry rules go by, not the wording.
+ * onStep(text, detail): `text` for the player, `detail` for the console.
+ */
+export function plainError(message, { code = null, detail = null } = {}) {
+  const e = new Error(message);
+  if (code) e.code = code;
+  if (detail) e.detail = detail;
+  return e;
+}
+export const SIGNIN_CODE = Object.freeze({ TOO_FEW: 'too-few-answered', SILENT: 'not-found-some-silent', NO_WALLET: 'no-wallet', WRONG: 'wrong-name-or-pin',
+  WAIT: 'wait', LOCKED: 'locked', OLD_FORMAT: 'old-format', TWO_WALLETS: 'two-wallets' });
+export const SAVE_CODE = Object.freeze({ FEW_SERVERS: 'too-few-backup-nodes', REFUSED: 'backup-refused', NOT_WRITTEN: 'backup-not-written', TAKEN: 'name-taken',
+  LIMITED: 'too-many-new-wallets' });
+// kanban #5186 (measured on the live seats: every seat answered 429 "too many new records from this address" and the page said "a backup node
+// did not answer"): when every refusal was the seats' limit of new wallets per address, that is what the player is told
+// kanban #5193: with the wait the seats named (retry-after, the soonest of them) - "again in about 40 minutes", not only "later"
+export const limitedSay = (waitS = null) => {
+  const s = Number(waitS);
+  const when = !Number.isFinite(s) || s <= 0 ? 'later' : s <= 90 ? 'in about a minute' : s < 5400 ? `in about ${Math.ceil(s / 60)} minutes` : `in about ${Math.round(s / 3600)} hours`;
+  return `Too many new wallets were created from your internet connection recently. Please try again ${when}.`;
+};
 export const SYNC_DOOR_MS = 10000;
 const SEATS_ASKED_MOST = 5;
 const SEATS_ASKED_EVER = 16;     // kanban #4531: the most seats one read of the list asks
@@ -47,13 +72,13 @@ const randomBytes = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n));
 /** Why `pin` is not taken as a PIN or password, or null: at least 6 characters (a PIN of 6 digits, or a longer password), at most 128. */
 export function portableSecretRefusal(pin) {
   const s = String(pin ?? '');
-  if ([...s].length < PORTABLE_SECRET_MIN) return `a password is at least ${PORTABLE_SECRET_MIN} characters`;
-  if (s.length > 128) return 'a password is at most 128 characters';
-  if (/^\s|\s$/.test(s)) return 'a password does not start or end with a space';
+  if ([...s].length < PORTABLE_SECRET_MIN) return `Your password must be at least ${PORTABLE_SECRET_MIN} characters.`;
+  if (s.length > 128) return 'Your password can be at most 128 characters.';
+  if (/^\s|\s$/.test(s)) return 'Your password cannot start or end with a space.';
   return null;
 }
 /** Why `name` is not a sign-in name, or null (3..32 of a-z 0-9 . _ - after NFKC and lower case). */
-export const signInNameRefusal = (name) => (S.syncName(name) ? null : 'a sign-in name is 3 to 32 letters a-z, digits, dots, dashes or underscores');
+export const signInNameRefusal = (name) => (S.syncName(name) ? null : 'Your username must be 3 to 32 characters: letters a-z, digits, dots, dashes or underscores.');
 /** Threshold and count this wallet makes: 2 <= t, n <= 5, n >= 2t - 1 (so a re-share never leaves both revs short). */
 export function shapeRefusal(threshold, count) {
   if (!Number.isInteger(threshold) || !Number.isInteger(count) || threshold < 2 || count < threshold || count > S.SYNC_MAX_COUNT) return `2 <= threshold <= count <= ${S.SYNC_MAX_COUNT}`;
@@ -273,7 +298,7 @@ async function prepareAt(fetcher, s, id, pin, owner, shape, held, random) {
   if (held === false) {
     const p = await putRecord(fetcher, s, placeholderBytes(id, owner, shape, random));
     if (p.status === 409) return { why: 'the name is taken at this server', taken: true };
-    if (p.status !== 201) return { why: (p.body && p.body.why) || p.why || `the placeholder answered ${p.status}` };
+    if (p.status !== 201) return { why: `${(p.body && p.body.why) || p.why || `the placeholder answered ${p.status}`}${p.retryAfter ? `, again in ${p.retryAfter} s` : ''}`, limited: p.status === 429, retryAfter: p.retryAfter };
   }
   const e = await evaluateAt(fetcher, s, id, pin);
   return e.out ? e : { why: e.why, retryAfter: e.retryAfter };
@@ -308,17 +333,35 @@ async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold,
   const owner = S.ownerKeyOf(seed), shape = { threshold, count };
   const avoid = new Set(targets.map((t) => t.server.node));
   const ready = [];
+  // kanban #5193 (measured: 7 of 9 seats at their limit of new records for this address, 2 silent - the player read "a backup node did not
+  // answer"): the refusals of the whole write are counted; when most were that limit, the player is told it, with the seats' soonest wait
+  let refusals = 0, limits = 0, waitS = null;
+  const limitedMost = () => limits > 0 && 2 * limits >= refusals;
   for (let i = 0; i < targets.length; i++) {
-    let t = targets[i];
+    let t = targets[i], refused = '';
     for (let tries = 0; ; tries++) {
       if (!t.prep) {
-        onStep(`preparing the share at ${t.server.host}`);
+        onStep(`${refused ? 'Trying another node for' : 'Preparing'} your encrypted backup (${i + 1} of ${count})…`, `${refused}preparing the share at ${t.server.host}`);
         const p = await prepareAt(fetcher, t.server, t.id, pin, owner, shape, t.held, random);
         if (p.out) t = { ...t, prep: p };
+        else {
+          refused = `${t.server.host} did not take the share (${p.why || 'no answer'}) - `; refusals++;
+          if (p.limited) { limits++; if (Number.isFinite(p.retryAfter) && p.retryAfter > 0) waitS = waitS === null ? p.retryAfter : Math.min(waitS, p.retryAfter); }
+        }
       }
       if (t.prep) break;
-      if (!draw || tries >= 4) throw new Error(`the sync server ${t.server.host} did not take the share - nothing was written to the others`);
-      const [repl] = draw({ keep: [...ready, ...targets.slice(i + 1)].map((x) => x.server), avoid: [...avoid] });
+      if (!draw || tries >= 4) {
+        if (limitedMost()) throw plainError(limitedSay(waitS), { code: SAVE_CODE.LIMITED, detail: `${refused}${limits} of ${refusals} refusals were the limit of new records per address` });
+        throw plainError('A backup node did not answer while your wallet was being saved. Nothing was saved. Please try again.',
+          { code: SAVE_CODE.REFUSED, detail: `the sync server ${t.server.host} did not take the share - nothing was written to the others` });
+      }
+      let repl;
+      try { [repl] = draw({ keep: [...ready, ...targets.slice(i + 1)].map((x) => x.server), avoid: [...avoid] }); }
+      catch (e) {   // kanban #5186: no server left to replace the one that refused - said in plain words, the reason in the detail
+        if (limitedMost()) throw plainError(limitedSay(waitS), { code: SAVE_CODE.LIMITED, detail: `${refused}${limits} of ${refusals} refusals were the limit of new records per address` });
+        throw plainError('Your wallet could not be saved on enough nodes right now. Nothing was saved. Please try again in a few minutes.',
+          { code: SAVE_CODE.FEW_SERVERS, detail: `${refused}no replacement: ${String((e && e.message) || e)}` });
+      }
       avoid.add(repl.node);
       const pr = await probe(fetcher, repl, name);
       if (pr.exists !== false) continue;   // held by somebody under this name, or silent: another draw
@@ -333,7 +376,7 @@ async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold,
   const written = [];
   for (let i = 0; i < ready.length; i++) {
     const t = ready[i];
-    onStep(`writing share ${i + 1} of ${count} to ${t.server.host}`);
+    onStep(`Saving your encrypted backup (${i + 1} of ${count})…`, `writing share ${i + 1} of ${count} to ${t.server.host}`);
     const c = await commitAt(fetcher, t.server, t.prep, { id: t.id, rev, threshold, count, index: shares[i].x, share: shares[i].y, blob, owner, K });
     if (!c.ok) return { set, rev, written, failed: { server: t.server.node, why: c.why } };
     written.push(t.server.node);
@@ -350,11 +393,11 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
   const why = signInNameRefusal(name) || portableSecretRefusal(pin) || shapeRefusal(threshold, count);
   if (why) throw new Error(why);
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('a wallet seed is 32 bytes');
-  onStep('asking every sync server whether the name is free');
+  onStep('Checking that your username is free…', `asking ${(servers || []).length} sync servers whether the name is free`);
   const probes = await Promise.all((servers || []).map((s) => probe(fetcher, s, name)));
   // kanban #4614: a name is taken when at least two servers hold a real record under it (every record is at least 2 of n, so a wallet has
   // two holders) - one server's word alone does not make every fresh name taken; that server is only left out of the draw (not 'free')
-  if (probes.filter((p) => p.exists && p.rev >= 2n).length >= HOLDERS_TAKEN_LEAST) throw new Error('this sign-in name is taken - choose another (it is private: never your display name)');
+  if (probes.filter((p) => p.exists && p.rev >= 2n).length >= HOLDERS_TAKEN_LEAST) throw plainError('This username is already taken. Please choose another one.', { code: SAVE_CODE.TAKEN });
   const free = probes.filter((p) => p.exists === false).map((p) => p.server);
   // kanban #5121: a refused share's replacement is drawn by the set's own rule (any operator on testnet) - with the operator rule it threw
   // "the census has 2 sync servers of different operators and hosts ..., 3 are needed" whenever one testnet seat refused (live 2026-12-15)
@@ -375,10 +418,13 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
     try { drawn = drawSyncServers(free, { count: t.count, random, ...(t.anyOperator ? { anyOperator: true } : {}) }); count = t.count; threshold = t.threshold; sameOperator = !!t.anyOperator; break; }
     catch (e) { last = last || e; }
   }
-  if (!drawn) throw last;
+  if (!drawn) throw plainError('Not enough backup nodes are online right now to save your wallet. Please try again in a few minutes.', { code: SAVE_CODE.FEW_SERVERS, detail: String((last && last.message) || last) });
   const targets = drawn.map((s) => ({ server: s, id: probes.find((p) => p.server === s).id, held: false, fresh: true }));
   const w = await writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev: 2n, nowMs, random, draw, onStep, nwc });
-  if (w.failed) throw new Error(`the share at ${w.failed.server.slice(0, 16)} was not written (${w.failed.why}) - create the wallet again`);
+  if (w.failed) {
+    throw plainError('Your wallet could not be saved on enough nodes. Please try again.',
+      { code: SAVE_CODE.NOT_WRITTEN, detail: `the share at ${w.failed.server.slice(0, 16)} was not written (${w.failed.why}) - create the wallet again` });
+  }
   return { set: w.set, rev: w.rev, threshold, count, ...(sameOperator ? { sameOperator: true } : {}) };
 }
 
@@ -433,7 +479,8 @@ async function outsideAgrees(fetcher, { holders, evaluated, set, seed, pin }) {
     if (new Set(list.map((s) => s.x)).size < t) continue;
     const j = await joinOpen(fetcher, list, t, list[0].h.rev);
     if (j && String(j.blob.seed).toLowerCase() !== String(seed).toLowerCase()) {
-      throw new Error('two different wallets open under this sign-in name and PIN - some sync servers are lying; sign in with the 24 words');
+      throw plainError('Two different wallets answer to this username and password, so some nodes may not be honest. Please restore with your 12 or 24 words.',
+        { code: SIGNIN_CODE.TWO_WALLETS, detail: 'two different wallets open under this sign-in name and PIN - some sync servers are lying' });
     }
   }
 }
@@ -445,14 +492,18 @@ async function outsideAgrees(fetcher, { holders, evaluated, set, seed, pin }) {
  * -> { seed (32), set, rev, threshold, count, created, opened: Map(node -> { id, out }), holders, missing, needsReshare, locked: [node] }.
  */
 export async function signInPortableWallet({ name, pin, servers, fetcher = fetch, onStep = () => {}, ms = SYNC_DOOR_MS } = {}) {
-  const why = signInNameRefusal(name) || (String(pin ?? '').length ? null : 'type your PIN');
+  const why = signInNameRefusal(name) || (String(pin ?? '').length ? null : 'Please type your password.');
   if (why) throw new Error(why);
-  onStep('asking every sync server for this name');
+  onStep('Looking for your wallet…', `asking ${(servers || []).length} sync servers for this name`);
   // kanban #4531: `ms` - how long each server's record is waited for (a dead server held every sign-in for the whole 10 s door wait)
   const probes = await Promise.all((servers || []).map((s) => probe(fetcher, s, name, ms)));
   const holders = probes.filter((p) => p.exists && p.rev >= 2n);
   const locked = holders.filter((p) => p.locked).map((p) => p.server.node);
-  if (!holders.length) throw new Error(probes.some((p) => p.exists === null) ? 'no sync server holds this name - some did not answer; try again later' : 'no wallet under this sign-in name');
+  if (!holders.length) {
+    throw probes.some((p) => p.exists === null)
+      ? plainError('Your wallet was not found, but some nodes did not answer. Please try again in a minute.', { code: SIGNIN_CODE.SILENT, detail: 'no sync server holds this name - some did not answer' })
+      : plainError('There is no wallet with this username. Check the username, or create a new wallet.', { code: SIGNIN_CODE.NO_WALLET, detail: 'no wallet under this sign-in name' });
+  }
   const revs = [...new Set(holders.map((p) => p.rev))].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
   // kanban #4588: no server refuses a wrong PIN any more (it cannot tell) - the page stops after threshold + 1 evaluations that opened nothing
   const most = Math.min(S.SYNC_MAX_COUNT, Math.max(2, ...holders.map((p) => (Number.isInteger(p.threshold) ? p.threshold : 2)))) + 1;
@@ -465,9 +516,9 @@ export async function signInPortableWallet({ name, pin, servers, fetcher = fetch
   for (const rev of revs) {
     const group = holders.filter((p) => p.rev === rev && !p.locked);
     const shares = new Map();   // threshold/count key -> [{ x, y, rec, h, nonce }]
-    for (const h of group) {
+    for (const [at, h] of group.entries()) {
       if (proven >= most) break;
-      onStep(`opening the share at ${h.server.host}`);
+      onStep(`Loading your wallet (backup ${at + 1} of ${group.length})…`, `opening the share at ${h.server.host}`);
       const e = await evaluateAt(fetcher, h.server, h.id, pin);
       if (!e.out) { if (e.status === 429) waits.push(e.retryAfter); continue; }
       evaluated.set(h.server.node, { id: h.id, out: e.out, rev });
@@ -494,11 +545,21 @@ export async function signInPortableWallet({ name, pin, servers, fetcher = fetch
         needsReshare: missing.length > 0 || set.length < rec.count, locked };
     }
   }
-  if (oldFormat && !joinFailed) throw new Error('this wallet was saved by an older page whose format is no longer opened with a PIN (kanban #4588) - sign in with the 24 words');
-  if (joinFailed || proven >= most) throw new Error('wrong sign-in name or PIN');
-  if (waits.length) throw new Error(`the sync servers ask to wait before the next try (${Math.min(...waits.filter(Number.isFinite))} s)`);
-  if (locked.length) throw new Error('the record is locked after too many wrong tries: the 24 words (or a signed-in device) unlock it');
-  throw new Error('fewer sync servers than the threshold opened a share - try again later, or sign in with the 24 words');
+  if (oldFormat && !joinFailed) {
+    throw plainError('This wallet was saved by an older version of this page and can no longer be opened with a password. Please restore with your 12 or 24 words.',
+      { code: SIGNIN_CODE.OLD_FORMAT, detail: 'a record of the old format (kanban #4588)' });
+  }
+  if (joinFailed || proven >= most) throw plainError('Wrong username or password.', { code: SIGNIN_CODE.WRONG });
+  if (waits.length) {
+    const s = Math.min(...waits.filter(Number.isFinite));
+    throw plainError(`Too many tries. Please wait${Number.isFinite(s) ? ` ${s} seconds` : ' a moment'} and try again.`, { code: SIGNIN_CODE.WAIT, detail: `the sync servers ask to wait before the next try (${s} s)` });
+  }
+  if (locked.length) {
+    throw plainError('This wallet is locked after too many wrong passwords. Restore with your 12 or 24 words (or use a device that is still signed in) to unlock it.',
+      { code: SIGNIN_CODE.LOCKED, detail: `locked at ${locked.length} sync server(s)` });
+  }
+  throw plainError('Not enough of your wallet backups answered. Please try again in a minute, or restore with your 12 or 24 words.',
+    { code: SIGNIN_CODE.TOO_FEW, detail: 'fewer sync servers than the threshold opened a share' });
 }
 
 /**
@@ -522,11 +583,13 @@ export async function resharePortableWallet({ name, pin, newPin = null, signedIn
   // A rev that would not fit a u64 fails closed with a reason instead of wrapping.
   const top = [...probes.filter((p) => p.exists && mine.has(p.server.node)).map((p) => p.rev), BigInt(signedIn.rev)].reduce((a, b) => (a > b ? a : b), 1n);
   const rev = top + 1n;
-  if (rev >= (1n << 64n) - 1n) throw new Error(`a server of this wallet's set names rev ${top}: no higher rev fits - re-share refused`);
+  if (rev >= (1n << 64n) - 1n) throw plainError('Your wallet backups could not be refreshed.', { detail: `a server of this wallet's set names rev ${top}: no higher rev fits - re-share refused` });
   const keep = set.filter((n) => byNode.has(n) && (opened.has(n) || probes.some((p) => p.server.node === n && p.exists && p.rev === BigInt(signedIn.rev))))
     .map((n) => byNode.get(n)).slice(0, count);
   const free = probes.filter((p) => p.exists === false && !mine.has(p.server.node)).map((p) => p.server);
-  const fresh = drawSyncServers(free, { count: count - keep.length, keep, random });
+  let fresh;
+  try { fresh = drawSyncServers(free, { count: count - keep.length, keep, random }); }
+  catch (e) { throw plainError('Not enough backup nodes are online right now to refresh your wallet backups.', { code: SAVE_CODE.FEW_SERVERS, detail: String((e && e.message) || e) }); }
   const draw = (o) => drawSyncServers(free, { count: 1, random, ...o });
   const idAt = (s) => probes.find((p) => p.server === s).id;
   const prepOf = (s) => (newPin == null && opened.has(s.node) ? { out: opened.get(s.node).out, nonce: null } : null);
