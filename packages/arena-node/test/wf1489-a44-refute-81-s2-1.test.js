@@ -26,6 +26,10 @@ const b32 = (n) => new Uint8Array(32).fill(n);
 const STAKE = 1_000_000n;
 const TERMS = { nodeFeeBps: 50, donationBps: 50, question: 'Where does BTC/USD close?', resolveAfterCloseMs: 60000n, deadlineAfterResolveMs: 60000n, sourceRule: 'median of three test feeds' };
 const player = (n) => ({ ...LOSER, name: `s${n}`, key: b32(0x58 + n), worldSecret: b32(0) });
+// HOW LONG BEFORE THE DEADLINE A POST TO SEAT A IS MADE, on the shared clock (kanban #5149): 20 ms of lead was eaten on a slow runner before
+// the seat read its clock, and seat a refused it as after the deadline (409). The link's transit moves the shared clock by more than the
+// lead, so the hand-on still reaches seat b after the deadline however long the post took.
+const LEAD_MS = 10000;
 
 // a link from seat a to seat b: `mode` 'latency' lets `ms` of the shared clock pass in transit, 'down' drops the connection (b restarting)
 function link(bPort, mode, ms = 0) {
@@ -70,12 +74,12 @@ async function run(tag, mode, ms) {
     state.now = mode;
     let atA, atA2 = null, atB = null;
     if (mode === 'latency') {
-      // THE STRANGER times his post to land at seat a 20 ms before D; the seat-to-seat link takes longer than that
-      skipTo(deadlineMs - 20);
+      // THE STRANGER times his post to land at seat a just before D; the seat-to-seat link takes longer than that
+      skipTo(deadlineMs - LEAD_MS);
       atA = await post(w.a);
     } else {
-      // THE DAEMON reaches seat a a second before D, while seat b is restarting; a's one hand-on is lost
-      skipTo(deadlineMs - 1000);
+      // THE DAEMON reaches seat a before D, while seat b is restarting; a's one hand-on is lost
+      skipTo(deadlineMs - LEAD_MS);
       atA = await post(w.a);
       state.now = 'pass';
       // b is back; the daemon tries a again (held already, 200: not handed on again), then reaches b after D
@@ -95,5 +99,5 @@ async function run(tag, mode, ms) {
   } finally { await l.close(); await w.close(); }
 }
 
-test('#1489 a44-refute-81-s2-1a: a stranger times his post to land at seat a just before the deadline; the hand-on reaches seat b after it - FINAL at a, VOID at b', { timeout: 170000 }, () => run('lat', 'latency', 200));
+test('#1489 a44-refute-81-s2-1a: a stranger times his post to land at seat a just before the deadline; the hand-on reaches seat b after it - FINAL at a, VOID at b', { timeout: 170000 }, () => run('lat', 'latency', LEAD_MS + 200));
 test('#1489 a44-refute-81-s2-1b: seat b restarting at the one moment seat a hands it on never gets it - the retry to a is held already, b is reached after the deadline: FINAL at a, VOID at b', { timeout: 170000 }, () => run('down', 'down', 0));
