@@ -16,6 +16,17 @@ New game versions never went live on time after midnight; every time we found bu
 2. **No new Bitcoin Arena client and no code change for a new version.** A new version is only the game's own package (manifest, plugin, hosted client built from the *current* client library). If it needs a change to the page/lobby, the login page, or seat code, that change ships first on its own, tested and live, and the version waits for a later day.
 3. Only then does the version go on the seats, early enough that the duty posts its day grid at the normal time. No emergency or upgrade grids to rescue a version.
 
+# HARD (owner 2026-12-16): every day has rounds at the newest versions
+
+It is critical that every game always has rounds for the current day at its newest version. No day and no game may ever be without rounds.
+
+- The next day's grids for every game are posted early (a day ahead) and are watched until they are confirmed and drawn, well before the day starts; a grid that is not confirmed in time is a red alert, not something to notice the next morning.
+- A grid posting must be mineable by the public chain's miners in time: check it actually confirms (12-16: multi-OP_RETURN postings were skipped by the only miner for hours and every v19/v31 grid died). Keep enough lead before the beacon for the slowest confirmation seen.
+- The newest version is proven and on the seats early enough (see "new game versions") that the normal day grid is posted at it. If that slips, the day still gets rounds - never a day without rounds.
+- Check the next day's grids at least once each evening: every game, newest version, confirmed, committees drawn.
+
+English. Then Go.
+
 # HARD (owner 2026-12-16): lessons learned - do not repeat these mistakes
 
 Each line is a real incident. Check the list before every roll, post, publish or release.
