@@ -56,60 +56,65 @@ async function settledOnDisk() {
     d.round.chainView = CLOCK.chainView();
     return d;
   };
-  const w = { dir, port, view, lnurl: address, a: await start('a'), b: await start('b') };
-  const wire = () => {
-    for (const [d, o] of [[w.a, w.b], [w.b, w.a]]) {
-      const there = [`http://127.0.0.1:${o.port}`];
-      d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
-    }
-  };
-  wire();
-  // THE ROUND ENDS NOW, NOT IN 1970, as lock-round-fixture's; closeRound skips past final_after in live order
-  w.c = presentDay({ ...contractFor([w.a.round.pubkey, w.b.round.pubkey], BigInt(WINDOW_MS), [w.a, w.b].map((d) => `http://127.0.0.1:${d.port}`)),
-    custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, minScore: 1, stakeMsat: STAKE }, testNow() + 3000);
-  w.c = { ...w.c, censusRoot: bondedChainFor(w.c.nodes, w.c, slot,
-    { endpoints: [w.a, w.b].map((d) => `ws://127.0.0.1:${d.port}`) }).censusRoot };
-  w.rid = roundId(w.c);
-  w.randomness = slot.randomnessFor({ contract: w.c }).hash;
-  for (const d of [w.a, w.b]) {
-    const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(w.c) });
-    assert.equal(r.status, 201, await r.text());
-    assumeAssigned(d.round, w.rid, w.c.nodes);
-  }
-  for (let pass = 0; pass < 2; pass++) for (const d of [w.a, w.b]) await d.dkg.run(w.c.nodes);
-  const held = w.a.dkg.signerNodeFor(w.c.nodes);
-  assert.equal(held.ok, true, held.why);
-  w.claimPk = held.pool.groupPublicKey;
-  // STARTED AGAIN ON ITS FILE AND ITS PORT: the kill.
-  w.restart = async () => {
-    const at = { a: w.a.port, b: w.b.port };
-    for (const n of ['a', 'b']) { await w[n].close(); w[n] = null; }
-    for (const n of ['a', 'b']) w[n] = await start(n, at[n]);
+  const w = { dir, port, view, lnurl: address, a: null, b: null };
+  w.close = async () => { let err; for (const n of ['a', 'b']) if (w[n]) try { await w[n].close(); } catch (e) { err ??= e; } rmSync(dir, { recursive: true, force: true }); if (err) throw err; };
+  // kanban #5132: close both seats if setup fails before returning w, or their servers hold the test file open forever
+  try {
+    w.a = await start('a');
+    w.b = await start('b');
+    const wire = () => {
+      for (const [d, o] of [[w.a, w.b], [w.b, w.a]]) {
+        const there = [`http://127.0.0.1:${o.port}`];
+        d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+      }
+    };
     wire();
-  };
-  w.close = async () => { for (const n of ['a', 'b']) if (w[n]) await w[n].close(); rmSync(dir, { recursive: true, force: true }); };
-  // THE ROUND'S ASKER, by key, so it is found again after a restart.
-  w.asker = () => {
-    const keys = [w.a, w.b].map((d) => d.round.pubkey).sort((x, y) => (toHex(x) < toHex(y) ? -1 : 1));
-    const first = toHex(askerOrder(w.rid, keys).order[0]);
-    return [w.a, w.b].find((d) => toHex(d.round.pubkey) === first);
-  };
-  w.won = await lockAndPlay(w, WINNER, { address: true });
-  w.lost = await lockAndPlay(w, LOSER);
-  w.late = await lockAndPlay(w, LATE);
-  view.set(toHex(w.late.eid), () => ({ state: 'SUSPENDED', why: 'test view: an objection holds it in its re-run window' }));
-  for (const d of [w.a, w.b]) d.round.object(w.rid, w.late.eid);
-  await closeRound(w);
-  const first = await untilSettled(w);
-  assert.equal(first.state, 'ACCEPTED', first.why);
-  w.firstPayouts = () => JSON.stringify(port.settlements[0].payouts.map((p) => [toHex(p.payoutPk), String(p.msat)]));
-  w.firstBefore = w.firstPayouts();
-  view.delete(toHex(w.late.eid));                                            // the late loser is FINAL and FAILED now
-  w.lateRows = (d = w.asker()) => d.round.lateSendScope(w.late.eid).sendAttemptsOf(w.rid);
-  w.lateSubmissions = () => port.settlements.filter((x) => x.claims.some((c) => toHex(c.outpoint.txid) === toHex(w.late.outpoint.txid))).length;
-  w.lateTx = () => port.settlements.find((x) => x.claims.some((c) => toHex(c.outpoint.txid) === toHex(w.late.outpoint.txid)));
-  w.winnerKey = toHex(refundKeyOf(w.won.entry.playerPubkey));
-  return w;
+    // THE ROUND ENDS NOW, NOT IN 1970, as lock-round-fixture's; closeRound skips past final_after in live order
+    w.c = presentDay({ ...contractFor([w.a.round.pubkey, w.b.round.pubkey], BigInt(WINDOW_MS), [w.a, w.b].map((d) => `http://127.0.0.1:${d.port}`)),
+      custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, minScore: 1, stakeMsat: STAKE }, testNow() + 3000);
+    w.c = { ...w.c, censusRoot: bondedChainFor(w.c.nodes, w.c, slot,
+      { endpoints: [w.a, w.b].map((d) => `ws://127.0.0.1:${d.port}`) }).censusRoot };
+    w.rid = roundId(w.c);
+    w.randomness = slot.randomnessFor({ contract: w.c }).hash;
+    for (const d of [w.a, w.b]) {
+      const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(w.c) });
+      assert.equal(r.status, 201, await r.text());
+      assumeAssigned(d.round, w.rid, w.c.nodes);
+    }
+    for (let pass = 0; pass < 2; pass++) for (const d of [w.a, w.b]) await d.dkg.run(w.c.nodes);
+    const held = w.a.dkg.signerNodeFor(w.c.nodes);
+    assert.equal(held.ok, true, held.why);
+    w.claimPk = held.pool.groupPublicKey;
+    // STARTED AGAIN ON ITS FILE AND ITS PORT: the kill.
+    w.restart = async () => {
+      const at = { a: w.a.port, b: w.b.port };
+      for (const n of ['a', 'b']) { await w[n].close(); w[n] = null; }
+      for (const n of ['a', 'b']) w[n] = await start(n, at[n]);
+      wire();
+    };
+    // THE ROUND'S ASKER, by key, so it is found again after a restart.
+    w.asker = () => {
+      const keys = [w.a, w.b].map((d) => d.round.pubkey).sort((x, y) => (toHex(x) < toHex(y) ? -1 : 1));
+      const first = toHex(askerOrder(w.rid, keys).order[0]);
+      return [w.a, w.b].find((d) => toHex(d.round.pubkey) === first);
+    };
+    w.won = await lockAndPlay(w, WINNER, { address: true });
+    w.lost = await lockAndPlay(w, LOSER);
+    w.late = await lockAndPlay(w, LATE);
+    view.set(toHex(w.late.eid), () => ({ state: 'SUSPENDED', why: 'test view: an objection holds it in its re-run window' }));
+    for (const d of [w.a, w.b]) d.round.object(w.rid, w.late.eid);
+    await closeRound(w);
+    const first = await untilSettled(w);
+    assert.equal(first.state, 'ACCEPTED', first.why);
+    w.firstPayouts = () => JSON.stringify(port.settlements[0].payouts.map((p) => [toHex(p.payoutPk), String(p.msat)]));
+    w.firstBefore = w.firstPayouts();
+    view.delete(toHex(w.late.eid));                                            // the late loser is FINAL and FAILED now
+    w.lateRows = (d = w.asker()) => d.round.lateSendScope(w.late.eid).sendAttemptsOf(w.rid);
+    w.lateSubmissions = () => port.settlements.filter((x) => x.claims.some((c) => toHex(c.outpoint.txid) === toHex(w.late.outpoint.txid))).length;
+    w.lateTx = () => port.settlements.find((x) => x.claims.some((c) => toHex(c.outpoint.txid) === toHex(w.late.outpoint.txid)));
+    w.winnerKey = toHex(refundKeyOf(w.won.entry.playerPubkey));
+    return w;
+  } catch (e) { try { await w.close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
 
 // AS THE LATE SWEEP DRIVES IT, a bounded number of passes: right after a restart on the same ports a peer's first answer

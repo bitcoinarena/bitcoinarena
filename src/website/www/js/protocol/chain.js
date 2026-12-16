@@ -30,6 +30,7 @@ import {
   hash256, parseTransaction, commitmentsOf, witnessRunsOf,
 } from './tx.js';
 import { fromHex } from './hash.js';
+import { bytesEqual } from './bytes.js';
 import { bondMarker } from './constants.js';
 
 export { hash256 };
@@ -89,7 +90,7 @@ export const BITCOIN_MAINNET_GENESIS_HEADER = fromHex(
   + '03ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a29ab5f'
   + '49ffff001d1dac2b7c');
 
-const sameBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sameBytes = bytesEqual;
 
 function header(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length !== HEADER_BYTES)
@@ -398,7 +399,7 @@ export const BOND_UNCHECKED = [
   'the advertisement signature (no curve in this package)',
 ];
 
-const sameScript = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sameScript = bytesEqual;
 
 export function paysBondMarker(tx, network = 'regtest') {
   return paysMarkerProgram(tx, bondMarker(network));
@@ -452,7 +453,7 @@ export function recognizeBond(tx, vout, advert, { network = 'regtest', bond, anc
     };
 
   const carriesUs = advert.bondTxid.every((b) => b === 0);
-  if (!carriesUs && !advert.bondTxid.every((b, i) => b === tx.txid[i]))
+  if (!carriesUs && !bytesEqual(advert.bondTxid, tx.txid))
     return { ok: false, why: 'that advertisement names a different bond transaction' };
 
   // AND THE KEY ITSELF, when the caller brought what it takes to rebuild one.

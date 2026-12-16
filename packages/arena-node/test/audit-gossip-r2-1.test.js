@@ -27,9 +27,9 @@ const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'gatewayWatches', 'ownSeating
   'keepSeating', 'fedRecords', 'addressBook', 'fetch', 'jsonUpTo', 'PEER_LISTING_BYTES', 'standingSeating', 'schnorrVerify',
   // 2.0's gatherSeatings also judges each epoch by the record in force then and floors the peg-ins (its own helpers, the real ones)
   'seatingEpochAt', 'paidSeatsOf', 'provedPegInsOf', 'seatedFeesOf', 'seatingRecordFor', 'seatingRulesActive', 'seatingRulesEpochOf', 'seatedOfRecord', 'seatingNetwork',
-  'dialEntryOf',   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)
-  'seatingKeepFrom'];   // kanban #4459: the oldest epoch kept; with no open send it is epoch - 6, as server.js's own answers (kanban #3919)
-const makeGather = new Function(...NAMES, `${body}\nreturn gatherSeatings;`);
+  'dialEntryOf'];   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)
+const makeGather = new Function(...NAMES, `const seatingKeepFrom = (epoch) => epoch - 6;   // kanban #4459 keeps older epochs only for an open send (none here)
+${body}\nreturn gatherSeatings;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const fid = 'f0'.repeat(32);
@@ -66,7 +66,7 @@ test('a seated guardian serving its gateway-seating signature to some seats only
     s.pass = makeGather(async () => TIP, 144, watches, s.own, s.standing, signGatewaySeating, toHex,
       { pubkey: s.g.pubkey, identity: { secret: s.g.secret }, db: { prepare: () => ({ run: () => {} }) } }, schnorr, () => {}, fedRecords,
       { endpointOf: (e) => e.advert.endpoint }, fetchFor(s.g.name), jsonUpTo, 1 << 22, standingSeating, verify,
-      seatingEpochAt, paidSeatsOf, provedPegInsOf, seatedFeesOf, seatingRecordFor, seatingRulesActive, seatingRulesEpochOf, seatedOfRecord, () => 'regtest', dialEntryOf, (epoch) => epoch - 6);
+      seatingEpochAt, paidSeatsOf, provedPegInsOf, seatedFeesOf, seatingRecordFor, seatingRulesActive, seatingRulesEpochOf, seatedOfRecord, () => 'regtest', dialEntryOf);
   }
   for (const n of ['A', 'B', 'C', 'D']) await byName[n].pass();
   const k = `${fid}:${EPOCH}`;

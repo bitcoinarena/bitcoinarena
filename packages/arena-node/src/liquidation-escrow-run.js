@@ -418,6 +418,13 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
 
   // ---- THE CARRIERS PAY THEIR CLAIMS ----
   const carrying = new Set();
+  // Read pre-#4957 completion records without exposing the old sentinel as a transaction id.
+  function carriedState(raw) {
+    const state = JSON.parse(raw);
+    if (state.paidTxid === 'nothing') return { ...state, paidTxid: null, paidNothing: true };
+    return state;
+  }
+
   async function carry() {
     const done = [];
     if (!db.prepare("SELECT 1 FROM slash_pegins WHERE use = 'liquidation' LIMIT 1").get()) return done;
@@ -432,8 +439,8 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
         const peg = mine.find((p) => same(new Uint8Array(p.script), o.script));
         if (!peg) continue;
         const tag = `${row.escrow_in}:${i}`;
-        const state = JSON.parse((db.prepare('SELECT state FROM liq_carried WHERE escrow = ? AND out_index = ?').get(row.escrow_in, i) || { state: '{}' }).state);
-        if (state.paidTxid || carrying.has(tag)) continue;
+        const state = carriedState((db.prepare('SELECT state FROM liq_carried WHERE escrow = ? AND out_index = ?').get(row.escrow_in, i) || { state: '{}' }).state);
+        if (state.paidTxid || state.paidNothing || carrying.has(tag)) continue;
         const keep = () => db.prepare('INSERT OR REPLACE INTO liq_carried (escrow, out_index, state) VALUES (?, ?, ?)').run(row.escrow_in, i, JSON.stringify(state));
         carrying.add(tag);
         try {
@@ -455,7 +462,7 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
           const margin = o.pays === 'claims_carrier' ? BigInt(d.marginMsat) : 0n, feeHold = margin < payoutFeeMsat ? margin : payoutFeeMsat;
           const rest = claimed - owedOut - feeHold;
           const list = [...pays.map(({ key, msat }) => ({ key, msat })), ...(reserveKey && rest > 0n ? [{ key: toHex(reserveKey), msat: rest }] : [])].filter((x) => x.msat > 0n);
-          if (!list.length && payoutOf(state.pay) !== PAYOUT.ASKED) { state.paidTxid = 'nothing'; keep(); continue; }
+          if (!list.length && payoutOf(state.pay) !== PAYOUT.ASKED) { state.paidTxid = null; state.paidNothing = true; keep(); continue; }
           // THE PAYOUT ONCE (kanban #1174, keyed-payout.js): ASKED written before the tool, read back under its key after a stop
           if (!state.pay) state.pay = {};
           const got = await keyedPay({ rec: state.pay, save: keep, list, key: `liq:${tag}`, pay: (l, key) => port.payouts(l, { key }), paidBack: (l, key) => port.payoutsSent(l, key), now });
@@ -492,7 +499,7 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
       tableId: c ? c.tableId : props[0].table_id, federation: c ? c.federation : null,
       spends: c ? chainOf(c.tableId).map((r) => ({ escrow: r.escrow_in, txid: r.txid, outputs: toHex(new Uint8Array(r.outputs)), claims: toHex(new Uint8Array(r.claims)) })) : [],
       proposals: props.map((r) => ({ escrow: r.escrow, outputsId: r.outputs_id, loadHeight: r.load_height, outputs: toHex(new Uint8Array(r.outputs)), claims: toHex(new Uint8Array(r.claims)), txid: r.txid, sent: r.sent })),
-      carried: db.prepare('SELECT * FROM liq_carried').all().filter((x) => c && chainOf(c.tableId).some((r) => r.escrow_in === x.escrow)).map((x) => ({ escrow: x.escrow, index: x.out_index, ...JSON.parse(x.state) })),
+      carried: db.prepare('SELECT * FROM liq_carried').all().filter((x) => c && chainOf(c.tableId).some((r) => r.escrow_in === x.escrow)).map((x) => ({ escrow: x.escrow, index: x.out_index, ...carriedState(x.state) })),
     };
   }
 
@@ -507,11 +514,11 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
       let d = null, claims = [];
       try { d = decodeLiquidationEscrowOutputs(new Uint8Array(r.outputs)); claims = decodeLiquidationClaims(new Uint8Array(r.claims)); } catch { d = null; }
       const carried = db.prepare('SELECT out_index, state FROM liq_carried WHERE escrow = ? ORDER BY out_index').all(r.escrow_in).map((c) => {
-        let st = {}; try { st = JSON.parse(c.state); } catch { st = {}; }
-        return { index: c.out_index, claimedMsat: st.claimedMsat || null, paidTxid: st.paidTxid || null, claimsPaid: Array.isArray(st.claims) ? st.claims.length : 0,
+        let st = {}; try { st = carriedState(c.state); } catch { st = {}; }
+        return { index: c.out_index, claimedMsat: st.claimedMsat || null, paidTxid: st.paidTxid || null, paidNothing: !!st.paidNothing, claimsPaid: Array.isArray(st.claims) ? st.claims.length : 0,
           claimsMsat: Array.isArray(st.claims) ? String(st.claims.reduce((a, x) => a + BigInt(x.msat), 0n)) : '0', reserves: st.reserves || null,
           // WHERE EACH CLAIM WAS PAID (kanban #1093): the outpoint of its lock in the safe federation, so the arbitration set lists it for the page to collect
-          into: st.into || null, payouts: st.paidTxid && st.paidTxid !== 'nothing' && Array.isArray(st.claims)
+          into: st.into || null, payouts: st.paidTxid && Array.isArray(st.claims)
             ? st.claims.filter((x) => x.outIdx !== null && x.outIdx !== undefined).map((x) => ({ nonce: x.nonce, payoutPk: x.key, msat: x.msat, txid: st.paidTxid, outIdx: x.outIdx })) : [] };
       });
       return { start: r.start, table: r.table_id, seq: r.seq, escrow: r.escrow_in, sats: String(r.value), txid: r.txid, claims: claims.length,

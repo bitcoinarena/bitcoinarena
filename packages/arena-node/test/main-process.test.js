@@ -287,7 +287,9 @@ async function onAChainIndexed() {
     await until('the index read the chain', 20000, async () => /\[index\] \d+ block\(s\) read, to 60 of 60/.test(child.out));
     const posted = await until('POST /round answers 201', 30000, async () => { const p = await postRound(port, f.contract); return p.status === 201 && p; });
     assert.equal(posted.status, 201);
-    assert.match(child.out, /\[index\] the census at 40 read from the index: 0-\d+, 3 transaction\(s\) kept/);
+    // the index says only the FIRST census it serves - another reader's census (the seat's own, at the tip less its depth: 54 here) can come
+    // before the round's at 40; that the round's census read from the index is shown below: it read no block again
+    assert.match(child.out, /\[index\] the census at \d+ read from the index: 0-\d+, 3 transaction\(s\) kept/);
     // every block was read once, by the index; the census read none again
     const reads = heightsRead(btc, view, 0);
     assert.equal(reads.length, new Set(reads).size, `a block read twice: ${reads.join(',')}`);
@@ -371,16 +373,20 @@ async function failedReads() {
   const btc = await fakeBitcoind(view, '__cookie__:s3cret');
   btc.failBlocks = true;
   // THE READERS THIS CASE IS ABOUT: the round's view, the census reads and the waiting list, which rest a minute after a failed block
-  // read. Two readers read census past that minute by rule, so they are off here: the day duty (hold: false since 2830fb8ee, #702
-  // 2026-10-26, measured: held by old views' failed reads, the day's anchor census was never read) and the census key (its censuses
-  // read the same way since e2c28a68c, and on regtest from block 0 since 645f4f62a - its own pass read 60 blocks inside the minute here)
+  // read. Three readers read census past that minute by rule (hold: false), so they are kept out here: the day duty (2830fb8ee, #702
+  // 2026-10-26, measured: held by old views' failed reads, the day's anchor census was never read), the census key (e2c28a68c, on regtest
+  // from block 0 since 645f4f62a), and the hosting prober's daily anchor census (#3982, main.js:845: fires 60 s after start, before the
+  // failed read's minute ends, reading blocks 0..10 with hold: false; ARENA_DUTY_DAY_MS: '10000' keeps its anchor past the fixture's tip)
   // AND THE DEPARTURE-ANCHOR SCAN (kanban #3541): it reads blocks 30 s after the start and every 60 s, labelled 'departure'; its own test is (g)
-  const child = startMain(f.store, { ...f.env(btc), ARENA_DUTY_POST: 'off', ARENA_CENSUS_KEY_FIRST_HEIGHT: 'off', ARENA_DEPARTURE_SCAN: '0' });
+  const child = startMain(f.store, { ...f.env(btc), ARENA_DUTY_POST: 'off', ARENA_CENSUS_KEY_FIRST_HEIGHT: 'off', ARENA_DEPARTURE_SCAN: '0', ARENA_DUTY_DAY_MS: '10000' });
   try {
     const port = await child.up;
     await postRound(port, f.contract);
     await until('the failure is logged', 10000, async () => /did not read/.test(child.err));
-    const failedAt = Date.now();
+    // kanban #5148: time the 60 s rest from the fake bitcoind's failed block read, not from when this test saw the log line
+    const firstFailed = btc.calls.filter((c) => c.method === 'getblock' && c.failed);
+    assert.ok(firstFailed.length > 0, 'the failed block read was recorded by fake bitcoind');
+    const failedAt = firstFailed[firstFailed.length - 1].atMs;
     const firstTry = btc.calls.filter((c) => c.method === 'getblock').length;
     setTimeout(() => { btc.failBlocks = false; }, 25000);
     let assignedBy = null;

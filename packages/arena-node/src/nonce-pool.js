@@ -36,7 +36,12 @@ export const PAIRS_ALL = 65536;
 export const LIST_TRIALS = 32;
 // The refusal of a pair already spent on another list: its own status, so the asker can tell a poisoned pair from a withheld share
 export const BOUND_ELSEWHERE = 423;
-export const boundElsewhere = (x) => !!(x && x.value && (x.value.status === BOUND_ELSEWHERE || /keeps no second pair/.test(String(x.value.why || ''))));
+export const boundElsewhere = (x) => {
+  const refusal = x?.value;
+  if (!refusal) return false;
+  // Only legacy refusals without a status need the old wording (#4950).
+  return refusal.status == null ? /keeps no second pair/.test(String(refusal.why || '')) : refusal.status === BOUND_ELSEWHERE;
+};
 
 /** A commitment's key: the pair it was drawn with (kanban #1521). */
 export const commitmentKey = (c) => `${toHex(c.hiding)}:${toHex(c.binding)}`;
