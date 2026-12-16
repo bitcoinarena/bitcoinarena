@@ -10015,35 +10015,6 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       return new Promise(() => {});
     }
     window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;
-    // THE COMMITTEE DRAWN ON THE GAMES SCREEN (kanban #5127, Chrome against live 2026-12-16 08:36Z, RPS 100 sat: tile 0 s, cards 3.2 s, Play 3.3 s,
-    // committee 6.0 s - 3.6 s of this client's draw - hoster 6.4 s, game 10.0 s): the draw is read only and kept per round id (ROUND_PREP), so it is
-    // made while the player looks at the games: the soonest paid round of each hosted game and stake with a minute of entry left, at most 6 in all,
-    // one at a time. No entry, no lock, no choice - a tap picks as before and finds its draw made; a round not tapped is only read.
-    {
-      const warmed = new Set(); let warming = null;
-      window.ARENA_WARM_CHOOSER = () => {
-        if (warming) return warming;
-        warming = (async () => {
-          const now = Date.now(), soonest = new Map();
-          for (const r of (window.ARENA_LOBBY_ROWS || [])) {
-            if (!r || !r.joinable || r.free || !r.contract || !rowHosted(r) || !(Number(r.entryCloseMs) > now + 60000)) continue;
-            const k = ARENACLIENT.toHex(r.contract.gameId) + ':' + ARENACLIENT.lobbyStakeSats(r), was = soonest.get(k);
-            if (!was || Number(r.entryCloseMs) < Number(was.entryCloseMs)) soonest.set(k, r);
-          }
-          for (const r of [...soonest.values()].sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs))) {
-            if (warmed.size >= 6) break;
-            if (warmed.has(r.id)) continue;
-            warmed.add(r.id);
-            const c = (r.raw && r.raw.contract) || r.contract, nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(r.id) : null) || window.ARENA_NODES || [];
-            try { await window.ARENA_HOSTED_COMMITTEE(r.id, c, nodes); } catch { /* drawn again at the tap */ }
-          }
-        })().finally(() => { warming = null; });
-        return warming;
-      };
-      setInterval(() => { try { const g = typeof document !== 'undefined' && document.getElementById('arena-games');
-        if (g && g.classList.contains('show') && !window.ARENA_HOSTED_TAPPED && window.ARENA_HOSTED_COMMITTEE) window.ARENA_WARM_CHOOSER(); } catch { /* next tick */ } }, 5000);
-    }
-    // end kanban #5127
     async function loadTheGameClient(game) {
       // kanban #4503: EVERY 2.0 version - Next Block v10 is entered here, not in its game, and fetched the legacy page a 2.0 bundle does not hold
       if (game && game.manifest && Number(game.manifest.requiredProtocolVersion || 0) >= 40) return hostedGameLobby(game);
