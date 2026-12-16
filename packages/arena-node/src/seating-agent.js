@@ -1159,6 +1159,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
             const cert = hexOf(a.cert && a.cert[w.role]);
             if (cert) keepCert(w.t.rid, w.role, cert);
             const sig = a.sig && a.sig[w.role];
+            // the members' signatures it hands on (kanban #5204), at most `slots` of them, each checked as from its signer
+            const relayed = a.relay && Array.isArray(a.relay[w.role]) ? a.relay[w.role].slice(0, w.slots) : [];
+            if (w.closed && !w.late) for (const x of relayed) if (x && typeof x === 'object') keepSig(w, x);
             if (sig && typeof sig === 'object') {
               if (w.closed && !w.late) keepSig(w, sig);
               if (w.joins || (w.closed && !w.late && !mySignature(w.t.rid, w.role))) sigs.push(sig);
@@ -1869,13 +1872,36 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     }
     return { ok: true, taken, refused: refused.slice(0, 8) };
   }
+  // THE OTHER MEMBERS' SIGNATURES OVER THIS NODE'S SEATING, HANDED ON (kanban #5204, measured 2026-12-16): a seating signature was read only from its signer,
+  // so a seat that timed out on a member (load; a 5 s timeout, then a rest of 30 s doubling) never held that member's signature - it could not make the
+  // certificate, and at close + grace it called the member silent and re-signed without it, each seat past a different set. Handed on by every peer that
+  // holds them, each with its SEEN, justification and slash_presigs, a signature reaches every seat that reaches anyone; it is checked as if it came from
+  // its signer (keepSig). Only while the round has no certificate here, only over the seating this node signs now: at most slots - 1 per role.
+  // An older seat reads past the field.
+  function relayOf(rid, role) {
+    if (db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, role)) return [];
+    const r = db.prepare('SELECT seated FROM seat_signed WHERE round_id = ? AND role = ?').get(rid, role);
+    if (!r) return [];
+    const seated = JSON.parse(r.seated);
+    const id = toHex(seatingId({ roundId: rid, role, seated: seated.map(fromHex) }));
+    return db.prepare('SELECT node, signature, justification FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node != ?').all(rid, role, id, me)
+      .filter((x) => seated.includes(x.node)).map((x) => {
+        const seen = db.prepare('SELECT present, left_out, signature FROM seat_seen WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(rid, role, id, x.node);
+        const presigs = presigRows(rid, x.node);
+        return { node: x.node, seated, signature: toHex(new Uint8Array(x.signature)),
+          ...(seen ? { seen: { present: JSON.parse(seen.present), leftOut: JSON.parse(seen.left_out), signature: toHex(new Uint8Array(seen.signature)) } } : {}),
+          ...(x.justification ? { justification: toHex(new Uint8Array(x.justification)) } : {}),
+          ...(presigs.length ? { presigs: presigs.map((p) => ({ txid: p.txid, vout: Number(p.vout), signature: toHex(new Uint8Array(p.signature)) })) } : {}) };
+      });
+  }
   /** GET /seating-batch: for each named round, the PRESENTs held, this node's seating signatures and the certificates. */
   function batchOf(ridHexes) {
     const rounds = {};
     for (const h of ridHexes) {
       const rid = fromHex(h);
       const t = starts.get(h);
-      rounds[h] = { presents: presentsOf(rid), sig: Object.fromEntries(SEATING_ROLES.map((r) => [r, mySignature(rid, r)])),
+      const relay = Object.fromEntries(SEATING_ROLES.map((r) => [r, relayOf(rid, r)]).filter(([, l]) => l.length));
+      rounds[h] = { presents: presentsOf(rid), sig: Object.fromEntries(SEATING_ROLES.map((r) => [r, mySignature(rid, r)])), ...(Object.keys(relay).length ? { relay } : {}),
         cert: Object.fromEntries(SEATING_ROLES.map((r) => [r, certOf(rid, r)])), ...(t && t.attempt ? { attempt: t.attempt } : {}) };   // kanban #4900
     }
     return { rounds };
