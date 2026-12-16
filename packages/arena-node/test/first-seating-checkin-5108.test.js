@@ -27,8 +27,8 @@ const hex = (list) => keys(list).map(toHex);
 // `cert`: a certificate the peers hand in their answer, hex).
 // `only`: a round of no table; `window`: entry close after the start; `drawn`: the draw, in score order.
 // `entry` on a round row: the round holds a verified entry (round.entriesOf, kanban #5206); world.lock(r) writes a verified stake lock of it.
-// world.posts: every POST this seat sent, `${host}${path}`.
-function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false, window = 0, drawn: drawnCount = 9 } = {}) {
+// world.posts: every POST this seat sent, `${host}${path}`. `holds`: the seat reads the round's holds (none asked); world.onHolds(f) runs f on each read.
+function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false, window = 0, drawn: drawnCount = 9, holds = false } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
   db.exec('CREATE TABLE stake_locks (entry_id BLOB, round_id BLOB)');
@@ -66,18 +66,20 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
   };
   const logs = [], seatedCalls = [];
   let onVerify = null;   // called on each signature check: a test moves the clock in the middle of keepCert's checks
+  let onHolds = null;    // called on each read of the round's holds: a test moves the clock in the middle of presigning
   const entriesOf = (id) => (rows.get(toHex(id))?.entry ? [{ entryId: new Uint8Array(32).fill(0xe1), entry: {} }] : []);
   const round = { db, pubkey: nodes[0].pubkey, get: (id) => rows.get(toHex(id)) ?? null, entriesOf, playersOf: (id) => ({ joined: entriesOf(id).length }) };
   // restart(): a new agent on the same store, as a seat restarted
   const make = () => seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now,
     log: (l) => logs.push(l), contractOf: () => null, onSeated: (...a) => seatedCalls.push(a),
-    verify: (s, m, k) => { if (onVerify) onVerify(); try { return schnorr.verify(s, m, k); } catch { return false; } } });
+    verify: (s, m, k) => { if (onVerify) onVerify(); try { return schnorr.verify(s, m, k); } catch { return false; } },
+    ...(holds && { holdsOf: () => { if (onHolds) onHolds(); return { ok: true, plan: new Map() }; } }) });
   let agent = make();
   const tick = async (...times) => { for (now of times) { await agent.tick(); await agent.settled(); } };
   const mine = (r) => agent.mySignature(r.rid, role)?.seated;
   const attempt = (r) => agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)]?.attempt ?? 0;
   const lock = (r) => db.prepare('INSERT INTO stake_locks VALUES (?, ?)').run(new Uint8Array(32).fill(0xe2), r.rid);
-  return { get agent() { return agent; }, rounds, tick, mine, attempt, logs, seatedCalls, posts, lock, restart: () => (agent = make()), at: (ms) => { now = ms; }, onVerify: (f) => { onVerify = f; } };
+  return { get agent() { return agent; }, rounds, tick, mine, attempt, logs, seatedCalls, posts, lock, restart: () => (agent = make()), at: (ms) => { now = ms; }, onVerify: (f) => { onVerify = f; }, onHolds: (f) => { onHolds = f; } };
 }
 
 test('#4892 rule 1: a check-in already in its start lead is never the target; the next not-started check-in is, and rounds before it stay unseated', async () => {
@@ -451,8 +453,9 @@ test('#5182: a table\'s last round between check-ins is seated by the certificat
 // #5182 c15295 ("never after it") on the receiving side (kanban #5201): a certificate of the seven, every one signed, that a peer - on older code, or a
 // dishonest one - hands this seat by its /seating-batch answer or by POST /seating (which stores with keepCert). After the entry close of a round an
 // attempt ran for it is not kept, also by a seat restarted inside the attempt; 1 ms before it is. #803 and a round of no retry take it as before.
-const certOfSeven = (r, of = role) => encodeSeatingCertificate({ roundId: r.rid, role: of, seated: keys(SEVEN),
-  signatures: SEVEN.map((i) => ({ nodePubkey: nodes[i].pubkey, signature: signSeating({ roundId: r.rid, role: of, seated: keys(SEVEN) }, signer(nodes[i])) })) });
+const certOf = (r, seated, of = role) => encodeSeatingCertificate({ roundId: r.rid, role: of, seated: keys(seated),
+  signatures: seated.map((i) => ({ nodePubkey: nodes[i].pubkey, signature: signSeating({ roundId: r.rid, role: of, seated: keys(seated) }, signer(nodes[i])) })) });
+const certOfSeven = (r, of = role) => certOf(r, SEVEN, of);
 // attempt 1 of the round: its PRESENTs held, nothing signed, entry close 10 min after attempt 1's start
 const inAttempt1 = async (only, indices, at) => {
   const world = tableWorld({ only, indices, window: Q + 10 * 60000 });
@@ -559,4 +562,70 @@ for (const [name, only, indices, at] of RETRIED) {
     assert.equal(served.sig[role]?.node, toHex(nodes[0].pubkey), 'signed by this seat, not a peer: all seven sign the same list');
     assert.equal(served.cert[role], null, 'and no certificate');
   });
+}
+
+// The W3t review (kanban #5211), finding 1: entry close read before presigning, not after it. A seat whose first tick after its seating close comes
+// 1 ms before entry close signs; its presigning (the round's holds read) runs past entry close here. The clock moves inside that read, not by timing
+test('#5206: a seating signature whose presigning runs past entry close is not made; one whose presigning ends before it is', async () => {
+  for (const [to, signs] of [[0, false], [-1, true]]) {
+    const world = tableWorld({ only: true, indices: [0], holds: true });
+    const r = world.rounds[0], entryClose = r.start;
+    r.present = SEVEN;
+    await world.tick(r.close - 50000);
+    assert.equal(world.mine(r), undefined, 'not signed before its seating close');
+    world.onHolds(() => world.at(entryClose + to));
+    await world.tick(entryClose - 1);
+    world.onHolds(null);
+    assert.equal(!!world.mine(r), signs, `presigning ending at entry close ${to < 0 ? to : '+0'}: ${signs ? 'signed' : 'nothing signed'}`);
+    assert.equal(!!world.agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)].sig[role], signs, `its batch door serves ${signs ? 'its' : 'no'} signature`);
+  }
+});
+
+// finding 2: the after-close refusal waits on evidence that can come later (an entry or lock pulled in), so it is not kept as final. A seat that ran the
+// retry refuses the peers' certificates with no evidence, then holds a verified stake lock (or entry) and takes the same ones, with no restart (both
+// roles, as above: a check-in with entries is served by its settlement seating, #4318)
+for (const [name, only, indices, at] of RETRIED) {
+  for (const [evidence, hold] of EVIDENCE) {
+    test(`#5206: ${name}: a certificate refused after entry close for want of evidence is taken once ${evidence} is held`, async () => {
+      const { world, r } = await backAfterClose(only, indices, at, { ranRetry: true });
+      const certs = { game: certOfSeven(r, 'game'), settlement: certOfSeven(r, 'settlement') };
+      for (const of of ['game', 'settlement']) assert.equal(world.agent.keepCert(r.rid, of, certs[of]).ok, false, `POST /seating, ${of}, with no entry or lock: refused`);
+      hold(world, r);
+      for (const of of ['game', 'settlement']) assert.equal(world.agent.keepCert(r.rid, of, certs[of]).ok, true, `the same certificate, ${of}, with ${evidence}: kept`);
+      assert.equal(world.agent.certOf(r.rid, role), toHex(certs[role]), 'GET /seating serves it');
+      assert.deepEqual(world.agent.seatedFor(r.rid, role), hex(SEVEN), 'the round is seated by it');
+    });
+  }
+}
+
+// finding 3: a CHANGED certificate after entry close asks for the same evidence as a first one. A seat that ran the retry kept the seven's certificate
+// 1 s before entry close; 1 ms after it a different seven's (6 left out for withholding, reserve 7 in: #1681's replacement) comes, by POST /seating
+// or as the seating most drawn seats hold (#2245's majority read). With no entry or lock the held one stands and the caller hears the refusal; with a
+// lock the replacement is taken as before close. A repost of the held certificate stays accepted
+const MOVED = [0, 1, 2, 3, 4, 5, 7], CONFIRM_ASK_MS = 10000;   // the confirm pass's first ask of a round the tick reads no more (seating-agent.js)
+for (const [name, only, indices, at] of RETRIED) {
+  for (const by of ['post', 'majority']) {
+    for (const locked of [false, true]) {
+      test(`#5206: ${name}: a different seven's certificate after entry close ${locked ? 'replaces the held one with a lock held' : 'does not replace the held one with no entry or lock'} (${by === 'post' ? 'POST /seating' : 'the majority read'})`, async () => {
+        const { world, r, entryClose } = await inAttempt1(only, indices, at);
+        const held = certOfSeven(r), moved = certOf(r, MOVED);
+        world.at(entryClose - 1000);
+        assert.equal(world.agent.keepCert(r.rid, role, held).ok, true, 'the seven\'s certificate is kept 1 s before entry close');
+        if (locked) world.lock(r);
+        world.at(entryClose + 1);
+        if (by === 'post') {
+          assert.equal(world.agent.keepCert(r.rid, role, moved).ok, locked, `POST /seating: ${locked ? 'kept' : 'refused'}`);
+          // the refusal is answered again with no signature checked (#3254) while no entry or lock comes
+          let checks = 0; world.onVerify(() => checks++);
+          if (!locked) assert.equal(world.agent.keepCert(r.rid, role, moved).ok, false, 'reposted: refused');
+          world.onVerify(null);
+          assert.equal(checks, 0, 'the repost runs no signature check');
+        }
+        else { r.cert = toHex(moved); await world.tick(entryClose + 1, entryClose + 2 * CONFIRM_ASK_MS, entryClose + 61000); }
+        assert.equal(world.agent.certOf(r.rid, role), toHex(locked ? moved : held), `GET /seating serves ${locked ? 'the replacement' : 'the certificate held before entry close'}`);
+        assert.deepEqual(world.agent.seatedFor(r.rid, role), hex(locked ? MOVED : SEVEN));
+        if (!locked) assert.equal(world.agent.keepCert(r.rid, role, held).ok, true, 'a repost of the held certificate is accepted');
+      });
+    }
+  }
 }
