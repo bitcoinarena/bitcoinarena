@@ -24,7 +24,8 @@ test('the book: the first mark per federation stands, kept and loaded again; a m
 
 test('the client: one seat naming an alarm stops deposits into that federation; it is never picked; the page says why', async () => {
   const fetcher = async (url) => ({ ok: true, status: 200, json: async () => ({ federations: [
-    ...(url.includes('seat-1') ? [{ federation: FED, record: '00', alarm: { kind: 'inflation', height: 900, session: 9600 } }] : [{ federation: FED, record: '00' }]),
+    ...(url.includes('seat-1') ? [{ federation: FED, record: '00', alarm: { kind: 'inflation', height: 900, session: 9600, state: 'RAISED' } }]   // as the seat's book lists it (b.of above); only a standing alarm counts (kanban #4574)
+       : [{ federation: FED, record: '00' }]),
     { federation: OTHER, record: '00' }] }) });
   const all = await federationStatuses({ nodes: ['https://seat-1', 'https://seat-2'], census: [], verify: () => false, fetcher });
   const a = all.get(FED), o = all.get(OTHER);

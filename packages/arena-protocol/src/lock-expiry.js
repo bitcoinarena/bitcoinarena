@@ -13,8 +13,9 @@
 import { STAKE_EXPIRY_BLOCKS } from './constants.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from './genesis-ids.js';
 import { OBJECTION_WINDOW_MS } from './constants.js';
+import { toHex } from './bytes.js';
 
-const lxHex = (b) => Array.from(b || [], (x) => x.toString(16).padStart(2, '0')).join('');
+const lxHex = (b) => (b ? toHex(b) : '');
 
 /**
  * THE FASTEST A CHAIN MAKES BLOCKS, per network: the demo's regtest chain is mined every 10 s; testnet4's are 10 min on

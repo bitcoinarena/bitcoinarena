@@ -89,7 +89,10 @@ test('#3981 a seat hosts Rock Paper Scissors\' hosted client with its scripts an
   for (const a of p.assets) assert.equal(sha(readFileSync(join(out, a.file))), a.hash);
   const body = { ...(await bodyOf('rock-paper-scissors', undefined, PUB)), version: 1, parentManifestId: NO_PARENT };
   const m = decodeManifest(encodeManifest({ ...body, signature: new Uint8Array(edSign(null, Buffer.from(manifestBodyId(body)), KEY)) }));
-  const reg = { ...RPS_V14, manifest: m, gameId: gameIdOf(m), ...registrationOf(out) };
+  // the app hands its cores frozen; under this version-40 manifest the seat marks each with the version-40 rules (plugins.js, kanban #4453), as a
+  // package install's own cores are: a copy of each, its getters too
+  const cores = new Map([...RPS_V14.cores].map(([h, c]) => [h, Object.defineProperties({}, Object.getOwnPropertyDescriptors(c))]));
+  const reg = { ...RPS_V14, cores, manifest: m, gameId: gameIdOf(m), ...registrationOf(out) };
   assert.equal(hostedPlugins([...HOSTED, reg]).get(toHex(reg.gameId)).assets.size, 4, 'its four scripts read and hashed at the start');
   const slot = bondedChainSlot();
   const d = await serve(openStore(':memory:'), { plugins: [...HOSTED, reg], port: 0, ...opts, stakeLocks: slot.port, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor });

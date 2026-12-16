@@ -7,8 +7,9 @@ import { slashStartLeaf, tapLeafHash } from './bond-script.js';
 import { scriptPathWitness, serializeSpend, tapSighash } from './bond-spend.js';
 import { SLASH_START_SEQUENCE, slashPresigDigest, slashPresigVerifies } from './slash-presig.js';
 import { toHex } from './hash.js';
+import { bytesEqual } from './bytes.js';
 
-const same = (a, b) => toHex(a) === toHex(b);
+const same = bytesEqual;
 
 /**
  * THE START, UNSIGNED. `bond` { txid, vout, value, script }, `holdScript` the output the presig names, `fee` a coin that holds the whole fee: { txid, vout, value, script }. It has no change, so the

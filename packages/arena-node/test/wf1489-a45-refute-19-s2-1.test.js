@@ -42,18 +42,25 @@ const wordsAt = (t) => [45875, ((t * 977) % 30000) - 15000, (t % 700) < 40 ? 655
 test('wf1489-a45-refute-19-s2-1: more live drivers than GHOST_RUNS_KEEP re-walk every run from its join tick on each new batch', { timeout: 280000 }, () => {
   const round = new Round(openStore(':memory:'), undefined, { plugins: HOSTED });
   const ghosts = new Ghosts(round, { plugins: HOSTED, randomnessFor: () => BEACON });
-  const N = GHOST_RUNS_KEEP + 6, T = 100;
+  const N = GHOST_RUNS_KEEP + 6, T = 100, warmBatch = 25;
   const rids = [round.open(contract(140500n)), round.open(contract(140501n))];
   const drivers = [];
   for (let i = 0; i < N; i++) {
     const rid = rids[i % 2];
     const eid = round.enter(entryFor(rid, i));
-    const rows = []; for (let t = 0; t < T; t++) rows.push(wordsAt(t));
-    const batch = { roundId: rid, entryId: eid, previousHash: GENESIS, firstTick: 0, ticks: rows, liquidations: [], loads: [] };
-    round.batch(encodeInputBatch(batch));
-    drivers.push({ rid, eid, head: batchId(batch) });
+    // Warm the same 100 ticks in short batches. On a busy runner, repeated 100-tick calls can exhaust
+    // the sandbox's rolling slow-call budget before the one-tick update this test measures.
+    let head = GENESIS;
+    for (let firstTick = 0; firstTick < T; firstTick += warmBatch) {
+      const ticks = Array.from({ length: warmBatch }, (_, j) => wordsAt(firstTick + j));
+      const batch = { roundId: rid, entryId: eid, previousHash: head, firstTick, ticks, liquidations: [], loads: [] };
+      round.batch(encodeInputBatch(batch));
+      head = batchId(batch);
+      const m = ghosts.latest(rid, eid);
+      assert.equal(m.ghost?.tick, firstTick + ticks.length - 1, m.why);
+    }
+    drivers.push({ rid, eid, head });
   }
-  for (const d of drivers) ghosts.latest(d.rid, d.eid);
   // ONE NEW TICK FROM EVERY DRIVER (one batch each, as the page sends), and every truck pictured again
   for (const d of drivers) {
     const batch = { roundId: d.rid, entryId: d.eid, previousHash: d.head, firstTick: T, ticks: [wordsAt(T)], liquidations: [], loads: [] };

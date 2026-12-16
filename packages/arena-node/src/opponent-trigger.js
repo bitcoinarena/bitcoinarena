@@ -40,3 +40,38 @@ export function tapKeyToLearn({ tapKeys = [], entries = [], locks = new Map(), b
   const others = entries.filter((e) => e && e.entry && !botKeys.has(String(e.player || '')));
   return others.length === 1 && locks.has(others[0].entry) ? keys[0] : null;
 }
+
+/**
+ * THE TABLES THE BOT READS IN A PASS (kanban #5122, the owner 2026-12-15 "es fehlt auch der Bot"): a want lives OPPONENT_WANT_MS (12 s) at the
+ * faucet. The in-page client said it again every 2 s; a hosted round's page says it ONCE, as the player heads to the round (ARENA_HOSTED_LOOK) -
+ * and the player's move, stake and lock come 20-40 s later, long after the want is gone. So the bot read the round while nobody had entered,
+ * then never again, and no hosted round got the bot. A round that came through the want list is now kept here and read again in every pass
+ * until its entry closes (`untilMs`; WATCH_FIRST_MS until its contract is read), at most WATCH_MOST rounds. Whether the bot stakes is unchanged
+ * (botMayEnter, #2842: a seat's stake lock of one other entry). `watched`: Map round -> { row, untilMs }, changed in place. Answers the rows to
+ * read: this pass's wants first (newest row kept), then the watched rounds that are not among them.
+ */
+export const WATCH_FIRST_MS = 120000, WATCH_MOST = 16;
+export function tablesToRead({ wants = [], watched = new Map(), nowMs = Date.now() }) {
+  for (const [r, x] of watched) if (!(x.untilMs > nowMs)) watched.delete(r);
+  const fresh = [];
+  for (const w of wants) {
+    if (!w || !/^[0-9a-f]{64}$/.test(String(w.round || ''))) continue;
+    fresh.push(w);
+    const was = watched.get(w.round);
+    if (was) { was.row = w; continue; }
+    if (watched.size >= WATCH_MOST) { const oldest = [...watched.entries()].sort((a, b) => a[1].untilMs - b[1].untilMs)[0]; if (oldest) watched.delete(oldest[0]); }
+    watched.set(w.round, { row: w, untilMs: nowMs + WATCH_FIRST_MS });
+  }
+  const named = new Set(fresh.map((w) => w.round));
+  return [...fresh, ...[...watched.entries()].filter(([r]) => !named.has(r)).map(([, x]) => x.row)];
+}
+
+/**
+ * THE GAMES THE BOT PLAYS (kanban #5122, measured 2026-12-15 15:32Z): a hosted page now says a want for every hosted game it heads to (Up or Down,
+ * Orange Pill Run too), and the bot - which before only ever heard the in-page RPS client - locked 100 sat for an Up or Down round the seats then
+ * refused. It reads only rounds of a game a seat lists (GET /games) under `name`: every version of Rock Paper Scissors, the next one included.
+ * Answers the game ids (lowercase hex) of `games` named `name`.
+ */
+export const RPS_GAME_NAME = 'rock-paper-scissors';
+export const gameIdsNamed = (games, name = RPS_GAME_NAME) => (Array.isArray(games) ? games : [])
+  .filter((g) => g && g.name === name && /^[0-9a-f]{64}$/i.test(String(g.id || ''))).map((g) => String(g.id).toLowerCase());

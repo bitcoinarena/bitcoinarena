@@ -35,7 +35,10 @@ async function run(siteRegistrar) {
   const listeners = new Set();
   const ctx = vm.createContext({
     checked: { base, bundle: 'b1', files, listText: 'arena-page-hashes/1\n', release: { version: '2026.2.0' } },
-    picked: { endpoint: base }, crumb: () => {}, stateOk: () => {}, stateBad: (t) => bad.push(t), get, sha256: async (b) => sha(Buffer.from(b)),
+    picked: { endpoint: base, node: '11'.repeat(32) }, crumb: () => {}, progress: () => {}, say: () => {}, $: () => ({}),
+    stateOk: () => {}, stateBad: (t) => bad.push(t), get, sha256: async (b) => sha(Buffer.from(b)),
+    EVIDENCE_SLACK: 65536, SERVED_FILE_NOTICE: '', reportServed: () => {},
+    signedFile: async (url) => { const bytes = await get(url); const got = bytes ? sha(bytes) : null; return { bytes, got, signed: { ok: !!bytes, tuple: {} } }; },
     fetch: async () => ({ ok: false }), federationForHandover: async () => null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false,
     seed: new Uint8Array(32), hex: (u) => Buffer.from(u).toString('hex'), hostName: (e) => new URL(e).hostname, T: () => {},
     window: { addEventListener: (t, f) => listeners.add(f), removeEventListener: (t, f) => listeners.delete(f) },
