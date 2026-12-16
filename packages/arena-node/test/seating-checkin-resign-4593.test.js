@@ -28,9 +28,9 @@ test('#4593 at a check-in a seat whose seating others left re-signs the seating 
   const series = new Uint8Array(32).fill(0x7e);
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
   const Q = 900000n, period = 8000n, t0 = 100n * Q;
-  const c0 = { ...base, roundIndex: 0, startTimeMs: t0 };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: t0, entryCloseMs: t0 };
   const index = Number(Q / period) + 1;
-  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period };
+  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period, entryCloseMs: t0 + BigInt(index) * period };
   const rows = new Map();
   for (const c of [c0, cIn]) { const b = encodeRoundContract(c); rows.set(toHex(roundIdOf(c)), b); db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(roundIdOf(c), b); }
   const rid0 = roundIdOf(c0), ridIn = roundIdOf(cIn);
@@ -84,9 +84,9 @@ test('#4593 a check-in of a table its first round never seated seats it from the
   const series = new Uint8Array(32).fill(0x7d);
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
   const Q = 900000n, period = 8000n, t0 = 100n * Q;
-  const c0 = { ...base, roundIndex: 0, startTimeMs: t0 };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: t0, entryCloseMs: t0 };
   const index = Number(Q / period) + 1;
-  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period };
+  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period, entryCloseMs: t0 + BigInt(index) * period };
   const rows = new Map();
   for (const c of [c0, cIn]) { const b = encodeRoundContract(c); rows.set(toHex(roundIdOf(c)), b); db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(roundIdOf(c), b); }
   const ridIn = roundIdOf(cIn), close = Number(cIn.startTimeMs) - 120000;
