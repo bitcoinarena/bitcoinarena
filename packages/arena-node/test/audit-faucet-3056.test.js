@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3056: the card's test
 // Audit 2026-11-19 r4, module faucet, round 2, finding 1 (attacker audit, never a fix).
 // THE SEASON DRAW'S ENTRY LIST IS READ AFTER ITS SEED IS PUBLIC: the seed is the first Bitcoin block after the season's end (draw.mjs

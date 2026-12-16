@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 r20 gossip: POST /dkg takes a contribution from anybody - nothing in it is signed by the dealer it names (`from`); the proof of
 // knowledge is bound to the dealer's signer node NUMBER only, and the dealer picks its own sealing key. A stranger who knows the
 // committee (public: the round's contract) deals a polynomial of its own "from" an honest member and posts it to the other members

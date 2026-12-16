@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a44 refute 23 (#1622, #2145, #2211): the same species fallback on ArrayBuffer.prototype.slice - an ArrayBuffer whose own
 // \`constructor\` is undefined is copied by the realm's raw %ArrayBuffer%, outside the budget and the live cap.
 import { test } from 'node:test';

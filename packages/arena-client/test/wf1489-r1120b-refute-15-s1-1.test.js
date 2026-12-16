@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #3029 (variant: a stranger's link). #3029 keeps a seated gateway only when the federation lists it, but
 // the page's NAMED gateways - window.ARENA_LEDGER_GATEWAYS, read straight from the page URL's ?gateway= (src/arena-ui/index.html) -
 // are passed to swapForRound / movePlayerWallet / walletDepositOffer / withdraw unchecked, and swapForRound orders them BEFORE the

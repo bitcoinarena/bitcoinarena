@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // AUDIT hosting r3-1: a decide adapter reads the NaN bit pattern the seat's CPU makes (x64: sign set, 0xfff8..; arm64: 0x7ff8..)
 // through a Float64Array/Uint8Array view of one buffer - both allowed by the scan and kept by the sandbox's lockdown. The verdict
 // then depends on the seat's architecture: the trial (run on one machine) passes it, and a committee of x64 and arm64 seats

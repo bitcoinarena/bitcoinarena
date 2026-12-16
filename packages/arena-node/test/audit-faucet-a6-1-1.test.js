@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit faucet a6-1-1 (gap in #3027): a reporter's X link code must be posted publicly on X. Since #3027 a code links one account PER PLATFORM,
 // so the public X code stays a valid Discord / Telegram code for 24 h. A stranger who reads it DMs it to the Discord bot: S2.redeem's
 // ON CONFLICT (pubkey, platform) DO UPDATE replaces the reporter's own, code-proven, member Discord link with the stranger's non-member account.

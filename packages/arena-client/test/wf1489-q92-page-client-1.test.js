@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92 page-client 1: the leaderboard payout form takes the chain tip (and the list) from ONE seat.
 // fetchLeaderboards answers the list of "the node that answers with the most" and that node's `tip`. The proposals page
 // (src/arena-ui/proposals/forum.js payoutView) then signs the player's leaderboard payout request with publishedHeight = that tip

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1087: a seat retried the same refused orders of old rounds from every peer each settle pass (108 refusals a minute on one seat).
 import test from 'node:test';
 import assert from 'node:assert/strict';

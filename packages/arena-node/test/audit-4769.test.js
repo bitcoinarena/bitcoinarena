@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf20 c2-page-attest-1: the hosted Up or Down client (#4414) takes the price now from the FULLEST unsigned GET /book -
 // the very pattern #3023 removed from the login page. One seat of 7 that pads its book with one extra made-up batch sets the
 // tap's market order limit (price now + 10c): a fake 89,999 makes the limit 99,999 (the player pays up to ~1 sat a share on a

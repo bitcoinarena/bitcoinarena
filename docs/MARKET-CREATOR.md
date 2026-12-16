@@ -1,5 +1,7 @@
 # Create a market (kanban #920)
 
+Design note of 2026-10-31. It is built on the 2.0 line; where the code differs, the code rules. Line numbers are those of that day.
+
 ## What the owner asked for
 
 A node owner creates a new prediction market in the owner dashboard, always with the same form.
@@ -77,7 +79,7 @@ A market reading a fast number should round it in its code. The test step warns 
 ## Who controls the source
 
 Consensus does not protect a market from its own source: seven honest nodes reading a page its creator runs sign the creator's answer.
-So a market reads listed hosts only, enforced in the manifest rule, on every node. The list is `MARKET_HOSTS`; a host joins by a release, later by a vote.
+So a market reads listed hosts only, enforced in the manifest rule, on every node. The list is `MARKET_HOSTS`; a host joins by a release or by a vote of the bonded nodes (the ballot's source hosts).
 
 | Attack | Answer |
 |---|---|
@@ -142,10 +144,10 @@ A node must be bonded to publish. A seat refuses a market on an unlisted host, c
 | `attest` call in the sandbox | `core-sandbox.js`, `core-driver.js` |
 | Reader for URL, http and socket | new `market-reader.js` |
 | Rule check | new `market-check.js`, shared by node and page |
-| Template rounds scheduled by `resolveAtMs` | `drawn-attestor.js`, `server.js:2363` |
+| Template rounds scheduled by `resolveAtMs` | `drawn-attestor.js`, `server.js` |
 | Publish and spread | `server.js` owner block, seat fetch |
 | Day posting for any market | `duty-guard.js` |
-| Form with CodeMirror, served by the node | `arena-web/src/owner` |
+| Form with its own highlighting editor (`CodeEditor.jsx`, a textarea over a coloured copy), served by the node | `arena-web/src/owner` |
 | A signed market counts as known in the client | `market.js`, `donation-pay.js` |
 
 §0A.6 says a node never runs code because a manifest names it. This feature changes that rule by the owner's request of 2026-10-31, for this sandboxed function only.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r30-nostr-2 (attacker audit, find-only): THE ROUND BADGES RE-READ A GAME'S WHOLE HISTORY ON EVERY SETTLED ROUND.
 // nostr-badges.js awardRounds: each tick, for every game a newly ACCEPTED round touched, q.ledger.all(name) reads EVERY ledger row of that
 // game ever kept (nostr_badge_rounds is never pruned; lookbackMs bounds only which new rounds are picked up), JSON.parses each one and runs

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4015: the seats' e-cash exchange liquidity is topped up when a federation's client runs low, and the owner is told when it cannot be
 import test from 'node:test';
 import assert from 'node:assert/strict';

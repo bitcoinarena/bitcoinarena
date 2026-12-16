@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit h2h r3 (finding, never a fix): the house RPS bot (tools/rps-opponent.mjs) takes a round's contract from whichever of its first five
 // seats answers GET /round?id= first (contractOf: Promise.any) and keeps it for good (`seen`). A series round's id hashes only its series id and
 // index (contracts.js roundId -> seriesRoundIdOf), so the bot's own `roundId(c)` check-free read takes any fields one seat writes: stake, stake

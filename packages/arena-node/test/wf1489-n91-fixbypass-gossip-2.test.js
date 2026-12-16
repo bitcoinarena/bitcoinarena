@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 n91 fixbypass-gossip 2: a way around #3196 / #3208 ("EVERY CHECK HERE IS TOTAL ... a malformed answer is no signature, never an aborted
 // pass", server.js gatherLiquidity / gatherSeatings) through the OTHER answer the same pass reads: a census node's GET /liquidity-claim.
 // gatherLiquidity's signing step runs `checkLiquidityClaim(c, ...)` on every census node's claim with no try, and checkLiquidityClaim

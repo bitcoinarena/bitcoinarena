@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Tagged hashing, BIP-340 style.
 //
 //   H_tag(x) = sha256( sha256(tag) || sha256(tag) || x )
@@ -47,18 +49,8 @@ export function taggedHash(tag, bytes) {
   return sha256bytes(buf);
 }
 
-export const toHex = (bytes) => {
-  let s = '';
-  for (let i = 0; i < bytes.length; i++) s += bytes[i].toString(16).padStart(2, '0');
-  return s;
-};
-
-export function fromHex(hex) {
-  if (hex.length & 1) throw new Error('odd-length hex');
-  const out = new Uint8Array(hex.length >> 1);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i << 1, 2), 16);
-  return out;
-}
+import { toHex, fromHex } from './bytes.js';
+export { toHex, fromHex };
 
 /** Big-endian bytes to BigInt. Used for sortition tickets. */
 export function bytesToBigInt(bytes) {

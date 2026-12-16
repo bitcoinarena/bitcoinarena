@@ -29,6 +29,8 @@ export class NameCard extends React.Component {
         <button id="arena-name-update" type="button" className="primary" disabled={!t || t === this.props.current} onClick={() => this.update()}>Update</button>
       </div>
       {this.state.bad ? <div className="muted bad" role="alert" style={{ color: '#f85149' }}>{this.state.why}</div> : <div className="muted">{this.state.why}</div>}
+      {/* kanban #3803: each tab of a browser is a separate player - said where the name is, with the other open tabs' players */}
+      {this.props.note ? <div className="muted" id="arena-name-tabs">{this.props.note}</div> : null}
     </>);
   }
 }

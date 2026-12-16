@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3338 (feedback #388): the emergency grid's wait per rank was min(rank, rankCap) x 20 min, so every node ranked 3 or lower in
 // the day's duty order was due in the same minute - on 2026-11-22 the nodes ranked 7, 20 and 30 posted three nextblock emergency
 // grids in one block (162694), past DUTY_EMERGENCY_MAX. Past the cap each rank takes its own step, as the day's own posting does (#788).

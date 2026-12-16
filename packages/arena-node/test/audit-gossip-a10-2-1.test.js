@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit gossip a10-2-1 (find, never fix): GET /egress-relay (kanban #3934) dials the census target BEFORE the websocket handshake is
 // checked. When wss.handleUpgrade refuses the handshake (a bad Sec-WebSocket-Key, a wrong version, a POST) ws answers 400 itself and never
 // calls back - so egress-relay.js never calls release() and never listens on the upstream socket. Each such request keeps one of the

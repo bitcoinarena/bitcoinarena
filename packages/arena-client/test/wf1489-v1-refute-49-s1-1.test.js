@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1529: one seat must not decide what three honest seats agree on. The fix sets a seat that forks DEEPER
 // than a tip split aside - but a seat that forks only in its last TIP_SPLIT_BLOCKS blocks is taken as a "tip split" wherever that
 // split sits, and cuts the agreed chain at the block before it. So one seat answering an honest prefix (anchor .. block 10) plus

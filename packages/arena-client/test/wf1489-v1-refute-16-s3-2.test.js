@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2027 (#1508, #1868, #1489): the replay page's per-seat bound is on the ANSWER and on a body that STALLS, never on the whole
 // transfer. An honest seat sending its run slowly (one chunk a second, ~12 s in all, past the 8 s answer bound) is still read; a seat
 // whose body stops after its headers is skipped and the next seat is asked.

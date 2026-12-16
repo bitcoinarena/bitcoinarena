@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // REFUTE #3020 variant 1: D serves its signature to a SEATED GUARDIAN seat (A) only. A holds the seating standing, but the
 // ?standing=1 pull skips every seated guardian (seatedHex.includes(node) -> continue), so no other seat ever learns it.
 import { test } from 'node:test';

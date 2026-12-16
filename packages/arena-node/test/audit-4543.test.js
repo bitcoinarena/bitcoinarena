@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4543 (audit wf20-d0-outsider-hosting-1): a stranger without bond spent every census node's "Test now" budget for the hour
 // (GET /hosting/test, TEST_ASKS_PER_HOUR = 6 in all): the ask took its place before the address proved the named key at /identity. Since
 // #4866 the node is tested only at the address its key announced, but anybody can announce fresh keys (held for a lookup by key, #2066) at an

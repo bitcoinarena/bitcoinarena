@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit-4590 (kanban #4590; was wf20-c0-page-play-1: gap in #4202 / #3343: the #2410 "end the run" rule is still live on the reconnect path).
 // A malicious HOME seat answers every batch with its tick count - so the client counts it as holding all of them
 // (homeHolds === published.length) - then cuts its own store back to a prefix of the player's own batches and drops the play

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3251 (owner 2026-11-22: "Die Labels kommen oft vor der Figur und man sieht dann nicht, was vor einem ist"): no floating text
 // box - popup or first-sight hint - lies in the 6 columns ahead of the runner at his height; popups are gone within 0.8 s.
 import test from "node:test";

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 4 (hosting): the same call on the same input answers the same whatever the thread ran before (kanban
 // #1539's rule, closed there for the array budget). The stack is a second budget a core can read: it recurses until V8's
 // RangeError ("Maximum call stack size exceeded"), catches it and counts the frames. A frame's size depends on the tier the

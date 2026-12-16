@@ -24,6 +24,8 @@
 // is 0x52, 'R', in keeping with the ASCII "ARN". A vote (27A.7.3) is "ARN" 'V'
 // (ballot.js, 2026-10-13), 77 bytes: the kind byte keeps them apart.
 import { commitmentsOf, parseTransactionKept, OP_RETURN } from './tx.js';
+import { fromHex } from './hash.js';
+import { bytesEqual } from './bytes.js';
 import { MIN_PUBLICATION_LEAD_MS } from './constants.js';
 
 export const PUBLICATION_MAGIC = Uint8Array.from([0x41, 0x52, 0x4e]);   // "ARN"
@@ -55,8 +57,7 @@ export function publicationOutput(roundIdBytes) {
 /** Does this parsed transaction publish that round? */
 export function publishesRound(tx, roundIdBytes) {
   const want = publicationPayload(roundIdBytes);
-  return commitmentsOf(tx).some((p) => p.length === PUBLICATION_BYTES
-    && p.every((b, i) => b === want[i]));
+  return commitmentsOf(tx).some((p) => bytesEqual(p, want));
 }
 
 /**
@@ -81,7 +82,7 @@ export function findPublication(view, roundIdBytes) {
 
 /** The time in a block header, in ms: four little-endian bytes at offset 68. */
 export function headerTimeMs(header) {
-  const h = typeof header === 'string' ? Uint8Array.from(header.match(/../g).map((x) => parseInt(x, 16))) : header;
+  const h = typeof header === 'string' ? fromHex(header) : header;
   return BigInt(new DataView(h.buffer, h.byteOffset, h.byteLength).getUint32(68, true)) * 1000n;
 }
 

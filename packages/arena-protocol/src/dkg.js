@@ -31,6 +31,7 @@
 import { Writer, Reader } from './encode.js';
 import { TAG, TYPE_DKG_CONTRIBUTION, TYPE_DKG_AGREEMENT, PROTOCOL_VERSION, speaksVersion } from './constants.js';
 import { taggedHash, toHex, bytesToBigInt } from './hash.js';
+import { bytesEqual, joinBytes } from './bytes.js';
 import { shareOpensTo, splitSecret, FIELD, SHARES_NEEDED, scalarFrom32, scalarTo32 } from './shares.js';
 import { openShare, sealShare, VSS_SEALED_BYTES } from './seal.js';
 import { COMMITMENT_BYTES } from './handout.js';
@@ -38,14 +39,8 @@ import { hashesFor } from './frost.js';
 import { TR_CONTEXT } from './frost-bip340.js';
 
 const mod = (v) => ((v % FIELD) + FIELD) % FIELD;
-const same = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array
-  && a.length === b.length && a.every((v, i) => v === b[i]);
-const cat = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
+const same = bytesEqual;
+const cat = joinBytes;
 
 /**
  * THE DEALER KNOWS THE SECRET BEHIND ITS FIRST COMMITMENT, OR ITS DEAL IS REFUSED.

@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createWizard } from '../src/wizard.js';
 import { nodeState } from '../src/state.js';
-import { hostedGameIdsOf } from '../src/apps.js';
+import { appsIn, hostedGameIdsOf } from '../src/apps.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -29,11 +29,12 @@ test('#3068 refute s3: the wizard\'s first bond (POST /api/bond/post) names the 
   db.close();
   const state = nodeState(home);
   const apps = ['nextblock', 'rock-paper-scissors'];
+  const appsOff = appsIn(repo).map((a) => a.id).filter((id) => !apps.includes(id));
   const want = await hostedGameIdsOf(repo, apps);
   const old = want.slice(0, 2);   // the install-time list an older updater left when it moved the node here before its bond
   const done = Object.fromEntries(['chain', 'roles', 'seed', 'owner', 'reach', 'service', 'promise'].map((k) => [k, 1]));
   state.save({ chain: { kind: 'core', url: 'http://x/' }, owner: { pubkey: 'ab'.repeat(32) }, roles: ['verify', 'settlement'],
-    reach: { mode: 'permanent', url: 'https://node.example.com', port: 1 }, service: { port: 1 }, apps, hostedGames: old, done, bond: null, release: { path: repo } });
+    reach: { mode: 'permanent', url: 'https://node.example.com', port: 1 }, service: { port: 1 }, apps, appsOff, hostedGames: old, done, bond: null, release: { path: repo } });
   const sent = [];
   const chainKit = { coinsOf: async () => ({ tip: 157070, coins: [{ txid: '5a'.repeat(32), vout: 1, sats: 400000, height: 157060 }] }),
     broadcast: async (_c, hex) => { sent.push(hex); return toHex(Uint8Array.from(parseTransaction(fromHex(hex)).txid).reverse()); } };

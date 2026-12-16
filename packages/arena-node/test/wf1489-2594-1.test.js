@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2594 (#1489 market audit): ONE DUST SELL MUST NOT KEEP A SCALAR BOOK FROM SETTLING.
 // bookSettlement split a scalar book's pool into two FLOORED parts per entry: an entry holding a complete set (1 LONG + 1 SHORT
 // share, worth ~1 msat together) got floor(lr) + floor(sr) = 0 at any value between the bounds. An entry that bought the

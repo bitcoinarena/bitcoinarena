@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92 outsider-client 2: the #3030 cap still lets ANY one relay of the login list freeze the page for minutes.
 // #3030 capped the proof of work publishWithPow mines at POW_MINE_MAX = 28 ("the game relay's POW_MAX"), but the cap applies to every
 // relay of the list, not only the game's own. One public relay (role c: relay.snort.social, nos.lol, relay.primal.net - the default

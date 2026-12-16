@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4835 - LONG-RUNNING STATE (wf1489 a20 e0-longrun-nostr-1): the Nostr results book (and the badge book, same walk) asks on EVERY tick
 // for the ACCEPTED rounds since (start - lookback) that it has not published yet. The window never moves forward with uptime and
 // lock_settlements has no index on made_ms, so each tick reads and groups every ACCEPTED settlement the seat ever made in the

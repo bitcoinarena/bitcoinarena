@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 r20 gossip: a node's bandwidth probe reads a peer's GET /node-facts/probe answer whole (r.arrayBuffer(), no cap) -
 // one peer among the first three streams for the 30 s the read is allowed and the measuring node buffers all of it.
 // Safe behaviour: the probe reads at most a bounded amount past PROBE_BYTES and drops the rest.

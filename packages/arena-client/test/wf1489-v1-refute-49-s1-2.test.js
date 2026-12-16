@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1529: the page runs dist/arena-client.js, not src. The fix must be in the bundle the page loads.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

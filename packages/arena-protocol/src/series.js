@@ -21,6 +21,7 @@
 // (seriesRoundCheck) - and refuses entries, locks and settlements for any other.
 import { msForTicks } from './tick.js';
 import { taggedHash } from './hash.js';
+import { toHex, bytesEqual } from './bytes.js';
 import { isOldTestnet4Id, isOldTestnet4Series } from './old-series.js';
 import { encodeRoundContract, idBodyOf } from './contracts.js';
 import { PUBLICATION_MAGIC, PUBLICATION_BYTES } from './publication.js';
@@ -88,7 +89,7 @@ export const SERIES_CLOCKS = Object.freeze({
   mainnet: Object.freeze({ censusLeadMs: 72n * HOUR, committeeLeadMs: 72n * HOUR, leadMinMs: 72n * HOUR }),
   testnet4: Object.freeze({ censusLeadMs: 36n * HOUR, committeeLeadMs: 24n * HOUR, leadMinMs: 24n * HOUR }),
 });
-const seriesSameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
+const seriesSameBytes = bytesEqual;
 /** The clock a contract's network runs: testnet4's for its network id, mainnet's for every other. */
 export const seriesClockFor = (networkId) => (seriesSameBytes(networkId, NETWORK_ID_TESTNET4) || isOldTestnet4Id(networkId)
   ? SERIES_CLOCKS.testnet4 : SERIES_CLOCKS.mainnet);
@@ -261,7 +262,7 @@ export function seriesRoundCheck(contract, templates, { periodMs, count: given }
   if (!contract || contract.seriesId === undefined || contract.seriesId === null) return { ok: true, series: false };
   const t = (templates || []).find((x) => seriesSameBytes(seriesId(x, { periodMs, count: given }), contract.seriesId));
   const count = t ? countOf(t, given) : ROUNDS_PER_SERIES;
-  const hex = Array.from(contract.seriesId.subarray(0, 8), (b) => b.toString(16).padStart(2, '0')).join('');
+  const hex = toHex(contract.seriesId.subarray(0, 8));
   if (!t) return { ok: false, series: true, why: `that round names series ${hex}, and this node holds no such series` };
   if (!Number.isInteger(contract.roundIndex) || contract.roundIndex < 0 || contract.roundIndex >= count)
     return { ok: false, series: true, why: `round ${contract.roundIndex} is outside series ${hex}'s 0 .. ${count - 1}` };
@@ -322,7 +323,7 @@ export function findSeriesPublication(view, seriesIdBytes, { signed = null } = {
   return null;
 }
 
-const seriesHexOf = (u) => Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('');
+const seriesHexOf = toHex;
 
 /**
  * A SERIES' PUBLICATION IS THE ONE ITS CREATOR SIGNED (kanban #4284, spec ruling #4447 comment 13483): for a series whose contracts name

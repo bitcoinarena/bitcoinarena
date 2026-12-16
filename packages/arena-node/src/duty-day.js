@@ -317,6 +317,8 @@ export function createDayDuty(o) {
   // AN EMERGENCY GRID CARRIES ITS OWN MARKER (kanban #689): every machine sees one is on its way, and none is mistaken for the day's posting
   const emergencyItem = `${item}-emergency`, emergencyTag = backup ? 'none' : toHex(itemTag(emergencyItem));
   const emergencyGrids = emergencyOn && !backup;
+  // A LATE DAY IS MARKED LATE (kanban #4911, spec comment 14849 point 2): its own item, `<item>-late`, never the day's primary's nor an emergency grid's
+  const lateItem = `${item}-late`, lateTag = backup ? 'none' : toHex(itemTag(lateItem));
   const leadMs = backup ? DUTY_BACKUP_COMMITTEE_LEAD_MS : clock ? clock.committeeLeadMs : committeeLeadMs;
   mkdirSync(dir, { recursive: true });
   const fileOf = (slot) => join(dir, `${item}-${slot}.json`);
@@ -405,7 +407,9 @@ export function createDayDuty(o) {
     return out;
   };
   /** ONE GRID FOR THE DAY SLOT `slot` POSTS: the whole next day at the day's timeline - or, `emergency` given, a grid of the rest of it. */
-  const publish = async (slot, emergency = null) => {
+  // `late` (kanban #4911): a testnet4 late day's plan (duty-guard.js lateDayPlan) - one day round from its start to the day's end, under the
+  // day's LATE marker (<item>-late: it is not the day's primary - the day's own posting and its dead-primary repost are left as they are)
+  const publish = async (slot, emergency = null, late = null) => {
     const postFeds = await fedsNow();
     if (!postFeds.length) throw new Error('no federation to post the day in');
     const { startMs, endMs } = targetDay(slot);
@@ -413,19 +417,23 @@ export function createDayDuty(o) {
     if (!base.ok) throw new Error(`nothing published: ${base.why}`);
     // A TEMPLATE'S SHAPE (kanban #3970): its round, its entry, how many a day; else the legacy app's
     const tpl = base.template || null;
-    const shape = tpl ? { periodMs: tpl.periodMs, entryAfterStartMs: tpl.entryAfterStartMs } : guard.dayShape(game, base.periodMs);
-    lastShape = shape;
+    if (late && !(tpl && tpl.kind === DUTY_KIND.DAY)) throw new Error(`no late day: ${appName}'s newest listed version names no day shape`);
+    // A LATE DAY'S ROUND (kanban #4911): its period the rest of the day, its entry close round_end - (run_ticks x tick_ms + 2 x start_deadline)
+    const shape = late ? guard.templateShapeOf({ kind: DUTY_KIND.DAY, runTicks: tpl.runTicks }, { dayMs: late.dayMs })
+      : tpl ? { periodMs: tpl.periodMs, entryAfterStartMs: tpl.entryAfterStartMs } : guard.dayShape(game, base.periodMs);
+    if (!late) lastShape = shape;
     // AN EMERGENCY GRID'S TIMES from the tip's median now (emergencyPlan), the day's own from its timeline
     const plan = emergency ? guard.emergencyPlan({ nowMs: now(), mtpMs: emergency.mtpMs, day: { startMs, endMs }, shape, committeeLeadMs: emergency.committeeLeadMs, seedWaitMs: emergency.seedWaitMs }) : null;
     if (plan && !plan.ok) throw new Error(`no emergency grid: ${plan.why}`);
-    const times = plan || { committeeMs: startMs - leadMs, firstStartMs: startMs, slots: Math.floor((endMs - startMs) / shape.periodMs) };
+    const times = plan || (late ? { committeeMs: late.committeeMs, firstStartMs: late.firstStartMs, slots: 1 } : null)
+      || { committeeMs: startMs - leadMs, firstStartMs: startMs, slots: Math.floor((endMs - startMs) / shape.periodMs) };
     // "how many a day" (§25A.4): never more than the template names
     if (tpl && times.slots > tpl.perDay) times.slots = tpl.perDay;
-    const marker = backup ? backupMarkerOutput(slot, item) : dutyMarkerOutput(slot, plan ? emergencyItem : item);
+    const marker = backup ? backupMarkerOutput(slot, item) : dutyMarkerOutput(slot, late ? lateItem : plan ? emergencyItem : item);
     // THE HOSTING ROOT (§25B.6, protocol 41, kanban #3982): a day's primary - never its backup or an emergency grid - carries the root of the nodes
     // without hosting standing on the last whole test day ("ARN" 'H'); the first confirmed of a day governs every census of 41 after it
     let hostingOut = null;
-    if (!backup && !plan && typeof hostingMarkerFor === 'function') {
+    if (!backup && !plan && !late && typeof hostingMarkerFor === 'function') {
       try {
         const hm = await hostingMarkerFor();
         if (hm && hm.ok) { hostingOut = hm.output; say({ dutyDay: 'hosting root', item, slot, day: hm.day, root: String(hm.root).slice(0, 16), without: hm.without }); }
@@ -453,15 +461,15 @@ export function createDayDuty(o) {
     if (got.dry) { say({ dutyDay: 'grid dry', item, slot, emergency: !!plan, version: base.version, accepted: got.accepted, reject: got.reject, rounds: got.rounds, bytes: got.bytes, feeSat: got.feeSat,
       series: (got.series || []).length, firstStart: got.firstStart, lastClose: got.lastClose, committeeTime: got.committeeTime }); return null; }
     if (!got.ok) throw new Error(got.why || 'the grid was not published');
-    const n = plan ? keptOf(slot).filter((k) => k.emergency).length + 1 : 0;
+    const n = plan || late ? keptOf(slot).filter((k) => k.emergency).length + 1 : 0;
     // the dead primary this one posts again (kanban #4900 Q2): moved aside, kept as this node's own
-    if (!plan && existsSync(fileOf(slot))) renameSync(fileOf(slot), join(dir, `${item}-${slot}-dead${deadKeptOf(slot).length + 1}.json`));
-    const k = { file: plan ? join(dir, `${item}-${slot}-e${n}.json`) : fileOf(slot), item, slot, target: new Date(startMs).toISOString(), txid: got.txid, series: got.series, lines: got.lines,
-      posted: null, emergency: !!plan, committeeMs: times.committeeMs, firstStartMs: times.firstStartMs, censusHeight: base.censusHeight, censusHash: base.censusHash,
+    if (!plan && !late && existsSync(fileOf(slot))) renameSync(fileOf(slot), join(dir, `${item}-${slot}-dead${deadKeptOf(slot).length + 1}.json`));
+    const k = { file: plan || late ? join(dir, `${item}-${slot}-e${n}.json`) : fileOf(slot), item, slot, target: new Date(startMs).toISOString(), txid: got.txid, series: got.series, lines: got.lines,
+      posted: null, emergency: !!(plan || late), ...(late ? { late: true, endMs: late.endMs } : {}), committeeMs: times.committeeMs, firstStartMs: times.firstStartMs, censusHeight: base.censusHeight, censusHash: base.censusHash,
       gameId: base.id, version: base.version, publishedAtMs: now(), announcedTxid: got.txid, ...(got.announcedTo ? { announcedTo: got.announcedTo } : {}) };
     keep(k);
-    seen.mine.push({ app: game, slot, txid: got.txid, emergency: !!plan, atMs: now() });
-    say({ dutyDay: plan ? 'EMERGENCY PUBLISHED' : 'published', item, slot, target: k.target, txid: got.txid, series: got.series.map((x) => x.slice(0, 16)), rounds: got.rounds,
+    seen.mine.push({ app: game, slot, txid: got.txid, emergency: !!(plan || late), atMs: now() });
+    say({ dutyDay: plan ? 'EMERGENCY PUBLISHED' : late ? 'LATE DAY PUBLISHED' : 'published', item, slot, target: k.target, txid: got.txid, series: got.series.map((x) => x.slice(0, 16)), rounds: got.rounds,
       version: base.version, gameId: String(base.id || '').slice(0, 16), censusHeight: base.censusHeight, committeeTime: new Date(times.committeeMs).toISOString(), firstStart: new Date(times.firstStartMs).toISOString() });
     return k;
   };
@@ -726,6 +734,51 @@ export function createDayDuty(o) {
     }
   };
   const sending = new Set();
+  /**
+   * A TESTNET4 LATE DAY, POSTED ONCE (kanban #4911, owner decision 2026-12-14 ~10:55Z: "Mach es dass es heute läuft"): `o.lateDay` (duty-poster.js,
+   * from ARENA_DUTY_LATE_DAY, testnet4 only; duty-guard.js lateDaySetting) names a UTC day; on that day this duty posts one day round for what
+   * is left of it - start on a whole hour (lateDayPlan), end at the day's midnight - under the day's LATE marker (<item>-late), kept as
+   * <item>-<slot>-e<n>.json (late: true, not the day's primary) so the posting is judged, posted to the seats, kept alive and fee-raised as every
+   * other. Spec comment 14849: at most one a game a day (a kept late posting of the day, or another node's late marker of it, and nothing is
+   * posted; every seat refuses a second, round.js lateDayHeld) and only when the day has no playable day round (`o.dayPlayable(dayStartMs)`:
+   * { playable: false } - unknown waits).
+   */
+  // one day or a list of days (kanban #4912: today's replacement and tomorrow's)
+  const lateDays = backup ? [] : [].concat(o.lateDay || []).filter((d) => d && d.ok);
+  const lateDay = lateDays.length ? lateDays : null;
+  let lateSaid = '';
+  const sayLate = (line) => { const k = JSON.stringify(line); if (k !== lateSaid) { say(line); lateSaid = k; } };
+  const lateStep = async (view, idx, marks, ready) => {
+    if (!lateDay) return;
+    const nowMs = now();
+    const named = lateDays.find((d) => daySlotOf(nowMs) === daySlotOf(d.dayStartMs));
+    if (!named) return;
+    const slot = daySlotOf(named.dayStartMs) - 1;   // the day's markers name the duty day before it
+    const day = new Date(named.dayStartMs).toISOString().slice(0, 10);
+    // WHETHER THE DAY HAS A PLAYABLE ROUND, AND WHICH OF ITS SERIES ARE NOT (kanban #4912): a late posting all of whose series are held above
+    // the game's client (04a7a92e: 41, Orange Pill Run v3 speaks up to 40) is no late day of the game - a replacement may be posted
+    let p = null;
+    if (typeof o.dayPlayable === 'function') { try { p = await o.dayPlayable(named.dayStartMs); } catch (e) { p = { why: e.message }; } }
+    const dead = new Set(p && Array.isArray(p.unplayable) ? p.unplayable.map((x) => String(x).toLowerCase()) : []);
+    const counts = (series) => !(Array.isArray(series) && series.length && series.every((x) => dead.has(String(x).toLowerCase())));
+    if (keptOf(slot).some((k) => k.late && counts(k.series))) return;
+    const own = ownTxids(slot);
+    const other = marks.find((m) => m.counts && m.slot === slot && m.tag === lateTag && !own.has(m.txid) && counts(m.series));
+    if (other) { sayLate({ dutyDay: 'late day not posted', item, day, why: `another node's late day of it is posted (${String(other.txid).slice(0, 16)}): one a game a day` }); return; }
+    if (typeof o.dayPlayable === 'function' && (!p || p.playable !== false)) {
+      sayLate({ dutyDay: 'late day not posted', item, day, why: p && p.playable ? `the day has a playable day round (${p.why || 'held'})` : `whether the day has a playable round is not known yet${p && p.why ? `: ${p.why}` : ''}` }); return;
+    }
+    if (!ready.ok) { sayLate({ dutyDay: 'late day waits', item, day, why: ready.why }); return; }
+    const headers = view.blocks.map((b) => b.header);
+    const mtpMs = (medianTimePast(headers, view.firstHeight, idx.tip) || 0) * 1000;
+    const plan = guard.lateDayPlan({ nowMs, mtpMs, dayStartMs: named.dayStartMs, hour: named.hour });
+    if (!plan.ok) { fail(`late day ${day}: ${plan.why}`); sayLate({ dutyDay: 'LATE DAY NOT POSTED', item, day, why: plan.why }); return; }
+    const pay = await canPay();
+    if (!pay.ok) { seen.wouldPost.push({ app: game, slot, why: `late day; ${pay.why}` }); sayLate({ dutyDay: 'LATE DAY, CANNOT PAY', item, day, why: pay.why }); return; }
+    say({ dutyDay: 'LATE DAY DUE', item, day, committee: new Date(plan.committeeMs).toISOString(), start: new Date(plan.firstStartMs).toISOString(), end: new Date(plan.endMs).toISOString() });
+    try { await publish(slot, null, plan); }
+    catch (e) { fail(`late day ${day}: ${e.message}`); say({ dutyDay: 'LATE DAY NOT POSTED', item, day, why: e.message }); }
+  };
   // THE DAY'S STATE AND ITS EMERGENCY GRID (kanban #689 c, e): today's day and tomorrow's, every look - a status line when it changes (and
   // every 30 min), the status file tools/duty-status.mjs reads, and an emergency grid of what is left of a day that is dead or not drawable
   // in time. Machines stagger: this one waits its capped duty rank x 20 min after the grid fell due.
@@ -856,7 +909,7 @@ export function createDayDuty(o) {
         catch (e) { fail(e.message); }
       }
       // THE DAY'S MARKERS AND WHO THEY ARE FROM (kanban #1168): only those that count are postings; the rest are said as ignored
-      const mine = (m) => m.tag === tag || m.tag === emergencyTag;
+      const mine = (m) => m.tag === tag || m.tag === emergencyTag || m.tag === lateTag;
       const marks = await standingOf([...idx.markers, ...mempool].filter(mine), seen.orders);
       seen.markers = marks.filter((m) => m.counts)
         .map((m) => ({ slot: m.slot, emergency: m.tag === emergencyTag, role: backup ? 'backup' : 'primary', txid: m.txid, height: m.height, series: m.series || [], standing: m.standing, creator: m.creator }));
@@ -907,6 +960,8 @@ export function createDayDuty(o) {
           else { try { await publish(slot); } catch (e) { fail(`${game} ${new Date(targetDay(slot).startMs).toISOString().slice(0, 10)}: ${e.message}`); say({ dutyDay: 'NOT PUBLISHED', item, slot, why: e.message, at: String(e.stack || '').split('\n').slice(1, 4).map((l) => l.trim()).join(' < ') }); } }
         }
       }
+      // kanban #4911: a testnet4 late day the operator named, once
+      if (lateDay) await lateStep(view, idx, marks, ready);
       await watch(view, idx, await standingOf([...idx.markers, ...(await mempoolMarkers())].filter(mine), seen.orders), rank, ready);
       seen.lookedAtMs = now();
     } catch (e) { fail(e.message); say({ dutyDay: 'look failed', item, why: e.message }); } finally { busy = false; }
@@ -914,5 +969,5 @@ export function createDayDuty(o) {
   };
   // for the tests: the public sends still running
   const settled = () => Promise.all([...sending]);
-  return { look, state: () => seen, item, tag, emergencyTag, game, role, settled };
+  return { look, state: () => seen, item, tag, emergencyTag, lateTag, game, role, settled };
 }

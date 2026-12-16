@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92 longrun-play 1: AFTER THE TRANSCRIPT PRUNE, A STRANGER'S REPLAY OF THE PUBLIC FIRST MARK VOIDS A FINAL RUN.
 //
 // Safe behaviour: a run that started, was receipted by every seat and is FINAL can never be recorded ENTRY_VOID later,

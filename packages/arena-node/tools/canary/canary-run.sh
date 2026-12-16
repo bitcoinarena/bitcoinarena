@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+# Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 # kanban #2905: one canary pass on the test laptop (launchd io.bitcoinarena.canary2905, every 30 min): skip quietly while a seat roll runs on the
 # test-host, else one paid RPS round (canary-rps.mjs), then the alert check (canary-alert.mjs). One pass at a time (lock file); the round runs
 # in its own process group and is killed whole after 8 min. Log: $CANARY_DIR/canary.jsonl, $CANARY_DIR/run.log. Nothing is deleted.

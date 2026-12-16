@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit census r3 #1: the founding draw groups census entries by the SELF-DECLARED advert operatorId. A stranger's own bonded
 // node that names an honest operator's id (and a lower bond outpoint) takes that operator's ticket and summed bond in the
 // draw, and the same squat with a guardian_of[] naming any federation no seat holds removes the honest operator from every draw.

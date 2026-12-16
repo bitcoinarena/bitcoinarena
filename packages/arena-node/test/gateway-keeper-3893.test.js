@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3893b: every gateway joins every federation the seats serve (a successor too), from the record's own invite; a gateway that
 // stops running (its LND restarted under it) is restarted after FAIL_PASSES passes in a row
 import test from 'node:test';

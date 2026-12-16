@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4663 (audit wf20 d0-seat-hosting 1): a drawn prober (and a /hosting/test runner) reads the tested node's answers whole.
 // SAFE BEHAVIOUR: runHostingTest reads a subject's /identity answer only up to a small cap, and its /hosting/client (and /asset/) answers
 // only up to MAX_ASSET_BYTES (64 MiB, the most a seat hosts for one file) - a bonded seat that is the subject of the daily hosting test (or any

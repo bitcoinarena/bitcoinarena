@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a44 refute 23 (#1622, #2145, #2211): the fix wraps every typed array kind's constructor (Float16Array too), but a copy made
 // through the species path falls back to the realm's RAW intrinsic when the exemplar's own \`constructor\` is undefined or has
 // no @@species (TypedArraySpeciesCreate / SpeciesConstructor, ECMA-262). A core defines an own \`constructor\` on one array

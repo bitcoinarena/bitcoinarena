@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2570 (feedback #021): node.db holds the node's secrets, so it is owner-only (0600) like seed.hex - its -wal too.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

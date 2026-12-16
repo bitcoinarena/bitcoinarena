@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r40 gossip 2: A PEER THAT HANGS ON EVERY LINE IS STILL ASKED FIRST FOR EVERY SHARED ID (gap in #2424).
 // series-pull.js strikes a peer whose /series-template read fails, but the strikes are read only for ids that peer lists ALONE
 // (roots.length === 1). One seat that lists the day's REAL series too - and answers GET /series first, so it is roots[0] of every id -

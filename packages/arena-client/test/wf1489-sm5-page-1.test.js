@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 sm5 page-1: a wallet write refused for quota right after its long value (arena.walletblob.*) was written: the storage-full handler
 // the page wires (ARENA_TIDY_STORAGE -> packWallets) removes that blob as "named by no wallet" - the entry naming it is not written yet -
 // and the retried entry write then succeeds, pointing at a blob that is gone. The wallet database no longer opens.

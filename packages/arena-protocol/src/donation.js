@@ -28,6 +28,7 @@
 // second protocol.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
+import { bytesEqual } from './bytes.js';
 import { PROTOCOL_VERSION, speaksVersion, TYPE_DONATION_SET, TYPE_DONATION_SET_KEYS, TYPE_DONATION_SET_KEYS_VESTING, TAG } from './constants.js';
 import { isRefund } from './payout.js';
 import { encodeContributionAgreement, decodeContributionAgreement, agreementStands, setSharesAt } from './contribution.js';
@@ -524,7 +525,7 @@ export function donationSetMatchesRound(contract, recipients) {
   try { id = donationSetId(recipients); }
   catch (e) { return { ok: false, why: e.message }; }
 
-  const same = id.every((b, i) => b === contract.donationSetId[i]);
+  const same = bytesEqual(id, contract.donationSetId);
   return same
     ? { ok: true, why: 'that is the set this round named' }
     : {

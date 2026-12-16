@@ -21,6 +21,7 @@
 //     need a seat that signed both (5 + 5 > 7): one level per round, and a level that is not the median of its readings never stands.
 import { Writer } from './encode.js';
 import { taggedHash, toHex, fromHex } from './hash.js';
+import { isBytes32 } from './bytes.js';
 import { TAG } from './constants.js';
 import { priceAttestationStands } from './price-sample.js';
 
@@ -30,7 +31,7 @@ export const DAY_CANDLES = 48;
 /** The largest price a candle may carry, in cents: far above any BTC price, and exact as a JS number. */
 export const MAX_CENTS = 2 ** 48;
 
-const isBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
+// isBytes32 imported from bytes.js
 const isCents = (v) => Number.isInteger(v) && v > 0 && v <= MAX_CENTS;
 
 /** A decimal price (a string, or a number written as one) to whole cents, cut at the cent; null if it is not a positive decimal. */

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A node fetches the series it does not hold from the nodes it knows (kanban #757): b36828fa, drawn in 67 of the day's rounds, held none -
 // the push went to its stale advert address, and a push that reached it was refused as unfunded.
 import test from 'node:test';

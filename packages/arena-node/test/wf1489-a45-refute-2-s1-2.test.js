@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2236 (#1489 a45 refute-2-s1): the winner's payout address door - what POST /payout-address keeps, and the honest path the guard leaves open.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

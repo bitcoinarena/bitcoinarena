@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r40 gossip 1: ONE SEAT UNDER TWO ADDRESSES IS STILL ONE PEER IN THE SERIES PULL (bypass of #2424 / #2811).
 // series-pull.js counts the peers that list an id by their root URL. server.js hands it everySeat(): the newest round's census endpoints
 // (networkSeats) plus the chain's newest census endpoints - so a seat that moved its advert (or its address announcement) between the two

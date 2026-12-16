@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r40 hosting-2: GET /plugin BUILDS THE WHOLE PACKAGE AGAIN FOR EVERY ASK, AND A STRANGER WHO DOES NOT READ KEEPS IT IN THE SEAT.
 // server.js GET /plugin (public, no auth, no rate limit) calls packageOf(g) on every request: it reads every core and client file of the
 // game synchronously, base64s them and JSON.stringifies the package on the seat's own thread, then res.end()s it. Nothing is cached

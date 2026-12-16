@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+# Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 # kanban #2905: the pre-roll gate - one canary round now (no roll check, no alert), exit 0 when it was played and signed in time, 1 when not.
 # Call it from a roll script after each seat (or seat batch), from the test host:
 #   ssh -o BatchMode=yes user@test-laptop '~/arena-canary/canary-gate.sh' || { echo "STOP canary gate failed"; exit 1; }

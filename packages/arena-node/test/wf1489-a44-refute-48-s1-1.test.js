@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 a44 refute-48 (kanban #1708 re-check): see the test name
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

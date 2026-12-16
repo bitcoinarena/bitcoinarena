@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4796 (audit wf20 d1-pat-gossip-1, P3 later overwrites earlier): a STRANGER's GET /egress-relay?host=<peer>&port=<p> makes the seat's own dialer forget the relay
 // path it learned for that peer (peer-dial.js dial(): `if (t.noRelay) { ... via.delete(key) }`, the door dials with noRelay: true). The seat's next
 // connection to a peer it can reach only through a relay (kanban #3934's case) then tries direct first and waits DIRECT_CONNECT_MS (10 s live)

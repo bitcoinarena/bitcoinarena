@@ -317,16 +317,20 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <dt>Donation</dt><dd>A share of a paid stake for the game's and the protocol's developers. See <a href="#donor">dev client</a>.</dd>
     <dt>Protocol reserves</dt><dd>The network's own fund, 2% of every paid round, paid out only to proposals the nodes vote for. See <a href="#reserves">Protocol reserves</a>.</dd>
     <dt>Objection window</dt><dd>10 minutes after a result in which anyone can prove it wrong (a head-to-head round may name 60 s). See <a href="#cheat">When a node cheats</a>.</dd>
-    <dt>Protocol version</dt><dd>The rule set a round runs on, written in the round. Old and new versions run side by side; a node serves only rounds of versions it speaks. The newest is 33.</dd>
+    <dt>Protocol version</dt><dd>The rule set a round runs on, written in the round. Old and new versions run side by side; a node serves only rounds of versions it speaks. The newest is 41: 40 is the 2.0 rule set, and 41 adds the rule that a node drawn for a round must be able to host its game.</dd>
+    <dt>Home base</dt><dd>The node you start from: your lobby, wallet and balance. You choose it on the login page and can change it any time.</dd>
+    <dt>Host</dt><dd>The node that serves a round's game. Each round is hosted by a random node; you are taken there and back automatically.</dd>
   </dl>
 
   </div></details>
   <details class="sec" open><summary><h2 id="start">Start playing</h2></summary><div class="sec-body">
   <p>It runs in your browser. Nothing to install, no account.</p>
   <ol class="steps">
-    <li><b>Open</b> <a href="https://testnet.bitcoinarena.io/">testnet.bitcoinarena.io</a>. The lobby lists the open rounds.</li>
-    <li><b>Make a wallet</b>: create a new one (back up its 24 words later in Settings), restore one from its 24 words, or log in with <a href="#nostr">Nostr</a>.
-      <div class="note"><b>Keep your 24 words or Nostr key safe.</b> Nobody can recover your wallet without them.</div></li>
+    <li><b>Open</b> <a href="https://testnet.bitcoinarena.io/">testnet.bitcoinarena.io</a>. It opens the login page, which shows its steps at the top: Trust, Home base, Check, Sign in, Lobby.</li>
+    <li><b>Trust the page</b>: it shows its own checksum. Compare it with the one in FINGERPRINTS.md on GitHub; if they differ, do not continue.</li>
+    <li><b>Choose your home base</b>: the node you start from, fastest first. Before it sends you there, the page checks that the node runs a signed release. Every page file a node serves carries the node's signature, and the page refuses a file without one.</li>
+    <li><b>Sign in</b> with a username and a password (at least 6 characters), or press <b>Create my wallet</b>. A new wallet shows its 12 words; write them down. <b>Restore with your 12 or 24 words</b> brings an older wallet back.
+      <div class="note"><b>Keep your password and your words safe.</b> Nobody can recover your wallet without them.</div></li>
     <li><b>Deposit</b>: pick an amount and pay the Lightning invoice, by QR code or from a wallet connected with Nostr Wallet Connect. On testnet the page links a test wallet with a faucet.</li>
     <li><b>Join a round</b>. The lobby shows each round's stake and federation. Your stake is locked in the federation, and play starts once the nodes have checked the lock.</li>
     <li><b>Get paid</b>. Winnings and refunds land in your wallet on their own, shown as <i>pending</i> until redeemed. <b>Withdraw</b> any time with a Lightning invoice.</li>
@@ -336,7 +340,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
 
   </div></details>
   <details class="sec" open><summary><h2 id="wallet">Your wallet</h2></summary><div class="sec-body">
-  <p>Your sats are <b>e-cash</b> of a Fedimint federation, held in your browser under your 24 words. No server keeps your balance.</p>
+  <p>Your sats are <b>e-cash</b> of a Fedimint federation, held in your browser under your wallet's words (12 for a new wallet, 24 for an older one). No server keeps your balance.</p>
+  <p>Your password never leaves your browser. It locks a backup of your wallet, which is split over several nodes: with your password any 2 of them give it back, none of them can read it, and they limit wrong guesses. Your words open the wallet without any node.</p>
   <div class="grid">
     <div class="box"><h4>Deposit</h4><p>Pay a Lightning invoice through a federation <b>gateway</b>, which cannot keep your payment. The smallest deposit is 5 sat, with no fee.</p></div>
     <div class="box"><h4>Withdraw</h4><p>Paste a Lightning invoice and the federation pays it. With several federations, the one holding the most pays.</p></div>
@@ -400,7 +405,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <h3 id="opr">Orange Pill Run</h3>
   <p>Run through yesterday's Bitcoin chart: jump the candles, collect coins and dodge the rug pulls. It is free to play, with no stake.</p>
   <ul>
-    <li>5 runs a day. Your best run counts.</li>
+    <li>One round each UTC day. 5 runs a day; your best run counts.</li>
     <li>It has a leaderboard. There is no daily prize, and no bounty since 2026-11-29 23:59 UTC.</li>
   </ul>
 
@@ -445,6 +450,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <tr><td>Signing for a round its own operator played in</td><td>The entry and the signature</td></tr>
     <tr><td>Claiming fees for work it did not do</td><td>The receipt record</td></tr>
     <tr><td>Agreeing to a payout, then not signing it in time</td><td>Its signed agreement and the expiry</td></tr>
+    <tr><td>Serving a page file its release does not list</td><td>The node's own signature on that file (<code>x-arena-served-file</code>) and the release's signed list</td></tr>
   </tbody></table></div>
 
   <h4>One node cannot do it alone</h4>
@@ -455,10 +461,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <p>Nodes keep every proof and hand it out (<code>/slash-proofs</code>, <code>/equivocation</code>). After the 10 minutes a proof cannot change the result, but it still stands against every node that signed it.</p>
 
   <h4>What happens to the cheater</h4>
-  <p>Every node puts up a <b>bond</b> on Bitcoin. A separate set of <b>arbitration</b> keys can take it, but only with a proof that is named on chain, so anyone can recheck it. Each harmed player gets their real loss back, once; the rest goes to the protocol reserves, nothing to the nodes or the developers, nothing burned. The node then drops out of every future committee. Arbitration can never touch a stake or change a result.</p>
+  <p>Every node puts up a <b>bond</b> on Bitcoin. It can be taken only with a proof that is named on chain, so anyone can recheck it. A 2.0 bond has no arbitration keys: the node signs the start of a slash in advance, the network's census key starts it, and a panel of the round's seats pays it out. Each harmed player gets their real loss back, once; the rest goes to the protocol reserves, nothing to the nodes or the developers, nothing burned. The node then drops out of every future committee. A slash can never touch a stake or change a result.</p>
+  <p><b>A page file that is not the release's.</b> Every page file a node serves is signed by the node (<code>x-arena-served-file</code>: the address, the path, the file's hash, the release and the time). A signed file that the named release does not list is a proof by itself, and anyone may hand it in (<code>POST /served-file-proof</code>) for 30 days. The node loses its whole bond, half to whoever handed in the proof and half to the reserves, and its key is never drawn again. This counts once protocol version 40 is in force; before that the proof is recorded and named (<code>GET /served-file-proofs</code>).</p>
   <p><b>Your money never depends on slashing.</b> The 5-of-7 rule, the objection window and stakes that return to you if nothing is signed protect it. Slashing only punishes.</p>
 
-  <div class="note"><b>Today, on testnet4:</b> objections, the re-run, void-and-refund and the kept evidence are running. The slash itself is <b>not</b>: a node only records what it would owe (<code>/slash-owing</code>). Mainnet is not live.</div>
+  <div class="note"><b>Today, on testnet4:</b> objections, the re-run, void-and-refund and the kept evidence are running. The slash itself is <b>not</b>: a node only records what it would owe (<code>/slash-owing</code>). The 2.0 release carries the slash: a node starts it once a proof stands, and a panel of the round's seats releases the bond. Mainnet is not live.</div>
 
 
   </div></details>
@@ -478,6 +485,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <p><b>The limit:</b> five nodes lying together can sign a false result. The objection window is there for that, and after it the proof still costs each signer its bond. See <a href="#cheat">When a node cheats</a>. The federation's guardians have their own, separate 5 of 7 (<a href="#federations">Federations</a>). Check any round with <code>GET /committee</code> and <code>GET /roles</code>.</p>
 
   <h3 id="nostr-account">Your Nostr key is your account</h3>
+  <p>On 2.0 you sign in on the login page with a username and a password (see <a href="#start">Start playing</a>); the Nostr login described here is the lobby's own wallet screen.</p>
   <p>No sign-up, email or password. Log in with a browser extension, a remote signer such as Amber, or a pasted nsec; the page can make a key for you. With an extension or signer the key never reaches the page.</p>
   <p>Your wallet's seed comes from the key, or is stored encrypted to it on Nostr relays, so logging in on another device brings the wallet back. The key also gives you your name and picture, Wallet Connect payments, and badges. Nodes publish settled results on Nostr.</p>
   <p><b>The limit:</b> nobody can restore your account. Lose the key and the seed, and the wallet is gone. Money and rounds never run on Nostr. See <a href="#nostr">Nostr</a> for details.</p>
@@ -485,13 +493,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <h3 id="bonds-on-bitcoin">Bonds on Bitcoin</h3>
   <p>Anyone can run a node, so a seat has a cost: bitcoin locked in a public output. There is no token and no registry. The chain is the list of nodes.</p>
   <div class="tbl"><table><thead><tr><th>Path</th><th>Who</th><th>When</th></tr></thead><tbody>
-    <tr><td>Key path</td><td>The node and the arbitration set together (MuSig2)</td><td>Any time, for a cooperative release</td></tr>
-    <tr><td>Path A</td><td>The node alone</td><td>After the bond's maturity height: confirmation + 4,320 blocks on mainnet, + 144 on testnet4</td></tr>
-    <tr><td>Path B</td><td>5 of 7 arbitration keys</td><td>With a proof of cheating: the slash</td></tr>
+    <tr><td>Path A</td><td>The owner, with the owner key from the 24 words (kept off the node)</td><td>After the bond's maturity height: confirmation + 4,320 blocks on mainnet, + 144 on testnet4</td></tr>
+    <tr><td>Path B</td><td>The node key's signature given in advance, and the network's census key</td><td>With a proof of cheating: the start of the slash. A panel of the round's seats then pays it out</td></tr>
   </tbody></table></div>
   <p>A mature bond still counts until it is spent. Every node reads the same bonds and gets the same <a href="#census">census</a>, and your app can derive it too.</p>
   <p>A slash names the proof on chain (<code>OP_RETURN = H(fraud_proof) ‖ slash_height ‖ hint</code>), so anyone can recheck it. From the 2026.2.0 release, each harmed player gets back their real loss and the rest goes to the protocol reserves, so no one in the round can profit from a cheat. Nodes on 1.9 still use the older split: half to the harmed players, and of the rest 75% to the other active nodes and 25% to the developers.</p>
-  <p><b>The limits:</b> 5 arbitration keys could take any bond under today's template; a template without that is planned, not built. On testnet4 anyone can derive the arbitration keys, and no live bond has been slashed. Your stake never depends on any of this.</p>
+  <p>This is the 2.0 bond (template 3). It has no key path and no arbitration set: no key that sits on a running node can move a bond. A bond from before it (template 2) has a key path of the node and an arbitration set together, and a path B of 5 of 7 arbitration keys.</p>
+  <p><b>The limits:</b> 5 arbitration keys could take a bond of the older template, and on testnet4 anyone can derive those keys. No live bond has been slashed. Your stake never depends on any of this.</p>
 
   <h3 id="write-a-game">How to write a game</h3>
   <p>A game is a small program every node runs. You need no permission and no server: stakes, wallet, lobby and payouts already exist.</p>
@@ -502,7 +510,7 @@ DEVNET_DIR=./my-devnet DEVNET_APPS=./my-game/game.js node packages/arena-node/to
 node packages/arena-node/tools/devnet.mjs play --game my-game
 node packages/arena-node/tools/devnet.mjs replay</pre>
   <p>Then edit <code>core.js</code> (the rules), <code>body.mjs</code> (the manifest) and <code>game.js</code> (what a node loads), and sign again. Rounds of your game pay the donation set in your manifest (<a href="#why-build">Build and earn</a>).</p>
-  <p><b>The limits:</b> operators choose what they host. Paid rounds of a replayed game need it on the page's list of known games. On a devnet, run <code>devnet.mjs liquidity</code> before a paid deposit. Hidden-move games: <a href="#h2h">Implement a head-to-head game</a>. Full walk-through: <a href="#game">Implement a game</a>.</p>
+  <p><b>The limits:</b> operators choose what they host. A game is listed once at least 7 nodes holding at least 34% of the bonded capital host it. On a devnet, run <code>devnet.mjs liquidity</code> before a paid deposit. Hidden-move games: <a href="#h2h">Implement a head-to-head game</a>. Full walk-through: <a href="#game">Implement a game</a>.</p>
 
   </div></details>
   <details class="sec" open><summary><h2 id="node">What a node does</h2></summary><div class="sec-body">
@@ -555,18 +563,18 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
   </details>
 
   <h3 id="bond">Bond and advertisement</h3>
-  <div class="npic nflow" role="img" aria-label="A bond of 50,000 sat is locked on Bitcoin. It comes back to you after its lock time, together with the arbitration set any time, and is only taken with a proof of cheating">
+  <div class="npic nflow" role="img" aria-label="A bond of 50,000 sat is locked on Bitcoin. It comes back to you after its lock time, and is only taken with a proof of cheating">
     <div class="npc hl"><b>Bond</b><small>50,000 sat on Bitcoin</small></div><span class="npa">→</span>
-    <div class="npways"><span><b>back to you</b> after its lock time</span><span><b>back early</b> together with the arbitration set</span><span><b>taken</b> only with a proof of cheating</span></div>
+    <div class="npways"><span><b>back to you</b> after its lock time</span><span><b>taken</b> only with a proof of cheating</span></div>
   </div>
   <details class="more"><summary>Details</summary>
 
-  <p>A node gets a seat by posting a <b>bond</b> on Bitcoin. It can be spent three ways:</p>
+  <p>A node gets a seat by posting a <b>bond</b> on Bitcoin. A 2.0 bond can be spent two ways:</p>
   <ul>
-    <li>by you alone after its lock time (4,320 blocks on mainnet, 144 on testnet4);</li>
-    <li>by you and the arbitration set together, any time;</li>
-    <li>by the arbitration set alone, only with a proof of cheating (see <a href="#cheat">When a node cheats</a>).</li>
+    <li>by you, with your owner key, after its lock time (4,320 blocks on mainnet, 144 on testnet4);</li>
+    <li>by the slash, only with a proof of cheating (see <a href="#cheat">When a node cheats</a>).</li>
   </ul>
+  <p>A node that served pages can withdraw its bond only 30 days after the last page file it signed, and only after its lock time: until then a proof against a file it served can still reach the bond. The owner page names the date.</p>
   <p>A bond past its lock time still counts until you spend it. The bond's transaction also carries your node's advertisement (roles, address, games), so anyone can find every node on Bitcoin. Changing roles or games is an update, not a new bond.</p>
   <p><b>The minimum bond</b> is the network's <code>bond_min</code>: the bond-weighted median of the values the bonded nodes declare in their advertisements, where a node that declares none counts at the default - 50,000 sat on testnet4 (and on mainnet today). A bond below it gets no seat.</p>
   </details>
@@ -594,7 +602,7 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
 
   <p>Nodes post each day's rounds the day before, in a daily order (<code>GET /duty</code>). The first node is due from 00:00 UTC and each next one an hour later while the day is not posted; nothing regular is posted after 12:00 UTC. A backup grid comes from the next node in the order from 02:00 UTC (the one after it an hour later). If a posting fails, the node on duty posts an emergency grid.</p>
   <ul>
-    <li>Your node pays from its Bitcoin Core wallet at 0.1 sat/vB (at most 1 sat/vB); the node fee pays it back. Without a wallet or confirmed coins it skips its turn and says why on the owner page.</li>
+    <li>Your node pays from its Bitcoin Core wallet at 2 sat/vB (at most 8 sat/vB); the node fee pays it back. Without a wallet or confirmed coins it skips its turn and says why on the owner page.</li>
     <li>To turn it off: <code>duty_post=off</code> in <code>arena.conf</code>. <code>duty_wallet</code>, <code>duty_fee_rate</code> and <code>duty_max_fee_rate</code> set the wallet and fees.</li>
   </ul>
   </details>
@@ -682,10 +690,10 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
     <li><b>Owner login</b><p>How you sign in to the owner page.</p></li>
     <li><b>Reach</b><p><b>Direct</b> on port 8470, a <b>Cloudflare tunnel</b> on your own free account, <b>Tailscale Funnel</b>, a <b>workers.dev</b> name, or a <b>temporary tunnel</b> whose name changes on restart. Setup tests direct first, then Tailscale if the machine is on a tailnet, then Cloudflare, and picks for you. For Funnel, install Tailscale, run <code>tailscale up</code> and allow Funnel; the address looks like <code>my-pc.tail1234.ts.net</code>. The node itself never opens a port on your router (with custody, LND may ask the router to forward 9735 by UPnP).</p><p>You can switch later on the owner page. The old way in stays up until the network's census names the new address; the node posts that update itself.</p></li>
     <li><b>Install</b><p>The node runs as a service and you are logged in as its owner.</p></li>
-    <li><b>Lightning</b> (custody only)<p><b>Set up LND here</b> (LND v0.21.5-beta.rc1, wallet from your 24 words) or <b>connect your LND</b> (REST address, admin macaroon, tls.cert). Port 9735 is optional; Tor is bundled. The Fedimint gateway is set up on it. Channel liquidity is yours to add.</p><p>To hold a <b>gateway seat</b> your node must be a guardian with at least 100,000 sat inbound (from outside the federation) and 100,000 sat outbound, a peg-in of 50,000 sat (mainnet 250,000 / 250,000 / 2,000,000) and 95 % uptime. Seats are redrawn every 144 blocks, about daily.</p><p>Your guardian joins a new federation automatically once ten custody nodes are ready.</p></li>
+    <li><b>Lightning</b> (custody only)<p><b>Set up LND here</b> (LND v0.21.8-beta, wallet from your 24 words) or <b>connect your LND</b> (REST address, admin macaroon, tls.cert). Port 9735 is optional; Tor is bundled. The Fedimint gateway is set up on it. Channel liquidity is yours to add.</p><p>To hold a <b>gateway seat</b> your node must be a guardian with at least 100,000 sat inbound (from outside the federation) and 100,000 sat outbound, a peg-in of 50,000 sat (mainnet 250,000 / 250,000 / 2,000,000) and 95 % uptime. Seats are redrawn every 144 blocks, about daily.</p><p>Your guardian joins a new federation automatically once ten custody nodes are ready.</p></li>
     <li><b>Federation</b> (custody only)<p>Nothing to choose: your guardian seat is drawn, never invited.</p></li>
     <li><b>Bond rules</b> (custody only)<p>Switching off without pressing LEAVE on the owner page (or typing your emergency code in time) slashes your bond. You type I UNDERSTAND.</p></li>
-    <li><b>Bond</b><p>Send coins to the address shown: the bond (at least 50,000 sat on testnet4) plus about 2,000 for fees. A custody node adds 311,000 sat (update 5,000, peg-in 50,000, channels 103,000 and 153,000); custody added to a node that is already bonded needs 316,000 and no new bond. A liquidity provider adds 500,000. <b>Get test coins automatically</b> (the default) has the Bitcoin Arena faucet send exactly what is missing, free, once per node; or use a public faucet such as <a href="https://coinfaucet.eu/en/btc-testnet4/" target="_blank" rel="noopener">coinfaucet.eu</a>. The setup then posts the bond and shows when it unlocks.</p></li>
+    <li><b>Bond</b><p>Send coins to the address shown: the bond (at least 50,000 sat on testnet4) plus about 2,000 for fees and 15,000 kept for the node's next five advertisement updates. A custody node adds 311,000 sat (update 5,000, peg-in 50,000, channels 103,000 and 153,000); custody added to a node that is already bonded needs 316,000 and no new bond. A liquidity provider adds 500,000. <b>Get test coins automatically</b> (the default) has the Bitcoin Arena faucet send exactly what is missing, free, once per node; or use a public faucet such as <a href="https://coinfaucet.eu/en/btc-testnet4/" target="_blank" rel="noopener">coinfaucet.eu</a>. The setup then posts the bond and shows when it unlocks.</p></li>
   </ol>
   </details>
   <details class="more"><summary>Notes for Windows, macOS and Linux</summary>
@@ -697,7 +705,7 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
   </details>
   <figure class="shot"><img src="img/run-node-owner.png" alt="The owner page: your node at a glance and its uptime as tiles" loading="lazy" width="1440" height="1100">
     <figcaption>Your owner page: the node at a glance and its uptime.</figcaption></figure>
-  <p><b>Updates come from the publisher you trust.</b> The installer asks once, with neither answer preselected: <i>Trust Bitcoin Arena (519ec93e10cef54a) as a release publisher and take its updates automatically?</i> Yes: every 30 minutes your node looks for a new release of that publisher, checks its signature, backs itself up, and rolls back if the new release does not start (it tries that release again after 24 hours). To update now: <code>bitcoinarena update</code>.</p>
+  <p><b>Updates come from the publisher you trust.</b> The installer asks once, with neither answer preselected: <i>Trust Bitcoin Arena (519ec93e10cef54a) as a release publisher and take its updates automatically?</i> Yes: every 30 minutes your node looks for a new release of that publisher, checks its signature, backs itself up, and rolls back if the new release does not start (it tries that release again after 24 hours). The backups of the newest three updates are kept; older ones are removed. To update now: <code>bitcoinarena update</code>.</p>
   <details class="more"><summary>More about updates</summary>
   <p>No: your node trusts no publisher and will not update by itself until you add one. Without a screen: <code>arena-install --trust-publisher &lt;arena-publisher:… or Bitcoin Arena's id&gt;</code> or <code>--no-publisher</code>; with neither the install goes on as no. An update keeps your answer; a node installed before this question keeps updating as it did and asks once on its owner page.</p>
   <p><b>Release publishers.</b> Bitcoin Arena is one publisher among any number. A publisher is a key set - 2 to 16 keys and a threshold of at least 2 - and its id is the SHA-256 of its first key set; a name is only a label, so the owner page always shows the id's first 16 hex beside it. Your node keeps its own list in <code>&lt;home&gt;/release-publishers.json</code> (another path: <code>release_publishers=</code> in <code>arena.conf</code>) and installs a release only when at least the threshold of keys of <b>one</b> listed publisher signed its <code>SHA256SUMS</code>; signatures of different publishers never add up. It installs by itself only the releases of the one publisher it <b>follows</b>, only newer ones, never a downgrade; the others in the list are trusted for a release you install by hand with <code>arena-install --update &lt;new release&gt;</code>. On the owner page (<b>Updates</b>) you add a publisher from its string (<code>arena-publisher:…</code> - the page shows the id it hashes to before you add it), follow one, remove one (at once; the running software stays), or turn automatic updates off. <code>auto_update=0</code> in <code>arena.conf</code> turns them off too. <code>GET /release/running</code> says which version and publisher your node runs.</p>
@@ -725,7 +733,7 @@ ARENA_APPS=packages/nextblock/plugin/nextblock-v7.js node packages/arena-node/sr
     <tr><td><code>ARENA_LNCLI</code>, <code>ARENA_LND_DIR</code>, <code>ARENA_LND_RPC</code>, <code>ARENA_LND_NETWORK</code></td><td>Lightning node for deposits and payouts: all four or none.</td></tr>
     <tr><td><code>ARENA_FOUNDING=1</code></td><td>Let the guardian be drawn into a new federation.</td></tr>
   </tbody></table></div>
-  <div class="note"><b>Not built yet:</b> withdrawing node fees and automatic slashing.</div>
+  <div class="note"><b>Not built yet:</b> withdrawing node fees.</div>
 
     </details>
 
@@ -759,14 +767,14 @@ ARENA_APPS=packages/nextblock/plugin/nextblock-v7.js node packages/arena-node/sr
   <h4 id="check">Check my node</h4>
   <p>One button, five lines, each green or red with what to do:</p>
   <ol>
-    <li><b>Your address now</b>: what your node serves.</li>
-    <li><b>The network's address</b>: what the seats' census names for your node, and an update on its way.</li>
-    <li><b>Reachable from outside</b>: three seats dial your node and ask it for its key (<code>GET /reach-probe?node=&lt;your node key&gt;</code>): the name, the certificate, the time and the answer.</li>
+    <li><b>Your node's address</b>: what your node serves.</li>
+    <li><b>Address the network has</b>: what the seats' census names for your node, and an update on its way. <b>Send the update now</b> posts a due update at once and says whether it was sent.</li>
+    <li><b>Reachable from the network</b>: three seats dial your node and ask it for its key (<code>GET /reach-probe?node=&lt;your node key&gt;</code>): the name, the certificate, the time and the answer.</li>
     <li><b>Response time</b>: over 3 s is a warning.</li>
-    <li><b>Drawn into rounds</b>: in the last 24 hours.</li>
+    <li><b>Rounds in the last 24 hours</b>: whether your node was drawn.</li>
   </ol>
   <p>The check also runs on its own every few minutes and puts a line on the Overview when one is red. A seat dials only the addresses the network holds for your key, or one address named with <code>&amp;url=</code> that a node may have at all (https, a public name, port 443 or a Funnel port): never a private host, never another port.</p>
-  <p><b>The node checks itself too.</b> About every 10 minutes it asks three other nodes to reach its address. Two failures in a row put a red banner on the owner page, a warning under Standing and a line in the log, with the fix steps for your kind of address, and a button <b>Step out until fixed</b>: an advertisement update with <code>serving = false</code> (one transaction, fee shown). Stepped out, the node is not in the census: not drawn, not counted absent, bond untouched; <b>Serve again</b> brings it back. With <code>auto_step_out=1</code> in arena.conf (default off) the node steps out by itself after 6 hours of failures from 3 nodes of 2 operators, and back after 1 hour of passes, at most once a day each, and only with coins for both fees.</p>
+  <p><b>The node checks itself too.</b> About every 10 minutes it asks three other nodes to reach its address. Two failures in a row put a red banner on the owner page, a warning under Standing and a line in the log, with the fix steps for your kind of address, and a button <b>Step out until fixed</b>: an advertisement update with <code>serving = false</code> (one transaction, fee shown). Stepped out, the node is not in the census: not drawn, not counted absent, bond untouched; <b>Serve again</b> brings it back. With <code>auto_step_out=1</code> in arena.conf (default off) the node steps out by itself after 6 hours of failures from 3 nodes of 2 operators, and back after 1 hour of passes, at most once a day each, and only with coins for both fees. Only the time between failed checks counts: hours in which no node answered at all, as on a machine that slept, do not.</p>
   <p><b>Setup checks from outside.</b> After the tunnel step the installer asks live seats to reach the new address and does not finish until they do. A test from the machine itself is not enough: a machine reaches its own Tailscale name inside the tailnet even when Funnel is off.</p>
   <p><b>Your address on the network.</b> Your bond's advertisement names your node's address. When it changes (a temporary tunnel gets a new name at each restart), your node signs an <b>address announcement</b> and hands it to the seats: no transaction, no fee. A lasting change, such as a new way in, is posted as an advertisement update by the node itself.</p>
   <p><b>One node, one address of its own.</b> From 2.0 a round is played at the public address of the node that hosts it, so that address must answer for your node only: a host name (and port) of its own, such as your own domain, a tunnel name or a Funnel name. A node reached as a path under a host shared with other nodes (<code>https://example.org/node-3</code>) still serves its seat, but it cannot host rounds: it answers <code>/play</code> and <code>/hosting/ready</code> with 409 and says so in its log at start. Two nodes whose addresses have the same host name and port host neither. The page reads the address announcements too, so a temporary tunnel's new name is where your rounds are played as soon as the seats hold it.</p>
@@ -784,7 +792,7 @@ ARENA_APPS=packages/nextblock/plugin/nextblock-v7.js node packages/arena-node/sr
     <li><b>Sign in</b>
       <p>Create 24 words, restore them, or use Nostr.</p></li>
     <li><b>Claim your node</b>
-      <p>A new node prints a claim code (<code>XXXX-XXXX-XXXX</code>) in its log. Enter it once; after that only your key can act for the node.</p></li>
+      <p>A new node writes a claim code (<code>XXXX-XXXX-XXXX</code>) into a file beside its database, <code>&lt;database&gt;.owner-claim</code>, readable only by you; its log names the file, never the code. Enter it once; after that only your key can act for the node.</p></li>
     <li><b>Run it</b>
       <ul>
         <li><b>Services</b>: what runs, what is stopped.</li>
@@ -845,7 +853,7 @@ arena-donor sign &lt;dir&gt; &lt;body.mjs&gt;         # sign a game's manifest</
   </div></details>
   <details class="sec" open><summary><h2 id="devnet">Run a devnet</h2></summary><div class="sec-body">
   <p>A <b>devnet</b> is the whole network on your machine: a private regtest chain, a federation, seven nodes, two Lightning gateways and a free and a paid round. It never touches testnet4 or mainnet.</p>
-  <p><b>You need:</b> Node.js 24, Bitcoin Core, the Fedimint build the network runs (<code>fedimintd</code>, <code>fedimint-cli</code>, <code>gatewayd</code> and <code>arena-stake-lock</code> from <code>packages/arena-node/tools/stake-lock</code>), and <code>lnd</code>. Without lnd or gatewayd you get free rounds only.</p>
+  <p><b>You need:</b> Node.js 24, Bitcoin Core, the Fedimint build the network runs (<code>fedimintd</code>, <code>fedimint-cli</code>, <code>gatewayd</code> and <code>arena-stake-lock</code> from <code>packages/arena-node/tools/stake-lock</code>), and <code>lnd</code>, and the apps placed once with <code>node tools/fetch-apps.mjs</code> (the devnet hosts Next Block). Without lnd or gatewayd you get free rounds only.</p>
 <pre>export BITCOIN_BIN=&lt;dir with bitcoind&gt; FEDIMINT_BIN=&lt;dir with fedimintd and arena-stake-lock&gt; LND_BIN=&lt;dir with lnd&gt;
 node packages/arena-node/tools/devnet.mjs up        # start everything, print the links
 node packages/arena-node/tools/devnet.mjs status    # what runs, its ports, the chain tip, the rounds
@@ -861,6 +869,7 @@ node packages/arena-node/tools/devnet.mjs down      # stop everything it started
     <tr><td><code>DEVNET_PAID_STAKE_MSAT</code></td><td>The paid round's stake (default 10,000,000 msat).</td></tr>
     <tr><td><code>DEVNET_BLOCK_SECONDS</code></td><td>A block every N seconds once the rounds are up (default 30, 0 for none).</td></tr>
     <tr><td><code>DEVNET_KEEPER=0</code></td><td>Opens no round on its own.</td></tr>
+    <tr><td><code>ARENA_PRICE_FEED=0</code></td><td>No BTC/USD feed. By default the nodes read the price from the internet every 5 s, as the live nodes do; without a feed no Next Block round is seated.</td></tr>
     <tr><td><code>ARENA_PROTOCOL_VERSION</code></td><td>The protocol version the rounds are written at (11 and up pays the reserves).</td></tr>
     <tr><td><code>DEVNET_PAGE</code>, <code>DEVNET_PAGE_DIR</code></td><td>The page the printed links open (default testnet.bitcoinarena.io), or a built page served on base port + 3.</td></tr>
     <tr><td><code>LOCK_BIN</code></td><td>Where <code>arena-stake-lock</code> is (default <code>$FEDIMINT_BIN/arena-stake-lock</code>).</td></tr>
@@ -943,9 +952,10 @@ export const GAME = { name: 'coin-count', title: 'Coin Count', manifest, gameId,
     <li><b>Test on your own machine</b>
       <p>Use a <a href="#devnet">devnet</a>.</p></li>
     <li><b>Ship updates</b>
-      <p>Sign a new manifest with the same key, <code>version</code> + 1 and the old game id as <code>parentManifestId</code>.</p></li>
+      <p>Sign a new manifest with the same key, <code>version</code> + 1 and the old game id as <code>parentManifestId</code>. Another key, or a key set such as 2 of 3, can sign it when the old key signs a handover.</p></li>
   </ol>
-  <div class="note">A new game plays free rounds until the page's list of known games includes it.</div>
+  <div class="note">Nobody approves a game. It is <b>listed</b> once at least 7 nodes holding at least 34% of the bonded capital host it.</div>
+  <div class="note"><b>From protocol 40 a round is played at one of its own nodes, not in the page.</b> The node serves the client your manifest names at <code>GET /play/&lt;round id&gt;</code> and each file it loads, by its hash, at <code>GET /asset/&lt;sha256&gt;</code>. <code>window.parent.ARENA_GAME</code>, shown above, is for rounds below 40. The shipped hosted clients are built by <code>tools/hosted-games/client.mjs</code> and <code>tools/hosted-nextblock/client.mjs</code>, and <code>tools/manifest-v40.mjs</code> shows what a version-40 manifest adds: its info (title, category, orientation), the rounds it wants each day, and its seats per table.</div>
 
   <h3 id="payout-rules">Payout rules: the rank curve or a top-N split</h3>
   <ul>
@@ -955,7 +965,7 @@ export const GAME = { name: 'coin-count', title: 'Coin Count', manifest, gameId,
 
   </div></details>
   <details class="sec" open><summary><h2 id="h2h">Implement a head-to-head game</h2></summary><div class="sec-body">
-  <p>In a <b>head-to-head game</b> players pick moves in secret, all moves are shown together, and the game's rule decides who won. The engine hides and reveals the moves and moves the money; your game only says which move beats which. Example: <b>Rock Paper Scissors</b> (<code>packages/rock-paper-scissors</code>).</p>
+  <p>In a <b>head-to-head game</b> players pick moves in secret, all moves are shown together, and the game's rule decides who won. The engine hides and reveals the moves and moves the money; your game only says which move beats which. Example: <b>Rock Paper Scissors</b> (<code>packages/rock-paper-scissors</code>, placed by <code>node tools/fetch-apps.mjs</code> from its own repository).</p>
   <h3>A round, step by step</h3>
   <ol class="steps">
     <li><b>Hide.</b> Before entry close each player enters with a hash of its move and a fresh salt, so nobody can read or copy it.</li>
@@ -1022,7 +1032,7 @@ A.result(roundId);     // the round as the nodes hold it: entries, each signed o
   <details class="sec" open><summary><h2 id="market">Implement a prediction market</h2></summary><div class="sec-body">
   <p>Players pick one outcome; the right picks share the wrong picks' stakes. There is no core and no run: the outcome comes from the attestors you name.</p>
   <ol class="steps">
-    <li><b>Choose the outcomes and who reports</b>: 2 to 16 outcomes, and either 1 to 16 <b>attestors</b> (Ed25519 keys) with how many must agree, for example 2 of 3, or no keys and <code>attestDraw: { count: 7, threshold: 5 }</code>: each round then draws 7 bonded nodes from its census as attestors, and 5 of them must sign the same outcome. Bitcoin Up or Down uses the draw.</li>
+    <li><b>Choose the outcomes and who reports</b>: 2 to 16 outcomes, and either 1 to 16 <b>attestors</b> (Ed25519 keys) and how many must agree, which must be more than half of them (for example 2 of 3 or 3 of 5), or no keys and <code>attestDraw: { count: 7, threshold: 5 }</code>: each round then draws 7 bonded nodes from its census as attestors, and 5 of them must sign the same outcome. Bitcoin Up or Down uses the draw.</li>
     <li><b>Write the manifest</b>
 <pre>export const BODY = {
   gameName: 'btc-up-down', version: 1, parentManifestId: NO_PARENT,
@@ -1034,6 +1044,7 @@ A.result(roundId);     // the round as the nodes hold it: entries, each signed o
   cores: [], runTicksMax: 0,                 // nothing to run
   clients: [hex('…sha256 of games/btc-up-down/index.html…')],
   gameDonationSetId: donationSetId(DONATION_SET),
+  rankNumerator: 0, rankDenominator: 0, minScore: 0,   // a market has no rank curve and no score
   // … roundPeriodMs and the rest as for a game
 };</pre>
       <p>Sign it and hand it to the nodes as for a game.</p></li>
@@ -1053,7 +1064,7 @@ const attestation = encodeAttestation({ ...body, signatures });
 for (const node of committeeNodes)
   await fetch(`${node}/outcome?round=${roundIdHex}`, { method: 'POST', body: attestation });</pre>
       </li>
-    <li><b>Follow it</b>: <code>GET /outcome?round=…</code> answers <code>OPEN</code>, <code>ATTESTED</code> or <code>DISPUTED</code>. A result settles after standing 600 s uncontested. Two signed, different outcomes make the round <code>DISPUTED</code> and every stake is refunded.</li>
+    <li><b>Follow it</b>: <code>GET /outcome?round=…</code> answers <code>OPEN</code>, <code>ATTESTED</code>, <code>DISPUTED</code> or <code>VOID</code> (no outcome by the deadline). A result settles after standing 600 s uncontested; from protocol 40 that is 600 s after the market's resolution time, the same moment on every node, and a further 60 s. Two signed, different outcomes make the round <code>DISPUTED</code> and every stake is refunded.</li>
   </ol>
   <h3>How a market pays out</h3>
   <ul>
@@ -1093,7 +1104,7 @@ for (const node of committeeNodes)
     <tr><td><code>neg_risk</code>, <code>rewards</code>, <code>fpmm</code>, <code>icon</code></td><td>No counterpart: <code>false</code>, empty, empty. Fields a stock client expects are always present.</td></tr>
     <tr><td><code>maker_base_fee</code> / <code>taker_base_fee</code></td><td>The market's fee in basis points (Up/Down: 100 = 1 %), charged on the part of an order that fills, out of the order's fee lock.</td></tr>
   </table>
-  <p>Every answer also carries an <code>arena</code> object (the round, its game, the number of seats, the federation, the fee) beside Polymarket's fields; a stock client ignores it.</p>
+  <p>Markets, events, trades, orders and positions also carry an <code>arena</code> object (the round, its game, its state, the number of seats, the federation, the fee) beside Polymarket's fields; a stock client ignores it.</p>
   <h3 id="polymarket-endpoints">The endpoints</h3>
   <p>Read-only, no key, CORS open. <code>BASE</code> is a node plus <code>/polymarket</code>.</p>
   <table>
@@ -1111,7 +1122,7 @@ for (const node of committeeNodes)
     <tr><td><code>GET BASE/data/orders?market=</code> (<code>asset_id=</code>, <code>maker_address=</code>, <code>all=1</code>)</td><td><code>{ data: [{ id, status, maker_address, market, asset_id, side, original_size, size_matched, price, outcome, created_at, expiration, order_type }] }</code>. Open orders (LIVE, DELAYED) unless <code>all=1</code>. No key is needed: the book is public on every node.</td></tr>
     <tr><td><code>GET BASE/data/order/{id}</code></td><td>One order by its id (<code>0x</code> + entry id).</td></tr>
     <tr><td><code>GET BASE/positions?user=&lt;0x player key&gt;&amp;market=</code></td><td>The Data API's positions: <code>[{ asset, conditionId, size, avgPrice, curPrice, currentValue, cashPnl, outcome, redeemable, … }]</code>.</td></tr>
-    <tr><td><code>POST BASE/order</code>, <code>DELETE BASE/order</code>, <code>POST BASE/auth/…</code></td><td><code>501 { success: false, errorMsg }</code> naming the adapter. A node holds nobody's keys or e-cash.</td></tr>
+    <tr><td><code>POST BASE/order</code>, <code>DELETE BASE/order</code>, <code>POST BASE/auth/…</code></td><td><code>501 { success: false, errorMsg }</code> for the order doors, <code>501 { error }</code> for <code>/auth/…</code>, each naming the adapter. A node holds nobody's keys or e-cash.</td></tr>
   </table>
 <pre>$ curl -s https://tn4.bitcoin-arena.io/guardian-1/polymarket/markets | jq '.data[0] | {condition_id, question, end_date_iso, tokens}'
 {
@@ -1229,7 +1240,7 @@ await client.createAndPostOrder({ tokenID: data[0].tokens[0].token_id, price: 0.
     <tr><td>Bitcoin Core 31.1, Electrum</td><td>How a node reads the chain</td></tr>
     <tr><td>Taproot, MuSig2</td><td>The bond output</td></tr>
     <tr><td>Fedimint 0.12</td><td>Federations that hold stakes as e-cash</td></tr>
-    <tr><td>Lightning Network, LND 0.21.5-beta.rc1</td><td>Deposits and withdrawals</td></tr>
+    <tr><td>Lightning Network, LND 0.21.8-beta</td><td>Deposits and withdrawals</td></tr>
     <tr><td>Rust, WebAssembly</td><td>The wallet in your browser</td></tr>
     <tr><td>FROST, BIP-340 Schnorr</td><td>The committee's settlement signature</td></tr>
     <tr><td>Ed25519</td><td>Manifest, session and release signatures</td></tr>
@@ -1245,21 +1256,21 @@ await client.createAndPostOrder({ tokenID: data[0].tokens[0].token_id, price: 0.
   </div></details>
   <details class="sec" open><summary><h2 id="faq">FAQ</h2></summary><div class="sec-body">
   <details><summary>Where are my sats?</summary><p>As e-cash in your browser wallet. The federation's guardians hold the bitcoin behind it, and most of them must act together to move it.</p></details>
-  <details><summary>I lost my 24 words. Can anyone recover my wallet?</summary><p>No. Back them up in Settings.</p></details>
+  <details><summary>I lost my wallet's words. Can anyone recover my wallet?</summary><p>No. A new wallet has 12 words, an older one 24. Write them down when the wallet shows them.</p></details>
   <details><summary>How do I get testnet sats?</summary><p>From the test Lightning wallet the page links. For a node's bond, the setup's <b>Get test coins automatically</b> sends what is missing; <a href="https://coinfaucet.eu/en/btc-testnet4/" target="_blank" rel="noopener">coinfaucet.eu</a> also sends free testnet4 coins.</p></details>
   <details><summary>What is the smallest deposit?</summary><p>5 sat.</p></details>
   <details><summary>Why does my federation show a load above 1?</summary><p>It holds more than its guardians' bonds cover. On testnet4 that is only a warning.</p></details>
   <details><summary>Which federation?</summary><p>You don't have to choose. The page picks for you.</p></details>
-  <details><summary>Are there free rounds?</summary><p>No, only paid ones. Free rounds are for developers on a <a href="#devnet">devnet</a>.</p></details>
+  <details><summary>Are there free rounds?</summary><p>Yes. On 2.0, Tick Tock, Next Block and Rock Paper Scissors have free rounds beside the 100 sat ones, and Orange Pill Run is always free.</p></details>
   <details><summary>What is taken from a paid stake?</summary><p>10 %: 4 % to the nodes, 2 % to the game's developer, 2 % to the protocol developers and 2 % to the reserves. Up or Down takes 1 % instead. See <a href="#money">Where the money goes</a>.</p></details>
   <details><summary>Who can ask for money from the reserves?</summary><p>Anyone, with a proposal the bonded nodes vote on. See <a href="#proposals">Funding proposals</a> and <a href="https://testnet.bitcoinarena.io/proposals/">testnet.bitcoinarena.io/proposals</a>.</p></details>
-  <details><summary>What if a node cheats?</summary><p>One node decides nothing. 5 of 7 must sign the same result, and anyone can object for 10 minutes. If they can't agree, you get your stake back. See <a href="#cheat">When a node cheats</a>.</p></details>
+  <details><summary>What if a node cheats?</summary><p>One node decides nothing. 5 of 7 must sign the same result, and anyone can object for 10 minutes (60 s in a head-to-head round). If they can't agree, you get your stake back. See <a href="#cheat">When a node cheats</a>.</p></details>
   <details id="never-drawn"><summary>My node is in the census but never drawn. Why?</summary><p>Check that the network reaches it: open <b>Check my node</b> on the owner page, or open <code>https://&lt;your address&gt;/identity</code> from a phone on mobile data (not on your network or tailnet); it must download 32 bytes. Seats that cannot reach a node do not see it up, and it is not drawn: a seat names a node present at a seating only if it dialled the node's address and the node signed its nonce, so a node nobody can reach is proven absent after 3 seatings an hour apart and left out of the next census until it is reached again. Common causes: Tailscale <code>serve</code> instead of <code>funnel</code> (<code>tailscale funnel status</code> must say Funnel on), Funnel not allowed in the tailnet's access controls, a Cloudflare tunnel that is not running or whose name is not routed, a router that does not forward 443, or an AAAA record pointing elsewhere. Under Standing the owner page shows how many recent rounds your bond qualified for and how many drew your node. While you fix it, <b>Step out until fixed</b> keeps it out of the census.</p></details>
   <details id="wallet-empty"><summary>My owner page says the node wallet cannot pay its advertisement update. What do I do?</summary><p>Send the amount it names to the address it shows (the node wallet, also under <b>Bond</b>). A new release or a new game version is announced to the network with an <b>advertisement update</b>: two small transactions paid from the node wallet, about 1,300 to 2,600 sat each time. Until it is sent, the rounds of those games leave your node out, and the banner says what share of the rounds that is. The node tries again every 5 minutes and sends it as soon as the coins arrive; the census takes it about 6 blocks later. A new bond keeps 15,000 sat in the wallet for this (5 updates), and the setup refuses a bond that would leave less.</p></details>
   <details><summary>What if nobody settles my round?</summary><p>Your lock expires and your wallet takes it back.</p></details>
   <details><summary>Can I join a round that has started?</summary><p>Yes, while entries are open. You just get less time.</p></details>
   <details><summary>Rock Paper Scissors: what if my opponent does not reveal?</summary><p>You win.</p></details>
-  <details><summary>Do I need Nostr?</summary><p>No. A 24-word wallet works without it.</p></details>
+  <details><summary>Do I need Nostr?</summary><p>No. A wallet opens with a username and password, or its words, without it.</p></details>
   <details><summary>How do I claim my node?</summary><p>An installed node is bound to your owner key during setup. A node run by hand prints a claim code in its log: open <code>/dashboard/owner</code> on it and enter the code.</p></details>
   <details><summary>Is this on mainnet?</summary><p>No, testnet4 only. Test sats have no value.</p></details>
   </div></details>

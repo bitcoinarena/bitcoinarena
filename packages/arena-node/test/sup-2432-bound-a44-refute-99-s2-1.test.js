@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 fix-refute audit44 item 99, skeptic 2 (#2194 on 7b18757a6): the late-proposal vouch counts SEAT URLs and trusts each
 // seat's own `seenAt`. Three seats one bonded operator runs (or any 3 colluding seats of a 14-seat network) list the withheld proposal
 // with a forged seenAt below its voting; every honest seat, which kept it LATE, then counts it - and the #1608 attack (a proposal

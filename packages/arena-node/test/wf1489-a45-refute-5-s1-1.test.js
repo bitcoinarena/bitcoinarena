@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a45 refute 5 (#1812): the superseded-certificate fix holds only in one order of arrival.
 // #1812 refuses a certificate for seating S when the seat already holds T and S comes before T (#738). A seat that holds NO certificate yet
 // - a seat that holds the round but was not drawn (any of the network's seats takes POST /seating), or a drawn seat that was down at the

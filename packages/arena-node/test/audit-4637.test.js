@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4637 (audit wf20 d1-longrun-h2h-1): carried reveals keep an in-window time.
 // wf20 d1-longrun-h2h-1: A SEAT THAT CARRIED A REVEAL (it was restarting, offline or slow during the reveal window and pulls the reveal from a peer
 // at its close) STAMPS IT WITH THE CARRY TIME. verify.js carryReveals calls round.putReveal without receivedMs, so round.js stores Date.now() - a time

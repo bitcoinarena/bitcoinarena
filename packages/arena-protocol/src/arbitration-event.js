@@ -4,6 +4,7 @@
 // shared by the seats (arena-node arbitration-events.js keeps and hands them on) and the page (arena-client liquidation-claim.js acts on a
 // liquidation only when its event stands). One copy, so a seat and a browser can never read the same event differently.
 import { taggedHash, fromHex } from './hash.js';
+import { toHex } from './bytes.js';
 import { liquidationSchedule, clocksFor } from './federation-slash.js';
 
 export const EVENT_KINDS = ['liquidation', 'slash'];
@@ -20,7 +21,7 @@ export const eventMessage = (event) => taggedHash('BLWP/v1/ArbitrationEvent', ne
 export const subjectOf = (event) => (event && event.kind === 'slash' ? event.proof : event ? event.federation : null);
 export const eventKey = (event) => `${event.kind}:${subjectOf(event)}`;
 
-const arbitrationKeyHex = (x) => (typeof x === 'string' ? x.toLowerCase() : Array.from(x, (b) => b.toString(16).padStart(2, '0')).join(''));
+const arbitrationKeyHex = (x) => (typeof x === 'string' ? x.toLowerCase() : toHex(x));
 
 /** Does a published event stand: its shape, and k valid signatures of distinct members of `keys` over it? */
 export function eventStands(said, { keys, k, verify }) {

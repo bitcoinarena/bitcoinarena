@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q90 outsider-client 1: ONE SEAT'S GET /liquidations LIST IS CHECKED WHOLE.
 // src/arena-ui/index.html claimLiquidations reads GET /liquidations of up to three lobby seats with r.json() (no byte bound) and keeps
 // "at most 4 per seat and federation" - but no bound on how many federations one seat's list names. Every event goes to

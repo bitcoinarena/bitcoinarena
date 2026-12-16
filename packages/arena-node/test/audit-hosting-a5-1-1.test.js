@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit 2026-11-22 round 1 (hosting), finding 1: the #2844/#3042 fresh-thread sample is 4 random move sets.
 // The seat decides every head-to-head close on a fresh core thread (verify.js #headToHeadClose -> core-sandbox per-call thread),
 // so the trial must make sure that a decide adapter answers a fresh thread's first call for ANY move set it may be given. The

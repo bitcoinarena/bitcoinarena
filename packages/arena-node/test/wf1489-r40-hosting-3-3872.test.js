@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r40 hosting-3: A HOSTED GAME'S DEVELOPER FILLS EVERY HOSTING SEAT'S DISK, ONE FREE SIGNED VERSION PER SWEEP.
 // autoUpdateSweep (server.js, always on) takes the developer's next signed version of every hosted game each sweep (10 min), unattended and
 // free for the developer (a manifest signature; any one network seat lists it). adoptPackage -> installPackage writes each version as a new

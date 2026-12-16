@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit-4641 (from wf20-c0-longrun-census-2): a stranger's refused "ARN" 'K' anchors (any funded OP_RETURN tx on testnet4, wrong network id, no census read) are kept
 // in census_key_anchors forever and every one of them is served by the unauthenticated GET /census-key (scan.status().anchors) and re-read by
 // store.anchors() on each refresh / thresholdOf / totalOf. Safe: refused anchors are bounded (or pruned); the status answer stays bounded.

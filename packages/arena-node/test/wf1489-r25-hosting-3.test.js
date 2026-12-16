@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 25 (hosting): THE TRIAL'S FIRST DECIDE IS ALWAYS THE SAME INPUT, AND ONLY THE TRIAL CALLS DECIDE TWICE ON A THREAD.
 // plugin-trial.js runs every case on ONE kept thread (`oneThread`), in a fixed order: for a game of up to 4 players with every
 // combination in reach, the first decide it ever asks is the all-zero move set ([0,0] for two players; the keys are random since

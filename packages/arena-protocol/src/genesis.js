@@ -7,6 +7,7 @@
 // of it later is a different network.
 import { Writer } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
+import { joinBytes, isBytes32 } from './bytes.js';
 import { TESTNET_CLOCKS, REGTEST_CLOCKS } from './federation-slash.js';
 import { bondMarker } from './constants.js';
 import { receiptsNeeded } from './threshold.js';
@@ -96,7 +97,8 @@ export const TESTNET4_CENSUS_KEY_FIRST_HEIGHT = 160128;
 export const CENSUS_KEY_FIRST_HEIGHT = Object.freeze({ testnet4: TESTNET4_CENSUS_KEY_FIRST_HEIGHT, regtest: 0 });
 export function censusKeyFirstHeight(network, genesis = null) {
   if (network === 'mainnet') return genesis && Number.isInteger(genesis.genesisHeight) ? genesis.genesisHeight : null;
-  return Object.prototype.hasOwnProperty.call(CENSUS_KEY_FIRST_HEIGHT, network) ? CENSUS_KEY_FIRST_HEIGHT[network] : null;
+  const n = network === 'devnet' ? 'regtest' : network === 'testnet' ? 'testnet4' : network;
+  return Object.prototype.hasOwnProperty.call(CENSUS_KEY_FIRST_HEIGHT, n) ? CENSUS_KEY_FIRST_HEIGHT[n] : null;
 }
 
 /**
@@ -111,7 +113,7 @@ export const readsTemplate3Only = (network) => network === 'mainnet';
  * key's, floor(2 x shares / 3) + 1, and the founders are at least the census minimum. Answers { ok } or { ok: false, why }.
  */
 export function censusKey0Stands(k0, { minHolders, sharesMax }) {
-  const is32 = (x) => x instanceof Uint8Array && x.length === 32;
+  const is32 = isBytes32;
   if (!k0 || !is32(k0.publicKey)) return { ok: false, why: 'census key 0 names its public key' };
   if (!Array.isArray(k0.holders) || !k0.holders.every(is32)) return { ok: false, why: 'census key 0 names its holders, the founders\' node keys' };
   if (new Set(k0.holders.map(toHex)).size !== k0.holders.length) return { ok: false, why: 'census key 0 names a holder twice: one share each' };
@@ -240,7 +242,7 @@ export function encodeGenesisParameters(p) {
  * governance 1008 / 1440 / 2016 (upgrades 2016 / 2016 / 4320, ballot.js).
  */
 export function mainnetGenesis({ bondMarker: marker, arbitrationKeys, authorityPubkey, recoveryPubkey, genesisSeriesStartMs, bondMinGuardianSats, censusKey0, censusKeyBondMinSats, genesisHeight } = {}) {
-  const is32 = (x) => x instanceof Uint8Array && x.length === 32;
+  const is32 = isBytes32;
   if (!is32(marker)) throw new Error('mainnet genesis needs its bond marker (32 bytes, §25.1): it has not been chosen');
   if (!Array.isArray(arbitrationKeys) || arbitrationKeys.length !== 7 || !arbitrationKeys.every(is32)) throw new Error('mainnet genesis needs its 7 arbitration keys');
   if (!is32(authorityPubkey) || !is32(recoveryPubkey)) throw new Error('mainnet genesis needs the donation authority and the cold recovery key (§27A.4)');
@@ -322,6 +324,8 @@ export function testnetShape(chain, marker, arbitrationKeys, federation, genesis
     arbitrationK: 5,
     arbitrationM: 7,
     arbitrationKeys,
+    // Fixed at 144 in both test networks' genesis bytes so NETWORK_ID_REGTEST does not move (same reason as BOND_MATURITY_OFFSET
+    // and SLASH_CLOCKS); runtime bond_min notice on regtest reads §27A.6's 10 blocks from bond-min-notice.js NOTICE_BLOCKS (kanban #3907).
     noticePeriod: 144,
     bondMarker: marker,
     randomnessSource: RANDOMNESS_SOURCE,
@@ -336,13 +340,7 @@ function compareGenesis32(a, b) {
   return 0;
 }
 
-const concat = (...parts) => {
-  const n = parts.reduce((s, p) => s + p.length, 0);
-  const out = new Uint8Array(n);
-  let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
-  return out;
-};
+const concat = joinBytes;
 
 const zeros32 = () => new Uint8Array(32);
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3001 refute: the relays of one pass are "asked side by side", but postTranscript returns only when the SLOWEST relay
 // gives up. A committee seat listed as a publication relay that answers PUT just inside the deadline and then stays silent on
 // the read-back holds every honest seat's publish of every entry for ~2 x RELAY_TIMEOUT_MS (30 s) even though an honest relay

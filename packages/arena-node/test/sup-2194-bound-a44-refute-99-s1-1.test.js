@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 fix-refute audit44 item 99 (t2012, e3d655d3f): the three repeal-schedule tests were marked todo "waiting for the
 // ruling on #2012" because their fixed tip (300) makes #1608 refuse every add. Run with REALISTIC tips, the property they guard
 // Adapted to 1.9 by #2536: every deposit here is BOUND (#2125, regtest and mainnet from block 0: it commits to its proposer and body) and votes carry a seq.

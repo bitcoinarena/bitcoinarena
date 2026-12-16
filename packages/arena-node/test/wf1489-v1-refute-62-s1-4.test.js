@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1472 (hexbox #005): a seed written with the 4-letter BIP39 prefixes (the form steel backups and many wallets use; each
 // prefix names exactly one word, so the seed is whole) or split by zero-width spaces is not removed
 import { test } from 'node:test';

@@ -11,6 +11,7 @@
     "acceptance": "npm run guard && npm test"
   },
   "devDependencies": {
+    "@noble/curves": "^2.4.0",
     "acorn": "^8.18.0"
   }
 }

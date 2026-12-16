@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1472 (hexbox #005): "a seed phrase never stays in a kept report" - take() scrubs happened/expected, but keeps the whole
 // signed event (JSON.stringify(e)) in the reports table's `event` column, so the seed, in any spelling, stays on disk in the kept report (and in its
 // `debug`, which is only scrubbed when read).

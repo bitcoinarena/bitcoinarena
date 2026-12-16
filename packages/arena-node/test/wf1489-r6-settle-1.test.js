@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 wf1489-r6-settle-1: the #1494 fix (a fresh nonce pair per commit, settlement.js and forfeit.js) never reached the winnings send.
 // WinningsSend.commit hands the SAME unspent pair to every asker of POST /send-commit, and POST /send-share spends it on any list that carries it -
 // both doors answer anyone. An outsider polling the two doors spends each seat's pair on a list of invented commitments between the asker's commit and

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4672: regression test, copied from the attack audit (wf20 d0-seat-gossip-1); fixed in src/peer-dial.js (answerWatch).
 // wf20 d0-seat-gossip-1 (find, never fix): a way around the #4371 fix. peer-dial.js remembers a relay path once "the first bytes of an
 // answer come back over it" (throughFallback: s.push wrapped, remember() on the first decrypted chunk) and then tries that relay FIRST on every

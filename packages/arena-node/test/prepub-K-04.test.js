@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4861 (prepub K-04, High): the login page reads the sync servers from GET /sync-servers at up to five seats; a row's endpoint,
 // operatorId and bondSats are the seat's word (the SYNC_ANNOUNCE signs only node, oprf key and time). kanban #4538 kept a server only when
 // a majority of the ANSWERING seats name it - so when the picked seat is the only one that answers (the others down, slow, or a first visit

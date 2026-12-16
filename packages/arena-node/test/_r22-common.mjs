@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1-refute-22 helpers (#1513 relay quotas)
 import WebSocket from 'ws';
 import { schnorr } from '@noble/curves/secp256k1.js';

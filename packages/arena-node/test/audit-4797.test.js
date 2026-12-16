@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4797 (from wf20 c2-game-play-2, malicious game author): a day game's levelSeed is asked SYNCHRONOUSLY on the seat's own thread (server.js dayLevelFor,
 // sandbox .call, reached from plugins.js coreOfGame -> dayLevelOf on every pluginForRound of a day round and from GET /day-board) and its
 // answer is revived there with NO size cap (core-sandbox.js ANSWER_MAX_OF lists decide, runTicks, runTicksFits - not levelSeed; the gap

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r90-game-h2h-1 (malicious game author; gap in #1691 / #3558 / #3841). #1691 bounded a core's answer at ANSWER_MAX
 // (4 MB) "which parses in well under ASK_MS", and #3558/#3841 bounded the $big and $u8 tags. But revive() (core-sandbox.js) is
 // JSON.parse WITH A REVIVER, called once per value, in the seat's OWN thread (verify.js #headToHeadClose -> callAsync('decide')).

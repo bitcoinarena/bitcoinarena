@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3062 refute (skeptic 2, stranger vs everyone, retry path): the held budget is ONE for all relays (8 MiB) and the relay whose message
 // would pass it is closed. Two stranger connections to a census node that never answers the upgrade fill it (4 MiB each, the per-relay
 // cap) for 15 s and again after each dial deadline; meanwhile every other client's relay to ANY guardian that takes a moment to answer

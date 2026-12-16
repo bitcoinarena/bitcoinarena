@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3802 (feedback #588): a faucet claim looped on "storage nearly full - Compress" for ever. room() refused a deposit whenever the
 // origin's storage held more than 3.5M characters in total, although the 300,000-character probe still fitted, and Compress reloaded
 // with "Room made" without checking. room() is the probe write now; Compress that frees too little says so instead of reloading.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r41 census-1: the page's round read (join.js fetchRound - reached from committee.js roundAttestors and the join) takes
 // one seat's GET /round?id= answer whole (r.arrayBuffer(), no byte cap), where every other page read of a seat is bounded (#2740:
 // census 4 MiB, committee 64 KiB, seating 256 KiB) and the attestor's / market's GET /round reads were capped (#1829, #2702).

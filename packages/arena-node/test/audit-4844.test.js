@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4844 (audit wf20 f0-collusion-installer-1): ONE release key of a 2-of-3 publisher set (below the threshold) plus ONE colluding census
 // node - or one of several sources - pinned every node's release offer on a made-up version for good: latest.json is believed under a single key,
 // the newest offer won and the reader never went lower than the one held, so an offer for 2099.0.0 that no threshold-signed SHA256SUMS backs hid

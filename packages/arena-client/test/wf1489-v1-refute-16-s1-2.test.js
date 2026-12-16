@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1-refute-16 (#1508) variant: THE MIRROR IS THE SAME UNBOUNDED WAIT. The fix bounds each committee node's GET /transcript,
 // but once enough nodes agree, secureTranscript awaits POST <mirror>/transcript with no timer and no signal. A configured mirror
 // that takes the request and never answers holds "safe" for ever, though every seat holds the run.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3339 (feedback #390): a halt proof's id hashed every observer's newest observation, whose height is the tip of that seat's last
 // pass. Seats re-sign each pass and hold their peers' copies from different passes, so the 14 seats showed two or three ids for one halt
 // (same federation, session, halt height and abandoned guardians), and the ids moved. The id names the halt, not the copies it was read from.

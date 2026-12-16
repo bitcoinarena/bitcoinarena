@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r100 (find-only): GET /hosting/probe answers one probe at a time (PROBE_AT_ONCE_KEYED = 1) and streams with backpressure, but
 // nothing ends a probe whose reader stopped reading: Node's requestTimeout covers the request, not the answer, and the server sets no socket
 // timeout. ONE census key (any bonded node: a single seat) asks once and never reads - the line stays held for good, and every drawn prober of

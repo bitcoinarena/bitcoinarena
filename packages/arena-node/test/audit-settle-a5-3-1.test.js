@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3312: the card's test (audit settle a5-3-1)
 // Audit settle r3 (a5-3-1): gap in the #3038 fix. fedSummary keeps the any-federation split of at most FED_SUMMARY_MOST (512) rounds,
 // oldest first out. A stranger who reads GET /lock-settlement?round=<id> over 513 settled any-federation rounds in turn evicts each

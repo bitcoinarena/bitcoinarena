@@ -18,7 +18,7 @@
 //          the part that filled - held in its fee lock and paid out at settlement; what has not filled can be cancelled at
 //          no cost and comes back whole, its fee too. A VOID market gives everything back.
 import { Writer } from './encode.js';
-import { taggedHash, toHex } from './hash.js';
+import { taggedHash, toHex, fromHex } from './hash.js';
 import { TAG } from './constants.js';
 
 export const PRICE_SCALE = 100000n;
@@ -307,7 +307,7 @@ export function orderToJson(o) {
     nonce: String(o.nonce), expiryMs: String(o.expiryMs || 0n), signature: toHex(o.signature) };
 }
 export function orderFromJson(j) {
-  const hex = (s, n) => { if (typeof s !== 'string' || s.length !== 2 * n || !/^[0-9a-f]+$/i.test(s)) throw new Error(`an order's bytes are ${n} hex bytes`); return Uint8Array.from(s.match(/../g).map((x) => parseInt(x, 16))); };
+  const hex = (s, n) => { if (typeof s !== 'string' || s.length !== 2 * n) throw new Error(`an order's bytes are ${n} hex bytes`); try { return fromHex(s); } catch { throw new Error(`an order's bytes are ${n} hex bytes`); } };
   const int = (s) => { if (typeof s !== 'string' || !/^[0-9]{1,20}$/.test(s)) throw new Error('an order\'s amounts are decimal strings'); return BigInt(s); };
   if (!j || typeof j !== 'object') throw new Error('an order is a JSON object');
   return { roundId: hex(j.roundId, 32), playerKey: hex(j.playerKey, 32), outcome: j.outcome, price: int(j.price), stakeMsat: int(j.stakeMsat),
@@ -326,7 +326,7 @@ export function bookBatchId({ roundId, k, orderIds }) {
   if (new Set(ids).size !== ids.length) throw new Error('an order is in a batch once');
   const w = new Writer();
   w.bytes32(roundId); w.u64(k); w.u32(ids.length);
-  for (const id of ids) w.bytes32(Uint8Array.from(id.match(/../g).map((x) => parseInt(x, 16))));
+  for (const id of ids) w.bytes32(fromHex(id));
   return taggedHash(TAG.marketBatch, w.finish());
 }
 
