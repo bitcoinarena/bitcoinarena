@@ -9,9 +9,9 @@
 //
 // THE APPS ARE PLACED FIRST (kanban #3919): this tree tracks no app (kanban #575); a test that imports packages/nextblock, rock-paper-scissors,
 // btc-updown or hello-world reads the copy tools/fetch-apps.mjs places at the pin of apps.lock.json. A tree that skipped that step (a fresh
-// clone, an rsynced copy) ran 1214 of 7166 tests red on "Cannot find module packages/nextblock/...". So before node starts, every app whose
-// folder is missing or carries another pin's .arena-app.json is placed by fetch-apps (an optional one this machine cannot read is skipped,
-// as fetch-apps does); an app already at its pin costs one small file read. ARENA_TEST_APPS=0 skips the step (a machine without network).
+// clone, an rsynced copy) ran 1214 of 7166 tests red on "Cannot find module packages/nextblock/...". So before node starts, every required app
+// whose folder is missing or carries another pin's .arena-app.json is placed by fetch-apps with a deadline (optional apps are skipped,
+// kanban #5180); an app already at its pin costs one small file read. ARENA_TEST_APPS=0 skips the step (a machine without network).
 //
 //     node ../../tools/test-tmp.mjs --test --test-timeout=120000 test/*.test.js        (every package's `npm test`)
 import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync } from 'node:fs';
@@ -21,16 +21,30 @@ import { join, dirname, basename, relative, resolve, isAbsolute } from 'node:pat
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-/** The apps of apps.lock.json not placed at their pin in this tree (an optional one this machine cannot read is asked for again each run). */
+// kanban #5180: a fresh fetch of the apps takes ~15s; cap it at 60s so a stalled remote never hangs a test run
+const rawTimeout = Number(process.env.ARENA_TEST_APPS_TIMEOUT_MS);
+const FETCH_TIMEOUT_MS = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 60_000;
+/** The required apps of apps.lock.json not placed at their pin in this tree (optional apps are skipped, matching fetch-apps). */
 export function appsNotPlaced(root = ROOT) {
   const lock = JSON.parse(readFileSync(join(root, 'apps.lock.json'), 'utf8'));
   return Object.entries(lock.apps).filter(([, app]) => {
+    if (app.optional) return false;
     try { return JSON.parse(readFileSync(join(root, app.copy, '.arena-app.json'), 'utf8')).commit !== app.commit; } catch { return true; }
   }).map(([name]) => name);
 }
 if (process.env.ARENA_TEST_APPS !== '0' && existsSync(join(ROOT, 'apps.lock.json'))) {
   const missing = appsNotPlaced();
-  if (missing.length) execFileSync(process.execPath, [join(ROOT, 'tools/fetch-apps.mjs'), ...missing], { stdio: ['ignore', 2, 2] });
+  if (missing.length) {
+    try {
+      execFileSync(process.execPath, [join(ROOT, 'tools/fetch-apps.mjs'), ...missing], { stdio: ['ignore', 2, 2], timeout: FETCH_TIMEOUT_MS });
+    } catch (e) {
+      if (e?.code === 'ETIMEDOUT') {
+        console.error(`test-tmp: timed out after ${FETCH_TIMEOUT_MS}ms fetching ${missing.join(', ')}; run tools/setup-worktree.sh or set ARENA_TEST_APPS=0`);
+        process.exit(1);
+      }
+      throw e;
+    }
+  }
 }
 
 const dir = mkdtempSync(join(tmpdir(), 'arena-test-'));
