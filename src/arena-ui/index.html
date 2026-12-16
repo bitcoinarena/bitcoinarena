@@ -5067,7 +5067,29 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // read off the contract. The page names no contract field - a page that
       // carried its own could carry its own committee next - and the rule sits
       // where `node --test` can drive it.
-      const pays = ARENACLIENT.roundPays(named.round);
+      // A PAID DAY ROUND (kanban #5125, ruling 14997 rule 1, ruling 15371 points 1 and 4): the day's attempt is decided HERE, before anything is
+      // paid - attempt 0 is the paid join (its lock to the round's one expiry height, refused when the round is full), attempts 1.. stake nothing
+      // and lock nothing (the round's own id, its stake taken as 0 for the entry: ARENACLIENT.freeAttemptRound). ARENA_HOSTED_GO then plays the
+      // same attempt, or refuses if the day moved meanwhile.
+      window.ARENA_DAY_PAID = null;
+      {
+        const dayGameHere = (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === ARENACLIENT.toHex(named.round.gameId));
+        if (dayGameHere && ARENACLIENT.isPaidDayRound && ARENACLIENT.isPaidDayRound(named.round, dayGameHere.manifest)) {
+          const got = await window.ARENA_DAY_BOARDS(named.roundIdHex, named.round, named.nodes || []);
+          const plan = ARENACLIENT.paidDayJoinPlan({ boards: got.boards, seats: got.seats, playerHex: ARENACLIENT.toHex(player.pubkey), startMs: Number(named.round.startTimeMs), nowMs: Date.now() });
+          if (!plan.ok) throw new Error(plan.why);
+          const pot = ARENACLIENT.dayPotOf(got.boards);
+          window.ARENA_DAY_POT_LINES = ARENACLIENT.dayPotLines({ pot, playerHex: ARENACLIENT.toHex(player.pubkey) });
+          console.log('[arena] #5125 paid day round: attempt ' + plan.attempt + (plan.paid ? ' (the day\'s paid entry)' : ' (free: the day is paid)') + ' - ' + window.ARENA_DAY_POT_LINES.join(' | '));
+          // THE POT ON THE LOADING SCREEN (rule 9): the plain terms, the pot, the payout table, this player's best and place, the federation
+          { const st = document.getElementById('stage'); if (st && window.ArenaText) window.ArenaText.say(st, window.ARENA_DAY_POT_LINES.join(' · ')); }
+          named.round.dayManifest = dayGameHere.manifest;   // the custody check reads the round's lock span by it (page-lock.js paysIntoALock)
+          window.ARENA_DAY_PAID = { roundIdHex: named.roundIdHex, attempt: plan.attempt, paid: plan.paid,
+            expiryHeight: plan.paid ? ARENACLIENT.paidDayExpiryHeight(named.round) : null };
+        }
+      }
+      const dayFree = !!(window.ARENA_DAY_PAID && !window.ARENA_DAY_PAID.paid);
+      const pays = ARENACLIENT.roundPays(named.round) && !dayFree;
       // PLAY IS NEVER REFUSED FOR WANT OF A BACKUP (2026-09-21 20:01). An earlier letter gated a
       // paid join on the seed being written down; that is overridden. A player who has not backed up is
       // WARNED, loudly and in the lobby, and plays anyway - free or paid. The warning is the whole of it.
@@ -5755,6 +5777,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               roundId: ARENACLIENT.fromHex(named.roundIdHex), stake, claimKey, playerPubkey: player.pubkey,
               seating: signerNodes && signerNodes.signerNodes ? signerNodes.signerNodes : null,
               keep: true, federationId: named.round.federationId,
+              // kanban #5125: a paid day round's lock expires at the round's one height (ruling 15371 point 1)
+              ...(window.ARENA_DAY_PAID && window.ARENA_DAY_PAID.paid ? { expiryHeight: window.ARENA_DAY_PAID.expiryHeight, manifest: named.round.dayManifest } : {}),
             }));
             // kanban #4895: the pocket went into the lock - the frame shows it no longer in play; what is left goes back once the order is through
             if (window.ARENA_POCKET && window.ARENA_POCKET_ROUNDS && window.ARENA_POCKET_ROUNDS[named.roundIdHex]) {
@@ -6134,7 +6158,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }
       if (keptEntry) window.ARENA_ENTRY = keptEntry;
       else window.ARENA_ENTRY = ARENACLIENT.entryFor(
-        Object.assign({}, named.round, { id: ARENACLIENT.fromHex(named.roundIdHex) }), {
+        dayFree ? ARENACLIENT.freeAttemptRound(named.round, ARENACLIENT.fromHex(named.roundIdHex))   // kanban #5125: attempts 1.. stake nothing
+          : Object.assign({}, named.round, { id: ARENACLIENT.fromHex(named.roundIdHex) }), {
           seed, curve: window.ARENA_CURVE, playerPubkey: player.pubkey, playerOrder: player.order || 0, framed: player.framed ? player : null, random, ...(stake ? { stake } : {}),
           ...(claimKey ? { claimKey } : {}), ...(stakeLock ? { stakeLock } : {}),
           donationMsat: donation.donationMsat, joinTick: late.joinTick, frontendPk: pageFrontendPk(), items: runItems,
@@ -7323,6 +7348,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // stake lock (ARENA_ENTRY, ARENA_STAKE_LOCK) as for every round. This page makes the entry's session key, completes the entry with it, hands
     // the entry and its locks to the seats itself (Client.join: POST /entry with the entry proof, the locks once a seat holds it) - so nothing of
     // the money is left to the hoster - and hands over only the session key (ARENA_HANDOFF). The game is never run in this page.
+    // A DAY ROUND'S BOARDS AT EVERY SEAT (kanban #4678, #4888; factored out for #5125): one board per node, the majority over the round's own seats
+    window.ARENA_DAY_BOARDS = async (roundIdHex, round, nodes) => {
+      const boards = (await Promise.all(nodes.map(async (n) => { try { const r = await fetch(String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex, { cache: 'no-store', signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; } catch (e) { return null; } }))).filter(Boolean);
+      const seen = new Set(), oneEach = boards.filter((b) => { const k = String(b && b.node || ''); if (!/^[0-9a-f]{64}$/.test(k) || seen.has(k)) return false; seen.add(k); return true; });
+      return { boards: oneEach, seats: Number(round.gameVerifySlots) > 0 ? Number(round.gameVerifySlots) : nodes.length };
+    };
     window.ARENA_HOSTED_GO = async (roundIdHex) => {
       const round = window.ARENA_ROUND, c = window.ARENA_CHAIN, d = window.ARENA_ADVERT;
       let entry0 = window.ARENA_ENTRY;
@@ -7345,6 +7376,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const roundSeats = Number(round.gameVerifySlots) > 0 ? Number(round.gameVerifySlots) : nodes.length;
         const plan = ARENACLIENT.dayEntryOf({ boards: oneEach, seats: roundSeats, playerHex: ARENACLIENT.toHex(entry0.playerPubkey), startMs: Number(round.startTimeMs), nowMs: Date.now() });
         if (!plan.ok) throw new Error(plan.why);
+        // A PAID DAY ROUND PLAYS THE ATTEMPT ITS JOIN PAID FOR, OR NONE (kanban #5125): attempt 0 is the entry that carries the lock, a later one none
+        const dp = window.ARENA_DAY_PAID;
+        if (dp && dp.roundIdHex === roundIdHex && dp.attempt !== plan.attempt)
+          throw new Error(`the day moved since this join (it was made for attempt ${dp.attempt + 1}, the seats now say attempt ${plan.attempt + 1}): press Play again`);
         entry0 = Object.assign({}, entry0, { attempt: plan.attempt, joinTick: plan.joinTick });
         entryIndex = plan.attempt;
         // AND THE ROUND KEY'S CONSENT (kanban #4601): a day round takes an entry only with its round key's signature beside the session key's - a

@@ -40,6 +40,7 @@ import { splitDonation, donationSetPaysKeys } from '../../arena-protocol/src/don
 import { namedClaims, namedClaimKeys, arenaLockFor, arenaLockContractId, arenaLockValid, arenaLockFieldsToJson, lockStallBlocks, fallbackAfterFor } from '../../arena-protocol/src/arena-lock.js';
 import { lockClaimDigest } from '../../arena-protocol/src/lock-claim.js';
 import { readJsonUpTo } from './item-buy.js';   // kanban #3834
+import { dayLockDelta, dayLockExpiryHolds } from './day-paid.js';   // kanban #5125
 import { bytesUpTo, reasonUpTo } from './reread.js';   // kanban #3945, #3946
 
 const namesNothing = (b) => !(b instanceof Uint8Array) || b.every((x) => x === 0);
@@ -702,10 +703,13 @@ export const seedRecovers = (storage, seed) => {
  * THE CHECKS A PAYING ROUND'S STAKE IS HELD TO, before the player wallet is even opened: a round that names a
  * federation, custody fields in full (M3 W7, §23), an invite to reach it, a lock client to reach it with.
  */
-function paysIntoALock(round, invite, LockClient) {
+function paysIntoALock(round, invite, LockClient, gameManifest = null) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so its stake is not a lock');
   // A MARKET ROUND'S LOCK SPAN is checked by its terms - the page set them on the round (its market's); else 144
-  const custody = custodyFieldsAreValid(round, { manifest: round.marketTerms ? { resultType: 2, marketTerms: round.marketTerms } : null });
+  // A PAID DAY ROUND'S (kanban #5125, ruling 15371 point 1) by its game's signed manifest - its DAY template staking 100 sat: the span is the one
+  // the signed network manifest fixes, never 144, so the check needs the real manifest: the page sets it on the round as `dayManifest` (as it
+  // sets a market's terms), so every path that opens the wallet for this round reads it
+  const custody = custodyFieldsAreValid(round, { manifest: round.marketTerms ? { resultType: 2, marketTerms: round.marketTerms } : (gameManifest || round.dayManifest || null) });
   if (!custody.ok) throw new Error(`no stake is locked to this round: ${custody.why}`);
   if (!invite)
     throw new Error('this round\'s stake goes into a federation lock, and the link names no federation '
@@ -1897,14 +1901,14 @@ export async function lockStake(ask = {}) {
   // own (a bot, a tool) leaves it out, and nothing changes for it
   return ask.keep ? keptLockStake(ask) : lockStakeNow(ask);
 }
-async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, playerPubkey, LockClient,
+async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, playerPubkey, LockClient, manifest = null, expiryHeight = null,
   storage, donationMsat = 0n, donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, onSubmitting = () => {}, submitTag = '',
   onRelocking = () => {}, relockUntilMs = undefined } = {}) {
-  paysIntoALock(round, invite, LockClient);
+  paysIntoALock(round, invite, LockClient, manifest);
   if (!stake || namesNothing(stake.stakePoint)) throw new Error('a lock is to the stake\'s point, and this stake names none');
   // A PROTOCOL-27 ROUND LOCKS TO AN ARENA LOCK (kanban #1044 B1, ruling #1131 2): its claim names the round's settlement seats' own node keys,
   // so there is no per-round claim key and no step-0 attestation to wait for
-  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted });
+  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted, expiryHeight });
   if (!claimKey || !claimKey.ok || namesNothing(claimKey.claimPk))
     throw new Error('no claim key has its seats\' attestation: a client must refuse to lock to a key without it (23.1 step 0)');
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
@@ -2102,7 +2106,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
  * the lock's JSON (lockFieldsToJson, `arena: true`).
  */
 export async function lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat = 0n,
-  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {} } = {}) {
+  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, expiryHeight = null } = {}) {
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
     throw new Error('a lock refunds to the player\'s key, and that is 32 bytes');
   if (!(roundId instanceof Uint8Array) || roundId.length !== 32) throw new Error('an Arena lock names its round, and this one names none');
@@ -2122,7 +2126,17 @@ export async function lockArenaStake({ round, roundId, invite, seed, stake, play
     throw new Error(`no stake is locked to this round: the player wallet holds ${before} msat and this round's locks need `
       + `${n.need === null ? `at least ${n.floor}` : n.need} msat - top the player wallet up first; the stake itself asks for no deposit`);
   const refundPk = refundKeyOf(playerPubkey);
-  const delta = Number(round.stakeExpiryBlocks);
+  // A PAID DAY ROUND'S LOCK EXPIRES AT ONE ABSOLUTE HEIGHT (kanban #5125, ruling 15371 point 1: the round contract's census height + its span;
+  // day-paid.js paidDayExpiryHeight, handed in as `expiryHeight`). The lock client adds its delta to the federation's count, so the count is read
+  // here, just before the lock (a status read of no outpoint answers it), and the delta is what is left to the height - refused with 144 or less
+  let delta = Number(round.stakeExpiryBlocks);
+  if (expiryHeight !== null && expiryHeight !== undefined) {
+    let count = null;
+    try { count = Number(JSON.parse(await client.arenaLockStatus('00'.repeat(32), 0)).block_count); } catch { count = null; }
+    const d = dayLockDelta({ expiryHeight, blockCount: count });
+    if (!d.ok) throw new Error(`no stake is locked to this day round: ${d.why}`);
+    delta = d.delta;
+  }
   const donationShares = donationKeyShares(donationMsat, donationRecipients);
   const preimage = feeGate.pays ? feeSecretFor(seed, roundId) : null;
   const image = preimage ? sha256(preimage) : null;
@@ -2156,6 +2170,8 @@ export async function lockArenaStake({ round, roundId, invite, seed, stake, play
   };
   const lock = built(outs.find((o) => o.role === 'stake'), stakeFields);
   if (!lock) throw new Error('the lock client built no stake lock');
+  // AND BUILT AT THE DAY'S HEIGHT, or never named in an entry (kanban #5125): the seats refuse a lock with another expiry
+  if (expiryHeight !== null && expiryHeight !== undefined) { const at = dayLockExpiryHolds({ expiryHeight, expiration: lock.fields.expiration }); if (!at.ok) throw new Error(at.why); }
   const feeMade = feeFields ? built(outs.find((o) => o.role === 'fee'), feeFields) : null;
   if (feeFields && !feeMade) throw new Error('the lock client built no fee lock, and this entry pays one');
   const feeLock = feeMade ? { ...feeMade, preimage } : null;

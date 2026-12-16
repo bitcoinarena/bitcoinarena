@@ -129,6 +129,7 @@ walk(ROOT + 'arena-protocol/src/hosting-origin.js');
 walk(SRC + 'handoff.js');
 // AND A DAY ROUND'S ENTRY (kanban #3991): its attempt index and its join tick, from the seats' /day-board
 walk(SRC + 'day-entry.js');
+walk(SRC + 'day-paid.js');   // kanban #5125: a paid day round's join (attempt 0 paid, 1.. free), its lock height and its pot lines
 walk(SRC + 'pocket-lobby.js');   // kanban #4895: the lobby's pocket, the wallet frame mounted (wallet-frame.js)
 
 // One scope, so a name declared twice would collide. EVERY top-level name is
@@ -310,6 +311,7 @@ out += '         handoffHostedRound: handoffHostedRound, handoffRankKey: handoff
 out += '         HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HANDOFF_HOSTER_GONE_MS, HANDOFF_ASKS_PER_MIN: HANDOFF_ASKS_PER_MIN, HANDOFF_FAIL_KEEP_MS: HANDOFF_FAIL_KEEP_MS, handoffReadyAt: handoffReadyAt, handoffPendingKeep: handoffPendingKeep, handoffPendingOf: handoffPendingOf, handoffPendingDone: handoffPendingDone, handoffMovedLine: handoffMovedLine, handoffWayBack: handoffWayBack, handoffSessionSecret: handoffSessionSecret, handoffSessionPkcs8: handoffSessionPkcs8, HANDOFF_SESSION_TAG: HANDOFF_SESSION_TAG, handoffReturnedVia: handoffReturnedVia, handoffRecordToResume: handoffRecordToResume, handoffRanksOf: handoffRanksOf, handoffFailover: handoffFailover, handoffHosterFetch: handoffHosterFetch, checkHostingReady: checkHostingReady,\n';   // kanban #3979
 out += '         handoffEntersInGame: handoffEntersInGame,\n';   // kanban #3981
 out += '         dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS,\n';   // kanban #3991
+out += '         isPaidDayRound: isPaidDayRound, dayStakeSatOf: dayStakeSatOf, paidDayExpiryHeight: paidDayExpiryHeight, dayLockDelta: dayLockDelta, dayLockExpiryHolds: dayLockExpiryHolds, dayPotOf: dayPotOf, paidDayJoinPlan: paidDayJoinPlan, freeAttemptRound: freeAttemptRound, dayPayoutShares: dayPayoutShares, dayPayoutLine: dayPayoutLine, dayPotLines: dayPotLines, DAY_PAID_MAX_PLAYERS: DAY_PAID_MAX_PLAYERS,\n';   // kanban #5125
 out += '         ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,\n';
 out += '         sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,\n';
 out += '         ECASH_PENDING_PREFIX: ECASH_PENDING_PREFIX, ECASH_EXCHANGE_PREFIX: ECASH_EXCHANGE_PREFIX, ECASH_TRANSFER_STATES: ECASH_TRANSFER_STATES,\n';
