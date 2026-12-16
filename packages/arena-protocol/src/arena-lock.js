@@ -23,7 +23,7 @@
 // Pure: encoding, ids, the rules a seat checks. The MuSig2 math is the seat's (arena-node/src/named-claim.js).
 import { taggedHash, toHex, fromHex } from './hash.js';
 import { lockMatchesEntry } from './stake-lock.js';
-import { STAKE_EXPIRY_BLOCKS, networkOf } from './constants.js';
+import { STAKE_EXPIRY_BLOCKS, STAKE_LOCK_FRESHNESS_BLOCKS, networkOf } from './constants.js';
 import { receiptsNeeded } from './threshold.js';
 
 /** The protocol version of the named claim. */
@@ -199,7 +199,9 @@ export function arenaLockFor({ kind, entry, roundId, seatKeys, threshold, amount
  * of the attested claim_pk: claim_keys equal to the round's settlement seats' node keys in seat order, the round's threshold, and the round's id.
  * A client checks the same against the round's published, verified seating. { ok } or { ok: false, why }.
  */
-export function arenaLockMatchesEntry({ lock, entry, kind, roundId, seatKeys, threshold, height, expiryBlocks = STAKE_EXPIRY_BLOCKS, stallBlocks } = {}) {
+// `expiryHeight` (kanban #5125): a paid day round's absolute expiry height (stake-lock.js lockMatchesEntry) - its lock's block count is then its
+// fallback height less stall_blocks (the lock client made it from the count it locked at), not its expiration less a span
+export function arenaLockMatchesEntry({ lock, entry, kind, roundId, seatKeys, threshold, height, expiryBlocks = STAKE_EXPIRY_BLOCKS, stallBlocks, expiryHeight = null } = {}) {
   if (!lock) return { ok: false, why: 'there is no lock to compare' };
   const valid = arenaLockValid(lock);
   if (!valid.ok) return valid;
@@ -210,11 +212,19 @@ export function arenaLockMatchesEntry({ lock, entry, kind, roundId, seatKeys, th
   if (lock.threshold !== threshold) return { ok: false, why: `that ${kind} lock's threshold ${lock.threshold} is not the round's ${threshold}` };
   // THE FALLBACK HEIGHT (spec §23.1 step 5, kanban #1281): the lock's own block count plus the network's stall_blocks, nothing else
   if (!Number.isInteger(stallBlocks)) return { ok: false, why: 'no stall_blocks to check the lock\'s fallback height against' };
-  if (lock.fallbackAfter !== fallbackAfterFor(lock.expiration, stallBlocks, expiryBlocks))
+  const absolute = expiryHeight !== null && expiryHeight !== undefined;
+  if (absolute) {
+    // its block count at the lock: no later than its expiration less the margin, and (verified at a height) no older than the freshness bound
+    const count = lock.fallbackAfter - stallBlocks;
+    if (!(count >= 0 && count <= lock.expiration - STAKE_EXPIRY_BLOCKS))
+      return { ok: false, why: `that ${kind} lock's fallback height ${lock.fallbackAfter} does not name a block count (less stall_blocks ${stallBlocks}) ${STAKE_EXPIRY_BLOCKS} or more below its expiration` };
+    if (height > 0 && (count < height - STAKE_LOCK_FRESHNESS_BLOCKS || count > height))
+      return { ok: false, why: `that ${kind} lock's block count ${count} (its fallback height less stall_blocks) is not within ${STAKE_LOCK_FRESHNESS_BLOCKS} blocks below the height ${height} it is verified at` };
+  } else if (lock.fallbackAfter !== fallbackAfterFor(lock.expiration, stallBlocks, expiryBlocks))
     return { ok: false, why: `that ${kind} lock's fallback height ${lock.fallbackAfter} is not its block count plus stall_blocks ${stallBlocks} (${fallbackAfterFor(lock.expiration, stallBlocks, expiryBlocks)})` };
   // the stock checks, with the claim key out of the comparison (the named keys above stand in for it)
   const none = new Uint8Array(33);
-  return lockMatchesEntry({ lock: { ...lock, claimPk: none }, entry, kind, claimPk: none, height, expiryBlocks });
+  return lockMatchesEntry({ lock: { ...lock, claimPk: none }, entry, kind, claimPk: none, height, expiryBlocks, expiryHeight });
 }
 
 /**

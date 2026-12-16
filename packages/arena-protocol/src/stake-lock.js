@@ -77,13 +77,21 @@ export const refundKeyOf = (playerPubkey) => Uint8Array.from([0x02, ...playerPub
 
 // `expiryBlocks`: the round's own stake_expiry_blocks (lock-expiry.js,: a market round's locks last its whole
 // life; every other round the ruled 144) - the span its locks are made for, so a lock's height is its expiration less it
-export function lockMatchesEntry({ lock, entry, kind, claimPk, height, expiryBlocks = STAKE_EXPIRY_BLOCKS } = {}) {
+// `expiryHeight` (kanban #5125, ruling on #5202 point 1): a PAID DAY ROUND's absolute expiry height (lock-expiry.js dayLockExpiryHeight) - every
+// lock of the round carries exactly it, and is taken only while at least DAY_LOCK_MIN_LEFT (144) blocks are left to it; null for every other round
+export function lockMatchesEntry({ lock, entry, kind, claimPk, height, expiryBlocks = STAKE_EXPIRY_BLOCKS, expiryHeight = null } = {}) {
   if (kind !== 'stake' && kind !== 'fee') return { ok: false, why: 'a lock is a stake lock or a fee lock' };
   if (!lock || !entry) return { ok: false, why: 'there is no lock or no entry to compare' };
   if (!Number.isInteger(height) || height < 0)
     return { ok: false, why: 'there is no federation height, so nothing says the expiry is far enough' };
-  const fields = lockFieldsMatchEntry({ lock, entry, kind, claimPk, expiryBlocks });
+  const fields = lockFieldsMatchEntry({ lock, entry, kind, claimPk, expiryBlocks, expiryHeight });
   if (!fields.ok) return fields;
+  if (expiryHeight !== null && expiryHeight !== undefined) {
+    if (height > 0 && expiryHeight - height < STAKE_EXPIRY_BLOCKS)
+      return { ok: false, why: `that ${kind} lock expires at the round's height ${expiryHeight}, only ${expiryHeight - height} blocks after the height ${height} it is verified at: `
+        + `a paid day round's lock is taken while ${STAKE_EXPIRY_BLOCKS} or more are left (the settlement's margin)` };
+    return { ok: true };
+  }
   const lockHeight = lock.expiration - expiryBlocks;
   if (lockHeight < height - STAKE_LOCK_FRESHNESS_BLOCKS)
     return {
@@ -101,7 +109,7 @@ export function lockMatchesEntry({ lock, entry, kind, claimPk, height, expiryBlo
  * be the entry's lock costs no federation question - a stranger who knows only a public entry id could otherwise fill the seat's one
  * federation lane with junk /lock posts.
  */
-export function lockFieldsMatchEntry({ lock, entry, kind, claimPk, expiryBlocks = STAKE_EXPIRY_BLOCKS } = {}) {
+export function lockFieldsMatchEntry({ lock, entry, kind, claimPk, expiryBlocks = STAKE_EXPIRY_BLOCKS, expiryHeight = null } = {}) {
   if (kind !== 'stake' && kind !== 'fee') return { ok: false, why: 'a lock is a stake lock or a fee lock' };
   if (!lock || !entry) return { ok: false, why: 'there is no lock or no entry to compare' };
   const image = lock.paymentImage || {};
@@ -131,5 +139,8 @@ export function lockFieldsMatchEntry({ lock, entry, kind, claimPk, expiryBlocks 
     return { ok: false, why: `that ${kind} lock's refund_pk is not the entry's player key` };
   if (!Number.isInteger(lock.expiration)) return { ok: false, why: `that ${kind} lock names no expiration height` };
   if (!Number.isInteger(expiryBlocks) || expiryBlocks < 1) return { ok: false, why: 'the round names no stake_expiry_blocks to check the lock against' };
+  // A PAID DAY ROUND (kanban #5125, ruling on #5202 point 1): one absolute expiry height for every lock of the round; another one is refused
+  if (expiryHeight !== null && expiryHeight !== undefined && lock.expiration !== expiryHeight)
+    return { ok: false, why: `that ${kind} lock expires at height ${lock.expiration}, and every lock of this paid day round expires at the round's height ${expiryHeight}` };
   return { ok: true };
 }

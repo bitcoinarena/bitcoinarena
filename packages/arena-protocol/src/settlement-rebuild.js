@@ -25,6 +25,7 @@ import { refundKeyOf } from './stake-lock.js';
 import { scalarFrom32, FIELD } from './shares.js';
 import { takesAnyFederation } from './constants.js';
 import { namesNoEntry } from './settlement-ack.js';
+import { dayTableDiffers } from './day-pot-check.js';   // kanban #5125
 
 const hex = (b) => toHex(b);
 const isZero = (b) => b.every((x) => x === 0);
@@ -98,7 +99,8 @@ function stakePart({ table, rows, entries, contract, payoutShares, feesOf }) {
  * hex)` -> the guardians' { ppm, baseMsat } or null; `attested`: a market's round, whose rows name no entry; `ownTable`: a late table's check, the round's own
  * table if a threshold of seats acked one. Answers what is false, by name. An empty list says only that nothing shown is false.
  */
-export function tableFalse({ table, contract, entries, payoutShares = null, feesOf = () => null, attested = false, ownTable = null }) {
+// `dayPot` (kanban #5125, ruling on #5202 point 6): a paid day round's table - read as a pool's for F, and its payout list checked against the day's rule
+export function tableFalse({ table, contract, entries, payoutShares = null, feesOf = () => null, attested = false, ownTable = null, dayPot = false }) {
   const differs = [];
   const late = !isZero(table.lateEntryId);
   const fed = !isZero(table.federationId);
@@ -143,6 +145,8 @@ export function tableFalse({ table, contract, entries, payoutShares = null, fees
     if (outMsat > inMsat) differs.push(`it pays ${outMsat} msat with the guardians' fees out of ${inMsat}`);
   }
 
+  // A PAID DAY ROUND'S TABLE (ruling on #5202 point 6): its payout list follows the day's ranking, split and ties, from its own rows
+  if (dayPot && !late) { differs.push(...dayTableDiffers({ table, entries, fees, contract })); return differs; }
   // A PLAYED ROUND'S OWN TABLE NAMES ITS ENTRIES, and what it says of them makes the rest
   if (late || attested) return differs;
   if (table.rows.some((r) => namesNoEntry(r) || !r.outcome)) { differs.push('a played round\'s own table names an entry and an outcome in every row'); return differs; }

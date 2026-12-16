@@ -38,6 +38,7 @@ import { toHex as hexOf } from '../../arena-protocol/src/hash.js';
 import { claimReadInput } from '../../arena-protocol/src/named-claim-proof.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
 import { pluginForRound } from './plugins.js';
+import { dayExpiryHeightOf } from './day-pot-seat.js';   // kanban #5125
 
 /**
  * WHETHER THIS ROUND'S GATE MINTS FEE LOCKS (Pick b), by the federation's own fee rule
@@ -196,7 +197,8 @@ export async function verifyEntryGifts({ round, port, entry, contract, entryIdBy
  * and the contract must name this round, its settlement seats in seat order and its threshold, beside every stock field. A stock contract handed
  * for such a round, or an Arena lock for an older one, is refused by name. Answers { ok, contractId, height } or { ok: false, why }.
  */
-export async function arenaLockStands({ contract, entry, kind, fields, outpoint, port, gate = null, federationId }) {
+// `expiryHeight` (kanban #5125): a paid day round's absolute lock expiry height (day-pot-seat.js dayExpiryHeightOf), null for every other round
+export async function arenaLockStands({ contract, entry, kind, fields, outpoint, port, gate = null, federationId, expiryHeight = null }) {
   const named = namedClaims(contract);
   if (!named) return fields.arena ? { ok: false, why: `this round locks to the stock contract (protocol ${contract.protocolVersion}): that ${kind} lock is an Arena lock` } : null;
   if (!fields.arena) return { ok: false, why: `this round locks to an Arena lock (protocol 27): that ${kind} lock is a stock contract to one claim key` };
@@ -204,7 +206,7 @@ export async function arenaLockStands({ contract, entry, kind, fields, outpoint,
   // the federation's height, below) - a hand-over that can never be the entry's lock asks the federation nothing
   { const { seatKeys, threshold } = namedClaimKeys(contract);
     let stall = null; try { stall = lockStallBlocks(networkOf(contract.networkId)); } catch { stall = null; }
-    const pre = arenaLockMatchesEntry({ lock: fields, entry, kind, roundId: entry.roundId, seatKeys, threshold, height: 0, expiryBlocks: contract.stakeExpiryBlocks, stallBlocks: stall });
+    const pre = arenaLockMatchesEntry({ lock: fields, entry, kind, roundId: entry.roundId, seatKeys, threshold, height: 0, expiryBlocks: contract.stakeExpiryBlocks, stallBlocks: stall, expiryHeight });
     if (!pre.ok) return pre; }
   if (gate) { const g = await gate(contract, hexOf(federationId)); if (g) return { ok: false, why: g }; }
   if (!port.arenaStatus) return { ok: false, why: 'this node\'s federation tool reads no Arena lock' };
@@ -217,7 +219,7 @@ export async function arenaLockStands({ contract, entry, kind, fields, outpoint,
   if (fields.fallbackAfter !== st.stored.fallbackAfter) return { ok: false, why: `that ${kind} contract's fallback height is not the one the federation holds` };
   // its fallback height: the lock's block count plus the round's network's stall_blocks (spec §23.2, kanban #1281)
   let stallBlocks = null; try { stallBlocks = lockStallBlocks(networkOf(contract.networkId)); } catch { stallBlocks = null; }
-  const m = arenaLockMatchesEntry({ lock: fields, entry, kind, roundId: entry.roundId, seatKeys, threshold, height: st.blockCount, expiryBlocks: contract.stakeExpiryBlocks, stallBlocks });
+  const m = arenaLockMatchesEntry({ lock: fields, entry, kind, roundId: entry.roundId, seatKeys, threshold, height: st.blockCount, expiryBlocks: contract.stakeExpiryBlocks, stallBlocks, expiryHeight });
   return m.ok ? { ok: true, contractId: id, height: st.blockCount } : m;
 }
 
@@ -577,9 +579,12 @@ const expirationOf = async (port, outpoint, st, fields) => {
 // locks for good - it held the certified batch without them and built another settlement than the seats that hold it. The threshold already
 // verified that lock in time; `certified` (set only by replayOrder, for an order of a batch whose certificate this seat checked) checks every
 // field with the federation as before but asks freshness at the lock's own height, and refuses a lock the federation no longer holds unexpired.
-function heightToCheckAt(st, fields, contract, certified) {
+function heightToCheckAt(st, fields, contract, certified, expiryHeight = null) {
   if (!certified) return { ok: true, height: st.blockCount };
-  const lockHeight = fields.expiration - (contract.stakeExpiryBlocks ?? STAKE_EXPIRY_BLOCKS);
+  // a paid day round's lock (kanban #5125) names its block count only by its fallback height; a stock lock of one has none: the census height then
+  let stall = null; if (expiryHeight !== null) { try { stall = lockStallBlocks(networkOf(contract.networkId)); } catch { stall = null; } }
+  const lockHeight = expiryHeight !== null ? (Number.isInteger(fields.fallbackAfter) && Number.isInteger(stall) ? fields.fallbackAfter - stall : contract.censusHeight)
+    : fields.expiration - (contract.stakeExpiryBlocks ?? STAKE_EXPIRY_BLOCKS);
   // kanban #3039: `expired` is this seat's own federation read, given only for a lock that matches the entry (the callers check it at the lock's
   // own height first) - the only refusal a replay takes for good (order-batch.js #replay); a peer naming some other expired lock is refused plainly
   if (!(Number(st.stored.blocksLeft) >= 1)) return { ok: false, expired: true, height: Math.max(0, lockHeight), why: 'that lock has expired at the federation: a replayed order needs a lock still held' };
@@ -635,13 +640,13 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
   // FIELDS THAT CAN NEVER BE THE ENTRY'S LOCK COST NO FEDERATION QUESTION (kanban #2752, #1489 r7-entry-2): checked here, before the
   // federation is asked (the height check alone waits for its answer, in lockMatchesEntry below)
   // (2.0) a stock lock on a stock round here; an Arena lock's own height-free check runs first in arenaLockStands
-  if (claimPk instanceof Uint8Array && !namedClaims(contract) && !fields.arena) { const pre = lockFieldsMatchEntry({ lock: fields, entry, kind: 'stake', claimPk, expiryBlocks: contract.stakeExpiryBlocks }); if (!pre.ok) return pre; }
+  if (claimPk instanceof Uint8Array && !namedClaims(contract) && !fields.arena) { const pre = lockFieldsMatchEntry({ lock: fields, entry, kind: 'stake', claimPk, expiryBlocks: contract.stakeExpiryBlocks, expiryHeight: dayExpiryHeightOf(round, contract) }); if (!pre.ok) return pre; }
 
   let t = Date.now();
   // the round's other seats asked beside the federation (kanban #1692, #1758)
   const stakeNamersAsked = askNamers(namersAtPeers, entry, 'stake', outpoint);
   // PROTOCOL 27: AN ARENA LOCK, checked as arenaLockStands says; null for a round on the stock contract
-  const arena = await arenaLockStands({ contract, entry, kind: 'stake', fields, outpoint, port, gate: namedGate, federationId: fed.federationId });
+  const arena = await arenaLockStands({ contract, entry, kind: 'stake', fields, outpoint, port, gate: namedGate, federationId: fed.federationId, expiryHeight: dayExpiryHeightOf(round, contract) });
   let st, id, doorTimeDropped = false;
   if (arena) {
     if (!arena.ok) return arena;
@@ -663,9 +668,9 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
     st = ex.st; }
   if (!(claimPk instanceof Uint8Array)) return { ok: false, why: 'this signer node holds no claim key for that round' };
 
-  const at = heightToCheckAt(st, fields, contract, certified);
+  const at = heightToCheckAt(st, fields, contract, certified, dayExpiryHeightOf(round, contract));
   if (!at.ok && !at.expired) return at;
-  const matches = lockMatchesEntry({ lock: fields, entry, kind: 'stake', claimPk, height: at.height, expiryBlocks: contract.stakeExpiryBlocks });
+  const matches = lockMatchesEntry({ lock: fields, entry, kind: 'stake', claimPk, height: at.height, expiryBlocks: contract.stakeExpiryBlocks, expiryHeight: dayExpiryHeightOf(round, contract) });
   if (!matches.ok) return matches;
   if (!at.ok) return at;   // kanban #3039: expired, and the entry's own lock
   }
@@ -776,9 +781,9 @@ export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk
   { const back = returnedHere(round, outpoint, { certified }); if (back) return { ok: false, why: back }; }
   { const back = waitingStakeBack(round, entryIdBytes); if (back) return { ok: false, why: back }; }   // kanban #4750
   // (kanban #2752) fields that can never be the entry's fee lock cost no federation question (a stock lock here; an Arena lock in arenaLockStands)
-  if (claimPk instanceof Uint8Array && !namedClaims(contract) && !fields.arena) { const pre = lockFieldsMatchEntry({ lock: fields, entry, kind: 'fee', claimPk, expiryBlocks: contract.stakeExpiryBlocks }); if (!pre.ok) return pre; }
+  if (claimPk instanceof Uint8Array && !namedClaims(contract) && !fields.arena) { const pre = lockFieldsMatchEntry({ lock: fields, entry, kind: 'fee', claimPk, expiryBlocks: contract.stakeExpiryBlocks, expiryHeight: dayExpiryHeightOf(round, contract) }); if (!pre.ok) return pre; }
   const feeNamersAsked = askNamers(namersAtPeers, entry, 'fee', outpoint);   // beside the federation (kanban #1692, #1758)
-  const arena = await arenaLockStands({ contract, entry, kind: 'fee', fields, outpoint, port, gate: namedGate, federationId: fed.federationId });
+  const arena = await arenaLockStands({ contract, entry, kind: 'fee', fields, outpoint, port, gate: namedGate, federationId: fed.federationId, expiryHeight: dayExpiryHeightOf(round, contract) });
   let st, id, doorTimeDropped = false;
   if (arena) {
     if (!arena.ok) return arena;
@@ -796,9 +801,9 @@ export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk
     if (!ex.ok) return { ok: false, why: 'that fee contract\'s expiration is not the one the federation holds', readStraddle: true };
     st = ex.st; }
   if (!(claimPk instanceof Uint8Array)) return { ok: false, why: 'this signer node holds no claim key for that round' };
-  const at = heightToCheckAt(st, fields, contract, certified);
+  const at = heightToCheckAt(st, fields, contract, certified, dayExpiryHeightOf(round, contract));
   if (!at.ok && !at.expired) return at;
-  const matches = lockMatchesEntry({ lock: fields, entry, kind: 'fee', claimPk, height: at.height, expiryBlocks: contract.stakeExpiryBlocks });
+  const matches = lockMatchesEntry({ lock: fields, entry, kind: 'fee', claimPk, height: at.height, expiryBlocks: contract.stakeExpiryBlocks, expiryHeight: dayExpiryHeightOf(round, contract) });
   if (!matches.ok) return matches;
   if (!at.ok) return at;   // kanban #3039: expired, and the entry's own lock
   }

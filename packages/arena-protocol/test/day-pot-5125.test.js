@@ -15,6 +15,9 @@ import { attestedLockSettlement } from '../src/lock-settlement.js';
 import { stakeExpiryFits } from '../src/lock-expiry.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../src/genesis-ids.js';
 import { toHex } from '../src/hash.js';
+import { registerShippedNetworkManifests, forgetNetworkManifests } from '../src/network-manifest.js';
+import { networkOf } from '../src/constants.js';
+import { verifyEd25519 } from '../../arena-node/src/ed25519.js';
 import { oprBody } from '../../../tools/manifest-v40.mjs';
 import { dayContract, OPR_TEST_MANIFEST } from './day-round-3990.test.js';
 
@@ -182,10 +185,13 @@ test('#5125 who is a player: one paid entry per key (a second staked one refunde
   assert.match(dayPotTable({ entries: walked }).why, /no player has a scored run/);
 });
 
-test('#5125 the lock: the round names 2 x a day\'s blocks at the network\'s fastest + 144; another span is refused by name, before any lock', () => {
+test('#5125 the lock: the round names 2 x a day\'s blocks at the signed network manifest\'s fastest + 144; another span is refused by name, before any lock', () => {
+  forgetNetworkManifests();
+  assert.equal(dayExpiryBlocks(NETWORK_ID_REGTEST), null, 'no network manifest held: no paid day round');
+  registerShippedNetworkManifests({ verify: verifyEd25519, networkOf });
   assert.equal(dayExpiryBlocks(NETWORK_ID_REGTEST), 2 * 8640 + 144);
   assert.equal(dayExpiryBlocks(NETWORK_ID_TESTNET4), 2 * 1440 + 144);
-  assert.equal(dayExpiryBlocks(b32(0x33)), 2 * 144 + 144, 'a network naming no fastest block: 10 min (mainnet)');
+  assert.equal(dayExpiryBlocks(b32(0x33)), null, 'a network with no signed manifest (mainnet until it is signed 2 of 3) has none');
   const m = paidManifest();
   const c = dayContract({ manifest: m, protocolVersion: 43, stakeMsat: STAKE, stakeExpiryBlocks: dayExpiryBlocks(NETWORK_ID_REGTEST) });
   assert.equal(stakeExpiryFits(c, { manifest: m }).ok, true);

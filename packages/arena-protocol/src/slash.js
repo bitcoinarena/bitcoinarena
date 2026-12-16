@@ -54,6 +54,7 @@ import { decodeFinalSig, splitSignedFinalSig, finalSigned } from './final-sig.js
 import { decodeAudit, auditId, auditStands, auditResultsHash, AUDIT_TICK_VERSION } from './auditor.js';
 import { decodeSignedLockSet, lockSetId, lockSetSignatureId, lockSetViewId } from './lock-set.js';
 import { paysByDayPot } from './day-pot.js';
+import { dayRowsAgainstFinals } from './day-pot-check.js';   // kanban #5125
 import {
   decodeSignedCertifiedPriceSample, certifiedPriceSampleId,
   decodeSignedCertifiedPriceTape, certifiedPriceTapeId,
@@ -685,7 +686,7 @@ export function slashHoldsOnAudit({
  * rows, tableFalse, the claims of proved qualifiers, and F where F makes the table. Answers { ok: true, differs, complete } - `complete` when F was read and every
  * row has a threshold of FINALs - or { ok: false, why } when it cannot be read.
  */
-export function tableAgainstFinals({ claimed, roundId, contract, attested = false, payoutShares = null, entries = [], finals = [], committee, verify, feesOf = () => null, ownTable = null }) {
+export function tableAgainstFinals({ claimed, roundId, contract, attested = false, payoutShares = null, entries = [], finals = [], committee, verify, feesOf = () => null, ownTable = null, dayPot = false }) {
   const no = (why) => ({ ok: false, why });
   const proof = { roundId };
   const rule = { payoutShares };
@@ -705,7 +706,7 @@ export function tableAgainstFinals({ claimed, roundId, contract, attested = fals
     else if (hex(e.playerPubkey) !== hex(row.pubkey)) differs.push(`entry ${id.slice(0, 16)} is another player's`);
   }
 
-  try { differs.push(...tableFalse({ table: claimed, contract, entries: shown, payoutShares: rule.payoutShares, feesOf, attested, ownTable })); }
+  try { differs.push(...tableFalse({ table: claimed, contract, entries: shown, payoutShares: rule.payoutShares, feesOf, attested, ownTable, dayPot })); }
   catch (e) { return no(`the table cannot be read: ${e.message}`); }
 
   const proved = new Map();
@@ -725,6 +726,8 @@ export function tableAgainstFinals({ claimed, roundId, contract, attested = fals
   }
   // a pool's table (a market's: no run, so nothing is proved; a paid day round's, kanban #5125: the day's table claims a low place's lock) reads no qualifier
   if (!attested) differs.push(...claimsProvedQualifier({ table: claimed, proved, minScore: contract.minScore }));
+  // A PAID DAY ROUND'S ROWS AGAINST ITS FINALS (ruling on #5202 points 3 and 6): a row that contradicts a FINAL run, or a FINAL run with no row
+  if (dayPot && hex(claimed.lateEntryId) === hex(EMPTY)) differs.push(...dayRowsAgainstFinals({ table: claimed, proved }));
 
   // F, READ ONLY WHERE F MAKES THE TABLE
   const isLate = hex(claimed.lateEntryId) !== hex(EMPTY);
@@ -798,7 +801,8 @@ export function slashHoldsOnTable({
   let rid;
   try { rid = roundIdOf(contract); } catch (e) { return no(`the contract does not encode: ${e.message}`); }
   if (hex(rid) !== hex(proof.roundId)) return no('the contract handed in is not this round\'s');
-  const attested = !!manifest && (isAttested(manifest) || paysByDayPot(contract, manifest));   // kanban #5125: a paid day round's table reads as a pool's
+  const dayPot = !!manifest && paysByDayPot(contract, manifest);   // kanban #5125: a paid day round's table reads as a pool's for F, its payout list by the day's rule
+  const attested = !!manifest && (isAttested(manifest) || dayPot);
   const rule = attested ? { ok: true, payoutShares: null } : payoutRuleForRound(contract, manifest);
   if (!rule.ok) return no(`F's payout rule cannot be read: ${rule.why}`);
 
@@ -844,7 +848,7 @@ export function slashHoldsOnTable({
       if (c.final && itsOwn && hex(t.roundId) === hex(proof.roundId) && hex(t.lateEntryId) === hex(EMPTY)) ownTable = t;
     } catch { ownTable = null; }
   }
-  const read = tableAgainstFinals({ claimed, roundId: proof.roundId, contract, attested, payoutShares: rule.payoutShares, entries, finals, committee, verify, feesOf, ownTable });
+  const read = tableAgainstFinals({ claimed, roundId: proof.roundId, contract, attested, payoutShares: rule.payoutShares, entries, finals, committee, verify, feesOf, ownTable, dayPot });
   if (!read.ok) return no(read.why);
   const { differs, complete } = read;
   if (rebuiltTxid && hex(rebuiltTxid) !== hex(got.ack.settlementTxid))

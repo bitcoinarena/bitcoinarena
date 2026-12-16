@@ -155,10 +155,11 @@ export function slashHoldsOnNamedClaim({ got, read, contract, committee, advert,
     if (nhex(table.roundId) !== nhex(rid)) return no('the table shown is of another round');
     const home = table.federationId && table.federationId.some((x) => x) ? nhex(table.federationId) : nhex(contract.federationId);
     if (fid !== home) return no(`the sessions are federation ${fid.slice(0, 16)}'s, and the table settles in ${home.slice(0, 16)}`);
-    const attested = !!manifest && (isAttested(manifest) || paysByDayPot(contract, manifest));   // kanban #5125: a paid day round's table reads as a pool's
+    const dayPot = !!manifest && paysByDayPot(contract, manifest);   // kanban #5125: a paid day round's table reads as a pool's for F, its payout list by the day's rule
+    const attested = !!manifest && (isAttested(manifest) || dayPot);
     const rule = attested ? { ok: true, payoutShares: null } : payoutRuleForRound(contract, manifest);
     if (!rule.ok) return no(`F's payout rule cannot be read: ${rule.why}`);
-    const reading = tableAgainstFinals({ claimed: table, roundId: rid, contract, attested, payoutShares: rule.payoutShares, entries: got.entries, finals: got.finals, committee, verify, feesOf });
+    const reading = tableAgainstFinals({ claimed: table, roundId: rid, contract, attested, payoutShares: rule.payoutShares, entries: got.entries, finals: got.finals, committee, verify, feesOf, dayPot });
     if (!reading.ok) return no(`the table shown cannot be read: ${reading.why}`);
     if (reading.differs.length) return no(`the table shown is not a correct table: ${reading.differs[0]}`);
     if (!reading.complete) return no('the table shown is not shown to be exactly F: not every row has a threshold of FINALs');

@@ -32,6 +32,31 @@ import { dayRoundOf } from './day-round.js';
 export { PAID_DAY_VERSION };
 /** Below this many players a paid day is void and every entry refunded (rule 4). */
 export const DAY_POT_MIN_PLAYERS = 3;
+/**
+ * The most players a paid day round takes (ruling on #5202 point 4, first activation on testnet): the 51st entry is refused at the lock, before any
+ * payment, by name ("today's round is full"). It is the batch size: until rule 7's batches are built no settlement claims more than one batch.
+ */
+export const DAY_POT_MAX_PLAYERS = 50;
+/** The words the 51st entry is refused with (the page says the same before it locks anything). */
+export const DAY_POT_FULL_WHY = `today's round is full: a paid day round takes ${DAY_POT_MAX_PLAYERS} players`;
+
+/**
+ * THE PAID DAY DOOR (kanban #5125; ruling on #5202 points 2 and 4): may this entry be taken? `paidKeys` the player keys (hex) holding a paid entry
+ * (attempt 0) of the round already, `network` the round's network name. A later attempt (stakes nothing) always passes here. -> { ok } | { ok: false, why }
+ *   - the 51st paid entry is refused: the round is full;
+ *   - on MAINNET no declared bot enters a paid day round (a bot run by an operator, a seat owner or the project would let the house take the
+ *     players' pots); on testnet a bot that pays is a player of the pot, and the board marks it.
+ */
+export function dayDoorFits({ day, entry, paidKeys = [], network = null }) {
+  if (!day || !day.paid || !entry) return { ok: true };
+  if (!(Number(entry.attempt) === 0 && typeof entry.stakeMsat === 'bigint' && entry.stakeMsat > 0n)) return { ok: true };
+  if (entry.bot === true && network === 'mainnet') return { ok: false, why: 'no bot enters a paid day round on mainnet: the pot is the players\' (ruling on #5202 point 2)' };
+  const me = hexOf(entry.playerPubkey || new Uint8Array());
+  const others = new Set([...paidKeys].map((k) => hexOf(k)).filter((k) => k !== me));
+  if (others.size >= DAY_POT_MAX_PLAYERS) return { ok: false, why: DAY_POT_FULL_WHY };
+  return { ok: true };
+}
+
 /** The most stake-lock inputs one settlement transaction of a day round claims (rule 7). */
 export const DAY_SETTLE_BATCH_MAX = 50;
 /** The splits of rule 3, basis points of the pot. */
@@ -66,8 +91,9 @@ export function paysByDayPot(contract, manifest) {
 const scored = (e) => !!e && (e.outcome === DELIVERED || e.outcome === FAILED) && Number.isFinite(e.score);
 
 /**
- * THE PLAYERS OF THE POT (rule 1): from every entry of the round [{ entryId, pubkey, attempt, stakeMsat, feeMsat, donationMsat, outcome, score }]
- * -> { players: [{ pubkey, paid, best }], extra: [entries] }. `paid` is the key's staked entry (its lowest entry id if a key somehow holds
+ * THE PLAYERS OF THE POT (rule 1): from every entry of the round [{ entryId, pubkey, attempt, stakeMsat, feeMsat, donationMsat, outcome, score, bot }]
+ * -> { players: [{ pubkey, paid, best, bot }], extra: [entries] }. `bot` the paid entry's declared bot flag: a bot that pays is a player (testnet,
+ * ruling on #5202 point 2), marked on the board. `paid` is the key's staked entry (its lowest entry id if a key somehow holds
  * two - the others are `extra`, refunded whole); an entry voided on its own (a gone stake, ENTRY_VOID) is no player. `best` the best score
  * over all of that key's scored runs, or null.
  */
@@ -79,7 +105,7 @@ export function dayPotPlayers(entries) {
     const k = hexOf(e.pubkey);
     if (isRefund(e.outcome)) { extra.push(e); continue; }
     if (byKey.has(k)) { extra.push(e); continue; }
-    byKey.set(k, { pubkey: e.pubkey, key: k, paid: e, best: null });
+    byKey.set(k, { pubkey: e.pubkey, key: k, paid: e, best: null, bot: e.bot === true });
   }
   for (const e of entries || []) {
     const p = byKey.get(hexOf(e.pubkey));
@@ -93,7 +119,9 @@ export function dayPotPlayers(entries) {
  * -> { refunded, why?, players, potMsat, shares, ranking: [{ place, pubkey, best, payoutMsat }], rows: [{ entryId, pubkey, netMsat, payoutMsat, won }] }
  * The rows cover every paid entry (and every extra staked one, refunded whole); sum(payoutMsat) = sum(netMsat) exactly.
  */
-export function dayPotTable({ entries }) {
+// `expiryNear` (ruling on #5202 point 1, ruling 14997 rule 6's safety net): set (a why) when the chain neared the round's lock expiry height before
+// the settlement - the committee refunds every entry and claims nothing (all locks of the round expire at the one height)
+export function dayPotTable({ entries, expiryNear = null }) {
   const { players, extra } = dayPotPlayers(entries);
   const refundRow = (e) => ({ entryId: hexOf(e.entryId), pubkey: e.pubkey, netMsat: netStakeMsat(e), payoutMsat: netStakeMsat(e), won: false });
   const potMsat = players.reduce((s, p) => s + netStakeMsat(p.paid), 0n);
@@ -101,6 +129,7 @@ export function dayPotTable({ entries }) {
   const shares = dayPotShares(players.length);
   const voided = (why) => ({ refunded: true, why, players: players.length, potMsat, shares: null, ranking: [],
     rows: [...players.map((p) => refundRow(p.paid)), ...extra.filter((e) => !isRefund(e.outcome)).map(refundRow)] });
+  if (expiryNear) return voided(`the chain neared the round's lock expiry before the settlement (${expiryNear}): every entry is refunded`);
   if (!shares) return voided(`${players.length} player(s) paid in: a paid day round needs ${DAY_POT_MIN_PLAYERS}, so every entry is refunded`);
   if (!ranked.length) return voided('no player has a scored run: every entry is refunded');
   // the places' weights over the places that are filled (rule 3: unused places' shares go pro rata to the filled ones)
@@ -121,7 +150,7 @@ export function dayPotTable({ entries }) {
     group.forEach((p, n) => owed.set(p.key, each + (n === 0 ? amount - each * BigInt(group.length) : 0n)));
     handed += amount;
     if (first === null) first = group[0].key;
-    for (const p of group) ranking.push({ place: i + 1, pubkey: p.pubkey, best: p.best });
+    for (const p of group) ranking.push({ place: i + 1, pubkey: p.pubkey, best: p.best, bot: p.bot });
     i = j;
   }
   owed.set(first, owed.get(first) + (potMsat - handed));

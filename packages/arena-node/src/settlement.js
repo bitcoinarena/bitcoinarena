@@ -39,8 +39,9 @@ import { unpayableClaims } from '../../arena-protocol/src/named-claim-payees.js'
 import { inSessionLane } from './stake-lock-signer-node.js';
 import { splitByFederation } from '../../arena-protocol/src/federation-settlement.js';
 import { pluginForRound, payoutRuleOfRound } from './plugins.js';
-import { paidDayOf, dayPotOfRound } from './day-pot-seat.js';   // kanban #5125
+import { paidDayOf, dayPotOfRound, noteDayTip } from './day-pot-seat.js';   // kanban #5125
 import { DAY_SETTLE_BATCH_MAX } from '../../arena-protocol/src/day-pot.js';
+import { dayAckRows } from '../../arena-protocol/src/day-pot-check.js';
 import { heldOutcomes, marketFinalityOf, attestedTable } from './game-market.js';
 import { jsonUpTo, BODY_MOST } from './body-read.js';
 import { answersUpTo, binaryUpTo, textUpTo } from './peer-read.js';
@@ -1136,6 +1137,10 @@ export class LockSettlement {
    * and fee lock comes back by the forfeit door at once. At most DAY_SETTLE_BATCH_MAX stake locks a transaction (rule 7).
    */
   async #dayPlan(roundIdBytes, contract, claimPk, held) {
+    // RULE 6'S SAFETY NET (ruling on #5202 point 1): the chain read before the table - within 144 blocks of the locks' one expiry height, the
+    // day is refunded whole (day-pot-seat.js noteDayTip; the stake secret and the forfeit door read the same mark)
+    { let tip = null; try { tip = this.turnClock && this.turnClock.tip ? await this.turnClock.tip() : null; } catch { tip = null; }
+      noteDayTip(this.round, roundIdBytes, contract, Number.isInteger(tip) ? tip : null); }
     const got = dayPotOfRound(this.round, roundIdBytes);
     if (!got.ok) return refuse(`not yet: ${got.why}`, 409);
     const { table } = got;
@@ -1159,6 +1164,7 @@ export class LockSettlement {
       }
     }
     const losing = table.rows.filter((r) => !r.won && r.netMsat > 0n).length;
+    // (ruling on #5202 point 4: the door takes at most DAY_POT_MAX_PLAYERS = one batch, so this is a backstop for a round no door kept to it)
     if (losing > DAY_SETTLE_BATCH_MAX)
       return refuse(`no lock is claimed: ${losing} stake locks to claim, and one settlement transaction claims at most ${DAY_SETTLE_BATCH_MAX} (rule 7's batches are not built yet: the locks refund at their expiration)`);
     const key = toHex(roundIdBytes);
@@ -1174,7 +1180,9 @@ export class LockSettlement {
     const plan = settle(fees);
     if (!plan.ok) return refuse(`no lock is claimed: ${plan.why}`);
     if (plan.nothing) return refuse(`no lock is claimed: ${plan.why}`, 409, plan.noFill ? REFUSAL.NOTHING_CLAIMED : null);
-    return { ok: true, pool: true, day: true, plan, base: { plan, entryOf: lockEntry }, contract, claimPk, held, locks, lockEntry, table };
+    // THE ROWS ACKED (ruling on #5202 point 6): every entry of the day with its outcome and score, a paid row what the day owes its player - so the
+    // slash / objection check reads the payout list against the day's own rule (day-pot-check.js)
+    return { ok: true, pool: true, day: true, plan, base: { plan, entryOf: lockEntry }, contract, claimPk, held, locks, lockEntry, table, ackRows: dayAckRows(table, got.entries) };
   }
 
   /**

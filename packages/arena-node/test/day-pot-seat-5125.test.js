@@ -87,3 +87,54 @@ test('#5125 seat: an ENTRY_VOID paid entry is no player (3 -> 2: void)', () => {
   assert.equal(got.ok, true);
   assert.equal(got.table.refunded, true);
 });
+
+// RULING ON #5202 POINT 3: the FINAL is the evidence, not this seat's own signature
+import { encodePlayerResult } from '../../arena-protocol/src/result.js';
+import { runId } from '../src/verdict.js';
+import { finalResultOf, noteDayTip, dayExpiryHeightOf } from '../src/day-pot-seat.js';
+
+/** A peer's signed result of entry `i`'s run (the signature is not read: the FINAL's run id binds the bytes). */
+const peerResult = (pk, score, node = 0x77) => ({ roundId: RID, playerPubkey: pk, outcome: 'DELIVERED', score, transcriptHash: b32(0x31), simCoreHash: b32(0x32), nodePubkey: b32(node) });
+const signedBytes = (r) => Uint8Array.from([...encodePlayerResult(r), ...new Uint8Array(64)]);
+
+test('#5125/#5202 seat: a seat missing its own result takes the FINAL\'s score from a peer\'s result and builds the same table', () => {
+  const f = fakeRound({ n: 4 });
+  const missing = f.entries[3];   // player 1's free attempt 1 (its best run): this seat signed no result of it
+  const r = peerResult(missing.entry.playerPubkey, missing.score);
+  const finalRun = toHex(runId(r));
+  const finalityOf = (_r, _rid, id) => ({ state: FINAL, runId: toHex(id) === toHex(missing.entryId) ? finalRun : 'aa'.repeat(32) });
+  const settledOf = (_r, _rid, id, st) => (toHex(id) === toHex(missing.entryId) ? null : f.settledOf(_r, _rid, id, st));
+  const round = { ...f.round, results: (_rid, id) => (toHex(id) === toHex(missing.entryId)
+    ? [{ nodePubkey: b32(0x78), bytes: signedBytes(peerResult(missing.entry.playerPubkey, missing.score + 500, 0x78)) }, { nodePubkey: b32(0x77), bytes: signedBytes(r) }] : []) };
+  assert.equal(finalResultOf(round, RID, missing.entryId, finalityOf(null, null, missing.entryId), { settledOf }).score, missing.score,
+    'the result whose run id is the FINAL\'s - never another peer\'s different run');
+  const mine = dayPotOfRound(f.round, RID, f), got = dayPotOfRound(round, RID, { finalityOf, settledOf });
+  assert.equal(got.ok, true, got.why);
+  assert.deepEqual(got.table.rows.map((x) => [x.entryId, x.payoutMsat]), mine.table.rows.map((x) => [x.entryId, x.payoutMsat]), 'the same table as a seat that holds its own result');
+});
+
+test('#5125/#5202 seat: no result of the FINAL run at all - the seat abstains: no table, no lock moves, no ack built on a missing score', () => {
+  const f = fakeRound({ n: 4 });
+  const missing = f.entries[3];
+  const finalityOf = () => ({ state: FINAL, runId: 'bb'.repeat(32) });
+  const settledOf = (_r, _rid, id, st) => (toHex(id) === toHex(missing.entryId) ? null : f.settledOf(_r, _rid, id, st));
+  const round = { ...f.round, results: () => [] };
+  const got = dayPotOfRound(round, RID, { finalityOf, settledOf });
+  assert.equal(got.ok, false);
+  assert.equal(got.abstain, true);
+  assert.match(got.why, /holds no result of its FINAL run: it abstains/);
+  assert.equal(dayLockFate(round, RID, f.entries[0].entryId, { finalityOf, settledOf }).ok, false, 'neither a stake secret nor a forfeit moves');
+});
+
+test('#5125/#5202 seat: the chain within 144 blocks of the locks\' expiry before the settlement - the day is refunded whole at this seat, and stays so', () => {
+  const f = fakeRound({ n: 4 });
+  const c = { censusHeight: 1000, stakeExpiryBlocks: 3024 };
+  assert.equal(noteDayTip(f.round, RID, c, 3000), null, '1,024 blocks left: nothing');
+  assert.equal(dayLockFate(f.round, RID, f.entries[2].entryId, f).action, 'CLAIM');
+  assert.match(noteDayTip(f.round, RID, c, 4024 - 143), /fewer than 144 blocks left/);
+  assert.equal(dayPotOfRound(f.round, RID, f).table.refunded, true);
+  assert.equal(dayLockFate(f.round, RID, f.entries[2].entryId, f).action, 'RETURN', 'the loser\'s lock now returns, its stake secret stays sealed');
+  assert.ok(noteDayTip(f.round, RID, c, 10), 'a lower tip read later (a reorg) does not undo it');
+  assert.equal(dayExpiryHeightOf(f.round, c), 4024);
+  assert.equal(dayExpiryHeightOf({ ...f.round, dayOf: () => ({ paid: false }) }, c), null, 'a free day round names no height');
+});

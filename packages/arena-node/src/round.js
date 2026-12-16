@@ -46,7 +46,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
-import { namesNoDraw, mediansPrices, certifiesPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { namesNoDraw, mediansPrices, certifiesPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION, networkOf } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -72,6 +72,7 @@ import { isValueAttestationBytes, decodeValueAttestation, encodeValueAttestation
 import { pluginForRound, hostedPlugins, runLengthFits, takeRunLength } from './plugins.js';
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4912
 import { dayRoundOf, dayEntryFits } from '../../arena-protocol/src/day-round.js';   // kanban #3990
+import { dayDoorFits } from '../../arena-protocol/src/day-pot.js';   // kanban #5125
 import { chainIndex } from './finality.js';
 import { withinTolerance } from '../../arena-protocol/src/window.js';
 import { decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
@@ -922,6 +923,13 @@ export class Round {
           .map((r) => ({ attempt: r.entry.attempt, joinTick: r.entry.joinTick }));
         const fits = dayEntryFits({ day, entry: contract, held, nowMs: accepted ? day.entryOpenMs : now, slackMs: LATE_ENTRY_TICK_SLACK_MS, accepted });
         if (!fits.ok && !(accepted && /takes entries from|last entry was before|the round's clock is at/.test(fits.why))) throw new Error(fits.why);
+        // A PAID DAY ROUND'S DOOR (kanban #5125; ruling on #5202 points 2 and 4): at most DAY_POT_MAX_PLAYERS paid entries ("today's round is full"),
+        // and no declared bot on mainnet - a relayed copy the round already took passes (every seat counts the same entries)
+        if (day.paid && !accepted) {
+          const paidKeys = this.entriesOf(contract.roundId).filter((r) => r.entry.attempt === 0 && r.entry.stakeMsat > 0n).map((r) => r.entry.playerPubkey);
+          const door = dayDoorFits({ day, entry: contract, paidKeys, network: networkOf(asks.networkId) });
+          if (!door.ok) throw new Error(door.why);
+        }
         if (!accepted && typeof this.dayGate === 'function') { const g = this.dayGate(contract.roundId); if (g && g.ok === false) throw new Error(g.why); }
       } else if (!day && contract.attempt !== undefined && contract.attempt !== null) throw new Error('an attempt index belongs to an entry of a day round only');
     }
