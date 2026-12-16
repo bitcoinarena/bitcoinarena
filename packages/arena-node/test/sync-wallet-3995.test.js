@@ -306,7 +306,7 @@ test('#5186 every seat at its limit of new records for this address (429): the p
   try { await W.createPortableWallet({ name: 'limited.here', pin: PIN, seed: SEED, servers: net.servers, fetcher: limited, random: rng, onStep: (t, d) => { if (d) details.push(d); } }); } catch (e) { err = e; }
   console.log(`  MEASURED #5186 limited: "${err && err.message}" (${err && err.code}); detail: ${err && err.detail}`);
   assert.equal(err && err.code, W.SAVE_CODE.LIMITED);
-  assert.equal(err.message, 'Too many new wallets were created from your internet connection recently. Please try again later.');
+  assert.equal(err.message, 'Too many new wallets were created from your internet connection recently. Please try again in about 60 minutes.');   // kanban #5193: retry-after 3600
   assert.match(err.detail, /too many new records from this address/);
   // one seat at its limit, the others take it: the wallet is made (a replacement drawn)
   let first = true;
@@ -316,4 +316,43 @@ test('#5186 every seat at its limit of new records for this address (429): the p
   };
   const c = await W.createPortableWallet({ name: 'limited.once', pin: PIN, seed: SEED, servers: net.servers, fetcher: oneLimited, random: rng });
   assert.equal(c.set.length, 3);
+});
+
+// kanban #5193 (measured on the live login page 2026-12-16 17:42Z: 7 of 9 seats answered 429 "too many new records from this address"): the
+// player is told the limit and the seats' soonest wait, also when some seats were silent besides; a wait unknown says "later"
+test('#5193 the limit of new records per address: said with the soonest wait, and when most refusals were it among silent seats', async () => {
+  const net = network(7, { operators: Array(7).fill('op') });
+  const hosts = net.nodes.map((x) => x.host);
+  const withLimits = ({ limited, silent = new Set(), wait = (h) => '3600' }) => async (url, init = {}) => {
+    const u = new URL(url), h = u.hostname, method = init.method || 'GET';
+    if (silent.has(h) && method === 'PUT') throw new Error('fetch failed');
+    if (limited.has(h) && method === 'PUT' && u.pathname === '/sync/record') {
+      const hd = new Map(wait(h) === null ? [] : [['retry-after', wait(h)]]);
+      return { status: 429, json: async () => ({ why: 'too many new records from this address' }), headers: { get: (k) => hd.get(k) ?? null } };
+    }
+    return net.fetcher(url, init);
+  };
+  const create = async (fetcher, name) => { try { await W.createPortableWallet({ name, pin: PIN, seed: SEED, servers: net.servers, fetcher, random: rng, fewOk: true }); return null; } catch (e) { return e; } };
+  // every seat at its limit, different waits: the soonest one is named
+  const waits = new Map(hosts.map((h, i) => [h, String(600 + 300 * i)]));
+  let e = await create(withLimits({ limited: new Set(hosts), wait: (h) => waits.get(h) }), 'limit.waits');
+  assert.equal(e && e.code, W.SAVE_CODE.LIMITED);
+  const named = Number(/in about (\d+) minutes/.exec(e.message)[1]);
+  assert.ok(named >= 10 && named <= 10 + 5 * 7, `a wait in minutes from the seats' answers: ${e.message}`);
+  assert.match(e.detail, /\d+ of \d+ refusals were the limit of new records per address/);
+  // five at the limit, two silent: the limit is still what the player reads (before: "A backup node did not answer")
+  e = await create(withLimits({ limited: new Set(hosts.slice(0, 5)), silent: new Set(hosts.slice(5)) }), 'limit.mixed');
+  assert.equal(e && e.code, W.SAVE_CODE.LIMITED, `mixed: ${e && e.message}`);
+  assert.match(e.message, /Too many new wallets .* Please try again in about 60 minutes\./);
+  // no retry-after: "later"
+  e = await create(withLimits({ limited: new Set(hosts), wait: () => null }), 'limit.nowait');
+  assert.equal(e.message, 'Too many new wallets were created from your internet connection recently. Please try again later.');
+  // most seats silent, one at the limit: that is not the reason the player is given
+  e = await create(withLimits({ limited: new Set(hosts.slice(0, 1)), silent: new Set(hosts.slice(1)) }), 'limit.silent');
+  assert.notEqual(e && e.code, W.SAVE_CODE.LIMITED, `mostly silent: ${e && e.message}`);
+  // the words for the waits
+  assert.equal(W.limitedSay(30), 'Too many new wallets were created from your internet connection recently. Please try again in about a minute.');
+  assert.match(W.limitedSay(2400), /in about 40 minutes\.$/);
+  assert.match(W.limitedSay(86400), /in about 24 hours\.$/);
+  assert.match(W.limitedSay(null), /again later\.$/);
 });
