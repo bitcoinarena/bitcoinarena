@@ -30,6 +30,7 @@ import { decodeSettlementTable, settlementTableId } from './settlement-ack.js';
 import { isAttested, payoutRuleForRound } from './manifest.js';
 import { offTableClaims, forfeitsOfLostEntries, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY } from './named-claim-offence.js';
 import { unpayableClaims } from './named-claim-payees.js';
+import { paysByDayPot } from './day-pot.js';
 
 export const NAMED_ROW_OFF_TABLE = 1;
 export const NAMED_ROW_FORFEIT = 2;
@@ -154,7 +155,7 @@ export function slashHoldsOnNamedClaim({ got, read, contract, committee, advert,
     if (nhex(table.roundId) !== nhex(rid)) return no('the table shown is of another round');
     const home = table.federationId && table.federationId.some((x) => x) ? nhex(table.federationId) : nhex(contract.federationId);
     if (fid !== home) return no(`the sessions are federation ${fid.slice(0, 16)}'s, and the table settles in ${home.slice(0, 16)}`);
-    const attested = !!manifest && isAttested(manifest);
+    const attested = !!manifest && (isAttested(manifest) || paysByDayPot(contract, manifest));   // kanban #5125: a paid day round's table reads as a pool's
     const rule = attested ? { ok: true, payoutShares: null } : payoutRuleForRound(contract, manifest);
     if (!rule.ok) return no(`F's payout rule cannot be read: ${rule.why}`);
     const reading = tableAgainstFinals({ claimed: table, roundId: rid, contract, attested, payoutShares: rule.payoutShares, entries: got.entries, finals: got.finals, committee, verify, feesOf });

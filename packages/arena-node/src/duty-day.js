@@ -33,7 +33,7 @@ import { daySlotOf, targetDay, anchorHeight, dutyDrawOrder, dutyMarkerOutput, da
 import { medianTimePast } from '../../arena-protocol/src/beacon.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { marketExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
+import { marketExpiryBlocks, dayExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest.js';
 import { beaconBlockIn } from './publication-wait.js';
@@ -448,7 +448,9 @@ export function createDayDuty(o) {
     const tableFields = dayRound ? tpl.stakesSat.map((k) => ({ donationSetId: base.donationSetId, federationId: fromHex(postFeds[0]), stakeMsat: BigInt(k) * 1000n }))
       : tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
     const kind = { ...creator, fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
-      base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
+      base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}),
+      // A PAID DAY ROUND (kanban #5125 rule 6): its locks outlive the day - 2 x a day's blocks at the network's fastest + 144 (lock-expiry.js)
+      ...(dayRound && tpl.stakesSat.some((k) => BigInt(k) > 0n) ? { stakeExpiryFor: (t) => (t.stakeMsat > 0n ? dayExpiryBlocks(t.networkId) : t.stakeExpiryBlocks) } : {}) };
     const gridAsk = (withHosting) => openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(withHosting && hostingOut ? [hostingOut] : [])], waitBeacon: false,
       slots: times.slots, windowMs: BigInt(shape.periodMs), entryAfterStartMs: BigInt(shape.entryAfterStartMs), firstCloseMs: BigInt(times.firstStartMs + shape.entryAfterStartMs) });
     let got = await gridAsk(true);

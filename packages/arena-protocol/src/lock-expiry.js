@@ -10,7 +10,7 @@
 // its committee time (the earliest an entry can lock) to the latest it can be settled - window end, resolution delay, void
 // deadline, objection window - and a margin. The page locks for exactly the round's number (page-lock.js, as before); every
 // seat checks the round's number at its door and every lock against it. A game round keeps the ruled 144.
-import { STAKE_EXPIRY_BLOCKS } from './constants.js';
+import { STAKE_EXPIRY_BLOCKS, runsPaidDay } from './constants.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from './genesis-ids.js';
 import { OBJECTION_WINDOW_MS } from './constants.js';
 import { toHex } from './bytes.js';
@@ -28,6 +28,20 @@ export const LOCK_EXPIRY_MARGIN_MS = 30n * 60n * 1000n;
 export const SERIES_DAY_MS = 24n * 3600n * 1000n;
 
 export const fastestBlockMsOf = (networkId) => FASTEST_BLOCK_MS[lxHex(networkId)] ?? null;
+
+/** A day's 86,400 s (day-round.js DAY_ROUND_MS; not imported, so the contract check stays free of the day round's file). */
+const DAY_MS = 86400000n;
+/**
+ * A PAID DAY ROUND'S LOCK SPAN (kanban #5125 rule 6): 2 x the blocks of a whole day at the network's fastest block time (10 min where none is
+ * named: mainnet) + 144 - mainnet 432, testnet4 3,024, regtest 17,424 blocks.
+ */
+export function dayExpiryBlocks(networkId) {
+  const blockMs = fastestBlockMsOf(networkId) ?? 600000n;
+  return Number(2n * ((DAY_MS + blockMs - 1n) / blockMs)) + STAKE_EXPIRY_BLOCKS;
+}
+/** Does the manifest's day template stake (a paid day round's game, kanban #5125)? Read off the duty template alone (manifest-info.js DUTY_KIND.DAY = 4). */
+const paidDayShape = (manifest) => !!manifest && Array.isArray(manifest.duty)
+  && manifest.duty.some((s) => s && Number(s.kind) === 4 && Array.isArray(s.stakesSat) && s.stakesSat.length === 1 && BigInt(s.stakesSat[0]) > 0n);
 
 /** The latest a market round can be settled: its entry close, its resolution delay, its void deadline, its objection window. */
 export function marketSettledByMs(contract, terms) {
@@ -50,6 +64,13 @@ export function marketExpiryBlocks(contract, terms) {
  * pinned it; none - the ruled 144.
  */
 export function stakeExpiryFits(contract, { manifest = null } = {}) {
+  // A PAID DAY ROUND (kanban #5125 rule 6): exactly dayExpiryBlocks - its locks outlive the day and its settlement
+  if (paidDayShape(manifest) && runsPaidDay(contract.protocolVersion) && typeof contract.stakeMsat === 'bigint' && contract.stakeMsat > 0n) {
+    const want = dayExpiryBlocks(contract.networkId);
+    if (contract.stakeExpiryBlocks !== want)
+      return { ok: false, why: `that paid day round names stake_expiry_blocks ${contract.stakeExpiryBlocks}, and its locks last ${want} blocks (2 x a day's blocks at the network's fastest + 144, kanban #5125)` };
+    return { ok: true, blocks: want };
+  }
   const terms = manifest && manifest.resultType === 2 && manifest.marketTerms ? manifest.marketTerms : null;
   if (!terms) {
     if (contract.stakeExpiryBlocks !== STAKE_EXPIRY_BLOCKS)

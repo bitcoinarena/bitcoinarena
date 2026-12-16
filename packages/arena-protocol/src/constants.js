@@ -26,7 +26,7 @@ export const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982); 42: HELD_FIXES_VERSION (kanban #5109, #5125, #4895 - one version)
+export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982); 42: HELD_FIXES_VERSION (kanban #5109, #4895); 43: PAID_DAY_VERSION (kanban #5125)
 // 39 (kanban #3680 ruling #3704, kanban #3612 rulings #3615/#3663): 1.9's number, the same rules here - the round clock from the join tick and the
 // copied run (§13D); 40 runs them too (cumulative, #3921). Written only once the page and every seat list it.
 // 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
@@ -107,11 +107,11 @@ export const POCKET_VERSION = HELD_FIXES_VERSION;
 /** Whether version `v` (a round's, or the version in force at a census height) runs the pocket rules (kanban #4895): 42 and on. */
 export const runsPocketRule = (v) => { const n = Number(v); return Number.isInteger(n) && n >= POCKET_VERSION; };
 /**
- * THE PAID DAY ROUND (kanban #5125, spec ruling 14997, owner decision 2026-12-16: one activation with #5109 and #4895): a day round may stake
- * (Orange Pill Run: 100 sat a player a day), its pot split by the day's ranking (day-pot.js). The same number as HELD_FIXES_VERSION - one
- * version, one activation; a round below it is a free day round as before.
+ * THE PAID DAY ROUND (kanban #5125, spec ruling 14997; owner decision 2026-12-16 ~18:40Z: not in 42's activation, its own version 43): a day
+ * round may stake (Orange Pill Run: 100 sat a player a day), its pot split by the day's ranking (day-pot.js). Activated as every 2.0 version
+ * (written only where the nodes listing it meet the census minimum and capital); a round below it is a free day round as before.
  */
-export const PAID_DAY_VERSION = HELD_FIXES_VERSION;
+export const PAID_DAY_VERSION = 43;
 /** Whether a round of version `v` may be a paid day round (kanban #5125). */
 export const runsPaidDay = (v) => { const n = Number(v); return Number.isInteger(n) && n >= PAID_DAY_VERSION; };
 /**

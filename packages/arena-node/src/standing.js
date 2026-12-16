@@ -20,6 +20,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { resultFinality } from './finality.js';
 import { PROVISIONALLY_FINAL, FINAL } from '../../arena-protocol/src/objection.js';
 import { runId } from './verdict.js';
+import { paidDayOf, dayLockFate } from './day-pot-seat.js';   // kanban #5125
 
 /** The objection window, fixed (WINDOW-10-SPEC): 600 s of wall time from the round's end - the protocol's one constant. */
 export { OBJECTION_WINDOW_MS };
@@ -77,6 +78,16 @@ export function standingOf(round, roundIdBytes, entryIdBytes, contract) {
   }
   if (heldUntil !== null) { base.windowCloseMs = String(heldUntil); base.heldByNoQuorum = true; }
   if (!mine) return { ...base, state: null, pendingMsat: null, why: 'this signer node holds no such entry in the round' };
+  // A PAID DAY ROUND (kanban #5125): the line is the day's table, once the whole day is decided - the player's row on the paid entry (attempt 0),
+  // its refund on a void day; a later attempt carries no money line of its own. Before that nothing is pending.
+  if (paidDayOf(round, roundIdBytes)) {
+    const fate = dayLockFate(round, roundIdBytes, entryIdBytes);
+    const n = all.filter(({ entryId }) => !round.stakeSeen || round.stakeSeen(entryId)).length;
+    if (!fate.ok) return { ...base, state: mine.state, outcome: mine.decided ? mine.outcome : null, pendingMsat: null, kind: null, provisional: true, signedSoFar: entries.length, entries: n, why: fate.why };
+    const refunded = fate.action === 'RETURN' && fate.row && fate.row.payoutMsat === fate.row.netMsat && !fate.row.won;
+    return { ...base, state: mine.state, outcome: mine.decided ? mine.outcome : null, pendingMsat: fate.row ? String(fate.row.payoutMsat) : null,
+      kind: fate.row ? (refunded ? 'refund' : 'payout') : null, provisional: false, signedSoFar: entries.length, entries: n, why: fate.why };
+  }
   const counted = all.filter(({ entryId }) => !round.stakeSeen || round.stakeSeen(entryId)).length;
   const standsOn = mine.decided && (mine.state === PROVISIONALLY_FINAL || mine.state === FINAL);
   let pendingMsat = null;

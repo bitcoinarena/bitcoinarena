@@ -3152,7 +3152,36 @@ export class Round {
   stakeSeen(entryIdBytes) {
     const row = this.db.prepare('SELECT paid_msat, seen_ms FROM stake_seen WHERE entry_id = ?')
       .get(Buffer.from(entryIdBytes));
-    return row ? { paidMsat: BigInt(row.paid_msat), seenMs: row.seen_ms } : null;
+    if (row) return { paidMsat: BigInt(row.paid_msat), seenMs: row.seen_ms };
+    return this.#dayAttemptSeen(entryIdBytes);
+  }
+
+  /**
+   * A PAID DAY ROUND'S LATER ATTEMPT IS SEEN WITH ITS PLAYER'S DAY ENTRY (kanban #5125 rule 1): attempts 1.. stake nothing - the player's attempt 0
+   * staked the day for all of them - so such an attempt counts wherever a seen stake is asked (members, seats, results, the board) exactly when its
+   * player's attempt 0 is seen here, from the later of that and its own join. Every other entry without a stake_seen row: null, as before. Which
+   * entries are no paid day round's is kept (a free round never becomes one); a paid day's answer is read each time (attempt 0 may be seen later).
+   */
+  #dayAttemptSeen(entryIdBytes) {
+    const k = Buffer.from(entryIdBytes).toString('hex');
+    const notDay = this.notPaidDayEntry || (this.notPaidDayEntry = new Set());
+    if (notDay.has(k)) return null;
+    const keepNo = () => { notDay.add(k); if (notDay.size > 65536) notDay.delete(notDay.values().next().value); return null; };
+    const raw = this.entry(entryIdBytes);
+    if (!raw) return null;
+    let e; try { e = decodeEntryContract(new Uint8Array(raw)); } catch { return keepNo(); }
+    if (!(Number.isInteger(e.attempt) && e.attempt > 0 && e.stakeMsat === 0n)) return keepNo();
+    const r = this.get(e.roundId);
+    if (!r) return null;
+    let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { return keepNo(); }
+    const day = this.dayOf(c);
+    if (!(day && day.paid)) return keepNo();
+    const first = this.entriesOfKey(e.roundId, e.playerPubkey).find((x) => x.entry.attempt === 0 && x.entry.stakeMsat > 0n);
+    if (!first) return null;
+    const seen = this.db.prepare('SELECT seen_ms FROM stake_seen WHERE entry_id = ?').get(Buffer.from(first.entryId));
+    if (!seen) return null;
+    const joined = this.db.prepare('SELECT joined_ms FROM entries WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
+    return { paidMsat: 0n, seenMs: Math.max(Number(seen.seen_ms), joined ? Number(joined.joined_ms) : 0), dayAttempt: true };
   }
 
   /** The hold's HTLC expiry height, written once, when it was first seen paid (M3.3-30). */

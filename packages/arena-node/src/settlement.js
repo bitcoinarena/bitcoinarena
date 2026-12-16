@@ -39,6 +39,8 @@ import { unpayableClaims } from '../../arena-protocol/src/named-claim-payees.js'
 import { inSessionLane } from './stake-lock-signer-node.js';
 import { splitByFederation } from '../../arena-protocol/src/federation-settlement.js';
 import { pluginForRound, payoutRuleOfRound } from './plugins.js';
+import { paidDayOf, dayPotOfRound } from './day-pot-seat.js';   // kanban #5125
+import { DAY_SETTLE_BATCH_MAX } from '../../arena-protocol/src/day-pot.js';
 import { heldOutcomes, marketFinalityOf, attestedTable } from './game-market.js';
 import { jsonUpTo, BODY_MOST } from './body-read.js';
 import { answersUpTo, binaryUpTo, textUpTo } from './peer-read.js';
@@ -1128,6 +1130,54 @@ export class LockSettlement {
   }
 
   /**
+   * THE PLAN OF A PAID DAY ROUND (kanban #5125): the day's table (day-pot-seat.js dayPotOfRound, the one the stake secret and the forfeit door
+   * read) settled by `attestedLockSettlement` - the scalar shape: a won row keeps its lock and is paid the excess, every other paid lock is
+   * claimed and paid back its row; the fee locks of the paid entries claimed as for any round. A void day: nothing is claimed, every stake
+   * and fee lock comes back by the forfeit door at once. At most DAY_SETTLE_BATCH_MAX stake locks a transaction (rule 7).
+   */
+  async #dayPlan(roundIdBytes, contract, claimPk, held) {
+    const got = dayPotOfRound(this.round, roundIdBytes);
+    if (!got.ok) return refuse(`not yet: ${got.why}`, 409);
+    const { table } = got;
+    if (table.refunded) return refuse(`no lock is claimed: ${table.why}`, 409, REFUSAL.NOTHING_CLAIMED);
+    const paidIds = new Set(table.rows.map((r) => r.entryId));
+    const entries = got.entries.filter((e) => paidIds.has(e.entryId));
+    const locks = new Map(), lockEntry = new Map(), feeLocks = new Map();
+    for (const e of entries) {
+      const lock = this.round.stakeLock(e.entryIdBytes);
+      if (lock) {
+        const fields = lockFieldsFromJson(lock.fields);
+        if (!lockKeyStands(fields, claimPk, contract)) return refuse('a lock of this round names another claim key than the round\'s');
+        locks.set(toHex(e.pubkey), { outpoint: outpointOf(lock.outpoint), amountMsat: fields.amountMsat, refundPk: fields.refundPk, fields });
+        lockEntry.set(toHex(e.pubkey), e.entryIdBytes);
+      }
+      const fl = this.round.feeLock ? this.round.feeLock(e.entryIdBytes) : null;
+      if (fl) {
+        const fields = lockFieldsFromJson(fl.fields);
+        if (!lockKeyStands(fields, claimPk, contract)) return refuse('a fee lock of this round names another claim key than the round\'s');
+        feeLocks.set(toHex(e.pubkey), { outpoint: outpointOf(fl.outpoint), amountMsat: fields.amountMsat, preimage: e.feePreimage });
+      }
+    }
+    const losing = table.rows.filter((r) => !r.won && r.netMsat > 0n).length;
+    if (losing > DAY_SETTLE_BATCH_MAX)
+      return refuse(`no lock is claimed: ${losing} stake locks to claim, and one settlement transaction claims at most ${DAY_SETTLE_BATCH_MAX} (rule 7's batches are not built yet: the locks refund at their expiration)`);
+    const key = toHex(roundIdBytes);
+    const gf = await this.giftsFor(contract, { feeLocks: feeLocks.size });
+    if (!gf.ok) return gf;
+    const settle = (f) => attestedLockSettlement({ roundId: roundIdBytes, table, entries, locks, fees: f, feeLocks,
+      signerNodes: feeLocks.size ? this.signerNodesFor(roundIdBytes, contract) : null, contract, ...this.roundFees(contract), ...(gf.gifts ? { gifts: gf.gifts } : {}) });
+    if (takesAnyFederation(contract))
+      return this.#anyFederationPlan(roundIdBytes, contract, entries.map((e) => ({ entryId: e.entryIdBytes, pubkey: e.pubkey })), locks, feeLocks,
+        settle, { claimPk, held, lockEntry, table, pool: true });
+    let fees = this.fees.get(key);
+    if (!fees) { fees = await (await this.portFor(roundIdBytes)).fees(); this.fees.set(key, fees); }
+    const plan = settle(fees);
+    if (!plan.ok) return refuse(`no lock is claimed: ${plan.why}`);
+    if (plan.nothing) return refuse(`no lock is claimed: ${plan.why}`, 409, plan.noFill ? REFUSAL.NOTHING_CLAIMED : null);
+    return { ok: true, pool: true, day: true, plan, base: { plan, entryOf: lockEntry }, contract, claimPk, held, locks, lockEntry, table };
+  }
+
+  /**
    * SETTLE A LATE LOSER (slice C3b-1): the round's asker combines and submits, as for the round's own settlement; a
    * second attempt on an ACCEPTED one builds nothing. A signer node whose turn it is not, holding a signature it was
    * handed, asks the federation whether it went in: every claimed lock gone and a payout of that txid stored.
@@ -1594,6 +1644,12 @@ export class LockSettlement {
         return this.#attestedPlan(roundIdBytes, a, claimPk, held);
       } }
 
+    // A PAID DAY ROUND (kanban #5125, ruling 14997): its plan is the day's pot table, settled as a scalar table is - won locks kept and paid
+    // the excess, every other paid lock claimed and paid back what the table owes it; a void day claims nothing (every lock back at once)
+    if (paidDayOf(this.round, roundIdBytes)) {
+      if (fallback) return refuse('a paid day round\'s fallback claim is not built: its locks refund at their expiration');
+      return this.#dayPlan(roundIdBytes, contract, claimPk, held);
+    }
     const on0 = this.entriesOnRecord(roundIdBytes, contract, { fallback: !!fallback });
     if (!on0.ok) return on0;
     // A LOCK TO ANOTHER KEY IS NO ENTRY OF THE ROUND (kanban #4461, ruling #4472 3): one that still reached the lock set (an old seat's door, or

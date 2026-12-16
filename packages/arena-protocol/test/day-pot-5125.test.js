@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5125 (spec ruling 14997): the paid day round - 100 sat a player a day, the pot split by the day's ranking, min 3 players else void
-// with every entry refunded, the lock outliving the day, batches of 50 - and its gate at protocol 42.
+// with every entry refunded, the lock outliving the day, batches of 50 - and its gate at protocol 43.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { manifestBodyId, encodeManifestBody } from '../src/manifest.js';
 import { dutyFits } from '../src/manifest-info.js';
 import { dayRoundOf, dayEntryFits, ticksGone } from '../src/day-round.js';
-import { dayPotShares, dayPotTable, dayPotPlayers, dayLockExpiry, dayLockExpiryFits, dayPotBatches, DAY_SETTLE_BATCH_MAX, PAID_DAY_VERSION } from '../src/day-pot.js';
+import { dayPotShares, dayPotTable, dayPotPlayers, dayExpiryBlocks, dayPotBatches, DAY_SETTLE_BATCH_MAX, PAID_DAY_VERSION } from '../src/day-pot.js';
 import { PAID_DAY_VERSION as FROM_CONSTANTS, HELD_FIXES_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '../src/constants.js';
 import { DELIVERED, FAILED, FORFEIT, ENTRY_VOID } from '../src/payout.js';
 import { attestedLockSettlement } from '../src/lock-settlement.js';
+import { stakeExpiryFits } from '../src/lock-expiry.js';
+import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../src/genesis-ids.js';
 import { toHex } from '../src/hash.js';
 import { oprBody } from '../../../tools/manifest-v40.mjs';
 import { dayContract, OPR_TEST_MANIFEST } from './day-round-3990.test.js';
@@ -21,7 +23,7 @@ const PUB = new Uint8Array(createPublicKey(KEY).export({ type: 'spki', format: '
 const b32 = (n) => new Uint8Array(32).fill(n);
 const STAKE = 100000n, FEE = 10000n, NET = STAKE - FEE;
 
-/** The paid OPR manifest: the day shape's stakes [100], requiring protocol 42. */
+/** The paid OPR manifest: the day shape's stakes [100], requiring protocol 43. */
 function paidManifest() {
   const body = oprBody(PUB);
   const duty = body.duty.map((s) => (s.kind === 4 ? { ...s, stakesSat: [100n] } : s));
@@ -42,38 +44,39 @@ function players(n, score = (i) => 1000 - i) {
 }
 const sum = (rows) => rows.reduce((s, r) => s + r.payoutMsat, 0n);
 
-test('#5125 the version: PAID_DAY_VERSION is 42, one activation with HELD_FIXES_VERSION (#5109), and a version the network speaks', () => {
-  assert.equal(PAID_DAY_VERSION, 42);
-  assert.equal(FROM_CONSTANTS, HELD_FIXES_VERSION);
-  assert.ok(SUPPORTED_PROTOCOL_VERSIONS.includes(42));
+test('#5125 the version: PAID_DAY_VERSION is 43 (owner 2026-12-16: not in 42\'s activation), above HELD_FIXES_VERSION, and a version the network speaks', () => {
+  assert.equal(PAID_DAY_VERSION, 43);
+  assert.equal(FROM_CONSTANTS, 43);
+  assert.ok(PAID_DAY_VERSION > HELD_FIXES_VERSION);
+  assert.ok(SUPPORTED_PROTOCOL_VERSIONS.includes(43));
 });
 
-test('#5125 the template: stakes [100] only on a manifest requiring 42; a 40 manifest stays free', () => {
+test('#5125 the template: stakes [100] only on a manifest requiring 43; a 40 manifest stays free', () => {
   const m = paidManifest();
   assert.equal(dutyFits(m.duty, m).ok, true, dutyFits(m.duty, m).why);
   const old = { ...m, requiredProtocolVersion: 40 };
-  assert.match(dutyFits(old.duty, old).why, /free: stakes \[0\].*protocol 42/);
+  assert.match(dutyFits(old.duty, old).why, /free: stakes \[0\].*protocol 43/);
   const ten = { ...m, duty: m.duty.map((s) => (s.kind === 4 ? { ...s, stakesSat: [10n] } : s)) };
   assert.match(dutyFits(ten.duty, ten).why, /stakes \[0\] or \[100\]/);
 });
 
-test('#5125 the round: a paid day round is protocol 42 and stakes the template\'s 100 sat; the free template stays free', () => {
+test('#5125 the round: a paid day round is protocol 43 and stakes the template\'s 100 sat; the free template stays free', () => {
   const m = paidManifest();
-  const ok = dayRoundOf(dayContract({ manifest: m, protocolVersion: 42, stakeMsat: STAKE }), m);
+  const ok = dayRoundOf(dayContract({ manifest: m, protocolVersion: 43, stakeMsat: STAKE }), m);
   assert.equal(ok.ok, true, ok.why);
   assert.equal(ok.day.paid, true);
   assert.equal(ok.day.stakeMsat, STAKE);
-  assert.match(dayRoundOf(dayContract({ manifest: m, protocolVersion: 41, stakeMsat: STAKE }), m).why, /protocol 42 or later/);
-  assert.match(dayRoundOf(dayContract({ manifest: m, protocolVersion: 42, stakeMsat: 10000n }), m).why, /stakes its template's 100000 msat/);
-  assert.match(dayRoundOf(dayContract({ manifest: m, protocolVersion: 42, stakeMsat: 0n }), m).why, /stakes its template's/);
-  // the free manifest: unchanged at 42 too
-  assert.equal(dayRoundOf(dayContract({ protocolVersion: 42 }), OPR_TEST_MANIFEST).day.paid, false);
-  assert.match(dayRoundOf(dayContract({ protocolVersion: 42, stakeMsat: STAKE }), OPR_TEST_MANIFEST).why, /free/);
+  assert.match(dayRoundOf(dayContract({ manifest: m, protocolVersion: 42, stakeMsat: STAKE }), m).why, /protocol 43 or later/);
+  assert.match(dayRoundOf(dayContract({ manifest: m, protocolVersion: 43, stakeMsat: 10000n }), m).why, /stakes its template's 100000 msat/);
+  assert.match(dayRoundOf(dayContract({ manifest: m, protocolVersion: 43, stakeMsat: 0n }), m).why, /stakes its template's/);
+  // the free manifest: unchanged at 43 too
+  assert.equal(dayRoundOf(dayContract({ protocolVersion: 43 }), OPR_TEST_MANIFEST).day.paid, false);
+  assert.match(dayRoundOf(dayContract({ protocolVersion: 43, stakeMsat: STAKE }), OPR_TEST_MANIFEST).why, /free/);
 });
 
 test('#5125 the door: attempt 0 stakes 100 sat, later attempts nothing and only after attempt 0; a second paid entry of the key refused', () => {
   const m = paidManifest();
-  const day = dayRoundOf(dayContract({ manifest: m, protocolVersion: 42, stakeMsat: STAKE }), m).day;
+  const day = dayRoundOf(dayContract({ manifest: m, protocolVersion: 43, stakeMsat: STAKE }), m).day;
   const now = day.entryOpenMs + 1000n, j0 = ticksGone(day.startMs, now), j1 = ticksGone(day.startMs, now + 3600000n);
   const e = (over) => ({ attempt: 0, joinTick: j0, stakeMsat: STAKE, feeMsat: FEE, donationMsat: 0n, ...over });
   assert.equal(dayEntryFits({ day, entry: e(), nowMs: now }).ok, true);
@@ -179,15 +182,16 @@ test('#5125 who is a player: one paid entry per key (a second staked one refunde
   assert.match(dayPotTable({ entries: walked }).why, /no player has a scored run/);
 });
 
-test('#5125 the lock: expiry = height + 2 x expected blocks to the day end + 144; a lock too short (or far too long) refused by name', () => {
-  const dayEndMs = 1796169600000n, lockMs = dayEndMs - 6n * 3600000n;   // 6 h left, 10 min blocks: 36 expected
-  const page = dayLockExpiry({ lockHeight: 1000, lockMs, dayEndMs, medianBlockMs: 600000n });
-  assert.equal(page, 1000 + 72 + 144);
-  assert.equal(dayLockExpiryFits({ expiryHeight: page, lockHeight: 1000, lockMs, dayEndMs, medianBlockMs: 600000n }).ok, true);
-  assert.match(dayLockExpiryFits({ expiryHeight: 1000 + 144, lockHeight: 1000, lockMs, dayEndMs, medianBlockMs: 600000n }).why, /before the day round is settled/);
-  assert.match(dayLockExpiryFits({ expiryHeight: page + 145, lockHeight: 1000, lockMs, dayEndMs, medianBlockMs: 600000n }).why, /at most/);
-  // a seat whose median reads a little faster still takes the page's lock
-  assert.equal(dayLockExpiryFits({ expiryHeight: page, lockHeight: 1000, lockMs, dayEndMs, medianBlockMs: 500000n }).ok, true);
+test('#5125 the lock: the round names 2 x a day\'s blocks at the network\'s fastest + 144; another span is refused by name, before any lock', () => {
+  assert.equal(dayExpiryBlocks(NETWORK_ID_REGTEST), 2 * 8640 + 144);
+  assert.equal(dayExpiryBlocks(NETWORK_ID_TESTNET4), 2 * 1440 + 144);
+  assert.equal(dayExpiryBlocks(b32(0x33)), 2 * 144 + 144, 'a network naming no fastest block: 10 min (mainnet)');
+  const m = paidManifest();
+  const c = dayContract({ manifest: m, protocolVersion: 43, stakeMsat: STAKE, stakeExpiryBlocks: dayExpiryBlocks(NETWORK_ID_REGTEST) });
+  assert.equal(stakeExpiryFits(c, { manifest: m }).ok, true);
+  assert.match(stakeExpiryFits({ ...c, stakeExpiryBlocks: 144 }, { manifest: m }).why, /paid day round names stake_expiry_blocks 144/);
+  // a free day round keeps the ruled 144
+  assert.equal(stakeExpiryFits(dayContract({ protocolVersion: 43 }), { manifest: OPR_TEST_MANIFEST }).ok, true);
 });
 
 test('#5125 120 entries settle in 3 batches of at most 50, ordered by lock id, the same at every seat', () => {

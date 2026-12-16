@@ -13,7 +13,7 @@
 //     midnight, lateDayFits.)
 //   THE LEVEL (item 2). Entries open at start + entry_open_after_s; the day-level gate (arena-node day-level.js) adds "and only once the seat
 //     holds the attested level"; VOID with none by start + 3,600 s.
-//   A PAID DAY ROUND (kanban #5125, ruling 14997; protocol PAID_DAY_VERSION = 42): a template naming stakes [100] makes a round that stakes
+//   A PAID DAY ROUND (kanban #5125, ruling 14997; protocol PAID_DAY_VERSION = 43): a template naming stakes [100] makes a round that stakes
 //     100 sat a player a day - attempt 0 carries the stake, later attempts none; its pot, split and refunds are day-pot.js's.
 //   THE ENTRY IS ONE ATTEMPT (item 3). An entry names its attempt index 0..attempts-1 (contracts.js `attempt`); a seat refuses an index out
 //     of range or one the player (identity key) already holds in the round.

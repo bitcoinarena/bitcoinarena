@@ -32,7 +32,7 @@
 //     attempts      how many entries (attempts) a player may hold in one day round, 1 .. DAY_ATTEMPTS_MAX (Orange Pill Run 5)
 //     entryOpenAfterS  entries are taken from start + this, 0 .. 3,599 s (#3986: 600; no attested level by start + 3,600 s is VOID)
 //     levelValueId  the 32-byte id of the attested value the level is built from (§0A.7e), never zero
-//     A day round is one a day: stakes [0] (free), or [100] from protocol 42 (a paid day round, kanban #5125), perDay 1, late join 0, players 0, its entry the whole day (entry close is derived,
+//     A day round is one a day: stakes [0] (free), or [100] from protocol 43 (a paid day round, kanban #5125), perDay 1, late join 0, players 0, its entry the whole day (entry close is derived,
 //     #3986 point 6).
 //     and a MARKET_PERIOD shape only (kanban #4410 ruling 12921, for #1425), after perDay:
 //     marketKind    the market's kind, BOOK 1 (the order book of §0A.7b: signed limit orders cleared per batch - Up or Down 15m) or POOL 2

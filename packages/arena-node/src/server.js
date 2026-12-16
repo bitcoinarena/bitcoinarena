@@ -451,6 +451,8 @@ import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
 import { keptRead } from './kept-read.js';
 import { guardianAnswers } from './guardian-probe.js';
 import { messageBudget, requestBudgetKey } from './body-budget.js';
+import { dayPotOfRound } from './day-pot-seat.js';   // kanban #5125
+import { dayPotTable, dayPotShares, DAY_POT_MIN_PLAYERS } from '../../arena-protocol/src/day-pot.js';
 import { readBody as readRequestBody, attachBody, BODY_MOST } from './body-read.js';   // named apart: stake-lock-port.js's readBody is another thing
 
 // ANOTHER SEAT'S ANSWER TO A SEAT-TO-SEAT GET, READ UP TO A CAP (kanban #1900, #1942, bypass of #1550 / #1744): verify.js
@@ -4686,7 +4688,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         entryClose: new Date(Number(day.entryCloseMs)).toISOString(), attempts: day.attempts, runTicks: day.runTicks,
         // a testnet4 late day (kanban #4911, spec comment 14849 point 5): its own board, labelled
         ...(day.late ? { late: true, label: `late round, from ${new Date(Number(day.startMs)).toISOString().slice(11, 13)}:00Z` } : {}) },
-      level: level ? { levelHash: level.levelHash, candlesHash: level.candlesHash, seed: level.seed, dayStartS: level.dayStartS, candles: level.cents } : null, holdAbove, runs, boards };
+      level: level ? { levelHash: level.levelHash, candlesHash: level.candlesHash, seed: level.seed, dayStartS: level.dayStartS, candles: level.cents } : null, holdAbove, runs, boards,
+      ...(day.paid ? { pot: dayPotView(rid, day, runs) } : {}) };
+  };
+  // A PAID DAY ROUND'S POT ON THE BOARD (kanban #5125 rule 9): the stake, the players, the pot, the payout table for the players so far and
+  // each place's payout by the runs on the board - provisional until the day is decided here, then the day's own table (day-pot-seat.js)
+  const dayPotView = (rid, day, runs) => {
+    const entries = round.entriesOf(rid).map(({ entryId: eid, entry }) => {
+      const r = runs.find((x) => x.entryId === toHex(eid));
+      const staked = entry.stakeMsat > 0n && (!round.stakeSeen || !!round.stakeSeen(eid));
+      return { entryId: toHex(eid), pubkey: entry.playerPubkey, attempt: entry.attempt, stakeMsat: staked ? entry.stakeMsat : 0n, feeMsat: staked ? entry.feeMsat : 0n,
+        donationMsat: staked ? entry.donationMsat : 0n, outcome: r && r.outcome && r.outcome !== 'STOPPED' ? r.outcome : null, score: r ? r.score : null };
+    });
+    const decided = dayPotOfRound(round, rid);
+    let t = decided.ok ? decided.table : null;
+    if (!t) { try { t = dayPotTable({ entries }); } catch (e) { return { why: e.message }; } }
+    return { stakeMsat: day.stakeMsat, attempts: day.attempts, minPlayers: DAY_POT_MIN_PLAYERS, players: t.players, potMsat: t.potMsat,
+      shares: dayPotShares(t.players), refunded: !!t.refunded, why: t.why || null, decided: decided.ok,
+      ranking: t.ranking.map((r) => ({ place: r.place, player: toHex(r.pubkey), best: r.best, payoutMsat: r.payoutMsat })) };
   };
   let dayLevelTimer = null;
   if (dayLevel) {

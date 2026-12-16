@@ -53,6 +53,7 @@ import { splitClientSlashEvidence, FALSE_CLIENT } from './client-slash.js';
 import { decodeFinalSig, splitSignedFinalSig, finalSigned } from './final-sig.js';
 import { decodeAudit, auditId, auditStands, auditResultsHash, AUDIT_TICK_VERSION } from './auditor.js';
 import { decodeSignedLockSet, lockSetId, lockSetSignatureId, lockSetViewId } from './lock-set.js';
+import { paysByDayPot } from './day-pot.js';
 import {
   decodeSignedCertifiedPriceSample, certifiedPriceSampleId,
   decodeSignedCertifiedPriceTape, certifiedPriceTapeId,
@@ -722,7 +723,8 @@ export function tableAgainstFinals({ claimed, roundId, contract, attested = fals
     if (signed.ok) proved.set(hex(id), { entryId: id, pubkey: f.entry.playerPubkey, outcome: body.outcome, score: body.score,
       stakeMsat: f.entry.stakeMsat, feeMsat: f.entry.feeMsat, donationMsat: f.entry.donationMsat });
   }
-  differs.push(...claimsProvedQualifier({ table: claimed, proved, minScore: contract.minScore }));
+  // a pool's table (a market's: no run, so nothing is proved; a paid day round's, kanban #5125: the day's table claims a low place's lock) reads no qualifier
+  if (!attested) differs.push(...claimsProvedQualifier({ table: claimed, proved, minScore: contract.minScore }));
 
   // F, READ ONLY WHERE F MAKES THE TABLE
   const isLate = hex(claimed.lateEntryId) !== hex(EMPTY);
@@ -796,7 +798,7 @@ export function slashHoldsOnTable({
   let rid;
   try { rid = roundIdOf(contract); } catch (e) { return no(`the contract does not encode: ${e.message}`); }
   if (hex(rid) !== hex(proof.roundId)) return no('the contract handed in is not this round\'s');
-  const attested = !!manifest && isAttested(manifest);
+  const attested = !!manifest && (isAttested(manifest) || paysByDayPot(contract, manifest));   // kanban #5125: a paid day round's table reads as a pool's
   const rule = attested ? { ok: true, payoutShares: null } : payoutRuleForRound(contract, manifest);
   if (!rule.ok) return no(`F's payout rule cannot be read: ${rule.why}`);
 
