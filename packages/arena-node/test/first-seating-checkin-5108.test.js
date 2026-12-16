@@ -249,3 +249,28 @@ test('#5182: an attempt\'s certificate stands before entry close, never after it
     assert.equal(!!agent.certOf(r.rid, role), stands, `signatures ${signAt} ms from entry close: ${stands ? 'a certificate' : 'none'}`);
   }
 });
+
+// #5182 c15310 rule 2 (a): "a last round that is neither round 0 nor a check-in therefore needs no attempt of its own: if the table has a standing
+// certificate, that round is seated by it; if the table never got one, ... that last round lapses unsigned".
+test('#5182: a never-seated table\'s last round between check-ins gets no attempt and lapses unsigned', async () => {
+  const { agent, rounds, tick, mine, attempt } = tableWorld({ indices: [0, 113, 114], window: 3 * Q + 60000 });
+  const last = rounds[114];
+  last.present = SEVEN;
+  last.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+  await tick(last.close - 50000, last.close + 1000, last.start + 1, last.start + Q, last.start + Q + 61000, last.start + 2 * Q, last.start + 2 * Q + 61000);
+  assert.equal(attempt(last), 0, 'no attempt of its own');
+  assert.equal(mine(last), undefined, 'nothing signed');
+  assert.equal(agent.certOf(last.rid, role), null, 'LAPSED: no certificate');
+});
+
+test('#5182: a table\'s last round between check-ins is seated by the certificate of its last check-in', async () => {
+  const { agent, rounds, tick, attempt } = tableWorld({ indices: [0, 113, 114], window: 3 * Q + 60000 });
+  const checkIn = rounds[113], last = rounds[114];
+  checkIn.present = SEVEN;
+  checkIn.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+  await tick(checkIn.close - 50000, checkIn.close + 1000, checkIn.close + 5000, checkIn.close + 10000);
+  assert.ok(agent.certOf(checkIn.rid, role), 'the check-in is seated');
+  await tick(last.close + 1000, last.start + 1, last.start + Q, last.start + Q + 61000);
+  assert.equal(attempt(last), 0, 'no attempt of its own');
+  assert.deepEqual(agent.seatedFor(last.rid, role), hex(SEVEN), 'the round is seated by the check-in\'s certificate');
+});
