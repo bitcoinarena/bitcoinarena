@@ -18,7 +18,7 @@ test('#5122 the RPS client loads three.js (pinned) and the 3D table between the 
   assert.deepEqual(scriptsOf('rock-paper-scissors').map((s) => s.key), ['curve', 'client', 'hosted', 'three', 'stage', 'game']);
   const three = LIBS_RPS.find((l) => l[0] === 'three');
   assert.equal(sha(readFileSync(join(ROOT, three[1]))), three[2], 'three.js is the pinned build');
-  assert.deepEqual(scriptsOf('btc-updown-15m').map((s) => s.key), ['curve', 'client', 'hosted', 'game']);
+  assert.deepEqual(scriptsOf('btc-updown-15m').map((s) => s.key), ['curve', 'client', 'hosted', 'view', 'market', 'game']);   // kanban #5126: no three.js; 1.9's view
   const html = clientHtml('rock-paper-scissors').toString('utf8');
   for (const id of ['stagehost', 'moves', 'move-0', 'move-1', 'move-2', 'mine', 'theirs', 'verdict', 'say', 'back', 'stake', 'clock']) assert.match(html, new RegExp(`id="${id}"`), id);
   for (const g of ['✊', '✋', '✌️']) assert.ok(html.includes(g), `the plain glyph ${g} stays for a device without WebGL`);

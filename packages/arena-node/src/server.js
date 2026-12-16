@@ -4515,7 +4515,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // A PRICE ROUND: a replayed game whose world moves with the price - nextblock (§0.5A, §11); attested markets and
   // head-to-head games have no front
   const priceRound = (c) => { const f = pluginForRound(c, hosted); return f.ok && !f.attested && f.plugin && (f.plugin.name === 'nextblock' || (f.plugin.manifest && f.plugin.manifest.gameName === 'nextblock')); };
-  const prices = new PriceFeed(round, { priceRound, now: () => round.now(),
+  // THE BTC UP OR DOWN MARKET'S PRICE OVER ITS WINDOW (kanban #5126, the owner: "warum kein BTC-Preis"): its round's seats sample the price
+  // as a Next Block round's do (the same 5 s beat, the same signed readings), from the window's start to its end - what its page shows as
+  // the price to beat and the price now. Not a price round for anything else: its batches need no prices (feedFor), its PRESENT does not
+  // wait on the feed (servesRound), and its outcome stays the attestors'. Each round's window is worked out once (kept by game and close).
+  const updownWindows = new Map();
+  const updownWindow = (c) => {
+    if (!c || !(c.gameId instanceof Uint8Array) || c.entryCloseMs === undefined) return null;
+    const key = `${toHex(c.gameId)}:${c.entryCloseMs}`;
+    if (updownWindows.has(key)) return updownWindows.get(key);
+    let w = null;
+    try {
+      const f = pluginForRound(c, hosted);
+      if (f.ok && f.attested && f.plugin && (f.plugin.name === 'btc-updown' || (f.plugin.manifest && f.plugin.manifest.gameName === 'btc-updown-15m'))) {
+        const mw = marketWindowOf(c, f.plugin.manifest);
+        w = mw.ok && mw.window ? mw.window : null;
+      }
+    } catch { w = null; }
+    if (updownWindows.size >= 512) updownWindows.clear();
+    updownWindows.set(key, w);
+    return w;
+  };
+  const prices = new PriceFeed(round, { priceRound: (c) => priceRound(c) || !!updownWindow(c), marketWindow: updownWindow, now: () => round.now(),
     ...(priceFeed && typeof priceFeed === 'object' && priceFeed.readPrice ? { readPrice: priceFeed.readPrice } : {}),
     peersFor: (rid) => committeePeers(rid, 'settlement', { orElse: dkg.peers || [] }).peers });
   let priceTimeout = null;

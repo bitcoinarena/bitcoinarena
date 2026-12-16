@@ -21,6 +21,15 @@
 //     said it is ready, to the login page's origin only; its answer taken only from that window and origin, by the request's id;
 //   - the way back: <login page>?returned=<round>&via=<hosters used> - at the round's end by itself, and from "Back to the lobby" at any time.
 //
+// IN THE PLAYER'S OWN TAB (kanban #5126, the owner 2026-12-15: "Der Einsatz findet aktuell in einem neuen Tab statt, warum?" and "Keine neuen Tabs
+// für Einsätze"): a lobby that frames this client (/play/<round> in an iframe of the login page, same tab) is asked in place of a new window.
+// The messages are the confirmation window's, unchanged (§25B.4): the request (arena-confirm-request) goes to window.parent at the login
+// page's origin (the handoff's back) at once on the tap - the lobby listens before it frames the client, so no ready is waited for - and the
+// answer (arena-confirm-answer) is taken only from window.parent at that origin, by the request's id. The lobby checks the request as the
+// confirmation page does (confirmCheck with the frame's contentWindow as the opener) and confirms it in its own overlay. The way back is
+// { type: 'arena-hosted-back', v: 1, round, url } to the same parent and origin: the lobby takes the url (its own ?returned=) in its own tab.
+// Not framed (a hoster's address opened on its own): the confirmation window as before.
+//
 // THE HOSTER GONE (§25B.5): after the load this client asks only the round's seats (every move, every read goes to the committee, §11); a
 // reload at an address that does not answer is the browser's, and the login page sends the player on to the next rank on his way back.
 //
@@ -102,6 +111,33 @@
     if (!Number.isSafeInteger(r.expiry) || r.expiry < 0) throw new Error('an order\'s expiry is ms');
     return r;
   }
+  /**
+   * A CANCEL OR A SELL OF AN ORDER THE LOGIN PAGE MADE (kanban #5126): the order's key is the page's (made from the wallet's seed), so the page
+   * signs them, on the player's confirmation, as it signs the order. cancel: { entry } - the order's entry; sell: { entry, side (the outcome
+   * sold), price (at least, on the confirm scale), size (shares, one pays 1 sat) }.
+   */
+  function cancelRequest(C, h, o) {
+    var r = { type: C.CONFIRM_REQUEST, v: 1, id: String(o.id), round: h.round, kind: 'cancel', entry: String(o.entry).toLowerCase() };
+    if (!HEX64.test(r.entry)) throw new Error('a cancel names its order\'s entry');
+    return r;
+  }
+  function sellRequest(C, h, o) {
+    var r = { type: C.CONFIRM_REQUEST, v: 1, id: String(o.id), round: h.round, kind: 'sell', entry: String(o.entry).toLowerCase(), side: Number(o.side), price: Number(o.price), size: Number(o.size) };
+    if (!HEX64.test(r.entry)) throw new Error('a sell names its order\'s entry');
+    if (r.side !== 0 && r.side !== 1) throw new Error('a sell sells outcome 0 or 1');
+    if (!Number.isInteger(r.price) || r.price < 1 || r.price >= C.CONFIRM_PRICE_SCALE) throw new Error('a sell\'s price lies inside the scale');
+    if (!Number.isSafeInteger(r.size) || r.size < 1) throw new Error('a sell sells at least one share');
+    return r;
+  }
+  /**
+   * WHAT THE FRAMING LOBBY CONFIRMS (kanban #5126): its arena-confirm-ready for this round, from window.parent at the login page's origin, may
+   * name `kinds` - the request kinds it does. A lobby that names none does order and stake only. -> [kinds] or null (not that message).
+   */
+  function lobbyKindsOf(event, C, parent, origin, round) {
+    var d = event && event.data;
+    if (!event || !parent || event.source !== parent || event.origin !== origin || !d || d.type !== C.CONFIRM_READY || d.round !== round) return null;
+    return Array.isArray(d.kinds) ? d.kinds.filter(function (k) { return typeof k === 'string'; }).slice(0, 16) : ['order', 'stake'];
+  }
   /** Whether a message is the answer to request `id` from the confirmation window `win` at origin `origin`: the answer, or null. */
   function answerOf(event, C, win, origin, id) {
     if (!event || event.source !== win || event.origin !== origin) return null;
@@ -114,13 +150,19 @@
     var d = event && event.data;
     return !!(event && event.source === win && event.origin === origin && d && d.type === C.CONFIRM_READY && d.round === round);
   }
+  /** THE LOBBY THAT FRAMES THIS CLIENT (kanban #5126): window.parent when this page runs in a frame, else null (top-level: a new window is asked). */
+  function framedBy(win) { try { return win && win.parent && win.parent !== win ? win.parent : null; } catch (e) { return null; } }
+  /** The message a framed client sends its lobby to go back (kanban #5126). */
+  var HOSTED_BACK = 'arena-hosted-back';
+  // `why` (kanban #5126 v32): 'window over' when a market's window ended - the lobby can frame the next window at once; 'the player' on a tap
+  function backMessage(h, url, why) { var m = { type: HOSTED_BACK, v: 1, round: h.round, url: String(url) }; if (why) m.why = String(why); return m; }
   /** The stake of a round in whole sat (its contract's stakeMsat; a free round 0). */
   function stakeSatsOf(round) { return Math.ceil(Number(round && round.stakeMsat || 0) / 1000); }
   /** m:ss to a time, never below 0. */
   function clock(ms) { var s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 
   W.ARENA_HOSTED = { httpOf: httpOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, roundOfPath: roundOfPath, keptKey: keptKey, handoffOf: handoffOf,
-    backOrigin: backOrigin, stakeRequest: stakeRequest, orderRequest: orderRequest, answerOf: answerOf, readyOf: readyOf, stakeSatsOf: stakeSatsOf, clock: clock };
+    backOrigin: backOrigin, framedBy: framedBy, cancelRequest: cancelRequest, sellRequest: sellRequest, lobbyKindsOf: lobbyKindsOf, HOSTED_BACK: HOSTED_BACK, backMessage: backMessage, stakeRequest: stakeRequest, orderRequest: orderRequest, answerOf: answerOf, readyOf: readyOf, stakeSatsOf: stakeSatsOf, clock: clock };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
   // ------------------------------------------------------------ the page
@@ -170,6 +212,21 @@
   A.askStake = function (o) { return ask(o, 'stake'); };
   /** A market order, asked from a tap (kanban #4414): { side, price, size, expiry }; answered as a stake is, { ok, result: { entry } }. */
   A.askOrder = function (o) { return ask(o, 'order'); };
+  /** A cancel and a sell of an order the login page made (kanban #5126): { entry } and { entry, side, price, size }; answered { ok, why, result }. */
+  A.askCancel = function (o) { return ask(o, 'cancel'); };
+  A.askSell = function (o) { return ask(o, 'sell'); };
+  // THE KINDS THE FRAMING LOBBY CONFIRMS (kanban #5126): order and stake until it names more in its ready; `A.onLobbyKinds(f)` is told each time
+  A.lobbyKinds = ['order', 'stake'];
+  var kindsSeen = [];
+  A.onLobbyKinds = function (f) { kindsSeen.push(f); try { f(A.lobbyKinds); } catch (e) { /* the game's */ } };
+  W.addEventListener('message', function (event) {
+    var h = A.handoff, lobby = framedBy(W);
+    if (!h || !lobby) return;
+    var k = lobbyKindsOf(event, C, lobby, backOrigin(h), h.round);
+    if (!k) return;
+    A.lobbyKinds = k;
+    kindsSeen.forEach(function (f) { try { f(k); } catch (e) { /* the game's */ } });
+  });
   var ask = function (o, kind) {
     var h = A.handoff;
     if (!h) return Promise.reject(new Error('no handoff'));
@@ -178,11 +235,17 @@
     if (!origin) return Promise.reject(new Error('the login page this round came from has no origin a window can answer from'));
     var id = 'r' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
     var req;
-    try { req = kind === 'order' ? orderRequest(C, h, Object.assign({ id: id }, o)) : stakeRequest(C, h, Object.assign({ id: id, session: A.sessionPubHex }, o)); } catch (e) { return Promise.reject(e); }
-    // opened on the tap itself (no await before it): a browser opens a window only from a player's gesture
-    var win = W.open(C.confirmUrl(h), 'arena-confirm-' + h.round.slice(0, 16));
+    try {
+      req = kind === 'order' ? orderRequest(C, h, Object.assign({ id: id }, o)) : kind === 'cancel' ? cancelRequest(C, h, Object.assign({ id: id }, o))
+        : kind === 'sell' ? sellRequest(C, h, Object.assign({ id: id }, o)) : stakeRequest(C, h, Object.assign({ id: id, session: A.sessionPubHex }, o));
+    } catch (e) { return Promise.reject(e); }
+    // IN THE LOBBY'S OWN TAB (kanban #5126): the lobby that frames this client is asked, no window is opened
+    var lobby = framedBy(W);
+    // else opened on the tap itself (no await before it): a browser opens a window only from a player's gesture
+    var win = lobby || W.open(C.confirmUrl(h), 'arena-confirm-' + h.round.slice(0, 16));
     if (!win) return Promise.reject(new Error('this browser did not open your login page\'s window: allow pop-ups for this address and tap again'));
     A.step('asking', kind === 'order' ? { kind: 'order', id: id, side: req.side, price: req.price, size: req.size, expiry: req.expiry }
+      : kind === 'cancel' || kind === 'sell' ? { kind: kind, id: id, entry: req.entry.slice(0, 16), side: req.side, price: req.price, size: req.size }
       : { kind: 'stake', id: id, stake: req.stake, commit: !!req.commit, pick: req.pick === undefined ? null : req.pick });
     asking = new Promise(function (resolve) {
       var sent = false;
@@ -201,6 +264,7 @@
       }, 500);
       var done = function (a) { clearInterval(tick); W.removeEventListener('message', onMsg); asking = null; A.step(a.ok ? 'asked' : 'not asked', { id: id, why: a.why, result: a.result }); resolve(a); };
       W.addEventListener('message', onMsg);
+      if (lobby) send();   // kanban #5126: the framing lobby listens already - the request goes at once, on the tap
     });
     return asking;
   };
@@ -210,6 +274,10 @@
     if (!h) { history.back(); return; }
     A.step('back', { why: why || 'the player' });
     try { store.removeItem(keptKey(h.round)); } catch (e) { /* none */ }
-    location.assign(C.handoffReturnUrl(h, { via: A.via }));
+    var url = C.handoffReturnUrl(h, { via: A.via });
+    // kanban #5126: framed, the lobby goes back in its own tab (it takes the url); this frame does not load the login page inside itself
+    var lobby = framedBy(W), origin = backOrigin(h);
+    if (lobby && origin) { try { lobby.postMessage(backMessage(h, url, why || 'the player'), origin); return; } catch (e) { /* the lobby is gone: as top-level */ } }
+    location.assign(url);
   };
 })();

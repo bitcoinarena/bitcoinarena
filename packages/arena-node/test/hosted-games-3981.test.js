@@ -44,7 +44,9 @@ for (const game of Object.keys(GAMES)) {
     assert.equal(clientHash(game), sha(html));
     const s = scriptsOf(game);
     // kanban #5122: Rock Paper Scissors loads three.js and its 3D table (v14's stage) between the hosted part and its game script
-    assert.deepEqual(s.map((x) => x.key), game === 'rock-paper-scissors' ? ['curve', 'client', 'hosted', 'three', 'stage', 'game'] : ['curve', 'client', 'hosted', 'game']);
+    // kanban #5126: Up or Down v30 loads 1.9's React view (v26, frozen) and its market screen between the hosted part and its game script
+    assert.deepEqual(s.map((x) => x.key), game === 'rock-paper-scissors' ? ['curve', 'client', 'hosted', 'three', 'stage', 'game']
+      : game === 'btc-updown-15m' ? ['curve', 'client', 'hosted', 'view', 'market', 'game'] : ['curve', 'client', 'hosted', 'game']);
     // FROZEN (ruling 12099 (4)): the client library and the curve are the game's own copies, held to their pinned hashes - not the page's bundle
     // each game's own frozen libraries (GAMES[game].libs): Up or Down's newer one since #4414 (812f62f50, ruling 12921 point 3), LIBS for the others
     for (const [key, path, pinned] of (GAMES[game].libs || LIBS).filter((l) => l[2])) {
@@ -58,10 +60,11 @@ for (const game of Object.keys(GAMES)) {
     for (const [, hex, b64] of tags) assert.equal(Buffer.from(b64, 'base64').toString('hex'), hex);
     // no inline code at all; its look one inline style, allowed by its hash
     assert.equal(inlineHashes(html, 'script').length, 0);
-    assert.equal(inlineHashes(html, 'style').length, 1);
+    // kanban #5126: Up or Down v30 carries the exchange's look as its own second inline style (#xv-style), so the library injects none
+    assert.equal(inlineHashes(html, 'style').length, game === 'btc-updown-15m' ? 2 : 1);
     const csp = playCsp({ origin: 'http://127.0.0.1:9', client: html, peers: ['ws://127.0.0.1:10'] });
     assert.doesNotMatch(csp, /'unsafe-inline'|'unsafe-eval'|'unsafe-hashes'|'self'/);
-    assert.ok(csp.includes(inlineHashes(html, 'style')[0]));
+    for (const h of inlineHashes(html, 'style')) assert.ok(csp.includes(h));
     // no outside address in the file: nothing but this node's /asset/ (ruling 12099 (1))
     assert.doesNotMatch(t, /https?:\/\/(?!127\.0\.0\.1)/);
   });
