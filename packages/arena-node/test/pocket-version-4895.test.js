@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE POCKET IS PROTOCOL 42 (kanban #4895, owner 2026-12-16: with #5109 and #5125, one activation): the duty poster writes 42 only where the nodes
+// THE POCKET IS PROTOCOL 42 (kanban #4895, owner 2026-12-16: with #5109, one activation): the duty poster writes 42 only where the nodes
 // listing it meet the census minimum and hold 80 % of the bonded capital; a mixed network of 41 and 42 seats below that keeps 41 and today's
 // behaviour (no ticket, no slash, no bar); a game version that does not speak 42 is never written at it.
 import test from 'node:test';
