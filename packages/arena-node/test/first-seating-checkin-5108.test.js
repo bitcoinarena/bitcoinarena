@@ -23,8 +23,8 @@ const keys = (list) => list.map((i) => nodes[i].pubkey);
 const hex = (list) => keys(list).map(toHex);
 
 // This seat is node 0. Each round row says which nodes' PRESENTs the peers hand (`present`) and which peers sign which list (`lists`; `rid`: a
-// signature made over another round's id; `attempt`: the attempt the peers answer for, #4900). `only`: a round of no table; `window`: entry close after
-// the start; `drawn`: the draw, in score order.
+// signature made over another round's id; `attempt`: the attempt the peers answer for, #4900; `until`: the clock when their answer for it arrives).
+// `only`: a round of no table; `window`: entry close after the start; `drawn`: the draw, in score order.
 function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false, window = 0, drawn: drawnCount = 9 } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
@@ -46,6 +46,7 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
       const i = nodes.findIndex((n) => n.endpoint === u.origin);
       for (const h of u.searchParams.get('rounds').split(',')) {
         const r = rows.get(h);
+        if (r.until) now = r.until;
         const presents = r.present.filter((k) => k !== 0).map((k) => ({ role, node: toHex(nodes[k].pubkey),
           present: toHex(signPresent({ roundId: r.rid, role, nodePubkey: nodes[k].pubkey }, signer(nodes[k]))) }));
         const list = r.lists.find((l) => l.by.includes(i));
@@ -249,6 +250,25 @@ test('#5182: an attempt\'s certificate stands before entry close, never after it
     assert.equal(!!agent.certOf(r.rid, role), stands, `signatures ${signAt} ms from entry close: ${stands ? 'a certificate' : 'none'}`);
   }
 });
+
+// #5182 c15295 ("never after it"), the timing the W3k review found: attempt 1's tick begins 1 ms before entry close and the peers' signatures come back
+// 1 ms after it - a round of one, the only round of a table and a table's last round (its check-in)
+const RETRIED = [['a round of one', true, [0], 0], ['the only round of a table', false, [0], 0], ['a table\'s last round', false, [0, 113], 113]];
+for (const [name, only, indices, at] of RETRIED) {
+  test(`#5182: ${name}: a retry's signatures that come back across entry close certify nothing`, async () => {
+    const { rounds, agent, tick, attempt } = tableWorld({ only, indices, window: Q + 10 * 60000 });
+    const r = rounds[at], entryClose = r.start + Q + 10 * 60000;
+    await tick(r.close - 50000, r.close + 1000, r.start + 1, r.start + Q - 1);
+    r.present = SEVEN;
+    r.attempt = 1;
+    await tick(r.start + Q, r.start + Q + 61000, r.start + Q + 65000);
+    assert.equal(attempt(r), 1);
+    r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+    r.until = entryClose + 1;
+    await tick(entryClose - 1);
+    assert.equal(!!agent.certOf(r.rid, role), false, 'no certificate after entry close');
+  });
+}
 
 // #5182 c15310 rule 2 (a): "a last round that is neither round 0 nor a check-in therefore needs no attempt of its own: if the table has a standing
 // certificate, that round is seated by it; if the table never got one, ... that last round lapses unsigned".
