@@ -396,8 +396,13 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
    * the held seating, and a replacement must not move the money already on the table to another committee. Rows are walked by their series ids, past the
    * leading ones a prune took, until the table's rows end.
    */
-  const seatsEntries = (rid, role, contract) => {
-    const has = (r) => { try { return !!(round.entriesOf && round.entriesOf(r).length); } catch { return false; } };
+  // `locks` (kanban #5206 c15419): a stake or fee lock this seat verified for a round counts as its entry
+  const seatsEntries = (rid, role, contract, { locks = false } = {}) => {
+    const has = (r) => {
+      try { if (round.entriesOf && round.entriesOf(r).length) return true; } catch { /* unread: none */ }
+      if (locks) for (const tb of ['stake_locks', 'fee_locks']) { try { if (db.prepare(`SELECT 1 FROM ${tb} WHERE round_id = ? LIMIT 1`).get(r)) return true; } catch { /* no lock store here */ } }
+      return false;
+    };
     if (has(rid)) return true;
     let a = null; try { a = tableAnchorOf(contract); } catch { a = null; }
     if (!a) return false;
@@ -481,10 +486,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     } catch { /* it does not decode: verifySeating says why */ }
     const check = checkFor(rid, role, index);
     if (!check || check.refused) return { ok: false, why: `this node cannot draw that round yet${check ? `: ${check.refused}` : ''}` };
-    // A RETRY'S FIRST CERTIFICATE AFTER ENTRY CLOSE, from a peer too (kanban #5201, #5182 c15295: "an attempt's certificate stands before entry close,
-    // never after it"): certify() builds none, and none a peer hands by its batch answer or POST /seating is kept. The attempt is read from the store,
-    // as a restarted seat holds it; one held before entry close stands
-    if (!held && retryExpired({ rid, contract: check.contract })) return { ok: false, why: 'a retry of that round ran and its entry close has passed: no certificate of it stands (kanban #5182)' };
+    // A FIRST CERTIFICATE AFTER ENTRY CLOSE, by the batch answer or POST /seating (kanban #5206 c15419, #5201): kept only as mayCertify says (a verified
+    // entry or lock of the round, and for now no retry run here); one held before entry close stands
+    if (!held && !mayCertify({ rid, contract: check.contract }, role)) return { ok: false, why: NO_CERT_AFTER_CLOSE };
     const v = verifySeating(bytes, check);
     if (!v.ok) return v;
     // KEPT ONLY IN ITS CANONICAL FORM (kanban #1711): verifySeating checks the seated members' signatures and nothing else, so a
@@ -636,12 +640,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // and entry close read again right before it (kanban #5201): the seven signature checks above take milliseconds, and a call begun before close ends after it
     const at = reseatAt(rid, check.contract);
     const lapsed = transact(db, () => {
-      if (retryExpired({ rid, contract: check.contract })) return true;
+      if (!mayCertify({ rid, contract: check.contract }, role)) return true;
       db.prepare('INSERT OR IGNORE INTO seat_certs (round_id, role, cert, confirmed) VALUES (?, ?, ?, 0)').run(rid, role, bytes);
       if (at) writeReseat(rid, role, at);
       return false;
     });
-    if (lapsed) return { ok: false, why: 'a retry of that round ran and its entry close has passed: no certificate of it stands (kanban #5182)' };
+    if (lapsed) return { ok: false, why: NO_CERT_AFTER_CLOSE };
     if (!certs.has(key) || certs.get(key) !== null) certs.set(key, v.seating.seated.map(seatedHexOf));
     keepPeers(rid, role, v.seating.seated);
     // read against the drawn seats until most of them are seen holding it, whenever and however it came (kanban #2360, #2363)
@@ -723,11 +727,21 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // and the attempt's row are one transaction (kanban #4932): a crash between the deletes left signatures without their seatings.
   const setAttempt = (t, n) => { const from = t.start + BigInt(n) * REATTEMPT_MS; t.attempt = n; t.close = from + PRESENT_WINDOW_MS; t.attemptEnd = from + REATTEMPT_MS; };
   const attemptHeld = (rid) => { const r = db.prepare('SELECT attempt FROM seat_attempts WHERE round_id = ?').get(rid); return r ? Number(r.attempt) : 0; };
-  /** A RETRY PAST ITS ENTRY CLOSE (kanban #5182 c15295: "An attempt's certificate stands before entry close, never after it"): a round an attempt ran for -
-   * the one in memory, or the one held in the store - whose entry close is not ahead now. Read again after a tick's network reads, as the clock moved
-   * while it waited (the W3k review: a tick begun 1 ms before entry close, the signatures back 1 ms after it): nothing more is signed and no certificate
-   * of it is stored. */
-  const retryExpired = (t) => BigInt(Math.floor(nowMs())) >= BigInt(t.contract.entryCloseMs) && (!!t.attempt || attemptHeld(t.rid) > 0);
+  /**
+   * MAY ROUND `t` ({ rid, contract }) STILL GET A CERTIFICATE OF `role` HERE (kanban #5206, RULED c15419; build #5211)? Before its entry close: yes, by
+   * the normal rules (#803's late join included). From its entry close on this seat signs no seating of it and makes no certificate of the signatures
+   * it holds (`sign`), and takes a peer's certificate only while the round holds a verified entry or lock - in the round itself, or on a table in a
+   * later round that certificate seats: entries are taken only from a standing certificate on (#4900 Q1, c14820 point 2), so one proves it stood
+   * before the close. With none the round lapses unsigned (#4896), whatever signatures exist. The attempt side of the same rule (#5182 c15295: no
+   * attempt is sought that would stand after entry close) is attemptsLeft. Read again after each network read and right before a certificate is
+   * stored, as the clock moves while they wait (the W3k review: a tick begun 1 ms before entry close, the signatures back 1 ms after it).
+   * NOT YET (kanban #5211): the entries and locks are read from this seat's store only, and a seat that missed its seating took none - its door
+   * refuses an entry while it holds no certificate - so until they are pulled from its peers, a seat that ran no retry of the round still takes a
+   * peer's certificate with none held (#576, #765, #803); one that ran a retry takes it only with one (#5182 c15295, #5201).
+   */
+  const mayCertify = (t, role, { sign = false } = {}) => BigInt(Math.floor(nowMs())) < BigInt(t.contract.entryCloseMs)
+    || (!sign && (seatsEntries(t.rid, role, t.contract, { locks: true }) || !(t.attempt || attemptHeld(t.rid) > 0)));
+  const NO_CERT_AFTER_CLOSE = 'a retry of that round ran, its entry close has passed and it holds no verified entry or lock: no certificate of it is taken (kanban #5206)';
   const beginAttempt = (t, ridHex, n) => {
     const roles = SEATING_ROLES.filter((role) => !hasCert(t.rid, role));
     transact(db, () => {
@@ -1231,7 +1245,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       lap('presents');
       if (stopped()) return;   // kanban #4784: a closed server writes nothing after a peer phase
       // 2. THIS NODE'S SEATING SIGNATURE for each closed round it is seated in, before the reads
-      for (const w of work) if (w.phase === PHASE.CLOSED && !retryExpired(w.t)) signMine(w);
+      for (const w of work) if (w.phase === PHASE.CLOSED) signMine(w);
       // 3. ONE READ PER NODE, for every round of this tick it is drawn for
       // ONLY WHAT THIS NODE STILL LACKS (measured 2026-10-12 21:3x local on seat 3: GET /seating-batch 88 times in 30 s,
       // 14.3 MB of JSON out - every round of the window asked of every node each tick, its PRESENTs sent back though held - the
@@ -1377,10 +1391,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
             }
           } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: an answer of ${b} refused: ${e.message}`); }
         }
-        // after the reads, a retry whose entry close came while they ran signs nothing (kanban #5182). Nor is it JOINED LATE: its attempt cleared at entry
-        // close, #803 joined the only round of a table on the next tick and certified it; retryExpired reads the attempt held in the store, so a seat
-        // restarted after it joins nothing either. #803 for a round no attempt ran for is as before
-        const lapsed = retryExpired(w.t);
+        // after the reads, a round whose entry close came while they ran signs nothing, is not JOINED LATE (#803) and takes no PRESENT late (kanban #5206
+        // c15419, #5182): only a peer's certificate, kept above as mayCertify says
+        const lapsed = !mayCertify(w.t, w.role, { sign: true });
         if (w.phase === PHASE.JOINING && !lapsed) { joinLate(w, sigs); for (const s of sigs) keepSig(w, s); await certify(w); if (stopped()) return; }
         // A RESERVE TAKEN IN FOR A WITHHOLDING (OR SILENT) MEMBER (kanban #1509): not seated by its own seating, it signs the one every other member of it signed already
         if (w.phase === PHASE.CLOSED && !lapsed && !mySignature(w.t.rid, w.role)) { joinLate(w, sigs, { everyOther: true }); for (const s of sigs) keepSig(w, s); }
@@ -1611,6 +1624,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // empty string for a first signature). It is written here before any door can hand it out, and a seat restarted mid-draw hands
   // out the one written - signMine and resign never sign a seating this node signed already, so no seating gets a second one.
   function signSeatingOf(w, seated, held, justification = null) {
+    // every signature of a seating is made here - first, late (#803), re-signed (#738, #1509, #1332) or followed (#4891): none from entry close on (kanban #5206)
+    if (!mayCertify(w.t, w.role, { sign: true })) return false;
     const id = toHex(seatingId({ roundId: w.t.rid, role: w.role, seated }));
     if (db.prepare('SELECT 1 FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, me)) {
       log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: that seating is signed already - a member signs each seating of a draw once`);
@@ -2068,7 +2083,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     }
     const cert = encodeSeatingCertificate({ roundId: w.t.rid, role: w.role, seated: list, seen, justifications, presigs,
       signatures: sigs.filter((x) => signed.seated.includes(x.node)).map((x) => ({ nodePubkey: fromHex(x.node), signature: new Uint8Array(x.signature) })) });
-    if (retryExpired(w.t)) return;   // a retry's certificate stands before entry close, never after it (kanban #5182 c15295)
+    if (!mayCertify(w.t, w.role, { sign: true })) return;   // none made here after entry close (kanban #5206 c15419, #5182 c15295)
     const k = keepCert(w.t.rid, w.role, cert);
     if (k.ok && k.kept) {
       // HANDED TO EVERY OTHER DRAWN NODE, so each holds it - the reserves too - before an entry comes; a resting node (#791) is left

@@ -758,7 +758,8 @@ test('kanban #765: a held first round whose seating is still open is not asked f
 // Nine live nodes here; `dead` (third in score order) reaches everyone, and every request to it gets Cloudflare's 530.
 function deadNet(dead, { warm = false, protocolVersion = 20 } = {}) {
   const S0 = START + 600000n;          // room for the earlier round before it
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: S0, protocolVersion };
+  // entry close at the start, as a series' round has it (series.js): from entry close on no seating is signed (kanban #5206)
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: S0, entryCloseMs: S0, protocolVersion };
   const bytes = encodeRoundContract(c);
   const rid = roundIdOf(c);
   const earlier = { ...c, startTimeMs: S0 - 240000n };
