@@ -9,9 +9,9 @@
 //
 // THE APPS ARE PLACED FIRST (kanban #3919): this tree tracks no app (kanban #575); a test that imports packages/nextblock, rock-paper-scissors,
 // btc-updown or hello-world reads the copy tools/fetch-apps.mjs places at the pin of apps.lock.json. A tree that skipped that step (a fresh
-// clone, an rsynced copy) ran 1214 of 7166 tests red on "Cannot find module packages/nextblock/...". So before node starts, every required app
-// whose folder is missing or carries another pin's .arena-app.json is placed by fetch-apps with a deadline (optional apps are skipped,
-// kanban #5180); an app already at its pin costs one small file read. ARENA_TEST_APPS=0 skips the step (a machine without network).
+// clone, an rsynced copy) ran 1214 of 7166 tests red on "Cannot find module packages/nextblock/...". So before node starts, every app whose
+// folder is missing or carries another pin's .arena-app.json is placed by fetch-apps with a deadline; an optional app this machine never
+// cloned is skipped, as fetch-apps does (kanban #5180); an app already at its pin costs one small file read. ARENA_TEST_APPS=0 skips the step.
 //
 //     node ../../tools/test-tmp.mjs --test --test-timeout=120000 test/*.test.js        (every package's `npm test`)
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
@@ -24,11 +24,11 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // kanban #5180: a fresh fetch of the apps takes ~15s; cap it at 60s so a stalled remote never hangs a test run
 const rawTimeout = Number(process.env.ARENA_TEST_APPS_TIMEOUT_MS);
 const FETCH_TIMEOUT_MS = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 60_000;
-/** The required apps of apps.lock.json not placed at their pin in this tree (optional apps are skipped, matching fetch-apps). */
+/** The apps of apps.lock.json not placed at their pin in this tree; an optional app with no checkout in .apps/ (not readable here) is left out. */
 export function appsNotPlaced(root = ROOT) {
   const lock = JSON.parse(readFileSync(join(root, 'apps.lock.json'), 'utf8'));
-  return Object.entries(lock.apps).filter(([, app]) => {
-    if (app.optional) return false;
+  return Object.entries(lock.apps).filter(([name, app]) => {
+    if (app.optional && !existsSync(join(root, '.apps', name, '.git'))) return false;
     try { return JSON.parse(readFileSync(join(root, app.copy, '.arena-app.json'), 'utf8')).commit !== app.commit; } catch { return true; }
   }).map(([name]) => name);
 }
