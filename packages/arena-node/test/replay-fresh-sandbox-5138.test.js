@@ -72,3 +72,10 @@ for (const v40 of [false, true]) {
       [[20, Buffer.from(marks[1].stateHash).toString('hex')], [TICKS, Buffer.from(marks.at(-1).stateHash).toString('hex')]]);
   });
 }
+
+test('#5138 a malformed mark is answered { ok: false }, as before the split, and never thrown', () => {
+  const core = { name: 'run counter', hash, url: pathToFileURL(file).href, config: {}, v40: false };
+  const r = replay(transcript, entry, { core, seedWord: 7, marks: [{ tick: 1 }] });
+  assert.equal(r.ok, false);
+  assert.equal(typeof r.why, 'string');
+});
