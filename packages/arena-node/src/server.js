@@ -143,7 +143,7 @@ import { revealStands, headToHeadCommit } from '../../arena-protocol/src/head-to
 import { certifiesLockSet, LOCK_SET_WINDOW_MS, LOCK_SET_MAX_ENTRIES, lockSetViewsAllSeen, certifiedSeats } from '../../arena-protocol/src/lock-set.js';   // kanban #2561, #3257
 import { LockSetBook } from './lock-set-book.js';
 import { toHex, fromHex, sha256, taggedHash } from '../../arena-protocol/src/hash.js';
-import { rowsCatchUp, firstRowidOpenedAfter } from './rows-catch-up.js';
+import { rowsCatchUp, firstRowidOpenedAfter, roundsFollower } from './rows-catch-up.js';
 import { playOwnerDigest, PLAY_OWNER_NONCE_BYTES } from '../../arena-protocol/src/play-owner.js';
 import { advertInTransaction, nodeBondOf } from '../../arena-protocol/src/census.js';
 
@@ -5244,9 +5244,6 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // ITS SOURCES ARE JUDGED BY THE LIST LIVE AT ITS CENSUS HEIGHT (kanban #921): the same answer on every seat, whenever the seat asks
   const listedSources = (entries) => ({ hosts: entries.map((e) => e.host), inits: Object.fromEntries(entries.filter((e) => e.init).map((e) => [e.host, e.init])) });
   const sourcesOfRound = (c) => listedSources(ballotTally && c.networkId instanceof Uint8Array ? ballotTally.entriesAt(toHex(c.networkId), c.censusHeight) : SOURCE_ENTRIES);
-  // rows a due pass reads per statement while it catches up, one statement a turn (kanban #4784)
-  const DUE_PAGE = 1024;
-  let drawnAfterRowid = null;          // the rounds row read last (kanban #791); null: not yet started (kanban #4784)
   // THE DRAWN ATTESTOR'S WORDS AND OPENING VALUES, KEPT (kanban #1376): a restarted seat serves the word it signed - never a second one from a later read
   // the drawn attestor's words and starts in the seat's database (kanban #1376; drawn-attestor.js drawnStoreOf)
   const drawnStore = drawnHosted ? drawnStoreOf(round.db) : null;
@@ -5254,18 +5251,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE DRAWN ROUNDS' ROWS, ONE PAGE A TURN UNTIL CAUGHT UP (kanban #4784, rows-catch-up.js): a start's first pass read every row of the last
   // 40 days (the whole rounds table on a testnet4 seat, contracts included) in one .all() - ~30 s of the seat's thread on Beelink seat 1
   // (2026-12-14). It starts at the first row opened in the band (the opened_ms index); `+opened_ms` keeps SQLite on the rowid order
-  const drawnPage = () => {
+  // the rows read after the last one read (kanban #791), from the first opened in the band (kanban #4784); the cursor is the follower's (kanban #5102)
+  const drawnBandOf = (now) => { const band = sourceHosted ? 40 * DAY_MS : DRAWN_KEEP_MS; return { band, back: now - Math.max(band, DRAWN_KEEP_MS + Number(SERIES_WRITE_AHEAD_MS)) }; };
+  const drawnPage = roundsFollower(round.db, { name: 'drawn-due', columns: 'opened_ms AS at, lower(hex(round_id)) AS h, lower(hex(substr(contract, 36, 32))) AS g',
+    from: () => firstRowidOpenedAfter(round.db, drawnBandOf(round.now()).back), onRows: (rows) => {
     const now = round.now();
-    const drawnBand = sourceHosted ? 40 * 86400000 : DRAWN_KEEP_MS;
-    const back = now - Math.max(drawnBand, DRAWN_KEEP_MS + Number(SERIES_WRITE_AHEAD_MS));
-    if (drawnAfterRowid === null) drawnAfterRowid = firstRowidOpenedAfter(round.db, back);
+    const { band: drawnBand, back } = drawnBandOf(now);
     const drawnIds = [...hosted.entries()].filter(([, h]) => h && h.manifest && isDrawnAttest(h.manifest)).map(([k]) => k.toLowerCase());
     // the page by rowid; the band's filter on what it handed back, as the one statement had it
-    const rows = round.db.prepare('SELECT rowid AS n, opened_ms AS at, lower(hex(round_id)) AS h, lower(hex(substr(contract, 36, 32))) AS g FROM rounds WHERE rowid > ? ORDER BY rowid LIMIT ?')
-      .all(drawnAfterRowid, DUE_PAGE);
     const ids = new Set(drawnIds);
     for (const r of rows) {
-      if (r.n > drawnAfterRowid) drawnAfterRowid = r.n;
       if (!(Number(r.at) > back)) continue;
       if (!(Number(r.at) > now - drawnBand) && !ids.has(r.g)) continue;
       try {
@@ -5275,8 +5270,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         else if (plugin && isDrawnAttest(plugin.manifest)) { const w = marketWindowOf(c, plugin.manifest); if (w.ok && w.window) drawnContracts.set(r.h, { c, window: w.window, ...(plugin.manifest.source ? { source: plugin.manifest.source, outcomes: plugin.manifest.outcomes } : {}), openedMs: Number(r.at) }); }
       } catch { /* not a drawn round */ }
     }
-    return rows.length === DUE_PAGE;
-  };
+  } });
   const drawnRows = rowsCatchUp(drawnPage);
   const drawnAttestor = drawnHosted ? new DrawnAttestor({
     store: drawnStore,
@@ -5521,7 +5515,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   roster.seatedFor = seatedOfRound;
   if (seating) seatRoundStall = (rid) => seating.seatRoundOf(rid);
-  const seatingTimer = seating ? setInterval(() => { seating.tick(); }, Number(process.env.ARENA_SEATING_TICK_MS || 2000)) : null;
+  const seatingTimer = seating ? setInterval(() => { if (!shuttingDown) seating.tick(() => shuttingDown); }, Number(process.env.ARENA_SEATING_TICK_MS || 2000)) : null;   // kanban #4784: no tick after close(), and a running one stops at it
   if (seatingTimer) seatingTimer.unref();
   // THE HEARTBEAT (§5A.3, protocol 22, kanban #727, the owner 2026-10-27): with seating on, this node beats for every 22 round's heartbeat
   // slots to each slot's committee, and as a member signs who it heard - the certificates prove a stopped node out within a day
@@ -5736,11 +5730,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // audit is the §13A.1 eligible set (auditSetFor) less the round's players; the window's start is its close less W (the contract's own).
   // the window first (kanban #4784): pluginForRound of a day round asks its core's levelSeed in the sandbox, on the thread - at a start, for
   // every round of the last 78 h (~12 % of Beelink seat 1's thread for a minute, 2026-12-14); a round on the long window is no such round anyway
+  const H2H_SHORT_WINDOW_MS = 600_000n;   // a head-to-head round on the short window: W under 10 min
   const h2hShortRound = (c) => {
     if (!c) return false;
-    let w = null; try { w = BigInt(c.objectionWindowMs); } catch { w = null; }
-    if (w !== null && !(w < 600_000n)) return false;
-    const f = pluginForRound(c, hosted); return f.ok && f.headToHead === true && BigInt(c.objectionWindowMs) < 600_000n;
+    // the window read once, before the plugin is asked (kanban #4784); one that does not parse is no short window (kanban #5106)
+    let w; try { w = BigInt(c.objectionWindowMs); } catch { return false; }
+    if (!(w < H2H_SHORT_WINDOW_MS)) return false;
+    const f = pluginForRound(c, hosted); return f.ok && f.headToHead === true;
   };
   const h2hContext = (rid) => {
       const c = contractOfRound(rid);
@@ -5929,19 +5925,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // window, never 60 s). Only rows new since the last pass are read (by rowid, as the drawn-attestation pass does, kanban #791); the
   // short-window head-to-head rounds among them are kept with their window until it has closed (bounded, the nearest close kept)
   const h2hWindows = new Map();   // round hex -> { rid, c, startMs, closeMs }
-  let h2hAfterRowid = null;
   const H2H_KEEP_MAX = 20000;
   const h2hBackMs = () => Number(SERIES_WRITE_AHEAD_MS) + 6 * 3600000;
   // ONE PAGE A TURN UNTIL CAUGHT UP (kanban #4784, rows-catch-up.js): a start's first pass read every row of the last 78 h in one .all() - 30+ s of
   // the seat's thread on Beelink seat 1 (2026-12-14); it starts at the first row opened in the window (the opened_ms index), not at row 1.
   // `+opened_ms` keeps SQLite on the rowid order (no sort of the whole window before the first page)
-  const h2hPage = () => {
+  const h2hPage = roundsFollower(round.db, { name: 'h2h-due', columns: 'round_id, contract', where: '+opened_ms > ?', params: () => [round.now() - h2hBackMs()],
+    from: () => firstRowidOpenedAfter(round.db, round.now() - h2hBackMs()), onRows: (rows) => {
     const now = round.now();
-    if (h2hAfterRowid === null) h2hAfterRowid = firstRowidOpenedAfter(round.db, now - h2hBackMs());
-    const rows = round.db.prepare('SELECT rowid AS n, round_id, contract FROM rounds WHERE rowid > ? AND +opened_ms > ? ORDER BY rowid LIMIT ?')
-      .all(h2hAfterRowid, now - h2hBackMs(), DUE_PAGE);
     for (const r of rows) {
-      if (r.n > h2hAfterRowid) h2hAfterRowid = r.n;
       let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
       if (!h2hShortRound(c)) continue;
       let w; try { w = windowsOf(c); } catch { continue; }
@@ -5949,8 +5941,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!Number.isFinite(startMs) || closeMs < now) continue;
       h2hWindows.set(toHex(r.round_id), { rid: new Uint8Array(r.round_id), c, startMs, closeMs });
     }
-    return rows.length === DUE_PAGE;
-  };
+  } });
   const h2hRows = rowsCatchUp(h2hPage);
   const h2hDue = () => {
     const now = round.now(), out = [];
@@ -6214,7 +6205,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // AN ENDED HOLD IS NOT KEPT FOR EVER (kanban #4804, audit 20 c2-longrun-play-1: 40,000 holds ended ~120 days ago were read back at
   // every start and one stranger GET /closing serialised all of them - 17.7 MB, ~100 ms on this thread): a run SIGNED or decided more
   // than CLOSE_HOLD_KEEP_MS ago is deleted from the store and the map, at start and hourly. A HOLDING run is always kept.
-  const CLOSE_HOLD_KEEP_MS = 30 * 86400000;
+  const CLOSE_HOLD_KEEP_MS = 30 * DAY_MS;
   const pruneClosing = () => {
     const before = Date.now() - CLOSE_HOLD_KEEP_MS;
     try { round.pruneCloseHolds(before); } catch { /* next time */ }
@@ -7450,9 +7441,95 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // { closedBefore, picked } in start_marks, and the next start reads the rounds it picked again plus every round closed at or after
   // closedBefore - the walk's own start less a day (RESUME_LAG_MS), so a close landing during a walk is read again by the next one.
   // And the loop is let go every RESUME_SLICE_MS of work, not every 512 rounds (one 512 held it 250-450 ms)
-  const RESUME_MARK = 'close-resume', RESUME_LAG_MS = 86400000, RESUME_SLICE_MS = 20;
+  const RESUME_MARK = 'close-resume', RESUME_LAG_MS = DAY_MS, RESUME_SLICE_MS = 20;
+  // A ROUND LAPSED HERE (kanban #4784, spec ruling on #4896, comment 14799): its entry closed at least LAPSE_MS AND at least LAPSE_BLOCKS ago
+  // (whichever is later: a fast or slow chain does not cut it short), and this seat holds for it no seating certificate, no verified lock, no
+  // settlement and no signed result. Its close logic is not run again at a start; it signs and publishes nothing, and its rows are kept. The
+  // blocks are counted by the chain's median time: the block LAPSE_BLOCKS below the tip has a median time at or after the entry close. A seat
+  // that cannot read its chain lapses nothing. The walk's mark keeps the lapsed rounds and the next start asks again, so a round that got a
+  // certificate, a lock or a result since leaves LAPSED and is walked as any closed round (rule 4).
+  const LAPSE_MS = 3 * DAY_MS, LAPSE_BLOCKS = 432, LAPSE_CHAIN_WAIT_MS = 10000;
+  const lapseCheck = (walkStart) => {
+    let before;   // a round lapses when its entry closed at or before this; null: none does
+    const lapseBefore = async () => {
+      if (before !== undefined) return before;
+      before = null;
+      if (typeof chainTip !== 'function' || typeof blockTimeAt !== 'function') return before;
+      try {
+        const mtp = await Promise.race([(async () => {
+          const tip = Number(await chainTip());
+          return Number.isSafeInteger(tip) && tip >= LAPSE_BLOCKS ? Number(await blockTimeAt(tip - LAPSE_BLOCKS)) : NaN;
+        })(), new Promise((r) => { const t = setTimeout(() => r(NaN), LAPSE_CHAIN_WAIT_MS); if (t.unref) t.unref(); })]);
+        if (Number.isFinite(mtp)) before = Math.min(walkStart - LAPSE_MS, mtp);
+      } catch { before = null; }
+      return before;
+    };
+    const hasTable = (name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+    // A CERTIFICATE IN EITHER STORE (presence-book.js heldCert): the seating agent's own (seat_certs) or one gathered and verified (presence_certs)
+    const certHeld = seating && hasTable('seat_certs') ? { get: (id) => SEATING_ROLES.some((role) => presence.heldCert(id, role)) } : null;
+    const reseatHeld = hasTable('seat_reseats') ? db.prepare('SELECT 1 FROM seat_reseats WHERE anchor = ? AND idx <= ? LIMIT 1') : null;
+    // a gathered certificate has no seat_reseats row: the lowest check-in index of each table with one, read once a walk when first asked.
+    // A contract that could not be read leaves the map incomplete (kanban #4784): it may be any table's check-in, so every round it could seat is kept -
+    // a read that throws, a held row that does not decode (contractOf null) or a table anchor that cannot be derived. No row, or no table round: skipped
+    let gathered = null, gatheredWhole = true;
+    const gatheredAt = (anchorHex, index) => {
+      if (!gathered) {
+        gathered = new Map(); gatheredWhole = true;
+        for (const r of db.prepare('SELECT DISTINCT round_id FROM presence_certs').all()) {
+          const id = new Uint8Array(r.round_id);
+          let c, a;
+          try {
+            c = round.contractOf(id);
+            if (!c && round.has(id)) throw new Error('a held contract that does not decode');
+            a = c ? tableAnchorOf(c) : null;
+          } catch { gatheredWhole = false; continue; }
+          if (a && !a.first) { const h = toHex(a.anchorId); gathered.set(h, Math.min(gathered.get(h) ?? Infinity, c.roundIndex)); }
+        }
+      }
+      return !gatheredWhole || (gathered.get(anchorHex) ?? Infinity) <= index;
+    };
+    // A LATER ROUND OF A TABLE IS SEATED BY ITS TABLE (seating-agent.js seatedAt): its certificate is kept under the table's round 0, or under a
+    // check-in at or below its index (seat_reseats), never under its own id. A seat that runs no seating (its
+    // seat_certs are empty: presence-book.js makes the table) or holds no such table cannot tell whether a round was seated: it lapses nothing
+    // A check-in's certificate kept without its reseat row gets one from the seating agent's first tick (seating-agent.js backfillReseats), so such
+    // a round is decided once that has run (null here until then); if it failed, the round is kept this start
+    const seatedNow = (rid, c) => {
+      if (!certHeld || certHeld.get(rid)) return true;
+      let a = null; try { a = tableAnchorOf(c); } catch { a = null; }
+      if (!a || a.first) return false;
+      return certHeld.get(a.anchorId) || !reseatHeld || reseatHeld.get(toHex(a.anchorId), c.roundIndex) || gatheredAt(toHex(a.anchorId), c.roundIndex) ? true : null;
+    };
+    const held = [
+      db.prepare('SELECT 1 FROM stake_locks WHERE round_id = ? LIMIT 1'),
+      db.prepare('SELECT 1 FROM lock_settlements WHERE round_id = ?'),
+      db.prepare('SELECT 1 FROM fed_lock_settlements WHERE round_id = ? LIMIT 1'),
+      db.prepare('SELECT 1 FROM late_lock_settlements WHERE round_id = ? LIMIT 1'),
+      db.prepare('SELECT 1 FROM results WHERE round_id = ? LIMIT 1'),
+    ];
+    const feeLock = db.prepare('SELECT 1 FROM fee_locks WHERE entry_id = ?');
+    const heldHere = (rid, entries) => held.some((q) => q.get(rid)) || entries.some(({ entryId }) => feeLock.get(entryId));
+    // true: lapsed; false: kept; null: a later table round that only the seating agent's backfill can decide (afterBackfill)
+    const check = async (rid, entries) => {
+      const c = round.contractOf(rid);
+      if (!c || typeof c.entryCloseMs !== 'bigint' || c.entryCloseMs > BigInt(walkStart - LAPSE_MS)) return false;
+      if (heldHere(rid, entries)) return false;
+      const b = await lapseBefore();
+      if (b === null || c.entryCloseMs > BigInt(Math.floor(b)) || heldHere(rid, round.entriesOf(rid))) return false;   // and a lock or entry that came while the chain was read
+      const s = seatedNow(rid, c);
+      return s === null ? null : !s;
+    };
+    // WHAT CAME DURING THE WAIT COUNTS (kanban #4784): a lock, a certificate or a gathered check-in that landed while the walk waited keeps the
+    // round - each is read again, and the gathered check-ins once more, all before any round's close runs again
+    const afterBackfill = async (rids) => {
+      const ready = await seating.reseatsReady();
+      if (shuttingDown) return null;   // kanban #4784: a closed server decides nothing
+      gathered = null;
+      return rids.map((rid) => ready && !heldHere(rid, round.entriesOf(rid)) && seatedNow(rid, round.contractOf(rid)) === null);
+    };
+    return { check, afterBackfill };
+  };
   const resumingCloses = Promise.resolve([]).then(async (already) => {
-    const picked = [];
+    const picked = [], lapsed = [];
     // PAGE BY PAGE, AND THE LOOP LET GO BETWEEN PAGES (kanban #3238): all closed rounds read at once took a seat's heap to 1.3 GB and its
     // malloc to 1.5 GB at start (round.js eachClosedRound)
     const self = toHex(round.pubkey);
@@ -7460,7 +7537,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const walkWall = Date.now();
     const mark = round.startMark(RESUME_MARK);
     const kept = mark && Number.isSafeInteger(mark.closedBefore) && Array.isArray(mark.picked) ? mark : null;
-    const walk = kept ? round.closedToResume(kept) : round.eachClosedRound();
+    const keptLapsed = kept && Array.isArray(kept.lapsed) ? kept.lapsed.filter((h) => /^[0-9a-f]{64}$/.test(String(h))).map(fromHex) : [];
+    const walk = kept ? (function* () { yield* keptLapsed; yield* round.closedToResume(kept); })() : round.eachClosedRound();
+    const lapses = lapseCheck(walkStart);
+    // THE ROUNDS THAT WAIT ON THE BACKFILL ARE DECIDED AT THE WALK'S END (kanban #4784): the walk is serial, and a paying head-to-head round
+    // behind such a round waited with it past its result window (#3811 below). The other rounds keep their order and timing
+    const undecided = [];
+    const rerun = async (rid, key, runs) => {
+      console.log(`[close] ${key.slice(0, 16)} closed with ${runs} run(s) short of final here: running its close logic again`);
+      picked.push(key);
+      await afterClose(rid);
+    };
     // a round can come twice only from a kept mark (picked, then closed since): those few are told apart; a whole walk keeps no set
     const walked = kept ? new Set() : null;
     let slice = Date.now(), whole = true, read = 0;
@@ -7491,14 +7578,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         continue;
       }
       if (!short.length) continue;
-      console.log(`[close] ${key.slice(0, 16)} closed with ${short.length} run(s) short of final here: running its close logic again`);
-      picked.push(key);
-      await afterClose(rid);
+      const gone = await lapses.check(rid, held);
+      if (shuttingDown) { whole = false; break; }   // kanban #4784: a closed server's walk keeps no mark and runs no close
+      if (gone === null) { undecided.push({ rid, key, runs: short.length }); continue; }
+      if (gone) { lapsed.push(key); continue; }
+      await rerun(rid, key, short.length);
     }
-    console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked${whole ? '' : ', stopped by the shutdown'}`);
-    if (whole) {
+    if (whole && undecided.length) {
+      const gone = shuttingDown ? null : await lapses.afterBackfill(undecided.map((u) => u.rid));   // null: the server closed
+      if (!gone) whole = false;
+      else for (const [i, { rid, key, runs }] of undecided.entries()) {
+        if (shuttingDown) { whole = false; break; }
+        if (gone[i]) lapsed.push(key); else await rerun(rid, key, runs);
+      }
+    }
+    console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${whole ? '' : ', stopped by the shutdown'}`);
+    if (whole && !shuttingDown) {
       const closedBefore = Math.max(kept ? kept.closedBefore : 0, walkStart - RESUME_LAG_MS);
-      try { round.putStartMark(RESUME_MARK, { closedBefore, picked }); } catch (e) { console.error(`[close] the walk's mark was not kept: ${e.message}`); }
+      try { round.putStartMark(RESUME_MARK, { closedBefore, picked, lapsed }); } catch (e) { console.error(`[close] the walk's mark was not kept: ${e.message}`); }
     }
     return picked;
   }).catch((e) => { console.error(`[close] ${e.message}`); return []; });
@@ -21432,6 +21529,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (attestedSweep) { clearInterval(attestedSweep); attestedSweep = null; }
         if (marketsTimer) clearInterval(marketsTimer);
         clearInterval(keyEpochTimer); if (keyEpochSoonTimer) clearTimeout(keyEpochSoonTimer); clearInterval(earlyReseatTimer);
+        if (seatingTimer) clearInterval(seatingTimer);   // kanban #4784
         if (orderBatchTimeout) { clearTimeout(orderBatchTimeout); orderBatchTimeout = null; }
         if (priceTimeout) { clearTimeout(priceTimeout); priceTimeout = null; }
         if (dayLevelTimer) { clearInterval(dayLevelTimer); dayLevelTimer = null; }
