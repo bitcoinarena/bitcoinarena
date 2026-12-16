@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_TMP_SRC = join(REPO_ROOT, 'tools/test-tmp.mjs');
 
-function makeFixture(t, { lock, placed = [] }) {
+function makeFixture(t, { lock, placed = [], cloned = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'test-tmp-5180-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'tools'), { recursive: true });
@@ -32,6 +32,7 @@ function makeFixture(t, { lock, placed = [] }) {
       JSON.stringify({ repo: app.repo, commit: app.commit, files: 1 }),
     );
   }
+  for (const name of cloned) mkdirSync(join(dir, '.apps', name, '.git'), { recursive: true });
   return dir;
 }
 
@@ -103,4 +104,22 @@ test('#5180: ARENA_TEST_APPS=0 skips fetch-apps even when a required app is miss
   assert.equal(res.status, 0);
   assert.equal(res.stdout.trim(), 'SKIPPED_OK');
   assert.equal(res.stderr.includes('STANDIN_FETCH_CALLED'), false);
+});
+
+test('#5180: an optional app this machine has cloned is still refreshed when its pin moves', (t) => {
+  const req = { repo: 'example/req', commit: '111111111111', copy: 'packages/req', paths: ['/*'] };
+  const opt = { repo: 'example/opt', optional: true, commit: '222222222222', copy: 'packages/opt', paths: ['/*'] };
+  const dir = makeFixture(t, {
+    lock: { apps: { 'arena-app-req': req, 'arena-app-opt': opt } },
+    placed: [req, { ...opt, commit: '000000000000' }],
+    cloned: ['arena-app-opt'],
+  });
+
+  const res = spawnSync(
+    process.execPath,
+    [join(dir, 'tools/test-tmp.mjs'), '-e', "console.log('SHOULD_NOT_RUN')"],
+    { encoding: 'utf8', timeout: 4000, env: cleanEnv({ ARENA_TEST_APPS_TIMEOUT_MS: '500' }) },
+  );
+
+  assert.match(res.stderr, /STANDIN_FETCH_CALLED:arena-app-opt/, `fetch-apps should be asked for the stale optional app: ${res.stderr}`);
 });
