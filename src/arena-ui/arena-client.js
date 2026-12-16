@@ -2525,18 +2525,44 @@ function stakeExpiryFits(contract, { manifest = null } = {}) {
 // settlement transaction unbuildable for every entry in it. A prefix check alone let 0x02 || 0xff*32 through; every such
 // check now asks this module.
 
+
 const P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
+const SQRT_EXP = (P + 1n) / 4n;
 const modpow = (b, e, m) => { let r = 1n; b %= m; while (e > 0n) { if (e & 1n) r = (r * b) % m; b = (b * b) % m; e >>= 1n; } return r; };
 const bigOf = (x) => { let v = 0n; for (const b of x) v = (v << 8n) | BigInt(b); return v; };
+
+// Strictly bounded LRU cache (kanban #4908) so repeated validation of known pubkeys skips BigInt modpow
+// while random attacker-supplied 32-byte keys cannot exhaust memory.
+const ON_CURVE_CACHE_MAX = 8192;
+const onCurveCache = new Map();
+
+function onCurveCacheSize() {
+  return onCurveCache.size;
+}
 
 /** Is `x` (32 bytes) the x coordinate of a secp256k1 point (BIP340 lift_x)? */
 function onCurveX(x) {
   if (!(x instanceof Uint8Array) || x.length !== 32) return false;
+  const key = toHex(x);
+  const hit = onCurveCache.get(key);
+  if (hit !== undefined) {
+    onCurveCache.delete(key);
+    onCurveCache.set(key, hit);
+    return hit;
+  }
   const v = bigOf(x);
-  if (v >= P) return false;
-  const c = (modpow(v, 3n, P) + 7n) % P;
-  const y = modpow(c, (P + 1n) / 4n, P);
-  return (y * y) % P === c;
+  let ok = false;
+  if (v < P) {
+    const v2 = (v * v) % P;
+    const c = ((v2 * v) % P + 7n) % P;
+    const y = modpow(c, SQRT_EXP, P);
+    ok = (y * y) % P === c;
+  }
+  if (onCurveCache.size >= ON_CURVE_CACHE_MAX) {
+    onCurveCache.delete(onCurveCache.keys().next().value);
+  }
+  onCurveCache.set(key, ok);
+  return ok;
 }
 
 /** Is `k` a 33-byte compressed secp256k1 point: 0x02 or 0x03, then an x on the curve? */
@@ -10835,7 +10861,7 @@ const txCountOf = (block) => (isPartialBlock(block) ? block.txCount : (block.tra
 /** The merkle branch of a view's block's `i`-th transaction: kept for a partial block, computed from `txids` (all of them) for a whole one. */
 function branchIn(block, i, txids = null) {
   if (isPartialBlock(block)) return block.branches[i];
-  return merkleBranchOf(txids || block.transactions.map((raw) => parseTransaction(raw).txid), i);
+  return merkleBranchOf(txids || block.transactions.map((raw) => parseTransactionKept(raw).txid), i);
 }
 
 /**
@@ -11168,7 +11194,7 @@ function reaffirmedBonds(view, entries, { atHeight, networkId, verify } = {}) {
     (block.transactions || []).forEach((raw, i) => {
       const position = positionIn(block, i);   // a partial block's kept position (partial-view.js)
       let tx;
-      try { tx = parseTransaction(raw); } catch { return; }
+      try { tx = parseTransactionKept(raw); } catch { return; }
       for (const c of commitmentsOf(tx)) {
         const p = readReaffirmationPayload(c);
         if (!p || !sameReaffirmBytes(p.networkPrefix, prefix)) continue;
@@ -16594,11 +16620,10 @@ function startOf(facts, key, nodeKey) {
  * OP_RETURN hint is a SERVED_FOREIGN_FILE slash mark and whose input 0 is a path-B spend (the slash-start leaf) by the very node key it names -
  * Bitcoin took that spend only with the census key's signature, so nobody else can bar a key. -> Set of node key hex.
  */
-function barredByMarks(blocks, censusHeight) {
-  const out = new Set();
-  for (const block of blocks || []) {
-    if (!(block.height <= censusHeight - SLASH_MARK_DEPTH + 1)) continue;
-    for (const raw of block.transactions) {
+function slashMarksInBlock(txs) {
+  return keptForBlock(txs, 'slashMarks', () => {
+    const keys = [];
+    for (const raw of txs) {
       const tx = parsedTx(raw);
       let mark = null;
       for (const o of tx.outputs) {
@@ -16613,8 +16638,17 @@ function barredByMarks(blocks, censusHeight) {
       const items = stack.length > 2 && stack[stack.length - 1][0] === 0x50 ? stack.slice(0, -1) : stack;
       const leaf = items[items.length - 2];
       if (!leaf || leaf.length !== 68 || toHex(slashStartLeaf(mark.key, leaf.slice(35, 67))) !== toHex(leaf)) continue;
-      out.add(toHex(mark.key));
+      keys.push(toHex(mark.key));
     }
+    return keys;
+  });
+}
+
+function barredByMarks(blocks, censusHeight) {
+  const out = new Set();
+  for (const block of blocks || []) {
+    if (!(block.height <= censusHeight - SLASH_MARK_DEPTH + 1)) continue;
+    for (const k of slashMarksInBlock(block.transactions)) out.add(k);
   }
   return out;
 }
@@ -19187,7 +19221,7 @@ function findPublication(view, roundIdBytes) {
   for (let i = 0; i < view.blocks.length; i++) {
     for (const raw of view.blocks[i].transactions || []) {
       let tx;
-      try { tx = parseTransaction(raw); } catch { continue; }
+      try { tx = parseTransactionKept(raw); } catch { continue; }
       if (publishesRound(tx, roundIdBytes)) return { tx, height: view.firstHeight + i };
     }
   }
@@ -19558,7 +19592,7 @@ function findSeriesPublication(view, seriesIdBytes, { signed = null } = {}) {
   for (let i = 0; i < view.blocks.length; i++) {
     for (const raw of view.blocks[i].transactions || []) {
       let tx;
-      try { tx = parseTransaction(raw); } catch { continue; }
+      try { tx = parseTransactionKept(raw); } catch { continue; }
       if (commitmentsOf(tx).some((p) => p.length === want.length && p.every((b, j) => b === want[j]))
         && (typeof signed !== 'function' || signed(seriesHexOf(tx.txid)))) return { tx, height: view.firstHeight + i };
     }
@@ -22905,17 +22939,21 @@ const SHARES_TOTAL = 7;
 
 const mod = (n) => ((n % FIELD) + FIELD) % FIELD;
 
-/** Fermat, since the field is prime: a^(p-2) is a's inverse. */
+/**
+ * Extended Euclidean Algorithm modular inverse mod FIELD (kanban #4908).
+ * NOTE: Variable-time; used ONLY on public participant index differences (xi - xj) in reconstruct(),
+ * never on secret scalars.
+ */
 function inverse(a) {
-  let result = 1n;
-  let base = mod(a);
-  let e = FIELD - 2n;
-  while (e > 0n) {
-    if (e & 1n) result = mod(result * base);
-    base = mod(base * base);
-    e >>= 1n;
+  let t = 0n, newT = 1n;
+  let r = FIELD, newR = mod(a);
+  if (newR === 0n) throw new RangeError('zero has no inverse mod FIELD');
+  while (newR !== 0n) {
+    const q = r / newR;
+    [t, newT] = [newT, t - q * newT];
+    [r, newR] = [newR, r - q * newR];
   }
-  return result;
+  return t < 0n ? t + FIELD : t;
 }
 
 /**
@@ -23111,14 +23149,16 @@ function reconstruct(shares, { needed = SHARES_NEEDED, stakeCommitment } = {}) {
   const use = shares.slice(0, needed);
   let secret = 0n;
   for (let i = 0; i < use.length; i++) {
-    let term = use[i].value;
+    const xi = BigInt(use[i].signerNode);
+    let num = use[i].value;
+    let den = 1n;
     for (let j = 0; j < use.length; j++) {
       if (i === j) continue;
-      const xi = BigInt(use[i].signerNode);
       const xj = BigInt(use[j].signerNode);
-      term = mod(term * mod(-xj) * inverse(xi - xj));
+      num = mod(num * mod(-xj));
+      den = mod(den * mod(xi - xj));
     }
-    secret = mod(secret + term);
+    secret = mod(secret + mod(num * inverse(den)));
   }
   const opened = scalarTo32(secret);
 
@@ -52157,16 +52197,55 @@ function clearBatch({ orders, feeBps }) {
   const sides = [book.filter((o) => o.outcome === YES), book.filter((o) => o.outcome === NO)];
   const want = (o, q) => (o.fixed !== undefined ? (q <= o.price ? o.fixed : 0n) : demandAt(o, q));
 
-  // THE CANDIDATE PRICES: every limit, as the price of YES it means
+  // THE CANDIDATE PRICES: every limit, as the price of YES it means (sorted ascending).
+  // YES demand d0(pi) is monotonically non-increasing in pi; NO demand d1(pi) is monotonically non-decreasing.
+  // Binary-search the crossing index k (first index where d0 <= d1) in O(log P) evaluations, then check the
+  // leftmost index of any exact (v, gap) plateau on the left side (< k) so tie-breaking (highest v, lowest gap,
+  // lowest pi) is bit-identical to scanning all candidates (kanban #4908).
   const candidates = [...new Set(book.map((o) => String(o.outcome === YES ? o.price : PRICE_SCALE - o.price)))].map(BigInt).sort((a, b) => (a < b ? -1 : 1));
+  const evalCache = new Map();
+  const evalAt = (idx) => {
+    let r = evalCache.get(idx);
+    if (r !== undefined) return r;
+    const pi = candidates[idx];
+    const q0 = pi, q1 = PRICE_SCALE - pi;
+    let d0 = 0n, d1 = 0n;
+    for (const o of sides[0]) d0 += want(o, q0);
+    for (const o of sides[1]) d1 += want(o, q1);
+    const v = d0 < d1 ? d0 : d1;
+    const gap = d0 > d1 ? d0 - d1 : d1 - d0;
+    r = { pi, v, gap, d: [d0, d1] };
+    evalCache.set(idx, r);
+    return r;
+  };
   let best = null;
-  for (const pi of candidates) {
-    const q = [pi, PRICE_SCALE - pi];
-    const d = sides.map((s, k) => s.reduce((t, o) => t + want(o, q[k]), 0n));
-    const v = d[0] < d[1] ? d[0] : d[1];
-    if (v === 0n) continue;
-    const gap = d[0] > d[1] ? d[0] - d[1] : d[1] - d[0];
-    if (!best || v > best.v || (v === best.v && gap < best.gap)) best = { pi, v, gap, d };
+  const consider = (cand) => {
+    if (cand.v === 0n) return;
+    if (!best || cand.v > best.v || (cand.v === best.v && (cand.gap < best.gap || (cand.gap === best.gap && cand.pi < best.pi)))) {
+      best = cand;
+    }
+  };
+  if (candidates.length > 0) {
+    let lo = 0, hi = candidates.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const r = evalAt(mid);
+      if (r.d[0] <= r.d[1]) hi = mid;
+      else lo = mid + 1;
+    }
+    if (lo < candidates.length) consider(evalAt(lo));
+    if (lo > 0) {
+      const rightEdge = evalAt(lo - 1);
+      // If a flat plateau of identical (d0, d1) precedes lo - 1, its leftmost index has the smallest pi.
+      let pLo = 0, pHi = lo - 1;
+      while (pLo < pHi) {
+        const mid = (pLo + pHi) >> 1;
+        const r = evalAt(mid);
+        if (r.d[0] === rightEdge.d[0] && r.d[1] === rightEdge.d[1]) pHi = mid;
+        else pLo = mid + 1;
+      }
+      consider(evalAt(pLo));
+    }
   }
   const fills = new Map(book.map((o) => [o.id, 0n]));
   if (best) {
