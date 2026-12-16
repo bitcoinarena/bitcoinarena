@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A TABLE NO SEATING STANDS FOR IS SEATED AT A CHECK-IN AS RULED (kanban #5108, RULED B 2026-12-16 c15289: no protocol version, no switch). The
+// `if (!prior)` branch of reseatingOf against #4892 c14779 rules 1, 2 and 4, and #4900 c14820 Q1 for a table's last or only round.
+// One table of 8 s rounds from 100 x 15 min: round 0, check-ins 113 (quarter 101) and 225 (quarter 102); 224 and 226 are rounds between.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { seatingAgent } from '../src/seating-agent.js';
+import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
+import { signPresent, signSeating, signSeatingBound, seatingCloseMs } from '../../arena-protocol/src/seating.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { contractFor } from './window-fixture.js';
+
+const RPS_V2 = fromHex('a75f54fd4f978a29ab6d39d9ef85c7adbe0576614634c679ae33d3e1c06164ea');
+const nodes = Array.from({ length: 10 }, (_, i) => { const secret = new Uint8Array(32).fill(i + 1); return { secret, pubkey: schnorr.getPublicKey(secret), endpoint: `http://seat-${i}` }; });
+const signer = (n) => (m) => schnorr.sign(m, n.secret);
+const role = 'game';
+const Q = 900000;
+const SEVEN = [0, 1, 2, 3, 4, 5, 6];
+const keys = (list) => list.map((i) => nodes[i].pubkey);
+const hex = (list) => keys(list).map(toHex);
+
+// This seat is node 0. Each round row says which nodes' PRESENTs the peers hand (`present`) and which peers sign which list (`lists`; `rid`: a
+// signature made over another round's id). `only`: a round of no table; `window`: entry close after the start; `drawn`: the draw, in score order.
+function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false, window = 0, drawn: drawnCount = 9 } = {}) {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
+  const rows = new Map(), rounds = {};
+  for (const index of indices) {
+    const start = 100 * Q + index * 8000;
+    const c = { ...contractFor(keys(SEVEN)), protocolVersion, startTimeMs: BigInt(start), entryCloseMs: BigInt(start + window),
+      ...(!only && { gameId: RPS_V2, seriesId: new Uint8Array(32).fill(0x51), roundIndex: index }) };
+    const contract = encodeRoundContract(c), rid = roundIdOf(c);
+    db.prepare('INSERT INTO rounds VALUES (?, ?)').run(rid, contract);
+    rounds[index] = { rid, contract, start, close: Number(seatingCloseMs(c)), present: [], lists: [] };
+    rows.set(toHex(rid), rounds[index]);
+  }
+  const drawn = nodes.slice(0, drawnCount).map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
+  let now = 0;
+  const fetcher = async (url) => {
+    const u = new URL(url), out = {};
+    if (u.pathname === '/seating-batch') {
+      const i = nodes.findIndex((n) => n.endpoint === u.origin);
+      for (const h of u.searchParams.get('rounds').split(',')) {
+        const r = rows.get(h);
+        const presents = r.present.filter((k) => k !== 0).map((k) => ({ role, node: toHex(nodes[k].pubkey),
+          present: toHex(signPresent({ roundId: r.rid, role, nodePubkey: nodes[k].pubkey }, signer(nodes[k]))) }));
+        const list = r.lists.find((l) => l.by.includes(i));
+        const sign = protocolVersion >= 22 ? signSeatingBound : signSeating;
+        const sig = list ? { node: toHex(nodes[i].pubkey), seated: hex(list.seated),
+          signature: toHex(sign({ roundId: list.rid ?? r.rid, role, seated: keys(list.seated) }, signer(nodes[i]))) } : null;
+        out[h] = { presents, sig: { [role]: sig }, cert: {} };
+      }
+    }
+    return Response.json({ rounds: out });
+  };
+  const logs = [];
+  const round = { db, pubkey: nodes[0].pubkey, get: (id) => rows.get(toHex(id)) ?? null, playersOf: () => ({ joined: 0 }) };
+  const agent = seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now,
+    log: (l) => logs.push(l), contractOf: () => null, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } } });
+  const tick = async (...times) => { for (now of times) { await agent.tick(); await agent.settled(); } };
+  const mine = (r) => agent.mySignature(r.rid, role)?.seated;
+  const attempt = (r) => agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)]?.attempt ?? 0;
+  return { agent, rounds, tick, mine, attempt, logs };
+}
+
+test('#4892 rule 1: a check-in already in its start lead is never the target; the next not-started check-in is, and rounds before it stay unseated', async () => {
+  const { agent, rounds, tick, mine } = tableWorld({ indices: [0, 113, 224, 225, 226] });
+  const inLead = rounds[113], next = rounds[225];
+  inLead.present = next.present = SEVEN;
+  // this seat sees the table first inside check-in 113's start lead (after its close, before its start): it signs nothing for 113
+  await tick(inLead.close + 1, inLead.start - 1, inLead.start + 1);
+  assert.equal(mine(inLead), undefined, 'a round already in its start lead is not seated');
+  assert.equal(agent.certOf(inLead.rid, role), null);
+  // check-in 225, its lead not begun: the first seating, and a certificate stands
+  await tick(next.close - 50000, next.close + 1);
+  assert.deepEqual(mine(next), hex(SEVEN));
+  next.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+  await tick(next.close + 5000, next.close + 10000);
+  assert.ok(agent.certOf(next.rid, role), 'a certificate of check-in 225 stands');
+  for (const i of [0, 113, 224]) assert.equal(agent.seatedFor(rounds[i].rid, role), null, `round ${i}, before the certificate, stays unseated`);
+  assert.deepEqual(agent.seatedFor(rounds[226].rid, role), hex(SEVEN), 'the round after it is seated by it (rule 3)');
+});
+
+test('#4892 rule 2: the check-in is the normal first seating - its own PRESENTs; round 0\'s signatures are not counted', async () => {
+  const { agent, rounds, tick, mine } = tableWorld();
+  const first = rounds[0], next = rounds[113];
+  // round 0 split: this seat and nodes 1-3 sign the seven, nodes 4-6 nothing - no certificate (every seated member signs one)
+  first.present = SEVEN;
+  first.lists = [{ by: [1, 2, 3], seated: SEVEN }];
+  await tick(first.close - 50000, first.close + 1000, first.close + 5000, first.start + 1);
+  assert.equal(agent.sigsOf(first.rid, role).length, 4);
+  assert.equal(agent.certOf(first.rid, role), null, 'round 0 never got a certificate');
+  // check-in 113: the same seven check in; nodes 1-6 hand signatures over the seven made for round 0 - counted, they would certify it
+  next.present = SEVEN;
+  next.lists = [{ by: [1, 2, 3, 4, 5, 6], seated: SEVEN, rid: first.rid }];
+  await tick(next.close - 50000, next.close + 1000, next.close + 5000, next.close + 10000);
+  assert.deepEqual(mine(next), hex(SEVEN), 'the draw\'s first seven of the check-in\'s PRESENTs');
+  assert.equal(agent.sigsOf(next.rid, role).length, 1, 'only this seat\'s own signature: round 0\'s are for another round');
+  assert.equal(agent.certOf(next.rid, role), null, 'nothing of round 0 counts');
+  // nodes 1-6 sign the check-in's own seating: every seated member signed, a certificate stands
+  next.lists = [{ by: [1, 2, 3, 4, 5, 6], seated: SEVEN }];
+  await tick(next.close + 15000, next.close + 20000);
+  assert.ok(agent.certOf(next.rid, role), 'the check-in seats the table');
+});
+
+test('#4892 rule 2: #4891\'s convergence - one switch to the leading list before the start, and no second', async () => {
+  const { rounds, tick, mine, logs } = tableWorld();
+  const next = rounds[113];
+  // node 6's PRESENT reaches this seat only after the close: it signs the seven of 0-5 and 7; nodes 1-4 sign L6, the six of 0-5 (threshold - 1 = 4
+  // others; L6 comes before this seat's seating, so #738 does not move it - #4891 does)
+  const L6 = [0, 1, 2, 3, 4, 5];
+  next.present = [0, 1, 2, 3, 4, 5, 7, 8];
+  await tick(next.close - 50000, next.close - 15000, next.close + 1000);
+  assert.deepEqual(mine(next), hex([0, 1, 2, 3, 4, 5, 7]));
+  next.lists = [{ by: [1, 2, 3, 4], seated: L6 }];
+  await tick(next.close + 5000, next.close + 10000);
+  assert.deepEqual(mine(next), hex(L6), 'this seat followed the leading list L6');
+  // later node 6 is held and the seven gather six signers: switched once, this seat stays
+  next.present = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  next.lists = [{ by: [1, 2, 3, 4, 5, 6], seated: SEVEN }];
+  await tick(next.close + 55000, next.close + 70000, next.close + 90000, next.close + 110000);
+  assert.deepEqual(mine(next), hex(L6), 'and stays there');
+  assert.equal(logs.filter((l) => /followed the leading seating/.test(l)).length, 1, 'one switch (#4891)');
+});
+
+test('#4892 rule 2: the 75 s silent grace - a silent member is left out at close + 75 s, not before', async () => {
+  const { rounds, tick, mine } = tableWorld({ protocolVersion: 22, drawn: 10 });
+  const next = rounds[113];
+  // all ten check in; nodes 1-3 sign the seven, nodes 4-6 sign nothing (4 of 5: no certificate)
+  next.present = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  next.lists = [{ by: [1, 2, 3], seated: SEVEN }];
+  await tick(next.close - 50000, next.close + 1000, next.close + 74999);
+  assert.deepEqual(mine(next), hex(SEVEN), 'within the grace the seating stands');
+  await tick(next.close + 75000);
+  assert.deepEqual(mine(next), hex([0, 1, 2, 3, 7, 8, 9]), 'past it the silent 4, 5, 6 are left out, the next of the draw in');
+});
+
+test('#4892 rule 4: a failed check-in is tried again at the next check-in, with that round\'s own PRESENTs', async () => {
+  const { agent, rounds, tick, mine } = tableWorld();
+  const failed = rounds[113], retry = rounds[225];
+  failed.present = SEVEN;
+  await tick(failed.close - 50000, failed.close + 1000, failed.close + 60000, failed.start + 1);
+  assert.deepEqual(mine(failed), hex(SEVEN));
+  assert.equal(agent.certOf(failed.rid, role), null, 'nobody else signed: check-in 113 fails');
+  retry.present = [0, 1, 2, 3, 4, 5, 7];
+  retry.lists = [{ by: [1, 2, 3, 4, 5, 7], seated: retry.present }];
+  await tick(retry.close - 50000, retry.close + 1000, retry.close + 5000);
+  assert.deepEqual(mine(retry), hex(retry.present));
+  assert.ok(agent.certOf(retry.rid, role), 'check-in 225 seats the table');
+  assert.equal(agent.seatedFor(failed.rid, role), null, 'the failed check-in stays unseated');
+});
+
+test('#4900 Q1: a round of one retries every 15 min while its entry close is ahead, then lapses with no certificate', async () => {
+  // entry close 45 min + 60 s after the start: attempts at 15 and 30 min; at 45 min the close, less a start lead, is no longer ahead
+  const { rounds, agent, tick, mine, attempt } = tableWorld({ only: true, indices: [0], window: 3 * Q + 60000 });
+  const r = rounds[0];
+  await tick(r.close - 50000, r.close + 1000, r.start + Q - 1);
+  assert.equal(attempt(r), 0);
+  for (const n of [1, 2]) {
+    await tick(r.start + n * Q);
+    assert.equal(attempt(r), n, `attempt ${n} at minute ${15 * n}`);
+    await tick(r.start + n * Q + 61000, r.start + n * Q + 120000);
+    assert.equal(agent.certOf(r.rid, role), null, `attempt ${n}: nobody else checked in, no certificate`);
+  }
+  await tick(r.start + 3 * Q);
+  assert.equal(attempt(r), 0, 'no attempt at minute 45');
+  // PRESENTs and signatures now come: a lapsed round signs nothing new and takes no certificate
+  const last = mine(r);
+  r.present = SEVEN;
+  r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+  await tick(r.start + 3 * Q + 1000, r.start + 3 * Q + 61000, r.start + 3 * Q + 120000);
+  assert.deepEqual(mine(r), last, 'nothing signed after the last attempt');
+  assert.equal(agent.certOf(r.rid, role), null, 'LAPSED: no certificate');
+});
+
+test('#4900 Q1: a table\'s last round whose entry closes 80 s after its start (RPS) gets no attempt and lapses with no certificate', async () => {
+  const { rounds, agent, tick, mine, attempt } = tableWorld({ indices: [0, 113], window: 80000 });
+  const last = rounds[113];
+  last.present = SEVEN;
+  await tick(last.close - 50000, last.close + 1000, last.close + 60000, last.start + 1);
+  const signed = mine(last);
+  assert.deepEqual(signed, hex(SEVEN));
+  assert.equal(agent.certOf(last.rid, role), null, 'the last check-in fails');
+  last.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+  await tick(last.start + Q, last.start + Q + 61000, last.start + 2 * Q);
+  assert.equal(attempt(last), 0, 'its entry close is not 15 min ahead: no attempt');
+  assert.deepEqual(mine(last), signed, 'nothing signed again');
+  assert.equal(agent.certOf(last.rid, role), null, 'LAPSED: no certificate');
+});
+
+// #4900 c14820 rule 4: "Applies to every round that is the only/last round of its table (day rounds, OPR), and to any table's last round."
+// TODO, A GAP OUTSIDE THE #5108 BRANCH (reported to the coordinator): attemptOf runs attempts only for a round of no table - it returns 0 for a
+// check-in, a table's round 0 and any round with a table anchor, and a table round that is no check-in is never in the tick's index. The duty's fixed day
+// shapes (RPS 80 s, Next Block 45 s, Up/Down 0) keep a table round's entry window under 15 min, where the case above is what its last round meets.
+for (const [name, indices, at] of [['the last round of a table (a check-in)', [0, 113], 113], ['the only round of a table (its round 0)', [0], 0]]) {
+  test(`#4900 Q1: ${name} with its entry close 45 min after its start retries every 15 min`, { todo: 'attemptOf skips table rounds (kanban #5108 report)' }, async () => {
+    const { rounds, tick, attempt } = tableWorld({ indices, window: 3 * Q + 60000 });
+    const r = rounds[at];
+    await tick(r.close - 50000, r.close + 1000, r.start + 1, r.start + Q - 1);
+    for (const n of [1, 2]) {
+      await tick(r.start + n * Q);
+      assert.equal(attempt(r), n, `attempt ${n} at minute ${15 * n}`);
+    }
+  });
+}

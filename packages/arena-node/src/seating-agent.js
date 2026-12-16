@@ -1521,6 +1521,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // A TABLE NO SEATING STANDS FOR (kanban #4593, measured 2026-12-14 05:00Z: the 12-14 RPS tables, their first round's seats split, held 18 PRESENTs at every
     // check-in and signed nothing): the check-in seats it as its first round would - the draw's first `slots` of the PRESENTs held that answer (§5A.7, "the
     // next check-in tries again")
+    // AS RULED: #4892 c14779 (the next round whose start lead has not begun, the normal first seating, nothing of round 0 counted, retried at the next
+    // check-in); a table's last round has no next check-in - #4900 c14820 Q1. A seat-side liveness rule, no protocol version (#5108 c15289).
     if (!prior) {
       const heldList = db.prepare('SELECT node FROM seat_presents WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node);
       if (heldList.length < receiptsNeeded(w.slots)) return null;
