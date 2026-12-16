@@ -215,6 +215,41 @@
     // no money - preferences, caches, connections - goes through this one door; a tab's player and money are vault()'s and the seed
     // keeper's (join.test.js names the three)
     window.ARENA_BROWSER_STORE = function () { try { return window.localStorage; } catch (e) { return null; } };
+    // NO PRIVATE DESTINATION FROM A PUBLIC PAGE (kanban #5121, owner 2026-12-16, desktop Chrome on a node's lobby: "<node> möchte: Zugriff auf
+    // andere Geräte in deinem lokalen Netzwerk" - Chrome's Local Network Access prompt): a node's /bootstrap names 42 addresses, 24 of them tailnet
+    // names (100.64/10 for a tailnet member), and the lobby asked every node it knew. A page served from a public host now never asks a private
+    // destination by fetch or WebSocket - the node's public address answers instead; a page served from such a host itself (a devnet, a test) asks
+    // them as before. ARENA_PRIVATE_SKIPPED counts what was left out.
+    window.ARENA_PRIVATE_HOST = function (host) {
+      var h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+      if (!h) return false;
+      if (h === 'localhost' || /\.localhost$/.test(h) || /(^|\.)local$/.test(h) || /(^|\.)ts\.net$/.test(h)) return true;
+      var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+      if (m) { var a = +m[1], b = +m[2]; return a === 127 || a === 10 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254); }
+      if (h.indexOf(':') >= 0) return h === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h);
+      return false;
+    };
+    (function () {
+      if (window.ARENA_PRIVATE_HOST(location.hostname)) return;
+      var hostOf = function (u) { try { return new URL(String(u).replace(/^ws(s?):/i, 'http$1:'), location.href).hostname; } catch (e) { return ''; } };
+      var skip = function (u) { window.ARENA_PRIVATE_SKIPPED = (window.ARENA_PRIVATE_SKIPPED || 0) + 1; return 'a private address is not asked from a public page: ' + hostOf(u); };
+      var of = window.fetch;
+      if (of) window.fetch = function (input, init) {
+        var u = typeof input === 'string' ? input : (input && input.url) || String(input);
+        if (window.ARENA_PRIVATE_HOST(hostOf(u))) return Promise.reject(new TypeError(skip(u)));
+        return of.apply(this, arguments);
+      };
+      var OW = window.WebSocket;
+      if (OW) {
+        var W = function (url, protocols) {
+          if (window.ARENA_PRIVATE_HOST(hostOf(url))) throw new Error(skip(url));
+          return protocols === undefined ? new OW(url) : new OW(url, protocols);
+        };
+        W.prototype = OW.prototype; W.CONNECTING = 0; W.OPEN = 1; W.CLOSING = 2; W.CLOSED = 3;
+        window.WebSocket = W;
+      }
+    })();
+    // end kanban #5121 private destinations
     // EVERY ENTRY THIS BROWSER MAKES, KEPT AS IT GOES OUT (kanban #2035, measured 2026-11-12: three RPS entries of a test browser on the admin's address
     // were never marked - the marker read only the paid lock's notes, written once a lock was committed, and those rounds' locks never were; a free entry
     // writes none): a run's join and a pick's or a hidden move's entry - whatever game client asked for it - name their entry id here before the seats
