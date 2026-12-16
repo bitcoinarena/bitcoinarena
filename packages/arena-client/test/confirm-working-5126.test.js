@@ -29,6 +29,11 @@ test('#5126 the working overlay says the step in plain words and counts the seco
   assert.equal(confirmWorkingWords({ raw: 'waiting for the deposit into the player wallet', startedMs: t0, nowMs: t0 + 9000 }).line, 'Waiting for your deposit … 9 s');
   assert.equal(confirmWorkingWords({ raw: 'locking x', startedMs: t0, nowMs: t0 + 9000, kind: 'stake' }).title, 'Entering your round …');
   assert.equal(confirmWorkingWords({ raw: '', startedMs: 0, nowMs: t0 }).line, 'Preparing your order …', 'no start: no seconds');
+  // b9k live 11:08Z: after the move the join waits for the moved sats as for a deposit ("waiting for the deposit into the player wallet", then
+  // "the wallet covers this round now: the invoice is left unpaid") - after a move that is the move arriving, not a deposit the player owes
+  const arr = confirmWorkingWords({ raw: 'waiting for the deposit into the player wallet', startedMs: t0, nowMs: t0 + 31_000, moved: true });
+  assert.equal(arr.line, 'Waiting for your moved sats to arrive in the round\u2019s federation … 31 s');
+  assert.match(arr.note, /Nothing is spent until your stake is locked/);
 });
 
 test('#5126 a framed market at its window end goes back with next: the lobby takes it only from its frame, as every way back', () => {
@@ -51,7 +56,7 @@ test('#5126 the page: the Confirm overlay shows the working words each second; t
   assert.doesNotMatch(conf, /card\('Working …'/);
   assert.match(conf, /finally \{ working\.stop\(\); \}/);
   assert.match(PAGE, /const workingCard = \(req, words = null\) => \{/);
-  assert.match(PAGE, /C\.confirmWorkingWords\(\{ raw: j && j\.round === req\.round \? j\.step : '', startedMs: t0, nowMs: Date\.now\(\), kind: req\.kind \}\)/);
+  assert.match(PAGE, /C\.confirmWorkingWords\(\{ raw, startedMs: t0, nowMs: Date\.now\(\), kind: req\.kind, moved \}\)/);
   // the stake started on the tap shows it too
   const started = PAGE.slice(PAGE.indexOf('if (C.confirmStakeStarted('), PAGE.indexOf('// WITHIN THE ALLOWANCE'));
   assert.match(started, /const working = workingCard\(req, req\.stake > 0 \?/);

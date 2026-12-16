@@ -55811,13 +55811,17 @@ function frameBackOf(event, { win, origin, round, here }) {
 /**
  * kanban #5126 (Up or Down v31 framed, live 2026-12-16 10:42Z: "Working …" alone for 59-128 s while the stake moved between federations): what the
  * confirmation overlay says while a confirmed stake or order is being made - the join's raw step (`raw`) in a player's words, the seconds since
- * Confirm (`startedMs`), and while money moves, that it may take a while and nothing is spent before the lock.
+ * Confirm (`startedMs`), and while money moves, that it may take a while and nothing is spent before the lock; `moved` once a step of the join
+ * moved sats (b9k live 11:08Z: the join then waits for them under "waiting for the deposit").
  * -> { title, line, note? }
  */
-function confirmWorkingWords({ raw = '', startedMs = 0, nowMs = Date.now(), kind = 'order' } = {}) {
+function confirmWorkingWords({ raw = '', startedMs = 0, nowMs = Date.now(), kind = 'order', moved = false } = {}) {
   const r = String(raw || '');
   const moving = /exchang|moving|swap|reissu|split|succession/i.test(r) && !/merg/i.test(r);
-  const words = /deposit|invoice|lightning/i.test(r) ? 'Waiting for your deposit'
+  // after a move (`moved`: a step of this join moved sats), the join waits for them as for a deposit - said as the move arriving
+  const arriving = moved && /deposit|invoice|lightning/i.test(r);
+  const words = arriving ? 'Waiting for your moved sats to arrive in the round\u2019s federation'
+    : /deposit|invoice|lightning/i.test(r) ? 'Waiting for your deposit'
     : /being issued|issuing/i.test(r) ? 'Your sats are still being issued by the federation'
     : /merg/i.test(r) ? 'Merging your balance from your other wallets'
     : moving ? 'Moving your stake into the round\u2019s federation'
@@ -55827,7 +55831,7 @@ function confirmWorkingWords({ raw = '', startedMs = 0, nowMs = Date.now(), kind
     : kind === 'stake' ? 'Preparing your entry' : 'Preparing your order';
   const s = startedMs > 0 ? Math.max(0, Math.floor((nowMs - startedMs) / 1000)) : 0;
   const out = { title: kind === 'stake' ? 'Entering your round \u2026' : 'Placing your order \u2026', line: words + ' \u2026' + (s >= 1 ? ' ' + s + ' s' : '') };
-  if (moving) out.note = 'Your sats are in another federation than this round\u2019s; moving them can take a minute or two. Nothing is spent until your stake is locked.';
+  if (moving || arriving) out.note = 'Your sats are in another federation than this round\u2019s; moving them can take a minute or two. Nothing is spent until your stake is locked.';
   return out;
 }
 

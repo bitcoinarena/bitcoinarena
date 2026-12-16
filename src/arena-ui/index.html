@@ -3396,7 +3396,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // and nothing is spent before the lock (C.confirmWorkingWords). Only words - the act, its order and its answer are the same as before
         const workingCard = (req, words = null) => {
           const t0 = Date.now();
-          const now = () => { const j = window.ARENA_JOIN; return C.confirmWorkingWords({ raw: j && j.round === req.round ? j.step : '', startedMs: t0, nowMs: Date.now(), kind: req.kind }); };
+          let moved = false;
+          const now = () => { const j = window.ARENA_JOIN; const raw = j && j.round === req.round ? j.step : '';
+            if (/exchang|moving|swap|reissu|succession/i.test(String(raw || ''))) moved = true;
+            return C.confirmWorkingWords({ raw, startedMs: t0, nowMs: Date.now(), kind: req.kind, moved }); };
           const w0 = now();
           const c = card(w0.title, [...(words ? [{ id: 'arena-confirm-words', text: words }] : []), { id: 'arena-confirm-working', text: w0.line }, { id: 'arena-confirm-working-note', text: w0.note || '' }], []);
           const paint = () => { const w = now(); const h = c.querySelector('h2'), l = c.querySelector('#arena-confirm-working'), n = c.querySelector('#arena-confirm-working-note');
