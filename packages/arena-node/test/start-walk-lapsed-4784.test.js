@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore, CLOSED, adoptIdentity } from '../src/store.js';
 import { serve } from '../src/server.js';
-import { encodeRoundContract, encodeEntryContract } from '../../arena-protocol/src/contracts.js';
+import { Round } from '../src/round.js';
+import { encodeRoundContract, encodeEntryContract, decodeRoundContract, decodeEntryContract, entryId, roundId } from '../../arena-protocol/src/contracts.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
@@ -18,6 +19,8 @@ import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { LEGACY_GAME_FACTS } from '../../arena-protocol/src/legacy-game-facts.js';
+import { windowsOf } from '../../arena-protocol/src/window.js';
+import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 
 const DAY = 86400000;
 const TABLE_GAME_ID = Object.keys(LEGACY_GAME_FACTS).find((id) => LEGACY_GAME_FACTS[id].seatsPerTable);   // a game seated per table
@@ -222,4 +225,242 @@ test('#4784 a table whose round 5 certificate has no seat_reseats row: its round
   const mark = await walkOnce(t, db, now);
   db.close();
   assert.deepEqual({ picked: [...mark.picked].sort(), lapsed: mark.lapsed }, { picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});
+
+// THE BACKFILL FAILS CLOSED (kanban #4784): a check-in's reseat row that cannot be written (a busy or full database, a constraint) leaves the
+// index empty - the walk cannot tell its table's later rounds seated, so it keeps them this start instead of lapsing them
+test('#4784 a table whose round 5 reseat row cannot be written at the backfill: its round 9 is picked at the start, not lapsed', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  const table = { protocolVersion: 2, gameId: fromHex(TABLE_GAME_ID), seriesId: b32(0x77) };
+  putRound(db, 5, now - 5 * DAY, { ...table, roundIndex: 5 });
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
+  putRound(db, 9, now - 4 * DAY, { ...table, roundIndex: 9 });
+  db.exec("CREATE TRIGGER reseat_fails BEFORE INSERT ON seat_reseats BEGIN SELECT RAISE(ABORT, 'the reseat row is not written'); END");
+  const mark = await walkOnce(t, db, now);
+  const rows = db.prepare('SELECT COUNT(*) AS n FROM seat_reseats').get().n;
+  db.close();
+  assert.deepEqual({ rows, picked: [...mark.picked].sort(), lapsed: mark.lapsed }, { rows: 0, picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});
+
+// NOTHING WRITES AFTER close() (kanban #4784): a server closed before its first seating tick left its seating timer running, so the tick later
+// wrote the reseat row, woke the walk waiting on reseatsReady, ran its close logic and kept a mark - over a newer start's mark too
+const closedBeforeTick = async (db, now) => {
+  const table = { protocolVersion: 2, gameId: fromHex(TABLE_GAME_ID), seriesId: b32(0x77) };
+  putRound(db, 5, now - 5 * DAY, { ...table, roundIndex: 5 });     // the check-in: its certificate held, its reseat row not
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
+  putRound(db, 9, now - 4 * DAY, { ...table, roundIndex: 9 });     // its walk waits on the backfill
+  const tick = process.env.ARENA_SEATING_TICK_MS;
+  process.env.ARENA_SEATING_TICK_MS = '300';
+  try {
+    const a = await serve(db, { plugins: [], port: 0, seatingOn: true, ...DAY_CHAIN(now) });
+    await new Promise((r) => setTimeout(r, 80));
+    await a.close();
+  } finally { if (tick === undefined) delete process.env.ARENA_SEATING_TICK_MS; else process.env.ARENA_SEATING_TICK_MS = tick; }
+};
+const written = (db) => ({ reseats: db.prepare('SELECT COUNT(*) AS n FROM seat_reseats').get().n,
+  mark: (db.prepare("SELECT value FROM start_marks WHERE name = 'close-resume'").get() || {}).value || null });
+
+test('#4784 a server closed before its first seating tick writes nothing to seat_reseats or start_marks afterwards', async () => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  await closedBeforeTick(db, Date.now());
+  const atClose = written(db);
+  await new Promise((r) => setTimeout(r, 900));                    // three ticks of the closed server's timer
+  const after = written(db);
+  db.close();
+  assert.deepEqual({ atClose, after }, { atClose: { reseats: 0, mark: null }, after: { reseats: 0, mark: null } });
+});
+
+test('#4784 a closed server\'s walk never overwrites a newer start\'s mark', async () => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  await closedBeforeTick(db, now);
+  const newer = { closedBefore: now, picked: ['aa'.repeat(32)], lapsed: [] };
+  db.prepare("INSERT OR REPLACE INTO start_marks (name, value) VALUES ('close-resume', ?)").run(JSON.stringify(newer));
+  await new Promise((r) => setTimeout(r, 900));
+  const mark = JSON.parse(db.prepare("SELECT value FROM start_marks WHERE name = 'close-resume'").get().value);
+  db.close();
+  assert.deepEqual(mark, newer);
+});
+
+// THE WALK'S WAIT ON THE BACKFILL HOLDS UP NO OTHER ROUND, AND DECIDES ON WHAT THE SEAT HOLDS AFTER IT (kanban #4784): a later table round that
+// nothing held seats waits on the seating agent's first tick. The walk leaves such a round to its end, so a round behind it is walked at once,
+// and it decides that round only after the wait, by the locks, certificates and gathered check-ins the seat holds by then
+const TABLE = { protocolVersion: 2, gameId: fromHex(TABLE_GAME_ID), seriesId: b32(0x77) };
+const serveTicking = async (tickMs, db, opts) => {
+  const tick = process.env.ARENA_SEATING_TICK_MS;
+  process.env.ARENA_SEATING_TICK_MS = String(tickMs);
+  try { return await serve(db, { plugins: [], port: 0, seatingOn: true, ...opts }); }
+  finally { if (tick === undefined) delete process.env.ARENA_SEATING_TICK_MS; else process.env.ARENA_SEATING_TICK_MS = tick; }
+};
+const markOf = async (t, a) => {
+  const seen = walkDone(t);
+  try { await until(() => seen.lines >= 1 && a.round.startMark('close-resume')); } finally { await a.close(); }
+  const mark = a.round.startMark('close-resume');
+  assert.ok(mark, 'the start kept no mark of its walk');
+  return mark;
+};
+
+test('#4784 a paying head-to-head round walked behind an undecided old table round is picked inside its result window (kanban #3811)', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  putRound(db, 9, now - 4 * DAY, { ...TABLE, roundIndex: 9 });     // walked first: nothing seats it, so it waits on the backfill (5 s here)
+  // closed here with no entry held, its result window ending 2.5 s from now: its close logic must run again inside it
+  const paying = { minScore: 2, gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: 600, startDeadlineTicks: 300, stakeMsat: 100000n };
+  const lag = Number(windowsOf(decodeRoundContract(contractClosingAt(now, paying))).finalAfterMs) - now;
+  const bytes = contractClosingAt(now + 2500 - lag, paying), rid = roundId(decodeRoundContract(bytes));
+  db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms, closed_ms) VALUES (?, ?, ?, ?, ?)').run(rid, bytes, CLOSED, now - 900000, now - 600000);
+  db.prepare('INSERT INTO signer_nodes (round_id, pubkey) VALUES (?, ?)').run(rid, self);
+  const mark = await markOf(t, await serveTicking(5000, db, { plugins: [RPS], ...DAY_CHAIN(now) }));
+  db.close();
+  assert.deepEqual({ paying: mark.picked.includes(toHex(rid)), lapsed: mark.lapsed }, { paying: true, lapsed: [toHex(ridOf(9))] });
+});
+
+// round 9 of a table, old and seated by nothing at the walk's start; `land` writes into the store 300 ms after the walk read the chain (the lapse
+// check's read), inside the walk's wait on the first seating tick (2.5 s)
+const landsDuringWait = async (t, land, more = () => {}) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  db.exec('CREATE TABLE IF NOT EXISTS presence_certs (round_id BLOB NOT NULL, role TEXT NOT NULL, close_ms INTEGER NOT NULL, cert BLOB NOT NULL, PRIMARY KEY (round_id, role))');
+  const now = Date.now();
+  putRound(db, 9, now - 4 * DAY, { ...TABLE, roundIndex: 9 });
+  more(db, now);
+  const chain = DAY_CHAIN(now);
+  let armed = false;
+  const blockTimeAt = async (h) => { if (h === 568 && !armed) { armed = true; setTimeout(() => land(db), 300); } return chain.blockTimeAt(h); };
+  const mark = await markOf(t, await serveTicking(2500, db, { ...chain, blockTimeAt }));
+  db.close();
+  return { picked: [...mark.picked].sort(), lapsed: mark.lapsed };
+};
+const gather = (db, rid) => db.prepare('INSERT INTO presence_certs (round_id, role, close_ms, cert) VALUES (?, ?, ?, ?)').run(rid, 'settlement', 1, new Uint8Array([1]));
+
+test('#4784 a verified lock that lands during the walk\'s wait on the backfill keeps its round: picked, not lapsed', async (t) => {
+  assert.deepEqual(await landsDuringWait(t, (db) => putLock(db, 9)), { picked: [toHex(ridOf(9))], lapsed: [] });
+});
+
+test('#4784 a certificate of its own, gathered during the walk\'s wait on the backfill, keeps its round: picked, not lapsed', async (t) => {
+  assert.deepEqual(await landsDuringWait(t, (db) => gather(db, ridOf(9))), { picked: [toHex(ridOf(9))], lapsed: [] });
+});
+
+test('#4784 a check-in of its table, gathered during the walk\'s wait on the backfill, keeps its round: picked, not lapsed', async (t) => {
+  const checkIn = (db, now) => putRound(db, 5, now - 2 * DAY, { ...TABLE, roundIndex: 5 });   // closed 2 days ago: walked, not old
+  assert.deepEqual(await landsDuringWait(t, (db) => gather(db, ridOf(5)), checkIn), { picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});
+
+// A FAILED READ IS NOT "NOTHING HELD" (kanban #4784): a read of a round's contract that fails, where the walk or the backfill asks which table
+// round a certificate is on, leaves the round it could seat undecided - kept this start, never lapsed
+const failOnce = (t, method, inside) => {
+  const seen = { faults: 0 };
+  const original = Round.prototype[method];
+  t.mock.method(Round.prototype, method, function (...a) {
+    if (!seen.faults && inside.every((name) => new Error().stack.includes(name))) { seen.faults++; throw new Error('a read failed'); }
+    return original.apply(this, a);
+  });
+  return seen;
+};
+
+test('#4784 a round read that fails at the backfill of round 5\'s reseat row keeps its table\'s round 9: picked, not lapsed', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  putRound(db, 5, now - 5 * DAY, { ...TABLE, roundIndex: 5 });
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
+  putRound(db, 9, now - 4 * DAY, { ...TABLE, roundIndex: 9 });
+  const seen = failOnce(t, 'get', ['reseatAt', 'backfillReseats']);
+  const mark = await walkOnce(t, db, now);
+  const rows = db.prepare('SELECT COUNT(*) AS n FROM seat_reseats').get().n;
+  db.close();
+  assert.deepEqual({ faults: seen.faults, rows, picked: [...mark.picked].sort(), lapsed: mark.lapsed },
+    { faults: 1, rows: 0, picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});
+
+test('#4784 a gathered check-in whose contract read fails after the wait keeps its table\'s round 9: picked, not lapsed', async (t) => {
+  const seen = failOnce(t, 'contractOf', ['gatheredAt']);
+  const checkIn = (db, now) => putRound(db, 5, now - 2 * DAY, { ...TABLE, roundIndex: 5 });
+  const got = await landsDuringWait(t, (db) => gather(db, ridOf(5)), checkIn);
+  assert.deepEqual({ faults: seen.faults, ...got }, { faults: 1, picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});
+
+// A HELD CONTRACT THAT DOES NOT DECODE IS NOT "NO TABLE ROUND" (kanban #4784): contractOf answers null for it without throwing, so a check-in of
+// round 9's table gathered during the wait, its stored contract then unreadable, lapsed 9 (a readable one kept it, the test above). A gathered
+// certificate of a round with no row here, or of a round that is no table's, still seats nothing
+test('#4784 a gathered check-in whose stored contract does not decode after the wait keeps its table\'s round 9: picked, not lapsed', async (t) => {
+  const checkIn = (db, now) => putRound(db, 5, now - 2 * DAY, { ...TABLE, roundIndex: 5 });
+  const land = (db) => { gather(db, ridOf(5)); db.prepare("UPDATE rounds SET contract = x'00' WHERE round_id = ?").run(ridOf(5)); };
+  assert.deepEqual(await landsDuringWait(t, land, checkIn), { picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});
+
+test('#4784 a gathered certificate of a round with no row here seats nothing: round 9 is lapsed', async (t) => {
+  assert.deepEqual(await landsDuringWait(t, (db) => gather(db, ridOf(6))), { picked: [], lapsed: [toHex(ridOf(9))] });
+});
+
+test('#4784 a gathered certificate of a round that is no table\'s seats nothing: round 9 is lapsed', async (t) => {
+  const plain = (db, now) => putRound(db, 5, now - 2 * DAY);
+  assert.deepEqual(await landsDuringWait(t, (db) => gather(db, ridOf(5)), plain), { picked: [toHex(ridOf(5))], lapsed: [toHex(ridOf(9))] });
+});
+
+// AN ENTRY THAT CAME WHILE THE CHAIN WAS READ COUNTS (kanban #4784): its verified fee lock keeps the round, as a lock does
+test('#4784 an entry imported with a verified fee lock while the walk reads the chain keeps its old round: picked, not lapsed', async () => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  putRound(db, 1, now - 4 * DAY);
+  let a = null;
+  const blockTimeAt = async (h) => {
+    if (h === 568) {
+      await new Promise((r) => setTimeout(r, 50));
+      const held = decodeEntryContract(new Uint8Array(db.prepare('SELECT contract FROM entries WHERE entry_id = ?').get(eidOf(1)).contract));
+      const second = { ...held, playerPubkey: b32(87), sessionPubkey: b32(88) };
+      const id = a.round.importEntry(encodeEntryContract(second), toHex(entryId(second)));
+      a.round.putFeeLock({ entryId: id, roundId: ridOf(1), fields: {}, contractId: 'c'.repeat(64), outpoint: { txid: b32(77), outIdx: 1 } });
+    }
+    return DAY_CHAIN(now).blockTimeAt(h);
+  };
+  a = await serve(db, { plugins: [], port: 0, seatingOn: true, chainTip: async () => 1000, blockTimeAt });
+  try {
+    await until(() => a.round.startMark('close-resume'));
+    const mark = a.round.startMark('close-resume');
+    const entries = a.round.entriesOf(ridOf(1)).length, fees = db.prepare('SELECT COUNT(*) AS n FROM fee_locks').get().n;
+    assert.deepEqual({ entries, fees, picked: mark.picked, lapsed: mark.lapsed }, { entries: 2, fees: 1, picked: [toHex(ridOf(1))], lapsed: [] });
+  } finally { await a.close(); db.close(); }
+});
+
+// A RUNNING TICK STOPS AT close() (kanban #4784): a close between two pages of the first tick's replay of 1025 settlement certificates left that
+// tick running - it wrote round 5's reseat row after close, and the walk then read the store for its waiting round 9
+test('#4784 a server closed between two pages of its first tick\'s replay writes no reseat row and reads nothing for its walk afterwards', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  putRound(db, 5, now - 5 * DAY, { ...TABLE, roundIndex: 5 });
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
+  putRound(db, 9, now - 4 * DAY, { ...TABLE, roundIndex: 9 });
+  const insert = db.prepare("INSERT INTO seat_certs (round_id, role, cert) VALUES (?, 'settlement', ?)");
+  for (let i = 0; i < 1024; i++) { const id = Buffer.alloc(32); id.writeUInt32BE(i); insert.run(id, new Uint8Array([1])); }
+  const reseats = () => db.prepare('SELECT COUNT(*) AS n FROM seat_reseats').get().n;
+  let a = null, closed = null, readsAfter = 0, atClose = null;
+  const get = Round.prototype.get, entriesOf = Round.prototype.entriesOf;
+  t.mock.method(Round.prototype, 'get', function (...x) {
+    if (!closed && new Error().stack.includes('replayOne')) closed = new Promise((r) => setImmediate(() => a.close().then(() => { atClose = reseats(); r(); })));
+    return get.apply(this, x);
+  });
+  t.mock.method(Round.prototype, 'entriesOf', function (...x) { if (atClose !== null && new Error().stack.includes('afterBackfill')) readsAfter++; return entriesOf.apply(this, x); });
+  a = await serve(db, { plugins: [], port: 0, seatingOn: true, ...DAY_CHAIN(now) });
+  await until(() => closed);
+  if (closed) await closed; else await a.close();
+  await new Promise((r) => setTimeout(r, 300));
+  const after = { reseats: reseats(), readsAfter, mark: !!a.round.startMark('close-resume') };
+  db.close();
+  assert.deepEqual({ replayed: !!closed, atClose, ...after }, { replayed: true, atClose: 0, reseats: 0, readsAfter: 0, mark: false });
 });

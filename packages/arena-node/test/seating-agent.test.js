@@ -29,7 +29,7 @@ const certOnce = (rid, role) => {
     signatures: seated.map((k) => ({ nodePubkey: k, signature: signSeating({ roundId: rid, role, seated }, signer(nodes.find((n) => toHex(n.pubkey) === toHex(k)))) })) });
 };
 
-function world({ withhold = null, leftNode = () => false, now = NOW, servesCert = false, servesRound = undefined } = {}) {
+function world({ withhold = null, leftNode = () => false, now = NOW, servesCert = false, servesRound = undefined, hold = null } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
   const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START };
@@ -48,6 +48,7 @@ function world({ withhold = null, leftNode = () => false, now = NOW, servesCert 
     asked.push(`${init.method || 'GET'} ${url.replace(/\?.*$/, '')}`);
     const u = new URL(url);
     if (u.pathname === '/seating-batch') {
+      if (hold) await hold();   // the answer held back until the test lets it go
       const i = nodes.findIndex((n) => n.endpoint === `${u.protocol}//${u.host}`);
       const presents = withhold === i ? [] : ['game', 'settlement'].map((role) => ({ role, node: toHex(nodes[i].pubkey),
         present: toHex(signPresent({ roundId: rid, role, nodePubkey: nodes[i].pubkey }, signer(nodes[i]))) }));
@@ -57,7 +58,7 @@ function world({ withhold = null, leftNode = () => false, now = NOW, servesCert 
     return new Response('ok', { status: 200 });
   };
   const agent = seatingAgent({ round, roster, sign: signer(me), verify, fetcher, nowMs: () => now, leftNode, ...(servesRound ? { servesRound } : {}) });
-  return { agent, rid, asked, verifies: () => verifies, drawn };
+  return { db, agent, rid, asked, verifies: () => verifies, drawn };
 }
 
 test('a round whose PRESENTs from every drawn node are held is not asked again before its close', async () => {
@@ -77,6 +78,22 @@ test('a round still missing a drawn node\'s PRESENT keeps being asked', async ()
   w.asked.length = 0;
   await w.agent.tick();
   assert.equal(w.asked.filter((a) => a.endsWith('/seating-batch')).length, 8, 'node 5 has not said it is present: the round is asked again');
+});
+
+// A RUNNING TICK STOPS AT close() AFTER EACH PEER PHASE (kanban #4784): the server's close cleared the seating timer, but a tick already waiting on
+// its peers' batch answers kept going once they came, and wrote the two certificates they carried after the close
+test('kanban #4784: a tick whose peers answer only after the server closed writes no certificate', async () => {
+  let asked, answer, closed = false;
+  const reading = new Promise((r) => { asked = r; }), answered = new Promise((r) => { answer = r; });
+  const w = world({ now: Number(START) + 60000, servesCert: true, hold: () => { asked(); return answered; } });
+  const certs = () => w.db.prepare('SELECT COUNT(*) AS n FROM seat_certs').get().n;
+  const tick = w.agent.tick(() => closed);
+  await reading;
+  closed = true;
+  const atClose = certs();
+  answer();
+  await tick;
+  assert.deepEqual({ atClose, after: certs() }, { atClose: 0, after: 0 });
 });
 
 test('a certificate held byte for byte is not verified again', () => {

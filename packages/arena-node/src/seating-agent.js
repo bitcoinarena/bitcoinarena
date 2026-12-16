@@ -241,8 +241,14 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   let reseatsCheckedMs = 0;
   const tableStarts = new Map();   // anchor hex -> round 0's start
   /** Where a round's certificate sits in its table's reseat list: { anchorHex, index }, null for a round that is no later round of a table. */
-  const reseatAt = (rid, posted = null) => {
-    let c; try { const row = round.get(rid); c = row ? decodeRoundContract(new Uint8Array(row.contract)) : posted; } catch { c = posted; }
+  // `strict` (the backfill, kanban #4784): a failed read or a held contract that does not decode throws - only a round held nowhere here is none
+  const reseatAt = (rid, posted = null, strict = false) => {
+    let c;
+    if (strict) {
+      const row = round.get(rid);
+      if (!row && db.prepare('SELECT 1 FROM rounds WHERE round_id = ?').get(rid)) throw new Error(`round ${toHex(rid).slice(0, 16)}: its contract does not decode`);
+      c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
+    } else try { const row = round.get(rid); c = row ? decodeRoundContract(new Uint8Array(row.contract)) : posted; } catch { c = posted; }
     const a = c ? tableAnchorOf(c) : null;
     return a && !a.first ? { anchorHex: toHex(a.anchorId), index: c.roundIndex } : null;
   };
@@ -273,22 +279,26 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // before it lapses a later table round that no certificate or reseat row seats
   let reseatsDone = null;
   const reseatsReady = new Promise((r) => { reseatsDone = r; });
+  // THE SERVER'S SHUTDOWN, PASSED IN BY ITS TIMER (kanban #4784): a tick running at close() stops before the backfill, after each page's yield,
+  // after each peer phase and each certify it awaits, and writes nothing more; clearing the timer stopped only the ticks after it
+  let stopped = () => false;
+  // true once every page is read, false when the shutdown stopped it
   const backfillReseats = async () => {
     for (let after = 0; ;) {
       const rows = db.prepare('SELECT c.rowid, c.round_id, c.role FROM seat_certs c WHERE c.rowid > ? AND NOT EXISTS (SELECT 1 FROM seat_reseats s WHERE s.round_id = c.round_id AND s.role = c.role) ORDER BY c.rowid LIMIT ?').all(after, INDEX_PAGE);
       for (const r of rows) {
         after = r.rowid;
         const rid = new Uint8Array(r.round_id);
-        try {
-          const at = reseatAt(rid);
-          if (!at) continue;
-          const c = db.prepare('SELECT cert FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, r.role);
-          writeReseat(rid, r.role, at);
-          listReseat(at.anchorHex, r.role, at.index, rid, decodeSeated(new Uint8Array(c.cert)));
-        } catch { /* unread */ }
+        const at = reseatAt(rid, null, true);
+        if (!at) continue;
+        // kanban #4784: a failed read of the round or write of the index fails the backfill (reseatsReady false: the walk keeps the round); only the decode is optional
+        const c = db.prepare('SELECT cert FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, r.role);
+        writeReseat(rid, r.role, at);
+        try { listReseat(at.anchorHex, r.role, at.index, rid, decodeSeated(new Uint8Array(c.cert))); } catch { /* unread */ }
       }
-      if (rows.length < INDEX_PAGE) return;
+      if (rows.length < INDEX_PAGE) return true;
       await new Promise((res) => setImmediate(res));
+      if (stopped()) return false;
     }
   };
   for (const r of db.prepare('SELECT s.round_id, s.role, s.anchor, s.idx, c.cert FROM seat_reseats s JOIN seat_certs c ON c.round_id = s.round_id AND c.role = s.role').all()) {
@@ -1105,6 +1115,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       }
       if (rows.length < INDEX_PAGE) return;
       await new Promise((res) => setImmediate(res));
+      if (stopped()) return;
     }
   };
   const replayOne = (rid) => {
@@ -1116,7 +1127,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (have === [...seated].sort().join()) return;
     onSeated(rid, 'settlement', seated.map(fromHex), decodeRoundContract(new Uint8Array(row.contract)));
   };
-  async function tick() {
+  async function tick(isStopped = stopped) {
+    stopped = isStopped;
     if (busy) return;
     busy = true;
     const t0 = Date.now(); let fellBack = 0, peers = 0, rounds = 0;
@@ -1125,8 +1137,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     let mark = Date.now(); const lap = (k) => { const n = Date.now(); took[k] += n - mark; mark = n; };
     try {
       await (replayed ||= replaySeated().catch((e) => log(`[seating] write-in again: ${e.message}`)));   // kanban #1940, #4971: once a life
+      if (stopped()) { reseatsDone(false); return; }   // kanban #4784
       await index();
-      await (reseatsFilled ||= backfillReseats().then(() => reseatsDone(true), (e) => { reseatsDone(false); log(`[seating] reseat rows: ${e.message}`); }));   // kanban #4971: once a life
+      if (stopped()) { reseatsDone(false); return; }
+      await (reseatsFilled ||= backfillReseats().then((done) => reseatsDone(done), (e) => { reseatsDone(false); log(`[seating] reseat rows: ${e.message}`); }));   // kanban #4971: once a life
+      if (stopped()) return;
       // OFF UNTIL THE CHECK-INS ARE DRAWN RIGHT (kanban #2564, measured 2026-11-12 on fed2-1: 46,626 of 46,728 held check-in seatings fail verifySeating
       // against the table's draw - check-ins are signed out of draw order on every table; skipping them all moved every table back to its first seating,
       // replaced nodes and all). ARENA_CHECKIN_DRAW_CHECK=1 turns it on for a measurement
@@ -1214,6 +1229,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         for (const p of list) if (rests(b) || !(await post(b, '/present', p))) break;   // a node without the batch door
       }));
       lap('presents');
+      if (stopped()) return;   // kanban #4784: a closed server writes nothing after a peer phase
       // 2. THIS NODE'S SEATING SIGNATURE for each closed round it is seated in, before the reads
       for (const w of work) if (w.phase === PHASE.CLOSED && !retryExpired(w.t)) signMine(w);
       // 3. ONE READ PER NODE, for every round of this tick it is drawn for
@@ -1238,6 +1254,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         answers.set(b, got);
       }));
       lap('reads');
+      if (stopped()) return;
       peers = answers.size; fellBack = [...answers.values()].filter((a) => a === null).length; rounds = new Set(work.map((w) => w.ridHex)).size;
       // 4. WHAT EACH SAID: their PRESENTs, certificates and seating signatures; then this node's certificate where it can
       // a node that answered no batch is asked the old way - every round of it at once, not one after another
@@ -1245,6 +1262,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       await Promise.all(work.flatMap((w) => (holds(w) || w.phase === PHASE.CONFIRMING ? [] : w.others.filter((b) => answers.get(b) === null && !rests(b)))
         .map(async (b) => { single.set(`${b}|${w.ridHex}|${w.role}`, await askOne(b, w)); })));
       lap('single');
+      if (stopped()) return;
       // A DRAWN SEAT'S ANSWERS STOP BEING READ AFTER BAD_VERIFIES_PER_BATCH PRESENTs THAT DO NOT VERIFY (kanban #4018, the second idea of #3951), as one
       // POST /presents body does (#2699): with #3951 and #1565 each (round, role, node) costs one check per peer per tick, but one drawn seat listing a junk
       // PRESENT - fresh bytes each tick - for every open (round, role) of a drawn node not held yet still cost 2 x R BIP-340 checks per tick. Counted per
@@ -1363,7 +1381,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         // close, #803 joined the only round of a table on the next tick and certified it; retryExpired reads the attempt held in the store, so a seat
         // restarted after it joins nothing either. #803 for a round no attempt ran for is as before
         const lapsed = retryExpired(w.t);
-        if (w.phase === PHASE.JOINING && !lapsed) { joinLate(w, sigs); for (const s of sigs) keepSig(w, s); await certify(w); }
+        if (w.phase === PHASE.JOINING && !lapsed) { joinLate(w, sigs); for (const s of sigs) keepSig(w, s); await certify(w); if (stopped()) return; }
         // A RESERVE TAKEN IN FOR A WITHHOLDING (OR SILENT) MEMBER (kanban #1509): not seated by its own seating, it signs the one every other member of it signed already
         if (w.phase === PHASE.CLOSED && !lapsed && !mySignature(w.t.rid, w.role)) { joinLate(w, sigs, { everyOther: true }); for (const s of sigs) keepSig(w, s); }
         if (w.phase === PHASE.CLOSED && !lapsed) {
@@ -1375,6 +1393,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           // seat_moved when it signs (kanban #5100: not a diff of this seat's signature before and after it), and followLeading reads it
           signMine(w); resign(w); followLeading(w);
           await certify(w);
+          if (stopped()) return;
         }
         // THE SAME READ CONFIRMS WHAT IT LEFT HELD (kanban #2321, wf1489 a45 refute 5 s2): the drawn seats' certificates are in these answers already, so
         // the one more than half of them hold is kept now - confirmed, or put in place of the one taken first (keepCert `supersede`) - and the round is not
@@ -1470,6 +1489,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       }
       answers.set(b, got);
     }));
+    if (stopped()) return;   // kanban #4784
     for (const w of ws) { try { confirmRead(w, answers); } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: ${e.message}`); } }
   }
 
@@ -1496,11 +1516,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         const turn = Math.floor(t / TABLE_RESEAT_ASK_MS);
         await Promise.all(seats.filter((_, i) => (i + turn) % Math.max(1, Math.ceil(seats.length / 3)) === 0).map(async (b) => {
           const j = await getJson(b, `/seating?round=${a}&role=${role}&at=${toHex(table.rid)}`);
-          if (!j || !j.cert) return;
+          if (!j || !j.cert || stopped()) return;   // kanban #4784
           // a check-in this seat never wrote is built from the series it holds, by the index the door names
           try { const d = decodeSeatingCertificate(fromHex(j.cert)); if (toHex(d.roundId) !== a && d.role === role) { const k = keepCert(d.roundId, role, fromHex(j.cert), { index: j.index }); if (!k.ok) log(`[seating] table ${a.slice(0, 16)} ${role}: its seating at round ${j.index} refused here: ${k.why}`); } } catch { /* says nothing */ }
         }));
       }));
+      if (stopped()) return;   // kanban #4784: a closed seat reads, draws and writes no next table
     }
     for (const [a, u] of unwritten) {
       const lacking = SEATING_ROLES.filter((role) => !hasCert(u.rid, role));
@@ -1518,9 +1539,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         await Promise.all(endpointsOf(c.drawn, round.pubkey, endpointOf).filter((b) => !rests(b)).map(async (b) => {
           const j = await getJson(b, `/seating?round=${a}&role=${role}`);
           const cert = hexOf(j && j.cert);   // kanban #2512: even-length hex only
-          if (cert && !hasCert(u.rid, role)) { try { keepCert(u.rid, role, cert); } catch { /* says nothing */ } }
+          if (cert && !stopped() && !hasCert(u.rid, role)) { try { keepCert(u.rid, role, cert); } catch { /* says nothing */ } }
         }));
       }));
+      if (stopped()) return;   // kanban #4784
     }
   }
 

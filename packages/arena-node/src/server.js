@@ -5515,7 +5515,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   roster.seatedFor = seatedOfRound;
   if (seating) seatRoundStall = (rid) => seating.seatRoundOf(rid);
-  const seatingTimer = seating ? setInterval(() => { seating.tick(); }, Number(process.env.ARENA_SEATING_TICK_MS || 2000)) : null;
+  const seatingTimer = seating ? setInterval(() => { if (!shuttingDown) seating.tick(() => shuttingDown); }, Number(process.env.ARENA_SEATING_TICK_MS || 2000)) : null;   // kanban #4784: no tick after close(), and a running one stops at it
   if (seatingTimer) seatingTimer.unref();
   // THE HEARTBEAT (§5A.3, protocol 22, kanban #727, the owner 2026-10-27): with seating on, this node beats for every 22 round's heartbeat
   // slots to each slot's committee, and as a member signs who it heard - the certificates prove a stopped node out within a day
@@ -7468,29 +7468,36 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // A CERTIFICATE IN EITHER STORE (presence-book.js heldCert): the seating agent's own (seat_certs) or one gathered and verified (presence_certs)
     const certHeld = seating && hasTable('seat_certs') ? { get: (id) => SEATING_ROLES.some((role) => presence.heldCert(id, role)) } : null;
     const reseatHeld = hasTable('seat_reseats') ? db.prepare('SELECT 1 FROM seat_reseats WHERE anchor = ? AND idx <= ? LIMIT 1') : null;
-    // a gathered certificate has no seat_reseats row: the lowest check-in index of each table with one, read once a walk when first asked
-    let gathered = null;
+    // a gathered certificate has no seat_reseats row: the lowest check-in index of each table with one, read once a walk when first asked.
+    // A contract that could not be read leaves the map incomplete (kanban #4784): it may be any table's check-in, so every round it could seat is kept -
+    // a read that throws, a held row that does not decode (contractOf null) or a table anchor that cannot be derived. No row, or no table round: skipped
+    let gathered = null, gatheredWhole = true;
     const gatheredAt = (anchorHex, index) => {
       if (!gathered) {
-        gathered = new Map();
+        gathered = new Map(); gatheredWhole = true;
         for (const r of db.prepare('SELECT DISTINCT round_id FROM presence_certs').all()) {
-          let a = null, c = null; try { c = round.contractOf(new Uint8Array(r.round_id)); a = c ? tableAnchorOf(c) : null; } catch { a = null; }
+          const id = new Uint8Array(r.round_id);
+          let c, a;
+          try {
+            c = round.contractOf(id);
+            if (!c && round.has(id)) throw new Error('a held contract that does not decode');
+            a = c ? tableAnchorOf(c) : null;
+          } catch { gatheredWhole = false; continue; }
           if (a && !a.first) { const h = toHex(a.anchorId); gathered.set(h, Math.min(gathered.get(h) ?? Infinity, c.roundIndex)); }
         }
       }
-      return (gathered.get(anchorHex) ?? Infinity) <= index;
+      return !gatheredWhole || (gathered.get(anchorHex) ?? Infinity) <= index;
     };
     // A LATER ROUND OF A TABLE IS SEATED BY ITS TABLE (seating-agent.js seatedAt): its certificate is kept under the table's round 0, or under a
     // check-in at or below its index (seat_reseats), never under its own id. A seat that runs no seating (its
     // seat_certs are empty: presence-book.js makes the table) or holds no such table cannot tell whether a round was seated: it lapses nothing
     // A check-in's certificate kept without its reseat row gets one from the seating agent's first tick (seating-agent.js backfillReseats), so such
-    // a round is decided once that has run; if it failed, the round is kept this start
-    const seated = async (rid, c) => {
+    // a round is decided once that has run (null here until then); if it failed, the round is kept this start
+    const seatedNow = (rid, c) => {
       if (!certHeld || certHeld.get(rid)) return true;
       let a = null; try { a = tableAnchorOf(c); } catch { a = null; }
       if (!a || a.first) return false;
-      const at = () => !!certHeld.get(a.anchorId) || !reseatHeld || !!reseatHeld.get(toHex(a.anchorId), c.roundIndex) || gatheredAt(toHex(a.anchorId), c.roundIndex);
-      return at() || !(await seating.reseatsReady()) || at();
+      return certHeld.get(a.anchorId) || !reseatHeld || reseatHeld.get(toHex(a.anchorId), c.roundIndex) || gatheredAt(toHex(a.anchorId), c.roundIndex) ? true : null;
     };
     const held = [
       db.prepare('SELECT 1 FROM stake_locks WHERE round_id = ? LIMIT 1'),
@@ -7500,13 +7507,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       db.prepare('SELECT 1 FROM results WHERE round_id = ? LIMIT 1'),
     ];
     const feeLock = db.prepare('SELECT 1 FROM fee_locks WHERE entry_id = ?');
-    return async (rid, entries) => {
+    const heldHere = (rid, entries) => held.some((q) => q.get(rid)) || entries.some(({ entryId }) => feeLock.get(entryId));
+    // true: lapsed; false: kept; null: a later table round that only the seating agent's backfill can decide (afterBackfill)
+    const check = async (rid, entries) => {
       const c = round.contractOf(rid);
       if (!c || typeof c.entryCloseMs !== 'bigint' || c.entryCloseMs > BigInt(walkStart - LAPSE_MS)) return false;
-      if (held.some((q) => q.get(rid)) || entries.some(({ entryId }) => feeLock.get(entryId))) return false;
+      if (heldHere(rid, entries)) return false;
       const b = await lapseBefore();
-      return b !== null && c.entryCloseMs <= BigInt(Math.floor(b)) && !(await seated(rid, c));
+      if (b === null || c.entryCloseMs > BigInt(Math.floor(b)) || heldHere(rid, round.entriesOf(rid))) return false;   // and a lock or entry that came while the chain was read
+      const s = seatedNow(rid, c);
+      return s === null ? null : !s;
     };
+    // WHAT CAME DURING THE WAIT COUNTS (kanban #4784): a lock, a certificate or a gathered check-in that landed while the walk waited keeps the
+    // round - each is read again, and the gathered check-ins once more, all before any round's close runs again
+    const afterBackfill = async (rids) => {
+      const ready = await seating.reseatsReady();
+      if (shuttingDown) return null;   // kanban #4784: a closed server decides nothing
+      gathered = null;
+      return rids.map((rid) => ready && !heldHere(rid, round.entriesOf(rid)) && seatedNow(rid, round.contractOf(rid)) === null);
+    };
+    return { check, afterBackfill };
   };
   const resumingCloses = Promise.resolve([]).then(async (already) => {
     const picked = [], lapsed = [];
@@ -7519,7 +7539,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const kept = mark && Number.isSafeInteger(mark.closedBefore) && Array.isArray(mark.picked) ? mark : null;
     const keptLapsed = kept && Array.isArray(kept.lapsed) ? kept.lapsed.filter((h) => /^[0-9a-f]{64}$/.test(String(h))).map(fromHex) : [];
     const walk = kept ? (function* () { yield* keptLapsed; yield* round.closedToResume(kept); })() : round.eachClosedRound();
-    const lapsedHere = lapseCheck(walkStart);
+    const lapses = lapseCheck(walkStart);
+    // THE ROUNDS THAT WAIT ON THE BACKFILL ARE DECIDED AT THE WALK'S END (kanban #4784): the walk is serial, and a paying head-to-head round
+    // behind such a round waited with it past its result window (#3811 below). The other rounds keep their order and timing
+    const undecided = [];
+    const rerun = async (rid, key, runs) => {
+      console.log(`[close] ${key.slice(0, 16)} closed with ${runs} run(s) short of final here: running its close logic again`);
+      picked.push(key);
+      await afterClose(rid);
+    };
     // a round can come twice only from a kept mark (picked, then closed since): those few are told apart; a whole walk keeps no set
     const walked = kept ? new Set() : null;
     let slice = Date.now(), whole = true, read = 0;
@@ -7550,13 +7578,22 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         continue;
       }
       if (!short.length) continue;
-      if (await lapsedHere(rid, held)) { lapsed.push(key); continue; }
-      console.log(`[close] ${key.slice(0, 16)} closed with ${short.length} run(s) short of final here: running its close logic again`);
-      picked.push(key);
-      await afterClose(rid);
+      const gone = await lapses.check(rid, held);
+      if (shuttingDown) { whole = false; break; }   // kanban #4784: a closed server's walk keeps no mark and runs no close
+      if (gone === null) { undecided.push({ rid, key, runs: short.length }); continue; }
+      if (gone) { lapsed.push(key); continue; }
+      await rerun(rid, key, short.length);
+    }
+    if (whole && undecided.length) {
+      const gone = shuttingDown ? null : await lapses.afterBackfill(undecided.map((u) => u.rid));   // null: the server closed
+      if (!gone) whole = false;
+      else for (const [i, { rid, key, runs }] of undecided.entries()) {
+        if (shuttingDown) { whole = false; break; }
+        if (gone[i]) lapsed.push(key); else await rerun(rid, key, runs);
+      }
     }
     console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${whole ? '' : ', stopped by the shutdown'}`);
-    if (whole) {
+    if (whole && !shuttingDown) {
       const closedBefore = Math.max(kept ? kept.closedBefore : 0, walkStart - RESUME_LAG_MS);
       try { round.putStartMark(RESUME_MARK, { closedBefore, picked, lapsed }); } catch (e) { console.error(`[close] the walk's mark was not kept: ${e.message}`); }
     }
@@ -21492,6 +21529,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (attestedSweep) { clearInterval(attestedSweep); attestedSweep = null; }
         if (marketsTimer) clearInterval(marketsTimer);
         clearInterval(keyEpochTimer); if (keyEpochSoonTimer) clearTimeout(keyEpochSoonTimer); clearInterval(earlyReseatTimer);
+        if (seatingTimer) clearInterval(seatingTimer);   // kanban #4784
         if (orderBatchTimeout) { clearTimeout(orderBatchTimeout); orderBatchTimeout = null; }
         if (priceTimeout) { clearTimeout(priceTimeout); priceTimeout = null; }
         if (dayLevelTimer) { clearInterval(dayLevelTimer); dayLevelTimer = null; }
