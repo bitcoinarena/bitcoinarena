@@ -679,7 +679,7 @@ const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982); 42: HELD_FIXES_VERSION (kanban #5109, #5125, #4895 - one version)
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982); 42: HELD_FIXES_VERSION (kanban #5109, #4895); 43: PAID_DAY_VERSION (kanban #5125)
 // 39 (kanban #3680 ruling #3704, kanban #3612 rulings #3615/#3663): 1.9's number, the same rules here - the round clock from the join tick and the
 // copied run (§13D); 40 runs them too (cumulative, #3921). Written only once the page and every seat list it.
 // 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
@@ -744,8 +744,8 @@ const HELD_FIXES_VERSION = 42;
 /** Whether version `v` (a round's, or the version in force at a census height) runs the rules of 42 (kanban #5109). */
 const runsHeldFixes = (v) => { const n = Number(v); return Number.isInteger(n) && n >= HELD_FIXES_VERSION; };
 /**
- * A BAD NODE NEVER TAKES MORE THAN ITS BOND (kanban #4895 + #4894; owner 2026-12-16 "als Protokoll mit consensus", and ~18:05Z: #5109, #5125 and
- * #4895 ship together as ONE protocol 42, one activation; spec rulings 14792, 14810, 14836, 14838). 42 carries, besides HELD_FIXES_VERSION's:
+ * A BAD NODE NEVER TAKES MORE THAN ITS BOND (kanban #4895 + #4894; owner 2026-12-16 "als Protokoll mit consensus", and later the same evening: #5109 and
+ * #4895 ship together as ONE protocol 42, one activation - the paid Orange Pill Run day round (#5125) comes later as 43; spec rulings 14792, 14810, 14836, 14838). 42 carries, besides HELD_FIXES_VERSION's:
  *   - the POCKET TICKET (pocket.js): a seat signs a ticket for one paid entry's pocket only for a round of 42+ it sits on, only while the
  *     unexpired tickets it signed for that hoster plus this one stay within the hoster's bond; the ticket names the player's CLAIM KEY.
  *     A round rule: the round's own version (runsPocketRule(contract.protocolVersion)).
@@ -759,6 +759,14 @@ const runsHeldFixes = (v) => { const n = Number(v); return Number.isInteger(n) &
 const POCKET_VERSION = HELD_FIXES_VERSION;
 /** Whether version `v` (a round's, or the version in force at a census height) runs the pocket rules (kanban #4895): 42 and on. */
 const runsPocketRule = (v) => { const n = Number(v); return Number.isInteger(n) && n >= POCKET_VERSION; };
+/**
+ * THE PAID DAY ROUND (kanban #5125, spec ruling 14997; owner decision 2026-12-16 ~18:40Z: not in 42's activation, its own version 43): a day
+ * round may stake (Orange Pill Run: 100 sat a player a day), its pot split by the day's ranking (day-pot.js). Activated as every 2.0 version
+ * (written only where the nodes listing it meet the census minimum and capital); a round below it is a free day round as before.
+ */
+const PAID_DAY_VERSION = 43;
+/** Whether a round of version `v` may be a paid day round (kanban #5125). */
+const runsPaidDay = (v) => { const n = Number(v); return Number.isInteger(n) && n >= PAID_DAY_VERSION; };
 /**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
@@ -2307,7 +2315,7 @@ const itemsHex = (items) => (items || []).map((it) => ({ ...it, priceSat: String
 //     attempts      how many entries (attempts) a player may hold in one day round, 1 .. DAY_ATTEMPTS_MAX (Orange Pill Run 5)
 //     entryOpenAfterS  entries are taken from start + this, 0 .. 3,599 s (#3986: 600; no attested level by start + 3,600 s is VOID)
 //     levelValueId  the 32-byte id of the attested value the level is built from (§0A.7e), never zero
-//     A day round is free and one a day: stakes [0], perDay 1, late join 0, players 0, its entry the whole day (entry close is derived,
+//     A day round is one a day: stakes [0] (free), or [100] from protocol 43 (a paid day round, kanban #5125), perDay 1, late join 0, players 0, its entry the whole day (entry close is derived,
 //     #3986 point 6).
 //     and a MARKET_PERIOD shape only (kanban #4410 ruling 12921, for #1425), after perDay:
 //     marketKind    the market's kind, BOOK 1 (the order book of §0A.7b: signed limit orders cleared per batch - Up or Down 15m) or POOL 2
@@ -2328,6 +2336,8 @@ const itemsHex = (items) => (items || []).map((it) => ({ ...it, priceSat: String
 // rounds only. A 1.9 node cannot read the manifest at all (trailing bytes after its last marker) and hosts none of it; every manifest
 // without them keeps its bytes and its game id.
 
+/** The one stake a paid day round takes, per player per day (kanban #5125, ruling 14997 rule 1). */
+const DAY_PAID_STAKE_SAT = 100n;
 
 
 
@@ -2422,7 +2432,11 @@ function dutyFits(duty, m) {
 function dayFits(s, m, at) {
   if (s.roundMs !== INFO_DAY_MS || s.entryMs !== INFO_DAY_MS) return { ok: false, why: `${at}: a day round is the UTC day, 86,400,000 ms, its entry the whole day` };
   if (s.lateJoinMs !== 0) return { ok: false, why: `${at}: a day round has no late join (each entry's run has its own clock)` };
-  if (!(Array.isArray(s.stakesSat) && s.stakesSat.length === 1 && s.stakesSat[0] === 0n)) return { ok: false, why: `${at}: a day round is free: stakes [0]` };
+  // kanban #5125 (ruling 14997): from PAID_DAY_VERSION a day round may stake 100 sat a player a day; below it, free
+  const paidOk = Number.isInteger(m && m.requiredProtocolVersion) && m.requiredProtocolVersion >= PAID_DAY_VERSION;
+  const oneStake = Array.isArray(s.stakesSat) && s.stakesSat.length === 1;
+  if (!(oneStake && (s.stakesSat[0] === 0n || (paidOk && s.stakesSat[0] === DAY_PAID_STAKE_SAT))))
+    return { ok: false, why: paidOk ? `${at}: a day round stakes [0] or [${DAY_PAID_STAKE_SAT}] sat` : `${at}: a day round is free: stakes [0] (a paid day round needs protocol ${PAID_DAY_VERSION})` };
   if (s.perDay !== 1) return { ok: false, why: `${at}: one day round a day` };
   if (!Number.isInteger(s.runTicks) || s.runTicks < 1 || !(m && Number.isInteger(m.runTicksMax) && s.runTicks <= m.runTicksMax))
     return { ok: false, why: `${at}: a run is 1 to the game's ${m && m.runTicksMax} ticks` };
@@ -2528,6 +2542,20 @@ const SERIES_DAY_MS = 24n * 3600n * 1000n;
 
 const fastestBlockMsOf = (networkId) => FASTEST_BLOCK_MS[lxHex(networkId)] ?? null;
 
+/** A day's 86,400 s (day-round.js DAY_ROUND_MS; not imported, so the contract check stays free of the day round's file). */
+const DAY_MS = 86400000n;
+/**
+ * A PAID DAY ROUND'S LOCK SPAN (kanban #5125 rule 6): 2 x the blocks of a whole day at the network's fastest block time (10 min where none is
+ * named: mainnet) + 144 - mainnet 432, testnet4 3,024, regtest 17,424 blocks.
+ */
+function dayExpiryBlocks(networkId) {
+  const blockMs = fastestBlockMsOf(networkId) ?? 600000n;
+  return Number(2n * ((DAY_MS + blockMs - 1n) / blockMs)) + STAKE_EXPIRY_BLOCKS;
+}
+/** Does the manifest's day template stake (a paid day round's game, kanban #5125)? Read off the duty template alone (manifest-info.js DUTY_KIND.DAY = 4). */
+const paidDayShape = (manifest) => !!manifest && Array.isArray(manifest.duty)
+  && manifest.duty.some((s) => s && Number(s.kind) === 4 && Array.isArray(s.stakesSat) && s.stakesSat.length === 1 && BigInt(s.stakesSat[0]) > 0n);
+
 /** The latest a market round can be settled: its entry close, its resolution delay, its void deadline, its objection window. */
 function marketSettledByMs(contract, terms) {
   const objection = typeof contract.objectionWindowMs === 'bigint' ? contract.objectionWindowMs : OBJECTION_WINDOW_MS;
@@ -2549,6 +2577,13 @@ function marketExpiryBlocks(contract, terms) {
  * pinned it; none - the ruled 144.
  */
 function stakeExpiryFits(contract, { manifest = null } = {}) {
+  // A PAID DAY ROUND (kanban #5125 rule 6): exactly dayExpiryBlocks - its locks outlive the day and its settlement
+  if (paidDayShape(manifest) && runsPaidDay(contract.protocolVersion) && typeof contract.stakeMsat === 'bigint' && contract.stakeMsat > 0n) {
+    const want = dayExpiryBlocks(contract.networkId);
+    if (contract.stakeExpiryBlocks !== want)
+      return { ok: false, why: `that paid day round names stake_expiry_blocks ${contract.stakeExpiryBlocks}, and its locks last ${want} blocks (2 x a day's blocks at the network's fastest + 144, kanban #5125)` };
+    return { ok: true, blocks: want };
+  }
   const terms = manifest && manifest.resultType === 2 && manifest.marketTerms ? manifest.marketTerms : null;
   if (!terms) {
     if (contract.stakeExpiryBlocks !== STAKE_EXPIRY_BLOCKS)
@@ -15867,7 +15902,7 @@ const releaseIdOf = (sums, sha256) => (sums && sums.length ? sha256(sums) : NO_R
 // stake - their live pocket tickets at that node (#4895) less what reached their round's lock - and NO ONE is rewarded, the reporter
 // included; the rest goes to the reserves, spent only by a passed §27A.7 ballot proposal (servedFileClaims below). The node key is barred
 // from the census. VERSION: the slash is a rule of protocol 42 (POCKET_VERSION, kanban #4895, owner 2026-12-16: the pocket and its slash ship
-// in protocol 42 with #5109 and #5125, never on 40/41 rounds already made); before 42 in force an offence is recorded and named, as today.
+// in protocol 42 with #5109, never on 40/41 rounds already made); before 42 in force an offence is recorded and named, as today.
 // Reporting is automatic and carries no payout target.
 //
 //   proof  TYPE_SERVED_FILE_PROOF u8, version u16, node 32, bond txid 32, bond vout u32, origin str, path str, body hash 32, release id 32,
@@ -18016,7 +18051,7 @@ function deriveCensus(views, { contract, candidates, resolve, verifyAdvert, bond
 
   // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1): a SERVED_FOREIGN_FILE slash start 6 deep at the census height takes
   // its node out of every census for good - the slashed bond and every later bond of that key. Read off the chain, so every seat draws alike.
-  // VERSION 42 (kanban #4895, owner 2026-12-16: the pocket ships in protocol 42 with #5109 and #5125): a census of a round of 42+ only; 40 and
+  // VERSION 42 (kanban #4895, owner 2026-12-16: the pocket ships in protocol 42 with #5109): a census of a round of 42+ only; 40 and
   // 41 draw as they always did, so a seat of this build and one of the release before draw one committee for every round below 42.
   const barredOut = [];
   if (runsPocketRule(contract.protocolVersion)) {
@@ -29414,7 +29449,8 @@ const stakeClaim = ({ atTheDoor: _door, ...c }) => ({ ...c, kind: 'stake' });
  * winners' excess plus the claimed rows' rest. Every pari-mutuel table pays a loser 0, so what it builds is unchanged.
  */
 // `donation`: { recipients }, the market's donation target - its donation is in the fee locks (feeSettlement), due here
-function attestedLockSettlement({ roundId, table, entries, locks, fees, feeLocks = new Map(), signerNodes = null, contract = null, feeBps = undefined, donation = null }) {
+// `websitePct` / `gifts` (kanban #5125): a paid day round's fee part as a game round's (lockSettlement's own arguments); a market names neither, as before
+function attestedLockSettlement({ roundId, table, entries, locks, fees, feeLocks = new Map(), signerNodes = null, contract = null, feeBps = undefined, donation = null, websitePct = undefined, gifts = null }) {
   if (!(locks instanceof Map) || !(feeLocks instanceof Map)) return refuse('the verified locks are Maps by player key');
   if (!fees || typeof fees.ppm !== 'bigint' || typeof fees.baseMsat !== 'bigint') return refuse('the guardians\' fee rule is BigInt ppm and base msat');
   if (!table || !Array.isArray(table.rows)) return refuse('an attested round is settled from its pari-mutuel table');
@@ -29422,7 +29458,7 @@ function attestedLockSettlement({ roundId, table, entries, locks, fees, feeLocks
   // THE FEE PART: every counted entry, as for any round (none is a refund: a pick is a counted stake)
   const counted = table.rows.map((r) => ({ ...byId.get(r.entryId), outcome: DELIVERED, score: 0 }));
   if (counted.some((e) => !e.pubkey)) return refuse('a row of the table names an entry this signer node does not hold');
-  const feePart = feeSettlement({ entries: counted, feeLocks, signerNodes, contract, fees, feeBps, donation });
+  const feePart = feeSettlement({ entries: counted, feeLocks, signerNodes, contract, fees, feeBps, donation, ...(websitePct !== undefined ? { websitePct } : {}), ...(gifts ? { gifts, rid: roundId } : {}) });
   if (!feePart.ok) return feePart;
   const empty = (why) => ({ roundId, claims: [], payouts: [], unpaid: [], forfeits: [], poolMsat: 0n, inputFeesMsat: 0n, spendableMsat: 0n, stakeWhy: why });
   // NOBODY PICKED THE OUTCOME: NOTHING IS CLAIMED, THE FEES TOO (2026-10-09: "refund the fees too") - every
@@ -30165,6 +30201,202 @@ function lockClaimKeyOf(entry) {
   return p.subarray(1);
 }
 
+// ---- arena-client/src/day-entry.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// AN ENTRY INTO A DAY ROUND, AS THE LOGIN PAGE MAKES IT (kanban #3991, #3926 step 6, spec §25A.8; the day round of #3990, ruling 12010 item 3): each entry
+// is one attempt with its own index (0 .. attempts-1, once per player) and its own run clock from its join tick, one run at a time. The page reads the
+// day from the round's seats (GET /day-board: the day's times, its attempts and run length, and every entry with its player, attempt and end tick) and
+// picks:
+//
+//   attempt    the lowest index this player has no entry of (the seats refuse one taken: "once per player")
+//   joinTick   the round's clock now plus DAY_JOIN_LEAD_MS (the time to hand the player to the hoster and load the game) - and never before the end of
+//              the player's own last run (one run at a time)
+//
+// Nothing here is trusted by a seat: each checks the entry by the day round's rules itself. This only keeps the page from making entries the seats
+// refuse, and says why in words.
+
+
+/** A game whose signed manifest names a DAY duty shape plays day rounds (arena-protocol day-round.js dayShapeOf; manifest-info.js DUTY_KIND.DAY = 4). */
+const dayGameOf = (manifest) => !!manifest && Array.isArray(manifest.duty) && manifest.duty.some((x) => x && Number(x.kind) === 4);
+/** How far ahead of now a day round entry's run starts: the hand-over and the game's load. */
+const DAY_JOIN_LEAD_MS = 20000;
+
+/**
+ * `boards` the seats' GET /day-board answers (each its `day` and `runs`; `board` alone is one seat's), `seats` how many seats were asked (default
+ * the answers' count), `playerHex` this page's player key for the round, `startMs` the round's start (contract.startTimeMs), `nowMs`.
+ * -> { ok: true, attempt, joinTick, attempts, runTicks } or { ok: false, why }
+ *
+ * NOT ONE SEAT'S WORD (kanban #4678): a /day-board answer is unsigned, and the page used to take the first seat's - its day and its rows of this
+ * player - so one seat listed first moved the player's run to the day's last entry tick (an invented run row) or said every attempt was played.
+ * Now the day (attempts, run length, entry times) counts only when a majority of the seats asked name the same, and a run row of this player only
+ * when a majority list it; a join tick further than every attempt's run from now is refused in words rather than sent.
+ */
+function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
+  // A BOARD WITHOUT THE LEVEL IS NOT THE ROUND'S (kanban #4898, measured 2026-12-14): seats not drawn for the round answered its day without a level,
+  // and counted among the asked they outvoted the seats that hold it - every entry refused. Once any board names the level, only those count.
+  const raw = (Array.isArray(boards) ? boards : [board]).filter((b) => b && b.day && Array.isArray(b.runs));
+  const all = raw.some((b) => b.level) ? raw.filter((b) => b.level) : raw;
+  const asked = Math.max(Number.isInteger(seats) ? seats : 0, all.length);
+  const need = Math.floor(asked / 2) + 1;
+  if (all.length < need) return { ok: false, why: 'too few of the round\'s nodes said its day: try again in a minute' };
+  const dayKey = (x) => JSON.stringify([Number(x.attempts), Number(x.runTicks), String(x.entryOpen), String(x.entryClose)]);
+  const dayVotes = new Map();
+  for (const b of all) { const k = dayKey(b.day); dayVotes.set(k, (dayVotes.get(k) || 0) + 1); }
+  const agreed = all.find((b) => dayVotes.get(dayKey(b.day)) >= need);
+  if (!agreed) return { ok: false, why: 'the round\'s nodes do not agree on its day: try again in a minute' };
+  const d = agreed.day, attempts = Number(d.attempts), runTicks = Number(d.runTicks);
+  if (!Number.isInteger(attempts) || attempts < 1 || !Number.isInteger(runTicks) || runTicks < 1) return { ok: false, why: 'the round\'s nodes named no attempts or run length' };
+  const now = Number(nowMs), open = Date.parse(d.entryOpen), close = Date.parse(d.entryClose);
+  if (Number.isFinite(open) && now < open) return { ok: false, why: `the day's entries open at ${new Date(open).toISOString().slice(11, 16)} UTC` };
+  if (Number.isFinite(close) && now + Number(leadMs) >= close) return { ok: false, why: 'the day\'s entries are closed: the next day\'s round opens at midnight UTC' };
+  if (all.filter((b) => b.level).length < need) return { ok: false, why: 'the round\'s nodes do not hold the day\'s level yet: try again in a minute' };
+  const me = String(playerHex || '').toLowerCase();
+  // a row of this player counts only when a majority of the seats asked list it (kanban #4678); one seat's invented row is not counted
+  const rowVotes = new Map();
+  for (const b of all) {
+    const keys = new Set(b.runs.filter((r) => r && String(r.player || '').toLowerCase() === me && Number.isInteger(Number(r.attempt)) && Number.isFinite(Number(r.joinTick)))
+      .map((r) => Number(r.attempt) + ':' + Number(r.joinTick)));
+    for (const k of keys) rowVotes.set(k, (rowVotes.get(k) || 0) + 1);
+  }
+  const mine = [...rowVotes].filter(([, n]) => n >= need).map(([k]) => ({ attempt: Number(k.split(':')[0]), joinTick: Number(k.split(':')[1]) }));
+  const taken = new Set(mine.map((r) => Number(r.attempt)).filter(Number.isInteger));
+  let attempt = 0;
+  while (taken.has(attempt)) attempt++;
+  if (attempt >= attempts) return { ok: false, why: `you played all ${attempts} attempts of today's round` };
+  const sinceStart = BigInt(now) + BigInt(leadMs) - BigInt(startMs);
+  let joinTick = sinceStart > 0n ? Number(ticksForMs(sinceStart).ticks) : 0;
+  const lastEnd = mine.reduce((m, r) => Math.max(m, Number(r.joinTick) + runTicks), 0);
+  if (joinTick < lastEnd) joinTick = lastEnd;
+  // bounded (kanban #4678): no honest queue of this player's runs reaches further than every attempt's run from now - refuse, never send it
+  if (joinTick > (sinceStart > 0n ? Number(ticksForMs(sinceStart).ticks) : 0) + attempts * runTicks) return { ok: false, why: 'the round\'s nodes name a run of yours far ahead: try again in a minute' };
+  return { ok: true, attempt, joinTick, attempts, runTicks };
+}
+
+// ---- arena-client/src/day-paid.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A PAID DAY ROUND, AS THE LOGIN PAGE JOINS AND SHOWS IT (kanban #5125; spec ruling 14997 rules 1, 3, 4, 6, 9 and ruling 15371 points 1, 2, 4, 5;
+// protocol 43). Orange Pill Run's day costs 100 sat a player a day: the day's FIRST attempt (attempt 0) is the paid join - its stake, fee and
+// donation as any paid game's - and attempts 1-4 stake nothing, taken only once the player holds attempt 0 (day-round.js dayEntryFits at every
+// seat). Nothing here is trusted by a seat; it keeps the page from paying for an entry the seats refuse, and says why in words.
+//
+//   THE LOCK'S EXPIRY IS ONE ABSOLUTE HEIGHT (ruling 15371 point 1): the round contract's census height + its stake_expiry_blocks (the span the
+//     signed network manifest fixes). The lock client makes expiration = the federation's block count + a delta, so the page reads the count
+//     just before the lock and asks for delta = height - count; a lock whose built expiration is not the height is never named in an entry (the
+//     seats refuse it: it comes back to the player at its own expiry). Too close to the height (144 blocks or less left) no lock is made.
+//   ONE ROUND, AT MOST 50 PLAYERS (point 4): a board that says `full` refuses attempt 0 before anything is paid - "today's round is full".
+//   THE POT ON THE PAGE (rule 9): the pot, the payout table for the players so far, the player's best score and place, the federation the
+//     round's locks are in (point 5), bots marked (point 2), and plainly: 100 sat per day, 5 attempts, refunded if fewer than 3 players.
+
+
+/** The protocol version from which a day round may stake (arena-protocol constants.js PAID_DAY_VERSION). */
+const DAY_PAID_FROM_VERSION = 43;
+/** No lock is made with this many blocks or fewer left before the round's expiry height (arena-protocol lock-expiry.js DAY_LOCK_MIN_LEFT, the ruled 144). */
+const DAY_LOCK_LEFT_MIN = 144;
+/** Below this many players a paid day is void and every entry refunded (day-pot.js DAY_POT_MIN_PLAYERS). */
+const DAY_PAID_MIN_PLAYERS = 3;
+/** The most players one paid day round takes (ruling 15371 point 4, until rule 7's batches are built). */
+const DAY_PAID_MAX_PLAYERS = 50;
+/** The splits of rule 3, basis points of the pot (day-pot.js DAY_POT_SPLITS). */
+const DAY_PAID_SPLITS = Object.freeze({ WINNER: [10000], TOP3: [6000, 2500, 1500], TOP5: [4000, 2500, 1500, 1200, 800] });
+
+const dpHex = (b) => (typeof b === 'string' ? b.toLowerCase() : Array.from(b || [], (x) => x.toString(16).padStart(2, '0')).join(''));
+const dpSat = (msat) => { const n = BigInt(msat || 0n); return n % 1000n === 0n ? `${n / 1000n}` : `${Number(n) / 1000}`; };
+const dpOrdinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
+
+/** The day template's one stake in sat (0: a free day round), from the game's signed manifest (DUTY_KIND.DAY = 4). */
+function dayStakeSatOf(manifest) {
+  const s = manifest && Array.isArray(manifest.duty) ? manifest.duty.find((x) => x && Number(x.kind) === 4) : null;
+  return s && Array.isArray(s.stakesSat) && s.stakesSat.length === 1 ? BigInt(s.stakesSat[0]) : 0n;
+}
+
+/** Is this round (decoded contract) a paid day round of `manifest`'s game? A day game whose template stakes, a round of 43+ that stakes. */
+const isPaidDayRound = (round, manifest) => !!round && dayGameOf(manifest) && dayStakeSatOf(manifest) > 0n
+  && Number(round.protocolVersion) >= DAY_PAID_FROM_VERSION && BigInt(round.stakeMsat || 0n) > 0n;
+
+/** THE ROUND'S LOCK EXPIRY HEIGHT (ruling 15371 point 1): census height + stake_expiry_blocks, both of the signed round contract. */
+function paidDayExpiryHeight(round) {
+  const h = Number(round && round.censusHeight), span = Number(round && round.stakeExpiryBlocks);
+  if (!Number.isSafeInteger(h) || h < 0 || !Number.isSafeInteger(span) || span < 1) throw new Error('that round names no census height or lock span, so its locks have no expiry height');
+  return h + span;
+}
+
+/**
+ * THE DELTA THE LOCK CLIENT IS ASKED FOR: `expiryHeight` the round's, `blockCount` the federation's count read just before the lock.
+ * -> { ok: true, delta } | { ok: false, why } (too close to the lock's end: nothing is locked).
+ */
+function dayLockDelta({ expiryHeight, blockCount }) {
+  const h = Number(expiryHeight), c = blockCount === null || blockCount === undefined || blockCount === '' ? NaN : Number(blockCount);
+  if (!Number.isSafeInteger(h) || !Number.isSafeInteger(c) || c < 0) return { ok: false, why: 'the federation\'s block count was not read, so no lock is made for this day round' };
+  const left = h - c;
+  if (left <= DAY_LOCK_LEFT_MIN) return { ok: false, why: `this day round's locks end at federation block ${h}, ${left} blocks from now: too close to the lock's end, nothing is locked` };
+  return { ok: true, delta: left };
+}
+
+/** Did the lock client build the lock at the round's height? (A block between the count's read and the lock moves it by one.) */
+function dayLockExpiryHolds({ expiryHeight, expiration }) {
+  if (Number(expiration) === Number(expiryHeight)) return { ok: true };
+  return { ok: false, why: `the lock was built to expire at federation block ${expiration}, and this day round's locks expire at ${expiryHeight} (a block came in between): `
+    + 'the seats would refuse it, so no entry names it - it comes back to your key at its expiry. Press Play again' };
+}
+
+/** The pot the most boards name (an unsigned answer each: one seat's word never moves the page), or null when no board names one. */
+function dayPotOf(boards) {
+  const pots = (Array.isArray(boards) ? boards : [boards]).map((b) => b && b.pot).filter((p) => p && typeof p === 'object' && !p.why);
+  if (!pots.length) return null;
+  const key = (p) => JSON.stringify([p.players, String(p.potMsat), !!p.full, p.expiryHeight ?? null, p.federation ?? null]);
+  const votes = new Map();
+  for (const p of pots) { const k = key(p); votes.set(k, { p, n: ((votes.get(k) || {}).n || 0) + 1 }); }
+  return [...votes.values()].sort((a, b) => b.n - a.n)[0].p;
+}
+
+/**
+ * THE JOIN OF A PAID DAY ROUND: dayEntryOf's attempt (the lowest this player has not played), and whether it pays. Attempt 0 is the day's paid
+ * entry - refused before payment when the round is full; attempts 1.. are free. -> { ok, attempt, joinTick, paid, free } | { ok: false, why }
+ */
+function paidDayJoinPlan({ boards, seats, playerHex, startMs, nowMs = Date.now() }) {
+  const plan = dayEntryOf({ boards, seats, playerHex, startMs, nowMs });
+  if (!plan.ok) return plan;
+  const pot = dayPotOf(boards);
+  if (plan.attempt === 0 && pot && (pot.full || Number(pot.players) >= Number(pot.maxPlayers || DAY_PAID_MAX_PLAYERS)))
+    return { ok: false, why: `today's round is full: ${pot.players} players paid in, and one day round takes ${pot.maxPlayers || DAY_PAID_MAX_PLAYERS}. Nothing was paid` };
+  return { ...plan, paid: plan.attempt === 0, free: plan.attempt > 0 };
+}
+
+/** A later attempt's round as the entry is built from it: the same round (its id kept), staking nothing - no lock, no fee, no donation. */
+const freeAttemptRound = (round, roundIdBytes) => Object.assign({}, round, { id: roundIdBytes, stakeMsat: 0n, orderStakeMsat: undefined });
+
+/** The places paid for `players` players (rule 3), or null when the day would be void (rule 4). */
+function dayPayoutShares(players) {
+  const n = Number(players);
+  if (!Number.isInteger(n) || n < DAY_PAID_MIN_PLAYERS) return null;
+  return n <= 4 ? DAY_PAID_SPLITS.WINNER : n <= 19 ? DAY_PAID_SPLITS.TOP3 : DAY_PAID_SPLITS.TOP5;
+}
+
+/** The payout table in words for `players` players. */
+function dayPayoutLine(players) {
+  const s = dayPayoutShares(players);
+  if (!s) return `${players || 0} player${Number(players) === 1 ? '' : 's'} so far: with fewer than ${DAY_PAID_MIN_PLAYERS} at the day's end every entry is refunded`;
+  if (s.length === 1) return 'The winner takes the pot';
+  return 'Payouts: ' + s.map((bps, i) => `${dpOrdinal(i + 1)} ${bps / 100} %`).join(' · ');
+}
+
+/** THE LINES THE PAGE SHOWS FOR A PAID DAY ROUND (rule 9): `pot` the board's (dayPotOf), `playerHex` this player's round key. */
+function dayPotLines({ pot, playerHex = '' }) {
+  const lines = ['100 sat per day, 5 attempts, refunded if fewer than 3 players.'];
+  if (!pot) return lines;
+  const me = dpHex(playerHex);
+  lines.push(`Pot: ${dpSat(pot.potMsat)} sat · ${pot.players} player${Number(pot.players) === 1 ? '' : 's'}${pot.full ? ' (full)' : ''}${pot.decided ? '' : ' so far'}`);
+  lines.push(pot.refunded ? `Refunded: ${pot.why || 'too few players'}` : dayPayoutLine(pot.players));
+  const ranking = Array.isArray(pot.ranking) ? pot.ranking : [];
+  const mine = ranking.find((r) => dpHex(r.player) === me);
+  if (mine) lines.push(`Your best: ${mine.best} · ${dpOrdinal(Number(mine.place))} place · payout ${dpSat(mine.payoutMsat)} sat`);
+  for (const r of ranking.slice(0, 5)) lines.push(`${dpOrdinal(Number(r.place))} ${dpHex(r.player).slice(0, 8)}${r.bot ? ' (bot)' : ''} · ${r.best} · ${dpSat(r.payoutMsat)} sat`);
+  if (pot.federation) lines.push(`Locks in federation ${dpHex(pot.federation).slice(0, 16)}`);
+  return lines;
+}
+
 // ---- arena-client/src/page-lock.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -30185,6 +30417,7 @@ function lockClaimKeyOf(entry) {
 // wallet that holds it; and a lock already made, that no signer node has committed
 // yet, is kept with its stake (`saveLock`), so a reload before the signer node takes
 // the entry uses that lock instead of dealing and paying again.
+
 
 
 
@@ -30870,10 +31103,13 @@ const seedRecovers = (storage, seed) => {
  * THE CHECKS A PAYING ROUND'S STAKE IS HELD TO, before the player wallet is even opened: a round that names a
  * federation, custody fields in full (M3 W7, §23), an invite to reach it, a lock client to reach it with.
  */
-function paysIntoALock(round, invite, LockClient) {
+function paysIntoALock(round, invite, LockClient, gameManifest = null) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so its stake is not a lock');
   // A MARKET ROUND'S LOCK SPAN is checked by its terms - the page set them on the round (its market's); else 144
-  const custody = custodyFieldsAreValid(round, { manifest: round.marketTerms ? { resultType: 2, marketTerms: round.marketTerms } : null });
+  // A PAID DAY ROUND'S (kanban #5125, ruling 15371 point 1) by its game's signed manifest - its DAY template staking 100 sat: the span is the one
+  // the signed network manifest fixes, never 144, so the check needs the real manifest: the page sets it on the round as `dayManifest` (as it
+  // sets a market's terms), so every path that opens the wallet for this round reads it
+  const custody = custodyFieldsAreValid(round, { manifest: round.marketTerms ? { resultType: 2, marketTerms: round.marketTerms } : (gameManifest || round.dayManifest || null) });
   if (!custody.ok) throw new Error(`no stake is locked to this round: ${custody.why}`);
   if (!invite)
     throw new Error('this round\'s stake goes into a federation lock, and the link names no federation '
@@ -32065,14 +32301,14 @@ async function lockStake(ask = {}) {
   // own (a bot, a tool) leaves it out, and nothing changes for it
   return ask.keep ? keptLockStake(ask) : lockStakeNow(ask);
 }
-async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, playerPubkey, LockClient,
+async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, playerPubkey, LockClient, manifest = null, expiryHeight = null,
   storage, donationMsat = 0n, donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, onSubmitting = () => {}, submitTag = '',
   onRelocking = () => {}, relockUntilMs = undefined } = {}) {
-  paysIntoALock(round, invite, LockClient);
+  paysIntoALock(round, invite, LockClient, manifest);
   if (!stake || namesNothing(stake.stakePoint)) throw new Error('a lock is to the stake\'s point, and this stake names none');
   // A PROTOCOL-27 ROUND LOCKS TO AN ARENA LOCK (kanban #1044 B1, ruling #1131 2): its claim names the round's settlement seats' own node keys,
   // so there is no per-round claim key and no step-0 attestation to wait for
-  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted });
+  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted, expiryHeight });
   if (!claimKey || !claimKey.ok || namesNothing(claimKey.claimPk))
     throw new Error('no claim key has its seats\' attestation: a client must refuse to lock to a key without it (23.1 step 0)');
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
@@ -32270,7 +32506,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
  * the lock's JSON (lockFieldsToJson, `arena: true`).
  */
 async function lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat = 0n,
-  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {} } = {}) {
+  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, expiryHeight = null } = {}) {
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
     throw new Error('a lock refunds to the player\'s key, and that is 32 bytes');
   if (!(roundId instanceof Uint8Array) || roundId.length !== 32) throw new Error('an Arena lock names its round, and this one names none');
@@ -32290,7 +32526,17 @@ async function lockArenaStake({ round, roundId, invite, seed, stake, playerPubke
     throw new Error(`no stake is locked to this round: the player wallet holds ${before} msat and this round's locks need `
       + `${n.need === null ? `at least ${n.floor}` : n.need} msat - top the player wallet up first; the stake itself asks for no deposit`);
   const refundPk = refundKeyOf(playerPubkey);
-  const delta = Number(round.stakeExpiryBlocks);
+  // A PAID DAY ROUND'S LOCK EXPIRES AT ONE ABSOLUTE HEIGHT (kanban #5125, ruling 15371 point 1: the round contract's census height + its span;
+  // day-paid.js paidDayExpiryHeight, handed in as `expiryHeight`). The lock client adds its delta to the federation's count, so the count is read
+  // here, just before the lock (a status read of no outpoint answers it), and the delta is what is left to the height - refused with 144 or less
+  let delta = Number(round.stakeExpiryBlocks);
+  if (expiryHeight !== null && expiryHeight !== undefined) {
+    let count = null;
+    try { count = Number(JSON.parse(await client.arenaLockStatus('00'.repeat(32), 0)).block_count); } catch { count = null; }
+    const d = dayLockDelta({ expiryHeight, blockCount: count });
+    if (!d.ok) throw new Error(`no stake is locked to this day round: ${d.why}`);
+    delta = d.delta;
+  }
   const donationShares = donationKeyShares(donationMsat, donationRecipients);
   const preimage = feeGate.pays ? feeSecretFor(seed, roundId) : null;
   const image = preimage ? sha256(preimage) : null;
@@ -32324,6 +32570,8 @@ async function lockArenaStake({ round, roundId, invite, seed, stake, playerPubke
   };
   const lock = built(outs.find((o) => o.role === 'stake'), stakeFields);
   if (!lock) throw new Error('the lock client built no stake lock');
+  // AND BUILT AT THE DAY'S HEIGHT, or never named in an entry (kanban #5125): the seats refuse a lock with another expiry
+  if (expiryHeight !== null && expiryHeight !== undefined) { const at = dayLockExpiryHolds({ expiryHeight, expiration: lock.fields.expiration }); if (!at.ok) throw new Error(at.why); }
   const feeMade = feeFields ? built(outs.find((o) => o.role === 'fee'), feeFields) : null;
   if (feeFields && !feeMade) throw new Error('the lock client built no fee lock, and this entry pays one');
   const feeLock = feeMade ? { ...feeMade, preimage } : null;
@@ -56740,78 +56988,6 @@ function confirmAnswer({ id, ok, why = null, result = null }) {
   return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, 200) } : {}), ...(result ? { result } : {}) };
 }
 
-// ---- arena-client/src/day-entry.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// AN ENTRY INTO A DAY ROUND, AS THE LOGIN PAGE MAKES IT (kanban #3991, #3926 step 6, spec §25A.8; the day round of #3990, ruling 12010 item 3): each entry
-// is one attempt with its own index (0 .. attempts-1, once per player) and its own run clock from its join tick, one run at a time. The page reads the
-// day from the round's seats (GET /day-board: the day's times, its attempts and run length, and every entry with its player, attempt and end tick) and
-// picks:
-//
-//   attempt    the lowest index this player has no entry of (the seats refuse one taken: "once per player")
-//   joinTick   the round's clock now plus DAY_JOIN_LEAD_MS (the time to hand the player to the hoster and load the game) - and never before the end of
-//              the player's own last run (one run at a time)
-//
-// Nothing here is trusted by a seat: each checks the entry by the day round's rules itself. This only keeps the page from making entries the seats
-// refuse, and says why in words.
-
-
-/** A game whose signed manifest names a DAY duty shape plays day rounds (arena-protocol day-round.js dayShapeOf; manifest-info.js DUTY_KIND.DAY = 4). */
-const dayGameOf = (manifest) => !!manifest && Array.isArray(manifest.duty) && manifest.duty.some((x) => x && Number(x.kind) === 4);
-/** How far ahead of now a day round entry's run starts: the hand-over and the game's load. */
-const DAY_JOIN_LEAD_MS = 20000;
-
-/**
- * `boards` the seats' GET /day-board answers (each its `day` and `runs`; `board` alone is one seat's), `seats` how many seats were asked (default
- * the answers' count), `playerHex` this page's player key for the round, `startMs` the round's start (contract.startTimeMs), `nowMs`.
- * -> { ok: true, attempt, joinTick, attempts, runTicks } or { ok: false, why }
- *
- * NOT ONE SEAT'S WORD (kanban #4678): a /day-board answer is unsigned, and the page used to take the first seat's - its day and its rows of this
- * player - so one seat listed first moved the player's run to the day's last entry tick (an invented run row) or said every attempt was played.
- * Now the day (attempts, run length, entry times) counts only when a majority of the seats asked name the same, and a run row of this player only
- * when a majority list it; a join tick further than every attempt's run from now is refused in words rather than sent.
- */
-function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
-  // A BOARD WITHOUT THE LEVEL IS NOT THE ROUND'S (kanban #4898, measured 2026-12-14): seats not drawn for the round answered its day without a level,
-  // and counted among the asked they outvoted the seats that hold it - every entry refused. Once any board names the level, only those count.
-  const raw = (Array.isArray(boards) ? boards : [board]).filter((b) => b && b.day && Array.isArray(b.runs));
-  const all = raw.some((b) => b.level) ? raw.filter((b) => b.level) : raw;
-  const asked = Math.max(Number.isInteger(seats) ? seats : 0, all.length);
-  const need = Math.floor(asked / 2) + 1;
-  if (all.length < need) return { ok: false, why: 'too few of the round\'s nodes said its day: try again in a minute' };
-  const dayKey = (x) => JSON.stringify([Number(x.attempts), Number(x.runTicks), String(x.entryOpen), String(x.entryClose)]);
-  const dayVotes = new Map();
-  for (const b of all) { const k = dayKey(b.day); dayVotes.set(k, (dayVotes.get(k) || 0) + 1); }
-  const agreed = all.find((b) => dayVotes.get(dayKey(b.day)) >= need);
-  if (!agreed) return { ok: false, why: 'the round\'s nodes do not agree on its day: try again in a minute' };
-  const d = agreed.day, attempts = Number(d.attempts), runTicks = Number(d.runTicks);
-  if (!Number.isInteger(attempts) || attempts < 1 || !Number.isInteger(runTicks) || runTicks < 1) return { ok: false, why: 'the round\'s nodes named no attempts or run length' };
-  const now = Number(nowMs), open = Date.parse(d.entryOpen), close = Date.parse(d.entryClose);
-  if (Number.isFinite(open) && now < open) return { ok: false, why: `the day's entries open at ${new Date(open).toISOString().slice(11, 16)} UTC` };
-  if (Number.isFinite(close) && now + Number(leadMs) >= close) return { ok: false, why: 'the day\'s entries are closed: the next day\'s round opens at midnight UTC' };
-  if (all.filter((b) => b.level).length < need) return { ok: false, why: 'the round\'s nodes do not hold the day\'s level yet: try again in a minute' };
-  const me = String(playerHex || '').toLowerCase();
-  // a row of this player counts only when a majority of the seats asked list it (kanban #4678); one seat's invented row is not counted
-  const rowVotes = new Map();
-  for (const b of all) {
-    const keys = new Set(b.runs.filter((r) => r && String(r.player || '').toLowerCase() === me && Number.isInteger(Number(r.attempt)) && Number.isFinite(Number(r.joinTick)))
-      .map((r) => Number(r.attempt) + ':' + Number(r.joinTick)));
-    for (const k of keys) rowVotes.set(k, (rowVotes.get(k) || 0) + 1);
-  }
-  const mine = [...rowVotes].filter(([, n]) => n >= need).map(([k]) => ({ attempt: Number(k.split(':')[0]), joinTick: Number(k.split(':')[1]) }));
-  const taken = new Set(mine.map((r) => Number(r.attempt)).filter(Number.isInteger));
-  let attempt = 0;
-  while (taken.has(attempt)) attempt++;
-  if (attempt >= attempts) return { ok: false, why: `you played all ${attempts} attempts of today's round` };
-  const sinceStart = BigInt(now) + BigInt(leadMs) - BigInt(startMs);
-  let joinTick = sinceStart > 0n ? Number(ticksForMs(sinceStart).ticks) : 0;
-  const lastEnd = mine.reduce((m, r) => Math.max(m, Number(r.joinTick) + runTicks), 0);
-  if (joinTick < lastEnd) joinTick = lastEnd;
-  // bounded (kanban #4678): no honest queue of this player's runs reaches further than every attempt's run from now - refuse, never send it
-  if (joinTick > (sinceStart > 0n ? Number(ticksForMs(sinceStart).ticks) : 0) + attempts * runTicks) return { ok: false, why: 'the round\'s nodes name a run of yours far ahead: try again in a minute' };
-  return { ok: true, attempt, joinTick, attempts, runTicks };
-}
-
 // ---- arena-protocol/src/pocket.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -57669,6 +57845,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HANDOFF_HOSTER_GONE_MS, HANDOFF_ASKS_PER_MIN: HANDOFF_ASKS_PER_MIN, HANDOFF_FAIL_KEEP_MS: HANDOFF_FAIL_KEEP_MS, handoffReadyAt: handoffReadyAt, handoffPendingKeep: handoffPendingKeep, handoffPendingOf: handoffPendingOf, handoffPendingDone: handoffPendingDone, handoffMovedLine: handoffMovedLine, handoffWayBack: handoffWayBack, handoffSessionSecret: handoffSessionSecret, handoffSessionPkcs8: handoffSessionPkcs8, HANDOFF_SESSION_TAG: HANDOFF_SESSION_TAG, handoffReturnedVia: handoffReturnedVia, handoffRecordToResume: handoffRecordToResume, handoffRanksOf: handoffRanksOf, handoffFailover: handoffFailover, handoffHosterFetch: handoffHosterFetch, checkHostingReady: checkHostingReady,
          handoffEntersInGame: handoffEntersInGame,
          dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS,
+         isPaidDayRound: isPaidDayRound, dayStakeSatOf: dayStakeSatOf, paidDayExpiryHeight: paidDayExpiryHeight, dayLockDelta: dayLockDelta, dayLockExpiryHolds: dayLockExpiryHolds, dayPotOf: dayPotOf, paidDayJoinPlan: paidDayJoinPlan, freeAttemptRound: freeAttemptRound, dayPayoutShares: dayPayoutShares, dayPayoutLine: dayPayoutLine, dayPotLines: dayPotLines, DAY_PAID_MAX_PLAYERS: DAY_PAID_MAX_PLAYERS,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
          ECASH_PENDING_PREFIX: ECASH_PENDING_PREFIX, ECASH_EXCHANGE_PREFIX: ECASH_EXCHANGE_PREFIX, ECASH_TRANSFER_STATES: ECASH_TRANSFER_STATES,
