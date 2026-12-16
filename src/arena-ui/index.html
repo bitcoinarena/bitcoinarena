@@ -7054,21 +7054,23 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // FIRST MAJORITY WINS (kanban #5121): every seat is asked at once and the read ends once more than half of the round's seats answered with
         // the day's level (or all answered, or 10 s) - a slow seat no longer holds the entry
         const needBoards = Math.floor((Number(round.gameVerifySlots) > 0 ? Number(round.gameVerifySlots) : nodes.length) / 2) + 1;
-        const boards = await new Promise((resolve) => {
-          const got = []; let left = nodes.length, done = false, timer = null;
-          const end = () => { if (!done) { done = true; if (timer) clearTimeout(timer); resolve(got.slice()); } };
-          const keys = new Set();
-          if (!left) end(); else timer = setTimeout(end, 10000);
-          for (const n of nodes) (async () => { try { const r = await fetch(String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex, { cache: 'no-store', signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; } catch (e) { return null; } })()
-            .then((b) => { if (b) { got.push(b); if (b.level && /^[0-9a-f]{64}$/.test(String(b.node || ''))) keys.add(String(b.node)); } if (--left <= 0 || keys.size >= needBoards + 1) end(); });
-        });
-        console.log('[arena] #5121 day board: ' + boards.length + ' of ' + nodes.length + ' seats in ' + (Date.now() - tGo) + ' ms');
-        // kanban #4888 (measured 2026-12-13: "too few of the round's nodes said its day" on every Orange Pill Run entry): the addresses asked are
-        // every node this lobby knows - 63, one node often twice (its public host and its tailnet path) - and the majority was counted over all
-        // of them; 14 answered. A board counts once per node (its `node`), and the majority is over the round's own seats (its game committee)
-        const seen = new Set(), oneEach = boards.filter((b) => { const k = String(b && b.node || ''); if (!/^[0-9a-f]{64}$/.test(k) || seen.has(k)) return false; seen.add(k); return true; });
+        // UP TO 30 S, AND ONCE MORE (kanban #5121, the owner 2026-12-16 ~16:15Z: "too few of the round's nodes said its day" while every seat answered,
+        // one in 4.3 s and one in 14.7 s - the read ended at 10 s): readDayBoards waits up to DAY_BOARD_WAIT_MS, still ending at the first majority;
+        // short of it, the seats are read once more before the error is shown. Each read says which nodes answered and how fast.
+        const fetchJson = async (u, ms) => { try { const r = await fetch(u, { cache: 'no-store', signal: AbortSignal.timeout(ms) }); return r.ok ? await r.json() : null; } catch (e) { return null; } };
         const roundSeats = Number(round.gameVerifySlots) > 0 ? Number(round.gameVerifySlots) : nodes.length;
-        const plan = ARENACLIENT.dayEntryOf({ boards: oneEach, seats: roundSeats, playerHex: ARENACLIENT.toHex(entry0.playerPubkey), startMs: Number(round.startTimeMs), nowMs: Date.now() });
+        let plan = null;
+        for (let read = 1; read <= 2; read++) {
+          const got = await ARENACLIENT.readDayBoards({ nodes, roundIdHex, needBoards, fetchJson });
+          console.log('[arena] #5121 day board: ' + got.boards.length + ' of ' + nodes.length + ' seats in ' + got.ms + ' ms' + (read > 1 ? ' (read again)' : '') + ': '
+            + got.answered.map((x) => { let h = x.url; try { h = new URL(x.url).host; } catch (e) { /* as asked */ } return h + ' ' + x.ms + ' ms' + (x.level ? '' : ' (no level)'); }).join(', '));
+          // kanban #4888 (measured 2026-12-13: "too few of the round's nodes said its day" on every Orange Pill Run entry): the addresses asked are
+          // every node this lobby knows - 63, one node often twice (its public host and its tailnet path) - and the majority was counted over all
+          // of them; 14 answered. A board counts once per node (its `node`), and the majority is over the round's own seats (its game committee)
+          const seen = new Set(), oneEach = got.boards.filter((b) => { const k = String(b && b.node || ''); if (!/^[0-9a-f]{64}$/.test(k) || seen.has(k)) return false; seen.add(k); return true; });
+          plan = ARENACLIENT.dayEntryOf({ boards: oneEach, seats: roundSeats, playerHex: ARENACLIENT.toHex(entry0.playerPubkey), startMs: Number(round.startTimeMs), nowMs: Date.now() });
+          if (plan.ok || read === 2 || !/too few/.test(String(plan.why))) break;
+        }
         if (!plan.ok) throw new Error(plan.why);
         entry0 = Object.assign({}, entry0, { attempt: plan.attempt, joinTick: plan.joinTick });
         entryIndex = plan.attempt;
