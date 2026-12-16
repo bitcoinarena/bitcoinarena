@@ -409,3 +409,31 @@ test('#5201: #803 and a round of no retry keep a certificate handed after entry 
     }
   }
 });
+
+// The W3k re-review: attempt 1's tick that crosses entry close stores the six peers' signatures (no certificate). They never combine into one later -
+// on the next ticks, or at a seat restarted on the same store - and none is served: a batch answer carries this seat's own signature only
+for (const [name, only, indices, at] of RETRIED) {
+  test(`#5201: ${name}: the peers' signatures a tick across entry close stored make no certificate later, also after a restart`, async () => {
+    const world = tableWorld({ only, indices, window: Q + 10 * 60000 });
+    const { rounds, tick, attempt, mine } = world;
+    const r = rounds[at], entryClose = r.start + Q + 10 * 60000;
+    await tick(r.close - 50000, r.close + 1000, r.start + 1, r.start + Q - 1);
+    r.present = SEVEN;
+    r.attempt = 1;
+    await tick(r.start + Q, r.start + Q + 61000, r.start + Q + 65000);
+    assert.equal(attempt(r), 1);
+    r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+    r.until = entryClose + 1;
+    await tick(entryClose - 1);
+    assert.equal(world.agent.sigsOf(r.rid, role).length, 7, 'the six peers\' signatures and this seat\'s are stored');
+    delete r.until;
+    await tick(entryClose + 5000, entryClose + 61000, entryClose + Q);
+    unseated(world.agent, r);
+    const agent = world.restart();
+    await tick(entryClose + Q + 61000, entryClose + 2 * Q);
+    unseated(agent, r);
+    const served = agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)];
+    assert.deepEqual(served.sig[role]?.seated, mine(r), 'only this seat\'s own signature is served');
+    assert.equal(served.cert[role], null, 'and no certificate');
+  });
+}
