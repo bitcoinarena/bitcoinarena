@@ -20,9 +20,9 @@
 //   cf5c80411d0b814d packages/arena-protocol/src/threshold.js
 //   c44b2ff17d4002d1 packages/arena-protocol/src/utf8.js
 //   3ba39b03f462208b packages/arena-protocol/src/encode.js
-//   03cf3f8efa98f133 packages/arena-protocol/src/sha256.js
+//   d37961d4c145447b packages/arena-protocol/src/sha256.js
 //   3d9727361acb2f35 packages/arena-protocol/src/bytes.js
-//   cb39718053970060 packages/arena-protocol/src/hash.js
+//   16973fcc579507f6 packages/arena-protocol/src/hash.js
 //   43a6acec9cbbb306 packages/arena-protocol/src/old-series.js
 //   6f4c793364d64821 packages/arena-protocol/src/genesis-ids.js
 //   9333948ed722fb7e packages/arena-protocol/src/constants.js
@@ -2303,13 +2303,63 @@ const K = new Int32Array([
 
 const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) | 0;
 
+// On Node 22.3+/24, use OpenSSL's hardware-accelerated SHA-256 via process.getBuiltinModule
+// with no static `node:crypto` import, so browser bundles (arena-client/tools/bundle.js) and
+// sandboxed game cores stay pure JS with zero bundler or runtime changes.
+const _sha256NodeCrypto = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
+  ? process.getBuiltinModule('node:crypto')
+  : null;
+const _sha256NativeHash = _sha256NodeCrypto && typeof _sha256NodeCrypto.hash === 'function'
+  ? _sha256NodeCrypto.hash
+  : null;
+const _sha256NativeCreate = _sha256NodeCrypto && typeof _sha256NodeCrypto.createHash === 'function'
+  ? _sha256NodeCrypto.createHash
+  : null;
+
+function _toTightUint8(buf) {
+  // Copy out of Node's 8 KB Buffer slab pool when pooled so long-lived 32-byte IDs
+  // do not pin whole 8 KB slabs in memory.
+  if (buf.buffer.byteLength === 32 && buf.byteOffset === 0) {
+    return new Uint8Array(buf.buffer, 0, 32);
+  }
+  const out = new Uint8Array(32);
+  out.set(buf);
+  return out;
+}
+
+/** Pure-JS SHA-256 (32 raw digest bytes). Always available; used in browsers and parity tests. */
+function sha256bytesPure(bytes) {
+  return words(bytes);
+}
+
 /** Returns the 32 raw digest bytes. */
 function sha256bytes(bytes) {
+  if (_sha256NativeHash !== null) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return _toTightUint8(_sha256NativeHash('sha256', view, 'buffer'));
+  }
   return words(bytes);
+}
+
+/** Returns the 32 raw digest bytes of `a || b` without copying on Node. */
+function sha256pair(a, b) {
+  if (_sha256NativeCreate !== null) {
+    const va = a instanceof Uint8Array ? a : new Uint8Array(a);
+    const vb = b instanceof Uint8Array ? b : new Uint8Array(b);
+    return _toTightUint8(_sha256NativeCreate('sha256').update(va).update(vb).digest());
+  }
+  const buf = new Uint8Array(a.length + b.length);
+  buf.set(a, 0);
+  buf.set(b, a.length);
+  return words(buf);
 }
 
 /** Returns a 64-character lower-case hex digest of the bytes given. */
 function sha256hex(bytes) {
+  if (_sha256NativeHash !== null) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return _sha256NativeHash('sha256', view, 'hex');
+  }
   const w = words(bytes);
   const digits = '0123456789abcdef';
   let out = '';
@@ -2379,7 +2429,7 @@ function words(bytes) {
   return out;
 }
 
-return { sha256bytes, sha256hex };
+return { sha256bytes, sha256bytesPure, sha256hex, sha256pair };
 })();
 __m["packages/arena-protocol/src/bytes.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -2474,7 +2524,7 @@ __m["packages/arena-protocol/src/hash.js"] = (() => {
 // already carried through the determinism harness, and a hash that pins money
 // should not gain a dependency whose version could change its output.
 
-const { sha256bytes } = __m["packages/arena-protocol/src/sha256.js"];
+const { sha256bytes, sha256pair } = __m["packages/arena-protocol/src/sha256.js"];
 const { utf8Encode } = __m["packages/arena-protocol/src/utf8.js"];
 
 const tagCache = new Map();
@@ -2504,11 +2554,7 @@ function tagPrefix(tag) {
 const sha256 = (bytes) => sha256bytes(bytes);
 
 function taggedHash(tag, bytes) {
-  const prefix = tagPrefix(tag);
-  const buf = new Uint8Array(prefix.length + bytes.length);
-  buf.set(prefix, 0);
-  buf.set(bytes, prefix.length);
-  return sha256bytes(buf);
+  return sha256pair(tagPrefix(tag), bytes);
 }
 
 const { toHex, fromHex } = __m["packages/arena-protocol/src/bytes.js"];
