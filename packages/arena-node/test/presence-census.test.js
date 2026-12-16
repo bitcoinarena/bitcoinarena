@@ -563,7 +563,7 @@ test('kanban #4784: a seat closed while it reads the first table of its pass nev
   closed = true;
   const sent = asked.length;
   release();
-  await new Promise((r) => setTimeout(r, 100));
+  await agent.settled();
   assert.deepEqual(written(), before, 'no census, certificate or reseat row written after the close');
   assert.deepEqual(drawnAfterClose, [], 'no table drawn after the close');
   assert.deepEqual(asked.slice(sent), [], 'nobody asked after the close');
