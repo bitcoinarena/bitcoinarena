@@ -62,14 +62,16 @@ async function lockRound({ minScore = 1 } = {}) {
   const address = lnurl(port);
   const mk = () => serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...opts, stakeLocks: port, poolCurve: curve, finality: { everyMs: 100 },
     chainFor: slot.chainFor, randomnessFor: slot.randomnessFor, lnurlFetch: address.fetchLike });
-  const a = await mk();
-  const b = await mk();
+  let a, b;
   // ONCE A PORT IS BOUND, IT IS CLOSED WHATEVER HAPPENS NEXT (2026-09-20). Everything below can throw - the
   // `POST /round` assert did, for a whole session - and the caller's `finally { await w.close() }` cannot
   // help, because there is no `w` yet: the throw happens inside this function. Two listening servers then
   // keep node alive and `node --test` never exits, so a suite that fails in 107ms looks like a suite that
-  // hangs. This is harness only; not one assertion is weakened, and a setup failure still fails.
+  // hangs. This is harness only; not one assertion is weakened, and a setup failure still fails. The second seat starts inside the
+  // try too (kanban #5164): a start that throws closes the first.
   try {
+    a = await mk();
+    b = await mk();
     for (const [d, o] of [[a, b], [b, a]]) {
       const there = [`http://127.0.0.1:${o.port}`];
       d.verifier.peers = there;
@@ -95,8 +97,8 @@ async function lockRound({ minScore = 1 } = {}) {
     return { a, b, c, rid, port, claimPk: held.pool.groupPublicKey, randomness: beacon && beacon.hash,
       close: async () => { await a.close(); await b.close(); } };
   } catch (e) {
-    await a.close().catch(() => {});
-    await b.close().catch(() => {});
+    if (a) await a.close().catch(() => {});
+    if (b) await b.close().catch(() => {});
     throw e;
   }
 }
