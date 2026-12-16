@@ -21,7 +21,9 @@ const report = (k, text) => { const e = { pubkey: k.pubkey, created_at: Math.flo
 test('#1413 reports are numbered 1, 2, 3 in the order they came; a second post of one keeps its number; the numbers survive a reopen', () => {
   const file = join(mkdtempSync(join(tmpdir(), 'fb1413-')), 'fb.db');
   const s = openFeedbackStore(file);
-  const a = s.take(report(key(1), 'first report')), b = s.take(report(key(2), 'second report')), again = s.take(report(key(1), 'first report'));
+  // the second post is the same signed event (kanban #5156): signed anew across a second boundary it would be another report
+  const first = report(key(1), 'first report');
+  const a = s.take(first), b = s.take(report(key(2), 'second report')), again = s.take(first);
   const c = s.take(report(key(3), 'third report'));
   console.log(`  MEASURED #1413: ${[a, b, again, c].map((x) => `${x.label}${x.kept ? '' : ' (again)'}`).join(', ')}`);
   assert.deepEqual([a.number, b.number, c.number], [1, 2, 3]);
