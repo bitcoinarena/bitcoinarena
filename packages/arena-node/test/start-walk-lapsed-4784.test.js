@@ -207,3 +207,19 @@ test('#4784 a round whose only certificate is a verified one in presence_certs i
   assert.deepEqual({ picked: [...mark.picked].sort(), lapsed: mark.lapsed },
     { picked: [1, 2, 3, 4].map((n) => toHex(ridOf(n))).sort(), lapsed: [toHex(ridOf(5))] });
 });
+
+// A CHECK-IN'S CERTIFICATE KEPT WITHOUT ITS RESEAT ROW (seating-agent.js backfillReseats restores the row at the agent's first tick, after the
+// start's walk began): the walk decides a later round of that table only once the backfill has run, so the check-in still seats it
+test('#4784 a table whose round 5 certificate has no seat_reseats row: its round 9 is picked at the start, not lapsed', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  const table = { protocolVersion: 2, gameId: fromHex(TABLE_GAME_ID), seriesId: b32(0x77) };
+  putRound(db, 5, now - 5 * DAY, { ...table, roundIndex: 5 });     // the check-in: its certificate held, its reseat row not
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
+  putRound(db, 9, now - 4 * DAY, { ...table, roundIndex: 9 });     // seated by the check-in at round 5
+  const mark = await walkOnce(t, db, now);
+  db.close();
+  assert.deepEqual({ picked: [...mark.picked].sort(), lapsed: mark.lapsed }, { picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});

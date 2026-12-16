@@ -266,6 +266,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // THE TABLES' RESEAT LISTS, FROM seat_reseats (kanban #1020); a certificate kept without its reseat row (before #1020, or while its round's contract was
   // not readable here) is given one by backfillReseats, a page a turn at the first tick - not by decoding every certificate when the agent is made (#4971)
   let reseatsFilled = null;
+  // AND WHEN IT HAS RUN (kanban #4784): true once the backfill is done, false when it or the tick before it failed - the start's walk waits on it
+  // before it lapses a later table round that no certificate or reseat row seats
+  let reseatsDone = null;
+  const reseatsReady = new Promise((r) => { reseatsDone = r; });
   const backfillReseats = async () => {
     for (let after = 0; ;) {
       const rows = db.prepare('SELECT c.rowid, c.round_id, c.role FROM seat_certs c WHERE c.rowid > ? AND NOT EXISTS (SELECT 1 FROM seat_reseats s WHERE s.round_id = c.round_id AND s.role = c.role) ORDER BY c.rowid LIMIT ?').all(after, INDEX_PAGE);
@@ -1092,7 +1096,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     try {
       await (replayed ||= replaySeated().catch((e) => log(`[seating] write-in again: ${e.message}`)));   // kanban #1940, #4971: once a life
       await index();
-      await (reseatsFilled ||= backfillReseats().catch((e) => log(`[seating] reseat rows: ${e.message}`)));   // kanban #4971: once a life
+      await (reseatsFilled ||= backfillReseats().then(() => reseatsDone(true), (e) => { reseatsDone(false); log(`[seating] reseat rows: ${e.message}`); }));   // kanban #4971: once a life
       // OFF UNTIL THE CHECK-INS ARE DRAWN RIGHT (kanban #2564, measured 2026-11-12 on fed2-1: 46,626 of 46,728 held check-in seatings fail verifySeating
       // against the table's draw - check-ins are signed out of draw order on every table; skipping them all moved every table back to its first seating,
       // replaced nodes and all). ARENA_CHECKIN_DRAW_CHECK=1 turns it on for a measurement
@@ -1349,7 +1353,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         }
       }
       lap('take+certify');
-    } catch (e) { log(`[seating] ${e.message}`); }
+    } catch (e) { reseatsDone(false); log(`[seating] ${e.message}`); }
     finally {
       busy = false;
       const all = Date.now() - t0;
@@ -2112,6 +2116,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     unanswered: () => [...failing].filter(([, n]) => n >= UNANSWERED_TRIES).map(([base, tries]) => ({ base, tries, sinceMs: failingSince.get(base) ?? null })),
     /** The certificate pass running beside the tick, if one is (kanban #803): for a caller that needs it finished. */
     settled: () => Promise.all([asking, confirming]).then(() => {}),
+    /** Whether the first tick restored every missing seat_reseats row (kanban #4784): true when done, false when it failed. */
+    reseatsReady: () => reseatsReady,
     /** For the roster: who the certificate seats (node keys hex), or null while none stands or after equivocation. */
     seatedFor: (rid, role, at = rid) => (toHex(seatOf(at)) === toHex(seatOf(rid)) ? seatedAt(at, role) : seatedAt(rid, role)),
     /** A round's seating, for the doors, the lobby and the entry gate. */
