@@ -62,3 +62,16 @@ test('sha256pair and taggedHash match pure-JS concatenation across tags and size
     }
   }
 });
+
+test('inputs that are not a Uint8Array of this realm get exactly the pure-JS answer or the pure-JS error, as in a browser', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const outcome = (f, x) => { try { return toHex(f(x)); } catch (e) { return `throws ${e?.constructor?.name}`; } };
+  const hexOutcome = (x) => { try { return sha256hex(x); } catch (e) { return `throws ${e?.constructor?.name}`; } };
+  const odd = [null, undefined, 'abc', 'x'.repeat(100), 42, new ArrayBuffer(80), [1, 2, 3], Array.from({ length: 70 }, (_, i) => i),
+    new Uint16Array(40), runInNewContext('new Uint8Array(96).fill(7)'), runInNewContext('new Uint8Array(3).fill(7)')];
+  for (const x of odd) {
+    assert.equal(outcome(sha256bytes, x), outcome(sha256bytesPure, x), `sha256bytes(${Object.prototype.toString.call(x)})`);
+    const pureHex = outcome(sha256bytesPure, x);
+    assert.equal(hexOutcome(x), pureHex, `sha256hex(${Object.prototype.toString.call(x)})`);
+  }
+});

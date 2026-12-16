@@ -20,7 +20,7 @@
 //   cf5c80411d0b814d packages/arena-protocol/src/threshold.js
 //   c44b2ff17d4002d1 packages/arena-protocol/src/utf8.js
 //   3ba39b03f462208b packages/arena-protocol/src/encode.js
-//   d37961d4c145447b packages/arena-protocol/src/sha256.js
+//   851707dd7e5b0049 packages/arena-protocol/src/sha256.js
 //   3d9727361acb2f35 packages/arena-protocol/src/bytes.js
 //   16973fcc579507f6 packages/arena-protocol/src/hash.js
 //   43a6acec9cbbb306 packages/arena-protocol/src/old-series.js
@@ -2316,6 +2316,12 @@ const _sha256NativeCreate = _sha256NodeCrypto && typeof _sha256NodeCrypto.create
   ? _sha256NodeCrypto.createHash
   : null;
 
+// The native hash takes only what the pure-JS code hashes the same way: a Uint8Array of this realm. Anything else (null, a string,
+// an ArrayBuffer, an array from another realm) goes to the pure-JS code, so Node answers or throws exactly as a browser does. Below
+// 64 bytes the call into OpenSSL costs more than it saves (measured: 55 bytes 1.4 us native vs 1.05 us pure JS).
+const NATIVE_MIN_BYTES = 64;
+const nativeFits = (bytes) => bytes instanceof Uint8Array && bytes.length >= NATIVE_MIN_BYTES;
+
 function _toTightUint8(buf) {
   // Copy out of Node's 8 KB Buffer slab pool when pooled so long-lived 32-byte IDs
   // do not pin whole 8 KB slabs in memory.
@@ -2334,19 +2340,16 @@ function sha256bytesPure(bytes) {
 
 /** Returns the 32 raw digest bytes. */
 function sha256bytes(bytes) {
-  if (_sha256NativeHash !== null) {
-    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    return _toTightUint8(_sha256NativeHash('sha256', view, 'buffer'));
+  if (_sha256NativeHash !== null && nativeFits(bytes)) {
+    return _toTightUint8(_sha256NativeHash('sha256', bytes, 'buffer'));
   }
   return words(bytes);
 }
 
 /** Returns the 32 raw digest bytes of `a || b` without copying on Node. */
 function sha256pair(a, b) {
-  if (_sha256NativeCreate !== null) {
-    const va = a instanceof Uint8Array ? a : new Uint8Array(a);
-    const vb = b instanceof Uint8Array ? b : new Uint8Array(b);
-    return _toTightUint8(_sha256NativeCreate('sha256').update(va).update(vb).digest());
+  if (_sha256NativeCreate !== null && a instanceof Uint8Array && b instanceof Uint8Array && a.length + b.length >= NATIVE_MIN_BYTES) {
+    return _toTightUint8(_sha256NativeCreate('sha256').update(a).update(b).digest());
   }
   const buf = new Uint8Array(a.length + b.length);
   buf.set(a, 0);
@@ -2356,9 +2359,8 @@ function sha256pair(a, b) {
 
 /** Returns a 64-character lower-case hex digest of the bytes given. */
 function sha256hex(bytes) {
-  if (_sha256NativeHash !== null) {
-    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    return _sha256NativeHash('sha256', view, 'hex');
+  if (_sha256NativeHash !== null && nativeFits(bytes)) {
+    return _sha256NativeHash('sha256', bytes, 'hex');
   }
   const w = words(bytes);
   const digits = '0123456789abcdef';
