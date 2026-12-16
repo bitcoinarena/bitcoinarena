@@ -36,7 +36,9 @@ if (cmd !== 'serve') { console.error('devnet-tls-proxy.mjs cert <dir> | serve <d
 
 // each item: a seat port (its front at port + offset) or "port>front" (a gateway's API, kanban #5126: the page asks no http:// gateway either)
 const offset = Number(a3), pairs = String(a4 || '').split(',').filter(Boolean).map((x) => (x.includes('>') ? x.split('>').map(Number) : [Number(x), Number(x) + offset]));
-const tls = { cert: readFileSync(join(dir, 'cert.pem')), key: readFileSync(join(dir, 'key.pem')) };
+// THE WHOLE CHAIN, LEAF THEN CA (measured on macOS: a client that trusts the CA through the user's trust settings finds no issuer for
+// a lone leaf - Security framework answered CSSMERR_TP_NOT_TRUSTED for the leaf alone and "verification successful" for leaf + CA)
+const tls = { cert: Buffer.concat([readFileSync(join(dir, 'cert.pem')), readFileSync(join(dir, 'ca.pem'))]), key: readFileSync(join(dir, 'key.pem')) };
 for (const [port, front] of pairs) {
   const s = https.createServer(tls, (rq, rs) => {
     const up = http.request({ host: '127.0.0.1', port, method: rq.method, path: rq.url, headers: { ...rq.headers, 'x-forwarded-proto': 'https' } }, (r) => {

@@ -25,8 +25,9 @@ export async function browser(engine) {
 
 /** A player: a fresh context, the login page, seat `seatIdx` of the list, a new wallet; resolves at the seat's /site/. */
 export async function player(b, tag, OUT, { seatIdx = 0 } = {}) {
-  // DEVNET_BYPASS_CSP=1: the page's policy is not enforced in this context - the devnet federation's guardians answer on ws://127.0.0.1 (its
-  // Rust clients trust no private certificate), which the page's connect-src (https: wss:) refuses; the CSP violations are counted all the same
+  // DEVNET_BYPASS_CSP=1: the page's policy is not enforced in this context - for a devnet whose guardians answer on ws://127.0.0.1, which the
+  // page's connect-src (https: wss:) refuses; the CSP violations are counted all the same. A devnet up with DEVNET_GUARDIAN_WSS=1 needs no bypass
+  // (its guardians are named at wss fronts) - and WebKit needs that devnet: it refuses ws:// from an https:// page as mixed content
   const ctx = await b.newContext({ viewport: { width: 1100, height: 900 }, ignoreHTTPSErrors: true, ...(process.env.DEVNET_BYPASS_CSP === '1' ? { bypassCSP: true } : {}) });
   const out = { ctx, tag, newPages: [], blocked: 0, csp: [] };
   await ctx.route(/bitcoinarena\.io|bitcoin-arena\.io|arena-verify\.github\.io/, (r) => { out.blocked++; return r.abort(); });

@@ -45,7 +45,7 @@ Devnet: 7 seats from a copy of the live seat tree (2026.2.0-rc.5, 4da440be + hot
 | Step | Chrome | WebKit |
 |---|---|---|
 | login page test build, real flow (trust, home base, new wallet, words later) | passes, census checked at height 283 | passes |
-| Lightning deposit of 10,000 sat into each wallet | passes, 12-15 s from payment to balance | **blocked**: the wallet never opens (see below) |
+| Lightning deposit of 10,000 sat into each wallet | passes, 12-15 s from payment to balance | **blocked** on a ws:// devnet: the wallet never opens (see below); the round on a wss devnet is still to run |
 | Up or Down tile -> the v32 client framed in the same tab | passes, price to beat and BTC price shown, 0 new pages | - |
 | A: limit order buy Up 100 shares at 0.50, confirmed in the lobby | "Order placed" 1 s after Confirm | - |
 | A: cancel shown and used | "No open orders" 1 s after Confirm, the stake came back | - |
@@ -61,11 +61,63 @@ Observed (not a failure): a round is listed and its client takes an order before
 
 ### WebKit on the devnet
 
-WebKit blocks the guardians' `ws://127.0.0.1:<port>/guardian` from the https page as mixed content, so the player wallet never opens.
-Chrome lets 127.0.0.1 through. The guardians stay ws:// because the federation's own Rust clients (seats, gateways) do not
-trust the devnet CA. Tried without success: the seats over plain http (the login list stays empty), and Playwright's `routeWebSocket`
-(the socket is opened where the hook does not reach). WebKit needs wss guardians, which needs a CA the Rust clients trust on the test
-machine (a system trust store change: not done without a decision). Until then the WebKit half of the rule is open.
+WebKit refuses `ws://` from an `https://` page as mixed content. Chrome lets `127.0.0.1` through. A devnet whose guardians answer at
+`ws://127.0.0.1:<port>/guardian` therefore opens no player wallet in WebKit. What was measured on the way to wss guardians:
+
+- The page's wallet (the wasm lock client) dials the guardians named in the federation's config (`api_endpoints`), not those in the
+  invite and not the seats' advert. Measured: joined through an invite that named only `wss://` fronts, it then dialled all seven
+  `ws://` config addresses. So the config itself must name wss guardians.
+- The live custody binaries (fedimintd, fedimint-cli, gatewayd, stake-lock) reach guardians through rustls with the built-in public
+  roots (webpki-roots). `SSL_CERT_FILE`/`SSL_CERT_DIR` are not read, and no trust store setting reaches them (fedimint-cli:
+  "invalid peer certificate: UnknownIssuer", while the macOS trust evaluation accepted the same chain). They reach wss guardians
+  only through `FM_WS_API_CONNECT_OVERRIDES` (front -> local door), as live seats do. fedimint-cli does not read that variable.
+- The TLS fronts serve the whole chain (leaf, then CA): with the leaf alone the macOS trust evaluation finds no issuer.
+
+`DEVNET_GUARDIAN_WSS=1` (with `DEVNET_TLS_DIR`) makes `devnet.mjs up` build that devnet:
+- every guardian is named at `wss://127.0.0.1:<port + DEVNET_TLS_OFFSET>/guardian` (config, invite, seat advert);
+- every part gets `FM_WS_API_CONNECT_OVERRIDES` to the local doors;
+- the clients are joined with the stake-lock binary;
+- the gateways are registered over the guardians' own websocket API (`module_<lnv2>_add_gateway` with the admin password), not with
+  fedimint-cli. Measured: config names `wss://127.0.0.1:14200/guardian` and so on, 7 of 7 guardians up, 2 gateways registered at each.
+
+The WebKit context also needs the devnet CA. The browser contexts set `ignoreHTTPSErrors`. On macOS, the owner approved this
+(2026-12-16):
+- a separate test keychain in the user account, holding only the devnet CA;
+- that CA trusted for SSL only, in the user trust settings. The system keychain was not touched, and no other certificate was
+  trusted.
+Every command is logged with its time and exit code in `keychain-steps.log` beside the devnet.
+
+```
+security create-keychain -p <pw from a 0600 file> ~/Library/Keychains/<test keychain>
+security import <tls dir>/ca.pem -k ~/Library/Keychains/<test keychain> -t cert
+security list-keychains -d user -s ~/Library/Keychains/login.keychain-db ~/Library/Keychains/<test keychain>   # only during the round
+security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/<test keychain> <tls dir>/ca.pem
+#   ^ needs the password prompt on the machine's own screen (over ssh: "no user interaction was possible"); the owner ran it
+```
+
+Undo, after the round:
+
+```
+security list-keychains -d user -s ~/Library/Keychains/login.keychain-db              # search list back to the login keychain only
+security remove-trusted-cert <tls dir>/ca.pem                                         # the user trust setting; needs the prompt on screen
+mv ~/Library/Keychains/<test keychain> ~/Library/Keychains/<test keychain>.aside-5126   # moved aside, never deleted
+security dump-trust-settings                                                          # check: "No Trust Settings were found."
+```
+
+State 2026-12-16 evening:
+- the wss devnet is up (new federation);
+- liquidity and the page build for its id were running when work stopped for the night;
+- the search list is back to the login keychain only;
+- the trust setting and the test keychain file remain for the WebKit round;
+- the WebKit round has not run yet.
+
+Next steps:
+1. Check the page build and the login page for the new federation id.
+2. Open an Up or Down round. Wait until every seat names the reserve key.
+3. Add the test keychain to the search list.
+4. Run `updown.mjs webkit <out> play` at a window start, without `DEVNET_BYPASS_CSP`.
+5. Then run Chrome again on the same devnet.
+6. Undo as above. Put the table rows in this file.
 
 ### The devnet must lock as live does
 

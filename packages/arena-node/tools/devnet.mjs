@@ -250,6 +250,17 @@ const TLS_OFFSET = Number(env.DEVNET_TLS_OFFSET || 100);
 // a gateway's API behind TLS at its port + 240 (base + 270 and 280: past the seats' fronts at base + 200..260, before the auditors from base + 300):
 // the page asks no http:// address from an https:// page
 const gatewayFront = (x) => PLAN.gateway[x].api + 240;
+// GUARDIANS AT wss, AS LIVE (kanban #5126, DEVNET_GUARDIAN_WSS=1 with DEVNET_TLS_DIR): the federation's config names each guardian at its seat's
+// TLS front, wss://127.0.0.1:<port + DEVNET_TLS_OFFSET>/guardian, so a browser's wallet - which dials the config's api_endpoints, not the invite
+// (measured: a wasm lock client joined through a wss-only invite then dialled all seven ws:// config addresses) - opens wss only; WebKit refuses
+// ws:// from an https:// page as mixed content. The Rust parts reach the same guardians at ws:// as live seats do, through
+// FM_WS_API_CONNECT_OVERRIDES (front -> local door): their guardian connector trusts only its built-in public roots (rustls-webpki with
+// webpki-roots; measured "invalid peer certificate: UnknownIssuer" from fedimint-cli while the macOS trust store accepted the chain), so
+// no devnet CA reaches them. fedimint-cli has no such variable (strings of the live 328fc346 build): with wss guardians the devnet joins
+// its clients with the stake-lock binary and registers the gateways over the guardians' own websocket API.
+const GUARDIAN_WSS = !!TLS_DIR && env.DEVNET_GUARDIAN_WSS === '1';
+const guardianUrl = (port) => (GUARDIAN_WSS ? `wss://127.0.0.1:${port + TLS_OFFSET}/guardian` : `ws://127.0.0.1:${port}/guardian`);
+const guardianOverrides = () => (GUARDIAN_WSS ? [...PLAN.nodes, ...PLAN.fed2].flatMap((p) => [`${guardianUrl(p)}=ws://127.0.0.1:${p}/guardian`, `${guardianUrl(p)}/=ws://127.0.0.1:${p}/guardian`]) : []);
 const endpointOf = (k, port) => env[`DEVNET_PUBLIC_${k + 1}`] || (TLS_DIR ? `wss://127.0.0.1:${port + TLS_OFFSET}` : `ws://127.0.0.1:${port}`);
 // AND THE PRICE FEED, as the live seats run it (blwp-tn4-node price-311.conf; kanban #3900, measured 2026-11-28 on the devnet: with seating on and no feed no seat
 // signed a PRESENT for a Next Block round - server.js servesRound, kanban #2780 - so no round was seated and the paying client refused every entry, "the round is not
@@ -267,7 +278,8 @@ function fedEnv(extra = {}) {
     ...(Number(env.ARENA_PROTOCOL_VERSION || 1) >= 11 && env.DEVNET_DONATION_SET !== 'lnurl' ? { ARENA_REGTEST_DONATION_SET: 'keys' } : {}),
     // EACH GUARDIAN'S ENDPOINT, NAMED: the node's own /guardian door on 127.0.0.1. Derived from Tailscale otherwise
     // (guardian.js readTailscale), which on a machine with a Funnel asks it for every node - and a devnet is local.
-    ...Object.fromEntries([...PLAN.nodes, ...PLAN.fed2].map((p) => [`ARENA_GUARDIAN_ENDPOINT_${p}`, `ws://127.0.0.1:${p}/guardian`])),
+    ...Object.fromEntries([...PLAN.nodes, ...PLAN.fed2].map((p) => [`ARENA_GUARDIAN_ENDPOINT_${p}`, guardianUrl(p)])),
+    ...(GUARDIAN_WSS ? { FM_WS_API_CONNECT_OVERRIDES: [...guardianOverrides(), ...(env.FM_WS_API_CONNECT_OVERRIDES ? [env.FM_WS_API_CONNECT_OVERRIDES] : [])].join(',') } : {}),
     ...extra };
 }
 const fcli = (dir, args, ms = 60000) => spawnSync(join(FED, 'fedimint-cli'), ['--data-dir', dir, ...args],
@@ -381,8 +393,10 @@ async function up() {
   await Promise.all(clients.map(async (dir) => {
     mkdirSync(dir, { recursive: true });
     for (let i = 0; ; i++) {
-      if (fcli(dir, ['info'], 60000).status === 0) return;
-      const j = fcli(dir, ['join-federation', invite], 120000);
+      if (GUARDIAN_WSS && existsSync(join(dir, 'client.db'))) return;
+      if (!GUARDIAN_WSS && fcli(dir, ['info'], 60000).status === 0) return;
+      const j = GUARDIAN_WSS ? spawnSync(LOCK, ['--mode', 'join', '--data-dir', dir, '--invite', invite], { encoding: 'utf8', timeout: 120000, env: fedEnv() })
+        : fcli(dir, ['join-federation', invite], 120000);
       if (j.status === 0) return;
       if (Date.now() - t4 > 600000) throw new Error(`the client in ${dir} did not join: ${String(j.stderr || '').trim().slice(-300)}`);
       await wait(3000);
@@ -479,9 +493,22 @@ async function gateways(invite) {
     const dir = `${storeOf(k)}.guardian`;
     const peer = String(JSON.parse(readFileSync(`${dir}/local.json`, 'utf8')).identity);
     const pw = readFileSync(`${dir}/admin-password`, 'utf8').trim();
-    for (const x of ['a', 'b']) fcli(path('clients', 'runner'), ['--our-id', peer, '--password', pw, 'module', 'lnv2', 'gateways', 'add', `http://localhost:${PLAN.gateway[x].api}`]);
-    // AND AT ITS TLS FRONT (kanban #5126, DEVNET_TLS_DIR): the address a browser's wallet asks
-    if (TLS_DIR) for (const x of ['a', 'b']) fcli(path('clients', 'runner'), ['--our-id', peer, '--password', pw, 'module', 'lnv2', 'gateways', 'add', `https://127.0.0.1:${gatewayFront(x)}`]);
+    const urls = [...['a', 'b'].map((x) => `http://localhost:${PLAN.gateway[x].api}`),
+      // AND AT ITS TLS FRONT (kanban #5126, DEVNET_TLS_DIR): the address a browser's wallet asks
+      ...(TLS_DIR ? ['a', 'b'].map((x) => `https://127.0.0.1:${gatewayFront(x)}`) : [])];
+    if (GUARDIAN_WSS) {
+      // OVER THE GUARDIAN'S OWN WEBSOCKET API, at its local door (fedimint-cli cannot reach a wss guardian here, see GUARDIAN_WSS)
+      const { wsGuardianCall } = await import('../src/halts.js');
+      const cfg = JSON.parse(readFileSync(`${dir}/client.json`, 'utf8'));
+      const lnv2 = Object.entries((cfg.global ? cfg.modules : cfg.modules) || {}).find(([, m]) => m && m.kind === 'lnv2');
+      if (!lnv2) throw new Error(`${dir}/client.json names no lnv2 module`);
+      const door = `ws://127.0.0.1:${PLAN.nodes[k]}/guardian`;
+      for (const u of urls) await wsGuardianCall(door, `module_${lnv2[0]}_add_gateway`, { auth: pw, params: u, overrides: '' });
+      const got = await wsGuardianCall(door, `module_${lnv2[0]}_gateways`, { overrides: '' });
+      lists.push((JSON.stringify(got).match(/localhost:\d+/g) || []).length);
+      continue;
+    }
+    for (const u of urls) fcli(path('clients', 'runner'), ['--our-id', peer, '--password', pw, 'module', 'lnv2', 'gateways', 'add', u]);
     const got = fcli(path('clients', 'runner'), ['module', 'lnv2', 'gateways', 'list', '--peer', peer]);
     lists.push((String(got.stdout).match(/localhost:\d+/g) || []).length);
   }
@@ -610,7 +637,7 @@ async function runner() {
     });
     const guardianOf = peers.map((p) => [{ federationId: fed.federationId, guardianKey: p.key }]);
     // THE INVITE NAMES EVERY GUARDIAN, each at its node's /guardian door, by its own peer id
-    const invite = inviteForGuardians(fed.federationId, PLAN.nodes.map((port, k) => ({ url: `ws://127.0.0.1:${port}/guardian`, peer: peers[k].id })));
+    const invite = inviteForGuardians(fed.federationId, PLAN.nodes.map((port, k) => ({ url: guardianUrl(port), peer: peers[k].id })));
     const cliW = (...a) => cli(...a);
     const rpc = bitcoindRpc({ url: `${RPC_URL}/wallet/${WALLET}`, cookiePath: COOKIE() });
     // THE CHAIN ITSELF AT /headers: the seats serve this file, and a client that builds a committee on its own, as a paying one does,
