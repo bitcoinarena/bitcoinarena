@@ -80,7 +80,7 @@ test('#4784 / #4896 a never-seated, lockless round 3 days and 432 blocks past it
   db.prepare('INSERT INTO results (round_id, entry_id, node_pubkey, result_id, bytes, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')
     .run(ridOf(7), eidOf(7), other, b32(0x99), new Uint8Array(1), 1);
   const seen = walkDone(t);
-  const a = await serve(db, { plugins: [], port: 0, ...chain });
+  const a = await serve(db, { plugins: [], port: 0, seatingOn: true, ...chain });
   let mark;
   try {
     await until(() => seen.lines >= 1 && a.round.startMark('close-resume'));
@@ -95,7 +95,7 @@ test('#4784 / #4896 a never-seated, lockless round 3 days and 432 blocks past it
     'a lapsed round\'s rows are kept');
 
   // the next start: still lapsed, still not walked
-  const b = await serve(db, { plugins: [], port: 0, ...chain });
+  const b = await serve(db, { plugins: [], port: 0, seatingOn: true, ...chain });
   try { await until(() => seen.lines >= 2); } finally { await b.close(); }
   const again = db.prepare("SELECT value FROM start_marks WHERE name = 'close-resume'").get();
   const m2 = JSON.parse(again.value);
@@ -104,7 +104,7 @@ test('#4784 / #4896 a never-seated, lockless round 3 days and 432 blocks past it
 
   // LATE NEWS: a lock of the lapsed round comes in - it leaves LAPSED and the next start walks it on its path
   putLock(db, 1);
-  const c = await serve(db, { plugins: [], port: 0, ...chain });
+  const c = await serve(db, { plugins: [], port: 0, seatingOn: true, ...chain });
   try { await until(() => seen.lines >= 3); } finally { await c.close(); }
   const m3 = JSON.parse(db.prepare("SELECT value FROM start_marks WHERE name = 'close-resume'").get().value);
   db.close();
@@ -114,9 +114,9 @@ test('#4784 / #4896 a never-seated, lockless round 3 days and 432 blocks past it
 
 // the walk of one start over `db`, with the chain of the test above: its kept mark
 const DAY_CHAIN = (now) => ({ chainTip: async () => 1000, blockTimeAt: async (h) => (h === 568 ? now - 3.5 * DAY : now - (1000 - h) * 600000) });
-const walkOnce = async (t, db, now) => {
+const walkOnce = async (t, db, now, seatingOn = true) => {
   const seen = walkDone(t);
-  const a = await serve(db, { plugins: [], port: 0, ...DAY_CHAIN(now) });
+  const a = await serve(db, { plugins: [], port: 0, seatingOn, ...DAY_CHAIN(now) });
   try { await until(() => seen.lines >= 1 && a.round.startMark('close-resume')); } finally { await a.close(); }
   const mark = a.round.startMark('close-resume');
   assert.ok(mark, 'the start kept no mark of its walk');
@@ -146,4 +146,42 @@ test('#4784 a later table round whose certificate is kept under its table anchor
   db.close();
   assert.deepEqual({ picked: [...mark.picked].sort(), lapsed: mark.lapsed },
     { picked: [toHex(ridOf(1)), toHex(ridOf(2))].sort(), lapsed: [toHex(ridOf(3))] });
+});
+
+// A SETTLEMENT OF ANY KIND STOPS A LAPSE: a federation's part (fed_lock_settlements) and a late lock's (late_lock_settlements) as lock_settlements
+test('#4784 a round with a fed_lock_settlements row (SUBMITTING) is picked, not lapsed', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  putRound(db, 1, now - 4 * DAY);
+  db.prepare('INSERT INTO fed_lock_settlements (round_id, federation_id, txid, message, signature, state, why, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(ridOf(1), toHex(TEST_FEDERATION_ID), 'ef'.repeat(32), new Uint8Array(1), new Uint8Array(1), 'SUBMITTING', 'test', 1);
+  const mark = await walkOnce(t, db, now);
+  db.close();
+  assert.deepEqual({ picked: mark.picked, lapsed: mark.lapsed }, { picked: [toHex(ridOf(1))], lapsed: [] });
+});
+
+test('#4784 a round with a late_lock_settlements row is picked, not lapsed', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  putRound(db, 1, now - 4 * DAY);
+  db.prepare('INSERT INTO late_lock_settlements (round_id, entry_id, txid, message, signature, state, why, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(ridOf(1), eidOf(1), 'ef'.repeat(32), new Uint8Array(1), new Uint8Array(1), 'SUBMITTING', 'test', 1);
+  const mark = await walkOnce(t, db, now);
+  db.close();
+  assert.deepEqual({ picked: mark.picked, lapsed: mark.lapsed }, { picked: [toHex(ridOf(1))], lapsed: [] });
+});
+
+// A SEAT THAT RUNS NO SEATING CANNOT TELL WHETHER A ROUND WAS SEATED (its seat_certs table, made empty by presence-book.js, says nothing): it lapses nothing
+test('#4784 with seating off, a never-seated lockless round is picked, not lapsed', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  const now = Date.now();
+  putRound(db, 1, now - 4 * DAY);
+  const mark = await walkOnce(t, db, now, false);
+  db.close();
+  assert.deepEqual({ picked: mark.picked, lapsed: mark.lapsed }, { picked: [toHex(ridOf(1))], lapsed: [] });
 });
