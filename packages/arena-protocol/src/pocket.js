@@ -4,13 +4,13 @@
 // the login page's origin (its wallet frame); the node's page only ever holds a POCKET - one entry's stake and that round's fees, funded just
 // before the entry, handed back at once after it. Per node, the SUM of open pockets is held to the node's bond by the round's seats:
 //
-//   POCKET TICKET   { hoster (32), round (32), player (32), amount msat (u64), expiry ms (u64) = the round's entry close }
-//                   id = taggedHash("ARENA/v1/PocketTicket", hoster || round || player || amount u64 BE || expiry u64 BE)
+//   POCKET TICKET   { hoster (32), round (32), player (32), amount msat (u64P), expiry ms (u64P) = the round's entry close }
+//                   id = taggedHash("ARENA/v1/PocketTicket", hoster || round || player || amount u64P BE || expiry u64P BE)
 //                   each seat of the round signs the id (BIP-340) only while the sum of the unexpired tickets it signed for that hoster (every
 //                   round it sees) plus this one is at most the hoster's bond (pocketTicketDecision); the wallet frame funds only against
 //                   the signatures of a threshold of the round's seats (pocketTicketStands).
-//   POCKET SCOPE    what the node page's session key may ask the wallet frame for: { session key (32), ticket id (32), most msat (u64), expiry ms
-//                   (u64) }, signed by the player's identity key over taggedHash("ARENA/v1/PocketScope", ...).
+//   POCKET SCOPE    what the node page's session key may ask the wallet frame for: { session key (32), ticket id (32), most msat (u64P), expiry ms
+//                   (u64P) }, signed by the player's identity key over taggedHash("ARENA/v1/PocketScope", ...).
 //
 // A pocket is bearer e-cash once handed over; the real bound is the ticket's amount and the per-hoster sum. Free rounds need neither.
 import { taggedHash, toHex, fromHex } from './hash.js';
@@ -24,15 +24,15 @@ export const POCKET_FEE_ALLOWANCE_FLOOR_MSAT = 20000n;
 /** The words a seat answers when a hoster's pockets have reached its bond (ruling 14792 tests: "this host is full, choose another"). */
 export const POCKET_HOST_FULL = 'this host is full, choose another';
 
-const is32 = (b) => b instanceof Uint8Array && b.length === 32;
+const is32P = (b) => b instanceof Uint8Array && b.length === 32;
 const b32 = (k, what) => {
   const b = typeof k === 'string' ? (/^[0-9a-f]{64}$/i.test(k) ? fromHex(k.toLowerCase()) : null) : k;
-  if (!is32(b)) throw new Error(`a pocket names a 32-byte ${what}`);
+  if (!is32P(b)) throw new Error(`a pocket names a 32-byte ${what}`);
   return b;
 };
-const u64 = (v, what) => {
+const u64P = (v, what) => {
   const n = BigInt(v);
-  if (n < 0n || n > 0xffffffffffffffffn) throw new Error(`a pocket's ${what} is a u64`);
+  if (n < 0n || n > 0xffffffffffffffffn) throw new Error(`a pocket's ${what} is a u64P`);
   return n;
 };
 
@@ -62,19 +62,19 @@ export function pocketAmountFor(contract, { needMsat, playerMostMsat = null } = 
 export function pocketTicketBytes({ hoster, round, player, amountMsat, expiryMs }) {
   const m = new Uint8Array(32 * 3 + 16), v = new DataView(m.buffer);
   m.set(b32(hoster, 'hoster'), 0); m.set(b32(round, 'round'), 32); m.set(b32(player, 'player'), 64);
-  v.setBigUint64(96, u64(amountMsat, 'amount')); v.setBigUint64(104, u64(expiryMs, 'expiry'));
+  v.setBigUint64(96, u64P(amountMsat, 'amount')); v.setBigUint64(104, u64P(expiryMs, 'expiry'));
   return m;
 }
 export const pocketTicketId = (t) => taggedHash(POCKET_TICKET_TAG, pocketTicketBytes(t));
 
 /** A ticket as JSON (hex and decimal strings) and back. */
 export const pocketTicketToJson = (t) => ({ hoster: toHex(b32(t.hoster, 'hoster')), round: toHex(b32(t.round, 'round')), player: toHex(b32(t.player, 'player')),
-  amountMsat: String(u64(t.amountMsat, 'amount')), expiryMs: String(u64(t.expiryMs, 'expiry')) });
+  amountMsat: String(u64P(t.amountMsat, 'amount')), expiryMs: String(u64P(t.expiryMs, 'expiry')) });
 export function pocketTicketFromJson(j) {
   if (!j || typeof j !== 'object') throw new Error('a pocket ticket is { hoster, round, player, amountMsat, expiryMs }');
   if (!/^\d{1,20}$/.test(String(j.amountMsat)) || !/^\d{1,20}$/.test(String(j.expiryMs))) throw new Error('a pocket ticket\'s amount and expiry are decimal strings');
   const t = { hoster: b32(String(j.hoster || ''), 'hoster'), round: b32(String(j.round || ''), 'round'), player: b32(String(j.player || ''), 'player'),
-    amountMsat: u64(j.amountMsat, 'amount'), expiryMs: u64(j.expiryMs, 'expiry') };
+    amountMsat: u64P(j.amountMsat, 'amount'), expiryMs: u64P(j.expiryMs, 'expiry') };
   return t;
 }
 
@@ -129,7 +129,7 @@ export function pocketTicketStands(ticket, sigs, { seats, need, verify }) {
 export function pocketScopeDigest({ session, ticketId, mostMsat, expiryMs }) {
   const m = new Uint8Array(64 + 16), v = new DataView(m.buffer);
   m.set(b32(session, 'session key'), 0); m.set(b32(ticketId, 'ticket id'), 32);
-  v.setBigUint64(64, u64(mostMsat, 'most')); v.setBigUint64(72, u64(expiryMs, 'expiry'));
+  v.setBigUint64(64, u64P(mostMsat, 'most')); v.setBigUint64(72, u64P(expiryMs, 'expiry'));
   return taggedHash(POCKET_SCOPE_TAG, m);
 }
 export function pocketScopeStands(scope, { player, verify, nowMs }) {

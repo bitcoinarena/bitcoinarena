@@ -12,48 +12,72 @@
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { pageCurve } from './page-curve.js';
-import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet } from './wallet-frame.js';
+import { walletFrameServer, walletOriginOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet } from './wallet-frame.js';
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
-import { openPlayerWallet } from './page-lock.js';
+import { openPlayerWallet, walletDepositOffer, markSeedRecover } from './page-lock.js';
+import { inviteFederationId } from './federations.js';
+import { parseConnection, payInvoice } from './nwc.js';
 
 const SELF = location.origin;
-const NODES_KEY = 'arena.wallet.nodes';
-const PARENT = originOf((location.ancestorOrigins && location.ancestorOrigins.length ? location.ancestorOrigins[0] : '') || document.referrer || '');
+const NODES_KEY = 'arena.wallet.nodes', INVITE_KEY = 'arena.wallet.invite';
+const PARENT = walletOriginOf((location.ancestorOrigins && location.ancestorOrigins.length ? location.ancestorOrigins[0] : '') || document.referrer || '');
 const kv = (() => { try { return idbKv({ db: 'arena-wallet-frame' }); } catch { return null; } })();
 // THE WALLET KEY, KEPT HERE TOO (sealed like the seed): a later hand-over's sealed wallet - a newer list of verified nodes - opens without asking again
 const keyKv = (() => { try { return idbKv({ db: 'arena-wallet-frame-key' }); } catch { return null; } })();
 const t0 = Date.now();
 const tell = (o) => { if (PARENT && window.parent !== window) window.parent.postMessage({ proto: WALLET_FRAME_PROTO, t: 'state', ...o, ms: Date.now() - t0 }, PARENT); };
 
-// THE MAIN WALLET: opened lazily from the seed (the lock client from this same trusted directory); the frame's balance asks it
-function mainWalletOf(seed) {
-  let opened = null;
+// THE MAIN WALLET: opened lazily from the seed in the federation the login page read (the lock client from this same trusted directory). The
+// frame's storage is its own per node (partitioned), so its first open of a seed in each is a recovery from the federation, never a fresh
+// join that would read 0 sat (kanban #4903's rule, here per partition).
+function mainWalletOf(seedHex) {
+  let opened = null, deposits = null;
+  const lockClient = async () => { const lock = await import(new URL('blwp_lock_client.js', location.href).href); if (typeof lock.default === 'function') await lock.default(); return lock; };
+  const where = () => {
+    const invite = localStorage.getItem(INVITE_KEY);
+    if (!invite) throw new Error('no federation to open the wallet in yet');
+    const federationId = inviteFederationId(invite);
+    if (!federationId) throw new Error('the federation handed over does not read');
+    return { invite, federationId };
+  };
   const open = () => {
     if (!opened) opened = (async () => {
-      if (typeof window.ARENA_FRAME_WALLET === 'function') return window.ARENA_FRAME_WALLET(seed);   // a test page's own wallet
-      const lock = await import(new URL('blwp_lock_client.js', location.href).href);
-      if (typeof lock.default === 'function') await lock.default();
-      const invite = localStorage.getItem('arena.wallet.invite');
-      if (!invite) throw new Error('no federation to open the wallet in yet');
-      return openPlayerWallet({ invite, seed, LockClient: lock.LockClient, storage: localStorage });
-    })();
+      const lock = await lockClient(), w = where();
+      const mark = `arena.frame.opened.${seedHex.slice(0, 16)}`;
+      if (!localStorage.getItem(mark)) { markSeedRecover(localStorage, seedHex); localStorage.setItem(mark, '1'); }
+      return openPlayerWallet({ ...w, seed: fromHex(seedHex), LockClient: lock.LockClient, storage: localStorage });
+    })().catch((e) => { opened = null; throw e; });
     return opened;
   };
   return {
     balanceMsat: async () => (await open()).balanceMsat(),
     sendEcash: async (m) => (await open()).sendEcash(m, `pocket-${Date.now()}`),
     receiveEcash: async (e) => (await open()).receiveEcash(e),
+    // a deposit into the main wallet: the same offer the lobby made before (gateways, failover, the claim kept across a reload)
+    depositInvoice: async (msat) => {
+      await open();
+      if (!deposits) { const lock = await lockClient(); deposits = await walletDepositOffer({ ...where(), seed: fromHex(seedHex), LockClient: lock.LockClient, storage: localStorage }); }
+      const d = await deposits.invoice(msat);
+      return { invoice: d.invoice, amountMsat: String(d.amountMsat) };
+    },
   };
 }
 
+// NWC STAYS HERE (ruling 14792 point 4): the player's wallet connection pays from this frame, only what wallet-frame.js lets through
+function nwcOf(uri) {
+  const c = uri ? parseConnection(uri) : null;
+  if (!c || !c.ok) return null;
+  return { pay: (bolt11) => payInvoice(c, bolt11, { curve: pageCurve, random: (n) => crypto.getRandomValues(new Uint8Array(n)), now: () => Date.now() }) };
+}
+
 let server = null, keepWhy = null, sealed = null, login = null;
-function start({ seedHex, nwc, nodes }, how) {
+function start({ seedHex, nwc, nodes, federation }, how) {
+  if (typeof federation === 'string' && /^fed1[0-9a-z]{20,}$/.test(federation)) { try { localStorage.setItem(INVITE_KEY, federation); } catch { /* this visit only */ } }
   const seed = fromHex(seedHex), secret = identitySecretFor(seed);
   const identity = { pubkey: pageCurve.pointX(secret), sign: (d) => pageCurve.signSchnorr(d, secret) };
   const endpoints = (nodes || []).map((n) => n.endpoint).filter(Boolean);
   const committeeOf = async (c, ridHex) => {
-    if (typeof window.ARENA_FRAME_COMMITTEE === 'function') return window.ARENA_FRAME_COMMITTEE(c, ridHex);   // a test page's own committee (no chain)
     const got = await clientCommittee(ridHex, c, endpoints, { curve: pageCurve });
     if (!got || !got.ok) return { ok: false, why: (got && got.why) || 'no committee' };
     const drawn = new Set([...(got.drawn.game || []), ...(got.drawn.settlement || [])].map(toHex));
@@ -61,8 +85,7 @@ function start({ seedHex, nwc, nodes }, how) {
     const seats = c.nodes.map(toHex).filter((k) => drawn.has(k) && advert.get(k)).map((k) => ({ pubkey: k, endpoint: String(advert.get(k)).replace(/^ws/, 'http') }));
     return seats.length ? { ok: true, seats } : { ok: false, why: 'the round names no seat this frame could check' };
   };
-  server = walletFrameServer({ nodes, parentOrigin: PARENT, wallet: mainWalletOf(seed), identity, committeeOf, verify: pageCurve.verify,
-    nwc: nwc ? { pay: async () => { throw new Error('NWC payments from the frame come with the lobby part'); } } : null });
+  server = walletFrameServer({ pockets: server ? server.pockets : undefined, nodes, parentOrigin: PARENT, wallet: mainWalletOf(seedHex), identity, committeeOf, verify: pageCurve.verify, nwc: nwcOf(nwc) });
   server.nodes = nodes;
   tell({ paired: true, hoster: server.hoster, keepWhy, how, wantsSealed: true });
 }
@@ -71,7 +94,7 @@ async function paired(w, how) {
   if (server) return;
   try { localStorage.setItem(NODES_KEY, JSON.stringify(w.nodes || [])); } catch { /* kept for this visit only */ }
   if (kv) { try { await rememberLogin(kv, { seed: fromHex(w.seed), nwc: w.nwc || null }); } catch (e) { keepWhy = `not kept: ${(e && e.message) || e}`; } }
-  start({ seedHex: w.seed, nwc: w.nwc || null, nodes: w.nodes || [] }, how);
+  start({ seedHex: w.seed, nwc: w.nwc || null, nodes: w.nodes || [], federation: w.federation || null }, how);
 }
 // THE WALLET KEY IN OUR OWN ORIGIN'S COOKIE: readable here where the browser allows third-party cookies, or once storage access is granted
 async function fromCookie(how) {
@@ -92,7 +115,8 @@ async function refresh() {
   const was = JSON.stringify(server ? server.nodes || [] : []);
   if (server && JSON.stringify(w.nodes) === was) return true;
   try { localStorage.setItem(NODES_KEY, JSON.stringify(w.nodes)); } catch { /* this visit only */ }
-  server = null; start({ seedHex: w.seed, nwc: w.nwc, nodes: w.nodes }, 'kept-key');
+  // the running server's pockets stay (review #4916 F2: a node-list refresh dropped a funded pocket's in-play line and its NWC cap)
+  start({ seedHex: w.seed, nwc: w.nwc, nodes: w.nodes, federation: w.federation }, 'kept-key');
   return true;
 }
 // THE PLAYER'S TAP, LAID OVER THE LOBBY'S BUTTON (mountWalletFrame overlay): storage access asked on it; refused (or no key there), the pairing
@@ -124,14 +148,20 @@ document.addEventListener('click', async () => {
 window.addEventListener('message', async (ev) => {
   const d = ev.data;
   // the pairing: from our own origin only (the login page over the opener, or the pairing popup)
-  if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'paired' && originOf(ev.origin) === originOf(SELF) && /^[0-9a-f]{64}$/.test(String(d.seed || ''))) {
-    await paired({ seed: d.seed, nwc: d.nwc || null, nodes: d.nodes || [] }, ev.source === window.parent ? 'opener' : 'popup');
+  if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'paired' && walletOriginOf(ev.origin) === walletOriginOf(SELF) && /^[0-9a-f]{64}$/.test(String(d.seed || ''))) {
+    // the popup also hands its origin's wallet key: the sealed wallet the hand-over left at the node opens with it (its federation, kept for next time)
+    let fed = typeof d.federation === 'string' ? d.federation : null;
+    if (!fed && /^[0-9a-f]{64}$/.test(String(d.walletKey || '')) && sealed) {
+      const w = await openSealedWallet(String(d.walletKey), sealed);
+      if (w && w.seed === d.seed) { fed = w.federation; if (keyKv) { try { await rememberLogin(keyKv, { seed: fromHex(String(d.walletKey)) }); } catch { /* asked again next time */ } } }
+    }
+    await paired({ seed: d.seed, nwc: d.nwc || null, nodes: d.nodes || [], federation: fed }, ev.source === window.parent ? 'opener' : 'popup');
     return;
   }
   // the sealed wallet the hand-over left at the node (ciphertext), from the parent; opened by the wallet key in our own origin's cookie
-  if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'sealed' && ev.source === window.parent && originOf(ev.origin) === PARENT) {
+  if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'sealed' && ev.source === window.parent && walletOriginOf(ev.origin) === PARENT) {
     if (typeof d.sealed === 'string') sealed = d.sealed;
-    if (originOf(d.login) === originOf(SELF)) login = String(d.login);
+    if (walletOriginOf(d.login) === walletOriginOf(SELF)) login = String(d.login);
     if (await refresh()) return;
     if (!server && !(await fromCookie('cookie'))) {
       let has = false; try { has = typeof document.hasStorageAccess === 'function' ? await document.hasStorageAccess() : false; } catch { has = false; }

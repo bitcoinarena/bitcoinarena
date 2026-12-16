@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE LOBBY'S SIDE OF THE POCKET (kanban #4895 part 4, ruling 14792; owner 2026-12-15). With the pocket flag on, the node's page never holds
+// the player's seed: the hand-over gives it none, and the lobby runs on a SESSION SEED made at the node origin (the ruling's session key) -
+// every round key, lock and wallet of this tab comes from that seed, and its wallet is the POCKET. The seed, the main balance and the wallet
+// connection stay with the wallet frame at the login page's origin (wallet-frame.js), which this tab mounts and asks:
+//
+//   - for each paid entry, the pocket: the frame gets the round's seats to sign a pocket ticket for this node and sends e-cash for that one
+//     entry's stake and fees to this tab, with a scope signed by the player for this tab's session key. The scope and the ticket are checked
+//     here (pocketStands) before the notes are taken; a scope that does not stand sends the notes straight back.
+//   - what the pocket still holds afterwards - the rest after the lock, a payout or a refund collected into the session wallet - goes back to
+//     the main wallet at once (sweep).
+//   - the balance the player sees: the main wallet plus what is in play.
+//
+// A bad node therefore holds at most the open pockets of its players, and the seats sign those only up to its bond (ruling point 2).
+import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
+import { pocketScopeStands, pocketTicketFromJson, pocketTicketId } from '../../arena-protocol/src/pocket.js';
+import { walletOriginOf, mountWalletFrame, WALLET_FRAME_KEY, WALLET_LOGIN_KEY } from './wallet-frame.js';
+
+/** How the tab's seed is marked when it is a pocket's session seed (sessionStorage arena.player.seed.from). */
+export const POCKET_SEED_FROM = 'pocket';
+const SEED_KEY = 'arena.player.seed', FROM_KEY = 'arena.player.seed.from';
+const HEX64P = /^[0-9a-f]{64}$/;
+
+/** Is this tab in pocket mode? Its seed is a session seed of its own and a wallet frame of one http(s) origin was handed over. */
+export function pocketMode({ session, local }) {
+  try {
+    if (session.getItem(FROM_KEY) !== POCKET_SEED_FROM) return false;
+    const f = walletOriginOf(local.getItem(WALLET_FRAME_KEY));
+    return !!f && walletOriginOf(local.getItem(WALLET_LOGIN_KEY)) === f;
+  } catch { return false; }
+}
+
+/**
+ * THE TAB'S SESSION SEED (the node's hand-over page, verify-sw.html, keeps it): the one this tab already holds as a pocket - it may still hold
+ * sats - else a fresh one. A seed of any other kind this tab held before is never used as the pocket. Nothing goes in the kept phrase list.
+ */
+export function keepPocketSeed(session, { random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) } = {}) {
+  const held = String(session.getItem(SEED_KEY) || '').toLowerCase();
+  if (HEX64P.test(held) && session.getItem(FROM_KEY) === POCKET_SEED_FROM) return held;
+  const fresh = toHex(random(32));
+  session.setItem(SEED_KEY, fresh); session.setItem(FROM_KEY, POCKET_SEED_FROM);
+  return fresh;
+}
+
+/** The session key the frame signs a pocket's scope for: x-only public key of a key derived from the session seed (hex). */
+export function sessionKeyOf(sessionSeedHex, curve) {
+  if (!HEX64P.test(String(sessionSeedHex || ''))) throw new Error('a session key comes from the tab\'s 32-byte session seed');
+  return toHex(curve.pointX(taggedHash('arena/pocket/session/v1', fromHex(String(sessionSeedHex)))));
+}
+
+/**
+ * DOES THE FRAME'S POCKET STAND (ruling 14792 point 3)? `reply` the frame's answer to pocket.fund; `player` the player's key the frame said
+ * hello with; `session` this tab's session key. The scope must name this session, be signed by the player and not have expired, name the
+ * ticket that was signed, and cover the amount sent. { ok, why }.
+ */
+export function pocketStands(reply, { player, session, verify, nowMs }) {
+  const sc = reply && reply.scope;
+  if (!sc || typeof sc !== 'object') return { ok: false, why: 'the pocket came without its scope' };
+  if (String(sc.session).toLowerCase() !== String(session).toLowerCase()) return { ok: false, why: 'the scope is for another session' };
+  const st = pocketScopeStands(sc, { player: String(player), verify, nowMs });
+  if (!st.ok) return st;
+  let t; try { t = pocketTicketFromJson(reply.ticket); } catch (e) { return { ok: false, why: `the pocket's ticket does not read: ${e.message}` }; }
+  if (toHex(pocketTicketId(t)) !== String(sc.ticketId).toLowerCase()) return { ok: false, why: 'the scope names another ticket' };
+  if (toHex(t.player) !== String(player).toLowerCase()) return { ok: false, why: 'the ticket is another player\'s' };
+  let amount; try { amount = BigInt(String(reply.amountMsat)); } catch { return { ok: false, why: 'the pocket names no amount' }; }
+  if (amount > BigInt(String(sc.mostMsat)) || amount > t.amountMsat) return { ok: false, why: 'the pocket holds more than its scope' };
+  return { ok: true, why: null };
+}
+
+/**
+ * THE LOBBY'S POCKET: `client` a walletFrameClient (or the mount's), `sessionSeedHex` this tab's session seed, `curve` { pointX }, `verify`
+ * BIP-340. fund({ contractHex, needMsat, receive(ecash) }), spent(round), sweep({ haveMsat, send(msat) -> ecash }), balance().
+ */
+export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () => Date.now() }) {
+  const session = sessionKeyOf(sessionSeedHex, curve);
+  let hello = null;
+  const who = async () => {
+    if (hello && hello.ok) return hello;
+    hello = await client.hello();
+    return hello;
+  };
+  return {
+    session,
+    who,
+    async fund({ contractHex, needMsat, receive }) {
+      const h = await who();
+      if (!h || !h.ok || !HEX64P.test(String(h.player || ''))) return { ok: false, why: `the wallet is not ready: ${(h && h.why) || 'no answer'}` };
+      const r = await client.fund({ contract: String(contractHex), needMsat: String(needMsat), session });
+      if (!r || !r.ok) return { ok: false, why: (r && r.why) || 'the wallet did not answer', full: !!(r && r.full) };
+      const st = pocketStands(r, { player: h.player, session, verify, nowMs: now() });
+      if (!st.ok) {
+        // NOT TAKEN: the notes go straight back to the main wallet
+        let back = null; try { back = await client.giveBack(r.round, r.ecash); } catch { back = null; }
+        return { ok: false, why: `the pocket was not taken: ${st.why}`, returned: !!(back && back.ok) };
+      }
+      let got; try { got = await receive(r.ecash); } catch (e) {
+        let back = null; try { back = await client.giveBack(r.round, r.ecash); } catch { back = null; }
+        return { ok: false, why: `the pocket's notes were not taken here: ${(e && e.message) || e}`, returned: !!(back && back.ok) };
+      }
+      return { ok: true, round: r.round, amountMsat: BigInt(String(r.amountMsat)), received: got, balance: r.balance || null };
+    },
+    /** The entry's lock took the pocket: the frame no longer shows it in play. */
+    spent: (round) => client.spent(String(round)),
+    /** WHAT THE SESSION WALLET HOLDS, BACK TO THE MAIN WALLET (the rest of a pocket, a payout, a refund). */
+    async sweep({ haveMsat, send, round = null }) {
+      const have = BigInt(haveMsat || 0n);
+      if (have <= 0n) return { ok: true, sentMsat: 0n };
+      let ecash; try { ecash = await send(have); } catch (e) { return { ok: false, why: `the pocket could not send its notes: ${(e && e.message) || e}` }; }
+      const r = await client.receive(ecash, round);
+      if (!r || !r.ok) return { ok: false, why: (r && r.why) || 'the wallet did not take the notes', ecash };
+      return { ok: true, sentMsat: have, balance: r.balance || null };
+    },
+    balance: () => client.balance(),
+    deposit: (msat) => client.deposit(msat),
+  };
+}
+
+/**
+ * THE LOBBY'S POCKET, STARTED (index.html, once at load, in pocket mode only - else null): the wallet frame mounted; its balance read once
+ * paired and every `everyMs` into onBalance(b); the pocket itself (pocketLobby) made at first use, once the page's curve is loaded. Where the
+ * browser keeps the frame from its own origin's cookie (WebKit, third-party cookies off) the frame waits for one tap: `connect(el)` lays the
+ * frame over that element (the lobby's "Connect your wallet"), and the tap lands in the frame, which asks storage access or opens the pairing
+ * popup itself.
+ */
+export function startPocketLobby({ win = globalThis.window, doc = globalThis.document, session = globalThis.sessionStorage, local = globalThis.localStorage,
+  curveOf = () => (globalThis.window ? globalThis.window.ARENA_CURVE : null), onBalance = () => {}, onState = () => {}, everyMs = 15000, mount = mountWalletFrame } = {}) {
+  if (!pocketMode({ session, local })) return null;
+  let m = null;
+  const read = async () => {
+    if (!m || !m.state.paired) return last;
+    const b = await m.client.balance(); last = b;
+    try { onBalance(b); } catch { /* the page's own fault */ }
+    return b;
+  };
+  let last = null;
+  m = mount({ doc, win, store: local, onState: (st) => { try { onState(st); } catch { /* the page's own fault */ } if (st.paired && !last) read(); } });
+  if (!m) return null;
+  let inner = null;
+  const pocket = () => {
+    if (inner) return inner;
+    const c = curveOf();
+    if (!c || typeof c.pointX !== 'function' || typeof c.verify !== 'function') throw new Error('the page\'s curve is not loaded yet');
+    inner = pocketLobby({ client: m.client, sessionSeedHex: String(session.getItem(SEED_KEY) || '').toLowerCase(), curve: c, verify: c.verify });
+    return inner;
+  };
+  const timer = setInterval(() => { read().catch(() => {}); }, everyMs);
+  const after = (r) => { if (r && r.balance && r.balance.ok) { last = r.balance; try { onBalance(last); } catch { /* the page's own fault */ } } else read().catch(() => {}); return r; };
+  const notPaired = () => ({ ok: false, why: m.state.needsTap ? 'tap "Connect your wallet" first: your wallet stays at your login page and this node asks it for each stake'
+    : 'your wallet at the login page is not connected yet - try again in a moment' });
+  return {
+    mount: m, state: m.state, balance: () => last, read,
+    fund: async (o) => (m.state.paired ? after(await pocket().fund(o)) : notPaired()),
+    spent: async (round) => (m.state.paired ? after(await pocket().spent(round)) : notPaired()),
+    sweep: async (o) => (m.state.paired ? after(await pocket().sweep(o)) : notPaired()),
+    deposit: (msat) => (m.state.paired ? m.client.deposit(msat) : Promise.resolve(notPaired())),
+    connect: (el) => m.overlay(el),
+    stop: () => clearInterval(timer),
+  };
+}
+
+/** THE DEPOSIT CHOICES of a deposit into the main wallet (plain amounts; page-lock.js walletDepositChoices' amounts). */
+const FRAME_DEPOSIT_SATS = [1000, 5000, 10000, 50000];
+/**
+ * A DEPOSIT OFFER WHOSE INVOICES ARE THE MAIN WALLET'S (pocket mode): the same shape page-lock.js depositOffer gives the lobby's deposit box,
+ * but each invoice is made by the wallet frame at the login page's origin - the money goes into the main wallet, never into this tab. The claim
+ * is seen as the main balance rising by the invoice's amount (read every `everyMs`, at most `waitMs`). `pocket` startPocketLobby's answer.
+ */
+export function frameDepositOffer(pocket, { onDeposit = () => {}, onClaimed = () => {}, everyMs = 3000, waitMs = 3600000 } = {}) {
+  let settle, fail, decide;
+  const claimed = new Promise((res, rej) => { settle = res; fail = rej; }); claimed.catch(() => {});
+  const outcome = new Promise((res) => { decide = res; });
+  const made = [], watchers = [];
+  let closed = false;
+  const mainOf = (b) => (b && b.ok && /^\d+$/.test(String(b.mainMsat)) ? BigInt(b.mainMsat) : null);
+  const invoice = async (msat) => {
+    const amount = BigInt(msat);
+    if (amount <= 0n) throw new Error('a deposit is more than 0 sat');
+    const before = mainOf(await pocket.read());
+    const r = await pocket.deposit(amount);
+    if (!r || !r.ok) throw new Error((r && r.why) || 'your wallet made no invoice');
+    const d = { invoice: String(r.invoice), amountMsat: amount, creditsMsat: null, gateway: null, tried: [], into: 'main' };
+    made.push(d); onDeposit(d);
+    const t0 = Date.now();
+    (async () => {
+      while (!closed && Date.now() - t0 < waitMs) {
+        await new Promise((res) => setTimeout(res, everyMs));
+        const now = mainOf(await pocket.read().catch(() => null));
+        // the federation's own fee on a deposit is under 1 %: the main balance rose by 99 % of the invoice or more
+        if (before !== null && now !== null && now - before >= amount * 99n / 100n) {
+          for (const w of watchers) { try { w(d, 'Claimed'); } catch { /* a watcher's own fault */ } }
+          try { onClaimed(d); } catch { /* the page's own fault */ }
+          settle(d); decide({ funded: true }); return;
+        }
+      }
+    })();
+    return d;
+  };
+  return { stakeMsat: 0n, perRoundStake: 0n, haveMsat: null, needMsat: null, invoice, claimed, made, restMsat: null, restPayMsat: null,
+    choices: [...FRAME_DEPOSIT_SATS.map((sat) => ({ key: `sat${sat}`, label: `${sat.toLocaleString('en-US')} sat`, rounds: null, msat: BigInt(sat) * 1000n })),
+      { key: 'custom', label: 'Custom', rounds: null, msat: null }],
+    outcome, decided: (o) => decide(o), watch: (fn) => { watchers.push(fn); },
+    close: (why) => { closed = true; fail(new Error(why || 'the deposit was closed: nothing was paid')); }, client: null, intoMain: true };
+}

@@ -76,31 +76,31 @@ test('#4895 one entry funds a pocket of stake + fees only, for the parent\'s nod
   assert.ok(got.scope.sig, 'the session key\'s scope is signed by the player');
   assert.equal(wallet.msat, 3_000_000n - need, 'only the pocket left the main wallet');
   assert.deepEqual([got.balance.totalMsat, got.balance.pocketMsat, got.balance.line], ['3000000', '101000', '101 sat in play this round'], 'the whole balance');
-  assert.match((await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '1000' })).why, /already funded/);
+  assert.match((await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '1000' , session: 'ab'.repeat(32) })).why, /already funded/);
   // what is left after the lock comes back at once
   const back = await ask(f, 'pocket.return', { round: ridHex, ecash: 'notes:1000:9' });
   assert.equal(back.ok, true);
   assert.equal(back.balance.totalMsat, String(3_000_000n - need + 1000n)); assert.equal(back.balance.line, null);
   // more than stake and fees, more than the player's own limit
   const g = frameAt(SEAT1).f;
-  assert.match((await ask(g, 'pocket.fund', { contract: hexContract, needMsat: String(pocketCapMsat(contract) + 1n) })).why, /stake and fees/);
+  assert.match((await ask(g, 'pocket.fund', { contract: hexContract, needMsat: String(pocketCapMsat(contract) + 1n) , session: 'ab'.repeat(32) })).why, /stake and fees/);
   const lim = frameAt(SEAT1, { playerMostMsat: 50_000n }).f;
-  assert.match((await ask(lim, 'pocket.fund', { contract: hexContract, needMsat: '60000' })).why, /your own limit/);
+  assert.match((await ask(lim, 'pocket.fund', { contract: hexContract, needMsat: '60000' , session: 'ab'.repeat(32) })).why, /your own limit/);
 });
 
 test('#4895 fewer than threshold seats sign: nothing is funded; a full host is named so', async () => {
   const s = seats({ down: SEATS.slice(1, 4).map((x) => x.hex.slice(0, 8)) });   // three of the six others down: three sign, five needed
   const { f, wallet } = frameAt(SEAT1, { s });
-  const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '101000' });
+  const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '101000' , session: 'ab'.repeat(32) });
   assert.equal(got.ok, false); assert.match(got.why, /signed by 3 of the round's seats, 5 are needed/);
   assert.equal(wallet.msat, 3_000_000n, 'nothing left the main wallet');
   // a hoster whose bond is smaller than one pocket: every seat says full
   const small = frameAt(SEAT1, { s: seats({ bondSats: 50n }) });
-  const full = await ask(small.f, 'pocket.fund', { contract: hexContract, needMsat: '101000' });
+  const full = await ask(small.f, 'pocket.fund', { contract: hexContract, needMsat: '101000' , session: 'ab'.repeat(32) });
   assert.equal(full.ok, false); assert.equal(full.why, POCKET_HOST_FULL); assert.equal(small.wallet.msat, 3_000_000n);
   // a committee the page invents is never asked: the frame's own committee check decides the seats
   const forged = frameAt(SEAT1, { committeeOf: async () => ({ ok: false, why: 'the census does not name those seats' }) });
-  assert.match((await ask(forged.f, 'pocket.fund', { contract: hexContract, needMsat: '101000' })).why, /could not be checked/);
+  assert.match((await ask(forged.f, 'pocket.fund', { contract: hexContract, needMsat: '101000' , session: 'ab'.repeat(32) })).why, /could not be checked/);
 });
 
 test('#4895 NWC stays in the frame: paid only within a live pocket\'s amount', async () => {
@@ -108,7 +108,7 @@ test('#4895 NWC stays in the frame: paid only within a live pocket\'s amount', a
   const { f } = frameAt(SEAT1, { nwc: { pay: async (b) => { paid.push(b); return 'preimage'; } } });
   const BIG = 'lntb20m1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygshp58yjmdan79s6qqdhdzgynm4zwqd5d7xmw5fk98klysy043l2ahrqspp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqfpp3x9et2e20v6pu37c5d9vax37wxq72un989qrsgqdj545axuxtnfemtpwkc45hx9d2ft7x04mt8q7y6t0k2dge9e7h8kpy9p34ytyslj3yu569aalz2xdk8xkd7ltxqld94u8h2esmsmacgpghe9k8';   // 2 mBTC (BOLT 11's own testnet vector)
   assert.match((await ask(f, 'pay', { round: ridHex, bolt11: BIG })).why, /no live pocket/);
-  await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '101000' });
+  await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '101000' , session: 'ab'.repeat(32) });
   assert.match((await ask(f, 'pay', { round: ridHex, bolt11: BIG })).why, /more than the pocket's ticket/);
   assert.match((await ask(f, 'pay', { round: ridHex, bolt11: 'lntb1x' })).why, /without an amount/);
   assert.equal(paid.length, 0);

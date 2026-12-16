@@ -56309,6 +56309,675 @@ function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now
   return { ok: true, attempt, joinTick, attempts, runTicks };
 }
 
+// ---- arena-protocol/src/pocket.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A BAD NODE NEVER TAKES MORE THAN ITS BOND (kanban #4895, spec ruling 14792). The seed, the main balance and the wallet connection stay with
+// the login page's origin (its wallet frame); the node's page only ever holds a POCKET - one entry's stake and that round's fees, funded just
+// before the entry, handed back at once after it. Per node, the SUM of open pockets is held to the node's bond by the round's seats:
+//
+//   POCKET TICKET   { hoster (32), round (32), player (32), amount msat (u64P), expiry ms (u64P) = the round's entry close }
+//                   id = taggedHash("ARENA/v1/PocketTicket", hoster || round || player || amount u64P BE || expiry u64P BE)
+//                   each seat of the round signs the id (BIP-340) only while the sum of the unexpired tickets it signed for that hoster (every
+//                   round it sees) plus this one is at most the hoster's bond (pocketTicketDecision); the wallet frame funds only against
+//                   the signatures of a threshold of the round's seats (pocketTicketStands).
+//   POCKET SCOPE    what the node page's session key may ask the wallet frame for: { session key (32), ticket id (32), most msat (u64P), expiry ms
+//                   (u64P) }, signed by the player's identity key over taggedHash("ARENA/v1/PocketScope", ...).
+//
+// A pocket is bearer e-cash once handed over; the real bound is the ticket's amount and the per-hoster sum. Free rounds need neither.
+
+
+
+const POCKET_TICKET_TAG = 'ARENA/v1/PocketTicket';
+const POCKET_SCOPE_TAG = 'ARENA/v1/PocketScope';
+/** The federation's own fees on the locks (per input and output) and whole notes: what a pocket may hold beyond the stake - 2 % and 20 sat. */
+const POCKET_FEE_ALLOWANCE_BPS = 200n;
+const POCKET_FEE_ALLOWANCE_FLOOR_MSAT = 20000n;
+/** The words a seat answers when a hoster's pockets have reached its bond (ruling 14792 tests: "this host is full, choose another"). */
+const POCKET_HOST_FULL = 'this host is full, choose another';
+
+const is32P = (b) => b instanceof Uint8Array && b.length === 32;
+const b32 = (k, what) => {
+  const b = typeof k === 'string' ? (/^[0-9a-f]{64}$/i.test(k) ? fromHex(k.toLowerCase()) : null) : k;
+  if (!is32P(b)) throw new Error(`a pocket names a 32-byte ${what}`);
+  return b;
+};
+const u64P = (v, what) => {
+  const n = BigInt(v);
+  if (n < 0n || n > 0xffffffffffffffffn) throw new Error(`a pocket's ${what} is a u64P`);
+  return n;
+};
+
+/**
+ * THE MOST ONE ENTRY'S POCKET MAY HOLD (ruling 14792 point 1: "the stake plus that round's fees"): the stake (the node fee and a donation are
+ * paid out of it: stake lock + fee lock + donation = stake) and the federation's fees on those payments, bounded by POCKET_FEE_ALLOWANCE.
+ * 0 for a free round. `contract` a decoded round contract (stakeMsat).
+ */
+function pocketCapMsat(contract) {
+  const stake = BigInt((contract && contract.stakeMsat) || 0n);
+  if (stake <= 0n) return 0n;
+  const pct = (stake * POCKET_FEE_ALLOWANCE_BPS + 9999n) / 10000n;
+  return stake + (pct > POCKET_FEE_ALLOWANCE_FLOOR_MSAT ? pct : POCKET_FEE_ALLOWANCE_FLOOR_MSAT);
+}
+
+/** What the player's page funds for one entry: the stake and fees the page computed, never above the cap and never above the player's own limit. */
+function pocketAmountFor(contract, { needMsat, playerMostMsat = null } = {}) {
+  const cap = pocketCapMsat(contract), need = BigInt(needMsat ?? 0n);
+  if (cap <= 0n) return { ok: false, why: 'a free round needs no pocket' };
+  if (need <= 0n) return { ok: false, why: 'an entry funds a pocket of more than nothing' };
+  if (need > cap) return { ok: false, why: `this entry asks ${need} msat, more than its stake and fees (${cap} msat)` };
+  if (playerMostMsat !== null && need > BigInt(playerMostMsat)) return { ok: false, why: `this entry asks ${need} msat, more than your own limit (${BigInt(playerMostMsat)} msat)` };
+  return { ok: true, amountMsat: need };
+}
+
+/** The ticket's bytes and id. */
+function pocketTicketBytes({ hoster, round, player, amountMsat, expiryMs }) {
+  const m = new Uint8Array(32 * 3 + 16), v = new DataView(m.buffer);
+  m.set(b32(hoster, 'hoster'), 0); m.set(b32(round, 'round'), 32); m.set(b32(player, 'player'), 64);
+  v.setBigUint64(96, u64P(amountMsat, 'amount')); v.setBigUint64(104, u64P(expiryMs, 'expiry'));
+  return m;
+}
+const pocketTicketId = (t) => taggedHash(POCKET_TICKET_TAG, pocketTicketBytes(t));
+
+/** A ticket as JSON (hex and decimal strings) and back. */
+const pocketTicketToJson = (t) => ({ hoster: toHex(b32(t.hoster, 'hoster')), round: toHex(b32(t.round, 'round')), player: toHex(b32(t.player, 'player')),
+  amountMsat: String(u64P(t.amountMsat, 'amount')), expiryMs: String(u64P(t.expiryMs, 'expiry')) });
+function pocketTicketFromJson(j) {
+  if (!j || typeof j !== 'object') throw new Error('a pocket ticket is { hoster, round, player, amountMsat, expiryMs }');
+  if (!/^\d{1,20}$/.test(String(j.amountMsat)) || !/^\d{1,20}$/.test(String(j.expiryMs))) throw new Error('a pocket ticket\'s amount and expiry are decimal strings');
+  const t = { hoster: b32(String(j.hoster || ''), 'hoster'), round: b32(String(j.round || ''), 'round'), player: b32(String(j.player || ''), 'player'),
+    amountMsat: u64P(j.amountMsat, 'amount'), expiryMs: u64P(j.expiryMs, 'expiry') };
+  return t;
+}
+
+/**
+ * A SEAT'S DECISION (ruling 14792 point 2). `open` the unexpired tickets this seat signed for the same hoster ({ id hex, amountMsat }), in any
+ * round; the same ticket asked again (same id) is not counted twice; `bondMsat` the hoster's bond as the round's census counts it (the whole
+ * bond a #4894 slash takes). { ok, why, openMsat }.
+ */
+function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs }) {
+  const t = ticket, idHex = toHex(pocketTicketId(t));
+  if (!contract) return { ok: false, why: 'this seat holds no such round' };
+  if (BigInt(contract.stakeMsat || 0n) <= 0n) return { ok: false, why: 'a free round needs no pocket ticket' };
+  if (BigInt(t.expiryMs) !== BigInt(contract.entryCloseMs)) return { ok: false, why: 'a pocket ticket expires at its round\'s entry close' };
+  if (!(BigInt(nowMs) < BigInt(contract.entryCloseMs))) return { ok: false, why: 'that round\'s entry is closed' };
+  const cap = pocketCapMsat(contract);
+  if (BigInt(t.amountMsat) <= 0n || BigInt(t.amountMsat) > cap) return { ok: false, why: `a pocket for that round holds at most ${cap} msat (its stake and fees)` };
+  const bond = BigInt(hosterBondMsat || 0n);
+  if (bond <= 0n) return { ok: false, why: 'the hoster holds no bond in that round\'s census' };
+  let openMsat = 0n;
+  for (const o of open) if (o.id !== idHex) openMsat += BigInt(o.amountMsat);
+  if (openMsat + BigInt(t.amountMsat) > bond) return { ok: false, full: true, why: `${POCKET_HOST_FULL} (open pockets ${openMsat} msat + ${BigInt(t.amountMsat)} msat > its bond ${bond} msat)`, openMsat };
+  return { ok: true, why: null, openMsat };
+}
+
+/** The seats a round's ticket needs: the round's own threshold (2 of 2, 5 of 7), else a majority of its seats. */
+function pocketThreshold(contract) {
+  const n = Array.isArray(contract && contract.nodes) ? new Set(contract.nodes.map((k) => toHex(k))).size : 0;
+  if (!n) return 0;
+  try { return receiptsNeeded(n); } catch { return Math.floor(n / 2) + 1; }
+}
+
+/**
+ * DOES A TICKET STAND (the wallet frame, before it funds): `sigs` [{ seat hex, sig hex }]; only seats of `seats` (the round's committee as the
+ * frame checked it, 32-byte keys or hex) count, each once, and the hoster's own signature never; at least `need` must verify.
+ */
+function pocketTicketStands(ticket, sigs, { seats, need, verify }) {
+  const id = pocketTicketId(ticket), hoster = toHex(b32(ticket.hoster, 'hoster'));
+  const allowed = new Set((seats || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k))));
+  const good = new Set();
+  for (const s of Array.isArray(sigs) ? sigs : []) {
+    const seat = String((s && s.seat) || '').toLowerCase();
+    if (!allowed.has(seat) || seat === hoster || good.has(seat) || !/^[0-9a-f]{128}$/.test(String(s.sig || ''))) continue;
+    let ok = false; try { ok = verify(fromHex(String(s.sig)), id, fromHex(seat)) === true; } catch { ok = false; }
+    if (ok) good.add(seat);
+  }
+  if (!(need > 0)) return { ok: false, why: 'that round names no seats to sign its pocket ticket', seats: [...good] };
+  return good.size >= need ? { ok: true, id, seats: [...good], why: null }
+    : { ok: false, id, seats: [...good], why: `the pocket ticket is signed by ${good.size} of the round's seats, ${need} are needed` };
+}
+
+/** THE SESSION KEY'S SCOPE (ruling 14792 point 3), signed by the player's identity key. */
+function pocketScopeDigest({ session, ticketId, mostMsat, expiryMs }) {
+  const m = new Uint8Array(64 + 16), v = new DataView(m.buffer);
+  m.set(b32(session, 'session key'), 0); m.set(b32(ticketId, 'ticket id'), 32);
+  v.setBigUint64(64, u64P(mostMsat, 'most')); v.setBigUint64(72, u64P(expiryMs, 'expiry'));
+  return taggedHash(POCKET_SCOPE_TAG, m);
+}
+function pocketScopeStands(scope, { player, verify, nowMs }) {
+  let ok = false;
+  try { ok = verify(fromHex(String(scope.sig)), pocketScopeDigest(scope), b32(player, 'player')) === true; } catch { ok = false; }
+  if (!ok) return { ok: false, why: 'the scope is not signed by this player' };
+  if (!(BigInt(nowMs) < BigInt(scope.expiryMs))) return { ok: false, why: 'the scope has expired' };
+  return { ok: true, why: null };
+}
+
+/**
+ * THE BALANCE THE PLAYER SEES (owner 2026-12-14, coordinator on #4895): always the whole - the main wallet the login page's frame holds and
+ * every open pocket - with what is in play this round on its own line. `pockets` [{ round hex, amountMsat, state }]: 'funded' counts as in
+ * play; 'returned' and 'spent' count nothing (spent went into the round's lock, which pays back to the main wallet).
+ */
+function wholeBalance({ mainMsat, pockets = [] }) {
+  const main = BigInt(mainMsat || 0n);
+  let inPlay = 0n; const rounds = [];
+  for (const p of pockets) if (p && p.state === 'funded') { inPlay += BigInt(p.amountMsat); rounds.push(String(p.round)); }
+  return { mainMsat: main, pocketMsat: inPlay, totalMsat: main + inPlay, inPlayRounds: rounds,
+    line: inPlay > 0n ? `${(inPlay / 1000n).toString()} sat in play this round` : null };
+}
+
+
+// ---- arena-client/src/wallet-frame.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE WALLET FRAME (kanban #4895, spec ruling 14792; owner 2026-12-14: "a bad node must never take more than its bond", and seamless play).
+//
+// The seed, the main balance and the wallet connection (NWC) never leave the TRUSTED ORIGIN - the origin of the login page the player came from:
+// arena-verify.github.io, or the player's own copy (SELF-HOST.md: an own web server, an IPFS gateway, localhost). Nothing here names an origin;
+// the login page hands its own to the node page, and the node page frames wallet.html from that origin. Inside the node's page the frame:
+//
+//   - talks only to its parent, and only when the parent's origin is one of the nodes the login page verified (handed over at pairing);
+//   - answers the lobby's few asks over postMessage (each side names the other's origin as targetOrigin): hello, balance, pocket.fund,
+//     pocket.return, pocket.spent, pay;
+//   - funds a POCKET for one paid entry only: the round's seats (the committee the frame itself checked, never the node's word) sign a pocket
+//     ticket for this hoster - the node of the parent's origin, never a hoster the page names - and only a threshold of them is funded against;
+//     the amount is the entry's stake and fees, at most the player's own limit (arena-protocol pocket.js);
+//   - shows the WHOLE balance: main wallet + open pockets, "x sat in play this round" (owner 2026-12-14).
+//
+// PAIRING (storage partitioning: a frame's storage is kept apart per top site, so the frame at seat1 starts empty): the sealed wallet the
+// hand-over left at the node (ciphertext) opened by the wallet key in the login origin's own cookie, else - on the player's first paid tap - the
+// Storage Access API or the pairing popup the frame opens itself (wallet-page.js); what it gets is kept in its own partitioned storage.
+//
+// THE LOBBY (pocket-lobby.js, kanban #4895 part 4): with the flag on the hand-over carries no seed and no wallet connection; the lobby runs
+// on a session seed made at the node origin, whose wallet is the pocket, mounts this frame (mountWalletFrame) and asks it for the balance,
+// deposits and each entry's pocket; what the pocket still holds afterwards goes back here (receive).
+
+
+
+
+
+const WALLET_FRAME_PROTO = 'arena-wallet/1';
+const WALLET_FRAME_FILE = 'wallet.html';
+/** How long the lobby waits for one answer of the frame (a pocket's tickets ask every seat). */
+const WALLET_CALL_MS = 20000;
+/** Each seat is asked for its ticket signature at most this long; a threshold answering is enough. */
+const POCKET_TICKET_ASK_MS = 6000;
+
+/** An origin as compared here: scheme://host[:port], lower case; null for anything else. */
+function walletOriginOf(u) {
+  try { const x = new URL(String(u)); if (x.protocol !== 'https:' && x.protocol !== 'http:') return null; return x.origin.toLowerCase(); } catch { return null; }
+}
+
+/** The address of the trusted origin's file next to the login page: `trusted` is the login page's directory URL (its origin + path). */
+function trustedFile(trusted, file) {
+  const base = new URL(String(trusted)); if (!base.pathname.endsWith('/')) base.pathname = base.pathname.replace(/[^/]*$/, '');
+  return new URL(file, base).href;
+}
+
+/**
+ * ASK THE ROUND'S SEATS FOR A POCKET TICKET (each seat's POST /pocket-ticket, all at once). `seats` [{ pubkey hex, endpoint }]; `signTicket(id)`
+ * the player's BIP-340 signature (hex). Resolves once `need` seats signed or every seat answered: { sigs: [{ seat, sig }], full, refusals }.
+ */
+async function askPocketTicket({ ticket, seats, need, signTicket, fetcher = fetch, ms = POCKET_TICKET_ASK_MS }) {
+  const id = pocketTicketId(ticket), body = JSON.stringify({ ticket: pocketTicketToJson(ticket), playerSig: await signTicket(id) });
+  const sigs = [], refusals = []; let full = false;
+  await new Promise((resolve) => {
+    let left = seats.length; if (!left) resolve();
+    const done = () => { if (--left <= 0 || sigs.length >= need) resolve(); };
+    for (const s of seats) {
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const t = setTimeout(() => ctl && ctl.abort(), ms);
+      Promise.resolve().then(() => fetcher(`${String(s.endpoint).replace(/\/+$/, '')}/pocket-ticket`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, ...(ctl ? { signal: ctl.signal } : {}) }))
+        .then(async (r) => { let j = null; try { j = await r.json(); } catch { j = null; }
+          if (j && j.ok && String(j.seat).toLowerCase() === String(s.pubkey).toLowerCase() && j.id === toHex(id)) sigs.push({ seat: String(j.seat).toLowerCase(), sig: String(j.sig) });
+          else { if (j && j.full) full = true; refusals.push(`${s.pubkey.slice(0, 8)}: ${(j && j.why) || `HTTP ${r.status}`}`); } })
+        .catch((e) => refusals.push(`${String(s.pubkey).slice(0, 8)}: ${e && e.name === 'AbortError' ? 'no answer' : (e && e.message) || e}`))
+        .finally(() => { clearTimeout(t); done(); });
+    }
+  });
+  return { id, sigs, full, refusals };
+}
+
+/**
+ * THE FRAME'S SIDE. `nodes` the verified nodes [{ node hex, endpoint }] the login page handed over (the parent must be one of them);
+ * `parentOrigin` the frame's parent's origin as the browser reports it (location.ancestorOrigins[0], else document.referrer's);
+ * `wallet` { balanceMsat(), sendEcash(msatStr) -> JSON { ecash }, receiveEcash(ecash) -> JSON { state } } - the main wallet (the lock client);
+ * `identity` { pubkey (32), sign(digest) -> 64 bytes } - the player's key; `committeeOf(contract, roundIdHex)` -> { ok, seats: [{ pubkey hex,
+ * endpoint }] } the round's committee as the frame checked it; `nwc` { pay(bolt11) } or null; `playerMostMsat` the player's own limit or null.
+ * `handle(data, origin)` answers one ask (a promise of the reply, or null for a message that is not ours).
+ */
+function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf, verify, nwc = null, playerMostMsat = null, fetcher = fetch, now = () => Date.now(),
+  askTicket = askPocketTicket, pockets: given = undefined }) {
+  const parent = walletOriginOf(parentOrigin);
+  const hosterOf = new Map((nodes || []).map((n) => [walletOriginOf(n.endpoint), String(n.node).toLowerCase()]).filter(([o, k]) => o && /^[0-9a-f]{64}$/.test(k)));
+  const hoster = parent ? hosterOf.get(parent) || null : null;
+  const pockets = given instanceof Map ? given : new Map();   // round hex -> { round, amountMsat, state, ticketId, scope, paidMsat } (kept across a restart)
+  // A MAIN WALLET THAT DOES NOT OPEN IS SAID, NEVER SHOWN AS 0 SAT (review #4916 F10)
+  const balance = async () => {
+    let main; try { main = BigInt(await wallet.balanceMsat()); } catch (e) { return { ok: false, why: `the main wallet did not open: ${(e && e.message) || e}` }; }
+    const b = wholeBalance({ mainMsat: main, pockets: [...pockets.values()] });
+    return { ok: true, mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line };
+  };
+  const withBalance = async (o) => { const b = await balance(); return b.ok ? { ...o, balance: b } : o; };
+  const refuse = (why, extra = {}) => ({ ok: false, why, ...extra });
+  const asks = {
+    hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
+    balance: async () => balance(),
+    // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key) }; no session key, no pocket (review #4916 F1d)
+    'pocket.fund': async ({ contract: hexContract, needMsat, session }) => {
+      if (!/^[0-9a-f]{64}$/.test(String(session || ''))) return refuse('a pocket is funded only for the node page\'s session key (32 bytes hex)');
+      let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
+      const rid = roundId(c), ridHex = toHex(rid);
+      const amount = pocketAmountFor(c, { needMsat: BigInt(String(needMsat || 0)), playerMostMsat });
+      if (!amount.ok) return refuse(amount.why);
+      if (!(BigInt(now()) < BigInt(c.entryCloseMs))) return refuse('that round\'s entry is closed');
+      const was = pockets.get(ridHex);
+      if (was && was.state === 'funded') return refuse('this round\'s pocket is already funded');
+      const cm = await committeeOf(c, ridHex);
+      if (!cm || !cm.ok) return refuse(`the round's seats could not be checked: ${(cm && cm.why) || 'no answer'}`);
+      const ticket = { hoster: fromHex(hoster), round: rid, player: identity.pubkey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs) };
+      const need = pocketThreshold(c), seats = cm.seats.filter((s) => s.pubkey.toLowerCase() !== hoster);
+      const asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await identity.sign(id)), fetcher });
+      const st = pocketTicketStands(ticket, asked.sigs, { seats: cm.seats.map((s) => s.pubkey), need, verify });
+      if (!st.ok) return refuse(asked.full ? POCKET_HOST_FULL : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7) });
+      let sent; try { sent = JSON.parse(await wallet.sendEcash(String(amount.amountMsat))); } catch (e) { return refuse(`the main wallet could not pay the pocket: ${(e && e.message) || e}`); }
+      if (!sent || typeof sent.ecash !== 'string') return refuse('the main wallet answered no notes');
+      const scope = { session: String(session), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
+      const scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
+      pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs), scope: { ...scope, sig: scopeSig } });
+      return withBalance({ ok: true, round: ridHex, amountMsat: String(amount.amountMsat), ecash: sent.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig } });
+    },
+    // WHAT THE POCKET STILL HOLDS, BACK AT ONCE (ruling point 1): the notes received into the main wallet
+    'pocket.return': async ({ round, ecash }) => {
+      const p = pockets.get(String(round || '').toLowerCase());
+      if (!p) return refuse('no pocket of that round');
+      if (typeof ecash === 'string' && ecash) {
+        let got; try { got = JSON.parse(await wallet.receiveEcash(ecash)); } catch (e) { return refuse(`the notes were not taken: ${(e && e.message) || e}`); }
+        if (!got || (got.state !== 'Success' && got.state !== 'AlreadyReceived')) return refuse(`the notes were not taken: ${got && got.state}`);
+      }
+      p.state = 'returned';
+      return withBalance({ ok: true });
+    },
+    // THE POCKET WENT INTO THE ROUND'S LOCK (the payout names the main wallet): no longer shown as in play
+    'pocket.spent': async ({ round }) => {
+      const p = pockets.get(String(round || '').toLowerCase());
+      if (!p) return refuse('no pocket of that round');
+      if (p.state === 'funded') p.state = 'spent';
+      return withBalance({ ok: true });
+    },
+    // WHAT THE NODE PAGE HANDS BACK (the rest of a pocket after its lock, a round's payout or refund collected into the session wallet): notes
+    // into the main wallet. Giving money is no risk, so no pocket is needed; a round named marks its pocket returned.
+    receive: async ({ ecash, round }) => {
+      if (typeof ecash !== 'string' || !ecash) return refuse('no notes to take');
+      let got; try { got = JSON.parse(await wallet.receiveEcash(ecash)); } catch (e) { return refuse(`the notes were not taken: ${(e && e.message) || e}`); }
+      if (!got || (got.state !== 'Success' && got.state !== 'AlreadyReceived')) return refuse(`the notes were not taken: ${got && got.state}`);
+      const p = round ? pockets.get(String(round).toLowerCase()) : null;
+      if (p && p.state === 'funded') p.state = 'returned';
+      return withBalance({ ok: true });
+    },
+    // THE POCKETS THIS FRAME FUNDED (a lobby that missed an answer learns what exists: review #4916 F10)
+    pockets: async () => ({ ok: true, pockets: [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, closeMs: p.closeMs })) }),
+    // A DEPOSIT INTO THE MAIN WALLET: an invoice of the main wallet (money in; the lobby shows it)
+    deposit: async ({ msat }) => {
+      if (typeof wallet.depositInvoice !== 'function') return refuse('this wallet makes no deposit invoices');
+      let m; try { m = BigInt(String(msat)); } catch { return refuse('a deposit names its amount in msat'); }
+      if (m <= 0n) return refuse('a deposit is more than 0 sat');
+      try { const d = await wallet.depositInvoice(m); return { ok: true, invoice: String(d.invoice), amountMsat: String(d.amountMsat ?? m) }; }
+      catch (e) { return refuse(`no deposit invoice: ${(e && e.message) || e}`); }
+    },
+    // NWC STAYS HERE (ruling point 4): the node page asks per payment; paid only within a live pocket's amount
+    pay: async ({ round, bolt11 }) => {
+      if (!nwc) return refuse('no wallet connection');
+      const p = pockets.get(String(round || '').toLowerCase());
+      if (!p || p.state !== 'funded' || !(now() < p.closeMs)) return refuse('no live pocket of that round to pay from');
+      // THE SCOPE THIS FRAME SIGNED STILL STANDS (ruling 14792 point 3): signed by this player, not expired
+      const sc = pocketScopeStands(p.scope || {}, { player: identity.pubkey, verify, nowMs: now() });
+      if (!sc.ok) return refuse(`that pocket's scope does not stand: ${sc.why}`);
+      let inv; try { inv = decodeBolt11(String(bolt11)); } catch { inv = null; }
+      const msat = inv && inv.amountMsat != null ? BigInt(inv.amountMsat) : null;
+      if (msat === null || msat <= 0n) return refuse('an invoice without an amount is not paid');
+      if (p.paidMsat + msat > p.amountMsat) return refuse(`that invoice asks more than the pocket's ticket (${p.amountMsat - p.paidMsat} msat left)`);
+      p.paidMsat += msat;
+      let paid; try { paid = await nwc.pay(String(bolt11)); } catch (e) { p.paidMsat -= msat; return refuse(`not paid: ${(e && e.message) || e}`); }
+      // a wallet that may have paid (the relay failed after the request went out) keeps the amount counted against the pocket
+      if (paid && paid.ok === false) { if (!paid.unknown) p.paidMsat -= msat; return refuse(`not paid: ${paid.why}`, { unknown: !!paid.unknown }); }
+      return { ok: true, paid };
+    },
+  };
+  return {
+    hoster,
+    pockets,
+    /** One message: from the parent's origin only, which must be a verified node; null when it is not ours to answer. */
+    async handle(data, origin) {
+      if (!data || data.proto !== WALLET_FRAME_PROTO || typeof data.ask !== 'string') return null;
+      if (!parent || walletOriginOf(origin) !== parent) return null;
+      const reply = (o) => ({ proto: WALLET_FRAME_PROTO, id: data.id, ...o });
+      if (!hoster) return reply(refuse('this page is not at a node the login page verified'));
+      const f = Object.prototype.hasOwnProperty.call(asks, data.ask) ? asks[data.ask] : null;
+      if (!f) return reply(refuse(`no such ask: ${data.ask}`));
+      try { return reply(await f(data.args || {})); } catch (e) { return reply(refuse(String((e && e.message) || e))); }
+    },
+  };
+}
+
+/**
+ * THE LOBBY'S SIDE: `frame` the frame's window (iframe.contentWindow), `trustedOrigin` the login page's origin handed over. Every ask is posted
+ * with that origin as target; a reply is taken only from that window and that origin.
+ */
+function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.addEventListener('message', f), ms = WALLET_CALL_MS } = {}) {
+  const origin = walletOriginOf(trustedOrigin);
+  if (!origin) throw new Error('the wallet frame\'s origin is the login page\'s own, and none was handed over');
+  const waiting = new Map(); let n = 0;
+  listen((ev) => {
+    if (!ev || ev.source !== frame || walletOriginOf(ev.origin) !== origin) return;
+    const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || !waiting.has(d.id)) return;
+    const w = waiting.get(d.id); waiting.delete(d.id); clearTimeout(w.t); w.resolve(d);
+  });
+  const ask = (name, args = {}) => new Promise((resolve) => {
+    const id = `${Date.now().toString(36)}-${++n}`;
+    const t = setTimeout(() => { waiting.delete(id); resolve({ ok: false, why: 'the wallet did not answer' }); }, ms);
+    waiting.set(id, { resolve, t });
+    frame.postMessage({ proto: WALLET_FRAME_PROTO, id, ask: name, args }, origin);
+  });
+  return { origin, ask, balance: () => ask('balance'), hello: () => ask('hello'),
+    fund: (o) => ask('pocket.fund', o), giveBack: (round, ecash) => ask('pocket.return', { round, ecash }), spent: (round) => ask('pocket.spent', { round }), pay: (round, bolt11) => ask('pay', { round, bolt11 }),
+    receive: (ecash, round = null) => ask('receive', { ecash, round }), pockets: () => ask('pockets'), deposit: (msat) => ask('deposit', { msat: String(msat) }) };
+}
+
+/**
+ * THE LOGIN PAGE ANSWERS A PAIRING (its own origin only: a wallet frame of this origin inside a verified node's page asks over top.opener, or the
+ * pairing popup answers the frames of its opener). What it hands: the seed, the wallet connection, the verified nodes and the trusted origin.
+ * `ev` a message event at the login page; `pairing()` -> { seedHex, nwc, nodes } or null (not signed in).
+ */
+function pairingAnswer(ev, { selfOrigin, pairing }) {
+  if (!ev || walletOriginOf(ev.origin) !== walletOriginOf(selfOrigin) || !ev.data || ev.data.proto !== WALLET_FRAME_PROTO || ev.data.ask !== 'pair') return null;
+  const p = pairing(); if (!p || !p.seedHex) return null;
+  return pairedMessage(p, String(ev.data.nonce || ''));
+}
+/** THE ONE PAIRING MESSAGE (review #4916 F3): the seed, the wallet connection, the verified nodes and the federation, to a frame of our origin only. */
+function pairedMessage(p, nonce = '') {
+  return { proto: WALLET_FRAME_PROTO, t: 'paired', nonce, seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [], federation: p.federation || null,
+    ...(/^[0-9a-f]{64}$/.test(String(p.walletKey || '')) ? { walletKey: p.walletKey } : {}) };
+}
+
+/** The keys the node's hand-over page keeps the trusted origin's two addresses and the sealed wallet under (verify-sw.html, kanban #4895). */
+const WALLET_FRAME_KEY = 'arena.wallet.frame', WALLET_LOGIN_KEY = 'arena.wallet.login', WALLET_SEALED_KEY = 'arena.wallet.sealed';
+/** The login origin's cookie that holds the wallet key (64 hex). */
+const WALLET_KEY_COOKIE = 'arena_wk';
+
+const b64P = (u) => { let s = ''; for (let i = 0; i < u.length; i += 4096) s += String.fromCharCode(...u.subarray(i, i + 4096)); return btoa(s); };
+const unb64P = (t) => Uint8Array.from(atob(String(t)), (c) => c.charCodeAt(0));
+const aesKey = (hex, use, subtle) => subtle.importKey('raw', fromHex(hex), { name: 'AES-GCM' }, false, [use]);
+/** THE WALLET SEALED FOR THE HAND-OVER: { seed, nwc, nodes, federation } under the wallet key (AES-GCM), "v1.<base64 iv || ciphertext>". */
+async function sealWallet(keyHex, w, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) } = {}) {
+  if (!/^[0-9a-f]{64}$/.test(String(keyHex)) || !/^[0-9a-f]{64}$/.test(String(w && w.seed))) throw new Error('a wallet is sealed by a 32-byte key and names a 32-byte seed');
+  const iv = random(12), plain = new TextEncoder().encode(JSON.stringify({ seed: w.seed, nwc: w.nwc || null, nodes: w.nodes || [], federation: w.federation || null }));
+  const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(keyHex, 'encrypt', subtle), plain));
+  const out = new Uint8Array(12 + ct.length); out.set(iv, 0); out.set(ct, 12);
+  return `v1.${b64P(out)}`;
+}
+/** The sealed wallet opened by the wallet key: { seed, nwc, nodes } or null (another key, altered, not one). */
+async function openSealedWallet(keyHex, sealed, { subtle = globalThis.crypto.subtle } = {}) {
+  try {
+    if (!/^[0-9a-f]{64}$/.test(String(keyHex)) || !/^v1\.[A-Za-z0-9+/=]{40,16000}$/.test(String(sealed))) return null;
+    const b = unb64P(String(sealed).slice(3));
+    const plain = await subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, await aesKey(keyHex, 'decrypt', subtle), b.subarray(12));
+    const j = JSON.parse(new TextDecoder().decode(plain));
+    return /^[0-9a-f]{64}$/.test(String(j.seed)) ? { seed: j.seed, nwc: j.nwc || null, nodes: Array.isArray(j.nodes) ? j.nodes : [], federation: typeof j.federation === 'string' ? j.federation : null } : null;
+  } catch { return null; }
+}
+/** The wallet key from a cookie string, or null. */
+const walletKeyOf = (cookie) => { const m = new RegExp(`(?:^|;\\s*)${WALLET_KEY_COOKIE}=([0-9a-f]{64})`).exec(String(cookie || '')); return m ? m[1] : null; };
+
+/** What the header shows (owner 2026-12-14): the whole balance, and "x sat in play this round" beside it while a pocket is open. */
+function balanceLabel(b) {
+  if (!b || !b.ok || !/^\d+$/.test(String(b.totalMsat))) return { sats: null, line: null };
+  return { sats: (BigInt(b.totalMsat) / 1000n).toString(), line: b.line || null };
+}
+
+/**
+ * THE LOBBY MOUNTS THE FRAME (the node's page, kanban #4895): an invisible iframe of the wallet page at the trusted origin the hand-over named,
+ * a client that talks to it only, and its state ({ paired, hoster, ms }) as it reports it; `overlay(el)` lays the frame over a button for the
+ * player's first paid tap (the frame asks storage access or opens the pairing popup itself). { client, frame, state, ready, overlay }.
+ */
+function mountWalletFrame({ doc = globalThis.document, win = globalThis.window, store = globalThis.localStorage, onState = () => {} } = {}) {
+  let src = null, login = null, sealed = null;
+  try { src = store.getItem(WALLET_FRAME_KEY); login = store.getItem(WALLET_LOGIN_KEY); sealed = store.getItem(WALLET_SEALED_KEY); } catch { src = null; }
+  const origin = walletOriginOf(src);
+  if (!origin || walletOriginOf(login) !== origin) return null;
+  const frame = doc.createElement('iframe');
+  frame.src = src; frame.title = 'Bitcoin Arena wallet'; frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
+  frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden';
+  doc.body.appendChild(frame);
+  const state = { paired: false, hoster: null, ms: null, needsTap: false, how: null };
+  let paired; const ready = new Promise((r) => { paired = r; });
+  let tapped = null;
+  win.addEventListener('message', (ev) => {
+    if (ev.source !== frame.contentWindow || walletOriginOf(ev.origin) !== origin) return;
+    const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || d.t !== 'state') return;
+    // the frame asks for the sealed wallet the hand-over left here (ciphertext: this page cannot open it)
+    if (d.wantsSealed) frame.contentWindow.postMessage({ proto: WALLET_FRAME_PROTO, t: 'sealed', sealed, login }, origin);
+    Object.assign(state, { paired: !!d.paired, hoster: d.hoster || null, ms: d.ms, needsTap: !!d.needsTap, how: d.how || null });
+    onState({ ...state });
+    if (state.paired) { paired({ ...state }); if (tapped) { const t = tapped; tapped = null; unlay(); t({ ...state }); } }
+  });
+  const client = walletFrameClient(frame.contentWindow, origin, { listen: (f) => win.addEventListener('message', f) });
+  // THE FIRST PAID TAP LANDS IN THE FRAME (the Storage Access API takes a tap in the frame's own document): the frame is laid over the
+  // button for that one tap, nearly invisible; the frame then reaches its own origin's cookie (or opens the pairing popup itself) and says paired
+  const unlay = () => { frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden'; };
+  const overlay = (el) => new Promise((resolve) => {
+    const r = el.getBoundingClientRect();
+    frame.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border:0;opacity:0.01;z-index:2147483647`;
+    tapped = resolve;
+  });
+  return { client, frame, state, ready, overlay };
+}
+
+// ---- arena-client/src/pocket-lobby.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE LOBBY'S SIDE OF THE POCKET (kanban #4895 part 4, ruling 14792; owner 2026-12-15). With the pocket flag on, the node's page never holds
+// the player's seed: the hand-over gives it none, and the lobby runs on a SESSION SEED made at the node origin (the ruling's session key) -
+// every round key, lock and wallet of this tab comes from that seed, and its wallet is the POCKET. The seed, the main balance and the wallet
+// connection stay with the wallet frame at the login page's origin (wallet-frame.js), which this tab mounts and asks:
+//
+//   - for each paid entry, the pocket: the frame gets the round's seats to sign a pocket ticket for this node and sends e-cash for that one
+//     entry's stake and fees to this tab, with a scope signed by the player for this tab's session key. The scope and the ticket are checked
+//     here (pocketStands) before the notes are taken; a scope that does not stand sends the notes straight back.
+//   - what the pocket still holds afterwards - the rest after the lock, a payout or a refund collected into the session wallet - goes back to
+//     the main wallet at once (sweep).
+//   - the balance the player sees: the main wallet plus what is in play.
+//
+// A bad node therefore holds at most the open pockets of its players, and the seats sign those only up to its bond (ruling point 2).
+
+
+
+
+/** How the tab's seed is marked when it is a pocket's session seed (sessionStorage arena.player.seed.from). */
+const POCKET_SEED_FROM = 'pocket';
+const SEED_KEY = 'arena.player.seed', FROM_KEY = 'arena.player.seed.from';
+const HEX64P = /^[0-9a-f]{64}$/;
+
+/** Is this tab in pocket mode? Its seed is a session seed of its own and a wallet frame of one http(s) origin was handed over. */
+function pocketMode({ session, local }) {
+  try {
+    if (session.getItem(FROM_KEY) !== POCKET_SEED_FROM) return false;
+    const f = walletOriginOf(local.getItem(WALLET_FRAME_KEY));
+    return !!f && walletOriginOf(local.getItem(WALLET_LOGIN_KEY)) === f;
+  } catch { return false; }
+}
+
+/**
+ * THE TAB'S SESSION SEED (the node's hand-over page, verify-sw.html, keeps it): the one this tab already holds as a pocket - it may still hold
+ * sats - else a fresh one. A seed of any other kind this tab held before is never used as the pocket. Nothing goes in the kept phrase list.
+ */
+function keepPocketSeed(session, { random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) } = {}) {
+  const held = String(session.getItem(SEED_KEY) || '').toLowerCase();
+  if (HEX64P.test(held) && session.getItem(FROM_KEY) === POCKET_SEED_FROM) return held;
+  const fresh = toHex(random(32));
+  session.setItem(SEED_KEY, fresh); session.setItem(FROM_KEY, POCKET_SEED_FROM);
+  return fresh;
+}
+
+/** The session key the frame signs a pocket's scope for: x-only public key of a key derived from the session seed (hex). */
+function sessionKeyOf(sessionSeedHex, curve) {
+  if (!HEX64P.test(String(sessionSeedHex || ''))) throw new Error('a session key comes from the tab\'s 32-byte session seed');
+  return toHex(curve.pointX(taggedHash('arena/pocket/session/v1', fromHex(String(sessionSeedHex)))));
+}
+
+/**
+ * DOES THE FRAME'S POCKET STAND (ruling 14792 point 3)? `reply` the frame's answer to pocket.fund; `player` the player's key the frame said
+ * hello with; `session` this tab's session key. The scope must name this session, be signed by the player and not have expired, name the
+ * ticket that was signed, and cover the amount sent. { ok, why }.
+ */
+function pocketStands(reply, { player, session, verify, nowMs }) {
+  const sc = reply && reply.scope;
+  if (!sc || typeof sc !== 'object') return { ok: false, why: 'the pocket came without its scope' };
+  if (String(sc.session).toLowerCase() !== String(session).toLowerCase()) return { ok: false, why: 'the scope is for another session' };
+  const st = pocketScopeStands(sc, { player: String(player), verify, nowMs });
+  if (!st.ok) return st;
+  let t; try { t = pocketTicketFromJson(reply.ticket); } catch (e) { return { ok: false, why: `the pocket's ticket does not read: ${e.message}` }; }
+  if (toHex(pocketTicketId(t)) !== String(sc.ticketId).toLowerCase()) return { ok: false, why: 'the scope names another ticket' };
+  if (toHex(t.player) !== String(player).toLowerCase()) return { ok: false, why: 'the ticket is another player\'s' };
+  let amount; try { amount = BigInt(String(reply.amountMsat)); } catch { return { ok: false, why: 'the pocket names no amount' }; }
+  if (amount > BigInt(String(sc.mostMsat)) || amount > t.amountMsat) return { ok: false, why: 'the pocket holds more than its scope' };
+  return { ok: true, why: null };
+}
+
+/**
+ * THE LOBBY'S POCKET: `client` a walletFrameClient (or the mount's), `sessionSeedHex` this tab's session seed, `curve` { pointX }, `verify`
+ * BIP-340. fund({ contractHex, needMsat, receive(ecash) }), spent(round), sweep({ haveMsat, send(msat) -> ecash }), balance().
+ */
+function pocketLobby({ client, sessionSeedHex, curve, verify, now = () => Date.now() }) {
+  const session = sessionKeyOf(sessionSeedHex, curve);
+  let hello = null;
+  const who = async () => {
+    if (hello && hello.ok) return hello;
+    hello = await client.hello();
+    return hello;
+  };
+  return {
+    session,
+    who,
+    async fund({ contractHex, needMsat, receive }) {
+      const h = await who();
+      if (!h || !h.ok || !HEX64P.test(String(h.player || ''))) return { ok: false, why: `the wallet is not ready: ${(h && h.why) || 'no answer'}` };
+      const r = await client.fund({ contract: String(contractHex), needMsat: String(needMsat), session });
+      if (!r || !r.ok) return { ok: false, why: (r && r.why) || 'the wallet did not answer', full: !!(r && r.full) };
+      const st = pocketStands(r, { player: h.player, session, verify, nowMs: now() });
+      if (!st.ok) {
+        // NOT TAKEN: the notes go straight back to the main wallet
+        let back = null; try { back = await client.giveBack(r.round, r.ecash); } catch { back = null; }
+        return { ok: false, why: `the pocket was not taken: ${st.why}`, returned: !!(back && back.ok) };
+      }
+      let got; try { got = await receive(r.ecash); } catch (e) {
+        let back = null; try { back = await client.giveBack(r.round, r.ecash); } catch { back = null; }
+        return { ok: false, why: `the pocket's notes were not taken here: ${(e && e.message) || e}`, returned: !!(back && back.ok) };
+      }
+      return { ok: true, round: r.round, amountMsat: BigInt(String(r.amountMsat)), received: got, balance: r.balance || null };
+    },
+    /** The entry's lock took the pocket: the frame no longer shows it in play. */
+    spent: (round) => client.spent(String(round)),
+    /** WHAT THE SESSION WALLET HOLDS, BACK TO THE MAIN WALLET (the rest of a pocket, a payout, a refund). */
+    async sweep({ haveMsat, send, round = null }) {
+      const have = BigInt(haveMsat || 0n);
+      if (have <= 0n) return { ok: true, sentMsat: 0n };
+      let ecash; try { ecash = await send(have); } catch (e) { return { ok: false, why: `the pocket could not send its notes: ${(e && e.message) || e}` }; }
+      const r = await client.receive(ecash, round);
+      if (!r || !r.ok) return { ok: false, why: (r && r.why) || 'the wallet did not take the notes', ecash };
+      return { ok: true, sentMsat: have, balance: r.balance || null };
+    },
+    balance: () => client.balance(),
+    deposit: (msat) => client.deposit(msat),
+  };
+}
+
+/**
+ * THE LOBBY'S POCKET, STARTED (index.html, once at load, in pocket mode only - else null): the wallet frame mounted; its balance read once
+ * paired and every `everyMs` into onBalance(b); the pocket itself (pocketLobby) made at first use, once the page's curve is loaded. Where the
+ * browser keeps the frame from its own origin's cookie (WebKit, third-party cookies off) the frame waits for one tap: `connect(el)` lays the
+ * frame over that element (the lobby's "Connect your wallet"), and the tap lands in the frame, which asks storage access or opens the pairing
+ * popup itself.
+ */
+function startPocketLobby({ win = globalThis.window, doc = globalThis.document, session = globalThis.sessionStorage, local = globalThis.localStorage,
+  curveOf = () => (globalThis.window ? globalThis.window.ARENA_CURVE : null), onBalance = () => {}, onState = () => {}, everyMs = 15000, mount = mountWalletFrame } = {}) {
+  if (!pocketMode({ session, local })) return null;
+  let m = null;
+  const read = async () => {
+    if (!m || !m.state.paired) return last;
+    const b = await m.client.balance(); last = b;
+    try { onBalance(b); } catch { /* the page's own fault */ }
+    return b;
+  };
+  let last = null;
+  m = mount({ doc, win, store: local, onState: (st) => { try { onState(st); } catch { /* the page's own fault */ } if (st.paired && !last) read(); } });
+  if (!m) return null;
+  let inner = null;
+  const pocket = () => {
+    if (inner) return inner;
+    const c = curveOf();
+    if (!c || typeof c.pointX !== 'function' || typeof c.verify !== 'function') throw new Error('the page\'s curve is not loaded yet');
+    inner = pocketLobby({ client: m.client, sessionSeedHex: String(session.getItem(SEED_KEY) || '').toLowerCase(), curve: c, verify: c.verify });
+    return inner;
+  };
+  const timer = setInterval(() => { read().catch(() => {}); }, everyMs);
+  const after = (r) => { if (r && r.balance && r.balance.ok) { last = r.balance; try { onBalance(last); } catch { /* the page's own fault */ } } else read().catch(() => {}); return r; };
+  const notPaired = () => ({ ok: false, why: m.state.needsTap ? 'tap "Connect your wallet" first: your wallet stays at your login page and this node asks it for each stake'
+    : 'your wallet at the login page is not connected yet - try again in a moment' });
+  return {
+    mount: m, state: m.state, balance: () => last, read,
+    fund: async (o) => (m.state.paired ? after(await pocket().fund(o)) : notPaired()),
+    spent: async (round) => (m.state.paired ? after(await pocket().spent(round)) : notPaired()),
+    sweep: async (o) => (m.state.paired ? after(await pocket().sweep(o)) : notPaired()),
+    deposit: (msat) => (m.state.paired ? m.client.deposit(msat) : Promise.resolve(notPaired())),
+    connect: (el) => m.overlay(el),
+    stop: () => clearInterval(timer),
+  };
+}
+
+/** THE DEPOSIT CHOICES of a deposit into the main wallet (plain amounts; page-lock.js walletDepositChoices' amounts). */
+const FRAME_DEPOSIT_SATS = [1000, 5000, 10000, 50000];
+/**
+ * A DEPOSIT OFFER WHOSE INVOICES ARE THE MAIN WALLET'S (pocket mode): the same shape page-lock.js depositOffer gives the lobby's deposit box,
+ * but each invoice is made by the wallet frame at the login page's origin - the money goes into the main wallet, never into this tab. The claim
+ * is seen as the main balance rising by the invoice's amount (read every `everyMs`, at most `waitMs`). `pocket` startPocketLobby's answer.
+ */
+function frameDepositOffer(pocket, { onDeposit = () => {}, onClaimed = () => {}, everyMs = 3000, waitMs = 3600000 } = {}) {
+  let settle, fail, decide;
+  const claimed = new Promise((res, rej) => { settle = res; fail = rej; }); claimed.catch(() => {});
+  const outcome = new Promise((res) => { decide = res; });
+  const made = [], watchers = [];
+  let closed = false;
+  const mainOf = (b) => (b && b.ok && /^\d+$/.test(String(b.mainMsat)) ? BigInt(b.mainMsat) : null);
+  const invoice = async (msat) => {
+    const amount = BigInt(msat);
+    if (amount <= 0n) throw new Error('a deposit is more than 0 sat');
+    const before = mainOf(await pocket.read());
+    const r = await pocket.deposit(amount);
+    if (!r || !r.ok) throw new Error((r && r.why) || 'your wallet made no invoice');
+    const d = { invoice: String(r.invoice), amountMsat: amount, creditsMsat: null, gateway: null, tried: [], into: 'main' };
+    made.push(d); onDeposit(d);
+    const t0 = Date.now();
+    (async () => {
+      while (!closed && Date.now() - t0 < waitMs) {
+        await new Promise((res) => setTimeout(res, everyMs));
+        const now = mainOf(await pocket.read().catch(() => null));
+        // the federation's own fee on a deposit is under 1 %: the main balance rose by 99 % of the invoice or more
+        if (before !== null && now !== null && now - before >= amount * 99n / 100n) {
+          for (const w of watchers) { try { w(d, 'Claimed'); } catch { /* a watcher's own fault */ } }
+          try { onClaimed(d); } catch { /* the page's own fault */ }
+          settle(d); decide({ funded: true }); return;
+        }
+      }
+    })();
+    return d;
+  };
+  return { stakeMsat: 0n, perRoundStake: 0n, haveMsat: null, needMsat: null, invoice, claimed, made, restMsat: null, restPayMsat: null,
+    choices: [...FRAME_DEPOSIT_SATS.map((sat) => ({ key: `sat${sat}`, label: `${sat.toLocaleString('en-US')} sat`, rounds: null, msat: BigInt(sat) * 1000n })),
+      { key: 'custom', label: 'Custom', rounds: null, msat: null }],
+    outcome, decided: (o) => decide(o), watch: (fn) => { watchers.push(fn); },
+    close: (why) => { closed = true; fail(new Error(why || 'the deposit was closed: nothing was paid')); }, client: null, intoMain: true };
+}
+
 return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          reach: reach, endpointFor: endpointFor, roundCoreHex: roundCoreHex,
          discover: discover, agreedChain: agreedChain,
@@ -56413,6 +57082,8 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          entryUnlocks: entryUnlocks, itemUnlocksOf: itemUnlocksOf,
          entryBreakdown: entryBreakdown, pendingWindowLine: pendingWindowLine, savedLockExpiration: savedLockExpiration,
          localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,
+         pocketMode: pocketMode, pocketLobby: pocketLobby, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer,
+         locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,
          toHex: toHex, fromHex: fromHex };
 })();
 if (typeof module !== "undefined") module.exports = ARENACLIENT;
