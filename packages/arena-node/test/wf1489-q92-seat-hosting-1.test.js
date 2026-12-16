@@ -58,40 +58,44 @@ async function takerFrom(fam, source) {
   process.env.ARENA_AUTO_UPDATE_MS = '300';
   const b = await serve(openStore(), { plugins: [fam[0]], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
   delete process.env.ARENA_AUTO_UPDATE_MS;
-  const B = `http://127.0.0.1:${b.port}`;
-  const node = (await (await fetch(`${B}/owner`)).json()).node;
-  const req = signOwnerRequest({ node, action: 'settings', args: { autoUpdate: true, sources: [source] }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
-  assert.equal((await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req) })).status, 200);
-  const v4 = toHex(fam[3].gameId);
-  let held = false;
-  for (let i = 0; i < 150 && !held; i++) {
-    await new Promise((ok) => setTimeout(ok, 200));
-    const games = (await (await fetch(`${B}/games`)).json()).games;
-    held = games.some((g) => g.id === v4);
-  }
-  return { b, dir, held };
+  // kanban #5164: a step after B's start that throws closes B, or its server holds the test file open forever
+  try {
+    const B = `http://127.0.0.1:${b.port}`;
+    const node = (await (await fetch(`${B}/owner`)).json()).node;
+    const req = signOwnerRequest({ node, action: 'settings', args: { autoUpdate: true, sources: [source] }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
+    assert.equal((await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req) })).status, 200);
+    const v4 = toHex(fam[3].gameId);
+    let held = false;
+    for (let i = 0; i < 150 && !held; i++) {
+      await new Promise((ok) => setTimeout(ok, 200));
+      const games = (await (await fetch(`${B}/games`)).json()).games;
+      held = games.some((g) => g.id === v4);
+    }
+    return { b, dir, held };
+  } catch (e) { try { await b.close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
 
 test('a head taken from one relaying seat with a chain cut to [v2, v3] is still hosted after the seat restarts', { timeout: 120000 }, async () => {
   const fam = family(4);
   const c = await serve(openStore(), { plugins: fam, port: 0 });   // an honest seat holding v1..v4
-  const C = `http://127.0.0.1:${c.port}`;
-  const v4 = toHex(fam[3].gameId);
-  // THE RELAY: lists the genuine v4 and hands the genuine package, its ancestors cut to the two versions above the taker's v1
-  const genuine = await (await fetch(`${C}/plugin?game=${v4}`)).json();
-  assert.equal(genuine.ancestors.length, 3, 'the honest seat hands v4 with its whole chain v1..v3');
-  const relayed = { ...genuine, ancestors: genuine.ancestors.slice(1) };
-  const listing = (await (await fetch(`${C}/games`)).json()).games.filter((g) => g.id === v4);
-  const relay = createServer((q, r) => {
-    const u = new URL(q.url, 'http://x');
-    if (u.pathname === '/games') { r.writeHead(200, { 'content-type': 'application/json' }); return r.end(JSON.stringify({ node: '00'.repeat(32), games: listing })); }
-    if (u.pathname === '/plugin' && u.searchParams.get('game') === v4) { r.writeHead(200, { 'content-type': 'application/json' }); return r.end(JSON.stringify(relayed)); }
-    r.writeHead(404); r.end();
-  });
-  await new Promise((ok) => relay.listen(0, '127.0.0.1', ok));
-  const R = `http://127.0.0.1:${relay.address().port}`;
-  let honest = null, poisoned = null;
+  let relay = null, honest = null, poisoned = null;
+  // kanban #5164: a step after C's start that throws closes C and the relay, or they hold the test file open forever
   try {
+    const C = `http://127.0.0.1:${c.port}`;
+    const v4 = toHex(fam[3].gameId);
+    // THE RELAY: lists the genuine v4 and hands the genuine package, its ancestors cut to the two versions above the taker's v1
+    const genuine = await (await fetch(`${C}/plugin?game=${v4}`)).json();
+    assert.equal(genuine.ancestors.length, 3, 'the honest seat hands v4 with its whole chain v1..v3');
+    const relayed = { ...genuine, ancestors: genuine.ancestors.slice(1) };
+    const listing = (await (await fetch(`${C}/games`)).json()).games.filter((g) => g.id === v4);
+    relay = createServer((q, r) => {
+      const u = new URL(q.url, 'http://x');
+      if (u.pathname === '/games') { r.writeHead(200, { 'content-type': 'application/json' }); return r.end(JSON.stringify({ node: '00'.repeat(32), games: listing })); }
+      if (u.pathname === '/plugin' && u.searchParams.get('game') === v4) { r.writeHead(200, { 'content-type': 'application/json' }); return r.end(JSON.stringify(relayed)); }
+      r.writeHead(404); r.end();
+    });
+    await new Promise((ok) => relay.listen(0, '127.0.0.1', ok));
+    const R = `http://127.0.0.1:${relay.address().port}`;
     // control: taken from the honest seat, the installed v4 loads at the next start
     honest = await takerFrom(fam, C);
     assert.ok(honest.held, 'control: the seat takes v4 from the honest source');
@@ -107,6 +111,6 @@ test('a head taken from one relaying seat with a chain cut to [v2, v3] is still 
   } finally {
     if (honest) await honest.b.close();
     if (poisoned) await poisoned.b.close();
-    await c.close(); relay.close();
+    await c.close(); if (relay) relay.close();
   }
 });
