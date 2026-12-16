@@ -7469,14 +7469,20 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const certHeld = seating && hasTable('seat_certs') ? { get: (id) => SEATING_ROLES.some((role) => presence.heldCert(id, role)) } : null;
     const reseatHeld = hasTable('seat_reseats') ? db.prepare('SELECT 1 FROM seat_reseats WHERE anchor = ? AND idx <= ? LIMIT 1') : null;
     // a gathered certificate has no seat_reseats row: the lowest check-in index of each table with one, read once a walk when first asked.
-    // A contract that could not be read leaves the map incomplete (kanban #4784): it may be any table's check-in, so every round it could seat is kept
+    // A contract that could not be read leaves the map incomplete (kanban #4784): it may be any table's check-in, so every round it could seat is kept -
+    // a read that throws, a held row that does not decode (contractOf null) or a table anchor that cannot be derived. No row, or no table round: skipped
     let gathered = null, gatheredWhole = true;
     const gatheredAt = (anchorHex, index) => {
       if (!gathered) {
         gathered = new Map(); gatheredWhole = true;
         for (const r of db.prepare('SELECT DISTINCT round_id FROM presence_certs').all()) {
-          let c; try { c = round.contractOf(new Uint8Array(r.round_id)); } catch { gatheredWhole = false; continue; }
-          let a = null; try { a = c ? tableAnchorOf(c) : null; } catch { a = null; }
+          const id = new Uint8Array(r.round_id);
+          let c, a;
+          try {
+            c = round.contractOf(id);
+            if (!c && round.has(id)) throw new Error('a held contract that does not decode');
+            a = c ? tableAnchorOf(c) : null;
+          } catch { gatheredWhole = false; continue; }
           if (a && !a.first) { const h = toHex(a.anchorId); gathered.set(h, Math.min(gathered.get(h) ?? Infinity, c.roundIndex)); }
         }
       }

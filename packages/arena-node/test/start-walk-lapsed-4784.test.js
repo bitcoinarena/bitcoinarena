@@ -391,6 +391,24 @@ test('#4784 a gathered check-in whose contract read fails after the wait keeps i
   assert.deepEqual({ faults: seen.faults, ...got }, { faults: 1, picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
 });
 
+// A HELD CONTRACT THAT DOES NOT DECODE IS NOT "NO TABLE ROUND" (kanban #4784): contractOf answers null for it without throwing, so a check-in of
+// round 9's table gathered during the wait, its stored contract then unreadable, lapsed 9 (a readable one kept it, the test above). A gathered
+// certificate of a round with no row here, or of a round that is no table's, still seats nothing
+test('#4784 a gathered check-in whose stored contract does not decode after the wait keeps its table\'s round 9: picked, not lapsed', async (t) => {
+  const checkIn = (db, now) => putRound(db, 5, now - 2 * DAY, { ...TABLE, roundIndex: 5 });
+  const land = (db) => { gather(db, ridOf(5)); db.prepare("UPDATE rounds SET contract = x'00' WHERE round_id = ?").run(ridOf(5)); };
+  assert.deepEqual(await landsDuringWait(t, land, checkIn), { picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});
+
+test('#4784 a gathered certificate of a round with no row here seats nothing: round 9 is lapsed', async (t) => {
+  assert.deepEqual(await landsDuringWait(t, (db) => gather(db, ridOf(6))), { picked: [], lapsed: [toHex(ridOf(9))] });
+});
+
+test('#4784 a gathered certificate of a round that is no table\'s seats nothing: round 9 is lapsed', async (t) => {
+  const plain = (db, now) => putRound(db, 5, now - 2 * DAY);
+  assert.deepEqual(await landsDuringWait(t, (db) => gather(db, ridOf(5)), plain), { picked: [toHex(ridOf(5))], lapsed: [toHex(ridOf(9))] });
+});
+
 // AN ENTRY THAT CAME WHILE THE CHAIN WAS READ COUNTS (kanban #4784): its verified fee lock keeps the round, as a lock does
 test('#4784 an entry imported with a verified fee lock while the walk reads the chain keeps its old round: picked, not lapsed', async () => {
   const db = openStore(':memory:');
