@@ -31,7 +31,7 @@ import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, seatingId, encodeSeatingCertificate, verifySeating,
   seatingEquivocation, seatingCloseMs, decodeSeatingCertificate, SEATING_ROLES, signSeen, seenId, seatingListsPresent, seatingBefore as comesBefore,
   encodeJustification, decodeJustification, verifyJustification, justificationChain, justificationSteps, JUSTIFICATION_DEPTH, SILENT_AFTER_MS,
-  signSeatingBound, seatingSignedId, justificationHash, checkSeatingPresigs, seatingIdBelow, leadsSeating } from '../../arena-protocol/src/seating.js';
+  SEATING_LEAD_MS, signSeatingBound, seatingSignedId, justificationHash, checkSeatingPresigs, seatingIdBelow, leadsSeating } from '../../arena-protocol/src/seating.js';
 import { transact } from './store.js';
 import { roundsFollower, ROUNDS_PAGE } from './rows-catch-up.js';
 import { signSlashPresig, slashPresigVerifies } from '../../arena-protocol/src/slash-presig.js';
@@ -89,6 +89,9 @@ export const TABLE_CHECK_IN_MS = 900000n;
 /** A round of one (a day round, kanban #4900 Q1): while no certificate stands and no entry is taken, its seats run the first seating again every this long
  * after its start, attempt 1, 2, ... - fresh PRESENTs, the grace, #4891's convergence; nothing of an earlier attempt counts. */
 export const REATTEMPT_MS = 900000n;
+/** One attempt's length (kanban #5182 c15295): one first seating - the 75 s silent grace (SILENT_AFTER_MS) and 45 s for the signatures and #4891's
+ * convergence. REATTEMPT_MS is the interval between attempts, not an attempt's length. */
+export const SEATING_ATTEMPT_MS = 120000n;
 /** A round started this long ago is LONG STARTED: nothing is left to seat in it, it is only read for a certificate it lacks (a table's first round aside). */
 export const LONG_STARTED_MS = 600000n;
 /**
@@ -679,11 +682,17 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (!(t.checkIn || t.tableFirst) || (later && later.start > t.start)) return false;
     return SEATING_ROLES.some((role) => !tableSeatingAt(anchorHex, role, t.checkIn ? t.checkIn.index : 0));
   };
+  /** Is an attempt of a round (its start, its contract `c`) running at `now`, or still to come (kanban #5182 c15295)? Attempt n starts at start + n x
+   * REATTEMPT_MS only if it ends, and leaves the start lead for an entry, before entry close: start + n x REATTEMPT_MS + SEATING_ATTEMPT_MS + SEATING_LEAD_MS
+   * <= entry close. It runs until the next one and never past entry close: a certificate that would stand only after entry close is not sought. */
+  const attemptsLeft = (start, c, now) => {
+    const close = BigInt(c.entryCloseMs), n = now > start + REATTEMPT_MS ? (now - start) / REATTEMPT_MS : 1n;
+    return now < close && start + n * REATTEMPT_MS + SEATING_ATTEMPT_MS + SEATING_LEAD_MS <= close;
+  };
   const attemptOf = (t, now = BigInt(Math.floor(nowMs()))) => {
     if (!t || !t.contract || now <= t.start) return 0;
-    if (now + REATTEMPT_MS >= BigInt(t.contract.entryCloseMs)) return 0;
     const n = Number((now - t.start) / REATTEMPT_MS);
-    if (n < 1) return 0;
+    if (n < 1 || !attemptsLeft(t.start, t.contract, now)) return 0;
     if (!unseatedLast(t)) return 0;
     if (entriesTaken(t.rid)) return 0;
     return n;
@@ -725,7 +734,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // long started: nothing left to seat, never held (at a start that was every round in the store, 53,658
       // contracts on seat 1, of which 5,950 had not started 10 min ago) - but a table's first round is read all day while no certificate
       // of it stands (kanban #803, below)
-      if (c.startTimeMs + (anchor && anchor.first ? TABLE_LATE_MS : LONG_STARTED_MS) < BigInt(nowMs()) && !((!anchor || !anchor.first) && c.entryCloseMs > BigInt(nowMs()) + REATTEMPT_MS)) continue;
+      if (c.startTimeMs + (anchor && anchor.first ? TABLE_LATE_MS : LONG_STARTED_MS) < BigInt(nowMs()) && !((!anchor || !anchor.first) && attemptsLeft(c.startTimeMs, c, BigInt(nowMs())))) continue;
       if (anchor && !anchor.first) {
         const known = tables.get(toHex(anchor.anchorId));
         // first asked a minute from now; `from`: the table's earliest round held, so a table of a later day is not asked
@@ -1117,10 +1126,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         // A ROUND OF ONE WITHOUT A CERTIFICATE (kanban #4900 Q1): its seating again, attempt by attempt
         const attempt = attemptOf(t, now);
         if (attempt && t.attempt !== attempt) { if (attemptHeld(t.rid) === attempt) setAttempt(t, attempt); else beginAttempt(t, ridHex, attempt); }   // kanban #5099
-        else if (!attempt && t.attempt && !(now + REATTEMPT_MS < BigInt(t.contract.entryCloseMs) && !entriesTaken(t.rid))) t.attempt = 0;
+        else if (!attempt && t.attempt && !(attemptsLeft(t.start, t.contract, now) && !entriesTaken(t.rid))) t.attempt = 0;
         const long = t.start + LONG_STARTED_MS < now && !t.attempt;
         // long started: nothing left to seat - but a table's first round is kept while it lacks a certificate (kanban #803)
-        if (long && !(t.start + LONG_STARTED_MS < now && now + REATTEMPT_MS < BigInt(t.contract.entryCloseMs) && unseatedLast(t) && !entriesTaken(t.rid))
+        if (long && !(t.start + LONG_STARTED_MS < now && attemptsLeft(t.start, t.contract, now) && unseatedLast(t) && !entriesTaken(t.rid))
           && (!t.tableFirst || t.start + TABLE_LATE_MS < now || allCerts(t.rid))) { starts.delete(ridHex); continue; }
         if (now < t.close - PRESENT_WINDOW_MS) continue;
         // and read once a minute from then on, not every tick
