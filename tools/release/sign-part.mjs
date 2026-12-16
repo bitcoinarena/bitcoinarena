@@ -25,7 +25,8 @@ import { readFileSync, writeFileSync, statSync, openSync, existsSync, realpathSy
 import { pathToFileURL } from 'node:url';
 import { ReadStream } from 'node:tty';
 import { basename, join } from 'node:path';
-import { PINNED_KEYSET, keysetBody, validKeyset } from '../../packages/arena-installer/src/release-verify.js';
+import { PINNED_KEYSET, keysetBody, validKeyset, parseSums } from '../../packages/arena-installer/src/release-verify.js';
+export { parseSums };
 
 const die = (m) => { console.error(m); process.exit(2); };
 
@@ -72,18 +73,6 @@ export function bytesToSign(file, { keyset = false } = {}) {
 
 const PACKAGING = /\.(exe|deb|dmg)$/;
 const ARCHIVE = /\.(tar\.gz|zip)$/;
-
-/** `<sha256>  <name>` lines as a Map name -> hash; null when a line is malformed or a name repeats. */
-export function parseSums(text) {
-  const m = new Map();
-  for (const l of String(text).split('\n')) {
-    if (!l.trim()) continue;
-    const x = l.match(/^([0-9a-f]{64}) [ *]([^\s/\\][^/\\]*)$/);
-    if (!x || m.has(x[2])) return null;
-    m.set(x[2], x[1]);
-  }
-  return m;
-}
 
 /** CI's SHA256SUMS against the holder's rebuild: { ok, why, matched: [names], notRebuilt: [packaging names] } (kanban #4872). */
 export function checkRebuild(ciText, mineText) {

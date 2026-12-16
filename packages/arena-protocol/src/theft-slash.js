@@ -19,12 +19,13 @@
 import { outputsLeft } from './abandoned-slash.js';
 import { BOND_TEMPLATE_V3 } from './bond-script.js';
 import { taggedHash, toHex } from './hash.js';
+import { bytesEqual } from './bytes.js';
 import { Writer, Reader } from './encode.js';
 import { parseTransaction } from './tx.js';
 import { TAG, TYPE_THEFT_PROOF, PROTOCOL_VERSION, speaksVersion } from './constants.js';
 import { GONE } from './federation-record.js';
 
-const same = (a, b) => toHex(a) === toHex(b);
+const same = bytesEqual;
 /** The two marks, as the alarm book names them (reserve-alarms.js ALARM_KINDS), and the byte each is written as. */
 export const THEFT_KINDS = Object.freeze({ inflation: 1, 'unbacked-spend': 2 });
 const kindOfByte = (b) => Object.keys(THEFT_KINDS).find((k) => THEFT_KINDS[k] === b) || null;

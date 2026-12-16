@@ -33,6 +33,7 @@ import { join, dirname, relative, resolve } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pageHashesText, pagePointerText, parsePageHashes, policyOf, isLegacyPath, MAIN_PLACE, PAGE_HASHES_FILE, PAGE_POINTER_FILE } from '../../packages/arena-node/src/app-bundle.js';
+import { parseSums } from '../../packages/arena-installer/src/release-verify.js';
 import { directoryCid } from './unixfs-cid.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -177,8 +178,14 @@ export function bundleRefusals(files, workerSource) {
 
 /** SHA256SUMS with the lines of `named` ({ file name: bytes }) set: an old line of the same name replaced, the others kept in order. */
 export function sumsWith(sums, named) {
-  const keep = String(sums || '').split('\n').filter((l) => l && !Object.keys(named).some((n) => new RegExp(`^[0-9a-f]{64} [ *]${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).test(l)));
-  return keep.concat(Object.entries(named).map(([n, b]) => `${sha(b)}  ${n}`)).join('\n') + '\n';
+  const map = parseSums(sums ?? '');
+  if (!map) throw new Error('SHA256SUMS is malformed or repeats a file name');
+  for (const n of Object.keys(named)) map.delete(n);
+  const out = [...map.entries()].map(([n, h]) => `${h}  ${n}`);
+  for (const [n, b] of Object.entries(named)) out.push(`${sha(b)}  ${n}`);
+  const text = out.join('\n') + '\n';
+  if (!parseSums(text)) throw new Error('SHA256SUMS output contains an invalid file name');
+  return text;
 }
 
 /** Every file of the page directory `dir` as { path: bytes }, paths with "/" (a PAGE-SHA256SUMS/PAGE-POINTER there is not the page's). */

@@ -1582,7 +1582,8 @@ export class OrderBook {
       // verified where the record is taken into a book (accept), each held first to what an honest leader takes (#recordTooBig)
       if (this.#recordTooBig(m, x.record)) return null;
       const ids = this.#idsOf(roundIdBytes, x.record);
-      if (!ids || toHex(bookBatchId({ roundId: roundIdBytes, k, orderIds: ids })) !== String(x.batchId)) return null;
+      // kanban #5011: ids that are not 32 hex bytes read to no batch (fromHex is strict), so the record does not stand: stop this list as before
+      if (!ids || !ids.every((y) => isHex(y, 32)) || toHex(bookBatchId({ roundId: roundIdBytes, k, orderIds: ids })) !== String(x.batchId)) return null;
       return true;
     } catch { return false; }
   }
