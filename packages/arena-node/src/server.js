@@ -78,7 +78,7 @@ import { createReserveAudit } from './reserve-audit.js';
 import { createReserveSpendWatch, spendWatchReads } from './reserve-spend-watch.js';
 import { theftTools } from './theft-evidence.js';
 import { readBody, readClaims } from './stake-lock-port.js';
-import { namedClaims, namedClaimKeys } from '../../arena-protocol/src/arena-lock.js';
+import { namedClaims, namedClaimKeys, arenaLockContractId } from '../../arena-protocol/src/arena-lock.js';
 import { signerSetKey } from './named-settlement.js';
 import { capacityView, capacityPlea, bondIncentive, pressureOf, guardianWeights as capacityGuardianWeights, gatewayWeights as capacityGatewayWeights } from '../../arena-protocol/src/capacity.js';
 import { GATEWAY_MINIMUMS, GATEWAY_EPOCH_BLOCKS, pegInPastCap } from '../../arena-protocol/src/gateway-seats.js';
@@ -9983,6 +9983,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (image.kind !== 'point' || !(image.bytes instanceof Uint8Array) || !handout.commitments[0] || toHex(image.bytes) !== toHex(handout.commitments[0]))
       return 'that lock\'s image is not this handout\'s A0';
     if (toHex(refundKeyOf(handout.playerPubkey)) !== toHex(fields.refundPk)) return 'that lock\'s refund key is not the handout player\'s';
+    // AN ARENA LOCK (kanban #5181): a round at or past its network's NAMED_CLAIM_HEIGHT locks to the round's settlement seats' keys and threshold
+    // (arena-lock.js, fields.claimKeys), never to one claim_pk - this check read fields.claimPk alone and threw on it (toHex(undefined)): every seat
+    // answered the page's re-posted handout 400 "Cannot read properties of undefined", and the order stayed at "Placing your order" for good
+    if (fields.arena) {
+      let rc = null; try { const row = round.get(handout.roundId); rc = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { rc = null; }
+      if (!rc || !namedClaims(rc)) return 'that lock is an Arena lock, and this round locks to the stock contract to one claim key';
+      const { seatKeys, threshold } = namedClaimKeys(rc);
+      if (!(fields.roundId instanceof Uint8Array) || toHex(fields.roundId) !== toHex(handout.roundId)) return 'that lock names another round than this handout\'s';
+      if (fields.claimKeys.length !== seatKeys.length || fields.claimKeys.some((k, i) => toHex(k) !== toHex(seatKeys[i]))) return 'that lock\'s claim keys are not this round\'s settlement seats in seat order';
+      if (fields.threshold !== threshold) return `that lock's threshold ${fields.threshold} is not the round's ${threshold}`;
+      try {
+        const port = (fed ? await portOfFederation(fed) : await portOfRid(handout.roundId)) || stakeLocks;
+        if (!port.arenaStatus) return 'this seat\'s federation tool reads no Arena lock';
+        const st = await port.arenaStatus(outpoint);
+        if (!st || !st.stored) return 'the federation holds no lock at that outpoint (not accepted yet, spent, or never made)';
+        if (toHex(arenaLockContractId(fields)) !== String(st.stored.contractId)) return 'the lock at that outpoint is not the contract shown';
+      } catch (e) { return `the federation could not be asked: ${e.message}`; }
+      return null;
+    }
+    if (!(fields.claimPk instanceof Uint8Array)) return 'that lock names no claim key';
     const claimPk = claimKeyOf(handout.roundId);
     if (!(claimPk instanceof Uint8Array) || toHex(claimPk) !== toHex(fields.claimPk)) return roundKeyChangedWhy(handout.roundId, fields.claimPk) || 'that lock names another claim key than this round\'s';
     try {
@@ -10008,7 +10028,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (n > slots) return { ok: false, status: 400, why: `that is not a handout of this round: it carries ${n} envelopes, and the round has ${slots} settlement signer node(s), one envelope each` }; }
     // THE STAKE LOCK THE CLIENT SHOWED WITH IT (kanban #1596), checked with the federation once, when something turns on it
     let lockShownWhy;
-    const lockShown = async () => (lockShownWhy !== undefined ? lockShownWhy : (lockShownWhy = lockMade ? await stakeLockMadeFor(handout, lockMade) : 'none shown'));
+    // a check that throws is a lock not shown, by name - never the door's 400 (kanban #5181)
+    const lockShown = async () => (lockShownWhy !== undefined ? lockShownWhy : (lockShownWhy = lockMade
+      ? await stakeLockMadeFor(handout, lockMade).catch((e) => `that lock could not be checked: ${e && e.message ? e.message : e}`) : 'none shown'));
     // NO STAKE IS DEALT FOR A ROUND THIS NODE REFUSES: nothing may be locked for it
     // BUT A HANDOUT WHOSE STAKE IS LOCKED ALREADY IS TAKEN BACK (kanban #2415, #2481): the page's refused-round return (page-lock.js
     // refusedReturn) re-hands its kept handout with that lock before POST /refused-lock, which keeps a lock only against a handout held here.
