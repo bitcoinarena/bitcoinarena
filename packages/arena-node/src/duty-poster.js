@@ -440,7 +440,8 @@ export async function peerTablesOf({ listings = [], local = [], order = [], nowM
  *   dir                       where its postings are kept (<store>.duty)
  *   env                       ARENA_DUTY_POST, ARENA_DUTY_WALLET, ARENA_DUTY_FEE_RATE, ARENA_DUTY_MAX_FEE_RATE, ARENA_DUTY_APPS,
  *                             ARENA_DUTY_ITEM_<APP>, ARENA_DUTY_PROTOCOL_<APP> (#1486), ARENA_FUNDED_ROUNDS_FILE, ARENA_DUTY_EMERGENCY,
- *                             ARENA_DUTY_LATE_DAY (#4911: <game>:<YYYY-MM-DD>[:<HH>], a testnet4 late day posted once)
+ *                             ARENA_DUTY_LATE_DAY (#4911: <game>:<YYYY-MM-DD>[:<HH>], a testnet4 late day posted once),
+ *                             ARENA_DUTY_UPGRADE_DAY (#5131: <game>:<YYYY-MM-DD>[,...], a testnet4 day posted once more at the newest version)
  *   nodeSecret                this node's identity secret: it signs the series it creates
  * and, once its seat listens, attach({ port, host, endpoint, heldTemplates, nameFunded, donationSetAt, nodeKey, lessAbsent, endpointOf, ballotFor, clientReads }) from server.js
  * (clientReads(contract): the seat's client-reads.js check of a round against its game's pinned client, kanban #5111)
@@ -765,8 +766,20 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       }
       if (named.length) lateDay = named;
     }
+    // A TESTNET4 UPGRADE DAY (kanban #5131, owner 2026-12-15): ARENA_DUTY_UPGRADE_DAY=<game>:<YYYY-MM-DD>[,...] - this app's primary duty posts one
+    // emergency grid of that day at the newest version when every posting held for it is older (duty-day.js); refused by name on any other network
+    let upgradeDay = null;
+    if (!dayFam && role === 'primary' && env.ARENA_DUTY_UPGRADE_DAY) {
+      const named = [];
+      for (const raw of String(env.ARENA_DUTY_UPGRADE_DAY).split(',').map((x) => x.trim()).filter(Boolean)) {
+        const us = guard.upgradeDaySetting(raw, fromHex(nid));
+        if (us && !us.ok) say({ dutyDay: 'UPGRADE DAY REFUSED', game, why: us.why });
+        else if (us && guard.upgradeDayNames(us, game, nameOf(game))) { named.push(us); say({ dutyDay: 'upgrade day named', game, day: new Date(us.dayStartMs).toISOString().slice(0, 10) }); }
+      }
+      if (named.length) upgradeDay = named;
+    }
     const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}),
-      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
+      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), ...(upgradeDay ? { upgradeDay } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
       extraFields: extraOf,
       postedPrimary: async (slot) => { const p = engines.get(game); return !!p && (p.state().mine || []).some((x) => x.slot === slot && !x.emergency); },
       local: new Set([toHex(seat.nodeKey)]), dir: join(dir, role === 'backup' ? `${game}-backup` : game),

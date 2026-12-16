@@ -497,6 +497,51 @@ export function lateDaySetting(raw, networkId) {
 export const lateDayNames = (setting, key, f) => !!setting && !!f && (String(key).toLowerCase() === setting.name
   || String(f.name || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-') === setting.name);
 
+/**
+ * A TESTNET4 UPGRADE DAY (kanban #5131, owner 2026-12-15 ~21:10Z: "Es soll ab morgen spielbar sein, fixe das jetzt" - the 12-16 RPS and Up/Down
+ * days were posted at 00:06Z at v17 / v29, v18 / v30 reached the seats at 21:04Z, and an old version's healthy day is neither dead nor undrawable,
+ * so no emergency grid came). ARENA_DUTY_UPGRADE_DAY: "<game>:<YYYY-MM-DD>" - the app (its duty key, e.g. rps, or its name, e.g.
+ * rock-paper-scissors) whose primary duty posts ONE emergency grid of that UTC day at the newest version the census draws, testnet4 only.
+ * -> null (unset) | { ok, name, dayStartMs } | { ok: false, why }
+ */
+export function upgradeDaySetting(raw, networkId) {
+  const v = String(raw || '').trim();
+  if (!v) return null;
+  const m = /^([a-z0-9][a-z0-9-]*):(\d{4}-\d{2}-\d{2})$/i.exec(v);
+  if (!m) return { ok: false, why: `ARENA_DUTY_UPGRADE_DAY=${v} is not <game>:<YYYY-MM-DD>` };
+  let net = null; try { net = networkOf(networkId); } catch { net = null; }
+  if (net !== 'testnet4') return { ok: false, why: `ARENA_DUTY_UPGRADE_DAY: an upgrade day is testnet4's only, this network is ${net || 'unknown'}` };
+  const dayStartMs = Date.parse(`${m[2]}T00:00:00Z`);
+  if (!Number.isFinite(dayStartMs)) return { ok: false, why: `ARENA_DUTY_UPGRADE_DAY: ${m[2]} is no day` };
+  return { ok: true, name: m[1].toLowerCase(), dayStartMs };
+}
+/** Does the duty `key` (rps, updown, a family's key) of the app named `name` answer to an upgrade-day setting: its key, or its name with spaces as dashes. */
+export const upgradeDayNames = (setting, key, name) => !!setting && !!setting.ok && (String(key).toLowerCase() === setting.name
+  || String(name || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-') === setting.name);
+/** At most this many upgrade grids of one day from one duty: the first, and one more only when the first died. */
+export const UPGRADE_DAY_TRIES = 2;
+/**
+ * IS THE NAMED DAY'S UPGRADE GRID DUE (kanban #5131): the day has not ended; the newest version is known (`newestIds`) and not drawn on the
+ * seats (`newestDrawn`); at least one live (not dead) posting of the day is held and NONE of them is of the newest version (`postings`:
+ * [{ gameId, dead }] - this duty's kept ones and the other nodes' counted markers; a posting whose game is not known counts as an older one);
+ * no live upgrade of this duty's (`upgrades` the ones it kept, dead or not - posted once, again only when that one died, at most
+ * UPGRADE_DAY_TRIES); no emergency grid on its way and fewer than `max` posted. -> { due, why }
+ */
+export function upgradeDayDue({ nowMs, day, newestIds, newestDrawn = false, postings = [], emergencies = 0, inFlight = false, upgrades = 0, liveUpgrade = false,
+  max = DUTY_EMERGENCY_MAX }) {
+  if (nowMs >= day.endMs) return { due: false, why: 'the day is over' };
+  if (!newestIds || !newestIds.size) return { due: false, why: 'the newest version is not known' };
+  if (liveUpgrade) return { due: false, why: 'its upgrade grid is posted' };
+  if (upgrades >= UPGRADE_DAY_TRIES) return { due: false, why: `${upgrades} upgrade grids were posted for it already` };
+  if (newestDrawn) return { due: false, why: 'the newest version\'s rounds of it are drawn on the seats' };
+  const live = (postings || []).filter((p) => p && !p.dead);
+  if (!live.length) return { due: false, why: 'no live posting of it: the day\'s own duty and its emergency grid post it' };
+  if (live.some((p) => p.gameId && newestIds.has(String(p.gameId).toLowerCase()))) return { due: false, why: 'a posting of it at the newest version is held' };
+  if (inFlight) return { due: false, why: 'an emergency grid of it is on its way' };
+  if (emergencies >= max) return { due: false, why: `${emergencies} emergency grids were posted for it already` };
+  return { due: true, why: `every live posting of it (${live.length}) is of an older version than the newest` };
+}
+
 /** The day's post due from this machine: the duty order's rank, capped at `cap` - no more than `cap` hours into the day. */
 // `clock` (kanban #3990): a day round's duty clock (dayClockOf); absent, the UTC day's as it stands
 export function dayDueCapped({ nowMs, slot, rank, posted, cap = DUTY_DAY_RANK_CAP, clock = null }) {
