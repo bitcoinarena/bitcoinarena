@@ -27,17 +27,22 @@ import { HOSTED } from './plugins/hosted.js';
 
 async function twoSeats() {
   const mk = (db) => serve(db, { plugins: HOSTED, port: 0, ...opts });
-  const a = await mk(openStore(':memory:'));
-  const b = await mk(openStore(':memory:'));
-  for (const [d, o] of [[a, b], [b, a]]) { const there = [`http://127.0.0.1:${o.port}`]; d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there; }
-  const c = presentDay({ ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
-    stakeMsat: 0n, federationId: new Uint8Array(32) }, testNow() + 60000);
-  const rid = roundId(c);
-  for (const d of [a, b]) {
-    assert.equal((await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) })).status, 201);
-    assumeAssigned(d.round, rid, c.nodes);
-  }
-  return { a, b, c, rid, async close() { await a.close(); await b.close(); } };
+  let a, b;
+  const close = async () => { let err; for (const d of [a, b]) if (d) try { await d.close(); } catch (e) { err ??= e; } if (err) throw err; };
+  // kanban #5164: a setup that throws closes the seats it started, or their servers hold the test file open forever
+  try {
+    a = await mk(openStore(':memory:'));
+    b = await mk(openStore(':memory:'));
+    for (const [d, o] of [[a, b], [b, a]]) { const there = [`http://127.0.0.1:${o.port}`]; d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there; }
+    const c = presentDay({ ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
+      stakeMsat: 0n, federationId: new Uint8Array(32) }, testNow() + 60000);
+    const rid = roundId(c);
+    for (const d of [a, b]) {
+      assert.equal((await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) })).status, 201);
+      assumeAssigned(d.round, rid, c.nodes);
+    }
+    return { a, b, c, rid, close };
+  } catch (e) { try { await close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
 
 test('wf1489-q93-collusion-play-2: one POST /first-mark with thousands of handed receipts holds the seat one schnorr verify per record', { timeout: 180000 }, async () => {
