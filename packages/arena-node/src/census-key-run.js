@@ -389,10 +389,14 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   };
 
   async function dealOnce(r) {
-    const made = await job(r, 'deal');
-    if (!made.ok) throw new Error(made.why);
-    const wire = joinSignedCensusDeal(made.bytes, schnorr.sign(censusDealId(decodeCensusDeal(made.bytes)), secret));
-    store.keepDeal(r.run.runId, key, wire, { durable: true });        // written - and synced (kanban #1243) - before it leaves: a node deals once, and a restart never deals again
+    // A STORED DEAL IS THE DEAL (kanban #5207): a stop after keepDeal and before setState left the run not dealt, and the next pass signed and pushed a second deal (#4656)
+    if (!store.dealOf(r.run.runId, key)) {
+      const made = await job(r, 'deal');
+      if (!made.ok) throw new Error(made.why);
+      const signed = joinSignedCensusDeal(made.bytes, schnorr.sign(censusDealId(decodeCensusDeal(made.bytes)), secret));
+      store.keepDeal(r.run.runId, key, signed, { durable: true });    // written - and synced (kanban #1243) - before it leaves: a node deals once, and a restart never deals again
+    }
+    const wire = store.dealOf(r.run.runId, key);
     setState(r, { dealt: true });
     log(`[census-key] epoch ${r.run.epoch}: dealt, ${wire.length} bytes, to ${r.peers.length} holders`);
     await push(r, '/census-dkg/deal', wire);
