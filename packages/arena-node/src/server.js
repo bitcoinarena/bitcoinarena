@@ -7508,7 +7508,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!c || typeof c.entryCloseMs !== 'bigint' || c.entryCloseMs > BigInt(walkStart - LAPSE_MS)) return false;
       if (heldHere(rid, entries)) return false;
       const b = await lapseBefore();
-      if (b === null || c.entryCloseMs > BigInt(Math.floor(b)) || heldHere(rid, entries)) return false;   // and a lock that came while the chain was read
+      if (b === null || c.entryCloseMs > BigInt(Math.floor(b)) || heldHere(rid, round.entriesOf(rid))) return false;   // and a lock or entry that came while the chain was read
       const s = seatedNow(rid, c);
       return s === null ? null : !s;
     };

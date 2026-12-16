@@ -10,7 +10,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore, CLOSED, adoptIdentity } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { Round } from '../src/round.js';
-import { encodeRoundContract, encodeEntryContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
+import { encodeRoundContract, encodeEntryContract, decodeRoundContract, decodeEntryContract, entryId, roundId } from '../../arena-protocol/src/contracts.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
@@ -389,4 +389,31 @@ test('#4784 a gathered check-in whose contract read fails after the wait keeps i
   const checkIn = (db, now) => putRound(db, 5, now - 2 * DAY, { ...TABLE, roundIndex: 5 });
   const got = await landsDuringWait(t, (db) => gather(db, ridOf(5)), checkIn);
   assert.deepEqual({ faults: seen.faults, ...got }, { faults: 1, picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});
+
+// AN ENTRY THAT CAME WHILE THE CHAIN WAS READ COUNTS (kanban #4784): its verified fee lock keeps the round, as a lock does
+test('#4784 an entry imported with a verified fee lock while the walk reads the chain keeps its old round: picked, not lapsed', async () => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  putRound(db, 1, now - 4 * DAY);
+  let a = null;
+  const blockTimeAt = async (h) => {
+    if (h === 568) {
+      await new Promise((r) => setTimeout(r, 50));
+      const held = decodeEntryContract(new Uint8Array(db.prepare('SELECT contract FROM entries WHERE entry_id = ?').get(eidOf(1)).contract));
+      const second = { ...held, playerPubkey: b32(87), sessionPubkey: b32(88) };
+      const id = a.round.importEntry(encodeEntryContract(second), toHex(entryId(second)));
+      a.round.putFeeLock({ entryId: id, roundId: ridOf(1), fields: {}, contractId: 'c'.repeat(64), outpoint: { txid: b32(77), outIdx: 1 } });
+    }
+    return DAY_CHAIN(now).blockTimeAt(h);
+  };
+  a = await serve(db, { plugins: [], port: 0, seatingOn: true, chainTip: async () => 1000, blockTimeAt });
+  try {
+    await until(() => a.round.startMark('close-resume'));
+    const mark = a.round.startMark('close-resume');
+    const entries = a.round.entriesOf(ridOf(1)).length, fees = db.prepare('SELECT COUNT(*) AS n FROM fee_locks').get().n;
+    assert.deepEqual({ entries, fees, picked: mark.picked, lapsed: mark.lapsed }, { entries: 2, fees: 1, picked: [toHex(ridOf(1))], lapsed: [] });
+  } finally { await a.close(); db.close(); }
 });
