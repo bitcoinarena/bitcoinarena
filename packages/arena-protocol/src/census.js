@@ -1908,7 +1908,7 @@ export function deriveCensus(views, { contract, candidates, resolve, verifyAdver
 
   // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1): a SERVED_FOREIGN_FILE slash start 6 deep at the census height takes
   // its node out of every census for good - the slashed bond and every later bond of that key. Read off the chain, so every seat draws alike.
-  // VERSION 42 (kanban #4895, owner 2026-12-16: the pocket ships in protocol 42 with #5109 and #5125): a census of a round of 42+ only; 40 and
+  // VERSION 42 (kanban #4895, owner 2026-12-16: the pocket ships in protocol 42 with #5109): a census of a round of 42+ only; 40 and
   // 41 draw as they always did, so a seat of this build and one of the release before draw one committee for every round below 42.
   const barredOut = [];
   if (runsPocketRule(contract.protocolVersion)) {

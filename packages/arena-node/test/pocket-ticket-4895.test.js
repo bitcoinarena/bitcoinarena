@@ -111,7 +111,7 @@ test('#4895 the seat refuses: a round before protocol 42, a round it does not si
   assert.equal(pocketTicketAsk({ ticket: noClaim, playerSig: '00'.repeat(64) }, { round: s.r, censusFor: () => null, sign: () => null }).status, 400);
 });
 
-test('#4895 protocol 42 only (owner 2026-12-16: with #5109 and #5125): 40 and 41 rounds get no ticket (today\'s behaviour), 42 does', () => {
+test('#4895 protocol 42 only (owner 2026-12-16: with #5109): 40 and 41 rounds get no ticket (today\'s behaviour), 42 does', () => {
   for (const v of [40, 41]) {
     const c = contractV(v), s = seat(SEATS[2], c);
     const got = s.ask(ticketOf(s.rid, c, 1, 100_000n));
