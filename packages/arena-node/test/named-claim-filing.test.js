@@ -4,6 +4,7 @@
 // signed sessions from the round's funding floor (session-export) and has the stake-lock tool read them offline (arena-claim-read); a claim of a lock
 // its own acked body claims, under another body, is filed against each named signer but itself (row a); a forfeit of a lock whose entry a named signer
 // signed as lost is filed against that signer (row b). The federation here is the tool's answers as it prints them; the round store is held in memory.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
@@ -62,7 +63,7 @@ const lostResult = (seat, score = 0, outcome = 'FAILED') => {
 function fakeRound({ floor = 3, nobodyWon = false } = {}) {
   const filed = [];
   return {
-    filed,
+    ...moneyWriters(), filed,
     now: () => Date.now(),
     signerNodes: () => committee,
     settlementState: () => 'ACCEPTED',
@@ -146,7 +147,7 @@ test('the rebuild of its own acked body, a claim of locks it never claimed, or a
 test('the funding floor is the federation\'s session count when the round comes in, kept once', async () => {
   const kept = new Map();
   const asked = [];
-  const round = { keepFundingSessionFloor: (rid, fid, n) => { if (!kept.has(fid)) kept.set(fid, n); }, fundingSessionFloor: (rid, fid) => (kept.has(fid) ? kept.get(fid) : null) };
+  const round = { ...moneyWriters(), keepFundingSessionFloor: (rid, fid, n) => { if (!kept.has(fid)) kept.set(fid, n); }, fundingSessionFloor: (rid, fid) => (kept.has(fid) ? kept.get(fid) : null) };
   const s = new LockSettlement(round, { finalityOf: (...a) => FINALITY.finalityOf(...a), settledOf: (...a) => FINALITY.settledOf(...a), port: fakePort(asked), curve, stakeSecrets: {}, fetcher: async () => ({ ok: true }) });
   assert.deepEqual(await s.noteFundingFloor(RID, contract), [FID]);
   assert.deepEqual(await s.noteFundingFloor(RID, contract), []);

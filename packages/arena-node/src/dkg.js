@@ -232,6 +232,7 @@ export class Dkg {
     this.attemptEvidence = new Map();     // epoch hex -> the equivocations already logged
     this.now = now;
     this.started = new Map();             // epoch hex -> when this node first ran it (ms)
+    this.dealing = new Map();             // epoch hex -> this node's deal() in flight for it (kanban #5200)
     this.atDeadline = new Map();          // epoch hex -> the dealers (hex) whose dealing this node held at its deadline
     // WHICH EPOCH A COMMITTEE IS: a round's by default; a federation's reserve key names its own (reserveEpochId)
     this.epochOf = epochOf;
@@ -429,7 +430,18 @@ export class Dkg {
     if (!this.canDeal) return { ok: false, why: 'this node cannot make key material' };
     const where = this.epochFor(signerNodes);
     if (!where.ok) return where;
+    // ONE DEAL IN FLIGHT PER EPOCH (kanban #5200): two overlapping calls both passed the `held.mine` check below before either stored its
+    // deal, so the seat signed two different deals and its peers left it out of every Q (a 2-of-2 committee then never formed its key).
+    // A call while one is in flight gets that one's answer; a call after it reads the stored deal.
+    const id = toHex(where.epochId);
+    if (this.dealing.has(id)) return this.dealing.get(id);
+    const made = this.dealOnce(signerNodes, where, given);
+    this.dealing.set(id, made);
+    try { return await made; } finally { this.dealing.delete(id); }
+  }
 
+  /** deal()'s body, run by one call at a time per epoch. */
+  async dealOnce(signerNodes, where, given) {
     const held = this.round.epoch(where.epochId);
     if (held && held.mine)
       return { ok: true, contribution: decodeContribution(held.mine), again: true };

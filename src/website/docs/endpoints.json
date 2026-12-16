@@ -16138,6 +16138,54 @@
  },
  {
   "method": "POST",
+  "path": "/pocket-ticket",
+  "params": "body JSON {ticket: {hoster, round, player, amountMsat, expiryMs}, playerSig}",
+  "auth": "player's BIP-340 signature (playerSig) over the pocket ticket id",
+  "returns": "200 JSON {ok: true, ticket, id, seat, sig}; 400 malformed JSON, ticket or playerSig; 404 round not held; 409 wrong version, seat not on round, round closed/free, amount over cap or hoster bond full ({ok: false, full, why}); 503 round census not readable yet",
+  "purpose": "Ask a seat of a paid protocol 40+ round to sign a pocket ticket before the wallet frame funds the node page's pocket (kanban #4895): the seat signs only while its unexpired tickets for that hoster plus this one stay within the hoster's bond in the round's census, replacing any earlier ticket by the same player for the same round and hoster.",
+  "audience": "player/page",
+  "line": 13081,
+  "summary": "Ask a seat to sign a pocket ticket",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "{ticket: {hoster, round, player, amountMsat, expiryMs}, playerSig}; amountMsat and expiryMs are decimal strings and playerSig is the player's 64-byte hex BIP-340 signature over the ticket id."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok: true, ticket, id, seat, sig}: the seat's BIP-340 signature over the ticket id."
+   },
+   {
+    "status": "400",
+    "contentType": "application/json",
+    "description": "{ok: false, why}: malformed ticket or invalid playerSig (text/plain when the body is not JSON)."
+   },
+   {
+    "status": "404",
+    "contentType": "application/json",
+    "description": "{ok: false, why}: this seat holds no such round."
+   },
+   {
+    "status": "409",
+    "contentType": "application/json",
+    "description": "{ok: false, full, why}: refused by rule (wrong version, not seated, closed/free round, over cap or hoster full)."
+   },
+   {
+    "status": "503",
+    "contentType": "application/json",
+    "description": "{ok: false, why}: the round's census cannot be read here yet."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
   "path": "/served-report",
   "params": "body JSON: a signed answer a client kept",
   "auth": "none (the answer carries its seat's signature)",
@@ -16396,6 +16444,90 @@
     "status": "200",
     "contentType": "application/json",
     "description": "{offence:\"SERVED_FOREIGN_FILE\", proofs: [...], barred: [...]}."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/slash-claim",
+  "params": "body JSON {slash, ticket, sigs, payTo, sig, atMs?, relayed?}",
+  "auth": "pocket ticket's claim key (or player key) BIP-340 signature over (slash id, payTo), with threshold seat signatures on the pocket ticket",
+  "returns": "201 JSON {ok: true, ticket, stakeMsat, rule} when new, 200 when held already; 400 malformed JSON or fields; 409 no standing SERVED_FOREIGN_FILE slash for that proof, ticket does not stand, or claim refused ({ok: false, why})",
+  "purpose": "Hand in an affected player's claim against a standing SERVED_FOREIGN_FILE slash (kanban #4894): proven by a pocket ticket signed by a threshold of its round's seats and a BIP-340 signature by the ticket's claim key over (slash id, payTo). Kept once per ticket and relayed to the other census seats.",
+  "audience": "player/page",
+  "line": 19215,
+  "summary": "Hand in a slash payout claim",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "{slash (proof id, 64 hex), ticket, sigs, payTo (output script hex, 2-80 bytes), sig (128 hex BIP-340 signature by the claim key over slash id and payTo), atMs?, relayed?}, 64 KiB at most."
+  },
+  "responses": [
+   {
+    "status": "201",
+    "contentType": "application/json",
+    "description": "{ok: true, ticket, stakeMsat, rule}: claim stored and relayed."
+   },
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok: true, ticket, stakeMsat, rule}: claim already held here."
+   },
+   {
+    "status": "400",
+    "contentType": "application/json",
+    "description": "{ok: false, why}: missing or malformed fields (text/plain when the body is not JSON)."
+   },
+   {
+    "status": "409",
+    "contentType": "application/json",
+    "description": "{ok: false, why}: no standing slash for that proof, invalid ticket, outside the 30-day claims window or nothing lost."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/slash-payout",
+  "params": "query proof (64 hex)",
+  "auth": "none",
+  "returns": "200 JSON {slash, rule, due: [{ticket, payTo, msat}], reservesMsat, waitUntilMs, proRata, signer, sig}; 400 bad proof id; 404 no SERVED_FOREIGN_FILE slash of that proof stands here",
+  "purpose": "This seat's signed payout list for a standing SERVED_FOREIGN_FILE slash under SLASH_PAYOUT_RULE (kanban #4894): the claims due now, what goes to reserves, whether payouts are pro rata, and this seat's BIP-340 signature over the payout digest.",
+  "audience": "player/page",
+  "line": 19220,
+  "summary": "Signed payout list for a standing slash",
+  "query": [
+   {
+    "name": "proof",
+    "required": true,
+    "type": "string",
+    "description": "SERVED_FOREIGN_FILE proof id, 64 hex."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{slash, rule, due, reservesMsat, waitUntilMs, proRata, signer, sig}."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "GET /slash-payout?proof=<proof id>."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "No SERVED_FOREIGN_FILE slash of that proof stands here."
    }
   ],
   "headers": [],

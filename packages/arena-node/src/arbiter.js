@@ -441,6 +441,8 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
     (err, out) => { const line = String(out || '').split('\n').find((l) => l.startsWith('{')); done(line ? JSON.parse(line) : { error: String((err && err.message) || 'no answer').slice(0, 200) }); }));
   const escrow = escrowOutput({ arbitrationKeys: set.keys, k: set.k }, { tweakPoint, combine });
   v.stages = v.stages || [];
+  // Read pre-#5183 records without exposing the old 'nothing' sentinel as a transaction id.
+  for (const s of v.stages) for (const p of s.pegIns || []) if (p.paidTxid === 'nothing') { p.paidTxid = null; p.paidNothing = true; }
   let stage = v.stages[v.stages.length - 1];
   if (stage && stage.pending) {
     const r = await resumeIntent(rpc, stage.pending, stage.pending.input);
@@ -520,7 +522,7 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
       if (got > cap) return { why: `the tool answers ${got} msat claimed for a peg-in of ${p.sats} sats: not this deposit alone` };
       p.claimedMsat = String(got); keep();
     }
-    if (p.paidTxid) continue;
+    if (p.paidTxid || p.paidNothing) continue;
     // THE LOSSES FIRST, WHOLE WHILE THE CLAIM CARRIES THEM, THE REST TO THE RESERVE KEY; a bond too short pays them pro rata and the next proof pays the rest
     const spendable = BigInt(p.claimedMsat) - REMAINDER_FEE_MARGIN_MSAT;
     const due = stage.players ? v.players.filter((x) => x.federation === p.federation) : [];
@@ -529,7 +531,7 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
     const rest = spendable - pays.reduce((t, x) => t + x.msat, 0n);
     let toReserves = p.reserveKey && rest > 0n ? rest : 0n;
     const list = [...pays.map((x) => `${x.key}:${x.msat}`), ...(toReserves > 0n ? [`${p.reserveKey}:${toReserves}`] : [])];
-    if (!list.length && payoutOf(p.pay) !== PAYOUT.ASKED) { p.paidTxid = 'nothing'; keep(); continue; }
+    if (!list.length && payoutOf(p.pay) !== PAYOUT.ASKED) { p.paidTxid = null; p.paidNothing = true; keep(); continue; }
     // THE PAYOUT ONCE (kanban #1174, keyed-payout.js): ASKED - its key (the proof, the stage, the federation) and its list - written before the tool;
     // after a stop the recorded list is read back under its key (the pays below are taken from it), never paid twice
     if (!p.pay) p.pay = {};

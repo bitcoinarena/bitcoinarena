@@ -5,6 +5,7 @@
 // after this signer node was inside it") but indexed its donation-key payouts only from the plan kept in memory - gone with
 // the restart - so the donors never saw them. LockSettlement's own settle() and indexDonationKeys over a store fake that keeps
 // what is written; only the plan rebuild (planOf) and the federation's answers are stubbed, as the restart leaves them.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -24,7 +25,7 @@ const MOVES = { txid: TXID, claims: [lockAt(2), lockAt(1)].map((c) => `${toHex(c
 
 function storeWith(rows) {
   const out = [], marks = new Map(), tries = new Map();
-  const round = {
+  const round = { ...moneyWriters(),
     get: () => ({ contract: fromHex(CONTRACT_HEX) }),
     lockSettlement: (rid) => rows.get(toHex(rid))?.kept || null,
     lockSettlementMoves: (rid) => rows.get(toHex(rid))?.moves || null,
