@@ -115,11 +115,38 @@ jobs:
           (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
       - name: apps at their pins
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
-      # npm test of arena-node, its test files split by position: shard k runs the files whose index modulo SHARDS is k
+      # npm test of arena-node, its test files split by position: shard k runs the files whose index modulo SHARDS is k, the speed guards
+      # of test/perf-guards.mjs left out (the perf job runs them)
       - name: npm test (shard ${{ matrix.shard }} of 8)
         working-directory: packages/arena-node
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          files=$(ls test/*.test.js | LC_ALL=C sort | awk -v n="$SHARDS" -v k="$SHARD" '(NR - 1) % n == k')
+          files=$(node test/perf-guards.mjs shard "$SHARD" "$SHARDS")
           node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-timeout=120000 $files
+
+  # THE SPEED GUARDS (kanban #5149, operator decision B): the arena-node files that bound the wall-clock time of some work fail on a shard
+  # runner busy with the shard's other files, with no bug. They run here, on a runner of their own, one file at a time; no rerun.
+  perf:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: dependencies
+        run: |
+          rm -f packages/arena-node/node_modules
+          (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
+          ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+          (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      - name: speed guards (one file at a time)
+        working-directory: packages/arena-node
+        run: |
+          files=$(node test/perf-guards.mjs perf)
+          node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=120000 $files
