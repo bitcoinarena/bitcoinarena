@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE DAILY PLAY TEST'S HELPERS (kanban #5112, from the #4892 playtest scripts): the login page as a player sees it (arena-verify login.html), a
 // fresh wallet on a chosen seat, screenshots. Headless Chrome through playwright-core (the canary's install: PLAYWRIGHT_CORE, default
-// ~/arena-canary/node_modules/playwright-core/index.mjs). MacBook only, never the test host.
+// ~/arena-canary/node_modules/playwright-core/index.mjs). A separate test machine only, never the seat host.
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || `${process.env.HOME}/arena-canary/node_modules/playwright-core/index.mjs`);
 import { randomBytes } from 'node:crypto';
 export const t0 = Date.now();
