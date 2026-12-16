@@ -31,21 +31,26 @@ import { HOSTED } from './plugins/hosted.js';
 
 async function seats() {
   const mk = (db) => serve(db, { plugins: HOSTED, port: 0, ...opts, finality: { everyMs: 100 } });
-  const a = await mk(openStore(':memory:'));
-  const b = await mk(openStore(':memory:'));
-  for (const [d, o] of [[a, b], [b, a]]) {
-    const there = [`http://127.0.0.1:${o.port}`];
-    d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
-  }
-  const base = { ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
-    stakeMsat: 0n, federationId: new Uint8Array(32) };
-  const c = presentDay(base, testNow() + 5000);
-  const rid = roundId(c);
-  for (const d of [a, b]) {
-    assert.equal((await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) })).status, 201);
-    assumeAssigned(d.round, rid, c.nodes);
-  }
-  return { a, b, c, rid, async close() { try { await a.close(); } catch { /* down */ } try { await b.close(); } catch { /* down */ } } };
+  let a, b;
+  const close = async () => { if (a) try { await a.close(); } catch { /* down */ } if (b) try { await b.close(); } catch { /* down */ } };
+  // kanban #5164: a setup that throws closes the seats it started, or their servers hold the test file open forever
+  try {
+    a = await mk(openStore(':memory:'));
+    b = await mk(openStore(':memory:'));
+    for (const [d, o] of [[a, b], [b, a]]) {
+      const there = [`http://127.0.0.1:${o.port}`];
+      d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+    }
+    const base = { ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
+      stakeMsat: 0n, federationId: new Uint8Array(32) };
+    const c = presentDay(base, testNow() + 5000);
+    const rid = roundId(c);
+    for (const d of [a, b]) {
+      assert.equal((await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) })).status, 201);
+      assumeAssigned(d.round, rid, c.nodes);
+    }
+    return { a, b, c, rid, close };
+  } catch (e) { await close(); throw e; }
 }
 
 async function player(w) {

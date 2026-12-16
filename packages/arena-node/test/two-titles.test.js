@@ -43,13 +43,18 @@ const [LOW, HIGH] = CONFIGS;
 
 async function twoSignerNodes() {
   const mk = () => serve(openStore(':memory:'), { plugins: [NEXTBLOCK, COUNTER_GAME], port: 0, ...opts, finality: { everyMs: 100 } });
-  const a = await mk();
-  const b = await mk();
-  for (const [d, o] of [[a, b], [b, a]]) {
-    const there = [`http://127.0.0.1:${o.port}`];
-    d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
-  }
-  return { a, b, async close() { await a.close(); await b.close(); } };
+  let a, b;
+  const close = async () => { let err; for (const d of [a, b]) if (d) try { await d.close(); } catch (e) { err ??= e; } if (err) throw err; };
+  // kanban #5164: a setup that throws closes the seats it started, or their servers hold the test file open forever
+  try {
+    a = await mk();
+    b = await mk();
+    for (const [d, o] of [[a, b], [b, a]]) {
+      const there = [`http://127.0.0.1:${o.port}`];
+      d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+    }
+    return { a, b, close };
+  } catch (e) { try { await close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
 
 /** A free round on both signer nodes, naming the core and config given. */
