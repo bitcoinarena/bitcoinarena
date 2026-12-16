@@ -9937,7 +9937,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // THE TILE'S OWN VERSION FIRST (kanban #5131, Chrome live 2026-12-16 02:40Z: the RPS tile plays v18, framed in this tab, but its 100 sat card
       // joined the soonest round of the family - a v17 one, 36 open beside 18 of v18 - and the tab left for the hoster): the family's other
       // versions only when the tile's has no round of that kind
-      const pickOf = (rows, stakeSats) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); return ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs }) || ARENACLIENT.hostedPick(rows, { stakeSats, minLeftMs }); };
+      // A WALLET WHOSE MONEY IS STILL ARRIVING (kanban #5112, daily play test 2026-12-16 01:19Z, Next Block paid with a new wallet: a round whose entry
+      // closed 48 s after the tap, "the round's entry closed ... before the deposit arrived"): a paid kind's round is picked with at least 2 minutes left
+      const leadFor = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return Number(stakeSats) > 0 && (!b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0) ? Math.max(minLeftMs, 120000) : minLeftMs; };
+      const pickOf = (rows, stakeSats) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); const minLeft = leadFor(stakeSats); return ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs: minLeft }) || ARENACLIENT.hostedPick(rows, { stakeSats, minLeftMs: minLeft }); };
       const join = (stakeSats) => {
         const r = pickOf(openRows(), stakeSats);
         if (!r) { notes.set(stakeSats, 'No round of this kind is open right now - try again in a moment.'); return; }
