@@ -384,7 +384,7 @@ export class OrderBook {
   #orderEntry(roundIdBytes, entryHex) {
     if (!isHex(entryHex, 32)) return refuse('an entry id is 32 hex bytes', 400);
     const raw = this.round.entry(fromHex(entryHex));
-    if (!raw) return refuse(`this seat holds no entry ${entryHex.slice(0, 16)}`);
+    if (!raw) return { ...refuse(`this seat holds no entry ${entryHex.slice(0, 16)}`), missingEntry: true };
     // A STORED ORDER THAT NO LONGER DECODES (kanban #2036, #1889, #1489 v1-refute-3 s3): taken by the build before settle-2 with an
     // off-curve website key. Refused by name, never thrown - thrown, it stopped ledger() for every caller (each new batch's #check,
     // every sell, GET /book, the settlement's #bookPlan), so the market neither traded on nor settled. `undecodable` lets the ledger
@@ -2094,7 +2094,7 @@ export class OrderBook {
       // federation), then the certificate is taken again. A refusal that stands is said.
       // Only once the certificate's signatures verify over its record (kanban #1560): an order no threshold of seats certified is not
       // replayed from one seat's answer.
-      if (!got.ok && /holds no entry/.test(String(got.why)) && typeof this.replayOrder === 'function' && Array.isArray(cert.record.orders)
+      if (!got.ok && got.missingEntry && typeof this.replayOrder === 'function' && Array.isArray(cert.record.orders)
           && this.#certifiedSet(roundIdBytes, cert)) {
         for (const o of cert.record.orders) if (isHex(String(o), 32) && !this.#orderWhole(String(o))) await this.#replay(rid, k, String(o), base);
         got = this.certify(roundIdBytes, cert, { reading: true });
