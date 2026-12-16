@@ -147,7 +147,7 @@ test('the rebuild of its own acked body, a claim of locks it never claimed, or a
 test('the funding floor is the federation\'s session count when the round comes in, kept once', async () => {
   const kept = new Map();
   const asked = [];
-  const round = { keepFundingSessionFloor: (rid, fid, n) => { if (!kept.has(fid)) kept.set(fid, n); }, fundingSessionFloor: (rid, fid) => (kept.has(fid) ? kept.get(fid) : null) };
+  const round = { ...moneyWriters(), keepFundingSessionFloor: (rid, fid, n) => { if (!kept.has(fid)) kept.set(fid, n); }, fundingSessionFloor: (rid, fid) => (kept.has(fid) ? kept.get(fid) : null) };
   const s = new LockSettlement(round, { finalityOf: (...a) => FINALITY.finalityOf(...a), settledOf: (...a) => FINALITY.settledOf(...a), port: fakePort(asked), curve, stakeSecrets: {}, fetcher: async () => ({ ok: true }) });
   assert.deepEqual(await s.noteFundingFloor(RID, contract), [FID]);
   assert.deepEqual(await s.noteFundingFloor(RID, contract), []);
