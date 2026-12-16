@@ -16,7 +16,7 @@
 // the claimed release does not list is SERVED_FOREIGN_FILE, provable by the tuple and the public release lists alone (served-file-offence).
 import { taggedHash, toHex, fromHex } from './hash.js';
 import { Writer, Reader } from './encode.js';
-import { TYPE_SERVED_FILE_PROOF, PROTOCOL_VERSION, speaksVersion, TWO_ZERO_VERSION } from './constants.js';
+import { TYPE_SERVED_FILE_PROOF, PROTOCOL_VERSION, speaksVersion, POCKET_VERSION } from './constants.js';
 
 export const SERVED_FILE_HEADER = 'x-arena-served-file';
 export const SERVED_FILE_TAG = 'ARENA/v1/ServedFile';
@@ -107,7 +107,8 @@ export const releaseIdOf = (sums, sha256) => (sums && sums.length ? sha256(sums)
 // PENALTY (owner decision 2026-12-14, spec 14810, replacing 14786's split): the WHOLE bond; it first pays back every affected player their
 // stake - their live pocket tickets at that node (#4895) less what reached their round's lock - and NO ONE is rewarded, the reporter
 // included; the rest goes to the reserves, spent only by a passed §27A.7 ballot proposal (servedFileClaims below). The node key is barred
-// from the census. VERSION: the slash is a version-40 rule (TWO_ZERO_VERSION); before 40 in force an offence is recorded and named.
+// from the census. VERSION: the slash is a rule of protocol 42 (POCKET_VERSION, kanban #4895, owner 2026-12-16: the pocket and its slash ship
+// in protocol 42 with #5109 and #5125, never on 40/41 rounds already made); before 42 in force an offence is recorded and named, as today.
 // Reporting is automatic and carries no payout target.
 //
 //   proof  TYPE_SERVED_FILE_PROOF u8, version u16, node 32, bond txid 32, bond vout u32, origin str, path str, body hash 32, release id 32,
@@ -115,7 +116,7 @@ export const releaseIdOf = (sums, sha256) => (sums && sums.length ? sha256(sums)
 export const SERVED_FOREIGN_FILE = 'SERVED_FOREIGN_FILE';
 export const SERVED_FILE_WINDOW_MS = 30 * 24 * 3600 * 1000;
 /** The version from which a proven offence slashes (ruling 14786 VERSION); below it the offence is recorded, not slashed. */
-export const SERVED_FILE_SLASH_VERSION = TWO_ZERO_VERSION;
+export const SERVED_FILE_SLASH_VERSION = POCKET_VERSION;
 const MOST_RELEASE_FILE = 1048576;
 
 const enc8 = (s) => new TextEncoder().encode(String(s ?? ''));
@@ -261,8 +262,9 @@ export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }
   if (!(Number(t.expiryMs) >= from && (t.issuedMs == null || Number(t.issuedMs) <= to))) return { ok: false, why: 'that ticket was not live between 30 days before the offence and the slash' };
   if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
   let good = false;
-  // the ticket's claim key (spec 14810 point 2); until #4895's ticket carries one, its player key
-  try { good = verify(fromHex(claim.sig), slashClaimDigest({ slashId: slash.id, payTo: claim.payTo }), fromHex(t.claimKey || t.player)) === true; } catch { good = false; }
+  // the ticket's claim key (spec 14810 point 2; protocol 42 tickets always carry one, kanban #4895) - never its player key
+  if (!/^[0-9a-f]{64}$/i.test(String(t.claimKey || ''))) return { ok: false, why: 'that ticket names no claim key' };
+  try { good = verify(fromHex(claim.sig), slashClaimDigest({ slashId: slash.id, payTo: claim.payTo }), fromHex(String(t.claimKey))) === true; } catch { good = false; }
   if (!good) return { ok: false, why: 'the claim is not signed by that ticket\'s claim key' };
   const locked = BigInt(lockedMsat(t) || 0n), amount = BigInt(t.amountMsat);
   const stakeMsat = amount > locked ? amount - locked : 0n;

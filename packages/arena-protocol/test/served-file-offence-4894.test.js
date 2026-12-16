@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // SERVED_FOREIGN_FILE (§5A.3, kanban #4894, spec ruling 14786 points 3-4, PENALTY, VERSION): proven by the signed tuple and the public release
 // lists alone; an older signed release's file is none; a forged signature is none; the window (bond held, else 30 days); the whole bond, half
-// to the submitter and half to the reserves; slashing from version 40, recorded before.
+// to the submitter and half to the reserves; slashing from protocol 42 (kanban #4895), recorded before.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
@@ -125,9 +125,9 @@ test('#4894 the evidence window: while the bond is held, else 30 days after the 
   assert.equal(servedFileInWindow({ timeMs: NOW + 10 * 60000, nowMs: NOW, bondHeld: true }).ok, false, 'a time ahead of the clock is no tuple');
 });
 
-test('#4894 the penalty: slashed from version 40 (recorded before); the key barred', () => {
-  assert.equal(servedFileSlashes(39).slash, false); assert.match(servedFileSlashes(39).why, /recorded and named, not slashed/);
-  assert.equal(servedFileSlashes(40).slash, true); assert.equal(servedFileSlashes(41).slash, true); assert.equal(servedFileSlashes(null).slash, false);
+test('#4894 the penalty: slashed from protocol 42 (kanban #4895; recorded before, also at 40 and 41); the key barred', () => {
+  for (const v of [39, 40, 41]) { assert.equal(servedFileSlashes(v).slash, false, `${v}`); assert.match(servedFileSlashes(v).why, /recorded and named, not slashed/); }
+  assert.equal(servedFileSlashes(42).slash, true); assert.equal(servedFileSlashes(43).slash, true); assert.equal(servedFileSlashes(null).slash, false);
   const barred = servedFileBarred([{ nodePubkey: NODE, slashed: true }, { nodePubkey: 'AB'.repeat(32), slashed: false }]);
   assert.deepEqual([...barred], [hex(NODE)]);
 });
@@ -166,4 +166,15 @@ test('#4894 claims above the escrow are paid pro rata; another hoster, expired, 
   ] });
   assert.deepEqual(bad.paid.map((p) => p.ticket), ['t7']);
   assert.deepEqual(bad.refused.map((x) => x.why.split(' ').slice(0, 3).join(' ')), ['that ticket\'s hoster', 'that ticket was', 'the claim is', 'the claims window', 'one claim per']);
+});
+
+test('#4895 a claim is signed by the ticket\'s claim key only: a ticket without one, or a claim signed by the ticket\'s player key, is refused', () => {
+  const playerSk = Uint8Array.from(Buffer.alloc(32, 77));
+  const t = ticket(8, { player: hex(schnorr.getPublicKey(playerSk)) });
+  const noKey = { ...t }; delete noKey.claimKey;
+  const r = servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [claim(8, noKey, { secret: playerSk })] });
+  assert.equal(r.paid.length, 0); assert.match(r.refused[0].why, /names no claim key/);
+  const byPlayer = servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [claim(8, t, { secret: playerSk })] });
+  assert.equal(byPlayer.paid.length, 0, 'the player key (the node page could have held a session key) does not claim');
+  assert.equal(servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [claim(8, t)] }).paid.length, 1);
 });

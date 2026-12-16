@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // SERVED_FOREIGN_FILE ON A SEAT (kanban #4894, spec ruling 14786): POST /served-file-proof judges a kept tuple itself (the release from the files
-// that travel with it under this seat's own publisher list), keeps the proof, slashes from version 40 (recorded before), lists the convicted
+// that travel with it under this seat's own publisher list), keeps the proof, slashes from protocol 42 (recorded before; kanban #4895), lists the convicted
 // keys; the proof judge reads it with no round; the release pays the submitter half the hold and the reserves' escrow the rest; a bond
 // withdrawal waits 30 days after the node's last signed page file.
 import test from 'node:test';
@@ -45,7 +45,7 @@ function tupleOf({ path, body, releaseId, timeMs = Date.now() - 60000, secret = 
   return servedFileStands(h, { origin, path, bodyHash: sha(body), verify }).tuple;
 }
 
-test('#4894 the seat judges a kept tuple: SERVED_FOREIGN_FILE slashed at version 40 and the key listed as barred; recorded only before 40; no offence, forged, too old, undecided refused', async () => {
+test('#4894 the seat judges a kept tuple: SERVED_FOREIGN_FILE slashed at protocol 42 and the key listed as barred; recorded only before 42; no offence, forged, too old, undecided refused', async () => {
   const P = publisher();
   const OLD = release(P, { 'a.js': 'x=1', 'index.html': '<p>i</p>' });
   const NEW = release(P, { 'a.js': 'x=2', 'index.html': '<p>i</p>' });
@@ -53,14 +53,14 @@ test('#4894 the seat judges a kept tuple: SERVED_FOREIGN_FILE slashed at version
   writeFileSync(join(dir, 'trust.json'), JSON.stringify(P.trust));
   const was = process.env.ARENA_PAGE_CHECK_PUBLISHERS;
   process.env.ARENA_PAGE_CHECK_PUBLISHERS = join(dir, 'trust.json');
-  let version = 40, held = true;
+  let version = 42, held = true;
   const BOND = { pubkey: Buffer.from(BAD, 'hex'), txid: Buffer.alloc(32, 0xb1), vout: 2, bondSats: 100_000_000n };
   const s = await joinedWithLock({ servedFileGiven: { censusEntryOf: (n) => (held && n === BAD ? BOND : null), versionNow: () => version } });
   try {
     const base = `http://127.0.0.1:${s.d.port}`;
     const post = async (b) => { const r = await fetch(`${base}/served-file-proof`, { method: 'POST', body: JSON.stringify(b) }); return { status: r.status, body: await r.json() }; };
     const files = (R) => ({ sums: R.sums.toString(), sigs: R.sigs, pageHashes: R.pageHashes.toString() });
-    // a file whose hash is not in its claimed release, version 40 in force, bond held: slashed
+    // a file whose hash is not in its claimed release, protocol 42 in force, bond held: slashed
     const evil = tupleOf({ path: '/site/a.js', body: Buffer.from('steal()'), releaseId: NEW.id });
     const a = await post({ tuple: evil, ...files(NEW) });
     assert.equal(a.status, 201, a.body.why); assert.equal(a.body.offence, SERVED_FOREIGN_FILE); assert.equal(a.body.slashed, true);
@@ -77,13 +77,13 @@ test('#4894 the seat judges a kept tuple: SERVED_FOREIGN_FILE slashed at version
     assert.equal(r.ok, true); assert.equal(r.kind, 'served-file'); assert.equal(r.roundId, null); assert.equal(hex(r.nodePubkey), BAD);
     assert.equal(hex(r.bond.txid), hex(BOND.txid)); assert.equal(r.bond.vout, 2); assert.equal(r.payTo, undefined, 'no payout target in a proof');
     assert.equal((await judge(held1[0].bytes)).verdict, true);
-    // version 39: recorded and named, not slashed
-    version = 39;
+    // protocol 41 (kanban #4895: 40 too): recorded and named, not slashed
+    version = 41;
     const evil2 = tupleOf({ path: '/site/inject.js', body: Buffer.from('steal()'), releaseId: NEW.id });
     const b = await post({ tuple: evil2, ...files(NEW) });
     assert.equal(b.status, 201, b.body.why); assert.equal(b.body.slashed, false); assert.equal(b.body.recorded, true); assert.match(b.body.why, /recorded and named, not slashed/);
     assert.equal(s.d.round.servedFileProofs({ slashableOnly: true }).length, 1, 'a recorded proof is not filed for a slash');
-    version = 40;
+    version = 42;
     // an older signed release's file, named as that release: no offence
     const mid = tupleOf({ path: '/site/a.js', body: Buffer.from('x=1'), releaseId: OLD.id });
     const c = await post({ tuple: mid, ...files(OLD) });
@@ -125,7 +125,7 @@ test('#4894 the offence travels between seats: pushed at once to the other censu
     srv.listen(0, '127.0.0.1', () => ok({ srv, base: `http://127.0.0.1:${srv.address().port}` })); });
   const peers = { drop: await peer('drop'), take: await peer('take'), accused: await peer('accused') };
   const BOND = { pubkey: Buffer.from(BAD, 'hex'), txid: Buffer.alloc(32, 0xb1), vout: 2, bondSats: 100_000_000n };
-  const given = { censusEntryOf: (n) => (n === BAD ? BOND : null), versionNow: () => 40,
+  const given = { censusEntryOf: (n) => (n === BAD ? BOND : null), versionNow: () => 42,
     peers: () => [{ node: 'aa'.repeat(32), base: peers.drop.base }, { node: 'bb'.repeat(32), base: peers.take.base }, { node: BAD, base: peers.accused.base }] };
   const s = await joinedWithLock({ servedFileGiven: given });
   const s2 = await joinedWithLock({ servedFileGiven: { ...given, peers: () => [] } });
@@ -181,7 +181,7 @@ test('#4894 the claim door: a pocket ticket of the slashed hoster, signed by its
   const PROOF = 'ab'.repeat(32);
   const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 70 + i));
   const tickets = new Map();
-  const ticketOf = (i, o = {}) => { const t = { id: `t${i}`, hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i))), amountMsat: 2_000_000n * BigInt(i), expiryMs: T0 + 3600e3, ...o }; tickets.set(t.id, t); return { id: t.id }; };
+  const ticketOf = (i, o = {}) => { const t = { id: `t${i}`, hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i + 50))), claimKey: hex(schnorr.getPublicKey(keyOf(i))), amountMsat: 2_000_000n * BigInt(i), expiryMs: T0 + 3600e3, ...o }; tickets.set(t.id, t); return { id: t.id }; };
   const s = await joinedWithLock({ servedFileGiven: { peers: () => [],
     slashOf: (p) => (p === PROOF ? { id: PROOF, node: BAD, offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0, escrowMsat: 5_000_000n } : null),
     ticketStands: (json) => tickets.get(json.id) || null } });
@@ -195,6 +195,7 @@ test('#4894 the claim door: a pocket ticket of the slashed hoster, signed by its
     assert.equal((await claim(2, ticketOf(2))).status, 201);
     assert.equal((await claim(3, ticketOf(3, { hoster: 'ef'.repeat(32) }))).status, 409, 'a ticket of another hoster');
     assert.equal((await claim(4, ticketOf(4), keyOf(9))).status, 409, 'signed by another key');
+    assert.equal((await claim(6, ticketOf(6), keyOf(56))).status, 409, 'signed by the ticket\'s player key, not its claim key (kanban #4895)');
     assert.equal((await fetch(`${base}/slash-claim`, { method: 'POST', body: JSON.stringify({ slash: 'cc'.repeat(32), ticket: ticketOf(5), payTo: '5120' + 'aa'.repeat(32), sig: '00'.repeat(64) }) })).status, 409, 'no such slash');
     const list = await (await fetch(`${base}/slash-payout?proof=${PROOF}`)).json();
     assert.equal(list.rule, 'as-claimed');

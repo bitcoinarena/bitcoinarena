@@ -4,8 +4,10 @@
 // the login page's origin (its wallet frame); the node's page only ever holds a POCKET - one entry's stake and that round's fees, funded just
 // before the entry, handed back at once after it. Per node, the SUM of open pockets is held to the node's bond by the round's seats:
 //
-//   POCKET TICKET   { hoster (32), round (32), player (32), amount msat (u64P), expiry ms (u64P) = the round's entry close }
-//                   id = taggedHash("ARENA/v1/PocketTicket", hoster || round || player || amount u64P BE || expiry u64P BE)
+//   POCKET TICKET   { hoster (32), round (32), player (32), claim key (32), amount msat (u64P), expiry ms (u64P) = the round's entry close }
+//                   id = taggedHash("ARENA/v1/PocketTicket", hoster || round || player || claim key || amount u64P BE || expiry u64P BE)
+//                   player: the entry's round key (the wallet frame's, kanban #4895 part 4); claim key: a key the login page makes for this
+//                   pocket and keeps - it alone signs a claim on a SERVED_FOREIGN_FILE slash of the hoster (#4894, spec 14810 point 2).
 //                   each seat of the round signs the id (BIP-340) only while the sum of the unexpired tickets it signed for that hoster (every
 //                   round it sees) plus this one is at most the hoster's bond (pocketTicketDecision); the wallet frame funds only against
 //                   the signatures of a threshold of the round's seats (pocketTicketStands).
@@ -13,8 +15,11 @@
 //                   (u64P) }, signed by the player's identity key over taggedHash("ARENA/v1/PocketScope", ...).
 //
 // A pocket is bearer e-cash once handed over; the real bound is the ticket's amount and the per-hoster sum. Free rounds need neither.
+// VERSION (kanban #4895, owner 2026-12-16): a rule of protocol 42 (constants.js POCKET_VERSION = HELD_FIXES_VERSION) - a seat signs a ticket only for a round of 42+.
 import { taggedHash, toHex, fromHex } from './hash.js';
 import { receiptsNeeded } from './threshold.js';
+import { POCKET_VERSION, runsPocketRule } from './constants.js';
+import { FIELD, scalarFrom32 } from './shares.js';
 
 export const POCKET_TICKET_TAG = 'ARENA/v1/PocketTicket';
 export const POCKET_SCOPE_TAG = 'ARENA/v1/PocketScope';
@@ -59,21 +64,21 @@ export function pocketAmountFor(contract, { needMsat, playerMostMsat = null } = 
 }
 
 /** The ticket's bytes and id. */
-export function pocketTicketBytes({ hoster, round, player, amountMsat, expiryMs }) {
-  const m = new Uint8Array(32 * 3 + 16), v = new DataView(m.buffer);
-  m.set(b32(hoster, 'hoster'), 0); m.set(b32(round, 'round'), 32); m.set(b32(player, 'player'), 64);
-  v.setBigUint64(96, u64P(amountMsat, 'amount')); v.setBigUint64(104, u64P(expiryMs, 'expiry'));
+export function pocketTicketBytes({ hoster, round, player, claimKey, amountMsat, expiryMs }) {
+  const m = new Uint8Array(32 * 4 + 16), v = new DataView(m.buffer);
+  m.set(b32(hoster, 'hoster'), 0); m.set(b32(round, 'round'), 32); m.set(b32(player, 'player'), 64); m.set(b32(claimKey, 'claim key'), 96);
+  v.setBigUint64(128, u64P(amountMsat, 'amount')); v.setBigUint64(136, u64P(expiryMs, 'expiry'));
   return m;
 }
 export const pocketTicketId = (t) => taggedHash(POCKET_TICKET_TAG, pocketTicketBytes(t));
 
 /** A ticket as JSON (hex and decimal strings) and back. */
-export const pocketTicketToJson = (t) => ({ hoster: toHex(b32(t.hoster, 'hoster')), round: toHex(b32(t.round, 'round')), player: toHex(b32(t.player, 'player')),
+export const pocketTicketToJson = (t) => ({ hoster: toHex(b32(t.hoster, 'hoster')), round: toHex(b32(t.round, 'round')), player: toHex(b32(t.player, 'player')), claimKey: toHex(b32(t.claimKey, 'claim key')),
   amountMsat: String(u64P(t.amountMsat, 'amount')), expiryMs: String(u64P(t.expiryMs, 'expiry')) });
 export function pocketTicketFromJson(j) {
-  if (!j || typeof j !== 'object') throw new Error('a pocket ticket is { hoster, round, player, amountMsat, expiryMs }');
+  if (!j || typeof j !== 'object') throw new Error('a pocket ticket is { hoster, round, player, claimKey, amountMsat, expiryMs }');
   if (!/^\d{1,20}$/.test(String(j.amountMsat)) || !/^\d{1,20}$/.test(String(j.expiryMs))) throw new Error('a pocket ticket\'s amount and expiry are decimal strings');
-  const t = { hoster: b32(String(j.hoster || ''), 'hoster'), round: b32(String(j.round || ''), 'round'), player: b32(String(j.player || ''), 'player'),
+  const t = { hoster: b32(String(j.hoster || ''), 'hoster'), round: b32(String(j.round || ''), 'round'), player: b32(String(j.player || ''), 'player'), claimKey: b32(String(j.claimKey || ''), 'claim key'),
     amountMsat: u64P(j.amountMsat, 'amount'), expiryMs: u64P(j.expiryMs, 'expiry') };
   return t;
 }
@@ -86,6 +91,7 @@ export function pocketTicketFromJson(j) {
 export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs }) {
   const t = ticket, idHex = toHex(pocketTicketId(t));
   if (!contract) return { ok: false, why: 'this seat holds no such round' };
+  if (!runsPocketRule(contract.protocolVersion)) return { ok: false, why: `pocket tickets are a rule of protocol ${POCKET_VERSION}; that round runs ${contract.protocolVersion}` };
   if (BigInt(contract.stakeMsat || 0n) <= 0n) return { ok: false, why: 'a free round needs no pocket ticket' };
   if (BigInt(t.expiryMs) !== BigInt(contract.entryCloseMs)) return { ok: false, why: 'a pocket ticket expires at its round\'s entry close' };
   if (!(BigInt(nowMs) < BigInt(contract.entryCloseMs))) return { ok: false, why: 'that round\'s entry is closed' };
@@ -153,3 +159,37 @@ export function wholeBalance({ mainMsat, pockets = [] }) {
     line: inPlay > 0n ? `${(inPlay / 1000n).toString()} sat in play this round` : null };
 }
 
+
+/**
+ * THE CLAIM KEY OF A PLAYER'S POCKETS AT ONE HOSTER (kanban #4895 + #4894, spec 14810 point 2): one key per seed and hoster, made by the login
+ * page's wallet frame and never handed to a node page - so the login page finds its tickets again by itself, also in another browser partition
+ * or after the frame's storage is gone, by asking the seats for the tickets that name it (GET /pocket-tickets?claim=). A secret scalar (32 bytes).
+ */
+export const POCKET_CLAIM_KEY_TAG = 'ARENA/v1/PocketClaimKey';
+export function pocketClaimSecret(seed, hoster) {
+  const sd = b32(seed, 'seed'), h = b32(hoster, 'hoster');
+  const msg = new Uint8Array(65); msg.set(sd, 0); msg.set(h, 32);
+  for (let c = 0; c < 256; c++) {
+    msg[64] = c;
+    const secret = taggedHash(POCKET_CLAIM_KEY_TAG, msg);
+    const v = scalarFrom32(secret);
+    if (v > 0n && v < FIELD) return secret;
+  }
+  throw new Error('no scalar of the group in 256 tries, which should not happen');
+}
+/**
+ * WHERE A CLAIM IS PAID (the slash's fallback or escrow pays an on-chain output): a P2TR output of a key the seed alone makes, one per seed -
+ * `5120 || x(key)`. The login page spends it with the same seed (the key path, the key itself as the output key).
+ */
+export const POCKET_PAYOUT_KEY_TAG = 'ARENA/v1/PocketPayoutKey';
+export function pocketPayoutSecret(seed) {
+  const sd = b32(seed, 'seed'), msg = new Uint8Array(33); msg.set(sd, 0);
+  for (let c = 0; c < 256; c++) {
+    msg[32] = c;
+    const secret = taggedHash(POCKET_PAYOUT_KEY_TAG, msg);
+    const v = scalarFrom32(secret);
+    if (v > 0n && v < FIELD) return secret;
+  }
+  throw new Error('no scalar of the group in 256 tries, which should not happen');
+}
+export const pocketPayoutScript = (xOnlyKey) => { const k = b32(xOnlyKey, 'payout key'); const s = new Uint8Array(34); s[0] = 0x51; s[1] = 0x20; s.set(k, 2); return s; };
