@@ -16,6 +16,7 @@ import { holdSlashSpend, arbitrationCommitmentIn, P2TR_DUST_SATS } from './arbit
 import { compactSize, scriptPathWitness, serializeSpend, tapSighash } from './bond-spend.js';
 import { buildSlashPayoutTable, slashPayoutTableId, encodeSlashPayoutTable, encodeSlashEscrowOutputs, escrowTableSpend, slashEscrowOutputsId, outputMarginMsat } from './slash.js';
 import { reserveParts } from './slash-reserves.js';
+import { bytesEqual, compareBytes, joinBytes } from './bytes.js';
 import { parseTransaction } from './tx.js';
 import { toHex } from './hash.js';
 
@@ -24,14 +25,9 @@ export const SLASH_SPEND_FEE_RATE_FLOOR = 1n;
 /** How often a table is built again for its fee before the highest fee asked is taken. */
 const FEE_ROUNDS = 8;
 
-const cat = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
-const sameBytes = (a, b) => toHex(a) === toHex(b);
-const sortedKeys = (keys) => [...keys].sort((a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; });
+const cat = joinBytes;
+const sameBytes = bytesEqual;
+const sortedKeys = (keys) => [...keys].sort(compareBytes);
 
 /** A transaction's virtual size from its serialisation with witnesses: weight = 3 x base + total, vsize = weight / 4 rounded up. */
 export function vsizeOfSpend({ version = 2, locktime = 0, inputs, outputs, witnesses }) {

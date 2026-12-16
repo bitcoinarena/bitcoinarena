@@ -24,14 +24,15 @@
 // NO CURVE: `sign(digest)` and `verify(signature, digest, nodePubkey)` are injected (BIP-340 over the seats' node keys).
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
+import { compareBytes, isBytes32 } from './bytes.js';
 import { TAG, PROTOCOL_VERSION, TYPE_HALT_OBSERVATION, TYPE_GUARDIAN_HALT_OBSERVATION } from './constants.js';
 // a gone row's kind, as federation-record.js GONE names it (DEPARTED 1) - written out, not imported, so neither module needs the other
 const GONE_DEPARTED = 1;
 
-const is32 = (b) => b instanceof Uint8Array && b.length === 32;
+const is32 = isBytes32;
 const is33 = (b) => b instanceof Uint8Array && b.length === 33;
 const u32 = (h, what) => { if (!Number.isInteger(h) || h < 0 || h > 0xffffffff) throw new Error(`${what} is a u32`); };
-const cmp = (a, b) => { for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i]; return a.length - b.length; };
+const cmp = compareBytes;
 export const HALT_MIN_OBSERVERS = 5;
 
 export function encodeHaltObservation(o) {

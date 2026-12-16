@@ -432,3 +432,16 @@ test('kanban #1192: a member serving many proposals that check makes another sea
   for (const p of w.members) await w.runs.get(p.hex).pass();
   assert.ok(w.sent.length >= 1, 'the release went out');
 });
+
+test('kanban #4940: a carry whose margin write SQLite rolled back logs the real cause, not the failed ROLLBACK', async () => {
+  const logs = [];
+  const w = world({ logs });
+  for (const p of w.members) await w.runs.get(p.hex).pass();
+  for (const p of w.members) await w.runs.get(p.hex).pass();
+  const first = A[0].hex;
+  w.dbs.get(first).exec(`CREATE TRIGGER rb_margin BEFORE INSERT ON slash_margin_owed BEGIN SELECT RAISE(ROLLBACK, 'the real cause'); END`);
+  await w.runs.get(first).carry();
+  const waits = logs.filter((l) => /\[slash\] carrying .* waits:/.test(l));
+  assert.ok(waits.length, 'the carry waits');
+  assert.ok(waits.every((l) => /the real cause/.test(l)), waits.join('\n'));
+});
