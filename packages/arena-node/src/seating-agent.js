@@ -276,8 +276,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // before it lapses a later table round that no certificate or reseat row seats
   let reseatsDone = null;
   const reseatsReady = new Promise((r) => { reseatsDone = r; });
-  // THE SERVER'S SHUTDOWN, PASSED IN BY ITS TIMER (kanban #4784): a tick running at close() stops before the backfill and after each page's yield,
-  // and writes nothing more; clearing the timer stopped only the ticks after it
+  // THE SERVER'S SHUTDOWN, PASSED IN BY ITS TIMER (kanban #4784): a tick running at close() stops before the backfill, after each page's yield,
+  // after each peer phase and each certify it awaits, and writes nothing more; clearing the timer stopped only the ticks after it
   let stopped = () => false;
   // true once every page is read, false when the shutdown stopped it
   const backfillReseats = async () => {
@@ -1199,6 +1199,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         for (const p of list) if (rests(b) || !(await post(b, '/present', p))) break;   // a node without the batch door
       }));
       lap('presents');
+      if (stopped()) return;   // kanban #4784: a closed server writes nothing after a peer phase
       // 2. THIS NODE'S SEATING SIGNATURE for each closed round it is seated in, before the reads
       for (const w of work) if (w.phase === PHASE.CLOSED) signMine(w);
       // 3. ONE READ PER NODE, for every round of this tick it is drawn for
@@ -1223,6 +1224,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         answers.set(b, got);
       }));
       lap('reads');
+      if (stopped()) return;
       peers = answers.size; fellBack = [...answers.values()].filter((a) => a === null).length; rounds = new Set(work.map((w) => w.ridHex)).size;
       // 4. WHAT EACH SAID: their PRESENTs, certificates and seating signatures; then this node's certificate where it can
       // a node that answered no batch is asked the old way - every round of it at once, not one after another
@@ -1230,6 +1232,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       await Promise.all(work.flatMap((w) => (holds(w) || w.phase === PHASE.CONFIRMING ? [] : w.others.filter((b) => answers.get(b) === null && !rests(b)))
         .map(async (b) => { single.set(`${b}|${w.ridHex}|${w.role}`, await askOne(b, w)); })));
       lap('single');
+      if (stopped()) return;
       // A DRAWN SEAT'S ANSWERS STOP BEING READ AFTER BAD_VERIFIES_PER_BATCH PRESENTs THAT DO NOT VERIFY (kanban #4018, the second idea of #3951), as one
       // POST /presents body does (#2699): with #3951 and #1565 each (round, role, node) costs one check per peer per tick, but one drawn seat listing a junk
       // PRESENT - fresh bytes each tick - for every open (round, role) of a drawn node not held yet still cost 2 x R BIP-340 checks per tick. Counted per
@@ -1344,7 +1347,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
             }
           } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: an answer of ${b} refused: ${e.message}`); }
         }
-        if (w.phase === PHASE.JOINING) { joinLate(w, sigs); for (const s of sigs) keepSig(w, s); await certify(w); }
+        if (w.phase === PHASE.JOINING) { joinLate(w, sigs); for (const s of sigs) keepSig(w, s); await certify(w); if (stopped()) return; }
         // A RESERVE TAKEN IN FOR A WITHHOLDING (OR SILENT) MEMBER (kanban #1509): not seated by its own seating, it signs the one every other member of it signed already
         if (w.phase === PHASE.CLOSED && !mySignature(w.t.rid, w.role)) { joinLate(w, sigs, { everyOther: true }); for (const s of sigs) keepSig(w, s); }
         if (w.phase === PHASE.CLOSED) {
@@ -1356,6 +1359,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           // seat_moved when it signs (kanban #5100: not a diff of this seat's signature before and after it), and followLeading reads it
           signMine(w); resign(w); followLeading(w);
           await certify(w);
+          if (stopped()) return;
         }
         // THE SAME READ CONFIRMS WHAT IT LEFT HELD (kanban #2321, wf1489 a45 refute 5 s2): the drawn seats' certificates are in these answers already, so
         // the one more than half of them hold is kept now - confirmed, or put in place of the one taken first (keepCert `supersede`) - and the round is not
@@ -1451,6 +1455,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       }
       answers.set(b, got);
     }));
+    if (stopped()) return;   // kanban #4784
     for (const w of ws) { try { confirmRead(w, answers); } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: ${e.message}`); } }
   }
 
@@ -1477,7 +1482,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         const turn = Math.floor(t / TABLE_RESEAT_ASK_MS);
         await Promise.all(seats.filter((_, i) => (i + turn) % Math.max(1, Math.ceil(seats.length / 3)) === 0).map(async (b) => {
           const j = await getJson(b, `/seating?round=${a}&role=${role}&at=${toHex(table.rid)}`);
-          if (!j || !j.cert) return;
+          if (!j || !j.cert || stopped()) return;   // kanban #4784
           // a check-in this seat never wrote is built from the series it holds, by the index the door names
           try { const d = decodeSeatingCertificate(fromHex(j.cert)); if (toHex(d.roundId) !== a && d.role === role) { const k = keepCert(d.roundId, role, fromHex(j.cert), { index: j.index }); if (!k.ok) log(`[seating] table ${a.slice(0, 16)} ${role}: its seating at round ${j.index} refused here: ${k.why}`); } } catch { /* says nothing */ }
         }));
@@ -1499,7 +1504,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         await Promise.all(endpointsOf(c.drawn, round.pubkey, endpointOf).filter((b) => !rests(b)).map(async (b) => {
           const j = await getJson(b, `/seating?round=${a}&role=${role}`);
           const cert = hexOf(j && j.cert);   // kanban #2512: even-length hex only
-          if (cert && !hasCert(u.rid, role)) { try { keepCert(u.rid, role, cert); } catch { /* says nothing */ } }
+          if (cert && !stopped() && !hasCert(u.rid, role)) { try { keepCert(u.rid, role, cert); } catch { /* says nothing */ } }
         }));
       }));
     }
