@@ -15,14 +15,17 @@ import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donatio
 import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
+import { LEGACY_GAME_FACTS } from '../../arena-protocol/src/legacy-game-facts.js';
 
 const DAY = 86400000;
+const TABLE_GAME_ID = Object.keys(LEGACY_GAME_FACTS).find((id) => LEGACY_GAME_FACTS[id].seatsPerTable);   // a game seated per table
 const b32 = (n) => new Uint8Array(32).fill(n);
 const secret = schnorr.utils.randomSecretKey();
 const self = schnorr.getPublicKey(secret);
 const other = schnorr.getPublicKey(schnorr.utils.randomSecretKey());
-const contractClosingAt = (entryCloseMs) => {
+const contractClosingAt = (entryCloseMs, extra = {}) => {
   const shift = BigInt(entryCloseMs) - 2000n;
   return encodeRoundContract({
     networkId: NETWORK_ID_REGTEST, configHash: b32(0x31), censusConfirmations: 6, gameVerifySlots: 2, settlementSlots: 2, gameId: b32(0x32), simCoreHash: b32(0x33),
@@ -30,15 +33,15 @@ const contractClosingAt = (entryCloseMs) => {
     federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'], donationSetId: idOfDonationSet(TEST_DONATION_SET_REGTEST.recipients),
     censusHeight: 900000, censusRoot: b32(2), committeeTimeMs: 500n + shift, randomnessRule: 'bitcoin-block-hash',
     stakeMsat: 0n, bondMinSats: 50000n, blockTicks: 9000, exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20,
-    timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes: [self, other],
+    timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes: [self, other], ...extra,
   });
 };
 const ridOf = (n) => b32(0x40 + n), eidOf = (n) => b32(0x80 + n);
 // a closed round of this node's, one entry held and no result of it: its run is short of final, so the start's walk would run its close again
-const putRound = (db, n, entryCloseMs) => {
+const putRound = (db, n, entryCloseMs, extra = {}) => {
   const rid = ridOf(n), eid = eidOf(n);
   db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms, closed_ms) VALUES (?, ?, ?, ?, ?)')
-    .run(rid, contractClosingAt(entryCloseMs), CLOSED, entryCloseMs - 60000, entryCloseMs + 600000);
+    .run(rid, contractClosingAt(entryCloseMs, extra), CLOSED, entryCloseMs - 60000, entryCloseMs + 600000);
   db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)').run(eid, rid, encodeEntryContract({
     roundId: rid, playerPubkey: b32(5), sessionPubkey: b32(6), stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: entryFeeMsat(0n), donationMsat: 0n, joinTick: 0,
     worldSecret: b32(0x5e), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
@@ -107,4 +110,40 @@ test('#4784 / #4896 a never-seated, lockless round 3 days and 432 blocks past it
   db.close();
   assert.ok(m3.picked.includes(toHex(ridOf(1))), 'a lapsed round that got a lock was not walked again');
   assert.deepEqual(m3.lapsed, []);
+});
+
+// the walk of one start over `db`, with the chain of the test above: its kept mark
+const DAY_CHAIN = (now) => ({ chainTip: async () => 1000, blockTimeAt: async (h) => (h === 568 ? now - 3.5 * DAY : now - (1000 - h) * 600000) });
+const walkOnce = async (t, db, now) => {
+  const seen = walkDone(t);
+  const a = await serve(db, { plugins: [], port: 0, ...DAY_CHAIN(now) });
+  try { await until(() => seen.lines >= 1 && a.round.startMark('close-resume')); } finally { await a.close(); }
+  const mark = a.round.startMark('close-resume');
+  assert.ok(mark, 'the start kept no mark of its walk');
+  return mark;
+};
+const certsTables = (db) => db.exec(`CREATE TABLE IF NOT EXISTS seat_certs (round_id BLOB NOT NULL, role TEXT NOT NULL, cert BLOB NOT NULL, PRIMARY KEY (round_id, role));
+  CREATE TABLE IF NOT EXISTS seat_reseats (round_id BLOB NOT NULL, role TEXT NOT NULL, anchor TEXT NOT NULL, idx INTEGER NOT NULL, PRIMARY KEY (round_id, role))`);
+
+// A LATER ROUND OF A TABLE IS SEATED BY ITS TABLE (known-game.js tableAnchorOf): its certificate is kept under the table's round 0, or under the
+// check-in that seated the table again (seat_reseats), never under its own id - such a round holds a certificate and does not lapse
+test('#4784 a later table round whose certificate is kept under its table anchor, or a check-in of its table, is picked, not lapsed', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  const series = b32(0x77);
+  const table = { protocolVersion: 2, gameId: fromHex(TABLE_GAME_ID), seriesId: series };
+  const anchor = tableAnchorOf({ ...table, roundIndex: 1 }).anchorId;
+  putRound(db, 1, now - 4 * DAY, { ...table, roundIndex: 1 });     // seated by round 0's certificate
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(anchor, 'settlement', new Uint8Array([1]));
+  const series2 = b32(0x78), anchor2 = tableAnchorOf({ ...table, seriesId: series2, roundIndex: 1 }).anchorId;
+  putRound(db, 2, now - 4 * DAY, { ...table, seriesId: series2, roundIndex: 9 });   // seated by the table's check-in at round 5
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(b32(0x79), 'settlement', new Uint8Array([1]));
+  db.prepare('INSERT INTO seat_reseats (round_id, role, anchor, idx) VALUES (?, ?, ?, ?)').run(b32(0x79), 'settlement', toHex(anchor2), 5);
+  putRound(db, 3, now - 4 * DAY, { ...table, seriesId: b32(0x7a), roundIndex: 2 });   // a table this seat holds nothing of: lapsed
+  const mark = await walkOnce(t, db, now);
+  db.close();
+  assert.deepEqual({ picked: [...mark.picked].sort(), lapsed: mark.lapsed },
+    { picked: [toHex(ridOf(1)), toHex(ridOf(2))].sort(), lapsed: [toHex(ridOf(3))] });
 });

@@ -7464,18 +7464,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       } catch { before = null; }
       return before;
     };
-    const hasCerts = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'seat_certs'").get();
+    const hasTable = (name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+    const certHeld = hasTable('seat_certs') ? db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? LIMIT 1') : null;
+    const reseatHeld = hasTable('seat_reseats') ? db.prepare('SELECT 1 FROM seat_reseats WHERE anchor = ? AND idx <= ? LIMIT 1') : null;
+    // A LATER ROUND OF A TABLE IS SEATED BY ITS TABLE (seating-agent.js seatedAt): its certificate is kept under the table's round 0, or under a
+    // check-in at or below its index (seat_reseats), never under its own id
+    const seated = (rid, c) => {
+      if (!certHeld) return false;
+      if (certHeld.get(rid)) return true;
+      let a = null; try { a = tableAnchorOf(c); } catch { a = null; }
+      if (!a || a.first) return false;
+      return !!certHeld.get(a.anchorId) || !reseatHeld || !!reseatHeld.get(toHex(a.anchorId), c.roundIndex);
+    };
     const held = [
-      hasCerts ? db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? LIMIT 1') : null,
       db.prepare('SELECT 1 FROM stake_locks WHERE round_id = ? LIMIT 1'),
       db.prepare('SELECT 1 FROM lock_settlements WHERE round_id = ?'),
       db.prepare('SELECT 1 FROM results WHERE round_id = ? LIMIT 1'),
-    ].filter(Boolean);
+    ];
     const feeLock = db.prepare('SELECT 1 FROM fee_locks WHERE entry_id = ?');
     return async (rid, entries) => {
       const c = round.contractOf(rid);
       if (!c || typeof c.entryCloseMs !== 'bigint' || c.entryCloseMs > BigInt(walkStart - LAPSE_MS)) return false;
-      if (held.some((q) => q.get(rid)) || entries.some(({ entryId }) => feeLock.get(entryId))) return false;
+      if (seated(rid, c) || held.some((q) => q.get(rid)) || entries.some(({ entryId }) => feeLock.get(entryId))) return false;
       const b = await lapseBefore();
       return b !== null && c.entryCloseMs <= BigInt(Math.floor(b));
     };
