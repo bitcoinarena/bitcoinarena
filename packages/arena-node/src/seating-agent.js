@@ -670,14 +670,21 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
    * and #4891's convergence until attempt n + 1. -> the attempt now (0: none - the round's own first seating, or a certificate stands)
    */
   const entriesTaken = (rid) => { try { const p = typeof round.playersOf === 'function' ? round.playersOf(rid) : null; return !!(p && Number(p.joined) > 0); } catch { return false; } };
-  const attemptOf = (t, now = BigInt(Math.floor(nowMs()))) => {
-    if (!t || !t.contract || t.checkIn || t.tableFirst || now <= t.start) return 0;
+  /** Does no seating stand for the round in some role, the round being one that is seated again? A round of no table: no certificate of its own. A table's
+   * last round held, if it is one the table is seated by (its round 0, a check-in): no seating of its table seats it (kanban #5182). Any other: false. */
+  const unseatedLast = (t) => {
     let a = null; try { a = tableAnchorOf(t.contract); } catch { a = null; }
-    if (a) return 0;
+    if (!a) return !allCerts(t.rid);
+    const anchorHex = toHex(a.anchorId), later = tables.get(anchorHex);
+    if (!(t.checkIn || t.tableFirst) || (later && later.start > t.start)) return false;
+    return SEATING_ROLES.some((role) => !tableSeatingAt(anchorHex, role, t.checkIn ? t.checkIn.index : 0));
+  };
+  const attemptOf = (t, now = BigInt(Math.floor(nowMs()))) => {
+    if (!t || !t.contract || now <= t.start) return 0;
     if (now + REATTEMPT_MS >= BigInt(t.contract.entryCloseMs)) return 0;
     const n = Number((now - t.start) / REATTEMPT_MS);
     if (n < 1) return 0;
-    if (allCerts(t.rid)) return 0;
+    if (!unseatedLast(t)) return 0;
     if (entriesTaken(t.rid)) return 0;
     return n;
   };
@@ -718,7 +725,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // long started: nothing left to seat, never held (at a start that was every round in the store, 53,658
       // contracts on seat 1, of which 5,950 had not started 10 min ago) - but a table's first round is read all day while no certificate
       // of it stands (kanban #803, below)
-      if (c.startTimeMs + (anchor && anchor.first ? TABLE_LATE_MS : LONG_STARTED_MS) < BigInt(nowMs()) && !(!anchor && c.entryCloseMs > BigInt(nowMs()) + REATTEMPT_MS)) continue;
+      if (c.startTimeMs + (anchor && anchor.first ? TABLE_LATE_MS : LONG_STARTED_MS) < BigInt(nowMs()) && !((!anchor || !anchor.first) && c.entryCloseMs > BigInt(nowMs()) + REATTEMPT_MS)) continue;
       if (anchor && !anchor.first) {
         const known = tables.get(toHex(anchor.anchorId));
         // first asked a minute from now; `from`: the table's earliest round held, so a table of a later day is not asked
@@ -1113,7 +1120,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         else if (!attempt && t.attempt && !(now + REATTEMPT_MS < BigInt(t.contract.entryCloseMs) && !entriesTaken(t.rid))) t.attempt = 0;
         const long = t.start + LONG_STARTED_MS < now && !t.attempt;
         // long started: nothing left to seat - but a table's first round is kept while it lacks a certificate (kanban #803)
-        if (long && !(t.start + LONG_STARTED_MS < now && now + REATTEMPT_MS < BigInt(t.contract.entryCloseMs) && !t.checkIn && !t.tableFirst && !allCerts(t.rid) && !entriesTaken(t.rid))
+        if (long && !(t.start + LONG_STARTED_MS < now && now + REATTEMPT_MS < BigInt(t.contract.entryCloseMs) && unseatedLast(t) && !entriesTaken(t.rid))
           && (!t.tableFirst || t.start + TABLE_LATE_MS < now || allCerts(t.rid))) { starts.delete(ridHex); continue; }
         if (now < t.close - PRESENT_WINDOW_MS) continue;
         // and read once a minute from then on, not every tick
