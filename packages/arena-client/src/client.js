@@ -379,7 +379,7 @@ export async function entryProofHeadersFor(entryIdBytes, sign, signPlayer = null
     const sig = await sign(entryProofDigest(entryIdBytes));
     if (!(sig && sig.length === 64)) return null;
     let tail = null;
-    if (typeof signPlayer === 'function') { try { const t = await signPlayer(dayEntryPlayerDigest(entryIdBytes)); tail = t && t.length === 64 ? t : null; } catch { tail = null; } }
+    if (typeof signPlayer === 'function') { try { const t = await signPlayer(dayEntryPlayerDigest(entryIdBytes), entryIdBytes);   // kanban #4895: the entry id too - a wallet frame signs only the digest it makes itself tail = t && t.length === 64 ? t : null; } catch { tail = null; } }
     return { [ENTRY_PROOF_HEADER]: toHex(sig) + (tail ? toHex(tail) : '') };
   } catch { return null; }
 }

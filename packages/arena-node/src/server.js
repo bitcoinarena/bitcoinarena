@@ -204,7 +204,8 @@ import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/sr
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
   servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
-import { pocketTicketAsk } from './pocket-door.js';   // kanban #4895
+import { pocketTicketAsk, pocketTicketsOfClaim } from './pocket-door.js';   // kanban #4895
+import { runsPocketRule } from '../../arena-protocol/src/constants.js';   // kanban #4895: protocol 42
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
@@ -8501,12 +8502,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const t = P.pocketTicketFromJson(json);
       const rid = t.round, row = round.get(rid);
       const contract = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
-      if (!contract) return null;
+      if (!contract || !runsPocketRule(contract.protocolVersion)) return null;   // kanban #4895: a ticket of a 42+ round only
       // the round's seats: as its contract names them (the seats the pocket door lets sign, pocket-door.js) and as its game committee is drawn here
       const drawn = roster.committeeFor(rid, 'game', { posted: contract });
       const seats = [...(contract.nodes || []), ...(drawn.ok ? drawn.committee.map((e) => e.pubkey || e) : [])];
       if (!P.pocketTicketStands(t, sigs, { seats, need: P.pocketThreshold(contract), verify: verifyBip340 }).ok) return null;
-      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs), ...(t.claimKey ? { claimKey: toHex(t.claimKey) } : {}) };
+      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs), claimKey: toHex(t.claimKey) };
     } catch { return null; }
   };
   /** What a player's verified lock in the ticket's round holds (this seat's entries of that player). */
@@ -8733,7 +8734,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // over the ticket id) }. Signed only by a seat of the round, for a paid round of 40+ whose entry is open, for at most the round's stake and fees,
   // while the unexpired tickets this seat signed for that hoster (every round) plus this one are at most the hoster's bond in the round's census -
   // the bond a SERVED_FOREIGN_FILE slash (#4894) takes whole. The player's own earlier ticket of the same round is replaced, not added. { status, body }.
-  const takePocketTicketAsk = (o) => pocketTicketAsk(o, { round, censusFor: (rid) => roster.censusFor(rid), sign: (d) => schnorr.sign(d, round.identity.secret) });
+  const takePocketTicketAsk = (o) => pocketTicketAsk(o, { round, censusFor: (rid) => roster.censusFor(rid), sign: (d) => schnorr.sign(d, round.identity.secret),
+    // spec 14838 point 4: no ticket for a hoster this seat holds a slashable SERVED_FOREIGN_FILE proof against
+    barred: (hex) => round.servedFileProofs({ limit: 500, slashableOnly: true }).some((p) => toHex(p.nodePubkey) === hex) });
   // THIS SEAT LOOKS AT ITS ROUND'S HOSTERS (§25B.7 "the other seats of the round fetch /play/<round_id> as a browser would and compare"): once a minute,
   // for a round of 41+ it sits on whose entry is open, every other node of its game committee once - the bytes hashed against the manifest, a signed
   // false answer turned into a proof above
@@ -13108,6 +13111,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'POST' && url.pathname === '/pocket-ticket') {
         let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }
         const got = takePocketTicketAsk(o);
+        res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify(got.body));
+      }
+      // THE TICKETS THAT NAME A CLAIM KEY (kanban #4895, #4894): the login page assembles a claim on a slash from the seats alone
+      if (req.method === 'GET' && url.pathname === '/pocket-tickets') {
+        const got = pocketTicketsOfClaim(String(url.searchParams.get('claim') || '').toLowerCase(), { round, sign: (d) => schnorr.sign(d, round.identity.secret) });
         res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
         return res.end(JSON.stringify(got.body));
       }

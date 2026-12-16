@@ -37,7 +37,7 @@ test('#4895 off: nothing changes - no listener, no tab, the hand-over as before'
   const w = fakeWin('https://arena-verify.github.io/login.html');
   const p = installPocket({ win: w.win, on: false, pairing: () => ({ seedHex: 'aa'.repeat(32) }) });
   w.click('signin');
-  assert.equal(w.opened.length, 0); assert.equal(p.go('https://seat1/site/'), false); assert.deepEqual(p.handover(), {});
+  assert.equal(w.opened.length, 0); assert.equal(p.go, undefined, 'no no-op go() (review #4916 F4)'); assert.deepEqual(p.handover(), {});
 });
 
 test('#4895 on: the same tab - no window at the click; the hand-over carries the wallet sealed under a key kept in this origin\'s cookie (self-hosted too)', async () => {
@@ -46,14 +46,13 @@ test('#4895 on: the same tab - no window at the click; the hand-over carries the
   const p = installPocket({ win: w.win, on: true, pairing: () => ({ seedHex: seed, nwc: null, nodes }) });
   w.click('signin');
   assert.equal(w.opened.length, 0, 'no new tab, no popup');
-  assert.equal(p.go('https://seat1/site/'), false, 'this tab moves as today');
-  assert.equal(await p.prepare(), true);
+  assert.deepEqual(await p.prepare(), { ok: true, why: null });
   const h = p.handover();
   assert.equal(h.wallet, 'http://localhost:8000/arena/wallet.html'); assert.equal(h.login, 'http://localhost:8000/arena/login.html?net=testnet&pocket=1');
   assert.match(w.win.document.cookie, /^arena_wk=[0-9a-f]{64}; Path=\/; Max-Age=2592000; SameSite=None; Secure$/, 'SameSite=None: the frame in a node page may read it');
   const key = walletKeyOf(w.win.document.cookie);
   assert.ok(!h.walletSealed.includes(seed), 'the node gets ciphertext only');
-  assert.deepEqual(await openSealedWallet(key, h.walletSealed), { seed, nwc: null, nodes });
+  assert.deepEqual(await openSealedWallet(key, h.walletSealed), { seed, nwc: null, nodes, federation: null });
   assert.equal(await openSealedWallet('00'.repeat(32), h.walletSealed), null, 'another key opens nothing');
   assert.equal(walletKeyCookie({ cookie: `x=1; arena_wk=${key}` }), key, 'made once, read after');
   assert.equal(loginAddress(new URL('https://a.example/x/login.html?pair=1&node=https%3A%2F%2Fs&logout=1#f')), 'https://a.example/x/login.html?node=https%3A%2F%2Fs');
@@ -116,9 +115,7 @@ test('#4895 the lobby frames the wallet page only from the handed-over origin, h
   assert.match(w2.frame.style.cssText, /position:fixed;left:10px;top:20px;width:300px;height:80px/);
   for (const f of ls) f({ source: w2.frame.contentWindow, origin: 'https://arena-verify.github.io', data: { proto: WALLET_FRAME_PROTO, t: 'state', paired: true, how: 'storage-access' } });
   assert.equal((await tapP).how, 'storage-access'); assert.match(w2.frame.style.cssText, /visibility:hidden/);
-  w.pairPopup();
-  const u = new URL(win.openedUrl);
-  assert.equal(u.origin + u.pathname, 'https://arena-verify.github.io/login.html'); assert.equal(u.searchParams.get('pair'), '1'); assert.equal(u.searchParams.get('node'), 'https://seat2.example');
+  assert.equal(w.pairPopup, undefined, 'the frame opens the pairing popup itself (review #4916 F3)');
   assert.deepEqual(balanceLabel({ ok: true, totalMsat: '3020000', line: '120 sat in play this round' }), { sats: '3020', line: '120 sat in play this round' });
 });
 
@@ -134,7 +131,7 @@ test('#4895 a browser that cannot keep a key object (WebKit: "The object can not
   const kv = { put: async (id, v) => { if (v.key) { const e = new Error('The object can not be cloned.'); e.name = 'DataCloneError'; throw e; } m.set(id, v); },
     get: async (id) => m.get(id), del: async (id) => m.delete(id) };
   const seed = new Uint8Array(32).fill(7);
-  assert.equal(await rememberLogin(kv, { seed, nwc: null }), true);
+  assert.deepEqual(await rememberLogin(kv, { seed, nwc: null }), { kept: true, keyProtected: false });
   assert.ok([...m.values()][0].rawKey, 'kept with raw key bytes');
   assert.deepEqual((await recallLogin(kv)).seed, seed);
 });

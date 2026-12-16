@@ -22,7 +22,7 @@
 // a different core hash - which is precisely the substitution the round id
 // exists to prevent. Same rule as the entry a resuming client re-hashes.
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
-import { takesAnyFederation, FRONTEND_FEE_VERSION, ITEMS_VERSION, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { takesAnyFederation, FRONTEND_FEE_VERSION, ITEMS_VERSION, TWO_ZERO_VERSION, POCKET_VERSION, runsPocketRule } from '../../arena-protocol/src/constants.js';
 import { OBJECTION_WINDOW_MS } from '../../arena-protocol/src/window.js';
 import { objectionWindowAllowed } from '../../arena-protocol/src/constants.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -1469,7 +1469,7 @@ export function entryIdentityFor(round, { seed, curve, player }) {
 // the scale (protocol order-book.js), until that time (0n: until the market closes); written only with a pick.
 export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stake, claimKey, stakeLock,
   donationMsat = 0n, pick = undefined, confirmedGames = null, limitPrice = undefined, orderExpiryMs = 0n, playerOrder = 0, operatorId = null, frontendPk = null, items = null,
-  bot = false } = {}) {
+  bot = false, framed = null } = {}) {
   if (!round) throw new Error('there is no round to join');
   // THE PLAYER'S OWN DONATION (M3.2 6e, §22A), chosen on the page
   // (`chooseDonation`) and written here - never rewritten by anybody else. It
@@ -1498,7 +1498,12 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
   // where the player's own check (`refund-key.mjs`) cannot find it. So the key
   // is derived here, and a key or a dealt stake naming another is refused.
   // `playerOrder`: an order's own key - the seed's key for this round and that order number, checked the same way
-  const player = playerFor(round, { seed, curve, order: playerOrder });
+  // FRAME-SIGNED ENTRIES (kanban #4895, protocol 42): in pocket mode the round key is the wallet frame's at the login page's origin
+  // (pocket-lobby.js framedPlayer) - made there from the seed as playerFor makes it here, and never held by this page; a framed key is
+  // taken only on a round of 42+ (below it no seat signs the pocket ticket that funds it)
+  const isFramed = !!(framed && framed.framed === true && framed.pubkey instanceof Uint8Array && framed.pubkey.length === 32);
+  if (isFramed && !runsPocketRule(round.protocolVersion)) throw new Error(`a round key held by the wallet frame is for a round of protocol ${POCKET_VERSION} or later`);
+  const player = isFramed ? { pubkey: framed.pubkey, roundId: roundIdOf(round), order: playerOrder, framed: true } : playerFor(round, { seed, curve, order: playerOrder });
   if (playerPubkey !== undefined && toHex(playerPubkey) !== toHex(player.pubkey))
     throw new Error('that player key is not the one this seed makes for this round: a payout or '
       + 'refund to it reaches a key the player cannot check');
@@ -1589,7 +1594,8 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
     ...(copiedRunApplies(round, sharedWorldOf(round.gameId)) ? { copiedRunRule: copiedRunRuleHashFor(round) } : {}),
     // THE IDENTITY IT PLAYS FOR (version 40, kanban #4281, RULED #4434 comment 13145): this tab's identity key and its consent over (round, round key),
     // in the entry's own bytes - the season books a round of 40 to it and reads no name record (POST /name only shows the name there)
-    ...(bot !== true ? entryIdentityFor(round, { seed, curve, player }) : {}),
+    ...(bot !== true ? (isFramed ? (framed.identityPubkey instanceof Uint8Array && framed.identitySig instanceof Uint8Array && Number(round.protocolVersion) >= TWO_ZERO_VERSION
+      ? { identityPubkey: framed.identityPubkey, identitySig: framed.identitySig } : {}) : entryIdentityFor(round, { seed, curve, player })) : {}),
     // A BOT'S ENTRY (kanban #581: a market maker script, never a player): marked, so the leaderboard and its payouts leave it out
     ...(bot === true ? { bot: true } : {}),
     stakeMsat: stakeOf(round),

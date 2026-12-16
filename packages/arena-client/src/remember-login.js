@@ -5,7 +5,9 @@
 // wallet's seed (and the player's Nostr Wallet Connect link, when there is one) on this device, sealed with AES-GCM under a key made here
 // as NON-EXTRACTABLE (WebCrypto): IndexedDB keeps the key object, the browser never hands its bytes to a script, so a copy of the store is
 // not the seed - only this browser profile opens it. A later visit opens it and signs in without asking; Log out forgets it.
-//   rememberLogin(kv, { seed, nwc })    the sealed copy and its key, replacing any before
+// EXCEPT where IndexedDB cannot keep a key object (WebKit: DataCloneError): there the key's raw bytes are kept beside the sealed bytes, in this
+// origin's own storage only - a copy of that store IS the seed. The caller is told: keyProtected false (review #4916 F6, kanban #4895).
+//   rememberLogin(kv, { seed, nwc })    the sealed copy and its key, replacing any before -> { kept: true, keyProtected }
 //   recallLogin(kv)                     -> { seed, nwc, atMs } or null (none, too old, or it does not open)
 //   forgetLogin(kv)                     gone
 //   idbKv()                             the kv on this origin's IndexedDB (database arena-verify, store login)
@@ -24,15 +26,15 @@ export async function rememberLogin(kv, { seed, nwc = null }, { subtle = globalT
   const plain = new TextEncoder().encode(JSON.stringify({ seed: hexOf(seed), nwc: typeof nwc === 'string' && nwc ? nwc : null, atMs }));
   const key = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   const sealed = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
-  try { await kv.put(REMEMBER_ID, { key, iv, sealed, atMs }); return true; } catch (e) {
+  try { await kv.put(REMEMBER_ID, { key, iv, sealed, atMs }); return { kept: true, keyProtected: true }; } catch (e) {
     // A BROWSER THAT CANNOT KEEP A KEY OBJECT (kanban #4895, measured in WebKit: "The object can not be cloned" from IndexedDB for a CryptoKey):
     // the key's raw bytes beside the sealed bytes instead - still only in this origin's own storage
-    if (!/clone/i.test(String((e && e.message) || e)) && !(e && e.name === 'DataCloneError')) throw e;
+    if (!(e && e.name === 'DataCloneError')) throw e;   // review #4916 F6: the error's name only, never its words
     const rawKey = random(32);
     const k2 = await subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, ['encrypt']);
     const sealed2 = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, k2, plain));
     await kv.put(REMEMBER_ID, { rawKey, iv, sealed: sealed2, atMs });
-    return true;
+    return { kept: true, keyProtected: false };
   }
 }
 

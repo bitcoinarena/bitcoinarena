@@ -3726,13 +3726,20 @@ export class Round {
       .map((r) => ({ id: Buffer.from(r.id).toString('hex'), amountMsat: BigInt(r.amount_msat), round: Buffer.from(r.round_id).toString('hex'), player: Buffer.from(r.player).toString('hex') }));
   }
 
+  /** THE TICKETS THIS SEAT SIGNED THAT NAME `claimKey` (kanban #4895, #4894): every one, expired too - a claim on a slash reaches 30 days back. */
+  pocketTicketsByClaim(claimKey, { limit = 500 } = {}) {
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms FROM pocket_tickets WHERE claim_key = ? ORDER BY signed_ms DESC LIMIT ?').all(claimKey, limit)
+      .map((r) => ({ hoster: new Uint8Array(r.hoster), round: new Uint8Array(r.round_id), player: new Uint8Array(r.player), claimKey: new Uint8Array(r.claim_key), id: new Uint8Array(r.id),
+        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), signedMs: Number(r.signed_ms) }));
+  }
+
   /** Decide and keep in one step - synchronous, so no other ask runs between the sum and the row: `decide(open)` answers { ok, ... }; kept only when ok. */
-  takePocketTicket({ hoster, roundId, player, id, amountMsat, expiryMs }, decide) {
+  takePocketTicket({ hoster, roundId, player, claimKey, id, amountMsat, expiryMs }, decide) {
     const nowMs = this.now();
     const d = decide(this.openPocketTickets(hoster, nowMs));
-    if (d.ok) this.db.prepare('INSERT INTO pocket_tickets (hoster, round_id, player, id, amount_msat, expiry_ms, signed_ms) VALUES (?, ?, ?, ?, ?, ?, ?) '
-      + 'ON CONFLICT(hoster, round_id, player) DO UPDATE SET id = excluded.id, amount_msat = excluded.amount_msat, expiry_ms = excluded.expiry_ms, signed_ms = excluded.signed_ms')
-      .run(hoster, roundId, player, id, String(amountMsat), Number(expiryMs), nowMs);
+    // the same ticket asked again (a retry, a reload, another tab) is the row already there: kept once, its first signing time kept
+    if (d.ok) this.db.prepare('INSERT OR IGNORE INTO pocket_tickets (hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(hoster, roundId, player, claimKey, id, String(amountMsat), Number(expiryMs), nowMs);
     return d;
   }
 

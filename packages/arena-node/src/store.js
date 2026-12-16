@@ -1287,19 +1287,22 @@ export function openStore(path = ':memory:') {
       seen_ms     INTEGER NOT NULL
     );
 
-    -- POCKET TICKETS THIS SEAT SIGNED (kanban #4895, ruling 14792 point 2): one per hoster, round and player (asked again: replaced); the sum of the
-    -- unexpired ones per hoster is held to the hoster's bond
+    -- POCKET TICKETS THIS SEAT SIGNED (kanban #4895, ruling 14792 point 2, protocol 42): one row per ticket id (the same ticket asked again is the
+    -- same row); the sum of the unexpired ones per hoster is held to the hoster's bond. A ticket once signed is never replaced by another: it can
+    -- be funded, so it counts until it expires (a retry with another amount is a second ticket and counts too).
     CREATE TABLE IF NOT EXISTS pocket_tickets (
       hoster      BLOB NOT NULL,
       round_id    BLOB NOT NULL,
       player      BLOB NOT NULL,
+      claim_key   BLOB NOT NULL,
       id          BLOB NOT NULL,
       amount_msat TEXT NOT NULL,
       expiry_ms   INTEGER NOT NULL,
       signed_ms   INTEGER NOT NULL,
-      PRIMARY KEY (hoster, round_id, player)
+      PRIMARY KEY (hoster, id)
     );
     CREATE INDEX IF NOT EXISTS pocket_tickets_by_hoster ON pocket_tickets (hoster, expiry_ms);
+    CREATE INDEX IF NOT EXISTS pocket_tickets_by_claim ON pocket_tickets (claim_key);
 
     -- THE LAST PAGE FILE THIS NODE SIGNED (kanban #4894, ruling 14786 point 4): a bond withdrawal waits out 30 days after it; one row, written at most once a minute
     CREATE TABLE IF NOT EXISTS served_file_last (
