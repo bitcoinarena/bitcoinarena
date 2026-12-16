@@ -7063,7 +7063,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         for (let read = 1; read <= 2; read++) {
           const got = await ARENACLIENT.readDayBoards({ nodes, roundIdHex, needBoards, fetchJson });
           console.log('[arena] #5121 day board: ' + got.boards.length + ' of ' + nodes.length + ' seats in ' + got.ms + ' ms' + (read > 1 ? ' (read again)' : '') + ': '
-            + got.answered.map((x) => { let h = x.url; try { h = new URL(x.url).host; } catch (e) { /* as asked */ } return h + ' ' + x.ms + ' ms' + (x.level ? '' : ' (no level)'); }).join(', '));
+            + got.answered.map((x) => { let h = x.url; try { const u = new URL(x.url); h = u.host + u.pathname.replace(/\/day-board$/, ''); } catch (e) { /* as asked */ } return h + ' ' + x.ms + ' ms' + (x.level ? '' : ' (no level)'); }).join(', '));
           // kanban #4888 (measured 2026-12-13: "too few of the round's nodes said its day" on every Orange Pill Run entry): the addresses asked are
           // every node this lobby knows - 63, one node often twice (its public host and its tailnet path) - and the majority was counted over all
           // of them; 14 answered. A board counts once per node (its `node`), and the majority is over the round's own seats (its game committee)
