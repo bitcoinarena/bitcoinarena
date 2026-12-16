@@ -75,3 +75,20 @@ test('inputs that are not a Uint8Array of this realm get exactly the pure-JS ans
     assert.equal(hexOutcome(x), pureHex, `sha256hex(${Object.prototype.toString.call(x)})`);
   }
 });
+
+test('a detached, shrunk-out-of-bounds or proxied part gets the pure-JS answer or error, in either position and in taggedHash', () => {
+  const outcome = (f) => { try { return toHex(f()); } catch (e) { return `throws ${e?.constructor?.name}`; } };
+  const pureTagged = (tag, msg) => { const t = sha256bytesPure(utf8Encode(tag)); const b = new Uint8Array(64 + msg.length); b.set(t, 0); b.set(t, 32); b.set(msg, 64); return sha256bytesPure(b); };
+  const pairPure = (a, b) => { const buf = new Uint8Array(a.length + b.length); buf.set(a, 0); buf.set(b, a.length); return sha256bytesPure(buf); };
+  const detached = () => { const x = new Uint8Array(8); x.buffer.transfer(); return x; };
+  const shrunk = () => { const ab = new ArrayBuffer(100, { maxByteLength: 200 }); const x = new Uint8Array(ab, 10, 75); ab.resize(8); return x; };
+  const proxied = () => new Proxy(new Uint8Array(64).fill(3), { get: (t, k) => t[k] });
+  const big = new Uint8Array(64).fill(9);
+  for (const make of [detached, shrunk, proxied]) {
+    assert.equal(outcome(() => sha256pair(big, make())), outcome(() => pairPure(big, make())), `pair(big, ${make.name})`);
+    assert.equal(outcome(() => sha256pair(make(), big)), outcome(() => pairPure(make(), big)), `pair(${make.name}, big)`);
+    assert.equal(outcome(() => sha256bytes(make())), outcome(() => sha256bytesPure(make())), `bytes(${make.name})`);
+    assert.equal(outcome(() => taggedHash('t', make())), outcome(() => pureTagged('t', make())), `taggedHash(${make.name})`);
+  }
+  assert.equal(toHex(sha256pair(big, new Uint8Array(0))), toHex(pairPure(big, new Uint8Array(0))), 'a real empty part still hashes');
+});

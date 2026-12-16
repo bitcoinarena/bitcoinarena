@@ -301,11 +301,12 @@ const _sha256NativeCreate = _sha256NodeCrypto && typeof _sha256NodeCrypto.create
   ? _sha256NodeCrypto.createHash
   : null;
 
-// The native hash takes only what the pure-JS code hashes the same way: a Uint8Array of this realm. Anything else (null, a string,
+// The native hash takes only what the pure-JS code hashes the same way: a non-empty Uint8Array view of this realm. Anything else (null, a string,
 // an ArrayBuffer, an array from another realm) goes to the pure-JS code, so Node answers or throws exactly as a browser does. Below
 // 64 bytes the call into OpenSSL costs more than it saves (measured: 55 bytes 1.4 us native vs 1.05 us pure JS).
 const NATIVE_MIN_BYTES = 64;
-const nativeFits = (bytes) => bytes instanceof Uint8Array && bytes.length >= NATIVE_MIN_BYTES;
+const isOwnBytes = (x) => ArrayBuffer.isView(x) && x instanceof Uint8Array;   // a Proxy is no view; another realm's array is no instance
+const nativeFits = (bytes) => isOwnBytes(bytes) && bytes.length >= NATIVE_MIN_BYTES;
 
 function _toTightUint8(buf) {
   // Copy out of Node's 8 KB Buffer slab pool when pooled so long-lived 32-byte IDs
@@ -333,7 +334,8 @@ function sha256bytes(bytes) {
 
 /** Returns the 32 raw digest bytes of `a || b` without copying on Node. */
 function sha256pair(a, b) {
-  if (_sha256NativeCreate !== null && a instanceof Uint8Array && b instanceof Uint8Array && a.length + b.length >= NATIVE_MIN_BYTES) {
+  // both parts non-empty: a detached or out-of-bounds view reads as length 0, and the pure-JS concatenation throws on it
+  if (_sha256NativeCreate !== null && isOwnBytes(a) && isOwnBytes(b) && a.length > 0 && b.length > 0 && a.length + b.length >= NATIVE_MIN_BYTES) {
     return _toTightUint8(_sha256NativeCreate('sha256').update(a).update(b).digest());
   }
   const buf = new Uint8Array(a.length + b.length);
