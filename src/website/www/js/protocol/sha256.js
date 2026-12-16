@@ -37,12 +37,18 @@ const _sha256NativeCreate = _sha256NodeCrypto && typeof _sha256NodeCrypto.create
   ? _sha256NodeCrypto.createHash
   : null;
 
-// The native hash takes only what the pure-JS code hashes the same way: a non-empty Uint8Array view of this realm. Anything else (null, a string,
-// an ArrayBuffer, an array from another realm) goes to the pure-JS code, so Node answers or throws exactly as a browser does. Below
-// 64 bytes the call into OpenSSL costs more than it saves (measured: 55 bytes 1.4 us native vs 1.05 us pure JS).
+// The native hash takes only what the pure-JS code hashes the same way: a plain Uint8Array or Node Buffer of this realm. The
+// checks read the engine's own type slot (the %TypedArray% toStringTag getter: a Proxy or a relabelled Uint16Array fails it), the
+// exact prototype (another subclass fails) and no own `length`, so `.length` is the real byte count. Anything else goes to the pure-JS code, so Node
+// answers or throws exactly as a browser does. Below 64 bytes the call into OpenSSL costs more than it saves (55 bytes: 1.4 us
+// native vs 1.05 us pure JS); above 1 GiB the pure-JS code's own limits apply.
 const NATIVE_MIN_BYTES = 64;
-const isOwnBytes = (x) => ArrayBuffer.isView(x) && x instanceof Uint8Array;   // a Proxy is no view; another realm's array is no instance
-const nativeFits = (bytes) => isOwnBytes(bytes) && bytes.length >= NATIVE_MIN_BYTES;
+const NATIVE_MAX_BYTES = 2 ** 30;
+const typedArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+const BYTE_PROTOTYPES = [Uint8Array.prototype, globalThis.Buffer?.prototype].filter(Boolean);
+const isOwnBytes = (x) => typedArrayTag.call(x) === 'Uint8Array' && BYTE_PROTOTYPES.includes(Object.getPrototypeOf(x))
+  && !Object.prototype.hasOwnProperty.call(x, 'length');
+const nativeFits = (bytes) => isOwnBytes(bytes) && bytes.length >= NATIVE_MIN_BYTES && bytes.length <= NATIVE_MAX_BYTES;
 
 function _toTightUint8(buf) {
   // Copy out of Node's 8 KB Buffer slab pool when pooled so long-lived 32-byte IDs
@@ -71,7 +77,8 @@ export function sha256bytes(bytes) {
 /** Returns the 32 raw digest bytes of `a || b` without copying on Node. */
 export function sha256pair(a, b) {
   // both parts non-empty: a detached or out-of-bounds view reads as length 0, and the pure-JS concatenation throws on it
-  if (_sha256NativeCreate !== null && isOwnBytes(a) && isOwnBytes(b) && a.length > 0 && b.length > 0 && a.length + b.length >= NATIVE_MIN_BYTES) {
+  if (_sha256NativeCreate !== null && isOwnBytes(a) && isOwnBytes(b) && a.length > 0 && b.length > 0
+    && a.length + b.length >= NATIVE_MIN_BYTES && a.length + b.length <= NATIVE_MAX_BYTES) {
     return _toTightUint8(_sha256NativeCreate('sha256').update(a).update(b).digest());
   }
   const buf = new Uint8Array(a.length + b.length);

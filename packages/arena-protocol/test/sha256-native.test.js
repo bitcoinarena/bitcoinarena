@@ -92,3 +92,22 @@ test('a detached, shrunk-out-of-bounds or proxied part gets the pure-JS answer o
   }
   assert.equal(toHex(sha256pair(big, new Uint8Array(0))), toHex(pairPure(big, new Uint8Array(0))), 'a real empty part still hashes');
 });
+
+test('a relabelled, subclassed or length-overridden array gets the pure-JS answer or error; a Buffer hashes the same', () => {
+  const outcome = (f) => { try { return toHex(f()); } catch (e) { return `throws ${e?.constructor?.name}`; } };
+  const pairPure = (a, b) => { const buf = new Uint8Array(a.length + b.length); buf.set(a, 0); buf.set(b, a.length); return sha256bytesPure(buf); };
+  const relabelled = () => Object.setPrototypeOf(new Uint16Array(64).fill(257), Uint8Array.prototype);
+  const longer = () => Object.defineProperty(new Uint8Array(64).fill(5), 'length', { value: 65 });
+  const shorter = () => Object.defineProperty(new Uint8Array(80).fill(5), 'length', { value: 64 });
+  const shifting = () => { let n = 0; return Object.defineProperty(new Uint8Array(96).fill(6), 'length', { get: () => (n++ % 2 ? 64 : 96) }); };
+  class Sub extends Uint8Array { get length() { return 64; } }
+  const subclassed = () => new Sub(72).fill(8);
+  const buffer = () => Buffer.alloc(100, 4);
+  const big = new Uint8Array(64).fill(9);
+  for (const make of [relabelled, longer, shorter, shifting, subclassed, buffer]) {
+    assert.equal(outcome(() => sha256bytes(make())), outcome(() => sha256bytesPure(make())), `bytes(${make.name})`);
+    assert.equal(outcome(() => sha256hex(make())), outcome(() => toHex(sha256bytesPure(make()))), `hex(${make.name})`);
+    assert.equal(outcome(() => sha256pair(big, make())), outcome(() => pairPure(big, make())), `pair(big, ${make.name})`);
+    assert.equal(outcome(() => sha256pair(make(), big)), outcome(() => pairPure(make(), big)), `pair(${make.name}, big)`);
+  }
+});
