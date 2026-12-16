@@ -10,9 +10,11 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 
 import { moneyWriters } from './money-store-stub.js';
-import { LockSettlement, BUILD_MISS_MS } from '../src/settlement.js';
+import { LockSettlement } from '../src/settlement.js';
 import * as curve from '../src/curve.js';
 
+// Pin the five-second retry window independently of the cache implementation.
+const BUILD_MISS_MS = 5000;
 const RID = new Uint8Array(32).fill(0x7c);
 const FED_REAL = 'aa'.repeat(32);
 const CLAIM_PK = curve.pointFromScalar(7n);
