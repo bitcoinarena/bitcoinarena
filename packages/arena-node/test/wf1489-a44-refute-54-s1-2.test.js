@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1691 (audit44, 1.9 90d57151a): THE LOAD'S FAILURE IS UNBOUNDED TOO.
 // A core whose top level throws is refused with `loaded.why` - said(driver.error), the core's own message, any length -
 // copied into the node's thread and thrown as new Error(why). sandboxFor caches it as { refused } for the thread's life,

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4864 (prepub K-07): A MARKET'S CODE MUST NOT ALLOCATE OUTSIDE ITS HEAP LIMIT. The sandbox's 128 MB heap limit does not bound ArrayBuffer
 // or typed array memory, so a decide() that filled a few typed arrays held the host at 1.5 GB resident. Now the context has none of them, and on
 // Linux the seat also ends a child past its resident bound.

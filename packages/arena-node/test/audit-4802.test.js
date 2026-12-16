@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4802 (wf1489 run #4535) d2-longrun-client-1: a node whose page was once PROVEN wrong (fixed since, matched by 3 checkers of 2 operators for days)
 // stays "mismatch" - listed apart on every login page and seat - for the whole 30-day history, held there by ONE census checker that signs a
 // bare (unproven) MISMATCH every few hours. The heal clock (pageStateOf `since`) restarts at the newest mismatch of ANY checker, while a lone

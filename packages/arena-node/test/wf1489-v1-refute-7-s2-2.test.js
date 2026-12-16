@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1865 (after #1670, #1489 v1-refute-7 skeptic 2): a decided record kept before this start is held as stored while its
 // proposer is not checked - its outcome stays live - and is orphaned only when the census positively leaves the proposer out.
 // A reorg that takes it off its outcome before the check hides it like an open record: nothing is counted or restored unchecked.

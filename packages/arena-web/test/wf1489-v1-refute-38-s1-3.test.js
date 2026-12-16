@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489, #1703, #1768: the honest paths after the fix - a run carrying the bench key is stored (per caller, a /64 by its address);
 // a run without it, or with a wrong key, is answered ok and stored nowhere; a cached season board is served, and the cron still writes the 7-day ones
 import { test } from 'node:test';

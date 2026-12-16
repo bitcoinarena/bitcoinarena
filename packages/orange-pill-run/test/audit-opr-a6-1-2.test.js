@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3356: the card's test (audit opr a6-1-2)
 // Audit opr round 6-1 finding 2: POST /name takes any fresh key from any address with no limit (a free NIP-98 key per request), writes a
 // players row for it, and every save checks the name against ALL players with lower(name) = lower(?) - no index can serve it, a full scan

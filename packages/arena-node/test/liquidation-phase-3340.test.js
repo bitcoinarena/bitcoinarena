@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3340 (feedback #391): GET /liquidations listed the two halted testnet federations of 158519 a month after their last deadline
 // exactly as on the day they halted - nothing said the late-claim tail and the remainder's block were behind the tip, nor why `claims`
 // is null. Each row now names its phase on this seat's tip, and a seat that names no claim door says so.

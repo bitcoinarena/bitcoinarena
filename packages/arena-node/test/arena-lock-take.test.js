@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3921: the Arena lock is version 40 (2.0's own number); 27 is 1.9's and locks stock LNv2.
 // POST /lock FOR A PROTOCOL-27 ROUND (kanban #1044 B1): the seat takes an Arena lock - the federation runs the variant, holds exactly that contract at
 // the outpoint, and the contract names the round, its settlement seats in seat order and its threshold; a stock round keeps the stock contract.

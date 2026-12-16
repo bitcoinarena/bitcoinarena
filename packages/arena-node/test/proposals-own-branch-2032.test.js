@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2032 (after #1670, #1865, #1489): a kept record's proposer is judged only on the branch of its own publication block.
 // (1) given the block reader at createProposals (server.js), a restart on another branch writes no `unbonded` at all, and an
 //     open record waits as a plain orphan (no history held up: openUnchecked 0); its block back, it is counted again.

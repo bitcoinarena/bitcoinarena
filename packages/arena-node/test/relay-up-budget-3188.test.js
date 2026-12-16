@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3188: below RELAY_UP_MESSAGE_MOST a census node's unfinished messages on the dialled sockets count against the relays' shared
 // up budget - one census node at most half of it - so 3 relays each holding 6 MiB of an unfinished 7 MiB message do not all stay open.
 import { test } from 'node:test';

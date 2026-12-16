@@ -17,6 +17,9 @@
 import { createPublicKey, verify, createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { basename, join } from 'node:path';
+// The one outer SHA256SUMS reader lives in arena-protocol (kanban #5041), so the node loads it without the installer.
+import { parseSums, sumsHashOf } from '../../arena-protocol/src/release-sums.js';
+export { parseSums, sumsHashOf };
 
 /** Key 1: the one key a node from before #3920 trusts (deploy/release/arena-release-key.pub.pem, https://testnet.bitcoinarena.io/release-key.txt). */
 export const RELEASE_KEY_HEX = 'ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892';
@@ -143,9 +146,11 @@ export function checkAsset({ file, sums, sig, sigs, keysets = [], trusted = null
   const v = sumsVerdict(sums, { sig, sigs, keyset });
   if (!v.ok) return { ok: false, why: `${v.why}${chainWhy ? ` (${chainWhy})` : ''}`, keys: v.keys, keyset };
   const name = basename(file);
-  const line = String(sums).split('\n').map((l) => l.trim().split(/\s+\*?/)).find((p) => p.length === 2 && p[1] === name);
-  if (!line) return { ok: false, why: `SHA256SUMS names no ${name}`, keys: v.keys, keyset };
+  const map = parseSums(sums);
+  if (!map) return { ok: false, why: 'SHA256SUMS is malformed or repeats a file name', keys: v.keys, keyset };
+  const expected = map.get(name);
+  if (!expected) return { ok: false, why: `SHA256SUMS names no ${name}`, keys: v.keys, keyset };
   const sha256 = createHash('sha256').update(readFileSync(file)).digest('hex');
-  return sha256 === line[0] ? { ok: true, sha256, keys: v.keys, keyset }
-    : { ok: false, why: `${name} is not the signed file (sha256 ${sha256.slice(0, 16)}, signed ${line[0].slice(0, 16)})`, sha256, keys: v.keys, keyset };
+  return sha256 === expected ? { ok: true, sha256, keys: v.keys, keyset }
+    : { ok: false, why: `${name} is not the signed file (sha256 ${sha256.slice(0, 16)}, signed ${expected.slice(0, 16)})`, sha256, keys: v.keys, keyset };
 }

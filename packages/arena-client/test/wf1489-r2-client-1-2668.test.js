@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 2 (client): the head-to-head lock guard reads the seats' clock from the handout's 201 (x-entry-close-in-ms, #1892).
 // postHandout keeps the EARLIEST close any seat that answered 2xx states - so ONE seat (any seat on the page's list: the handout is posted to
 // every seat, and a liar answers 201 whatever it holds) answering "0 ms left" makes h2hLockRefusal refuse every paid head-to-head join the

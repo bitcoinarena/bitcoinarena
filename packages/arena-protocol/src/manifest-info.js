@@ -54,6 +54,7 @@
 // without them keeps its bytes and its game id.
 import { TWO_ZERO_VERSION } from './constants.js';
 import { protocolVersionName } from './protocol-version.js';
+import { toHex, bytesEqual, isBytes32 } from './bytes.js';
 
 export const INFO_MARKER = 0x0c;
 export const DUTY_MARKER = 0x0d;
@@ -83,8 +84,8 @@ export const DUTY_LATE_JOIN_MS = Object.freeze([0, 45000]);
 export const DUTY_PER_DAY_MAX = 1440;
 const INFO_DAY_MS = 86400000n;
 const INFO_CATEGORY = /^([a-z0-9][a-z0-9-]{0,31})?$/;
-const infoIs32 = (b) => b instanceof Uint8Array && b.length === 32;
-const infoSame = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const infoIs32 = isBytes32;
+const infoSame = bytesEqual;
 const infoNameOf = (v, r) => Object.keys(r).find((k) => r[k] === v);
 const infoTwoZero = (m, what) => (Number.isInteger(m && m.requiredProtocolVersion) && m.requiredProtocolVersion >= TWO_ZERO_VERSION ? null
   : `a manifest with ${what} requires protocol version ${protocolVersionName(TWO_ZERO_VERSION)} or later (kanban #3921): no 1.9 node hosts it`);
@@ -161,11 +162,11 @@ function dayFits(s, m, at) {
 export function factsFits(f, m) {
   if (!f || typeof f !== 'object') return { ok: false, why: 'a game\'s round facts are an object' };
   if (!Array.isArray(f.sharedWorld) || f.sharedWorld.length > FACTS_SHARED_MAX) return { ok: false, why: `shared-world configs are a list of at most ${FACTS_SHARED_MAX}` };
-  const configs = new Set(((m && m.cores) || []).flatMap((c) => (c.configs || []).map((x) => (infoIs32(x) ? [...x].map((y) => y.toString(16).padStart(2, '0')).join('') : ''))));
+  const configs = new Set(((m && m.cores) || []).flatMap((c) => (c.configs || []).map((x) => (infoIs32(x) ? toHex(x) : ''))));
   let prev = '';
   for (const c of f.sharedWorld) {
     if (!infoIs32(c)) return { ok: false, why: 'a shared-world config is named by its 32-byte hash' };
-    const h = [...c].map((y) => y.toString(16).padStart(2, '0')).join('');
+    const h = toHex(c);
     if (!configs.has(h)) return { ok: false, why: `shared-world config ${h.slice(0, 16)} is none of this manifest's configs` };
     if (!(h > prev)) return { ok: false, why: 'the shared-world configs ascend by hash, each once' };
     prev = h;
@@ -209,13 +210,13 @@ export function readDuty(r) {
 
 export function writeFacts(w, f) { w.u8(FACTS_MARKER); w.vec(f.sharedWorld, (c, ww) => ww.bytes32(c)); w.u8(f.seatsPerTable); }
 export const readFacts = (r) => ({ sharedWorld: r.vec((rr) => rr.bytes32()), seatsPerTable: r.u8() });
-export const factsJson = (f) => (f ? { sharedWorld: f.sharedWorld.map((c) => [...c].map((y) => y.toString(16).padStart(2, '0')).join('')), seatsPerTable: f.seatsPerTable } : null);
+export const factsJson = (f) => (f ? { sharedWorld: f.sharedWorld.map(toHex), seatsPerTable: f.seatsPerTable } : null);
 
 /** The info and duty template as JSON carries them (hex, decimal strings), or null for a manifest without them. */
-export const infoJson = (info) => (info ? { title: info.title, icon: [...info.icon].map((x) => x.toString(16).padStart(2, '0')).join(''), category: info.category,
+export const infoJson = (info) => (info ? { title: info.title, icon: toHex(info.icon), category: info.category,
   orientation: infoNameOf(info.orientation, ORIENTATION), olderSelectable: info.olderSelectable, liveCount: infoNameOf(info.liveCount, LIVE_COUNT) } : null);
 export const dutyJson = (duty) => (duty ? duty.map((s) => ({ kind: infoNameOf(s.kind, DUTY_KIND), roundMs: String(s.roundMs), entryMs: String(s.entryMs),
   lateJoinMs: s.lateJoinMs, players: s.players, stakesSat: s.stakesSat.map(String), perDay: s.perDay,
   ...(s.kind === DUTY_KIND.DAY ? { runTicks: s.runTicks, attempts: s.attempts, entryOpenAfterS: s.entryOpenAfterS,
-    levelValueId: [...s.levelValueId].map((x) => x.toString(16).padStart(2, '0')).join('') } : {}),
+    levelValueId: toHex(s.levelValueId) } : {}),
   ...(s.kind === DUTY_KIND.MARKET_PERIOD ? { marketKind: s.marketKind } : {}) })) : null);   // kanban #4410

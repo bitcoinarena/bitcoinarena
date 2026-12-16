@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit 2026-11-22b, module census, round 1, finding 1.
 // A STRANGER'S OWN BOND TO A VICTIM'S NODE KEY, UNDER ANOTHER OPERATOR ID, NAMES THE EMERGENCY KEY THE SEATS CHECK THE VICTIM'S
 // LEAVE REQUEST AGAINST.

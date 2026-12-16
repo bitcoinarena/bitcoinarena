@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // The round's auditors (spec §13A.1, kanban #725, protocol 22): who may audit, the secret draw (about three a round, bond-weighted,
 // checkable by anyone, not by the committee in advance), the AUDIT and a seat's check of it, the 10 % line, and an advertisement
 // naming a role an older build does not know.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r100 (find-only): handoffSignedResult (the 2.0 result line after a hosted head-to-head round, §25B.4 "the frontend reads the
 // result from the committee's signed records") groups every record a seat sends for GET /results?round=&entry= without checking the record is
 // THIS entry's: a result names its player key, not the entry, and only the round id is compared. One seat answers with the opponent's

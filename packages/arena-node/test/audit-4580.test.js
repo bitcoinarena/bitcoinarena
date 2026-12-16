@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4580: wf20 d0-seat-halt #1 (audit #1489 run #4535, angle: ONE MALICIOUS SEAT OPERATOR). Fixture copied from liquidation-escrow.test.js.
 // A census-key holder with the most shares is the first carrier of a liquidation escrow. It runs modified code: the CarrierPegIn it signs names a
 // script that is no standard output (bitcoind refuses the spend with 'scriptpubkey'). Every honest holder keeps it (takeCarrierPegIn checks only the

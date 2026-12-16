@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1540 refute (#1489 v1, skeptic 3, "second copies"): #1723 bounded the duty poster's read of the census seats' GET /games in
 // duty-day.js (seatJson -> jsonUpTo), but the same file's other read of the same census seats - createDayDuty seatRounds, GET
 // /rounds?next=1&ahead=50h, run on every look() through seatsAnswered() - still does `await r.json()` with no byte bound. One census

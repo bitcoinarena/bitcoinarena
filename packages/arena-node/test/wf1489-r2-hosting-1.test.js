@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 2 (hosting): THE TRIAL RUN IS THE NODE'S OWN THREAD.
 // verifyPackage runs every head-to-head decide adapter of a package in plugin-trial.js's node:vm context - in the seat's own
 // thread, with a 200 ms vm timeout per call, up to 2000 move combinations twice each, and no memory limit at all. autoUpdate

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4616 (audit wf20 d0-seat-gossip-2), fixed in founding-pressure.js: the founding-pressure reader (founding-pressure.js, §23A.3a) asks EVERY seat's
 // GET /federation-records-at and takes each answer as sent: r.json() on the process fetch (no byte cap), every record string of every row kept,
 // and for each one that merely DECODES with the right federation id and a height at or below trigger - 12 it reads the census AT THAT RECORD'S

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4084: the day's posting paid 0.1 sat/vB (18-23 sat) and public testnet4 miners left it out for hours. The default is 2 sat/vB,
 // raised to at most 8; duty_fee_rate / duty_max_fee_rate still override; every reader of ARENA_DUTY_FEE_RATE takes the same default.
 import test from 'node:test';

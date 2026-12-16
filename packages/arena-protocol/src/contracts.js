@@ -12,6 +12,7 @@
 
 import { Writer, Reader } from './encode.js';
 import { taggedHash } from './hash.js';
+import { bytesEqual, compareBytes, isBytes32 } from './bytes.js';
 import { stakeExpiryFits } from './lock-expiry.js';
 import { utf8Encode } from './utf8.js';
 import { isCompressedPoint } from './point.js';
@@ -623,13 +624,13 @@ export function contractIsForThisBuild(contract, { anchor, config } = {}) {
   if (!is32(config))
     return { ok: false, why: 'this build names no config to check it against' };
 
-  if (!contract.networkId.every((b, i) => b === anchor[i]))
+  if (!bytesEqual(contract.networkId, anchor))
     return {
       ok: false,
       why: 'that contract is for another network: a fork that changes the '
         + 'donation authority is a different network, not a theft',
     };
-  if (!contract.configHash.every((b, i) => b === config[i]))
+  if (!bytesEqual(contract.configHash, config))
     return {
       ok: false,
       why: 'that round runs a config this build is not running, so it is not '
@@ -638,7 +639,7 @@ export function contractIsForThisBuild(contract, { anchor, config } = {}) {
   return { ok: true, why: 'that contract is for this network and this config' };
 }
 
-const is32 = (v) => v instanceof Uint8Array && v.length === 32;
+const is32 = isBytes32;
 
 // A WEBSITE PAYOUT KEY IS A POINT, NOT JUST A PREFIX (kanban #1489). The settlement pays it as an output of the round's ONE
 // settlement transaction (fee.js frontendShares), and the settlement tool parses every payout key as a secp256k1 point: an x
@@ -1057,8 +1058,7 @@ export function runTicksForEntry(joinTick, blockTicks, ownClock = false) {
 
 
 function compare32(a, b) {
-  for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i];
-  return 0;
+  return compareBytes(a, b);
 }
 
 /**
@@ -1273,7 +1273,7 @@ export function entryFederation(round, entry) {
     return { ok: true, federationId: named };
   }
   if (!is32(round.federationId) || round.federationId.every((b) => b === 0)) return { ok: false, why: 'that round names no federation, so its stake is not a lock' };
-  if (named && !named.every((b, i) => b === round.federationId[i]))
+  if (named && !bytesEqual(named, round.federationId))
     return { ok: false, why: 'that entry names another federation than its round\'s, which takes one federation only' };
   return { ok: true, federationId: round.federationId };
 }

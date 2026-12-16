@@ -70,7 +70,13 @@ export const feeBpsForRound = (round) => (round && Number.isInteger(round.feeBps
   : roundGiftsInFee(round) ? giftsFeeBps(round.feeSet ? roundSplitBps(round.feeSet) : undefined)
   : roundPaysReserves(round) ? (round.feeSet ? roundSplitBps(round.feeSet).nodes : RESERVES_NODE_FEE_BPS) : knownEntryBps(round && round.gameId));
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
-import { readWithOneRetry, bytesUpTo } from './reread.js';
+import { readWithOneRetry, bytesUpTo, reasonUpTo, lineUpTo } from './reread.js';   // reasonUpTo: kanban #3946; lineUpTo: #4017
+// ONE SEAT'S SHORT BINARY ANSWERS ARE READ UP TO A BOUND (kanban #4027, follow-up of #4017): GET /randomness (a 32-byte hash), GET
+// /claim-key (a 100-byte attestation and its 64-byte signature) and GET /identity (a 32-byte key) were read whole with r.arrayBuffer(),
+// so one seat's gzip answer inflating to ~100 MB was held by the tab. 1 KiB is over 6 times the largest; over it = that seat did not answer.
+const SEAT_KEY_ANSWER_BYTES_MAX = 1024;
+// GET /committee?role=settlement: 32 bytes per signer seat (a committee is 7): 64 KiB holds 2,048 of them
+const SETTLEMENT_SIGNERS_BYTES_MAX = 64 * 1024;
 // NO IMPORT ALIAS (kanban #3268): the bundle drops imports, and series.js declares its own private seriesIdOf(template, periodMs, count)
 import { seriesId, seriesRoundCheck } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine } from '../../arena-protocol/src/series-line.js';
@@ -175,22 +181,70 @@ export function joinQuery(search) {
  * A ROUND'S CONTRACT IS READ ONCE (2026-10-16: "Lower the amount of concurrent connections and network load";
  * measured on live UI 158, one run, 60 s window: GET /round 208). The id is the contract's own hash, so a contract that matched its
  * id and passed the checks below is the round for good; kept per id, at most ROUNDS_KEPT_MAX, the oldest dropped first.
+ *
+ * BOUNDED PER ROUND AND PER SEAT (kanban #3797): concurrent callers for the same id share one in-flight read, any seat that
+ * answered 404 for that id backs off (ROUND_404_FIRST_MS doubling up to ROUND_404_MAX_MS, kept up to ROUND_404_KEPT_MAX),
+ * and every loop stops the moment the contract is held.
  */
+// ONE SEAT, ONE VOTE (kanban #2046, #1523): the seat's whole URL (origin and path, slashes collapsed, no trailing slash), not
+// sourceKey's origin + first path segment - six seats behind one host under a shared prefix (https://h/arena/seat-0..5) are
+// six voters, not one; one URL named twice is still one.
+const seatKey = (u) => {
+  try {
+    const x = new URL(u);
+    return (x.origin + x.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '')).toLowerCase();
+  } catch { return String(u).replace(/\/+$/, ''); }
+};
 export const ROUNDS_KEPT_MAX = 2000;
+export const ROUND_404_FIRST_MS = 3000;
+export const ROUND_404_MAX_MS = 60000;
+export const ROUND_404_KEPT_MAX = 4096;
 const ROUNDS_KEPT = new Map();
-export const forgetRounds = () => { ROUNDS_KEPT.clear(); SERIES_KEPT.clear(); };
+const ROUNDS_ASKING = new Map();
+const ROUND_404 = new Map();
+const round404Key = (id, node) => `${id} ${seatKey(node)}`;
+export function round404Until(id, node, nowMs = Date.now()) {
+  const rec = ROUND_404.get(round404Key(id, node));
+  return rec && nowMs < rec.until ? rec.until : 0;
+}
+export function noteRound404(id, node, nowMs = Date.now()) {
+  const k = round404Key(id, node);
+  const prev = ROUND_404.get(k);
+  const misses = (prev ? prev.misses : 0) + 1;
+  const until = nowMs + Math.min(ROUND_404_MAX_MS, ROUND_404_FIRST_MS * 2 ** (misses - 1));
+  ROUND_404.delete(k);
+  ROUND_404.set(k, { until, misses });
+  if (ROUND_404.size > ROUND_404_KEPT_MAX) ROUND_404.delete(ROUND_404.keys().next().value);
+  return until;
+}
+export function clearRound404(id, node) { ROUND_404.delete(round404Key(id, node)); }
+export function forgetRound404s() { ROUND_404.clear(); }
+export function keptRoundContract(id) {
+  const kept = ROUNDS_KEPT.get(id);
+  return kept ? kept.contract : null;
+}
+export function keepRoundContract(id, contract, from) {
+  ROUNDS_KEPT.set(id, { contract, from });
+  if (ROUNDS_KEPT.size > ROUNDS_KEPT_MAX) ROUNDS_KEPT.delete(ROUNDS_KEPT.keys().next().value);
+}
+export const forgetRounds = () => { ROUNDS_KEPT.clear(); SERIES_KEPT.clear(); ROUND_404.clear(); ROUNDS_ASKING.clear(); };
 // A SERIES ROUND IS BELIEVED ONLY AS ITS SERIES DERIVES IT (kanban #3041, audit attest r3-1, bypass of #1852): a series round's id hashes only its
 // series id and index, so one seat answering GET /round first with the window moved by a period was taken (and kept): the page recorded the wrong
 // 15 minutes and the attestors' honest outcome read as "another window". The series' template is read from the seats - believed only once it
 // hashes to the series id - and the contract must be byte for byte the round the template derives (series.js seriesRoundCheck); else the next seat
 const SERIES_KEPT = new Map();
+// ONE SEAT'S SERIES LINE IS READ UP TO A BOUND (kanban #4017, follow-up of #3945 / #3946): it was read with r.text() whole, so one seat
+// streaming ~100 MB as its line was held by every page that read a series round. A line is its template contract in hex - a contract
+// is at most ROUND_ANSWER_MAX (64 KiB, below) as a round, so 128 KiB as hex - and a few words (grid, period=, count=, cut=, creator=):
+// 256 KiB is twice the largest, and the seats' own bound on the same read (series-pull.js PULL_LINE_BYTES). Over it = that seat said nothing.
+export const SERIES_LINE_BYTES_MAX = 256 * 1024;
 async function seriesTemplateOf(seriesIdHex, nodes, fetcher) {
   if (SERIES_KEPT.has(seriesIdHex)) return SERIES_KEPT.get(seriesIdHex);
   for (const node of nodes) {
     try {
       const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/series-template?id=' + seriesIdHex);
       if (!r.ok) continue;
-      const t = parseSeriesLine(await r.text());
+      const t = parseSeriesLine(await lineUpTo(r, SERIES_LINE_BYTES_MAX));   // kanban #4017: read to a bound
       if (toHex(seriesId(t)) !== seriesIdHex) continue;
       SERIES_KEPT.set(seriesIdHex, t);
       if (SERIES_KEPT.size > 256) SERIES_KEPT.delete(SERIES_KEPT.keys().next().value);
@@ -200,44 +254,83 @@ async function seriesTemplateOf(seriesIdHex, nodes, fetcher) {
   return null;
 }
 const ROUND_ANSWER_MAX = 64 * 1024;   // kanban #3848: as the seats' own GET /round read (game-market.js, #1829)
-export async function fetchRound(id, nodes, { fetcher = fetch } = {}) {
+export async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null } = {}) {
   const kept = ROUNDS_KEPT.get(id);
   if (kept) return { contract: kept.contract, from: kept.from, refused: [], kept: true };
-  const refused = [];
-  for (const node of nodes) {
-    const at = node.replace(/\/+$/, '') + '/round?id=' + id;
-    try {
-      const r = await readWithOneRetry(fetcher, at);
-      if (!r.ok) { refused.push(`${node}: answered ${r.status}`); continue; }
-      // kanban #3848: read up to ROUND_ANSWER_MAX (a round contract is under 1 kB), not whole - one seat streaming 64 MiB made every
-      // page reading this round buffer all of it before an honest seat was asked; over the cap that seat is refused, the next asked
-      const bytes = await bytesUpTo(r, ROUND_ANSWER_MAX);
-      const contract = decodeRoundContract(bytes);
-      const got = toHex(roundId(contract));
-      if (got !== id) {
-        refused.push(`${node}: answered with round ${got}`);
-        continue;
-      }
-      // §13A, WINDOW-10-SPEC (RULED 2026-10-01): a round whose objection window is not exactly 600 000 ms is
-      // invalid - the page lists it nowhere and joins it never, whatever a node answers.
-      // ...OR A HEAD-TO-HEAD ROUND'S 60 s (5 s on a regtest; §13A RULED 2026-11-10, kanban #1398). Audit 5 (#1399): this read still refused anything
-      // but 600 s, so a day of 60 s RPS rounds would have left the page with no round to list or join
-      if (!objectionWindowAllowed(contract.objectionWindowMs))
-        throw new Error(`round ${id} names an objection window of ${contract.objectionWindowMs} ms, not one a round may name (${OBJECTION_WINDOW_MS} ms, or a head-to-head round's): that contract is invalid and the page does not join it`);
-      if (contract.seriesId !== undefined && contract.seriesId !== null) {
-        const t = await seriesTemplateOf(toHex(contract.seriesId), nodes, fetcher);
-        if (!t) { refused.push(`${node}: no seat handed the template of its series, so its window cannot be checked`); continue; }
-        const chk = seriesRoundCheck(contract, [t]);
-        if (!chk.ok) { refused.push(`${node}: ${chk.why}`); continue; }
-      }
-      ROUNDS_KEPT.set(id, { contract, from: node });
-      if (ROUNDS_KEPT.size > ROUNDS_KEPT_MAX) ROUNDS_KEPT.delete(ROUNDS_KEPT.keys().next().value);
-      return { contract, from: node, refused };
-    } catch (e) {
-      refused.push(`${node}: ${e.message}`);
+  const clock = () => (nowMs === null ? Date.now() : nowMs);
+  const seenInFlight = new Set();
+  let lastInFlightError = null;
+  while (ROUNDS_ASKING.has(id)) {
+    const inflight = ROUNDS_ASKING.get(id);
+    try { await inflight.promise; } catch (e) { lastInFlightError = e; }
+    for (const sk of inflight.tried) seenInFlight.add(sk);
+    const keptAfter = ROUNDS_KEPT.get(id);
+    if (keptAfter) return { contract: keptAfter.contract, from: keptAfter.from, refused: [], kept: true };
+    if (!nodes.some((n) => !seenInFlight.has(seatKey(n)))) {
+      if (lastInFlightError) throw lastInFlightError;
+      throw new Error('no node holds the round this URL names: all named nodes were already asked');
     }
   }
-  throw new Error('no node holds the round this URL names: ' + refused.join('; '));
+  const entry = { promise: null, tried: new Set() };
+  let done = false;
+  const run = (async () => {
+    try {
+      const refused = [];
+      for (const node of nodes) {
+        const keptNow = ROUNDS_KEPT.get(id);
+        if (keptNow) return { contract: keptNow.contract, from: keptNow.from, refused: [], kept: true };
+        const sk = seatKey(node);
+        if (entry.tried.has(sk) || seenInFlight.has(sk)) continue;
+        entry.tried.add(sk);
+        if (round404Until(id, node, clock())) {
+          refused.push(`${node}: answered 404 (backing off)`);
+          continue;
+        }
+        const at = node.replace(/\/+$/, '') + '/round?id=' + id;
+        try {
+          const r = await readWithOneRetry(fetcher, at);
+          if (!r.ok) {
+            if (r.status === 404) noteRound404(id, node, clock());
+            refused.push(`${node}: answered ${r.status}`);
+            continue;
+          }
+          // kanban #3848: read up to ROUND_ANSWER_MAX (a round contract is under 1 kB), not whole - one seat streaming 64 MiB made every
+          // page reading this round buffer all of it before an honest seat was asked; over the cap that seat is refused, the next asked
+          const bytes = await bytesUpTo(r, ROUND_ANSWER_MAX);
+          const contract = decodeRoundContract(bytes);
+          const got = toHex(roundId(contract));
+          if (got !== id) {
+            refused.push(`${node}: answered with round ${got}`);
+            continue;
+          }
+          // §13A, WINDOW-10-SPEC (RULED 2026-10-01): a round whose objection window is not exactly 600 000 ms is
+          // invalid - the page lists it nowhere and joins it never, whatever a node answers.
+          // ...OR A HEAD-TO-HEAD ROUND'S 60 s (5 s on a regtest; §13A RULED 2026-11-10, kanban #1398). Audit 5 (#1399): this read still refused anything
+          // but 600 s, so a day of 60 s RPS rounds would have left the page with no round to list or join
+          if (!objectionWindowAllowed(contract.objectionWindowMs))
+            throw new Error(`round ${id} names an objection window of ${contract.objectionWindowMs} ms, not one a round may name (${OBJECTION_WINDOW_MS} ms, or a head-to-head round's): that contract is invalid and the page does not join it`);
+          if (contract.seriesId !== undefined && contract.seriesId !== null) {
+            const t = await seriesTemplateOf(toHex(contract.seriesId), nodes, fetcher);
+            if (!t) { refused.push(`${node}: no seat handed the template of its series, so its window cannot be checked`); continue; }
+            const chk = seriesRoundCheck(contract, [t]);
+            if (!chk.ok) { refused.push(`${node}: ${chk.why}`); continue; }
+          }
+          clearRound404(id, node);
+          keepRoundContract(id, contract, node);
+          return { contract, from: node, refused };
+        } catch (e) {
+          refused.push(`${node}: ${e.message}`);
+        }
+      }
+      throw new Error('no node holds the round this URL names: ' + refused.join('; '));
+    } finally {
+      done = true;
+      if (ROUNDS_ASKING.get(id) === entry) ROUNDS_ASKING.delete(id);
+    }
+  })();
+  entry.promise = run;
+  if (!done) ROUNDS_ASKING.set(id, entry);
+  return run;
 }
 
 /**
@@ -297,15 +390,7 @@ export async function fetchRandomness(id, nodes, { fetcher = fetch, committee = 
   return got;
 }
 
-// ONE SEAT, ONE VOTE (kanban #2046, #1523): the seat's whole URL (origin and path, slashes collapsed, no trailing slash), not
-// sourceKey's origin + first path segment - six seats behind one host under a shared prefix (https://h/arena/seat-0..5) are
-// six voters, not one; one URL named twice is still one.
-const seatKey = (u) => {
-  try {
-    const x = new URL(u);
-    return (x.origin + x.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '')).toLowerCase();
-  } catch { return String(u).replace(/\/+$/, ''); }
-};
+// `seatKey` is defined above `ROUND_404` so both `/round?id=` backoff and randomness voting normalize seat URLs identically.
 
 async function readRandomness(id, nodes, fetcher) {
   // EVERY NODE AT ONCE (measured 2026-10-03 00:03Z: asked one after another, 'session opening' to 'world seed from 7
@@ -316,9 +401,9 @@ async function readRandomness(id, nodes, fetcher) {
       const r = await readWithOneRetry(fetcher, at);
       // A SEAT THAT HOLDS NO SUCH ROUND (404) IS NOT ONE OF ITS VOTERS (kanban #2046): the page names the network's seats
       // (daily.json: 14), a round is held by its committee (7) only.
-      if (r.status === 404) return { node, absent: `${node}: answered 404 ${(await r.text()).trim()}` };
-      if (!r.ok) return { node, refused: `${node}: answered ${r.status} ${(await r.text()).trim()}` };
-      const bytes = new Uint8Array(await r.arrayBuffer());
+      if (r.status === 404) return { node, absent: `${node}: answered 404 ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
+      if (!r.ok) return { node, refused: `${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}` };
+      const bytes = await bytesUpTo(r, SEAT_KEY_ANSWER_BYTES_MAX);   // kanban #4027: read to a bound
       if (bytes.length !== 32) return { node, refused: `${node}: answered ${bytes.length} bytes` };
       return { node, hash: bytes, height: Number(r.headers.get('x-height') || 0) };
     } catch (e) {
@@ -471,7 +556,7 @@ export async function postHandout(stake, nodes, { fetcher = fetch, needed: asked
       const r = await fetcher(at, { method: 'POST', body: stake.body, signal: AbortSignal.timeout(waitMs) });
       const said = r.ok && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-entry-close-in-ms') : null;
       const left = said === null || said === '' ? NaN : Number(said);
-      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, why: `${node}: ${(await r.text()).trim()}` };
+      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
     } catch (e) {
       answers[i] = { node, why: `${node}: ${e.message}` };
     }
@@ -717,8 +802,8 @@ export async function attestedClaimKey({ round, signerNodes, nodes, curve, fetch
       (async () => {
         try {
           const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/claim-key?round=' + id, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined);
-          if (!r.ok) return { refused: `${node}: answered ${r.status} ${(await r.text()).trim()}` };
-          return { bytes: new Uint8Array(await r.arrayBuffer()), node, keyEpoch: keyEpochOfAnswer(r) };
+          if (!r.ok) return { refused: `${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
+          return { bytes: await bytesUpTo(r, SEAT_KEY_ANSWER_BYTES_MAX), node, keyEpoch: keyEpochOfAnswer(r) };   // kanban #4027: read to a bound
         } catch (e) { return { refused: `${node}: ${e.message}` }; }
       })().then((answer) => {
         const k = take(answer);
@@ -809,7 +894,7 @@ export async function identityAt(fetcher, base, { now = Date.now() } = {}) {
   if (kept && now - kept.at < IDENTITY_KEEP_MS) return kept.key;
   const r = await readWithOneRetry(fetcher, base + '/identity');
   if (!r.ok) throw new Error(`identity answered ${r.status}`);
-  const key = toHex(new Uint8Array(await r.arrayBuffer()));
+  const key = toHex(await bytesUpTo(r, SEAT_KEY_ANSWER_BYTES_MAX));   // kanban #4027: read to a bound
   IDENTITIES.set(base, { key, at: now });
   return key;
 }
@@ -829,7 +914,7 @@ export async function stakeSeenBy({ entryId, signerNodes, nodes, contract, fetch
       const r = await readWithOneRetry(fetcher, `${base}/stake?entry=${eid}`);
       answered.add(key);
       if (r.ok) { seen++; per.push({ node, key, seen: true }); }
-      else per.push({ node, key, seen: false, why: (await r.text()).trim() });
+      else per.push({ node, key, seen: false, why: (await reasonUpTo(r)).trim() });   // kanban #3946: read to a bound
     } catch (e) { per.push({ node, key, why: e.message }); }
   }
   const of = want.size;
@@ -881,9 +966,9 @@ export async function settlementBy({ entryId, signerNodes, nodes, fetcher = fetc
     if (!want.has(key) || answered.has(key)) continue;
     try {
       const r = await readWithOneRetry(fetcher, `${base}/settlement?entry=${eid}`);
-      const body = await r.text();
-      if (!r.ok) { per.push({ node, key, why: body.trim() }); continue; }
-      const said = JSON.parse(body);
+      // kanban #3946: the refusal read to a bound, the answer up to PAID_JOIN_ANSWER_BYTES_MAX (over it = that seat said nothing)
+      if (!r.ok) { per.push({ node, key, why: (await reasonUpTo(r)).trim() }); continue; }
+      const said = await readJsonUpTo(r, PAID_JOIN_ANSWER_BYTES_MAX);
       answered.set(key, said);
       per.push({ node, key, ...said });
     } catch (e) { per.push({ node, key, why: e.message }); }
@@ -936,8 +1021,8 @@ export async function fetchSettlementSignerNodes(id, nodes, { fetcher = fetch } 
     const at = node.replace(/\/+$/, '') + '/committee?role=settlement&round=' + id;
     try {
       const r = await readWithOneRetry(fetcher, at);
-      if (!r.ok) { refused.push(`${node}: answered ${r.status} ${(await r.text()).trim()}`); continue; }
-      const bytes = new Uint8Array(await r.arrayBuffer());
+      if (!r.ok) { refused.push(`${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}`); continue; }   // kanban #3946: read to a bound
+      const bytes = await bytesUpTo(r, SETTLEMENT_SIGNERS_BYTES_MAX);   // kanban #4027: read to a bound
       if (!bytes.length || bytes.length % 32 !== 0) {
         refused.push(`${node}: answered ${bytes.length} bytes, which is not whole keys`);
         continue;
@@ -1158,6 +1243,9 @@ export async function joinFromQuery(search, { fetcher = fetch, kept = fetcher ==
   else if (k.done && now - k.at > JOIN_FRESH_MS && !k.refreshing) { k.refreshing = true; read(); }   // the kept answer serves; a new one behind it
   return { ...(await k.p) };
 }
+// THE SIGNED ADVERTISEMENT A JOIN LINK NAMES BY URL IS READ UP TO A BOUND (kanban #4017): it was read with r.text() whole. Its one honest
+// answer is 128 hex characters and maybe a line end; 1 KiB is eight times that. Over it, the join fails as for any answer not a signature.
+export const ADVERT_ANSWER_BYTES_MAX = 1024;
 async function readJoin(named, fetcher) {
 
   const { contract, from, refused } = await fetchRound(named.round, named.nodes, { fetcher });
@@ -1167,7 +1255,7 @@ async function readJoin(named, fetcher) {
     : await (async () => {
         const r = await readWithOneRetry(fetcher, named.advert);
         if (!r.ok) throw new Error(`the advertisement answered ${r.status}`);
-        const hex = (await r.text()).trim().toLowerCase();
+        const hex = (await lineUpTo(r, ADVERT_ANSWER_BYTES_MAX)).trim().toLowerCase();   // kanban #4017: read to a bound
         if (!/^[0-9a-f]{128}$/.test(hex))
           throw new Error('that is not a 64-byte signature over an advertisement');
         return hex;

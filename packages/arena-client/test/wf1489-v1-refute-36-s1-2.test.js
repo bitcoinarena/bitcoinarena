@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1700 (#1531 refute, #1489): the page runs findLock from dist/arena-client.js, not from src. The same flood through the
 // bundle and through the module must keep the same locks, or a fix merged into src never reached the player's collect.
 import { test } from 'node:test';

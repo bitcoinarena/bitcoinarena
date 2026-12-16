@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 q90 update-hosting 1: THE #4019 HEAD UPDATE'S "CHAIN PASSES THROUGH THE INSTALLED VERSION" IS MADE BY THE RELAY.
 // checkHeadUpdate takes a family head over versions the seat never held only when its checked chain passes through the installed
 // version, or - when the package carried more than the 64-entry window - its cut is the installed developer's at the installed version

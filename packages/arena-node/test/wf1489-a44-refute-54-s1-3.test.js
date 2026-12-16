@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1691 (audit44, 1.9 90d57151a): THE PLUGIN TRIAL HANDS THE CORE'S MESSAGE BACK, WHOLE.
 // trialRun (run on every package a seat adopts and every automatic update) answers why = `it fails on [..]: ${e.message}`;
 // verifyPackage puts it in the check's detail AND in the package's why; server.js adoptPackage logs it (console.log) and answers

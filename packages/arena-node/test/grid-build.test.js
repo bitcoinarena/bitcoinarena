@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A GRID FROM A TEMPLATE THAT NAMES NO CENSUS ROOT YET (kanban #702, measured 2026-10-27 08:33Z): the node's own day duty builds its templates
 // fresh, so the root comes only from censusRootFor - and every grid it tried to post failed with "expected 32 bytes, got nothing", because the
 // last round was derived (and encoded) before the root was set. Built here as the node builds one: every template and every series names the root.

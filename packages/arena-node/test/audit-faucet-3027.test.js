@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3027: the card's test (audit faucet r2-1 of 2026-11-19)
 // Audit faucet r2-1 (gap in #3003): the X link bot reads X once every 180 s, while the Telegram and Discord bots redeem a posted code at once.
 // A reporter's BA- code posted on X is public; a stranger who reads the same search (@bitcoinarena_io BA-) and DMs the code to the Discord bot

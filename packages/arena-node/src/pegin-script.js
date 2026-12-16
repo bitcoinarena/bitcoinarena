@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 /**
  * Kanban #4580: a carrier's CarrierPegIn script becomes an output of the census-key escrow spend, so one that bitcoind does not relay (IsStandard) would
  * make every honest seat build and sign a spend that is never taken. Only a template bitcoind relays is kept: P2TR, P2WSH, P2WPKH, P2SH, P2PKH.

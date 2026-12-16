@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 audit r40 census-2 (P4, one seat of many stalls every join): clientCommittee compares each seat's unsigned GET /committee
 // answer; when ANY seat differs (agrees === false) it reads every role's seating again with every=true - Promise.all over every seat, each
 // read allowed SEATING_ASK_MS (6 s), the roles one after the other. One listed seat that answers /committee with a made-up list (named, not

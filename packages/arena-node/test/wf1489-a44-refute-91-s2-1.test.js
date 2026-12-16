@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 a44 refute 91-s2-1 (kanban #1844/#2186 variant, game developer role): A LEGAL DRAWN MARKET WITH A 3 H PERIOD IS NEVER SIGNED.
 // manifest.js seriesPeriodFits takes any market period a day divides (3 h: 8 a day) and attestDrawFits puts no bound on it, so a game
 // developer may publish "BTC Up or Down 3h" with drawn attestors. drawn-attestor.js read() prunes to KEEP_MS (2 h) unless a round is

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3023: the card's test (audit attest r2-1 of 2026-11-19)
 // Audit attest r2 #1: the page's GET /book reader (src/arena-ui/index.html ARENA_GAME.market.book) keeps the "fullest" answer of the
 // round's signer seats, so ONE signer seat that pads its unsigned /book answer (more batches and levels) decides the book the Up/Down

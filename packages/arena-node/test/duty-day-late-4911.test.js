@@ -53,7 +53,7 @@ function world({ nowMs, lateDay = null, playable = { playable: false } }) {
       did.published.push({ marker: { kind: String.fromCharCode(s[5]), slot: new DataView(s.buffer, s.byteOffset).getUint32(6, false), tag: toHex(s.subarray(10, 14)) },
         committeeTimeMs: Number(o2.committeeTimeMs), firstCloseMs: Number(o2.firstCloseMs), entryAfterStartMs: Number(o2.entryAfterStartMs), windowMs: Number(o2.windowMs),
         slots: o2.slots, stakes: kind.tableFields.map((f) => f.stakeMsat) });
-      return { ok: true, txid: (did.published.length + 1).toString(16).padStart(64, 'e'), series: ['cd'.repeat(32)], lines: ['line'], rounds: 1 };
+      return { ok: true, txid: (did.published.length + 1).toString(16).padStart(64, 'e'), series: [(did.published.length + 1).toString(16).padStart(64, 'c') + ''], lines: ['line'], rounds: 1 };
     },
     postSeries: async () => ({ took: 1, of: 1, refused: [] }), fedsNow: async () => [FED],
     seatCatalog: async () => new Map([[GID, { id: GID, name: 'orange-pill-run', version: 3, dev: DEV }]]), devOf: { [GAME]: DEV },
@@ -139,4 +139,48 @@ test('#4911 (spec 14849 point 2) no late day while the day has a playable day ro
   const w2 = world({ nowMs: T0 + 10 * H + 52 * MIN, lateDay, playable: { why: 'no seat answered GET /games' } });
   await createDayDuty(w2.opts).look();
   assert.equal(lates(w2.did).length, 0, 'not known');
+});
+
+// kanban #4912 (measured 2026-12-14 17:12Z: the late round 04a7a92e was written at 41 - raised to the version in force past Orange Pill Run v3's
+// pinned client, which speaks up to 40 - and the hosted client refused it): no raise past the game; a late posting above the client is no late day
+test('#4912 the raise to the version in force stops at the most the game version speaks', async () => {
+  const { raiseToInForce } = await import('../src/duty-poster.js');
+  assert.deepEqual(raiseToInForce({ written: 40, inForce: 41, most: 40, required: 40 }), { version: 40, held: true }, 'Orange Pill Run v3: 40');
+  assert.deepEqual(raiseToInForce({ written: 40, inForce: 41, most: null, required: 40 }), { version: 41, held: false }, 'no most named: as before');
+  assert.deepEqual(raiseToInForce({ written: 40, inForce: 41, most: 41, required: 40 }), { version: 41, held: false });
+  assert.deepEqual(raiseToInForce({ written: 33, inForce: 41, most: 40, required: 40 }), { version: 40, held: true }, 'raised to its most');
+  assert.deepEqual(raiseToInForce({ written: 41, inForce: 41, most: 40, required: 40 }), { version: 41, held: false }, 'nothing raised');
+});
+
+test('#4912 a kept late posting whose series are all held above the game\'s client is no late day: a replacement is posted, once', async () => {
+  const nowMs = T0 + 17 * H + 20 * MIN;
+  const days = ['orange-pill-run:2026-12-13', 'orange-pill-run:2026-12-14'].map((x) => guard.lateDaySetting(x, NETWORK_ID_TESTNET4));
+  const w = world({ nowMs, lateDay: days });
+  // the first late posting (04a7a92e's): kept, its series held at 41
+  const first = world({ nowMs: T0 + 10 * H + 52 * MIN, lateDay: days[1] });
+  first.opts.dir = w.opts.dir;
+  await createDayDuty(first.opts).look();
+  assert.equal(lates(first.did).length, 1);
+  const kept = JSON.parse(readFileSync(join(w.opts.dir, readdirSync(w.opts.dir).find((f) => f.startsWith(`${ITEM}-${DAY - 1}-e`))), 'utf8'));
+  // the seats hold it, above the client: not playable, and not the game's late day
+  let playable = { playable: false, unplayable: [...kept.series] };
+  w.opts.dayPlayable = async () => playable;
+  const d = createDayDuty(w.opts);
+  await d.look();
+  assert.equal(lates(w.did).length, 1, 'a replacement');
+  // until the replacement is held its posting counts; once held and playable, the day is played
+  await d.look();
+  playable = { playable: true, why: 'series of the replacement at 40', unplayable: [...kept.series] };
+  await d.look();
+  assert.equal(lates(w.did).length, 1, 'once');
+  assert.equal(readdirSync(w.opts.dir).filter((f) => f.startsWith(`${ITEM}-${DAY - 1}-e`)).length, 2);
+});
+
+test('#4912 a kept late posting not known to be above the client still counts: no second late day', async () => {
+  const days = guard.lateDaySetting('orange-pill-run:2026-12-14', NETWORK_ID_TESTNET4);
+  const w = world({ nowMs: T0 + 10 * H + 52 * MIN, lateDay: days });
+  const d = createDayDuty(w.opts);
+  await d.look();
+  await d.look();
+  assert.equal(lates(w.did).length, 1);
 });

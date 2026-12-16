@@ -117,7 +117,7 @@ test('#3989 old manifests keep their bytes and ids, byte for byte: every manifes
   for (const game of Object.keys(RULED)) for (const m of await shippedManifests(game)) {
     const wire = encodeManifest(m);
     assert.equal(toHex(encodeManifest(decodeManifest(wire))), toHex(wire));
-    assert.equal(toHex(gameIdOf(m)), toHex(taggedHash(TAG.gameManifest, wire)), `${game} v${m.version}`);
+    assert.equal(toHex(gameIdOf(m)), toHex(taggedHash(TAG.gameManifest, m.devKeySet ? encodeManifestBody(m) : wire)), `${game} v${m.version}`);
     assert.equal(manifestStands(m, { verify: verifyEd25519, parentOf: () => null }).ok || m.version > 1, true);
     n++;
   }
@@ -174,17 +174,24 @@ test('#3989 without the handover v8 is a separate game: no update, not the famil
   assert.match(checkUpdate(installed, { name: 'run', devKey: toHex(V8_BARE.gameDevPubkey), parent: toHex(V8_BARE.parentManifestId), version: 8 }).why, /another developer.*no handover/);
 });
 
-test('#3989 the four 2.0 bodies name the release key set (its pubs, 2 of 3) and so their game ids are known now; v8/v15/v27 need a handover', async () => {
+test('#3989 the four 2.0 bodies name the release key set (its pubs, 2 of 3) and extend their shipped parents', async () => {
   assert.deepEqual(RELEASE_DEV_SET.keys.map(toHex), ['5fca22462162d1b75cea8cee12684243eac20ddaba11466c6dc392e5b6c7fe95',
     '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e', 'ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892']);
   assert.equal(RELEASE_DEV_SET.threshold, 2);
   const rows = [];
   for (const g of V40_GAMES) {
     let b; try { b = await bodyOf(g); } catch (e) { if (/fetch-apps/.test(e.message)) continue; throw e; }
-    const p = await parentOf(g).catch(() => null);
+    const p = await parentOf(g);
     assert.equal(toHex(b.gameDevPubkey), toHex(devKeySetId(RELEASE_DEV_SET)));
     rows.push({ game: g, version: b.version, gameId: toHex(gameIdOf(b)).slice(0, 16), handoverBy: p ? toHex(p.gameDevPubkey).slice(0, 16) : null });
-    if (g === 'orange-pill-run') assert.equal(p, null);
+    assert.equal(b.version, p.version + 1);
+    assert.deepEqual(b.parentManifestId, gameIdOf(p));
+    if (g === 'orange-pill-run') {
+      const first = oprBody();
+      assert.equal(first.version, 1);
+      assert.deepEqual(first.parentManifestId, NO_PARENT);
+      assert.deepEqual(b.gameDevPubkey, p.gameDevPubkey);
+    }
   }
   console.log('  FACTS:', JSON.stringify(rows));
   assert.ok(rows.some((r) => r.game === 'orange-pill-run'));

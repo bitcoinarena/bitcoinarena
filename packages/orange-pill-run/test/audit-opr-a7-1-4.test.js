@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a7-1-4: gap in the #3355 fix. The network budget (refusedLogNetBytes per IPv6 /48 or IPv4 /24 and round) bounds REFUSED logs only.
 // A scored run keeps its whole log as sent, and logRefusal lets it carry up to logPressesMost (6,000) presses: the sim replays the run and
 // scores any well-formed tapping log, so a run that taps every other step (5,399 presses) is scored and stored at ~60 KB. One /48 holds 65,536 /64s (10 attempts each, fresh free keys): the shared disk fills again, now through scored runs.

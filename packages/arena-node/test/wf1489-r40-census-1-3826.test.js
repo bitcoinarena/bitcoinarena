@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 audit r40 census-1: the peer pull of GET /proposals reads only the first 256 records of a peer's listing, and a seat lists
 // newest publication first. One bonded node that publishes 256 cheap config proposals (one small deposit each, nothing else needed)
 // after an honest proposal pushes the honest one out of every honest seat's pull window for good: a seat that was not posted to never

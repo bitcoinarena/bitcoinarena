@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1540 refute (#1489 v1): the bound on another seat's GET /games was put on server.js's two readers (readNetworkApps,
 // autoUpdate), but every node also reads every census seat's GET /games in its integrated duty poster (main.js -> duty-poster.js
 // -> duty-day.js createGridBase seatCatalog, through familyOf on every pass) with `r.json()` and no byte or game bound, and

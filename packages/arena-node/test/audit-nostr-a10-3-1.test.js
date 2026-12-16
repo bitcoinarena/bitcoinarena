@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit nostr round 3, finding 1 (gap in #4028): the relay charges fan-out near misses to the remote address, an IPv6 address by its /64.
 // One IPv6 /48 holds 65,536 /64s, so a stranger who spreads the #4028 "close and reopen" churn over many /64s of ONE /48 keeps every /64
 // under its share (50,000 near misses in 10 s): no cool-down ever starts, the relay falls back to #4021's worst-first close, and a reopened

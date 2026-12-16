@@ -11,6 +11,7 @@
 // The signatures sit BESIDE the object, as for a checkpoint receipt, so an id never changes when it is signed.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex, fromHex } from './hash.js';
+import { isBytes32 } from './bytes.js';
 import { PROTOCOL_VERSION, speaksVersion, TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TAG } from './constants.js';
 import { ticksForMs } from './tick.js';
 
@@ -18,7 +19,7 @@ import { ticksForMs } from './tick.js';
 export const PRICE_SAMPLE_EVERY_MS = 5000;
 export const PRICE_TAPE_LENGTH = 64;
 
-const isBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
+// isBytes32 imported from bytes.js
 const cents = (p) => { if (!Number.isInteger(p) || p <= 0 || p > 0x7fffffff) throw new Error('a price is a whole, positive number of cents'); return p; };
 
 export function encodePriceSample({ roundId, tick, priceCents }) {

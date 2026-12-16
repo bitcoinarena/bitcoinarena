@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r51 client-1: the #3308 key confirmation (season-view.js confirmRows) looks a row up in every seat's board BY ITS NAME, and
 // names are not unique (a player's lobby name is its own choice; season.js keeps whatever name the player's latest round carried).
 // A second key that takes a victim's name and ranks above it (net higher - two keys of one player playing each other cost only fees)

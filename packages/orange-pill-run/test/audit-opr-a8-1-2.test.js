@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a8-1-2 (gap in #3354 / #3591): the kept public answers of GET /board, /round and /rounds are served again only while SQLite's
 // total_changes() is unchanged (opr-service.mjs:1232 stamp). Every valid NIP-98 sign-in writes a row (auth_seen, seenAuth) before any route runs,
 // and keys are free: a stranger who sends one signed GET /me from a fresh key before each unsigned GET /board moves the store state every time,

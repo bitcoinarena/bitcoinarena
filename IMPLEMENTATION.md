@@ -1,5 +1,7 @@
 # Bitcoin Arena — Pure Node.js Implementation Design
 
+> **Status (2026-12-14): history.** This was the design before the build: the note below, "nothing here is implemented", is of 2026-08-31, and the node, the protocol library and the client exist since. The specification is `multiplayer_p2p.md` and `FEDERATION.md`; the code is under `packages/`.
+
 Written 2026-08-31. **Design document only — nothing here is implemented.**
 
 This describes, in concrete engineering terms, how I would build the

@@ -1,7 +1,7 @@
 name: node release
 
 # THE ARENA NODE ON GITHUB RELEASES (Linux, macOS, Windows). A tag v<version> builds every asset with the same script
-# (tools/release/build-linux.sh), tests the installer and the seat doors it uses, installs each asset fresh and checks it runs,
+# (tools/release/build-release.sh, after tools/release/page-bundle.mjs built the page it carries), tests the installer and the seat doors it uses, installs each asset fresh and checks it runs,
 # and drafts the release with the assets and SHA256SUMS. The draft is signed outside CI with the Arena release key
 # (2 of 3 release keys, tools/release/sign-part.mjs + combine-sigs.mjs, kanban #3920; no key ever sits in CI) and then published; the installer refuses unsigned assets.
 
@@ -44,6 +44,13 @@ jobs:
       # THE APPS (kanban #575): this repository tracks none; the three a node hosts are placed from their public repositories at their pins
       - name: apps at their pins
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      # THE PROTOCOL BUMP GATE (kanban #5113, after 2026-12-14): every hosted game version's pinned client reads the version its rounds would
+      # be created at (min(network, client), at least its floor), and apps.lock's protocolMost says what the client reads - else no release
+      - name: hosted clients read their rounds
+        working-directory: packages/arena-node
+        run: |
+          node tools/client-reads-gate.mjs
+          node --test --test-timeout=120000 test/client-reads-gate-5113.test.js test/client-reads-5110.test.js
       - name: installer tests
         working-directory: packages/arena-installer
         run: for t in test/*.test.js; do node --test --test-timeout=120000 "$t"; done
@@ -58,10 +65,28 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts   # packages/arena-web/package-lock.json: esbuild 0.25.12, react and react-dom 19.3.1 (kanban #4851)
           node --test --test-timeout=120000 test/dist-fresh.test.mjs
 
+  # kanban #5065 (review 1214): the money guard, the licence check and the client bundle's freshness ran nowhere, so a release could be cut
+  # from a stale arena-client.js; ci.yml runs them on every change, and no release is built without them (its own job: arena-client's own
+  # node_modules, not the link the test job makes)
+  test-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: money guard, licence headers, client bundle fresh
+        run: |
+          (cd packages/arena-protocol && npm ci --no-audit --no-fund --ignore-scripts && npm run guard)
+          python3 tools/license-headers.py --check
+          (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts && node --test --test-timeout=120000 test/bundle-fresh.test.js)
+
   # EVERY ASSET IS ASSEMBLED ON LINUX (GNU tar and zip, fixed order and times: the same bytes from the same commit), then installed
   # fresh on its own system (smoke)
   build:
-    needs: test
+    needs: [test, test-checks]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
@@ -76,9 +101,18 @@ jobs:
           v=${REQ_VERSION#v}
           [[ "$v" =~ ^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z.-]+)?$ ]] || { echo "refused version '$v'"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      # THE PAGE FIRST (kanban #5039, review 1214): build-release.sh refuses an out dir without the frontend bundle - a release without app/
+      # was built, signed and published after a warning only. page-bundle.mjs takes the commit's tracked files (git archive) and the apps at their pins.
+      - name: page bundle
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: node tools/release/page-bundle.mjs out --version "$VERSION" --ref HEAD
       - name: build
         env:
-          GH_TOKEN: ${{ github.token }}   # the custody binaries come from this repo's release custody-76012ad9 (build-release.sh 3b)
+          GH_TOKEN: ${{ github.token }}   # the custody binaries come from this repo's release (build-release.sh CUSTODY_TAG, 3b)
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           for t in "linux x64" "linux arm64" "darwin arm64" "darwin x64" "windows x64"; do
@@ -91,6 +125,8 @@ jobs:
             out/*.tar.gz
             out/*.zip
             out/SHA256SUMS
+            out/PAGE-SHA256SUMS
+            out/PAGE-POINTER
 
   # A FRESH INSTALL OF EACH ASSET ON ITS OWN SYSTEM (F.1): unpacked into an empty directory, its seat started on its own runtime hosting
   # nextblock - its apps fetched at their pins first (kanban #575) - and (Linux, macOS) its installer started and its setup link entered
@@ -118,8 +154,8 @@ jobs:
           ASSET: ${{ matrix.asset }}
         run: |
           set -eu
-          mkdir run && tar -xzf out/arena-node-*-${ASSET}.tar.gz -C run
-          R=$(echo "$PWD"/run/arena-node-*)
+          mkdir run && tar -xzf out/bitcoin-arena-node-*-${ASSET}.tar.gz -C run   # the names since kanban #635 (#5039: arena-node-* matched nothing)
+          R=$(echo "$PWD"/run/bitcoin-arena-node-*)
           # the asset carries no app, only their pins (kanban #575): fetched from GitHub and checked, as the installer and the seat's start do
           [ ! -e "$R/packages/nextblock" ] || { echo "the asset still carries packages/nextblock"; exit 1; }
           "$R/runtime/node" "$R/packages/arena-node/src/app-fetch.js" "$R" "$PWD/home"
@@ -141,8 +177,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Expand-Archive -Path (Get-ChildItem out\arena-node-*-windows-x64.zip).FullName -DestinationPath run
-          $R = (Get-ChildItem run\arena-node-*).FullName
+          Expand-Archive -Path (Get-ChildItem out\bitcoin-arena-node-*-windows-x64.zip).FullName -DestinationPath run
+          $R = (Get-ChildItem run\bitcoin-arena-node-*).FullName
           # the asset carries no app, only their pins (kanban #575): fetched from GitHub and checked, as the installer and the seat's start do
           if (Test-Path "$R\packages\nextblock") { "the asset still carries packages\nextblock"; exit 1 }
           & "$R\runtime\node.exe" "$R\packages\arena-node\src\app-fetch.js" "$R" "$PWD\home"; if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -194,8 +230,8 @@ jobs:
       # the x64 .deb installed here and its setup started: it prints the installer's one-time link (no desktop: the terminal way)
       - name: the .deb installs and its setup starts
         run: |
-          sudo apt-get install -y -qq ./out/arena-node_*_amd64.deb
-          (HOME=$PWD/debhome timeout 60 arena-node-setup --local --port 31938 --seat-port 31939 > setup.log 2>&1 || true)
+          sudo apt-get install -y -qq ./out/bitcoin-arena-node_*_amd64.deb
+          (HOME=$PWD/debhome timeout 60 bitcoin-arena-node-setup --local --port 31938 --seat-port 31939 > setup.log 2>&1 || true)
           cat setup.log | head -20
           grep -qE 'http://127.0.0.1:31938/\?t=' setup.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
@@ -234,9 +270,9 @@ jobs:
       # the arm64 image mounts and holds the app with its release; the release's runtime runs from it
       - name: the .dmg mounts and its app holds the node
         run: |
-          hdiutil attach -nobrowse -mountpoint /tmp/arenadmg out/ArenaNode-*-darwin-arm64.dmg
-          test -x "/tmp/arenadmg/Arena Node.app/Contents/MacOS/arena-node-app"
-          "/tmp/arenadmg/Arena Node.app/Contents/Resources/release/"arena-node-*/runtime/node --version
+          hdiutil attach -nobrowse -mountpoint /tmp/arenadmg out/bitcoin-arena-node-*-darwin-arm64.dmg
+          test -x "/tmp/arenadmg/Bitcoin Arena.app/Contents/MacOS/Bitcoin Arena"
+          "/tmp/arenadmg/Bitcoin Arena.app/Contents/Resources/release/"bitcoin-arena-node-*/runtime/node --version
           hdiutil detach /tmp/arenadmg
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
         with:
@@ -257,13 +293,13 @@ jobs:
       - name: silent install
         shell: pwsh
         run: |
-          $exe = (Get-ChildItem pk\ArenaNodeSetup-*.exe).FullName
+          $exe = (Get-ChildItem pk\bitcoin-arena-node-setup-*.exe).FullName
           Start-Process -FilePath $exe -ArgumentList '/S' -Wait
-          $d = Join-Path $env:LOCALAPPDATA 'ArenaNode'
-          if (-not (Test-Path "$d\ArenaNode.ps1")) { Get-ChildItem $d; exit 1 }
-          $r = (Get-ChildItem $d -Directory -Filter 'arena-node-*').FullName
+          $d = Join-Path $env:LOCALAPPDATA 'BitcoinArena'
+          if (-not (Test-Path "$d\BitcoinArena.ps1")) { Get-ChildItem $d; exit 1 }
+          $r = (Get-ChildItem $d -Directory -Filter 'bitcoin-arena-node-*').FullName
           & "$r\runtime\node.exe" --version; if ($LASTEXITCODE -ne 0) { exit 1 }
-          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Arena Node\Arena Node.lnk")) { exit 1 }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Bitcoin Arena\Bitcoin Arena.lnk")) { exit 1 }
           "installed: $r"
 
   release:
@@ -291,7 +327,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
-          cat assets/SHA256SUMS assets/SHA256SUMS.packages assets/SHA256SUMS.packages-mac | sort -k2 > SHA256SUMS
+          cat assets/SHA256SUMS assets/SHA256SUMS.packages assets/SHA256SUMS.packages-mac | LC_ALL=C sort -k2,2 > SHA256SUMS   # kanban #5039: one order on every machine
           gh release create "$TAG" --repo "$REPO" --draft --title "Arena node $TAG" \
-            --notes "Testnet4 only. Windows: ArenaNodeSetup-*.exe. macOS: ArenaNode-*.dmg (drag Arena Node to Applications; the first time right-click > Open). Linux: arena-node_*.deb (then Arena Node in the menu, or arena-node-setup). Or download the asset for your machine, unpack it, run ./arena-install and open the link it prints (add --tunnel on a remote machine). SHA256SUMS is signed by 2 of the 3 Arena release keys (SHA256SUMS.sigs; key 1 also in SHA256SUMS.sig, published at https://testnet.bitcoinarena.io/release-key.txt)." \
-            assets/*.tar.gz assets/*.zip assets/*.exe assets/*.deb assets/*.dmg SHA256SUMS
+            --notes "Testnet4 only. Windows: bitcoin-arena-node-setup-*.exe. macOS: bitcoin-arena-node-*.dmg (drag Bitcoin Arena to Applications; the first time right-click > Open). Linux: bitcoin-arena-node_*.deb (then Bitcoin Arena in the menu, or bitcoin-arena-node-setup). Or download the asset for your machine, unpack it, run ./bitcoinarena-install and open the link it prints (add --tunnel on a remote machine). SHA256SUMS is signed by 2 of the 3 Arena release keys (SHA256SUMS.sigs; key 1 also in SHA256SUMS.sig, published at https://testnet.bitcoinarena.io/release-key.txt)." \
+            assets/*.tar.gz assets/*.zip assets/*.exe assets/*.deb assets/*.dmg assets/PAGE-SHA256SUMS SHA256SUMS

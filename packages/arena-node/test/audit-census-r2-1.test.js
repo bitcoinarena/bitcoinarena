@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit 2026-11-18, module census, round 2, finding 1.
 // A STRANGER STEPS ANY BONDED NODE OUT OF EVERY CENSUS, FOR GOOD, WITH ONE DUST BOND HE FUNDS HIMSELF.
 //

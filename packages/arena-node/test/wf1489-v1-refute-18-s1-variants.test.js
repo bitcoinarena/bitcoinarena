@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 v1-refute-18: variants of #1507 (carryReveals bounded in time and size) that the fix should hold against.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

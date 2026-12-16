@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Refute of kanban #3016 / #3152 (wf1489 r1120b item 18, skeptic 2): the fix says "every update, re-bond and roles change is built on what
 // inForceOf answers" - but the RE-BOND tool (tools/testnet4-rebond.mjs, the operator's move of each seat's bond into template 2) does not use
 // inForceOf. It takes rt.bondsOf(secret)[0] - the newest OUTPUT by height, signed or not - and signs `{ ...bond.advert, timestamp: now }` with

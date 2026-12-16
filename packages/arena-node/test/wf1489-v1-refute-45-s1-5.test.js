@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1 refute #1539 (5), #1721 #1792 #1831: what the fix keeps. The long-lived context (the warm ghost's, the plugin
 // trial's) still ends a core that KEEPS arrays past its cap - counted exactly after a GC - and never one that drops them; a
 // call past its budget fails alone, the calls after it answer as on a fresh thread; a subclass cannot hide its arrays.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1 refute #1539 (2), #1721 #1792 #1831: the plugin trial loads with liveCap = ARRAY_BUDGET (merge of #1538). A decide adapter that
 // takes a 40 MB scratch array per call and keeps NOTHING is refused on its second call when no GC ran between: 40 + 40 MB
 // "live" > 64 MB. Whether an honest adapter is installed depends on GC timing.

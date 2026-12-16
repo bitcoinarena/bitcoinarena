@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4551 regression (from the a20 audit test wf20-d0-reorg-client-1).
 // wf20 d0-reorg-client 1: ONE SEAT'S HEAVIER TIP SPLIT CUTS THE CHAIN THREE HONEST SEATS AGREE ON (gap in #1713/#1777/#2042).
 // headers.js promises "one splitting source among three that agree on the whole chain cuts nothing" - and that holds while the

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 audit44 refute of #1623 (skeptic 3): #1623 and #2219 took the seat's locale and install path out of a core's
 // reach ("a core must not be able to read the machine it runs on"), but the core's realm still starts with what the seat's
 // own V8 flags set - process-wide, so the core thread's empty execArgv does not reset them. NODE_OPTIONS (or the node

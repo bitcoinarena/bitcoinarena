@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 audit r22 (settlement/donations): A SIGNED GIFT OVER AN ENTRY'S DONATION OUTPUTS RELABELS THEM (INSERT OR REPLACE).
 // keepDonationGift checks only that no other GIFT holds the txid, then putDonationOutputs (INSERT OR REPLACE) rewrites the rows an
 // entry's stake lock kept: entry id -> the gift id, round id -> zeros. The entry's donation no longer pays for the entry here, so a

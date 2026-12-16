@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute (skeptic 3) of #1538 / #1880 / #1913: the per-sweep memory (seen, trialedParent, trialRefused) is fed only by
 // `r.ok || r.trial || r.retry`. adoptPackage's OTHER refusal after the trial - "kept, but it does not load" (status 500, from
 // registrationFromPackage loading the same bytes again) - carries neither flag, so a version that passes the trial and refuses

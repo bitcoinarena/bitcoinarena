@@ -1,10 +1,12 @@
 # E2E inventory (kanban #2642)
 
-Every user-facing and node-facing function of the 1.9 line (origin/interim-2026.1.9.17), read from the code: `src/arena-ui` (the page and
+Every user-facing and node-facing function of the 1.9 line (origin/interim-2026.1.9.17), read from the code (on the 2.0 line this file was not written anew; its flow ids were checked against `e2e/flows` on 2026-12-14): `src/arena-ui` (the page and
 its sub-pages), `packages/arena-web/src` (the React parts), `packages/arena-client/src` (the page's client), `packages/arena-node/src/server.js`
-(the seat's doors) and `tools/faucet.mjs`, the games of `apps.lock.json`, `packages/arena-installer`. Each line names the e2e flow that
+(the seat's doors) and `packages/arena-node/tools/faucet.mjs`, the games of `apps.lock.json`, `packages/arena-installer`. Each line names the e2e flow that
 drives it (`e2e/flows/*.mjs`), or why none does. `[x]` = a flow exists, `[ ]` = not covered (the reason is given).
 Money first, then reach, as the suite runs them.
+
+Run the flows with `node e2e/run.mjs [--up] [--liquidity] [--only id,id|area] [--skip id,...]` (its header names the environment it needs; `--live` runs only the live testnet smoke flows); `node e2e/tools/merge-reports.mjs` merges the runs' reports into `REPORT.md`.
 
 ## Money: wallet, deposits, withdrawals, rounds that pay
 
@@ -16,7 +18,7 @@ Money first, then reach, as the suite runs them.
 - [x] Lightning withdrawal to an outside invoice, balance drops - `withdraw.lightning`
 - [x] Two live gateways of two operators registered at every guardian (precondition of every paid round, §23.6) - `lightning.gateways-live`
 - [x] Open a paid round (10 000 sat) - listed at the seats with its stake - `round.paid.open`
-- [x] Paid entry end to end with the page's own wasm lock client: deposit, stake + fee locked in the federation, played, handed over to 7 seats, settled, payout withdrawn - `round.paid.headless-entry` (tools/tn4-live-run.mjs: the page's lock client and join code in Node; see "page-driven joins" below)
+- [x] Paid entry end to end with the page's own wasm lock client: deposit, stake + fee locked in the federation, played, handed over to 7 seats, settled, payout withdrawn - `round.paid.headless-entry` (packages/arena-node/tools/tn4-live-run.mjs: the page's lock client and join code in Node; see "page-driven joins" below)
 - [ ] Paid entry pressed in the page (Unity PLAY on a paid row) - not drivable on a private regtest chain: see `round.free.page-join`
 - [x] Players' faucet: welcome grant and top-up over Lightning, refusals (second welcome, reused invoice, wrong amount) - `faucet.player-grant`
 - [x] Welcome grant asked by the page on "Create a new wallet", paid into the page's wallet - `faucet.page-welcome`
@@ -42,7 +44,7 @@ Money first, then reach, as the suite runs them.
 - [ ] Rock Paper Scissors rounds (free, paid, tables) - the devnet hosts nextblock only unless DEVNET_APPS names RPS at the first `up`; not in this run
 - [ ] Up or Down rounds and markets (btc-updown, attested price) - needs the game in DEVNET_APPS and price attestors; not in this run
 - [ ] Two players in one round, ghosts, head-to-head (two tabs) - the page join is not drivable here (above)
-- [x] `/games/btc-updown/` page loads - `page.sub.games-btc-updown`
+- [ ] `/games/btc-updown/` page loads - no flow: `page.sub.*` covers wallet, proposals, referral, dashboard, guardians, health, platform and offline only
 
 ## Markets
 
@@ -75,7 +77,7 @@ Money first, then reach, as the suite runs them.
 
 - [x] Proposals and the ballot's live config, one config hash at every seat - `proposals.ballot-reads`
 - [x] `/proposals/` page loads - `page.sub.proposals`
-- [ ] Publish a proposal and vote it through (ballot-tally on chain) - tools/ballot-regtest.mjs does it on main; not on this line's devnet run
+- [ ] Publish a proposal and vote it through (ballot-tally on chain) - packages/arena-node/tools/ballot-regtest.mjs does it on main; not on this line's devnet run
 
 ## Referrals
 
@@ -101,10 +103,15 @@ Money first, then reach, as the suite runs them.
 - [x] Wizard opens once per link, session and host checks - `installer.wizard-opens`
 - [x] New seed, chain step (refuses a non-testnet4 chain), resume after a restart - `installer.start-new-seed`, `installer.chain-devnet`, `installer.resume-after-restart`
 - [x] Roles and apps, seed words check, owner binding, emergency owner handoff - `installer.roles-apps`, `installer.seed-words`, `installer.emergency-owner-handoff`
-- [ ] Reach check and service install - the reach seats are hard-coded live testnet4 seats; install writes into the Mac's real launchd (node 15)
+- [ ] Reach check and service install (`installer.reach-service`, reported as not covered) - the reach seats are hard-coded live testnet4 seats; install writes into the Mac's real launchd (node 15)
 - [x] Signed update (forged sums and wrong file refused), update, rollback of a failing release, downgrade guard, auto-update - `installer.update-cli-signature`, `installer.update`, `installer.rollback-failed-release`, `installer.downgrade-guard`, `installer.auto-update`
 - [ ] Signed release download from GitHub - private releases, not on regtest
 
 ## Slash and fallback paths
 
 - [ ] Forfeit, emergency departure, seat succession, slash proofs - tested by the rehearsal regtest tools (rehearsal-*.mjs), not in this suite
+
+## Flows this list did not name
+
+- [x] The devnet's payee lnd is reachable from both gateways' lnds (a check of the harness) - `lightning.payee-routes`
+- [x] A new wallet gets its welcome sats on the live testnet page - `testnet.wallet-welcome` (`--live` only)

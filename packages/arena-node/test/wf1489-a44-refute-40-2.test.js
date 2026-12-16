@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a44 refute of #1624 (variant: warm-up INSIDE one fresh replay). The fresh thread gives every replay the same
 // history at its start, but the core can make its own: call the recursion many times shallowly so V8 tiers it up (TurboFan
 // compiles on a background thread, so when the optimized code lands depends on timing), then measure the depth. Safe

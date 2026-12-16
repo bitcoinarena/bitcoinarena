@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3333 (audit 2 #3330): a POST /lnaddress from a fresh key no longer rebuilds every waiting payout list - cost measured
 import test from 'node:test';
 import assert from 'node:assert/strict';

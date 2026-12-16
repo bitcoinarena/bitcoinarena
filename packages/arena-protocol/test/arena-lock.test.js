@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE ARENA LOCK, PROTOCOL 27 (kanban #1044 B1, rulings #1131 and #1134): the contract's bytes and id as the fork's module hashes them, the
 // gate, §23.1 step 5 for the named keys, the signer set, the commit's nonces, and offence rows (a) and (b).
 import { test } from 'node:test';

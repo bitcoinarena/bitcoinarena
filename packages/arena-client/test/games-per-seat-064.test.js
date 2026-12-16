@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // feedback #064/#065/#068 (2026-11-14): the per-seat games cap (kanban #2558) was 32 while every live seat listed 41 versions, so the page
 // never read RPS v6-v10 / the newest Up or Down and refused their clients ("not named by the manifest"). The cap must hold the live list.
 import { test } from 'node:test';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1-refute-7: probes of the census-3 fix (only a bonded node may publish a config proposal, 27A.7.2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

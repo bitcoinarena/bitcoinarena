@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q93 seat-h2h 1 (gap in #2901 b / #3297 / #3915): ONE committee seat's signed lock-set view naming an entry nobody holds is "work" at
 // every honest seat. The #2901 b gate steps a paid head-to-head round only when this seat holds a handout/entry, a certificate, or a view
 // naming an entry (lockSets.heardEntries) - and any one committee key's view counts. A dishonest seat M POSTs, at each round's close, a view

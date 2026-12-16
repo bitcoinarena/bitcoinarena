@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 5 (hosting): A CORE'S ANSWER IS UNBOUNDED, AND IT IS READ IN THE NODE'S OWN THREAD.
 // core-sandbox.js waits for each core call against a deadline (ASK_MS 2 s for decide/meta/runTicks) and bounds the core's
 // memory by its heap limit, its array budget and the RSS backstop - all while the core runs. The answer is then copied into

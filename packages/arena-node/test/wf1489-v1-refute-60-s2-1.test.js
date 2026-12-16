@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute (skeptic 2) of #1470 ("no message takes the relay down"): eventRefusal lets an empty tag through
 // (tags: [[]] - every tag is an array of strings, vacuously). The relay INSERTs the event, then tagRows reads t[0].length
 // on the empty tag and throws. The #1470 catch around 'message' swallows it, so the live socket survives - but the row is

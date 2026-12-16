@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1840 re-check, skeptic 2 (#1489 fix-refute, audit44 item 89): the RESUME path. Two seats keep A. The proposer's own second
 // proposal B over the same deposit reaches seat 2 during voting (contest evidence, kept) while seat 1 is down (a restart, a deploy).
 // Seat 1 comes back from its store with its tip past votingUntil and pulls seat 2: B is refused 422 (late), so seat 1 counts A for

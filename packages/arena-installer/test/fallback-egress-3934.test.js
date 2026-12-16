@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3934: the installer offers a local fallback egress - WARP in proxy mode only (never the full tunnel) or Tor - after the relay nodes
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit-4648 (find, never fix): the same gap as -2 in the guardians' own record signing (federation-records.js wasFor/askPrevious,
 // kanban #997/#2604): before a guardian seat signs a federation record it asks every fellow guardian's GET /federation-records-at, keeps every
 // record string of every row one guardian sends (no row cap), and for each record that decodes with the federation's id below this height but

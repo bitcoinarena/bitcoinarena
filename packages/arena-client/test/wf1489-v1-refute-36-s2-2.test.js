@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 / #1531 skeptic 2: one operator behind one reverse proxy names 64 path-prefixed "seats" (https://evil.example/s0 ..
 // /s63 - distinct sources by joinQuery's own sourceKey rule) ahead of the honest seats in a shared join link. Round-robin gives each
 // "seat" a slot in round 0 and LOCKS_FOUND_MAX stops at 64: only the operator's made-up locks reach refundStake / redeemStake, and the

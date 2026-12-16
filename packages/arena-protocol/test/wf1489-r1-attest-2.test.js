@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 audit r1-find-attest, finding 2: A SEAT TAKES AN ATTESTATION OBSERVED AT ANY MOMENT AFTER THE RESOLUTION TIME.
 // attestationTimely (the POST /outcome check) asks only observed_at >= resolveAt and now < deadline. For BTC Up or Down 15m
 // (resolveAfterCloseMs 0, deadline 10 min) an attestation of the window ending 5 minutes after the round's close - another

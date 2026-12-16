@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A seat's own advertisement check names the games it loaded (kanban #685, measured 2026-10-27: the seats loaded Up/Down v24 and never
 // announced it, so no v24 round could seat them): a new game is added beside the guardians, nothing is removed, the list stays sorted,
 // and nothing new is no update at all.

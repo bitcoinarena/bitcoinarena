@@ -1,5 +1,7 @@
 # External assets
 
+These files belonged to the original single-player browser prototype ([its notes](docs/original-browser-prototype.md)). Its code is no longer in this repository, and nothing here loads them today (checked 2026-12-14).
+
 All files under `vendor/assets/` are **CC0** (public domain) from
 [polyhaven.com](https://polyhaven.com). No attribution is required; it is
 recorded here anyway.
@@ -18,5 +20,5 @@ procedural stand-ins when it arrives, so the game is playable from the first
 frame and simply improves a second later — and still runs if the files are
 missing entirely.
 
-`vendor/addons/` holds stock three.js example modules (postprocessing, loaders,
+`vendor/three.module.js` is three.js; `vendor/addons/` holds stock three.js example modules (postprocessing, loaders,
 RoundedBoxGeometry), MIT licensed, same as three.js itself.

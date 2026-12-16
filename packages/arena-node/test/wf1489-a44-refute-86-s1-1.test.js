@@ -26,7 +26,7 @@ const LARGE = { txid: 'aa'.repeat(32), vout: 0, height: 100, sats: 50000, advert
 const SMALL = { txid: 'bb'.repeat(32), vout: 0, height: 200, sats: 32000, advert: CHECK, bondAdvert: { ...base, hostedGames: [G1, G2], timestamp: 2n }, updatedBy: { txid: U_CHECK, height: 300 } };
 
 const captured = [];
-mock.module('../tools/regtest-bond.mjs', { namedExports: { regtest: () => ({
+mock.module('../src/bond-wallet-rpc.js', { namedExports: { regtest: () => ({
   bondsOf: () => [SMALL, LARGE],
   newestUpdateOf: (b) => (b.txid === LARGE.txid ? { advert: STEPPED_OUT, height: 300, txidHex: U_STEP } : b.txid === SMALL.txid ? { advert: CHECK, height: 300, txidHex: U_CHECK } : null),
   prepareAdvertUpdate: (_s, advert) => { captured.push({ door: 'update', advert }); throw new Error('CAPTURED'); },

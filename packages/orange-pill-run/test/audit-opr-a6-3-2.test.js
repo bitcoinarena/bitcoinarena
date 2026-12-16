@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3375: the card's test (audit opr a6-3-2)
 // Audit opr round 6-3 finding 2: the #3277/#3280 fix (nameRefusal, opr-service.mjs:462-463) compares names with lower(name) = lower(?) and
 // reserves the default label only as /^player [0-9a-f]{8}$/i. Names may hold any run of spaces inside (POST /name only trims the ends), and the

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r30-hosting-2: bypass of #3558. #3558 bounded a core's {"$big": digits} before the seat's own thread parses it
 // (4 MB of digits cost ~1 s per decide). The sibling tag {"$u8": hex} in the same revive (core-sandbox.js) has no bound: a decide
 // adapter (any game dev's App Store package) answers one 4 MB hex string and the seat's thread runs match(/../g) over it - 2 M

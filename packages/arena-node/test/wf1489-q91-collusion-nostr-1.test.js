@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q91-collusion-nostr-1: ONE seat's GET /season-rounds answer carrying a real round (its genuine contract, a real round id) with a
 // gameId (or an entry's player / roundKey / outcome) that is a JSON object whose toString is not a function - {"toString":1,"valueOf":1} -
 // makes mergeSignedSeasonAccounts THROW (String(raw.gameId) in seasonContractOf, String(e.player) in readRound), instead of leaving that

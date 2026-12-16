@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 audit q91 (outsider, settlement/donations): THE #2809 FIX GUARDS ONE ORDER ONLY. A gift is now refused over outputs an
 // ENTRY already keeps - but an ENTRY is still taken over outputs a kept GIFT (or a kept ITEM PURCHASE) already paid: verifyDonationOutputs
 // asks outputClaimedByAnother, which counts a row only when its entry_id decodes as a held entry (kanban #2662) - a gift's or a purchase's

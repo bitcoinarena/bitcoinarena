@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 #3142 refute of #2994: a REPLAYED signed body on a stranger's dust bond still decides for the node (newestPerNode ignores the #2426 timestamp rule)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489: a vote payload is not bound to its transaction, so ANYONE can copy a bond's old vote into a new transaction at a
 // later height and it becomes that bond's "last vote" - the operator's change of mind is undone by a stranger.
 import { test } from 'node:test';

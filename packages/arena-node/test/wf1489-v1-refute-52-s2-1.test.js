@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1540 (skeptic 2, a STRANGER, not a seat): the per-seat bound is 4 MB, but the number of seats read is not.
 // A node with no peers and no round of its own (the owner's installed node, networkSeats' fallback) reads every endpoint in its
 // address book, and before a census is read POST /address-announcement takes any self-signed key (up to ADDRESS_BOOK_MAX = 4096).

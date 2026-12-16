@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+# Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 # THE LICENSE IN EVERY SOURCE FILE WHERE IT FITS (2026-10-19: "Die Lizenz muss auch in jedes source file, oder nicht?
 # Da wo es Sinn macht"): an SPDX line and the copyright at the top of each of our own source files (after a shebang or a BOM), and in the
 # files LICENSE section 2 protects a third line saying so. Left out, because their bytes are hashed into ids or pins: the game plugins,
@@ -13,7 +15,11 @@ COPY = 'Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.'
 GUARD = 'Protected by LICENSE section 2: no copy or fork may change the network id or the protocol developers\' donation set here.'
 INCLUDE = re.compile(r'^(packages/|packages/nextblock/unity/Assets/(Scripts|Editor|Tests)/|tools/)')
 EXCLUDE = re.compile(r'(^|/)node_modules/|/dist/|^packages/[^/]+/plugin/|^packages/nextblock/(src|frozen|config)/'
-                     r'|^packages/arena-client/(lock-client|nostr)/|WebGLTemplates/|^src/arena-ui/')
+                     r'|^packages/arena-client/(lock-client|nostr)/|WebGLTemplates/|^src/arena-ui/'
+                     # kanban #5074: Orange Pill Run's core and hosted client (opr-build.mjs inlines them: a header would move its client hash and
+                     # game id), its content-addressed hosted assets, the hosted games' built libraries, and two built page bundles
+                     r'|^packages/orange-pill-run/(src|client|hosted|hosted-v2)/|^tools/hosted-games/lib/'
+                     r'|^packages/arena-installer/www/wizard\.js$|^packages/arena-node/pages/owner-client\.js$')
 KINDS = {'.js': '//', '.mjs': '//', '.cs': '//', '.sh': '#', '.py': '#'}
 PROTECTED = {'packages/arena-protocol/src/genesis-ids.js', 'packages/arena-protocol/src/donation-keys.js',
              'packages/arena-protocol/src/testnet4-donation-set.js', 'packages/arena-protocol/src/testnet4-donation-set-keys.js',

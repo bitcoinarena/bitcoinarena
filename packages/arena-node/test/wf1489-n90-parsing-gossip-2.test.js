@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 n90-parsing-gossip-2: ONE SEAT'S /reveals ANSWER WITH A null ROW BREAKS EVERY HONEST SEAT'S HEAD-TO-HEAD CLOSE (P4, a bypass of #2708).
 // verify.js carryReveals reads each peer's GET /reveals inside a try, but walks the rows OUTSIDE it: `byId.get(String(r.entry))` on a null row
 // throws a TypeError out of carryReveals, so #headToHeadClose's `decided` rejects - no verdict is signed - and the peers after the bad seat (which

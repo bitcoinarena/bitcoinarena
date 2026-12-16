@@ -3,6 +3,9 @@
 // ONE ENTRY PER SESSION KEY IN A HEAD-TO-HEAD ROUND (kanban #1479, feedback #007 by Hexbox Tools, 2026-11-11): the seat count skipped every entry of the
 // entering key, so one session key stood with rock, paper and scissors and revealed only the move that beat the honest player. Now a second entry of the
 // same session key is refused at the door; the honest player and a second real player still take the round's two seats.
+// kanban #3682: in a FREE round an earlier entry holds its session key only once the key has signed something for it at the seat (a batch, a mark,
+// a payout address) - a copier who copied the public player and session key shut the honest entry out. The free-round tests below have the first
+// entry sign its payout address first; before that a second entry of the key is taken, as one under a fresh key always was.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -24,8 +27,8 @@ test('#1479 one session key cannot stand three times with rock, paper and scisso
   const w = await lockRound({ stakeMsat: 0n, serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
-    const enter = async (who, move) => {
-      try { await lockAndPlay(w, who, { session: who.session, hidden: { move, salt: new Uint8Array(randomBytes(32)) }, noMarks: true, only: [], feeLock: false }); return 'taken'; }
+    const enter = async (who, move, more = {}) => {
+      try { await lockAndPlay(w, who, { session: who.session, hidden: { move, salt: new Uint8Array(randomBytes(32)) }, noMarks: true, only: [], feeLock: false, ...more }); return 'taken'; }
       catch (e) { return String(e.message).split('\n')[0].slice(0, 200); }
     };
     const honest = await enter(mk(1), ROCK);
@@ -44,12 +47,12 @@ test('#1479 the key rule itself: an attacker who enters first, while a seat is f
   const w = await lockRound({ stakeMsat: 0n, serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
-    const enter = async (who, move) => {
-      try { await lockAndPlay(w, who, { session: who.session, hidden: { move, salt: new Uint8Array(randomBytes(32)) }, noMarks: true, only: [], feeLock: false }); return 'taken'; }
+    const enter = async (who, move, more = {}) => {
+      try { await lockAndPlay(w, who, { session: who.session, hidden: { move, salt: new Uint8Array(randomBytes(32)) }, noMarks: true, only: [], feeLock: false, ...more }); return 'taken'; }
       catch (e) { return String(e.message).split('\n')[0].slice(0, 200); }
     };
     const attacker = mk(3);
-    const a1 = await enter(attacker, ROCK), a2 = await enter(attacker, PAPER);
+    const a1 = await enter(attacker, ROCK, { address: true }), a2 = await enter(attacker, PAPER);   // a1's key signs its address (kanban #3682)
     const honest = await enter(mk(4), SCISSORS);
     console.log('  FACTS (#1479 first):', JSON.stringify({ a1, a2, honest }));
     assert.equal(a1, 'taken');
@@ -63,8 +66,9 @@ test('#1479 every game, not only head-to-head (the owner: "Auch bei allen andere
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
     const one = mk(5);
-    const enter = async () => { try { await lockAndPlay(w, one, { session: one.session, noMarks: true, only: [], feeLock: false }); return 'taken'; } catch (e) { return String(e.message).split('\n')[0].slice(0, 200); } };
-    const first = await enter(), second = await enter(), other = await (async () => { try { await lockAndPlay(w, mk(6), { session: mk(6).session, noMarks: true, only: [], feeLock: false }); return 'taken'; } catch (e) { return String(e.message).slice(0, 160); } })();
+    const enter = async (more = {}) => { try { await lockAndPlay(w, one, { session: one.session, noMarks: true, only: [], feeLock: false, ...more }); return 'taken'; } catch (e) { return String(e.message).split('\n')[0].slice(0, 200); } };
+    // the first entry's key signs its address (kanban #3682)
+    const first = await enter({ address: true }), second = await enter(), other = await (async () => { try { await lockAndPlay(w, mk(6), { session: mk(6).session, noMarks: true, only: [], feeLock: false }); return 'taken'; } catch (e) { return String(e.message).slice(0, 160); } })();
     console.log('  FACTS (#1479 every game):', JSON.stringify({ first, second, other }));
     assert.equal(first, 'taken');
     assert.match(second, /one entry per session key/);

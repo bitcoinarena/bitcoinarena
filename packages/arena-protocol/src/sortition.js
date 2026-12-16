@@ -207,11 +207,7 @@ export function selectCommittee({ entries, contract, role, exclude, committeeSee
 /** THE DRAW (§5A.7): the role's `drawnForRole` lowest scores, in score order - of whom at most `slots` are seated. */
 export const drawCommittee = (args) => selectCommittee({ ...args, count: drawnForRole(args.contract, args.role) });
 
-export const outpointKey = (e) => {
-  let s = '';
-  for (let i = 0; i < 32; i++) s += e.txid[i].toString(16).padStart(2, '0');
-  return s + ':' + e.vout;
-};
+export const outpointKey = (e) => `${toHex(e.txid.subarray(0, 32))}:${e.vout}`;
 
 /**
  * A ROUND'S ATTESTORS (kanban #630, protocol 21): ATTESTORS_DRAWN node keys of its census, drawn as its committees are (one key one
