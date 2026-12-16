@@ -1059,31 +1059,38 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // follow, for good: every copy handed again is "held byte for byte" and never applied. Once per life, at the first tick (the server's
   // onSeated reads what is set up after the agent), every kept settlement certificate of a held round whose signer nodes are not its
   // seated is applied again; onSeated is idempotent (seatDrawFree writes nothing when nothing changes).
-  let replayed = false;
-  const replaySeated = () => {
-    replayed = true;
-    for (const r of db.prepare("SELECT round_id, cert FROM seat_certs WHERE role = 'settlement'").all()) {
-      try {
-        const rid = new Uint8Array(r.round_id);
-        const seated = certs.get(`${toHex(rid)}:settlement`);
-        if (!seated) continue;                                  // equivocated or unread
-        const row = round.get(rid);
-        if (!row) continue;
-        const have = (typeof round.signerNodes === 'function' ? round.signerNodes(rid) : []).map(toHex).sort().join();
-        if (have === [...seated].sort().join()) continue;
-        onSeated(rid, 'settlement', seated.map(fromHex), decodeRoundContract(new Uint8Array(row.contract)));
-      } catch (e) { log(`[seating] write-in again: ${e.message}`); }
+  // A PAGE A TURN, AND A CERTIFICATE DECODED ONLY FOR A ROUND STILL HELD (kanban #4971): every settlement row was read in one statement and each
+  // decoded before its round was looked up (3000 rows, 3000 decodes at the first tick)
+  let replayed = null;
+  const replaySeated = async () => {
+    for (let after = 0; ;) {
+      const rows = db.prepare("SELECT rowid, round_id FROM seat_certs WHERE role = 'settlement' AND rowid > ? ORDER BY rowid LIMIT ?").all(after, INDEX_PAGE);
+      for (const r of rows) {
+        after = r.rowid;
+        try { replayOne(new Uint8Array(r.round_id)); } catch (e) { log(`[seating] write-in again: ${e.message}`); }
+      }
+      if (rows.length < INDEX_PAGE) return;
+      await new Promise((res) => setImmediate(res));
     }
+  };
+  const replayOne = (rid) => {
+    const row = round.get(rid);
+    if (!row) return;
+    const seated = certs.get(`${toHex(rid)}:settlement`);
+    if (!seated) return;                                      // equivocated or unread
+    const have = (typeof round.signerNodes === 'function' ? round.signerNodes(rid) : []).map(toHex).sort().join();
+    if (have === [...seated].sort().join()) return;
+    onSeated(rid, 'settlement', seated.map(fromHex), decodeRoundContract(new Uint8Array(row.contract)));
   };
   async function tick() {
     if (busy) return;
-    if (!replayed) replaySeated();
     busy = true;
     const t0 = Date.now(); let fellBack = 0, peers = 0, rounds = 0;
     // WHERE A LONG TICK WENT (kanban #803: test host seat 7 ran ticks of 60-99 s with every node answering): each phase's time, logged with it
     const took = { unwritten: 0, presents: 0, reads: 0, single: 0, 'take+certify': 0 };
     let mark = Date.now(); const lap = (k) => { const n = Date.now(); took[k] += n - mark; mark = n; };
     try {
+      await (replayed ||= replaySeated().catch((e) => log(`[seating] write-in again: ${e.message}`)));   // kanban #1940, #4971: once a life
       await index();
       await (reseatsFilled ||= backfillReseats().catch((e) => log(`[seating] reseat rows: ${e.message}`)));   // kanban #4971: once a life
       // OFF UNTIL THE CHECK-INS ARE DRAWN RIGHT (kanban #2564, measured 2026-11-12 on fed2-1: 46,626 of 46,728 held check-in seatings fail verifySeating
