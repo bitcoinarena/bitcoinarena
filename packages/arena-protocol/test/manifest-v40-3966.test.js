@@ -146,10 +146,16 @@ for (const [game, want] of Object.entries(RULING)) {
     const newest = newestOf(all), b = nextBody(newest, RULED[game]);
     assert.equal(b.gameName, game); assert.equal(b.version, newest.version + 1);
     assert.equal(toHex(b.parentManifestId), toHex(gameIdOf(newest)), 'its parent is the newest version');
-    // ITS DEVELOPER IS THE RELEASE KEY SET, 2 OF 3 (kanban #3989, ruling 12109), no longer the newest version's single key: its old key hands it over
+    // Check both the original handover from the last single key and the next update under the same release set.
+    const legacyParent = newestOf(all.filter((m) => !m.devKeySet));
+    const first = all.find((m) => m.version === legacyParent.version + 1);
+    assert.deepEqual(first.parentManifestId, gameIdOf(legacyParent));
+    assert.ok(first.handover?.length);
+    assert.deepEqual(first.gameDevPubkey, b.gameDevPubkey);
+    assert.notDeepEqual(first.gameDevPubkey, legacyParent.gameDevPubkey);
     assert.deepEqual(b.devKeySet, { threshold: 2, keys: RELEASE_DEV_SET.keys });
     assert.equal(toHex(b.gameDevPubkey), toHex(devKeySetId(RELEASE_DEV_SET)));
-    assert.notEqual(toHex(b.gameDevPubkey), toHex(newest.gameDevPubkey));
+    assert.deepEqual(b.gameDevPubkey, newest.gameDevPubkey);
     assert.equal(b.requiredProtocolVersion, TWO_ZERO_VERSION);
     assert.deepEqual(b.cores, newest.cores);
     // EACH 2.0 CLIENT IS ITS HOSTED CLIENT (kanban #3980, #3981): the one HTML file a node serves at /play, not the in-page list of the version before
@@ -160,8 +166,8 @@ for (const [game, want] of Object.entries(RULING)) {
     assert.deepEqual([s.kind, s.roundMs, s.lateJoinMs, s.players, s.stakesSat, s.perDay], [want.kind, want.roundMs, want.lateJoinMs, want.players, want.stakes, want.perDay]);
     if (want.kind === DUTY_KIND.MARKET_PERIOD) assert.equal(s.marketKind, 'book', 'kanban #4410 ruling 12921: Up or Down 15m is a book');
     if (game === 'btc-updown-15m') assert.equal(s.roundMs, newest.roundPeriodMs, 'the market\'s period');
-    // the round facts the legacy table holds for the newest version, now signed (ruling 12031 on #3967)
-    const legacy = LEGACY_GAME_FACTS[toHex(gameIdOf(newest))] || {};
+    // the round facts the legacy table holds for the last single-key version, now signed (ruling 12031 on #3967)
+    const legacy = LEGACY_GAME_FACTS[toHex(gameIdOf(legacyParent))] || {};
     assert.deepEqual((b.roundFacts ? b.roundFacts.sharedWorld : []).map(toHex), legacy.sharedWorld ? [...legacy.sharedWorld] : []);
     assert.equal(b.roundFacts ? b.roundFacts.seatsPerTable > 0 : false, legacy.seatsPerTable === true);
     if (legacy.seatsPerTable) assert.equal(b.roundFacts.seatsPerTable, newest.players);

@@ -31,8 +31,10 @@ test('#4678 (audit c1-page-entry-1): one seat\'s /day-board row pushes the hones
   // the hostile seat: the same day, plus one invented run of this player that ends exactly at the day's last entry tick
   const hostile = { day, level: { seed: 1 }, runs: [{ player: ME, attempt: 2, joinTick: closeTick - day.runTicks }] };
   const nodes = ['https://seat-evil.example', 'https://seat-1.example', 'https://seat-2.example', 'https://seat-3.example', 'https://seat-4.example'];
+  const nodeKey = new Map(nodes.map((u, i) => [u, String(i + 1).padStart(2, '0').repeat(32)]));
   const fetch = async (url) => {
-    const body = url.startsWith('https://seat-evil.example') ? hostile : honest;
+    const base = nodes.find((u) => url.startsWith(u));
+    const body = { ...(base === nodes[0] ? hostile : honest), node: nodeKey.get(base) };
     return { ok: true, json: async () => JSON.parse(JSON.stringify(body)) };
   };
   let joined = null;

@@ -158,8 +158,11 @@ export function withPolicyMeta(files, list) {
  * game core), and no file loaded from anywhere but the bundle (a <script src>, <link href> or <iframe src> to another origin). Answers the
  * reasons, [] when there is none.
  */
-export function bundleRefusals(files) {
+export function bundleRefusals(files, workerSource) {
   const why = [];
+  // #5036: the service worker is hand-written. The assembled page must ship the archived bytes unchanged.
+  if (workerSource && !workerSource.equals(files['verify-sw.js'] ?? Buffer.alloc(0)))
+    why.push('verify-sw.js is missing or differs from the source commit');
   const GAME = /^(games\/|Build\/|ServerData\/|StreamingAssets(-astc)?\/|textures\.json$|build\.txt$|blwp-core(-[0-9a-f]{8})?\.js$|core-[0-9a-f]{8}\.js$)/;
   for (const p of Object.keys(files)) if (!isLegacyPath(p) && GAME.test(p)) why.push(`${p} is game code outside legacy/`);
   for (const [p, b] of Object.entries(files)) {
@@ -265,7 +268,7 @@ export async function buildBundle({ out, version, ref = 'HEAD', cache = join(hom
     log(`  ${r.stdout.trim()}`);
     // 5. what may not be in it, the two policies, each document's meta, the list, the directory's CID, the pointer
     const raw = readBundle(page);
-    const refused = bundleRefusals(raw);
+    const refused = bundleRefusals(raw, readFileSync(join(stage, 'src/arena-ui/verify-sw.js')));
     if (refused.length) throw new Error(`the page is not a frontend bundle: ${refused.join('; ')}`);
     const { csp, cspLegacy } = bundleCsp(raw);
     const files = withPolicyMeta(raw, { csp, cspLegacy });
