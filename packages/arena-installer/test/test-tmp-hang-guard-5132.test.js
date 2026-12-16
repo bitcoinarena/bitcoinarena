@@ -5,7 +5,7 @@
 // Three fixtures: one ends, one leaves a listening server open after its test passes (#5164), one awaits forever with a seat that ignores
 // SIGTERM.
 //
-//     node --test tools/test-tmp-hang-guard-5132.test.mjs
+//     (from packages/arena-installer) node --test test/test-tmp-hang-guard-5132.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -15,8 +15,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const WRAPPER = fileURLToPath(new URL('./test-tmp.mjs', import.meta.url));
-const FIXTURES = fileURLToPath(new URL('./test-tmp-fixtures/', import.meta.url));
+const WRAPPER = fileURLToPath(new URL('../../../tools/test-tmp.mjs', import.meta.url));
+const FIXTURES = fileURLToPath(new URL('../../../tools/test-tmp-fixtures/', import.meta.url));
 const linux = process.platform === 'linux';
 
 /** Runs the wrapper on the fixtures in a process group of its own; past `deadline` ms the whole group is killed. */
