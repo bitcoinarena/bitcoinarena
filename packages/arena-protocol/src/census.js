@@ -556,7 +556,7 @@ export function chainViewOf(view) {
     if (view.blocks[i].positions !== undefined)
       return { ok: false, why: `block ${height} is offered as part of a block, and only a seat's own index (partialViewOf) makes one` };
     // THE ROOT OF A BLOCK'S TRANSACTIONS, READ ONCE PER LIST (kanban #4063: every census of a ~8,300-block view hashed every transaction's
-    // merkle tree again - 0.9 s of each derivation on a MacBook). Compared with this header's claim on every call, as before.
+    // merkle tree again - 0.9 s of each derivation on a test machine). Compared with this header's claim on every call, as before.
     let read;
     try { read = merkleKept(view.blocks[i].transactions); }
     catch (e) { return { ok: false, why: `block ${height} carries something that is not a transaction: ${e.message}` }; }
@@ -745,7 +745,7 @@ export function chainFactsAt(blocks, censusHeight) {
 
 // THE SAME FACTS, READ ONCE PER CHAIN AND KEPT AS IT GROWS (kanban #4063, measured 2026-12-02: a live testnet4 seat's census reads every block
 // from 156,036 - ~8,300 blocks, 88,000 transactions - and chainFactsAt built its four maps over all of them twice per census, every census
-// height again; a posted series derives seven, and with newestUpdates and the merkle checks a posting held a Beelink seat's loop ~2 min).
+// height again; a posted series derives seven, and with newestUpdates and the merkle checks a posting held a seat's loop ~2 min).
 // A view of consecutive heights is read into one index per first block, extended block by block as later heights are asked, and answered at
 // any height it covers by the heights it holds: created where the first copy of a txid appeared, spent at the last spend at or below the
 // height - what reading the blocks up to that height gives. The blocks are compared by their transaction lists (the very objects, shared
