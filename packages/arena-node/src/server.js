@@ -29,6 +29,7 @@ import { seriesWriter, writeGuarded } from './series-writer.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
+import { expectedAnnounceMessage } from './grid-build.js';
 import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-random.js';
 import { servedNodes, mergeServedRounds, servedFinalFacts, servedNodesOfFacts, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX, undrawnRootTaken } from '../../arena-protocol/src/served-nodes.js';
 import { decodePurchase, purchaseSigned } from '../../arena-protocol/src/purchase.js';
@@ -11267,6 +11268,20 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const took = seriesPublicationSigTake(sid, t, fromHex(String(txHex).toLowerCase()), sigHex);
       if (!took.ok) return { ok: false, code: took.status, why: `series ${id.slice(0, 16)}: ${took.why}` };
     }
+    // BELOW VERSION 40, THE PUBLISHER'S SIGNATURE OVER THIS SERIES AND TXID (kanban #3767): optional for backwards compatibility on
+    // chain-reading seats, required to replace a kept publication on a seat that reads no chain (closes copied-input unsigned replacement),
+    // and lets the creator immediately replace an unseen (stranger's) first announcement before the publisher's tx reaches this seat's mempool
+    const txidHex = toHex(Uint8Array.from(tx.txid).reverse());
+    let creatorSigned = false;
+    if (!seriesPublicationSigned(t) && sigHex !== null && sigHex !== undefined && sigHex !== '') {
+      if (!(t.creatorPubkey instanceof Uint8Array)) return { ok: false, code: 403, why: `series ${id.slice(0, 16)} names no creator, so no announcement signature belongs to it` };
+      const s = String(sigHex).toLowerCase();
+      if (!/^[0-9a-f]{128}$/.test(s)) return { ok: false, code: 403, why: `series ${id.slice(0, 16)}: announcement signature must be 64 bytes (128 hex)` };
+      let good = false;
+      try { good = !!schnorr.verify(fromHex(s), expectedAnnounceMessage(sid, txidHex), t.creatorPubkey); } catch { good = false; }
+      if (!good) return { ok: false, code: 403, why: `series ${id.slice(0, 16)}: that announcement signature is not the named creator's over this series and publication` };
+      creatorSigned = true;
+    }
     const period = BigInt(t.seriesPeriodMs), count = Number(t.seriesCount);
     const lastClose = Number(t.entryCloseMs + BigInt(count - 1) * period);
     if (lastClose < Date.now()) return { ok: false, code: 410, why: 'that grid\'s last round has closed' };
@@ -11281,22 +11296,25 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       committeeTimeMs: Number(t.committeeTimeMs), federation: t.federationId ? toHex(t.federationId) : '',
       // ITS CREATOR, whose signature over the series id was checked above: who a day marker of its publication is from (kanban #1168)
       creator: t.creatorPubkey instanceof Uint8Array ? toHex(t.creatorPubkey) : null,
-      publication: { txid: toHex(Uint8Array.from(tx.txid).reverse()), height: null, ...(seriesPublicationSigned(t) ? { sig: String(sigHex).toLowerCase() } : {}) }, announcedAtMs: Date.now(),
+      publication: { txid: txidHex, height: null, ...(seriesPublicationSigned(t) ? { sig: String(sigHex).toLowerCase() } : {}) }, announcedAtMs: Date.now(),
       // THE COINS IT SPENDS: a later announcement of this grid that spends one of them is a fee raise of it (kanban #3740)
       inputs: tx.inputs.map((i) => `${toHex(Uint8Array.from(i.previousTxid).reverse())}:${i.previousVout}`),
       // ITS SIGNED LINE (kanban #4035): served at GET /series-template, so a node that was down when the grid was announced reads who posted
       // the day from the seats that were up (the reader checks the hash and the creator signature itself)
-      line: seriesLineOf(t, encodeRoundContract) };
-    // ONE PUBLICATION REPLACES ANOTHER ONLY ON BETTER EVIDENCE (kanban #3740, audit gossip r2-2: the series line is public, the door is open,
-    // and the transaction is only parsed - a stranger re-posted the line with made-up bytes carrying the publication output, and since #1126
-    // every seat named a txid that never confirms, the honest grid "publication unconfirmed" until its last close). A fee raise (#1126) still
-    // replaces it: the new one must be in this node's mempool or recent blocks, and the kept one in neither or spent from the same coins. A
-    // seat that reads no chain takes only one spending a coin the kept one spends. The first announcement is still taken unread (#1378:
-    // the publication may reach this node's mempool seconds after it is announced); a made-up first one gives way to the real one this way.
+      line: seriesLineOf(t, encodeRoundContract),
+      ...(creatorSigned ? { creatorSigned: true } : {}) };
+    // ONE PUBLICATION REPLACES ANOTHER ONLY ON BETTER EVIDENCE (kanban #3740, #3767, audit gossip r2-2: the series line is public, the door
+    // is open, and the transaction is only parsed - a stranger re-posted the line with made-up bytes carrying the publication output, and since
+    // #1126 every seat named a txid that never confirms, the honest grid "publication unconfirmed" until its last close). A fee raise (#1126)
+    // still replaces it: on a chain-reading seat, the new one must be in this node's mempool or recent blocks, and the kept one in neither,
+    // spent from the same coins, or unsigned while the new one is creator-signed; a creator-signed announcement also immediately replaces an
+    // unseen kept txid (#3767). A seat that reads no chain takes a replacement of a grid below version 40 only with the series creator's
+    // signature (#3767), never on copied inputs alone; a version-40 one, whose every announcement is creator-signed (#4284), on a shared coin.
+    // The first announcement is still taken unread (#1378: the publication may reach this node's mempool seconds after it is announced).
     const kept = announced.get(id);
     if (kept && kept.publication && kept.publication.txid !== e.publication.txid) {
       const shares = Array.isArray(kept.inputs) && e.inputs.some((o) => kept.inputs.includes(o));
-      let better = shares;
+      let better = seriesPublicationSigned(t) ? shares : creatorSigned;
       if (typeof chainInMempool === 'function') {
         const seen = async (txid) => {
           try { if (await chainInMempool(txid)) return true; } catch { /* read below */ }
@@ -11304,10 +11322,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           try { const tip = Number(await chainTip()); for (let h = tip; h > tip - PENDING_BACK; h--) if ((await idsAt(h)).has(txid)) return true; } catch { /* not seen */ }
           return false;
         };
-        better = (await seen(e.publication.txid)) && (shares || !(await seen(String(kept.publication.txid))));
+        const keptSeen = await seen(String(kept.publication.txid));
+        if (creatorSigned && !keptSeen) better = true;
+        else better = (await seen(e.publication.txid)) && (shares || !keptSeen || (creatorSigned && !kept.creatorSigned));
       }
-      if (!better) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} keeps publication ${String(kept.publication.txid).slice(0, 16)}: ${e.publication.txid.slice(0, 16)} is ${typeof chainInMempool === 'function' ? 'not in this node\'s mempool or chain, or the kept one is and this one spends none of its coins' : 'no fee raise of it (it spends none of its coins)'}` };
+      if (!better) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} keeps publication ${String(kept.publication.txid).slice(0, 16)}: ${e.publication.txid.slice(0, 16)} is ${typeof chainInMempool === 'function' ? 'not in this node\'s mempool or chain, or the kept one is and this one spends none of its coins' : seriesPublicationSigned(t) ? 'no fee raise of it (it spends none of its coins)' : 'not signed by the series creator'}` };
       if (announced.get(id) !== kept) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} was announced again meanwhile` };
+    } else if (kept && kept.publication && kept.publication.txid === e.publication.txid && kept.creatorSigned && !creatorSigned) {
+      // an unsigned re-post of the same txid never strips creatorSigned from the kept entry
+      return { ok: true, series: id, publication: e.publication.txid, firstCloseMs: String(e.firstCloseMs), slots: count };
     }
     announced.set(id, e);
     try { round.db.prepare('INSERT INTO expected_grids (series, body, last_close_ms) VALUES (?, ?, ?) ON CONFLICT(series) DO UPDATE SET body = excluded.body, last_close_ms = excluded.last_close_ms').run(id, JSON.stringify(e), lastClose); } catch { /* kept in memory */ }
@@ -13296,6 +13319,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // line must be a grid its creator signed, and the transaction must carry that series' publication output; kept until its last close
       if (req.method === 'POST' && url.pathname === '/expected') {
         let j; try { j = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'an announcement is JSON { line, tx, sig? }'); }
+        if (!j || typeof j !== 'object') return text(res, 400, 'an announcement is JSON { line, tx, sig? }');
         const got = await announceGrid(j.line, j.tx, j.sig || null);
         return claimJson(got.ok ? 200 : got.code, got);
       }

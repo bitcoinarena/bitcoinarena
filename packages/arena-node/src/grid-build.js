@@ -13,7 +13,7 @@ import { buildRules } from '../../arena-protocol/src/rules.js';
 import { encodeRoundContract, decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { meetsCensusMinimum } from '../../arena-protocol/src/census.js';
 import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import { seriesLineOf, parseSeriesLine } from './series-line.js';
 import { fundAtRate } from './fund-at-rate.js';
 import { textHead } from './peer-read.js';
@@ -101,8 +101,9 @@ export async function publishGridTx({ outs, rpc, feeRate, dry = false }) {
 }
 
 /**
- * AND ANNOUNCED (kanban #560): every seat in `targets` gets each signed line and the publication (POST /expected), checks both and says
- * when the grid's first window comes. -> how many took it, of how many asked.
+ * AND ANNOUNCED (kanban #560, #3767): every seat in `targets` gets each signed line and the publication (POST /expected), with the
+ * creator's signature over (series id, txid) when `creatorSecret` is given, checks both and says when the grid's first window comes.
+ * -> how many took it, of how many asked.
  */
 // `creatorSecret` (kanban #4284, ruling #4447): a version-40 grid's line goes with its creator's signature over (series id, txid) - the only
 // kind of transaction a seat counts as its publication; a seat refuses a version-40 announcement without it
@@ -111,8 +112,31 @@ export const seriesPublicationSigOf = (line, txHex, creatorSecret) => {
   if (!seriesPublicationSigned(t) || !creatorSecret) return null;
   return toHex(schnorr.sign(seriesPublicationMessage(seriesId(t), parseTransaction(Uint8Array.from(Buffer.from(String(txHex), 'hex'))).txid), creatorSecret));
 };
+/**
+ * WHAT THE SERIES CREATOR SIGNS ON AN ANNOUNCEMENT OF A GRID BELOW VERSION 40 (kanban #3767): domain-separated over the 32-byte series id
+ * and 32-byte display-order publication txid, so a seat without a chain view refuses unsigned copied-input replacements and a chain-reading
+ * seat can replace an unseen (stranger's) first announcement before the publisher's tx reaches its mempool. A version-40 grid carries its
+ * publication proof instead (seriesPublicationSigOf above).
+ */
+export const EXPECTED_ANNOUNCE_TAG = 'ARENA/v1/ExpectedAnnouncement';
+export function expectedAnnounceMessage(seriesIdBytes, txidHex) {
+  const txid = fromHex(String(txidHex || '').toLowerCase());
+  if (!(seriesIdBytes instanceof Uint8Array) || seriesIdBytes.length !== 32) throw new Error('expected 32-byte series id');
+  if (txid.length !== 32) throw new Error('expected 32-byte txid');
+  const body = new Uint8Array(64);
+  body.set(seriesIdBytes, 0);
+  body.set(txid, 32);
+  return taggedHash(EXPECTED_ANNOUNCE_TAG, body);
+}
+const announceSigOf = (line, txHex, creatorSecret) => {
+  if (!creatorSecret) return null;
+  const t = parseSeriesLine(line);
+  if (seriesPublicationSigned(t)) return seriesPublicationSigOf(line, txHex, creatorSecret);
+  const txidHex = toHex(Uint8Array.from(parseTransaction(fromHex(String(txHex || '').toLowerCase())).txid).reverse());
+  return toHex(schnorr.sign(expectedAnnounceMessage(seriesId(t), txidHex), creatorSecret));
+};
 export async function announceGrid({ lines, tx, targets, fetchFn = fetch, timeoutMs = 20000, creatorSecret = null }) {
-  const sigs = lines.map((line) => { try { return seriesPublicationSigOf(line, tx, creatorSecret); } catch { return null; } });
+  const sigs = lines.map((line) => { try { return announceSigOf(line, tx, creatorSecret); } catch { return null; } });
   const said = await Promise.all(lines.flatMap((line, k) => targets.map(async (u) => {
     try { const r = await fetchFn(`${u}/expected`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ line, tx, ...(sigs[k] ? { sig: sigs[k] } : {}) }), signal: AbortSignal.timeout(timeoutMs) }); return r.ok; } catch { return false; }
   })));

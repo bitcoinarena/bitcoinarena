@@ -462,12 +462,22 @@ export function createDayDuty(o) {
       series: (got.series || []).length, firstStart: got.firstStart, lastClose: got.lastClose, committeeTime: got.committeeTime }); return null; }
     if (!got.ok) throw new Error(got.why || 'the grid was not published');
     const n = plan || late ? keptOf(slot).filter((k) => k.emergency).length + 1 : 0;
+    const tracksFirstAnnounce = !!(got.announcePending || got.announced);
     // the dead primary this one posts again (kanban #4900 Q2): moved aside, kept as this node's own
     if (!plan && !late && existsSync(fileOf(slot))) renameSync(fileOf(slot), join(dir, `${item}-${slot}-dead${deadKeptOf(slot).length + 1}.json`));
     const k = { file: plan || late ? join(dir, `${item}-${slot}-e${n}.json`) : fileOf(slot), item, slot, target: new Date(startMs).toISOString(), txid: got.txid, series: got.series, lines: got.lines,
       posted: null, emergency: !!(plan || late), ...(late ? { late: true, endMs: late.endMs } : {}), committeeMs: times.committeeMs, firstStartMs: times.firstStartMs, censusHeight: base.censusHeight, censusHash: base.censusHash,
-      gameId: base.id, version: base.version, publishedAtMs: now(), announcedTxid: got.txid, ...(got.announcedTo ? { announcedTo: got.announcedTo } : {}) };
+      gameId: base.id, version: base.version, publishedAtMs: now(), announcedTxid: tracksFirstAnnounce ? null : got.txid, ...(got.announcedTo ? { announcedTo: got.announcedTo } : {}) };
     keep(k);
+    if (tracksFirstAnnounce) {
+      let firstAnn = null;
+      try { firstAnn = got.announcePending ? await got.announcePending : got.announced; } catch { firstAnn = { took: 0, of: 0 }; }
+      if (firstAnn) {
+        k.announce = { txid: got.txid, tries: 1, atMs: now(), took: firstAnn.took, of: firstAnn.of };
+        if (firstAnn.of > 0 && firstAnn.took === firstAnn.of) k.announcedTxid = got.txid;
+        keep(k);
+      }
+    }
     seen.mine.push({ app: game, slot, txid: got.txid, emergency: !!(plan || late), atMs: now() });
     say({ dutyDay: plan ? 'EMERGENCY PUBLISHED' : late ? 'LATE DAY PUBLISHED' : 'published', item, slot, target: k.target, txid: got.txid, series: got.series.map((x) => x.slice(0, 16)), rounds: got.rounds,
       version: base.version, gameId: String(base.id || '').slice(0, 16), censusHeight: base.censusHeight, committeeTime: new Date(times.committeeMs).toISOString(), firstStart: new Date(times.firstStartMs).toISOString() });
@@ -670,12 +680,14 @@ export function createDayDuty(o) {
     try { return { hex: String(await chainCall('getrawtransaction', [txid])), confirmations: 0 }; } catch { return null; }
   };
   /**
-   * RE-ANNOUNCED AFTER A FEE RAISE (kanban #1126): the posting's lines with its new publication to the seats the first announcement went to
-   * (and the seats known now); each seat keeps one publication per series and takes the new one in place of the old. Asked again every
-   * DUTY_RESEND_EVERY_MS while a seat did not take it, at most DUTY_REANNOUNCE_TRIES times, never past the day's end. -> changed
+   * RE-ANNOUNCED AFTER A FEE RAISE OR A REFUSED FIRST ANNOUNCEMENT (kanban #1126, #3767): the posting's lines with its publication to the
+   * seats the first announcement went to (and the seats known now); each seat keeps one publication per series and takes the new one in
+   * place of the old. Asked again every DUTY_RESEND_EVERY_MS while a seat did not take it, at most DUTY_REANNOUNCE_TRIES times, never past
+   * the day's end. -> changed
    */
   const reannounce = async (k, v, nowMs) => {
-    if (!announce || dry || !k.bumped || !k.lines || !k.lines.length || k.announcedTxid === k.txid) return false;
+    if (!announce || dry || !k.lines || !k.lines.length || k.announcedTxid === k.txid) return false;
+    if (!k.bumped && k.announcedTxid !== null) return false;
     if (v.state === 'dead' || dayOver(k, nowMs)) return false;
     const a = k.announce && k.announce.txid === k.txid ? k.announce : { txid: k.txid, tries: 0, atMs: 0 };
     if (a.tries >= DUTY_REANNOUNCE_TRIES || nowMs - a.atMs < DUTY_RESEND_EVERY_MS) return false;

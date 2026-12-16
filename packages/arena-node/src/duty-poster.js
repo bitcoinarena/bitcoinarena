@@ -693,13 +693,14 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     }
     const targets = await seatUrls();
     if (absent) await Promise.all(targets.map((u) => fetchFn(`${u}/absent`, { method: 'POST', body: JSON.stringify(absent), signal: AbortSignal.timeout(8000) }).catch(() => null)));
-    announceGrid({ lines: built.lines, tx: sent.hex, targets, fetchFn, creatorSecret: kind.creatorSecret || null })
-      .then((s) => say({ dutyDay: 'announced', txid: sent.txid.slice(0, 16), seats: `${s.took}/${s.of}` })).catch(() => {});
-    // the seats it went to are kept with the posting: a fee raise is announced to the same ones (kanban #1126)
+    const announcePending = announceGrid({ lines: built.lines, tx: sent.hex, targets, fetchFn, creatorSecret: kind.creatorSecret || null })
+      .then((s) => { say({ dutyDay: 'announced', txid: sent.txid.slice(0, 16), seats: `${s.took}/${s.of}` }); return s; })
+      .catch(() => ({ took: 0, of: targets.length * built.lines.length }));
+    // the seats it went to are kept with the posting: a fee raise, or a refused first announcement (#3767), is announced to the same ones (kanban #1126)
     return { ok: true, published: true, protocolVersion, txid: sent.txid, series: built.ids.map(toHex), lines: built.lines, rounds: built.rounds, lastCloseMs: built.lastCloseMs, firstStartMs: built.start,
-      announcedTo: targets };
+      announcedTo: targets, announcePending };
   };
-  // A FEE RAISE ANNOUNCED AGAIN (kanban #1126): to the seats the first announcement went to and every seat known now
+  // A FEE RAISE OR REFUSED FIRST ANNOUNCEMENT ANNOUNCED AGAIN (kanban #1126, #3767): to the seats the first announcement went to and every seat known now
   // a fee raise is a new txid: its creator signs it again (kanban #4284) - every grid this poster posts is created with this node's key
   const announce = async ({ lines, tx, targets = [] }) => announceGrid({ lines, tx, targets: [...new Set([...targets, ...(await seatUrls())])], fetchFn, creatorSecret: nodeSecret || null });
   // THE PUBLIC CHAIN (kanban #1126): a publication our chain has not confirmed is sent there too - on testnet4 only, unless
