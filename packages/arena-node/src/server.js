@@ -7465,8 +7465,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return before;
     };
     const hasTable = (name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
-    const certHeld = seating && hasTable('seat_certs') ? db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? LIMIT 1') : null;
+    // A CERTIFICATE IN EITHER STORE (presence-book.js heldCert): the seating agent's own (seat_certs) or one gathered and verified (presence_certs)
+    const certHeld = seating && hasTable('seat_certs') ? { get: (id) => SEATING_ROLES.some((role) => presence.heldCert(id, role)) } : null;
     const reseatHeld = hasTable('seat_reseats') ? db.prepare('SELECT 1 FROM seat_reseats WHERE anchor = ? AND idx <= ? LIMIT 1') : null;
+    // a gathered certificate has no seat_reseats row: the lowest check-in index of each table with one, read once a walk when first asked
+    let gathered = null;
+    const gatheredAt = (anchorHex, index) => {
+      if (!gathered) {
+        gathered = new Map();
+        for (const r of db.prepare('SELECT DISTINCT round_id FROM presence_certs').all()) {
+          let a = null, c = null; try { c = round.contractOf(new Uint8Array(r.round_id)); a = c ? tableAnchorOf(c) : null; } catch { a = null; }
+          if (a && !a.first) { const h = toHex(a.anchorId); gathered.set(h, Math.min(gathered.get(h) ?? Infinity, c.roundIndex)); }
+        }
+      }
+      return (gathered.get(anchorHex) ?? Infinity) <= index;
+    };
     // A LATER ROUND OF A TABLE IS SEATED BY ITS TABLE (seating-agent.js seatedAt): its certificate is kept under the table's round 0, or under a
     // check-in at or below its index (seat_reseats), never under its own id. A seat that runs no seating (its
     // seat_certs are empty: presence-book.js makes the table) or holds no such table cannot tell whether a round was seated: it lapses nothing
@@ -7474,7 +7487,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!certHeld || certHeld.get(rid)) return true;
       let a = null; try { a = tableAnchorOf(c); } catch { a = null; }
       if (!a || a.first) return false;
-      return !!certHeld.get(a.anchorId) || !reseatHeld || !!reseatHeld.get(toHex(a.anchorId), c.roundIndex);
+      return !!certHeld.get(a.anchorId) || !reseatHeld || !!reseatHeld.get(toHex(a.anchorId), c.roundIndex) || gatheredAt(toHex(a.anchorId), c.roundIndex);
     };
     const held = [
       db.prepare('SELECT 1 FROM stake_locks WHERE round_id = ? LIMIT 1'),

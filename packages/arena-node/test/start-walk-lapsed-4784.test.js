@@ -185,3 +185,25 @@ test('#4784 with seating off, a never-seated lockless round is picked, not lapse
   db.close();
   assert.deepEqual({ picked: mark.picked, lapsed: mark.lapsed }, { picked: [toHex(ridOf(1))], lapsed: [] });
 });
+
+// A GATHERED CERTIFICATE SEATS AS THE AGENT'S OWN (presence-book.js takeCert keeps a verified peer certificate in presence_certs only, and heldCert
+// reads either store): a round whose only certificate is gathered - under its id, its table's anchor or a check-in of its table - is not lapsed
+test('#4784 a round whose only certificate is a verified one in presence_certs is picked, not lapsed', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  db.exec('CREATE TABLE IF NOT EXISTS presence_certs (round_id BLOB NOT NULL, role TEXT NOT NULL, close_ms INTEGER NOT NULL, cert BLOB NOT NULL, PRIMARY KEY (round_id, role))');
+  const gather = (rid) => db.prepare('INSERT INTO presence_certs (round_id, role, close_ms, cert) VALUES (?, ?, ?, ?)').run(rid, 'settlement', 1, new Uint8Array([1]));
+  const now = Date.now();
+  putRound(db, 1, now - 4 * DAY); gather(ridOf(1));                // under its own id
+  const table = { protocolVersion: 2, gameId: fromHex(TABLE_GAME_ID) };
+  putRound(db, 2, now - 4 * DAY, { ...table, seriesId: b32(0x77), roundIndex: 3 });   // under its table's anchor
+  gather(tableAnchorOf({ ...table, seriesId: b32(0x77), roundIndex: 3 }).anchorId);
+  putRound(db, 3, now - 4 * DAY, { ...table, seriesId: b32(0x78), roundIndex: 9 });   // under its table's check-in at round 5 (a round still open here)
+  putRound(db, 4, now - 2 * DAY, { ...table, seriesId: b32(0x78), roundIndex: 5 }); gather(ridOf(4));
+  putRound(db, 5, now - 4 * DAY, { ...table, seriesId: b32(0x78), roundIndex: 4 });   // before that check-in, nothing gathered at or below it: lapsed
+  const mark = await walkOnce(t, db, now);
+  db.close();
+  assert.deepEqual({ picked: [...mark.picked].sort(), lapsed: mark.lapsed },
+    { picked: [1, 2, 3, 4].map((n) => toHex(ridOf(n))).sort(), lapsed: [toHex(ridOf(5))] });
+});
