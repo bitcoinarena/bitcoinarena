@@ -569,6 +569,7 @@
 
     #err { display: none; color: #ff6b6b; max-width: 560px; text-align: center; font-size: 17px; font-weight: 600; line-height: 1.4; margin-top: 10px; }
     #err.show { display: block; }
+    #err .arena-open-login { display: block; width: max-content; margin: 14px auto 0; padding: 10px 18px; border-radius: 10px; background: #f7931a; color: #111; font-weight: 700; text-decoration: none; }
     /* A donation that already left the wallet, from the tab's notes, under a
        refusal: the player is told what was paid even when the round is gone. */
     #arena-donation-noted { display: none; color: #e8eaed; max-width: 560px; text-align: center; font-size: 14px; }
@@ -4346,6 +4347,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // reload never asks the login page): a guard's stop for a file not on its list, or the page's code missing, sends the tab once through the
     // login page this browser came from (arena.login.back), which checks the node again and hands the guard the current list - then back here.
     // At most once in two minutes: a second stop is shown as before.
+    // kanban #5126 (owner 2026-12-16 15:47Z, a tablet signed in before a page swap): the login page an error points to - the one this browser
+    // came from (arena.login.back, an https address), else the default login page (testnet on a testnet node)
+    window.ARENA_LOGIN_PAGE_URL = () => {
+      let back = '';
+      try { back = String((window.ARENA_BROWSER_STORE && window.ARENA_BROWSER_STORE() && window.ARENA_BROWSER_STORE().getItem('arena.login.back')) || ''); } catch (e) { back = ''; }
+      if (/^https:\/\/[^/\s]+\//.test(back)) return back;
+      return 'https://arena-verify.github.io/login.html' + (/(^|\.)testnet\./.test(String(location.hostname || '')) ? '?net=testnet' : '');
+    };
     window.ARENA_RELOGIN = (why) => {
       try {
         if (!/^\/site\//.test(location.pathname)) return false;
@@ -4382,6 +4391,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         window.ARENA_LOAD_STALLED = { stage: stage.textContent, pct: bootPct + ' %', afterS: 8, why: 'arena-client.js not loaded' };
         console.error('[arena] #5121b the page\'s code (arena-client.js) did not load on this device');
         fail('This page\'s code did not load on this device. Reload the page; if it stays, open your login page again.');
+        // kanban #5126: and the way there, one tap - a guard that kept an older file list gets the current one at the login page
+        const open = document.createElement('a'); open.id = 'arena-open-login'; open.className = 'arena-open-login'; open.href = window.ARENA_LOGIN_PAGE_URL(); open.textContent = 'Open the login page'; err.appendChild(open);
         return;
       }
       if (Date.now() - loadChangedAt < (nodesStep ? 20 : LOAD_STALL_S) * 1000) return;
