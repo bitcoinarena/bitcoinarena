@@ -86,8 +86,8 @@ export const INDEX_PAGE = ROUNDS_PAGE;
 export const TABLE_LATE_MS = BigInt(process.env.ARENA_TABLE_LATE_MS || 24 * 3600000);
 /** A table's check-in (kanban #1020): the first round of the table in each of these periods of UTC time exchanges PRESENTs. */
 export const TABLE_CHECK_IN_MS = 900000n;
-/** A round of one (a day round, kanban #4900 Q1): while no certificate stands and no entry is taken, its seats run the first seating again every this long
- * after its start, attempt 1, 2, ... - fresh PRESENTs, the grace, #4891's convergence; nothing of an earlier attempt counts. */
+/** A round of one (a day round, kanban #4900 Q1) or a table's last round (kanban #5182): while no seating stands and no entry is taken, its seats run the
+ * first seating again every this long after its start, attempt 1, 2, ... - fresh PRESENTs, the grace, #4891's convergence; nothing of an earlier attempt counts. */
 export const REATTEMPT_MS = 900000n;
 /** One attempt's length (kanban #5182 c15295): one first seating - the 75 s silent grace (SILENT_AFTER_MS) and 45 s for the signatures and #4891's
  * convergence. REATTEMPT_MS is the interval between attempts, not an attempt's length. */
@@ -667,10 +667,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   /**
    * A ROUND OF ONE SEATED AGAIN (kanban #4900 Q1, RULED 2026-12-14; measured 12-14 on the Orange Pill Run day round d1d716af: its first seating split
    * 7/6/5 at 00:00Z, before #4891 was live, no certificate stood, and the day round - a table of one round, entries all day - had no later round and no
-   * check-in to seat it, so the lobby listed it unjoinable all day). While a round that is no table's (tableAnchorOf null) has started without a
-   * certificate of a role, no entry is taken in it and its entry close is more than REATTEMPT_MS ahead, its seats run the normal first seating again every
-   * REATTEMPT_MS from its start: attempt n from start + n x REATTEMPT_MS, its PRESENTs in the first PRESENT_WINDOW_MS, then the signatures, the 75 s grace
-   * and #4891's convergence until attempt n + 1. -> the attempt now (0: none - the round's own first seating, or a certificate stands)
+   * check-in to seat it, so the lobby listed it unjoinable all day). While a round that is no table's (tableAnchorOf null), or a table's last round
+   * (#5182 c15295 rule 1: "exactly as to a day round"), has started with no seating standing for a role, no entry is taken in it and the attempt fits
+   * before its entry close (attemptsLeft, #5182 c15295 rule 2), its seats run the normal first seating again every REATTEMPT_MS from its start: attempt n
+   * from start + n x REATTEMPT_MS, its PRESENTs in the first PRESENT_WINDOW_MS, then the signatures, the 75 s grace and #4891's convergence until attempt
+   * n + 1 or entry close. -> the attempt now (0: none - the round's own first seating, or a seating stands)
    */
   const entriesTaken = (rid) => { try { const p = typeof round.playersOf === 'function' ? round.playersOf(rid) : null; return !!(p && Number(p.joined) > 0); } catch { return false; } };
   /** Does no seating stand for the round in some role, the round being one that is seated again? A round of no table: no certificate of its own. A table's
@@ -1538,7 +1539,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // check-in and signed nothing): the check-in seats it as its first round would - the draw's first `slots` of the PRESENTs held that answer (§5A.7, "the
     // next check-in tries again")
     // AS RULED: #4892 c14779 (the next round whose start lead has not begun, the normal first seating, nothing of round 0 counted, retried at the next
-    // check-in); a table's last round has no next check-in - #4900 c14820 Q1. A seat-side liveness rule, no protocol version (#5108 c15289).
+    // check-in). A table's last round has no next check-in: it is seated again every 15 min while an attempt fits before its entry close (attemptOf,
+    // #4900 c14820 Q1 as #5182 c15295 rules it). A seat-side liveness rule, no protocol version (#5108 c15289).
     if (!prior) {
       const heldList = db.prepare('SELECT node FROM seat_presents WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node);
       if (heldList.length < receiptsNeeded(w.slots)) return null;
