@@ -18,13 +18,14 @@ test('#4708 sign-in: steps shown, a time limit, errors as a red card; account cr
   assert.equal(SIGNIN_LIMIT_MS, 120000);
   const si = VP.slice(VP.indexOf("$('signin').onclick"), VP.indexOf("$('create').onclick"));
   assert.match(si, /const st = stepsList\(\);/);
-  assert.match(si, /st\.step\('finding the sync servers of this account'\)/);
-  assert.match(si, /onStep: \(x\) => st\.step\(x\)/);
+  assert.match(si, /st\.step\('Finding your wallet backups…', 'finding the sync servers of this account'\)/);   // kanban #5186: plain words, the detail to the console
+  assert.match(si, /onStep: \(x, d\) => st\.step\(x, d\)/);
   assert.match(si, /Promise\.race\(\[work, late\]\)/);
   assert.match(si, /catch \(e\) \{ const m = String\(\(e && e\.message\) \|\| e\); st\.fail\(m\); stateBad\(m\); \}/);
   const cr = VP.slice(VP.indexOf("$('create').onclick"), VP.indexOf('const showWords'));
   assert.match(cr, /catch \(e\) \{ stateBad\(String\(e\.message \|\| e\)\); \}/);
-  assert.match(VP, /const stateBad = \(t\) => \{ say\('signin-state', t\); \$\('signin-state'\)\.className = 'errcard'; \};/);
+  // (red since the steps modal, kanban #4531: the error also goes to the modal - the test named the older shape; updated with #5186)
+  assert.match(VP, /const stateBad = \(t\) => \{ say\('signin-state', t\); \$\('signin-state'\)\.className = 'errcard'; if \(stepsOpen\(\)\) stepsFail\(t\); \};/);
   assert.match(VH, /#signin-state\.errcard\{color:var\(--bad\);border:2px solid var\(--bad\)/);
 });
 

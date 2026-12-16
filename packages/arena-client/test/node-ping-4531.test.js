@@ -131,7 +131,7 @@ test('#4531 the password: "Password (at least 6 characters)", no PIN wording; in
   assert.match(html, /<label for="pin">Password <span class="mute">\(at least 6 characters\)<\/span><\/label>/);
   assert.ok(!/PIN of 6/.test(html));
   const { portableSecretRefusal } = await import('../src/sync-wallet.js');
-  assert.equal(portableSecretRefusal('12345'), 'a password is at least 6 characters');
+  assert.equal(portableSecretRefusal('12345'), 'Your password must be at least 6 characters.');   // kanban #5186
   assert.equal(portableSecretRefusal('123456'), null, 'a 6-digit PIN still works');
   assert.ok(!/<span[^>]*class="info"/.test(html), 'every info sign is a button');
   assert.match(html, /<button id="nodes-info" type="button" class="info"/);
