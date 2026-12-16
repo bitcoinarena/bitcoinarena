@@ -117,9 +117,11 @@ test('wf1489-a44-refute-88-s2-1: legacy rows: a store from the build before the 
   const one = nodes[0];
   const route = one.port.forFederation;
   one.port.forFederation = async (f) => (f === B ? null : route(f));
-  one.round.putFedLockSplit = undefined; // the old build kept no split
+  const putSplit = one.round.putFedLockSplit;
+  one.round.putFedLockSplit = () => {}; // emulate the old build's stored rows without disabling the interlock
   await one.settle(RID);
-  delete one.round.putFedLockSplit;
+  one.round.putFedLockSplit = putSplit;
+  assert.equal(one.round.fedLockSplitOf(RID).length, 0);
   closeIt(one);
   console.log(`V4 legacy: rows ${rowsOf(one)}; split ${one.round.fedLockSplitOf(RID).length}; state ${one.round.settlementState(RID)}; in sweep ${inSweep(one)}`);
   assert.ok(inSweep(one), 'a round with federation rows and no kept split is asked again once on the new build');

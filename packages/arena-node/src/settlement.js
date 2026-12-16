@@ -72,6 +72,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { resultFinality, settledResult } from './finality.js';
 import { encodeCommitments, decodeCommitments, decodePeerCommitment, encodeShare, decodeShare, commitmentListRefusal, peerCommitmentRefusal, leftOffLast, committedIds } from './pool-wire.js';
+import { transact } from './store.js';
 import { sendPlanToJson, planKey, wordsInRefusals } from './winnings-send.js';
 import { askerOrder, eligibleAsker } from './payout.js';
 import { REFUSAL } from './settle-backoff.js';
@@ -233,6 +234,7 @@ const LATE_SENDERS_MAX = 4096;
 // beside it keeps 4096. A build set again moves to the newest end; past BUILT_MAX the oldest is dropped (asked again, it is built again - from
 // byPlan while that still holds it).
 const BUILT_MAX = 4096;
+export const BUILD_MISS_MS = 5000;
 class BoundedMap extends Map {
   constructor(max) { super(); this.max = max; }
   set(k, v) { if (this.has(k)) this.delete(k); super.set(k, v); if (this.size > this.max) this.delete(this.keys().next().value); return this; }
@@ -360,6 +362,9 @@ export class LockSettlement {
     signerNodesFor = (rid, contract) => ({ gameVerify: contract.nodes, settlement: contract.nodes }), winnings = null,
     turnClock = null, donationSetFor = null, donationTargetFor = null, orderBook = null, now = () => Date.now(), conflictsFor = null,
     reserveKeyFor = null, auditedRoundOf = () => false, payeesFor = null, feesFor = null, peerKeyOf = () => null, peerAskMs = PEER_ASK_MS, peerReadMs = PEER_READ_MS, peerGraceMs = PEER_GRACE_MS, lockSetContested = null, pickResync = null, askPointOf = undefined, finalityOf = resultFinality, settledOf = settledResult, publicationPull = null } = {}) {
+    for (const method of ['putLockFate', 'putSettlementTxid', 'putScopedSettlementTxid', 'putSettleRetry', 'putLockSettlementShares', 'putFedLockSplit']) {
+      if (typeof round?.[method] !== 'function') throw new TypeError(`LockSettlement requires round.${method}`);
+    }
     this.round = round;
     // WHERE A NETWORK'S SETTLEMENT_ASK_HEIGHT LIES (kanban #1075): constants.js settlementAskPoint; a harness's own to read a round below it
     this.askPointOf = askPointOf;
@@ -417,6 +422,8 @@ export class LockSettlement {
     this.stakeSecrets = stakeSecrets;
     this.peersFor = peersFor;
     this.fetcher = answersUpTo(fetcher);
+    this.fedSplits = new BoundedMap(BUILT_MAX);
+    this.buildMisses = new BoundedMap(BUILT_MAX);
     this.built = new BoundedMap(BUILT_MAX);   // round id hex -> the settlement this signer node rebuilt (kanban #4246: the newest BUILT_MAX)
     this.summaries = new Map();      // round id hex -> what its settlement moved, rebuilt after a restart
     this.summaryMisses = new Map();  // round id hex -> when its rebuild last did not match its kept moves (kanban #2737)
@@ -565,17 +572,70 @@ export class LockSettlement {
     return (await p.forFederation(String(fid).toLowerCase())) || null;
   }
 
+  // The split is indexed by round, never by an untrusted federation id (#3939).
+  // Only successful plans identify the federation set. A changed plan can add a
+  // federation, so even a negative membership check expires.
+  #planInFlight = new Map();
+
+  #planOnce(roundIdBytes, withSends) {
+    const rid = toHex(roundIdBytes);
+    const key = `${rid}:${withSends}`;
+    const running = this.#planInFlight.get(key);
+    if (running) return running;
+    const plan = (async () => {
+      await this.#pullPublication(roundIdBytes);
+      const got = await this.planOf(roundIdBytes, { withSends });
+      if (!got.ok) return this.#miss(rid, got);
+      this.buildMisses.delete(rid);
+      const feds = got.anyFed ? new Set(got.split.settlements.map((x) => x.federation.toLowerCase())) : null;
+      this.fedSplits.set(rid, { feds, at: Number(this.now()) });
+      return got;
+    })().finally(() => this.#planInFlight.delete(key));
+    this.#planInFlight.set(key, plan);
+    return plan;
+  }
+
+  #miss(key, res) {
+    this.buildMisses.set(key, { res, at: Number(this.now()) });
+    return res;
+  }
+
+  #recentMiss(rid, fid = null) {
+    const key = fid === null ? rid : `${rid}:fed:${fid}`;
+    const now = Number(this.now());
+    const miss = this.buildMisses.get(key);
+    if (miss && now - miss.at < BUILD_MISS_MS) return miss.res;
+    if (fid !== null) {
+      const roundMiss = this.buildMisses.get(rid);
+      if (roundMiss && now - roundMiss.at < BUILD_MISS_MS) return roundMiss.res;
+    }
+    const split = this.fedSplits.get(rid);
+    if (!split || now - split.at >= BUILD_MISS_MS) return null;
+    if (fid === null) return split.feds ? refuse('that round takes any federation: it is signed one federation at a time (name the federation)') : null;
+    if (!split.feds) return refuse('that round settles in its one federation: it has no per-federation settlement');
+    return split.feds.has(fid) ? null : refuse(`that round's settlement moves nothing in federation ${fid.slice(0, 16)}`, 404);
+  }
+
+  #clearMisses(rid) {
+    this.fedSplits.delete(rid);
+    this.buildMisses.delete(rid);
+    for (const k of this.buildMisses.keys()) if (k.startsWith(`${rid}:fed:`)) this.buildMisses.delete(k);
+  }
+
   /**
    * ONE FEDERATION'S SETTLEMENT BYTES of a round that takes any federation (2026.0.3): that federation's part of the split -
    * its claimed locks (each loser's P opened as message() opens it), its payouts, its nonce - built by that federation's port.
    */
-  async fedMessage(roundIdBytes, fid) {
+  async fedMessage(roundIdBytes, fid, { fresh = false } = {}) {
     { const held = this.#contestedHold(roundIdBytes); if (held) return held; }
     const key = `${toHex(roundIdBytes)}:fed:${String(fid).toLowerCase()}`;
     const kept = this.built.get(key);
     if (kept) return kept;
-    await this.#pullPublication(roundIdBytes);
-    const got = await this.planOf(roundIdBytes);
+    if (!fresh) {
+      const miss = this.#recentMiss(toHex(roundIdBytes), String(fid).toLowerCase());
+      if (miss) return miss;
+    }
+    const got = await this.#planOnce(roundIdBytes, false);
     if (!got.ok) return got;
     if (!got.anyFed) return refuse('that round settles in its one federation: it has no per-federation settlement');
     this.keepFederationSet(roundIdBytes, got);
@@ -590,12 +650,12 @@ export class LockSettlement {
         // ONE LOSER NEVER FREEZES A ROUND (kanban #4323, ruling #4360 C): a lock whose gathered shares do not open it is left out and the round planned again
         if (opened.definitive && this.#leaveOut(roundIdBytes, c.pubkey, opened.why)) return this.fedMessage(roundIdBytes, fid);
         if (!opened.definitive && this.#pastG(got.contract) && this.#leaveOutUnheld(roundIdBytes, c.pubkey, entryId, opened.why)) return this.fedMessage(roundIdBytes, fid);
-        return refuse(`a loser's P could not be opened: ${opened.why}`);
+        return this.#miss(key, refuse(`a loser's P could not be opened: ${opened.why}`));
       }
       claims.push({ ...c, preimage: opened.preimage }); openedP.push([entryId, opened.preimage, c.pubkey]);
     }
     const port = await this.portForFederation(fid);
-    if (!port || typeof port.settle !== 'function') return refuse(`this signer node cannot reach federation ${String(fid).slice(0, 16)}, so it builds nothing there`);
+    if (!port || typeof port.settle !== 'function') return this.#miss(key, refuse(`this signer node cannot reach federation ${String(fid).slice(0, 16)}, so it builds nothing there`));
     let tx;
     try { tx = await this.#build(port, got.contract, { claimPk: got.claimPk, claims, payouts: s.payouts, nonce: s.nonce }); }
     catch (e) {
@@ -608,6 +668,7 @@ export class LockSettlement {
       signerNode: got.held.signerNode, needed: receiptsNeeded(got.contract.settlementSlots), federation: String(fid).toLowerCase(), contract: got.contract,
       ackTable: ackTableOf({ roundId: roundIdBytes, federationId: fromHex(String(fid).toLowerCase()) }, s, got.claimPk, got.ackRows || planTableRows(s), byLockKey(got.lockEntry)),
       ...this.#carryOf(got.contract, openedP) };
+    this.buildMisses.delete(key);
     this.built.set(key, built);
     return built;
   }
@@ -652,7 +713,6 @@ export class LockSettlement {
 
   /** The winners' shares this seat's plan names for a settled round, kept when the plan pays as many as the kept moves do (kanban #1240); null when not. */
   async #sharesFromPlan(roundIdBytes) {
-    if (typeof this.round.putLockSettlementShares !== 'function') return null;
     let got; try { got = await this.planOf(roundIdBytes, { withSends: true }); } catch { return null; }
     if (!got || !got.ok || !got.plan || !Array.isArray(got.plan.stakeShares)) return null;
     const paid = got.split && Array.isArray(got.split.settlements) ? got.split.settlements.reduce((t, x) => t + x.payouts.length, 0) : got.plan.payouts.length;
@@ -1178,7 +1238,7 @@ export class LockSettlement {
     // THE INTENT ON DISK FIRST, WITH WHAT IT MOVES (kanban #1172), through the row's one transition function; submitted in the late loser's federation
     { const fz = this.#frozenBeside(roundIdBytes, where, m, signature); if (fz) return fz; }
     this.keepScopedMoves(roundIdBytes, where, m);
-    if (!this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
+    if (!this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING, durable: true,
       why: 'about to submit; if this signer node dies here, ask the federation for the claimed lock' })) return refuse('this late settlement\'s row is final here: nothing is submitted again', 409);
     const port = await this.latePort(roundIdBytes, entryIdBytes);
     if (!port) return refuse('this signer node reaches no federation of that late loser\'s lock');
@@ -1347,7 +1407,7 @@ export class LockSettlement {
   }
 
   /** WHAT THIS SIGNER NODE WILL SIGN, rebuilt from its own store and the stock client - or the refusal. */
-  async message(roundIdBytes) {
+  async message(roundIdBytes, { fresh = false } = {}) {
     { const held = this.#contestedHold(roundIdBytes); if (held) return held; }
     { const held = this.#attestedHold(roundIdBytes); if (held) return held; }
     const key = toHex(roundIdBytes);
@@ -1355,8 +1415,11 @@ export class LockSettlement {
     // A POOL BUILT BEFORE A CERTIFICATE MADE THE ROUND A BOOK (kanban #1666) is dropped, never signed: the book's plan is built instead
     if (kept && kept.pool && this.orderBook && this.orderBook.isBook(roundIdBytes)) { this.built.delete(key); this.byPlan.delete(key); }
     else if (kept) return kept;
-    await this.#pullPublication(roundIdBytes);
-    const got = await this.planOf(roundIdBytes, { withSends: true });
+    if (!fresh) {
+      const miss = this.#recentMiss(key);
+      if (miss) return miss;
+    }
+    const got = await this.#planOnce(roundIdBytes, true);
     if (!got.ok) return got;
     if (got.anyFed) return refuse('that round takes any federation: it is signed one federation at a time (name the federation)');
     const { plan, contract, claimPk, held, locks, lockEntry, ackRows } = got;
@@ -1380,13 +1443,13 @@ export class LockSettlement {
         if (opened.definitive && this.#leaveOut(roundIdBytes, c.pubkey, opened.why)) return this.message(roundIdBytes);
         // FROM G NO SEAT HOLDING ITS P IS NOT A HOLD (kanban #4323, ruling #4408 4): left out here, taken back in as soon as any seat sends its P
         if (!opened.definitive && this.#pastG(contract) && this.#leaveOutUnheld(roundIdBytes, c.pubkey, entryId, opened.why)) return this.message(roundIdBytes);
-        return refuse(`a loser's P could not be opened: ${opened.why}`);
+        return this.#miss(key, refuse(`a loser's P could not be opened: ${opened.why}`));
       }
       const lock = locks.get(toHex(c.pubkey));
       if (lock.fields.paymentImage.kind === 'point') {
         const point = this.curve.pointFromScalar(scalarFrom32(opened.preimage) % FIELD);
         if (toHex(point) !== toHex(lock.fields.paymentImage.bytes))
-          return refuse('the P the signer nodes opened is not the scalar of the point that loser\'s lock names');
+          return this.#miss(key, refuse('the P the signer nodes opened is not the scalar of the point that loser\'s lock names'));
       }
       claims.push({ ...c, preimage: opened.preimage }); openedP.push([entryId, opened.preimage, c.pubkey]);
     }
@@ -1401,6 +1464,7 @@ export class LockSettlement {
       signerNode: held.signerNode, needed: receiptsNeeded(contract.settlementSlots), contract,
       ackTable: ackTableOf({ roundId: roundIdBytes }, plan, claimPk, ackRows || planTableRows(plan), byLockKey(lockEntry)), ...(got.pool ? { pool: true } : {}),   // a pool built here (kanban #1666)
       ...this.#carryOf(contract, openedP) };
+    this.buildMisses.delete(key);
     this.built.set(key, built);
     this.byPlan.set(key, { fp, built });
     if (this.byPlan.size > 4096) this.byPlan.delete(this.byPlan.keys().next().value);
@@ -1528,6 +1592,7 @@ export class LockSettlement {
   }
 
   #dropBuilt(rid) {
+    this.#clearMisses(rid);
     for (const k of [...this.built.keys()]) if (k === rid || k.startsWith(`${rid}:fed:`)) this.built.delete(k);
     this.byPlan.delete(rid);
   }
@@ -1796,6 +1861,7 @@ export class LockSettlement {
     if (this.pickResync) { try { fresh = !!(await this.pickResync(roundIdBytes)); } catch { fresh = false; } }
     if (book) { const got = await this.orderBook.sync(roundIdBytes, { force: true }); if (got.ok && got.fresh) fresh = true; }
     if (!fresh) return false;
+    this.#clearMisses(key);
     for (const k of [...this.built.keys()]) if (k === key || k.startsWith(`${key}:fed:`)) this.built.delete(k);
     return true;
   }
@@ -1803,15 +1869,15 @@ export class LockSettlement {
   #fallbackRebuiltAt = new Map();   // round id hex -> when its kept fallback was last dropped on an asker's mismatch (kanban #4792)
 
   /** The settlement a peer is asked about, rebuilt here: only the bytes the asker built, or a refusal by name. */
-  async #askedMessage(roundIdBytes, { txid = null, entry = null, federation = null, fallback = false, carried = null } = {}) {
-    const build = () => (fallback ? this.fallbackMessage(roundIdBytes) : federation ? this.fedMessage(roundIdBytes, federation) : entry ? this.lateMessage(roundIdBytes, entry) : this.message(roundIdBytes));
+  async #askedMessage(roundIdBytes, { txid = null, entry = null, federation = null, fallback = false, carried = null, own = false } = {}) {
+    const build = (fresh = false) => (fallback ? this.fallbackMessage(roundIdBytes) : federation ? this.fedMessage(roundIdBytes, federation, { fresh }) : entry ? this.lateMessage(roundIdBytes, entry) : this.message(roundIdBytes, { fresh }));
     // THE LOSERS' P THE ASKER'S PLAN CARRIES FROM G (kanban #4323, ruling #4408 3): each checked here (P*G == the stake point) before the build
     if (carried && !entry && !fallback) for (const [e, p] of carried.opened) this.takeOpened(roundIdBytes, e, p);
-    let m = await build();
+    let m = await build(own);
     // AN ORDER BOOK REBUILT OTHERWISE THAN THE ASKER'S, OR NOT AT ALL (kanban #740): the asker built bytes this seat did not - the other
     // seats' certified batches are read again (the read kept for the round may be older than a batch this seat missed), and with one
     // taken, the settlement is built again from the store
-    if (txid && !entry && (!m.ok || String(txid).toLowerCase() !== String(m.txid).toLowerCase()) && (await this.bookResync(roundIdBytes))) m = await build();
+    if (txid && !entry && (!m.ok || String(txid).toLowerCase() !== String(m.txid).toLowerCase()) && (await this.bookResync(roundIdBytes))) m = await build(true);
     // A FALLBACK BUILT ONCE IS NOT KEPT AGAINST THE ASKER'S (kanban #1044, measured 2026-11-10 on the test laptop devnet s44, 3 of 7 seats silent: seats 3-5 built
     // fallback 14161803, seat 6 had kept 9f99a7bd from its own first build - every pass split 3 against 1 with 4 needed, and the locks ran out to their
     // expiration): on a mismatch the kept fallback is dropped and built again from the store once, and what each side holds is said
@@ -2437,11 +2503,24 @@ export class LockSettlement {
       const st = lockFateStep(lockFateOf(this.round, roundIdBytes, o), LOCK_FATE.CLAIMING);
       if (!st.ok) return refuse(`lock ${o.slice(0, 16)}: ${st.why}`);
     }
-    for (const o of outpoints) {
-      const w = markLockFate(this.round, { roundId: roundIdBytes, outpoint: o, state: LOCK_FATE.CLAIMING, txid: m.txid, why: step });
-      if (!w.ok) return refuse(`lock ${o.slice(0, 16)}: ${w.why}`);
+    if (!outpoints.length) return { ok: true };
+    // A failed compare-and-set must roll back earlier locks in this claim, too.
+    let conflict;
+    try {
+      return transact(this.round.db, () => {
+        for (const o of outpoints) {
+          const w = markLockFate(this.round, { roundId: roundIdBytes, outpoint: o, state: LOCK_FATE.CLAIMING, txid: m.txid, why: step });
+          if (!w.ok) {
+            conflict = new Error(`lock ${o.slice(0, 16)}: ${w.why}`);
+            throw conflict;
+          }
+        }
+        return { ok: true };
+      }, { durable: true });
+    } catch (e) {
+      if (conflict && e === conflict && !e.rollbackError) return refuse(e.message);
+      throw e;
     }
-    return { ok: true };
   }
 
   /** This seat's SettlementAck over the table it computed and the transaction it rebuilt, signed by its node key (§5A.3, kanban #1035). */
@@ -2476,6 +2555,7 @@ export class LockSettlement {
 
   /** Every federation's build of a round dropped (kanban #1172: a gone lock reaches `k:fed:*` as it reaches `k`). */
   #dropFedBuilds(roundIdBytes) {
+    this.#clearMisses(toHex(roundIdBytes));
     const prefix = `${toHex(roundIdBytes)}:fed:`;
     for (const key of [...this.built.keys()]) if (key.startsWith(prefix)) this.built.delete(key);
   }
@@ -2804,7 +2884,7 @@ export class LockSettlement {
 
   /** ROUND ONE: this signer node's nonce commitment for the settlement it would sign; from version 22, only with a threshold of acks. */
   async commit(roundIdBytes, { txid = null, entry = null, federation = null, acks = null, door = false, ask = null, fallback = false, own = false, carried = null } = {}) {
-    const m = await this.#askedMessage(roundIdBytes, { txid, entry, federation, fallback, carried: own ? null : carried });
+    const m = await this.#askedMessage(roundIdBytes, { txid, entry, federation, fallback, own, carried: own ? null : carried });
     if (!m.ok) {
       // ANOTHER PAIR ASKED ABOUT MARKS THE ROUND ONLY ON A SEAT'S EVIDENCE (kanban #4581): its signed ask or its ack over the other pair
       const { rebuilt, ...refusal } = m;
@@ -2905,8 +2985,7 @@ export class LockSettlement {
     const row = this.#scopeRow(roundIdBytes, where);
     if (!row || !(row.state === SUBMITTING || row.state === ACCEPTED) || row.txid === m.txid) return null;
     if (where.federation || where.entry) this.keepScopedMoves(roundIdBytes, where, m);
-    else if (typeof this.round.putSettlementTxid === 'function')
-      { this.round.putSettlementTxid({ roundId: roundIdBytes, txid: m.txid, message: m.message, signature, claims: m.claims.map((c) => `${toHex(c.outpoint.txid)}:${c.outpoint.outIdx}`), payouts: m.plan.payouts.length }); this.#keepSummary(roundIdBytes, m); }
+    else { this.round.putSettlementTxid({ roundId: roundIdBytes, txid: m.txid, message: m.message, signature, claims: m.claims.map((c) => `${toHex(c.outpoint.txid)}:${c.outpoint.outIdx}`), payouts: m.plan.payouts.length }); this.#keepSummary(roundIdBytes, m); }
     if (row.state === SUBMITTING) this.confirmSoon(roundIdBytes);
     return refuse(`this seat's row is ${row.state} on ${String(row.txid).slice(0, 16)} (a batch taken while this pass signed): its own batch ${String(m.txid).slice(0, 16)} (S ${(m.signers || []).join(',')}) is kept beside it, not submitted`, 409);
   }
@@ -2927,8 +3006,7 @@ export class LockSettlement {
       const row = this.#scopeRow(roundIdBytes, { entry, federation });
       if (row && (row.state === SUBMITTING || row.state === ACCEPTED) && row.txid !== m.txid) {
         if (federation || entry) this.keepScopedMoves(roundIdBytes, federation ? { federation } : { entry }, m);
-        else if (typeof this.round.putSettlementTxid === 'function')
-    { this.round.putSettlementTxid({ roundId: roundIdBytes, txid: m.txid, message: m.message, signature, claims: m.claims.map((c) => `${toHex(c.outpoint.txid)}:${c.outpoint.outIdx}`), payouts: m.plan.payouts.length }); this.#keepSummary(roundIdBytes, m); }
+        else { this.round.putSettlementTxid({ roundId: roundIdBytes, txid: m.txid, message: m.message, signature, claims: m.claims.map((c) => `${toHex(c.outpoint.txid)}:${c.outpoint.outIdx}`), payouts: m.plan.payouts.length }); this.#keepSummary(roundIdBytes, m); }
         if (row.state === SUBMITTING) this.confirmSoon(roundIdBytes);
         return refuse(`this seat's row is ${row.state} on ${String(row.txid).slice(0, 16)}: the batch of ${String(m.txid).slice(0, 16)} (S ${m.signers.join(',')}) is kept beside it, not in its place`, 409);
       }
@@ -2941,7 +3019,7 @@ export class LockSettlement {
       const held = this.#scopeRow(roundIdBytes, where);
       this.keepScopedMoves(roundIdBytes, where, m);
       if (!held || held.state === REFUSED || (held.state === SUBMITTING && held.txid !== m.txid))
-        this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
+        this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING, durable: true,
           why: 'signed by the signer nodes; submitted by the signer node that combined it' });
       if (federation) this.confirmSoon(roundIdBytes);
       return { ok: true };
@@ -2953,7 +3031,7 @@ export class LockSettlement {
     // A REFUSED ROW TAKES A HANDED SIGNATURE TOO (kanban #1171): the asker signed again after its first refusal; ACCEPTED never moves
     if (!held || held.state === REFUSED || (held.state === SUBMITTING && held.txid !== m.txid)) {
       this.keepMoves(roundIdBytes, m);
-      this.#putRow(roundIdBytes, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
+      this.#putRow(roundIdBytes, { txid: m.txid, message: m.message, signature, state: SUBMITTING, durable: true,
         why: 'signed by the signer nodes; submitted by the signer node that combined it' });
     }
     // AND IT ASKS THE FEDERATION SOON, not on the minute's sweep (measured: a non-proposer read NONE while the proposer
@@ -2972,7 +3050,7 @@ export class LockSettlement {
     const claims = got.split.settlements.flatMap((s) => s.claims.map((c) => `${toHex(c.outpoint.txid)}:${c.outpoint.outIdx}`));
     this.round.putLockSettlementMoves({ roundId: roundIdBytes, txid: FEDERATIONS_TXID, claims,
       payouts: got.split.settlements.reduce((t, s) => t + s.payouts.length, 0) });
-    if (this.round.putLockSettlementShares) this.round.putLockSettlementShares(roundIdBytes, got.plan.stakeShares || []);
+    this.round.putLockSettlementShares(roundIdBytes, got.plan.stakeShares || []);
   }
 
   /**
@@ -2983,7 +3061,7 @@ export class LockSettlement {
    */
   keepFederationSet(roundIdBytes, got) {
     // 2.0: kept in fed_lock_split (round.putFedLockSplit, kanban #1576), which settlementState and the sweeps already read
-    if (!got || !got.split || !Array.isArray(got.split.settlements) || typeof this.round.putFedLockSplit !== 'function') return;
+    if (!got || !got.split || !Array.isArray(got.split.settlements)) return;
     this.round.putFedLockSplit(roundIdBytes, got.split.settlements.map((s) => s.federation));
   }
 
@@ -3026,7 +3104,7 @@ export class LockSettlement {
     // settle pass that gathered for seconds wrote its own txid's moves after recover() had made the row ACCEPTED on the other asker's landed one -
     // #1249's rewrite had run and was undone, and the claims, payouts and shares read were those of a transaction that never landed
     // AND WITH ITS WINNERS' SHARES (kanban #2277): a row made ACCEPTED on this txid later puts them back next to its moves
-    if (typeof this.round.putSettlementTxid === 'function') this.round.putSettlementTxid({ roundId: roundIdBytes, txid: m.txid, message: m.message, claims, payouts: m.plan.payouts.length, shares: m.plan.stakeShares || [] });
+    this.round.putSettlementTxid({ roundId: roundIdBytes, txid: m.txid, message: m.message, claims, payouts: m.plan.payouts.length, shares: m.plan.stakeShares || [] });
     // AND WHERE EACH SEND'S FIRST CONTRACT SITS IN IT (kanban #1988): the sends of a round ACCEPTED on this txid are driven from these, never from a rebuild
     this.#keepSummary(roundIdBytes, m);
     if (typeof this.round.putSettlementPayoutKeys === 'function') this.round.putSettlementPayoutKeys({ roundId: roundIdBytes, txid: m.txid,
@@ -3035,7 +3113,7 @@ export class LockSettlement {
     if (row && row.state === ACCEPTED && row.txid !== m.txid) return;
     this.round.putLockSettlementMoves({ roundId: roundIdBytes, txid: m.txid, claims, payouts: m.plan.payouts.length });
     // AND WHAT IT PAID EACH WINNER, in the table's order: a late loser's second settlement is split by these (C3b-1).
-    if (this.round.putLockSettlementShares) this.round.putLockSettlementShares(roundIdBytes, m.plan.stakeShares || []);
+    this.round.putLockSettlementShares(roundIdBytes, m.plan.stakeShares || []);
   }
 
   /**
@@ -3131,8 +3209,8 @@ export class LockSettlement {
     const held = this.round.lockSettlement(roundIdBytes);
     const st = settlementRowStep(held, next);
     if (!st.ok) { console.log(`#1171 [settle] ${toHex(roundIdBytes).slice(0, 16)} row not moved: ${st.why} (${held ? `${held.state} ${String(held.txid).slice(0, 12)}` : 'none'} -> ${next.state} ${String(next.txid).slice(0, 12)})`); return false; }
-    this.round.putLockSettlement({ roundId: roundIdBytes, txid: next.txid, message: next.message, signature: next.signature, state: next.state, why: next.why });
-    if (typeof this.round.putSettlementTxid === 'function') this.round.putSettlementTxid({ roundId: roundIdBytes, txid: next.txid, message: next.message, signature: next.signature });
+    this.round.putLockSettlement({ roundId: roundIdBytes, txid: next.txid, message: next.message, signature: next.signature, state: next.state, why: next.why, durable: next.durable });
+    this.round.putSettlementTxid({ roundId: roundIdBytes, txid: next.txid, message: next.message, signature: next.signature });
     // THE STANDING BATCH FOLLOWS THE ROW (kanban #1170): a protocol-27 row on T stands on T's batch
     if (next.state === SUBMITTING || next.state === ACCEPTED) this.#standBatch(roundIdBytes, {}, next.txid);
     return true;
@@ -3187,15 +3265,14 @@ export class LockSettlement {
     const held = sc.get();
     const st = settlementRowStep(held, next);
     if (!st.ok) { console.log(`#1172 [settle] ${toHex(roundIdBytes).slice(0, 16)} ${sc.tag} row not moved: ${st.why} (${held ? `${held.state} ${String(held.txid).slice(0, 12)}` : 'none'} -> ${next.state} ${String(next.txid).slice(0, 12)})`); return false; }
-    sc.put({ txid: next.txid, message: next.message, signature: next.signature, state: next.state, why: next.why });
-    if (this.round.putScopedSettlementTxid) this.round.putScopedSettlementTxid({ roundId: roundIdBytes, scope: sc.key, txid: next.txid, message: next.message, signature: next.signature });
+    sc.put({ txid: next.txid, message: next.message, signature: next.signature, state: next.state, why: next.why, durable: next.durable });
+    this.round.putScopedSettlementTxid({ roundId: roundIdBytes, scope: sc.key, txid: next.txid, message: next.message, signature: next.signature });
     if (next.state === SUBMITTING || next.state === ACCEPTED) this.#standBatch(roundIdBytes, sc.opts, next.txid);
     return true;
   }
 
   /** What a federation's or a late entry's transaction moves, kept with its txid (kanban #1172) - before it is submitted, and when it is handed. */
   keepScopedMoves(roundIdBytes, where, m) {
-    if (!this.round.putScopedSettlementTxid) return;
     const claims = (m.claims || []).map((c) => `${toHex(c.outpoint.txid)}:${c.outpoint.outIdx}`);
     const payouts = (m.settlement ? m.settlement.payouts : m.plan.payouts).length;
     this.round.putScopedSettlementTxid({ roundId: roundIdBytes, scope: this.#rowScope(roundIdBytes, where).key, txid: m.txid, message: m.message, claims, payouts });
@@ -3251,7 +3328,7 @@ export class LockSettlement {
     // A ROW KEPT BEFORE ITS TXID HISTORY: what it moves is read from a rebuild of the same txid, as the late row's check did before
     if (this.round.scopedSettlementTxidsOf && !this.round.scopedSettlementTxidsOf(roundIdBytes, sc.key).length) {
       try {
-        const m = where.federation ? await this.fedMessage(roundIdBytes, where.federation) : await this.lateMessage(roundIdBytes, where.entry);
+        const m = where.federation ? await this.fedMessage(roundIdBytes, where.federation, { fresh: true }) : await this.lateMessage(roundIdBytes, where.entry);
         if (m && m.ok && !m.named && m.txid === held.txid) this.keepScopedMoves(roundIdBytes, where, m);
       } catch { /* asked again next pass */ }
     }
@@ -3279,7 +3356,7 @@ export class LockSettlement {
       return ACCEPTED;
     }
     if (sent.accepted) {
-      this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
+      this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING, durable: true,
         why: `the guardians took the submit; not yet seen in (payouts ${stored ? 'stored' : 'not stored'}, claimed locks ${gone ? 'gone' : 'still held'}) - asked again` });
       if (where.federation) this.confirmSoon(roundIdBytes);
       return SUBMITTING;
@@ -3292,7 +3369,7 @@ export class LockSettlement {
       return ACCEPTED;
     }
     if (h.verdict === 'mixed') {
-      this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
+      this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING, durable: true,
         why: `the guardians refused it (${sent.error}); ${h.txid.slice(0, 12)} of the same scope is neither in nor out: ${h.why}` });
       if (where.federation) this.confirmSoon(roundIdBytes);
       return SUBMITTING;
@@ -3314,7 +3391,7 @@ export class LockSettlement {
       return ACCEPTED;
     }
     if (sent.accepted) {
-      this.#putRow(roundIdBytes, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
+      this.#putRow(roundIdBytes, { txid: m.txid, message: m.message, signature, state: SUBMITTING, durable: true,
         why: `the guardians took the submit; not yet seen in (${sent.landed === false && !Array.isArray(sent.payoutsStored) ? 'the claimed lock not spent yet' : `payouts ${stored ? 'stored' : 'not stored'}, claimed locks ${gone ? 'gone' : 'still held'}`}) - asked again` });
       this.confirmSoon(roundIdBytes);
       return SUBMITTING;
@@ -3326,7 +3403,7 @@ export class LockSettlement {
       return ACCEPTED;
     }
     if (h.verdict === 'mixed') {
-      this.#putRow(roundIdBytes, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
+      this.#putRow(roundIdBytes, { txid: m.txid, message: m.message, signature, state: SUBMITTING, durable: true,
         why: `the guardians refused it (${sent.error}); ${h.txid.slice(0, 12)} of the same round is neither in nor out: ${h.why}` });
       this.confirmSoon(roundIdBytes);
       return SUBMITTING;
@@ -3435,7 +3512,6 @@ export class LockSettlement {
 
   /** A retry row moved through settle-retry.js retryStep, compare-and-set on the state it was read in (kanban #1186). True if it moved. */
   #retryMove(rid, row, next) {
-    if (typeof this.round.putSettleRetry !== 'function') return true;
     const st = retryStep(row ? row.state : null, next.state);
     if (!st.ok) { console.log(`#1186 [settle] ${toHex(rid).slice(0, 16)} retry not moved: ${st.why}`); return false; }
     return this.round.putSettleRetry({ roundId: rid, scope: '', from: row ? row.state : null, ...next });
@@ -3520,7 +3596,7 @@ export class LockSettlement {
       ({ m, signature } = n);
       { const fz = this.#frozenBeside(roundIdBytes, {}, m, signature); if (fz) return fz; }
       this.keepMoves(roundIdBytes, m);
-      if (!this.#putRow(roundIdBytes, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
+      if (!this.#putRow(roundIdBytes, { txid: m.txid, message: m.message, signature, state: SUBMITTING, durable: true,
         why: 'the fallback claim, about to submit; if this signer node dies here, ask the federation for the claimed locks' })) return refuse('this round\'s settlement row is final here: nothing is submitted again', 409);
       const sent = await this.#submit(await this.portFor(roundIdBytes), m, { payouts: m.plan.payouts, nonce: m.plan.nonce, signature });
       const why = sent.accepted
@@ -3580,7 +3656,7 @@ export class LockSettlement {
       }
       if (saw.verdict === 'mixed') {
         const why = `neither in nor out - not settled here, not submitted again: ${saw.why}`;
-        this.#putRow(roundIdBytes, { txid: kept.txid, message: kept.message, signature: kept.signature, state: SUBMITTING, why });
+        this.#putRow(roundIdBytes, { txid: kept.txid, message: kept.message, signature: kept.signature, state: SUBMITTING, durable: true, why });
         // A SIGNER NODE THAT ONLY ANSWERS asks again: it submits nothing, and "neither" is what it reads while the
         // proposer's submit is landing (measured: its one look fell between the claim and the payout).
         if (this.winnings && !(await this.turn(roundIdBytes)).mine) this.confirmSoon(roundIdBytes);
@@ -3613,7 +3689,7 @@ export class LockSettlement {
       }
       this.planRetries.delete(toHex(roundIdBytes));
     }
-    let m = await this.message(roundIdBytes);
+    let m = await this.message(roundIdBytes, { fresh: true });
     if (!m.ok) return m;
     // THE KEPT SIGNATURE ONLY OVER THE BYTES IT SIGNED: a plan rebuilt differently is signed afresh.
     let signature = !m.named && kept && kept.signature && kept.txid === m.txid ? kept.signature : null;
@@ -3650,7 +3726,7 @@ export class LockSettlement {
     // dies here comes back knowing it signed, and asks the federation.
     { const fz = this.#frozenBeside(roundIdBytes, {}, m, signature); if (fz) return fz; }
     this.keepMoves(roundIdBytes, m);
-    if (!this.#putRow(roundIdBytes, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
+    if (!this.#putRow(roundIdBytes, { txid: m.txid, message: m.message, signature, state: SUBMITTING, durable: true,
       why: 'about to submit; if this signer node dies here, ask the federation for the claimed locks' })) return refuse('this round\'s settlement row is final here: nothing is submitted again', 409);
     const sent = await this.#submit(await this.portFor(roundIdBytes), m, { payouts: m.plan.payouts, nonce: m.plan.nonce, signature });
     const stakeClaims = m.plan.claims.filter((c) => c.kind !== 'fee').length;
@@ -3724,7 +3800,7 @@ export class LockSettlement {
       // NEITHER IN NOR OUT: not submitted again (the round's row rule, W6)
       const a = asked.get(fid);
       if (kept && kept.state === SUBMITTING && a && a.verdict === 'mixed') { results.push({ federation: fid, ok: false, state: SUBMITTING, txid: kept.txid, why: `neither in nor out - not submitted again: ${a.why}` }); continue; }
-      let m = await this.fedMessage(roundIdBytes, fid);
+      let m = await this.fedMessage(roundIdBytes, fid, { fresh: true });
       if (!m.ok) { results.push({ federation: fid, ok: false, why: m.why }); continue; }
       let signature = !m.named && kept && kept.signature && kept.txid === m.txid ? kept.signature : null;
       if (m.named) {
@@ -3753,7 +3829,7 @@ export class LockSettlement {
       // THE INTENT ON DISK WITH WHAT IT MOVES, THROUGH THE ROW'S ONE TRANSITION FUNCTION (kanban #1172), then the submit
       { const fz = this.#frozenBeside(roundIdBytes, where, m, signature); if (fz) { results.push({ federation: fid, ok: false, why: fz.why }); continue; } }
       this.keepScopedMoves(roundIdBytes, where, m);
-      if (!this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
+      if (!this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING, durable: true,
         why: 'about to submit; if this signer node dies here, ask the federation for the claimed locks' })) { results.push({ federation: fid, ok: false, why: 'this federation\'s row is final here: nothing is submitted again' }); continue; }
       const port = await this.portForFederation(fid);
       const sent = await this.#submit(port, m, { payouts: s.payouts, nonce: s.nonce, signature });
@@ -3984,7 +4060,7 @@ export class LockSettlement {
       return { ...refuse(`${agreed.agreed} of the ${agreed.needed} seats the settlement needs signed the send plan, so nothing is settled: ${agreed.refused.join('; ')}`), peerRefused: true, outOfReach: planOutOfReach(agreed) };
     }
     console.log(`[winnings] ${toHex(roundIdBytes).slice(0, 16)} ${agreed.agreed} of ${got.contract.nodes.length} seats signed send plan ${toHex(agreed.planId).slice(0, 16)} (${agreed.needed} needed)${agreed.refused.length ? `; did not count: ${agreed.refused.join('; ')}` : ''}`);
-    this.built.delete(toHex(roundIdBytes));
+    this.buildMisses.delete(toHex(roundIdBytes)); this.built.delete(toHex(roundIdBytes));
     return { ok: true, rows: proposed.rows };
   }
 
@@ -4163,7 +4239,7 @@ export class LockSettlement {
     for (const { rows, from } of plans) {
       if (mine.length && !(planKey(rows) < planKey(mine))) break;
       let took; try { took = await this.winnings.check(roundIdBytes, base, rows, { from }); } catch { continue; }   // kanban #4243: one seat's plan never throws out
-      if (took.ok) { this.built.delete(toHex(roundIdBytes)); return took; }
+      if (took.ok) { this.buildMisses.delete(toHex(roundIdBytes)); this.built.delete(toHex(roundIdBytes)); return took; }
     }
     return null;
   }
@@ -4177,7 +4253,7 @@ export class LockSettlement {
     const got = await this.planOf(roundIdBytes);
     if (!got.ok) return got;
     const checked = await this.winnings.check(roundIdBytes, got.base, proposed, { from });
-    if (checked.ok) this.built.delete(toHex(roundIdBytes));
+    if (checked.ok) { this.buildMisses.delete(toHex(roundIdBytes)); this.built.delete(toHex(roundIdBytes)); }
     return checked.ok ? { ...checked, taken: this.planTakenBy(planTakenId({ roundId: roundIdBytes, rows: proposed })) } : checked;
   }
 
@@ -4223,7 +4299,7 @@ export class LockSettlement {
     const row = this.round.lockSettlement(roundIdBytes);
     const keys = row && row.state === ACCEPTED && typeof this.round.settlementPayoutKeys === 'function'
       ? this.round.settlementPayoutKeys(roundIdBytes, row.txid) : null;
-    if (!keys) return this.message(roundIdBytes);
+    if (!keys) return this.message(roundIdBytes, { fresh: true });
     // 2.0: a protocol-27 settlement's sends read the batch of the txid its row stands on (sendBuilt, kanban #1170) - that is the build
     { const r = this.round.get(roundIdBytes); if (r && namedClaims(decodeRoundContract(new Uint8Array(r.contract)))) return this.message(roundIdBytes); }
     const kept = this.built.get(toHex(roundIdBytes));

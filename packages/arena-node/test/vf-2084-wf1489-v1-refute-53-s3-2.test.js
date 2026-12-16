@@ -6,6 +6,7 @@
 // arrayBuffer() (and text() when it is not 200), bounded only in time (peerAskMs, 60 s on a seat). An honest answer is
 // one encoded commitment (a few hundred bytes). One peer answering /forfeit-commit with 256 MiB is read whole.
 // Seven real Forfeit instances (the harness of forfeit-withheld-hung.test.js), seat 6 floods.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -35,7 +36,7 @@ const hang = (o) => new Promise((_, reject) => {
 
 function stubRound() {
   const kept = new Map();
-  return { forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
+  return { ...moneyWriters(), forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
 }
 
 /**

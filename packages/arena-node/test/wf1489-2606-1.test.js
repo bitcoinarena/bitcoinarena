@@ -5,6 +5,7 @@
 // different sets (#2585). Ruled: the round is VOID - every lock goes back by forfeit at once, neither side's settlement is signed - and
 // earliest-wins is refused (each certificate's time is its signers' own clocks). The double signer is slashable: the proof is its two signed
 // LockSets, and the whole bond goes to the reserves (no player lost money, #976).
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -74,7 +75,7 @@ test('#2606-1: two certificates over two sets - every seat holding both is VOID:
     assert.equal(f.state, true, `${n}: GET /lock-set says contested`);
   }
   // NEITHER SIDE'S SETTLEMENT IS SIGNED: the settlement's message (every commit and share is built on it) refuses VOID
-  const settle = new LockSettlement({}, { lockSetContested: (r) => toHex(r) === toHex(rid) && b1.conflicted(r) });
+  const settle = new LockSettlement(moneyWriters(), { lockSetContested: (r) => toHex(r) === toHex(rid) && b1.conflicted(r) });
   const m = await settle.message(rid);
   console.log('  FACTS (#2606 settlement):', JSON.stringify({ ok: m.ok, state: m.state, why: m.why }));
   assert.equal(m.ok, false); assert.equal(m.state, 'VOID');
