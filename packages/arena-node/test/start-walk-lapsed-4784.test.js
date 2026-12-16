@@ -223,3 +223,21 @@ test('#4784 a table whose round 5 certificate has no seat_reseats row: its round
   db.close();
   assert.deepEqual({ picked: [...mark.picked].sort(), lapsed: mark.lapsed }, { picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
 });
+
+// THE BACKFILL FAILS CLOSED (kanban #4784): a check-in's reseat row that cannot be written (a busy or full database, a constraint) leaves the
+// index empty - the walk cannot tell its table's later rounds seated, so it keeps them this start instead of lapsing them
+test('#4784 a table whose round 5 reseat row cannot be written at the backfill: its round 9 is picked at the start, not lapsed', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  const table = { protocolVersion: 2, gameId: fromHex(TABLE_GAME_ID), seriesId: b32(0x77) };
+  putRound(db, 5, now - 5 * DAY, { ...table, roundIndex: 5 });
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
+  putRound(db, 9, now - 4 * DAY, { ...table, roundIndex: 9 });
+  db.exec("CREATE TRIGGER reseat_fails BEFORE INSERT ON seat_reseats BEGIN SELECT RAISE(ABORT, 'the reseat row is not written'); END");
+  const mark = await walkOnce(t, db, now);
+  const rows = db.prepare('SELECT COUNT(*) AS n FROM seat_reseats').get().n;
+  db.close();
+  assert.deepEqual({ rows, picked: [...mark.picked].sort(), lapsed: mark.lapsed }, { rows: 0, picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});

@@ -276,13 +276,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       for (const r of rows) {
         after = r.rowid;
         const rid = new Uint8Array(r.round_id);
-        try {
-          const at = reseatAt(rid);
-          if (!at) continue;
-          const c = db.prepare('SELECT cert FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, r.role);
-          writeReseat(rid, r.role, at);
-          listReseat(at.anchorHex, r.role, at.index, rid, decodeSeated(new Uint8Array(c.cert)));
-        } catch { /* unread */ }
+        const at = reseatAt(rid);
+        if (!at) continue;
+        // kanban #4784: a failed read or write of the index fails the backfill (reseatsReady false: the walk keeps the round); only the decode is optional
+        const c = db.prepare('SELECT cert FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, r.role);
+        writeReseat(rid, r.role, at);
+        try { listReseat(at.anchorHex, r.role, at.index, rid, decodeSeated(new Uint8Array(c.cert))); } catch { /* unread */ }
       }
       if (rows.length < INDEX_PAGE) return;
       await new Promise((res) => setImmediate(res));
