@@ -176,6 +176,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // of the drawn hold its seating, then 1. A column of seat_certs, so it goes with the certificate when the round is pruned (transcript-prune.js) and is no
   // round-marking table of its own. Certificates kept before this column existed read NULL and count as confirmed: they were read while their round was indexed.
   try { db.exec('ALTER TABLE seat_certs ADD COLUMN confirmed INTEGER'); } catch { /* there already */ }
+  // A PAIR WHOSE LOWER LIST CAME AFTER ENTRY CLOSE AND WAS NOT TAKEN (kanban #5206, the re-review of W3t fix 1): `held_stands` 1 - the pair is kept as
+  // its proof, the certificate held stands and the pair voids nothing; the flag "the lower list hash stands" is not written without its certificate (#4963)
+  try { db.exec('ALTER TABLE seat_equivocations ADD COLUMN held_stands INTEGER'); } catch { /* there already */ }
   const me = toHex(round.pubkey);
   // THE SEATED LISTS OF THE SEATINGS SIGNED (kanban #738): `${rid}:${role}:${seating id}` -> node keys hex, for every seating a
   // signature over it was kept of - a seating this node did not sign is known by its id only in seat_sigs.
@@ -211,7 +214,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const ABSENT = Symbol('no certificate'), kept = new Map(), CERTS_KEPT = 20000;
     const keep = (key, v) => { kept.delete(key); kept.set(key, v); if (kept.size > CERTS_KEPT) kept.delete(kept.keys().next().value); };
     const split = (key) => { const at = key.lastIndexOf(':'); return [fromHex(key.slice(0, at)), key.slice(at + 1)]; };
-    const voided = (rid, role) => !!db.prepare('SELECT 1 FROM seat_equivocations e WHERE e.round_id = ? AND e.role = ? AND NOT EXISTS (SELECT 1 FROM seat_lower_stands l WHERE l.round_id = e.round_id AND l.role = e.role)').get(rid, role);
+    const voided = (rid, role) => !!db.prepare('SELECT 1 FROM seat_equivocations e WHERE e.round_id = ? AND e.role = ? AND e.held_stands IS NULL AND NOT EXISTS (SELECT 1 FROM seat_lower_stands l WHERE l.round_id = e.round_id AND l.role = e.role)').get(rid, role);
     const read = (key) => {
       const [rid, role] = split(key);
       if (voided(rid, role)) return null;
@@ -309,7 +312,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // two reached this seat first, so two seats holding the same pair seated different nodes. The check-in's entry seats nothing (null), here
   // and after a restart, until a later check-in seats the table again.
   const nullReseat = (rid) => setReseat(rid, null);
-  for (const r of db.prepare('SELECT e.round_id FROM seat_equivocations e WHERE NOT EXISTS (SELECT 1 FROM seat_lower_stands l WHERE l.round_id = e.round_id AND l.role = e.role)').all()) nullReseat(new Uint8Array(r.round_id));
+  for (const r of db.prepare('SELECT e.round_id FROM seat_equivocations e WHERE e.held_stands IS NULL AND NOT EXISTS (SELECT 1 FROM seat_lower_stands l WHERE l.round_id = e.round_id AND l.role = e.role)').all()) nullReseat(new Uint8Array(r.round_id));
   /** The seating that seats round `index` of the table: the newest certificate at or before it, and the table's first otherwise. Null while none stands. */
   const tableSeatingAt = (anchorHex, role, index, { keepStale = false } = {}) => {
     const later = reseats.get(`${anchorHex}:${role}`);
@@ -429,13 +432,16 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // (#4891 rule 4) the equivocation and its "the lower list hash stands" flag one autocommit at a time, so a throw or a crash between them left a flag
   // without its certificate - after a restart this seat seated another list than the seats that hold both. The rows land together or none do; the
   // maps follow the commit, and onSeated (the round's write-in) is called by the caller after it (replaySeated covers a crash before it).
-  // `rows()` the branch's own rows; `write` false: the certificate held stays (only the rows are written)
+  // `proof(taken)` the rows that prove something whichever certificate stands (the equivocation pair), `rows()` the rows that go with the certificate standing;
+  // `write` false: the certificate held stays (the proof and the rows are written)
   // A CHANGED CERTIFICATE AFTER ENTRY CLOSE is a certificate taken (kanban #5206 c15419, the W3t review): mayCertify is asked in the transaction, right
-  // before the write; with its no nothing is written (the rows neither) -> false, the caller refuses with NO_CERT_AFTER_CLOSE and the held one stays
-  const replaceCert = (rid, role, bytes, seated, contract, { rows = () => {}, write = true, unconfirm = false } = {}) => {
+  // before the write; with its no only the proof is written (taken false) -> false, the caller refuses with NO_CERT_AFTER_CLOSE and the held one stays
+  const replaceCert = (rid, role, bytes, seated, contract, { proof = () => {}, rows = () => {}, write = true, unconfirm = false } = {}) => {
     const at = write ? reseatAt(rid, contract) : null;
     const taken = transact(db, () => {
-      if (write && !mayCertify({ rid, contract }, role)) return false;
+      const may = !write || mayCertify({ rid, contract }, role);
+      proof(may);
+      if (!may) return false;
       rows();
       if (!write) return true;
       db.prepare(`UPDATE seat_certs SET cert = ?${unconfirm ? ', confirmed = 0' : ''} WHERE round_id = ? AND role = ?`).run(bytes, rid, role);
@@ -488,8 +494,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (held && Buffer.compare(Buffer.from(held.cert), Buffer.from(canon)) === 0) return { ok: true, kept: false };
       canonicalKey = `${toHex(rid)}:${role}:${supersede ? 's' : '-'}:${held ? toHex(seatingIdOfCert(held.cert)) : '-'}:${toHex(sha256(canon))}`;   // kanban #3296: the hash, not the ~65 KB canonical bytes (a stranger's padded junk filled the heap)
       const was = refusedCerts.get(canonicalKey);
-      lastCanonicalKey = canonicalKey;
       if (was && !(was.after && mayCertify(was.after, role))) return was.r;
+      lastCanonicalKey = canonicalKey;   // after the cached answer (the re-review of W3t fix 1): a hit never rewrites its entry, so an `after` is never lost
     } catch { /* it does not decode: verifySeating says why */ }
     const check = checkFor(rid, role, index);
     if (!check || check.refused) return { ok: false, why: `this node cannot draw that round yet${check ? `: ${check.refused}` : ''}` };
@@ -635,10 +641,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // is still kept as the proof it is (GET /seating-equivocation, the signers named as before) - it no longer voids the round.
       { const oldId = toHex(seatingIdOfCert(old)), newId = toHex(seatingIdOfCert(bytes));
         const winNew = seatingIdBelow(newId, oldId) && !seatsEntries(rid, role, check.contract), ys = winNew ? v.seating.seated.map(seatedHexOf) : decodeSeated(old);
-        if (!replaceCert(rid, role, bytes, ys, check.contract, { write: winNew, rows: () => {
-          db.prepare('INSERT OR IGNORE INTO seat_equivocations (round_id, role, a, b) VALUES (?, ?, ?, ?)').run(rid, role, old, bytes);
-          db.prepare('INSERT OR IGNORE INTO seat_lower_stands (round_id, role) VALUES (?, ?)').run(rid, role);
-        } })) return { ok: false, why: NO_CERT_AFTER_CLOSE };
+        // the pair is its proof also when the lower list is refused after entry close (the re-review of W3t fix 1): GET /seating-equivocation and the
+        // prune read only this row. The flag goes only with the certificate it names standing (#4963)
+        if (!replaceCert(rid, role, bytes, ys, check.contract, { write: winNew,
+          proof: (taken) => db.prepare('INSERT OR IGNORE INTO seat_equivocations (round_id, role, a, b, held_stands) VALUES (?, ?, ?, ?, ?)').run(rid, role, old, bytes, taken ? null : 1),
+          rows: () => db.prepare('INSERT OR IGNORE INTO seat_lower_stands (round_id, role) VALUES (?, ?)').run(rid, role) })) return { ok: false, why: NO_CERT_AFTER_CLOSE };
         if (winNew) try { onSeated(rid, role, v.seating.seated, check.contract, { replaced: true }); } catch (err) { log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: ${err.message}`); }
         log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: two certificates - ${e.unnamed ? 'a fault that names nobody' : `equivocation by ${e.signers.map((k) => toHex(k).slice(0, 8)).join(', ')}`}; the lower list hash ${(winNew ? newId : oldId).slice(0, 16)} stands, the other is ignored (kanban #4891)`);
         return { ok: true, equivocation: true, signers: e.signers.map(toHex), unnamed: e.unnamed, stands: winNew ? newId : oldId };

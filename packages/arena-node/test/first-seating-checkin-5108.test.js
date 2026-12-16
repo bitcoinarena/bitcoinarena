@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { seatingAgent } from '../src/seating-agent.js';
 import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { signPresent, signSeating, signSeatingBound, seatingCloseMs, encodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
+import { signPresent, signSeating, signSeatingBound, seatingCloseMs, encodeSeatingCertificate, seatingId } from '../../arena-protocol/src/seating.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { contractFor } from './window-fixture.js';
 
@@ -79,7 +79,7 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
   const mine = (r) => agent.mySignature(r.rid, role)?.seated;
   const attempt = (r) => agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)]?.attempt ?? 0;
   const lock = (r) => db.prepare('INSERT INTO stake_locks VALUES (?, ?)').run(new Uint8Array(32).fill(0xe2), r.rid);
-  return { get agent() { return agent; }, rounds, tick, mine, attempt, logs, seatedCalls, posts, lock, restart: () => (agent = make()), at: (ms) => { now = ms; }, onVerify: (f) => { onVerify = f; }, onHolds: (f) => { onHolds = f; } };
+  return { db, get agent() { return agent; }, rounds, tick, mine, attempt, logs, seatedCalls, posts, lock, restart: () => (agent = make()), at: (ms) => { now = ms; }, onVerify: (f) => { onVerify = f; }, onHolds: (f) => { onHolds = f; } };
 }
 
 test('#4892 rule 1: a check-in already in its start lead is never the target; the next not-started check-in is, and rounds before it stay unseated', async () => {
@@ -590,6 +590,12 @@ for (const [name, only, indices, at] of RETRIED) {
       const { world, r } = await backAfterClose(only, indices, at, { ranRetry: true });
       const certs = { game: certOfSeven(r, 'game'), settlement: certOfSeven(r, 'settlement') };
       for (const of of ['game', 'settlement']) assert.equal(world.agent.keepCert(r.rid, of, certs[of]).ok, false, `POST /seating, ${of}, with no entry or lock: refused`);
+      // the re-review of fix 1 (finding 1): a repost before the evidence is answered from the refusal cache (#3254), and that answer must not make
+      // the refusal final
+      let checks = 0; world.onVerify(() => checks++);
+      for (const of of ['game', 'settlement']) assert.equal(world.agent.keepCert(r.rid, of, certs[of]).ok, false, `reposted, ${of}, with no entry or lock: refused`);
+      world.onVerify(null);
+      assert.equal(checks, 0, 'the repost runs no signature check');
       hold(world, r);
       for (const of of ['game', 'settlement']) assert.equal(world.agent.keepCert(r.rid, of, certs[of]).ok, true, `the same certificate, ${of}, with ${evidence}: kept`);
       assert.equal(world.agent.certOf(r.rid, role), toHex(certs[role]), 'GET /seating serves it');
@@ -627,5 +633,63 @@ for (const [name, only, indices, at] of RETRIED) {
         if (!locked) assert.equal(world.agent.keepCert(r.rid, role, held).ok, true, 'a repost of the held certificate is accepted');
       });
     }
+  }
+}
+
+// the re-review of fix 1, finding 1, on a replacement: the different seven's certificate refused after entry close with no evidence, reposted (answered
+// from the refusal cache, #3254) and refused again, is taken when reposted once a verified stake lock is held - no restart between
+for (const [name, only, indices, at] of RETRIED) {
+  test(`#5206: ${name}: a replacement refused after entry close and reposted before any evidence is taken once a lock is held`, async () => {
+    const { world, r, entryClose } = await inAttempt1(only, indices, at);
+    const held = certOfSeven(r), moved = certOf(r, MOVED);
+    world.at(entryClose - 1000);
+    assert.equal(world.agent.keepCert(r.rid, role, held).ok, true, 'the seven\'s certificate is kept 1 s before entry close');
+    world.at(entryClose + 1);
+    assert.equal(world.agent.keepCert(r.rid, role, moved).ok, false, 'POST /seating, no entry or lock: refused');
+    assert.equal(world.agent.keepCert(r.rid, role, moved).ok, false, 'reposted, no entry or lock: refused');
+    world.lock(r);
+    assert.equal(world.agent.keepCert(r.rid, role, moved).ok, true, 'reposted with a lock held: kept');
+    assert.equal(world.agent.certOf(r.rid, role), toHex(moved), 'GET /seating serves the replacement');
+    assert.deepEqual(world.agent.seatedFor(r.rid, role), hex(MOVED));
+  });
+}
+
+// the re-review of fix 1, finding 2: #4891 rule 4's pair (two seatings, each with every signature; #4963's lists) where the lower list hash comes after
+// entry close at a seat that ran the retry and holds no entry or lock. Whichever came first, the pair is kept as its proof (GET /seating-equivocation
+// reads only these rows, and they keep the round from the prune). The lower list is not taken then: the certificate held stands, here and after a
+// restart, and "the lower list hash stands" is not flagged without its certificate (#4963). With a lock held, a repost takes the lower list and its flag
+const PAIR = [[0, 1, 2, 3, 4, 5, 8], [0, 1, 2, 3, 4, 6, 7]];
+const stored = (world, r) => Object.fromEntries(['seat_equivocations', 'seat_lower_stands'].map((t) => [t, world.db.prepare(`SELECT COUNT(*) n FROM ${t} WHERE round_id = ? AND role = ?`).get(r.rid, role).n]));
+for (const [name, only, indices, at] of RETRIED) {
+  for (const lowerFirst of [false, true]) {
+    test(`#5206: ${name}: #4891's pair with the ${lowerFirst ? 'higher' : 'lower'} list hash 1 ms after entry close and no evidence keeps its proof; the certificate held stands`, async () => {
+      const { world, r, entryClose } = await inAttempt1(only, indices, at);
+      const idOf = (list) => toHex(seatingId({ roundId: r.rid, role, seated: keys(list) }));
+      const [lower, higher] = idOf(PAIR[0]) < idOf(PAIR[1]) ? PAIR : [PAIR[1], PAIR[0]];
+      const [first, second] = lowerFirst ? [lower, higher] : [higher, lower];
+      const made = new Map(), cert = (list) => { if (!made.has(list)) made.set(list, certOf(r, list)); return made.get(list); };   // each signed once: Schnorr's aux randomness
+      world.at(entryClose - 1);
+      assert.equal(world.agent.keepCert(r.rid, role, cert(first)).ok, true, 'the first list is kept 1 ms before entry close');
+      world.at(entryClose + 1);
+      const k = world.agent.keepCert(r.rid, role, cert(second));
+      assert.equal(k.ok, lowerFirst, `the second list 1 ms after entry close: ${lowerFirst ? 'the pair recorded' : 'refused'}`);
+      const seats = (agent, list, when) => {
+        assert.equal(agent.certOf(r.rid, role), toHex(cert(list)), `${when}: GET /seating serves the certificate held`);
+        assert.deepEqual(agent.seatedFor(r.rid, role), hex(list), `${when}: the round is seated by it`);
+      };
+      assert.deepEqual(stored(world, r), { seat_equivocations: 1, seat_lower_stands: lowerFirst ? 1 : 0 }, 'the proof is kept; the flag only with the lower list held');
+      assert.equal(world.agent.equivocationOf(r.rid).length, 1, 'GET /seating-equivocation serves the pair');
+      seats(world.agent, first, 'no evidence');
+      const back = world.restart();
+      seats(back, first, 'after a restart');
+      assert.deepEqual(stored(world, r), { seat_equivocations: 1, seat_lower_stands: lowerFirst ? 1 : 0 }, 'after a restart: the same rows');
+      if (lowerFirst) return;
+      world.lock(r);
+      const again = back.keepCert(r.rid, role, cert(lower));
+      assert.equal(again.ok && again.equivocation, true, 'reposted with a lock held: the lower list hash stands');
+      assert.deepEqual(stored(world, r), { seat_equivocations: 1, seat_lower_stands: 1 }, 'with its flag');
+      seats(back, lower, 'with a lock held');
+      seats(world.restart(), lower, 'with a lock held, after a restart');
+    });
   }
 }
