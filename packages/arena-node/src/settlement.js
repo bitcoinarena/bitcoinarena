@@ -40,7 +40,7 @@ import { inSessionLane } from './stake-lock-signer-node.js';
 import { splitByFederation } from '../../arena-protocol/src/federation-settlement.js';
 import { pluginForRound, payoutRuleOfRound } from './plugins.js';
 import { paidDayOf, dayPotOfRound, noteDayTip } from './day-pot-seat.js';   // kanban #5125
-import { DAY_SETTLE_BATCH_MAX } from '../../arena-protocol/src/day-pot.js';
+import { dayBatchSplit, dayPlanBatched } from '../../arena-protocol/src/day-pot.js';   // kanban #5125 rule 7, ruling on #5221
 import { dayAckRows } from '../../arena-protocol/src/day-pot-check.js';
 import { heldOutcomes, marketFinalityOf, attestedTable } from './game-market.js';
 import { jsonUpTo, BODY_MOST } from './body-read.js';
@@ -597,8 +597,9 @@ export class LockSettlement {
       }
       claims.push({ ...c, preimage: opened.preimage }); openedP.push([entryId, opened.preimage, c.pubkey]);
     }
-    const port = await this.portForFederation(fid);
-    if (!port || typeof port.settle !== 'function') return refuse(`this signer node cannot reach federation ${String(fid).slice(0, 16)}, so it builds nothing there`);
+    // a day batch (kanban #5125 rule 7) is in the round's one federation: its scope names the batch, not a federation
+    const port = s.home ? await this.portFor(roundIdBytes) : await this.portForFederation(fid);
+    if (!port || typeof port.settle !== 'function') return refuse(`this signer node cannot reach federation ${String(s.home || fid).slice(0, 16)}, so it builds nothing there`);
     let tx;
     try { tx = await this.#build(port, got.contract, { claimPk: got.claimPk, claims, payouts: s.payouts, nonce: s.nonce }); }
     catch (e) {
@@ -609,7 +610,8 @@ export class LockSettlement {
     }
     const built = { ok: true, ...tx, settlement: s, plan: got.plan, claims, claimPk: got.claimPk,
       signerNode: got.held.signerNode, needed: receiptsNeeded(got.contract.settlementSlots), federation: String(fid).toLowerCase(), contract: got.contract,
-      ackTable: ackTableOf({ roundId: roundIdBytes, federationId: fromHex(String(fid).toLowerCase()) }, s, got.claimPk, got.ackRows || planTableRows(s), byLockKey(got.lockEntry)),
+      // a day batch's table names no federation (the round's one), its batch by its nonce (ruling on #5221 point 5)
+      ackTable: ackTableOf({ roundId: roundIdBytes, federationId: s.home ? new Uint8Array(32) : fromHex(String(fid).toLowerCase()) }, s, got.claimPk, got.ackRows || planTableRows(s), byLockKey(got.lockEntry)),
       ...this.#carryOf(got.contract, openedP) };
     this.built.set(key, built);
     return built;
@@ -649,7 +651,8 @@ export class LockSettlement {
     }
     return rows.map((r) => {
       const s = split.find((x) => x.federation === r.federation);
-      return s ? { ...r, moved: { payouts: s.payouts.map((p) => ({ kind: p.kind || 'qualifier', pk: toHex(p.payoutPk), msat: String(p.msat) })) } } : r;
+      // a day batch (kanban #5125 rule 7) says its batch and the federation its transaction is in, where the page collects it
+      return s ? { ...r, ...(s.home ? { batch: s.batch, home: s.home } : {}), moved: { payouts: s.payouts.map((p) => ({ kind: p.kind || 'qualifier', pk: toHex(p.payoutPk), msat: String(p.msat) })) } } : r;
     });
   }
 
@@ -1134,14 +1137,17 @@ export class LockSettlement {
    * THE PLAN OF A PAID DAY ROUND (kanban #5125): the day's table (day-pot-seat.js dayPotOfRound, the one the stake secret and the forfeit door
    * read) settled by `attestedLockSettlement` - the scalar shape: a won row keeps its lock and is paid the excess, every other paid lock is
    * claimed and paid back its row; the fee locks of the paid entries claimed as for any round. A void day: nothing is claimed, every stake
-   * and fee lock comes back by the forfeit door at once. At most DAY_SETTLE_BATCH_MAX stake locks a transaction (rule 7).
+   * and fee lock comes back by the forfeit door at once.
+   * MORE INPUTS THAN ONE TRANSACTION TAKES (rule 7, ruling on #5221): the day's one plan, decided with no fee, split into batch transactions of at
+   * most 50 inputs each (day-pot.js dayBatchSplit) - answered in the shape of a round in several federations (`anyFed`, `split`), so each batch
+   * is built, acked, signed, submitted and kept as one federation's part is, under its batch scope; its port is the round's one federation's.
    */
   async #dayPlan(roundIdBytes, contract, claimPk, held) {
     // RULE 6'S SAFETY NET (ruling on #5202 point 1): the chain read before the table - within 144 blocks of the locks' one expiry height, the
     // day is refunded whole (day-pot-seat.js noteDayTip; the stake secret and the forfeit door read the same mark)
     { let tip = null; try { tip = this.turnClock && this.turnClock.tip ? await this.turnClock.tip() : null; } catch { tip = null; }
       noteDayTip(this.round, roundIdBytes, contract, Number.isInteger(tip) ? tip : null); }
-    const got = dayPotOfRound(this.round, roundIdBytes);
+    const got = dayPotOfRound(this.round, roundIdBytes, { finalityOf: this.finalityOf, settledOf: this.settledOf });
     if (!got.ok) return refuse(`not yet: ${got.why}`, 409);
     const { table } = got;
     if (table.refunded) return refuse(`no lock is claimed: ${table.why}`, 409, REFUSAL.NOTHING_CLAIMED);
@@ -1163,20 +1169,32 @@ export class LockSettlement {
         feeLocks.set(toHex(e.pubkey), { outpoint: outpointOf(fl.outpoint), amountMsat: fields.amountMsat, preimage: e.feePreimage });
       }
     }
-    const losing = table.rows.filter((r) => !r.won && r.netMsat > 0n).length;
-    // (ruling on #5202 point 4: the door takes at most DAY_POT_MAX_PLAYERS = one batch, so this is a backstop for a round no door kept to it)
-    if (losing > DAY_SETTLE_BATCH_MAX)
-      return refuse(`no lock is claimed: ${losing} stake locks to claim, and one settlement transaction claims at most ${DAY_SETTLE_BATCH_MAX} (rule 7's batches are not built yet: the locks refund at their expiration)`);
     const key = toHex(roundIdBytes);
     const gf = await this.giftsFor(contract, { feeLocks: feeLocks.size });
     if (!gf.ok) return gf;
     const settle = (f) => attestedLockSettlement({ roundId: roundIdBytes, table, entries, locks, fees: f, feeLocks,
       signerNodes: feeLocks.size ? this.signerNodesFor(roundIdBytes, contract) : null, contract, ...this.roundFees(contract), ...(gf.gifts ? { gifts: gf.gifts } : {}) });
-    if (takesAnyFederation(contract))
+    // RULE 7'S BATCHES (ruling on #5221 points 1, 2, 5): decided on the plan with no fee - every seat counts the same inputs, stake and fee together
+    const unpriced = settle(NO_FEES);
+    if (!unpriced.ok) return refuse(`no lock is claimed: ${unpriced.why}`);
+    const batched = !unpriced.nothing && dayPlanBatched(unpriced);
+    if (takesAnyFederation(contract)) {
+      // (ruling on #5202 point 5: all locks of a day round are in one federation; a day round that names none is not cut into batches)
+      if (batched) return refuse(`no lock is claimed: ${unpriced.claims.length} inputs need rule 7's batches, and a day round that takes any federation is not batched`);
       return this.#anyFederationPlan(roundIdBytes, contract, entries.map((e) => ({ entryId: e.entryIdBytes, pubkey: e.pubkey })), locks, feeLocks,
         settle, { claimPk, held, lockEntry, table, pool: true });
+    }
     let fees = this.fees.get(key);
     if (!fees) { fees = await (await this.portFor(roundIdBytes)).fees(); this.fees.set(key, fees); }
+    if (batched) {
+      const split = dayBatchSplit(unpriced, { roundId: roundIdBytes, fees, unreachedFeesStay: runsDisjointRules(contract.protocolVersion) });
+      if (!split.ok) return refuse(`no lock is claimed: ${split.why}`);
+      if (!split.settlements.length) return refuse('no lock is claimed: the day\'s batches move nothing', 409, REFUSAL.NOTHING_CLAIMED);
+      const home = toHex(contract.federationId);
+      split.settlements = split.settlements.map((x) => ({ ...x, home }));
+      return { ok: true, anyFed: true, dayBatches: true, pool: true, day: true, plan: unpriced, split, base: { plan: unpriced, entryOf: lockEntry }, contract, claimPk, held,
+        locks, lockEntry, table, ackRows: dayAckRows(table, got.entries) };
+    }
     const plan = settle(fees);
     if (!plan.ok) return refuse(`no lock is claimed: ${plan.why}`);
     if (plan.nothing) return refuse(`no lock is claimed: ${plan.why}`, 409, plan.noFill ? REFUSAL.NOTHING_CLAIMED : null);
@@ -2156,7 +2174,7 @@ export class LockSettlement {
     const { seatKeys, threshold } = batchKeys(m);
     let refundKey;
     try { refundKey = signerSetKey(seatKeys, threshold, signers); } catch (e) { return refuse(`no signer set ${signers.join(',')}: ${e.message}`); }
-    const port = opts.federation ? await this.portForFederation(opts.federation) : opts.entry ? await this.latePort(roundIdBytes, opts.entry) : await this.portFor(roundIdBytes);
+    const port = opts.federation ? await this.#scopePort(roundIdBytes, opts.federation) : opts.entry ? await this.latePort(roundIdBytes, opts.entry) : await this.portFor(roundIdBytes);
     // THE REGTEST FAULT (test-named-offence.js, off by default): this seat signs a claim off the table it acked - offence (a)
     // (or a send refunding to another key than KeyAgg(S), ruling #1135 2 - the same offence)
     const offTable = offTableOn(roundIdBytes) ? offTablePayouts(m.payouts) : swapRefundOn(roundIdBytes) ? swappedRefundPayouts(m.payouts) : null;
@@ -3225,10 +3243,20 @@ export class LockSettlement {
     if (federation) {
       const fid = String(federation).toLowerCase();
       return { opts: { federation: fid }, key: `fed:${fid}`, tag: `fed ${fid.slice(0, 8)}`, get: () => this.round.fedLockSettlement(roundIdBytes, fid),
-        put: (x) => this.round.putFedLockSettlement({ roundId: roundIdBytes, federation: fid, ...x }), port: () => this.portForFederation(fid) };
+        put: (x) => this.round.putFedLockSettlement({ roundId: roundIdBytes, federation: fid, ...x }), port: () => this.#scopePort(roundIdBytes, fid) };
     }
     return { opts: { entry }, key: `late:${toHex(entry)}`, tag: `late ${toHex(entry).slice(0, 8)}`, get: () => this.round.lateLockSettlement(roundIdBytes, entry),
       put: (x) => this.round.putLateLockSettlement({ roundId: roundIdBytes, entryId: entry, ...x }), port: () => this.latePort(roundIdBytes, entry) };
+  }
+
+  /**
+   * THE PORT OF A PART'S ROW: a federation's of a round that takes any federation; a paid day round's batch (kanban #5125 rule 7) is in the round's
+   * one federation - a round in one federation keeps part rows only for its day batches.
+   */
+  #scopePort(roundIdBytes, fid) {
+    const row = this.round.get(roundIdBytes);
+    let c = null; try { c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { c = null; }
+    return c && !takesAnyFederation(c) ? this.portFor(roundIdBytes) : this.portForFederation(fid);
   }
 
   /**
@@ -3601,6 +3629,14 @@ export class LockSettlement {
     return p;
   }
   #settling = new Map();
+  /** Does this paid day round settle in batches (kanban #5125 rule 7)? Its batch split kept, or its plan cut into batches; never with a row of its own. */
+  async #dayBatched(roundIdBytes) {
+    if (!paidDayOf(this.round, roundIdBytes)) return false;
+    if (this.round.lockSettlement(roundIdBytes)) return false;
+    if (typeof this.round.fedLockSplitOf === 'function' && this.round.fedLockSplitOf(roundIdBytes).length) return true;
+    let got; try { got = await this.planOf(roundIdBytes); } catch { return false; }
+    return !!(got && got.ok && got.dayBatches);
+  }
   #cancelsCarried = new Map();   // round id hex -> when its cancels were last pulled (cancelCarryDue)
 
   async #settleOnce(roundIdBytes) {
@@ -3609,7 +3645,9 @@ export class LockSettlement {
     // RULING #2587: a contested lock set settles nothing - unless a settlement of it already went in (kept ACCEPTED: evidence, offence (a))
     { const held = this.#contestedHold(roundIdBytes); const kept = held && this.round.lockSettlement(roundIdBytes); if (held && !(kept && kept.state === ACCEPTED)) return held; }
     { const row = this.round.get(roundIdBytes);
-      if (row && takesAnyFederation(decodeRoundContract(new Uint8Array(row.contract)))) return this.#settleFederations(roundIdBytes); }
+      if (row && takesAnyFederation(decodeRoundContract(new Uint8Array(row.contract)))) return this.#settleFederations(roundIdBytes);
+      // A PAID DAY ROUND IN BATCHES (kanban #5125 rule 7, ruling on #5221): each batch is settled as one federation's part is
+      if (row && await this.#dayBatched(roundIdBytes)) return this.#settleFederations(roundIdBytes); }
     const held = this.#attestedHold(roundIdBytes);
     if (held) return held;
     const kept = this.round.lockSettlement(roundIdBytes);
@@ -3819,7 +3857,7 @@ export class LockSettlement {
       this.keepScopedMoves(roundIdBytes, where, m);
       if (!this.#putScoped(roundIdBytes, where, { txid: m.txid, message: m.message, signature, state: SUBMITTING,
         why: 'about to submit; if this signer node dies here, ask the federation for the claimed locks' })) { results.push({ federation: fid, ok: false, why: 'this federation\'s row is final here: nothing is submitted again' }); continue; }
-      const port = await this.portForFederation(fid);
+      const port = s.home ? await this.portFor(roundIdBytes) : await this.portForFederation(fid);
       const sent = await this.#submit(port, m, { payouts: s.payouts, nonce: s.nonce, signature });
       const whyIn = `federation ${fid.slice(0, 16)}: claimed ${s.claims.length} lock(s), ${s.poolMsat + s.feePoolMsat} msat; paid ${s.payouts.length} payout(s)`;
       // ACCEPTED ONLY LANDED, REFUSED ONLY AFTER EVERY TXID OF THIS FEDERATION WAS ASKED (kanban #1172)

@@ -26,6 +26,7 @@ import { scalarFrom32, FIELD } from './shares.js';
 import { takesAnyFederation } from './constants.js';
 import { namesNoEntry } from './settlement-ack.js';
 import { dayTableDiffers } from './day-pot-check.js';   // kanban #5125
+import { dayBatchOfNonce } from './day-pot.js';   // kanban #5125, ruling on #5221 point 5
 
 const hex = (b) => toHex(b);
 const isZero = (b) => b.every((x) => x === 0);
@@ -107,7 +108,9 @@ export function tableFalse({ table, contract, entries, payoutShares = null, fees
   // NO MONEY MOVES IN IT, AND IT NAMES A TRANSACTION
   if (!table.claims.length || !table.payouts.length) differs.push('the table moves no money, and the ack names a transaction');
   const nonce = late ? lateSettlementNonce(table.roundId, table.lateEntryId) : fed ? federationSettlementNonce(table.roundId, table.federationId) : settlementNonce(table.roundId);
-  if (hex(nonce) !== hex(table.nonce)) differs.push('the nonce is not the one this settlement takes');
+  // a paid day round's batch transaction takes its batch's own nonce (ruling on #5221 point 5); day-pot-check.js reads the batch it names
+  const dayBatch = dayPot && !late && !fed ? dayBatchOfNonce(table.roundId, table.nonce) : null;
+  if (hex(nonce) !== hex(table.nonce) && dayBatch === null) differs.push('the nonce is not the one this settlement takes');
   if (fed && !takesAnyFederation(contract)) differs.push('the table names a federation, and the round takes one');
 
   // EACH CLAIM, BY THE ENTRY CONTRACT IT NAMES

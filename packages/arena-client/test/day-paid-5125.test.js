@@ -113,3 +113,35 @@ test('#5125 the page decides the attempt before paying, locks at the day height 
   assert.match(lock, /dayLockExpiryHolds\(\{ expiryHeight, expiration: lock\.fields\.expiration \}\)/);
   assert.match(lock, /round\.dayManifest/);
 });
+
+// kanban #5125 rule 7 (ruling on #5221): a paid day round settled in batches - each batch a row named by its scope, its transaction in `home`,
+// the round's one federation; the winner collects every batch's payout into that one federation's wallet, each noted by its batch
+import { redeemPayoutsAcross } from '../src/page-lock.js';
+import { playerFor } from '../src/join.js';
+import { pageCurve } from '../src/page-curve.js';
+import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
+import { DAY_PAID_MAX_PLAYERS } from '../src/day-paid.js';
+
+test('#5125/#5221 the page: a batched day payout is collected batch by batch in the round\'s one federation; a reload asks nothing twice', async () => {
+  assert.equal(DAY_PAID_MAX_PLAYERS, 500);
+  const fill = (n) => new Uint8Array(32).fill(n);
+  const rid = fill(0x5e), seed = fill(0x53), HOME = 'fe'.repeat(32);
+  const round = { id: rid, protocolVersion: 43, federationId: fill(0xfe), stakeMsat: 100000n };
+  const me = playerFor({ ...round, id: rid }, { seed, curve: pageCurve });
+  const pk = Buffer.from(refundKeyOf(me.pubkey)).toString('hex');
+  const scope = (i) => String(i).repeat(64).slice(0, 64);
+  const listing = { state: 'ACCEPTED', federations: [0, 1, 2].map((i) => ({ federation: scope(i + 1), batch: i, home: HOME, state: 'ACCEPTED', txid: `${i}a`.repeat(32),
+    moved: { payouts: [{ kind: 'qualifier', pk: '02' + '11'.repeat(32), msat: '1000' }, { kind: 'qualifier', pk, msat: String(100000 * (i + 1)) }] } })) };
+  const fetcher = async () => ({ ok: true, status: 200, json: async () => listing });
+  const asked = [];
+  const clientFor = async (fid) => ({ refund: async (txid, outIdx, fields) => { asked.push([fid, txid.slice(0, 2), outIdx, JSON.parse(fields).amountMsat]); return JSON.stringify({ accepted: true }); } });
+  const m = new Map(), storage = { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) };
+  const got = await redeemPayoutsAcross({ round, roundId: rid, seed, curve: pageCurve, storage, nodes: ['http://a'], clientFor, fetcher });
+  assert.equal(got.ok, true, got.why);
+  assert.deepEqual(asked, [[HOME, '0a', 1, '100000'], [HOME, '1a', 1, '200000'], [HOME, '2a', 1, '300000']], 'every batch, in the home federation\'s wallet');
+  assert.equal(got.collected.reduce((t, c) => t + c.amountMsat, 0n), 600000n);
+  assert.equal(new Set(got.collected.map((c) => c.federation)).size, 3, 'noted per batch');
+  asked.length = 0;
+  const again = await redeemPayoutsAcross({ round, roundId: rid, seed, curve: pageCurve, storage, nodes: ['http://a'], clientFor, fetcher });
+  assert.equal(again.ok, true); assert.equal(asked.length, 0);
+});
