@@ -1487,6 +1487,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           try { const d = decodeSeatingCertificate(fromHex(j.cert)); if (toHex(d.roundId) !== a && d.role === role) { const k = keepCert(d.roundId, role, fromHex(j.cert), { index: j.index }); if (!k.ok) log(`[seating] table ${a.slice(0, 16)} ${role}: its seating at round ${j.index} refused here: ${k.why}`); } } catch { /* says nothing */ }
         }));
       }));
+      if (stopped()) return;   // kanban #4784: a closed seat reads, draws and writes no next table
     }
     for (const [a, u] of unwritten) {
       const lacking = SEATING_ROLES.filter((role) => !hasCert(u.rid, role));
@@ -1507,6 +1508,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           if (cert && !stopped() && !hasCert(u.rid, role)) { try { keepCert(u.rid, role, cert); } catch { /* says nothing */ } }
         }));
       }));
+      if (stopped()) return;   // kanban #4784
     }
   }
 

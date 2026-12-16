@@ -42,6 +42,8 @@ import { publicationOutput } from '../../arena-protocol/src/publication.js';
 import { roundId } from '../../arena-protocol/src/contracts.js';
 import { dutyMarkerOutput, backupMarkerOutput, dutyDrawOrder, daySlotOf, DUTY_PROOF_RANKS } from '../../arena-protocol/src/duty.js';
 import { creatorMessage } from '../../arena-protocol/src/creator.js';
+import { seriesPublicationOutput } from '../../arena-protocol/src/series.js';
+import { seatingAgent } from '../src/seating-agent.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 // THE DUTY POSTING A ROUND BELONGS TO (kanban #727, only the duty postings' rounds prove): the day before its start posts it, by the
@@ -104,17 +106,19 @@ const contractFor = (over = {}) => ({
   exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4,
   nodes: [b32(4)], ...over,
 });
-const advertFor = (n, version) => ({
-  nodePubkey: keyFor(n), operatorId: 'operator', protocolVersions: [version], roles: ['game', 'verify', 'settlement'], hostedGames: [NEXTBLOCK_GAME_ID],
+const advertFor = (n, version, games = [NEXTBLOCK_GAME_ID]) => ({
+  nodePubkey: keyFor(n), operatorId: 'operator', protocolVersions: [version], roles: ['game', 'verify', 'settlement'], hostedGames: games,
   endpoint: `ws://node${n}`, region: 'eu-west', capacityClass: 1, softwareHash: b32(2), settlementCapabilities: 0, lightningCapabilities: 0,
   bondTxid: new Uint8Array(32), bondVout: 0, bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf: [], timestamp: 1788700000000n,
 });
-const bondsAt = (version) => [1, 2, 3, 4, 5, 6].map((n) => bondTransaction(advertFor(n, version), { previousTxid: b32(0xa0 + n), previousVout: 0, outputKey: bondFor(keyFor(n)) }));
-const chainWith = (bonds, contracts = []) => {
+const bondsAt = (version, games) => [1, 2, 3, 4, 5, 6].map((n) => bondTransaction(advertFor(n, version, games), { previousTxid: b32(0xa0 + n), previousVout: 0, outputKey: bondFor(keyFor(n)) }));
+// `series`: series ids whose publications the chain carries beside them (a table game's rounds are drawn on their series)
+const chainWith = (bonds, contracts = [], series = []) => {
   const blocks = [];
   for (let h = FROM; h <= TIP; h++) blocks.push({ transactions: h === FROM ? bonds : [] });
   // a round naming a creator is a duty posting's: its publication carries the day marker (a self-posted round's carries none)
   if (contracts.length) blocks[1] = { transactions: publicationsOf(contracts) };
+  for (const s of series) blocks[1].transactions.push(serializeSpend({ inputs: [{ txid: s, vout: 0, sequence: 0xffffffff }], outputs: [seriesPublicationOutput(s)], witnesses: [[new Uint8Array(64)]] }));
   return chainOf(blocks, FROM, { timeOf });
 };
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -519,4 +523,49 @@ test('kanban #1372: a bare day marker mined ahead of the honest posting takes no
     const duty = W.book.dutyOf(W.seatings[0].roundId);
     assert.equal(duty && duty.ok, true, duty && duty.why);
   } finally { BARE_FIRST = false; }
+});
+
+// A CLOSED SEAT'S TABLE PASS STOPS BEFORE THE NEXT TABLE (kanban #4784): two tables whose first round this seat holds but has no
+// certificate of; the shutdown comes while the first table's seats are still answering. Nothing is written after the close - not the
+// second table's census (the roster keeps a census per draw), no certificate, no reseat row - and the second table is never asked.
+test('kanban #4784: a seat closed while it reads the first table of its pass never reads, draws or writes the next table', async () => {
+  const RPS_V2 = fromHex('a75f54fd4f978a29ab6d39d9ef85c7adbe0576614634c679ae33d3e1c06164ea');   // a game seated by table (seatsPerTable)
+  const now = Number(COMMITTEE_TIME) + 5 * 3600000;   // the tables' first rounds started 5 h ago: their seating long closed
+  const bonds = bondsAt(2, [RPS_V2]), view = chainWith(bonds, [], [b32(1), b32(2)]);
+  const db = openStore(':memory:'), rows = new Map(), anchors = [];
+  for (const n of [1, 2]) for (const i of [0, 7]) {
+    const over = { gameId: RPS_V2, protocolVersion: 2, seriesId: b32(n), roundIndex: i, startTimeMs: i ? BigInt(now + 60000) : COMMITTEE_TIME + 60500n };
+    const c = contractFor({ ...over, censusRoot: rootFor(bonds, null, over).root }), rid = roundId(c), bytes = encodeRoundContract(c);
+    db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, ?, ?)').run(rid, bytes, 'CLOSED', now);
+    rows.set(toHex(rid), { contract: bytes });
+    if (!i) anchors.push(toHex(rid));
+  }
+  const round = { db, pubkey: keyFor(1), get: (id) => rows.get(toHex(id)) };
+  // the second table's chain view comes only after the close, so the tick before it cannot draw (and keep a census for) it
+  let closed = false;
+  const real = new Roster(round, { chainFor: ({ contract }) => (contract.seriesId[0] === 2 && !closed ? { pending: true } : view), randomnessFor: ({ contract }) => beaconOf(view, contract) });
+  const drawnAfterClose = [];
+  const roster = { committeeFor: (id, ...rest) => { if (closed) drawnAfterClose.push(toHex(id)); return real.committeeFor(id, ...rest); } };
+  // the first table's seats answer only once the test lets them
+  let release, reading; const held = new Promise((r) => { release = r; }), readingFirst = new Promise((r) => { reading = r; });
+  const asked = [];
+  const fetcher = async (url) => {
+    asked.push(url);
+    if (url.includes(`/seating?round=${anchors[0]}`)) { reading(); await held; }
+    return new Response('{"rounds":{}}');
+  };
+  const agent = seatingAgent({ round, roster, fetcher, nowMs: () => now, verify, sign: signBy(LIVE_ONE), log: () => {} });
+  const written = () => ['census_kept', 'seat_certs', 'seat_reseats'].map((t) => db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n);
+  await agent.tick(() => closed);
+  await readingFirst;
+  const before = written();
+  assert.equal(before[0], 1, 'the first table drawn: its census kept');
+  closed = true;
+  const sent = asked.length;
+  release();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(written(), before, 'no census, certificate or reseat row written after the close');
+  assert.deepEqual(drawnAfterClose, [], 'no table drawn after the close');
+  assert.deepEqual(asked.slice(sent), [], 'nobody asked after the close');
+  assert.ok(!asked.some((u) => u.includes(anchors[1])), 'the second table is never asked');
 });
