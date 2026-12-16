@@ -47,41 +47,46 @@ async function seatsOnDisk() {
     d.round.chainView = CLOCK.chainView();
     return d;
   };
-  const w = { port, lnurl: address, a: await start('a'), b: await start('b') };
-  const wire = () => {
-    w.nodes = [w.a, w.b];
-    for (const [d, o] of [[w.a, w.b], [w.b, w.a]]) {
-      const there = [`http://127.0.0.1:${o.port}`];
-      d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
-    }
-  };
-  wire();
-  w.c = presentDay({ ...contractFor([w.a.round.pubkey, w.b.round.pubkey], BigInt(WINDOW_MS), [w.a, w.b].map((d) => `http://127.0.0.1:${d.port}`)),
-    custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, minScore: 1, stakeMsat: STAKE }, testNow() + 3000);
-  w.c = { ...w.c, censusRoot: bondedChainFor(w.c.nodes, w.c, slot, { endpoints: [w.a, w.b].map((d) => `ws://127.0.0.1:${d.port}`) }).censusRoot };
-  w.rid = roundId(w.c);
-  w.randomness = slot.randomnessFor({ contract: w.c }).hash;
-  for (const d of [w.a, w.b]) {
-    const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(w.c) });
-    assert.equal(r.status, 201, await r.text());
-    assumeAssigned(d.round, w.rid, w.c.nodes);
-  }
-  for (let pass = 0; pass < 2; pass++) for (const d of [w.a, w.b]) await d.dkg.run(w.c.nodes);
-  const held = w.a.dkg.signerNodeFor(w.c.nodes);
-  assert.equal(held.ok, true, held.why);
-  w.claimPk = held.pool.groupPublicKey;
-  w.needed = 2;
-  // both seats started again on their files and ports, with `env` set while they start
-  w.restart = async (env = {}) => {
-    const at = { a: w.a.port, b: w.b.port };
-    await w.a.close(); await w.b.close();
-    const saved = {}; for (const k of Object.keys(env)) { saved[k] = process.env[k]; process.env[k] = env[k]; }
-    try { w.a = await start('a', at.a); w.b = await start('b', at.b); }
-    finally { for (const k of Object.keys(env)) { process.env[k] = saved[k] === undefined ? '' : saved[k]; } }
+  const w = { port, lnurl: address, a: null, b: null };
+  w.close = async () => { let err; for (const d of [w.a, w.b]) if (d) try { await d.close(); } catch (e) { err ??= e; } if (err) throw err; };
+  // kanban #5132: close both seats if setup fails before returning w
+  try {
+    w.a = await start('a');
+    w.b = await start('b');
+    const wire = () => {
+      w.nodes = [w.a, w.b];
+      for (const [d, o] of [[w.a, w.b], [w.b, w.a]]) {
+        const there = [`http://127.0.0.1:${o.port}`];
+        d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+      }
+    };
     wire();
-  };
-  w.close = async () => { await w.a.close(); await w.b.close(); };
-  return w;
+    w.c = presentDay({ ...contractFor([w.a.round.pubkey, w.b.round.pubkey], BigInt(WINDOW_MS), [w.a, w.b].map((d) => `http://127.0.0.1:${d.port}`)),
+      custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, minScore: 1, stakeMsat: STAKE }, testNow() + 3000);
+    w.c = { ...w.c, censusRoot: bondedChainFor(w.c.nodes, w.c, slot, { endpoints: [w.a, w.b].map((d) => `ws://127.0.0.1:${d.port}`) }).censusRoot };
+    w.rid = roundId(w.c);
+    w.randomness = slot.randomnessFor({ contract: w.c }).hash;
+    for (const d of [w.a, w.b]) {
+      const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(w.c) });
+      assert.equal(r.status, 201, await r.text());
+      assumeAssigned(d.round, w.rid, w.c.nodes);
+    }
+    for (let pass = 0; pass < 2; pass++) for (const d of [w.a, w.b]) await d.dkg.run(w.c.nodes);
+    const held = w.a.dkg.signerNodeFor(w.c.nodes);
+    assert.equal(held.ok, true, held.why);
+    w.claimPk = held.pool.groupPublicKey;
+    w.needed = 2;
+    // both seats started again on their files and ports, with `env` set while they start
+    w.restart = async (env = {}) => {
+      const at = { a: w.a.port, b: w.b.port };
+      await w.a.close(); await w.b.close();
+      const saved = {}; for (const k of Object.keys(env)) { saved[k] = process.env[k]; process.env[k] = env[k]; }
+      try { w.a = await start('a', at.a); w.b = await start('b', at.b); }
+      finally { for (const k of Object.keys(env)) { process.env[k] = saved[k] === undefined ? '' : saved[k]; } }
+      wire();
+    };
+    return w;
+  } catch (e) { try { await w.close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
 
 test('#1489 sm3-federation-2 an entry taken while its federation was OPEN keeps a way for its stake lock once the federation is DRAINING', { timeout: 120000 }, async () => {

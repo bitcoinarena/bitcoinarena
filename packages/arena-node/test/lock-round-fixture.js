@@ -109,6 +109,7 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
     chainFor: slot.chainFor, randomnessFor: slot.randomnessFor, lnurlFetch: address.fetchLike, ...serveOpts });
   // THE CHAIN §13A'S WINDOWS ARE READ FROM (RULED 2026-09-24): one block clock both signer nodes read.
   const nodes = [];
+  const close = async () => { let err; for (const d of nodes) try { await d.close(); } catch (e) { err ??= e; } if (err) throw err; };
   // THE ROUND'S TIMES COUNT FROM THE NODES STANDING, NOT FROM THE CALL (kanban #3071): a caller's `endMs` is "now + its lead", and
   // since 38abec6c5 (#2688) every node starts its own sandboxed cores - seven of them take 6-7 s on an idle machine and far more in a
   // full parallel run, which ate a 4 s or even a 40 s lead and closed the entries before the first handout. The time the nodes took
@@ -116,20 +117,19 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
   // A 2-of-2 round keeps the caller's end: its two nodes start in well under its lead, and tests that stand two such rounds on one clock
   // (hosted-apps) settle the second inside the first's window only at the old times.
   const booting = testNow();
-  for (let i = 0; i < n; i++) { const d = await mk(); d.round.chainView = CLOCK.chainView(); nodes.push(d); }
-  if (endMs !== null && n > 2) endMs += testNow() - booting;
-  const [a, b] = nodes;
-  for (const d of nodes) {
-    const there = nodes.filter((o) => o !== d).map((o) => `http://127.0.0.1:${o.port}`);
-    d.verifier.peers = there;
-    d.stakeSecrets.peers = there;
-    d.dkg.peers = there;
-  }
-  // THE GAMES THE NODES' ADVERTISEMENTS HOST: the games they were handed
-  const hostedGames = (serveOpts.plugins || HOSTED).map((p) => p.gameId);
-  const close = async () => { for (const d of nodes) await d.close(); };
-  // kanban #3919: a round that fails to open closes its nodes, or their servers hold the test file open until its timeout
+  // kanban #3919, #5132: a round that fails to open closes its nodes, or their servers hold the test file open
   try {
+    for (let i = 0; i < n; i++) { const d = await mk(); d.round.chainView = CLOCK.chainView(); nodes.push(d); }
+    if (endMs !== null && n > 2) endMs += testNow() - booting;
+    const [a, b] = nodes;
+    for (const d of nodes) {
+      const there = nodes.filter((o) => o !== d).map((o) => `http://127.0.0.1:${o.port}`);
+      d.verifier.peers = there;
+      d.stakeSecrets.peers = there;
+      d.dkg.peers = there;
+    }
+    // THE GAMES THE NODES' ADVERTISEMENTS HOST: the games they were handed
+    const hostedGames = (serveOpts.plugins || HOSTED).map((p) => p.gameId);
     return await openLockRound({ a, b, nodes, port, slot, lnurl: address, hostedGames, close }, { minScore, stakeMsat, endMs, round, alignCloseMs, stakeExpiryFor });
   } catch (e) { try { await close(); } catch { /* the failure is the one to report */ } throw e; }
 }
