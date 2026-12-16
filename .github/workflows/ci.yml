@@ -49,6 +49,9 @@ jobs:
       - name: licence headers
         if: ${{ !cancelled() }}   # each check reports on its own, whatever the one before said
         run: python3 tools/license-headers.py --check
+      - name: tools tests
+        if: ${{ !cancelled() }}
+        run: node --test --test-timeout=120000 test/*.test.mjs   # kanban #5180: the root test/ folder tests tools/ (test-tmp's app step)
       - name: page scripts fresh
         if: ${{ !cancelled() }}   # each check reports on its own, whatever the one before said
         working-directory: packages/arena-web
