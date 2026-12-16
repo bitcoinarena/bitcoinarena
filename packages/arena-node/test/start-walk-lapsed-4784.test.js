@@ -241,3 +241,47 @@ test('#4784 a table whose round 5 reseat row cannot be written at the backfill: 
   db.close();
   assert.deepEqual({ rows, picked: [...mark.picked].sort(), lapsed: mark.lapsed }, { rows: 0, picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
 });
+
+// NOTHING WRITES AFTER close() (kanban #4784): a server closed before its first seating tick left its seating timer running, so the tick later
+// wrote the reseat row, woke the walk waiting on reseatsReady, ran its close logic and kept a mark - over a newer start's mark too
+const closedBeforeTick = async (db, now) => {
+  const table = { protocolVersion: 2, gameId: fromHex(TABLE_GAME_ID), seriesId: b32(0x77) };
+  putRound(db, 5, now - 5 * DAY, { ...table, roundIndex: 5 });     // the check-in: its certificate held, its reseat row not
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
+  putRound(db, 9, now - 4 * DAY, { ...table, roundIndex: 9 });     // its walk waits on the backfill
+  const tick = process.env.ARENA_SEATING_TICK_MS;
+  process.env.ARENA_SEATING_TICK_MS = '300';
+  try {
+    const a = await serve(db, { plugins: [], port: 0, seatingOn: true, ...DAY_CHAIN(now) });
+    await new Promise((r) => setTimeout(r, 80));
+    await a.close();
+  } finally { if (tick === undefined) delete process.env.ARENA_SEATING_TICK_MS; else process.env.ARENA_SEATING_TICK_MS = tick; }
+};
+const written = (db) => ({ reseats: db.prepare('SELECT COUNT(*) AS n FROM seat_reseats').get().n,
+  mark: (db.prepare("SELECT value FROM start_marks WHERE name = 'close-resume'").get() || {}).value || null });
+
+test('#4784 a server closed before its first seating tick writes nothing to seat_reseats or start_marks afterwards', async () => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  await closedBeforeTick(db, Date.now());
+  const atClose = written(db);
+  await new Promise((r) => setTimeout(r, 900));                    // three ticks of the closed server's timer
+  const after = written(db);
+  db.close();
+  assert.deepEqual({ atClose, after }, { atClose: { reseats: 0, mark: null }, after: { reseats: 0, mark: null } });
+});
+
+test('#4784 a closed server\'s walk never overwrites a newer start\'s mark', async () => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  await closedBeforeTick(db, now);
+  const newer = { closedBefore: now, picked: ['aa'.repeat(32)], lapsed: [] };
+  db.prepare("INSERT OR REPLACE INTO start_marks (name, value) VALUES ('close-resume', ?)").run(JSON.stringify(newer));
+  await new Promise((r) => setTimeout(r, 900));
+  const mark = JSON.parse(db.prepare("SELECT value FROM start_marks WHERE name = 'close-resume'").get().value);
+  db.close();
+  assert.deepEqual(mark, newer);
+});

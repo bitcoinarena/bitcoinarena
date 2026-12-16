@@ -5515,7 +5515,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   roster.seatedFor = seatedOfRound;
   if (seating) seatRoundStall = (rid) => seating.seatRoundOf(rid);
-  const seatingTimer = seating ? setInterval(() => { seating.tick(); }, Number(process.env.ARENA_SEATING_TICK_MS || 2000)) : null;
+  const seatingTimer = seating ? setInterval(() => { if (!shuttingDown) seating.tick(); }, Number(process.env.ARENA_SEATING_TICK_MS || 2000)) : null;   // kanban #4784: no tick after close()
   if (seatingTimer) seatingTimer.unref();
   // THE HEARTBEAT (§5A.3, protocol 22, kanban #727, the owner 2026-10-27): with seating on, this node beats for every 22 round's heartbeat
   // slots to each slot's committee, and as a member signs who it heard - the certificates prove a stopped node out within a day
@@ -7550,13 +7550,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         continue;
       }
       if (!short.length) continue;
-      if (await lapsedHere(rid, held)) { lapsed.push(key); continue; }
+      const gone = await lapsedHere(rid, held);
+      if (shuttingDown) { whole = false; break; }   // kanban #4784: a closed server's walk keeps no mark and runs no close
+      if (gone) { lapsed.push(key); continue; }
       console.log(`[close] ${key.slice(0, 16)} closed with ${short.length} run(s) short of final here: running its close logic again`);
       picked.push(key);
       await afterClose(rid);
     }
     console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${whole ? '' : ', stopped by the shutdown'}`);
-    if (whole) {
+    if (whole && !shuttingDown) {
       const closedBefore = Math.max(kept ? kept.closedBefore : 0, walkStart - RESUME_LAG_MS);
       try { round.putStartMark(RESUME_MARK, { closedBefore, picked, lapsed }); } catch (e) { console.error(`[close] the walk's mark was not kept: ${e.message}`); }
     }
@@ -21491,6 +21493,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (attestedSweep) { clearInterval(attestedSweep); attestedSweep = null; }
         if (marketsTimer) clearInterval(marketsTimer);
         clearInterval(keyEpochTimer); if (keyEpochSoonTimer) clearTimeout(keyEpochSoonTimer); clearInterval(earlyReseatTimer);
+        if (seatingTimer) clearInterval(seatingTimer);   // kanban #4784
         if (orderBatchTimeout) { clearTimeout(orderBatchTimeout); orderBatchTimeout = null; }
         if (priceTimeout) { clearTimeout(priceTimeout); priceTimeout = null; }
         if (dayLevelTimer) { clearInterval(dayLevelTimer); dayLevelTimer = null; }
