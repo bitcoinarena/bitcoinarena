@@ -4585,6 +4585,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           Object.assign({}, opts, { verify: verify, stakeLock: window.ARENA_STAKE_LOCK || undefined }))
           .then(function (client) {
             if (client && client.provedChain) window.ARENA_PROVED_CHAIN = client.provedChain;
+            // THE PROVEN NODE ASKED AT ITS PUBLIC ROUTE (kanban #5218, measured 2026-12-16 ~21:40Z: the Orange Pill Run entry's client was based at a
+            // seat's census path on a tailnet name - only the page's fetch guard moved each request to the public route): the base and the delivery
+            // addresses are handed as the same nodes' public routes where the lobby knows one (ARENA_PUBLIC_ENDPOINT, as the framed handoff). The node
+            // proved is the same; only the address it is asked at changes.
+            if (client && typeof client.base === 'string' && window.ARENA_PUBLIC_ENDPOINT) {
+              var pub = window.ARENA_PUBLIC_ENDPOINT(client.base);
+              if (pub && pub !== client.base) {
+                client.base = String(pub).replace(/^ws/, 'http').replace(/\/+$/, '');
+                if (typeof client.deliverTo === 'function') client.deliverTo((nodes || []).map(function (u) { return window.ARENA_PUBLIC_ENDPOINT(u) || u; }));
+              }
+            }
             // A RUN'S TRANSACTION RECORDED AS AN ORDER'S (2026-10-24: "Make sure that the other apps also get all these timing
             // fixes"): its tx id in the log, the page's timing signed by the run's own session to the seats (explorer), a slow one's log
             // kept in this browser
