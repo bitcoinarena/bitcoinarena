@@ -3075,7 +3075,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     /* kanban #5126 (owner: "In up down 31 kann man nicht scrollen"): a market's own page is a full-height column with body overflow hidden,
        made for a whole tab - framed at exactly the viewport its bottom was cut and nothing scrolled. Framed taller, in a wrapper that scrolls */
     #arena-play-wrap { position: fixed; inset: 0; overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; z-index: 2147482000; background: #0d1117; }
-    #arena-play-wrap > #arena-play-frame { position: static; display: block; width: 100%; height: max(100%, 1200px); }
+    #arena-play-wrap > #arena-play-frame { position: static; display: block; width: 100%; height: max(100%, var(--arena-market-frame, 1340px)); }
+    /* kanban #5126: Up or Down v31 measured (2026-12-16, content bottom): below 1000 px wide one column, Advanced 1305 px at 390 wide (Compact 749),
+       from 1000 px two columns, 885 px both views; 1040 leaves room for a desktop scrollbar. A client that posts FRAME_SIZE is sized to it */
+    @media (min-width: 1040px) { #arena-play-wrap { --arena-market-frame: 915px; } }
     #arena-hosted .card { width: 100%; max-width: 560px; box-sizing: border-box; padding: 20px; border-radius: 12px; background: #151922; border: 1px solid #2b3242; }
     #arena-hosted h2 { margin: 0 0 12px; font-size: 18px; line-height: 1.3; }
     #arena-hosted p { margin: 8px 0; white-space: pre-line; overflow-wrap: anywhere; }
@@ -3174,6 +3177,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         f.setAttribute('allow', 'fullscreen; autoplay; clipboard-write'); f.referrerPolicy = 'no-referrer'; f.title = 'Your game';
         const done = () => { window.removeEventListener('message', onMsg); (wrap || f).remove(); document.documentElement.classList.remove('arena-playing'); window.ARENA_PLAY_FRAME_AT = null; close(); };
         const onMsg = (event) => {
+          // kanban #5126: a framed market that says its content height (FRAME_SIZE) gets it, at least the screen
+          const sized = wrap && C.frameSizeOf(event, { win: f.contentWindow, origin: hoster, round: h.round });
+          if (sized) { f.style.height = 'max(100%, ' + sized + 'px)'; return; }
           const m = C.frameBackOf(event, { win: f.contentWindow, origin: hoster, round: h.round, here: { origin: location.origin, pathname: location.pathname } });
           if (!m) return;
           // THE WAY BACK: the frame gone, the address the way back of a navigation names (?returned=&via=), then the result card

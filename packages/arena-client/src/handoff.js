@@ -898,6 +898,18 @@ export function frameBackOf(event, { win, origin, round, here }) {
   // kanban #5126: a framed market whose window ended says so (next: FRAME_NEXT) - the lobby then frames the next window of the same version
   return d.next === FRAME_NEXT ? { search: u.search, next: true } : { search: u.search };
 }
+// kanban #5126: a framed market may say how tall its content is - FRAME_SIZE { type, v: 1, round, h } (css px) - and the lobby sizes its frame
+// to that (at least the screen) instead of the fixed height it keeps for a client that does not say it (Up or Down v31)
+export const FRAME_SIZE = 'arena-hosted-size';
+export const FRAME_SIZE_MAX = 20000;
+/** A size message from the play frame: only from `win`, from `origin`, for `round`; h a whole number of px in 1..FRAME_SIZE_MAX. -> h | null */
+export function frameSizeOf(event, { win, origin, round }) {
+  if (!event || event.source !== win || event.origin !== origin) return null;
+  const d = event.data;
+  if (!d || typeof d !== 'object' || d.type !== FRAME_SIZE || d.v !== 1 || d.round !== round) return null;
+  const h = d.h;
+  return typeof h === 'number' && Number.isInteger(h) && h >= 1 && h <= FRAME_SIZE_MAX ? h : null;
+}
 /**
  * kanban #5126 (Up or Down v31 framed, live 2026-12-16 10:42Z: "Working …" alone for 59-128 s while the stake moved between federations): what the
  * confirmation overlay says while a confirmed stake or order is being made - the join's raw step (`raw`) in a player's words, the seconds since

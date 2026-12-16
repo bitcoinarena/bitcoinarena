@@ -13,7 +13,8 @@ const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.met
 
 test('#5126 a framed market sits in a scrolling wrapper, taller than the screen', () => {
   assert.match(PAGE, /#arena-play-wrap \{ position: fixed; inset: 0; overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; z-index: 2147482000; background: #0d1117; \}/);
-  assert.match(PAGE, /#arena-play-wrap > #arena-play-frame \{ position: static; display: block; width: 100%; height: max\(100%, 1200px\); \}/);
+  assert.match(PAGE, /#arena-play-wrap > #arena-play-frame \{ position: static; display: block; width: 100%; height: max\(100%, var\(--arena-market-frame, 1340px\)\); \}/);
+  assert.match(PAGE, /@media \(min-width: 1040px\) \{ #arena-play-wrap \{ --arena-market-frame: 915px; \} \}/);
   const pf = PAGE.slice(PAGE.indexOf('const playFrame = (url, hoster, h) => {'), PAGE.indexOf('const gameOfHandoff = (h) =>'));
   assert.match(pf, /const wasWrap = document\.getElementById\('arena-play-wrap'\); if \(wasWrap\) wasWrap\.remove\(\);/);
   assert.match(pf, /const tall = frameScrollsOf\(h\);/);
