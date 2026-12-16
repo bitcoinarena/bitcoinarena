@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf20 c0-page-census-2: the page's standing census keys (arena-client committee.js standingKeysFor) take every record one seat lists in
 // GET /census-key/records - no cap on the list, the answer read whole by r.json() - and for EACH record with a self-declared height at or
 // below the round's census height, ask that seat GET /census-key/census one after the other (each allowed READ_MS = 30 s), BEFORE the

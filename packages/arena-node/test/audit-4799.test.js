@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4799 (from wf20 d2-game-hosting-2). The child's empty env alone (#4783) hid the en_US/de_DE split on Linux and macOS, but ICU may
 // take its default locale from the machine itself (Windows), so the context now carries core-host.js's locale-free twins; the last test pins them.
 // wf20 d2-game-hosting-2 (a20, malicious game author = a market creator whose manifest carries source CODE, kanban #920): the market sandbox

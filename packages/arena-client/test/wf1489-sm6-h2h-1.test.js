@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 sm6-h2h-1: A HEAD-TO-HEAD MOVE'S SALT IS KEPT IN THE TAB ONLY AFTER THE SEATS ANSWERED THE ENTRY.
 // index.html's own comment (HIDDEN_KEY): "a reload between entry and reveal must not lose the salt, or the move could never be
 // shown and the entry forfeits". The join posts the entry - its commitment H(round || session key || move || salt) - to the

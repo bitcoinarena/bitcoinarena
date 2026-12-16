@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4783 (audit wf20 d2-game-hosting-3): A MARKET'S CODE MUST NOT ABORT THE SEAT. decide() answering a few million small rows ran the
 // market sandbox's worker thread out of its heap inside V8's JSON builtin, which aborts the whole process (SIGABRT, #3067). Now the code runs
 // in a process of its own, and its answer is bounded before it leaves the context.

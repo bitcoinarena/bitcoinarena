@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Records the bot's input log on the prototype day into test/fixtures/log-prototype-bot[-<version>].json with its result,
 // so the tests pin the score of a fixed log (a rule change must bump GAME_VERSION and re-record). (kanban #3246)
 // node tools/record-fixture.mjs [version]: opr-1 writes log-prototype-bot.json (kept as the opr-1 pin, kanban #3271),

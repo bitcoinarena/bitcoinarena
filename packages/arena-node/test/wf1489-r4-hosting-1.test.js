@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 4 (hosting): the core sandbox's array budget and its live cap (kanban #1539) count every typed array
 // kind a core can construct. Float16Array is a global of the core's realm on node 24, and it is not among the wrapped kinds:
 // a hostile core allocates its arrays as Float16Array outside the budget, and keeps them alive across calls outside the

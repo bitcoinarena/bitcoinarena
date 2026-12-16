@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3893c: the guardians that list our gateways are learnt from the seats' federation records (a successor too, §23A.6) and matched to
 // the guardian dirs we run by federation and endpoint - no federation, url or password path written by hand
 import test from 'node:test';

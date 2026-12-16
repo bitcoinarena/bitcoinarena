@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // The auditors' VRF (spec §13A.1, kanban #725): RFC 9381's own vectors for ECVRF-P256-SHA256-TAI (appendix B.1,
 // examples 10-12) reproduced byte for byte, then the same construction on secp256k1: a proof verifies under its key and
 // input only, and one key has one output per input.

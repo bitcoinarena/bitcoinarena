@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 sm5 page-2: a wallet entry an older page kept unpacked (arena.walletdb.<fed16>.<sec16>.<raw key>) and the same key written again by the
 // wallet (put: the packed key) are two rows of one key; packWallets later moves the OLD row onto the packed key and writes over the newer value.
 // Reached when a pass of packWallets stops on a full browser (a long value's blob refused: it throws and leaves the rest unpacked) and the wallet

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 #1668 #1734 refute (fix:census:1, 74ec37bcd): the fix keeps the FIRST ON-CHAIN occurrence of identical bytes. Vote bytes
 // that were broadcast but never mined (the operator replaced its YES by RBF with a NO before a block took it - the normal way to
 // change one's mind before confirmation; the vote door answers bytes, the operator's wallet sends them) have no earlier

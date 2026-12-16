@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1691 (second skeptic, on 6ce09ac13): THE RELOAD PATH - A CORE THAT DIES RIGHT AFTER IT LOADS.
 // Its top level leaves an unhandled rejection of an error-like object: it answers "loaded", then node's uncaught exception ends
 // its thread before `meta` is asked. loadCore throws `the core's thread died in meta (${d.error})` with the core's own text, and

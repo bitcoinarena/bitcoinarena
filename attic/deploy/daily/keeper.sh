@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+echo "deploy/daily/keeper.sh is retired (kanban #5047): it could publish an old page over the live testnet site" >&2; exit 1
 # THE DAILY'S KEEPER (2026-09-15, 12:54: always one free round and one paying 2-of-2 open).
 #
 # The signer nodes are reached through two Cloudflare quick tunnels, and a quick tunnel gets a new public

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q93 seat-client 1: secureTranscript (the "your run is safe" gate before the victory screen, §13A client duty) counts
 // every distinct spelling in the node list as its own holder. One seat operator whose join link (its frontend) names its one box
 // under five spellings answers GET /transcript headers "x-ticks: final, x-transcript-hash: H" five times; the round's honest seats

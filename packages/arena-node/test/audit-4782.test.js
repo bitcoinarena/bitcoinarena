@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4782 (audit wf20 c1-longrun-census-1)
 // wf20 c1-longrun-census-1: auto_step_out (kanban #3932 ruling 3) steps a node out after ONE failed reach check followed by
 // six hours in which no seat answered at all (the node's own outbound down, or the machine asleep / the VM paused). The ruling:

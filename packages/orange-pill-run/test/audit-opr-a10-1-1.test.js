@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a10-1-1 (gap in #3748, the #3374 lockout again): for a key's FIRST attempt of a round, ipFull counts the address's KEPT runs
 // (KEPT = 'scored'/'awaiting', opr-service.mjs ipFull first-attempt branch) and refuses once they reach ipAttemptsShare x max_attempts (10).
 // #3748 made a run count only once it took its game time - but the game ships its own scripted player (src/sim bot.js botInput + recordLog),

@@ -4,6 +4,7 @@
 // tools/release/latest.mjs and signed with the release key), read when the owner page asks (/owner/version) and kept for six hours.
 // Offered only when the signature verifies with the release key and its version is newer than this node's; anything else says why.
 import { createHash } from 'node:crypto';
+import { parseSums } from '../../arena-protocol/src/release-sums.js';
 const LATEST_URL = 'https://testnet.bitcoinarena.io/release/latest.json';
 const TTL_MS = 6 * 3600_000;
 // THE UPDATER SERVICE KEEPS A READ ONE MINUTE (kanban #765, measured 2026-10-29: 2026.1.9.12 live on the channel from ~12:14Z, and the
@@ -109,7 +110,8 @@ export function thresholdConfirm({ release, fetcher = fetch } = {}) {
       for (const k of Array.isArray(d.keysets) ? d.keysets.slice(0, 8) : []) { try { keysets.push(JSON.parse((await getSmall(fetcher, at(k))).toString('utf8'))); } catch { /* the chain stops there */ } }
       const v = release(sums, { sig, sigs, keysets });
       if (!v || !v.ok) return { ok: false, why: `release ${latest.version}'s SHA256SUMS is not signed by the publisher's threshold: ${(v && v.why) || 'refused'}` };
-      const lines = new Map(sums.toString('utf8').split('\n').map((l) => l.trim().split(/\s+\*?/)).filter((p) => p.length === 2).map(([h, n]) => [n, h.toLowerCase()]));
+      const lines = parseSums(sums);
+      if (!lines || !lines.size) return { ok: false, why: `release ${latest.version}'s SHA256SUMS is empty, malformed or repeats a file name` };
       const named = Object.entries(latest.assets || {});
       if (!named.length || named.some(([n, h]) => lines.get(n) !== String(h).toLowerCase())) return { ok: false, why: `release ${latest.version} names assets its signed SHA256SUMS does not` };
       if (![...lines.keys()].some((n) => n.includes(`-${latest.version}-`))) return { ok: false, why: `the signed SHA256SUMS holds no asset of release ${latest.version}` };

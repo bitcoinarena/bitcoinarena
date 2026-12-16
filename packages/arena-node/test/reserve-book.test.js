@@ -5,7 +5,7 @@
 // listed is kept only once this seat's own federation port holds that payout contract to the reserve key for that amount.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reserveFigures, verifyPeerReserveRow, RESERVES_LAST } from '../src/reserve-book.js';
+import { reserveFigures, verifyPeerReserveRow, RESERVES_LAST, RESERVES_ALL_LISTED } from '../src/reserve-book.js';
 import { donationContractFields } from '../src/stake-lock-signer-node.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { b32 } from './window-fixture.js';
@@ -32,6 +32,15 @@ test('figures: the held total, the entries and the last payments in, newest firs
   assert.equal(reserveFigures(many, { federationId: FED }).paidIn.length, RESERVES_LAST);
   assert.equal(reserveFigures(many, { federationId: FED }).heldMsat, String(2000 * (RESERVES_LAST + 5)), 'the total counts every row, not only the listed');
   assert.equal(reserveFigures(many, { federationId: FED, last: Infinity }).paidIn.length, RESERVES_LAST + 5);
+});
+
+test('?all=1 lists the NEWEST RESERVES_ALL_LISTED payments, the total counts every row (kanban #3949)', () => {
+  const many = Array.from({ length: RESERVES_ALL_LISTED + 3 }, (_, i) => row(i % 40, { outpoint: `${toHex(b32(0x10))}:${i}`, verifiedMs: i }));
+  const f = reserveFigures(many, { federationId: FED, last: RESERVES_ALL_LISTED });
+  assert.equal(f.paidIn.length, RESERVES_ALL_LISTED);
+  assert.equal(f.paidIn[0].outpoint, `${toHex(b32(0x10))}:${RESERVES_ALL_LISTED + 2}`, 'the newest first');
+  assert.equal(f.paidIn.at(-1).outpoint, `${toHex(b32(0x10))}:3`, 'the oldest three left out of the list');
+  assert.equal([f.heldMsat, f.entries].join(), [String(2000 * (RESERVES_ALL_LISTED + 3)), RESERVES_ALL_LISTED + 3].join(), 'but counted');
 });
 
 test('a peer\'s row is kept once the federation holds that contract to the reserve key; with the player key as image too', async () => {

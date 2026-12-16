@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92 collusion-census-1: a reserve's one seating signature is spent on a two-node "seating" a colluder hands it.
 //
 // joinLate({ everyOther: true }) (seating-agent.js, kanban #1509) lets an unseated reserve sign any seating that every other member of it signed -

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3289 (owner 2026-11-22: "Das Laden des Leaderboards dauert auch zu lang"): the Leaderboard sheet emptied itself and waited for a
 // fresh GET /board (0.8-5 s on the stage) although the intro already held the board, read with the round and again every 15 s. The sheet
 // draws the held rows at once and the fresh answer over them; an older opening's late answer does not draw over a newer one.

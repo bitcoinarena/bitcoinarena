@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit-4577 (wf20-d0-reorg-hosting-1): a seat that read a day's anchor census on a branch the chain then left (the anchor block taken back by a reorg,
 // main.js anchorCensus takes the first tip whose median time passes the mark, at 0 confirmations) refuses the honest hosting root for good:
 // judge() caches { refused } as "the root's own fault" and verdict() never asks again, even once the anchor census answers the chain's anchor.

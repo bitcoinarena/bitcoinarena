@@ -29,7 +29,10 @@ export const DAY_JOIN_LEAD_MS = 20000;
  * when a majority list it; a join tick further than every attempt's run from now is refused in words rather than sent.
  */
 export function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
-  const all = (Array.isArray(boards) ? boards : [board]).filter((b) => b && b.day && Array.isArray(b.runs));
+  // A BOARD WITHOUT THE LEVEL IS NOT THE ROUND'S (kanban #4898, measured 2026-12-14): seats not drawn for the round answered its day without a level,
+  // and counted among the asked they outvoted the seats that hold it - every entry refused. Once any board names the level, only those count.
+  const raw = (Array.isArray(boards) ? boards : [board]).filter((b) => b && b.day && Array.isArray(b.runs));
+  const all = raw.some((b) => b.level) ? raw.filter((b) => b.level) : raw;
   const asked = Math.max(Number.isInteger(seats) ? seats : 0, all.length);
   const need = Math.floor(asked / 2) + 1;
   if (all.length < need) return { ok: false, why: 'too few of the round\'s nodes said its day: try again in a minute' };

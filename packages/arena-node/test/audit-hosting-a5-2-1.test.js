@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // AUDIT hosting r2 (a5-2-1): AN AUTOMATIC UPDATE RENAMES A HOSTED GAME INTO ANOTHER DEVELOPER'S GAME NAME.
 // checkUpdate (plugin-check.js) and manifestStands (manifest.js) ask of an update only: the same developer key, the hosted version as
 // its parent, version + 1. Nothing asks that the update keeps its signed gameName. autoUpdateSweep (server.js) takes such a version

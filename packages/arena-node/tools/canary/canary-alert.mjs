@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2905: the canary's alert. Reads $CANARY_DIR/canary.jsonl after each run and tells the owner (Signal, through the test host) and the card
 // when 2 counted rounds in a row failed (VOID with the bot expected, no signed result within 60 s, lock > 6 s, no entry, page down) or no
 // round was played for 90 min (time inside a seat roll does not count). At most one alert an hour; one "wieder ok" when a round passes again.

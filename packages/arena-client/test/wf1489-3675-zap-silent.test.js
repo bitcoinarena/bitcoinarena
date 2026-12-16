@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r1-client-1: a Lightning address server (a game developer's, any stranger's host) that takes the connection and never
 // answers holds sendZap for good - zapFetchJson passes no signal and no deadline. The page's zap dialog sets busy while sendZap runs
 // and close()/Escape refuse while busy, so the dialog stays up over the page until a reload.

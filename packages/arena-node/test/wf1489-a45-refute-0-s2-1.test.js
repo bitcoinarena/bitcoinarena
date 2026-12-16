@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 wf1489-a45-refute-0-s2-1: the #2237 fix (refuting #1806) no longer pushes out a held pair; past 256 pairs handed out in the last
 // keptMs (2*peerAskMs + peerGraceMs, 123 s live) it REFUSES every new commit with 503 - the asker's own commit too. /send-commit answers anyone,
 // so a stranger who asks each seat's door 256 times per keptMs (about 2 requests a second per seat, public round, entry and hash) keeps every

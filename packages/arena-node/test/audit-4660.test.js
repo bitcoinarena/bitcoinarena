@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4660 (audit wf20 d1 longrun-settle 1, gap in #4246): a protocol-27 (named, Arena lock) seat draws a MuSig2 nonce session per round
 // scope. Before #4598 they sat in LockSettlement.pairs, never dropped; since #4598 they sit in the nonce pool, which was swept only once full
 // (PAIRS_ALL over every signing), so a seat up for weeks kept every finished round's session - its public nonces, a copy of its signing

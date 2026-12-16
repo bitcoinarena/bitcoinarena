@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3251, #3265: the intro's and result's lines, the Play button's reasons, the signed calls and the entry paid in the background.
 import test from "node:test";
 import assert from "node:assert/strict";

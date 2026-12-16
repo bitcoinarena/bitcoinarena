@@ -15,7 +15,7 @@ import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { firstBondOnNode } from '../src/add-bond.js';
 import { nodeState } from '../src/state.js';
-import { hostedGameIdsOf } from '../src/apps.js';
+import { appsIn, hostedGameIdsOf } from '../src/apps.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -41,13 +41,14 @@ test('#3068 refute s4: the owner page\'s first bond names the running release\'s
   db.close();
   const state = nodeState(home);
   const apps = ['nextblock', 'rock-paper-scissors'];
+  const appsOff = appsIn(repo).map((a) => a.id).filter((id) => !apps.includes(id));
   const want = await hostedGameIdsOf(repo, apps);
   const oldRel = olderRelease(repo);
   const old = await hostedGameIdsOf(oldRel, apps);
   assert.ok(old.length > 0 && old.length < want.length, `fixture: the old release hosts fewer games (${old.length} of ${want.length})`);
   // the node runs `repo` (its units started by the killed updater); state.release still names the old release
   state.save({ chain: { kind: 'core' }, owner: { pubkey: 'ab'.repeat(32) }, roles: ['verify', 'settlement'], reach: { url: 'https://node.example.com' },
-    apps, hostedGames: old, done: { service: 1 }, bond: null, release: { path: oldRel, atMs: 1 } });
+    apps, appsOff, hostedGames: old, done: { service: 1 }, bond: null, release: { path: oldRel, atMs: 1 } });
   const sent = [];
   const chainKit = { coinsOf: async () => ({ tip: 157070, coins: [{ txid: '5a'.repeat(32), vout: 1, sats: 400000, height: 157060 }] }),
     txOut: async () => ({ value: 1 }),

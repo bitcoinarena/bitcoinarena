@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr round 7-3 finding 1 (gap in #3374 / bypass of #3283's per-address cap): since #3374 a key's FIRST attempt of a round counts only
 // the address's played attempts (opr-service.mjs:290, 328-329). Keys are free, so one address that never submits opens one attempt per fresh
 // key without any bound: every POST /attempt is a new 'started' row of the round. ipFull itself walks all of that address's rows of the round

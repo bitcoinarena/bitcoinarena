@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2708 follow-up: a committee size receiptsNeeded does not know (6 nodes are live, feedback #019) must not throw in the
 // h2h verdict path - on audit90 it crashed every seat at start (2026-11-14 12:15Z, verify.js "no committee threshold for 6 slots").
 import { test } from 'node:test';

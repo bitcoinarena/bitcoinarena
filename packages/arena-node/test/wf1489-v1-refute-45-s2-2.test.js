@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1 refute #1539 skeptic 2 (2): a replay whose fresh thread dies of its heap on one input (deterministic: every
 // seat that runs it dies) ends the core on that seat for every later round - the analogue of the array budget the fix made
 // "fail alone". Seats that sat on different committees then split on an unrelated round.

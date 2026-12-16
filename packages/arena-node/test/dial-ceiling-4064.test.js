@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4064: a seat opened 330-410 new TCP connections a second to the one host 21 census seats sit behind, and the home router's
 // connection table filled. The process's one dialer (peer-dial.js) now holds new connections to one host:port under a ceiling, cools a host
 // down after failures at connect, gives each address 2 s before the next, and reports a host (and fetch-routes.js a lane) asked too often,

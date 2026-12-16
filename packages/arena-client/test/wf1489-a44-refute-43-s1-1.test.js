@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1684 refute (a44-43, variant 1): the per-seat bound is keyed on the row's `federation` LABEL, which the seat picks, not on the
 // federation the record names. One liar seat lists the one real federation's public body under 16 made-up labels, 2 rows each, each row 32
 // forged signatures under the bonded guardians' keys: every row reaches verify (the census does bond those keys for the record's real

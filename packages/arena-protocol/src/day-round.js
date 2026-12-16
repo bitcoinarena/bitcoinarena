@@ -9,7 +9,8 @@
 //     run blockTicks = the shape's runTicks, starting at 00:00:00 UTC of its day, its entry close round_end - (run_ticks x tick_ms +
 //     2 x start_deadline), so that roundEndMs (first-mark.js) - every seat's close - is start + 86,400 s exactly. A round of such a game that
 //     does not fit the shape is refused by name: one shape, one reading. (A regtest network may run a shorter day that divides 86,400 s -
-//     a devnet's "day" - and nothing else differs.)
+//     a devnet's "day" - and nothing else differs. A testnet4 round may be a LATE DAY, kanban #4911: from a whole hour to the next UTC
+//     midnight, lateDayFits.)
 //   THE LEVEL (item 2). Entries open at start + entry_open_after_s; the day-level gate (arena-node day-level.js) adds "and only once the seat
 //     holds the attested level"; VOID with none by start + 3,600 s.
 //   THE ENTRY IS ONE ATTEMPT (item 3). An entry names its attempt index 0..attempts-1 (contracts.js `attempt`); a seat refuses an index out
@@ -54,6 +55,20 @@ export function dayLengthFits(networkId, dayMs) {
   return net === 'regtest' && ms >= 1800000n && ms < DAY_ROUND_MS && ms % 60000n === 0n && DAY_ROUND_MS % ms === 0n;
 }
 
+/**
+ * A TESTNET4 LATE DAY (kanban #4911, owner decision 2026-12-14 ~10:55Z: "Mach es dass es heute läuft"): on testnet4 only, a day round may start later
+ * than 00:00 UTC - on a whole hour - and run to the next UTC midnight, 1 h to 24 h long, so a day whose round could not be played still gets one
+ * for what is left of it. Everything else is the day round's: its entry close round_end - (run_ticks x tick_ms + 2 x start_deadline), its level
+ * the UTC day before the day it runs in (levelDayOfRound), VOID with no level by start + 3,600 s. Mainnet and regtest: unchanged.
+ */
+export const LATE_DAY_STEP_MS = 3600000n;
+export function lateDayFits(networkId, startMs, endMs) {
+  let net = null; try { net = networkOf(networkId); } catch { net = null; }
+  if (net !== 'testnet4') return false;
+  const s = BigInt(startMs), e = BigInt(endMs), len = e - s;
+  return e % DAY_ROUND_MS === 0n && s % LATE_DAY_STEP_MS === 0n && len >= LATE_DAY_STEP_MS && len < DAY_ROUND_MS;
+}
+
 /** The entry close of a day round starting at `startMs` and `dayMs` long, its run `runTicks` and its start deadline `deadlineTicks`. */
 export function dayEntryCloseMs(startMs, { dayMs = DAY_ROUND_MS, runTicks, deadlineTicks }) {
   const span = msForTicks(BigInt(runTicks) + 2n * BigInt(deadlineTicks));
@@ -75,14 +90,16 @@ export function dayRoundOf(contract, manifest) {
   if (contract.blockTicks !== shape.runTicks) return refuse(`a day round's run is its template's ${shape.runTicks} ticks, not ${contract.blockTicks}`);
   let endMs; try { endMs = roundEndMs(contract); } catch (e) { return refuse(e.message); }
   const startMs = BigInt(contract.startTimeMs), dayMs = endMs - startMs;
-  if (!dayLengthFits(contract.networkId, dayMs)) return refuse(`a day round is the UTC day: it ends 86,400 s after its start, this one ${dayMs} ms`);
-  if (startMs % dayMs !== 0n) return refuse(`a day round starts at 00:00:00 UTC of its day, not ${new Date(Number(startMs)).toISOString()}`);
+  // kanban #4911: a testnet4 late day - on a whole hour, to the next UTC midnight - is a day round too
+  const late = lateDayFits(contract.networkId, startMs, endMs);
+  if (!late && !dayLengthFits(contract.networkId, dayMs)) return refuse(`a day round is the UTC day: it ends 86,400 s after its start, this one ${dayMs} ms`);
+  if (!late && startMs % dayMs !== 0n) return refuse(`a day round starts at 00:00:00 UTC of its day, not ${new Date(Number(startMs)).toISOString()}`);
   const deadlineTicks = startDeadlineOf(contract);
   if (BigInt(contract.entryCloseMs) !== dayEntryCloseMs(startMs, { dayMs, runTicks: shape.runTicks, deadlineTicks }))
     return refuse('a day round\'s entry closes at round_end - (run_ticks x tick_ms + 2 x start_deadline): every run it takes ends inside the day');
   const entryOpenMs = startMs + BigInt(shape.entryOpenAfterS) * 1000n;
   if (!(entryOpenMs < BigInt(contract.entryCloseMs))) return refuse('a day round\'s entries open before its entry close');
-  return { ok: true, day: Object.freeze({ startMs, endMs, dayMs, entryOpenMs, entryCloseMs: BigInt(contract.entryCloseMs), voidAfterMs: startMs + DAY_VOID_AFTER_MS,
+  return { ok: true, day: Object.freeze({ startMs, endMs, dayMs, late, entryOpenMs, entryCloseMs: BigInt(contract.entryCloseMs), voidAfterMs: startMs + DAY_VOID_AFTER_MS,
     runTicks: shape.runTicks, attempts: shape.attempts, deadlineTicks, levelValueId: shape.levelValueId }) };
 }
 
@@ -161,7 +178,8 @@ export function dayHosterOrder(roundId, entryId, nodes) {
 
 /**
  * THE DAY WHOSE CANDLES ARE THE LEVEL (item 2): the UTC day before the round's start (day-level.js levelDayOf), in unix seconds. A regtest
- * devnet's shorter day plays the UTC day before the one it falls in - the only day of 48 half-hour candles there is to read.
+ * devnet's shorter day plays the UTC day before the one it falls in - the only day of 48 half-hour candles there is to read; so does a
+ * testnet4 late day (kanban #4911): the UTC day before the one it runs in, the level of that day's 00:00 round.
  */
 export function levelDayOfRound(day) {
   if (day.dayMs === DAY_ROUND_MS) return levelDayOf(day.startMs);

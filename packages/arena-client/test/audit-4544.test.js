@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf20 d0-page-halt-1: the page's standing census keys (committee.js standingKeysFor, the census-key escrow) are read from up to 3 seats,
 // deduplicated by transaction with the FIRST answering seat's copy kept - its seat-written `height` / `censusHeight` and its evidence door.
 // One hostile seat that lists an honest record's transaction first (with a far height, or then failing its /census-key/census read) hides

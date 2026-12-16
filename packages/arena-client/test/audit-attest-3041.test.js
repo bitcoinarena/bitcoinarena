@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3041: the card's test (audit attest r3-1 of 2026-11-19)
 // Audit attest r3-1 (finding, never a fix): a SERIES market round's id is H(series_id || i) and hashes none of its other fields, so
 // the page's fetchRound (join.js) - which only checks roundId(contract) === id - takes whatever contract the first seat that answers

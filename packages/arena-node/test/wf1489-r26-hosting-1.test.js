@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 26 (hosting): bypass of #2731 (and #2220 / #2476 / #2712). The sticky overflow is now set where a
 // thrown value LEAVES one of the core's own functions - but a builtin handed straight to Promise.prototype.then (String,
 // JSON.stringify, a bound Object.prototype.toLocaleString) runs as the promise job itself: no function of the core's is on the stack when V8's stack runs out, nothing

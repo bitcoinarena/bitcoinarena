@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit census a7-1-1: a round's per-role bond floor (contract.rules, §6) is not what the census minimum counts.
 // meetsCensusMinimum counts node keys at the round's bond_min; selectCommittee admits only keys at the ROLE's floor, which the
 // round's creator names (rulesStand only asks floor >= bond_min). A creator names bond_min at the floor in force (every honest node

@@ -1,5 +1,7 @@
 # War tactics
 
+> **Status (2026-12-14): history.** This is the army rule set of the original game's core. The `packages/core` it names is no longer in this repository. The specification is `multiplayer_p2p.md` and `FEDERATION.md`; the code is under `packages/`.
+
 HARD (2026-09-16). Source of truth for the **army** in the **core**: armour (part A) and infantry
 (part B). Renamed from TANK_TACTICS.md on the owner's order (2026-09-16) when the soldiers were added.
 Deterministic. Same integers on every signer node. No live LLM. No `Math.random`.

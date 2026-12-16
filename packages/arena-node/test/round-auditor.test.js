@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // The node as an auditor (spec §13A.1, kanban #725): drawn by its own VRF, it replays every entry and posts a signed AUDIT that a seat's
 // check (auditStands) takes; one run that replays differently is an objection and no AUDIT; not drawn, too late or not replayable: nothing.
 import test from 'node:test';

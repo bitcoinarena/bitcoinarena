@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2995 (audit faucet r2-2): THE SEASON 2 DOORS COME THROUGH THE SITE WORKER WITHOUT THE CALLER'S ADDRESS. src/website/worker.js passes POST
 // /api/faucet/feedback/{link,verify,social} on with content-type, origin and authorization only - no x-arena-ip and no x-arena-worker (the general
 // faucet proxy below it sends both, kanban #1434). The faucet's per-caller limit on link codes (#2666: S2_LINK_PER_CALLER_HOUR = 20 per ipKey an

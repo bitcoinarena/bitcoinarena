@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr round 6-1 finding 1: the all-keys-together minute caps of #3333 (lnChecksPerMinAll, xChecksPerMinAll) are shared by every caller.
 // A stranger with free fresh keys fills them each minute, so no honest player can save a Lightning address or link X: the bounty skips the
 // honest best player and goes to the attacker (or lapses). The safe behaviour: a stranger's fresh keys cannot refuse an honest player's save.

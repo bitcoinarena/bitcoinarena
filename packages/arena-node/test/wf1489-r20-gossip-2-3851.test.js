@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 r20 gossip: POST /referral-name reads a name dated ahead of the seat's clock as dated "now" (#1190) - but "now" is the clock at
 // each arrival, so the same old record, replayed by any stranger (it is public, every seat gossips it) after the site's real rename,
 // is dated later than the rename and replaces it. Safe behaviour: a record the seat already ranked older than the kept name, posted

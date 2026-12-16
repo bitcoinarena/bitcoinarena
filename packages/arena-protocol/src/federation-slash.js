@@ -21,6 +21,7 @@
 //                         plus the halt itself, which anyone can see.
 //
 // Amounts are msat as BigInt, like every other money number in this protocol.
+import { toHex } from './bytes.js';
 
 /** The smallest number of guardians whose loss halts a federation of `nominal` with threshold `2f + 1`. */
 
@@ -259,7 +260,7 @@ export function settleClaims({ escrowMsat, claims = [], spentNonces = null, halt
     claimWindowCloses: when.claimWindowCloses, remainderSplitsAt: when.remainderSplitsAt };
 }
 
-const hexKey = (k) => (k instanceof Uint8Array ? Array.from(k, (b) => b.toString(16).padStart(2, '0')).join('') : String(k || '')).toLowerCase();
+const hexKey = (k) => (k instanceof Uint8Array ? toHex(k) : String(k || '')).toLowerCase();
 
 /**
  * MAY A GONE GUARDIAN'S BOND BE SLASHED (§23A.5's table, FEDERATION.md rehearsal 14). `proof`: abandonmentProof's or bondSpentProof's answer for the

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // RETIRED ON 2.0 (kanban #4061, ruling 13778): the intro's paid entry (the wallet pays a fee) - every round is free; kept as the reference, not run.
 // kanban #3251, #3265: the intro's and result's lines, the Play button's reasons, the signed calls and the entry paid in the background.
 import test from "node:test";

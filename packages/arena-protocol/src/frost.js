@@ -28,6 +28,7 @@
 //
 // THE CURVE IS INJECTED, like every other point operation this package needs.
 import { sha256, toHex, bytesToBigInt } from './hash.js';
+import { joinBytes } from './bytes.js';
 import { FIELD, scalarTo32, scalarFrom32 } from './shares.js';
 import { utf8Encode } from './utf8.js';
 
@@ -53,12 +54,7 @@ function inverse(a) {
   return mod(old_s);
 }
 
-const cat = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
+const cat = joinBytes;
 
 /**
  * expand_message_xmd, RFC 9380 section 5.3.1, with SHA-256.

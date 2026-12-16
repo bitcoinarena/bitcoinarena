@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4752 (audit wf20 d1-pat-gossip-2; the door is wired as server.js wires it now, noFallback: true)
 // wf20 d1-pat-gossip-2 (P4/P5, one stranger blocks the seat's own fallback): GET /egress-relay dials through the seat's own peer dialer (noRelay: true),
 // and on a seat with a local WARP/Tor (fallback_proxies auto finds one) a census endpoint the seat cannot reach directly is carried through that

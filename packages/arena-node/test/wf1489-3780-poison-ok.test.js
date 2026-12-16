@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3780 (feedback #509, Hexbox): a relay's OK whose reason cannot be stringified ({"toString":0}) threw inside sendToRelay's
 // ws 'message' listener - an uncaught exception that ended tools/zap-address.mjs (and crash-looped it over the owed receipt).
 // A poison relay must cost only its own answer: no uncaught error, the send returns, a well-formed OK from it still counts.

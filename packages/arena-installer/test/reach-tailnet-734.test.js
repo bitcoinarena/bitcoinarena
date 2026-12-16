@@ -58,10 +58,10 @@ test('not reached, no Tailscale: the permanent tunnel stays the default and the 
   assert.match((await go('POST', '/api/reach/save', { mode: 'direct' })).why, /not reachable directly from the internet \(port 6221 at 46\.22\.17\.30\): open the port as the check says/);
 });
 
-test('Tailscale installed but logged out is not a tailnet; a machine reached directly keeps direct and Tailscale is not asked', async (t) => {
+test('Tailscale installed but logged out is not a tailnet; even when reached directly, Funnel is preferred over direct http://IP (kanban #3891)', async (t) => {
   assert.equal(await reachKit.tailnetName({ sh: tailscaleOf({ BackendState: 'NeedsLogin', Self: { DNSName: '' } }).sh }), null);
   const { go, ts } = await wizard(t, { st: running, direct: { ...NAT, reached: true, diagnosis: { cause: 'reachable', advice: '' } } });
   const d = await go('POST', '/api/reach/direct', { port: 6221 });
-  assert.equal(d.default, 'direct');
-  assert.deepEqual(ts.calls, []);
+  assert.equal(d.default, 'tailscale');
+  assert.deepEqual(ts.calls, ['status --json']);
 });

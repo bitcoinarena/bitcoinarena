@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE WATCHER'S "TOMORROW IS PLAYABLE" CHECK (kanban #5114, prevention after 2026-12-14: Orange Pill Run's 12-14 and 12-15 days were posted at 41
+// for a client that reads to 40, unseen until the owner played). From committee time on the seats' GET /duty names every held series of today and
+// tomorrow with its client check (#5111); the watcher alerts an unreadable one at once with the fix path, a day's first round not seated 30 min
+// before its start, a grid held back and a round refused for its client - and logs one line per game and day.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { config, pass, report } from '../tools/health-watcher.mjs';
+import { playableOf, playableLines, playableProblems, seatedAt } from '../tools/health-watcher-playable.mjs';
+
+const NOW = Date.UTC(2026, 11, 14, 13, 0, 0);          // 13:00Z, tomorrow's days posted at committee time
+const TOMORROW = Date.UTC(2026, 11, 15), OPR = 'dd'.repeat(32), RPS = 'aa'.repeat(32);
+const GAMES = [{ id: OPR, name: 'orange-pill-run' }, { id: RPS, name: 'rock-paper-scissors' }];
+const chk = (game, startMs, protocol, ok) => ({ series: (ok ? 'cc04af9e' : '261c222b').padEnd(64, '0'), game, version: 3, startMs: String(startMs), protocol, ok,
+  why: ok ? `client 2f8e016e reads protocol ${protocol}` : `orange-pill-run@3's pinned client 2f8e016e cannot read protocol ${protocol} (it reads 1..38, 40): a round of it at ${protocol} is unplayable`,
+  client: '2f8e016e'.padEnd(64, '0'), most: 40 });
+const duty = (next, extra = {}) => ({ node: 'ab'.repeat(32), days: [{ period: 'today', covers: '2026-12-14', apps: [], clientCheck: [] }, { period: 'next', covers: '2026-12-15', apps: [], clientCheck: next }], ...extra });
+const round = (game, startMs, seated) => ({ id: 'ee'.repeat(32), entryOpen: true, played: true, game: { id: game }, startTimeMs: String(startMs), entryCloseMs: String(startMs + 80000),
+  committee: { seated: { game: seated, settlement: seated } } });
+
+test('#5114 a posted series its client cannot read is alerted at once, with the fix path; one line per game and day', () => {
+  const f = { nowMs: NOW, lists: [], duty: [duty([chk('orange-pill-run', TOMORROW, 41, false), chk('rock-paper-scissors', TOMORROW, 40, true)])] };
+  const problems = [], st = {};
+  playableProblems(f, { problems, streak: (k, on) => (st[k] = on ? (st[k] || 0) + 1 : 0), confirm: 2 });
+  console.log('  problems:', JSON.stringify(problems.map((p) => [p.key, p.title, p.alert])));
+  assert.equal(problems.length, 1);
+  assert.equal(problems[0].key, 'unreadable:2026-12-15:orange-pill-run');
+  assert.equal(problems[0].alert, true, 'at once: an unreadable posting does not flap');
+  assert.match(problems[0].lines[0], /cannot read protocol 41/);
+  assert.match(problems[0].needs, /ARENA_DUTY_LATE_DAY=orange-pill-run:2026-12-15/);
+  const lines = playableLines(f);
+  console.log('  lines:', JSON.stringify(lines));
+  assert.deepEqual(lines, ['Orange Pill Run 12-15: UNREADABLE 1 of 1 series (protocol 41, client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z',
+    'RPS 12-15: 1 series, protocol 40 readable (client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z']);
+});
+
+test('#5114 the day\'s first round is seated 30 min before its start: not seated -> alerted after the confirm passes; seated -> quiet', () => {
+  const at = TOMORROW - 25 * 60000;
+  const unseated = { nowMs: at, lists: [{ games: GAMES, rounds: [round(OPR, TOMORROW, false)] }], duty: [duty([chk('orange-pill-run', TOMORROW, 40, true)])] };
+  const st = {}, streak = (k, on) => (st[k] = on ? (st[k] || 0) + 1 : 0);
+  let ps = playableProblems(unseated, { problems: [], streak, confirm: 2 });
+  assert.equal(ps.length, 1); assert.equal(ps[0].key, 'unseated:2026-12-15:orange-pill-run'); assert.equal(ps[0].alert, false, 'first pass: not yet');
+  assert.match(ps[0].title, /first round 00:00Z not seated 25 min before start/);
+  ps = playableProblems(unseated, { problems: [], streak, confirm: 2 });
+  assert.equal(ps[0].alert, true, 'second pass: alerted');
+  assert.equal(seatedAt(unseated.lists, 'orange-pill-run', TOMORROW), false);
+  const seated = { ...unseated, lists: [{ games: GAMES, rounds: [round(OPR, TOMORROW, true)] }] };
+  assert.deepEqual(playableProblems(seated, { problems: [], streak, confirm: 2 }), []);
+  assert.match(playableLines(seated)[0], /seated yes$/);
+  assert.deepEqual(playableProblems({ ...unseated, nowMs: TOMORROW - 40 * 60000 }, { problems: [], streak, confirm: 2 }), [], '40 min before: not due yet');
+});
+
+test('#5114 a grid a duty held back and a round a seat refused for its client are alerted', () => {
+  const f = { nowMs: NOW, lists: [], duty: [duty([], {
+    notPosted: [{ atMs: String(NOW - 60000), game: 'orange-pill-run', why: 'client 2f8e016e cannot read protocol 41 (it reads up to 40)', protocol: 41, most: 40 }],
+    clientRefusals: [{ atMs: String(NOW - 120000), round: '04a7a92e'.padEnd(64, '0'), game: 'orange-pill-run@3', protocol: 41, most: 40, why: 'orange-pill-run@3\'s pinned client 2f8e016e cannot read protocol 41' },
+      { atMs: String(NOW - 2 * 3600000), round: 'd1d716af'.padEnd(64, '0'), game: 'orange-pill-run@2', protocol: 41, most: 40, why: 'old' }] })] };
+  const ps = playableProblems(f, { problems: [], streak: () => 1, confirm: 2 });
+  assert.deepEqual(ps.map((p) => [p.key, p.alert]), [['not-posted:orange-pill-run', true], ['client-refused:orange-pill-run', true]]);
+  assert.match(ps[1].title, /1 round\(s\) refused/, 'only the last hour\'s refusals');
+});
+
+test('#5114 seats not yet on #5111 serve no client check: said in the line, nothing alerted', () => {
+  const f = { nowMs: NOW, lists: [], duty: [{ days: [{ period: 'next', covers: '2026-12-15', apps: [] }] }] };
+  assert.equal(playableOf(f.duty).served, false);
+  assert.deepEqual(playableLines(f), ['client check: not served by the duty seats yet (kanban #5111 not rolled)']);
+  assert.deepEqual(playableProblems(f, { problems: [], streak: () => 1 }), []);
+});
+
+test('#5114 the watcher\'s pass alerts it and its log line carries the per-game lines', async () => {
+  const d = duty([chk('orange-pill-run', TOMORROW, 41, false)]);
+  const io = { now: () => NOW, loadavg: async () => [1, 1, 1], identity: async () => ({ ok: true, key: 'ab'.repeat(32) }), units: async () => ({}),
+    get: async (base, path) => (path === '/duty' ? { ok: true, body: d } : path === '/rounds?next=8' ? { ok: true, body: { games: GAMES, rounds: [] } } : path === '/pending' ? { ok: true, body: { tip: 1, txs: [] } } : { ok: false, why: 'HTTP 404' }),
+    minercCheck: async () => ({ listed: [], missing: [] }), post: async (t) => { posted.push(t); } };
+  const posted = [];
+  const cfg = config({ HW_STATE: '/nonexistent/hw.json', HW_HOST_SEATS: 'http://127.0.0.1:31221', HW_MAC_SEATS: '', HW_GATEWAYS: '' }, []);
+  const r = await pass(io, cfg, {});
+  assert.ok(r.problems.some((p) => p.key === 'unreadable:2026-12-15:orange-pill-run' && p.alert));
+  assert.ok(posted.some((t) => /Orange Pill Run 12-15: posted round\(s\) its client cannot read/.test(t)), `posted: ${posted.join(' | ')}`);
+  const line = JSON.parse(report(r, cfg).split('\n')[0]);
+  assert.deepEqual(line.playable, ['Orange Pill Run 12-15: UNREADABLE 1 of 1 series (protocol 41, client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z']);
+});

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 n91-crypto-settle 1 (crypto misuse): a drained federation's reserve MOVE draws its incoming contract's encryption seed as
 // taggedHash('ARENA/v1/ReserveMoveSeed', "<move id>:<seedTag>") and the tool sets preimage = sha256(seed) (stake-lock main.rs
 // receive_to_key). Both the move id (federation ids) and seedTag are in the plan that the public GET /reserve-payouts serves

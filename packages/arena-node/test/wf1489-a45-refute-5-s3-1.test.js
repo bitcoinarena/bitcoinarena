@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a45 refute 5, skeptic 3 (#2321 / #2245 / #1812): the confirm read ends with the round's index, 10 min after the start.
 // A seat that holds no certificate of a round until then (down or joined later; a long round is played and settled long after)
 // is handed M's superseded S by POST /seating (open to anyone), keeps it, refuses the honest T by #1707 and is never read again.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1531 refute: the page ships dist/arena-client.js (tools/bundle.js), not src. One seat's 5000 made-up locks through the bundle's findLock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

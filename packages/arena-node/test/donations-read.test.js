@@ -104,3 +104,33 @@ test('a recipient\'s rows are read once per change of the table: the same rows a
     assert.equal(r.donationsFor(devA.recipientPkHex, 1).length, 3, 'a read from a time is not kept, and reads the table');
   } finally { await s.close(); }
 });
+
+test('only the public listing is cut: donationsFor reads every row, a limit answers the oldest that many, and the two are kept apart (kanban #3949)', async () => {
+  const { s, devA } = await seat();
+  try {
+    const r = s.d.round;
+    r.putDonationOutputs([{ outpoint: { txid: b32(0x0b), outIdx: 0n }, entryId: s.eid, roundId: s.entry.roundId, federationId: b32(0xfe), recipientPk: Buffer.from(devA.recipientPkHex, 'hex'), amountMsat: 7n, contractId: 'c4', senderOnContract: false }]);
+    r.db.prepare('UPDATE donation_outputs SET verified_ms = 1000 + rowid').run();
+    const whole = r.donationsFor(devA.recipientPkHex).map((x) => x.outpoint);
+    assert.equal(whole.length, 3, 'every row');
+    assert.deepEqual(r.donationsFor(devA.recipientPkHex, 0, { limit: 2 }).map((x) => x.outpoint), whole.slice(0, 2), 'the oldest two, in the same order');
+    assert.deepEqual(r.donationsFor(devA.recipientPkHex).map((x) => x.outpoint), whole, 'a cut read leaves the whole list whole');
+    assert.equal(r.donationsFor(devA.recipientPkHex, 1, { limit: 1 }).length, 1, 'a read from a time is cut too');
+  } finally { await s.close(); }
+});
+
+test('GET /donations lists at most DONATIONS_LISTED rows, oldest first (kanban #3949)', async () => {
+  const { DONATIONS_LISTED } = await import('../src/round.js');
+  assert.equal(DONATIONS_LISTED, 5000);
+  const { s, devA } = await seat();
+  try {
+    const pk = Buffer.from(devA.recipientPkHex, 'hex');
+    const rows = Array.from({ length: DONATIONS_LISTED + 1 }, (_, i) => ({ outpoint: { txid: Uint8Array.from({ length: 32 }, (_, j) => (j === 0 ? 0x6b : j === 30 ? (i >> 8) & 255 : j === 31 ? i & 255 : 0)), outIdx: 0n },
+      entryId: s.eid, roundId: s.entry.roundId, federationId: b32(0xfe), recipientPk: pk, amountMsat: 1n, contractId: `l${i}`, senderOnContract: false }));
+    s.d.round.db.exec('BEGIN'); s.d.round.putDonationOutputs(rows); s.d.round.db.exec('COMMIT');
+    const r = await fetch(`http://127.0.0.1:${s.d.port}/donations?key=${devA.recipientPkHex}&since=0`);
+    const j = await r.json();
+    assert.equal(j.donations.length, DONATIONS_LISTED, 'the public answer stays bounded');
+    assert.equal(s.d.round.donationsFor(devA.recipientPkHex).length, DONATIONS_LISTED + 3, 'the seat itself reads every row');
+  } finally { await s.close(); }
+});

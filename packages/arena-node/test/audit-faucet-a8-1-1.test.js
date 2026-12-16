@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit faucet a8 r1 (a8-1-1): gap in the #3309 fix. opponentWant now keeps the FIRST verified tap key of a round
 // (src/faucet.js:230 `tapKey: was?.tapKey || (signed ? tap.key : null)`). A stranger who reads an open RPS round id from the seats'
 // public round list and POSTs /opponent with a tap signed by his OWN fresh key before the real player taps holds the row's tapKey for

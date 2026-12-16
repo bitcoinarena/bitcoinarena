@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // KANBAN #1412 (§13A.1, RULED #1400): the head-to-head audit before FINAL - five drawn auditors expected, a check of commitments against reveals,
 // a signed H2H_AUDIT a seat checks, and FINAL inside the 60 s window only with 2 audits from distinct drawn auditors, else 600 s.
 import test from 'node:test';

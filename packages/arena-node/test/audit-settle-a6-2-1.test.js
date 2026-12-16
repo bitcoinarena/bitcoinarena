@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit settle r2-1 (gap in #2725): GET /season?scope=network takes any 64-hex game id, keys its cache by it, and on every miss runs
 // seasonAccounts - a whole-store seasonRounds read (every round with entries, every contract decoded) plus a GET /season-rounds to every
 // network seat. #2725 dropped made-up ids only on GET /season-rounds and the local /season. A stranger's fresh random id per request

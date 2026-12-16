@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1 refute #1539 skeptic 3 (1): the #2008 fix made a signed call whose own thread dies "fail alone", but the
 // same "a dead thread ends the whole core" logic is still there on the KEPT thread (the warm ghost). A ghost stepped over a
 // player's input that kills the thread's heap (deterministic: set by the input) sets loadCore's `ended`, and from then on

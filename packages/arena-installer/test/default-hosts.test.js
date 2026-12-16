@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A node reads these on its own, so each must be a host that answers, never a placeholder.
 import test from 'node:test';
 import assert from 'node:assert/strict';

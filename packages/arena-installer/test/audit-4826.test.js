@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4826 (audit wf20 f0-seat-installer 2): the direct reach check took the public address of the FIRST seat that answered, unchecked
 // against the others. A hostile seat answering { ok: true, reached: true, address: <its own IP> } became the node's direct URL (wizard.js
 // POST /api/reach/save) and LND's externalip (lnd-setup.js). Reached now needs two or more seats that agree on the address.

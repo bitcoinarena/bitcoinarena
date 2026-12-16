@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1-refute-16 (#1508): THE FIX MUST REACH THE PAGE. The page's ARENA_SECURE_RUN calls ARENACLIENT.secureTranscript
 // from the shipped bundle (src/arena-ui/arena-client.js, built by tools/bundle.js); at 85f803d70 that bundle was last rebuilt in
 // a069bb742, one commit BEFORE "Merge audit fix r1:fix:play:1", so the page still runs the Promise.all with no per-node timer.

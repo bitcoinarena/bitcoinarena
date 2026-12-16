@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1-refute-27 skeptic 3: THE #1521 ATTACK AT THE SECOND COPY OF THE FORFEIT'S SIGNING - THE WINNINGS SEND. POST /send-commit and
 // /send-share answer anybody (server.js), and WinningsSend.commit hands the same unspent nonce pair to every asker (the forfeit's pre-#1521 rule).
 // A stranger asks each seat for its commitment and at once posts a share request with it and four made-up ones: the pair is bound to a list

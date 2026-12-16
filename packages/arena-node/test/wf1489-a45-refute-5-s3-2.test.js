@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a45 refute 5, skeptic 3 (#2245 second copy): keepCert `supersede` replaces the held seating in seat_certs, the agent's certs,
 // the table's reseat list and (settlement) the round's signer nodes - but server.js keeps a SECOND COPY of every round's seated committees,
 // committeeDrawn (committeeOf: "kept only once both roles are seated", never dropped while the round is held). A seat that held M's S for the

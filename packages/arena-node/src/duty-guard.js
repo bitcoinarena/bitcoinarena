@@ -25,7 +25,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { isAttested, isHeadToHead, DUTY_KIND, developerSigned as manifestDeveloperSigned, continuesFamily, familiesOf } from '../../arena-protocol/src/manifest.js';
 import { gameListing } from '../../arena-protocol/src/game-listing.js';
 import { stakeWithinCeiling, isTestNetwork } from '../../arena-protocol/src/census-health.js';
-import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { TWO_ZERO_VERSION, networkOf } from '../../arena-protocol/src/constants.js';
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4502
 import { verifyEd25519 } from './ed25519.js';
 import { dayEntryCloseMs, dayLengthFits } from '../../arena-protocol/src/day-round.js';
@@ -446,6 +446,56 @@ export function emergencyPlan({ nowMs, mtpMs, day, shape, committeeLeadMs = DUTY
   if (slots < 1) return { ok: false, why: `no round fits between ${new Date(firstStartMs).toISOString()} and the day's end` };
   return { ok: true, committeeMs, firstStartMs, firstCloseMs: firstStartMs + shape.entryAfterStartMs, slots, lostMs: firstStartMs - day.startMs };
 }
+
+/**
+ * A TESTNET4 LATE DAY'S TIMES (kanban #4911, owner decision 2026-12-14 ~10:55Z; day-round.js lateDayFits): one day round for what is left of the UTC
+ * day starting at `dayStartMs`, posted once by the operator's word (ARENA_DUTY_LATE_DAY, lateDaySetting). The committee time is the tip's median
+ * plus `committeeAfterMtpMs` (the publication confirmed in a block below its beacon); the start a whole hour, at least `minLeadMs` from now and
+ * at least max(the grid's 45 min, `seedWaitMs`) after the committee time - the beacon is some `committeeAfterMtpMs` of blocks away and 6 deep an
+ * hour after it, so the committee is drawn and holds the level before start + 3,600 s (VOID). `hour` (0..23 UTC) names the start instead: taken
+ * when it keeps the grid's 45 min after the committee time and is not past. The round ends at the day's end, so it lasts 1 h to 23 h.
+ * -> { ok, committeeMs, firstStartMs, endMs, dayMs, slots: 1 } | { ok: false, why }
+ */
+export const LATE_DAY_COMMITTEE_AFTER_MTP_MS = 45 * 60000;
+export const LATE_DAY_SEED_WAIT_MS = 90 * 60000;
+export const LATE_DAY_MIN_LEAD_MS = 60 * 60000;
+export function lateDayPlan({ nowMs, mtpMs, dayStartMs, hour = null, committeeAfterMtpMs = LATE_DAY_COMMITTEE_AFTER_MTP_MS, seedWaitMs = LATE_DAY_SEED_WAIT_MS,
+  minLeadMs = LATE_DAY_MIN_LEAD_MS }) {
+  const D = 86400000, iso = (ms) => new Date(ms).toISOString();
+  if (!Number.isSafeInteger(dayStartMs) || dayStartMs % D !== 0) return { ok: false, why: 'a late day names a UTC day (its 00:00)' };
+  const endMs = dayStartMs + D;
+  if (!(Number(nowMs) >= dayStartMs)) return { ok: false, why: `${iso(dayStartMs).slice(0, 10)} has not begun: a late day is posted on its own day` };
+  if (!(Number(mtpMs) > 0)) return { ok: false, why: 'the tip\'s median time is not known' };
+  const committeeMs = Math.floor(Number(mtpMs) + committeeAfterMtpMs) + 500;
+  const gridMin = committeeMs + Number(GRID_SERIES_LEAD_MIN_MS) + 1000;
+  let firstStartMs = Math.ceil(Math.max(Number(nowMs) + minLeadMs, committeeMs + Math.max(Number(GRID_SERIES_LEAD_MIN_MS) + 1000, seedWaitMs)) / HOUR) * HOUR;
+  if (hour !== null && hour !== undefined) {
+    if (!Number.isInteger(hour) || hour < 0 || hour > 23) return { ok: false, why: `a late day's start hour is 0 to 23 (UTC), not ${hour}` };
+    const named = dayStartMs + hour * HOUR;
+    if (named < gridMin || named <= Number(nowMs)) return { ok: false, why: `a late day starting ${iso(named)} leaves its grid less than 45 min after its committee time ${iso(committeeMs)}: the earliest is ${iso(Math.ceil(gridMin / HOUR) * HOUR)}` };
+    firstStartMs = named;
+  }
+  if (endMs - firstStartMs < HOUR) return { ok: false, why: `no whole hour is left of ${iso(dayStartMs).slice(0, 10)} after ${iso(firstStartMs)}` };
+  return { ok: true, committeeMs, firstStartMs, endMs, dayMs: endMs - firstStartMs, slots: 1 };
+}
+/**
+ * ARENA_DUTY_LATE_DAY (kanban #4911): "<family>:<YYYY-MM-DD>[:<HH>]" - the day family (its game name, e.g. orange-pill-run, or the duty's key)
+ * whose late day the day's duty posts once on that UTC day, testnet4 only. -> null (unset) | { ok, name, dayStartMs, hour } | { ok: false, why }
+ */
+export function lateDaySetting(raw, networkId) {
+  const v = String(raw || '').trim();
+  if (!v) return null;
+  const m = /^([a-z0-9][a-z0-9-]*):(\d{4}-\d{2}-\d{2})(?::(\d{1,2}))?$/i.exec(v);
+  if (!m) return { ok: false, why: `ARENA_DUTY_LATE_DAY=${v} is not <game>:<YYYY-MM-DD>[:<HH>]` };
+  let net = null; try { net = networkOf(networkId); } catch { net = null; }
+  if (net !== 'testnet4') return { ok: false, why: `ARENA_DUTY_LATE_DAY: a late day is testnet4's only, this network is ${net || 'unknown'}` };
+  const dayStartMs = Date.parse(`${m[2]}T00:00:00Z`);
+  if (!Number.isFinite(dayStartMs)) return { ok: false, why: `ARENA_DUTY_LATE_DAY: ${m[2]} is no day` };
+  return { ok: true, name: m[1].toLowerCase(), dayStartMs, hour: m[3] === undefined ? null : Number(m[3]) };
+}
+/** Does family `f` (templateFamilies' { name }, keyed `key`) answer to a late-day setting's name: its key, or its game name with spaces as dashes. */
+export const lateDayNames = (setting, key, f) => !!setting && !!f && (String(key).toLowerCase() === setting.name
+  || String(f.name || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-') === setting.name);
 
 /** The day's post due from this machine: the duty order's rank, capped at `cap` - no more than `cap` hours into the day. */
 // `clock` (kanban #3990): a day round's duty clock (dayClockOf); absent, the UTC day's as it stands

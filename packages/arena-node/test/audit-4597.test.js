@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4597 (from wf20 c0-pat-opr #1) (P8 trusted single source): the hosted Orange Pill Run client paints the day's board, its 'final' flag and the
 // player's rank from the FIRST seat that answers GET /day-board (unsigned). One seat out of 7 shows the player a forged board marked final.
 // SAFE BEHAVIOUR: the board shown (final flag, rank) is what enough seats agree on, never one seat's word.

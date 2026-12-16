@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4791 (audit wf20 c2-outsider-census #1): POST /absent offers for a census root - a stranger's later offers must never push out
 // the posting node's claim held earlier for it (claimsFor's promise, kanban #1367), and an offer the census refutes frees its place.
 import { test } from 'node:test';

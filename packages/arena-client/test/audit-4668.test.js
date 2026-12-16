@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4668 (audit wf20 c1-page-attest-1): the page locks a market stake for whatever stake_expiry_blocks the round's contract names, with no upper
 // bound. page-lock.js paysIntoALock checks the round with custodyFieldsAreValid(round, { manifest: { resultType: 2, marketTerms } })
 // -> lock-expiry.js stakeExpiryFits, which asks only for AT LEAST marketExpiryBlocks; the lock is then made for exactly

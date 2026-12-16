@@ -33,6 +33,7 @@ import { peerEndpointRefusal } from './address-book.js';
 import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS, familyItemBase, legacyAppOf, DUTY_PROOF_APP_DEVS } from '../../arena-protocol/src/duty.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
 import { seriesId, seriesRound, isGridSeries } from '../../arena-protocol/src/series.js';
+import { protocolMostOf } from './game-protocol-most.js';   // kanban #4911: a day round its game version cannot speak is not playable
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 // kanban #3218
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
@@ -138,6 +139,44 @@ export function dutyProtocolFloor(env, game) {
   const v = Number(raw);
   if (!Number.isInteger(v) || !SUPPORTED_PROTOCOL_VERSIONS.includes(v)) return { version: null, why: `ARENA_DUTY_PROTOCOL_${String(game).toUpperCase()}=${raw} is not a protocol version this build reads` };
   return { version: v, why: null };
+}
+
+/**
+ * THE DUTY'S DRY RUN OF A BUILT GRID (kanban #5111): each series' first round put to `check(contract)` (the seat's client-reads.js check of its
+ * game's pinned client; null: no answer, nothing held back). -> null when every series is readable, else { text, client, protocol, most } of
+ * the first that is not: "client <hash8> cannot read protocol N (it reads up to M)" - the grid is not posted.
+ */
+export function gridClientRefusal(templates, check) {
+  for (const tpl of templates || []) {
+    let r0; try { r0 = seriesRound(tpl, 0); } catch { continue; }
+    let r = null; try { r = check(r0); } catch { r = null; }
+    if (r && r.ok === false) {
+      const v = Number(r0.protocolVersion);
+      return { text: `client ${String(r.client || '?').slice(0, 8)} cannot read protocol ${v}${Number.isInteger(r.most) ? ` (it reads up to ${r.most})` : ''}`, client: r.client || null, protocol: v, most: r.most ?? null };
+    }
+  }
+  return null;
+}
+
+/**
+ * THE RAISE TO THE VERSION IN FORCE, NEVER PAST THE GAME (kanban #4912; #4502 ruling 13892: a round is written at min(network, the version its game's
+ * client speaks)): measured 2026-12-14, Orange Pill Run v2's day d1d716af and v3's late day 04a7a92e were raised to 41 with their pinned clients
+ * speaking up to 40 (apps.lock protocolMost), and neither could be played. `written` the grid's version, `inForce` the seat's version in force at
+ * its first round, `most` the game version's (game-protocol-most.js; null: none), `required` its manifest's floor.
+ * -> { version, held }: held when the version in force was above the game's most and the grid stays at max(written, most)
+ */
+/** THE GAME'S MOST FOR THE CAP (kanban #5111, live 19:31Z: OPR v3's manifest names none, its client reads to 40): the lower of the manifest's /
+ * apps.lock's (protocolMostOf) and the pinned client's (client-reads.js); either alone when the other is null. */
+export function mostOfGame(manifestMost, clientMost) {
+  const xs = [manifestMost, clientMost].filter((x) => Number.isInteger(x));
+  return xs.length ? Math.min(...xs) : null;
+}
+
+export function raiseToInForce({ written, inForce, most = null, required = 0 }) {
+  const v = Number(written);
+  if (!Number.isInteger(inForce) || inForce <= v) return { version: v, held: false };
+  if (Number.isInteger(most) && most >= Number(required || 0) && inForce > most) return { version: Math.max(v, most), held: true };
+  return { version: inForce, held: false };
 }
 
 /**
@@ -400,9 +439,11 @@ export async function peerTablesOf({ listings = [], local = [], order = [], nowM
  *   chainBlocks(from, to)     the blocks over [from, to] (header, transactions), cached
  *   dir                       where its postings are kept (<store>.duty)
  *   env                       ARENA_DUTY_POST, ARENA_DUTY_WALLET, ARENA_DUTY_FEE_RATE, ARENA_DUTY_MAX_FEE_RATE, ARENA_DUTY_APPS,
- *                             ARENA_DUTY_ITEM_<APP>, ARENA_DUTY_PROTOCOL_<APP> (#1486), ARENA_FUNDED_ROUNDS_FILE, ARENA_DUTY_EMERGENCY
+ *                             ARENA_DUTY_ITEM_<APP>, ARENA_DUTY_PROTOCOL_<APP> (#1486), ARENA_FUNDED_ROUNDS_FILE, ARENA_DUTY_EMERGENCY,
+ *                             ARENA_DUTY_LATE_DAY (#4911: <game>:<YYYY-MM-DD>[:<HH>], a testnet4 late day posted once)
  *   nodeSecret                this node's identity secret: it signs the series it creates
- * and, once its seat listens, attach({ port, host, endpoint, heldTemplates, nameFunded, donationSetAt, nodeKey, lessAbsent, endpointOf, ballotFor }) from server.js
+ * and, once its seat listens, attach({ port, host, endpoint, heldTemplates, nameFunded, donationSetAt, nodeKey, lessAbsent, endpointOf, ballotFor, clientReads }) from server.js
+ * (clientReads(contract): the seat's client-reads.js check of a round against its game's pinned client, kanban #5111)
  * (endpointOf: the seat's address book resolver, entry -> URL | null, kanban #3090/#3093; ballotFor(contract): the seat's ballot for a day's
  * config, dutyDayConfig, kanban #3218).
  */
@@ -422,6 +463,37 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
   let lastError = null;
   const engines = new Map();
   let lastSeats = [];
+  // kanban #5111: the seat's client check (attach clientReads(contract) -> { ok, why, client, most, game }), the grids it held back, and the held
+  // postings it found unreadable (said once each)
+  const notPosted = new Map();
+  const unreadableSaid = new Set();
+  const clientCheckOf = (contract) => {
+    if (!seat || typeof seat.clientReads !== 'function') return null;
+    try { return seat.clientReads(contract); } catch { return null; }
+  };
+  const clientDryRun = (tpls) => gridClientRefusal(tpls, clientCheckOf);
+  // the most the game's pinned client reads (kanban #5111), asked with a hosted version so the seat reads the client's range; null: unknown
+  const clientMostOf = (fields) => { const r = clientCheckOf({ ...fields, protocolVersion: HOSTING_VERSION }); return r && Number.isInteger(r.most) ? r.most : null; };
+  /**
+   * THE POSTINGS ALREADY MADE, READ AGAIN (kanban #5111): every series this seat holds that starts in [fromMs, toMs), its first round put to the
+   * client check - so a day posted at committee time that its client cannot read is seen ~24 h before it starts, not at 00:00.
+   * -> [{ series, game, version, startMs, protocol, ok, why, client, most }]
+   */
+  const clientCheckHeld = (fromMs, toMs) => {
+    const out = [];
+    if (!seat || typeof seat.heldTemplates !== 'function') return out;
+    for (const t of seat.heldTemplates()) {
+      if (!t || t.startTimeMs === undefined) continue;
+      const start = Number(t.startTimeMs);
+      if (!(start >= fromMs && start < toMs)) continue;
+      let sid = null, r0 = null; try { sid = toHex(seriesId(t)); r0 = seriesRound(t, 0); } catch { continue; }
+      const r = clientCheckOf(r0);
+      if (!r) continue;
+      out.push({ series: sid, game: r.game || null, version: r.version ?? null, startMs: String(start), protocol: Number(r0.protocolVersion), ok: r.ok !== false,
+        ...(r.unknown ? { unknown: true } : {}), why: r.why || null, client: r.client || null, most: r.most ?? null });
+    }
+    return out.sort((a, b) => Number(a.startMs) - Number(b.startMs));
+  };
   const self = () => (seat ? `http://${seat.host === '0.0.0.0' ? '127.0.0.1' : seat.host}:${seat.port}` : null);
   const reach = (u) => String(u || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
   // A CENSUS NODE IS DIALED ONLY WHERE THE ADDRESS BOOK TAKES ITS ENDPOINT (kanban #3090/#3093, a gap in #2856/#3082): a bond committing a
@@ -548,7 +620,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (inForce && inForce.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
     }
     const picked = await gridProtocolOf({ templateVersion: t.contract.protocolVersion, required: base.requiredProtocol, floor: floor.version, inForce: Number.isInteger(inForce) ? inForce : null,
-      most: Number.isInteger(base.protocolMost) ? base.protocolMost : null,   // kanban #4502
+      most: mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields })),   // kanban #4502, #5111: and the pinned client's
       drawableAt: async (v) => {
         const c = { ...t.contract, ...kind.fields, protocolVersion: v, censusHeight: kind.fields.censusHeight };
         return guard.hostsOf((await censusFor(c)).entries, c, kind.fields.gameId);
@@ -590,15 +662,28 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       let w = null;
       try { w = await seat.versionInForceAt(seriesRound(built.templates[0], 0), Number(kind.fields.censusHeight)); } catch { w = null; }
       if (w && w.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
-      if (Number.isInteger(w) && w > protocolVersion) {
-        say({ dutyDay: 'RAISED TO THE VERSION IN FORCE', game, from: protocolVersion, to: w, censusHeight: Number(kind.fields.censusHeight) });
-        protocolVersion = w;
+      // NEVER PAST THE GAME'S CLIENT (kanban #4912, #4502 ruling 13892): raised to the version in force only up to the most the game version speaks
+      const most = mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields }));   // kanban #5111: and the pinned client's
+      const r = raiseToInForce({ written: protocolVersion, inForce: w, most, required: base.requiredProtocol });
+      if (r.held) say({ dutyDay: 'NOT RAISED PAST THE GAME', game, written: protocolVersion, inForce: w, most, censusHeight: Number(kind.fields.censusHeight) });
+      if (r.version > protocolVersion) {
+        say({ dutyDay: 'RAISED TO THE VERSION IN FORCE', game, from: protocolVersion, to: r.version, censusHeight: Number(kind.fields.censusHeight) });
+        protocolVersion = r.version;
         contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
         census = await censusFor({ ...contract, ...kind.fields });
         await lessAbsent();
         built = buildGrid({ contract, kind, ...opts, censusRootFor: () => census.root, censusEntries: () => census.entries, blockTicksAt: null });
       }
     }
+    // THE GAME'S PINNED CLIENT READS EVERY SERIES OF THE GRID, OR NOTHING IS POSTED (kanban #5111, after 2026-12-14: OPR v2/v3 days at 41, their
+    // client reads to 40): the seat's own check (client-reads.js clientReadsRound, the one its doors refuse by) on each series' first round
+    { const no = clientDryRun(built.templates || []);
+      if (no) {
+        say({ dutyDay: 'NOT POSTED', game, why: no.text, client: no.client, protocol: no.protocol, most: no.most });
+        notPosted.set(game, { atMs: now(), game, why: no.text, client: no.client, protocol: no.protocol, most: no.most });
+        return { ok: false, why: `NOT POSTED: ${no.text}` };
+      }
+      notPosted.delete(game); }
     const sent = await publishGridTx({ outs: built.outs, rpc: walletCall(wallet.wallet), feeRate: opts.feeRate, dry: env.ARENA_GRID_DRY === '1' });
     if (sent.dry) return { ok: false, dry: true, accepted: sent.accepted, reject: sent.reject, bytes: sent.vsize, feeSat: String(sent.fee), series: built.ids.map(toHex), rounds: built.rounds };
     // NAMED FUNDED HERE, AND IN THE FUNDED FILE THIS MACHINE'S SEATS SHARE (as the runner named them), before any seat is asked
@@ -611,7 +696,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     announceGrid({ lines: built.lines, tx: sent.hex, targets, fetchFn, creatorSecret: kind.creatorSecret || null })
       .then((s) => say({ dutyDay: 'announced', txid: sent.txid.slice(0, 16), seats: `${s.took}/${s.of}` })).catch(() => {});
     // the seats it went to are kept with the posting: a fee raise is announced to the same ones (kanban #1126)
-    return { ok: true, published: true, txid: sent.txid, series: built.ids.map(toHex), lines: built.lines, rounds: built.rounds, lastCloseMs: built.lastCloseMs, firstStartMs: built.start,
+    return { ok: true, published: true, protocolVersion, txid: sent.txid, series: built.ids.map(toHex), lines: built.lines, rounds: built.rounds, lastCloseMs: built.lastCloseMs, firstStartMs: built.start,
       announcedTo: targets };
   };
   // A FEE RAISE ANNOUNCED AGAIN (kanban #1126): to the seats the first announcement went to and every seat known now
@@ -667,7 +752,21 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (!c.ok) throw new Error(`${nameOf(game)}: ${c.why}`);
       clock = c.clock;
     }
-    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
+    // A TESTNET4 LATE DAY (kanban #4911, owner decision 2026-12-14): ARENA_DUTY_LATE_DAY=<game>:<YYYY-MM-DD>[:<HH>] - this day family's primary duty
+    // posts one day round for what is left of that UTC day, once (duty-day.js lateStep); refused by name on any other network
+    let lateDay = null;
+    if (dayFam && role === 'primary' && env.ARENA_DUTY_LATE_DAY) {
+      // kanban #4912: a comma-separated list names several days (today's replacement and tomorrow's)
+      const named = [];
+      for (const raw of String(env.ARENA_DUTY_LATE_DAY).split(',').map((x) => x.trim()).filter(Boolean)) {
+        const ls = guard.lateDaySetting(raw, fromHex(nid));
+        if (ls && !ls.ok) say({ dutyDay: 'LATE DAY REFUSED', game, why: ls.why });
+        else if (ls && guard.lateDayNames(ls, game, fam)) { named.push(ls); say({ dutyDay: 'late day named', game, day: new Date(ls.dayStartMs).toISOString().slice(0, 10), hour: ls.hour }); }
+      }
+      if (named.length) lateDay = named;
+    }
+    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}),
+      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
       extraFields: extraOf,
       postedPrimary: async (slot) => { const p = engines.get(game); return !!p && (p.state().mine || []).some((x) => x.slot === slot && !x.emergency); },
       local: new Set([toHex(seat.nodeKey)]), dir: join(dir, role === 'backup' ? `${game}-backup` : game),
@@ -683,6 +782,32 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       hostingMarkerFor: async () => (seat && typeof seat.hostingMarkerFor === 'function' ? seat.hostingMarkerFor() : null) });
     engines.set(key, e);
     return e;
+  };
+  /**
+   * DOES THE DAY HAVE A PLAYABLE DAY ROUND OF THIS FAMILY (kanban #4911, spec comment 14849 point 2: a late day only "when the day has no playable day
+   * round")? A series this seat holds of the family's game versions starting in the UTC day is playable unless its protocol is above the most its
+   * game version speaks (#4502 protocolMostOf - d1d716af: protocol 41, Orange Pill Run v2 speaks up to 40). -> { playable, why } ; a version the
+   * catalog does not hold, or one that names no most, counts as playable (nothing posted on a guess).
+   */
+  const dayPlayableOf = async (game, dayStartMs) => {
+    const cat = await gridBaseOf().seatCatalog().catch(() => null);
+    if (!cat || !cat.size) return { why: 'no seat answered GET /games' };
+    const ids = await familyOf(game, gridBaseOf());
+    const from = BigInt(dayStartMs), to = from + 86400000n;
+    // kanban #4912: and the series that are NOT playable (a late day posted above its client - 04a7a92e at 41 - counts for no late day of the game)
+    const unplayable = [];
+    let playable = null;
+    for (const t of seat.heldTemplates()) {
+      if (!t || !t.gameId || !ids.has(toHex(t.gameId))) continue;
+      const start = BigInt(t.startTimeMs);
+      if (start < from || start >= to) continue;
+      const g = cat.get(toHex(t.gameId));
+      const most = mostOfGame(g && g.manifest ? protocolMostOf(g.manifest) : null, clientMostOf(t));   // kanban #5111: and the pinned client's
+      let sid = null; try { sid = toHex(seriesId(t)); } catch { /* none */ }
+      if (!Number.isInteger(most) || Number(t.protocolVersion) <= most) { playable = playable || { playable: true, why: `series ${String(sid).slice(0, 16)}: protocol ${t.protocolVersion}, ${g ? `version ${g.version} speaks up to ${most ?? '?'}` : 'its version not in the catalog'}` }; continue; }
+      if (sid) unplayable.push(sid);
+    }
+    return { ...(playable || { playable: false }), unplayable };
   };
   // THE CREATOR OF A SERIES THIS SEAT HOLDS (its line's signature checked when it was taken), else of one announced to it (POST /expected)
   let creators = new Map(), creatorsAt = -1;
@@ -862,6 +987,12 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
           }
         } catch (err) { lastError = { atMs: now(), app: game, why: err.message }; say({ dutyDay: 'pass failed', game, why: err.message }); }
       }
+      // THE POSTINGS ALREADY MADE, TODAY'S AND TOMORROW'S, READ AGAIN BY THE CLIENT CHECK (kanban #5111): each unreadable one said once
+      { const slot = daySlotOf(now());
+        for (const x of clientCheckHeld(dayStartMs(slot - 1), dayStartMs(slot + 1))) if (!x.ok && !unreadableSaid.has(x.series)) {
+          unreadableSaid.add(x.series); if (unreadableSaid.size > 512) unreadableSaid.delete(unreadableSaid.values().next().value);
+          say({ dutyDay: 'POSTED BUT UNREADABLE', game: x.game, series: x.series.slice(0, 16), startMs: x.startMs, protocol: x.protocol, why: x.why });
+        } }
       // A FAMILY NO LONGER IN THE CATALOG IS NOT LOOKED AT AGAIN
       for (const k of [...engines.keys()]) { const g = k.replace(/:backup$/, ''); if (!games().includes(g)) engines.delete(k); }
       if (templatesOn) await wantPass().catch((err) => { say({ h2hWant: 'pass failed', why: err.message }); });
@@ -879,6 +1010,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       const order = o ? o.order : [];
       const templateOf = (id) => (seat ? seat.heldTemplates().find((t) => { try { return toHex(seriesId(t)) === id; } catch { return false; } }) : null);
       days.push({ slot: s, covers: new Date(targetDay(s).startMs).toISOString().slice(0, 10), period, anchor: o ? o.anchor : null,
+        // kanban #5111: every series held for the day, put to the game's pinned client (ok false: unplayable - the watcher alerts, #5114)
+        clientCheck: clientCheckHeld(dayStartMs(s), dayStartMs(s + 1)),
         order: order.slice(0, 3).map((k, i) => ({ rank: i + 1, key: toHex(k), endpoint: endpointOf.get(toHex(k)) || null, self: toHex(k) === node,
           dueFrom: new Date(guard.dayDueFromMs(s, i)).toISOString(),
           // AND THE BACKUP (duty.js): rank 2 from DUTY_BACKUP_AFTER_MS into the day, each next rank an hour later
@@ -902,7 +1035,9 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
         wouldPost: [...engines.values()].flatMap((e) => e.state().wouldPost || []) },
       // the on-demand tables (kanban #3970): what this node published for POST /h2h-want, and what it last decided per family
       h2hWant: { published: onDemand.map((x) => ({ game: x.game, txid: x.txid, series: x.series, firstCloseMs: String(x.firstCloseMs), lastCloseMs: String(x.lastCloseMs), posted: !!x.posted })), last: wantSaid },
-      lastError: lastError ? { atMs: String(lastError.atMs), app: lastError.app || null, role: lastError.role || null, why: lastError.why } : null };
+      lastError: lastError ? { atMs: String(lastError.atMs), app: lastError.app || null, role: lastError.role || null, why: lastError.why } : null,
+      // kanban #5111: the grids this node built and did not post because the game's pinned client cannot read them
+      notPosted: [...notPosted.values()].map((x) => ({ ...x, atMs: String(x.atMs) })) };
   };
 
   return {

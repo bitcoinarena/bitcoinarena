@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 sm6-h2h-2: A HIDDEN MOVE THE TAB COULD NOT WRITE IS KEPT NOWHERE, AND ITS ENTRY FORFEITS WITHOUT ANY RELOAD.
 // rememberHidden writes the move and its salt to sessionStorage and, when setItem throws (a full origin quota, a storage the
 // browser refuses), says "kept for this page only" - but nothing keeps it: ARENA_GAME.reveal reads the move back only from

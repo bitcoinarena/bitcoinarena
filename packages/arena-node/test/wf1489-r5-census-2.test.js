@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r5 census-1: one seat's census evidence with a bond's transaction in UPPER-case hex is a second copy of that bond in the client's
 // union (unionOfEntries keys by the raw string); censusRootOf then throws 'duplicate outpoint', which is not the 'hashes to' refusal the
 // client retries on, so the join is refused for good while every other seat serves the true census.

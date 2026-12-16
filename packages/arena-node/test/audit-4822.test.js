@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4822 (audit wf20 f0-longrun-installer-1): GET /owner/leave is public and unauthenticated, and on every request it read and
 // decoded EVERY row of the rounds table (no LIMIT, no window, no cache) and asked signerNodes / entriesOf / stateOf for each. Used rounds
 // are never pruned (second-host seat 2: 52k used of 206k), so after weeks a stranger repeating GET /owner/leave held the event loop for
