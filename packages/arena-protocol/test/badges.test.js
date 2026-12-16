@@ -6,6 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BADGES, BADGES_VERSION, badgesEarned, checkCatalogue, lastClosedWeek, WEEK_MS, WEEK_ZERO_MS, PERFECT_RUN_SCORE } from '../src/badges.js';
+import { GAME_ID_V11 } from '../../nextblock/plugin/nextblock-v11.js';
+import { toHex } from '../src/hash.js';
 import { DELIVERED, FAILED, VOID } from '../src/payout.js';
 
 const h = (n) => n.toString(16).padStart(2, '0').repeat(32);
@@ -95,6 +97,13 @@ test('perfect run: a staked DELIVERED nextblock run at 1000 points or more; one 
   assert.deepEqual(view(badgesEarned({ game: NB, rounds }, [BADGES[2]]).awards), [['arena-perfect-run', '0c', 'nextblock', ['12']]]);
   assert.deepEqual(badgesEarned({ game: { name: 'rock-paper-scissors', ids: [GAME] }, rounds }, [BADGES[2]]).awards, [],
     'the perfect run is Tick Tock\'s alone: another game\'s score is on another scale');
+});
+
+test('a perfect staked Next Block v11 run earns the Perfect run badge', () => {
+  const gameId = toHex(GAME_ID_V11);
+  const rounds = [round(1, [e(A, DELIVERED, PERFECT_RUN_SCORE, S)], { gameId })];
+  const game = { name: 'nextblock', ids: [gameId] };
+  assert.deepEqual(view(badgesEarned({ game, rounds }, [BADGES[2]]).awards), [['arena-perfect-run', '0a', 'nextblock', ['11']]]);
 });
 
 test('no badge to a bare round key: an entry whose player is its own round key, or that names none, earns nothing', () => {
