@@ -152,3 +152,15 @@ test('#5041 latest.mjs and unlisted.mjs refuse repeated names and malformed line
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
+
+test('#5041 a SHA256SUMS that starts with a byte-order mark is refused as bytes and as text', () => {
+  const text = `﻿${GOOD}  ${ASSET}\n`;
+  const f = makeDir(text);
+  try {
+    assert.equal(parseSums(f.sums), null, 'bytes with a BOM');
+    assert.equal(parseSums(text), null, 'text with a BOM');
+    assert.equal(sumsHashOf(f.sums, ASSET), null);
+    assert.equal(sumsLine(f.sums, ASSET), null);
+    assert.equal(checkAsset({ file: f.file, sums: f.sums, sig: f.sig, sigs: f.sigs, trusted: keyset }).ok, false);
+  } finally { f.cleanup(); }
+});
