@@ -10,17 +10,23 @@
 // first paid tap, which the lobby lays over this frame; refused, that same tap opens the login page as the pairing popup (?pair=1), which
 // posts the wallet to this frame, our own origin as target. A login tab that opened this one (top.opener) is still asked too.
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
+import { identitySecretFor, playerSecretFor } from '../../arena-protocol/src/player-key.js';
+import { matchProofId } from '../../arena-protocol/src/match.js';
+import { pocketClaimSecret } from '../../arena-protocol/src/pocket.js';
 import { pageCurve } from './page-curve.js';
 import { walletFrameServer, walletOriginOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet } from './wallet-frame.js';
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
-import { openPlayerWallet, walletDepositOffer, markSeedRecover } from './page-lock.js';
+import { openPlayerWallet, walletDepositOffer, markSeedRecover, lookOwed, collectIntoPlayerWallet, withdrawCollected } from './page-lock.js';
+import { claimPocketsAfterSlash } from './pocket-claims.js';
 import { inviteFederationId } from './federations.js';
 import { parseConnection, payInvoice } from './nwc.js';
 
 const SELF = location.origin;
-const NODES_KEY = 'arena.wallet.nodes', INVITE_KEY = 'arena.wallet.invite';
+const NODES_KEY = 'arena.wallet.nodes', INVITE_KEY = 'arena.wallet.invite', POCKETS_KEY = 'arena.wallet.pockets';
+// THE POCKETS THIS FRAME FUNDED, KEPT ACROSS A RELOAD (review #4916 F2): BigInt amounts as decimal strings
+const pocketsKept = () => { try { const a = JSON.parse(localStorage.getItem(POCKETS_KEY) || '[]'); return new Map(a.map((p) => [p.round, { ...p, amountMsat: BigInt(p.amountMsat), paidMsat: BigInt(p.paidMsat || 0) }])); } catch { return new Map(); } };
+const keepPockets = (m) => { try { localStorage.setItem(POCKETS_KEY, JSON.stringify([...m.values()].slice(-200).map((p) => ({ ...p, amountMsat: String(p.amountMsat), paidMsat: String(p.paidMsat || 0n) })))); } catch { /* this visit only */ } };
 const PARENT = walletOriginOf((location.ancestorOrigins && location.ancestorOrigins.length ? location.ancestorOrigins[0] : '') || document.referrer || '');
 const kv = (() => { try { return idbKv({ db: 'arena-wallet-frame' }); } catch { return null; } })();
 // THE WALLET KEY, KEPT HERE TOO (sealed like the seed): a later hand-over's sealed wallet - a newer list of verified nodes - opens without asking again
@@ -51,6 +57,7 @@ function mainWalletOf(seedHex) {
     return opened;
   };
   return {
+    open,
     balanceMsat: async () => (await open()).balanceMsat(),
     sendEcash: async (m) => (await open()).sendEcash(m, `pocket-${Date.now()}`),
     receiveEcash: async (e) => (await open()).receiveEcash(e),
@@ -85,9 +92,67 @@ function start({ seedHex, nwc, nodes, federation }, how) {
     const seats = c.nodes.map(toHex).filter((k) => drawn.has(k) && advert.get(k)).map((k) => ({ pubkey: k, endpoint: String(advert.get(k)).replace(/^ws/, 'http') }));
     return seats.length ? { ok: true, seats } : { ok: false, why: 'the round names no seat this frame could check' };
   };
-  server = walletFrameServer({ pockets: server ? server.pockets : undefined, nodes, parentOrigin: PARENT, wallet: mainWalletOf(seedHex), identity, committeeOf, verify: pageCurve.verify, nwc: nwcOf(nwc) });
+  // FRAME-SIGNED ENTRIES (kanban #4895, protocol 42): the entry's round key is made HERE from the seed, as join.js playerFor makes it - so
+  // the round's payout, its stake back and its refund go to a key only this frame holds, and it collects them into the main wallet
+  const keys = {
+    roundKey: (rid, order) => { const sk = playerSecretFor(seed, rid, order); return { pubkey: pageCurve.pointX(sk), sign: (d) => pageCurve.signSchnorr(d, sk) }; },
+    claimKey: (hoster) => ({ pubkey: pageCurve.pointX(pocketClaimSecret(seed, hoster)) }),
+    consent: (rid, entryKey) => ({ identityPubkey: identity.pubkey, identitySig: pageCurve.signSchnorr(matchProofId({ roundId: rid, entryId: entryKey, identityKey: identity.pubkey }), secret) }),
+  };
+  // WHAT A ROUND OWES THIS FRAME'S ROUND KEY: looked at the round's seats (this frame's verified nodes, never the node page's word) and
+  // collected into the main wallet - the same look and collect the lobby runs for its own keys
+  const collect = async ({ contract, roundId, order }) => {
+    const lock = await import(new URL('blwp_lock_client.js', location.href).href); if (typeof lock.default === 'function') await lock.default();
+    const invite = localStorage.getItem(INVITE_KEY);
+    if (!invite) throw new Error('no federation to collect into yet');
+    const round = { ...contract, id: roundId };
+    const look = await lookOwed({ round, roundId, seed, curve: pageCurve, nodes: endpoints, storage: localStorage, order, LockClient: lock.LockClient });
+    if (!look) return { collected: false, creditedMsat: 0n, why: 'nothing is owed yet' };
+    return collectIntoPlayerWallet({ look, round, roundId, invite, seed, curve: pageCurve, LockClient: lock.LockClient, storage: localStorage, nodes: endpoints, order });
+  };
+  server = walletFrameServer({ pockets: server ? server.pockets : pocketsKept(), nodes, parentOrigin: PARENT, wallet: mainWalletOf(seedHex), identity, committeeOf, verify: pageCurve.verify, nwc: nwcOf(nwc),
+    keys, collect, onPockets: keepPockets });
   server.nodes = nodes;
   tell({ paired: true, hoster: server.hoster, keepWhy, how, wantsSealed: true });
+  if (window.top === window) ownPage({ seed, wallet: server && mainWalletOf(seedHex), endpoints });
+}
+
+// THE PAYOUT SURFACE AT THE TRUSTED ORIGIN (kanban #4895 part 2): wallet.html opened by itself (the login page's "Your wallet" link) shows the main
+// wallet's balance, withdraws it over Lightning to an invoice the player pastes, and claims open pocket tickets of a node slashed for a
+// foreign file (#4894). Nothing here is reachable from a node's page: a framed wallet.html never draws it.
+function ownPage({ seed, wallet, endpoints }) {
+  if (document.getElementById('arena-own-wallet')) return;
+  const box = document.createElement('div'); box.id = 'arena-own-wallet';
+  box.style.cssText = 'max-width:440px;margin:40px auto;padding:18px;border-radius:12px;background:#15171c;color:#eee;font:15px system-ui,sans-serif';
+  const line = (tag, text) => { const e = document.createElement(tag); if (text) e.textContent = text; box.appendChild(e); return e; };
+  line('h3', 'Your wallet');
+  const bal = line('p', 'Reading the balance\u2026');
+  const inv = line('textarea'); inv.placeholder = 'Paste a Lightning invoice to withdraw to'; inv.rows = 3; inv.style.cssText = 'width:100%;box-sizing:border-box';
+  const go = line('button', 'Withdraw'); go.type = 'button';
+  const claim = line('button', 'Claim tickets of a slashed node'); claim.type = 'button'; claim.style.marginLeft = '8px';
+  const said = line('p', '');
+  document.body.appendChild(box);
+  const read = async () => { try { bal.textContent = `Balance: ${Math.floor(Number(await wallet.balanceMsat()) / 1000)} sat`; } catch (e) { bal.textContent = `Balance not read: ${(e && e.message) || e}`; } };
+  read();
+  go.onclick = async () => {
+    go.disabled = true; said.textContent = 'Withdrawing\u2026';
+    try {
+      const r = await withdrawCollected({ client: await wallet.open(), invoiceFor: async () => ({ ok: true, invoice: inv.value.trim() }), onStep: (w) => { said.textContent = w; } });
+      said.textContent = r.ok ? `Sent ${r.invoiceMsat == null ? '' : `${Number(r.invoiceMsat) / 1000} sat`}.` : r.why;
+    } catch (e) { said.textContent = `Not sent: ${(e && e.message) || e}`; }
+    go.disabled = false; read();
+  };
+  claim.onclick = async () => {
+    claim.disabled = true; said.textContent = 'Asking the seats\u2026';
+    try {
+      let nodes = []; try { nodes = JSON.parse(localStorage.getItem(NODES_KEY) || '[]'); } catch { nodes = []; }
+      const seats = nodes.filter((n) => n && n.endpoint && /^[0-9a-f]{64}$/.test(String(n.node || ''))).map((n) => ({ base: String(n.endpoint).replace(/^ws/, 'http').replace(/\/+$/, ''), pubkey: n.node }));
+      const r = await claimPocketsAfterSlash({ seed, curve: pageCurve, seats });
+      const took = (r.claims || []).filter((c) => c.status === 200 || c.status === 201);
+      said.textContent = !r.slashes ? 'No node is slashed for a foreign file.' : took.length ? `${took.length} claim(s) taken by the seats; paid on chain to your wallet's payout key.` : `No claim taken: ${((r.claims || [])[0] || {}).why || 'no open ticket of yours at a slashed node'}`;
+    } catch (e) { said.textContent = `Not claimed: ${(e && e.message) || e}`; }
+    claim.disabled = false;
+  };
 }
 
 async function paired(w, how) {

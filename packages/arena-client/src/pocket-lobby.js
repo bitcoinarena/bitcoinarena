@@ -62,7 +62,11 @@ export function pocketStands(reply, { player, session, verify, nowMs }) {
   if (!st.ok) return st;
   let t; try { t = pocketTicketFromJson(reply.ticket); } catch (e) { return { ok: false, why: `the pocket's ticket does not read: ${e.message}` }; }
   if (toHex(pocketTicketId(t)) !== String(sc.ticketId).toLowerCase()) return { ok: false, why: 'the scope names another ticket' };
-  if (toHex(t.player) !== String(player).toLowerCase()) return { ok: false, why: 'the ticket is another player\'s' };
+  // the ticket names the entry's round key the frame made (frame-signed entries, protocol 42) - the key the frame's answer names - or, from
+  // a frame without round keys, the player's identity key
+  const roundKey = String((reply && reply.player) || player).toLowerCase();
+  if (toHex(t.player) !== roundKey) return { ok: false, why: 'the ticket is another player\'s' };
+  if (reply && reply.player && !/^[0-9a-f]{64}$/.test(roundKey)) return { ok: false, why: 'the pocket names no round key' };
   let amount; try { amount = BigInt(String(reply.amountMsat)); } catch { return { ok: false, why: 'the pocket names no amount' }; }
   if (amount > BigInt(String(sc.mostMsat)) || amount > t.amountMsat) return { ok: false, why: 'the pocket holds more than its scope' };
   return { ok: true, why: null };
@@ -83,10 +87,10 @@ export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () =>
   return {
     session,
     who,
-    async fund({ contractHex, needMsat, receive }) {
+    async fund({ contractHex, needMsat, receive, order = 0 }) {
       const h = await who();
       if (!h || !h.ok || !HEX64P.test(String(h.player || ''))) return { ok: false, why: `the wallet is not ready: ${(h && h.why) || 'no answer'}` };
-      const r = await client.fund({ contract: String(contractHex), needMsat: String(needMsat), session });
+      const r = await client.fund({ contract: String(contractHex), needMsat: String(needMsat), session, order });
       if (!r || !r.ok) return { ok: false, why: (r && r.why) || 'the wallet did not answer', full: !!(r && r.full) };
       const st = pocketStands(r, { player: h.player, session, verify, nowMs: now() });
       if (!st.ok) {
@@ -98,7 +102,7 @@ export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () =>
         let back = null; try { back = await client.giveBack(r.round, r.ecash); } catch { back = null; }
         return { ok: false, why: `the pocket's notes were not taken here: ${(e && e.message) || e}`, returned: !!(back && back.ok) };
       }
-      return { ok: true, round: r.round, amountMsat: BigInt(String(r.amountMsat)), received: got, balance: r.balance || null };
+      return { ok: true, round: r.round, amountMsat: BigInt(String(r.amountMsat)), received: got, balance: r.balance || null, player: r.player || null, order: r.order ?? order };
     },
     /** The entry's lock took the pocket: the frame no longer shows it in play. */
     spent: (round) => client.spent(String(round)),
@@ -113,7 +117,23 @@ export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () =>
     },
     balance: () => client.balance(),
     deposit: (msat) => client.deposit(msat),
+    /** THE ENTRY'S ROUND KEY FROM THE FRAME (frame-signed entries): { ok, player, order, identityPubkey, identitySig } as hex. */
+    key: (contractHex, order = 0) => client.key(String(contractHex), order),
+    /** WHAT A ROUND OWES THE FRAME'S ROUND KEY, COLLECTED BY THE FRAME INTO THE MAIN WALLET. */
+    collect: (contractHex, order = 0) => client.collect(String(contractHex), order),
   };
+}
+
+/**
+ * THE LOBBY'S PLAYER IN POCKET MODE (frame-signed entries, kanban #4895 protocol 42): the round key is the frame's, never this tab's - the
+ * entry names it, the stake is dealt and locked under it, and what the round pays goes to it. `got` the frame's pocket.key answer, `roundId`
+ * 32 bytes. -> { pubkey, roundId, order, framed: true, identityPubkey, identitySig } or throws.
+ */
+export function framedPlayer(got, roundId) {
+  if (!got || !got.ok || !HEX64P.test(String(got.player || ''))) throw new Error(`your wallet made no key for this round: ${(got && got.why) || 'no answer'}`);
+  const out = { pubkey: fromHex(String(got.player)), roundId, order: Number(got.order) || 0, framed: true };
+  if (HEX64P.test(String(got.identityPubkey || '')) && /^[0-9a-f]{128}$/.test(String(got.identitySig || ''))) { out.identityPubkey = fromHex(got.identityPubkey); out.identitySig = fromHex(got.identitySig); }
+  return out;
 }
 
 /**
@@ -154,6 +174,10 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
     spent: async (round) => (m.state.paired ? after(await pocket().spent(round)) : notPaired()),
     sweep: async (o) => (m.state.paired ? after(await pocket().sweep(o)) : notPaired()),
     deposit: (msat) => (m.state.paired ? m.client.deposit(msat) : Promise.resolve(notPaired())),
+    key: async (contractHex, order = 0) => (m.state.paired ? m.client.key(String(contractHex), order) : notPaired()),
+    collect: async (contractHex, order = 0) => (m.state.paired ? after(await m.client.collect(String(contractHex), order)) : notPaired()),
+    dayConsent: async (contractHex, order, entryId) => (m.state.paired ? m.client.dayConsent(String(contractHex), order, String(entryId)) : notPaired()),
+    framedKeys: async () => { if (!m.state.paired) return false; const h = await m.client.hello(); return !!(h && h.ok && h.framedKeys); },
     connect: (el) => m.overlay(el),
     stop: () => clearInterval(timer),
   };

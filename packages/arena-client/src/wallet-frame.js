@@ -24,6 +24,7 @@
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
+import { dayEntryPlayerDigest } from '../../arena-protocol/src/entry-proof.js';
 import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
 
 export const WALLET_FRAME_PROTO = 'arena-wallet/1';
@@ -50,7 +51,7 @@ export function trustedFile(trusted, file) {
  */
 export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher = fetch, ms = POCKET_TICKET_ASK_MS }) {
   const id = pocketTicketId(ticket), body = JSON.stringify({ ticket: pocketTicketToJson(ticket), playerSig: await signTicket(id) });
-  const sigs = [], refusals = []; let full = false;
+  const sigs = [], refusals = []; let full = false, belowVersion = false;
   await new Promise((resolve) => {
     let left = seats.length; if (!left) resolve();
     const done = () => { if (--left <= 0 || sigs.length >= need) resolve(); };
@@ -60,12 +61,12 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher
       Promise.resolve().then(() => fetcher(`${String(s.endpoint).replace(/\/+$/, '')}/pocket-ticket`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, ...(ctl ? { signal: ctl.signal } : {}) }))
         .then(async (r) => { let j = null; try { j = await r.json(); } catch { j = null; }
           if (j && j.ok && String(j.seat).toLowerCase() === String(s.pubkey).toLowerCase() && j.id === toHex(id)) sigs.push({ seat: String(j.seat).toLowerCase(), sig: String(j.sig) });
-          else { if (j && j.full) full = true; refusals.push(`${s.pubkey.slice(0, 8)}: ${(j && j.why) || `HTTP ${r.status}`}`); } })
+          else { if (j && j.full) full = true; if (j && j.belowVersion) belowVersion = true; refusals.push(`${s.pubkey.slice(0, 8)}: ${(j && j.why) || `HTTP ${r.status}`}`); } })
         .catch((e) => refusals.push(`${String(s.pubkey).slice(0, 8)}: ${e && e.name === 'AbortError' ? 'no answer' : (e && e.message) || e}`))
         .finally(() => { clearTimeout(t); done(); });
     }
   });
-  return { id, sigs, full, refusals };
+  return { id, sigs, full, belowVersion, refusals };
 }
 
 /**
@@ -76,8 +77,14 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher
  * endpoint }] } the round's committee as the frame checked it; `nwc` { pay(bolt11) } or null; `playerMostMsat` the player's own limit or null.
  * `handle(data, origin)` answers one ask (a promise of the reply, or null for a message that is not ours).
  */
+// `keys` (kanban #4895 protocol 42; frame-signed entries): { roundKey(roundId 32 bytes, order) -> { pubkey, sign(digest) } the entry's round key made
+// from the seed HERE (the node page never holds it: the round's payout, its stake back and its refund are made to this key, so only this frame
+// collects them - into the main wallet); claimKey(hoster 32 bytes) -> { pubkey } (pocket.js pocketClaimSecret); consent(roundId, entryKey) ->
+// { identityPubkey, identitySig } the identity's consent the entry names (join.js entryIdentityFor) }. Without `keys` the ticket names the identity
+// key as before (a frame of an older page). `collect({ contract, roundId, order })` collects what a round owes this frame's round key into the
+// main wallet. `onPockets(map)` is told after every change, so the pockets outlive a reload (review #4916 F2).
 export function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf, verify, nwc = null, playerMostMsat = null, fetcher = fetch, now = () => Date.now(),
-  askTicket = askPocketTicket, pockets: given = undefined }) {
+  askTicket = askPocketTicket, pockets: given = undefined, keys = null, collect = null, onPockets = () => {} }) {
   const parent = walletOriginOf(parentOrigin);
   const hosterOf = new Map((nodes || []).map((n) => [walletOriginOf(n.endpoint), String(n.node).toLowerCase()]).filter(([o, k]) => o && /^[0-9a-f]{64}$/.test(k)));
   const hoster = parent ? hosterOf.get(parent) || null : null;
@@ -88,14 +95,50 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
     const b = wholeBalance({ mainMsat: main, pockets: [...pockets.values()] });
     return { ok: true, mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line };
   };
-  const withBalance = async (o) => { const b = await balance(); return b.ok ? { ...o, balance: b } : o; };
+  const saved = () => { try { onPockets(pockets); } catch { /* kept for this visit only */ } };
+  const withBalance = async (o) => { saved(); const b = await balance(); return b.ok ? { ...o, balance: b } : o; };
+  const HEX64F = /^[0-9a-f]{64}$/;
+  const orderOf = (o) => { const n = Number(o ?? 0); return Number.isInteger(n) && n >= 0 && n <= 0xffffffff ? n : null; };
+  // THE ENTRY'S ROUND KEY, HELD HERE (frame-signed entries, kanban #4895): with `keys`, else the identity (an older page's frame)
+  const roundKeyOf = (rid, order) => (keys ? keys.roundKey(rid, order) : identity);
+  const consentOf = (rid, k) => (keys && typeof keys.consent === 'function' ? keys.consent(rid, k.pubkey) : null);
   const refuse = (why, extra = {}) => ({ ok: false, why, ...extra });
   const asks = {
-    hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
+    hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster, framedKeys: !!keys }),
+    // THE ENTRY'S ROUND KEY (kanban #4895 protocol 42): the key a paid entry names, made here; the node page deals the stake and builds the
+    // entry under it, but cannot collect what the round pays it. { player, order, identityPubkey, identitySig }
+    'pocket.key': async ({ contract: hexContract, order }) => {
+      if (!keys) return refuse('this wallet makes no round keys');
+      const n = orderOf(order); if (n === null) return refuse('an order number is a whole number from 0');
+      let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
+      const rid = roundId(c), k = roundKeyOf(rid, n), cs = consentOf(rid, k);
+      return { ok: true, round: toHex(rid), order: n, player: toHex(k.pubkey), ...(cs ? { identityPubkey: toHex(cs.identityPubkey), identitySig: toHex(cs.identitySig) } : {}) };
+    },
+    // A DAY ROUND'S ENTRY CONSENT BY THE ROUND KEY (kanban #4601): the frame makes the digest itself from the entry id - it never signs a
+    // digest the node page names (the round key is the payout and refund key: a signature over a digest of the page's choice could be a spend)
+    'pocket.dayconsent': async ({ contract: hexContract, order, entryId }) => {
+      if (!keys) return refuse('this wallet makes no round keys');
+      const n = orderOf(order); if (n === null) return refuse('an order number is a whole number from 0');
+      if (!HEX64F.test(String(entryId || ''))) return refuse('an entry id is 32 bytes hex');
+      let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
+      const k = roundKeyOf(roundId(c), n);
+      return { ok: true, sig: toHex(await k.sign(dayEntryPlayerDigest(fromHex(String(entryId))))) };
+    },
+    // WHAT A ROUND OWES THIS FRAME'S ROUND KEY, INTO THE MAIN WALLET (its payout, its stake back, its refund): only this frame holds the key
+    collect: async ({ contract: hexContract, order }) => {
+      if (!collect) return refuse('this wallet collects nothing');
+      const n = orderOf(order); if (n === null) return refuse('an order number is a whole number from 0');
+      let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
+      const rid = roundId(c);
+      let got; try { got = await collect({ contract: c, roundId: rid, order: n }); } catch (e) { return refuse(`not collected: ${(e && e.message) || e}`); }
+      const p = pockets.get(toHex(rid)); if (p && got && got.collected) p.collected = true;
+      return withBalance({ ok: true, collected: !!(got && got.collected), creditedMsat: String((got && got.creditedMsat) || 0n), why: (got && got.why) || null });
+    },
     balance: async () => balance(),
     // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key) }; no session key, no pocket (review #4916 F1d)
-    'pocket.fund': async ({ contract: hexContract, needMsat, session }) => {
+    'pocket.fund': async ({ contract: hexContract, needMsat, session, order }) => {
       if (!/^[0-9a-f]{64}$/.test(String(session || ''))) return refuse('a pocket is funded only for the node page\'s session key (32 bytes hex)');
+      const n = orderOf(order); if (n === null) return refuse('an order number is a whole number from 0');
       let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
       const rid = roundId(c), ridHex = toHex(rid);
       const amount = pocketAmountFor(c, { needMsat: BigInt(String(needMsat || 0)), playerMostMsat });
@@ -105,17 +148,24 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       if (was && was.state === 'funded') return refuse('this round\'s pocket is already funded');
       const cm = await committeeOf(c, ridHex);
       if (!cm || !cm.ok) return refuse(`the round's seats could not be checked: ${(cm && cm.why) || 'no answer'}`);
-      const ticket = { hoster: fromHex(hoster), round: rid, player: identity.pubkey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs) };
+      // THE TICKET NAMES THE ENTRY'S ROUND KEY (made here) AND THIS PLAYER'S CLAIM KEY AT THIS HOSTER (protocol 42, #4894 spec 14810 point 2)
+      const rk = roundKeyOf(rid, n);
+      const claimKey = keys && typeof keys.claimKey === 'function' ? keys.claimKey(fromHex(hoster)).pubkey : identity.pubkey;
+      const ticket = { hoster: fromHex(hoster), round: rid, player: rk.pubkey, claimKey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs) };
       const need = pocketThreshold(c), seats = cm.seats.filter((s) => s.pubkey.toLowerCase() !== hoster);
-      const asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await identity.sign(id)), fetcher });
+      const asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await rk.sign(id)), fetcher });
+      if (asked.sigs.length === 0 && asked.belowVersion) return refuse('that round is below protocol 42: no pocket ticket is signed for it', { belowVersion: true });
       const st = pocketTicketStands(ticket, asked.sigs, { seats: cm.seats.map((s) => s.pubkey), need, verify });
       if (!st.ok) return refuse(asked.full ? POCKET_HOST_FULL : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7) });
       let sent; try { sent = JSON.parse(await wallet.sendEcash(String(amount.amountMsat))); } catch (e) { return refuse(`the main wallet could not pay the pocket: ${(e && e.message) || e}`); }
       if (!sent || typeof sent.ecash !== 'string') return refuse('the main wallet answered no notes');
       const scope = { session: String(session), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
       const scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
-      pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs), scope: { ...scope, sig: scopeSig } });
-      return withBalance({ ok: true, round: ridHex, amountMsat: String(amount.amountMsat), ecash: sent.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig } });
+      pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs), scope: { ...scope, sig: scopeSig },
+        order: n, contract: String(hexContract), ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs } });
+      const cs = consentOf(rid, rk);
+      return withBalance({ ok: true, round: ridHex, order: n, player: toHex(rk.pubkey), ...(cs ? { identityPubkey: toHex(cs.identityPubkey), identitySig: toHex(cs.identitySig) } : {}),
+        amountMsat: String(amount.amountMsat), ecash: sent.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig } });
     },
     // WHAT THE POCKET STILL HOLDS, BACK AT ONCE (ruling point 1): the notes received into the main wallet
     'pocket.return': async ({ round, ecash }) => {
@@ -171,6 +221,7 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       let paid; try { paid = await nwc.pay(String(bolt11)); } catch (e) { p.paidMsat -= msat; return refuse(`not paid: ${(e && e.message) || e}`); }
       // a wallet that may have paid (the relay failed after the request went out) keeps the amount counted against the pocket
       if (paid && paid.ok === false) { if (!paid.unknown) p.paidMsat -= msat; return refuse(`not paid: ${paid.why}`, { unknown: !!paid.unknown }); }
+      saved();
       return { ok: true, paid };
     },
   };
@@ -211,7 +262,9 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
   });
   return { origin, ask, balance: () => ask('balance'), hello: () => ask('hello'),
     fund: (o) => ask('pocket.fund', o), giveBack: (round, ecash) => ask('pocket.return', { round, ecash }), spent: (round) => ask('pocket.spent', { round }), pay: (round, bolt11) => ask('pay', { round, bolt11 }),
-    receive: (ecash, round = null) => ask('receive', { ecash, round }), pockets: () => ask('pockets'), deposit: (msat) => ask('deposit', { msat: String(msat) }) };
+    receive: (ecash, round = null) => ask('receive', { ecash, round }), pockets: () => ask('pockets'), deposit: (msat) => ask('deposit', { msat: String(msat) }),
+    key: (contract, order = 0) => ask('pocket.key', { contract, order }), collect: (contract, order = 0) => ask('collect', { contract, order }),
+    dayConsent: (contract, order, entryId) => ask('pocket.dayconsent', { contract, order, entryId }) };
 }
 
 /**

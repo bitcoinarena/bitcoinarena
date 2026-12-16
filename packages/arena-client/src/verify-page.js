@@ -1380,9 +1380,10 @@ function startLogin() {
     progress(80, 'Getting your wallet ready…');
     const federation = await federationForHandover([...verifiedAt.values()]);
     // kanban #4895: with the pocket flag the node gets NO seed and NO wallet connection (handoverWallet) - the wallet goes sealed, now with its
-    // federation, for the wallet frame of this origin; no faucet welcome either (it would go to the tab's session seed, one per tab)
+    // federation, for the wallet frame of this origin. The faucet welcome still comes (kanban #4895 part 4): the lobby receives it into the tab's
+    // pocket wallet and hands it at once to the main wallet (ARENA_POCKET_SWEEP), so it lands at the login page's origin
     if (pocket.on) { const pr = await pocket.prepare({ federation }); if (!pr.ok) T(`#4895 the wallet was not sealed for the frame: ${pr.why}`); }
-    const handover = { alt, ...(federation ? { federation } : {}), ...handoverWallet({ on: pocket.on, seedHex: hex(seed), nwc }), ...(justCreated && !pocket.on ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
+    const handover = { alt, ...(federation ? { federation } : {}), ...handoverWallet({ on: pocket.on, seedHex: hex(seed), nwc }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
       node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText,
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...pocket.handover() };

@@ -26,7 +26,7 @@ const SEATS = [1, 2, 3, 4, 5, 6, 7].map(key);
 const NOW = 1_800_000_000_000;
 const SEAT1 = 'https://seat1.testnet.example', TRUSTED = 'https://arena-verify.example';
 const NODES = [{ node: SEATS[0].hex, endpoint: SEAT1 }];
-const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 40, stakeMsat: 100_000n, entryCloseMs: BigInt(NOW + 600000) };
+const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 42, stakeMsat: 100_000n, entryCloseMs: BigInt(NOW + 600000) };
 const ridHex = toHex(roundId(contract)), hexContract = toHex(encodeRoundContract(contract));
 const player = key(40);
 const SESSION_SEED = 'cd'.repeat(32);
