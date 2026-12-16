@@ -23,7 +23,8 @@ const keys = (list) => list.map((i) => nodes[i].pubkey);
 const hex = (list) => keys(list).map(toHex);
 
 // This seat is node 0. Each round row says which nodes' PRESENTs the peers hand (`present`) and which peers sign which list (`lists`; `rid`: a
-// signature made over another round's id). `only`: a round of no table; `window`: entry close after the start; `drawn`: the draw, in score order.
+// signature made over another round's id; `attempt`: the attempt the peers answer for, #4900). `only`: a round of no table; `window`: entry close after
+// the start; `drawn`: the draw, in score order.
 function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false, window = 0, drawn: drawnCount = 9 } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
@@ -51,7 +52,7 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
         const sign = protocolVersion >= 22 ? signSeatingBound : signSeating;
         const sig = list ? { node: toHex(nodes[i].pubkey), seated: hex(list.seated),
           signature: toHex(sign({ roundId: list.rid ?? r.rid, role, seated: keys(list.seated) }, signer(nodes[i]))) } : null;
-        out[h] = { presents, sig: { [role]: sig }, cert: {} };
+        out[h] = { presents, sig: { [role]: sig }, cert: {}, ...(r.attempt ? { attempt: r.attempt } : {}) };
       }
     }
     return Response.json({ rounds: out });
@@ -191,12 +192,10 @@ test('#4900 Q1: a table\'s last round whose entry closes 80 s after its start (R
   assert.equal(agent.certOf(last.rid, role), null, 'LAPSED: no certificate');
 });
 
-// #4900 c14820 rule 4: "Applies to every round that is the only/last round of its table (day rounds, OPR), and to any table's last round."
-// TODO, A GAP OUTSIDE THE #5108 BRANCH (reported to the coordinator): attemptOf runs attempts only for a round of no table - it returns 0 for a
-// check-in, a table's round 0 and any round with a table anchor, and a table round that is no check-in is never in the tick's index. The duty's fixed day
-// shapes (RPS 80 s, Next Block 45 s, Up/Down 0) keep a table round's entry window under 15 min, where the case above is what its last round meets.
+// #4900 c14820 rule 4: "Applies to every round that is the only/last round of its table (day rounds, OPR), and to any table's last round"; #5182 c15295
+// rule 1: "#4900 Q1 applies to a table's last round exactly as to a day round".
 for (const [name, indices, at] of [['the last round of a table (a check-in)', [0, 113], 113], ['the only round of a table (its round 0)', [0], 0]]) {
-  test(`#4900 Q1: ${name} with its entry close 45 min after its start retries every 15 min`, { todo: 'attemptOf skips table rounds (kanban #5108 report)' }, async () => {
+  test(`#5182: ${name} with its entry close 45 min after its start retries every 15 min`, async () => {
     const { rounds, tick, attempt } = tableWorld({ indices, window: 3 * Q + 60000 });
     const r = rounds[at];
     await tick(r.close - 50000, r.close + 1000, r.start + 1, r.start + Q - 1);
@@ -206,3 +205,47 @@ for (const [name, indices, at] of [['the last round of a table (a check-in)', [0
     }
   });
 }
+
+test('#5182: a table\'s last round with a split first seating retries at minute 15 and gets a certificate', async () => {
+  const { agent, rounds, tick, mine, attempt } = tableWorld({ indices: [0, 113], window: 3 * Q + 60000 });
+  const last = rounds[113];
+  // its first seating (the check-in) splits: this seat and nodes 1-3 sign the seven, nodes 4-6 nothing
+  last.present = SEVEN;
+  last.lists = [{ by: [1, 2, 3], seated: SEVEN }];
+  await tick(last.close - 50000, last.close + 1000, last.close + 5000, last.start + 1, last.start + Q - 1);
+  assert.equal(agent.certOf(last.rid, role), null, 'the first seating split: no certificate');
+  // attempt 1: the seven check in again and all six others sign them
+  last.attempt = 1;
+  last.lists = [{ by: [1, 2, 3, 4, 5, 6], seated: SEVEN }];
+  await tick(last.start + Q, last.start + Q + 61000, last.start + Q + 65000, last.start + Q + 70000);
+  assert.equal(attempt(last), 1);
+  assert.deepEqual(mine(last), hex(SEVEN));
+  assert.ok(agent.certOf(last.rid, role), 'a certificate of attempt 1 stands');
+  assert.deepEqual(agent.seatedFor(last.rid, role), hex(SEVEN), 'the round is seated by it');
+});
+
+// #5182 c15295 rule 2: "An attempt starts only if ... attempt start + SEATING_ATTEMPT_MS + the entry start lead <= entry close" (2 min + 2 min)
+test('#5182: an attempt starts while 2 min and the start lead fit before entry close: 10 min ahead it does, 1 min ahead it does not', async () => {
+  for (const [ahead, want] of [[10 * 60000, 1], [4 * 60000, 1], [4 * 60000 - 1, 0], [60000, 0]]) {
+    const { rounds, tick, attempt } = tableWorld({ only: true, indices: [0], window: Q + ahead });
+    const r = rounds[0];
+    await tick(r.close - 50000, r.close + 1000, r.start + 1, r.start + Q - 1, r.start + Q);
+    assert.equal(attempt(r), want, `entry close ${ahead} ms after minute 15: attempt ${want}`);
+  }
+});
+
+test('#5182: an attempt\'s certificate stands before entry close, never after it', async () => {
+  // entry close 25 min after the start: attempt 1 at minute 15; the others sign it 1 min before entry close, or 1 s after it
+  for (const [signAt, stands] of [[-60000, true], [1000, false]]) {
+    const { rounds, agent, tick, attempt } = tableWorld({ only: true, indices: [0], window: Q + 10 * 60000 });
+    const r = rounds[0], entryClose = r.start + Q + 10 * 60000;
+    await tick(r.close - 50000, r.close + 1000, r.start + 1, r.start + Q - 1);
+    r.present = SEVEN;
+    r.attempt = 1;
+    await tick(r.start + Q, r.start + Q + 61000, r.start + Q + 65000);
+    assert.equal(attempt(r), 1);
+    r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+    await tick(entryClose + signAt, entryClose + signAt + 5000);
+    assert.equal(!!agent.certOf(r.rid, role), stands, `signatures ${signAt} ms from entry close: ${stands ? 'a certificate' : 'none'}`);
+  }
+});
