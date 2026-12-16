@@ -874,6 +874,7 @@ export function hostedResult({ day = false, run = null, attempt = 0, got = null,
 // listens before it frames - and takes the answer only from its parent; it goes back with FRAME_BACK { type, v: 1, round, url }, the url the
 // lobby's own ?returned= address.
 export const FRAME_BACK = 'arena-hosted-back';
+export const FRAME_NEXT = 'window-end';   // kanban #5126: FRAME_BACK's `next` when a framed market's window ended
 export const FRAME_FROM = Object.freeze({ 'rock-paper-scissors': 18, 'btc-updown-15m': 30 });
 /**
  * Whether this page opens a round of `game` ({ name, version }: the signed manifest's) in its own frame: a client from FRAME_FROM's version on;
@@ -894,5 +895,28 @@ export function frameBackOf(event, { win, origin, round, here }) {
   if (!d || typeof d !== 'object' || d.type !== FRAME_BACK || d.v !== 1 || d.round !== round || typeof d.url !== 'string') return null;
   let u; try { u = new URL(d.url); } catch { return null; }
   if (!here || u.origin !== here.origin || u.pathname !== here.pathname || u.searchParams.get('returned') !== round) return null;
-  return { search: u.search };
+  // kanban #5126: a framed market whose window ended says so (next: FRAME_NEXT) - the lobby then frames the next window of the same version
+  return d.next === FRAME_NEXT ? { search: u.search, next: true } : { search: u.search };
+}
+/**
+ * kanban #5126 (Up or Down v31 framed, live 2026-12-16 10:42Z: "Working …" alone for 59-128 s while the stake moved between federations): what the
+ * confirmation overlay says while a confirmed stake or order is being made - the join's raw step (`raw`) in a player's words, the seconds since
+ * Confirm (`startedMs`), and while money moves, that it may take a while and nothing is spent before the lock.
+ * -> { title, line, note? }
+ */
+export function confirmWorkingWords({ raw = '', startedMs = 0, nowMs = Date.now(), kind = 'order' } = {}) {
+  const r = String(raw || '');
+  const moving = /exchang|moving|swap|reissu|split|succession/i.test(r) && !/merg/i.test(r);
+  const words = /deposit|invoice|lightning/i.test(r) ? 'Waiting for your deposit'
+    : /being issued|issuing/i.test(r) ? 'Your sats are still being issued by the federation'
+    : /merg/i.test(r) ? 'Merging your balance from your other wallets'
+    : moving ? 'Moving your stake into the round\u2019s federation'
+    : /lock|commit|submit|accept|refund/i.test(r) ? 'Locking your stake'
+    : /wallet|federation|guardian|notes/i.test(r) ? 'Opening your wallet'
+    : /entry|handout|session|post|order|seat/i.test(r) ? 'Sending your entry to the round\u2019s nodes'
+    : kind === 'stake' ? 'Preparing your entry' : 'Preparing your order';
+  const s = startedMs > 0 ? Math.max(0, Math.floor((nowMs - startedMs) / 1000)) : 0;
+  const out = { title: kind === 'stake' ? 'Entering your round \u2026' : 'Placing your order \u2026', line: words + ' \u2026' + (s >= 1 ? ' ' + s + ' s' : '') };
+  if (moving) out.note = 'Your sats are in another federation than this round\u2019s; moving them can take a minute or two. Nothing is spent until your stake is locked.';
+  return out;
 }

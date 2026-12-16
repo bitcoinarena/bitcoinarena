@@ -3170,6 +3170,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (!m) return;
           // THE WAY BACK: the frame gone, the address the way back of a navigation names (?returned=&via=), then the result card
           done();
+          // kanban #5126: a framed market whose window ended (next) - the next open window of the same version is framed here, as a tap on its tile
+          // would; no such window and the way back goes on as before
+          if (m.next && window.ARENA_HOSTED_NEXT && window.ARENA_HOSTED_NEXT({ game: h.game, after: h.round })) return;
           history.replaceState(null, '', location.pathname + m.search);
           returned(h.round).catch((e) => console.error('[arena] #5121 the way back from the frame: ' + (e && e.message ? e.message : e)));
         };
@@ -3388,6 +3391,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const d = c.querySelector('#arena-confirm-detail'); if (d) { d.style.display = 'none'; d.style.fontSize = '13px'; d.style.color = '#8b949e'; }
         };
         const idle = () => card('Your round\'s requests', [{ id: 'arena-confirm-words', text: 'Waiting for the game\'s next request …' }, ...allowanceLines()], allowanceButtons());
+        // WHAT IS HAPPENING AFTER CONFIRM (kanban #5126, Up or Down v31 framed, live 2026-12-16 10:42Z/10:47Z: "Working …" alone for 59-128 s while the
+        // stake moved between federations): the join's step in a player's words, counted each second, and while money moves that it may take a while
+        // and nothing is spent before the lock (C.confirmWorkingWords). Only words - the act, its order and its answer are the same as before
+        const workingCard = (req, words = null) => {
+          const t0 = Date.now();
+          const now = () => { const j = window.ARENA_JOIN; return C.confirmWorkingWords({ raw: j && j.round === req.round ? j.step : '', startedMs: t0, nowMs: Date.now(), kind: req.kind }); };
+          const w0 = now();
+          const c = card(w0.title, [...(words ? [{ id: 'arena-confirm-words', text: words }] : []), { id: 'arena-confirm-working', text: w0.line }, { id: 'arena-confirm-working-note', text: w0.note || '' }], []);
+          const paint = () => { const w = now(); const h = c.querySelector('h2'), l = c.querySelector('#arena-confirm-working'), n = c.querySelector('#arena-confirm-working-note');
+            if (h && h.textContent !== w.title) h.textContent = w.title; if (l && l.textContent !== w.line) l.textContent = w.line; if (n && n.textContent !== (w.note || '')) n.textContent = w.note || ''; };
+          const tick = setInterval(() => { if (!c.isConnected) { clearInterval(tick); return; } paint(); }, 1000);
+          return { stop: () => clearInterval(tick) };
+        };
         let busy = false;
         const act = async (req) => {
           const f = (window.ARENA_CONFIRM_ACTS || {})[req.kind];
@@ -3441,8 +3457,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // Play and chose his move - "Solche Meldungen sind ueberfluessig"): the stake of the round he tapped, the amount he tapped, is his consent -
           // entered without a second question; any other request is asked as before
           if (C.confirmStakeStarted(C.handoffRecordOf(store(), rid), req)) {
-            card('Entering your round …', [req.stake > 0 ? 'Stake: ' + req.stake.toLocaleString('en-US') + ' sat.' : 'A free round.'], []);
-            const out = await act(req);
+            const working = workingCard(req, req.stake > 0 ? 'Stake: ' + req.stake.toLocaleString('en-US') + ' sat.' : 'A free round.');
+            let out; try { out = await act(req); } finally { working.stop(); }
             counted(out); keepEntry(out);
             window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, started: true, out };
             done(result(out));
@@ -3462,8 +3478,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           card('Confirm on ' + frontendName(), [{ id: 'arena-confirm-words', text: words }, 'Nothing is signed or paid unless you confirm here.', ...allowanceLines()], [
             { label: 'Decline', id: 'arena-confirm-no', onclick: () => { done({ ok: false, why: 'the player declined' }); card('Declined', ['Nothing was signed or paid. You can close this window.'], allowanceButtons()); } },
             { label: 'Confirm', id: 'arena-confirm-yes', go: true, onclick: async () => {
-              card('Working …', [{ id: 'arena-confirm-words', text: words }], []);
-              const out = await act(req);
+              const working = workingCard(req, words);
+              let out; try { out = await act(req); } finally { working.stop(); }
               counted(out); keepEntry(out);
               window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, allowance: false, out };
               done(result(out));
@@ -9953,6 +9969,25 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         go();
       };
       window.ARENA_HOSTED_PLAY = join;
+      // THE NEXT WINDOW, FRAMED BY ITSELF (kanban #5126, Up or Down v31 live 2026-12-16 10:45Z: at the window's end the frame said "No window is
+      // open on these nodes right now" while the next window's round of v31 was open): a market framed here whose window ended goes back saying so
+      // (FRAME_NEXT); the soonest open round of the same game id - another round, never the one that ended - is joined as its tile's tap joins it
+      // (#5118's fit kept). Only a market; false when none is open, and the way back goes on as before
+      window.ARENA_HOSTED_NEXT = ({ game: g, after }) => {
+        if (!market) return false;
+        const gid = String(g || '').toLowerCase();
+        if (!ids.has(gid)) return false;
+        const rows = openRows().filter((r) => ARENACLIENT.toHex(r.contract.gameId) === gid && r.id !== after);
+        const kinds = ARENACLIENT.hostedKinds(rows);
+        if (!kinds.length) return false;
+        const r = pickOf(rows, kinds[0].stakeSats);
+        if (!r) return false;
+        const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: 0 }) : { id: r.id, why: '' };
+        if (!fit.id || fit.id === after) return false;
+        console.log('[arena] #5126 window ended: the next window ' + String(fit.id).slice(0, 8) + ' of ' + gid.slice(0, 8) + ' framed');
+        tapped = fit.id; window.ARENA_HOSTED_TAPPED = { round: fit.id, stakeSats: kinds[0].stakeSats }; window.ARENA_LOBBY_ACT.join(fit.id);
+        return true;
+      };
       const paint = () => {
         const open = openRows();
         const kinds = ARENACLIENT.hostedKinds(open);
