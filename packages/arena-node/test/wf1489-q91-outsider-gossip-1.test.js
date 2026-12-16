@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q91 outsider-gossip 1: a stranger's /guardian-api relays take the seat's whole #4064 dial ceiling to a shared peer host.
 //
 // server.js (upgrade handler, GUARDIAN_API_RELAY_PATH) hands every websocket upgrade to /guardian-api/<8+ hex of a census guardian's key>

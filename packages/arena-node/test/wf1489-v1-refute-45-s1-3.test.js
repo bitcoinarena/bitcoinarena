@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1 refute #1539 (3), #1721 #1792 #1831: another door to the same effect. The safe behaviour the finding names - "the same call on
 // the same input answers the same, whatever ran before it in that sandbox" - is broken without any array: the core's module
 // scope lives across calls, so a core counts the calls its thread served (other rounds replayed, idle restarts) and answers

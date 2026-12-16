@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round r24 (hosting): the depth limit of #2220/#2476 (core-depth.js) counts a call only once the callee's BODY is entered -
 // a function's default parameter values run before that, so a core that recurses through a default value nests without any count and
 // reaches V8's own stack overflow again, whose place moves with V8's tier-up (the #2220 non-determinism: the same call answers on one

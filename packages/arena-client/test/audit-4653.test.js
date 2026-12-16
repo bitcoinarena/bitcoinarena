@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4653 (audit wf20 c0-page-census-3): the page's early reseat (arena-client committee.js earlyReseatOf, kanban #4455) groups the seats' GET /reseat
 // answers by reseatDigest and keeps the FIRST copy of each reseat in seat order - but the digest does not cover the reseat's `words`
 // (the f+1 STALLED words reseatChecks reads H and the exclusions from). One seat ahead of the honest ones in the round's node list

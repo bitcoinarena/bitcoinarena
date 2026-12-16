@@ -29,6 +29,7 @@
 // constant with a default keeps it out of the round id and still keeps it out
 // of a per-call argument nobody declared.
 import { compareBytes } from './payout.js';
+import { toHex } from './bytes.js';
 
 /** IMPLEMENTATION's "~20 others". A node may send fewer; it may not send more. */
 export const GHOST_SUBSCRIPTIONS = 20;
@@ -150,11 +151,7 @@ export function interestSet(viewer, others, { limit = GHOST_SUBSCRIPTIONS, board
   return [...taken.values()];
 }
 
-const hex = (b) => {
-  let s = '';
-  for (const v of b) s += v.toString(16).padStart(2, '0');
-  return s;
-};
+const hex = toHex;
 const key = (o) => hex(o.entryId);
 
 /**

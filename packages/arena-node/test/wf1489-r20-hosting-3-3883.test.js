@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 20 (hosting): A WARM GHOST THAT ANSWERS JUST INSIDE ITS DEADLINE HOLDS THE SEAT'S THREAD ON EVERY PICTURE (bypass of #3556).
 // #3556 made the warm ghost (open, pose, stepTo, drop - the KEPT ops ghosts.js/replay.js WarmRun ask with Atomics.wait in the seat's own
 // thread) refused after KEPT_MISSES_MAX deadline MISSES. A store core (installed by the owner or taken by autoUpdate - trialRunLength

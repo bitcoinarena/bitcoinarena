@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2475, #2508 (#1489 a44 refute of #1695): the wrapper now copies an iterable or array-like source itself. The honest
 // path must give the same arrays V8 gave: arrays, Sets, generators, array-likes, holes, BigInt kinds, subclasses, from/of,
 // the spec's errors - and the copy's bytes counted once.

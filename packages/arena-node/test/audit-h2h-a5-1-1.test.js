@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit h2h a5 r1 finding 1 (P5/P11, bypass of the #2901 b fix): a round nobody entered gets no lock-set work at any seat - not from its
 // lock-set timer and not from a peer's or a stranger's GET /lock-set (#2901 b). GET /reveals (public, no auth) steps the set
 // unconditionally (server.js: `lockSets.certified(id) || await lockSets.step(id)`), so one stranger GET per seat per round puts every seat

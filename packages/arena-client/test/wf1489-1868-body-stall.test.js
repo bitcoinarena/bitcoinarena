@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1868 (#1489 v1-refute-16-s2, #1508): the count reads headers only; bytes are read only for the mirror, one holder at a time,
 // bounded by a stall and a total - so a holder whose body stops (or dribbles) cannot hold the mirror step, and the next holder's
 // checked bytes are mirrored.

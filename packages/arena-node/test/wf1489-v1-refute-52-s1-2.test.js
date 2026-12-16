@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1723 (#1489 v1 refute of #1540): the duty poster's reads of census seats' GET /games are bounded in bytes and in games,
 // measured without watching r.json (the bounded reader no longer calls it): how many manifests reach decode, and what the read gives.
 import test from 'node:test';

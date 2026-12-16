@@ -70,14 +70,42 @@ export function decodeRoundPost(buf) {
 }
 
 /**
+ * WHERE BITCOIND LISTENS (kanban #4062): a bitcoind whose RPC port (or host, or cookie) is set on its own command line, not in the datadir's
+ * bitcoin.conf (the devnet's regtest bitcoind), is reached only with these flags on every call. Each is optional - unset or empty, no flag, the
+ * calls as before - and checked here, at start: a port 1-65535 in plain digits, a host of name or address characters only, a cookie path with no
+ * space or control character; none may start with "-", so no value can become another option.
+ */
+export function rpcFlags({ rpcport = null, rpcconnect = null, rpccookiefile = null } = {}) {
+  const set = (v) => v != null && v !== '';
+  const flags = [];
+  if (set(rpcconnect)) {
+    if (typeof rpcconnect !== 'string' || !/^[A-Za-z0-9[][A-Za-z0-9.:[\]-]{0,252}$/.test(rpcconnect)) throw new Error(`OPR_BITCOIN_RPCCONNECT is no host: ${JSON.stringify(String(rpcconnect)).slice(0, 40)}`);
+    flags.push(`-rpcconnect=${rpcconnect}`);
+  }
+  if (set(rpcport)) {
+    const p = String(rpcport);
+    if (!/^[1-9][0-9]{0,4}$/.test(p) || Number(p) > 65535) throw new Error(`OPR_BITCOIN_RPCPORT is no port (1-65535): ${JSON.stringify(p).slice(0, 40)}`);
+    flags.push(`-rpcport=${p}`);
+  }
+  if (set(rpccookiefile)) {
+    if (typeof rpccookiefile !== 'string' || rpccookiefile.length > 4096 || rpccookiefile.startsWith('-') || /[\s\x00-\x1f\x7f]/.test(rpccookiefile)) {
+      throw new Error(`OPR_BITCOIN_RPCCOOKIEFILE is no file path: ${JSON.stringify(String(rpccookiefile)).slice(0, 40)}`);
+    }
+    flags.push(`-rpccookiefile=${rpccookiefile}`);
+  }
+  return flags;
+}
+
+/**
  * THE WALLET THAT POSTS (bitcoin-cli of the test host's testnet4 bitcoind, its own wallet): post(payloadHex) -> txid, status(txid) ->
  * { confirmations, height } | null. createrawtransaction with a data output, fundrawtransaction (the wallet's own coins and change, at
  * OPR_FEE_RATE sat/vB), signrawtransactionwithwallet, sendrawtransaction; the txid is appended to the miner C list.
  */
-export function bitcoinCliChain({ cli, datadir, wallet, chain = null, pendingFile = null, feeRate = 1, log = () => {} } = {}) {
+export function bitcoinCliChain({ cli, datadir, wallet, chain = null, rpcport = null, rpcconnect = null, rpccookiefile = null, pendingFile = null, feeRate = 1, log = () => {} } = {}) {
   if (!cli || !wallet) throw new Error('the chain post needs OPR_BITCOIN_CLI and OPR_WALLET');
+  const rpc = rpcFlags({ rpcport, rpcconnect, rpccookiefile });
   const call = (args, timeoutMs = 30000) => new Promise((resolve, reject) => execFile(cli,
-    [...(datadir ? [`-datadir=${datadir}`] : []), ...(chain ? [`-chain=${chain}`] : []), `-rpcwallet=${wallet}`, ...args],
+    [...(datadir ? [`-datadir=${datadir}`] : []), ...(chain ? [`-chain=${chain}`] : []), ...rpc, `-rpcwallet=${wallet}`, ...args],
     { timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, out, errOut) => (err ? reject(new Error(String(errOut || err.message).trim().slice(0, 200))) : resolve(String(out).trim()))));
   return {
     async post(payloadHex) {

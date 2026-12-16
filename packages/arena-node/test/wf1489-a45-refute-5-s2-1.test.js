@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a45 refute 5, skeptic 2 (#1812 / #2245): the confirm read that lets a seat move from a superseded S to the T most drawn seats
 // hold runs only BEFORE THE START (tick: `certified && (late || ...) continue`). A seat that holds no certificate at the start - restarted,
 // joined or busy until then, drawn or not - and is handed M's S certificate first (POST /seating is open to anyone: a stranger relays it)

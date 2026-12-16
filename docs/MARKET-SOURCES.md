@@ -1,5 +1,7 @@
 # Market data sources
 
+Research note, measured 2026-10-31. The hosts a market may read today are `MARKET_HOSTS` in `packages/arena-protocol/src/market-check.js`, and what the bonded nodes voted in.
+
 Hosts bonded nodes could vote into `MARKET_HOSTS` (see `MARKET-CREATOR.md`). Seven nodes read a public URL at the end of a round. Five must agree. Nodes hold no keys.
 
 Measured 2026-10-31, 21:10-21:35 UTC, a Saturday night, from the test host (Swiss residential line). About 200 URLs, each read with `curl -s -m 10 -H 'Origin: https://testnet.bitcoin-arena.io' -D -`, twice, 5 s apart, then the working ones once more 17 minutes later.

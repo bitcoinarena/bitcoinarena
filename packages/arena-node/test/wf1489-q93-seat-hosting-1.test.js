@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q93 seat-hosting 1 (angle: one malicious seat operator).
 // A RELAYING SEAT SENDS THE GENUINE FAMILY HEAD WITH ITS ANCESTORS AS ONE-ELEMENT ARRAYS, NOT HEX STRINGS.
 // checkPackage reads each ancestor as fromHex(String(h)) - String(['<hex>']) is the same hex, so every check passes and the trial runs -

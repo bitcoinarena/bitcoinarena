@@ -4,7 +4,8 @@
 // invoice defines the amount (2026-10-01, "1 and 3"): the panel says how much can be withdrawn, the player pastes an invoice from their own
 // wallet for up to that, the amount is read off it, and one over the balance is refused in the player's words before the wallet spends.
 // The balance the page already read is said and usable at once (kanban #539), the exact amount after fees replaces it when it comes. The
-// page keeps its rules and hands them over: `knownSat` (that federation's balance, or null), `readExact()` (the exact msat), `invoiceAmount`
+// page keeps its rules and hands them over: `knownSat` (that federation's balance, or null), `fed` and `others` (its short id and the other
+// federations holding money, kanban #3785), `readExact()` (the exact msat), `invoiceAmount`
 // (ARENACLIENT.invoiceAmountMsat), `send({ amountMsat, invoice, onStep })` (the wallet's withdraw), `say` (the money why-line, the page's),
 // `onSent` (history and balance read again). A class component; the ids are the page's, so its stylesheet and probes read it as before.
 import React from 'react';
@@ -12,15 +13,33 @@ import React from 'react';
 const TOO_MUCH = 'Not enough to withdraw that amount after fees. Choose a smaller amount.';
 const satOf = (msat) => `${(BigInt(msat) / 1000n).toLocaleString('en-US')} sat`;
 const hostOf = (u) => { try { return new URL(u).host; } catch { return String(u || ''); } };
+const sats = (n) => `${Number(n).toLocaleString('en-US')} sat`;
+
+// THE WHOLE BALANCE, SAID (kanban #3785, feedback #566: "You have 2,861 sat" while the wallet held 3,011 - the 150 sat in a second federation
+// were left out without a word). A Lightning withdraw sends from one federation only, the one holding the most (moneyContext): the panel names
+// it and says what the others hold and how to send it all in one go - move it into this federation first. `others` are [{ federation, sats }]
+// with money, `fed` the short id of the federation this withdraw sends from.
+export function othersLine({ knownSat, fed, others }) {
+  const rest = (others || []).filter((x) => Number(x.sats) > 0);
+  if (!rest.length) return '';
+  const restSat = rest.reduce((a, x) => a + Number(x.sats), 0), total = Math.max(0, Number(knownSat) || 0) + restSat;
+  const where = rest.length === 1 ? `federation ${rest[0].federation}` : `${rest.length} other federations (${rest.map((x) => `${x.federation} ${sats(x.sats)}`).join(', ')})`;
+  return `Your wallet holds ${sats(total)} in all. One Lightning withdraw sends from one federation only${fed ? `, here federation ${fed}` : ''}; `
+    + `${sats(restSat)} ${restSat === 1 ? 'is' : 'are'} in ${where}. To withdraw everything in one go, move ${rest.length === 1 ? 'them' : 'those'} into ${fed ? `federation ${fed}` : 'this federation'} with Move first.`;
+}
 
 export class WithdrawPanel extends React.Component {
   constructor(props) {
     super(props);
     const k = props.knownSat;
     this.canMsat = null; this.gone = false;
+    // with money in other federations too, the balance said here is this federation's, not "You have"
+    this.split = othersLine(props) !== '';
+    const have = (s) => this.split ? `${props.fed ? `Federation ${props.fed}` : 'This federation'} holds ${s}` : `You have ${s}`;
     this.state = { usable: k > 0, invoice: '', chosen: null, chosenText: '', status: null,
       amount: k > 0
-        ? `You have ${k.toLocaleString('en-US')} sat. Make an invoice in your own wallet for a little less (the Lightning fee comes off) and paste it here - the exact most is being read.`
+        // A SENTENCE THAT READS (kanban #3793, feedback #540: "...paste it here - the exact most is being read." was garbled)
+        ? `${have(sats(k))}. Make an invoice in your own wallet for a little less than that (the Lightning fee comes off) and paste it here. Checking the exact amount you can withdraw …`
         : 'You can withdraw up to … sat (checking). Make an invoice in your own wallet for any amount up to that and paste it here.' };
   }
   set(u) { if (!this.gone) this.setState(u); }
@@ -30,8 +49,9 @@ export class WithdrawPanel extends React.Component {
     try {
       const can = await this.props.readExact();
       this.canMsat = can;
-      this.set({ usable: can > 0n, amount: can > 0n ? `You can withdraw up to ${satOf(can)}. Make an invoice in your own wallet for any amount up to that and paste it here.`
-        : 'Your wallet is empty, so there is nothing to withdraw.' });
+      const from = this.split ? ` from ${this.props.fed ? `federation ${this.props.fed}` : 'this federation'}` : '';
+      this.set({ usable: can > 0n, amount: can > 0n ? `You can withdraw up to ${satOf(can)}${from}. Make an invoice in your own wallet for any amount up to that and paste it here.`
+        : this.split ? `There is nothing to withdraw${from}.` : 'Your wallet is empty, so there is nothing to withdraw.' });
       if (can > 0n && this.state.invoice) this.read(this.state.invoice);   // an invoice pasted meanwhile is checked against the exact amount
     } catch (e) {
       // A REASON IN THE PLAYER'S WORDS STANDS AS IT IS (kanban #2969, feedback #316): no federation chosen yet read as "All gateways failed"
@@ -71,11 +91,12 @@ export class WithdrawPanel extends React.Component {
     } catch (e) { this.status(3, 'Withdrawal failed: ' + (e && e.message ? e.message : e), 'fail'); }
   }
   render() {
-    const s = this.state, st = s.status;
+    const s = this.state, st = s.status, others = othersLine(this.props);
     // off until the wallet says how much it can send; off for good at 0
     return (
       <div className={'wd-panel' + (s.usable ? '' : ' empty')}>
         <div className="muted" id="arena-wd-amount">{s.amount}</div>
+        {others ? <div className="muted" id="arena-wd-others">{others}</div> : null}
         <input id="arena-wd-invoice" type="text" autoComplete="off" placeholder="Paste an invoice from your own Lightning wallet" disabled={!s.usable}
           style={{ width: '100%', boxSizing: 'border-box', margin: '6px 0' }} value={s.invoice} onChange={(e) => this.read(e.target.value)} />
         <div className="muted" id="arena-wd-chosen">{s.chosenText}</div>

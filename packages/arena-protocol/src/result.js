@@ -33,6 +33,7 @@
 // signed.
 import { Writer, Reader } from './encode.js';
 import { taggedHash } from './hash.js';
+import { toHex } from './bytes.js';
 import { PROTOCOL_VERSION, speaksVersion, TYPE_RESULT, TYPE_RESULT_FRONT, TAG } from './constants.js';
 import { frontOf } from './round-result.js';
 import { DELIVERED, FAILED, FORFEIT, VOID } from './payout.js';
@@ -195,7 +196,7 @@ export function splitSignedResult(bytes) {
  * question - it is a set - which is why it belongs here and is done here.
  */
 export function provisionallyFinal(signedBy, { committee, needed = RESULTS_FOR_FINAL } = {}) {
-  const hex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const hex = toHex;
   if (!Array.isArray(committee) || !committee.length)
     return { final: false, signers: 0, why: 'no committee to check the signers against' };
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #3029 / #3150, skeptic 2 (attacker: ONE GUARDIAN SEAT, not a stranger's link). The fix keeps a seated gateway
 // when the lock client's gateways() names it - but that list is "the union of every guardian's registered list, most-listed first"
 // (lock-client/src/lib.rs gateways()). A seat that is one guardian of seven registers a gateway of its own at its own guardian only:

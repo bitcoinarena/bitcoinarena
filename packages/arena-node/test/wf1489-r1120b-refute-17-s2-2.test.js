@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // REFUTE #3020 (skeptic 2, lens: the attacker guardian's PLAIN read, the retry path): D serves its valid signature to S1 and, to S2,
 // a JSON answer whose federationId has an own "toString" key. gatherSeatings pushes the plain read into `signed` unchecked and runs
 // standingSeating on it outside any try: String() throws, S2's whole pass aborts before the ?standing=1 pull, on every retry. S1 holds

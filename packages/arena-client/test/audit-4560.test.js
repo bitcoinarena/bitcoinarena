@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4560 (audit wf20-c0-page-custody-1).
 // wf20-c0-page-custody-1 (audit #1489 run #4535): ONE SEAT'S GET /funding ANSWER MUST NOT COST THE PROPOSALS PAGE AN UNBOUNDED NUMBER OF
 // BIP-340 VERIFIES. The forum page (src/arena-ui/proposals/forum.js refresh) calls fetchProposals with window.ARENA_CURVE.verify on the

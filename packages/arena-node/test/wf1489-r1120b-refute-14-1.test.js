@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3031 refute 1: the fix prefers an operator's node that holds bond_min_guardian ON ITS OWN. On the deployed defaults the
 // census floor (BOND_MIN_DEFAULT_SATS, 50 000) and bond_min_guardian (server.js ARENA_BOND_MIN_GUARDIAN || 50000) are the same number,
 // so a stranger's node AT THE CENSUS MINIMUM holds bond_min_guardian itself and, with a ground-low outpoint, still takes the honest

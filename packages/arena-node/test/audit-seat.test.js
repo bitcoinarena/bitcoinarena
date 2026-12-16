@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A seat's desk for audits (spec §13A.1, kanban #725): an AUDIT that stands and arrives in time is kept once; one signed too far from
 // the seat's clock, after the lead, after the close, or for other results is refused by name; a forwarded one counts until the close.
 import test from 'node:test';

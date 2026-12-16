@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q90 longrun hosting 1: EVERY ended core thread leaves its death report behind for the life of the seat.
 // Each signed call (replay, decide, runTicks...) runs on a fresh core thread that is ended after it; the core supervisor posts a
 // death report for every such exit on sup.deaths, and only deathOf() of a thread that died mid-call ever reads that port - it then

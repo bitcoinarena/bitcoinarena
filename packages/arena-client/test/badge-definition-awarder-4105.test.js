@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r60-nostr-2 (attack run #4086, angle: one malicious seat operator)
 // mergeBadgeAwards (badges-view.js) takes a badge's name, words and image seat from the FIRST answering badge seat that defines it,
 // even when that seat awarded the player nothing: a catalogue badge's d is fixed by the protocol (badges.js BADGES: 'First win' ...),

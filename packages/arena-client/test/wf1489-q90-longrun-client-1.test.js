@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q90 (long-running state): the lobby's kept contracts (lobby.js CONTRACTS) and its unreadable-round marks (UNREADABLE) have no
 // bound. One seat of the page's node list makes up 32 new round ids on every lobby read (a contract hashes to its id, so any contract it
 // serves is "valid"; or junk ids that fail): an open player page keeps every one for good - join.js keeps the same contracts at most

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Refute of kanban #3016 (wf1489 r1120b item 18, skeptic 2): inForceOf now answers null when every record is unsigned, but its callers
 // still treat "bonds.length > 0" as "a bond in force": with ONLY a stranger's unsigned 330-sat dust bond confirmed on the node's key (the
 // node's first bond still confirming, or its bond moved by a re-bond / withdrawn), the seat's advert-self check (guardianOfFromWallet ->

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // harness for wf1489-r1120b-refute-17-s2-*.test.js (copy of -s1-h with a poison hook: poison(seatName, asker, standing) -> a JSON text or null): drives server.js's own gatherSeatings (as audit-gossip-r2-1.test.js)
 import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -15,7 +17,8 @@ const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'gatewayWatches', 'ownSeating
   // 2.0's gatherSeatings also judges each epoch by the record in force then and floors the peg-ins (its own helpers, the real ones)
   'seatingEpochAt', 'paidSeatsOf', 'provedPegInsOf', 'seatedFeesOf', 'seatingRecordFor', 'seatingRulesActive', 'seatingRulesEpochOf', 'seatedOfRecord', 'seatingNetwork',
   'dialEntryOf'];   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)
-const makeGather = new Function(...NAMES, `${body}\nreturn gatherSeatings;`);
+const makeGather = new Function(...NAMES, `const seatingKeepFrom = (epoch) => epoch - 6;   // kanban #4459 keeps older epochs only for an open send (none here)
+${body}\nreturn gatherSeatings;`);
 export const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 export const fid = 'f0'.repeat(32);
 export const EPOCH = 1090; const TIP = 144 * 1091 + 5;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit settle-r1 finding 1: a round that takes any federation claims a federation's fee locks even when that federation's
 // part of the fee pays no signer node - the players' fees then go to the guardians only. The one-federation path refuses to
 // claim such fee locks (lock-settlement.js feeSettlement: "A FEE THAT CANNOT REACH A SIGNER NODE IS NOT CLAIMED ... claimed,

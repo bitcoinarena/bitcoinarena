@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr round 6-1 finding 3: GET /board and GET /rounds need no sign-in and are not cached (the Worker says "nothing is cached"), yet
 // each one rebuilds the whole board on the one thread: every scored run of the round parsed (runsOf), a players read per board row (nameOf),
 // and for /board a second board plus an X read, a first-run read and a bot-list read per player (xOf); /rounds does the board of each of the

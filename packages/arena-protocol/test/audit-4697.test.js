@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4697 (wf20 d1-game-donate-1): a hostile game author's donation set of 300 keys stands (cap 2048), so the page's split before payment
 // (giftOutputs / purchaseOutputsReserves) answers more than 255 outputs and the wallet pays them - and only then the record
 // (encodeDonationGift / encodePurchase, at most 255 outputs) refuses: the player's sats are gone, no seat can ever keep the record.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit gossip r3 #1: /guardian-api/<name> relay (carryApi) keeps every whole message a stranger sends while the upstream
 // websocket to the named guardian's census endpoint is still opening - unbounded, with no handshake deadline. The #2075 budget
 // (messageBudget) only counts UNFINISHED messages and releases them as soon as a message is whole, so it does not bound this queue.

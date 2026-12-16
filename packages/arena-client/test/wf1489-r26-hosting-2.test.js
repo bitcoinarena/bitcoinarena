@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 26 (hosting, the App Store's game list): fetchGames keeps the FIRST seat's `info` for a game
 // (games.js: `if (!got.info && g.info ...) got.info = g.info`) without checking it, and checkedGameInfo later checks only that
 // one: a single seat listing a genuine signed game with a made-up info hides the developer's signed description, website and

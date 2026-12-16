@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a44 refute #1695 / #2238 (skeptic 3): THE COPYING WRAPPER COUNTS AFTER THE COPY - AND map RUNS CORE CODE
 // AFTER THE ALLOCATION. core-host.js's #2238 wrapper takes the source's bytes (a check, not a count), lets the intrinsic
 // allocate through the raw species default, and counts the result only when apply returns. %TypedArray%.prototype.map calls

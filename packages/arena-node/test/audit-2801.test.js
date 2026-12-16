@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r21 census-1: GET /census (roster.censusEvidenceFor) rebuilds every entry's merkle branch - a whole merkle tree of the
 // bond's block per entry - on EVERY request; a stranger repeating GET /census?round=<held round> holds the seat's event loop.
 // Safe behaviour: the evidence of a round's census is built once per view; a repeat ask costs (almost) nothing.

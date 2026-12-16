@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4644 (wf1489 a20 d1-pat-client-1): the login page's no-frame redirect (verify-page.js goNodeSite) once checked the guard and its
 // registrar only at the node's /app/<bundle>/ and then used the node's /site/verify-sw.html, whose bytes it never read, trusting its
 // 'arena-sw-ready'. A hostile node served the signed bytes on /app/ and its own page on /site/. Since kanban #4708 (fa82a51af7) the page
@@ -33,7 +35,10 @@ async function run(siteRegistrar) {
   const listeners = new Set();
   const ctx = vm.createContext({
     checked: { base, bundle: 'b1', files, listText: 'arena-page-hashes/1\n', release: { version: '2026.2.0' } },
-    picked: { endpoint: base }, crumb: () => {}, stateOk: () => {}, stateBad: (t) => bad.push(t), get, sha256: async (b) => sha(Buffer.from(b)),
+    picked: { endpoint: base, node: '11'.repeat(32) }, crumb: () => {}, progress: () => {}, say: () => {}, $: () => ({}),
+    stateOk: () => {}, stateBad: (t) => bad.push(t), get, sha256: async (b) => sha(Buffer.from(b)),
+    EVIDENCE_SLACK: 65536, SERVED_FILE_NOTICE: '', reportServed: () => {},
+    signedFile: async (url) => { const bytes = await get(url); const got = bytes ? sha(bytes) : null; return { bytes, got, signed: { ok: !!bytes, tuple: {} } }; },
     fetch: async () => ({ ok: false }), federationForHandover: async () => null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false,
     seed: new Uint8Array(32), hex: (u) => Buffer.from(u).toString('hex'), hostName: (e) => new URL(e).hostname, T: () => {},
     window: { addEventListener: (t, f) => listeners.add(f), removeEventListener: (t, f) => listeners.delete(f) },

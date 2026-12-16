@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4538 (wf20 d0-pat-client-1) (P1/P8): the login page takes the sync-server rows of GET /sync-servers at ONE seat as sent - bondSats, operatorId and
 // endpoint are not covered by the node's signed SYNC_ANNOUNCE, and a node key no other asked seat (nor the census) names is taken. One
 // malicious seat (the picked node, asked first) lists three made-up sync servers of its own (fresh keys, self-signed announcements, three

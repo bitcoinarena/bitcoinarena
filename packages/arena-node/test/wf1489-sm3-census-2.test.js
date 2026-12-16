@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 state-machine audit round 3, area census, finding 2.
 // ONE DEPOSIT, ONE PROPOSAL (proposals.js backedBy, #1489) is decided per seat by ARRIVAL ORDER: the first proposal a seat keeps for a
 // deposit stays, any other naming that deposit is refused 409 - at the door and in the peer pull. Two proposals over one deposit

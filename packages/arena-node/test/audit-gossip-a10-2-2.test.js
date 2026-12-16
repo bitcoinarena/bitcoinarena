@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit gossip a10-2-2 (find, never fix): peer-dial.js (kanban #3934) remembers the relay node that carried a TLS handshake to a peer this seat
 // cannot dial directly, and every later dial to that peer goes through that relay FIRST (throughFallback with `first` = the remembered relay);
 // each such dial that again completes a handshake renews the memory for FALLBACK_REMEMBER_MS (30 min). A relay node is just another operator's

@@ -24,34 +24,38 @@ const reg = (app) => appJson(app).registrations.map((f) => join(RELEASE, 'packag
 const NEXTBLOCK = reg('nextblock');
 const RPS = reg('rock-paper-scissors');
 const UPDOWN = reg('btc-updown');
+const OPR = reg('orange-pill-run');
 
 test('the release\'s apps: Next Block first, then by title, each with every registration it hosts, absolute', () => {
   const apps = appsIn(RELEASE);
   assert.deepEqual(apps.map((a) => [a.id, a.title, a.short, a.registrations.length]), [
     ['nextblock', 'Tick Tock, Next Block', 'Next Block', NEXTBLOCK.length],
     ['btc-updown', 'Bitcoin Up or Down', 'Up or Down', UPDOWN.length],
+    ['orange-pill-run', 'Orange Pill Run', 'Orange Pill Run', OPR.length],
     ['rock-paper-scissors', 'Rock Paper Scissors', 'Rock Paper Scissors', RPS.length]]);
-  assert.ok([NEXTBLOCK, UPDOWN, RPS].every((l) => l.length > 0 && l.every((f) => existsSync(f))), 'every registration an app lists is in the release');
-  assert.deepEqual([apps[0].registrations, apps[1].registrations, apps[2].registrations], [NEXTBLOCK, UPDOWN, RPS]);
-  assert.deepEqual(appsView(apps).map((a) => a.versions), [NEXTBLOCK.length, UPDOWN.length, RPS.length]);
+  assert.ok([NEXTBLOCK, UPDOWN, OPR, RPS].every((l) => l.length > 0 && l.every((f) => existsSync(f))), 'every registration an app lists is in the release');
+  assert.deepEqual([apps[0].registrations, apps[1].registrations, apps[2].registrations, apps[3].registrations], [NEXTBLOCK, UPDOWN, OPR, RPS]);
+  assert.deepEqual(appsView(apps).map((a) => a.versions), [NEXTBLOCK.length, UPDOWN.length, OPR.length, RPS.length]);
   assert.deepEqual(appsIn(join(RELEASE, 'none')), [], 'no release folder: no apps');
 });
 
 test('ARENA_APPS: the chosen apps\' registrations, comma-joined; an unknown app refused by name; all chosen when none was saved', () => {
   assert.equal(appsEnvValue(RELEASE, ['rock-paper-scissors', 'nextblock']), [...NEXTBLOCK, ...RPS].join(','));
-  assert.equal(appsEnvValue(RELEASE, ['nextblock', 'btc-updown', 'rock-paper-scissors']).split(',').length, NEXTBLOCK.length + UPDOWN.length + RPS.length);
+  assert.equal(appsEnvValue(RELEASE, ['nextblock', 'btc-updown', 'orange-pill-run', 'rock-paper-scissors']).split(',').length, NEXTBLOCK.length + UPDOWN.length + OPR.length + RPS.length);
   assert.throws(() => appsEnvValue(RELEASE, ['nextblock', 'chess']), /no app chess in this release/);
   const apps = appsIn(RELEASE);
-  assert.deepEqual(chosenApps({}, apps), ['nextblock', 'btc-updown', 'rock-paper-scissors']);
-  assert.deepEqual(chosenApps({ apps: ['btc-updown'] }, apps), ['btc-updown']);
+  assert.deepEqual(chosenApps({}, apps), ['nextblock', 'btc-updown', 'orange-pill-run', 'rock-paper-scissors']);
+  assert.deepEqual(chosenApps({ apps: ['btc-updown'], appsOff: ['nextblock', 'orange-pill-run', 'rock-paper-scissors'] }, apps), ['btc-updown']);
+  assert.deepEqual(chosenApps({ apps: ['btc-updown'] }, apps), ['btc-updown', 'orange-pill-run'], 'legacy state without appsOff hosts new apps (#3935)');
 });
 
 test('seatEnv: the saved choice; every app with none saved (an older state); Next Block alone for a release without app.json', () => {
   const s = { port: 8470, roles: ['verify'], chain: { kind: 'core', url: 'http://x/' } };
   const appsLine = (env) => env.split('\n').find((l) => l.startsWith('ARENA_APPS=')).slice('ARENA_APPS='.length);
-  assert.equal(appsLine(seatEnv({ ...s, apps: ['btc-updown'] }, { home: '/h', release: RELEASE })), UPDOWN.join(','));
-  assert.equal(appsLine(seatEnv(s, { home: '/h', release: RELEASE })), [...NEXTBLOCK, ...UPDOWN, ...RPS].join(','));
-  assert.equal(appsLine(seatEnv({ ...s, apps: ['chess'] }, { home: '/h', release: RELEASE })), [...NEXTBLOCK, ...UPDOWN, ...RPS].join(','), 'an app the release no longer carries is left out');
+  assert.equal(appsLine(seatEnv({ ...s, apps: ['btc-updown'], appsOff: ['nextblock', 'orange-pill-run', 'rock-paper-scissors'] }, { home: '/h', release: RELEASE })), UPDOWN.join(','));
+  assert.equal(appsLine(seatEnv(s, { home: '/h', release: RELEASE })), [...NEXTBLOCK, ...UPDOWN, ...OPR, ...RPS].join(','));
+  assert.equal(appsLine(seatEnv({ ...s, apps: ['chess'] }, { home: '/h', release: RELEASE })), OPR.join(','), 'legacy state omitting LEGACY_APPS still hosts newer release apps (#3935)');
+  assert.equal(appsLine(seatEnv({ ...s, appsOff: ['nextblock', 'btc-updown', 'orange-pill-run', 'rock-paper-scissors'] }, { home: '/h', release: RELEASE })), [...NEXTBLOCK, ...UPDOWN, ...OPR, ...RPS].join(','), 'opting out every app falls back to all');
   assert.equal(appsLine(seatEnv(s, { home: '/h', release: '/opt/arena' })), '/opt/arena/packages/nextblock/plugin/nextblock.js');
 });
 
@@ -85,9 +89,10 @@ test('the door: the release\'s apps in the state, all on; at least one, no unkno
   assert.deepEqual(s.appInfo, [
     { id: 'nextblock', title: 'Tick Tock, Next Block', short: 'Next Block', versions: NEXTBLOCK.length },
     { id: 'btc-updown', title: 'Bitcoin Up or Down', short: 'Up or Down', versions: UPDOWN.length },
+    { id: 'orange-pill-run', title: 'Orange Pill Run', short: 'Orange Pill Run', versions: OPR.length },
     { id: 'rock-paper-scissors', title: 'Rock Paper Scissors', short: 'Rock Paper Scissors', versions: RPS.length }]);
-  assert.deepEqual(s.apps, ['nextblock', 'btc-updown', 'rock-paper-scissors'], 'all chosen at first');
-  assert.deepEqual(await go('POST', '/api/apps', { apps: [] }), { ok: false, why: 'choose at least one app: Next Block, Up or Down, Rock Paper Scissors' });
+  assert.deepEqual(s.apps, ['nextblock', 'btc-updown', 'orange-pill-run', 'rock-paper-scissors'], 'all chosen at first');
+  assert.deepEqual(await go('POST', '/api/apps', { apps: [] }), { ok: false, why: 'choose at least one app: Next Block, Up or Down, Orange Pill Run, Rock Paper Scissors' });
   assert.deepEqual(await go('POST', '/api/apps', { apps: ['nextblock', 'chess'] }), { ok: false, why: 'no app chess in this release' });
   assert.equal(state.read().done.apps, undefined, 'nothing saved on a refusal');
   const saved = await go('POST', '/api/apps', { apps: ['rock-paper-scissors', 'nextblock', 'nextblock'] });

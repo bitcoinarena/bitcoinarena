@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3011: the card's test
 // Audit gossip r1 #1: the duty poster's POST /series to every census seat reads a refusal's body whole (grid-build.js postSeriesLine).
 // One census seat answers 503 with an endless "no chain view ..." body: the poster buffers all of it (no cap), as #2705/#2706/#3001 did elsewhere.

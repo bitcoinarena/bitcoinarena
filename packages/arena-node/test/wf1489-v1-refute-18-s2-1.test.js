@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 v1-refute-18 skeptic 2, finding 1: #1507/#1550/#1685 put a deadline AND a size cap on every peer pull in verify.js, but the
 // head-to-head close does not start in verify.js: afterClose first runs membersKnown (server.js), which asks every peer's
 // GET /api/round-result through entry-relay.js seatView - a bare r.json() under only a 3 s timeout, no size cap - and asks again

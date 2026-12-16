@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 2: one committee seat answering GET /round-result with the honest prices and a one-character
 // signature must not stop the page from showing the result the other six seats signed.
 import { test } from 'node:test';

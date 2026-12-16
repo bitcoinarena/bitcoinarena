@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q93 game-hosting 2 (malicious game author): THE LEXER BUDGET OF #3135 IS PER TREE, AND A PACKAGE CARRIES 32 TREES.
 // plugin-check.js blankComments pays every extra reading from LEX_TREE_EXTRA_MOST "shared by the whole tree" - one budget per tree core.
 // checkPackage (synchronous: the seat's own thread in adoptPackage / the automatic update, and the owner page's tab) scans every core of a

@@ -13,7 +13,7 @@ V=$1; OUT=$(cd "$2" && pwd); shift 2
 WHAT=${*:-windows linux}
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
-sums() { (cd "$OUT" && sha256sum "$1") >> "$OUT/SHA256SUMS.packages"; echo "built $1 ($(du -h "$OUT/$1" | cut -f1))"; }
+sums() { (cd "$OUT" && sha256sum "$1" >> SHA256SUMS.packages && LC_ALL=C sort -k2,2 -o SHA256SUMS.packages SHA256SUMS.packages); echo "built $1 ($(du -h "$OUT/$1" | cut -f1))"; }
 
 for what in $WHAT; do
   case $what in

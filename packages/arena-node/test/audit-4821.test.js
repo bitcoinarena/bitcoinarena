@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4821 (audit wf20 e0 collusion/census #1): the #4470 guard "a key that reaches threshold attestations before block H stops the reseat at that seat"
 // keeps only the LAST tip at which the seat saw the key attested (attestedAt.set overwrites, and is memory only). server.js
 // earlyReseatWatchTable runs unattestedTable (attestPass -> attestStep with the current tip) right before evaluate, so once the tip is at or

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4739 (audit wf20 c1-seat-custody 1): ONE SEATED GUARDIAN's signed gateway claim names an honest custody node's own Lightning key (lightningPubkey is
 // self-stated, never proven, never checked unique). The honest node's ring (custody-agent step 6) finds "itself" at the attacker's
 // place in node-key order, so its "next" member is its own entry: it opens its ring channel to its own Lightning key, which LND refuses

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 / #1541 / #1716 refute (skeptic 2, variant 1): GET /network-games titles a row by the hosted version its
 // manifest names as parent (trustedTitle: hosted.get(g.parent)) without checking that parent is the SAME developer's. A stranger
 // developer signs a v2 manifest of its own game naming this seat's Rock Paper Scissors as parent; any seat lists it, and this

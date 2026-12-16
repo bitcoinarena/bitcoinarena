@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3032: the card's test (audit faucet r3-1 of 2026-11-19)
 // AUDIT faucet r3 #1 (finding, never a fix): the #2958 bot list matches the X handle STORED on a link, and the stored handle is whatever the
 // account is called at its latest claim. A listed bot renames its X account (free, instant) and types the new name on the social screen

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 sm8-page-1: A SOCKET THAT connectFirst GAVE UP ON STILL OPENS LATER AND TAKES THE CLIENT'S PLACE.
 // SM-T4 (the play socket): connectFirst races each connect() against `attemptMs` and, on the timeout, closes only `this.sock` -
 // which is still the old socket or null, because a socket that has not opened yet is not `this.sock`. The timed-out socket is

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 / #1531 skeptic 2: findLock's round-robin cap counts SEATS by the node list's exact strings (new Set(nodes)), while the
 // fetch strips trailing slashes. One seat named 64 times in the node list (a join/lobby link's `node=` is not deduplicated:
 // "http://evil", "http://evil/", "http://evil//", ...) answers 64 times; each spelling's first made-up lock fills a slot of round 0

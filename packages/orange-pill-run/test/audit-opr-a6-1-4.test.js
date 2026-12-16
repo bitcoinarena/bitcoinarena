@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr round 6-1 finding 4: the #3283 fix bounds attempts per address (ipKey: one IPv4 or one IPv6 /64, 2 x the round's attempts) and stops
 // storing junk logs - but a refused run whose log is WELL FORMED is still kept in full (reject keepLog: a wrong game version, too fast, not
 // replaying), up to logPressesMost = 6,000 presses (5,000 here, ~60 KB) each, and an IPv6 /48 (or /56) that any VPS gets holds 65,536 (256) /64s, each

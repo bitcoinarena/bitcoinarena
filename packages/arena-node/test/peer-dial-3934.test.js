@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3934: a peer not reached directly is dialed through a SOCKS5 fallback (WARP by IP, Tor by name), remembered per host, re-tried
 // direct, rate-limited; only connect-level failures fall back. A fake SOCKS5 server stands in for WARP / Tor.
 import { test } from 'node:test';

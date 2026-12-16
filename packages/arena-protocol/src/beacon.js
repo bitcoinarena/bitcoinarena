@@ -24,18 +24,14 @@
 // all. The first is arithmetic; the second is evidence, and evidence is what
 // this file asks the caller for and refuses to assume.
 import { toHex, taggedHash } from './hash.js';
+import { joinBytes, isBytes32 } from './bytes.js';
 import { TAG, networkOf } from './constants.js';
 import { genesisFor } from './genesis.js';
 import { blockHashOf, blockTimeOf, chainWork } from './chain.js';
 
-const cat_beacon = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
+const cat_beacon = joinBytes;
 
-const is32_beacon = (b) => b instanceof Uint8Array && b.length === 32;
+const is32_beacon = isBytes32;
 
 // committeeSeedFrom lives in committee-seed.js (one copy; seed.js needs it for the round's world)
 export { committeeSeedFrom } from './committee-seed.js';

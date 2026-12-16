@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4732 (wf20 c1-page-custody 2): ONE SEAT GETS TWO VOTES IN A FEDERATION'S AGE (#1323 "one seat cannot make a young federation look old").
 // federations.js federationStatuses reads each seat's GET /federations and keeps up to FEDERATION_ROWS_PER_SEAT (2) rows per federation
 // from each seat - and adds every kept row's unsigned, self-declared `firstHeight` to the median (add(firsts, fid, f.firstHeight)), before

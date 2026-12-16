@@ -17,6 +17,7 @@ import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { marketExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
 
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
 const STAKE = 1_000_000n;
@@ -27,7 +28,7 @@ const ROUND = { gameId: FREE.registration.gameId, simCoreHash: b32w(0), configHa
 const player = (n) => ({ ...LOSER, name: `p${n}`, key: b32w(0x40 + n), worldSecret: b32w(0) });
 
 test('#1489 q92-game-entry-1: a 0 % fee market - the door takes the entry with no fee lock, /lock then waits for that fee lock for ever', async () => {
-  const w = await lockRound({ stakeMsat: STAKE, round: ROUND, endMs: testNow() + 900000, stakeExpiryFor: () => 2000,
+  const w = await lockRound({ stakeMsat: STAKE, round: ROUND, endMs: testNow() + 900000, stakeExpiryFor: (c) => marketExpiryBlocks(c, TERMS).blocks,   // the market's own span: more than twice it is refused (kanban #4668)
     serveOpts: { plugins: [NEXTBLOCK, FREE.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST] } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
   try {

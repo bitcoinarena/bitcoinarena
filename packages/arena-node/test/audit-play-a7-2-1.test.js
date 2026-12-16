@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit 2026-11-24 play round 2, finding 1: THE #3057 DOOR CACHE IS KEYED BY THE ID'S SPELLING, NOT ITS BYTES.
 // doorCacheKey keeps `round` and `entry` as the query text (server.js doorCacheKey), while the doors read them with
 // Buffer.from(x, 'hex'), which takes either letter case and stops at the first non-hex character. So the same run is

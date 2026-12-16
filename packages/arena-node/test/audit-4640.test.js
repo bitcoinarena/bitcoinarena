@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4640 (audit wf20 d0-seat-hosting 2): anyone's GET /hosting/test at a census node spends that node's daily probe asks (PROBE_PER_KEY_DAY = 2) at an
 // honest subject, so the same node, drawn as the subject's prober, gets 429 at its slot and gives no attest that day.
 // SAFE BEHAVIOUR: a "Test now" run that nobody but the subject asked for (here: a stranger's GET /hosting/test naming the subject) never

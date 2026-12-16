@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a44 refute of #1624 / #2152 / #2220, skeptic 2 (a seat's own admission and its close, across reloads). The kept
 // thread still has the 4 MB stack, and the core's meta is read there (core-sandbox.js loadCore callHere('meta')): what a seat
 // decides from meta moves with the depth at which V8 overflowed. (1) round.js POST /round asks runLengthFits, which for a core

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit-4573 (kanban #4573, was wf20-d0-game-client-1): the confirmation sheet of a hosted round (index.html confirmPage) names the game by `titleOf(g)` =
 // g.info.title || g.title. `g.info` is the info object the FIRST seat handed in GET /games (games.js fetchGames keeps it "as handed",
 // checkedGameInfo checks only description/website/lightning - the signed game info has no title at all). So one seat (or a game author

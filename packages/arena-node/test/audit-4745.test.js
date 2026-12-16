@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4745 (wf20 d1-game-halt 1): a hostile game's slow core starves the auditor of every other game's rounds.
 // RoundAuditor.pass() walks the due rounds one after another and awaits each entry's replay in turn, with no budget per round.
 // A game author publishes a core whose replay takes just under the sandbox's CALL_MS (120 s) - within the limit, so its committee

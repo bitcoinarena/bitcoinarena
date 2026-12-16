@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a8-2-1: the leader's best run is a public replay during the round (#3336). #3580 made an exact copy harmless (the later copy is
 // flagged sameLog, review 'pending', held 'under review'). A stranger who instead takes the public log and changes it a little so that it
 // scores just above the leader (here: the same presses plus one more - with the real sim, a small local search around the public run that

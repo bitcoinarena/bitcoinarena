@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 2: GET /stake-lock is asked of every seat by findLock (lookOwed, refundStake, redeemStake). One seat answering
 // thousands of made-up locks (distinct outpoints/entry ids under the player's refund key) is kept whole: every one is then asked a
 // forfeit of every seat in turn (redeemStake) or a lockStatus of the federation (heldByGuardians) - the collect stalls for hours.

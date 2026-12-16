@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 refute of #2980 (skeptic 2, s2-3): THE HONEST RESUME. An honest winner's final mark reaches seat A, and its
 // connection to seat B drops at the end; the client reloads/resumes and resends that mark to B some seconds later (more
 // than HELD_FINAL_ASK_MS, 5 s). Before #2980 seat B held its close for that mark and took it at the door. Now B gives the

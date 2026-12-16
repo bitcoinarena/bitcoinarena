@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 2 (hosting): ONE SEAT'S GET /games IS READ WHOLE, HOWEVER LARGE.
 // readNetworkApps (every 5 min, and on any stranger's GET /network-games?fresh=1) and autoUpdate (every 10 min) read each
 // known seat's GET /games with `await r.json()` - no byte limit, no limit on the number of games; each listed manifest is

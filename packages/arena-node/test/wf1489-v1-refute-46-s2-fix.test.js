@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1880, #1913 (the fix of #1489 refute 46 s2): EACH case measured alone - the next one starts only once the earlier
 // trial's thread is gone - so the top-level and the second decide case are timed too, not answered by the `retry` refusal.
 // From the refute (skeptic 2) of #1538 / #1719: the trial's ONE deadline is kept by Atomics.wait in the seat's thread and

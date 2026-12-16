@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1447 (2026-11-11): fetchDonationSet out of the BUILT page bundle the page loads (src/arena-ui/arena-client.js, or BUNDLE=<path>), evaluated as a classic script; results copied into this realm
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';

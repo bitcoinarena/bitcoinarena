@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 skeptic of #1536: the /__bench caps live in module memory of one isolate. Cloudflare runs the Worker in many isolates
 // (every machine of every colo, recycled when idle), and each new isolate starts at zero - so a stranger with an IPv6 /48 (65,536 /64s)
 // reaching a few dozen isolates still spends the account's 1,000 KV puts a day. Each fresh import below is one new isolate.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3893: a test bot's top-up goes over the next working gateway when one gateway (its LND) is down or its invoice cannot be paid
 import test from 'node:test';
 import assert from 'node:assert/strict';

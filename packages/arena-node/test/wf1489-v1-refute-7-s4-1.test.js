@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1-refute-7 skeptic 4 (after #1670 f70433f6e, #1865 9c3a6cf50): a restart while the chain is on ANOTHER branch below
 // a bonded proposal's publication block. The start-up proposer check (proposals.js recheck) reads censusAt(net, publishedAt) on
 // whatever branch is the tip now - not on the branch the record was published on (r.blockHash). A reorg that took out the

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1529 / #1713 (skeptic 2): the fix says the chain stands only while max(least, 2) sources agree on every
 // block it holds, the most-work one included. That holds for a seat that forks or splits - not for the seat that IS the most-work
 // source. Headers claim their own target (chainWork checks only that a hash meets the target written in it), so one seat answering

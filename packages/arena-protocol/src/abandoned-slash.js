@@ -19,10 +19,11 @@ import { bondSpentProof } from './absence.js';
 import { guardianSlashStands, scheduledDeparture } from './federation-slash.js';
 import { BOND_TEMPLATE_V3 } from './bond-script.js';
 import { taggedHash, toHex } from './hash.js';
+import { bytesEqual } from './bytes.js';
 import { Writer, Reader } from './encode.js';
 import { TAG, TYPE_ABANDONED_PROOF, PROTOCOL_VERSION, speaksVersion } from './constants.js';
 
-const same = (a, b) => toHex(a) === toHex(b);
+const same = bytesEqual;
 const hexOf = (x) => (x instanceof Uint8Array ? toHex(x) : String(x || '').toLowerCase());
 
 /** One census read of what the chain holds of bonds: its entries and its exclusions, the under-the-floor outputs among them. */

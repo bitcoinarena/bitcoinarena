@@ -20,7 +20,10 @@ test('prepub D-02: the release bundles Node 24.24.0 with its signed hashes', () 
 });
 
 test('prepub D-02: the release workflow tests on the release Node', () => {
-  assert.deepEqual([...ci.matchAll(/node-version:\s*(\S+)/g)].map((m) => m[1]), ['24.24.0']);
+  // kanban #5039: the build job sets up Node too (it runs page-bundle.mjs) - every job on the release Node
+  const versions = [...ci.matchAll(/node-version:\s*(\S+)/g)].map((m) => m[1]);
+  assert.ok(versions.length >= 1);
+  assert.deepEqual([...new Set(versions)], ['24.24.0']);
 });
 
 test('prepub D-02: seats on 24.24.0 and on 24.22.3 (same V8) sign core answers; another V8 or Node does not', () => {

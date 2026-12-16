@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Prepub D-05 (kanban #4850): the GitHub workflows can no longer be hijacked through a rewritten action tag, an
 // attacker-chosen input or ref name spliced into a shell script, a token every job may write with, or checkout
 // credentials left on disk for later steps. Read as text (no YAML dependency): every workflow in .github/workflows.

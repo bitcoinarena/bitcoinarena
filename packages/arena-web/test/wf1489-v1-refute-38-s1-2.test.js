@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 skeptic of #1536: a second stranger door to the same KV allowance - GET /api/season. When a kept board is older than 30 min
 // (or missing) every request starts readSeason, and each one ends in env.CHAIN.put. The check is "is the kept copy stale", not "is a read already
 // running", so concurrent requests during the 5-13 s a seat takes each write their own put.

@@ -1,10 +1,10 @@
 # Compatibility checks
 
-The public list is `src/website/www/compatibility/results.json`. `planned.json` is the shared product catalog: product link, platform, check method, release source and pairing secret name. Your four manual results remain until a passing automatic test replaces them in a reviewed PR.
+The public list is `src/website/www/compatibility/results.json`. `planned.json` is the shared product catalog: product link, platform, check method, release source and pairing secret name. A manual result (today Clave's) remains until an automatic test replaces it.
 
 ## Release-triggered checks (#2950, #2952)
 
-After merging the compatibility PR stack, enable GitHub Actions and the repository setting allowing Actions to create pull requests. The scheduled workflow polls release versions once daily from the default branch at 03:23 UTC. Scheduled runs use `--releases-only`: only a versioned product with a newly detected version is eligible for testing. An already checked version (passing or failing) is skipped; hosted/unversioned products are manual-only. Manual workflow/local runs can explicitly retest unchanged or unversioned products. Consequence: the schedule never re-checks the hosted nsec.app and the self-hosted nsecBunker (no release version to detect), so their rows age until someone runs the workflow manually (`workflow_dispatch`) or locally; do that after any change on their side. The Sunday `--pay` round trip also runs only for a product with a newly detected release on that day; an unchanged product's payment path is exercised only by a manual run with the `pay` input. Versioned paired apps must first be upgraded and their installed-version credential updated to the detected release. This workflow does not upgrade remote apps.
+Enable GitHub Actions; the workflow's `publish` job needs write access to the repository's contents and issues. It opens no pull request: it commits a changed `results.json` to the default branch and opens the triage issues (#2971). The scheduled workflow polls release versions once daily from the default branch at 03:23 UTC. Scheduled runs use `--releases-only`: only a versioned product with a newly detected version is eligible for testing. An already checked version (passing or failing) is skipped; hosted/unversioned products are manual-only. Manual workflow/local runs can explicitly retest unchanged or unversioned products. Consequence: the schedule never re-checks the hosted nsec.app and the self-hosted nsecBunker (no release version to detect), so their rows age until someone runs the workflow manually (`workflow_dispatch`) or locally; do that after any change on their side. The Sunday `--pay` round trip also runs only for a product with a newly detected release on that day; an unchanged product's payment path is exercised only by a manual run with the `pay` input. Versioned paired apps must first be upgraded and their installed-version credential updated to the detected release. This workflow does not upgrade remote apps.
 
 Set a repository secret named `COMPAT_SECRETS` containing a JSON object. Each catalog entry with `check: signer` or `check: nwc` names its connection field, for example:
 
@@ -22,16 +22,16 @@ For a remote app with published releases, supply `<connection-field>_VERSION` wi
 
 For a payment-enabled check, set the separate `COMPAT_PAY_WALLET` repository secret to our receiving NWC wallet. Each product pays its 1 sat invoice, then our wallet pays the product's 1 sat invoice back. Both wallets may incur routing fees; these are not refunded. A missing receiving wallet or failed return payment produces a failure for triage. A product that cannot create its return invoice is never charged. Manual workflow runs only pay when the `pay` input is selected. This workflow does not provision or fund accounts.
 
-Missing pairings are explicitly skipped. Manual products generate reminders when the published version differs from the last tested version. A failed test retains the previous public row and opens or updates one triage issue in **our** repository. It never opens an upstream issue. Diagnose first; our bugs get a kanban ticket, and suspected product bugs go to the team before any upstream report.
+Missing pairings are explicitly skipped. Manual products generate reminders when the published version differs from the last tested version. A failed test replaces the public row with a `problems` row at once, so the page never says "works" for a product whose check fails (#2971), and opens or updates one triage issue in **our** repository. It never opens an upstream issue. Diagnose first; our bugs get a kanban ticket, and suspected product bugs go to the team before any upstream report.
 
-Passing rows are proposed on the persistent `automation/compatibility-results` branch. A row refreshes after its version or tested calls change, when replacing a manual/failed row, or after 30 days on an explicit retest; release polling does not itself retest unchanged versions. Local adapter changes and measured results are reviewed in a PR. The scheduled workflow follows its existing publication policy. JSON and Markdown reports are retained as workflow artifacts for 30 days, including skipped pairings and version lookup errors.
+The workflow commits the measured rows to the default branch. A passing row refreshes after its version or tested calls change, when replacing a manual/failed row, or after 30 days on an explicit retest; release polling does not itself retest unchanged versions. Local adapter changes are reviewed in a PR. JSON and Markdown reports are retained as workflow artifacts for 30 days, including skipped pairings and version lookup errors.
 
 ## Running locally
 
-Install `packages/arena-node` dependencies (replace its tracked development `node_modules` symlink with a local installation first), then from that directory:
+Install `packages/arena-node` dependencies (`npm ci --ignore-scripts`; `node_modules` is not tracked), then from that directory:
 
 ```sh
-node --test --test-timeout=60000 test/compat-check.test.js test/compat-run.test.js test/compat-publish.test.js
+node --test --test-timeout=60000 test/compat-check.test.js test/compat-run.test.js test/compat-publish.test.js test/compat-amber.test.js
 node tools/compat-run.mjs --out=/tmp/arena-compat --no-extensions
 node tools/compat-run.mjs --out=/tmp/arena-compat --only='Alby Hub'
 ```
@@ -40,7 +40,7 @@ The runner writes passing changes into the working tree's `results.json`. Supply
 
 ## Browser and mobile coverage
 
-The nos2x, Sidecar (#2951) and Alby (#2956) adapters download the actual Chrome Web Store package, load it in Chromium with a fresh test key, allow the testnet site in extension storage, and drive the real Login with Nostr → Browser extension flow. Each waits for the restored wallet after reload, then verifies the signed encrypted seed read back from our relay, decrypts it through the extension and verifies an auth signature. The row records the version of the downloaded package. Profiles and test keys are deleted after each run; browser subprocesses do not receive pairing secrets or the GitHub token. Successful public testnet checks of nos2x 2.5.2 and Sidecar 1.17.2 are included in the results.
+The nos2x, Sidecar (#2951) and Alby (#2956) adapters download the actual Chrome Web Store package, load it in Chromium with a fresh test key, allow the testnet site in extension storage, and drive the real Login with Nostr → Browser extension flow. Each waits for the restored wallet after reload, then verifies the signed encrypted seed read back from our relay, decrypts it through the extension and verifies an auth signature. The row records the version of the downloaded package. Profiles and test keys are deleted after each run; browser subprocesses do not receive pairing secrets or the GitHub token. The results today (`results.json`): nos2x 2.5.2 and Alby 3.15.1 work; Sidecar 1.19.0 shows problems since 2026-11-24.
 
 Install Chromium with `npx playwright install --with-deps chromium` from `packages/arena-node`. For a locally installed unbranded Chromium, set `COMPAT_CHROMIUM` to its executable. A local integration check also runs the actual extension, our bundled login component and Nostr library on a temporary HTTP server and relay, including the post-login reload:
 
@@ -52,7 +52,7 @@ Set `COMPAT_EXTENSION_ADAPTER=sidecar` or `COMPAT_EXTENSION_ADAPTER=alby` to che
 
 ## Amber on a local Android emulator (#2952)
 
-`compat-amber.mjs` checks the actual online Android APK through its UI and NIP-46. It runs on an operator's own machine; this change adds no GitHub runner, installation workflow or schedule. The catalog uses `check: android`. Without an explicitly selected emulator, the runner skips Amber and retains version reminders.
+`compat-amber.mjs` checks the actual online Android APK through its UI and NIP-46. It runs on an operator's own machine; this change adds no GitHub runner, installation workflow or schedule. The runner drives the emulator for a catalog entry with `check: android`; `planned.json` lists Amber as `check: manual` today, so set it to `android` on the machine that has the emulator. Without an explicitly selected emulator, the runner skips Amber and retains version reminders.
 
 Use a dedicated English-language AVD named **arena-compat-amber**, with Android API 35 and host loopback reachable as `10.0.2.2`. Start it before running the check and wait for `adb shell getprop sys.boot_completed` to return `1`. Serialize runs on that AVD. The adapter disables Android animations in this dedicated test device and waits between UI actions. The adapter refuses physical device serials and other AVD names. It **clears Amber's app data before and after each check**; never put a personal key in this AVD.
 

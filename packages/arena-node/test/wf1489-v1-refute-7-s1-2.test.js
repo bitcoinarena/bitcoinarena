@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1670 (after #1489 census-3): every record kept before a start is held to the census at its publication height again: a bonded one comes back as stored, an unbonded one is kept ORPHANED (unbonded), never restored by the tally, never deleted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

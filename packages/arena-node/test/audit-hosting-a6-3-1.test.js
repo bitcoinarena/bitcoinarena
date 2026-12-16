@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit hosting r3-1: a Next Block version taken from the App Store / another seat (GET /plugin -> adoptPackage: verifyPackage,
 // installPackage, registrationFromPackage, hostedPlugins) is hosted with every config as {}: the package carries config hashes only,
 // so the config's worldShared flag (truck-cores.js CURRENT_CONFIG) is lost and the seat replays a shared-world round with each

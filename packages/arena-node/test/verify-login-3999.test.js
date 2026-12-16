@@ -23,6 +23,10 @@ import { identityProofDigest } from '../../arena-client/src/seat-identity.js';
 import { servedFileHeader, SERVED_FILE_HEADER } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 
 const ROOT = new URL('../../../', import.meta.url);
+// THE PAGE ALWAYS ASKS ITS COMPILED BOOTSTRAP HINTS (kanban #4735): this test's network is its local nodes only - a public seat that answered
+// would be listed beside them (19 nodes, not 4) - so any other address does not answer, as a dead hint does (arena-client test/audit-4735)
+const realFetch = globalThis.fetch;
+globalThis.fetch = (u, o) => (/^http:\/\/127\.0\.0\.1:/.test(String(u instanceof Request ? u.url : u)) ? realFetch(u, o) : Promise.reject(new TypeError('fetch failed')));
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const hex = (b) => Buffer.from(b).toString('hex');
 
@@ -193,15 +197,16 @@ test('#4405 censusFromChain: a listed round read by id (its bytes hash to it), i
   const base = `http://127.0.0.1:${srv.address().port}`;
   try {
     let asked = null;
-    const ok = await V.censusFromChain([base], { check: async (rid, contract, nodes, o) => { asked = { rid, nodes, least: o.least, curve: !!o.curve }; return { ok: true }; },
+    // the fixture's round is a regtest round, which only a local page reads (kanban #4527): these nodes are local
+    const ok = await V.censusFromChain([base], { localOk: true, check: async (rid, contract, nodes, o) => { asked = { rid, nodes, least: o.least, curve: !!o.curve }; return { ok: true }; },
       entriesOf: () => [{ pubkey: Buffer.alloc(32, 7) }, { pubkey: Buffer.alloc(32, 8) }] });
     assert.equal(ok.ok, true); assert.equal(ok.round, id); assert.deepEqual([...ok.keys], ['07'.repeat(32), '08'.repeat(32)]);
     assert.deepEqual(asked, { rid: id, nodes: [base], least: 2, curve: true }, 'the page\'s own check, two chain sources');
-    const refused = await V.censusFromChain([base], { check: async () => ({ ok: false, why: 'the chain sources do not agree' }), entriesOf: () => null });
+    const refused = await V.censusFromChain([base], { localOk: true, check: async () => ({ ok: false, why: 'the chain sources do not agree' }), entriesOf: () => null });
     assert.equal(refused.ok, false);
     served = Buffer.concat([Buffer.from(bytes), Buffer.from([0])]);   // bytes that do not hash to the id: not taken
     let called = false;
-    const other = await V.censusFromChain([base], { check: async () => { called = true; return { ok: true }; }, entriesOf: () => [{ pubkey: Buffer.alloc(32, 7) }] });
+    const other = await V.censusFromChain([base], { localOk: true, check: async () => { called = true; return { ok: true }; }, entriesOf: () => [{ pubkey: Buffer.alloc(32, 7) }] });
     assert.equal(other.ok, false); assert.equal(called, false);
   } finally { await new Promise((r) => srv.close(r)); }
 });

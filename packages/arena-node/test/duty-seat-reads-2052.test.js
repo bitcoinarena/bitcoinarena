@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2018, #2052: the bounded census reads keep the honest path - every seat's whole chain of headers is still read (the bound is
 // the reader's own tip plus PEER_HEADERS_SLACK blocks), more seats than one batch are all read, and a stand-in with no body still answers
 import test from 'node:test';

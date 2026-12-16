@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 state-machine audit round 3, area census, finding 3.
 // A proposal's schedule (repeal or not: its voting window) is fixed ONCE at intake from historyFor(net, publishedAt) - the history
 // built from the proposals THIS seat already holds and has decided (proposals.js 99-111, ballot-tally.js historyAt) - and never

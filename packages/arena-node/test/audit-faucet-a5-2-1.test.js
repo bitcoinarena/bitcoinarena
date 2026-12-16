@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3309: the card's test (audit faucet a5-2-1)
 // Audit faucet r2 (a5-2-1): POST /opponent keeps the LAST signed tap's key on a round (P3). A stranger who reads GET /opponent (public) and
 // signs a tap of a real player's open round with his OWN key replaces the player's tapKey. tools/rps-opponent.mjs then learns w.tapKey as a
