@@ -53,3 +53,14 @@ test('#5121 a page served from a private host (devnet, test) still asks them', a
   await win.fetch('http://192.168.0.10:8000/games');
   assert.deepEqual(asked, ['http://192.168.0.10:8000/games']);
 });
+
+test('#5121 a private address with a public route of the same node (ARENA_VIA_ALT) is asked there instead', async () => {
+  const { win, asked, dialed } = load('seat6.testnet.bitcoinarena.io');
+  win.ARENA_VIA_ALT = (u) => String(u).replace('node.example-net.ts.net', 'testnet.bitcoinarena.io');
+  await win.fetch('https://node.example-net.ts.net/seat-3/games');
+  new win.WebSocket('wss://node.example-net.ts.net/guardian-2/guardian');
+  assert.deepEqual(asked, ['https://testnet.bitcoinarena.io/seat-3/games']);
+  assert.deepEqual(dialed, ['wss://testnet.bitcoinarena.io/guardian-2/guardian']);
+  assert.equal(win.ARENA_PRIVATE_MOVED, 2);
+  assert.equal(win.ARENA_PRIVATE_SKIPPED, undefined);
+});

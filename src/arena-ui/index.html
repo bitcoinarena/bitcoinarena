@@ -233,16 +233,27 @@
       if (window.ARENA_PRIVATE_HOST(location.hostname)) return;
       var hostOf = function (u) { try { return new URL(String(u).replace(/^ws(s?):/i, 'http$1:'), location.href).hostname; } catch (e) { return ''; } };
       var skip = function (u) { window.ARENA_PRIVATE_SKIPPED = (window.ARENA_PRIVATE_SKIPPED || 0) + 1; return 'a private address is not asked from a public page: ' + hostOf(u); };
+      // the same node's public address first: the lobby's alt routes (ARENA_VIA_ALT, daily.json) name it for a tailnet path
+      var publicOf = function (u) {
+        var alt = null; try { alt = window.ARENA_VIA_ALT ? String(window.ARENA_VIA_ALT(String(u))) : null; } catch (e) { alt = null; }
+        if (!alt || window.ARENA_PRIVATE_HOST(hostOf(alt))) return null;
+        window.ARENA_PRIVATE_MOVED = (window.ARENA_PRIVATE_MOVED || 0) + 1;
+        return alt;
+      };
       var of = window.fetch;
       if (of) window.fetch = function (input, init) {
         var u = typeof input === 'string' ? input : (input && input.url) || String(input);
-        if (window.ARENA_PRIVATE_HOST(hostOf(u))) return Promise.reject(new TypeError(skip(u)));
+        if (window.ARENA_PRIVATE_HOST(hostOf(u))) {
+          var alt = publicOf(u);
+          if (!alt) return Promise.reject(new TypeError(skip(u)));
+          return of.call(this, alt, typeof input === 'string' ? init : Object.assign({ method: input.method, headers: input.headers }, init || {}));
+        }
         return of.apply(this, arguments);
       };
       var OW = window.WebSocket;
       if (OW) {
         var W = function (url, protocols) {
-          if (window.ARENA_PRIVATE_HOST(hostOf(url))) throw new Error(skip(url));
+          if (window.ARENA_PRIVATE_HOST(hostOf(url))) { var alt = publicOf(url); if (!alt) throw new Error(skip(url)); url = alt; }
           return protocols === undefined ? new OW(url) : new OW(url, protocols);
         };
         W.prototype = OW.prototype; W.CONNECTING = 0; W.OPEN = 1; W.CLOSING = 2; W.CLOSED = 3;
