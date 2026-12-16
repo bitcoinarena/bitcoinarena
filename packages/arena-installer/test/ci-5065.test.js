@@ -10,6 +10,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { PERF_GUARDS } from '../../arena-node/test/perf-guards.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const wf = (f) => readFileSync(join(repo, '.github/workflows', f), 'utf8');
@@ -49,4 +51,31 @@ test('ci.yml and the release\'s test-checks job run the money guard, the licence
   const checks = rel.slice(rel.indexOf('\n  test-checks:'), rel.indexOf('\n  build:'));
   for (const re of [/npm run guard/, /license-headers\.py --check/, /test\/bundle-fresh\.test\.js/]) assert.match(checks, re, `release.yml test-checks job: ${re}`);
   assert.match(rel, /\n  build:\n    needs: \[test, test-checks\]/, 'no asset is built before the checks pass');
+});
+
+// kanban #5149 (operator decision B): the speed guards of arena-node/test/perf-guards.mjs run in the perf job only. The file lists each job
+// prints are taken from ci.yml's own lines, run as CI runs them: a listed file that does not exist, a file in two jobs or in none is red.
+test('ci.yml runs every arena-node test file exactly once: the shards skip the speed guards, the perf job runs only them, one at a time', () => {
+  const t = code(wf('ci.yml'));
+  const job = (name) => { const from = t.indexOf(`\n  ${name}:\n`); assert.ok(from >= 0, `ci.yml has a ${name} job`); const rest = t.slice(from + 1);
+    const end = rest.slice(1).search(/\n  [a-z][\w-]*:\n/); return end < 0 ? rest : rest.slice(0, end + 1); };
+  const select = (name) => { const m = /^\s*(files=\$\(.*\))\s*$/m.exec(job(name)); assert.ok(m, `the ${name} job picks its files with one files=$(...) line`); return m[1]; };
+  const dir = join(repo, 'packages/arena-node');
+  const run = (line, env = {}) => execFileSync('bash', ['-ec', `${line}\nprintf '%s\\n' $files`], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } })
+    .split('\n').filter(Boolean);
+  const total = Number(/SHARDS:\s*(\d+)/.exec(t)[1]);
+  const shards = Array.from({ length: total }, (_, k) => run(select('node'), { SHARD: String(k), SHARDS: String(total) }));
+  const perf = run(select('perf'));
+  assert.deepEqual(perf, PERF_GUARDS.map((f) => `test/${f}`), 'the perf job runs the listed speed guards');
+  assert.ok(perf.length > 0, 'the perf job names its files (node --test with none would run every file)');
+  const all = readdirSync(join(dir, 'test')).filter((f) => f.endsWith('.test.js')).map((f) => `test/${f}`).sort();
+  const ran = [...shards.flat(), ...perf];
+  const twice = ran.filter((f, i) => ran.indexOf(f) !== i);
+  assert.deepEqual(twice, [], 'no test file runs in two jobs');
+  assert.deepEqual([...ran].sort(), all, 'every test file runs in a shard or in the perf job');
+  for (const [k, s] of shards.entries()) assert.deepEqual(s.filter((f) => perf.includes(f)), [], `shard ${k} runs no speed guard`);
+  const p = job('perf');
+  assert.doesNotMatch(p, /matrix:/, 'the perf job is one job, not a matrix');
+  assert.match(p, /--test-concurrency=1\b/, 'the perf job runs its files one at a time');
+  assert.match(p, /timeout-minutes:\s*\d+/, 'the perf job has a time cap');
 });
