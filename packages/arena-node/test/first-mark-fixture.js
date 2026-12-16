@@ -15,7 +15,7 @@ import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { resultFinality } from '../src/finality.js';
 import { assumeAssigned } from './assignment.js';
 import { lockPort, bondedChainSlot, bondedChainFor } from './lock-fixture.js';
-import { b32, rand, RANDOMNESS, STAKE, WINDOW_MS, WINNER, GENESIS_HASH, wordsAt, playFor, warmPlay, contractFor, say, secretScalar, opts, wait, presentDay } from './window-fixture.js';
+import { b32, rand, RANDOMNESS, STAKE, WINDOW_MS, WINNER, GENESIS_HASH, wordsAt, playFor, warmPlay, contractFor, say, secretScalar, opts, wait, presentDay, trackSeat } from './window-fixture.js';
 import { CLOCK } from './block-clock.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { encodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
@@ -43,49 +43,54 @@ export async function signerNodes({ endIn = 9000, serveOpts = {} } = {}) {
   // reads the chain, and its beacon is that chain's). Both are running daemons: the claim key is their own live DKG.
   const slot = bondedChainSlot(lockPort());
   const port = slot.port;
-  const mk = (db, p = 0) => serve(db, { plugins: HOSTED, port: p, ...opts, ...serveOpts, stakeLocks: port, poolCurve: curve, finality: { everyMs: 100 },
-    chainFor: slot.chainFor, randomnessFor: slot.randomnessFor });
+  const mk = (db, p = 0) => trackSeat(serve(db, { plugins: HOSTED, port: p, ...opts, ...serveOpts, stakeLocks: port, poolCurve: curve, finality: { everyMs: 100 },
+    chainFor: slot.chainFor, randomnessFor: slot.randomnessFor }));
   const dbA = openStore(':memory:');
   const dbB = openStore(':memory:');
-  let a = await mk(dbA);
-  let b = await mk(dbB);
-  const aPort = a.port;
-  const bPort = b.port;
-  const wire = () => {
-    for (const [d, o] of [[a, b], [b, a]]) {
-      const there = [`http://127.0.0.1:${o.port}`];
-      d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+  let a, b;
+  const close = async () => { if (a) try { await a.close(); } catch { /* already down */ } if (b) try { await b.close(); } catch { /* already down */ } };
+  // kanban #5132: a setup failure (e.g. DKG race before w is returned) must close both seats, or their servers hold the test file open forever
+  try {
+    a = await mk(dbA);
+    b = await mk(dbB);
+    const aPort = a.port;
+    const bPort = b.port;
+    const wire = () => {
+      for (const [d, o] of [[a, b], [b, a]]) {
+        const there = [`http://127.0.0.1:${o.port}`];
+        d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+      }
+    };
+    wire();
+    // THIS ROUND NAMES NO START DEADLINE: it gets the page's own window, 900 -
+    // not the 1400 the fixture's settling rounds name past their planted marks.
+    const base = { ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
+      custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, startDeadlineTicks: undefined };
+    // `endIn`: THE ROUND IN THE PRESENT, its contract end this many ms from now (§13C's result window opens at it). By default
+    // 9 s (a result counts only if its seat held it before the round's end + 600 s + 5 s - a round dated in
+    // 1970 has every result late, and VOID). `endIn: null`: the old 1970 dates, for a test about a long-closed window.
+    const drafted = endIn === null ? base : presentDay(base, testNow() + endIn);
+    // ONLY THE FIELD THE CHAIN DICTATES (RULED 2026-09-25): the census root its bonds derive to; the round's times stand.
+    const c = { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot,
+      { endpoints: [a, b].map((d) => `ws://127.0.0.1:${d.port}`) }).censusRoot };
+    // THE ROUND'S OWN BEACON: the players seed their marks from it, as the signer nodes replay them.
+    const beacon = slot.randomnessFor({ contract: c });
+    const rid = roundId(c);
+    for (const d of [a, b]) {
+      const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
+      assert.equal(r.status, 201, await r.text());
+      assumeAssigned(d.round, rid, c.nodes);
     }
-  };
-  wire();
-  // THIS ROUND NAMES NO START DEADLINE: it gets the page's own window, 900 -
-  // not the 1400 the fixture's settling rounds name past their planted marks.
-  const base = { ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
-    custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, startDeadlineTicks: undefined };
-  // `endIn`: THE ROUND IN THE PRESENT, its contract end this many ms from now (§13C's result window opens at it). By default
-  // 9 s (a result counts only if its seat held it before the round's end + 600 s + 5 s - a round dated in
-  // 1970 has every result late, and VOID). `endIn: null`: the old 1970 dates, for a test about a long-closed window.
-  const drafted = endIn === null ? base : presentDay(base, testNow() + endIn);
-  // ONLY THE FIELD THE CHAIN DICTATES (RULED 2026-09-25): the census root its bonds derive to; the round's times stand.
-  const c = { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot,
-    { endpoints: [a, b].map((d) => `ws://127.0.0.1:${d.port}`) }).censusRoot };
-  // THE ROUND'S OWN BEACON: the players seed their marks from it, as the signer nodes replay them.
-  const beacon = slot.randomnessFor({ contract: c });
-  const rid = roundId(c);
-  for (const d of [a, b]) {
-    const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
-    assert.equal(r.status, 201, await r.text());
-    assumeAssigned(d.round, rid, c.nodes);
-  }
-  for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
-  return {
-    get a() { return a; }, get b() { return b; }, c, rid, port, randomness: beacon && beacon.hash, claimPk: a.dkg.signerNodeFor(c.nodes).pool.groupPublicKey,
-    async downA() { await a.close(); },
-    async upA() { a = await mk(dbA, aPort); wire(); },
-    async downB() { await b.close(); },
-    async upB() { b = await mk(dbB, bPort); wire(); },
-    async close() { try { await a.close(); } catch { /* already down */ } try { await b.close(); } catch { /* already down */ } },
-  };
+    for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
+    return {
+      get a() { return a; }, get b() { return b; }, c, rid, port, randomness: beacon && beacon.hash, claimPk: a.dkg.signerNodeFor(c.nodes).pool.groupPublicKey,
+      async downA() { await a.close(); },
+      async upA() { a = await mk(dbA, aPort); wire(); },
+      async downB() { await b.close(); },
+      async upB() { b = await mk(dbB, bPort); wire(); },
+      close,
+    };
+  } catch (e) { await close(); throw e; }
 }
 
 /** Joined and locked at both signer nodes; the run's messages, with its first mark at `firstAt`. */

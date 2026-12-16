@@ -14,7 +14,7 @@ import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { assumeAssigned } from './assignment.js';
 import { lockPort, bondedChainSlot, bondedChainFor } from './lock-fixture.js';
 import { contractFor, say, wait, opts, rand, b32, secretScalar, STAKE, joinAndPlay, WINNER, LOSER,
-  RANDOMNESS, GENESIS_HASH, wordsAt, playFor, warmPlay, PLANTED_FIRST_MARK_DEADLINE, presentDay } from './window-fixture.js';
+  RANDOMNESS, GENESIS_HASH, wordsAt, playFor, warmPlay, PLANTED_FIRST_MARK_DEADLINE, presentDay, trackSeat } from './window-fixture.js';
 import { CLOCK } from './block-clock.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { encodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
@@ -46,66 +46,70 @@ export async function sevenSignerNodes(custody, { endIn = null } = {}) {
   const slot = custody === 'lock' ? bondedChainSlot(lockPort()) : null;
   const locks = slot ? slot.port : null;
   const dbs = Array.from({ length: 7 }, () => openStore(':memory:'));
-  const mk = (i, port = 0) => serve(dbs[i], { plugins: HOSTED, port, ...opts, finality: { everyMs: 100 },
-    stakeLocks: locks, poolCurve: curve, ...(slot ? { chainFor: slot.chainFor, randomnessFor: slot.randomnessFor } : {}) });
+  const mk = (i, port = 0) => trackSeat(serve(dbs[i], { plugins: HOSTED, port, ...opts, finality: { everyMs: 100 },
+    stakeLocks: locks, poolCurve: curve, ...(slot ? { chainFor: slot.chainFor, randomnessFor: slot.randomnessFor } : {}) }));
   const signerNodes = [];
-  for (let i = 0; i < 7; i++) signerNodes.push(await mk(i));
-  const ports = signerNodes.map((d) => d.port);
-  const up = new Set([0, 1, 2, 3, 4, 5, 6]);
-  const wire = () => {
-    for (const i of up) {
-      const there = ports.filter((_, j) => j !== i).map((p) => `http://127.0.0.1:${p}`);
-      const d = signerNodes[i];
-      d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
-    }
-  };
-  wire();
-  const base = { ...contractFor(signerNodes.map((d) => d.round.pubkey), BigInt(WINDOW), ports.map((p) => `http://127.0.0.1:${p}`)),
-    ...(custody === 'lock' ? { custody: 'FEDERATION', federationId: TEST_FEDERATION_ID } : {}) };
-  // `endIn`: THE ROUND IN THE PRESENT, its contract end this many ms from now (§13C's result window opens at it).
-  const drafted = endIn === null ? base : presentDay(base, testNow() + endIn);
-  // ONLY THE FIELD THE CHAIN DICTATES (RULED 2026-09-25): the census root its bonds derive to; the round's times stand.
-  const c = slot ? { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot,
-    { endpoints: ports.map((p) => `ws://127.0.0.1:${p}`) }).censusRoot } : drafted;
-  const rid = roundId(c);
-  // THE ROUND'S OWN BEACON: the players seed their marks from it, as the signer nodes replay them.
-  const beacon = slot ? slot.randomnessFor({ contract: c }) : null;
-  for (const d of signerNodes) {
-    const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
-    assert.equal(r.status, 201, await r.text());
-    assumeAssigned(d.round, rid, c.nodes);
-  }
-  if (custody === 'lock') for (let pass = 0; pass < 2; pass++) for (const d of signerNodes) await d.dkg.run(c.nodes);
-  return {
-    signerNodes, locks, c, rid, up, randomness: beacon ? beacon.hash : RANDOMNESS,
-    async down(...is) { for (const i of is) { await signerNodes[i].close(); up.delete(i); } },
-    async back(...is) { for (const i of is) { signerNodes[i] = await mk(i, ports[i]); up.add(i); } wire(); },
-    // BACK WITH ONLY THE GIVEN PEER LISTS (kanban #3742): the named signer nodes return reaching `reach` (bases), and no other
-    // signer node's links are touched - a cut made before stays cut.
-    async backReaching(reach, ...is) {
-      for (const i of is) {
-        signerNodes[i] = await mk(i, ports[i]); up.add(i);
-        const d = signerNodes[i]; d.verifier.peers = reach; d.stakeSecrets.peers = reach; d.dkg.peers = reach;
-      }
-    },
-    // A PARTITION BETWEEN SIGNER NODES THAT ARE UP: each named signer node's peers point where
-    // nothing listens - its forwards and receipts are lost - until heal().
-    cut(...is) {
-      const dead = [1, 2, 3, 4, 5, 6].map((p) => `http://127.0.0.1:${p}`);
-      for (const i of is) { const d = signerNodes[i]; d.verifier.peers = dead; d.stakeSecrets.peers = dead; d.dkg.peers = dead; }
-    },
-    heal() { wire(); },
-    // A PARTITION BETWEEN TWO GROUPS OF SIGNER NODES THAT ARE UP: each side's links to the
-    // other point where nothing listens (every peer list), the rest untouched.
-    partition(a, b) {
-      const blocked = (i, j) => (a.includes(i) && b.includes(j)) || (b.includes(i) && a.includes(j));
+  const up = new Set();
+  const close = async () => { for (const i of [...up]) { try { await signerNodes[i].close(); } catch { /* down */ } } };
+  // kanban #5132: close every started seat if setup throws before returning
+  try {
+    for (let i = 0; i < 7; i++) { signerNodes.push(await mk(i)); up.add(i); }
+    const ports = signerNodes.map((d) => d.port);
+    const wire = () => {
       for (const i of up) {
-        const there = ports.map((p, j) => (j === i ? null : blocked(i, j) ? `http://127.0.0.1:${j + 1}` : `http://127.0.0.1:${p}`)).filter(Boolean);
-        const d = signerNodes[i]; d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+        const there = ports.filter((_, j) => j !== i).map((p) => `http://127.0.0.1:${p}`);
+        const d = signerNodes[i];
+        d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
       }
-    },
-    async close() { for (const i of [...up]) { try { await signerNodes[i].close(); } catch { /* down */ } } },
-  };
+    };
+    wire();
+    const base = { ...contractFor(signerNodes.map((d) => d.round.pubkey), BigInt(WINDOW), ports.map((p) => `http://127.0.0.1:${p}`)),
+      ...(custody === 'lock' ? { custody: 'FEDERATION', federationId: TEST_FEDERATION_ID } : {}) };
+    // `endIn`: THE ROUND IN THE PRESENT, its contract end this many ms from now (§13C's result window opens at it).
+    const drafted = endIn === null ? base : presentDay(base, testNow() + endIn);
+    // ONLY THE FIELD THE CHAIN DICTATES (RULED 2026-09-25): the census root its bonds derive to; the round's times stand.
+    const c = slot ? { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot,
+      { endpoints: ports.map((p) => `ws://127.0.0.1:${p}`) }).censusRoot } : drafted;
+    const rid = roundId(c);
+    // THE ROUND'S OWN BEACON: the players seed their marks from it, as the signer nodes replay them.
+    const beacon = slot ? slot.randomnessFor({ contract: c }) : null;
+    for (const d of signerNodes) {
+      const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
+      assert.equal(r.status, 201, await r.text());
+      assumeAssigned(d.round, rid, c.nodes);
+    }
+    if (custody === 'lock') for (let pass = 0; pass < 2; pass++) for (const d of signerNodes) await d.dkg.run(c.nodes);
+    return {
+      signerNodes, locks, c, rid, up, randomness: beacon ? beacon.hash : RANDOMNESS,
+      async down(...is) { for (const i of is) { await signerNodes[i].close(); up.delete(i); } },
+      async back(...is) { for (const i of is) { signerNodes[i] = await mk(i, ports[i]); up.add(i); } wire(); },
+      // BACK WITH ONLY THE GIVEN PEER LISTS (kanban #3742): the named signer nodes return reaching `reach` (bases), and no other
+      // signer node's links are touched - a cut made before stays cut.
+      async backReaching(reach, ...is) {
+        for (const i of is) {
+          signerNodes[i] = await mk(i, ports[i]); up.add(i);
+          const d = signerNodes[i]; d.verifier.peers = reach; d.stakeSecrets.peers = reach; d.dkg.peers = reach;
+        }
+      },
+      // A PARTITION BETWEEN SIGNER NODES THAT ARE UP: each named signer node's peers point where
+      // nothing listens - its forwards and receipts are lost - until heal().
+      cut(...is) {
+        const dead = [1, 2, 3, 4, 5, 6].map((p) => `http://127.0.0.1:${p}`);
+        for (const i of is) { const d = signerNodes[i]; d.verifier.peers = dead; d.stakeSecrets.peers = dead; d.dkg.peers = dead; }
+      },
+      heal() { wire(); },
+      // A PARTITION BETWEEN TWO GROUPS OF SIGNER NODES THAT ARE UP: each side's links to the
+      // other point where nothing listens (every peer list), the rest untouched.
+      partition(a, b) {
+        const blocked = (i, j) => (a.includes(i) && b.includes(j)) || (b.includes(i) && a.includes(j));
+        for (const i of up) {
+          const there = ports.map((p, j) => (j === i ? null : blocked(i, j) ? `http://127.0.0.1:${j + 1}` : `http://127.0.0.1:${p}`)).filter(Boolean);
+          const d = signerNodes[i]; d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+        }
+      },
+      close,
+    };
+  } catch (e) { await close(); throw e; }
 }
 
 /** The player: dealt 5 of 7, joined at all seven with its stake seen (a hold, or a lock); two different on-time first marks. */

@@ -17,6 +17,7 @@ import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/ne
 // was dealt - twenty-three of them. A fixture must not carry its own copy of a number the core owns.
 import { BLOCK_TICKS as RUN_TICKS } from '../../nextblock/src/rules/gate.js';
 import assert from 'node:assert/strict';
+import { after } from 'node:test';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
@@ -71,6 +72,26 @@ import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { HOSTED } from './plugins/hosted.js';
 import { roundSplit } from '../../arena-protocol/src/reserves.js';
 import { RESERVES_VERSION } from '../../arena-protocol/src/constants.js';
+
+// kanban #5132: a seat started in a test must not outlive the test file when setup throws or --test-timeout cancels a test
+// before `finally { await w.close(); }` runs (otherwise its server holds the test file process open until CI's 6 h limit).
+const liveSeats = new Set();
+let fileEnded = false;
+if (process.env.NODE_TEST_CONTEXT) {
+  after(async () => {
+    fileEnded = true;
+    for (const d of [...liveSeats]) { try { await d.close(); } catch { /* closing */ } }
+    liveSeats.clear();
+  });
+}
+export async function trackSeat(started) {
+  const d = await started;
+  if (fileEnded) { try { await d.close(); } catch { /* closing */ } throw new Error('test file already ended'); }
+  liveSeats.add(d);
+  const close = d.close;
+  d.close = () => { liveSeats.delete(d); return close(); };
+  return d;
+}
 
 export const b32 = (n) => new Uint8Array(32).fill(n);
 
@@ -407,9 +428,9 @@ export async function sevenSignerNodes(windowMs, relays, { storedBeforeTheRule =
   // handed - never a DKG toward a key that is not there.
   const slot = bondedChainSlot(lockPort());
   const port = slot.port;
-  const holder = await serve(openStore(':memory:'), { plugins: HOSTED, 
+  const holder = await trackSeat(serve(openStore(':memory:'), { plugins: HOSTED, 
     port: 0, ...opts, stakeLocks: port, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor,
-    claimKeyFor: () => new Uint8Array(33).fill(2), advertsFor: () => adverts, ...(finality ? { finality } : {}), ...(peers ? { peers } : {}), ...serveOpts });
+    claimKeyFor: () => new Uint8Array(33).fill(2), advertsFor: () => adverts, ...(finality ? { finality } : {}), ...(peers ? { peers } : {}), ...serveOpts }));
   // THE CHAIN §13A'S WINDOWS ARE READ FROM (RULED 2026-09-24): the block clock every fixture daemon reads.
   holder.round.chainView = CLOCK.chainView();
   try {

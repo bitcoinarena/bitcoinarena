@@ -36,7 +36,7 @@ import { lockPort, bondedChainSlot, bondedChainFor } from './lock-fixture.js';
 import { lockRound, lockAndPlay, standing, closeRound, untilSettled, curve, lnurl } from './lock-round-fixture.js';
 import { presentDay } from './window-fixture.js';
 import { testNow } from './test-clock.js';
-import { b32, rand, RANDOMNESS, STAKE, WINDOW_MS, WINNER, LOSER, GENESIS_HASH, wordsAt, contractFor, say, secretScalar, opts, wait } from './window-fixture.js';
+import { b32, rand, RANDOMNESS, STAKE, WINDOW_MS, WINNER, LOSER, GENESIS_HASH, wordsAt, contractFor, say, secretScalar, opts, wait, trackSeat } from './window-fixture.js';
 import { encodeRoundContract, decodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { dealHandout, encodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
@@ -134,46 +134,51 @@ async function lockRoundOnDisk() {
   } });
   const address = lnurl(port);
   const start = async (name, at = 0) => {
-    const d = await serve(openStore(join(dir, `${name}.sqlite`)),
+    const d = await trackSeat(serve(openStore(join(dir, `${name}.sqlite`)),
       { plugins: HOSTED, port: at, ...opts, stakeLocks: dying(name), poolCurve: curve, finality: { everyMs: 100 }, lnurlFetch: address.fetchLike,
-        chainFor: slot.chainFor, randomnessFor: slot.randomnessFor });
+        chainFor: slot.chainFor, randomnessFor: slot.randomnessFor }));
     d.round.chainView = CLOCK.chainView();
     return d;
   };
-  const w = { dir, port, death, sent, lnurl: address, a: await start('a'), b: await start('b') };
-  const wire = () => {
-    for (const [d, o] of [[w.a, w.b], [w.b, w.a]]) {
-      if (!d || !o) continue;
-      const there = [`http://127.0.0.1:${o.port}`];
-      d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
-    }
-  };
-  wire();
-  // THE ROUND ENDS NOW, NOT IN 1970, as lock-round-fixture's; closeRound skips past final_after in live order
-  w.c = presentDay({ ...contractFor([w.a.round.pubkey, w.b.round.pubkey], BigInt(WINDOW_MS), [w.a, w.b].map((d) => `http://127.0.0.1:${d.port}`)),
-    custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, minScore: 1, stakeMsat: STAKE }, testNow() + 3000);
-  w.c = { ...w.c, censusRoot: bondedChainFor(w.c.nodes, w.c, slot,
-    { endpoints: [w.a, w.b].map((d) => `ws://127.0.0.1:${d.port}`) }).censusRoot };
-  w.rid = roundId(w.c);
-  w.randomness = slot.randomnessFor({ contract: w.c }).hash;
-  for (const d of [w.a, w.b]) {
-    const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(w.c) });
-    assert.equal(r.status, 201, await r.text());
-    assumeAssigned(d.round, w.rid, w.c.nodes);
-  }
-  for (let pass = 0; pass < 2; pass++) for (const d of [w.a, w.b]) await d.dkg.run(w.c.nodes);
-  const held = w.a.dkg.signerNodeFor(w.c.nodes);
-  assert.equal(held.ok, true, held.why);
-  w.claimPk = held.pool.groupPublicKey;
-  // STARTED AGAIN ON ITS FILE AND ITS PORT; a signer node named in `down` stays down.
-  w.restart = async ({ down = [] } = {}) => {
-    const at = { a: w.a && w.a.port, b: w.b && w.b.port };
-    for (const n of ['a', 'b']) if (w[n]) { await w[n].close(); w[n] = null; }
-    for (const n of ['a', 'b']) if (!down.includes(n)) w[n] = await start(n, at[n]);
+  const w = { dir, port, death, sent, lnurl: address, a: null, b: null };
+  w.close = async () => { for (const n of ['a', 'b']) if (w[n]) { const d = w[n]; w[n] = null; try { await d.close(); } catch { /* closing */ } } rmSync(dir, { recursive: true, force: true }); };
+  // kanban #5132: close both seats if setup fails before returning w
+  try {
+    w.a = await start('a');
+    w.b = await start('b');
+    const wire = () => {
+      for (const [d, o] of [[w.a, w.b], [w.b, w.a]]) {
+        if (!d || !o) continue;
+        const there = [`http://127.0.0.1:${o.port}`];
+        d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+      }
+    };
     wire();
-  };
-  w.close = async () => { for (const n of ['a', 'b']) if (w[n]) await w[n].close(); rmSync(dir, { recursive: true, force: true }); };
-  return w;
+    // THE ROUND ENDS NOW, NOT IN 1970, as lock-round-fixture's; closeRound skips past final_after in live order
+    w.c = presentDay({ ...contractFor([w.a.round.pubkey, w.b.round.pubkey], BigInt(WINDOW_MS), [w.a, w.b].map((d) => `http://127.0.0.1:${d.port}`)),
+      custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, minScore: 1, stakeMsat: STAKE }, testNow() + 3000);
+    w.c = { ...w.c, censusRoot: bondedChainFor(w.c.nodes, w.c, slot,
+      { endpoints: [w.a, w.b].map((d) => `ws://127.0.0.1:${d.port}`) }).censusRoot };
+    w.rid = roundId(w.c);
+    w.randomness = slot.randomnessFor({ contract: w.c }).hash;
+    for (const d of [w.a, w.b]) {
+      const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(w.c) });
+      assert.equal(r.status, 201, await r.text());
+      assumeAssigned(d.round, w.rid, w.c.nodes);
+    }
+    for (let pass = 0; pass < 2; pass++) for (const d of [w.a, w.b]) await d.dkg.run(w.c.nodes);
+    const held = w.a.dkg.signerNodeFor(w.c.nodes);
+    assert.equal(held.ok, true, held.why);
+    w.claimPk = held.pool.groupPublicKey;
+    // STARTED AGAIN ON ITS FILE AND ITS PORT; a signer node named in `down` stays down.
+    w.restart = async ({ down = [] } = {}) => {
+      const at = { a: w.a && w.a.port, b: w.b && w.b.port };
+      for (const n of ['a', 'b']) if (w[n]) { await w[n].close(); w[n] = null; }
+      for (const n of ['a', 'b']) if (!down.includes(n)) w[n] = await start(n, at[n]);
+      wire();
+    };
+    return w;
+  } catch (e) { await w.close(); throw e; }
 }
 const rowAt = (d, w) => (d ? d.round.lockSettlement(w.rid) : null);
 const heldAt = (w, o) => w.port.locks.has(key(o));
