@@ -328,6 +328,14 @@ test('#5182: a never-seated table\'s last round between check-ins gets no attemp
   assert.equal(agent.certOf(last.rid, role), null, 'LAPSED: no certificate');
 });
 
+// #5182 c15310: only the table's last round is seated again - a check-in with a later round of its table held is not, even unseated past its minute 15
+test('#5182: a check-in with a later round of its table held gets no attempt at its own minute 15', async () => {
+  const { rounds, tick, attempt } = tableWorld({ indices: [0, 113, 114], window: 3 * Q + 60000 });
+  const checkIn = rounds[113];
+  await tick(checkIn.close - 50000, checkIn.close + 1000, checkIn.start + 1, checkIn.start + Q);
+  assert.equal(attempt(checkIn), 0, 'round 114 is held: check-in 113 is not the last round, no attempt');
+});
+
 test('#5182: a table\'s last round between check-ins is seated by the certificate of its last check-in', async () => {
   const { agent, rounds, tick, attempt } = tableWorld({ indices: [0, 113, 114], window: 3 * Q + 60000 });
   const checkIn = rounds[113], last = rounds[114];
