@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit 2026-11-22b, module census, round 2, finding 1.
 // A STRANGER'S OWN BOND TO A GUARDIAN'S NODE KEY, UNDER ANOTHER OPERATOR ID, REDIRECTS THE GUARDIAN'S FEE SHARE TO THE STRANGER'S
 // PAYOUT KEY.

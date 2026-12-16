@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a7-1-3: gap in the #3354 fix. GET /board, /round and /rounds are now served from kept answers, but GET /replay/<attempt> - also
 // unsigned, the id taken from any board row - runs boardOf(round) on every request (every scored run of the round parsed, a players read per
 // board row) just to see whether the run is a board row's best. A stranger repeating one public replay URL holds the one-thread service.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1-refute-7: census-3 fix: a proposal of an unbonded proposer kept before the upgrade stays COUNTING (never re-checked on load or in the tally).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

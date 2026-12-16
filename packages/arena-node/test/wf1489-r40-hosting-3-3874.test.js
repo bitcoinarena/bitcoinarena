@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r40 hosting-3: ONE DEVELOPER'S 64 VERSIONS HIDE EVERY OTHER GAME'S UPDATE FROM THE NETWORK (count twin of #3847).
 // Every reader of a seat's GET /games walks only its first PEER_LISTING_GAMES (64) rows (peer-read.js listedGames): autoUpdateSweep,
 // readNetworkApps (the App Store's "found on the network") and the duty poster's catalog (duty-day.js seatCatalog). A seat lists every

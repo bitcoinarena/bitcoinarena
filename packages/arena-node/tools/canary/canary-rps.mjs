@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2905: the live regression canary - ONE paid Rock Paper Scissors round on the real page against the live seats and the opponent
 // bot, from a kept wallet (a persistent Chrome profile: the bot knows the key after its first round, #2901). Appends one JSON line per run to
 // $CANARY_DIR/canary.jsonl and exits 0 (played, signed in time, lock fast) or 1 (a failure the alert counts).

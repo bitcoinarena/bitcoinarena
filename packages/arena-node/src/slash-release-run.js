@@ -697,7 +697,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
         db.prepare('INSERT OR REPLACE INTO slash_margin_owed (federation, msat) VALUES (?, ?)').run(peg.federation, String(owedMarginOf(peg.federation) - carried + unused));
         keepState(name, state);
         db.exec('COMMIT');
-      } catch (x) { db.exec('ROLLBACK'); throw x; }
+      } catch (x) { if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch (r) { if (x && typeof x === 'object') x.rollbackError = r; } } throw x; }   // kanban #4940: the cause, not a failed ROLLBACK
       log(`[slash] carried ${name.path} ${startHex.slice(0, 16)} output ${name.index}: claimed ${state.claimedMsat} msat, ${(state.players || []).length} player(s) paid${state.reserves ? `, ${state.reserves.msat} msat to the reserves` : ''}, margin ${margin} msat, ${unused} unused and owed on: ${state.paidTxid}`);
       return { start: startHex, path: name.path, index: name.index, ...state };
     } catch (x) { log(`[slash] carrying ${startHex.slice(0, 16)} output ${name.index} waits: ${x.message}`); return { start: startHex, index: name.index, why: x.message }; }

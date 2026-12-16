@@ -1,5 +1,7 @@
 # What the protocol needs for more games and prediction markets
 
+Research note of 2026-10-14, kept as history. Parts of it are built since; the code and `multiplayer_p2p.md` rule.
+
 (2026-10-14 ~20:45Z): "research on what the protocol would need for further games and prediction markets. Be
 creative, what features do we need to really make an attractive platform. Think of it and think hard. Then implement those
 features."

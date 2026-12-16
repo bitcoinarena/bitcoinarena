@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE AUDITORS' LINE IN A ROUND'S PAYOUT (spec §13A.1, kanban #725, protocol 22): 10 % of the nodes' part, after the website's line,
 // equally to the auditors whose AUDIT the seats hold - off the nodes' part only: the winner's line and the donation are untouched; a round
 // before protocol 22, or one with no AUDIT held, pays exactly as before.

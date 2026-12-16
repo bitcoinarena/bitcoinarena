@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1 refute #1539 (4), #1721 #1792 #1831: the original attack with the production budget, repeated: 40 MB dropped per call, 10 calls.
 // Each call is under the 64 MB per-call budget; the core keeps nothing. LIVE_CAP (256 MB) must not end it.
 import test from 'node:test';

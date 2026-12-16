@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92 page-client 2: fetchFees counts seats only on the FEE SET, then answers the tip, schedule, limits, sums and the
 // proposal list of the first agreeing seat (`a = best[0]`) as they are. One seat of seven, listed first, that echoes the honest
 // fee set beside its own tip / schedule sets what the fee-proposal form (src/arena-ui/proposals/forum.js feesView) checks the

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3533 headless check: the real sim, a test round with three runs of one player (best, weaker, refused-with-log), the admin page and the game
 // served on one origin. node test/fake-real-3533.mjs <port> <host>  -> prints JSON { round, best, weak, refused }
 import fs from 'node:fs';

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { nodeState } from '../src/state.js';
+import { appsIn } from '../src/apps.js';
 import { readAdvertUpdate } from '../../arena-protocol/src/advert-update.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -27,8 +28,9 @@ function node({ installed = true } = {}) {
   writeFileSync(join(home, 'seed.hex'), '11'.repeat(32));
   const db = new DatabaseSync(join(home, 'node.db'));
   db.exec('CREATE TABLE identity (one INTEGER PRIMARY KEY, secret BLOB)'); db.prepare('INSERT INTO identity VALUES (0, ?)').run(new Uint8Array(32).fill(6)); db.close();
+  const appsOff = appsIn(repo).map((a) => a.id).filter((id) => id !== 'nextblock');
   state.save({ roles: ['verify', 'settlement'], chain: { kind: 'core' }, owner: { pubkey: 'ab'.repeat(32) }, reach: { mode: 'permanent', url: 'https://node.example.com' },
-    apps: ['nextblock'], bond: { txid: '77'.repeat(32), vout: 0, sats: '50000', maturity: 157057 } });
+    apps: ['nextblock'], appsOff, bond: { txid: '77'.repeat(32), vout: 0, sats: '50000', maturity: 157057 } });
   if (installed) {
     const pkg = packageOf(ROCK_PAPER_SCISSORS);
     assert.ok(pkg, 'the RPS registration packages');

@@ -28,7 +28,7 @@
 // its joined players signed (lobby-name.js); a row carries the ones that check
 // (identity.js `checkedNames`) - never a key in place of a name.
 import { protocolVersionName } from '../../arena-protocol/src/protocol-version.js';
-import { joinQuery, fetchRound, roundPays } from './join.js';
+import { joinQuery, fetchRound, keptRoundContract, roundPays } from './join.js';
 import { checkedNames, NAMES_PER_SEAT, NAME_CHECKS_MAX } from './identity.js';
 import { lobbyListingId } from '../../arena-protocol/src/lobby-listing.js';
 import { entryOpenUntilMs } from './late-join.js';
@@ -376,6 +376,13 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
   // (the page's chosen game's version ids), that game's rounds are fetched first and every one of them, the rest of the read at most
   // LOBBY_OTHER_CONTRACTS_PER_READ; the others follow on the next reads, a second apart
   for (const [id, at] of UNREADABLE) if (!(nowMs - at < UNREADABLE_MS)) UNREADABLE.delete(id);   // kanban #4168
+  // Reuse any contract another caller (joinFromQuery, findOwedRounds, etc.) already verified and kept (kanban #3797).
+  for (const id of said.keys()) {
+    if (!CONTRACTS.has(id)) {
+      const held = keptRoundContract(id);
+      if (held) CONTRACTS.set(id, held);
+    }
+  }
   const open = [...said.keys()].filter((id) => !CONTRACTS.has(id) && !(nowMs - (UNREADABLE.get(id) ?? -Infinity) < UNREADABLE_MS))
     // A ROUND STILL TAKING ENTRIES FIRST (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; measured on live UI 600: the seats list the
     // rounds closed in the last 2 h too, RPS 8 s apart, and the first read fetched its 64 contracts soonest first - every one already closed - so it made
@@ -408,8 +415,16 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
         if (q.at < q.ids.length && wanted.length < LOBBY_CONTRACTS_PER_READ) { picked.add(q.ids[q.at]); wanted.push(q.ids[q.at]); q.at++; }
       }
   }
+  // ASK THE SEATS THAT LISTED EACH ROUND FIRST (kanban #3797): passing answeredFirst for every round asked all earlier
+  // seats in the list first - when a round was held only by a seat near the end, every other seat answered 404.
+  const seatsFor = (id) => {
+    const listedBy = new Set((said.get(id) || []).map((c) => String(c.node)));
+    const first = answeredFirst.filter((n) => listedBy.has(String(n)));
+    const rest = answeredFirst.filter((n) => !listedBy.has(String(n)));
+    return first.length ? [...first, ...rest] : answeredFirst;
+  };
   for (let i = 0; i < wanted.length; i += 16)
-    await Promise.all(wanted.slice(i, i + 16).map((id) => fetchRound(id, answeredFirst, { fetcher: ask })
+    await Promise.all(wanted.slice(i, i + 16).map((id) => fetchRound(id, seatsFor(id), { fetcher: ask, nowMs })
       .then(({ contract }) => { CONTRACTS.set(id, contract); UNREADABLE.delete(id); }, (e) => { UNREADABLE.set(id, nowMs); refused.push(`${id.slice(0, 16)}: ${e.message}`); })));
   // kanban #4168: the bounds, after this read's fetches
   if (CONTRACTS.size > LOBBY_CONTRACTS_KEPT) for (const id of [...CONTRACTS.keys()]) { if (CONTRACTS.size <= LOBBY_CONTRACTS_KEPT) break; if (!said.has(id)) CONTRACTS.delete(id); }

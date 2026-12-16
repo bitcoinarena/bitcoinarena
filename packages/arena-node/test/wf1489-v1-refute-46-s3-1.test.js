@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute (skeptic 3) of #1538: THE SECOND LOAD. The trial now runs the adapter in the sandbox under one TRIAL_MS
 // deadline - but adoptPackage (owner install, autoUpdate unattended) loads THE SAME untrusted bytes a second time right after it:
 // registrationFromPackage -> sandboxFor(core) -> loadCore with the installed-core limits (LOAD_MS 10 s, ASK_MS 2 s, EXIT_WAIT 3 s),

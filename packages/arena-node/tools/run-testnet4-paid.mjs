@@ -31,6 +31,7 @@ import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { standUpRound, keepBackToBack, tableCounter } from './round-2of2.mjs';
+import { checkRuleSwitches } from '../src/server.js';
 import { ROCK_PAPER_SCISSORS as RPS_V1, RPS_ROUND_FIELDS as RPS_FIELDS_V1 } from '../../rock-paper-scissors/plugin/rock-paper-scissors.js';
 import { GAME as RPS_V2 } from '../../rock-paper-scissors/plugin/rock-paper-scissors-v2.js';
 import { UPDOWN_TN4 } from '../../btc-updown/plugin/btc-updown.js';
@@ -111,6 +112,8 @@ const say = (o) => console.log(JSON.stringify({ at: new Date().toISOString(), ..
 const home = env.ARENA_TESTNET4_DIR || `${env.HOME}/blwp-testnet4`;
 // SEVEN NODES, SEVEN GUARDIANS, ONE EACH (2026-09-27 10:04): /guardian-1..7 on the Funnel, 127.0.0.1:31221..31281
 const network = env.ARENA_TN4_NETWORK || 'testnet4';
+// kanban #4922: the seats this runner serves in its own process take no rule switch outside regtest (main.js's check, here before anything starts)
+try { checkRuleSwitches(env, `bitcoin-${network}`); } catch (e) { console.error(e.message); process.exit(2); }
 const guardianPorts = env.ARENA_TN4_PORTS ? env.ARENA_TN4_PORTS.split(',').map(Number) : [31221, 31231, 31241, 31251, 31261, 31271, 31281];
 const plainPorts = [];
 const ports = [...guardianPorts, ...plainPorts];

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3247: candle sources, retry and fallback, with a fake fetch (no network).
 import test from "node:test";
 import assert from "node:assert/strict";

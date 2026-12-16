@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // AUDIT r41 hosting-1: ONE HOSTED GAME'S OVERSIZED SIGNED MANIFEST HIDES EVERY OTHER GAME OF THE SEAT FROM THE NETWORK.
 // A manifest's clients[] (and each core's configs[]) is a u16 vec of 32-byte hashes with no other bound, and checkPackage does not ask
 // that the package carries the clients it names - so a game's developer signs a version naming 65535 client hashes (2 MiB of manifest,

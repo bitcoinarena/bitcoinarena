@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r22-nostr-1: the faucet's "played a round" (Season 2 payout: full only when played, else 25 %) comes from ONE seat's unsigned
 // GET /season?scope=network rows. Safe: one seat alone cannot make a key a player, nor drop a player the other seats list.
 import test from 'node:test';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute r1120b-1 skeptic 2 (#3142 / #2994): the node's newest bodies on an output older than the census window (2016 blocks, regtest/mainnet) are not read, so a replay of one of them on a stranger's bond decides
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

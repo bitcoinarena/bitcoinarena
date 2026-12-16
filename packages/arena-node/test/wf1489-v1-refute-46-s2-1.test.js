@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute (skeptic 2) of #1538 / #1719: the trial's ONE deadline is kept by Atomics.wait in the seat's thread and
 // by terminate() of the core's thread - but end() then waits up to EXIT_WAIT_MS (3000 ms) for that thread to be gone. A core
 // sitting in ONE long builtin that V8 does not interrupt (a sort, a parse) is not gone until the builtin returns, so the

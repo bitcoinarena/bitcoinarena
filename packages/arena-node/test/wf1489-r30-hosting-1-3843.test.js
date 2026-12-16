@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r30-hosting-1: a compile-apart child that only RAN OUT OF TIME (core-compile-apart.js keeps no verdict for it:
 // "a timeout may be the machine's load: asked again") is cached by sandboxFor as a permanent refusal of the core. A seat busy at
 // start (registrationFromPackage loads with TRIAL_MS = 1.5 s, which bounds the spawnSync child too) misses the bound once, and that

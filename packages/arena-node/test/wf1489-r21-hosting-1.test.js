@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 21 (hosting): BYPASS OF #2730. The fix reads DECIDE.name and DECIDE.decide once at load (core-driver.js),
 // on every thread alike - but the driver's meta() still reads the CORE export's fields (name, RUN_TICKS, INPUT_WORDS,
 // runTicks, ...) only when meta is asked. loadCore asks meta on the trial's kept thread before every decide; the seat's decide

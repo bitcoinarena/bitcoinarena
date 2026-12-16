@@ -18,7 +18,7 @@ const B1 = { txid: 'a1'.repeat(32), vout: 0, sats: 100000, height: 100,
   advert: { roles: ['game', 'verify'], guardianCapable: true, guardianEndpoint: 'https://g.example', guardianOf: [], hostedGames: [GAME_OLD], protocolVersions: [1], operatorId: 'op', timestamp: 1n } };
 const posted = [];   // every advertisement update broadcast, in order
 let n = 0;
-mock.module('../tools/regtest-bond.mjs', { namedExports: { regtest: () => ({
+mock.module('../src/bond-wallet-rpc.js', { namedExports: { regtest: () => ({
   bondsOf: () => [B1],
   newestUpdateOf: () => null,          // the owner's update is still in the mempool: no mined marker names it
   prepareAdvertUpdate: (_secret, advert) => ({ spk: bytes(0x99), advert }),

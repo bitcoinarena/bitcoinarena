@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit faucet a7 round 3 #1 (finding, never a fix): gap in #3032 / #2958. The bot list is matched against the X account(s) a key links NOW
 // (flagsOf reads links + link_names of the current link's account id). A listed bot whose key K already holds approved, unpaid reports makes a
 // second, fresh X account (free), posts a fresh BA- link code from it: redeem's ON CONFLICT (pubkey, platform) DO UPDATE moves K's X link to the

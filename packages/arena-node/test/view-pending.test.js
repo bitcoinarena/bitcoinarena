@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #745 (measured on testnet4 seat 7, 2026-10-28): right after a start every round that closed asked for its census
 // view while that view's read was still in flight; chainFor answered undefined, the roster said "no chain view for that
 // round", and the game and settlement peer lookups logged one line per round - 408 in the minutes after the 07:02Z restart,

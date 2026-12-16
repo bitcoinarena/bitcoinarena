@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1840 re-check (#1489 fix-refute, audit44 item 89): the SAME PROPOSER, the TIMING EDGE. In production the tally hands
 // proposals.js the tip (ballot-tally useTip), and a proposal first seen once its voting began is refused (kanban #1608) - in the peer
 // pull too. The proposer posts A to seat 1 and B to seat 2 in the last review block (tip = votingFrom - 1); the next pull (every

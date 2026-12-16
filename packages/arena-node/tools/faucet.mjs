@@ -158,20 +158,36 @@ const S2_KEY_PLATFORMS = (only) => Object.fromEntries(Object.entries(S2_VERIFY).
 const SHOTS = env.FAUCET_FEEDBACK_SHOTS || (env.FAUCET_FEEDBACK_DB ? `${env.FAUCET_FEEDBACK_DB}.shots` : null);
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const shotFile = (h) => { if (!SHOTS || !/^[0-9a-f]{64}$/.test(h)) return null; for (const ext of ['png', 'jpg', 'webp']) { const f = pathJoin(SHOTS, `${h}.${ext}`); if (existsSync(f)) return f; } return null; };
-const SHOT_UPLOADS = [];   // { ip, atMs } of today
 const SHOTS_PER_IP_PER_DAY = 10;
 // kanban #2814 (#1489 r22-faucet-2): one network - an IPv6 /48 or /32, an IPv4 /24 - stores at most 1/SHOT_NET_SHARE of the day's screenshot bytes;
 // counted per /64 only, twenty /64s of one /48 filled the whole day and every honest reporter's screenshot was refused until midnight
 const SHOT_NET_SHARE = 4;
+// THE DAY'S UPLOADS ARE COUNTED, NOT ONLY THEIR BYTES, AND KEPT AS TALLIES (kanban #3962): an image the faucet already held was kept as a row of 0 bytes,
+// so neither the network's byte share nor the day's bytes ever closed for it - one IPv6 /48 (65,536 /64s x 10) grew the day's rows to ~655k, all
+// written to the day-limits file and read back at start, and each later upload filtered every row's networks twice on the faucet's one thread (~0.6 s
+// at 300k rows). The day now takes at most SHOT_DAY_UPLOADS uploads and one network a 1/SHOT_NET_SHARE of them, whatever their size, and the counts
+// per address, per network and for the day are tallies updated when a slot is taken, sized or given back: no upload scans the day's rows
+const SHOT_DAY_UPLOADS = Number(env.FAUCET_SHOT_DAY_UPLOADS || 1000);
+const SHOT_TALLY = { day: -1, n: 0, bytes: 0, ip: new Map(), net: new Map() };
+const shotTallyDay = (day) => { if (SHOT_TALLY.day === day) return; Object.assign(SHOT_TALLY, { day, n: 0, bytes: 0 }); SHOT_TALLY.ip.clear(); SHOT_TALLY.net.clear(); };
+// a row { ip, day, nets, bytes } counted in (+1) or out (-1); a row of another day than the tally's is in none of its counts
+const shotCount = (row, sign) => {
+  if (row.day !== SHOT_TALLY.day) return;
+  const b = sign * (row.bytes || 0);
+  SHOT_TALLY.n += sign; SHOT_TALLY.bytes += b;
+  if (row.ip) SHOT_TALLY.ip.set(row.ip, (SHOT_TALLY.ip.get(row.ip) || 0) + sign);
+  for (const net of row.nets) { const t = SHOT_TALLY.net.get(net) || { n: 0, bytes: 0 }; t.n += sign; t.bytes += b; SHOT_TALLY.net.set(net, t); }
+};
 if (DAY_LIMITS_FILE) {
   const day = Math.floor(Date.now() / DAY_MS), keep = [];
+  shotTallyDay(day);
   let lines = []; try { lines = readFileSync(DAY_LIMITS_FILE, 'utf8').split('\n'); } catch { lines = []; }
   for (const l of lines) {
     let x; try { x = JSON.parse(l); } catch { continue; }
     if (!x || !Number.isFinite(x.atMs) || Math.floor(x.atMs / DAY_MS) !== day) continue;
     keep.push(l);
     if (x.k === 'report') REPORTS.push({ ip: x.ip ?? null, atMs: x.atMs, signed: !!x.signed });
-    else if (x.k === 'shot') SHOT_UPLOADS.push({ ip: x.ip ?? null, atMs: x.atMs, bytes: Number(x.bytes) || 0 });
+    else if (x.k === 'shot') { const ip = typeof x.ip === 'string' ? x.ip : null; shotCount({ ip, day, nets: ipNetsOf(ip), bytes: Number(x.bytes) || 0 }, 1); }
     else if (x.k === 'addr') { const c = ADDR_CHECKS.get(x.ip) || { day, n: 0, busy: false }; c.n += 1; ADDR_CHECKS.set(x.ip, c); }
   }
   try { writeFileSync(`${DAY_LIMITS_FILE}.new`, keep.length ? `${keep.join('\n')}\n` : ''); renameSync(`${DAY_LIMITS_FILE}.new`, DAY_LIMITS_FILE); } catch (e) { console.error(`${new Date().toISOString()} day limits not rewritten: ${e.message}`); }
@@ -179,6 +195,12 @@ if (DAY_LIMITS_FILE) {
 // THE DISK IS NOT THE UPLOADER'S (audit 5, kanban #1405): an address counts by ipKey (an IPv6 /64 is one), all uploads of a day together write at
 // most SHOT_DAY_BYTES, and none is written while the disk holds less than SHOT_FREE_FLOOR_BYTES free
 const SHOT_DAY_BYTES = Number(env.FAUCET_SHOT_DAY_BYTES || 300e6);
+// A RESERVE FOR NETWORKS NOT YET SEEN TODAY (kanban #3950, audit faucet a9-2-1; same rule as #2827 for the players' faucet):
+// four networks at 1/SHOT_NET_SHARE of the day each still took all SHOT_DAY_BYTES and closed screenshots for every other reporter until midnight.
+// The day's last SHOT_NEW_NET_RESERVE_BYTES go only to a network (or an address with none) that has sent no screenshot today.
+const SHOT_NEW_NET_RESERVE_BYTES = env.FAUCET_SHOT_NEW_NET_RESERVE_BYTES !== undefined
+  ? Math.max(0, Math.min(SHOT_DAY_BYTES, Number(env.FAUCET_SHOT_NEW_NET_RESERVE_BYTES) || 0))
+  : Math.floor(SHOT_DAY_BYTES / 5);
 const SHOT_FREE_FLOOR_BYTES = Number(env.FAUCET_SHOT_FREE_FLOOR_BYTES || 20e9);
 const freeBytes = (dir) => { try { const s = statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } catch { return null; } };
 if (SHOTS && FEEDBACK) setInterval(() => { try { const used = FEEDBACK.shotsInUse(); for (const f of readdirSync(SHOTS)) { const h = f.split('.')[0];
@@ -263,11 +285,21 @@ setTimeout(foldBook, 0).unref(); setInterval(foldBook, Number(env.FAUCET_FOLD_MS
 // players' queue that held every welcome behind it past the page's 45 s
 let adminQueue = Promise.resolve();
 const oneAdmin = (fn) => { const run = adminQueue.then(fn, fn); adminQueue = run.catch(() => {}); return run; };
-// THE REWARDS' OWN QUEUE (state audit 2026-11-12, kanban #2023): a reward's LNURL claim and the admin's pay-to-address run a payinvoice on the bounty
-// payer (lncli's 75 s, a pay-to-address 20 s more for its fetches and decode); in the players' queue every welcome waited behind it past the page's 45 s
-// and was then dropped. They share no state with a welcome; two claims of one link are kept apart by claim()'s open->paying compare-and-set
+// THE REWARDS' OWN QUEUE (state audit 2026-11-12, kanban #2023): a reward's LNURL claim and the admin's pay-to-address check the invoice and take the
+// open->paying compare-and-set here; payinvoice itself (up to 75 s) runs outside the queue (kanban #3942, audit faucet a9-1-1; same split as #3299 for
+// grant()). At most one claim runs per link (BOUNTY_CLAIMING), and a public callback whose payment surely FAILED waits BOUNTY_FAIL_COOLDOWN_MS before
+// that link is tried again, so a reporter cancelling hold invoices on his own link never holds other claims or admin payouts behind it.
 let bountyQueue = Promise.resolve();
 const oneBounty = (fn) => { const run = bountyQueue.then(fn, fn); bountyQueue = run.catch(() => {}); return run; };
+const BOUNTY_CLAIMING = new Set();
+const BOUNTY_FAILED_AT = new Map();
+const BOUNTY_FAILED_MAX = 4096;
+const BOUNTY_FAIL_COOLDOWN_MS = env.FAUCET_BOUNTY_FAIL_COOLDOWN_MS !== undefined ? Math.max(0, Number(env.FAUCET_BOUNTY_FAIL_COOLDOWN_MS) || 0) : 60000;
+const recordBountyFail = (k1, nowMs = Date.now()) => {
+  BOUNTY_FAILED_AT.delete(k1);
+  BOUNTY_FAILED_AT.set(k1, nowMs);
+  while (BOUNTY_FAILED_AT.size > BOUNTY_FAILED_MAX) BOUNTY_FAILED_AT.delete(BOUNTY_FAILED_AT.keys().next().value);
+};
 // a welcome answered again to the same caller (its address, an IPv6 /64) within this long: its first answer may never have reached the page
 const WELCOME_REISSUE_MS = 15 * 60 * 1000;
 
@@ -637,11 +669,39 @@ const withUnsure = (book) => ({ ...book, players: [...(book.players || []), ...(
 const wholeSatsOf = (inv) => { const m = inv && inv.num_msat !== undefined && inv.num_msat !== null && inv.num_msat !== '' ? String(inv.num_msat) : null;
   if (m === null) return Number(inv && inv.num_satoshis);
   return /^\d+$/.test(m) && BigInt(m) % 1000n === 0n && BigInt(m) / 1000n === BigInt(String(Number(inv.num_satoshis) || 0)) ? Number(inv.num_satoshis) : null; };
-async function grant(ask) {
-  if (!/^lntb[0-9a-z]{20,1500}$/.test(String(ask.invoice || ''))) return { ok: false, why: 'that is not a testnet invoice' };
-  const read = await decodeAny(ask.invoice);
+// THE INVOICE IS READ BEFORE THE QUEUE, A FEW AT A TIME PER CALLER (kanban #3963, audit faucet-a9-3-2): grant()'s first step, inside one(), was an
+// lncli decodepayreq per payer (#3893) on any text shaped lntb + 20 letters - before the book, the account or the caller's caps were looked at. A
+// stranger posting junk invoices in a loop cost N lncli runs each in the one queue every welcome, e-cash welcome, top-up and installer payout waits in,
+// and an honest welcome passed the page's wait. The invoice is now read here, outside one() (a read changes nothing, so the queue need not order it),
+// with at most PLAYER_DECODES_PER_CALLER reads in flight per address (an IPv6 /64) and PLAYER_DECODES_PER_NET per network (/48, /32, /24). An ask
+// past that waits its turn outside the queue (players behind one NAT asking at once are all read), at most PLAYER_DECODE_WAITING_PER_CALLER of an
+// address and PLAYER_DECODE_WAITING_MOST in all; past that it is answered at once, with no lncli. One that stopped waiting is not read. Only the
+// booking step, given the read invoice, runs in the queue
+const PLAYER_DECODES_PER_CALLER = 2, PLAYER_DECODES_PER_NET = 4, PLAYER_DECODE_WAITING_PER_CALLER = 20, PLAYER_DECODE_WAITING_MOST = 500;
+const PLAYER_DECODING = new Map();   // 'ip:<ipKey>' or 'net:<net>' -> invoice reads in flight
+const PLAYER_DECODE_WAITERS = [];   // { keys, go } in the order they came
+const decodeRoom = (keys) => (PLAYER_DECODING.get(keys[0]) || 0) < PLAYER_DECODES_PER_CALLER && keys.slice(1).every((k) => (PLAYER_DECODING.get(k) || 0) < PLAYER_DECODES_PER_NET);
+const decodeTake = (keys, d) => { for (const k of keys) { const n = (PLAYER_DECODING.get(k) || 0) + d; if (n > 0) PLAYER_DECODING.set(k, n); else PLAYER_DECODING.delete(k); } };
+const decodeNext = () => { for (let i = 0; i < PLAYER_DECODE_WAITERS.length;) { const w = PLAYER_DECODE_WAITERS[i];
+  if (decodeRoom(w.keys)) { PLAYER_DECODE_WAITERS.splice(i, 1); decodeTake(w.keys, 1); w.go(); } else i += 1; } };
+async function playerInvoiceRead(ip, invoice, gone = () => false) {
+  if (!/^lntb[0-9a-z]{20,1500}$/.test(String(invoice || ''))) return { ok: false, why: 'that is not a testnet invoice' };
+  const key = ipKey(ip), keys = [`ip:${key || ''}`, ...ipNetsOf(key).map((n) => `net:${n}`)];
+  if (decodeRoom(keys)) decodeTake(keys, 1);
+  else {
+    if (PLAYER_DECODE_WAITERS.length >= PLAYER_DECODE_WAITING_MOST || PLAYER_DECODE_WAITERS.filter((w) => w.keys[0] === keys[0]).length >= PLAYER_DECODE_WAITING_PER_CALLER) {
+      return { ok: false, why: 'too many invoices from this address at once: wait for an answer, then ask again' };
+    }
+    await new Promise((go) => PLAYER_DECODE_WAITERS.push({ keys, go }));   // its slot is taken by decodeNext()
+  }
+  let read;
+  try { if (gone()) return { ok: false, why: 'the page stopped waiting: ask again' }; read = await decodeAny(invoice); }
+  finally { decodeTake(keys, -1); decodeNext(); }
   if (!read.ok) return { ok: false, why: 'that invoice cannot be read' };
-  const inv = JSON.parse(read.out);
+  return { ok: true, inv: JSON.parse(read.out) };
+}
+// `inv`: the invoice as playerInvoiceRead() read it, before the queue
+async function grant(ask, inv) {
   // AN OLD INVOICE IS NOT TAKEN (kanban #4545): the fold keeps only the last folded days' hashes, so a hash older than that is refused by its date
   { const fresh = playerInvoiceFresh(inv); if (!fresh.ok) return fresh; }
   // THE PAYERS' KEYS ARE READ BEFORE THE BOOK (kanban #4457): payersFor may wait for lncli (up to its timeout per payer), and a book read before it
@@ -1104,7 +1164,13 @@ createServer((req, res) => {
           // withdraw link stays the fallback (a wallet that gives no invoice, a failed route) and is answered too
           if (b.payTo === 'link' || !FEEDBACK.addressOf(b.id) || w.reward.state !== 'open') return send(200, { ...w, lnurl, address: FEEDBACK.addressOf(b.id) });
           if (!BOUNTY_PAYER || !bountyOn()) return send(200, { ...w, lnurl, paid: { ok: false, why: 'rewards are off' } });
-          return oneBounty(async () => FEEDBACK.payToAddress(w.reward.k1, { invoiceFor: (a, sats, c) => lnAddressInvoice(a, sats, c), decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId() }))
+          const k1 = w.reward.k1;
+          if (BOUNTY_CLAIMING.has(k1)) return send(200, { ...w, lnurl, paid: { ok: false, why: 'this reward is being paid' } });
+          BOUNTY_CLAIMING.add(k1);
+          return oneBounty(async () => FEEDBACK.payToAddress(k1, { invoiceFor: (a, sats, c) => lnAddressInvoice(a, sats, c), decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId(), deferPay: true }))
+            .then((r) => (r && typeof r.pay === 'function' ? r.pay() : r))   // kanban #3942: payinvoice after the queue
+            .then((paid) => { if (paid && paid.ok) BOUNTY_FAILED_AT.delete(k1); return paid; })
+            .finally(() => BOUNTY_CLAIMING.delete(k1))
             .then((paid) => send(200, { ...w, reward: paid.reward || w.reward, lnurl: paid.ok ? null : lnurl, paid }), (e) => send(200, { ...w, lnurl, paid: { ok: false, why: e.message } })); }
         // A SEASON 2 REWARD PAYS WHAT IS PAYABLE NOW (kanban #2756, #1489 r7-faucet-3; the owner 2026-11-14, #2641): the reporter's links read again
         // and S2.payable's amount - a community bonus lost since the approval is not paid - caps the link and the address payout
@@ -1147,14 +1213,29 @@ createServer((req, res) => {
     }
     return send(404, { ok: false, why: 'no such admin door' });
   }
-  // A REWARD'S LNURL-WITHDRAW (kanban #1342, LUD-03): the request, then the callback that pays the wallet's invoice once - one at a time (oneBounty(), kanban #2023)
+  // A REWARD'S LNURL-WITHDRAW (kanban #1342, LUD-03): the request, then the callback that pays the wallet's invoice once - checked and claimed
+  // open->paying in oneBounty() (#2023), paid outside it (#3942, audit faucet a9-1-1) so a cancelled hold invoice never holds other claims or admin payouts
   { const m = /^\/lnurlw\/([0-9a-f]{64})(\/callback)?$/.exec(path);
     if (m) {
       if (!FEEDBACK || !BOUNTY_PAYER || !bountyOn()) return send(503, { status: 'ERROR', reason: 'rewards are off' });
       if (!m[2]) return send(200, FEEDBACK.withdrawRequest(m[1], { base: PUBLIC_BASE, network: BOUNTY_NETWORK }));
+      const k1 = m[1];
       const q = new URL(req.url, 'http://x').searchParams;
-      if (q.get('k1') !== m[1]) return send(200, { status: 'ERROR', reason: 'k1 does not match the link' });
-      return oneBounty(async () => FEEDBACK.claim(m[1], q.get('pr') || '', { decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId() })).then((r) => send(200, r), () => send(200, { status: 'ERROR', reason: 'try again in a minute' }));
+      if (q.get('k1') !== k1) return send(200, { status: 'ERROR', reason: 'k1 does not match the link' });
+      if (BOUNTY_CLAIMING.has(k1)) return send(200, { status: 'ERROR', reason: 'this reward is being paid' });
+      const failedAt = BOUNTY_FAILED_AT.get(k1);
+      if (failedAt != null) {
+        if (BOUNTY_FAIL_COOLDOWN_MS > 0 && Date.now() - failedAt < BOUNTY_FAIL_COOLDOWN_MS) {
+          return send(200, { status: 'ERROR', reason: 'the last payment failed: try again in a minute' });
+        }
+        BOUNTY_FAILED_AT.delete(k1);
+      }
+      BOUNTY_CLAIMING.add(k1);
+      return oneBounty(async () => FEEDBACK.claim(k1, q.get('pr') || '', { decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId(), deferPay: true, onFailed: () => recordBountyFail(k1) }))
+        .then((r) => (r && typeof r.pay === 'function' ? r.pay() : r))   // kanban #3942: payinvoice after the queue
+        .then((r) => { if (r && r.status === 'OK') BOUNTY_FAILED_AT.delete(k1); return r; })
+        .finally(() => BOUNTY_CLAIMING.delete(k1))
+        .then((r) => send(200, r), () => send(200, { status: 'ERROR', reason: 'try again in a minute' }));
     } }
   // A SCREENSHOT FOR A REPORT (the owner 2026-11-07): the raw image, before the report is signed; answers its SHA-256, which the report then names
   if (path === '/feedback/screenshot') {
@@ -1162,18 +1243,23 @@ createServer((req, res) => {
     if (req.method !== 'POST') return send(405, { ok: false, why: 'POST' });
     if (!FEEDBACK || !SHOTS) return send(503, { ok: false, why: 'screenshots are not kept here' });
     const ip = ipKey(ipOf(req)), day = Math.floor(Date.now() / DAY_MS);
-    while (SHOT_UPLOADS.length && Math.floor(SHOT_UPLOADS[0].atMs / DAY_MS) !== day) SHOT_UPLOADS.shift();
-    if (ip && SHOT_UPLOADS.filter((x) => x.ip === ip).length >= SHOTS_PER_IP_PER_DAY) return send(429, { ok: false, why: 'this address sent all the screenshots it can today' });
-    for (const net of ipNetsOf(ip)) if (SHOT_UPLOADS.filter((x) => ipNetsOf(x.ip).includes(net)).reduce((n, x) => n + (x.bytes || 0), 0) >= SHOT_DAY_BYTES / SHOT_NET_SHARE)
-      return send(429, { ok: false, why: 'this network sent all the screenshots it can today' });
-    if (SHOT_UPLOADS.reduce((n, x) => n + (x.bytes || 0), 0) >= SHOT_DAY_BYTES) return send(429, { ok: false, why: 'the faucet took all the screenshots it keeps today: send the report without one, or try tomorrow' });
+    shotTallyDay(day);
+    if (ip && (SHOT_TALLY.ip.get(ip) || 0) >= SHOTS_PER_IP_PER_DAY) return send(429, { ok: false, why: 'this address sent all the screenshots it can today' });
+    const nets = ipNetsOf(ip);
+    let seenNet = false;   // kanban #3950 with #3962's tallies: a network (or an address with none) that sent a screenshot today
+    for (const net of nets) { const t = SHOT_TALLY.net.get(net); if (t && t.n > 0) seenNet = true; if (t && (t.bytes >= SHOT_DAY_BYTES / SHOT_NET_SHARE || t.n >= SHOT_DAY_UPLOADS / SHOT_NET_SHARE))
+      return send(429, { ok: false, why: 'this network sent all the screenshots it can today' }); }
+    if (!nets.length && ip && (SHOT_TALLY.ip.get(ip) || 0) > 0) seenNet = true;
+    if (SHOT_TALLY.bytes >= SHOT_DAY_BYTES || SHOT_TALLY.n >= SHOT_DAY_UPLOADS) return send(429, { ok: false, why: 'the faucet took all the screenshots it keeps today: send the report without one, or try tomorrow' });
+    if (seenNet && SHOT_NEW_NET_RESERVE_BYTES > 0 && SHOT_TALLY.bytes >= SHOT_DAY_BYTES - SHOT_NEW_NET_RESERVE_BYTES)
+      return send(429, { ok: false, why: 'the faucet keeps the rest of today\'s screenshots for reporters on other networks: send the report without one, or try tomorrow' });
     { const free = freeBytes(SHOTS); if (free !== null && free < SHOT_FREE_FLOOR_BYTES) return send(507, { ok: false, why: 'the faucet has no room for screenshots just now: send the report without one' }); }
     // THE SLOT IS TAKEN BEFORE THE BODY IS READ (kanban #1676): an upload still open counts against its address and the day's bytes at the most it can
     // write (SHOT_MOST), so uploads opened all at once cannot each pass the checks above; at its end the real size is kept, or the slot given back
-    const slot = { ip, atMs: Date.now(), bytes: SHOT_MOST };
-    SHOT_UPLOADS.push(slot);
+    const slot = { ip, day, nets, bytes: SHOT_MOST };
+    shotCount(slot, 1);
     let settled = false;
-    const release = () => { if (settled) return; settled = true; const i = SHOT_UPLOADS.indexOf(slot); if (i >= 0) SHOT_UPLOADS.splice(i, 1); };
+    const release = () => { if (settled) return; settled = true; shotCount(slot, -1); };
     req.on('error', release); req.on('close', () => { if (!req.complete) release(); });
     const parts = []; let size = 0, over = false;
     // TOO BIG: read on and keep nothing, answered 413 at its end; cut only past four times the cap
@@ -1195,7 +1281,7 @@ createServer((req, res) => {
         if (fresh) { const to = pathJoin(SHOTS, `${h}.${kind}`), tmp = `${to}.${process.pid}.new`; writeFileSync(tmp, bytes); renameSync(tmp, had && had !== to ? had : to); }
         else { try { const now = new Date(); utimesSync(had, now, now); } catch { /* the sweep's next hour */ } }
       } catch { release(); return send(507, { ok: false, why: 'the faucet has no room for screenshots just now: send the report without one' }); }
-      settled = true; slot.bytes = fresh ? bytes.length : 0;
+      settled = true; shotCount(slot, -1); slot.bytes = fresh ? bytes.length : 0; shotCount(slot, 1);
       dayLimitNote({ k: 'shot', ip, bytes: slot.bytes });   // kanban #2284: the day's screenshot count outlives a restart
       return send(200, { ok: true, sha256: h });
     });
@@ -1510,9 +1596,11 @@ createServer((req, res) => {
       if (!ask || typeof ask !== 'object' || typeof ask.kind !== 'string' || typeof ask.account !== 'string') return send(400, { ok: false, why: 'kind and account are strings' });
       const who = { kind: ask.kind, account: ask.account, ip: ipOf(req) };
       // A PAGE THAT STOPPED WAITING TAKES NOTHING (audit 6, kanban #1419): a request whose connection closed while it was queued is dropped here
-      one(async () => (req.socket.destroyed ? { ok: false, why: 'the page stopped waiting: ask again' } : null)
-        || (ask.kind === 'welcome' && ask.ecash && grantEcash({ ...who, ecash: String(ask.ecash).toLowerCase() }))
-        || (ask.invoice ? grant({ ...who, invoice: ask.invoice }) : { ok: false, noEcash: true, why: 'no e-cash is ready: ask with an invoice' }))
+      // kanban #3963: the invoice is read before the queue; the queue books on what was read
+      (ask.invoice ? playerInvoiceRead(who.ip, ask.invoice, () => req.socket.destroyed) : Promise.resolve(null))
+        .then((read) => one(async () => (req.socket.destroyed ? { ok: false, why: 'the page stopped waiting: ask again' } : null)
+          || (ask.kind === 'welcome' && ask.ecash && grantEcash({ ...who, ecash: String(ask.ecash).toLowerCase() }))
+          || (ask.invoice ? (read.ok ? grant({ ...who, invoice: ask.invoice }, read.inv) : read) : { ok: false, noEcash: true, why: 'no e-cash is ready: ask with an invoice' })))
         .then((r) => (r && typeof r.pay === 'function' ? r.pay() : r))   // kanban #3299: the payment after the queue
         .then((r) => send(200, r), (e) => { console.log(`${new Date().toISOString()} player failed: ${e.message}`); send(500, { ok: false, why: 'the faucet could not pay just now' }); });
     });

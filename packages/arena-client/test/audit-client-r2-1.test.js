@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit client r2 #1: the page's seated-gateway lookup (src/arena-ui/index.html, ARENACLIENT.useSeatedGateways(async (fid) => ...))
 // asks the lobby's seats GET /gateway-seats?federation= one by one and takes the FIRST answer that names the federation id - no
 // signature, no threshold, no check that the answering seat guards the federation. page-lock.js puts those URLs first in the gateway

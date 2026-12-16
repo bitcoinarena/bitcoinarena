@@ -27,6 +27,7 @@
 // the reveal window's close.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex, fromHex, sha256 } from './hash.js';
+import { compareBytes, isBytes32 } from './bytes.js';
 import { TAG, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, REVEAL_SET_VERSION } from './constants.js';
 
 /** The gather after the reveal window: seats serve and pull each other's stood reveals this long before they sign (regtest: 1 s). */
@@ -37,8 +38,8 @@ export const REVEAL_SET_WINDOW_MS = 3000;
 export const REVEAL_SET_MAX_SIGS = 9;
 export const REVEAL_SET_MAX_ENTRIES = 256;
 
-const is32 = (b) => b instanceof Uint8Array && b.length === 32;
-const cmp = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+const is32 = isBytes32;
+const cmp = compareBytes;
 const bytesOf = (x) => (x instanceof Uint8Array ? x : fromHex(String(x)));
 
 /** Does this round decide its verdict from a certified reveal set? A paying head-to-head round of REVEAL_SET_VERSION or later. */

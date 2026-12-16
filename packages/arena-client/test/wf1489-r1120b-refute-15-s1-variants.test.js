@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #3029: variants that the fix is expected to hold (seat lie in other encodings, deposit order, honest path)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

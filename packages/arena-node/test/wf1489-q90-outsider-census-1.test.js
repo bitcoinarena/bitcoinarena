@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q90 outsider-census 1 (P5, fix of #3254 does not hold): POST /seating is public. A stranger reads a round's standing
 // certificate off GET /seating (or /seating-batch) and posts it back with the LAST seated member's signature replaced by 64 fresh
 // random bytes, a different junk each time. The canonical form now differs from the held bytes (the junk is a seated member's slot,

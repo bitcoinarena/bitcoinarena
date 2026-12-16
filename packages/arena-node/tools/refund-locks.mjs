@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1044 hole 1 (regtest): refund Arena locks at their expiration with a FRESH lock client, from the secret a player wrote to its KEYS_FILE (#1123).
 // Used when a player's own client went quiet while it waited (s47a try 1: no guardian connection, 0 % CPU for minutes after "refund go").
 // env: INVITE_FILE WASM_PKG SECRET OUTPOINTS="<txid>:<i>,<txid>:<i>" [MINE_CMD] [LOG=<file to append the "refunded" line to>]

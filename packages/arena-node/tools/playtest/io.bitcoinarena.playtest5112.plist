@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- kanban #5112: the daily synthetic play test on the test laptop, a tick every 10 min (daily.mjs decides). Install: cp to ~/Library/LaunchAgents/
+     (the paths below to the laptop's home), then launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.bitcoinarena.playtest5112.plist
+     Stop: launchctl bootout gui/$(id -u)/io.bitcoinarena.playtest5112 -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>io.bitcoinarena.playtest5112</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>/Users/user/arena-playtest-5112/playtest-tick.sh</string></array>
+  <key>StartInterval</key><integer>600</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/Users/user/arena-playtest-5112/launchd.out</string>
+  <key>StandardErrorPath</key><string>/Users/user/arena-playtest-5112/launchd.out</string>
+  <key>ProcessType</key><string>Background</string>
+  <key>Nice</key><integer>10</integer>
+</dict>
+</plist>

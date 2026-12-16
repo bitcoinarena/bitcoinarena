@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit-4691 (kanban #4691, from wf20-d1-reorg-hosting-1): hosting-book.js keeps the first anchor census it reads for a day (censusOfDay, drawnOf) for good, with no block hash
 // in its key: once a reorg replaces the anchor block (same height, another block: a bond in or out of the census), main.js anchorCensus answers
 // the new census (chainCensusKept is keyed by the block hash), the prober loop draws from it, but the seat's take() still draws from the old one

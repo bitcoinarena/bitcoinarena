@@ -390,12 +390,25 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
     return all;
   }
 
+  // The egress relay's direct-only carry cannot inherit this seat's operator or tailnet
+  // exceptions. Check the exact answers handed to connect, including every family it may try.
+  function relayLookup(host, options, callback) {
+    lookup(host, options, (err, answer, family) => {
+      if (err) return callback(err);
+      const addresses = Array.isArray(answer) ? answer : [{ address: answer }];
+      if (addresses.some(({ address }) => internalAddress(address))) {
+        return callback(Object.assign(new Error('private relay destination'), { code: 'EARENA_INTERNAL_ADDRESS' }));
+      }
+      callback(null, answer, family);
+    });
+  }
+
   function directSocket(t, ms = directMs) {
     const host = strip(t.host);
     const autoSelectFamilyAttemptTimeout = L.attemptMs;   // kanban #4064: one connection, one attempt per address that answers within it
-    if (!t.tls) return settle(net.connect({ host, port: t.port, lookup, autoSelectFamilyAttemptTimeout }), 'connect', ms, `${host}:${t.port}`);
+    if (!t.tls) return settle(net.connect({ host, port: t.port, lookup: t.noFallback ? relayLookup : lookup, autoSelectFamilyAttemptTimeout }), 'connect', ms, `${host}:${t.port}`);
     const servername = t.servername || (net.isIP(host) ? undefined : host);
-    const s = tls.connect({ ...(t.tlsOptions || {}), host, port: t.port, servername, lookup, autoSelectFamilyAttemptTimeout, ALPNProtocols: t.alpn, session: servername ? sessions.get(servername) : undefined });
+    const s = tls.connect({ ...(t.tlsOptions || {}), host, port: t.port, servername, lookup: t.noFallback ? relayLookup : lookup, autoSelectFamilyAttemptTimeout, ALPNProtocols: t.alpn, session: servername ? sessions.get(servername) : undefined });
     if (servername) s.on('session', (x) => { sessions.set(servername, x); if (sessions.size > 256) sessions.delete(sessions.keys().next().value); });
     return settle(s, 'secureConnect', ms, `${host}:${t.port}`);
   }

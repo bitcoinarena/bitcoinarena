@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { seatingAgent } from '../src/seating-agent.js';
 import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { signSeating, encodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
+import { signSeating, encodeSeatingCertificate, seatingId } from '../../arena-protocol/src/seating.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { contractFor } from './window-fixture.js';
 
@@ -69,8 +69,15 @@ test('#1681: two seatings of any other shape are still equivocation', () => {
   const { agent } = agentOf();
   // a pair #738's order ranks (one seating before the other) is refused as superseded since kanban #1812 - no equivocation; this pair it does not
   // order: 2 and 7 out, 1 (ranking before 2) and 8 in
-  agent.keepCert(rid, 'settlement', certOf([0, 2, 3, 4, 5, 6, 7]));
-  const r = agent.keepCert(rid, 'settlement', certOf([0, 1, 3, 4, 5, 6, 8]));
+  const P = [0, 2, 3, 4, 5, 6, 7], Q = [0, 1, 3, 4, 5, 6, 8];
+  agent.keepCert(rid, 'settlement', certOf(P));
+  const r = agent.keepCert(rid, 'settlement', certOf(Q));
   assert.equal(r.equivocation, true);
-  assert.equal(agent.stateOf(rid).settlement.equivocated, true);
+  const idOf = (pos) => toHex(seatingId({ roundId: rid, role: 'settlement', seated: pos.map((i) => nodes[i].pubkey) }));
+  const lower = idOf(P) < idOf(Q) ? P : Q;
+  assert.equal(agent.equivocationOf(rid).length, 1, 'the pair is kept as the proof it is');
+  // RULED #4891 rule 4 (2026-12-14): the lower list hash seats the round, the other is ignored - the pair no longer voids it
+  assert.equal(agent.stateOf(rid).settlement.equivocated, undefined);
+  assert.equal(r.stands, idOf(lower), 'the lower list hash is the one that stands');
+  assert.deepEqual(agent.seatedFor(rid, 'settlement'), lower.map((i) => toHex(nodes[i].pubkey)), 'the lower list hash seats the round');
 });

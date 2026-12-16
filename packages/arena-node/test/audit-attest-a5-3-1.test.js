@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit attest r3-1: A RESTARTED SEAT NEVER ATTESTS THE DRAWN MARKET ROUNDS ITS SERIES WRITER OPENED MORE THAN ~24.5 H BEFORE.
 // server.js due() (the DrawnAttestor's list of rounds to sign) reads the rounds table once per row behind a rowid cursor that starts at 0
 // at every start, and only rows with `opened_ms > now - DRAWN_KEEP_MS` (drawn-attestor.js KEEP_MS: one day + 30 min + 60 s, kanban #2406).

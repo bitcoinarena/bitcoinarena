@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3062 honest path: a guardian that answers - messages sent before it opens are flushed, replies come back, a large API answer passes
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

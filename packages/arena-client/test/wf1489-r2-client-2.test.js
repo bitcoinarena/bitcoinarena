@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 2: the join's chain is read from 4 seats picked at random (join.js headerSources -> directory.js reach ->
 // agreedChain, least 2, no second pick). One of them answering the real chain cut 13 blocks below the tip plus 13 headers of its own
 // (mined at the easiest target it claims itself - free) must not refuse the chain the three honest seats agree on.

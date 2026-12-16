@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+# Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 # kanban #2905: the test host side of the live canary, called by the test laptop over ssh (LAN). Nothing here is exposed; signal-cli and the board
 # stay on 127.0.0.1. No secret is printed.
 #   canary-beelink.py quiet          -> one JSON line {quiet, why}: a seat roll is running (a user unit roll-* active, or a roll log written in

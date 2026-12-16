@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 3 (gossip): ONE PEER'S GET /book-certificates ANSWER PUTS A MADE-UP ENTRY INTO AN HONEST SEAT'S ROUND. For a batch k the
 // reader already holds certified, order-batch.js #take replays every order the peer's record lists (cert.record.orders) without checking
 // that record against the certificate held here - the peer's list is unsigned. replayOrder (server.js) then imports the peer's entry bytes

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4743 (audit wf20 c1-page-nostr-4, regression test): the developer tip pays the Lightning address of the FIRST developer-signed info in the seats' order
 // (games.js checkedGameInfo, #2851: "each info the seats handed, the first one the developer key signed"), and a signed info carries no
 // date or sequence (game-info.js digest = H(game_id || description || website || lightning)). The developer re-signs the info of the

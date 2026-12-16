@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q93 game-hosting 1 (malicious game author): THE FAILURE TEXT BOUND OF #2165/#2232/#2304 IS READ TWICE.
 // core-host.js said(e): `cut(e && typeof e.message === 'string' ? e.message : String(e))` reads the core's `message` getter twice:
 // the first read (the typeof check) answers a short string, the second an object { length: 0, toString() { return <48 MB> } }.

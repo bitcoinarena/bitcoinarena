@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a10-2-3 (find-only), gap in #3598 (made worse by #3755): never-played attempts are bounded per caller address (ipKey: one IPv6 /64)
 // and, since #3755, only over the last minute. Nothing bounds them per network or per round: one stranger's IPv6 /48 opens 100 never-played
 // first attempts a minute from each of its 65,536 /64s, from fresh free keys (one POST /attempt each, nothing submitted). Every row stays in the

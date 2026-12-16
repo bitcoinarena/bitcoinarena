@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 5 (hosting): THE TRIAL'S THREAD HAS A HISTORY THE SEAT'S DECIDE THREAD DOES NOT.
 // plugin-trial.js runs the whole trial on ONE kept core thread (`oneThread`): loadCore loads it, asks `meta` on it, then
 // every decide call follows on that same thread. At the seat (verify.js, every head-to-head close) `decide` is not a KEPT

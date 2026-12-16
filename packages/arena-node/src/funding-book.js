@@ -19,6 +19,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { countFeeChain } from '../../arena-protocol/src/fee-signal-chain.js';
 import { feeProposalStands, feeProposalOutcome, feesAt as feesAtOf, FEES, FEES_TODAY, donationChanges, devMajority, applyFeeChanges, feeSetStands } from '../../arena-protocol/src/fee-proposal.js';
 import { leaderboardVotePeriod, leaderboardPasses } from '../../arena-protocol/src/leaderboard-payout.js';
+import { transact } from './store.js';
 
 export const FUNDING_SQL = `CREATE TABLE IF NOT EXISTS funding_items (id TEXT PRIMARY KEY, kind TEXT NOT NULL, proposal TEXT NOT NULL, hex TEXT NOT NULL, at_ms INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS funding_items_kind_proposal ON funding_items (kind, proposal);   -- kanban #2722: the unsignalled count, per add
@@ -266,17 +267,14 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
   // drops a proposal's vote blocks from a height up - with its outcome (and a fee proposal's) when `outcomeToo`, and its census too
   const walkedAll = new Set();
   function dropVoteFrom(pid, fromHeight, outcomeToo, censusToo = false) {
-    const own = !db.isTransaction;
-    if (own) db.exec('BEGIN IMMEDIATE');
-    try {
+    transact(db, () => {
       if (censusToo) db.prepare('DELETE FROM funding_vote_census WHERE proposal = ?').run(pid);
       db.prepare('DELETE FROM funding_vote_blocks WHERE proposal = ? AND height >= ?').run(pid, fromHeight);
       if (outcomeToo) {
         db.prepare('DELETE FROM funding_vote_outcomes WHERE proposal = ?').run(pid);
         db.prepare('DELETE FROM fee_outcomes WHERE proposal = ?').run(pid);
       }
-      if (own) db.exec('COMMIT');
-    } catch (e) { if (own) db.exec('ROLLBACK'); throw e; }
+    });
     return Boolean(outcomeToo);
   }
   async function voteRound() {
@@ -324,15 +322,12 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
       if (held0) {
         const fromHash = await hashAt(period.from);
         if (legacyMoved || (!held0.hash && !held0.legacy) || (fromHash && held0.hash && fromHash !== held0.hash)) {
-          const own = !db.isTransaction;   // one step: the census never goes without its blocks and outcome
-          if (own) db.exec('BEGIN IMMEDIATE');
-          try {
+          transact(db, () => {   // one step: the census never goes without its blocks and outcome
             db.prepare('DELETE FROM funding_vote_census WHERE proposal = ?').run(row.id);
             db.prepare('DELETE FROM funding_vote_blocks WHERE proposal = ?').run(row.id);
             db.prepare('DELETE FROM funding_vote_outcomes WHERE proposal = ?').run(row.id);
             db.prepare('DELETE FROM fee_outcomes WHERE proposal = ?').run(row.id);
-            if (own) db.exec('COMMIT');
-          } catch (e) { if (own) db.exec('ROLLBACK'); throw e; }
+          });
           lateCensus.delete(row.id);   // 2.0 (kanban #1334): the late census was read on the branch left, too
           log(`[funding] ${row.id.slice(0, 16)}: the census block ${period.from} was reorged away - census and vote are read again`);
         }

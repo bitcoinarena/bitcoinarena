@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3042: the card's test
 // Audit 2026-11-19 round 3 (hosting): gap between the #2791 and #2844 fixes of the plugin trial.
 // #2791 samples player counts 5..16 - but only on the trial's ONE KEPT thread, where the very first call is a sampled

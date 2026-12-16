@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92-reorg-gossip-1: a departure notice's anchor height, once read, is kept after the chain took its block back.
 //
 // absences.js keeps one notice per (federation, peer, node) with the anchor height this seat read (scanDepartures, POST /departure,

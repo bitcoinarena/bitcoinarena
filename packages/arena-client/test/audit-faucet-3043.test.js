@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3043: the card's test
 // Audit 2026-11-19 r3, faucet 2 (P5 no limits, P4 one of n blocks all): the explorer's health copy (src/website/explorer/health.js readHealth, run
 // by health-push.mjs every 3 min and pushed to the Worker's KV key 'health', served at GET /api/health) asks every census node's own doors

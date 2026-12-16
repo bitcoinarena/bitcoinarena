@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4841 (audit wf20 e0-pat-opr 1): regression test.
 // wf20 e0-pat-opr 1 (find-only), P5/P4 - bypass of #4379 (and #3755/#3374) through the #4378 network bound: ruling #4438 (3) bounds the
 // never-played rows of one network (/24, /48) to unplayedNetRows (2,000) per round and answers a full network 429 "try again in a few

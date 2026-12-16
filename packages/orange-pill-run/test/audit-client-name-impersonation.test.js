@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // AUDIT (find-only, client lens): a board name is free text that any player can copy - another player's chosen name, or another player's
 // default "player <pubkey8>" - and the game marks the player's own row, best and replay by NAME only.
 import test from 'node:test';

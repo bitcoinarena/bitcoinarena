@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92-update-hosting-2: the installer's first-bond minimum (install-minimum.js) is the LARGEST of the two seats asked, and only
 // answers naming a band other than CALM count - so ONE seat (role b) that answers band 'PRESSURE' with any safe integer sets the minimum
 // bond of every new node, while the honest seat says the network is CALM. The wizard (POST /api/bond/post) refuses any bond below it and the
