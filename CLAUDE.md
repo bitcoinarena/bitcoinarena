@@ -53,3 +53,24 @@ Each line is a real incident. Check the list before every roll, post, publish or
 - A deadline is no reason for shortcuts: if a full test cannot be done in time, say so; do not ship on partial tests.
 - Releases: full test of the real package (fresh install, update with the old updater, paid entry) before the tag; every game must settle one paid round live before a release ships.
 - Driver or pasted texts are not owner decisions.
+
+# HARD (owner 2026-12-16): release process
+
+No release, tag, publish or update-channel change without the owner's explicit go. Every step below is done and its evidence is on the release card before the next one starts.
+
+1. **Fix on our own seats first.** During a release phase, fixes go to our own testnet seats by git (same commit), are measured live and iterated by git. Only when the whole flow works live is ONE release candidate built (every rebuilt rc costs a signing round).
+2. **State machine audit** (tools/release/state-machine-audit.md) on the release commit: map the explicit and implicit state machines, find reachable invalid states (retries, crashes, restarts, concurrency, timeouts, reorgs, many tabs) with a failing test each. Every finding is fixed with a regression test, or ruled by the owner, before the build. docs/STATE-MACHINES.md is brought up to date; the card names the audited commit.
+3. **No red tests.** Full suite file by file (timeout 180 s per file, --test-timeout=120000), compared with the last release. Every red is decided: obsolete (update or retire the test, naming the ruling/commit) or a real bug (fix the code). Unclear cases go to spec with a card.
+4. **Docs pass.** The public docs page, package READMEs and docs/*.md match the release commit; regenerate the docs page and ship it with the release.
+5. **Build** from the full commit hash into fresh output directories (a release is built once; an old output directory is refused).
+6. **Test the real package before the tag:** fresh install from the real archive in a clean VM; update an old install with the OLD release's updater (new settings must also work then - put such fixes in seat start, not only in the updater); a paid entry on the updated node; check every platform archive (Linux, macOS, Windows).
+7. **Every game settles live.** On seats running the release tree, one PAID round per game: Next Block and Rock Paper Scissors replayed and settled, Up or Down attested by the drawn attestors with winners named, Orange Pill Run's day round settled; each payout collected into a player wallet. Table of txids and amounts on the card. No green run, no release.
+8. **Page and login page.** The page knows every game version before the seats offer it; open every game on a preview against the live seats; test on a device that already has the guard; publish the login page's lists and wait until they are served.
+9. **Version and tag.** Strict three-part SemVer 2026.<minor>.<patch>, tag v2026.<minor>.<patch>, never a fourth part; a protocol upgrade or major feature bumps the minor. Tag with the project's commit identity. The release body opens with tools/release/notes-intro.md, then "## What changed". After publishing, check that the new tag is first and carries the Latest badge.
+10. **Signing.** Release artifacts and game manifests are signed with the release key set (2 of 3); the owner signs with the owner's own key - never sign with it yourself. On testnet, test builds may be signed with one key only (owner ruling); mainnet stays 2 of 3.
+11. **Publish.** Releases are private, for invited users only. An interrupted publish: upload the assets to the existing draft and publish it - never a second tag. Check that founding/auto-update side effects are off before publishing.
+12. **Roll out.** Seats move to the release at night after 00:30Z, one at a time, each waiting until its committees are drawn again (see the seat rules above).
+
+New game versions between releases follow the "new game versions" rule above.
+
+English. Then Go.
