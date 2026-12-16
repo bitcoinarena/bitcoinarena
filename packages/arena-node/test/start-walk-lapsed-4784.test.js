@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore, CLOSED, adoptIdentity } from '../src/store.js';
 import { serve } from '../src/server.js';
+import { Round } from '../src/round.js';
 import { encodeRoundContract, encodeEntryContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
@@ -353,4 +354,39 @@ test('#4784 a certificate of its own, gathered during the walk\'s wait on the ba
 test('#4784 a check-in of its table, gathered during the walk\'s wait on the backfill, keeps its round: picked, not lapsed', async (t) => {
   const checkIn = (db, now) => putRound(db, 5, now - 2 * DAY, { ...TABLE, roundIndex: 5 });   // closed 2 days ago: walked, not old
   assert.deepEqual(await landsDuringWait(t, (db) => gather(db, ridOf(5)), checkIn), { picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});
+
+// A FAILED READ IS NOT "NOTHING HELD" (kanban #4784): a read of a round's contract that fails, where the walk or the backfill asks which table
+// round a certificate is on, leaves the round it could seat undecided - kept this start, never lapsed
+const failOnce = (t, method, inside) => {
+  const seen = { faults: 0 };
+  const original = Round.prototype[method];
+  t.mock.method(Round.prototype, method, function (...a) {
+    if (!seen.faults && inside.every((name) => new Error().stack.includes(name))) { seen.faults++; throw new Error('a read failed'); }
+    return original.apply(this, a);
+  });
+  return seen;
+};
+
+test('#4784 a round read that fails at the backfill of round 5\'s reseat row keeps its table\'s round 9: picked, not lapsed', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  putRound(db, 5, now - 5 * DAY, { ...TABLE, roundIndex: 5 });
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
+  putRound(db, 9, now - 4 * DAY, { ...TABLE, roundIndex: 9 });
+  const seen = failOnce(t, 'get', ['reseatAt', 'backfillReseats']);
+  const mark = await walkOnce(t, db, now);
+  const rows = db.prepare('SELECT COUNT(*) AS n FROM seat_reseats').get().n;
+  db.close();
+  assert.deepEqual({ faults: seen.faults, rows, picked: [...mark.picked].sort(), lapsed: mark.lapsed },
+    { faults: 1, rows: 0, picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
+});
+
+test('#4784 a gathered check-in whose contract read fails after the wait keeps its table\'s round 9: picked, not lapsed', async (t) => {
+  const seen = failOnce(t, 'contractOf', ['gatheredAt']);
+  const checkIn = (db, now) => putRound(db, 5, now - 2 * DAY, { ...TABLE, roundIndex: 5 });
+  const got = await landsDuringWait(t, (db) => gather(db, ridOf(5)), checkIn);
+  assert.deepEqual({ faults: seen.faults, ...got }, { faults: 1, picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
 });

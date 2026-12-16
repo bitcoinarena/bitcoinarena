@@ -238,8 +238,14 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   let reseatsCheckedMs = 0;
   const tableStarts = new Map();   // anchor hex -> round 0's start
   /** Where a round's certificate sits in its table's reseat list: { anchorHex, index }, null for a round that is no later round of a table. */
-  const reseatAt = (rid, posted = null) => {
-    let c; try { const row = round.get(rid); c = row ? decodeRoundContract(new Uint8Array(row.contract)) : posted; } catch { c = posted; }
+  // `strict` (the backfill, kanban #4784): a failed read or a held contract that does not decode throws - only a round held nowhere here is none
+  const reseatAt = (rid, posted = null, strict = false) => {
+    let c;
+    if (strict) {
+      const row = round.get(rid);
+      if (!row && db.prepare('SELECT 1 FROM rounds WHERE round_id = ?').get(rid)) throw new Error(`round ${toHex(rid).slice(0, 16)}: its contract does not decode`);
+      c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
+    } else try { const row = round.get(rid); c = row ? decodeRoundContract(new Uint8Array(row.contract)) : posted; } catch { c = posted; }
     const a = c ? tableAnchorOf(c) : null;
     return a && !a.first ? { anchorHex: toHex(a.anchorId), index: c.roundIndex } : null;
   };
@@ -276,9 +282,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       for (const r of rows) {
         after = r.rowid;
         const rid = new Uint8Array(r.round_id);
-        const at = reseatAt(rid);
+        const at = reseatAt(rid, null, true);
         if (!at) continue;
-        // kanban #4784: a failed read or write of the index fails the backfill (reseatsReady false: the walk keeps the round); only the decode is optional
+        // kanban #4784: a failed read of the round or write of the index fails the backfill (reseatsReady false: the walk keeps the round); only the decode is optional
         const c = db.prepare('SELECT cert FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, r.role);
         writeReseat(rid, r.role, at);
         try { listReseat(at.anchorHex, r.role, at.index, rid, decodeSeated(new Uint8Array(c.cert))); } catch { /* unread */ }
