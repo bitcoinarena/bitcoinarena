@@ -49,6 +49,7 @@
 // Both say what 5A.3B says - the node alone after maturity, the quorum before
 // it - in bytes that a node can actually spend with.
 import { taggedHash, fromHex } from './hash.js';
+import { toHex, bytesEqual, joinBytes, isBytes32 } from './bytes.js';
 
 /** BIP-341's leaf version for tapscript. */
 export const TAPLEAF_VERSION = 0xc0;
@@ -116,7 +117,7 @@ export const TESTNET4_LEGACY_V1_BONDS = Object.freeze([
   '565a7ba30d89ba5be935151782ea4a52c23ca653c861314af4fb41ab69f27806:0',
 ]);
 
-const legacyTxidHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const legacyTxidHex = toHex;
 /** A txid as given (internal-order bytes, or display hex) and its vout, in TESTNET4_LEGACY_V1_BONDS' form. */
 function legacyOutpoint(outpoint) {
   if (!outpoint || !Number.isInteger(outpoint.vout)) return null;
@@ -214,17 +215,12 @@ const OP_CHECKSIG = 0xac;
 const OP_CHECKSIGADD = 0xba;
 const OP_NUMEQUAL = 0x9c;
 
-const cat = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
+const cat = joinBytes;
 
 // Named for this file: the bundler flattens every module into one scope, so a
 // helper called is32 here and is32 in contracts.js would be two values under
 // one name for whoever reads it last.
-const isKey32 = (b) => b instanceof Uint8Array && b.length === 32;
+const isKey32 = isBytes32;
 
 /** Bitcoin's minimal push of a number, as a script encodes a locktime. */
 function pushNumber(n) {
@@ -370,7 +366,7 @@ export function keyAggCoefficients(keys) {
   }));
 }
 
-const sameKey = (a, b) => a.every((v, i) => v === b[i]);
+const sameKey = bytesEqual;
 const ONE_COEFFICIENT = (() => {
   const one = new Uint8Array(32);
   one[31] = 1;
@@ -386,8 +382,7 @@ const ONE_COEFFICIENT = (() => {
 const AGGREGATES = new WeakMap();   // combine -> Map(keys hex -> { ok, key, terms })
 const keysHex = (keys) => {
   if (!Array.isArray(keys) || !keys.every((k) => k instanceof Uint8Array)) return null;
-  let h = ''; for (const k of keys) { for (const b of k) h += (b < 16 ? '0' : '') + b.toString(16); h += '.'; }
-  return h;
+  return keys.map(toHex).join('.') + '.';
 };
 export function aggregateKeys(keys, { combine } = {}) {
   if (typeof combine !== 'function')
@@ -583,7 +578,7 @@ export function bondOutputKeyMatches(onChain, inputs, { tweakPoint, combine } = 
   if (!isKey32(onChain)) return { ok: false, why: 'that is not a 32-byte taproot output key' };
   const built = bondOutputKey(inputs, { tweakPoint, combine });
   if (!built.ok) return built;
-  if (!built.outputKey.every((b, i) => b === onChain[i])) {
+  if (!bytesEqual(built.outputKey, onChain)) {
     return {
       ok: false,
       why: 'that output key is not the taproot tweak of the keys and maturity it declares',

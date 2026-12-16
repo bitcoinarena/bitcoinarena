@@ -29,6 +29,7 @@
 // code that built it is checked by its own opinion; this one is handed to
 // BIP-340's verifier, which is the same one a taproot output uses.
 import { taggedHash, bytesToBigInt, toHex } from './hash.js';
+import { joinBytes } from './bytes.js';
 import { FIELD, scalarTo32, scalarFrom32 } from './shares.js';
 import { bindingFactors, groupCommitment, interpolatingValue, nonceGenerate } from './frost.js';
 
@@ -47,12 +48,7 @@ export const nonceGenerate340 = (randomBytes, share) => nonceGenerate(randomByte
 export const SIGNATURE_BYTES = 64;
 
 const mod = (n) => ((n % FIELD) + FIELD) % FIELD;
-const cat = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
+const cat = joinBytes;
 
 /** A compressed point's x, and whether its y is even. Both are in the encoding. */
 export const xOnly = (point) => point.subarray(1);

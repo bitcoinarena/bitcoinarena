@@ -23,7 +23,8 @@ function node(refreshAnswer) {
   const refresh = async ({ state }) => {
     calls.push(1);
     const r = refreshAnswer();
-    if (r.ok) state.save({ endpointUpdate: { endpoint: NEW, txid: r.update.txid, atMs: T0 } });
+    // as the real refresh (change-roles.js refreshEndpoint): the address its advert names too - an update is on its way only while it is the newest (kanban #4497)
+    if (r.ok) state.save({ advertEndpoint: NEW, endpointUpdate: { endpoint: NEW, txid: r.update.txid, atMs: T0 } });
     return r;
   };
   const pass = (o = {}) => followReach({ home, publicEndpoint: NEW, censusRead: true, ownEndpoints: [OLD], refresh, removeTunnel: async () => ({ ok: true }), nowMs: T0, ...o });

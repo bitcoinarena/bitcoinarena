@@ -58,6 +58,7 @@
 // one.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
+import { bytesEqual, isBytes32 } from './bytes.js';
 import { NETWORK_ID_TESTNET4 } from './genesis-ids.js';
 import {
   PROTOCOL_VERSION, speaksVersion, TYPE_SIGNED_DONATION_SET, TYPE_AUTHORITY_ROTATION, TAG,
@@ -67,8 +68,8 @@ import { encodeDonationSet, decodeDonationSet, donationSetStands, donationSetId,
 /** The 64 bytes beside the object, as for every other signature in here. */
 export const DONATION_SIGNATURE_BYTES = 64;
 
-const isDonationBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
-const sameDonationBytes32 = (a, b) => a.every((x, i) => x === b[i]);
+const isDonationBytes32 = isBytes32;
+const sameDonationBytes32 = bytesEqual;
 
 /**
  * THE BYTES THE AUTHORITY SIGNS.

@@ -4851,9 +4851,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // "Order not placed: ... That invite names another federation than the round's 4dc88be70830d361" - the round's federation's record had
           // not been read on this page, so the lobby's invite, of another federation, was taken). The gate below still checks it names the round's.
           const kept = ARENACLIENT.rememberedInvite ? ARENACLIENT.rememberedInvite(window.ARENA_BROWSER_STORE(), fid) : null;
+          // kanban #5118 (c): an invite a verified record named earlier on this page counts too (a later read of the records may have failed)
+          const seen = window.ARENA_INVITE_OF ? window.ARENA_INVITE_OF(fid) : null;
           if (st && st.invite && ARENACLIENT.inviteNamesFederation(st.invite, fid)) {
             named.federation = st.invite;
             console.log('[arena] join: the round is in federation ' + fid.slice(0, 16) + ', joined with its own invite');
+          } else if (seen) {
+            named.federation = seen;
+            console.log('[arena] join: the round is in federation ' + fid.slice(0, 16) + ', joined with the invite its verified record named');
           } else if (kept && ARENACLIENT.inviteNamesFederation(kept, fid)) {
             named.federation = kept;
             console.log('[arena] join: no record of federation ' + fid.slice(0, 16) + ' read on this page - joined with the invite this browser used for it before');
@@ -5334,7 +5339,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // sondern übertragen in die andere federation"; "es sollte automatisch passieren"): before a top-up, what the round's federation lacks
           // is moved from the wallet's federation that holds the most spendable sats - its e-cash to a seat, the seat's e-cash of this federation
           // back (ARENA_EXCHANGE_INTO). No gateway, no invoice, no dialog. The Lightning swap and its "Enter by swap" press are gone from here.
-          let exchangeRefused = '';
+          let exchangeRefused = '', moveT0 = 0;   // kanban #5118: when a move across federations began, measured to the funded wallet
           try {
             const here = Array.from(named.round.federationId, (b) => b.toString(16).padStart(2, '0')).join('');
             const needMsat = BigInt(named.round.stakeMsat) + BigInt(donation.donationMsat || 0n);
@@ -5342,8 +5347,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             let have = 0n; try { have = c ? BigInt(await c.balanceMsat()) : 0n; } catch { have = 0n; }
             if (have < needMsat && window.ARENA_EXCHANGE_INTO) {
               const committee = window.ARENA_COMMITTEE_SEATS ? await window.ARENA_COMMITTEE_SEATS(named.roundIdHex, named.round, named.nodes || []) : [];   // kanban #3968
+              moveT0 = Date.now();
               const r = await window.ARENA_EXCHANGE_INTO({ to: here, toInvite: named.federation, needMsat: needMsat - have, nodes: named.nodes || [], committee, seed, LockClient: wasm.LockClient, onStep });
               window.ARENA_EXCHANGED = r;
+              if (!(r && r.ok)) moveT0 = 0;
               // kanban #3542: a CRITICAL federation is not drawn from - said on the line and in the deposit offer that follows
               if (r && r.critical) { exchangeRefused = r.why; onStep(r.why); }
               console.log(`[arena] exchange into ${here.slice(0, 8)}: ${r.ok ? `${r.msat} msat from ${String(r.from).slice(0, 8)} in ${r.ms} ms` : r.why}`);
@@ -5381,7 +5388,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // THE TOP-UP, ONLY IF THE PLAYER WALLET IS SHORT: into the wallet, not into the round.
           const early = earlyDeposit ? await earlyDeposit : null;
           lap('early deposit');
-          await ARENACLIENT.fundPlayerWallet(Object.assign({}, wallet, { early,
+          // kanban #5118: the move's time, measured from the exchange to the funded wallet (or to the entry's close it missed) - the lobby's next choice counts it
+          const noteMove = () => { if (moveT0 && window.ARENA_NOTE_MOVE_MS) { window.ARENA_NOTE_MOVE_MS(vault(), Date.now() - moveT0); console.log('[arena] #5118 move measured: ' + (Date.now() - moveT0) + ' ms'); moveT0 = 0; } };
+          try { await ARENACLIENT.fundPlayerWallet(Object.assign({}, wallet, { early,
             // THE PLAYER CHOOSES THE DEPOSIT (GROSS-INVOICE-2053): the modal - the round tabs, a gross invoice, a close.
             askDeposit: (offer) => window.ARENA_ASK_JOIN_DEPOSIT(offer, (o) => { if (!window.ARENA_MONEY_ALERT.room()) { window.ARENA_MONEY_ALERT.needRoom(); throw new Error('this browser\u2019s storage has to be compressed before a deposit'); } return showDepositOffer(o, { message: ARENACLIENT.DEPOSIT_INSUFFICIENT + (exchangeRefused ? ' (' + exchangeRefused.replace(/^your/, 'Your') + '.)' : '') }); }),
             // NOT PAST THE ROUND'S ENTRY (MF 18): the request ends at the round's last entry instant, by name
@@ -5391,7 +5400,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               window.ARENA_DEPOSIT = { invoice: d.invoice, amountMsat: String(d.amountMsat) };
               console.log('[arena] player wallet deposit: ' + String(d.amountMsat) + ' msat, ' + d.invoice);
             },
-          }));
+          })); } finally { noteMove(); }
           console.log('[arena] join step <- deposit (in the player wallet)');
           if (depositEl) window.ArenaText.say(depositEl, '');
           return wallet;
@@ -7398,8 +7407,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       try {
         const wasm = await window.ARENA_LOCK_WASM(); await wasm.default();
         const seed = ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)) });
-        const toInvite = ARENACLIENT.rememberedInvite ? ARENACLIENT.rememberedInvite(window.ARENA_BROWSER_STORE(), to) : null;
-        const r = await window.ARENA_EXCHANGE_INTO({ to, toInvite, needMsat: need - spendable(to), nodes: window.ARENA_ROW_NODES(first.id), seed, LockClient: wasm.LockClient });
+        // kanban #5118 (c): the round federation's invite from the records this page verified - a new wallet never joined it, so none was remembered
+        // and the move made ahead never ran (walletTo opened with no invite); the next lobby answer tries again once a record names it
+        const toInvite = window.ARENA_INVITE_OF ? window.ARENA_INVITE_OF(to) : (ARENACLIENT.rememberedInvite ? ARENACLIENT.rememberedInvite(window.ARENA_BROWSER_STORE(), to) : null);
+        if (!toInvite) { st.lastMs = 0; console.log('[arena] money moved ahead: no verified invite of federation ' + to.slice(0, 8) + ' yet'); return; }
+        // kanban #5119: the round's drawn committee, as the join hands it (#3968) - with daily.json gone it is the only seat list an exchange may hand
+        // notes to, and without it every minute said "no seat of the round's committee (nor one this site names) to exchange at"
+        const nodes = window.ARENA_ROW_NODES(first.id);
+        const committee = window.ARENA_COMMITTEE_SEATS ? await window.ARENA_COMMITTEE_SEATS(first.id, first.contract || first.raw.contract, nodes) : [];
+        const r = await window.ARENA_EXCHANGE_INTO({ to, toInvite, needMsat: need - spendable(to), nodes, committee, seed, LockClient: wasm.LockClient });
         window.ARENA_PREPARED = r;
         console.log(`[arena] money moved ahead into ${to.slice(0, 8)}: ${r.ok ? `${r.msat} msat from ${String(r.from).slice(0, 8)} in ${r.ms} ms` : r.why}`);
       } catch (e) { console.warn('[arena] money moved ahead: ' + e.message); }
@@ -7435,6 +7451,94 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     window.ARENA_ORDER_EXPIRY_AT = (chosen, nowMs = Date.now()) => {
       const at = Number(chosen && chosen.orderExpiryMs) || 0, life = Number(chosen && chosen.orderLifeMs) || 0;
       return at > 0 && life > 0 ? Math.max(at, Math.floor(nowMs) + life) : at;
+    };
+    // A PAID JOIN THAT NEEDS A MOVE FITS ITS ROUND (kanban #5118, the daily playtest #5112 2026-12-14 21:19Z): a new wallet held its 3,000 sat
+    // welcome in federation b18947f0 and joined a paid RPS round of 337ae01a that closed 63 s later; the stake's move across federations (the
+    // exchange, then its arrival) was not done when the entry closed - "the round's entry closed ... before the deposit arrived". A round is now
+    // (a) joined as it is when its federation already holds the stake spendable; (b) when a move is needed, joined only if its entry closes later
+    // than the measured move time and a margin (and, from the lobby, the way to the hoster) - else the next table's round of the same stake, said
+    // in a plain line, or none; (c) the round federation's invite comes from the records this page verified, kept once seen (ARENA_INVITE_OF).
+    const MOVE_MS_KEY = 'arena.move.ms', MOVE_DEFAULT_MS = 90000, MOVE_FLOOR_MS = 30000, MOVE_MARGIN_MS = 20000;
+    window.ARENA_MOVE_MS = (store) => {
+      try {
+        const kept = JSON.parse((store && store.getItem(MOVE_MS_KEY)) || '[]').map(Number).filter((x) => Number.isFinite(x) && x > 0);
+        return kept.length ? Math.max(MOVE_FLOOR_MS, ...kept) : MOVE_DEFAULT_MS;
+      } catch { return MOVE_DEFAULT_MS; }
+    };
+    window.ARENA_NOTE_MOVE_MS = (store, ms) => {
+      const v = Math.round(Number(ms));
+      if (!store || !Number.isFinite(v) || v <= 0) return;
+      try {
+        let kept = []; try { kept = JSON.parse(store.getItem(MOVE_MS_KEY) || '[]'); } catch { kept = []; }
+        store.setItem(MOVE_MS_KEY, JSON.stringify([...(Array.isArray(kept) ? kept : []), v].slice(-5)));
+      } catch { /* kept only where the browser keeps it */ }
+    };
+    const verifiedInvites = new Map();   // federation hex -> the invite a verified record named, kept for the page's life
+    window.ARENA_NOTE_FED_INVITES = (all) => {
+      try { for (const [f, v] of (all && all.entries ? all.entries() : [])) if (v && v.invite && ARENACLIENT.inviteNamesFederation(v.invite, f)) verifiedInvites.set(f, v.invite); } catch { /* none kept */ }
+    };
+    window.ARENA_INVITE_OF = (fid) => {
+      const f = String(fid || '').toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(f)) return null;
+      const st = window.ARENA_FED_LOADS && typeof window.ARENA_FED_LOADS.get === 'function' ? window.ARENA_FED_LOADS.get(f) : null;
+      if (st && st.invite && ARENACLIENT.inviteNamesFederation(st.invite, f)) { verifiedInvites.set(f, st.invite); return st.invite; }
+      if (verifiedInvites.has(f)) return verifiedInvites.get(f);
+      let kept = null;
+      try { kept = ARENACLIENT.rememberedInvite ? ARENACLIENT.rememberedInvite(window.ARENA_BROWSER_STORE(), f) : null; } catch { kept = null; }
+      return kept && ARENACLIENT.inviteNamesFederation(kept, f) ? kept : null;
+    };
+    // rows: lobby rows ({ id, free, entryCloseMs, contract: { federationId, stakeMsat } }); parts: the balance's split. Answers { id, move, swapped, from, why }:
+    // id null when no round of the stake can be reached in time; the wanted round as it is when nothing can be moved (the join's own deposit)
+    window.ARENA_PAID_CHOICE = ({ rows = [], parts = [], nowMs = Date.now(), moveMs = MOVE_DEFAULT_MS, marginMs = MOVE_MARGIN_MS, wanted = null, statusOf = () => '' }) => {
+      const hex = (u) => (u && typeof u === 'object' && ArrayBuffer.isView(u) ? Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('') : String(u || '').toLowerCase());
+      const contractOf = (r) => (r && (r.contract || (r.raw && r.raw.contract))) || {};
+      const fedOf = (r) => hex(contractOf(r).federationId);
+      const stakeOf = (r) => { try { return r.free ? 0n : BigInt(contractOf(r).stakeMsat || 0); } catch { return 0n; } };
+      const needOf = (r) => stakeOf(r) + stakeOf(r) / 20n;   // the stake and 5 % for the fees, as the move made ahead counts it
+      const spendOf = (p) => BigInt(Math.max(0, Number(p.sats || 0) - Number(p.merging || 0) - Number(p.arriving || 0) - Number(p.moving || 0))) * 1000n;
+      const here = (f) => (parts || []).filter((p) => p && p.federation === f).reduce((s, p) => s + spendOf(p), 0n);
+      const covered = (r) => here(fedOf(r)) >= needOf(r);
+      const source = (r) => (parts || []).filter((p) => p && /^[0-9a-f]{64}$/.test(String(p.federation)) && p.federation !== fedOf(r) && String(statusOf(p.federation) || '') !== 'CRITICAL'
+        && spendOf(p) >= needOf(r) - here(fedOf(r))).sort((x, y) => (spendOf(y) > spendOf(x) ? 1 : -1))[0] || null;
+      const leftMs = (r) => Number(r.entryCloseMs || 0) - nowMs;
+      const fits = (r) => leftMs(r) >= moveMs + marginMs;
+      const s8 = (x) => String(x).slice(0, 8);
+      const secs = (ms) => Math.max(0, Math.round(ms / 1000));
+      const w = wanted ? (rows || []).find((r) => r && r.id === wanted) : null;
+      if (!w) return { id: wanted, move: false, swapped: false, from: null, why: '' };
+      if (covered(w)) return { id: w.id, move: false, swapped: false, from: null, why: '' };
+      const src = source(w);
+      if (!src) return { id: w.id, move: false, swapped: false, from: null, why: '' };   // nothing to move from: the join tops up as before
+      if (fits(w)) return { id: w.id, move: true, swapped: false, from: src.federation, why: '' };
+      const said = `Your sats are in federation ${s8(src.federation)}; moving them into round ${s8(w.id)}'s federation takes about ${secs(moveMs)} s, and its entry closes in ${secs(leftMs(w))} s.`;
+      const next = (rows || []).filter((r) => r && r.id !== w.id && r.joinable !== false && !r.free === !w.free && stakeOf(r) === stakeOf(w) && leftMs(r) > 3000)
+        .sort((x, y) => Number(x.entryCloseMs) - Number(y.entryCloseMs));
+      const alt = next.find(covered) || next.find((r) => fits(r) && source(r));
+      // NONE FITS: THE ONE THAT CLOSES LAST, AND THE MOVE STARTS NOW (kanban #5119, the daily playtest 2026-12-15 04:15Z/04:26Z): Next Block's paid rounds come
+      // every 90 s and are listed at most ~122 s before their close, so no round ever fitted the 90 s move + margin and every tap joined nothing, for good.
+      // The round of the stake that closes last is joined; a move that misses its close goes on to the next table with the money already moved
+      // (moveOnIfMissed), and the next tap finds that federation paid. `fallback`: the stake confirmation does not refuse its round for it.
+      if (!alt) {
+        const last = [w, ...next].filter((r) => source(r)).sort((x, y) => Number(y.entryCloseMs) - Number(x.entryCloseMs))[0] || w;
+        return { id: last.id, move: true, swapped: last.id !== w.id, fallback: true, from: src.federation, said,
+          why: `${said} No round of this stake closes later - you join round ${s8(last.id)}, its entry closes in ${secs(leftMs(last))} s, and the move starts now.` };
+      }
+      const move = !covered(alt);
+      return { id: alt.id, move, swapped: true, from: move ? src.federation : null, said,
+        why: `${said} You join the next table instead: round ${s8(alt.id)}, its entry closes in ${secs(leftMs(alt))} s.` };
+    };
+    // THE LOBBY'S OWN CHOICE: the rows of the wanted round's game, the wallet's split, the move time this browser measured; `leadMs` is the way
+    // from the tap to the stake's confirmation (the hoster's page, the choice there) - 0 at the confirmation itself
+    window.ARENA_PAID_PICK = (wanted, { leadMs = 0, nowMs = Date.now() } = {}) => {
+      try {
+        const rows = (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable);
+        const w = rows.find((r) => r.id === wanted);
+        if (!w) return { id: wanted, move: false, swapped: false, from: null, why: '' };
+        const gid = (r) => { const c = r.contract || (r.raw && r.raw.contract) || {}; return c.gameId && typeof c.gameId === 'object' && ArrayBuffer.isView(c.gameId) ? Array.from(c.gameId, (b) => b.toString(16).padStart(2, '0')).join('') : String(c.gameId || ''); };
+        const statusOf = (f) => { const s = window.ARENA_FED_LOADS && window.ARENA_FED_LOADS.get ? window.ARENA_FED_LOADS.get(f) : null; return String((s && s.status) || ''); };
+        return window.ARENA_PAID_CHOICE({ rows: rows.filter((r) => gid(r) === gid(w)), parts: (window.ARENA_WALLET_BALANCE && window.ARENA_WALLET_BALANCE.parts) || [], nowMs,
+          moveMs: window.ARENA_MOVE_MS(window.ARENA_BROWSER_STORE()), marginMs: MOVE_MARGIN_MS + Math.max(0, Number(leadMs) || 0), wanted, statusOf });
+      } catch (e) { console.warn('[arena] #5118 paid pick: ' + (e && e.message ? e.message : e)); return { id: wanted, move: false, swapped: false, from: null, why: '' }; }
     };
     // A STAKE AND AN ORDER ASKED FROM A HOSTED ROUND (kanban #3978 ruling 12083 (3)): made by this page's own join, as a pick or a hidden move
     // is - the entry, its locks, the seats - and answered { ok, result: { entry } } once a seat took it
@@ -7479,8 +7583,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, index: (rec && rec.index) || 0, commit: req.commit, pick: req.pick, stakeSats: req.stake }; },
         () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }, 90000, rec && rec.game,
         // kanban #4511/#4514/#4516: a stake request is joined only when it names the round's own stake - the amount shown is the amount locked
-        () => { const sats = confirmRoundStakeSats(req.round); return sats === null ? 'this page could not start the entry for that round: its lobby does not list it, so its stake is not known - nothing was locked'
-          : sats !== req.stake ? 'the request named a stake of ' + req.stake + ' sat; this round stakes ' + sats + ' sat - nothing was locked' : null; }),
+        () => { const sats = confirmRoundStakeSats(req.round); if (sats === null) return 'this page could not start the entry for that round: its lobby does not list it, so its stake is not known - nothing was locked';
+          if (sats !== req.stake) return 'the request named a stake of ' + req.stake + ' sat; this round stakes ' + sats + ' sat - nothing was locked';
+          // kanban #5118: a stake that must be moved across federations and cannot arrive before this round's entry closes is refused here, in words
+          const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(req.round, { leadMs: 0 }) : null;
+          return fit && fit.id !== req.round && !fit.fallback ? fit.said + ' Nothing was moved or locked - ' + (fit.id ? 'join round ' + String(fit.id).slice(0, 8) + ' from the lobby instead.' : 'no round of this stake closes late enough yet; try again in a minute.') : null; }),
       order: (req, rec) => confirmJoin(req.round, () => {
         let orderIndex = 0;
         try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
@@ -9927,6 +10034,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // at its nodes stands - PLAY hands the player to that round's hoster, which serves that round's own version
       const ids = new Set([id, ...(window.ARENA_GAME_FAMILY || []).map((x) => String(x).toLowerCase())]);
       let shown = '', tapped = null;
+      // kanban #5119: a game entered here (Next Block) stakes before the way to the hoster - no lead counted for it; each card's #5118 line kept by round
+      const entersInGame = !!(ARENACLIENT.handoffEntersInGame && ARENACLIENT.handoffEntersInGame(game.manifest));
+      const notes = new Map();
       const paint = () => {
         const open = (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000)
           .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs)).slice(0, 12);
@@ -9948,7 +10058,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const said = document.createElement('div'); said.className = 'arena-hosted-said';
             const text = document.createElement('div'); text.className = 'arena-hosted-text'; text.append(name, meta);
             card.append(text, join, said);
-            const go = () => { tapped = r.id; window.ARENA_LOBBY_ACT.join(r.id); };
+            // kanban #5118: a paid round its stake cannot reach in time (a move across federations) is not joined - the next table's round is, said here
+            const go = () => { const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: entersInGame ? 30000 : 0 }) : { id: r.id, why: '' };
+              notes.set(r.id, fit.why || '');
+              if (fit.why) { said.textContent = fit.why; console.log('[arena] #5118 ' + fit.why); }
+              if (!fit.id) return;
+              tapped = fit.id; window.ARENA_LOBBY_ACT.join(fit.id); };
             card.onclick = go; join.onclick = (e) => { e.stopPropagation(); go(); };
             card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
             rows.append(card);
@@ -9960,7 +10075,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         for (const m of rows.querySelectorAll('.arena-hosted-meta')) if (m.arenaTick) m.arenaTick();
         for (const c of rows.querySelectorAll('.arena-hosted-card')) {
           const here = j && c.dataset.round === j.round;
-          const s = c.querySelector('.arena-hosted-said'); if (s) { s.textContent = here ? words : ''; s.classList.toggle('bad', !!(here && j.state === 'refused')); }
+          const note = notes.get(c.dataset.round) || '';   // kanban #5119: the tap's line stays (paint wiped it within a second)
+          const s = c.querySelector('.arena-hosted-said'); if (s) { s.textContent = here ? (words || note) : note; s.classList.toggle('bad', !!(here && j.state === 'refused')); }
           c.classList.toggle('busy', !!(here && j.state !== 'refused' && words));
           const b = c.querySelector('.arena-hosted-join-btn'); if (b) b.textContent = here && j.state !== 'refused' && words ? 'Joining…' : (here && j.state === 'refused' ? 'Try again' : 'Join');
         }
@@ -11815,6 +11931,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // read ARENA_FED_LOADS, the live statuses, as before.
       const FED_KEPT_KEY = 'arena.fed.statuses.kept';
       window.ARENA_KEEP_FED_LOADS = (all) => {
+        if (window.ARENA_NOTE_FED_INVITES) window.ARENA_NOTE_FED_INVITES(all);   // kanban #5118 (c)
         try {
           const rows = [...all.entries()].filter(([, v]) => v && v.status).map(([k, v]) => [k, { status: v.status, load: typeof v.load === 'number' ? v.load : null }]);
           if (rows.length) window.ARENA_BROWSER_STORE().setItem(FED_KEPT_KEY, JSON.stringify({ at: Date.now(), rows }));
@@ -12347,10 +12464,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // a paying row that locks is listed, the lock client is loaded and this seed's wallet for its federation is joined in
       // the background; PLAY's deposit, the lock and the withdraw then use that open wallet (page-lock.js playerWallet).
       function warmPlayerWallet(named, rows) {
-        if (window.ARENA_WALLET_WARM || !named || !named.federation) return;
+        if (window.ARENA_WALLET_WARM || !named) return;
         const r = (rows || []).find((x) => !x.free && x.raw && x.raw.contract && ARENACLIENT.roundLocks(x.raw.contract));
         const seed = r ? walletSeed() : null;
         if (!seed) return;
+        // kanban #5118 (c): the round federation's own invite - the lobby's named the wallet's welcome federation (b18947f0) while every paid round
+        // stakes into 337ae01a, and this open failed on every lobby answer ("that invite is to federation b18947f0 ..."); none known yet: the next answer
+        const roundFed = ARENACLIENT.toHex(r.raw.contract.federationId);
+        const invite = named.federation && ARENACLIENT.inviteNamesFederation(named.federation, roundFed) ? named.federation : (window.ARENA_INVITE_OF ? window.ARENA_INVITE_OF(roundFed) : null);
+        if (!invite) return;
         const t0 = Date.now();
         window.ARENA_WALLET_WARM = (async () => {
           const wasm = await window.ARENA_LOCK_WASM();
@@ -12360,7 +12482,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // never opened (measured on the regtest stack: "that round names stake_expiry_blocks 34770 where §23.1 rules 144")
           const lobbyMarket = ARENACLIENT.marketForRound ? ARENACLIENT.marketForRound(r.raw.contract) : null;
           const warmRound = lobbyMarket && lobbyMarket.terms ? Object.assign({}, r.raw.contract, { marketTerms: lobbyMarket.terms }) : r.raw.contract;
-          const client = await ARENACLIENT.playerWallet({ round: warmRound, invite: named.federation, seed, LockClient: wasm.LockClient, storage: vault(),
+          const client = await ARENACLIENT.playerWallet({ round: warmRound, invite, seed, LockClient: wasm.LockClient, storage: vault(),
             onStep: (step) => console.log('[arena] player wallet: ' + step + ', ' + (Date.now() - t0) + ' ms') });
           console.log('[arena] player wallet open in the lobby, ' + (Date.now() - t0) + ' ms');
           // THE LOCK QUOTES ASKED AHEAD for this round, at the donation the join will write (the join's 2-3 s; page-lock

@@ -161,10 +161,10 @@ test('a fresh node through the wizard: chain, roles, seed asked back, owner boun
   assert.ok((await c.get('/api/state')).json.done.lightning, 'no custody: no Lightning step');
   assert.equal((await c.post('/api/roles', { roles: ['verify', 'settlement', 'custody'] })).json.ok, true);
 
-  // THE APPS (kanban #569): the release's three, all chosen at first; the node hosts the ones saved
+  // THE APPS (kanban #569, #4008): the release's four, all chosen at first; the node hosts the ones saved
   s = (await c.get('/api/state')).json;
   assert.equal(s.step, 'apps');
-  assert.deepEqual([s.appInfo.map((a) => `${a.id}:${a.versions}`), s.apps], [['nextblock', 'btc-updown', 'rock-paper-scissors'].map((a) => `${a}:${JSON.parse(readFileSync(join(RELEASE, 'packages', a, 'app.json'), 'utf8')).registrations.length}`), ['nextblock', 'btc-updown', 'rock-paper-scissors']]);   // each app's own app.json at its pin (kanban #3919)
+  assert.deepEqual([s.appInfo.map((a) => `${a.id}:${a.versions}`), s.apps], [['nextblock', 'btc-updown', 'orange-pill-run', 'rock-paper-scissors'].map((a) => `${a}:${JSON.parse(readFileSync(join(RELEASE, 'packages', a, 'app.json'), 'utf8')).registrations.length}`), ['nextblock', 'btc-updown', 'orange-pill-run', 'rock-paper-scissors']]);   // each app's own app.json at its pin (kanban #3919)
   assert.equal((await c.post('/api/apps', { apps: ['nextblock', 'rock-paper-scissors'] })).json.ok, true);
   assert.equal((await c.get('/api/state')).json.step, 'seed');
 

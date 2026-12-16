@@ -8,10 +8,13 @@
 //
 //     [ARENA_RELEASE_NETWORK=testnet4] [ARENA_RELEASE_REPO=bitcoinarena/bitcoinarena] node tools/release/latest.mjs <version> <commit> <dir holding SHA256SUMS> <out dir>
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { parseSums } from '../../packages/arena-installer/src/release-verify.js';
 // [download.json]: where nodes fetch the assets (tools/release/unlisted.mjs) - signed with the rest
 const [version, commit, dir, out, downloadFile] = process.argv.slice(2);
 if (!version || !/^[0-9a-f]{40}$/.test(commit || '') || !dir || !out) { console.error('usage: latest.mjs <version> <commit> <dir with SHA256SUMS> <out dir>'); process.exit(2); }
-const assets = Object.fromEntries(readFileSync(`${dir}/SHA256SUMS`, 'utf8').trim().split('\n').map((l) => l.trim().split(/\s+\*?/)).filter((p) => p.length === 2).map(([h, n]) => [n, h]));
+const parsed = parseSums(readFileSync(`${dir}/SHA256SUMS`, 'utf8'));
+if (!parsed || !parsed.size) { console.error(`${dir}/SHA256SUMS is empty, malformed or repeats a file name`); process.exit(2); }
+const assets = Object.fromEntries(parsed);
 const tag = `v${version}`;
 const download = downloadFile ? JSON.parse(readFileSync(downloadFile, 'utf8')) : undefined;
 // kanban #5048 (review 1214): the network and the release repository are the publisher's, not fixed here - ARENA_RELEASE_NETWORK (testnet4,

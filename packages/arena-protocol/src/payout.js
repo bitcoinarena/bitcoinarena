@@ -9,6 +9,7 @@
 
 import { Writer, Reader } from './encode.js';
 import { taggedHash, bytesToBigInt } from './hash.js';
+import { toHex, compareBytes } from './bytes.js';
 import { TAG, TYPE_PAYOUT_TABLE, PROTOCOL_VERSION, speaksVersion, saltsTies, splitsTies } from './constants.js';
 
 export const DELIVERED = 'DELIVERED';
@@ -47,7 +48,7 @@ export const isRefund = (outcome) => REFUNDS.includes(outcome);
 export function withGoneStakes(entries, gone) {
   const keys = gone instanceof Set ? gone : new Set(gone instanceof Map ? gone.keys() : (gone || []));
   if (!keys.size) return entries;
-  const hexOf = (k) => (k instanceof Uint8Array ? [...k].map((b) => b.toString(16).padStart(2, '0')).join('') : String(k).toLowerCase());
+  const hexOf = (k) => (k instanceof Uint8Array ? toHex(k) : String(k).toLowerCase());
   return entries.map((e) => (e && !isRefund(e.outcome) && keys.has(hexOf(e.pubkey || e.playerPubkey)) ? { ...e, outcome: ENTRY_VOID, stakeGone: true } : e));
 }
 
@@ -441,11 +442,7 @@ export const payoutTableId = (t) => taggedHash(TAG.payoutTable, encodePayoutTabl
 // Exported because `interest.js` needs the same total order over ids, and a
 // second copy of a comparator is a second place for it to drift - the reason
 // `slotsForRole` imports 22A's pool mapping rather than restating it.
-export function compareBytes(a, b) {
-  for (let i = 0; i < a.length && i < b.length; i++)
-    if (a[i] !== b[i]) return a[i] - b[i];
-  return a.length - b.length;
-}
+export { compareBytes };
 
 /**
  * WHAT AN ENTRY BECOMES WHEN THE COMMITTEE COULD NOT AGREE.
