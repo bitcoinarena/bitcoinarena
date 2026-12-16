@@ -623,11 +623,15 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       }
     }
     // the certificate and its reseat row in one transaction (kanban #4963)
+    // and entry close read again right before it (kanban #5201): the seven signature checks above take milliseconds, and a call begun before close ends after it
     const at = reseatAt(rid, check.contract);
-    transact(db, () => {
+    const lapsed = transact(db, () => {
+      if (retryExpired({ rid, contract: check.contract })) return true;
       db.prepare('INSERT OR IGNORE INTO seat_certs (round_id, role, cert, confirmed) VALUES (?, ?, ?, 0)').run(rid, role, bytes);
       if (at) writeReseat(rid, role, at);
+      return false;
     });
+    if (lapsed) return { ok: false, why: 'a retry of that round ran and its entry close has passed: no certificate of it stands (kanban #5182)' };
     if (!certs.has(key) || certs.get(key) !== null) certs.set(key, v.seating.seated.map(seatedHexOf));
     keepPeers(rid, role, v.seating.seated);
     // read against the drawn seats until most of them are seen holding it, whenever and however it came (kanban #2360, #2363)

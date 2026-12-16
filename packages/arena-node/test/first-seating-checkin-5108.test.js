@@ -59,16 +59,18 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
     }
     return Response.json({ rounds: out });
   };
-  const logs = [];
+  const logs = [], seatedCalls = [];
+  let onVerify = null;   // called on each signature check: a test moves the clock in the middle of keepCert's checks
   const round = { db, pubkey: nodes[0].pubkey, get: (id) => rows.get(toHex(id)) ?? null, playersOf: () => ({ joined: 0 }) };
   // restart(): a new agent on the same store, as a seat restarted
   const make = () => seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now,
-    log: (l) => logs.push(l), contractOf: () => null, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } } });
+    log: (l) => logs.push(l), contractOf: () => null, onSeated: (...a) => seatedCalls.push(a),
+    verify: (s, m, k) => { if (onVerify) onVerify(); try { return schnorr.verify(s, m, k); } catch { return false; } } });
   let agent = make();
   const tick = async (...times) => { for (now of times) { await agent.tick(); await agent.settled(); } };
   const mine = (r) => agent.mySignature(r.rid, role)?.seated;
   const attempt = (r) => agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)]?.attempt ?? 0;
-  return { agent, rounds, tick, mine, attempt, logs, restart: () => (agent = make()), at: (ms) => { now = ms; } };
+  return { agent, rounds, tick, mine, attempt, logs, seatedCalls, restart: () => (agent = make()), at: (ms) => { now = ms; }, onVerify: (f) => { onVerify = f; } };
 }
 
 test('#4892 rule 1: a check-in already in its start lead is never the target; the next not-started check-in is, and rounds before it stay unseated', async () => {
@@ -383,6 +385,22 @@ for (const [name, only, indices, at] of RETRIED) {
       unseated(agent, r);
     });
   }
+  // the review of fix round 2: keepCert read entry close before its seven signature checks (9-10 ms measured), so a call begun 1 ms before close
+  // kept the certificate after it. Both peer routes store by this keepCert. The clock moves in the middle of the checks here, not by timing
+  test(`#5201: ${name}: a retry certificate whose signature checks run past entry close is not kept; one whose checks end before it is`, async () => {
+    for (const [to, kept] of [[1, false], [-1, true]]) {
+      const { world, r, entryClose } = await inAttempt1(only, indices, at);
+      world.at(entryClose - 2);
+      const before = world.seatedCalls.length;
+      world.onVerify(() => world.at(entryClose + to));
+      const k = world.agent.keepCert(r.rid, role, certOfSeven(r));
+      world.onVerify(null);
+      assert.equal(k.ok, kept, `checks ending at entry close ${to > 0 ? '+' : ''}${to}: ${kept ? 'kept' : 'refused'}`);
+      if (kept) { assert.ok(world.agent.certOf(r.rid, role), 'the certificate stands'); assert.equal(world.seatedCalls.length, before + 1, 'onSeated called'); continue; }
+      unseated(world.agent, r);
+      assert.equal(world.seatedCalls.length, before, 'onSeated not called');
+    }
+  });
   test(`#5201: ${name}: a retry certificate handed 1 ms before entry close is kept, by the batch answer and by POST /seating`, async () => {
     for (const by of ['batch', 'post']) {
       const { world, r, entryClose } = await inAttempt1(only, indices, at);
