@@ -46,13 +46,22 @@ try {
   const done = new Set(), last = {}; let confirmed = false, seenPlay = 0;
   for (const end = Date.now() + Number(process.env.MAXMIN || 25) * 60000; Date.now() < end && !verdict.ok;) {
     await A.p.waitForTimeout(3000);
-    for (const pg of A.ctx.pages()) {
-      const url = pg.url(), txt = await text(pg), key = url.slice(0, 50), norm = txt.replace(/\d/g, '#').slice(0, 300);
+    // kanban #5126: Up or Down from v30 and RPS from v18 play in a frame of the lobby's tab (#arena-play-frame), their stake and order asked
+    // in an overlay of the lobby (#arena-confirm-yes): every page and every /play/ frame in it is looked at, the overlay confirmed
+    for (const top of A.ctx.pages()) {
+      if (!confirmed && await top.locator('#arena-confirm-yes:visible').count().catch(() => 0)) { await top.locator('#arena-confirm-yes:visible').click().catch(() => {}); confirmed = true; log('CONFIRMED (overlay)'); }
+      const lobbyTxt = await text(top);
+      if (seenPlay && /Result signed by \d+ node|You won|You lost|You win|You lose/i.test(lobbyTxt)) { const i = lobbyTxt.search(/Result signed by|You w|You l/i); verdict.ok = true; verdict.result = 'lobby: ' + lobbyTxt.slice(Math.max(0, i - 120), i + 200); verdict.shot = await shot(top, OUT, 'result'); break; }
+    }
+    if (verdict.ok) break;
+    const views = A.ctx.pages().flatMap((pg) => [{ pg, f: pg }, ...pg.frames().filter((f) => f !== pg.mainFrame() && /\/play\//.test(f.url())).map((f) => ({ pg, f }))]);
+    for (const { pg, f } of views) {
+      const url = f === pg ? pg.url() : f.url(), txt = await text(f), key = url.slice(0, 50), norm = txt.replace(/\d/g, '#').slice(0, 300);
       if (last[key] !== norm) { last[key] = norm; log('PAGE', url.slice(0, 90), '::', txt.slice(0, 300)); }
       if (!/\/play\//.test(url)) { if (!confirmed && /confirm=/.test(url)) { const ok = pg.locator('button:visible', { hasText: /^\s*Confirm/ }).first(); if (await ok.count().catch(() => 0) && await ok.isEnabled().catch(() => false)) { await ok.click().catch(() => {}); confirmed = true; log('CONFIRMED'); } } continue; }
-      if (!seenPlay) { seenPlay = Date.now(); log('PLAYCTRL', JSON.stringify(await ctrls(pg)).slice(0, 1000)); }
+      if (!seenPlay) { seenPlay = Date.now(); log('PLAYCTRL', f === pg ? JSON.stringify(await ctrls(pg)).slice(0, 1000) : 'framed in the lobby tab'); }
       if (BAD.test(txt)) { verdict.why = `the hosted client says: ${txt.slice(Math.max(0, txt.search(BAD) - 80), txt.search(BAD) + 160)}`; verdict.shot = await shot(pg, OUT, 'client-error'); throw Object.assign(new Error(verdict.why), { said: true }); }
-      for (const re of CLICKS) { if (done.has(String(re))) continue; const bt = pg.locator('button:visible', { hasText: re }).first(); if (await bt.count().catch(() => 0) && await bt.isEnabled().catch(() => false)) { await bt.click().catch(() => {}); done.add(String(re)); log('CLICKED', re); } }
+      for (const re of CLICKS) { if (done.has(String(re))) continue; const bt = f.locator('button:visible', { hasText: re }).first(); if (await bt.count().catch(() => 0) && await bt.isEnabled().catch(() => false)) { await bt.click().catch(() => {}); done.add(String(re)); log('CLICKED', re); } }
       if (LOADONLY && Date.now() - seenPlay > 20000 && !/Reading the round from its nodes/i.test(txt)) { verdict.ok = true; verdict.result = `client loaded: ${txt.slice(0, 160)}`; verdict.shot = await shot(pg, OUT, 'loaded'); break; }
       if (/Result signed by \d+ node|You won|You lost|You win|You lose/i.test(txt)) { const i = txt.search(/Result signed by|You w|You l/i); verdict.ok = true; verdict.result = txt.slice(Math.max(0, i - 120), i + 200); verdict.shot = await shot(pg, OUT, 'result'); break; }
     }

@@ -41,7 +41,7 @@ export const STEPS = [
   // kanban #5112 (owner 2026-12-16: "No need fuer free runden zu testen"): no rps-free, no nextblock-free - the lobby offers paid rounds only (b9d+)
   ['rps-paid', 'play-rps2.mjs', { PAID: '1' }, 1500],
   // kanban #4901: no updown-free - Up/Down's day template posts only paid order-book rounds (none free listed), so it could never pass
-  ['updown-paid', 'play-one.mjs', { GAMENAME: 'btc-updown-15m', TILE: 'Bitcoin Up or Down', CLICKS: '^\\s*(▲\\s*)?Up\\b', MAXMIN: '40', PAID: '1' }, 3000],
+  ['updown-paid', 'play-one.mjs', { GAMENAME: 'btc-updown-15m', TILE: 'Bitcoin Up or Down', CLICKS: '^\\s*(▲\\s*)?Up\\b||^Buy Up$', MAXMIN: '40', PAID: '1' }, 3000],
   ['nextblock-paid', 'play-one.mjs', { GAMENAME: 'nextblock', TILE: 'Tick Tock, Next Block', LOADONLY: '1', MAXMIN: '8', PAID: '1' }, 1200],
   ['opr-free', 'play-one.mjs', { GAMENAME: 'orange-pill-run', TILE: 'Orange Pill Run', LOADONLY: '1', MAXMIN: '8' }, 1200],
 ];
