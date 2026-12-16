@@ -15,7 +15,7 @@
 //
 // NO CURVE: `verify(signature, digest, key)` is injected, as final-sig.js takes it.
 import { Writer } from './encode.js';
-import { taggedHash, toHex } from './hash.js';
+import { taggedHash, toHex, fromHex } from './hash.js';
 import { splitSignedFinalSig, decodeFinalSig, finalSigId } from './final-sig.js';
 
 export const SERVED_WINDOW_MS = 24 * 3600 * 1000;
@@ -113,7 +113,7 @@ export function servedNodesRoot({ fromMs, toMs, nodes }) {
   w.u64(BigInt(fromMs)); w.u64(BigInt(toMs));
   const sorted = [...nodes].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   for (let i = 1; i < sorted.length; i++) if (sorted[i].key === sorted[i - 1].key) throw new Error(`node ${sorted[i].key.slice(0, 16)} is listed twice`);
-  w.vec(sorted, (n, ww) => { ww.bytes32(Uint8Array.from(n.key.match(/../g).map((h) => parseInt(h, 16)))); ww.u32(n.rounds); });
+  w.vec(sorted, (n, ww) => { ww.bytes32(fromHex(n.key)); ww.u32(n.rounds); });
   return taggedHash(TAG_SERVED_NODES, w.finish());
 }
 

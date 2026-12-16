@@ -1431,7 +1431,7 @@ class ArenaFake {
   async refund() { this.calls.push({ stock: 'refund' }); return JSON.stringify({ accepted: false }); }
   async redeem() { this.calls.push({ stock: 'redeem' }); return JSON.stringify({ accepted: false }); }
   async lockStatus() { this.calls.push({ stock: 'lockStatus' }); return JSON.stringify({ block_count: 500, stored: null }); }
-  async arenaLockStatus(txid, outIdx) { this.calls.push({ arenaLockStatus: [txid, outIdx] }); return JSON.stringify({ block_count: 500, stored: { contract_id: 'c1', blocks_left: 0, expiration: 464 } }); }
+  async arenaLockStatus(txid, outIdx) { this.calls.push({ arenaLockStatus: [txid, outIdx] }); return JSON.stringify({ block_count: 500, stored: { contract_id: ArenaFake.contractId || 'c1', blocks_left: 0, expiration: 464 } }); }
   async arenaRedeem(txid, outIdx, witness, key) {
     this.calls.push({ arenaRedeem: { txid, outIdx, witness: JSON.parse(witness), key } });
     return JSON.stringify({ forfeit_verifies: JSON.parse(witness).kind === 'cancel' ? true : null, accepted: true, balance_before: 0, balance_after: 978000 });
@@ -1443,6 +1443,7 @@ test('an Arena lock is refunded and redeemed by arenaRedeem with its witness, ne
   const refund = toHex(refundKeyOf(p.pubkey));
   const fields = arenaFieldsFor(refundKeyOf(p.pubkey));
   assert.equal(fields.arena, true);
+  ArenaFake.contractId = toHex(arenaLockContractId(fields));
   const SIG = 'ab'.repeat(64);
   const signerNodesSay = (forfeits) => async (url) => {
     if (url.includes('/stake-lock'))
@@ -1483,6 +1484,7 @@ test('an Arena lock is refunded and redeemed by arenaRedeem with its witness, ne
 test('refundKept reads an Arena lock with arenaLockStatus and takes it back past its expiry with arenaRedeem', async () => {
   const p = playerFor({ ...round, id: rid }, { seed, curve: pageCurve });
   const fields = arenaFieldsFor(refundKeyOf(p.pubkey));
+  ArenaFake.contractId = toHex(arenaLockContractId(fields));
   const calls = [];
   const client = new ArenaFake(calls);
   const got = await refundKept({ round, roundId: rid, seed, curve: pageCurve, client, locks: [{ outpoint: { txid: b32(0xcd), outIdx: 1n }, fields }] });

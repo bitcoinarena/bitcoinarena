@@ -67,6 +67,7 @@
 // donation authority signs with), and a manifest with no verifier to check it is not a game.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
+import { bytesEqual, compareBytes, isBytes32 } from './bytes.js';
 import { TWO_ZERO_VERSION, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, speaksVersion, TYPE_GAME_MANIFEST, TAG, ROUND_PERIOD_MS, TOP_SPLIT_VERSION, GAME_MARKET_VERSION, SCALAR_VERSION, SCALAR_TEMPLATE_VERSION } from './constants.js';
 import { protocolVersionName } from './protocol-version.js';
 import { itemsFit, writeItems, readItems, ITEMS_MARKER } from './items.js';
@@ -411,7 +412,7 @@ export const isAttested = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED;
  */
 export function attestorsBondedFor(manifest, network, bonded = () => false) {
   if (network !== 'mainnet' || !isAttested(manifest) || isDrawnAttest(manifest)) return { ok: true };
-  const keys = (manifest.attestors || []).map((k) => Array.from(k, (b) => b.toString(16).padStart(2, '0')).join(''));
+  const keys = (manifest.attestors || []).map(toHex);
   const unbonded = keys.filter((k) => !bonded(k));
   return unbonded.length ? { ok: false, why: `on mainnet an attested game's attestor keys each post a bond (§0A.7a): ${unbonded.length} of ${keys.length} of game "${manifest.gameName}" post none` } : { ok: true };
 }
@@ -434,10 +435,10 @@ export const H2H_DRAW_SCORE = 1;
 export const MANIFEST_SIGNATURE_BYTES = 64;
 export const NO_PARENT = new Uint8Array(32);
 
-const manIs32 = (b) => b instanceof Uint8Array && b.length === 32;
-const manSame = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const manIs32 = isBytes32;
+const manSame = bytesEqual;
 const manIsZero = (b) => b.every((x) => x === 0);
-const manCompare32 = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+const manCompare32 = compareBytes;
 const manNameOf = (v, r) => Object.keys(r).find((k) => r[k] === v);
 
 /**

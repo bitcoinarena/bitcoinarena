@@ -12,7 +12,7 @@
 // ends it, and the next meeting starts at 0:0. A win adds 1 to the winner; a draw adds nothing; a round not played (one of
 // them alone, VOID) ends the match. Each seat computes the score from its own signed results and signs the match record.
 import { Writer } from './encode.js';
-import { taggedHash, toHex } from './hash.js';
+import { taggedHash, toHex, fromHex } from './hash.js';
 import { TAG } from './constants.js';
 
 // 60 s: rounds of 10 s run back to back and a result lands ~20 s after its entry close (the reveal window), so a player
@@ -72,7 +72,7 @@ export function matchRecordId({ gameId, roundId, identities, score, previousRoun
   if (!mIs32(gameId) || !mIs32(roundId)) throw new Error('a match record names its 32-byte game and round');
   const w = new Writer();
   w.bytes32(gameId); w.bytes32(roundId);
-  for (const k of identities) w.bytes32(typeof k === 'string' ? Uint8Array.from(k.match(/../g).map((x) => parseInt(x, 16))) : k);
+  for (const k of identities) w.bytes32(typeof k === 'string' ? fromHex(k) : k);
   w.u32(score[0]); w.u32(score[1]);
   w.bytes32(previousRoundId || new Uint8Array(32));
   return taggedHash(TAG.matchRecord, w.finish());

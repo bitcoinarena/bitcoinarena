@@ -695,10 +695,10 @@ test('no file in the client reads an address off the page', () => {
   const guilty = [];
   for (const file of readdirSync(dir)) {
     if (!file.endsWith('.js')) continue;
-    // THE VERIFY PAGE IS ITS OWN PAGE, NOT THE GAME CLIENT (kanban #3998/#3999, spec §24C.3-§24C.6; kanban #3919): verify-page.js is bundled
-    // alone into src/arena-ui/verify.html (tools/bundle-verify.js) and reads its own location - its #check route, its framing (window.top)
-    // and the node a player picked, which it checks file by file before any login. The game client's bundle never carries it.
-    if (file === 'verify-page.js') continue;
+    // THE VERIFY AND WALLET PAGES ARE THEIR OWN PAGES, NOT THE GAME CLIENT (kanban #3998/#3999, #4895, spec §24C.3-§24C.6; kanban #3919):
+    // verify-page.js is bundled alone into src/arena-ui/verify.html (tools/bundle-verify.js) and wallet-page.js into src/arena-ui/wallet.html
+    // (tools/bundle-wallet.js). Neither is carried by the game client's bundle.
+    if (file === 'verify-page.js' || file === 'wallet-page.js') continue;
     const text = readFileSync(dir + file, 'utf8')
       .replace(/\/\/[^\n]*/g, '')                    // comments name it on purpose
       .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -719,6 +719,10 @@ test('no file in the client reads an address off the page', () => {
       // seat-identity's ARENA_VIA_ALT (kanban #3730, #3800 RULED 2026-11-26): the page's own alt route for a URL the caller
       // already named - it adds the host that route reaches to the hosts a bound /identity proof may name, never a seat
       if (file === 'seat-identity.js' && r === 'globalThis.ARENA_VIA_ALT') continue;
+      // verify/wallet-page helpers (#4887, #4895; never bundled into arena-client.js): default browser API globals, none an address
+      if (file === 'remember-login.js' && r === 'globalThis.indexedDB') continue;
+      if (file === 'verify-pocket.js' && r === 'globalThis.window') continue;
+      if (file === 'wallet-frame.js' && (r === 'globalThis.addEventListener' || r === 'globalThis.document' || r === 'globalThis.window')) continue;
       guilty.push(`${file}: ${r}`);
     }
     for (const m of text.matchAll(/(?<![\w$.])location\s*\.\s*([\w$]+)/g)) guilty.push(`${file}: location.${m[1]}`);

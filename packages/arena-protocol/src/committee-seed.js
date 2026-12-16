@@ -5,14 +5,10 @@
 // module the page's bundle may carry. Both import it from here; there is one copy.
 import { taggedHash } from './hash.js';
 import { TAG } from './constants.js';
+import { joinBytes, isBytes32 } from './bytes.js';
 
-const catSeedParts = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
-const isSeedPart32 = (b) => b instanceof Uint8Array && b.length === 32;
+const catSeedParts = joinBytes;
+const isSeedPart32 = isBytes32;
 
 /**
  * THE SEED, EXACTLY AS 5A.5 WRITES IT.

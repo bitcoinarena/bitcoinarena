@@ -13,7 +13,8 @@ const VP = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8
 
 test('#4531 the own-directory check runs once per file set, not once per node', () => {
   assert.match(VP, /const ownOnce = \(files\) => \{ const k = \[\.\.\.files\]/);
-  assert.match(VP, /const own = await ownOnce\(new Map\(\['index\.html', 'arena-client\.js'\]/);
+  assert.match(VP, /const own = await ownOnce\(new Map\(ownFiles\(\)\.filter\(/);
+  assert.match(VP, /const ownFiles = \(\) => .*'arena-client\.js'.*'index\.html'/);
   assert.doesNotMatch(VP.slice(VP.indexOf('const lightFresh'), VP.indexOf('const ask = (endpoint)')), /checkOwnDirectory\(/);
 });
 
@@ -28,7 +29,7 @@ test('#4531 a node\'s kept verdict is shown at once, only for the bundle it runs
   assert.equal(f({ node: 'a', release: { bundle: 'b2' } }), null, 'another bundle: checked afresh');
   assert.equal(keptLight({ a: { bundle: 'b1', ok: true, line: 'ok', at: now - 2 * LIGHT_KEPT_MS } }, LIGHT_KEPT_MS)({ node: 'a', release: { bundle: 'b1' } }), null);
   assert.match(VP, /if \(!l \|\| !l\.ok \|\| !l\.c \|\| !keys \|\| !keys\.has\(n\.node\)\) return;/, 'a kept verdict suggests and auto-chooses nothing');
-  assert.match(VP, /if \(l && l\.kept\) \{ b\.textContent = 'Checking…'; l = await lightOf\(n\);/);
+  assert.match(VP, /if \(!l \|\| l\.kept\) \{ sw\.textContent = '\\u2026'; l = await lightOf\(n\); \}/);
 });
 
 test('#4531 no node file is downloaded before the move to the node\'s guarded /site/', () => {

@@ -32,6 +32,7 @@
 // is what happens only if that re-run fails.
 import { Writer, Reader } from './encode.js';
 import { taggedHash } from './hash.js';
+import { toHex } from './bytes.js';
 import { PROTOCOL_VERSION, speaksVersion, TYPE_OBJECTION, TAG, OBJECTION_WINDOW_MS, objectionWindowAllowed } from './constants.js';
 import { OUTCOMES, outcomeByte, provisionallyFinal } from './result.js';
 
@@ -122,7 +123,7 @@ export function decodeObjectionBundle(bytes) {
   return { objection: decodeObjection(objectionBytes), objectionBytes, signature, transcript, receipts, inputs };
 }
 
-const hex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, '0')).join('');
+const hex = toHex;
 
 /**
  * Is this objection one anybody should act on?

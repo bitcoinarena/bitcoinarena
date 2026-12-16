@@ -12,6 +12,7 @@
 //          proof on the checker's census (halt-proof.js haltProof), the copy's session > that proof's session + 1, and the accused's template-3 output is left.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
+import { bytesEqual } from './bytes.js';
 import { TAG, TYPE_BOUND_PROOF, PROTOCOL_VERSION, speaksVersion } from './constants.js';
 import { encodeSpentSet, decodeSpentSet, spentSetStands } from './spent-set.js';
 import { encodeHaltObservation, decodeHaltObservation, haltProof } from './halt-proof.js';
@@ -51,7 +52,7 @@ export function decodeBoundProof(bytes) {
 }
 export const isBoundProof = (bytes) => bytes instanceof Uint8Array && bytes[0] === TYPE_BOUND_PROOF;
 export const boundProofId = (bytes) => taggedHash(TAG.slashProof, bytes);
-const same = (a, b) => toHex(a) === toHex(b);
+const same = bytesEqual;
 
 /**
  * MAY THIS OUTPUT BE SLASHED FOR THIS COPY, on one checker's own reads. `record` the proof's record, already held to its threshold on the checker's census; `proof`

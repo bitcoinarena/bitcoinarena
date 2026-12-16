@@ -23,6 +23,7 @@
 import { RESULTS_FOR_FINAL, provisionallyFinal, resultId } from './result.js';
 import { roundId } from './contracts.js';
 import { VOID, ENTRY_VOID, compareBytes, computePayoutTable } from './payout.js';
+import { toHex } from './bytes.js';
 
 /**
  * Fields 0.11 lists that a signed final cannot supply, and the reason for each.
@@ -165,11 +166,7 @@ function payoutsFor(payout, finals, protocolVersion = null) {
   return { ok: true, amounts: new Map(table.table.map((r) => [hex(r.pubkey), r.amountMsat])) };
 }
 
-const hex = (b) => {
-  let s = '';
-  for (const v of b) s += v.toString(16).padStart(2, '0');
-  return s;
-};
+const hex = toHex;
 
 /**
  * `signaturesVerified` is the caller saying it has already checked them. It is
