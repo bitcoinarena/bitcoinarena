@@ -1351,9 +1351,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
             }
           } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: an answer of ${b} refused: ${e.message}`); }
         }
-        // after the reads, a retry whose entry close came while they ran signs nothing (kanban #5182)
+        // after the reads, a retry whose entry close came while they ran signs nothing (kanban #5182). Nor is it JOINED LATE: its attempt cleared at entry
+        // close, #803 joined the only round of a table on the next tick and certified it; retryExpired reads the attempt held in the store, so a seat
+        // restarted after it joins nothing either. #803 for a round no attempt ran for is as before
         const lapsed = retryExpired(w.t);
-        if (w.phase === PHASE.JOINING) { joinLate(w, sigs); for (const s of sigs) keepSig(w, s); await certify(w); }
+        if (w.phase === PHASE.JOINING && !lapsed) { joinLate(w, sigs); for (const s of sigs) keepSig(w, s); await certify(w); }
         // A RESERVE TAKEN IN FOR A WITHHOLDING (OR SILENT) MEMBER (kanban #1509): not seated by its own seating, it signs the one every other member of it signed already
         if (w.phase === PHASE.CLOSED && !lapsed && !mySignature(w.t.rid, w.role)) { joinLate(w, sigs, { everyOther: true }); for (const s of sigs) keepSig(w, s); }
         if (w.phase === PHASE.CLOSED && !lapsed) {

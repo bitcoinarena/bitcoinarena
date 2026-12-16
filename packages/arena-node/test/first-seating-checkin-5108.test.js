@@ -60,12 +60,14 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
   };
   const logs = [];
   const round = { db, pubkey: nodes[0].pubkey, get: (id) => rows.get(toHex(id)) ?? null, playersOf: () => ({ joined: 0 }) };
-  const agent = seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now,
+  // restart(): a new agent on the same store, as a seat restarted
+  const make = () => seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now,
     log: (l) => logs.push(l), contractOf: () => null, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } } });
+  let agent = make();
   const tick = async (...times) => { for (now of times) { await agent.tick(); await agent.settled(); } };
   const mine = (r) => agent.mySignature(r.rid, role)?.seated;
   const attempt = (r) => agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)]?.attempt ?? 0;
-  return { agent, rounds, tick, mine, attempt, logs };
+  return { agent, rounds, tick, mine, attempt, logs, restart: () => (agent = make()) };
 }
 
 test('#4892 rule 1: a check-in already in its start lead is never the target; the next not-started check-in is, and rounds before it stay unseated', async () => {
@@ -251,24 +253,67 @@ test('#5182: an attempt\'s certificate stands before entry close, never after it
   }
 });
 
-// #5182 c15295 ("never after it"), the timing the W3k review found: attempt 1's tick begins 1 ms before entry close and the peers' signatures come back
-// 1 ms after it - a round of one, the only round of a table and a table's last round (its check-in)
+// #5182 c15295 ("never after it"), the timings the W3k review found - a round of one, the only round of a table and a table's last round (its check-in):
+// attempt 1's tick begins 1 ms before entry close, this seat signed in it, and the peers' signatures come back 1 ms after entry close; or this seat
+// holds attempt 1's PRESENTs, signed nothing in it, and reads the signatures on a fresh tick 1 ms after entry close, where #803 joined the only round of
+// a table late - also restarted inside attempt 1
 const RETRIED = [['a round of one', true, [0], 0], ['the only round of a table', false, [0], 0], ['a table\'s last round', false, [0, 113], 113]];
+const TIMINGS = [['that come back across entry close', -1, 1, true, false], ['read on a fresh tick 1 ms after entry close', 1, 0, false, false],
+  ['read 1 ms after entry close by a seat restarted inside attempt 1', 1, 0, false, true]];
 for (const [name, only, indices, at] of RETRIED) {
-  test(`#5182: ${name}: a retry's signatures that come back across entry close certify nothing`, async () => {
-    const { rounds, agent, tick, attempt } = tableWorld({ only, indices, window: Q + 10 * 60000 });
-    const r = rounds[at], entryClose = r.start + Q + 10 * 60000;
-    await tick(r.close - 50000, r.close + 1000, r.start + 1, r.start + Q - 1);
-    r.present = SEVEN;
-    r.attempt = 1;
-    await tick(r.start + Q, r.start + Q + 61000, r.start + Q + 65000);
-    assert.equal(attempt(r), 1);
-    r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
-    r.until = entryClose + 1;
-    await tick(entryClose - 1);
-    assert.equal(!!agent.certOf(r.rid, role), false, 'no certificate after entry close');
-  });
+  for (const [timing, tickAt, until, signs, restarts] of TIMINGS) {
+    test(`#5182: ${name}: a retry's signatures ${timing} certify nothing`, async () => {
+      const world = tableWorld({ only, indices, window: Q + 10 * 60000 });
+      const { rounds, tick, attempt, mine } = world;
+      const r = rounds[at], entryClose = r.start + Q + 10 * 60000;
+      await tick(r.close - 50000, r.close + 1000, r.start + 1, r.start + Q - 1);
+      r.present = SEVEN;
+      r.attempt = 1;
+      await tick(...(signs ? [r.start + Q, r.start + Q + 61000, r.start + Q + 65000] : [r.start + Q]));
+      assert.equal(attempt(r), 1);
+      const before = mine(r);
+      assert.deepEqual(before, signs ? hex(SEVEN) : undefined);
+      const agent = restarts ? world.restart() : world.agent;
+      r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+      if (until) r.until = entryClose + until;
+      await tick(entryClose + tickAt);
+      assert.deepEqual(mine(r), before, 'nothing signed after entry close');
+      assert.equal(!!agent.certOf(r.rid, role), false, 'no certificate after entry close');
+    });
+  }
 }
+
+// and #803's late join of a retried round in the last minute before entry close (no attempt fits there, #5182 c15295 rule 2): its signatures coming
+// back 1 ms after entry close are not signed for
+test('#5182: the only round of a table: a late join begun 1 ms before entry close after its last attempt signs nothing past it', async () => {
+  const { agent, rounds, tick, attempt, mine } = tableWorld({ indices: [0], window: 3 * Q + 60000 });
+  const r = rounds[0], entryClose = r.start + 3 * Q + 60000;
+  await tick(r.close - 50000, r.close + 1000, r.start + 1, r.start + Q, r.start + Q + 61000, r.start + 2 * Q - 1);
+  r.present = SEVEN;
+  r.attempt = 2;
+  await tick(r.start + 2 * Q);
+  assert.equal(attempt(r), 2);
+  assert.equal(mine(r), undefined, 'attempt 2\'s PRESENTs held, nothing signed');
+  r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+  r.until = entryClose + 1;
+  await tick(entryClose - 1);
+  assert.equal(attempt(r), 0, 'no attempt in the last minute');
+  assert.equal(mine(r), undefined, 'nothing signed after entry close');
+  assert.equal(!!agent.certOf(r.rid, role), false, 'no certificate after entry close');
+});
+
+// #803 as at the base, which W3k leaves alone: the only round of a table that started without its certificate is joined late - after its entry close too
+test('#803: the only round of a table with no retry, started without its certificate, is still joined late after its entry close', async () => {
+  const { agent, rounds, tick, mine } = tableWorld({ indices: [0] });
+  const r = rounds[0];
+  r.present = SEVEN;
+  // the PRESENTs are held before the close; this seat's next tick comes only after the start (and the entry close): it signed nothing
+  await tick(r.close - 50000);
+  r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+  await tick(r.start + 1, r.start + 5000);
+  assert.deepEqual(mine(r), hex(SEVEN), 'it signed the seating the six others signed');
+  assert.equal(!!agent.certOf(r.rid, role), true, 'the certificate stands');
+});
 
 // #5182 c15310 rule 2 (a): "a last round that is neither round 0 nor a check-in therefore needs no attempt of its own: if the table has a standing
 // certificate, that round is seated by it; if the table never got one, ... that last round lapses unsigned".
