@@ -17,7 +17,7 @@
 import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,6 +65,8 @@ function processes() {
   return all;
 }
 function commandLine(pid) { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean); } catch { return []; } }
+/** The program and its script by base name only: the rest of argv can hold secrets or private paths, and CI logs are public. */
+function program(pid) { const [exe = '?', ...args] = commandLine(pid); return [exe, args.find((a) => /\.[cm]?js$/.test(a))].filter(Boolean).map((a) => basename(a)).join(' '); }
 function listeningPorts(pid) {
   const sockets = new Set(), ports = [];
   try { for (const fd of readdirSync(`/proc/${pid}/fd`)) try { sockets.add(/^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1]); } catch {} } catch {}
@@ -91,7 +93,8 @@ function hangGuard(runner) {
       if (p.ppid === runner && files.get(pid)?.start !== p.start) files.set(pid, { start: p.start, seen: now, file: commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a)) ?? null });
     }
     for (const [pid, f] of files) {
-      if (all.get(pid)?.start !== f.start) { files.delete(pid); continue; }
+      const live = all.get(pid);
+      if (live?.start !== f.start || live.state === 'Z') { files.delete(pid); continue; }   // gone, or ended and not yet reaped
       const ran = Math.round((now - f.seen) / 1000);
       if (!f.file) continue;
       if (LIMIT_S && ran >= LIMIT_S) { files.delete(pid); stop(pid, f.file, ran, all); } else if (report && ran >= WARN_S) say(`still running after ${ran} s: ${f.file}`);
@@ -105,13 +108,12 @@ function hangGuard(runner) {
     say(`HUNG: ${file} ran ${ran} s, stopped`);
     const tree = [pid];
     for (let i = 0; i < tree.length; i++) for (const [p, q] of all) if (q.ppid === tree[i] && q.state !== 'Z') tree.push(p);
-    const runnerFlags = new Set(commandLine(pid).filter((a) => a.startsWith('--')));   // the flags the runner hands every file
     const procs = tree.map((p) => ({ pid: p, start: all.get(p).start }));
     for (const p of procs) {
       const ports = listeningPorts(p.pid);
-      say(`  pid ${p.pid}${ports.length ? ` listening on ${ports.join(', ')}` : ''}: ${commandLine(p.pid).filter((a) => !runnerFlags.has(a)).join(' ').slice(0, 300)}`);
+      say(`  pid ${p.pid}${ports.length ? ` listening on ${ports.join(', ')}` : ''}: ${program(p.pid)}`);
     }
-    const signal = (sig) => { const now = processes(); for (const p of procs) if (now.get(p.pid)?.start === p.start) try { process.kill(p.pid, sig); } catch {} };
+    const signal = (sig) => { const now = processes(); for (const p of procs) if (now.get(p.pid)?.start === p.start && now.get(p.pid).state !== 'Z') try { process.kill(p.pid, sig); } catch {} };
     signal('SIGTERM');
     stopping.push(new Promise((resolve) => setTimeout(() => { signal('SIGKILL'); resolve(); }, 5000)));
   }

@@ -19,13 +19,14 @@ const WRAPPER = fileURLToPath(new URL('../../../tools/test-tmp.mjs', import.meta
 const FIXTURES = fileURLToPath(new URL('../../../tools/test-tmp-fixtures/', import.meta.url));
 const linux = process.platform === 'linux';
 
-/** Runs the wrapper on the fixtures in a process group of its own; past `deadline` ms the whole group is killed. */
+/** Runs the wrapper on the fixtures in a process group of its own; past `deadline` ms the whole group is killed. Two files at a time, as on a
+ *  machine with more than two cores, so the two hung files hang together. The caller kills what is left (`r.kill`) after its asserts. */
 function run(files, env, deadline, whileRunning) {
   const out = mkdtempSync(join(tmpdir(), 'hang-guard-'));
   const childEnv = { ...process.env, ARENA_TEST_APPS: '0', HANG_FIXTURE_OUT: out, ...env };
   delete childEnv.NODE_TEST_CONTEXT;   // the outer runner's: with it the inner `node --test` would report to us as its parent
   const t0 = Date.now();
-  const p = spawn(process.execPath, [WRAPPER, '--test', ...files], { cwd: FIXTURES, detached: true, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  const p = spawn(process.execPath, [WRAPPER, '--test', '--test-concurrency=2', ...files], { cwd: FIXTURES, detached: true, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   let text = '';
   p.stdout.on('data', (d) => { text += d; });
   p.stderr.on('data', (d) => { text += d; });
@@ -36,8 +37,7 @@ function run(files, env, deadline, whileRunning) {
     p.on('close', (code, signal) => {
       clearTimeout(timer);
       const recorded = Object.fromEntries(readdirSync(out).map((f) => [f.replace(/\.json$/, ''), JSON.parse(readFileSync(join(out, f), 'utf8'))]));
-      resolve({ code, signal, secs: (Date.now() - t0) / 1000, text, recorded, group: p.pid });
-      kill();   // whatever is left of the group, once the result is read
+      resolve({ code, signal, secs: (Date.now() - t0) / 1000, text, recorded, group: p.pid, kill });
     });
   });
 }
@@ -52,10 +52,11 @@ const listens = (port) => new Promise((resolve) => {
   s.on('error', () => resolve(false));
 });
 
-test('a hung file is named and stopped with its process tree; the run goes on, ends non-zero and leaves nothing behind', { skip: !linux }, async () => {
+test('a hung file is named and stopped with its process tree; the run goes on, ends non-zero and leaves nothing behind', { skip: !linux }, async (t) => {
   const LIMIT = 6;
   const r = await run(['ends.test.mjs', 'server-left-open.test.mjs', 'awaits-forever.test.mjs'],
     { ARENA_TEST_FILE_WARN_S: '2', ARENA_TEST_FILE_LIMIT_S: String(LIMIT) }, 60_000);
+  t.after(r.kill);   // after the asserts: they check that nothing was left
   assert.ok(r.secs < LIMIT + 10, `the wrapper ended after ${r.secs} s:\n${r.text}`);
   assert.notEqual(r.code, 0, r.text);
   assert.match(r.text, /✔ ends normally/, 'the first file\'s pass is still reported');
@@ -66,6 +67,7 @@ test('a hung file is named and stopped with its process tree; the run goes on, e
   assert.doesNotMatch(r.text, /hang-guard.*ends\.test\.mjs/, 'the file that ended is never reported');
   const { seat, ports } = r.recorded['awaits-forever'];
   assert.match(r.text, new RegExp(`pid ${seat} listening on ${ports[0]}`), 'the stop names the seat and its port');
+  assert.doesNotMatch(r.text, /createServer/, 'a process is named by its program and script only, never its whole argv (it can hold secrets)');
   assert.match(r.text.trim().split('\n').at(-1), /^\[hang-guard\] stopped 2 hung test files: (server-left-open|awaits-forever)\.test\.mjs (server-left-open|awaits-forever)\.test\.mjs$/);
   const pids = Object.values(r.recorded).flatMap((x) => [x.pid, x.seat].filter(Boolean));
   assert.deepEqual(pids.filter(alive), [], 'no process of the run is left');
@@ -74,18 +76,20 @@ test('a hung file is named and stopped with its process tree; the run goes on, e
   assert.ok(Object.values(r.recorded).every((x) => !existsSync(x.tmp)), 'the TMPDIR of the run is removed after a stop');
 });
 
-test('ARENA_TEST_FILE_LIMIT_S=0 turns the stop off; the report stays on', { skip: !linux }, async () => {
+test('ARENA_TEST_FILE_LIMIT_S=0 turns the stop off; the report stays on', { skip: !linux }, async (t) => {
   const r = await run(['awaits-forever.test.mjs'], { ARENA_TEST_FILE_WARN_S: '1', ARENA_TEST_FILE_LIMIT_S: '0' }, 6_000);
+  t.after(r.kill);
   assert.equal(r.signal, 'SIGKILL', `the wrapper ended on its own:\n${r.text}`);
   assert.match(r.text, /\[hang-guard\] still running after \d+ s: awaits-forever\.test\.mjs/);
   assert.doesNotMatch(r.text, /HUNG/);
 });
 
-test('a Ctrl-C (SIGINT to the run\'s process group) still ends the run and removes its TMPDIR', { skip: !linux }, async () => {
+test('a Ctrl-C (SIGINT to the run\'s process group) still ends the run and removes its TMPDIR', { skip: !linux }, async (t) => {
   const r = await run(['server-left-open.test.mjs'], {}, 30_000, (p, out) => {
     const poll = setInterval(() => { if (existsSync(join(out, 'server-left-open.json'))) { clearInterval(poll); process.kill(-p.pid, 'SIGINT'); } }, 100);
     p.on('close', () => clearInterval(poll));
   });
+  t.after(r.kill);
   assert.ok(r.secs < 15, `the wrapper ended after ${r.secs} s:\n${r.text}`);
   assert.notEqual(r.signal, 'SIGKILL', r.text);
   assert.equal(existsSync(r.recorded['server-left-open'].tmp), false);
