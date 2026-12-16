@@ -5488,7 +5488,7 @@ export async function swapForRound({ from, to, amountMsat, gateways = [], storag
   // THE INVOICE IS THE RECEIVING WALLET'S OWN, made for exactly the amount, and paid as a withdraw pays; the lock client never
   // takes the gateway on the invoice's own node. TWO GATEWAYS, PAIR BY PAIR (measured 2026-10-18 on testnet4: left
   // to the lock client's pick, the legs landed on gateway C's node twice - once paying, its one channel's 775 sat leaving no
-  // outbound, "InsufficientBalance"; once receiving, gw-b's node then finding "NoRoute" - and every swap ended Refunded):
+  // outbound, "InsufficientBalance"; once receiving, gateway B's node then finding "NoRoute" - and every swap ended Refunded):
   // receive through one listed gateway, pay through another, and a payment that ends Refunded - the money back - tries the next
   // pair; any other end stops, as money may be on its way.
   // each leg's own federation's seated gateways first (§23A.9), then the lobby's named, then its list (kanban #2870: the named led, and after a
