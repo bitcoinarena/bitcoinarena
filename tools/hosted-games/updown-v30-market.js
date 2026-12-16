@@ -9,6 +9,8 @@
 //   3. Cancel is offered only when the market can cancel (A.market.cancel): an order's key is the login page's, not this client's;
 //   4. the window's Polymarket link is dropped (no page leaves the round's market from here);
 //   5. shares this client cannot sell (A.market.sell absent) are not said to be "in another tab": selling is said not to be offered yet.
+//   6. (v32, kanban #5126) a price to beat read after the window's first moment (A.prices' beatAtMs: its sample 0 did not stand) is shown with
+//      "≈" and the time it was read.
 
 window.ARENA_UPDOWN_MARKET = function (A) {
 const $ = (id) => document.getElementById(id);
@@ -18,6 +20,7 @@ const SHARE = 1000;                                                     // msat 
 const usd = (c) => (c === null || c === undefined ? '…' : '$' + (c / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const sats = (n) => Math.floor(n).toLocaleString('en-US') + ' sats';
 const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
+const hhmmss = (ms) => new Date(ms).toISOString().slice(11, 19);
 const mmss = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 // <history> WHAT AN ORDER CAME TO, AND THE PAST ORDERS KEPT (version 10: one block with no page, no storage and no clock
 // of its own - packages/arena-node/test/updown-client-history.test.js runs it as it stands here): an order `o` (round, entry, pick,
@@ -91,7 +94,7 @@ if (!A || !A.market) {
       + `${F.reserve ? ` + ${pc(F.reserve)} protocol reserve` : ''}, due when the market resolves; all back if it is void.`;
     return 'Fee 1 %: 0.5 % nodes + 0.5 % donation, due when the market resolves; all back if it is void.';
   })();
-  let pick = 0, mode = 'market', dir = 'buy', current = null, book = null, live = { now: null, beat: null, beatFor: null };
+  let pick = 0, mode = 'market', dir = 'buy', current = null, book = null, live = { now: null, beat: null, beatFor: null, beatAtMs: null };
   // THE SHEET'S FIELDS, kept here: the view shows them and hands every keystroke back
   const form = { amt: '100', lp: '50', sh: '100', exp: '0', slp: '50', ssh: '0' };
   // A SELL IN FLIGHT and what the sheet last said of one: { line, cls, at }
@@ -184,7 +187,7 @@ if (!A || !A.market) {
   async function prices() {
     // v30 (kanban #5126): the market's own readings when it hands them (A.prices), never an exchange's
     let p = null; try { p = A.prices && current ? await A.prices(current) : null; } catch { p = null; }
-    if (p) { if (p.now !== undefined) live.now = p.now; if (p.beat !== undefined) { live.beat = p.beat; live.beatFor = current.id; } }
+    if (p) { if (p.now !== undefined) live.now = p.now; if (p.beat !== undefined) { live.beat = p.beat; live.beatFor = current.id; live.beatAtMs = p.beatAtMs === undefined ? null : p.beatAtMs; } }
     draw();
   }
   // A BOOK THAT COULD NOT BE READ IS NOT AN EMPTY BOOK (bitcoin-arena, feedback #250): a failed read set book = null, and every
@@ -255,9 +258,12 @@ if (!A || !A.market) {
     if (current) {
       const start = current.entryCloseMs - PERIOD_MS;
       const d = live.now !== null && live.beat !== null && now >= start ? live.now - live.beat : null;
+      const late = live.beat !== null && live.beatAtMs !== null && live.beatAtMs > start;
       card = { kind: current.free ? 'FREE' : 'PAID', q: `BTC up or down, ${hhmm(start)}–${hhmm(current.entryCloseMs)} UTC?`,
-        left: (now < start ? 'opens in ' + mmss(start - now) + ', ' : '') + 'closes in ' + mmss(current.entryCloseMs - now),
-        poly: null, beat: now < start ? 'at ' + hhmm(start) : usd(live.beat), now: usd(live.now),
+        // v32 (kanban #5126): a price to beat read after the window's first moment (its sample 0 did not stand) is marked so, with when
+        left: (now < start ? 'opens in ' + mmss(start - now) + ', ' : '') + 'closes in ' + mmss(current.entryCloseMs - now)
+          + (late ? ' · price to beat read at ' + hhmmss(live.beatAtMs) + ', not at the start' : ''),
+        poly: null, beat: now < start ? 'at ' + hhmm(start) : (late ? '≈ ' : '') + usd(live.beat), now: usd(live.now),
         delta: { text: d === null ? '–' : (d >= 0 ? '▲ ' : '▼ ') + usd(Math.abs(d)), color: d === null ? '' : d >= 0 ? 'var(--up)' : 'var(--down)' } };
     } else card = { ...card, q: 'No window is open on these nodes right now.' };
     const a = asked();

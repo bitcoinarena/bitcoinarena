@@ -139,7 +139,7 @@ export const GAMES = Object.freeze({
   // markup and look (arena-app-up-or-down client/index-v26.html, its <style> as signed in 1.9, updown-v26.css), its React view (lib/updown-view-v26.js)
   // and its script (updown-v30-market.js) - over v28/v29's order and settlement (updown-v30.js). The exchange's look (chart, depth, book) as the
   // frozen library draws it, inline here so its hash is allowed (the play policy takes no injected style). v28/v29's updown.js stays as it was.
-  'btc-updown-15m': { title: 'Bitcoin Up or Down · 15 min', script: 'tools/hosted-games/updown-v30.js', libs: LIBS_UPDOWN_V30, style: updownStyle, card: 5132, body: `<button class="back" type="button" id="back" title="Back to Bitcoin Arena">&larr; Arena</button>
+  'btc-updown-15m': { title: 'Bitcoin Up or Down · 15 min', script: 'tools/hosted-games/updown-v30.js', libs: LIBS_UPDOWN_V30, style: updownStyle, card: 5126, body: `<button class="back" type="button" id="back" title="Back to Bitcoin Arena">&larr; Arena</button>
 <header><h1>Bitcoin Up or Down<span class="arrows" aria-hidden="true"><span class="up">&#9650;</span><span class="down">&#9660;</span></span></h1><span id="kind-host" class="v30-contents"></span></header>
 <div id="view" class="v30-contents"></div>
 <p id="say" class="v30-say">Reading the market from its nodes …</p>
