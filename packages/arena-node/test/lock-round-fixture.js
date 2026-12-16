@@ -134,6 +134,17 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
   } catch (e) { try { await close(); } catch { /* the failure is the one to report */ } throw e; }
 }
 
+// EVERY SEAT HOLDS ITS SHARE OF A COMMITTEE KEY BEFORE THE ROUND IS HANDED TO A TEST (kanban #5149): on a loaded runner a seat's share
+// landed after the members' last run had returned, and the test's first step met "this node has no share of that committee's key yet".
+// `run` runs the members once; it is run, a short pause apart, until `holds(seat)` is ok at every seat, for at most KEY_SHARED_MS.
+const KEY_SHARED_MS = 60000;
+async function untilEverySeatHolds(nodes, holds, run, what) {
+  const short = () => nodes.map((d, i) => [i, holds(d)]).filter(([, h]) => !h.ok).map(([i, h]) => `seat ${i}: ${h.why}`);
+  const stop = Date.now() + KEY_SHARED_MS;
+  for (let first = true; short().length && Date.now() < stop; first = false) { if (!first) await wait(100); await run(); }
+  assert.deepEqual(short(), [], `${what}: not every seat holds its share after ${KEY_SHARED_MS} ms`);
+}
+
 /**
  * A ROUND OPENED ON SIGNER NODES ALREADY STANDING (a second round on the same two nodes, of another game):
  * `on` is what lockRound stood - its nodes, lock port, chain slot and address - and the round is built, bonded, opened and
@@ -207,10 +218,9 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
   if (!nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok)) {
     const at = Math.max(0, ...nodes.map((d) => d.dkg.deadlineAt(c.nodes) || 0));
     if (at > testNow()) skipTo(at + 1);
-    for (let pass = 0; pass < 4 && !nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok); pass++) for (const d of nodes) await d.dkg.run(c.nodes);
   }
+  await untilEverySeatHolds(nodes, (d) => d.dkg.signerNodeFor(c.nodes), async () => { for (const d of nodes) await d.dkg.run(c.nodes); }, 'the round\'s claim key');
   const held = a.dkg.signerNodeFor(c.nodes);
-  assert.equal(held.ok, true, held.why);
   // THE ROUND'S OWN BEACON (RULED 2026-09-25): the block of the bonded chain the node replays from - the players seed their
   // marks from the same one, not from the fixtures' constant RANDOMNESS.
   const beacon = slot.randomnessFor({ contract: c });
@@ -226,10 +236,10 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
   if (paysReserves(c)) {
     const fedHex = toHex(c.federationId);
     const peersOf = (d) => nodes.filter((o) => o !== d).map((o) => `http://127.0.0.1:${o.port}`);
-    for (let pass = 0; pass < 2; pass++) for (const d of nodes) await d.reserves.make(fedHex, c.nodes, peersOf(d));
     const sorted = [...c.nodes].sort((x, y) => (toHex(x) < toHex(y) ? -1 : toHex(x) > toHex(y) ? 1 : 0));
+    await untilEverySeatHolds(nodes, (d) => d.reserves.dkgOf(fedHex).signerNodeFor(sorted),
+      async () => { for (const d of nodes) await d.reserves.make(fedHex, c.nodes, peersOf(d)); }, 'their federation\'s reserve key');
     const own = a.reserves.dkgOf(fedHex).signerNodeFor(sorted);
-    assert.equal(own.ok, true, `the round's nodes made no reserve key for their federation: ${own.why}`);
     reserveKey = own.pool.groupPublicKey;
     console.log(`  RESERVE KEY (lockRound): ${toHex(reserveKey)} of ${n} guardian seats`);
   }
