@@ -229,6 +229,17 @@
       if (h.indexOf(':') >= 0) return h === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h);
       return false;
     };
+    // THE ADDRESS A FRAMED CLIENT IS HANDED (kanban #5121, measured 2026-12-16 17:50Z on the tailnet: the framed Up or Down client at its hoster's
+    // /play/ read /book, /price-samples, /games and /bond at a tailnet name - the committee member's census address the lobby handed it - and Chrome
+    // asked for the local network): a private address is handed as the same node's public route when the lobby knows one (ARENA_VIA_ALT); with
+    // none it is handed as it is, so the client is not cut off. A page served from a private host hands what it has.
+    window.ARENA_PUBLIC_ENDPOINT = function (e) {
+      if (!e || window.ARENA_PRIVATE_HOST(location.hostname)) return e;
+      var host = function (u) { try { return new URL(String(u).replace(/^ws(s?):/i, 'http$1:')).hostname; } catch (x) { return ''; } };
+      if (!window.ARENA_PRIVATE_HOST(host(e))) return e;
+      var alt = null; try { alt = window.ARENA_VIA_ALT ? String(window.ARENA_VIA_ALT(String(e))) : null; } catch (x) { alt = null; }
+      return alt && !window.ARENA_PRIVATE_HOST(host(alt)) ? alt : e;
+    };
     (function () {
       if (window.ARENA_PRIVATE_HOST(location.hostname)) return;
       var hostOf = function (u) { try { return new URL(String(u).replace(/^ws(s?):/i, 'http$1:'), location.href).hostname; } catch (e) { return ''; } };
@@ -3285,7 +3296,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // still picked from the ranks only; §25B.4 allows 16 entries), so the shell counts the door its session proves as inside the round.
         // Next Block only: the other hosted games' clients reach the seats at the ranks' addresses and are played as before.
         const isNextBlock = ((window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === String(o.gameId || '').toLowerCase()) || {}).name === 'nextblock';
-        const handed = isNextBlock ? handoffCommitteeWithDoors(hosters, o.committee, 16) : hosters.map((x) => ({ node: x.node, endpoint: x.endpoint || '' }));
+        // kanban #5121: each member handed at its public route where the lobby knows one (ARENA_PUBLIC_ENDPOINT) - a tailnet name is a local-network address on a tailnet member's machine
+        const handed = isNextBlock ? handoffCommitteeWithDoors(hosters, o.committee, 16) : hosters.map((x) => ({ node: x.node, endpoint: window.ARENA_PUBLIC_ENDPOINT ? window.ARENA_PUBLIC_ENDPOINT(x.endpoint || '') : (x.endpoint || '') }));
         const h = C.handoffMake({ roundId: o.roundIdHex, entryId: o.entryIdHex || null, gameId: o.gameId, clientHash: pick.hoster.client || o.clientHash, sessionKeyPkcs8: o.sessionKeyPkcs8,
           committee: handed, name: o.name || '', hoster: pick.hoster, expiresMs: o.expiresMs, back: C.handoffBackOf(location) });
         const url = C.handoffPlayUrl(pick.hoster.origin, h);

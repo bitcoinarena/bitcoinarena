@@ -64,3 +64,20 @@ test('#5121 a private address with a public route of the same node (ARENA_VIA_AL
   assert.equal(win.ARENA_PRIVATE_MOVED, 2);
   assert.equal(win.ARENA_PRIVATE_SKIPPED, undefined);
 });
+
+test('#5121 a framed client is handed the same node\'s public route, never a private one when a route is known (ARENA_PUBLIC_ENDPOINT)', () => {
+  const { win } = load('seat6.testnet.bitcoinarena.io');
+  win.ARENA_VIA_ALT = (u) => String(u).replace('node.example-net.ts.net', 'testnet.bitcoinarena.io');
+  assert.equal(win.ARENA_PUBLIC_ENDPOINT('https://node.example-net.ts.net/seat-3'), 'https://testnet.bitcoinarena.io/seat-3');
+  assert.equal(win.ARENA_PUBLIC_ENDPOINT('https://seat2.testnet.bitcoinarena.io'), 'https://seat2.testnet.bitcoinarena.io', 'a public one as it is');
+  assert.equal(win.ARENA_PUBLIC_ENDPOINT(''), '');
+  win.ARENA_VIA_ALT = (u) => String(u);
+  assert.equal(win.ARENA_PUBLIC_ENDPOINT('https://other.example-net.ts.net/'), 'https://other.example-net.ts.net/', 'no route: kept (the client is not cut off)');
+  const dev = load('127.0.0.1').win;
+  dev.ARENA_VIA_ALT = (u) => 'https://public.example/x';
+  assert.equal(dev.ARENA_PUBLIC_ENDPOINT('http://192.168.0.10:8000'), 'http://192.168.0.10:8000', 'a private page hands what it has');
+});
+
+test('#5121 the handoff hands the committee through ARENA_PUBLIC_ENDPOINT (not Next Block\'s doors)', () => {
+  assert.match(PAGE, /: hosters\.map\(\(x\) => \(\{ node: x\.node, endpoint: window\.ARENA_PUBLIC_ENDPOINT \? window\.ARENA_PUBLIC_ENDPOINT\(x\.endpoint \|\| ''\) : \(x\.endpoint \|\| ''\) \}\)\);/);
+});
