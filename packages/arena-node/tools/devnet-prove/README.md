@@ -39,24 +39,59 @@ failed requests. `DEVNET_TLS_DUMP=<dir>` makes the TLS proxy keep every POST /ha
 
 ## Measured 2026-12-16 (v32, game 20e9a9e0, on a test machine)
 
-| Step | Result |
-|---|---|
-| login page test build, real flow (trust, home base, new wallet, words later) | passes: "census checked against the chain: height 270", new wallet, the seat's `/site/` lobby (UI 2026.2.0-rc.5) |
-| Lightning deposit of 10,000 sat into a new wallet | passes: 10 to 70 s from payment to balance |
-| Up or Down tile -> the v32 hosted client framed in the same tab | passes: `/play/<round>` frame, 0 new pages, price to beat and BTC price shown |
-| order confirmed in the lobby | the lobby asks "buy Up, 100 shares at a price of at most 0.5, until it fills or you cancel it. The most you can lose: 51 sat." and the stake lock is made |
-| order placed, cancel, second wallet fills, result signed | **not reached**: see the open blocker |
-| drawn attestors | a devnet round (e3ced1b2) was attested "Down" by 7 of 7 drawn seats. The v32 manifest names no attestor keys (`attestors []`, `attestDraw` 7 / 5), so no attestor keys and no test manifest are needed |
+Devnet: 7 seats from a copy of the live seat tree (2026.2.0-rc.5, 4da440be + hot patches) with the v32 roll stage, the live custody
+(below), `ARENA_TEST_NAMED_CLAIM_HEIGHT` set, the page built with `--as-testnet4`. Round 797bd3af, window 15:15-15:30Z, two new wallets.
 
-### Open blocker: the devnet's custody is not the live custody
+| Step | Chrome | WebKit |
+|---|---|---|
+| login page test build, real flow (trust, home base, new wallet, words later) | passes, census checked at height 283 | passes |
+| Lightning deposit of 10,000 sat into each wallet | passes, 12-15 s from payment to balance | **blocked**: the wallet never opens (see below) |
+| Up or Down tile -> the v32 client framed in the same tab | passes, price to beat and BTC price shown, 0 new pages | - |
+| A: limit order buy Up 100 shares at 0.50, confirmed in the lobby | "Order placed" 1 s after Confirm | - |
+| A: cancel shown and used | "No open orders" 1 s after Confirm, the stake came back | - |
+| A: the order again; B: buy Down at market (at most 0.60) | both placed; the seats' book: one batch fills both (Down 0.60 / Up 0.40) | - |
+| window end, result | "Down", signed by 7 of 7 drawn seats (attestors: `attestDraw` 7/5, no attestor keys) | - |
+| settlement and payout | ACCEPTED: 2 loser locks claimed (151,000 msat), 1 winner paid, winnings plan signed by 7 of 7; B 9,900 -> 10,049 sat, A 10,000 -> 9,949 sat | - |
+| new tabs | 0 | - |
 
-After the stake lock, the page posts the handout again with the lock in `x-arena-stake-lock`. Every seat of the live
-tree copy answers `400 (Cannot read properties of undefined (reading 'length'))`, and the order stays at "Placing your
-order". The lock the page made is the arena-lock form (`claimKeys`, 7 seat keys, threshold 5), because the devnet's
-federation runs the newer custody build with the arena-lock module. The live seat code's `stakeLockMadeFor` reads only
-the older form (`fields.claimPk`), and `toHex(undefined)` throws. The live guardians run an older, patched custody build,
-so live pages make the older lock and the live seats do not log this error.
+Screenshots and `result-chromium.json` are kept in the run's out directory on the test machine.
 
-A devnet that copies live therefore also needs the live custody version, built for the test machine. Until then, the
-same throw is a latent seat bug: once the live federation moves to the arena-lock custody, a paid order whose handout
-is posted again with its lock would likely hit it in every game. It needs its own ticket and a regression test (a handout re-posted with a `claimKeys` lock).
+Observed (not a failure): a round is listed and its client takes an order before its window opens, and the seats refuse that order
+("that market opens at 15:15 … it takes no pick before its window"). The client says so ("Order not placed: …"), and nothing is paid.
+
+### WebKit on the devnet
+
+WebKit blocks the guardians' `ws://127.0.0.1:<port>/guardian` from the https page as mixed content, so the player wallet never opens.
+Chrome lets 127.0.0.1 through. The guardians stay ws:// because the federation's own Rust clients (seats, gateways) do not
+trust the devnet CA. Tried without success: the seats over plain http (the login list stays empty), and Playwright's `routeWebSocket`
+(the socket is opened where the hook does not reach). WebKit needs wss guardians, which needs a CA the Rust clients trust on the test
+machine (a system trust store change: not done without a decision). Until then the WebKit half of the rule is open.
+
+### The devnet must lock as live does
+
+Two things made the first devnet differ from live, and both are set now:
+
+1. **The custody.** The devnet's federation and seats run the live custody, not the release line's:
+
+   | Binary | Source | sha256 |
+   |---|---|---|
+   | fedimintd (darwin-arm64) | release `custody-328fc346`, fork commit 328fc3466a6, the build live `fedimintd-4011` comes from (its linux-x64 sha 46af63ef9dabaf8be368ff472a585e917bdc9a97804bee4c3d3120e5fc389e66 is the binary all 7 live guardians run) | 898972dca2f39ea69c6a914654e971e59365d660eae8b0ef7685a64057db1d99 |
+   | fedimint-cli (darwin-arm64) | release `custody-328fc346` | 1bb1c61f909590e0f8d853f91f974bd503bbd6c442c7ff2b5cd7e884d466611c |
+   | stake-lock tool | a copy of the macOS arm64 build `blwp-stake-lock-1106` that live seats run (built with the linux bin-1106 on 2026-11-06; no source commit is recorded for it) | 8c502e4402410d82764fbd69340a841a4bce2cf0772948c8fe4c608fbc1b788f (the copy's sha equals the live file's) |
+   | gatewayd (darwin-arm64) | release `custody-5fa01c5d` (fork 5fa01c5d7e6, upstream 0.12.2 + LNv2 gateway fixes). Live gateways run upstream gatewayd 0.12.2, which has no macOS build: the one deviation | e7bf5c7abeba4e594258b9c172289981cde006d7dfbfabc4e216866378650915 |
+
+   The custody dir holds them under the names the tooling expects (`arena-stake-lock` is a link to the stake-lock copy).
+   Each sha is checked against the release's `SHA256SUMS.custody` before use.
+
+2. **The Arena-lock height.** Whether a round locks to an Arena lock (`claimKeys`) or a stock lock (`claimPk`) is decided by
+   `NAMED_CLAIM_HEIGHT` in `arena-protocol/src/arena-lock.js` (mainnet 0, testnet4 null, regtest 0), by the page and the seats alike.
+   Live testnet4 never makes Arena locks; a regtest devnet always does. So: the seats run with `ARENA_TEST_NAMED_CLAIM_HEIGHT=1000000000`
+   (the regtest-only test switch), and the devnet page build is made with `--as-testnet4` (regtest's height set to null in
+   `arena-client.js`). Other activation heights of that kind (CHAIN_CENSUS_SUM, STALL_SETTLEMENT, SETTLEMENT_ASK) are still 0 on
+   regtest and null on testnet4. Page and seats agree on them, but they run newer rules than live.
+
+### Seat bug found on the way (#5181)
+
+With Arena locks (regtest without the switch, or any network past its height), a handout re-posted with its lock in
+`x-arena-stake-lock` throws in `stakeLockMadeFor` (`server.js` 9743, `toHex(fields.claimPk)` with `claimPk` undefined). Every seat
+answers `400 "Cannot read properties of undefined (reading 'length')"`, and the order stays at "Placing your order".

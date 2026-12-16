@@ -8,7 +8,7 @@
 // for the devnet (never a release key); the devnet's login page test build (devnet-login-page.mjs --dev-key) trusts that key alone. Never
 // published, never served by a live seat: a devnet's seats serve it (ARENA_APP_DIR).
 //
-//   node tools/devnet-page-build.mjs <the live seats' app dir> <out dir> <devnet federation id, 64 hex> <key dir>
+//   node tools/devnet-page-build.mjs <the live seats' app dir> <out dir> <devnet federation id, 64 hex> <key dir> [--as-testnet4]
 // Writes <out dir> (a copy; the source is only read) and, once, <key dir>/devnet-page-key.pem (Ed25519) and .pub (64 hex). Prints the key and
 // the bundle's new ids.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync } from 'node:fs';
@@ -35,7 +35,15 @@ const AT = "  '337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e'
 const f = join(OUT, 'arena-client.js');
 const js = readFileSync(f, 'utf8');
 if (js.split(AT).length - 1 !== 1) throw new Error('arena-client.js: the known-good federation list is not where this build looks (want testnet4 A once): update the test build');
-writeFileSync(f, js.replace(AT, `  '${FED}': Object.freeze({ name: 'Arena devnet (test build)', network: 'regtest', nominal: 7, threshold: 5 }),\n${AT}`));
+let out = js.replace(AT, `  '${FED}': Object.freeze({ name: 'Arena devnet (test build)', network: 'regtest', nominal: 7, threshold: 5 }),\n${AT}`);
+// AND, WITH --as-testnet4 (kanban #5126): regtest's Arena-lock height as testnet4's (none), so the page locks as it does live - testnet4's
+// NAMED_CLAIM_HEIGHT is null, regtest's 0; the seats take the same with ARENA_TEST_NAMED_CLAIM_HEIGHT set past the devnet's chain
+if (process.argv.includes('--as-testnet4')) {
+  const NC = 'const NAMED_CLAIM_HEIGHT = Object.freeze({ mainnet: 0, testnet4: null, regtest: 0, devnet: 0 });';
+  if (out.split(NC).length - 1 !== 1) throw new Error('arena-client.js: NAMED_CLAIM_HEIGHT is not where this build looks: update the test build');
+  out = out.replace(NC, 'const NAMED_CLAIM_HEIGHT = Object.freeze({ mainnet: 0, testnet4: null, regtest: null, devnet: 0 });');
+}
+writeFileSync(f, out);
 
 // the sums again: the changed file's line in PAGE-SHA256SUMS, PAGE-SHA256SUMS's line in SHA256SUMS (its TESTNET-DEV-BUILD mark kept), signed
 const built = readFileSync(f);   // a line of PAGE-SHA256SUMS: "<sha256>  <size>  <path>"

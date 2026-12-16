@@ -34,6 +34,7 @@ export async function player(b, tag, OUT, { seatIdx = 0 } = {}) {
   if (process.env.DEVNET_NETLOG === '1') { p.on('requestfailed', (r) => log(tag, 'REQFAIL', r.url().slice(0, 140), r.failure() && r.failure().errorText));
     p.on('console', (m) => { if (m.type() === 'error' && !/Content Security|favicon/.test(m.text())) log(tag, 'CONSOLE-ERR', m.text().slice(0, 300)); }); }
   ctx.on('page', (np) => { if (np !== p) { out.newPages.push(np.url()); log(tag, 'NEW PAGE', np.url().slice(0, 120)); } });
+  if (process.env.DEVNET_ALLCONSOLE === '1') p.on('console', (m) => { const t = m.text(); if (!/Content Security Policy/.test(t)) log(tag, 'ALL', m.type(), t.slice(0, 400)); });
   p.on('console', (m) => { const t = m.text(); if (/Content Security Policy/.test(t)) out.csp.push(t.slice(0, 160));
     if (/census checked/.test(t)) out.census = t;
     if (/\[hosted\]|\[faucet\]|refus|forfeit|void|#5126|#4531 .*census|order|cancel|error|gateway|tried|deposit|invoice|lightning/i.test(t) && !/Content Security|Password field|favicon/.test(t)) log(tag, 'console', t.slice(0, 220)); });
