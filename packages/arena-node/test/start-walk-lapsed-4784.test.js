@@ -417,3 +417,32 @@ test('#4784 an entry imported with a verified fee lock while the walk reads the 
     assert.deepEqual({ entries, fees, picked: mark.picked, lapsed: mark.lapsed }, { entries: 2, fees: 1, picked: [toHex(ridOf(1))], lapsed: [] });
   } finally { await a.close(); db.close(); }
 });
+
+// A RUNNING TICK STOPS AT close() (kanban #4784): a close between two pages of the first tick's replay of 1025 settlement certificates left that
+// tick running - it wrote round 5's reseat row after close, and the walk then read the store for its waiting round 9
+test('#4784 a server closed between two pages of its first tick\'s replay writes no reseat row and reads nothing for its walk afterwards', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  const now = Date.now();
+  putRound(db, 5, now - 5 * DAY, { ...TABLE, roundIndex: 5 });
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
+  putRound(db, 9, now - 4 * DAY, { ...TABLE, roundIndex: 9 });
+  const insert = db.prepare("INSERT INTO seat_certs (round_id, role, cert) VALUES (?, 'settlement', ?)");
+  for (let i = 0; i < 1024; i++) { const id = Buffer.alloc(32); id.writeUInt32BE(i); insert.run(id, new Uint8Array([1])); }
+  const reseats = () => db.prepare('SELECT COUNT(*) AS n FROM seat_reseats').get().n;
+  let a = null, closed = null, readsAfter = 0, atClose = null;
+  const get = Round.prototype.get, entriesOf = Round.prototype.entriesOf;
+  t.mock.method(Round.prototype, 'get', function (...x) {
+    if (!closed && new Error().stack.includes('replayOne')) closed = new Promise((r) => setImmediate(() => a.close().then(() => { atClose = reseats(); r(); })));
+    return get.apply(this, x);
+  });
+  t.mock.method(Round.prototype, 'entriesOf', function (...x) { if (atClose !== null && new Error().stack.includes('afterBackfill')) readsAfter++; return entriesOf.apply(this, x); });
+  a = await serve(db, { plugins: [], port: 0, seatingOn: true, ...DAY_CHAIN(now) });
+  await until(() => closed);
+  if (closed) await closed; else await a.close();
+  await new Promise((r) => setTimeout(r, 300));
+  const after = { reseats: reseats(), readsAfter, mark: !!a.round.startMark('close-resume') };
+  db.close();
+  assert.deepEqual({ replayed: !!closed, atClose, ...after }, { replayed: true, atClose: 0, reseats: 0, readsAfter: 0, mark: false });
+});

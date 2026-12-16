@@ -5515,7 +5515,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   roster.seatedFor = seatedOfRound;
   if (seating) seatRoundStall = (rid) => seating.seatRoundOf(rid);
-  const seatingTimer = seating ? setInterval(() => { if (!shuttingDown) seating.tick(); }, Number(process.env.ARENA_SEATING_TICK_MS || 2000)) : null;   // kanban #4784: no tick after close()
+  const seatingTimer = seating ? setInterval(() => { if (!shuttingDown) seating.tick(() => shuttingDown); }, Number(process.env.ARENA_SEATING_TICK_MS || 2000)) : null;   // kanban #4784: no tick after close(), and a running one stops at it
   if (seatingTimer) seatingTimer.unref();
   // THE HEARTBEAT (§5A.3, protocol 22, kanban #727, the owner 2026-10-27): with seating on, this node beats for every 22 round's heartbeat
   // slots to each slot's committee, and as a member signs who it heard - the certificates prove a stopped node out within a day
@@ -7516,6 +7516,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // round - each is read again, and the gathered check-ins once more, all before any round's close runs again
     const afterBackfill = async (rids) => {
       const ready = await seating.reseatsReady();
+      if (shuttingDown) return null;   // kanban #4784: a closed server decides nothing
       gathered = null;
       return rids.map((rid) => ready && !heldHere(rid, round.entriesOf(rid)) && seatedNow(rid, round.contractOf(rid)) === null);
     };
@@ -7578,8 +7579,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       await rerun(rid, key, short.length);
     }
     if (whole && undecided.length) {
-      const gone = await lapses.afterBackfill(undecided.map((u) => u.rid));
-      for (const [i, { rid, key, runs }] of undecided.entries()) {
+      const gone = shuttingDown ? null : await lapses.afterBackfill(undecided.map((u) => u.rid));   // null: the server closed
+      if (!gone) whole = false;
+      else for (const [i, { rid, key, runs }] of undecided.entries()) {
         if (shuttingDown) { whole = false; break; }
         if (gone[i]) lapsed.push(key); else await rerun(rid, key, runs);
       }

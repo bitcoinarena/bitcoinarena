@@ -276,6 +276,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // before it lapses a later table round that no certificate or reseat row seats
   let reseatsDone = null;
   const reseatsReady = new Promise((r) => { reseatsDone = r; });
+  // THE SERVER'S SHUTDOWN, PASSED IN BY ITS TIMER (kanban #4784): a tick running at close() stops before the backfill and after each page's yield,
+  // and writes nothing more; clearing the timer stopped only the ticks after it
+  let stopped = () => false;
+  // true once every page is read, false when the shutdown stopped it
   const backfillReseats = async () => {
     for (let after = 0; ;) {
       const rows = db.prepare('SELECT c.rowid, c.round_id, c.role FROM seat_certs c WHERE c.rowid > ? AND NOT EXISTS (SELECT 1 FROM seat_reseats s WHERE s.round_id = c.round_id AND s.role = c.role) ORDER BY c.rowid LIMIT ?').all(after, INDEX_PAGE);
@@ -289,8 +293,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         writeReseat(rid, r.role, at);
         try { listReseat(at.anchorHex, r.role, at.index, rid, decodeSeated(new Uint8Array(c.cert))); } catch { /* unread */ }
       }
-      if (rows.length < INDEX_PAGE) return;
+      if (rows.length < INDEX_PAGE) return true;
       await new Promise((res) => setImmediate(res));
+      if (stopped()) return false;
     }
   };
   for (const r of db.prepare('SELECT s.round_id, s.role, s.anchor, s.idx, c.cert FROM seat_reseats s JOIN seat_certs c ON c.round_id = s.round_id AND c.role = s.role').all()) {
@@ -1080,6 +1085,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       }
       if (rows.length < INDEX_PAGE) return;
       await new Promise((res) => setImmediate(res));
+      if (stopped()) return;
     }
   };
   const replayOne = (rid) => {
@@ -1091,7 +1097,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (have === [...seated].sort().join()) return;
     onSeated(rid, 'settlement', seated.map(fromHex), decodeRoundContract(new Uint8Array(row.contract)));
   };
-  async function tick() {
+  async function tick(isStopped = stopped) {
+    stopped = isStopped;
     if (busy) return;
     busy = true;
     const t0 = Date.now(); let fellBack = 0, peers = 0, rounds = 0;
@@ -1100,8 +1107,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     let mark = Date.now(); const lap = (k) => { const n = Date.now(); took[k] += n - mark; mark = n; };
     try {
       await (replayed ||= replaySeated().catch((e) => log(`[seating] write-in again: ${e.message}`)));   // kanban #1940, #4971: once a life
+      if (stopped()) { reseatsDone(false); return; }   // kanban #4784
       await index();
-      await (reseatsFilled ||= backfillReseats().then(() => reseatsDone(true), (e) => { reseatsDone(false); log(`[seating] reseat rows: ${e.message}`); }));   // kanban #4971: once a life
+      if (stopped()) { reseatsDone(false); return; }
+      await (reseatsFilled ||= backfillReseats().then((done) => reseatsDone(done), (e) => { reseatsDone(false); log(`[seating] reseat rows: ${e.message}`); }));   // kanban #4971: once a life
+      if (stopped()) return;
       // OFF UNTIL THE CHECK-INS ARE DRAWN RIGHT (kanban #2564, measured 2026-11-12 on fed2-1: 46,626 of 46,728 held check-in seatings fail verifySeating
       // against the table's draw - check-ins are signed out of draw order on every table; skipping them all moved every table back to its first seating,
       // replaced nodes and all). ARENA_CHECKIN_DRAW_CHECK=1 turns it on for a measurement
