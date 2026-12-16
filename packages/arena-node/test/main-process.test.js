@@ -287,7 +287,9 @@ async function onAChainIndexed() {
     await until('the index read the chain', 20000, async () => /\[index\] \d+ block\(s\) read, to 60 of 60/.test(child.out));
     const posted = await until('POST /round answers 201', 30000, async () => { const p = await postRound(port, f.contract); return p.status === 201 && p; });
     assert.equal(posted.status, 201);
-    assert.match(child.out, /\[index\] the census at 40 read from the index: 0-\d+, 3 transaction\(s\) kept/);
+    // the index says only the FIRST census it serves - another reader's census (the seat's own, at the tip less its depth: 54 here) can come
+    // before the round's at 40; that the round's census read from the index is shown below: it read no block again
+    assert.match(child.out, /\[index\] the census at \d+ read from the index: 0-\d+, 3 transaction\(s\) kept/);
     // every block was read once, by the index; the census read none again
     const reads = heightsRead(btc, view, 0);
     assert.equal(reads.length, new Set(reads).size, `a block read twice: ${reads.join(',')}`);

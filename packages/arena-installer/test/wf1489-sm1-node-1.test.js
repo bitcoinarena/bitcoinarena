@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { updateNode, releaseOfUnit } from '../src/update.js';
 import { seatUnit, UNIT, unitName } from '../src/service.js';
+import { LND_VERSION } from '../src/lnd.js';
 
 const KEY = Buffer.alloc(32, 7);
 const fast = (ms) => new Promise((ok) => setTimeout(ok, Math.min(ms, 20)));
@@ -58,7 +59,7 @@ function linuxNode() {
     // the liquidity provider runs from the release (as the installer writes it): its unit names v1
     writeFileSync(join(units, LIQ), `[Unit]\nDescription=Liquidity provider\n\n[Service]\nExecStart=${process.execPath} ${join(v1, 'packages', 'arena-node', 'tools', 'liquidity-provider.mjs')}\n\n[Install]\nWantedBy=default.target\n`);
     writeFileSync(join(units, TOR), `[Unit]\nDescription=Tor\n\n[Service]\nExecStart=${join(home, 'tor', 'run-tor.sh')} ${join(v1, 'runtime', 'tor', 'tor')}\n\n[Install]\nWantedBy=default.target\n`);
-    writeFileSync(join(units, LND), `[Unit]\nDescription=LND\nAfter=network-online.target ${TOR}\nPartOf=${TOR}\n\n[Service]\nExecStart=${join(home, 'lnd-bin', 'lnd-linux-amd64-v0.21.5-beta.rc1', 'lnd')} --lnddir=${join(home, 'lnd')}\n\n[Install]\nWantedBy=default.target\n`);
+    writeFileSync(join(units, LND), `[Unit]\nDescription=LND\nAfter=network-online.target ${TOR}\nPartOf=${TOR}\n\n[Service]\nExecStart=${join(home, 'lnd-bin', `lnd-linux-amd64-${LND_VERSION}`, 'lnd')} --lnddir=${join(home, 'lnd')}\n\n[Install]\nWantedBy=default.target\n`);
     for (const u of [UNIT, LIQ, TOR, LND]) running.add(u);
     n.seat = v1;
   };

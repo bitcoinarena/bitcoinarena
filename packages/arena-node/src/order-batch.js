@@ -1582,7 +1582,8 @@ export class OrderBook {
       // verified where the record is taken into a book (accept), each held first to what an honest leader takes (#recordTooBig)
       if (this.#recordTooBig(m, x.record)) return null;
       const ids = this.#idsOf(roundIdBytes, x.record);
-      if (!ids || toHex(bookBatchId({ roundId: roundIdBytes, k, orderIds: ids })) !== String(x.batchId)) return null;
+      // kanban #5011: ids that are not 32 hex bytes read to no batch (fromHex is strict), so the record does not stand: stop this list as before
+      if (!ids || !ids.every((y) => isHex(y, 32)) || toHex(bookBatchId({ roundId: roundIdBytes, k, orderIds: ids })) !== String(x.batchId)) return null;
       return true;
     } catch { return false; }
   }
@@ -2222,6 +2223,22 @@ export class OrderBook {
       .some((r) => { if (!this.lapsed(Number(r.k))) return false; try { const rec = JSON.parse(r.record); return (rec.orders || []).some((o) => String(o).toLowerCase() === eh) || wouldFill(rec); } catch { return true; } });
     const inPending = this.pending(roundIdBytes, { lapsedOut: true }).length > 0 || inLapsed();
     return { book: true, filled: positionFilled(p), cancelled: !!(p && p.cancelled), inPending };
+  }
+
+  /**
+   * GET /cancel (kanban #3080, feedback #359): where a book order's cancel stands at this seat - `held`: this seat holds the player's signed
+   * cancel (what POST /cancel answers 202 "inNextBatch" for), `cancelled`: a certified batch carried it (the ledger's position says so), and
+   * `batch`, the batch this seat holds it in. A page that read the order back from the seats in a new session shows it cancelled from this.
+   * Read-only: one indexed row, and the kept ledger (a public read, as GET /book) only when this seat holds a batched cancel for the entry.
+   */
+  cancelState(roundIdBytes, entryIdBytes) {
+    const entry = toHex(entryIdBytes);
+    const row = this.db.prepare("SELECT batch FROM market_book_events WHERE round_id = ? AND kind = 'cancel' AND entry_id = ?").get(Buffer.from(roundIdBytes), entry);
+    if (!row) return { held: false, cancelled: false };
+    if (row.batch === null) return { held: true, cancelled: false };
+    const L = this.ledger(roundIdBytes, null, { read: true });
+    const p = L.ok ? L.positions.get(entry) : null;
+    return { held: true, cancelled: !!(p && p.cancelled), batch: Number(row.batch) };
   }
 
   /** GET /market-rounds: the rounds that took orders here since `sinceMs` (at most 2 days back), newest first, at

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { bondGamesOf, hostedGameIdsOf } from '../src/apps.js';
+import { appsIn, bondGamesOf, hostedGameIdsOf } from '../src/apps.js';
 import { UPDATE_PHASE as U, journalFile } from '../src/update.js';
 
 function olderRelease(repo) {
@@ -24,11 +24,12 @@ function olderRelease(repo) {
 test('#3128: an open update journal names the release a first bond reads, whatever door builds it', async () => {
   const repo = join(import.meta.dirname, '..', '..', '..');
   const apps = ['nextblock', 'rock-paper-scissors'];
+  const appsOff = appsIn(repo).map((a) => a.id).filter((id) => !apps.includes(id));
   const oldRel = olderRelease(repo);
   const want = (await hostedGameIdsOf(repo, apps)).sort();
   const old = (await hostedGameIdsOf(oldRel, apps)).sort();
   assert.ok(old.length > 0 && old.length < want.length, 'fixture: the old release hosts fewer games');
-  const s = { apps, hostedGames: old, bond: null, release: { path: oldRel, atMs: 1 } };
+  const s = { apps, appsOff, hostedGames: old, bond: null, release: { path: oldRel, atMs: 1 } };
   const home = mkdtempSync(join(tmpdir(), 'r1120-6-s4-2-'));
   const journal = (phase) => writeFileSync(journalFile(home), JSON.stringify({ id: 'u1', phase, from: oldRel, to: repo }));
   // no journal: the record (the wizard's door, as #3114 made it)

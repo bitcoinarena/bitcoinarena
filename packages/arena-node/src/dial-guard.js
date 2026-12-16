@@ -18,7 +18,7 @@ import { internalAddress } from './public-fetch.js';
 import { localHostName } from '../../arena-client/src/node-discovery.js';
 import { createPeerDialer, dialerAgent, parseFallbackProxies } from './peer-dial.js';   // kanban #3934
 
-let localOkFn = () => process.env.ARENA_LOCAL_SEATS === '1';
+let localOkFn = () => ['regtest', 'devnet'].includes(process.env.ARENA_DONATION_NETWORK) && process.env.ARENA_LOCAL_SEATS === '1';
 /** The node's own "local seats" rule (server.js passes the address book's): while it says true, no resolved address is refused. */
 export function setDialLocalOk(fn) { localOkFn = typeof fn === 'function' ? fn : () => !!fn; }
 

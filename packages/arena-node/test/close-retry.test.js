@@ -144,7 +144,10 @@ test('a signer node whose peer is down at the close holds - no result, no Void -
     const { P, W } = await playedAndJoined(w);
     await w.downB();
     assert.equal(await say(w.a.port, `close ${toHex(w.rid)}`), 'closed');
-    await wait(1500);
+    // each try hands its replay to a worker (0.5-1.5 s here, the close's own `[slow] close hand to worker` lines), so three tries are waited
+    // for - at most 20 s - not counted in a fixed 1.5 s; the watch's cadence stays 100 ms
+    for (const until = Date.now() + 20000; Date.now() < until; await wait(100))
+      if ((await closingAt(w, w.a, P))?.attempts >= 3 && (await closingAt(w, w.a, W))?.attempts >= 3) break;
     const whileDown = { P: { a: look(w, w.a, P), closing: await closingAt(w, w.a, P) }, W: { a: look(w, w.a, W), closing: await closingAt(w, w.a, W) } };
     await backAndFinal(w, [P, W]);
     const after = { P: { a: look(w, w.a, P), b: look(w, w.b, P), closing: await closingAt(w, w.a, P) },
@@ -157,7 +160,7 @@ test('a signer node whose peer is down at the close holds - no result, no Void -
     for (const run of ['W', 'P']) {
       assert.deepEqual(whileDown[run].a, { results: [], signers: 0, transcripts: 0, finality: null, entryVoid: false }, run);
       assert.equal(whileDown[run].closing.state, 'HOLDING', run);
-      assert.ok(whileDown[run].closing.attempts >= 3, `${run} tried ${whileDown[run].closing.attempts} times in 1.5 s at a 100 ms cadence`);
+      assert.ok(whileDown[run].closing.attempts >= 3, `${run} tried ${whileDown[run].closing.attempts} times in 20 s at a 100 ms cadence`);
       assert.match(whileDown[run].closing.lastWhy, /waiting on 1 signer node/, run);
     }
     // AND AFTER: both runs final 2 of 2 at both signer nodes, each over ONE transcript, as ruled.

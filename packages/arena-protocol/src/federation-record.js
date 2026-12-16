@@ -16,6 +16,7 @@
 // every signature. No curve here: `verify` (BIP-340) is the caller's.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
+import { compareBytes } from './bytes.js';
 import { TAG, TYPE_FEDERATION_RECORD, PROTOCOL_VERSION, speaksVersion, networkOf, runsHeldFixes } from './constants.js';
 import { exposureCap, lockedExposureCap } from './federation-slash.js';
 
@@ -66,7 +67,7 @@ export const capacityBandPoint = (network) => { const n = network === 'testnet' 
 const nameOf = (table, v) => Object.keys(table).find((k) => table[k] === v);
 /** A record's status by name, whether it was decoded or kept. */
 export const recordStatusName = (r) => nameOf(FEDERATION_STATUS, r.status);
-const cmp = (a, b) => { for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i]; return a.length - b.length; };
+const cmp = compareBytes;
 
 /** n guardians tolerate f = floor((n - 1) / 3); the stock threshold n - f, which is 2f + 1 wherever §23A writes it. */
 export const faultsOf = (n) => Math.floor((n - 1) / 3);
