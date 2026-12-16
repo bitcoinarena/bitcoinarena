@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3275 (owner 2026-11-22: "Die Checkpoints so gestalten, dass man nicht direkt danach sterben kann, z.B. direkt
 // vor einem Feind oder direkt vor einem Abgrund"): on opr-3 every checkpoint is a safe spot and a respawn has a grace.
 import test from "node:test";

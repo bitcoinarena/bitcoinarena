@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 2 (hosting): A RELAYING SEAT NAMES THE GAME IT HANDS OVER.
 // A package's `name` and `title` are not part of anything signed (manifest, info): verifyPackage passes a genuine signed
 // package whose name/title the serving seat changed, and registrationFromPackage + hostedPlugins host it under that name.

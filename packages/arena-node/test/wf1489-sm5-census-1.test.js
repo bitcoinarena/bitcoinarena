@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 state-machine audit round 5 (census): the roster's census cache (memory `censuses` and the store's census_kept)
 // keys a round of no series by network, protocol version, view start and census height - not by its bond_min (nor its
 // census_confirmations), though the derivation reads both. Two rounds at one census height with different bond floors (a higher

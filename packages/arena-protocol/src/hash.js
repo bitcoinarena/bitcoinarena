@@ -45,24 +45,8 @@ export function taggedHash(tag, bytes) {
   return sha256pair(tagPrefix(tag), bytes);
 }
 
-// ONE FLAT STRING, NOT A ROPE (2026-10-15: "Do everything you can to lower the load"). `s +=` two characters a byte
-// built a V8 cons string - a tree of up to 79 string objects for a 32-byte id - and every id kept as a Map key, a Set entry or
-// in a list kept the whole tree: a testnet4 seat's heap held 722,473 such trees in lists and 121,912 in maps and sets,
-// 1,096 MB of its 1,260 MB (heap snapshot of seat 3, measured). The pieces joined once make one sequential string of the
-// same characters, about 80 bytes for an id.
-const HEX_PAIRS = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
-export const toHex = (bytes) => {
-  const out = new Array(bytes.length);
-  for (let i = 0; i < bytes.length; i++) out[i] = HEX_PAIRS[bytes[i]];
-  return out.join('');
-};
-
-export function fromHex(hex) {
-  if (hex.length & 1) throw new Error('odd-length hex');
-  const out = new Uint8Array(hex.length >> 1);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i << 1, 2), 16);
-  return out;
-}
+import { toHex, fromHex } from './bytes.js';
+export { toHex, fromHex };
 
 /** Big-endian bytes to BigInt. Used for sortition tickets. */
 export function bytesToBigInt(bytes) {

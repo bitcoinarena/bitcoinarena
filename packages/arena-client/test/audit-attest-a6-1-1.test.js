@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // audit attest a6-1-1: ONE SEAT'S BARE "DISPUTED" ON GET /outcome REPLACES A VERIFIED WINNER'S RESULT (P8; gap in the #2719 fix).
 // #2719 made marketLines refuse a seat's evidence-free VOID before the market's deadline, but the DISPUTED branch right below it is
 // still drawn from the seat's word alone: { state: 'DISPUTED' } with no proof, no attestation, at any time, gives the line

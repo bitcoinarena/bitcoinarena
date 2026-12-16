@@ -1,5 +1,7 @@
 # Tank tactics
 
+> **Status (2026-12-14): history.** This is the older copy of what became part A of `WAR_TACTICS.md` (renamed 2026-09-16); it is not kept up. The `packages/core` it names is no longer in this repository. The specification is `multiplayer_p2p.md` and `FEDERATION.md`; the code is under `packages/`.
+
 HARD (2026-09-16). Source of truth for armour in the **core**.
 Deterministic. Same integers on every signer node. No live LLM. No `Math.random`.
 

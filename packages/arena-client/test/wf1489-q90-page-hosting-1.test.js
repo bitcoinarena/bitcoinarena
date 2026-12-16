@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 q90 page-hosting 1 (the player page against one malicious seat, P8 / P5): fetchGames takes a game's live counts as
 // "the highest any seat says" (games.js: got.live.rounds = Math.max(..., Number(g.live.rounds) || 0)), unsigned and unbounded. One seat
 // out of seven answering GET /games with live { rounds: 1e999, players: 1e999 } (JSON parses that to Infinity) sets the tile's

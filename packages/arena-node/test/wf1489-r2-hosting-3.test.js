@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 2 (hosting): THE ARRAY BUDGET IS A CLOCK THE CORE CAN READ.
 // core-host.js counts a core's live array bytes and gives them back only from a FinalizationRegistry callback - after a GC,
 // whenever that runs. A core that tries an allocation near the budget and catches the RangeError learns what earlier calls on

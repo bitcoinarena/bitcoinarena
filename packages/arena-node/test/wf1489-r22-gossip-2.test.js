@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r22: ONE SEAT'S GET /donation-ballots ANSWER IS PULLED BY EVERY SEAT (server.js pullDonationBallots, every 10 min). donationBallots.pull
 // takes up to 512 items x 256 approvals each - repeats of the same proposal included - and add() runs a full ballots() read of the table and a
 // secp256k1 verify for each one. Safe behaviour: what one peer answer costs is bounded by what an honest list can hold (one item per proposal,

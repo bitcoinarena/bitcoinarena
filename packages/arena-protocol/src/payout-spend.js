@@ -24,6 +24,7 @@
 // building a transaction that pays itself the difference.
 import { FIELD } from './shares.js';
 import { netStakeMsat } from './payout.js';
+import { toHex } from './bytes.js';
 
 /** BIP-341 P2TR: OP_1, a 32-byte push, the key. */
 export const P2TR_BYTES = 34;
@@ -161,7 +162,7 @@ export function payoutOutputs({ rows, poolSats, dustSats = DUST_SATS, feeSats })
   return { ok: true, outputs, paidSats: paid, feeSats: left, owed, owedSats };
 }
 
-const hexOf = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+const hexOf = toHex;
 
 /** A row's key has to be a key, which is what makes it a destination. */
 export const payableKey = (pubkey) => {

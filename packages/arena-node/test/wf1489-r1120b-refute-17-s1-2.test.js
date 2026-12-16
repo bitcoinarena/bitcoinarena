@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // REFUTE #3020 variant 2: the proof is kept in memory only (non-enumerable, JSON.stringify drops it). S1 stands, restarts
 // before S2 asked; restored from its database it holds the seating standing but answers ?standing=1 with 404 forever
 // (gatewaySeatings.has(key) -> continue, never recomputed), so S2 never stands: the original split, after one restart.

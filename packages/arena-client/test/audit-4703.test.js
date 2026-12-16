@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4703 (audit wf20 c1-page-nostr-1)
 // wf20 c1-page-nostr-1 (gap in #4132 with one lying seat): the #4132 fix makes confirmRows look up, under a name several rows share,
 // the row with THIS row's own key - it confirms that the key exists under the name somewhere on the honest boards, not that it is

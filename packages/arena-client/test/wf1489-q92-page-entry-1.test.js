@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92-page-entry-1: the #2668 fix of postHandout takes "the needed-th latest" close of the seats that took the handout. But postHandout
 // answers once `needed` seats took it plus graceMs (300 ms), so on a committee where only `needed` seats answer inside that grace (live: busy
 // seats answer the handout seconds late) the needed-th latest IS the earliest - and one lying seat among the fast ones sets it alone, as before

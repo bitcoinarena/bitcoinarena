@@ -1,0 +1,124 @@
+name: ci
+
+# THE TEST SUITES ON EVERY CHANGE (kanban #5065, review 1214 12_tests-repo finding 1): before this no workflow ran them - core.yml named
+# packages/core, packages/protocol and branch master, none of which exist (retired to attic/), and release.yml ran the installer tests, one
+# arena-node file and dist-fresh. Here: every package's npm test (arena-node's 2,600 files in shards), the money guard (arena-protocol
+# check-money.js), the licence header check, and the two freshness tests - the page scripts of arena-web/dist and the client bundle
+# arena-client/dist/arena-client.js are the build of this commit. The release's own test job runs the guard, the licence check and
+# bundle-fresh too, so no release is cut from a stale client bundle.
+
+on:
+  push:
+    branches: [main, worktree-health-199]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SHARDS: 8   # arena-node's test files are split into this many jobs (the matrix below names each one)
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      # from the lock files, no install script (kanban #4851, prepub D-06)
+      - name: dependencies
+        run: |
+          rm -f packages/arena-node/node_modules
+          (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
+          (cd packages/arena-protocol && npm ci --no-audit --no-fund --ignore-scripts)
+          (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
+          (cd packages/arena-web && npm ci --no-audit --no-fund --ignore-scripts)
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      - name: money guard
+        working-directory: packages/arena-protocol
+        run: npm run guard
+      - name: licence headers
+        if: ${{ !cancelled() }}   # each check reports on its own, whatever the one before said
+        run: python3 tools/license-headers.py --check
+      - name: page scripts fresh
+        if: ${{ !cancelled() }}   # each check reports on its own, whatever the one before said
+        working-directory: packages/arena-web
+        run: node --test --test-timeout=120000 test/dist-fresh.test.mjs
+      - name: client bundle fresh
+        if: ${{ !cancelled() }}   # each check reports on its own, whatever the one before said
+        working-directory: packages/arena-client
+        run: node --test --test-timeout=120000 test/bundle-fresh.test.js
+
+  suite:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [arena-protocol, arena-client, arena-installer, arena-web, orange-pill-run]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: dependencies
+        env:
+          PKG: ${{ matrix.package }}
+        run: |
+          rm -f packages/arena-node/node_modules
+          (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
+          # Installer tests also load arena-client/src/sync-crypto.js, which resolves dependencies from arena-client.
+          if [ "$PKG" = arena-installer ]; then
+            (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
+          elif [ -f "packages/$PKG/package-lock.json" ]; then
+            (cd "packages/$PKG" && npm ci --no-audit --no-fund --ignore-scripts)
+          fi
+          # the installer runs on arena-node's node_modules, as in the release (build-release.sh links it the same way)
+          ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+      # the apps at their pins (kanban #575: this repository tracks none) - arena-web's build bundles their views before its tests run
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      - name: npm test
+        working-directory: packages/${{ matrix.package }}
+        run: npm test
+
+  node:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: dependencies
+        run: |
+          rm -f packages/arena-node/node_modules
+          (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
+          ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+          # The verify page freshness test needs the client's own esbuild.
+          (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      # npm test of arena-node, its test files split by position: shard k runs the files whose index modulo SHARDS is k
+      - name: npm test (shard ${{ matrix.shard }} of 8)
+        working-directory: packages/arena-node
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          files=$(ls test/*.test.js | LC_ALL=C sort | awk -v n="$SHARDS" -v k="$SHARD" '(NR - 1) % n == k')
+          node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-timeout=120000 $files

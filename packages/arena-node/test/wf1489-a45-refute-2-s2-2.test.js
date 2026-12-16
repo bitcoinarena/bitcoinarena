@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 a45 refute-2-s2 failure 2 (#2236, honest path on the resume path): a LATE settlement's winnings sender (settlement.js
 // lateWinningsFor) is rebuilt from the round's sender field by field and leaves out the new `localHosts`. So the operator's own local LNURL host
 // (ARENA_LNURL_LOCAL_HOSTS, serve lnurlLocalHosts) that the round's sender asks is refused for the same winner once the entry settles late.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A Bitcoin transaction, read far enough to find an endpoint in it.
 //
 // Section 25.1 puts discovery in the funding transaction itself: the body of
@@ -58,10 +60,40 @@ export function readVarint(bytes, at) {
   throw new Error('a length larger than this parser will read');
 }
 
+// VIEWS, NOT COPIES (kanban #3236, a heap snapshot of a seat: 74,118 kept parses, 388 MB - every script, witness item and previous txid
+// its own copied buffer). A parse's byte fields are views of the raw transaction: nothing writes them or the raw bytes in place (a raw is
+// a view of its block's bytes, splitBlock - kanban #3238), and a kept parse is kept with its raw anyway (census.js parsedKept).
 function readSlice(bytes, at, what) {
   const { value, next } = readVarint(bytes, at);
   const end = need(bytes, next, value, what);
-  return { bytes: bytes.slice(next, end), next: end };
+  return { bytes: bytes.subarray(next, end), next: end };
+}
+
+// ONE PARSE PER RAW TRANSACTION, SHARED BY EVERY READER OF THE SAME BLOCKS (kanban #4063, measured 2026-12-02 on a live seat's chain: the
+// census of one height parsed every transaction of its ~8,300-block view again in newestUpdates, and a posted series derives seven such
+// censuses - 115 s of processor a posting on a Beelink seat, the loop held ~2 min). Kept with the raw bytes (a WeakMap: they go with the
+// block); the same bytes parse to the same transaction, so a kept parse is the parse. Nothing writes a parse or its raw in place.
+const PARSED_KEPT = new WeakMap();
+export function parseTransactionKept(raw) {
+  if (!(raw instanceof Uint8Array)) return parseTransaction(raw);
+  let tx = PARSED_KEPT.get(raw);
+  if (!tx) { tx = parseTransaction(raw); PARSED_KEPT.set(raw, tx); }
+  return tx;
+}
+
+// AN ANSWER ABOUT ONE BLOCK'S TRANSACTIONS, KEPT WITH ITS LIST (kanban #4063): a pure reading of a block's transactions (its merkle root, the
+// bonds it pays the marker for, the advertisement updates it carries) is read once per list object, under a name (`slot`). Kept only while the
+// list holds the very raws it was read from (same length, each the same object), so a list changed in place is read again.
+const BLOCK_KEPT = new WeakMap();
+export function keptForBlock(transactions, slot, compute) {
+  if (!Array.isArray(transactions)) return compute();
+  let k = BLOCK_KEPT.get(transactions);
+  if (!k || k.raws.length !== transactions.length || k.raws.some((r, i) => r !== transactions[i])) {
+    k = { raws: transactions.slice(), slots: new Map() };
+    BLOCK_KEPT.set(transactions, k);
+  }
+  if (!k.slots.has(slot)) k.slots.set(slot, compute());
+  return k.slots.get(slot);
 }
 
 /**
@@ -91,12 +123,14 @@ export function parseTransaction(raw) {
   const inputs = [];
   for (let i = 0; i < ins.value; i++) {
     const end = need(raw, at, 36, 'outpoint');
-    const previousTxid = raw.slice(at, at + 32);
+    const previousTxid = raw.subarray(at, at + 32);
     const previousVout = (raw[at + 32] | (raw[at + 33] << 8)
       | (raw[at + 34] << 16) | (raw[at + 35] << 24)) >>> 0;
     const script = readSlice(raw, end, 'input script');
     at = need(raw, script.next, 4, 'sequence');
-    inputs.push({ previousTxid, previousVout, script: script.bytes });
+    const sequence = (raw[script.next] | (raw[script.next + 1] << 8)
+      | (raw[script.next + 2] << 16) | (raw[script.next + 3] << 24)) >>> 0;
+    inputs.push({ previousTxid, previousVout, script: script.bytes, sequence });
   }
 
   const outs = readVarint(raw, at);

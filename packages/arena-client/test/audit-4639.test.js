@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4639 (audit wf20 c0-collusion-nostr-1)
 // wf1489 a20 c0-collusion-nostr-1: the #3308/#3589 leaderboard key confirmation (season-view.js confirmRows) takes a row's key once
 // TWO seats name it ("two at least"), while the board itself counts a round only when 3 seats agree (agree: 3). Two colluding seats

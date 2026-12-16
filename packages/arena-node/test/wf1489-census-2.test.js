@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489: one proposal deposit (spent to the donation set, the rate limit of 27A.7.2) backs any number of proposals - also
 // proposals of another proposer naming someone else's deposit transaction.
 import { test } from 'node:test';

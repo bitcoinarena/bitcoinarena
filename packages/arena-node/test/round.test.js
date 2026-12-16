@@ -148,9 +148,10 @@ test('the node imports no core and registers no game, and only the sandbox\'s dr
     if (/core\/plugin\//.test(src)) registrations.push(f);
     // A STEP THAT IS NOT A CORE'S: a file's own state machine named step - founding.js's phase (96c31ef66), ecash-exchange.js's
     // exchange (bf1353a38), departure-anchor.js's anchor (6af60eded), lock-set-book.js's method (fc198cf5d) and server.js calling it
-    // as lockSets.step (kanban #2561) - is taken out first; any other step( call, and every x.step( on a core, still counts.
+    // as lockSets.step (kanban #2561), and server.js's store page readers drawnRows.step and h2hRows.step (rowsCatchUp, kanban #4784) - is
+    // taken out first; any other step( call, and every x.step( on a core, still counts.
     const ownStep = /(?:\bfunction\s+step|\b(?:const|let)\s+step\s*=|^\s*(?:async\s+)?step)\s*[(=]/m.test(src);
-    const stepped = src.replace(/\b(?:lockSets|this)\.step\s*\(/g, ' ').replace(ownStep ? /(^|[^.\w$])step\s*\(/g : /$^/, '$1 ');
+    const stepped = src.replace(/\b(?:lockSets|drawnRows|h2hRows|this)\.step\s*\(/g, ' ').replace(ownStep ? /(^|[^.\w$])step\s*\(/g : /$^/, '$1 ');
     if (/\bstep\s*\(/.test(stepped)) steps.push(f);
   }
   assert.deepEqual(imports, [], 'an engine file imports a core');

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1874 (refute of #1540, #1489): what one GET /network-games read can make a seat hold is bounded by the number of seats read at once,
 // not by the number of seats it knows - and it reads at most NETWORK_SEATS_MAX (64) of them. Here the seats are the node's own peers
 // (trusted names, not a stranger's announcements): 100 peers, each answering a 4 MB listing; one pass reads at most 12 MB in all and stays below 64 MB.

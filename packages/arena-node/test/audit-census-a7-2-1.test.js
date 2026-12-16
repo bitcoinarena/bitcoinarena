@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit census r2 (a7-2-1): POST /funding { kind: 'fee-approval' } keeps any self-signed "protocol developer's answer" to a fee proposal
 // the seat holds - the `dev` key is the signer's own, never checked against the developers' keys, and nothing bounds how many are kept
 // (#2522 / #2722 bound proposals per author and unsignalled in total; approvals have neither). Every fresh one is forwarded to every seat

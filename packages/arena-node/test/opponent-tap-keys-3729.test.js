@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3729 (and #3309): a GET /opponent row names a single tap key only when one key tapped the round, lists every verified tap key, and
 // the test opponent learns a tap key as KNOWN only when it is that one key beside the round's one non-bot entry whose stake lock verified.
 import { test } from 'node:test';

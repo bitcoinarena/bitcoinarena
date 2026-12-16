@@ -38,7 +38,7 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     if (at < 0) { contexts.set(start, null); return null; }
     const censusKey = fromHex(h.census_key);
     const first = slashEscrowOutput({ censusKey, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
-    const ctx = { start, h, proofHex: h.proof_id, censusKey, first, firstAt: { txid: conf.txid, vout: at + 1, value: BigInt(conf.table.outputs[at].value) },
+    const ctx = { start, h, proofHex: h.proof_id, censusKey, first, paidByFallback: (conf.table.entries || []).map((x) => toHex(x.entryId)), firstAt: { txid: conf.txid, vout: at + 1, value: BigInt(conf.table.outputs[at].value) },
       change: payoutEscrowOutput({ censusKey }, { tweakPoint }), reserves: reservesOutput({ censusKey }, { tweakPoint }) };
     contexts.set(start, ctx);
     return ctx;
@@ -49,7 +49,8 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
    * chain holds it (its change confirmed, or spent by a later kept spend); a spend that was built or checked and never landed is passed over.
    */
   async function walk(ctx) {
-    const rows = rowsOf(ctx.start), paid = [];
+    // the claims the fallback itself paid (owner decision 2026-12-14): its table's entries, by ticket id
+    const rows = rowsOf(ctx.start), paid = [...ctx.paidByFallback];
     let cur = { ...ctx.firstAt, firstLeg: true, name: `${ctx.firstAt.txid}:${ctx.firstAt.vout}` };
     for (const r of rows) {
       if (r.escrow_in !== cur.name) continue;

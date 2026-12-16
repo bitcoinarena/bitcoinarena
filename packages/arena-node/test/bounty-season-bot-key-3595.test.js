@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3595: the bot mark sticks to the report key. A key that once linked a listed X account stays a bot after it moves its X link to another
 // account (by a new code), also after the store is opened again; a key that never linked a listed account is not marked.
 import test from 'node:test';

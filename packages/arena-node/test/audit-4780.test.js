@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4780 (wf20 c2-page-attest-2): the hosted Up or Down client's agreedOutcome counted only the seats that NAMED an outcome. At
 // the window's end the six honest seats still answer GET /outcome { state: 'OPEN' } (no outcome until the drawn attestors have signed),
 // and one hostile seat answers { outcome: 1, label: 'Down' } at once: the first poll took it as "Attested: Down (as 1 of the round's

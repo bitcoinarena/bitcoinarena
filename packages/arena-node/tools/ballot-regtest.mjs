@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // ONE WHOLE GOVERNANCE CYCLE ON A PRIVATE REGTEST (spec §27A.7.4: "regtest runs 1 / 6 / 1 blocks and two operators can drive a
 // whole governance cycle through to activation in under a minute"; kanban #329). Never testnet4, nothing paid, no bond anywhere
 // but this chain's own.

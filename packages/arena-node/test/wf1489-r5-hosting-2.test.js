@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 5 (hosting): THE TRIAL RUN IS NOT THE RUN THE SEAT MAKES (bypass of #1538).
 // #1538 put the plugin trial in the core sandbox with ONE deadline, TRIAL_MS, so a package's adapter that does not stop or
 // stalls is refused before anything is installed. But the trial loads the source as 'core.mjs' and the seat, once it passed,

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3031 refute 2 (honest path / spec §23A.2 "minus operators already guarding an OPEN federation, one ticket per operator"):
 // the fix turned a claim on a federation this seat holds no record of from an OPERATOR hold-back into a NODE hold-back. An honest
 // operator with two nodes, one of which guards a federation this seat has no record of (kanban #585: a restarted seat before its

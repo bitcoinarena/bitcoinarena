@@ -25,7 +25,7 @@ const legacyPlist = ({ node, release, home, port }) => `<?xml version="1.0" enco
   + `  <key>WorkingDirectory</key><string>${release}/packages/arena-node</string>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n`;
 const freePort = () => new Promise((ok) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
 
-/** A release tree from the repo at HEAD (what build-linux.sh archives), its npm dependencies linked. With arena-sdk and its link (kanban
+/** A release tree from the repo at HEAD (what build-release.sh archives), its npm dependencies linked. With arena-sdk and its link (kanban
  *  #569): the apps' registrations import arena-sdk/<name> - without it the seat did not start ("Cannot find package 'arena-sdk'"). */
 function releaseFrom(dir) {
   mkdirSync(dir, { recursive: true });

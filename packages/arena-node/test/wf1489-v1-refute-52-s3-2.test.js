@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1540 refute (#1489 v1, skeptic 3, "second copies"): #1723 put a byte bound on createGridBase's seatCatalog (GET /games), but
 // the next reader in the same function - seatChains, every census seat's GET /headers (up to checkSeats = 16 at once, again every
 // 15 min and on every census check) - still does `await r.arrayBuffer()` with no bound, and duty-guard headerHashes hashes every

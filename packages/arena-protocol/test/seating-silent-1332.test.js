@@ -29,7 +29,7 @@ test('#1332 one non-signing node does not block the round: the second signature 
   const forged = verifyJustification(step({ signature: seenOf(3, [pk(1), pk(2), pk(3), pk(4)]) }), { ...ctx, onto: ONTO });
   const self = verifyJustification(step({ member: pk(1) }), { ...ctx, onto: ONTO });
   console.log('  MEASURED #1332:', JSON.stringify({ silentAfterMs: SILENT_AFTER_MS, roundTrip: !!back.silent, pastSilent: ok.ok, stillSeatsIt: stillSeated.ok, memberNotPresent: notPresent.ok, seenOfAnother: forged.ok, namesItself: self.ok }));
-  assert.equal(SILENT_AFTER_MS, 20000);
+  assert.equal(SILENT_AFTER_MS, 75000); // #4593 ruling 14774 extended the wait for seating signatures under load
   assert.equal(back.silent, true); assert.deepEqual(encodeJustification(back), encodeJustification(j));
   assert.equal(ok.ok, true, ok.why);
   assert.equal(stillSeated.ok, false, 'a seating that still seats the silent member is no step past it');

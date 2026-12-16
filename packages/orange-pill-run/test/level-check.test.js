@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3247: the level check over 30 past UTC days of real Coinbase candles (stored fixture, no network).
 import test from "node:test";
 import assert from "node:assert/strict";

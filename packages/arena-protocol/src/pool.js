@@ -28,18 +28,14 @@
 // because the interpolating values over any signing set sum to one. So each
 // signer node adds the tweak to its own share and knows nothing more than it did.
 import { taggedHash } from './hash.js';
+import { toHex, joinBytes } from './bytes.js';
 import { FIELD } from './shares.js';
 
 /** OP_1 <32-byte key>: the whole of a P2TR script pubkey. */
 export const P2TR_SCRIPT_BYTES = 34;
 
 const mod = (n) => ((n % FIELD) + FIELD) % FIELD;
-const cat = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
+const cat = joinBytes;
 
 /** BIP-341's tweak for an output with no script tree: the key, and nothing after it. */
 export const poolTweak = (internalKeyX) => taggedHash('TapTweak', internalKeyX);
@@ -85,7 +81,7 @@ export function poolOutput({ groupPublicKey, curve }) {
 export function poolShare({ share, tweak, negated }) {
   if (typeof share !== 'bigint') throw new Error('a share is a scalar');
   const shifted = mod(share + (tweak instanceof Uint8Array
-    ? mod(BigInt('0x' + [...tweak].map((b) => b.toString(16).padStart(2, '0')).join('')))
+    ? mod(BigInt('0x' + toHex(tweak)))
     : mod(tweak)));
   return negated ? mod(FIELD - shifted) : shifted;
 }
@@ -124,7 +120,7 @@ export function poolOwns(script, outputKey) {
  */
 export function poolPublicShare({ publicShare, tweak, negated, curve }) {
   const t = tweak instanceof Uint8Array
-    ? mod(BigInt('0x' + [...tweak].map((b) => b.toString(16).padStart(2, '0')).join('')))
+    ? mod(BigInt('0x' + toHex(tweak)))
     : mod(tweak);
   const moved = curve.combinePoints([{ point: publicShare, coefficient: 1n }, { point: curve.pointFromScalar(t), coefficient: 1n }]);
   return negated ? curve.combinePoints([{ point: moved, coefficient: FIELD - 1n }]) : moved;

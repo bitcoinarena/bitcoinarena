@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit (service lens), find-only: failing tests for holes in the round service's HTTP door.
 import test from 'node:test';
 import assert from 'node:assert/strict';

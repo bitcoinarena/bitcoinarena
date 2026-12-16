@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 r23 h2h-1: POST /lock-set (LockSetBook.take) is open to anyone and checks every signature a body names before it knows the body
 // is worth anything: up to committee-size views, committee-size set signatures, and two certificates (certificate + conflict) of up to 9
 // signatures each - all under the committee's public keys, with random signature bytes. A failed signature never marks its key, so the

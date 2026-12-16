@@ -24,7 +24,7 @@ test('#4708 sign-in: steps shown, a time limit, errors as a red card; account cr
   assert.match(si, /catch \(e\) \{ const m = String\(\(e && e\.message\) \|\| e\); st\.fail\(m\); stateBad\(m\); \}/);
   const cr = VP.slice(VP.indexOf("$('create').onclick"), VP.indexOf('const showWords'));
   assert.match(cr, /catch \(e\) \{ stateBad\(String\(e\.message \|\| e\)\); \}/);
-  assert.match(VP, /const stateBad = \(t\) => \{ say\('signin-state', t\); \$\('signin-state'\)\.className = 'errcard'; \};/);
+  assert.match(VP, /const stateBad = \(t\) => \{ say\('signin-state', t\); \$\('signin-state'\)\.className = 'errcard';/);
   assert.match(VH, /#signin-state\.errcard\{color:var\(--bad\);border:2px solid var\(--bad\)/);
 });
 

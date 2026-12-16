@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // AUDIT play-r1-1: a player who sends its last mark to ONE seat only holds every other seat's close back for good.
 //
 // verify.js #holdBack: a seat whose close pulled a peer's receipt for a mark it has not got, and finds that mark at a

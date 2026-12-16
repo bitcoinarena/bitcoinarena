@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 n90-parsing-gossip-1: one peer's GET /series answer with a null row ({"series":[null]}) must cost only that peer's answer -
 // the series the honest peers asked in the same pass list are still pulled and taken (P4: one of k peers must not block the pass).
 import test from 'node:test';

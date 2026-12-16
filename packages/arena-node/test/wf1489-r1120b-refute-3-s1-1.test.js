@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3062 refute 1: RELAY_HELD_BYTES is per connection only - a stranger opens many /guardian-api relays to a tarpit census endpoint,
 // each kept just under 8 MiB, and the seat holds their sum (no shared budget like #2075's, no connection cap on the path).
 import { test } from 'node:test';

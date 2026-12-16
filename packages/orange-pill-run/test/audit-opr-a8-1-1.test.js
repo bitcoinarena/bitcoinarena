@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a8-1-1: gap in #3283 / #3355 / #3582. The log of a run is bounded (refused junk keeps no log, every kept log counts against its
 // network's budget), but the run's page telemetry (body.client) is stored for EVERY submit - a malformed refusal too - and clientText "cuts it to
 // 2,000 chars" only for the fields outside `t`: a long t.src (or t.jit, t.dc, t.auto[0..5]) is kept whole, up to the 256 KB body limit. A junk

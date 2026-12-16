@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // REFUTE #3020 variant 3: one census seat M answers ?standing=1 with n junk signatures naming the seated guardians. S1 pulls M's
 // junk, then S0's good proof, stands - but its own proof is signed.filter(seated).slice(0, 2n): the junk pushes D's signature out,
 // and the receiver slices to n again. A seat that asks S1 (S0 gone) gets a proof that does not stand.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3160 refute (skeptic 2, one seat as the attacker): duty-poster.js dayTemplate builds a contract whose publication_relays[] is
 // the poster seat's own address alone ([ownRelay]) unless ARENA_PUBLICATION_RELAYS is set. postTranscript asks the committee's announced
 // addresses only after the listed pass ended with nothing held - so the one poster seat, answering the PUT just inside the deadline and then

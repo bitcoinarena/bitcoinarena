@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #1489 refute of #2980 (skeptic 2, s2-2): the #2980 attack - the final mark sent to ONE seat only, then nothing - on a run
 // that DELIVERS (the counter core under its low bar, as two-titles.test.js plays it). #2980 bounded seat B's hold (the seat
 // short the mark: HELD_FINAL_ASK_MS, then it signs the stopped transcript). Seat A, which holds the mark, still holds its

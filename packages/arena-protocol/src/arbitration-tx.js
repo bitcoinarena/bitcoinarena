@@ -20,18 +20,14 @@
 import { slashLeaf, tapLeafHash, tapTweak, aggregateKeys } from './bond-script.js';
 import { tapSighash, scriptPathWitness, serializeSpend, compactSize } from './bond-spend.js';
 import { toHex } from './hash.js';
+import { compareBytes, joinBytes } from './bytes.js';
 
 /** Below this a P2TR output is dust to Bitcoin Core's relay policy (330 sat). */
 export const P2TR_DUST_SATS = 330n;
 
-const cat = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
+const cat = joinBytes;
 const u32be = (n) => Uint8Array.from([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
-const compare32 = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+const compare32 = compareBytes;
 
 /** Step 4's output: OP_RETURN of the proof id, the slash height (u32 big-endian) and the hint - at most 80 bytes. */
 export function arbitrationCommitment(proofId, slashHeight, hint = new Uint8Array(0)) {

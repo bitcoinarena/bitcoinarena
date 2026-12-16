@@ -34,6 +34,7 @@ import { answersUpTo } from './peer-read.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
 import { createLiquidationEscrow } from './liquidation-escrow-run.js';
 import { createServedFilePayout } from './served-file-payout-run.js';   // kanban #4894
+import { fallbackClaims } from '../../arena-protocol/src/served-file-payout.js';
 import { roundlessTableInputs } from '../../arena-protocol/src/liquidation-escrow.js';
 import { keyedPay, payoutOf, PAYOUT } from './keyed-payout.js';
 
@@ -471,11 +472,19 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
    * A SLASH WITH NO ROUND (kanban #1093 part 2, ruling #1111): the same PayoutTable, round_id 32 zero bytes, no entries, its outputs the filer and ONE census-key escrow output per bond
    * (slashEscrowOutput with no panels), the whole hold less the fee. That escrow pays the liquidation's claims (liquidation-escrow-run.js).
    */
+  // A SERVED_FOREIGN_FILE FALLBACK PAYS THE CLAIMS ITS HOLDERS KNOW (owner decision 2026-12-14, kanban #4894): each as its own output, no carrier
+  // margin; the rest to the escrow, where later claims are paid (served-file-payout-run.js)
+  function servedFileClaimsIn(info, holdSats) {
+    if (!info.read || info.read.kind !== 'served-file') return {};
+    const got = servedFilePayoutOf(toHex(info.proofId), holdSats * 1000n, []);
+    if (!got || !got.due.length) return {};
+    return { ...fallbackClaims(got.due), marginMsat: 0n };
+  }
   function buildRoundless({ e, info, hold }) {
     const escrow = slashEscrowOutput({ censusKey: e.advert.censusKey, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
     const outpoint = { txid: fromHex(e.hold.txid), vout: 0, value: BigInt(e.bondSats) };
     const built = slashHoldSpend({ path: 'fallback', hold, outpoint, panels: null, proofId: info.proofId, slashHeight: info.slashHeight, rate: info.rate, clocks,
-      table: roundlessTableInputs({ networkId, bond: { txid: e.txid, vout: e.vout }, filer: info.filer, escrowScript: escrow.script, marginMsat: carrierMarginMsat }) });
+      table: { ...roundlessTableInputs({ networkId, bond: { txid: e.txid, vout: e.vout }, filer: info.filer, escrowScript: escrow.script, marginMsat: carrierMarginMsat }), ...servedFileClaimsIn(info, outpoint.value) } });
     return built.ok ? { ...built, carriers: [], outpoint } : built;
   }
 
@@ -688,7 +697,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
         db.prepare('INSERT OR REPLACE INTO slash_margin_owed (federation, msat) VALUES (?, ?)').run(peg.federation, String(owedMarginOf(peg.federation) - carried + unused));
         keepState(name, state);
         db.exec('COMMIT');
-      } catch (x) { db.exec('ROLLBACK'); throw x; }
+      } catch (x) { if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch (r) { if (x && typeof x === 'object') x.rollbackError = r; } } throw x; }   // kanban #4940: the cause, not a failed ROLLBACK
       log(`[slash] carried ${name.path} ${startHex.slice(0, 16)} output ${name.index}: claimed ${state.claimedMsat} msat, ${(state.players || []).length} player(s) paid${state.reserves ? `, ${state.reserves.msat} msat to the reserves` : ''}, margin ${margin} msat, ${unused} unused and owed on: ${state.paidTxid}`);
       return { start: startHex, path: name.path, index: name.index, ...state };
     } catch (x) { log(`[slash] carrying ${startHex.slice(0, 16)} output ${name.index} waits: ${x.message}`); return { start: startHex, index: name.index, why: x.message }; }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 sm5-find-h2h 1: TWO SEATS WHOSE CLOCKS DIFFER BY LESS THAN THE 5 s TOLERANCE DECIDE ONE HEAD-TO-HEAD ROUND OPPOSITE WAYS.
 // A seat's reveal door is timed by its own clock (revealStands, atMs <= round end), and its close sweep decides the round the moment its own
 // clock passes the end: carryReveals pulls the peers' reveals once, then the verdict is signed and never revisited. A seat whose clock runs

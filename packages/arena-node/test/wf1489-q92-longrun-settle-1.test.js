@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // wf1489 q92 longrun-settle 1: LockSettlement.built (settlement.js constructor, set in message(), fedMessage(), lateMessage()) keeps every
 // settlement this seat ever built - its message bytes, plan, claims (with each loser's opened P) - for the life of the process. Its sibling
 // byPlan is capped at 4096 (NODE-OPT-1648), summaries at 4096, fedSummaries/fedSettled capped; built is not, and a byPlan hit even puts the

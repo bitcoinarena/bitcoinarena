@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3062 refute 2: `held` is bounded by bytes only - an empty message counts 0, so a stranger queues an unbounded NUMBER of entries
 // (each an array + buffer object, ~100 bytes of heap for a 6-byte frame) for the whole RELAY_OPEN_MS.
 import { test } from 'node:test';

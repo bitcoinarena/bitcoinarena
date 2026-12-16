@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1684 refute (a44-43, variant 2, the same loop): a verified row is filed under the row's LABEL. One seat lists federation A's
 // genuine, newer OPEN record under federation B's id; B's own guardians' newest record says HALTED. federationStatus(B) takes A's record as B's:
 // B shows OPEN and allows deposit/join/withdraw/move, though B's guardians froze it.

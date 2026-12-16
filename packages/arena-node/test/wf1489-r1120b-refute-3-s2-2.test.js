@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3062 refute (skeptic 2, census-node role): RELAY_BUFFERED_BYTES (16 MiB) is checked BEFORE a send, so the first message toward the
 // client always goes out whatever its size - and a census node's message may be 64 MiB (the dial's maxPayload). A census node that sends
 // one 48 MiB answer per relay to a client that does not read leaves 48 MiB unsent in each, three times the "hard ceiling", the relay open.

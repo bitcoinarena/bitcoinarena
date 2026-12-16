@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 wf1489-a45-refute-0-s2-2: ONE SEAT, not a stranger. The #1806 / #2237 fix spends a seat's pair on the first list that carries
 // its commitment, and /send-share answers anyone. A seat of the committee is handed the asker's whole list at its /send-share - every other
 // seat's commitment - and at once posts each other seat a list of the same commitments with only its own swapped for a made-up one. Each

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r1-play-2: ONE SEAT THAT NEVER ANSWERS GET /transcript MUST NOT HOLD THE PLAYER'S "SECURING YOUR RUN" FOR EVER.
 // secureTranscript (transcript-upload.js, the §13A client duty the page runs before the victory screen) asks every committee
 // node with Promise.all and no timeout. Six seats hold the whole run; the seventh accepts the request and never answers - so

@@ -4,9 +4,12 @@ Every explicit and implicit state machine of Bitcoin Arena: its states, transiti
 Implicit ones count as much as explicit ones: a status column, a nullable field that means "done", an in-memory map or set used as a
 guard, a file on disk, a retry loop, an "already paid" check, browser storage.
 
-**How this file was made.** Three audits read the code (kanban #1148-#1195 on 2026-11-06 morning; #1204 and #1210 that evening). This file
-is their state machine sections, by area (#1204) and by kind of path (#1210), merged without change. Line numbers refer to the 2.0 line
-(worktree-health-199, 6e84fed99 for #1204, 14260fd20 for #1210) unless a section says 1.9 (interim-2026.1.9.17). The findings - the invalid
+**How this file was made.** Three audits read the code (kanban #1148-#1195 on 2026-11-06 morning; #1204 and #1210 that evening). Sections
+1 to 10 are their state machine sections, by area (#1204) and by kind of path (#1210), merged without change; sections 11 and later come
+from the audits after them, each named in its heading. Line numbers refer to the 2.0 line (worktree-health-199, 6e84fed99 for #1204,
+14260fd20 for #1210, else the commit a section names) unless a section says 1.9 (interim-2026.1.9.17). They are those commits' numbers
+and have moved since (checked 2026-12-14: the files named still exist, the line numbers no longer fit): find a machine by the function
+and table names given. The findings - the invalid
 states and transitions the code could reach - are kanban tickets, not this file: "State machine (area, severity): ..." on the board.
 
 **Kept up to date by the release gate** (tools/release/state-machine-audit.md, kanban #1205): before every release the audit runs on the
@@ -27,9 +30,8 @@ release commit and brings this file up to date with it - new machines added, cha
 12. [The page, its storage and its frames](#12-the-page-its-storage-and-its-frames)
 13. [State the 2026-11-10 audits (5, 6) introduced or changed](#13-state-the-2026-11-10-audits-5-6-introduced-or-changed)
 14. [State audit 2026-11-12](#14-state-audit-2026-11-12)
-
-14. [State the 2026-11-10 evening range introduced or changed](#14-state-the-2026-11-10-evening-range-introduced-or-changed-audit-7-base-eb7fd30fc-head-c41b4ac4d)
 15. [State audit 2026-11-12](#15-state-audit-2026-11-12)
+15. [State audit 2026-11-12 (kanban #1489, base f64efd1bb)](#15-state-audit-2026-11-12-kanban-1489-base-f64efd1bb)
 
 ## 1. Rounds and settlement
 
@@ -2250,3 +2252,6 @@ State machine audit round 9 (#1489, base f64efd1bb). Each machine as it stands a
 - The switch writes two records one after the other: state.json (`apps`, `appsOff`), then arena.conf's `apps=`. Every call, a retry with state.json already saying the same included, brings `apps=` to `appsEnvValue(release, hosted)` when it differs, and answers `changed` when either record changed. Before, `changed` was read from state.json alone, so an arena.conf write that failed after state.json was saved (a full disk, a file the seat cannot write, the seat killed between the two) was never written again: the seat kept loading the app the owner took out (its start only adds apps, withReleaseAppVersions) while the owner page and the advertisement said it was not hosted.
 - Invariant: after a Hosted switch call that answered ok, arena.conf's `apps=` names exactly the registrations of the apps state.json hosts; a half-done switch is finished by the owner's next press.
 - Test: `packages/arena-installer/test/wf1489-sm1-node-3-hosted-4075.test.js`.
+
+#### SM-1 (change) Order batch: a late signature passes a higher batch only signed here (order-batch.js `#signGuard`, `#lateSign`; kanban #4080, sm1-market-5)
+- Invariant: every pending batch is decidable while at least `needed` seats are up. Two overlapping leads (k's leader still collecting proposals when k+1's leader starts) may split the seats - some sign k, the rest sign k+1 while k is ABSENT there and refuse k. A void ask for k that carries its record and the signatures of at least n - needed + 1 seats (#lateSign) is now signed at a seat that holds a higher batch only SIGNED: `#signGuard` with `late` refuses on a CERTIFIED batch above k only, and still refuses an order or event of k held in another batch, or a cancel or sell of k on an entry with a cancel or sell in a batch above k. A fresh POST /batch keeps the full rule (no batch below any batch held here). Monotonicity rests on certified batches; k+1 then waits on k as any later batch does. Measured: 4/3 split, both k and k+1 CERTIFIED at all seven seats at the next lead (before: SIGNED/ABSENT x4, DECLINED/SIGNED x3 for good).

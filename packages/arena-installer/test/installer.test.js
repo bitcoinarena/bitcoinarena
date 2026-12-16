@@ -161,10 +161,10 @@ test('a fresh node through the wizard: chain, roles, seed asked back, owner boun
   assert.ok((await c.get('/api/state')).json.done.lightning, 'no custody: no Lightning step');
   assert.equal((await c.post('/api/roles', { roles: ['verify', 'settlement', 'custody'] })).json.ok, true);
 
-  // THE APPS (kanban #569): the release's three, all chosen at first; the node hosts the ones saved
+  // THE APPS (kanban #569, #4008): the release's four, all chosen at first; the node hosts the ones saved
   s = (await c.get('/api/state')).json;
   assert.equal(s.step, 'apps');
-  assert.deepEqual([s.appInfo.map((a) => `${a.id}:${a.versions}`), s.apps], [['nextblock', 'btc-updown', 'rock-paper-scissors'].map((a) => `${a}:${JSON.parse(readFileSync(join(RELEASE, 'packages', a, 'app.json'), 'utf8')).registrations.length}`), ['nextblock', 'btc-updown', 'rock-paper-scissors']]);   // each app's own app.json at its pin (kanban #3919)
+  assert.deepEqual([s.appInfo.map((a) => `${a.id}:${a.versions}`), s.apps], [['nextblock', 'btc-updown', 'orange-pill-run', 'rock-paper-scissors'].map((a) => `${a}:${JSON.parse(readFileSync(join(RELEASE, 'packages', a, 'app.json'), 'utf8')).registrations.length}`), ['nextblock', 'btc-updown', 'orange-pill-run', 'rock-paper-scissors']]);   // each app's own app.json at its pin (kanban #3919)
   assert.equal((await c.post('/api/apps', { apps: ['nextblock', 'rock-paper-scissors'] })).json.ok, true);
   assert.equal((await c.get('/api/state')).json.step, 'seed');
 
@@ -188,9 +188,10 @@ test('a fresh node through the wizard: chain, roles, seed asked back, owner boun
   assert.equal((await c.post('/api/reach/save', { mode: 'direct' })).json.ok, false, 'direct only once the seats reached it');
   const direct = (await c.post('/api/reach/direct', { port: seatPort })).json;
   assert.equal(direct.result.reached, true, JSON.stringify(direct.result));
-  assert.deepEqual([direct.result.address, direct.result.answers.length, direct.default], ['127.0.0.1', 2, 'direct'], 'two seats connected back: direct is the default');
+  assert.deepEqual([direct.result.address, direct.result.answers.length], ['127.0.0.1', 2], 'two seats connected back');
+  assert.ok(direct.default === 'permanent' || direct.default === 'tailscale', `direct http://IP is local-only, never the default (kanban #3891, got ${direct.default})`);
   const saved2 = (await c.post('/api/reach/save', { mode: 'direct' })).json;
-  assert.deepEqual([saved2.ok, saved2.reach.url], [true, `http://127.0.0.1:${seatPort}`]);
+  assert.deepEqual([saved2.ok, saved2.localOnly, saved2.reach.url], [true, true, `http://127.0.0.1:${seatPort}`]);
   const svc = (await c.post('/api/service', { boot: true })).json;
   assert.equal(svc.ok, true, svc.why);
   assert.match(svc.identity, /^[0-9a-f]{64,66}$/);

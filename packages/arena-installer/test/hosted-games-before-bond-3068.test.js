@@ -11,13 +11,15 @@ import { nodeState } from '../src/state.js';
 
 test('#3068: with no bond yet, the release\'s hosted games are kept in state for the bond to name; nothing is sent', async () => {
   const { refreshHostedGames } = await import('../src/change-roles.js');
-  const { hostedGameIdsOf } = await import('../src/apps.js');
+  const { appsIn, hostedGameIdsOf } = await import('../src/apps.js');
   const repo = join(import.meta.dirname, '..', '..', '..');
   const home = mkdtempSync(join(tmpdir(), 'hosted-3068-'));
   writeFileSync(join(home, 'seed.hex'), '11'.repeat(32));
   const state = nodeState(home);
   const old = ['aa'.repeat(32)];   // the install-time list
-  state.save({ roles: ['verify'], chain: { kind: 'core' }, apps: ['nextblock', 'rock-paper-scissors'], hostedGames: old });
+  const apps = ['nextblock', 'rock-paper-scissors'];
+  const appsOff = appsIn(repo).map((a) => a.id).filter((id) => !apps.includes(id));
+  state.save({ roles: ['verify'], chain: { kind: 'core' }, apps, appsOff, hostedGames: old });
   const sent = [];
   const chainKit = { coinsOf: async () => ({ tip: 1, coins: [] }), broadcast: async (_c, hex) => { sent.push(hex); return 'x'; } };
   const r = await refreshHostedGames({ home, release: repo, state, chainKit, post: true });

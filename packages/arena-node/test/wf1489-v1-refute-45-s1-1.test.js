@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1 refute #1539 (1), #1721 #1792 #1831: LIVE_CAP is read from `live`, which only a FinalizationRegistry callback (after a GC,
 // whenever one runs) lowers. An HONEST core that allocates a scratch array per call and drops it is ended once the dropped
 // arrays add up past LIVE_CAP without a GC - the same call on the same input answers on a fresh thread and fails after a

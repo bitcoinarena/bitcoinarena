@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 n90 fix-bypass hosting-1: THE #3830 FIX (GET /plugin: one buffer per version for every ask) HOLDS ONE DOOR ONLY.
 // GET /replay/client.js (public, no auth, no round needed) still runs readFileSync of arena-client/dist/arena-client.js (2.9 MB) on
 // the seat's thread for EVERY ask and res.end()s that fresh copy: a stranger who opens N sockets, asks, and never reads keeps N copies

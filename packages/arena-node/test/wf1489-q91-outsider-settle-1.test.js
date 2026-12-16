@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 audit q91 (outsider, settlement/donations): THE #2809 FIX STOPS AT THE GIFT DOOR - AN ITEM PURCHASE OVER AN ENTRY'S
 // DONATION OUTPUTS STILL RELABELS THEM. keepDonationGift (kanban #2809) now refuses a gift whose output this seat keeps for an entry.
 // keepItemPurchase has no such check: it checks only that no other PURCHASE holds the txid, then keepDonations -> putDonationOutputs

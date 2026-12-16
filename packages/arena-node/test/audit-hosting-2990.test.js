@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2990 (audit 2026-11-18 hosting r2-1): ONE RELAYING SEAT MAKES AN AUTO-UPDATING SEAT REFUSE A GENUINE UPDATE FOR 24 H.
 // autoUpdateSweep (server.js) keeps a trial refusal (`r.trial`) as the verdict on the game id for TRIAL_REFUSED_MS (24 h), on the
 // promise (kanban #1880/#1913) that "the trial runs only bytes checked against [the id] ... no seat can make this one refuse another

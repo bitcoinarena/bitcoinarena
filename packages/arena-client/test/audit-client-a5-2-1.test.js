@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit client r2 (a5-2-1): the leaderboard's zap target comes from the one seat that answers GET /season first.
 // The page's zap button (index.html onZap -> ARENA_ZAP.open({ recipient: r.player, name: r.name }) -> zapPlayer) pays
 // e-cash to the row's `player` key. fetchSeason races 4 seats (race: 4, Promise.any) and takes the first answer whole,

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr round 7-2 finding 1 (#3374 bypass): the #3374 fix lets a key's FIRST attempt of a round count only the address's PLAYED attempts
 // (state 'scored' or 'rejected', opr-service.mjs:290). But "played" costs the stranger nothing: a submit of a malformed log right after the
 // attempt opened is 'rejected' at once (nothing stored, no game time waited). A stranger behind the same public IPv4 as honest players (carrier

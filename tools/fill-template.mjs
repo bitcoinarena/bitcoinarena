@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A BUILT index.html THAT STILL CARRIES ITS TEMPLATE TOKENS DOES NOT START.
 //
 // The page in `build/webgl` is Unity's own output, and Unity fills the

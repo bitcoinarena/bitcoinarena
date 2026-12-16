@@ -16,8 +16,11 @@ const tracked = new Set(execFileSync('git', ['ls-files', 'packages/arena-web/dis
 
 test('build-release.sh archives the whole of arena-web/dist', () => {
   const sh = readFileSync(join(repo, 'tools/release/build-release.sh'), 'utf8');
-  const line = sh.split('\n').find((l) => l.startsWith('git -C "$ROOT" archive "$REF"'));
-  assert.ok(line, 'the archive step');
+  // the archive step, its continuation lines joined (kanban #4987: the node's parts are named over several lines)
+  const lines = sh.split('\n'); const start = lines.findIndex((l) => l.startsWith('git -C "$ROOT" archive "$REF"'));
+  assert.ok(start >= 0, 'the archive step');
+  let line = '';
+  for (let i = start; i < lines.length; i++) { line += ` ${lines[i].replace(/\\$/, '')} `; if (!lines[i].endsWith('\\')) break; }
   assert.match(line, / packages\/arena-web\/dist /);
   assert.match(line, / packages\/arena-installer /);
 });

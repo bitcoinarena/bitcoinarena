@@ -74,3 +74,23 @@ export function reservesSpendStands({ outputs, proposals }) {
   }
   return { ok: true, why: null };
 }
+
+/**
+ * THE KNOWN CLAIMS PAID BY THE FALLBACK ITSELF (owner decision 2026-12-14): the fallback out of the hold - signed by the same census-key
+ * threshold - pays each claim the holders know as its own output (the payout table's player_carrier outputs, one per claim, the claim's
+ * script as its "carrier", the ticket id as the entry id), first come while the hold lasts; the rest goes to the escrow, and later claims take
+ * the escrow path (servedFilePayoutSpend). `due` [{ ticket (64 hex), payTo (hex), msat, player (64 hex) }] in claim order, at most the hold.
+ * -> { carriers: [{ script, bondSats }], entriesFor(leftSats) -> [{ entryId, playerPubkey, lossMsat }] } for slashHoldSpend's table.
+ */
+export function fallbackClaims(due) {
+  const paying = (due || []).filter((d) => /^[0-9a-f]{64}$/.test(String(d.ticket)) && BigInt(d.msat) / 1000n >= PAYOUT_DUST_SATS)
+    .map((d) => ({ sats: BigInt(d.msat) / 1000n, script: fromHex(String(d.payTo)), entryId: fromHex(String(d.ticket)), player: fromHex(String(d.player || d.ticket)) }));
+  return {
+    carriers: paying.map((p) => ({ script: p.script, bondSats: p.sats })),
+    entriesFor: (left) => {
+      const out = []; let room = BigInt(left);
+      for (const p of paying) { if (p.sats > room) break; out.push({ entryId: p.entryId, playerPubkey: p.player, lossMsat: p.sats * 1000n }); room -= p.sats; }
+      return out;
+    },
+  };
+}

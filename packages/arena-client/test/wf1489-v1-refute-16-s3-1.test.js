@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 v1-refute-16-s3 (#1508): THE SAME UNBOUNDED ASK, IN THE OTHER COPIES. #1508 bounded secureTranscript's per-seat
 // GET /transcript, but the page and the replay page still walk the committee seat by seat with a bare fetch() and no timer, so
 // ONE seat that takes the request and never answers holds them for ever while the next seats hold the run:

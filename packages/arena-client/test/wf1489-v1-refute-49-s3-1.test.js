@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 refute of #1529 / #1713 / #1908 (skeptic 3): #1529 says one forking seat no longer refuses the chain three honest
 // seats agree on. #1713 (094b0a415) added a second condition to a tip split - the most-work chain may leave at most
 // TIP_SPLIT_BLOCKS blocks out - and with it, an honest answer is now a "fork" whenever the MOST-WORK source runs more than

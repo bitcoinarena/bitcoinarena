@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4578 (wf20 c0-collusion-census 1a): two colluding seated members sign STALLED words with a self-declared tip of ~2^32. With
 // one honest word they were the canonical f+1 (lowest signer keys), H = their tip, and every honest seat waited for block H for ever.
 // SAFE: a word whose tip lies past this seat's chain (more than STALLED_TIP_AHEAD) does not count - the honest words trigger, H stays near

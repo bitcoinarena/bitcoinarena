@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 4 (hosting): a core tree's hash (core-hash.js, the rule arena-sdk/core-hash gives every app) is the
 // Round Contract's sim hash - what pins the code that decides a paying round. It hashes `rel \0 bytes \0` per file with
 // nothing that says where one file's bytes end: a NUL is legal inside a JS comment or string, so one file whose bytes carry

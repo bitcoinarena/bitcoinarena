@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 state-machine audit round 3, area census, finding 1.
 // main.js chainCensusKept (the census the ballot tally, the proposal intake, the founding and the duty poster read): the key is
 // built from the census height's hash read FIRST (getblockhash), the census is then derived from a block walk that runs for

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3392 (owner 2026-11-23): "@bitcoinarena_io ... das darf nicht sein, das ist ja unser Account" - the game refuses our own X account.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

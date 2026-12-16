@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 r5 attest-1: ONE SEAT'S UNPROVEN "VOID" ON GET /outcome IS SHOWN AS THE MARKET'S RESULT (P8, way around #1502 / #1615).
 // The page believes an ATTESTED outcome only once its attestation verifies and rebuilds the payout itself (checkMarketOutcome,
 // rebuildTable) - but a seat answering { state: 'VOID' } carries no evidence at all, and marketLines draws it as the result:

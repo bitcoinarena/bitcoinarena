@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3718 (feedback #473, owner 2026-11-25 "klingt wie ein echtes Problem"): on desktop a normal click (60-120 ms) never got the
 // miner over the first candle; only a ~450 ms hold did. opr-6 = opr-5 plus minJ: every jump rises at least minJ steps before a
 // let-go cuts it, so a short click jumps as high as a finger's tap; a longer hold still jumps higher. A round keeps its version:

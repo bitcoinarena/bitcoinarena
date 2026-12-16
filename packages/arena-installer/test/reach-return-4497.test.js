@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // State audit #1489 sm1-node-40 (find-only): the address update's records (state.json endpointUpdate, advertEndpoint, onchain.last.endpoint)
 // against the newest advertisement on chain. An address advertised by another kind of update (a roles change names reach.url too) leaves the
 // kanban #4497 - wf1489 sm1-node-40: old endpointUpdate (txid) and the endpoint action's last key in place; when the owner switches back to that older address, followReach

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #1489 round 21 (hosting): THE PLUGIN TRIAL RUNS ONLY A HEAD-TO-HEAD GAME'S DECIDE. plugin-trial.js answers
 // { ok: true, cases: 0 } for every other result type ("no decide adapter to run"), and checkPackage refuses no result type,
 // so a store package (takeGame, or an autoUpdate of an installed game: checkUpdate checks developer, parent and version only)

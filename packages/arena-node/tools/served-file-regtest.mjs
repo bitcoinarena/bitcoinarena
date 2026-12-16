@@ -150,7 +150,11 @@ try {
   const player = toHex(schnorr.getPublicKey(playerSecret));
   const ticket = { hoster: toHex(pub[BAD]), round: rid, player, amountMsat: '50000000', expiryMs: String(rbase.entryCloseMs) };
   const tid = pocketTicketId({ hoster: pub[BAD], round: fromHex(rid), player: fromHex(player), amountMsat: 50000000n, expiryMs: rbase.entryCloseMs });
-  const ticketSigs = seatIdx.map((i) => ({ seat: toHex(pub[i]), sig: toHex(schnorr.sign(tid, ids[i].secret)) }));
+  // the seats as the seat stores the round (its seated nodes), each that is not the hoster signing as POST /pocket-ticket would
+  const held = decodeRoundContract(new Uint8Array(await (await fetch(`${url(0)}/round?id=${rid}`)).arrayBuffer()));
+  const signers = held.nodes.map((k) => pub.findIndex((p) => toHex(p) === toHex(k))).filter((i) => i >= 0 && i !== BAD);
+  console.log(`#4894 the round's seats: ${held.nodes.length}, signing the pocket ticket: ${signers.length}`);
+  const ticketSigs = signers.map((i) => ({ seat: toHex(pub[i]), sig: toHex(schnorr.sign(tid, ids[i].secret)) }));
   const payTo = toHex(Uint8Array.from([0x51, 0x20, ...tweakPoint(fromHex(player), taggedHash('TapTweak', fromHex(player))).outputKey]));
 
   // 1. THE BROWSER NOTICES: the bad node's own answer, its signature checked as the login page checks it
@@ -219,21 +223,40 @@ try {
     rt.mine(1); return null;
   }, 180, 2000);
   rt.mine(1);
-  ask('the fallback took the whole hold into the escrow', JSON.parse(cli('getrawtransaction', fallback.x, '1')).confirmations === 1, `${fallback.d.vout.length} outputs`);
-  step('6 fallback confirmed (whole bond in the escrow)', t, rt.height() - startHeight);
+  const toPlayer = fallback.d.vout.find((v) => v.scriptPubKey.hex === payTo);
+  ask('the fallback out of the hold pays the known claim itself, the rest to the escrow', JSON.parse(cli('getrawtransaction', fallback.x, '1')).confirmations === 1 && !!toPlayer && Math.round(toPlayer.value * 1e8) === 50000,
+    `${fallback.d.vout.length} outputs, ${toPlayer ? Math.round(toPlayer.value * 1e8) : 0} sat to the player`);
+  step('6 fallback confirmed: the player\'s stake paid back in it', t, rt.height() - startHeight);
   console.log(`#4894 clocks: hold ${clocks.holdBlocks}, fallback ${clocks.fallbackBlocks}, return ${clocks.returnBlocks} blocks (regtest)`);
 
-  // 7. THE STAKE BACK: once the escrow's leaf opens, the holders sign the payout their own claims build, and Bitcoin pays the player
+  // 7. A LATER CLAIM takes the escrow path: a second player's pocket ticket, claimed after the fallback, paid once the escrow's leaf opens
   t = Date.now();
+  const p2 = Uint8Array.from(taggedHash('ARENA/test/SffPlayer', Uint8Array.of(2))), player2 = toHex(schnorr.getPublicKey(p2));
+  const ticket2 = { ...ticket, player: player2, amountMsat: '20000000' };
+  const tid2 = pocketTicketId({ hoster: pub[BAD], round: fromHex(rid), player: fromHex(player2), amountMsat: 20000000n, expiryMs: rbase.entryCloseMs });
+  const held2 = decodeRoundContract(new Uint8Array(await (await fetch(`${url(0)}/round?id=${rid}`)).arrayBuffer()));
+  const signers2 = held2.nodes.map((k) => pub.findIndex((x) => toHex(x) === toHex(k))).filter((i) => i >= 0 && i !== BAD);
+  const sigs2 = signers2.map((i) => ({ seat: toHex(pub[i]), sig: toHex(schnorr.sign(tid2, ids[i].secret)) }));
+  const payTo2 = toHex(Uint8Array.from([0x51, 0x20, ...tweakPoint(fromHex(player2), taggedHash('TapTweak', fromHex(player2))).outputKey]));
+  const sig2 = toHex(schnorr.sign(slashClaimDigest({ slashId: rep.proof, payTo: payTo2 }), p2));
+  const took2 = await Promise.all(REPORTER_SEATS.map((i) => fetch(`${url(i)}/slash-claim`, { method: 'POST', body: JSON.stringify({ slash: rep.proof, ticket: ticket2, sigs: sigs2, payTo: payTo2, sig: sig2 }) })
+    .then(async (x) => { if (!x.ok) console.log(`#4894 later claim at seat ${i + 1}: ${(await x.json().catch(() => ({}))).why}`); return x.ok; })));
+  ask('every seat takes the later claim', took2.every(Boolean));
   const fallbackHeight = rt.height();
-  const paid = await until('the stake paid back', async () => {
-    for (const x of JSON.parse(cli('getrawmempool'))) { const d = JSON.parse(cli('getrawtransaction', x, '1')); const o = d.vout.find((v) => v.scriptPubKey.hex === payTo); if (o) return { x, d, sats: Math.round(o.value * 1e8) }; }
-    rt.mine(1); return null;
-  }, 240, 1500);
-  rt.mine(1);
-  ask('the player is paid its stake back', paid.sats === 50000 && JSON.parse(cli('getrawtransaction', paid.x, '1')).confirmations === 1, `${paid.sats} sat to its own key, tx ${paid.x.slice(0, 16)}, ${paid.d.vout.length} outputs`);
+  // in the mempool, or already in one of the last blocks this loop mined
+  const findPay = (script) => {
+    const ids = [...JSON.parse(cli('getrawmempool'))];
+    const tip = rt.height();
+    for (let h = tip; h > tip - 3; h--) ids.push(...JSON.parse(cli('getblock', cli('getblockhash', String(h)), '1')).tx);
+    for (const x of ids) { const d = JSON.parse(cli('getrawtransaction', x, '1')); const o = d.vout.find((v) => v.scriptPubKey.hex === script); if (o) return { x, d, sats: Math.round(o.value * 1e8) }; }
+    return null;
+  };
+  const paid = await until('the later stake paid back from the escrow', async () => { const f = findPay(payTo2); if (f) return f; rt.mine(1); return null; }, 240, 1500);
+  if (!(JSON.parse(cli('getrawtransaction', paid.x, '1')).confirmations >= 1)) rt.mine(1);
+  ask('the later player is paid its stake from the escrow', paid.sats === 20000 && JSON.parse(cli('getrawtransaction', paid.x, '1')).confirmations >= 1 && !paid.d.vout.some((v) => v.scriptPubKey.hex === payTo),
+    `${paid.sats} sat, the first player not paid twice, tx ${paid.x.slice(0, 16)}`);
   ask('the payout names the slash it pays', paid.d.vout[0].scriptPubKey.hex.includes(`41524e02${rep.proof}`));
-  step('7 stake paid back (escrow leaf + FROST payout) confirmed', t, rt.height() - fallbackHeight);
+  step('7 a later claim paid from the escrow (its leaf\'s CSV) confirmed', t, rt.height() - fallbackHeight);
 } catch (e) { wrong += 1; console.error(`#4894 stopped: ${e.stack}`); }
 console.log(`#4894 logs and chain in ${dir}`);
 console.log(JSON.stringify({ totalMs: Date.now() - T0, times }));

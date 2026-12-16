@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3062 refute (skeptic 2, census-node role): the bounds count only what a STRANGER sends. A census node whose upgrade the relay dialled
 // (the seat's outbound socket, maxPayload 64 MiB, not watched by the #2075 message budget) starts one 60 MiB message and never finishes
 // it: each relay's receiver holds the part sent, with no time limit and no shared budget - N relays, N times that.

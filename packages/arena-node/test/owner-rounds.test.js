@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // The owner area's Rounds (kanban #715): the rounds a node is drawn for with what it does in each, and - when there is none - the first
 // reason that holds, in plain words.
 import test from 'node:test';

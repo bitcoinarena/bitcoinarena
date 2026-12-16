@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Audit opr a8-2-3 (gap in #3590): for a key's FIRST attempt of a round, the #3590 fix counts only the address's KEPT runs - scored ones and
 // refusals that stored their log (KEPT, opr-service.mjs:316). A wrong-game-version refusal stores its log (reject keepLog, opr-service.mjs:532)
 // and is answered at once, with no game time waited. A stranger behind a shared public IPv4 (CGNAT, cafe/campus Wi-Fi) opens 10 attempts from

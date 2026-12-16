@@ -81,7 +81,7 @@ test('chain: the folder checked for space, and the install moves on at once whil
 });
 
 test('reach: the direct test picks the default, Cloudflare\'s login waited for, the chosen way posted with its fields', async () => {
-  assert.equal(defaultMode(null), null); assert.equal(defaultMode({ reached: true }), 'direct'); assert.equal(defaultMode({ reached: false }), 'permanent'); assert.equal(defaultMode({ reached: false, tailnet: 'm.ts.net' }), 'tailscale');
+  assert.equal(defaultMode(null), null); assert.equal(defaultMode({ reached: true }), 'permanent'); assert.equal(defaultMode({ reached: true, tailnet: 'm.ts.net' }), 'tailscale'); assert.equal(defaultMode({ reached: false }), 'permanent'); assert.equal(defaultMode({ reached: false, tailnet: 'm.ts.net' }), 'tailscale');
   const posts = []; let reloaded = 0; let polls = 0;
   const answers = { '/api/reach/direct': { ok: true, result: { reached: false, address: '203.0.113.5', port: 9090, diagnosis: { advice: 'behind NAT: forward port 9090' } } },
     '/api/reach/login': { ok: true, url: 'https://dash.cloudflare.com/argotunnel?x=1' }, '/api/reach/save': { ok: true } };

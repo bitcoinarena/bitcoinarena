@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4722 (from audit a20 wf20-c1-page-nostr-3).
 // wf20 c1-page-nostr-3: the leaderboard and its badges read a seat's answer with no byte cap. fetchSeason (season-view.js ask) and
 // badgeBook (badges-view.js ask) call r.json() on whatever the seat streams - the page gives a season seat 45 s (index.html

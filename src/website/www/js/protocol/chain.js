@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Reading Bitcoin without trusting whoever handed it to you.
 //
 // Section 25.1 is normative about this, and says why it is normative rather
@@ -22,12 +24,13 @@
 import { ancestorMarker } from './ancestor.js';
 import { advertId, decodeAdvert, splitSignedAdvert } from './advert.js';
 import {
-  bondInternalKey, bondOutputKeyMatches, bondMaturityOf,
+  bondInternalKey, bondOutputKeyMatches, bondMaturityOf, bond3OutputKeyMatches, BOND_TEMPLATE_V3,
 } from './bond-script.js';
 import {
   hash256, parseTransaction, commitmentsOf, witnessRunsOf,
 } from './tx.js';
 import { fromHex } from './hash.js';
+import { bytesEqual } from './bytes.js';
 import { bondMarker } from './constants.js';
 
 export { hash256 };
@@ -60,6 +63,15 @@ export const BITCOIN_MAINNET_GENESIS = fromHex(
  * trusts because it is compiled into the client is what genesis is on mainnet. Chosen by the round's own network id
  * (arena-client directory.js chainAnchorFor), never by a page.
  */
+/**
+ * REGTEST'S GENESIS (kanban #3980), in hashing order (0f9188f1...466e2206 as bitcoind prints it): the same first block on every regtest chain.
+ * A regtest round is anchored to it as well as to mainnet's genesis (directory.js chainAnchorsFor): a browser can then play a round of a
+ * developer's own regtest devnet, where no other block can be known in advance. Regtest money is no money; mainnet and testnet4 rounds
+ * keep their one anchor.
+ */
+export const REGTEST_GENESIS = fromHex(
+  '06226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f');
+
 export const TESTNET4_ANCHOR = fromHex(
   '953419da5210a5bb0507b1bebb4b04e1580805ac6c35f7ebcfbd710000000000');
 export const TESTNET4_ANCHOR_HEIGHT = 154000;
@@ -78,7 +90,7 @@ export const BITCOIN_MAINNET_GENESIS_HEADER = fromHex(
   + '03ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a29ab5f'
   + '49ffff001d1dac2b7c');
 
-const sameBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sameBytes = bytesEqual;
 
 function header(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length !== HEADER_BYTES)
@@ -93,7 +105,17 @@ export const previousHashOf = (h) => header(h).slice(4, 36);
 export const merkleRootOf = (h) => header(h).slice(36, 68);
 
 /** A block's own id: the double hash of its 80 bytes. */
-export const blockHashOf = (h) => hash256(header(h));
+// A HEADER'S HASH AND ITS WORK CHECK ONCE (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; profiled on live UI 602: 6 s of every minute
+// of an RPS page went to SHA-256 in JS - every chain read checked the same headers again, two double hashes each): kept by the header's 80 bytes, the
+// oldest let go past HASHED_MAX; the hash handed out as a copy, since a caller may reverse it in place
+const HASHED = new Map(), HASHED_MAX = 50000;
+const hashedOf = (b) => {
+  const k = String.fromCharCode.apply(null, b);
+  let e = HASHED.get(k);
+  if (!e) { e = { hash: hash256(b), meets: undefined }; if (HASHED.size >= HASHED_MAX) HASHED.delete(HASHED.keys().next().value); HASHED.set(k, e); }
+  return e;
+};
+export const blockHashOf = (h) => hashedOf(header(h)).hash.slice();
 
 /**
  * The time a header claims, from bytes 68..72, LITTLE-ENDIAN and in SECONDS.
@@ -143,11 +165,13 @@ export function targetOf(h) {
  * so it is the REVERSED bytes that must come out below the target.
  */
 export function meetsTarget(h) {
+  const e = hashedOf(header(h));
+  if (e.meets !== undefined) return e.meets;
   const target = targetOf(h);
-  if (target <= 0n) return false;
-  let value = 0n;
-  for (const b of blockHashOf(h).reverse()) value = (value << 8n) | BigInt(b);
-  return value <= target;
+  let ok = false;
+  if (target > 0n) { let value = 0n; for (let i = 31; i >= 0; i--) value = (value << 8n) | BigInt(e.hash[i]); ok = value <= target; }
+  e.meets = ok;
+  return ok;
 }
 
 /**
@@ -353,6 +377,13 @@ export function bondKeyMatches(script, advert, { arbitrationKeys, arbitrationK, 
   const maturity = bondMaturityOf(advert, { genesisMaturity: bondMaturity, network });
   if (!maturity.ok) return maturity;
 
+  // TEMPLATE 3: path A the owner key the advertisement names, path B the census key it names, an unspendable internal key (kanban #1093
+  // part 1, ruling #1103). Whether that census key may be named is the census' question.
+  if (advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3)
+    return bond3OutputKeyMatches(script.subarray(2, 34), {
+      nodeKey: advert.nodePubkey, ownerKey: advert.ownerPubkey, censusKey: advert.censusKey, bondMaturity: maturity.maturity,
+    }, { tweakPoint });
+
   const derived = bondInternalKey(
     { nodeKey: advert.nodePubkey, arbitrationKeys }, { combine });
   if (!derived.ok) return derived;
@@ -368,7 +399,7 @@ export const BOND_UNCHECKED = [
   'the advertisement signature (no curve in this package)',
 ];
 
-const sameScript = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sameScript = bytesEqual;
 
 export function paysBondMarker(tx, network = 'regtest') {
   return paysMarkerProgram(tx, bondMarker(network));
@@ -422,7 +453,7 @@ export function recognizeBond(tx, vout, advert, { network = 'regtest', bond, anc
     };
 
   const carriesUs = advert.bondTxid.every((b) => b === 0);
-  if (!carriesUs && !advert.bondTxid.every((b, i) => b === tx.txid[i]))
+  if (!carriesUs && !bytesEqual(advert.bondTxid, tx.txid))
     return { ok: false, why: 'that advertisement names a different bond transaction' };
 
   // AND THE KEY ITSELF, when the caller brought what it takes to rebuild one.
