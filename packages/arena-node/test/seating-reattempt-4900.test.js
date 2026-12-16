@@ -85,8 +85,10 @@ test('#4900 a peer still answering the earlier attempt is not counted: two fresh
   assert.equal(f.sigsOn(ALL), 3);
 });
 
-test('#4900 no new attempt while an entry is held, or when the entry close is less than 15 min ahead', async () => {
-  for (const o of [{ joined: 1 }, { entryCloseMs: BigInt(A1) + 600000n }]) {
+// #5182 c15295: an attempt starts only if it ends (SEATING_ATTEMPT_MS) and leaves the start lead before entry close - 10 min ahead still gets
+// one (first-seating-checkin-5108.test.js), 1 min ahead does not
+test('#4900 no new attempt while an entry is held, or when the entry close is too near for an attempt and the start lead', async () => {
+  for (const o of [{ joined: 1 }, { entryCloseMs: BigInt(A1) + 60000n }]) {
     const f = fixture({ split: SPLIT, ...o });
     await run(f, before);
     const old = f.mine();
