@@ -33,7 +33,9 @@ test('#4678 (audit c1-page-entry-1): one seat\'s /day-board row pushes the hones
   const nodes = ['https://seat-evil.example', 'https://seat-1.example', 'https://seat-2.example', 'https://seat-3.example', 'https://seat-4.example'];
   const fetch = async (url) => {
     const body = url.startsWith('https://seat-evil.example') ? hostile : honest;
-    return { ok: true, json: async () => JSON.parse(JSON.stringify(body)) };
+    // since kanban #4888 a board counts once per node it names (`node`): each seat here is its own node
+    const node = (nodes.findIndex((n) => url.startsWith(n)) + 1).toString(16).padStart(2, '0').repeat(32);
+    return { ok: true, json: async () => ({ ...JSON.parse(JSON.stringify(body)), node }) };
   };
   let joined = null;
   const w = { console: { log() {}, warn() {}, error() {} }, Object, JSON, String, Number, Array, Math, Promise, Date, AbortSignal, fetch, setTimeout, clearTimeout, Set, location: { hostname: 'arena.example' } };

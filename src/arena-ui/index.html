@@ -3336,12 +3336,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const p = C.handoffPendingOf(tab()) || await rebuilt();
           if (!p) return;
           const h = p.handoff, rec = C.handoffRecordOf(store(), h.round);
-          // passed over if his own hoster does not stand: the ones that did not answer since the player last came back (not every hoster of the round)
-          const skip = [...new Set(p.failed || [])].filter((k) => k !== h.hoster);
-          console.log('[arena] #3979 back without a result from round ' + h.round.slice(0, 8) + (p.rebuilt ? ' (handoff made again from the wallet)' : '') + ': asking node ' + h.hoster.slice(0, 8) + ' first');
-          await window.ARENA_HANDOFF({ roundIdHex: h.round, entryIdHex: h.entry, gameId: h.game, clientHash: h.client, clients: p.clients, sessionKeyPkcs8: h.session, sessionPubHex: (rec && rec.session) || null,
-            committee: h.committee.map((c) => ({ node: c.node, endpoint: c.endpoint || null })), threshold: p.threshold || (rec && rec.threshold) || 0, name: h.name, expiresMs: h.expires,
-            index: (rec && rec.index) || 0, skip, moved: { from: h.hoster } });
+          // HE LEFT THAT GAME (kanban #5121, owner playtest 2026-12-16: Orange Pill Run, back to the lobby -> a window "Your game node did not answer
+          // ... Asking the round's game nodes one by one, in the order the draw gave them"; "Das muss weg oder nur nach unten in die Status bar"): a
+          // player back in the lobby without a result has left the round's game - he is not sent on to its next game node and no window is drawn
+          // (the way on of ruling 12096 (1) is no longer taken from here). The round's pending handoff is dropped and its record marked as come
+          // back, so a later load does not make it again; entering again is a tap on the game's tile, which picks a game node as any entry does.
+          C.handoffPendingDone(tab(), h.round);
+          if (rec && !rec.returned) { try { C.handoffRemember(store(), { ...rec, returned: Date.now() }); } catch (e) { /* the record stays as it was */ } }
+          window.ARENA_HANDOFF_LEFT = { round: h.round, atMs: Date.now(), rebuilt: !!p.rebuilt };
+          console.log('[arena] #5121 back in the lobby from round ' + h.round.slice(0, 8) + (p.rebuilt ? ' (its handoff made again from the wallet)' : '')
+            + ' without a result: the player left it - not sent on to another game node, no window');
         } catch (e) { console.error('[arena] #3979 moving on: ' + (e && e.message ? e.message : e)); } finally { movingOn = false; }
       };
       window.ARENA_HOSTED_MOVE_ON = moveOn;
