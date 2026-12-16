@@ -39,9 +39,16 @@ try {
   const kindSel = FREE ? '.arena-hosted-card[data-stake="0"]' : '.arena-hosted-card:not([data-stake="0"])';   // kanban #5122: the page picks the round of the kind tapped
   // a game whose only kind is free (Orange Pill Run's day) joined by itself when its tile was tapped (kanban #5121): no tap then
   const auto = /\/play\//.test(A.p.url()) || await A.p.evaluate(() => !!(window.ARENA_HOSTED_TAPPED || (window.ARENA_JOIN && window.ARENA_JOIN.state))).catch(() => true);   // already at its node's play page
-  if (!auto) { const card = A.p.locator(kindSel).first(); await card.waitFor({ timeout: 120000 }); await card.locator('button.arena-hosted-join-btn').click(); }
+  // kanban #5126: a market's tile joins by itself (no card): its frame or its tap is waited for beside the card
+  let self = auto;
+  for (const end = Date.now() + 120000; !self && Date.now() < end;) {
+    if (await A.p.evaluate(() => !!(window.ARENA_HOSTED_TAPPED || document.getElementById('arena-play-frame'))).catch(() => false)) { self = true; break; }
+    if (await A.p.locator(kindSel).first().isVisible().catch(() => false)) break;
+    await A.p.waitForTimeout(500);
+  }
+  if (!self) { const card = A.p.locator(kindSel).first(); await card.waitFor({ timeout: 120000 }); await card.locator('button.arena-hosted-join-btn').click(); }
   await A.p.waitForTimeout(500); const picked = await A.p.evaluate(() => window.ARENA_HOSTED_TAPPED && window.ARENA_HOSTED_TAPPED.round).catch(() => null);
-  log(auto ? 'joined by itself (one free kind)' : 'clicked Play', 'the page picked', picked); if (picked) verdict.round = picked;
+  log(self ? 'joined by itself (its tile)' : 'clicked Play', 'the page picked', picked); if (picked) verdict.round = picked;
   verdict.step = 'play';
   const done = new Set(), last = {}; let confirmed = false, seenPlay = 0;
   for (const end = Date.now() + Number(process.env.MAXMIN || 25) * 60000; Date.now() < end && !verdict.ok;) {
