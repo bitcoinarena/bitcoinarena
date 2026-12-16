@@ -43,7 +43,7 @@ test('#5125 states: many tabs - two paid entries of one key are one player; the 
 });
 
 test('#5125 states: a reorg near the expiry - a lock naming a block count above the federation\'s height is refused; the expiry-near void stays', () => {
-  const H = 5000, stall = 1008, seatKeys = [b32(0x61), b32(0x62)];
+  const H = 5000, stall = 100, seatKeys = [b32(0x61), b32(0x62)];   // a small stall_blocks: an Arena lock's fallback comes before its expiration (arenaLockValid)
   const entry = { roundId: b32(9), playerPubkey: b32(5), stakePoint: Uint8Array.from([2, ...b32(7)]), stakeMsat: STAKE, feeMsat: FEE, donationMsat: 0n };
   const lock = (count) => ({ paymentImage: { kind: 'point', bytes: entry.stakePoint }, amountMsat: STAKE - FEE, claimPk: new Uint8Array(33), refundPk: refundKeyOf(entry.playerPubkey),
     expiration: H, arena: true, claimKeys: seatKeys, threshold: 2, roundId: entry.roundId, fallbackAfter: count + stall });

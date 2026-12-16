@@ -13,6 +13,12 @@
 //   THE POT ON THE PAGE (rule 9): the pot, the payout table for the players so far, the player's best score and place, the federation the
 //     round's locks are in (point 5), bots marked (point 2), and plainly: 100 sat per day, 5 attempts, refunded if fewer than 3 players.
 import { dayEntryOf, dayGameOf } from './day-entry.js';
+import { holdShippedNetworkManifestsAsBuilt } from '../../arena-protocol/src/network-manifest.js';
+
+// THE SIGNED NETWORK MANIFESTS AS THIS BUILD CARRIES THEM (ruling 15371 point 1): the page's custody check of a paid day round (contracts.js
+// custodyFieldsAreValid -> lock-expiry.js stakeExpiryFits) reads the network's fastest block interval from them. Held once, when the bundle loads;
+// the page has no curve and its bundle is the checked artifact - every seat verifies the signatures and checks the same number at its door.
+holdShippedNetworkManifestsAsBuilt();
 
 /** The protocol version from which a day round may stake (arena-protocol constants.js PAID_DAY_VERSION). */
 export const DAY_PAID_FROM_VERSION = 43;
