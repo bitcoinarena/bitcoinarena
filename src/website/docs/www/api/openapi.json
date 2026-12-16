@@ -2,7 +2,7 @@
  "openapi": "3.0.3",
  "info": {
   "title": "Bitcoin Arena node API",
-  "version": "2026-12-14",
+  "version": "2026-12-16",
   "description": "Every request a Bitcoin Arena node (`arena-node`) answers, generated from `packages/arena-node/src/server.js` by `src/website/docs/gen-docs.py`. Concepts and guides: https://docs.bitcoinarena.io/"
  },
  "servers": [
@@ -10973,6 +10973,58 @@
     }
    }
   },
+  "/pocket-ticket": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "[signed] Ask a seat to sign a pocket ticket",
+    "description": "Ask a seat of a paid protocol 40+ round to sign a pocket ticket before the wallet frame funds the node page's pocket (kanban #4895): the seat signs only while its unexpired tickets for that hoster plus this one stay within the hoster's bond in the round's census, replacing any earlier ticket by the same player for the same round and hoster.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: player's BIP-340 signature (playerSig) over the pocket ticket id\n\nReturns: 200 JSON {ok: true, ticket, id, seat, sig}; 400 malformed JSON, ticket or playerSig; 404 round not held; 409 wrong version, seat not on round, round closed/free, amount over cap or hoster bond full ({ok: false, full, why}); 503 round census not readable yet\n\nSource: `packages/arena-node/src/server.js` line 13081.",
+    "operationId": "post_pocket_ticket",
+    "requestBody": {
+     "required": true,
+     "description": "{ticket: {hoster, round, player, amountMsat, expiryMs}, playerSig}; amountMsat and expiryMs are decimal strings and playerSig is the player's 64-byte hex BIP-340 signature over the ticket id.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{ok: true, ticket, id, seat, sig}: the seat's BIP-340 signature over the ticket id.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "{ok: false, why}: malformed ticket or invalid playerSig (text/plain when the body is not JSON).",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "404": {
+      "description": "{ok: false, why}: this seat holds no such round.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "409": {
+      "description": "{ok: false, full, why}: refused by rule (wrong version, not seated, closed/free round, over cap or hoster full).",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "503": {
+      "description": "{ok: false, why}: the round's census cannot be read here yet.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
   "/polymarket/book": {
    "get": {
     "tags": [
@@ -15348,6 +15400,52 @@
     }
    }
   },
+  "/slash-claim": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "[signed] Hand in a slash payout claim",
+    "description": "Hand in an affected player's claim against a standing SERVED_FOREIGN_FILE slash (kanban #4894): proven by a pocket ticket signed by a threshold of its round's seats and a BIP-340 signature by the ticket's claim key over (slash id, payTo). Kept once per ticket and relayed to the other census seats.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: pocket ticket's claim key (or player key) BIP-340 signature over (slash id, payTo), with threshold seat signatures on the pocket ticket\n\nReturns: 201 JSON {ok: true, ticket, stakeMsat, rule} when new, 200 when held already; 400 malformed JSON or fields; 409 no standing SERVED_FOREIGN_FILE slash for that proof, ticket does not stand, or claim refused ({ok: false, why})\n\nSource: `packages/arena-node/src/server.js` line 19215.",
+    "operationId": "post_slash_claim",
+    "requestBody": {
+     "required": true,
+     "description": "{slash (proof id, 64 hex), ticket, sigs, payTo (output script hex, 2-80 bytes), sig (128 hex BIP-340 signature by the claim key over slash id and payTo), atMs?, relayed?}, 64 KiB at most.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "{ok: true, ticket, stakeMsat, rule}: claim stored and relayed.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "200": {
+      "description": "{ok: true, ticket, stakeMsat, rule}: claim already held here.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "{ok: false, why}: missing or malformed fields (text/plain when the body is not JSON).",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "409": {
+      "description": "{ok: false, why}: no standing slash for that proof, invalid ticket, outside the 30-day claims window or nothing lost.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
   "/slash-owing": {
    "get": {
     "tags": [
@@ -15406,6 +15504,47 @@
      },
      "409": {
       "description": "Height out of range or census unreadable.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/slash-payout": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Signed payout list for a standing slash",
+    "description": "This seat's signed payout list for a standing SERVED_FOREIGN_FILE slash under SLASH_PAYOUT_RULE (kanban #4894): the claims due now, what goes to reserves, whether payouts are pro rata, and this seat's BIP-340 signature over the payout digest.\n\nAccess: none\n\nReturns: 200 JSON {slash, rule, due: [{ticket, payTo, msat}], reservesMsat, waitUntilMs, proRata, signer, sig}; 400 bad proof id; 404 no SERVED_FOREIGN_FILE slash of that proof stands here\n\nSource: `packages/arena-node/src/server.js` line 19220.",
+    "operationId": "get_slash_payout",
+    "parameters": [
+     {
+      "name": "proof",
+      "in": "query",
+      "required": true,
+      "description": "SERVED_FOREIGN_FILE proof id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{slash, rule, due, reservesMsat, waitUntilMs, proRata, signer, sig}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "GET /slash-payout?proof=<proof id>.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "404": {
+      "description": "No SERVED_FOREIGN_FILE slash of that proof stands here.",
       "content": {
        "text/plain": {}
       }
