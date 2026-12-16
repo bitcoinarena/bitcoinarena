@@ -107,6 +107,14 @@ export const POCKET_VERSION = HELD_FIXES_VERSION;
 /** Whether version `v` (a round's, or the version in force at a census height) runs the pocket rules (kanban #4895): 42 and on. */
 export const runsPocketRule = (v) => { const n = Number(v); return Number.isInteger(n) && n >= POCKET_VERSION; };
 /**
+ * THE PAID DAY ROUND (kanban #5125, spec ruling 14997, owner decision 2026-12-16: one activation with #5109 and #4895): a day round may stake
+ * (Orange Pill Run: 100 sat a player a day), its pot split by the day's ranking (day-pot.js). The same number as HELD_FIXES_VERSION - one
+ * version, one activation; a round below it is a free day round as before.
+ */
+export const PAID_DAY_VERSION = HELD_FIXES_VERSION;
+/** Whether a round of version `v` may be a paid day round (kanban #5125). */
+export const runsPaidDay = (v) => { const n = Number(v); return Number.isInteger(n) && n >= PAID_DAY_VERSION; };
+/**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
  * bonds sum. No round runs it, and a build that lists it changes no round.

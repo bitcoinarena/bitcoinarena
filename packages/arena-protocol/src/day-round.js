@@ -13,6 +13,8 @@
 //     midnight, lateDayFits.)
 //   THE LEVEL (item 2). Entries open at start + entry_open_after_s; the day-level gate (arena-node day-level.js) adds "and only once the seat
 //     holds the attested level"; VOID with none by start + 3,600 s.
+//   A PAID DAY ROUND (kanban #5125, ruling 14997; protocol PAID_DAY_VERSION = 42): a template naming stakes [100] makes a round that stakes
+//     100 sat a player a day - attempt 0 carries the stake, later attempts none; its pot, split and refunds are day-pot.js's.
 //   THE ENTRY IS ONE ATTEMPT (item 3). An entry names its attempt index 0..attempts-1 (contracts.js `attempt`); a seat refuses an index out
 //     of range or one the player (identity key) already holds in the round.
 //   THE RUN CLOCK IS THE ENTRY'S OWN (item 4). join_tick is the round's ticks gone at the join; the run is run_ticks from it: ticks join_tick
@@ -28,7 +30,7 @@
 import { DUTY_KIND } from './manifest-info.js';
 import { roundEndMs, startDeadlineOf } from './first-mark.js';
 import { msForTicks, ticksForMs } from './tick.js';
-import { TWO_ZERO_VERSION, networkOf } from './constants.js';
+import { TWO_ZERO_VERSION, PAID_DAY_VERSION, runsPaidDay, networkOf } from './constants.js';
 import { sha256, toHex } from './hash.js';
 import { levelDayOf } from './day-level.js';
 
@@ -86,7 +88,13 @@ export function dayRoundOf(contract, manifest) {
   if (!shape) return null;
   if (!contract) return refuse('no round');
   if (!(Number(contract.protocolVersion) >= TWO_ZERO_VERSION)) return refuse(`a day round is a 2.0 round: protocol ${TWO_ZERO_VERSION} or later, not ${contract.protocolVersion}`);
-  if (contract.stakeMsat !== 0n) return refuse(`a day round is free (stake 0), not ${contract.stakeMsat} msat`);
+  // kanban #5125 (ruling 14997): from PAID_DAY_VERSION a day round stakes its template's one stake (100 sat a player a day); below it, or
+  // for a free template, it is free (stake 0) as before
+  const shapeStakeMsat = Array.isArray(shape.stakesSat) && shape.stakesSat.length === 1 ? BigInt(shape.stakesSat[0]) * 1000n : 0n;
+  const paid = shapeStakeMsat > 0n;
+  if (paid && !runsPaidDay(contract.protocolVersion)) return refuse(`a paid day round is a round of protocol ${PAID_DAY_VERSION} or later, not ${contract.protocolVersion}`);
+  if (!paid && contract.stakeMsat !== 0n) return refuse(`a day round is free (stake 0), not ${contract.stakeMsat} msat`);
+  if (paid && contract.stakeMsat !== shapeStakeMsat) return refuse(`a paid day round stakes its template's ${shapeStakeMsat} msat, not ${contract.stakeMsat}`);
   if (contract.blockTicks !== shape.runTicks) return refuse(`a day round's run is its template's ${shape.runTicks} ticks, not ${contract.blockTicks}`);
   let endMs; try { endMs = roundEndMs(contract); } catch (e) { return refuse(e.message); }
   const startMs = BigInt(contract.startTimeMs), dayMs = endMs - startMs;
@@ -100,7 +108,7 @@ export function dayRoundOf(contract, manifest) {
   const entryOpenMs = startMs + BigInt(shape.entryOpenAfterS) * 1000n;
   if (!(entryOpenMs < BigInt(contract.entryCloseMs))) return refuse('a day round\'s entries open before its entry close');
   return { ok: true, day: Object.freeze({ startMs, endMs, dayMs, late, entryOpenMs, entryCloseMs: BigInt(contract.entryCloseMs), voidAfterMs: startMs + DAY_VOID_AFTER_MS,
-    runTicks: shape.runTicks, attempts: shape.attempts, deadlineTicks, levelValueId: shape.levelValueId }) };
+    runTicks: shape.runTicks, attempts: shape.attempts, deadlineTicks, levelValueId: shape.levelValueId, paid, stakeMsat: paid ? shapeStakeMsat : 0n }) };
 }
 
 /** The last tick an entry of a day round carries: its own run, from its join tick (item 4). */
@@ -122,7 +130,7 @@ export function ticksGone(startMs, nowMs) {
  * `slackMs` how far a join tick may lag the round's clock for the device and the post (the late-join slack). -> { ok } | { ok: false, why }
  * The level gate (item 2: "only once it holds the attested value") is the seat's (day-level.js entryOpen), asked beside this.
  */
-export function dayEntryFits({ day, entry, held = [], nowMs, slackMs = 0n }) {
+export function dayEntryFits({ day, entry, held = [], nowMs, slackMs = 0n, accepted = false }) {
   const now = BigInt(nowMs);
   if (now < day.entryOpenMs) return refuse(`a day round takes entries from ${new Date(Number(day.entryOpenMs)).toISOString()} (start + its template's entry open); it is ${new Date(Number(now)).toISOString()}`);
   if (now >= day.entryCloseMs) return refuse(`that day round's last entry was before ${new Date(Number(day.entryCloseMs)).toISOString()}: a run taken now could not end inside the day`);
@@ -131,6 +139,16 @@ export function dayEntryFits({ day, entry, held = [], nowMs, slackMs = 0n }) {
   if (a < 0 || a >= day.attempts) return refuse(`attempt ${a} is out of range: a player has ${day.attempts} attempts a day (0 to ${day.attempts - 1})`);
   if (held.some((h) => h.attempt === a)) return refuse(`that player already holds attempt ${a} of this day round`);
   if (held.length >= day.attempts) return refuse(`that player holds all ${day.attempts} attempts of this day round`);
+  // A PAID DAY ROUND (kanban #5125 rule 1): one paid entry a player a day - attempt 0 stakes the round's stake, every later attempt nothing,
+  // and only once the player holds his paid attempt 0 here
+  if (day.paid) {
+    const stake = entry.stakeMsat;
+    if (a === 0 && stake !== day.stakeMsat) return refuse(`attempt 0 of a paid day round is the day's entry: it stakes ${day.stakeMsat} msat, not ${stake}`);
+    if (a > 0 && !(stake === 0n && entry.feeMsat === 0n && entry.donationMsat === 0n))
+      return refuse(`attempt ${a} of a paid day round stakes nothing: the day's ${day.stakeMsat} msat entry (attempt 0) covers all ${day.attempts} attempts`);
+    // (a relayed entry the round accepted may come before its attempt 0: it is taken - the pot counts only a key's paid entry, day-pot.js)
+    if (a > 0 && !accepted && !held.some((h) => h.attempt === 0)) return refuse('a later attempt of a paid day round is taken only once the player holds his paid attempt 0 (the day\'s entry)');
+  }
   const join = entry.joinTick;
   if (!Number.isInteger(join) || join < 0) return refuse('that entry names no join tick');
   const gone = ticksGone(day.startMs, now - BigInt(slackMs) > day.startMs ? now - BigInt(slackMs) : day.startMs);
