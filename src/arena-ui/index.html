@@ -3072,6 +3072,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     #arena-hosted.show { display: flex; }
     #arena-play-frame { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; border: 0; z-index: 2147482000; background: #0d1117; }
     html.arena-playing, html.arena-playing body { overflow: hidden; }
+    /* kanban #5126 (owner: "In up down 31 kann man nicht scrollen"): a market's own page is a full-height column with body overflow hidden,
+       made for a whole tab - framed at exactly the viewport its bottom was cut and nothing scrolled. Framed taller, in a wrapper that scrolls */
+    #arena-play-wrap { position: fixed; inset: 0; overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; z-index: 2147482000; background: #0d1117; }
+    #arena-play-wrap > #arena-play-frame { position: static; display: block; width: 100%; height: max(100%, 1200px); }
     #arena-hosted .card { width: 100%; max-width: 560px; box-sizing: border-box; padding: 20px; border-radius: 12px; background: #151922; border: 1px solid #2b3242; }
     #arena-hosted h2 { margin: 0 0 12px; font-size: 18px; line-height: 1.3; }
     #arena-hosted p { margin: 8px 0; white-space: pre-line; overflow-wrap: anywhere; }
@@ -3160,11 +3164,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // (handoff.js FRAME_FROM). Its stake and order requests are answered here, as an overlay over the game, by the confirmation page's own
       // checks and acts (confirmPage, embedded: listening before the frame exists - the request comes on the tap); its way back is a message,
       // then the way back of a navigation. window.ARENA_PLAY_FRAME = false switches the frame off.
+      // kanban #5126: a market (resultType 2) is framed taller than the screen in a scrolling wrapper; every other game at exactly the viewport
+      const frameScrollsOf = (h) => { const g = (window.ARENA_GAMES_FULL || []).find((x) => x && String(x.id).toLowerCase() === String(h.game).toLowerCase()); return !!(g && g.manifest && Number(g.manifest.resultType) === 2); };
       const playFrame = (url, hoster, h) => {
         const was = document.getElementById('arena-play-frame'); if (was) was.remove();
+        const wasWrap = document.getElementById('arena-play-wrap'); if (wasWrap) wasWrap.remove();
         const f = document.createElement('iframe'); f.id = 'arena-play-frame';
+        const tall = frameScrollsOf(h); let wrap = null;
         f.setAttribute('allow', 'fullscreen; autoplay; clipboard-write'); f.referrerPolicy = 'no-referrer'; f.title = 'Your game';
-        const done = () => { window.removeEventListener('message', onMsg); f.remove(); document.documentElement.classList.remove('arena-playing'); window.ARENA_PLAY_FRAME_AT = null; close(); };
+        const done = () => { window.removeEventListener('message', onMsg); (wrap || f).remove(); document.documentElement.classList.remove('arena-playing'); window.ARENA_PLAY_FRAME_AT = null; close(); };
         const onMsg = (event) => {
           const m = C.frameBackOf(event, { win: f.contentWindow, origin: hoster, round: h.round, here: { origin: location.origin, pathname: location.pathname } });
           if (!m) return;
@@ -3176,7 +3184,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           history.replaceState(null, '', location.pathname + m.search);
           returned(h.round).catch((e) => console.error('[arena] #5121 the way back from the frame: ' + (e && e.message ? e.message : e)));
         };
-        document.body.appendChild(f);   // its window exists from here on: the listeners below take it as the only sender
+        // its window exists from here on: the listeners below take it as the only sender
+        if (tall) { wrap = document.createElement('div'); wrap.id = 'arena-play-wrap'; wrap.appendChild(f); document.body.appendChild(wrap); } else document.body.appendChild(f);
         window.addEventListener('message', onMsg);
         close();
         confirmPage(h.round, { opener: f.contentWindow, embedded: true, frame: f });
