@@ -127,6 +127,8 @@ walk(ROOT + 'arena-protocol/src/hosting-origin.js');
 walk(SRC + 'handoff.js');
 // AND A DAY ROUND'S ENTRY (kanban #3991): its attempt index and its join tick, from the seats' /day-board
 walk(SRC + 'day-entry.js');
+// AND THE TAP'S WAY WALKED BEFORE THE TAP (kanban #5187): what the page reads ahead of a lobby tile, and when that still counts
+walk(SRC + 'launch-ahead.js');
 
 // One scope, so a name declared twice would collide. EVERY top-level name is
 // checked, not only the exported ones: two files with a private helper of the
@@ -308,6 +310,7 @@ out += '         HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HAN
 out += '         handoffEntersInGame: handoffEntersInGame,\n';   // kanban #3981
 out += '         hostedKinds: hostedKinds, hostedPick: hostedPick, hostedAutoJoin: hostedAutoJoin, hostedPlayLabel: hostedPlayLabel, confirmStakeStarted: confirmStakeStarted, dayRunOf: dayRunOf, hostedResult: hostedResult,\n';
 out += '         FRAME_BACK: FRAME_BACK, FRAME_FROM: FRAME_FROM, frameSpeaks: frameSpeaks, frameBackOf: frameBackOf, FRAME_NEXT: FRAME_NEXT, confirmWorkingWords: confirmWorkingWords, FRAME_SIZE: FRAME_SIZE, frameSizeOf: frameSizeOf,\n';
+out += '         aheadPick: aheadPick, aheadClientAssets: aheadClientAssets, aheadGameIds: aheadGameIds, aheadTiles: aheadTiles, aheadLobbyFor: aheadLobbyFor, AHEAD_PICK_MS: AHEAD_PICK_MS, AHEAD_LOBBY_MS: AHEAD_LOBBY_MS, AHEAD_EVERY_MS: AHEAD_EVERY_MS, AHEAD_FOR_MS: AHEAD_FOR_MS, AHEAD_ASSETS_MAX: AHEAD_ASSETS_MAX,\n';   // kanban #5187
 out += '         dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS, readDayBoards: readDayBoards, DAY_BOARD_WAIT_MS: DAY_BOARD_WAIT_MS,\n';   // kanban #3991
 out += '         ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,\n';
 out += '         sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,\n';

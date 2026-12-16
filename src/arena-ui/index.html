@@ -3261,15 +3261,56 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         return m ? { name: m.gameName, version: Number(m.version) } : null; };
       const goHosted = (url, hoster, h) => { if (window.ARENA_FRAME) window.ARENA_FRAME.openRound(hoster, h);
         else if (C.frameSpeaks({ off: window.ARENA_PLAY_FRAME === false, game: gameOfHandoff(h) })) playFrame(url, hoster, h); else location.assign(url); };
-      window.ARENA_HANDOFF = async (o) => {
-        const t0 = Date.now();
+      // the round's hosters in rank order, each at the address its key was verified at (ARENA_HANDOFF, and kanban #5187's pick ahead of the tap)
+      const hostersOf = (o) => {
         // A HOSTER AT THE ADDRESS ITS KEY WAS VERIFIED AT (kanban #4708, live on seat 6's /site/ 2026-12-12 10:2xZ: "no node of this round's committee
         // proves its key at an address of its own" - the census names the seats by tailnet paths, never a host of their own): a committee member
         // the login page verified at a public https address (the handed-over arena.nodes.testnet) is asked there; its proofs are still asked there
         const verifiedAddr = new Map();
         try { for (const k of ['arena.nodes.testnet', 'arena.nodes.lobby']) for (const x of JSON.parse(store().getItem(k) || '[]')) if (x && typeof x === 'object' && /^[0-9a-f]{64}$/i.test(String(x.node || '')) && /^https:\/\/[^/]+\/?$/.test(String(x.endpoint || '')) && !verifiedAddr.has(String(x.node).toLowerCase())) verifiedAddr.set(String(x.node).toLowerCase(), String(x.endpoint).replace(/\/+$/, '')); } catch (e) { /* none kept */ }
         const committeeAt = (o.committee || []).map((c) => { const at = c && verifiedAddr.get(String(c.node || '').toLowerCase()); return at ? { ...c, endpoint: at } : c; });
-        const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: committeeAt, dayEntryId: o.dayEntryHex || null });
+        return C.handoffHosters({ roundId: o.roundIdHex, committee: committeeAt, dayEntryId: o.dayEntryHex || null });
+      };
+      // THE HOSTER AND ITS CLIENT BEFORE THE TAP (kanban #5187, the owner 2026-12-16: "from the lobby click to the game start at most 3 s"; measured
+      // live: the probes of the ranks took 0.4-2.3 s after the tap and the hosted client's 3.4 MB came uncached from the hoster in 4.1 s): for a
+      // round the lobby will most likely send the player to, the ranks are probed as ARENA_HANDOFF probes them (identity bound to the host, a signed
+      // ready for this round and a client of the manifest) and the answer kept AHEAD_PICK_MS; and the client's files are fetched into the browser's
+      // cache at the hoster - the page's own seat serves the same client page (its SHA-256 is one of the manifest's clients[]), whose asset hashes
+      // name them; the hoster's page loads them by those hashes under their integrity, so a cached copy is only ever the same bytes.
+      const aheadPicks = new Map();   // round -> { pick, clients, at }
+      const prefetched = new Set();
+      const prefetchClientAt = async (origin, roundIdHex, clients) => {
+        try {
+          if (!/^https:\/\//.test(String(origin)) || !/^\/site\//.test(location.pathname) || location.protocol !== 'https:') return;
+          const key = origin + '|' + clients.join(',');
+          if (prefetched.has(key)) return;
+          prefetched.add(key);
+          const r = await fetch(location.origin + '/play/' + roundIdHex, { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(5000) });
+          if (!r.ok) { prefetched.delete(key); return; }
+          const bytes = new Uint8Array(await r.arrayBuffer());
+          const list = C.aheadClientAssets(bytes, ARENACLIENT.toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))), clients);
+          if (!list) return;
+          for (const h of list) fetch(origin.replace(/\/+$/, '') + '/asset/' + h, { mode: 'no-cors', credentials: 'include', priority: 'low' }).catch(() => {});
+          console.log('[arena] #5187 the client of round ' + roundIdHex.slice(0, 8) + ': ' + list.length + ' file(s) fetched ahead at ' + origin);
+        } catch (e) { /* the hoster's page loads them itself */ }
+      };
+      window.ARENA_HOSTER_AHEAD = async ({ roundIdHex, committee, clients }) => {
+        const cl = (clients || []).map((x) => String(x).toLowerCase());
+        if (!cl.length || !Array.isArray(committee) || !committee.length) return null;
+        const had = aheadPicks.get(roundIdHex);
+        if (had && Date.now() - had.at < C.AHEAD_PICK_MS / 2) return had.pick;
+        const hosters = hostersOf({ roundIdHex, committee, dayEntryHex: null });
+        const pick = await C.handoffPickHoster({ hosters, skip: [], prove: (origin) => C.handoffProveAt(origin, { verify, fetcher: (u, x) => fetch(u, x) }),
+          ready: (x) => C.handoffReadyAt(x.origin, { round: roundIdHex, node: x.node, clients: cl, verify, fetcher: (u, y) => fetch(u, y) }) });
+        if (!pick || !pick.ok) return null;
+        aheadPicks.set(roundIdHex, { pick, clients: cl.slice().sort().join(','), at: Date.now() });
+        if (aheadPicks.size > 16) aheadPicks.delete(aheadPicks.keys().next().value);
+        prefetchClientAt(pick.hoster.origin, roundIdHex, cl);
+        return pick;
+      };
+      window.ARENA_HANDOFF = async (o) => {
+        const t0 = Date.now();
+        const hosters = hostersOf(o);
         // kanban #5121b: no window on the way to the round's node (the owner 2026-12-15: OPR "ohne ein Fenster anzuzeigen"; RPS "the Free/100 sat
         // choice, but nothing else in between") - no "Finding the game node" card and no notice; a node that cannot be found is still said
         const quiet = !o.moved;
@@ -3279,7 +3320,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const clients = (o.clients && o.clients.length ? o.clients : [o.clientHash]).map((x) => String(x).toLowerCase());
         const probes = { hosters, skip: o.skip || [], prove: (origin) => C.handoffProveAt(origin, { verify, fetcher: (u, x) => fetch(u, x) }),
           ready: (x) => C.handoffReadyAt(x.origin, { round: o.roundIdHex, node: x.node, clients, verify, fetcher: (u, y) => fetch(u, y) }) };
-        const pick = o.moved ? await C.handoffWayBack({ ...probes, from: o.moved.from }) : await C.handoffPickHoster(probes);
+        // kanban #5187: the same probes, made for this round before the tap (ARENA_HOSTER_AHEAD) and passed within AHEAD_PICK_MS, are taken as made
+        const ahead = o.moved || (o.skip && o.skip.length) || o.dayEntryHex ? null : C.aheadPick(aheadPicks.get(o.roundIdHex), { hosters, clients, nowMs: Date.now() });
+        if (ahead) console.log('[arena] #5187 round ' + o.roundIdHex.slice(0, 8) + ': its hoster as probed ' + (Date.now() - aheadPicks.get(o.roundIdHex).at) + ' ms ago');
+        const pick = o.moved ? await C.handoffWayBack({ ...probes, from: o.moved.from }) : (ahead || await C.handoffPickHoster(probes));
         window.ARENA_HANDOFF_LAST = { round: o.roundIdHex, passed: pick.passed, hoster: pick.ok ? pick.hoster : null, pickMs: Date.now() - t0, moved: o.moved || null };
         if (!pick.ok) {
           console.warn('[arena] #3979 round ' + o.roundIdHex.slice(0, 8) + ': ' + pick.why + ' - ' + pick.passed.map((p) => 'rank ' + p.rank + ' ' + p.node.slice(0, 8) + ': ' + p.why).join('; '));
@@ -7155,14 +7199,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const makeKey = async () => { const k = await window.ARENA_HOSTED_SESSION_KEY(roundIdHex, entryIndex, draw++);
         if (!k) throw new Error('this page cannot make the round\'s session key from the wallet (this tab holds none, or this browser has no Ed25519)');
         return { pair: { privateKey: k.priv }, raw: k.pub, pkcs8: ARENACLIENT.fromHex(k.pkcs8Hex) }; };
+      const step = (what) => console.log('[arena] #5187 hosted entry: ' + what + ' after ' + (Date.now() - tGo) + ' ms');   // the way to the hoster, timed
+      step('the day read');
       const made = ARENACLIENT.keyOnFreeSlot ? await ARENACLIENT.keyOnFreeSlot({ makeKey, entry: entry0, contract: round, nodes }) : await makeKey();
+      step('the session key');
       const pair = made.pair, sessionPubkey = made.raw, sessionKeyPkcs8 = ARENACLIENT.toHex(made.pkcs8);
       const entry = Object.assign({}, entry0, { roundId: ARENACLIENT.fromHex(roundIdHex), sessionPubkey });
       const sign = async (m) => new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, m));
       const client = await ARENACLIENT.Client.at({ headers: c.headers, bonds: c.bonds, committee: round.nodes, nodes,
         signedAdvert: d && d.signedAdvert ? ARENACLIENT.fromHex(d.signedAdvert) : undefined }, { core: { hash: () => new Uint8Array(32) }, sign, ...(signPlayer ? { signPlayer } : {}), contract: round,
         roundIdGiven: ARENACLIENT.fromHex(roundIdHex), localOk: !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname)) });
+      step('the chain proved');
       await client.openRound(round);
+      step('the round opened at ' + client.base);
       await client.join(entry);
       const entryIdHex = ARENACLIENT.toHex(ARENACLIENT.entryId(entry));
       console.log('[arena] #5121 hosted entry in after ' + (Date.now() - tGo) + ' ms');
@@ -9854,6 +9903,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // SETTINGS BEFORE A GAME IS CHOSEN names Bitcoin Arena, not Next Block (the chosen game's name replaces it after)
           { const small = document.querySelector('#arena-settings .settings-head h2 small'); if (small) window.ArenaText.say(small, 'Bitcoin Arena'); }
           console.log('[arena] choose a game: ' + got.games.map((g) => g.name).join(' / '));
+          // THE WALLET AND THE FEDERATIONS' RECORDS WHILE THE PLAYER LOOKS AT THE TILES (kanban #5187, measured 2026-12-16 on the live seats: every
+          // tap started them - the records' committee, the wallet's open and the round's federation read were 5-10 s of the tap's way to the game):
+          // the games are read and drawn by now, so they take no connection GET /games needs; the same calls the choice makes, made earlier
+          if (typeof window.ARENA_TILES_SHOWN === 'function') { try { window.ARENA_TILES_SHOWN(tiles); } catch (e) { console.log('[arena] #5187 tiles shown: ' + (e && e.message ? e.message : e)); } }
         });
         // NO WINDOW FOR A DAY GAME (kanban #5121b, the owner 2026-12-15 17:04 local: "Das ganze Fenster ist unnötig, er soll sofort die Runde joinen
         // ... ohne ein Fenster anzuzeigen"): the tile of a game played in day rounds (Orange Pill Run) stays on the chooser with a spinner while the
@@ -10066,6 +10119,30 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           tapped = fit.id; window.ARENA_HOSTED_TAPPED = { round: fit.id, stakeSats }; window.ARENA_LOBBY_ACT.join(fit.id); };
         go();
       };
+      // THE ROUND THE TAP WILL TAKE, DRAWN AS SOON AS IT IS LISTED (kanban #5187, measured live 2026-12-16 ~17:30Z: Up or Down's tile joined round 1997f495
+      // at 6.1 s - when its seats' listings first agreed - and its committee took 10.3 s after that; the warm-up had drawn 5e004fc8, a round the tap
+      // never took, and a quiet tile (a market, a day game) warmed nothing): each kind's round is drawn while its listings still come in - every row
+      // the tile lists, joinable yet or not - and the round the join will take (ARENA_PAID_PICK's choice) beside it. The same draw the join makes and
+      // keeps by round id (prepRound): nothing is entered or sent; a round that never becomes joinable is a draw for nothing.
+      const listedRows = () => (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000
+        && (!tileFrames || framesOf(ARENACLIENT.toHex(r.contract.gameId))) && (freeOffered || !r.free));
+      const warmAhead = () => {
+        if ((window.ARENA_JOIN && window.ARENA_JOIN.state === 'joining') || !window.ARENA_HOSTED_COMMITTEE) return;
+        const rows = listedRows();
+        for (const k of ARENACLIENT.hostedKinds(rows)) {
+          const r = pickOf(rows, k.stakeSats);
+          if (!r) continue;
+          let fit = null; try { fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: entersInGame ? 30000 : 0 }) : null; } catch { fit = null; }
+          for (const wid of [fit && fit.id, r.id]) {
+            if (!wid || warmed.has(wid)) continue;
+            const row = rows.find((x) => x.id === wid);
+            if (!row) continue;
+            warmed.add(wid);
+            const c = (row.raw && row.raw.contract) || row.contract, nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(wid) : null) || window.ARENA_NODES || [];
+            Promise.resolve().then(() => window.ARENA_HOSTED_COMMITTEE(wid, c, nodes)).catch(() => {});
+          }
+        }
+      };
       window.ARENA_HOSTED_PLAY = join;
       // THE NEXT WINDOW, FRAMED BY ITSELF (kanban #5126, Up or Down v31 live 2026-12-16 10:45Z: at the window's end the frame said "No window is
       // open on these nodes right now" while the next window's round of v31 was open): a market framed here whose window ended goes back saying so
@@ -10090,6 +10167,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const open = openRows();
         const kinds = ARENACLIENT.hostedKinds(open);
         const key = kinds.map((k) => k.stakeSats).join(',');
+        warmAhead();
         if (quiet) {
           const jq = window.ARENA_JOIN;
           if (!autoDone && kinds.length) { autoDone = true; if (market || ARENACLIENT.hostedAutoJoin(kinds, { fresh: true })) { console.log('[arena] #5121b ' + (game.name || id.slice(0, 8)) + ': joined from its tile, no page'); join(kinds[0].stakeSats); } else drawPage(); }
@@ -10113,15 +10191,6 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
             rows.append(card);
           }
-        }
-        // THE COMMITTEE DRAWN BEFORE THE TAP (kanban #5121, measured 2026-12-15 13:51Z: RPS Play -> its node 18.4 s, 17.5 s of it this page's own draw of
-        // the round's committee): the round each kind would pick now is drawn while the player looks at the cards (prepRound keeps it by round id)
-        if (!(window.ARENA_JOIN && window.ARENA_JOIN.state === 'joining') && window.ARENA_HOSTED_COMMITTEE) for (const k of kinds) {
-          const r = pickOf(open, k.stakeSats);
-          if (!r || warmed.has(r.id)) continue;
-          warmed.add(r.id);
-          const c = (r.raw && r.raw.contract) || r.contract, nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(r.id) : null) || window.ARENA_NODES || [];
-          Promise.resolve().then(() => window.ARENA_HOSTED_COMMITTEE(r.id, c, nodes)).catch(() => {});
         }
         if (!autoDone && kinds.length) {
           autoDone = true;
@@ -12129,8 +12198,97 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (testnet) { findTheRoundsOwed(testnet.named); console.log('[arena] the testnet lobby too: ' + testnet.named.nodes.length + ' node(s)'); }
       if (window.ARENA_ARBITER && !window.ARENA_SLASH_TIMER) { collectSlashPayouts(); window.ARENA_SLASH_TIMER = setInterval(collectSlashPayouts, 600000); }
       if (!window.ARENA_LIQ_TIMER) { const liq = () => claimLiquidations().catch((e) => console.warn('[arena] liquidation claims: ' + (e && e.message ? e.message : e))); liq(); window.ARENA_LIQ_TIMER = setInterval(liq, 600000); }
+      // THE TAP'S WAY WALKED BEFORE THE TAP (kanban #5187, the owner 2026-12-16: "from the lobby click to the game start at most 3 s"; measured live
+      // 2026-12-16 ~17:10-18:30Z, Chrome: RPS 22 s, Up or Down 18.7 s, Orange Pill Run 42 s to its node - every step started at the tap): while the
+      // tiles are shown, each tile played at its nodes has its rounds read as its lobby reads them (fetchLobby, the same nodes, games and checks),
+      // the round each kind would take now has its committee drawn (prepRound, kept by round id: the join takes it) and - unless a day round, whose
+      // hoster order needs its entry - its hoster probed and its client's files fetched into the cache (ARENA_HOSTER_AHEAD). The seats' reserve
+      // keys are read once too (the lobby's first draw waited up to 1.5 s for them). One tile after another, every AHEAD_EVERY_MS, while the tab is
+      // shown, for AHEAD_FOR_MS at most; it stops at the tap. The tapped tile's lobby draws its read at once (aheadLobbyFor), then reads as before.
+      const AHEAD = window.ARENA_AHEAD = { lobby: new Map(), failed: new Set(), warmed: new Set(), said: new Set(), tapped: 0, started: 0 };
+      // the lobby's own read (paint below): this site's seats and, on the testnet lobby, the testnet's - each side kept with the nodes it was read from
+      const aheadOne = (nodes, ids) => ARENACLIENT.fetchLobby({ nodes, skipFailed: true, preferGames: ids, verifyMany: window.ARENA_VERIFY_MANY, rereadMs: 5000,
+        verify: (s, m, k) => !!(window.ARENA_CURVE && window.ARENA_CURVE.verify && window.ARENA_CURVE.verify(s, m, k)) });
+      const aheadRead = async (ids) => {
+        const [mine, theirs] = await Promise.all([aheadOne(named.nodes, ids), testnet ? aheadOne(testnet.named.nodes, ids) : Promise.resolve(null)]);
+        return { got: mine, got2: theirs };
+      };
+      const aheadWarm = async (tile, kept) => {
+        const day = !!(ARENACLIENT.dayGameOf && ARENACLIENT.dayGameOf(tile.manifest));
+        const minLeftMs = ARENACLIENT.handoffEntersInGame && ARENACLIENT.handoffEntersInGame(tile.manifest) ? 45000 : 20000;
+        const ids = new Set(kept.ids.map((x) => String(x).toLowerCase()));
+        const gid = (r) => ARENACLIENT.toHex(r.contract.gameId);
+        const side = [[kept.got, named.nodes], [kept.got2, testnet ? testnet.named.nodes : []]];
+        const nodesOf = new Map(), open = [];
+        for (const [g, nodes] of side) for (const r of (g && g.rows) || []) {
+          if (!r || !r.contract || !r.id || !ids.has(gid(r)) || !(Number(r.entryCloseMs) > Date.now() + 3000) || (!day && r.free)) continue;
+          if (!ARENACLIENT.handoffHostedRound || !ARENACLIENT.handoffHostedRound(r.contract)) continue;
+          open.push(r); nodesOf.set(r.id, nodes);
+        }
+        for (const k of ARENACLIENT.hostedKinds(open).slice(0, 2)) {
+          if (AHEAD.tapped) return;
+          // the round the lobby's card would take now (hostedGameLobby's pickOf: the tile's own version first; a paid kind with 2 minutes left while
+          // money is arriving; ARENA_PAID_PICK's move to the next table)
+          const b = window.ARENA_WALLET_BALANCE;
+          const lead = Number(k.stakeSats) > 0 && (!b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0) ? Math.max(minLeftMs, 120000) : minLeftMs;
+          const own = open.filter((x) => gid(x) === String(tile.id).toLowerCase());
+          const r0 = ARENACLIENT.hostedPick(own, { stakeSats: k.stakeSats, minLeftMs: lead }) || ARENACLIENT.hostedPick(open, { stakeSats: k.stakeSats, minLeftMs: lead });
+          let r = r0;
+          if (r0 && window.ARENA_PAID_PICK) { try { const fit = window.ARENA_PAID_PICK(r0.id, { leadMs: minLeftMs > 20000 ? 30000 : 0 }); r = (fit && open.find((x) => x.id === fit.id)) || r0; } catch (e) { r = r0; } }
+          if (!r || AHEAD.failed.has(r.id) || !window.ARENA_HOSTED_COMMITTEE) continue;
+          // drawn once (prepRound keeps it by round id); the hoster probed again when its probe is older than half of AHEAD_PICK_MS
+          const first = !AHEAD.warmed.has(r.id); AHEAD.warmed.add(r.id);
+          const t0 = Date.now();
+          try {
+            const committee = await window.ARENA_HOSTED_COMMITTEE(r.id, r.contract, nodesOf.get(r.id));
+            if (first) console.log('[arena] #5187 ahead of the tap: ' + tile.name + ' round ' + r.id.slice(0, 8) + ' committee drawn in ' + (Date.now() - t0) + ' ms');
+            if (day || !window.ARENA_HOSTER_AHEAD || AHEAD.tapped) continue;
+            const g = (window.ARENA_GAMES_FULL || []).find((x) => x && String(x.id).toLowerCase() === gid(r));
+            const clients = (g && g.manifest && Array.isArray(g.manifest.clients) ? g.manifest.clients : []).map((x) => (typeof x === 'string' ? x.toLowerCase() : ARENACLIENT.toHex(x))).sort();
+            const pick = clients.length ? await window.ARENA_HOSTER_AHEAD({ roundIdHex: r.id, committee, clients }) : null;
+            if (first) console.log('[arena] #5187 ahead of the tap: ' + tile.name + ' round ' + r.id.slice(0, 8) + ' hoster ' + (pick ? 'rank ' + pick.hoster.rank : 'none') + ' after ' + (Date.now() - t0) + ' ms');
+          } catch (e) { AHEAD.failed.add(r.id); console.log('[arena] #5187 ahead of the tap: ' + tile.name + ' round ' + r.id.slice(0, 8) + ': ' + (e && e.message ? e.message : e)); }
+        }
+      };
+      const launchAhead = (tiles) => {
+        if (AHEAD.started || !ARENACLIENT.aheadTiles || !ARENACLIENT.fetchLobby) return;
+        AHEAD.started = Date.now();
+        const list = ARENACLIENT.aheadTiles(tiles);
+        console.log('[arena] #5187 ahead of the tap: ' + list.map((t) => t.name).join(', '));
+        { const k = window.ARENA_RESERVES_READ = window.ARENA_RESERVES_READ || { atMs: 0, keyless: new Set(), asking: null };
+          const nodesNow = [...(named.nodes || []), ...((testnet && testnet.named.nodes) || [])];
+          if (ARENACLIENT.fetchKeylessFederations && !k.atMs && !k.asking && nodesNow.length) k.asking = ARENACLIENT.fetchKeylessFederations({ nodes: nodesNow }).then((x) => { k.keyless = x; k.atMs = Date.now(); k.asking = null; }, () => { k.asking = null; }); }
+        (async () => {
+          while (!AHEAD.tapped && Date.now() - AHEAD.started < ARENACLIENT.AHEAD_FOR_MS) {
+            if (document.visibilityState === 'visible') {
+              // every tile's rounds read at once; then the draws one after another (measured 2026-12-16 ~18:20Z: four draws side by side took 20-30 s
+              // each - they read the same census and chain from the same seats - where one alone took 10 s and the next ones reuse its census), a day
+              // round's last (its draw took 20 s, and its entry still reads the day board after the tap)
+              const read = await Promise.all(list.map(async (t) => {
+                const ids = ARENACLIENT.aheadGameIds(t), t0 = Date.now();
+                let kept = null;
+                try { kept = { ...(await aheadRead(ids)), at: 0, ids }; } catch (e) { console.log('[arena] #5187 ahead of the tap: ' + t.name + ' rounds: ' + (e && e.message ? e.message : e)); return null; }
+                if (AHEAD.tapped) return null;
+                kept.at = Date.now();
+                AHEAD.lobby.set(String(t.id).toLowerCase(), kept);
+                if (!AHEAD.said.has(t.id)) { AHEAD.said.add(t.id); console.log('[arena] #5187 ahead of the tap: ' + t.name + ' rounds read in ' + (Date.now() - t0) + ' ms'); }
+                return [t, kept];
+              }));
+              const isDay = (t) => !!(ARENACLIENT.dayGameOf && ARENACLIENT.dayGameOf(t.manifest));
+              for (const x of [...read.filter((y) => y && !isDay(y[0])), ...read.filter((y) => y && isDay(y[0]))]) {
+                if (AHEAD.tapped) break;
+                await aheadWarm(x[0], x[1]).catch(() => {});
+              }
+            }
+            await new Promise((r) => setTimeout(r, ARENACLIENT.AHEAD_EVERY_MS));
+          }
+        })().catch((e) => console.log('[arena] #5187 ahead of the tap: ' + (e && e.message ? e.message : e)));
+      };
+      // kanban #5187: the wallet and the federations' records start once the tiles are drawn, not at the tap (the call below is then a no-op)
+      window.ARENA_TILES_SHOWN = (tiles) => { window.ARENA_TILES_SHOWN_AT = Date.now(); if (window.ARENA_OPEN_WALLET_EARLY) window.ARENA_OPEN_WALLET_EARLY(window.ARENA_LEDGER_LOBBY); launchAhead(tiles); };
       // THE GAME, BEFORE ITS ROUNDS: the lobby below lists only the chosen game's rows
       const game = await chooseTheGame([...named.nodes, ...(testnet ? testnet.named.nodes : [])]);
+      AHEAD.tapped = Date.now();
       window.ARENA_UNITY = !game || (game.known && game.name === 'nextblock');
       // THE DOWNLOAD BEGINS NOW, NOT AFTER THE LOBBY'S FIRST READ
       if (window.ARENA_UNITY && !(window.ARENA_SITE_GAME && window.ARENA_SITE_GAME !== 'nextblock') && window.ARENA_START_UNITY) window.ARENA_START_UNITY();
@@ -12202,7 +12360,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const lobbyNow = () => (window.ARENA_LOBBY = ARENACLIENT.lobbyRowsAt(window.ARENA_LOBBY_ROWS || [], Date.now(), goingRound(), { going: joinGoing() }).map((r) => ({ id: r.id, phase: r.phase, free: r.free, wallet: r.wallet,
         signerNodesAgree: r.signerNodesAgree, needed: r.needed, joinable: r.joinable, stakeSats: ARENACLIENT.lobbyStakeSats(r),
         line: ARENACLIENT.lobbyLine(r, Date.now(), { loads: window.ARENA_FED_LOADS, census: ARENACLIENT.checkedCensusFor, tooOld: ARENACLIENT.tooOldFor }), raw: r, join: r.joinable ? ARENACLIENT.lobbyJoinSearch(rowSearch.get(r.id) || search, r.id) : null })));
+      let aheadDrawn = false;
       const paint = async () => {
+        // kanban #5187: the tapped tile's rounds as read before the tap, drawn at once - the read below follows and draws over them
+        if (!aheadDrawn) { aheadDrawn = true;
+          const k = window.ARENA_AHEAD && window.ARENA_GAME_ID ? window.ARENA_AHEAD.lobby.get(String(window.ARENA_GAME_ID).toLowerCase()) : null;
+          const got0 = k && ARENACLIENT.aheadLobbyFor ? ARENACLIENT.aheadLobbyFor(k, window.ARENA_GAME_IDS || [window.ARENA_GAME_ID]) : null;
+          if (got0) { try { draw(got0, testnet ? (k.got2 || { rows: [], refused: [], unanswered: [], pending: true }) : null); console.log('[arena] #5187 the rounds read before the tap, drawn (' + (Date.now() - k.at) + ' ms old)'); }
+            catch (e) { console.warn('[arena] #5187 the rounds read before the tap: ' + (e && e.message ? e.message : e)); } } }
         // 2 OF 2 (M3.3-34): each signer node's listing is its own BIP-340 signature,
         // checked with the curve the daemons sign under; Join is offered only
         // when the round's threshold of its own signer nodes say open and assigned.
