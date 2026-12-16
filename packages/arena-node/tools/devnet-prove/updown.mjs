@@ -117,7 +117,7 @@ try {
     step('payout', { A: await bal(A), B: await bal(B) });
     await shot(A.p, OUT, 'A-after-result'); await shot(B.p, OUT, 'B-after-result');
   }
-  R.newPages = A.newPages; R.cspA = A.csp.length;
+  R.newPages = A.newPages; R.cspA = A.csp.length; R.cspSample = [...new Set(A.csp)].slice(0, 8);
 } catch (e) { step('FAIL', { why: e.message.slice(0, 600) }); }
 writeFileSync(join(OUT, `result-${ENGINE}.json`), JSON.stringify(R, null, 1));
 await b.close();

@@ -45,7 +45,7 @@ Devnet: 7 seats from a copy of the live seat tree (2026.2.0-rc.5, 4da440be + hot
 | Step | Chrome | WebKit |
 |---|---|---|
 | login page test build, real flow (trust, home base, new wallet, words later) | passes, census checked at height 283 | passes |
-| Lightning deposit of 10,000 sat into each wallet | passes, 12-15 s from payment to balance | **blocked** on a ws:// devnet: the wallet never opens (see below); the round on a wss devnet is still to run |
+| Lightning deposit of 10,000 sat into each wallet | passes, 12-15 s from payment to balance | **blocked** on a ws:// devnet: the wallet never opens; passes on the wss devnet (see below) |
 | Up or Down tile -> the v32 client framed in the same tab | passes, price to beat and BTC price shown, 0 new pages | - |
 | A: limit order buy Up 100 shares at 0.50, confirmed in the lobby | "Order placed" 1 s after Confirm | - |
 | A: cancel shown and used | "No open orders" 1 s after Confirm, the stake came back | - |
@@ -101,23 +101,41 @@ Undo, after the round:
 security list-keychains -d user -s ~/Library/Keychains/login.keychain-db              # search list back to the login keychain only
 security remove-trusted-cert <tls dir>/ca.pem                                         # the user trust setting; needs the prompt on screen
 mv ~/Library/Keychains/<test keychain> ~/Library/Keychains/<test keychain>.aside-5126   # moved aside, never deleted
-security dump-trust-settings                                                          # check: "No Trust Settings were found."
+security trust-settings-export <file>; plutil -p <file> | grep -c <CA sha1>            # check: 0 (dump-trust-settings hides certificates no keychain holds)
 ```
 
-State 2026-12-16 evening:
-- the wss devnet is up (new federation);
-- liquidity and the page build for its id were running when work stopped for the night;
-- the search list is back to the login keychain only;
-- the trust setting and the test keychain file remain for the WebKit round;
-- the WebKit round has not run yet.
+#### Measured 2026-12-16 on the wss devnet (`DEVNET_GUARDIAN_WSS=1`), v32, no CSP bypass
 
-Next steps:
-1. Check the page build and the login page for the new federation id.
-2. Open an Up or Down round. Wait until every seat names the reserve key.
-3. Add the test keychain to the search list.
-4. Run `updown.mjs webkit <out> play` at a window start, without `DEVNET_BYPASS_CSP`.
-5. Then run Chrome again on the same devnet.
-6. Undo as above. Put the table rows in this file.
+Devnet as above: live seat tree copy plus the v32 stage, live custody, new federation c4f5c66b with every guardian at a wss front.
+Two new wallets per engine. WebKit ran round dff4fd34 (window 17:00-17:15Z); Chrome ran round abc18630 (17:15-17:30Z) on the same
+devnet afterwards.
+
+| Step | WebKit | Chrome |
+|---|---|---|
+| login page test build, real flow, census checked | passes, height 270 | passes, height 270 |
+| Lightning deposit of 10,000 sat into each wallet | passes, 3-5 s | passes, 8-9 s |
+| Up or Down tile -> the v32 client framed in the same tab | passes | passes |
+| A: limit order buy Up 100 shares at 0.50, confirmed in the lobby | placed, about 1 s | placed, about 1 s |
+| A: cancel shown and used | cancelled, about 1 s | cancelled, about 1 s |
+| A: the order again; B: buy Down at market (at most 0.60) | both placed; batches signed by 7 of 7 seats | both placed; batches signed by 7 of 7 seats |
+| balances after the orders | A 9,949 sat, B 9,900 sat | A 9,949 sat, B 9,900 sat |
+| window end, result | "Up", attested by 7 of 7 drawn seats | "Down", attested by 5, 6, then 7 of 7 drawn seats |
+| settlement | ACCEPTED: 2 loser locks claimed (151,000 msat), 2 qualifiers paid (151,000 msat) | ACCEPTED: 2 loser locks claimed (151,000 msat), 1 qualifier paid (151,000 msat) |
+| payout in the wallets | A 9,949 -> 10,075 sat (won), B 9,900 -> 9,923 sat (unfilled part back) | B 9,900 -> 10,049 sat (won), A 9,949 sat |
+| new tabs | 0 | 0 |
+
+Screenshots (19 for WebKit, 19 for Chrome) and `result-<engine>.json` are kept in the run's out directory on the test machine.
+
+Seen in both engines, about 300 times per run: the page's CSP refuses `http://127.0.0.1:<seat port>/bootstrap` and `/identity`. The page
+asks the census endpoints of the devnet's seat bonds, which name the plain seat port. Nothing failed because of it: the login list names
+the https fronts. On this devnet it is a gap in the bonds, not in the page. To do: bond the devnet seats at their https fronts.
+
+Keychain, after the round:
+- the search list is back to the login keychain only;
+- the test keychain file is moved aside (`*.aside-5126`);
+- the SSL trust setting for the devnet CA is still in place, to be taken away by the owner (`security remove-trusted-cert`, above).
+`security dump-trust-settings` lists only certificates it can find in a keychain. Check with `security trust-settings-export <file>`
+instead: after the undo, the CA's SHA-1 must be gone from the file.
 
 ### The devnet must lock as live does
 
