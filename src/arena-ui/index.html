@@ -3021,7 +3021,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <script>
       // FROM THE LOADING SCREEN'S FIRST FRAME (kanban #1033): the client that can read the wallet comes ~2 s later, so a wallet not known to be backed up says it now, in the
       // same words, and the first paint corrects it. `arena.backup.quiet` is what that paint found last time, nothing more: it is not the backup's record.
-      try { if (window.ARENA_BROWSER_STORE().getItem('arena.backup.quiet') !== '1') { document.getElementById('arena-backup-notice').textContent = 'This wallet has no backup. Lose this browser and the money in it is gone - write your 24 words down now.'; document.getElementById('arena-backup-warn').style.display = 'flex'; } } catch (e) { /* no storage: the first paint says it */ }
+      // kanban #5199 (a browser run 2026-12-16: a wallet just made on the login page - 12 words shown there, its encrypted backup on the nodes - got
+      // "write your 24 words down now" on its first loading screen): a wallet brought in (the login page's, typed words, a Nostr key) is backed up, as
+      // the first paint says (seedBroughtIn); the line is not shown for it here either.
+      try { if (sessionStorage.getItem('arena.player.seed.from') !== 'imported' && window.ARENA_BROWSER_STORE().getItem('arena.backup.quiet') !== '1') { document.getElementById('arena-backup-notice').textContent = 'This wallet has no backup. Lose this browser and the money in it is gone - write your 24 words down now.'; document.getElementById('arena-backup-warn').style.display = 'flex'; } } catch (e) { /* no storage: the first paint says it */ }
     </script>
     <div class="build-line" id="boot-build" title="Page version (UI build). Please name it when you report a bug.">UI {{{ UI_VERSION }}}</div>
     <div id="arena-deposit"></div>
