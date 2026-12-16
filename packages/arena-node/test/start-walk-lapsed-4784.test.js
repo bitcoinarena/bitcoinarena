@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// kanban #4784, spec ruling on #4896 (comment 14799): a round is LAPSED at a seat when its entry closed at least 3 days AND at least 432 blocks
+// ago, and the seat holds for it no seating certificate, no verified lock, no settlement and no signed result. A lapsed round is out of the
+// start's walk (its close logic is not run again at each start); its rows are kept. A round with a lock is never lapsed. A lapsed round that
+// later gets a certificate, a lock or a result leaves LAPSED.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { openStore, CLOSED, adoptIdentity } from '../src/store.js';
+import { serve } from '../src/server.js';
+import { encodeRoundContract, encodeEntryContract } from '../../arena-protocol/src/contracts.js';
+import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
+import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
+import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
+import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
+import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
+
+const DAY = 86400000;
+const b32 = (n) => new Uint8Array(32).fill(n);
+const secret = schnorr.utils.randomSecretKey();
+const self = schnorr.getPublicKey(secret);
+const other = schnorr.getPublicKey(schnorr.utils.randomSecretKey());
+const contractClosingAt = (entryCloseMs) => {
+  const shift = BigInt(entryCloseMs) - 2000n;
+  return encodeRoundContract({
+    networkId: NETWORK_ID_REGTEST, configHash: b32(0x31), censusConfirmations: 6, gameVerifySlots: 2, settlementSlots: 2, gameId: b32(0x32), simCoreHash: b32(0x33),
+    startTimeMs: 60500n + shift, entryCloseMs: 2000n + shift, objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT',
+    federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'], donationSetId: idOfDonationSet(TEST_DONATION_SET_REGTEST.recipients),
+    censusHeight: 900000, censusRoot: b32(2), committeeTimeMs: 500n + shift, randomnessRule: 'bitcoin-block-hash',
+    stakeMsat: 0n, bondMinSats: 50000n, blockTicks: 9000, exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20,
+    timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes: [self, other],
+  });
+};
+const ridOf = (n) => b32(0x40 + n), eidOf = (n) => b32(0x80 + n);
+// a closed round of this node's, one entry held and no result of it: its run is short of final, so the start's walk would run its close again
+const putRound = (db, n, entryCloseMs) => {
+  const rid = ridOf(n), eid = eidOf(n);
+  db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms, closed_ms) VALUES (?, ?, ?, ?, ?)')
+    .run(rid, contractClosingAt(entryCloseMs), CLOSED, entryCloseMs - 60000, entryCloseMs + 600000);
+  db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)').run(eid, rid, encodeEntryContract({
+    roundId: rid, playerPubkey: b32(5), sessionPubkey: b32(6), stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: entryFeeMsat(0n), donationMsat: 0n, joinTick: 0,
+    worldSecret: b32(0x5e), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
+    stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32),
+  }), entryCloseMs - 30000);
+  for (const k of [self, other]) db.prepare('INSERT INTO signer_nodes (round_id, pubkey) VALUES (?, ?)').run(rid, k);
+};
+const putLock = (db, n) => db.prepare('INSERT INTO stake_locks (entry_id, round_id, outpoint, fields, contract_id, verified_ms) VALUES (?, ?, ?, ?, ?, ?)')
+  .run(eidOf(n), ridOf(n), `${'ab'.repeat(32)}:${n}`, '{}', 'c'.repeat(64), 1);
+// the start's walk is done once its line is logged; its mark then names what it picked and what it found lapsed
+const walkDone = (t) => {
+  const seen = { lines: 0 };
+  const log = console.log;
+  t.mock.method(console, 'log', (...a) => { if (/\[close\] the start's walk read \d+ closed round/.test(String(a[0]))) seen.lines++; else log(...a); });
+  return seen;
+};
+const until = async (ok) => { for (const stop = Date.now() + 15000; Date.now() < stop && !ok(); await new Promise((r) => setTimeout(r, 50))) { /* the walk runs */ } };
+
+test('#4784 / #4896 a never-seated, lockless round 3 days and 432 blocks past its entry close is lapsed: out of the start walk, rows kept', async (t) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  db.exec('CREATE TABLE IF NOT EXISTS seat_certs (round_id BLOB NOT NULL, role TEXT NOT NULL, cert BLOB NOT NULL, PRIMARY KEY (round_id, role))');
+  const now = Date.now();
+  // the chain: tip 1000, and the block 432 below it has a median time 3.5 days ago (432 blocks have come since then)
+  const chain = { chainTip: async () => 1000, blockTimeAt: async (h) => (h === 568 ? now - 3.5 * DAY : now - (1000 - h) * 600000) };
+  putRound(db, 1, now - 4 * DAY);                                  // lapsed
+  putRound(db, 2, now - 4 * DAY); putLock(db, 2);                  // a verified lock: never lapsed (refund path)
+  putRound(db, 3, now - 4 * DAY);                                  // a seating certificate held
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(3), 'game', new Uint8Array([1]));
+  putRound(db, 4, now - 2 * DAY);                                  // entry closed 2 days ago: not yet
+  putRound(db, 5, now - 3.2 * DAY);                                // 3 days ago, but fewer than 432 blocks since (the chain's median time)
+  putRound(db, 6, now - 4 * DAY);                                  // a settlement of its locks
+  db.prepare('INSERT INTO lock_settlements (round_id, txid, message, signature, state, why, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(ridOf(6), 'ef'.repeat(32), new Uint8Array(1), new Uint8Array(1), 'ACCEPTED', 'test', 1);
+  putRound(db, 7, now - 4 * DAY);                                  // a signed result
+  db.prepare('INSERT INTO results (round_id, entry_id, node_pubkey, result_id, bytes, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(ridOf(7), eidOf(7), other, b32(0x99), new Uint8Array(1), 1);
+  const seen = walkDone(t);
+  const a = await serve(db, { plugins: [], port: 0, ...chain });
+  let mark;
+  try {
+    await until(() => seen.lines >= 1 && a.round.startMark('close-resume'));
+    mark = a.round.startMark('close-resume');
+    assert.ok(mark, 'the start kept no mark of its walk');
+  } finally { await a.close(); }
+  const picked = new Set(mark.picked);
+  assert.equal(picked.has(toHex(ridOf(1))), false, 'the lapsed round was walked again: its close logic ran at the start');
+  for (const n of [2, 3, 4, 5, 6, 7]) assert.ok(picked.has(toHex(ridOf(n))), `round ${n} is not lapsed and was not picked`);
+  assert.deepEqual(mark.lapsed, [toHex(ridOf(1))]);
+  assert.ok(db.prepare('SELECT 1 FROM rounds WHERE round_id = ?').get(ridOf(1)) && db.prepare('SELECT 1 FROM entries WHERE entry_id = ?').get(eidOf(1)),
+    'a lapsed round\'s rows are kept');
+
+  // the next start: still lapsed, still not walked
+  const b = await serve(db, { plugins: [], port: 0, ...chain });
+  try { await until(() => seen.lines >= 2); } finally { await b.close(); }
+  const again = db.prepare("SELECT value FROM start_marks WHERE name = 'close-resume'").get();
+  const m2 = JSON.parse(again.value);
+  assert.equal(m2.picked.includes(toHex(ridOf(1))), false);
+  assert.deepEqual(m2.lapsed, [toHex(ridOf(1))]);
+
+  // LATE NEWS: a lock of the lapsed round comes in - it leaves LAPSED and the next start walks it on its path
+  putLock(db, 1);
+  const c = await serve(db, { plugins: [], port: 0, ...chain });
+  try { await until(() => seen.lines >= 3); } finally { await c.close(); }
+  const m3 = JSON.parse(db.prepare("SELECT value FROM start_marks WHERE name = 'close-resume'").get().value);
+  db.close();
+  assert.ok(m3.picked.includes(toHex(ridOf(1))), 'a lapsed round that got a lock was not walked again');
+  assert.deepEqual(m3.lapsed, []);
+});

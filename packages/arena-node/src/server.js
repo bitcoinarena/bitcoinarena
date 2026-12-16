@@ -7442,8 +7442,46 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // closedBefore - the walk's own start less a day (RESUME_LAG_MS), so a close landing during a walk is read again by the next one.
   // And the loop is let go every RESUME_SLICE_MS of work, not every 512 rounds (one 512 held it 250-450 ms)
   const RESUME_MARK = 'close-resume', RESUME_LAG_MS = DAY_MS, RESUME_SLICE_MS = 20;
+  // A ROUND LAPSED HERE (kanban #4784, spec ruling on #4896, comment 14799): its entry closed at least LAPSE_MS AND at least LAPSE_BLOCKS ago
+  // (whichever is later: a fast or slow chain does not cut it short), and this seat holds for it no seating certificate, no verified lock, no
+  // settlement and no signed result. Its close logic is not run again at a start; it signs and publishes nothing, and its rows are kept. The
+  // blocks are counted by the chain's median time: the block LAPSE_BLOCKS below the tip has a median time at or after the entry close. A seat
+  // that cannot read its chain lapses nothing. The walk's mark keeps the lapsed rounds and the next start asks again, so a round that got a
+  // certificate, a lock or a result since leaves LAPSED and is walked as any closed round (rule 4).
+  const LAPSE_MS = 3 * DAY_MS, LAPSE_BLOCKS = 432, LAPSE_CHAIN_WAIT_MS = 10000;
+  const lapseCheck = (walkStart) => {
+    let before;   // a round lapses when its entry closed at or before this; null: none does
+    const lapseBefore = async () => {
+      if (before !== undefined) return before;
+      before = null;
+      if (typeof chainTip !== 'function' || typeof blockTimeAt !== 'function') return before;
+      try {
+        const mtp = await Promise.race([(async () => {
+          const tip = Number(await chainTip());
+          return Number.isSafeInteger(tip) && tip >= LAPSE_BLOCKS ? Number(await blockTimeAt(tip - LAPSE_BLOCKS)) : NaN;
+        })(), new Promise((r) => { const t = setTimeout(() => r(NaN), LAPSE_CHAIN_WAIT_MS); if (t.unref) t.unref(); })]);
+        if (Number.isFinite(mtp)) before = Math.min(walkStart - LAPSE_MS, mtp);
+      } catch { before = null; }
+      return before;
+    };
+    const hasCerts = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'seat_certs'").get();
+    const held = [
+      hasCerts ? db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? LIMIT 1') : null,
+      db.prepare('SELECT 1 FROM stake_locks WHERE round_id = ? LIMIT 1'),
+      db.prepare('SELECT 1 FROM lock_settlements WHERE round_id = ?'),
+      db.prepare('SELECT 1 FROM results WHERE round_id = ? LIMIT 1'),
+    ].filter(Boolean);
+    const feeLock = db.prepare('SELECT 1 FROM fee_locks WHERE entry_id = ?');
+    return async (rid, entries) => {
+      const c = round.contractOf(rid);
+      if (!c || typeof c.entryCloseMs !== 'bigint' || c.entryCloseMs > BigInt(walkStart - LAPSE_MS)) return false;
+      if (held.some((q) => q.get(rid)) || entries.some(({ entryId }) => feeLock.get(entryId))) return false;
+      const b = await lapseBefore();
+      return b !== null && c.entryCloseMs <= BigInt(Math.floor(b));
+    };
+  };
   const resumingCloses = Promise.resolve([]).then(async (already) => {
-    const picked = [];
+    const picked = [], lapsed = [];
     // PAGE BY PAGE, AND THE LOOP LET GO BETWEEN PAGES (kanban #3238): all closed rounds read at once took a seat's heap to 1.3 GB and its
     // malloc to 1.5 GB at start (round.js eachClosedRound)
     const self = toHex(round.pubkey);
@@ -7451,7 +7489,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const walkWall = Date.now();
     const mark = round.startMark(RESUME_MARK);
     const kept = mark && Number.isSafeInteger(mark.closedBefore) && Array.isArray(mark.picked) ? mark : null;
-    const walk = kept ? round.closedToResume(kept) : round.eachClosedRound();
+    const keptLapsed = kept && Array.isArray(kept.lapsed) ? kept.lapsed.filter((h) => /^[0-9a-f]{64}$/.test(String(h))).map(fromHex) : [];
+    const walk = kept ? (function* () { yield* keptLapsed; yield* round.closedToResume(kept); })() : round.eachClosedRound();
+    const lapsedHere = lapseCheck(walkStart);
     // a round can come twice only from a kept mark (picked, then closed since): those few are told apart; a whole walk keeps no set
     const walked = kept ? new Set() : null;
     let slice = Date.now(), whole = true, read = 0;
@@ -7482,14 +7522,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         continue;
       }
       if (!short.length) continue;
+      if (await lapsedHere(rid, held)) { lapsed.push(key); continue; }
       console.log(`[close] ${key.slice(0, 16)} closed with ${short.length} run(s) short of final here: running its close logic again`);
       picked.push(key);
       await afterClose(rid);
     }
-    console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked${whole ? '' : ', stopped by the shutdown'}`);
+    console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${whole ? '' : ', stopped by the shutdown'}`);
     if (whole) {
       const closedBefore = Math.max(kept ? kept.closedBefore : 0, walkStart - RESUME_LAG_MS);
-      try { round.putStartMark(RESUME_MARK, { closedBefore, picked }); } catch (e) { console.error(`[close] the walk's mark was not kept: ${e.message}`); }
+      try { round.putStartMark(RESUME_MARK, { closedBefore, picked, lapsed }); } catch (e) { console.error(`[close] the walk's mark was not kept: ${e.message}`); }
     }
     return picked;
   }).catch((e) => { console.error(`[close] ${e.message}`); return []; });
