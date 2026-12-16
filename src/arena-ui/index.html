@@ -9628,9 +9628,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // THE ROOT ASKS AS LONG AS A NAMED GAME (kanban #2957, feedback #296): two tries left the bare root on "try 2 of 2" for good when the
       // seats were slow; every page now asks for about a minute, and after the last try the stage says so with a Try again button
       void named0;
+      // VERSIONS THAT CANNOT BE PLAYED, LEFT OUT (kanban #5131, 2026-12-16 ~03:00Z): RPS v18 and Up or Down v30 went on chain with a frozen client
+      // library that lacks the #5124 testnet key-2 rule - their hosted client drops its own game ("no seat of the round serves the game the handoff
+      // names"). No tile, count, round or frame for them; RPS plays v17 and Up or Down v29. Dropped once v19 / v31 are live.
+      window.ARENA_DENIED_GAMES = new Set(['94b9c7751333c2e5642d3602dac82d147934e5cf1e1d61a4c944c2f33e13c6cd', '39c0c47a5b4ae803c4316d1199ffde6ca529fc813aa97f93897c4b7b4951053b']);
+      window.ARENA_KEEP_GAMES = (p) => Promise.resolve(p).then((got) => (got && Array.isArray(got.games) ? Object.assign({}, got, { games: got.games.filter((g) => !window.ARENA_DENIED_GAMES.has(String(g && g.id).toLowerCase())) }) : got));
+      window.ARENA_ROW_ALLOWED = (r) => { const c = r && (r.contract || (r.raw && r.raw.contract)); const id = c && c.gameId != null ? String(typeof c.gameId === 'string' ? c.gameId : ARENACLIENT.toHex(c.gameId)).toLowerCase() : ''; return !window.ARENA_DENIED_GAMES.has(id); };
+      // end kanban #5131
       const waits = [2000, 4000, 6000, 8000, 8000, 8000, 8000, 8000];   // kanban #5121: 2 s a seat on the first try (half in + 1 s ends it sooner)
       for (let i = 0; i < waits.length; i++) {
-        try { got = await ARENACLIENT.fetchGames({ nodes, answerMs: waits[i] }); } catch (e) { console.warn('[arena] games: ' + e.message); got = null; }
+        try { got = await window.ARENA_KEEP_GAMES(ARENACLIENT.fetchGames({ nodes, answerMs: waits[i] })); } catch (e) { console.warn('[arena] games: ' + e.message); got = null; }
         if (got && got.games && got.games.length) break;
         if (i < waits.length - 1) {
           const st = document.getElementById('stage');
@@ -9711,7 +9718,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           { const answered = new Set(); for (const g of got.games) for (const n of g.nodes || []) answered.add(String(n).replace(/\/+$/, ''));
             const late = [...new Set(nodes.map((n) => String(n).replace(/\/+$/, '')))].filter((n) => !answered.has(n));
             if (late.length && drawn && typeof drawn.redraw === 'function') {
-              ARENACLIENT.fetchGames({ nodes: late, answerMs: 8000 }).then((more) => {
+              window.ARENA_KEEP_GAMES(ARENACLIENT.fetchGames({ nodes: late, answerMs: 8000 })).then((more) => {
                 if (!more || !(more.games && more.games.length)) return;
                 const before = tiles.map((t) => (t.hostNodes || []).length).join();
                 keepHosts(tiles, more.games, nodes);
@@ -12176,7 +12183,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           window.ARENA_LOBBY_UNOFFERED = [...(kept.unMine || []), ...(got2 ? kept.unTheirs || [] : [])]; }
         for (const r of mine) rowSearch.set(r.id, search);
         for (const r of theirs) rowSearch.set(r.id, testnet.search);
-        window.ARENA_LOBBY_ROWS = [...mine, ...theirs];    // every round listed, for the next one after a run (below)
+        window.ARENA_LOBBY_ROWS = [...mine, ...theirs].filter((r) => !window.ARENA_ROW_ALLOWED || window.ARENA_ROW_ALLOWED(r));   // kanban #5131    // every round listed, for the next one after a run (below)
         if (window.ARENA_LOBBY_DIAG) { window.ARENA_LOBBY_DIAG.kept = window.ARENA_LOBBY_ROWS.length; window.ARENA_LOBBY_DIAG.unoffered = unoffered.size; }
         // THE FIRST ANSWER IS KNOWN (kanban #1132, playtest 2026-11-05 ~06:08Z: Up/Down said "No window is open on these nodes right now.
         // Next round in 17 h 37 min" for ~15 s on a phone, then showed the open window): until every side asked has answered once, an empty
