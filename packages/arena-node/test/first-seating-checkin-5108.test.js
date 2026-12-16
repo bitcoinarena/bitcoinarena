@@ -452,6 +452,7 @@ for (const [name, only, indices, at] of RETRIED) {
     unseated(agent, r);
     const served = agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)];
     assert.deepEqual(served.sig[role]?.seated, mine(r), 'only this seat\'s own signature is served');
+    assert.equal(served.sig[role]?.node, toHex(nodes[0].pubkey), 'signed by this seat, not a peer: all seven sign the same list');
     assert.equal(served.cert[role], null, 'and no certificate');
   });
 }
