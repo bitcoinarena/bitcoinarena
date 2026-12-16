@@ -21573,21 +21573,29 @@ async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetch, veri
   if (!byDigest.size) return null;
   const candidates = [...byDigest.values()].flatMap(({ copies, sigs }) => [...copies.values()].map((r) => ({ r, sigs })));
   const slots = slotsForRole(contract, 'settlement');
-  let cur = base.map((k) => toHex(k)).sort(), scope = 0, taken = null;
-  for (let link = 0; link < RESEATS_KEPT; link++) {
-    let next = null;
-    for (const { r, sigs } of candidates) {
-      if (r.scope !== scope) continue;
-      let seatingOf = cur;
+  // THE NEWEST RESEAT THAT STANDS, AS THE SEATS TAKE IT (kanban #5209, live 2026-12-16 ~21:55Z, RPS table 9fb81bd6: two early reseats of the
+  // one certified seating - H 166740 excluding two members, H 166752 excluding three others - eight seats answered the committee of the H 166752
+  // one, six that of the H 166740 one; this page took the LOWEST H and refused every paid join, "8 seats name other seats"). The seats seat a
+  // table's rounds by the newest reseat they hold (server.js seatedOfRound, early-reseat-seat latest(), ruling #4455 (5)); so does the page now:
+  // every reseat is checked against the seating it replaces (the certified one for scope 0, the reseat at its scope for a later link), in H
+  // order, and of those that stand the one of the highest H is taken.
+  const base0 = base.map((k) => toHex(k)).sort();
+  const reach = new Map();   // H of a reseat that stands -> its settlement seating (sorted hex)
+  let taken = null;
+  for (const { r, sigs } of [...candidates].sort((a, b) => a.r.H - b.r.H)) {
+    let seatingOf;
+    if (r.scope === 0) {
+      seatingOf = base0;
       // the first link: the seating the words name may be one a certificate beside them proves (a check-in this page did not take)
       const wordsNodes = Array.isArray(r.words) && r.words[0] && Array.isArray(r.words[0].nodes) ? r.words[0].nodes : null;
-      if (scope === 0 && wordsNodes && wordsNodes.join() !== cur.join()
+      if (wordsNodes && wordsNodes.join() !== base0.join()
         && wordsSeatingProved(r.words, { anchor: anchorHex, seriesId: contract.seriesId, roundIndex: contract.roundIndex, nodesHex: wordsNodes, drawn, slots, verify })) seatingOf = wordsNodes;
-      const v = reseatChecks(r, { anchor: anchorHex, scope, nodes: seatingOf, sigs, verify, slots });
-      if (v.ok && (!next || r.H < next.H)) next = r;
-    }
-    if (!next) break;
-    taken = next; cur = [...next.seated.settlement].sort(); scope = next.H;
+    } else if (reach.has(r.scope)) seatingOf = reach.get(r.scope);
+    else continue;
+    const v = reseatChecks(r, { anchor: anchorHex, scope: r.scope, nodes: seatingOf, sigs, verify, slots });
+    if (!v.ok) continue;
+    if (!reach.has(r.H)) reach.set(r.H, [...r.seated.settlement].sort());
+    if (!taken || r.H > taken.H) taken = r;
   }
   return taken;
 }
