@@ -528,6 +528,7 @@ export class Dkg {
     if (this.dealerComplained(c.epochId, dealerHex)) return { ok: false, why: 'a proven complaint shows that dealer\'s signed deal crooked: none of its deals is kept' };
     // two different SIGNED deals of one dealer for one scope: the pair is the proof (ruling #4353 4) - kept and served, neither is that dealer's
     const mineOfDealer = signed ? this.round.contributionsOf(c.epochId).find((r) => toHex(r.dealer) === dealerHex) : null;
+    let replacesUnsigned = false;
     if (signed && mineOfDealer && Buffer.compare(Buffer.from(mineOfDealer.bytes), Buffer.from(encodeContribution(c))) !== 0) {
       const otherSig = this.dealSigHex(c.epochId, dealerHex);
       if (otherSig) {
@@ -537,9 +538,19 @@ export class Dkg {
         console.log(`[claim-key] ${toHex(c.epochId).slice(0, 16)}: dealer ${dealerHex.slice(0, 16)} signed two different deals - it is in no Q of this committee (kanban #4090, ruling #4353 4)`);
         return { ok: false, why: 'that dealer dealt two signed deals for this committee: none is kept' };
       }
-      return { ok: false, why: 'this node keeps another deal of that dealer, unsigned, fetched from the dealer itself' };
+      // A SIGNED DEAL REPLACES AN UNSIGNED ONE OF ITS DEALER in attempts mode (kanban #5220, the #4251 residual): a dealer served its
+      // unsigned deal Y to half the members off its own GET /dkg and its deal X signed to the rest (its proposal of attempt 0 carries X
+      // with its signature). The X half held the dealer signed at D (fullQ named it), the Y half refused X and never signed a Q naming it:
+      // no attempt formed. Taking X here, all seats hold the same signed deal of that dealer (ruling #4358 A: only a signed deal names its
+      // dealer into Q, and Y never did). Not once a share is held, nor when a proposal this node made or signed names that dealer (Y could
+      // be in it only below t signed deals, kanban #4427), nor on the whole-committee path
+      const namedInMine = () => typeof this.round.dkgAttemptsOfKind === 'function' && ['proposal', 'seen'].some((kind) =>
+        this.round.dkgAttemptsOfKind(c.epochId, kind).some((r) => { try { return decodeAttemptMessage(r.text).q.some((h) => toHex(h.dealer) === dealerHex); } catch { return true; } }));
+      if (held.share || !this.qualifiedEpoch(c.epochId, held) || namedInMine())
+        return { ok: false, why: 'this node keeps another deal of that dealer, unsigned, fetched from the dealer itself' };
+      replacesUnsigned = true;
     }
-    if (signed && mineOfDealer) {
+    if (signed && mineOfDealer && !replacesUnsigned) {
       if (!this.round.dkgAttempt(c.epochId, `dealsig-${dealerHex}`, 0)) this.keepAttempt(c.epochId, `dealsig-${dealerHex}`, 0, JSON.stringify({ sig: toHex(sigBytes), at: this.now() }));
       return { ok: true, fresh: false, from: c.from };
     }
@@ -613,7 +624,7 @@ export class Dkg {
       return res;
     }
 
-    const fresh = this.round.rememberContribution({
+    const fresh = (replacesUnsigned ? this.round.replaceContribution : this.round.rememberContribution).call(this.round, {
       epochId: c.epochId, dealer: c.from, bytes: encodeContribution(c),
     });
     this.bundleKept.delete(toHex(c.epochId));   // kanban #4082: the dealings a bundle serves may have changed

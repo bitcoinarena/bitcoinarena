@@ -3340,6 +3340,15 @@ export class Round {
   }
 
   /**
+   * A DEALER'S UNSIGNED CONTRIBUTION REPLACED BY ITS SIGNED ONE (kanban #5220): the one exception to the first deal standing, made by
+   * Dkg.take in attempts mode only, where an unsigned deal never named its dealer into a Q. True when a row changed.
+   */
+  replaceContribution({ epochId, dealer, bytes }) {
+    return this.db.prepare('UPDATE dkg_contributions SET bytes = ?, accepted_ms = ? WHERE epoch_id = ? AND dealer = ?')
+      .run(Buffer.from(bytes), this.now(), Buffer.from(epochId), Buffer.from(dealer)).changes > 0;
+  }
+
+  /**
    * THE SET THIS NODE SIGNED FOR AN EPOCH (kanban #4051): written once - INSERT OR IGNORE - and the one kept is answered, so two
    * callers racing to sign two sets both get the first one back.
    */
