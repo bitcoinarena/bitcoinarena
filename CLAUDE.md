@@ -27,6 +27,21 @@ It is critical that every game always has rounds for the current day at its newe
 
 English. Then Go.
 
+# HARD (owner 2026-12-16): emergency playbook - when a day has no rounds
+
+Goal: rounds again for the current day at the newest version, fast, without breaking running rounds. Write measured values on the card at every step.
+
+1. **Detect.** Each evening and each morning, per game: is the day's grid confirmed, at the newest version, and do the seats list its rounds? A seat's duty status "dead publication ... beacon came while unconfirmed" or "census block on a branch" means that grid is gone.
+2. **Find why the posting did not confirm.** Look at who mined the recent blocks and whether they include our postings. A posting with more than one OP_RETURN is non-standard before Bitcoin Core 30; old-policy miners skip it whatever the fee (12-16: one such miner won every min-difficulty block for hours). A fee bump does not help then. Our own node can also drop a posting while it sits on an orphaned fork of our own miner.
+3. **Get it mined.** Full-difficulty pool blocks take such postings but come irregularly (about 1.5 h apart, gaps up to 5 h). Our own miner can win min-difficulty blocks only if its block reaches the network first: good peers, fast release, every template carrying our postings. If its blocks keep being orphaned, check that the reorgs do not throw our postings out of our own mempool.
+4. **Repost through the seat's own duty path, no restart.** A seat stops posting after its upgrade/emergency try limit. Moving its dead grid files aside (mv, never delete; note the mv-back) lets the running seat post again by itself, with marker, announcement and creator-signed proof. Never build a second poster beside a seat (it would need the seat's db and key).
+5. **Lead time.** The emergency/upgrade lead is short (2 h). On a chain where postings take hours to confirm that is too short: give the seat a longer lead and more tries by a patch plus a seat restart at night after 00:30Z.
+6. **Owner decides exceptions.** An emergency grid for an unproven version breaks the "new game versions" rule: ask the owner first, naming the rule and the risk. Payouts, bond-wallet spends beyond normal posting fees, and seat restarts before 00:30Z need the owner's word too.
+7. **Fallback.** While the newest version cannot be posted, check that the previous version's rounds still run for the day, so a day is never without rounds.
+8. **Afterwards.** The permanent fix goes on a card (e.g. one OP_RETURN of at most 83 bytes per posting), and this playbook is updated with what was learned.
+
+English. Then Go.
+
 # HARD (owner 2026-12-16): lessons learned - do not repeat these mistakes
 
 Each line is a real incident. Check the list before every roll, post, publish or release.
