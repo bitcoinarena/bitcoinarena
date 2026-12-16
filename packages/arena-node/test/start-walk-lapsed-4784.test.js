@@ -288,8 +288,9 @@ test('#4784 a closed server\'s walk never overwrites a newer start\'s mark', asy
   assert.deepEqual(mark, newer);
 });
 
-// THE WALK'S WAIT ON THE BACKFILL HOLDS UP NO OTHER ROUND (kanban #4784): a later table round that nothing held seats waits on the seating
-// agent's first tick. The walk leaves such a round to its end, so a round behind it is walked at once
+// THE WALK'S WAIT ON THE BACKFILL HOLDS UP NO OTHER ROUND, AND DECIDES ON WHAT THE SEAT HOLDS AFTER IT (kanban #4784): a later table round that
+// nothing held seats waits on the seating agent's first tick. The walk leaves such a round to its end, so a round behind it is walked at once,
+// and it decides that round only after the wait, by the locks, certificates and gathered check-ins the seat holds by then
 const TABLE = { protocolVersion: 2, gameId: fromHex(TABLE_GAME_ID), seriesId: b32(0x77) };
 const serveTicking = async (tickMs, db, opts) => {
   const tick = process.env.ARENA_SEATING_TICK_MS;
@@ -320,4 +321,36 @@ test('#4784 a paying head-to-head round walked behind an undecided old table rou
   const mark = await markOf(t, await serveTicking(5000, db, { plugins: [RPS], ...DAY_CHAIN(now) }));
   db.close();
   assert.deepEqual({ paying: mark.picked.includes(toHex(rid)), lapsed: mark.lapsed }, { paying: true, lapsed: [toHex(ridOf(9))] });
+});
+
+// round 9 of a table, old and seated by nothing at the walk's start; `land` writes into the store 300 ms after the walk read the chain (the lapse
+// check's read), inside the walk's wait on the first seating tick (2.5 s)
+const landsDuringWait = async (t, land, more = () => {}) => {
+  const db = openStore(':memory:');
+  adoptIdentity(db, secret);
+  certsTables(db);
+  db.exec('CREATE TABLE IF NOT EXISTS presence_certs (round_id BLOB NOT NULL, role TEXT NOT NULL, close_ms INTEGER NOT NULL, cert BLOB NOT NULL, PRIMARY KEY (round_id, role))');
+  const now = Date.now();
+  putRound(db, 9, now - 4 * DAY, { ...TABLE, roundIndex: 9 });
+  more(db, now);
+  const chain = DAY_CHAIN(now);
+  let armed = false;
+  const blockTimeAt = async (h) => { if (h === 568 && !armed) { armed = true; setTimeout(() => land(db), 300); } return chain.blockTimeAt(h); };
+  const mark = await markOf(t, await serveTicking(2500, db, { ...chain, blockTimeAt }));
+  db.close();
+  return { picked: [...mark.picked].sort(), lapsed: mark.lapsed };
+};
+const gather = (db, rid) => db.prepare('INSERT INTO presence_certs (round_id, role, close_ms, cert) VALUES (?, ?, ?, ?)').run(rid, 'settlement', 1, new Uint8Array([1]));
+
+test('#4784 a verified lock that lands during the walk\'s wait on the backfill keeps its round: picked, not lapsed', async (t) => {
+  assert.deepEqual(await landsDuringWait(t, (db) => putLock(db, 9)), { picked: [toHex(ridOf(9))], lapsed: [] });
+});
+
+test('#4784 a certificate of its own, gathered during the walk\'s wait on the backfill, keeps its round: picked, not lapsed', async (t) => {
+  assert.deepEqual(await landsDuringWait(t, (db) => gather(db, ridOf(9))), { picked: [toHex(ridOf(9))], lapsed: [] });
+});
+
+test('#4784 a check-in of its table, gathered during the walk\'s wait on the backfill, keeps its round: picked, not lapsed', async (t) => {
+  const checkIn = (db, now) => putRound(db, 5, now - 2 * DAY, { ...TABLE, roundIndex: 5 });   // closed 2 days ago: walked, not old
+  assert.deepEqual(await landsDuringWait(t, (db) => gather(db, ridOf(5)), checkIn), { picked: [5, 9].map((n) => toHex(ridOf(n))).sort(), lapsed: [] });
 });

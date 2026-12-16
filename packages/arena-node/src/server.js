@@ -7499,19 +7499,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       db.prepare('SELECT 1 FROM results WHERE round_id = ? LIMIT 1'),
     ];
     const feeLock = db.prepare('SELECT 1 FROM fee_locks WHERE entry_id = ?');
+    const heldHere = (rid, entries) => held.some((q) => q.get(rid)) || entries.some(({ entryId }) => feeLock.get(entryId));
     // true: lapsed; false: kept; null: a later table round that only the seating agent's backfill can decide (afterBackfill)
     const check = async (rid, entries) => {
       const c = round.contractOf(rid);
       if (!c || typeof c.entryCloseMs !== 'bigint' || c.entryCloseMs > BigInt(walkStart - LAPSE_MS)) return false;
-      if (held.some((q) => q.get(rid)) || entries.some(({ entryId }) => feeLock.get(entryId))) return false;
+      if (heldHere(rid, entries)) return false;
       const b = await lapseBefore();
-      if (b === null || c.entryCloseMs > BigInt(Math.floor(b))) return false;
+      if (b === null || c.entryCloseMs > BigInt(Math.floor(b)) || heldHere(rid, entries)) return false;   // and a lock that came while the chain was read
       const s = seatedNow(rid, c);
       return s === null ? null : !s;
     };
+    // WHAT CAME DURING THE WAIT COUNTS (kanban #4784): a lock, a certificate or a gathered check-in that landed while the walk waited keeps the
+    // round - each is read again, and the gathered check-ins once more, all before any round's close runs again
     const afterBackfill = async (rids) => {
       const ready = await seating.reseatsReady();
-      return rids.map((rid) => ready && seatedNow(rid, round.contractOf(rid)) === null);
+      gathered = null;
+      return rids.map((rid) => ready && !heldHere(rid, round.entriesOf(rid)) && seatedNow(rid, round.contractOf(rid)) === null);
     };
     return { check, afterBackfill };
   };
