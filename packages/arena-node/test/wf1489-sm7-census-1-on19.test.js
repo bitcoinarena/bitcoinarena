@@ -15,7 +15,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { seatingAgent } from '../src/seating-agent.js';
 import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { signSeating, encodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
+import { signSeating, encodeSeatingCertificate, seatingId } from '../../arena-protocol/src/seating.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { contractFor } from './window-fixture.js';
 
@@ -57,11 +57,14 @@ const run = (A0, B0) => {
   const said = [s1.agent.keepCert(s1.ridIn, 'settlement', A), s1.agent.keepCert(s1.ridIn, 'settlement', B),
     s2.agent.keepCert(s2.ridIn, 'settlement', B), s2.agent.keepCert(s2.ridIn, 'settlement', A)];
   const short = (l) => (l ? l.map((k) => nodes.findIndex((n) => toHex(n.pubkey) === k)).join('') : null);
-  const out = { said: said.map((x) => ({ ok: x.ok, kept: x.kept, replaced: x.replaced, equivocation: x.equivocation, superseded: x.superseded })),
+  const out = { said: said.map((x) => ({ ok: x.ok, kept: x.kept, replaced: x.replaced, equivocation: x.equivocation, superseded: x.superseded, stands: x.stands })),
     in1: short(s1.agent.seatedFor(s1.ridIn, 'settlement')), in2: short(s2.agent.seatedFor(s2.ridIn, 'settlement')),
     after1: short(s1.agent.seatedFor(s1.ridAfter, 'settlement')), after2: short(s2.agent.seatedFor(s2.ridAfter, 'settlement')),
     state1: s1.agent.stateOf(s1.ridAfter).settlement, state2: s2.agent.stateOf(s2.ridAfter).settlement,
     restart1: short(s1.mk().seatedFor(s1.ridAfter, 'settlement')), restart2: short(s2.mk().seatedFor(s2.ridAfter, 'settlement')) };
+  const idOf = (l) => toHex(seatingId({ roundId: s1.ridIn, role: 'settlement', seated: l.map((n) => n.pubkey) }));
+  out.lowerId = idOf(A0) < idOf(B0) ? idOf(A0) : idOf(B0);
+  out.lower = short((idOf(A0) < idOf(B0) ? A0 : B0).map((n) => toHex(n.pubkey)));
   console.log('  MEASURED', JSON.stringify(out));
   return out;
 };
@@ -76,11 +79,17 @@ test('kanban #2091 on 1.9: an ordered pair (#738: re-signed forward) is no equiv
   assert.ok(!o.said[1].equivocation && !o.said[3].equivocation, `one seat took an ordered pair for equivocation: ${JSON.stringify(o.said)}`);
 });
 
-test('kanban #2091 on 1.9: a pair no honest move makes (neither ordered nor a leave-out) is equivocation and seats nothing later, at both seats', () => {
+// RULED #4891 rule 4 (2026-12-14, 48adcd705a): of two certificates the lower list hash seats the round at every seat - the pair is kept as the
+// proof it is and no longer voids the round - so the later rounds of the table are seated by that one list, alike at both seats
+test('kanban #2091 on 1.9: a pair no honest move makes (neither ordered nor a leave-out) is equivocation, and both seats seat the later rounds alike', () => {
   const o = run([...nodes.slice(0, 5), nodes[5], nodes[8]], [...nodes.slice(0, 5), nodes[6], nodes[7]]);
   assert.ok(o.said[1].equivocation && o.said[3].equivocation, `both seats hold the pair and see the equivocation: ${JSON.stringify(o.said)}`);
   assert.equal(o.after1, o.after2, 'two seats holding the same two certificates seat the round after the check-in differently');
-  assert.equal(o.after1, null, 'an equivocated check-in seats the later rounds of its table');
-  assert.equal(o.restart1, null, 'after a restart the equivocated check-in seats the later rounds again');
-  assert.equal(o.restart2, null);
+  assert.equal(o.said[1].stands, o.lowerId, 'seat 1: the lower list hash stands (#4891 rule 4)');
+  assert.equal(o.said[3].stands, o.lowerId, 'seat 2: the lower list hash stands (#4891 rule 4)');
+  assert.equal(o.in1, o.lower, 'seat 1 seats the check-in by the lower list hash');
+  assert.equal(o.in2, o.lower, 'seat 2 seats the check-in by the lower list hash');
+  assert.equal(o.after1, o.lower, 'the lower list hash seats the later rounds of its table');
+  assert.equal(o.restart1, o.lower, 'after a restart the same list seats the later rounds');
+  assert.equal(o.restart2, o.lower);
 });

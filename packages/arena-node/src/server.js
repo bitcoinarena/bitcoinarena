@@ -913,6 +913,37 @@ export function listingBounds(params, bareNext = 8) {
   return { aheadMs, perSeries };
 }
 
+// Harness overrides that change agreement, admission, or which destinations a seat may contact.
+// main checks before opening the store. Embedded seats use their actual chain over the process setting.
+const ruleSwitches = [
+  'ARENA_DRAIN_MS', 'ARENA_DRAINING',
+  'ARENA_DUTY_DAY_MS', 'ARENA_REGTEST_DONATION_SET', 'ARENA_REGTEST_EXTRA_DONATION_SET',
+  'ARENA_CENSUS_KEY_FIRST_HEIGHT', 'ARENA_CENSUS_KEY_0', 'ARENA_BOND_MIN_GUARDIAN', 'ARENA_BOND_LOCK_HEIGHT',
+  'ARENA_TEST_SEATING_HOLD', 'ARENA_HOSTING_PROBE_BYTES', 'ARENA_SERVED_FILE_VERSION_IN_FORCE',
+  'ARENA_PAGE_CHECK_EACH_OPERATOR', 'ARENA_PAGE_CHECK_PUBLISHERS', 'ARENA_RELEASE_VERSION', 'ARENA_DEVNET_FOREIGN_FILE',
+  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REACH_ALLOW_PRIVATE', 'ARENA_DUP_DROP',
+  'ARENA_HANDOUTS_LOOSE_CEILING', 'ARENA_HANDOUTS_UNENTERED_MAX', 'ARENA_HANDOUT_ENTRY_GRACE_MS',
+  'ARENA_UNENTERED_GRACE_MS', 'ARENA_NO_ENTRY_SETTLE_WAIT_MS', 'ARENA_ENTRY_CLOSE_GRACE_MS',
+  'ARENA_SILENT_AFTER_MS', 'ARENA_KEY_EPOCH_SHORT_MS', 'ARENA_ALARM_CONFIRM_SEATS',
+  'ARENA_CONTRIBUTION_MAIN', 'ARENA_LNURL_LOCAL', 'ARENA_LNURL_LOCAL_HOSTS',
+  'ARENA_LOWEST_BOND_MIN_SATS', 'ARENA_LOCAL_SEATS',
+];
+// Settings a live proof uses on testnet4 too (spec 27A: ARENA_FUNDING_SCHEDULE=short is the live end-to-end proof's 1-block signal on the
+// throwaway T federation, which runs on testnet4), refused on mainnet and on an unnamed network
+const testnetSwitches = ['ARENA_FUNDING_SCHEDULE'];
+export function checkRuleSwitches(env, chain) {
+  const network = chain ? String(chain).replace(/^bitcoin-/, '') : env.ARENA_DONATION_NETWORK;
+  if (network === 'regtest' || network === 'devnet') return;
+  const set = (name) => env[name] !== undefined && env[name] !== '';
+  for (const name of ruleSwitches) {
+    if (set(name)) throw new Error(`${name} is for regtest or devnet only: refused`);
+  }
+  if (network === 'testnet4') return;
+  for (const name of testnetSwitches) {
+    if (set(name)) throw new Error(`${name} is for regtest, devnet or a testnet4 proof only: refused`);
+  }
+}
+
 export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FUNDED, seatingOn = null, h2hHandoutLeadMs = 0,
   // kanban #4885: the game ids whose signed client cannot sign a reveal (entry-proof.js); a test names its own
   unsignedRevealGames = UNSIGNED_REVEAL_GAMES,
@@ -1141,6 +1172,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // results to ARENA_NOSTR_PUBLISH. Their images are named under ARENA_BADGE_IMAGE_BASE, else the first stable public address.
   nostrBadgesOn = badgesOn(), badgeImageBase = imageBaseOf(process.env.ARENA_BADGE_IMAGE_BASE) || replayPublic[0] || null,
   nostrBadgesTickMs = 60000 } = {}) {
+  // A standalone harness can serve without a chain. main always checks, including an unnamed network.
+  if (chain || process.env.ARENA_DONATION_NETWORK) checkRuleSwitches(process.env, chain);
   // a seasonFetch handed in (a test's seats, a harness) reads its answers through the same bound as `fetch` (kanban #2637, #1469)
   seasonFetch = answersUpTo(seasonFetch);
   // THE TAG SWITCH'S NETWORK (tag-switch.js, kanban #525): the chain this seat follows names whose BLWP/v1 -> ARENA/v1 point it uses
@@ -1673,7 +1706,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   { const n = round.clearPendingObjections(); if (n) console.log(`#1173 [objection] ${n} check(s) cut short by the restart dropped: those objections are taken again when sent again`); }
   // kanban #1533: POST /address-announcement takes only a node of the census last read for addresses (none read yet: bounded by the book)
   let addressCensus = null;
-  const seatsLocalOk = () => process.env.ARENA_LOCAL_SEATS === '1' || !chain || chain === 'bitcoin-regtest';
+  const localNetwork = chain ? String(chain).replace(/^bitcoin-/, '') : process.env.ARENA_DONATION_NETWORK;
+  const seatsLocalOk = () => !localNetwork || localNetwork === 'regtest' || (localNetwork === 'devnet' && process.env.ARENA_LOCAL_SEATS === '1');
   let lastAnnounce = null, reachView = null, advertRefresh = null;   // kanban #3965: the node's own advertisement refresher (installer nodes)   // kanban #3565: the owner page's view of how the network learns this node's address
   let reachSelf = null;   // kanban #3932: other census nodes asked now and then whether they reach this node (reach-self.js)
   const addressBook = createAddressBook({ db, verify: (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } },
@@ -9912,7 +9946,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // measured live) and only then posts the entry; inside this grace no other handout pushes it out. Past the cap, young ones are kept up to
   // HANDOUTS_LOOSE_CEILING (then the oldest young one goes): to push a player's handout out inside its gap a stranger must post that many per
   // seat in those seconds - 8192 in 20 s is ~400 a second per seat, more than one seat's door opens (256 in 0.75-1.3 s measured)
-  const HANDOUT_ENTRY_GRACE_MS = Number(process.env.ARENA_HANDOUT_ENTRY_GRACE_MS ?? 60000);
+  const HANDOUT_ENTRY_GRACE_MS = Number([undefined, ''].includes(process.env.ARENA_HANDOUT_ENTRY_GRACE_MS) ? 60000 : process.env.ARENA_HANDOUT_ENTRY_GRACE_MS);   // "0" is a zero grace (regtest)
   const HANDOUTS_LOOSE_CEILING = Math.max(HANDOUTS_UNENTERED_MAX, Number(process.env.ARENA_HANDOUTS_LOOSE_CEILING || 32 * HANDOUTS_UNENTERED_MAX));
   // WHETHER ONE OF THE ROUND'S OTHER SEATS ALREADY HOLDS THIS VERY HANDOUT (kanban #1595, #1485): its GET /handout answers the same bytes
   const aPeerHoldsHandout = async (rid, handout) => {
@@ -13686,7 +13720,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             if (cn && cn.entries.length) {
               let network = 'testnet4'; try { const id = chainNetworkId(); if (id) network = networkOf(fromHex(String(id))); } catch { /* testnet4 */ }
               const pick = (e) => ({ pubkey: toHex(e.pubkey), bondSats: e.bondSats });
-              rows.push({ atMs: Date.now(), bondMinSats: BigInt(process.env.ARENA_LOWEST_BOND_MIN_SATS || 50000), entries: cn.entries.map(pick), excluded: [],
+              rows.push({ atMs: Date.now(), bondMinSats: BigInt(process.env.ARENA_LOWEST_BOND_MIN_SATS || bondMinDefaultSats(String(chain || '').replace(/^bitcoin-/, ''))), entries: cn.entries.map(pick), excluded: [],
                 censusHeight: cn.height, full: cn.entries, network });
             }
           }
@@ -17565,6 +17599,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         console.log(`[cancel] ${toHex(entry.roundId).slice(0, 16)} ${toHex(eid).slice(0, 16)}: cancelled by its player`);
         res.writeHead(201, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify({ cancelled: true, fresh: true }));
+      }
+      // WHERE ONE ENTRY'S CANCEL STANDS AT THIS SEAT (kanban #3080, feedback #359): POST /cancel was the only answer that said "cancelled", so
+      // a page that read an order back from the seats in a new session showed a cancel made in another session as open, with Cancel.
+      // GET /cancel?entry=<id> answers { entry, round, order, held, cancelled[, batch] }: for a book order `held` = this seat holds the player's
+      // signed cancel (POST's 202 "inNextBatch"), `cancelled` = a certified batch carried it; for a plain pick both are its cancel (taken at
+      // once). Read-only, one entry by its 32-byte id; only this seat's word - a page counts hosts as it does for POST /cancel.
+      if (req.method === 'GET' && url.pathname === '/cancel') {
+        const eh = String(url.searchParams.get('entry') || '');
+        if (!/^[0-9a-fA-F]{64}$/.test(eh)) return text(res, 400, 'GET /cancel?entry=<the entry\'s 32-byte id>');
+        const eid = new Uint8Array(Buffer.from(eh, 'hex'));
+        const raw = round.entry(eid);
+        if (!raw) return text(res, 404, 'this node holds no such entry');
+        let entry; try { entry = decodeEntryContract(raw); } catch (e) { return text(res, 409, `that entry no longer decodes: ${e.message}`); }
+        if (!round.get(entry.roundId)) return text(res, 404, 'this node holds no round for that entry');
+        const order = entry.limitPrice !== undefined && entry.limitPrice !== null;
+        const plain = order ? null : !!round.cancelled(eid);
+        const s = order ? orderBook.cancelState(entry.roundId, eid) : { held: plain, cancelled: plain };
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify({ entry: toHex(eid), round: toHex(entry.roundId), order, held: s.held, cancelled: s.cancelled,
+          ...(s.batch !== undefined ? { batch: s.batch } : {}) }));
       }
       // EVERY CANCEL THIS SEAT HOLDS FOR A ROUND, for the other seats, which pull them before they settle
       if (req.method === 'GET' && url.pathname === '/cancels') {

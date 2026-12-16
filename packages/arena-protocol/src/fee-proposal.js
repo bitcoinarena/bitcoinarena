@@ -182,7 +182,7 @@ export function feeProposalOutcome({ proposal, current = FEES_TODAY, signal, tal
 // A TIE AT ONE ACTIVATION HEIGHT IS NEVER WON BY ARRAY ORDER (kanban #2931, feedback #243): two sets accepted for one height were taken by
 // the order a caller held them in. The seats fold proposals in activation order with ties by proposal id (funding-book.js feeFold, #2313), so
 // the set in force at a tied height is the one with the higher proposal id (hex); an entry without an id loses a tie to one with an id.
-const proposalKey = (a) => { const p = a && a.proposal; return typeof p === 'string' ? p.toLowerCase() : p instanceof Uint8Array ? [...p].map((v) => v.toString(16).padStart(2, '0')).join('') : ''; };
+const proposalKey = (a) => { const p = a && a.proposal; return typeof p === 'string' ? p.toLowerCase() : p instanceof Uint8Array ? toHex(p) : ''; };
 export function feesAt({ height, accepted = [], base = FEES_TODAY }) {
   let at = null;
   for (const a of accepted) {

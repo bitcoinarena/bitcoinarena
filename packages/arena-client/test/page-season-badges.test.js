@@ -144,7 +144,7 @@ test('rows first, icons after: each row\'s badges from the badge seat, the viewe
   console.log('  BADGES:', JSON.stringify(icons));
   assert.deepEqual(icons[0], [
     { title: 'First win: Won a staked round of a game for the first time.', img: 'https://r.seat-2.example/badge-image/arena-first-win.svg', mark: null, style: null },
-    { title: 'Season top 3: Finished first, second or third on a game\'s weekly board (Monday to Monday, UTC).', img: null, mark: '3', style: '--bc:#b06cff' },
+    { title: 'Leaderboard top 3: Finished first, second or third on a game\'s weekly leaderboard (Monday to Monday, UTC).', img: null, mark: '3', style: '--bc:#b06cff' },
   ], 'satoshi: the seat\'s image where its definition names one, the glyph where not; the other game\'s badge not shown');
   assert.deepEqual(icons[1].map((x) => x.title.split(':')[0]), ['First win', 'Five rounds'], 'the viewer\'s row too, in the catalogue\'s order');
   assert.deepEqual(icons[2], [], 'bob: none, nothing shown');

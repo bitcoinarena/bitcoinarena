@@ -19,13 +19,7 @@
 // down so nobody later reads a green test here as a vector match.
 import { sha256bytes } from './sha256.js';
 import { taggedHash } from './hash.js';
-
-const joinBytes = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
+import { joinBytes, bytesEqual } from './bytes.js';
 
 const leU32 = (n) => Uint8Array.from([n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]);
 const leU64 = (v) => {
@@ -217,7 +211,7 @@ export function commitmentIn(outputs) {
 export function spendCommitsTo(outputs, commitment) {
   const found = commitmentIn(outputs);
   if (!found) return { ok: false, why: 'that spend carries no proof commitment, so no slash it makes is auditable' };
-  if (!found.commitment.every((b, i) => b === commitment[i]))
+  if (!bytesEqual(found.commitment, commitment))
     return { ok: false, why: 'that spend commits to a different proof than the one offered' };
   return { ok: true, hint: found.hint };
 }

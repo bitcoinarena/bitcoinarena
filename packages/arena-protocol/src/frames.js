@@ -32,7 +32,7 @@ import {
   TYPE_SIGNED_INPUT_BATCH, TYPE_AUDIT, TYPE_AUDIT_SLASH_PROOF, TYPE_FRAUD_PROOF, TYPE_RELEASE_EVIDENCE, TYPE_ABANDONED_PROOF, TYPE_THEFT_PROOF, TYPE_SEATING_SEEN, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD,
   TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, TYPE_BOUND_PROOF,
   TYPE_NAMED_CLAIM_EVIDENCE, TYPE_GUARDIAN_HALT_OBSERVATION, TYPE_CONTRIBUTION_AGREEMENT, TYPE_CONTRIBUTION_LEAVE, TYPE_CONTRIBUTION_TERMINATION, TYPE_HALT_ABANDONED_PROOF,
-  TYPE_HOSTING_ATTEST, TYPE_CLIENT_SLASH_PROOF,
+  TYPE_HOSTING_ATTEST, TYPE_CLIENT_SLASH_PROOF, TYPE_SERVED_FILE_PROOF,
 } from './constants.js';
 
 /**
@@ -105,6 +105,8 @@ export const FRAMES = new Map([
   [TYPE_HOSTING_ATTEST, { name: 'HostingAttest', authority: true }],
   // A false-client slash proof (§25B.7, protocol 41, kanban #3983): a slashing transaction commits to its fraud proof's id
   [TYPE_CLIENT_SLASH_PROOF, { name: 'ClientSlashProof', authority: true }],
+  // #4894: a signed file outside the claimed release can establish a served-file offence.
+  [TYPE_SERVED_FILE_PROOF, { name: 'ServedFileProof', authority: true }],
   // A config proposal (§27A.7.2): tallied, it decides the configuration rounds run under.
   [TYPE_CONFIG_PROPOSAL, { name: 'ConfigProposal', authority: true }],
   // A guardian's absence attestation and a departure notice (§23A.4-5): they make a guardian ABANDONED or DEPARTED.

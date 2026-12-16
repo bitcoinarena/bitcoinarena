@@ -41,6 +41,8 @@ jobs:
           (cd packages/arena-protocol && npm ci --no-audit --no-fund --ignore-scripts)
           (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
           (cd packages/arena-web && npm ci --no-audit --no-fund --ignore-scripts)
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
       - name: money guard
         working-directory: packages/arena-protocol
         run: npm run guard
@@ -75,7 +77,12 @@ jobs:
         run: |
           rm -f packages/arena-node/node_modules
           (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
-          if [ -f "packages/$PKG/package-lock.json" ] && [ "$PKG" != arena-installer ]; then (cd "packages/$PKG" && npm ci --no-audit --no-fund --ignore-scripts); fi
+          # Installer tests also load arena-client/src/sync-crypto.js, which resolves dependencies from arena-client.
+          if [ "$PKG" = arena-installer ]; then
+            (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
+          elif [ -f "packages/$PKG/package-lock.json" ]; then
+            (cd "packages/$PKG" && npm ci --no-audit --no-fund --ignore-scripts)
+          fi
           # the installer runs on arena-node's node_modules, as in the release (build-release.sh links it the same way)
           ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
       # the apps at their pins (kanban #575: this repository tracks none) - arena-web's build bundles their views before its tests run
@@ -103,7 +110,10 @@ jobs:
           rm -f packages/arena-node/node_modules
           (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
           ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
-          ln -sfn ../arena-node/node_modules packages/arena-client/node_modules
+          # The verify page freshness test needs the client's own esbuild.
+          (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
       # npm test of arena-node, its test files split by position: shard k runs the files whose index modulo SHARDS is k
       - name: npm test (shard ${{ matrix.shard }} of 8)
         working-directory: packages/arena-node

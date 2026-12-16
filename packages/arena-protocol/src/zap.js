@@ -14,7 +14,7 @@
  * These are the decisions; the fetching, signing and paying are the client's and the server's.
  */
 import { decodeBolt11 } from './bolt11.js';
-import { sha256, toHex } from './hash.js';
+import { sha256, toHex, fromHex } from './hash.js';
 import { lnurlFor } from './bech32.js';
 import { relaySet } from './nostr-relays.js';
 
@@ -44,9 +44,8 @@ export function nostrEventSigned(e, { verify } = {}) {
     return { ok: false, why: 'every tag is a list of strings' };
   if (nostrEventId(e) !== e.id) return { ok: false, why: 'its id is not the hash of its own fields' };
   if (typeof verify !== 'function') return { ok: false, why: 'no verifier to check its signature' };
-  const hex = (h) => Uint8Array.from(h.match(/../g).map((b) => parseInt(b, 16)));
   let good = false;
-  try { good = verify(hex(e.sig), hex(e.id), hex(e.pubkey)) === true; } catch { good = false; }
+  try { good = verify(fromHex(e.sig), fromHex(e.id), fromHex(e.pubkey)) === true; } catch { good = false; }
   return good ? { ok: true } : { ok: false, why: `its signature is not ${e.pubkey.slice(0, 16)}'s` };
 }
 
@@ -174,7 +173,7 @@ export function zapReceiptStands(receipt, { nostrPubkey, lnurl = null, verify, r
   }
   const preimage = zapTagValue(receipt, 'preimage');
   if (preimage !== undefined) {
-    if (!ZAP_HEX64.test(String(preimage)) || toHex(sha256(Uint8Array.from(preimage.match(/../g).map((b) => parseInt(b, 16))))) !== toHex(paid.paymentHash))
+    if (!ZAP_HEX64.test(String(preimage)) || toHex(sha256(fromHex(preimage))) !== toHex(paid.paymentHash))
       return { ok: false, why: 'the receipt\'s preimage is not the invoice\'s' };
   }
   return { ok: true, sender: request.pubkey, recipient: stands.recipient, amountMsat: stands.amountMsat, comment: request.content,

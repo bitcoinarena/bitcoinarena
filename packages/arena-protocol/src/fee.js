@@ -28,6 +28,7 @@ import { Writer } from './encode.js';
 // places for it to differ. It also made this file unbundleable beside
 // hash.js, which is how it was found.
 import { taggedHash, fromHex } from './hash.js';
+import { toHex } from './bytes.js';
 import { PROTOCOL_VERSION, TYPE_FEE_TABLE, TAG, GATEWAY_SEAT_VERSION, LIQUIDITY_VERSION, PRESSURE_WEIGHT_VERSION, CUSTODY_GATEWAY_VERSION, runsTwoZeroRule } from './constants.js';
 import { roundId } from './contracts.js';
 import { DELIVERED, FAILED, FORFEIT, isRefund, remainderOrder, netStakeMsat } from './payout.js';
@@ -275,11 +276,7 @@ export const feeOwed = (table, nodePubkey, role) => {
   return pool ? (table.signerNodes.get(signerNodeKey(pool, nodePubkey)) || 0n) : 0n;
 };
 
-const hex = (bytes) => {
-  let out = '';
-  for (const b of bytes) out += b.toString(16).padStart(2, '0');
-  return out;
-};
+const hex = toHex;
 
 /**
  * THE TABLE AS ONE HASH, so a proof can be bound to it.
