@@ -2577,18 +2577,44 @@ function stakeExpiryFits(contract, { manifest = null } = {}) {
 // settlement transaction unbuildable for every entry in it. A prefix check alone let 0x02 || 0xff*32 through; every such
 // check now asks this module.
 
+
 const P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
+const SQRT_EXP = (P + 1n) / 4n;
 const modpow = (b, e, m) => { let r = 1n; b %= m; while (e > 0n) { if (e & 1n) r = (r * b) % m; b = (b * b) % m; e >>= 1n; } return r; };
 const bigOf = (x) => { let v = 0n; for (const b of x) v = (v << 8n) | BigInt(b); return v; };
+
+// Strictly bounded LRU cache (kanban #4908) so repeated validation of known pubkeys skips BigInt modpow
+// while random attacker-supplied 32-byte keys cannot exhaust memory.
+const ON_CURVE_CACHE_MAX = 8192;
+const onCurveCache = new Map();
+
+function onCurveCacheSize() {
+  return onCurveCache.size;
+}
 
 /** Is `x` (32 bytes) the x coordinate of a secp256k1 point (BIP340 lift_x)? */
 function onCurveX(x) {
   if (!(x instanceof Uint8Array) || x.length !== 32) return false;
+  const key = toHex(x);
+  const hit = onCurveCache.get(key);
+  if (hit !== undefined) {
+    onCurveCache.delete(key);
+    onCurveCache.set(key, hit);
+    return hit;
+  }
   const v = bigOf(x);
-  if (v >= P) return false;
-  const c = (modpow(v, 3n, P) + 7n) % P;
-  const y = modpow(c, (P + 1n) / 4n, P);
-  return (y * y) % P === c;
+  let ok = false;
+  if (v < P) {
+    const v2 = (v * v) % P;
+    const c = ((v2 * v) % P + 7n) % P;
+    const y = modpow(c, SQRT_EXP, P);
+    ok = (y * y) % P === c;
+  }
+  if (onCurveCache.size >= ON_CURVE_CACHE_MAX) {
+    onCurveCache.delete(onCurveCache.keys().next().value);
+  }
+  onCurveCache.set(key, ok);
+  return ok;
 }
 
 /** Is `k` a 33-byte compressed secp256k1 point: 0x02 or 0x03, then an x on the curve? */
@@ -10913,7 +10939,7 @@ const txCountOf = (block) => (isPartialBlock(block) ? block.txCount : (block.tra
 /** The merkle branch of a view's block's `i`-th transaction: kept for a partial block, computed from `txids` (all of them) for a whole one. */
 function branchIn(block, i, txids = null) {
   if (isPartialBlock(block)) return block.branches[i];
-  return merkleBranchOf(txids || block.transactions.map((raw) => parseTransaction(raw).txid), i);
+  return merkleBranchOf(txids || block.transactions.map((raw) => parseTransactionKept(raw).txid), i);
 }
 
 /**
@@ -11246,7 +11272,7 @@ function reaffirmedBonds(view, entries, { atHeight, networkId, verify } = {}) {
     (block.transactions || []).forEach((raw, i) => {
       const position = positionIn(block, i);   // a partial block's kept position (partial-view.js)
       let tx;
-      try { tx = parseTransaction(raw); } catch { return; }
+      try { tx = parseTransactionKept(raw); } catch { return; }
       for (const c of commitmentsOf(tx)) {
         const p = readReaffirmationPayload(c);
         if (!p || !sameReaffirmBytes(p.networkPrefix, prefix)) continue;
@@ -19265,7 +19291,7 @@ function findPublication(view, roundIdBytes) {
   for (let i = 0; i < view.blocks.length; i++) {
     for (const raw of view.blocks[i].transactions || []) {
       let tx;
-      try { tx = parseTransaction(raw); } catch { continue; }
+      try { tx = parseTransactionKept(raw); } catch { continue; }
       if (publishesRound(tx, roundIdBytes)) return { tx, height: view.firstHeight + i };
     }
   }
@@ -19636,7 +19662,7 @@ function findSeriesPublication(view, seriesIdBytes, { signed = null } = {}) {
   for (let i = 0; i < view.blocks.length; i++) {
     for (const raw of view.blocks[i].transactions || []) {
       let tx;
-      try { tx = parseTransaction(raw); } catch { continue; }
+      try { tx = parseTransactionKept(raw); } catch { continue; }
       if (commitmentsOf(tx).some((p) => p.length === want.length && p.every((b, j) => b === want[j]))
         && (typeof signed !== 'function' || signed(seriesHexOf(tx.txid)))) return { tx, height: view.firstHeight + i };
     }
@@ -22983,17 +23009,21 @@ const SHARES_TOTAL = 7;
 
 const mod = (n) => ((n % FIELD) + FIELD) % FIELD;
 
-/** Fermat, since the field is prime: a^(p-2) is a's inverse. */
+/**
+ * Extended Euclidean Algorithm modular inverse mod FIELD (kanban #4908).
+ * NOTE: Variable-time; used ONLY on public participant index differences (xi - xj) in reconstruct(),
+ * never on secret scalars.
+ */
 function inverse(a) {
-  let result = 1n;
-  let base = mod(a);
-  let e = FIELD - 2n;
-  while (e > 0n) {
-    if (e & 1n) result = mod(result * base);
-    base = mod(base * base);
-    e >>= 1n;
+  let t = 0n, newT = 1n;
+  let r = FIELD, newR = mod(a);
+  if (newR === 0n) throw new RangeError('zero has no inverse mod FIELD');
+  while (newR !== 0n) {
+    const q = r / newR;
+    [t, newT] = [newT, t - q * newT];
+    [r, newR] = [newR, r - q * newR];
   }
-  return result;
+  return t < 0n ? t + FIELD : t;
 }
 
 /**
@@ -23189,14 +23219,16 @@ function reconstruct(shares, { needed = SHARES_NEEDED, stakeCommitment } = {}) {
   const use = shares.slice(0, needed);
   let secret = 0n;
   for (let i = 0; i < use.length; i++) {
-    let term = use[i].value;
+    const xi = BigInt(use[i].signerNode);
+    let num = use[i].value;
+    let den = 1n;
     for (let j = 0; j < use.length; j++) {
       if (i === j) continue;
-      const xi = BigInt(use[i].signerNode);
       const xj = BigInt(use[j].signerNode);
-      term = mod(term * mod(-xj) * inverse(xi - xj));
+      num = mod(num * mod(-xj));
+      den = mod(den * mod(xi - xj));
     }
-    secret = mod(secret + term);
+    secret = mod(secret + mod(num * inverse(den)));
   }
   const opened = scalarTo32(secret);
 
@@ -52202,6 +52234,66 @@ const orderNetMsat = (stakeMsat, feeBps) => stakeMsat - (stakeMsat * BigInt(feeB
 // the payout an order buys at side price q: floor(net * SCALE / q) - 0 above its limit
 const demandAt = (o, q) => (q <= o.price ? (o.net * PRICE_SCALE) / q : 0n);
 
+/** Books with at most this many candidate prices are cleared by the full scan (kanban #4908): the search saves nothing there. */
+const CLEAR_SCAN_MAX = 64;
+
+// THE FULL SCAN (the rule as written): every candidate, ascending; the most matched wins, then the smallest gap, then the lowest price.
+function clearingScan(n, evalAt) {
+  let best = null;
+  for (let i = 0; i < n; i++) {
+    const c = evalAt(i);
+    if (c.v === 0n) continue;
+    if (!best || c.v > best.v || (c.v === best.v && c.gap < best.gap)) best = c;
+  }
+  return best;
+}
+
+// THE SAME ANSWER IN O(log P) EVALUATIONS (kanban #4908). YES demand d0 does not rise with the price, NO demand d1 does not fall, so
+// min(d0, d1) peaks where they cross: binary-search the first index k with d0 <= d1, then the leftmost index of the (d0, d1) plateau
+// that ends at k - 1 (the lowest price among equal answers). Answers those (at most two) candidates; pickClearing checks the premise.
+function clearingSearch(n, evalAt) {
+  let lo = 0, hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (evalAt(mid).d[0] <= evalAt(mid).d[1]) hi = mid; else lo = mid + 1;
+  }
+  const picks = [];
+  if (lo < n) picks.push(evalAt(lo));
+  if (lo > 0) {
+    const edge = evalAt(lo - 1);
+    let pLo = 0, pHi = lo - 1;
+    while (pLo < pHi) {
+      const mid = (pLo + pHi) >> 1;
+      const r = evalAt(mid);
+      if (r.d[0] === edge.d[0] && r.d[1] === edge.d[1]) pHi = mid; else pLo = mid + 1;
+    }
+    picks.push(evalAt(pLo));
+  }
+  return picks;
+}
+
+/** The clearing point of `n` candidate prices, `evalAt(i)` -> { pi, v, gap, d }: `search` 'scan' (every candidate), 'binary' (the search,
+ *  the scan where its monotone premise does not hold), 'auto' (the search past CLEAR_SCAN_MAX candidates). Exported for the parity test. */
+function pickClearing(n, evalAt, search = 'auto') {
+  if (search === 'scan' || (search === 'auto' && n <= CLEAR_SCAN_MAX)) return clearingScan(n, evalAt);
+  const looked = new Set();
+  const at = (i) => { looked.add(i); return evalAt(i); };
+  let picks;
+  try { picks = clearingSearch(n, at); } catch { return clearingScan(n, evalAt); }
+  // THE PREMISE, CHECKED ON EVERY POINT THE SEARCH LOOKED AT: d0 never rises and d1 never falls with the index. Else the scan.
+  const idx = [...looked].sort((x, y) => x - y);
+  for (let j = 1; j < idx.length; j++) {
+    const p = evalAt(idx[j - 1]), q = evalAt(idx[j]);
+    if (q.d[0] > p.d[0] || q.d[1] < p.d[1]) return clearingScan(n, evalAt);
+  }
+  let best = null;
+  for (const c of picks) {
+    if (c.v === 0n) continue;
+    if (!best || c.v > best.v || (c.v === best.v && (c.gap < best.gap || (c.gap === best.gap && c.pi < best.pi)))) best = c;
+  }
+  return best;
+}
+
 /**
  * CLEAR ONE BATCH. `orders`: [{ id (hex), outcome, price (BigInt), stakeMsat (BigInt) }] - the batch's set, in any order;
  * `feeBps`: the market's whole fee (entryFeeBpsOf: node fee + donation). Answers { price (of YES, or null if nothing
@@ -52216,7 +52308,7 @@ const demandAt = (o, q) => (q <= o.price ? (o.net * PRICE_SCALE) / q : 0n);
  * is one more order of the other side, its demand fixed at s; its cost (`costMsat`) is owed out of that set at settlement,
  * what is left of the set is its proceeds, and its fee is the market's rate of the proceeds.
  */
-function clearBatch({ orders, feeBps }) {
+function clearBatch({ orders, feeBps }, { search = 'auto' } = {}) {
   if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps >= 10000) throw new Error('a fee is 0 to 9999 bps');
   const seen = new Set();
   const book = [];
@@ -52238,17 +52330,22 @@ function clearBatch({ orders, feeBps }) {
   const sides = [book.filter((o) => o.outcome === YES), book.filter((o) => o.outcome === NO)];
   const want = (o, q) => (o.fixed !== undefined ? (q <= o.price ? o.fixed : 0n) : demandAt(o, q));
 
-  // THE CANDIDATE PRICES: every limit, as the price of YES it means
+  // THE CANDIDATE PRICES: every limit, as the price of YES it means (sorted ascending)
   const candidates = [...new Set(book.map((o) => String(o.outcome === YES ? o.price : PRICE_SCALE - o.price)))].map(BigInt).sort((a, b) => (a < b ? -1 : 1));
-  let best = null;
-  for (const pi of candidates) {
+  const evalCache = new Map();
+  const evalAt = (idx) => {
+    let r = evalCache.get(idx);
+    if (r !== undefined) return r;
+    const pi = candidates[idx];
     const q = [pi, PRICE_SCALE - pi];
-    const d = sides.map((s, k) => s.reduce((t, o) => t + want(o, q[k]), 0n));
+    const d = sides.map((side, k) => side.reduce((t, o) => t + want(o, q[k]), 0n));
     const v = d[0] < d[1] ? d[0] : d[1];
-    if (v === 0n) continue;
     const gap = d[0] > d[1] ? d[0] - d[1] : d[1] - d[0];
-    if (!best || v > best.v || (v === best.v && gap < best.gap)) best = { pi, v, gap, d };
-  }
+    r = { pi, v, gap, d };
+    evalCache.set(idx, r);
+    return r;
+  };
+  const best = pickClearing(candidates.length, evalAt, search);
   const fills = new Map(book.map((o) => [o.id, 0n]));
   if (best) {
     const q = [best.pi, PRICE_SCALE - best.pi];

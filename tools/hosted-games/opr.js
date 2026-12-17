@@ -30,7 +30,7 @@
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
 //   a8eaddde8fbcfe27 packages/arena-client/src/reread.js
 //   65c74bcb88576f02 packages/arena-protocol/src/lock-expiry.js
-//   e04022a6149a7989 packages/arena-protocol/src/point.js
+//   17797ad58199b0ff packages/arena-protocol/src/point.js
 //   6bd8bf1129ee7c74 packages/arena-protocol/src/contracts.js
 //   85b2337cb70e172e packages/arena-protocol/src/payout.js
 //   569208b5a74074fc packages/arena-protocol/src/tick.js
@@ -4643,25 +4643,51 @@ __m["packages/arena-protocol/src/point.js"] = (() => {
 // settlement tool parses every payout key as a point, so one 0x02/0x03 || 32 bytes that is no point makes the round's ONE
 // settlement transaction unbuildable for every entry in it. A prefix check alone let 0x02 || 0xff*32 through; every such
 // check now asks this module.
+const { toHex } = __m["packages/arena-protocol/src/hash.js"];
 
 const P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
+const SQRT_EXP = (P + 1n) / 4n;
 const modpow = (b, e, m) => { let r = 1n; b %= m; while (e > 0n) { if (e & 1n) r = (r * b) % m; b = (b * b) % m; e >>= 1n; } return r; };
 const bigOf = (x) => { let v = 0n; for (const b of x) v = (v << 8n) | BigInt(b); return v; };
+
+// Strictly bounded LRU cache (kanban #4908) so repeated validation of known pubkeys skips BigInt modpow
+// while random attacker-supplied 32-byte keys cannot exhaust memory.
+const ON_CURVE_CACHE_MAX = 8192;
+const onCurveCache = new Map();
+
+function onCurveCacheSize() {
+  return onCurveCache.size;
+}
 
 /** Is `x` (32 bytes) the x coordinate of a secp256k1 point (BIP340 lift_x)? */
 function onCurveX(x) {
   if (!(x instanceof Uint8Array) || x.length !== 32) return false;
+  const key = toHex(x);
+  const hit = onCurveCache.get(key);
+  if (hit !== undefined) {
+    onCurveCache.delete(key);
+    onCurveCache.set(key, hit);
+    return hit;
+  }
   const v = bigOf(x);
-  if (v >= P) return false;
-  const c = (modpow(v, 3n, P) + 7n) % P;
-  const y = modpow(c, (P + 1n) / 4n, P);
-  return (y * y) % P === c;
+  let ok = false;
+  if (v < P) {
+    const v2 = (v * v) % P;
+    const c = ((v2 * v) % P + 7n) % P;
+    const y = modpow(c, SQRT_EXP, P);
+    ok = (y * y) % P === c;
+  }
+  if (onCurveCache.size >= ON_CURVE_CACHE_MAX) {
+    onCurveCache.delete(onCurveCache.keys().next().value);
+  }
+  onCurveCache.set(key, ok);
+  return ok;
 }
 
 /** Is `k` a 33-byte compressed secp256k1 point: 0x02 or 0x03, then an x on the curve? */
 const isCompressedPoint = (k) => k instanceof Uint8Array && k.length === 33 && (k[0] === 0x02 || k[0] === 0x03) && onCurveX(k.subarray(1));
 
-return { isCompressedPoint, onCurveX };
+return { ON_CURVE_CACHE_MAX, isCompressedPoint, onCurveCacheSize, onCurveX };
 })();
 __m["packages/arena-protocol/src/contracts.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
