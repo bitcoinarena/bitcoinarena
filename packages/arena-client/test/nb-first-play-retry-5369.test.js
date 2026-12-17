@@ -136,7 +136,7 @@ function readyBlock(extra = {}) {
 
 test('#5369 ARENA_HOSTED_READY: what a paid join waits for', () => {
   const now = 1797534720000;
-  const w = readyBlock({ ARENA_INVITE_OF: (f) => (f === B ? 'inv' : null) });
+  const w = readyBlock({ ARENA_FED_LOADS: new Map([[B, { invite: 'inv:' + B }]]) });   // B's record read (its invite known), A's not
   const r = (fed, closeIn, stakeSats = 100) => ({ id: 'e6'.repeat(32), entryCloseMs: now + closeIn, free: stakeSats === 0, contract: { federationId: u8(fed), stakeMsat: String(stakeSats * 1000) } });
   const bal = (parts, arriving = 0) => ({ sats: 3000, arriving, pending: 0, moving: 0, parts });
   const o = { nowMs: now, moveMs: 90000, marginMs: 20000 };
