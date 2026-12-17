@@ -80,11 +80,12 @@ test('#5373 the round\'s committee takes the chain the client agreed at the door
   const chain = await agreedChain([p1, p2], { anchor: blockHashOf(BITCOIN_MAINNET_GENESIS_HEADER) });
   assert.equal(chain.ok, true, chain.why);
   headersMod.forgetAgreedChains();
-  headersMod.keepAgreedChain(headersMod.agreedChainKey(undefined), chain);
+  const networkId = new Uint8Array(32).fill(1);   // a network that anchors on Bitcoin's genesis (not testnet4, not regtest)
+  headersMod.keepAgreedChain(headersMod.agreedChainKey(networkId), chain);
 
   let reads = 0;
   const fetcher = async () => { reads++; throw new Error('no network in this test'); };
-  const contract = { networkId: undefined, censusHeight: 1, committeeTimeMs: 1000000000000 };
+  const contract = { networkId, censusHeight: 1, committeeTimeMs: 1000000000000 };
   const got = await agreedChainFor(contract, ['https://seat1.example', 'https://seat2.example'], { fetcher });
   assert.equal(got.ok, true, got.why);
   assert.equal(reads, 0, 'the committee read the chain again');
