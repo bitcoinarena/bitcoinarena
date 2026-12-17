@@ -20,9 +20,12 @@ import { encodeInputBatch, batchId } from '../../arena-protocol/src/batch.js';
 import { encodeCheckpoint, checkpointId, NO_PREVIOUS, joinSigned } from '../../arena-protocol/src/checkpoint.js';
 import { HOSTED } from './plugins/hosted.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
 
 const ENTRIES = 9;   // one more than Round.MARK_CHAINS_KEEP
+// kanban #5225: each run's length in marks. Nine whole-day runs (10,800 marks) took ~10 min to mark, and the test wrapper's hang guard stopped
+// the file at 600 s. 1,000 marks still show a whole-chain decode per ask: with the pre-#4365 8-entry cache put back, 40 asks over 9 entries
+// took 242-267 ms against 40-43 ms over 8 (red); with indexed reads ~36 ms either way.
+const MARKS = 1000;
 
 test('audit-play-a10-1-1: GET /equivocation rotated over 9 many-mark entries rebuilds a whole chain on every ask (#3741 keeps 8)', { timeout: 900000 }, async () => {
   const mk = () => serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...opts });
@@ -36,9 +39,11 @@ test('audit-play-a10-1-1: GET /equivocation rotated over 9 many-mark entries reb
       assumeAssigned(d.round, rid, c.nodes);
     }
     skipTo(Number(c.committeeTimeMs) + 20);
-    const ticks = Math.min(BLOCK_TICKS, 10800);
-    const eids = [];
+    const ticks = MARKS;
+    const eids = [], sessions = [];
     const s0 = Date.now();
+    // every entry posted before any run is marked: marking blocks the loop for seconds, and a request sent after it can meet a socket the
+    // seat closed meanwhile (ECONNRESET)
     for (let n = 0; n < ENTRIES; n++) {
       const session = ed25519.utils.randomSecretKey();
       const entry = { roundId: rid, playerPubkey: new Uint8Array(32).fill(0x10 + n), sessionPubkey: ed25519.getPublicKey(session),
@@ -46,9 +51,12 @@ test('audit-play-a10-1-1: GET /equivocation rotated over 9 many-mark entries reb
         vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
         stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
         claimKeyAttestationRef: new Uint8Array(32) };
-      const eid = entryId(entry);
       const r = await fetch(`http://127.0.0.1:${a.port}/entry`, { method: 'POST', body: encodeEntryContract(entry) });
       assert.equal(r.status, 201, await r.text());
+      eids.push(entryId(entry)); sessions.push(session);
+    }
+    for (const [n, eid] of eids.entries()) {
+      const session = sessions[n];
       const signedMark = (m) => joinSigned(encodeCheckpoint(m), ed25519.sign(checkpointId(m), session));
       // the player's own run: one tick per batch, a mark after every batch (each signed by its own session key)
       let prev = GENESIS_HASH; let prevMark = NO_PREVIOUS;
@@ -63,7 +71,6 @@ test('audit-play-a10-1-1: GET /equivocation rotated over 9 many-mark entries reb
       // ONE stale-head mark naming a parent nobody holds: refused and kept as offered - so equivocation() reads the chain
       const stale = { roundId: rid, entryId: eid, tick: ticks + 100, stateHash: rand(32), inputChainHash: prev, previousHash: rand(32) };
       assert.throws(() => a.round.checkpoint(signedMark(stale)), /chain head/);
-      eids.push(eid);
     }
     const setupMs = Date.now() - s0;
     const q = (eid) => `http://127.0.0.1:${a.port}/equivocation?round=${toHex(rid)}&entry=${toHex(eid)}`;
@@ -79,6 +86,7 @@ test('audit-play-a10-1-1: GET /equivocation rotated over 9 many-mark entries reb
       const ms = Date.now() - t0; h.disable();
       return { ms, stall: (h.max / 1e6).toFixed(0) };
     };
+    await burst(8);   // the first pass over 8 fills whatever a cache of 8 holds; the second is the same 40 asks with nothing left to build
     const eight = await burst(8);
     const nine = await burst(ENTRIES);
     console.log(`  FACTS: ${ENTRIES} entries x ${ticks} marks, 1 offered each (setup ${setupMs} ms); 40 GET /equivocation rotating over 8 entries `

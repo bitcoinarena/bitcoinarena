@@ -14,10 +14,10 @@
 // as fetch-apps does); an app already at its pin costs one small file read. ARENA_TEST_APPS=0 skips the step (a machine without network).
 //
 //     node ../../tools/test-tmp.mjs --test --test-timeout=120000 test/*.test.js        (every package's `npm test`)
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -42,4 +42,93 @@ const child = spawn(process.execPath, process.argv.slice(2), { stdio: 'inherit',
 // Ctrl-C reaches the child through the terminal; a signal sent to this process alone is passed on, and the folder goes once node ends
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
 child.on('error', (e) => { tidy(); console.error(e.message); process.exit(1); });
-child.on('exit', (code, signal) => { tidy(); process.exit(code ?? (signal ? 1 : 0)); });
+// Run inside another node --test, every process here inherits its NODE_TEST_CONTEXT mark, so no child can be told for a test file (below).
+const guard = existsSync('/proc/self/stat') && !process.env.NODE_TEST_CONTEXT ? hangGuard(child.pid) : null;
+child.on('exit', async (code, signal) => {
+  const stopped = await guard?.end() ?? [];
+  tidy();
+  if (stopped.length) say(`stopped ${stopped.length} hung test file${stopped.length > 1 ? 's' : ''}: ${stopped.join(' ')}`);
+  process.exit(stopped.length ? code || 1 : code ?? (signal ? 1 : 0));
+});
+
+function say(line) { process.stderr.write(`[hang-guard] ${line}\n`); }
+function seconds(name, otherwise) { const v = process.env[name]; return v && Number(v) >= 0 ? Number(v) : otherwise; }
+/** Every process: pid -> its state, parent and start time (clock ticks since boot: a pid used again is another process). */
+function processes() {
+  const all = new Map();
+  for (const pid of readdirSync('/proc')) {
+    if (!/^\d+$/.test(pid)) continue;
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'), f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      all.set(Number(pid), { state: f[0], ppid: Number(f[1]), start: f[19] });
+    } catch { /* it ended meanwhile */ }
+  }
+  return all;
+}
+function commandLine(pid) { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean); } catch { return []; } }
+/** A process by its executable's base name only, and a test file by its path below the working directory (else its base name): argv can
+ *  hold inline source, secrets or private paths, and CI logs are public. */
+function program(pid) { try { return basename(readlinkSync(`/proc/${pid}/exe`)); } catch { return '?'; } }
+function shown(file) { const r = relative(process.cwd(), resolve(file)); return r && !r.startsWith('..') && !isAbsolute(r) ? r : basename(file); }
+/** The test file a child of the runner runs. node --test starts each test-file process with NODE_TEST_CONTEXT=child-v8 and a numeric
+ *  NODE_TEST_WORKER_ID; without isolation (however it is set) the runner's children are the tests' own helpers, which carry no
+ *  NODE_TEST_CONTEXT, and are never taken for a file. */
+function testFile(pid) {
+  let env = [];
+  try { env = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0'); } catch {}
+  const marked = env.includes('NODE_TEST_CONTEXT=child-v8') && env.some((v) => /^NODE_TEST_WORKER_ID=\d+$/.test(v));
+  const f = marked && commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a));
+  return f ? shown(f) : null;
+}
+function listeningPorts(pid) {
+  const sockets = new Set(), ports = [];
+  try { for (const fd of readdirSync(`/proc/${pid}/fd`)) try { sockets.add(/^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1]); } catch {} } catch {}
+  for (const table of ['tcp', 'tcp6']) {
+    try {
+      for (const row of readFileSync(`/proc/${pid}/net/${table}`, 'utf8').trim().split('\n').slice(1)) {
+        const c = row.trim().split(/\s+/);   // local_address is c[1] (hex ip:port), st c[3] (0A = LISTEN), inode c[9]
+        if (c[3] === '0A' && sockets.has(c[9])) ports.push(parseInt(c[1].split(':')[1], 16));
+      }
+    } catch {}
+  }
+  return ports;
+}
+
+function hangGuard(runner) {
+  const WARN_S = seconds('ARENA_TEST_FILE_WARN_S', 180), LIMIT_S = seconds('ARENA_TEST_FILE_LIMIT_S', 600);
+  const REPORT_S = Math.max(1, Math.min(30, WARN_S)), TICK_S = Math.max(1, Math.min(5, WARN_S / 2, LIMIT_S ? LIMIT_S / 2 : 5));
+  const files = new Map();   // the runner's children: pid -> { start, file (null: not a test file), seen (ms) }
+  const stopped = [], stopping = [];
+  let reported = Date.now();
+  const timer = setInterval(() => {
+    const all = processes(), now = Date.now(), report = now - reported >= REPORT_S * 1000;
+    for (const [pid, p] of all) {
+      if (p.ppid === runner && files.get(pid)?.start !== p.start) files.set(pid, { start: p.start, seen: now, file: testFile(pid) });
+    }
+    for (const [pid, f] of files) {
+      const live = all.get(pid);
+      if (live?.start !== f.start || live.state === 'Z') { files.delete(pid); continue; }   // gone, or ended and not yet reaped
+      const ran = Math.round((now - f.seen) / 1000);
+      if (!f.file) continue;
+      if (LIMIT_S && ran >= LIMIT_S) { files.delete(pid); stop(pid, f.file, ran, all); } else if (report && ran >= WARN_S) say(`still running after ${ran} s: ${f.file}`);
+    }
+    if (report) reported = now;
+  }, TICK_S * 1000);
+  timer.unref();
+
+  function stop(pid, file, ran, all) {
+    stopped.push(file);
+    say(`HUNG: ${file} ran ${ran} s, stopped`);
+    const tree = [pid];
+    for (let i = 0; i < tree.length; i++) for (const [p, q] of all) if (q.ppid === tree[i] && q.state !== 'Z') tree.push(p);
+    const procs = tree.map((p) => ({ pid: p, start: all.get(p).start }));
+    for (const p of procs) {
+      const ports = listeningPorts(p.pid);
+      say(`  pid ${p.pid}${ports.length ? ` listening on ${ports.join(', ')}` : ''}: ${program(p.pid)}`);
+    }
+    const signal = (sig) => { const now = processes(); for (const p of procs) if (now.get(p.pid)?.start === p.start && now.get(p.pid).state !== 'Z') try { process.kill(p.pid, sig); } catch {} };
+    signal('SIGTERM');
+    stopping.push(new Promise((resolve) => setTimeout(() => { signal('SIGKILL'); resolve(); }, 5000)));
+  }
+  return { async end() { clearInterval(timer); await Promise.all(stopping); return stopped; } };
+}
