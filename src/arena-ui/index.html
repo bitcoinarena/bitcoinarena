@@ -7948,6 +7948,31 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           moveMs: window.ARENA_MOVE_MS(window.ARENA_BROWSER_STORE()), marginMs: MOVE_MARGIN_MS + Math.max(0, Number(leadMs) || 0), wanted, statusOf });
       } catch (e) { console.warn('[arena] #5118 paid pick: ' + (e && e.message ? e.message : e)); return { id: wanted, move: false, swapped: false, from: null, why: '' }; }
     };
+    // A PAID JOIN WAITS UNTIL IT CAN BE MADE (kanban #5369, n3 preview 2026-12-17 20:32Z, Next Block with a fresh wallet: the lobby joined
+    // e6c1ef42, whose entry closed in 17 s, while the welcome sats needed ~90 s to move - "No round of this stake closes later"; refused "entry
+    // closed before the deposit arrived", and the one retry fired at once, with no next round open yet; 18:20Z: a tap while the wallet still
+    // opened - "the link names no federation to make it in"). The hosted lobby asks this before it joins a paid round: { go } joins now;
+    // { go: false, why } waits (the lobby bounds the wait) - the wallet or the round federation's invite not known yet; no round of the stake
+    // that the move can reach (#5119's fallback); sats still arriving, the round's federation not holding the stake, and its entry closing sooner
+    // than the move takes. `fit` is ARENA_PAID_PICK's answer, `row` its round.
+    window.ARENA_HOSTED_READY = (fit, row, { nowMs = Date.now(), bal = window.ARENA_WALLET_BALANCE, moveMs = null, marginMs = MOVE_MARGIN_MS } = {}) => {
+      const hex = (u) => (u && typeof u === 'object' && ArrayBuffer.isView(u) ? Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('') : String(u || '').toLowerCase());
+      const c = (row && (row.contract || (row.raw && row.raw.contract))) || {};
+      let stake = 0n; try { stake = row && !row.free ? BigInt(c.stakeMsat || 0) : 0n; } catch { stake = 0n; }
+      if (stake <= 0n) return { go: true, why: '' };
+      if (!bal) return { go: false, why: 'Your wallet is still opening - you join as soon as it is ready.' };
+      const fed = hex(c.federationId);
+      if (window.ARENA_INVITE_OF && /^[0-9a-f]{64}$/.test(fed) && !window.ARENA_INVITE_OF(fed)) return { go: false, why: 'Your wallet is still reading the round’s federation - you join as soon as it is ready.' };
+      if (!fit || !fit.id || fit.fallback) return { go: false, why: ((fit && fit.said) ? fit.said + ' ' : '') + 'Waiting for the next round of this stake, whose entry closes after your sats can arrive.' };
+      if (fit.move) return { go: true, why: '' };   // ARENA_PAID_PICK joins a move only into a round it fits
+      const sp = (p) => BigInt(Math.max(0, Number(p.sats || 0) - Number(p.merging || 0) - Number(p.arriving || 0) - Number(p.moving || 0))) * 1000n;
+      const here = (bal.parts || []).filter((p) => p && p.federation === fed).reduce((s, p) => s + sp(p), 0n);
+      if (here >= stake + stake / 20n) return { go: true, why: '' };   // the round's federation holds the stake: no deposit to wait for
+      const coming = Number(bal.arriving || 0) > 0 || Number(bal.pending || 0) > 0 || Number(bal.moving || 0) > 0;
+      const need = (moveMs == null ? window.ARENA_MOVE_MS(window.ARENA_BROWSER_STORE()) : Number(moveMs)) + Number(marginMs || 0);
+      if (coming && Number(row.entryCloseMs || 0) - nowMs < need) return { go: false, why: 'Your sats are still arriving - waiting for a round of this stake whose entry closes after they are in.' };
+      return { go: true, why: '' };
+    };
     // A STAKE AND AN ORDER ASKED FROM A HOSTED ROUND (kanban #3978 ruling 12083 (3)): made by this page's own join, as a pick or a hidden move
     // is - the entry, its locks, the seats - and answered { ok, result: { entry } } once a seat took it
     // THE ROUND'S GAME, OPENED BY THE CONFIRMATION ITSELF (kanban #4506 (1), rc3 smoke #3896 comment 13915): the confirmation window - the login
@@ -10605,14 +10630,31 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // closed ... before the deposit arrived: nothing was taken", even with 98 s left; a second PLAY 1 s later reached the game in 12 s, the sats
       // having arrived). A stake made by this page's join (not chosen in the game) that is refused for exactly that is joined once more by itself,
       // with the next round; once per tap, so a second refusal is said as before. A longer lead is no way out: these rounds are listed ~122 s ahead
-      const retryMissed = (j, t, tappedId, left) => !entersInGame && left > 0 && !!(j && t) && j.round === tappedId && t.round === tappedId && Number(t.stakeSats) > 0 && j.state === 'refused' && /before the deposit arrived/i.test(String(j.why || ''));
+      // kanban #5369 (n3 preview 20:32Z: the retry fired at once, no next round was open yet, "Could not start"): the retry WAITS - see `wait` below;
+      // a tap while the wallet still opened ("the link names no federation to make it in", "has not read federation ...'s record yet") is retried too
+      const retryMissed = (j, t, tappedId, left) => !entersInGame && left > 0 && !!(j && t) && j.round === tappedId && t.round === tappedId && Number(t.stakeSats) > 0 && j.state === 'refused' && /before the deposit arrived|names no federation to make it in|has not read federation/i.test(String(j.why || ''));
       let autoLeft = 0;
-      const join = (stakeSats, { auto = false } = {}) => {
-        if (!auto) autoLeft = 1;
+      // THE JOIN WAITS, BOUNDED (kanban #5369): a paid join that cannot be made now (ARENA_HOSTED_READY: the wallet still opening, no round of the
+      // stake the move reaches, sats still arriving) is not joined into a round it cannot make - it waits, its line on the card, and every paint
+      // asks again; a round that can be made is joined once. After WAIT_MS: a tap's wait joins as before (#5119: the move starts); a retry's wait
+      // ends, and the refusal is said with its Try again
+      const WAIT_MS = 180000;
+      let wait = null;   // { stakeSats, since, after (a retry of a refused join), why }
+      const join = (stakeSats, { auto = false, force = false } = {}) => {
+        if (!auto) { autoLeft = 1; wait = null; }
         const r = pickOf(openRows(), stakeSats);
-        if (!r) { notes.set(stakeSats, 'No round of this kind is open right now - try again in a moment.'); return; }
+        if (!r) { if (!wait) notes.set(stakeSats, 'No round of this kind is open right now - try again in a moment.'); return; }
         // kanban #5118: a paid round its stake cannot reach in time (a move across federations) is not joined - the next table's round is, said here
         const go = () => { const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: entersInGame ? 30000 : 0 }) : { id: r.id, why: '' };
+          const fitRow = (fit && fit.id && openRows().find((x) => x.id === fit.id)) || r;
+          const ready = !force && Number(stakeSats) > 0 && window.ARENA_HOSTED_READY ? window.ARENA_HOSTED_READY(fit, fitRow, { marginMs: 20000 + (entersInGame ? 30000 : 0) }) : { go: true, why: '' };
+          if (!ready.go) {
+            if (!wait || wait.stakeSats !== stakeSats) wait = { stakeSats, since: Date.now(), after: false, why: '' };
+            if (wait.why !== ready.why) console.log('[arena] #5369 waiting: ' + ready.why);
+            wait.why = ready.why; notes.set(stakeSats, ready.why); return;
+          }
+          if (wait) console.log('[arena] #5369 round ' + String(fit.id).slice(0, 8) + ' can be made - joined after ' + Math.round((Date.now() - wait.since) / 1000) + ' s waiting');
+          wait = null;
           notes.set(stakeSats, fit.why || '');
           if (fit.why) console.log('[arena] #5118 ' + fit.why);
           if (!fit.id) return;
@@ -10641,7 +10683,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       };
       const paint = () => {
         { const j0 = window.ARENA_JOIN, t0 = window.ARENA_HOSTED_TAPPED;
-          if (retryMissed(j0, t0, tapped, autoLeft)) { autoLeft -= 1; console.log('[arena] #5369 round ' + String(tapped).slice(0, 8) + ': the stake came after its close - joining the next round once more'); join(t0.stakeSats, { auto: true }); } }
+          if (retryMissed(j0, t0, tapped, autoLeft)) { autoLeft -= 1; wait = { stakeSats: t0.stakeSats, since: Date.now(), after: true, why: 'Waiting for the next round of this stake, whose entry closes after your sats can arrive.' }; notes.set(t0.stakeSats, wait.why); console.log('[arena] #5369 round ' + String(tapped).slice(0, 8) + ': the stake came after its close - waiting for the next round to join once more'); }
+          else if (wait) {
+            const w0 = wait;
+            if (Date.now() - w0.since >= WAIT_MS) { wait = null; if (w0.after) { notes.set(w0.stakeSats, ''); console.log('[arena] #5369 no round of this stake could be made in ' + WAIT_MS / 1000 + ' s - the refusal is said'); } else join(w0.stakeSats, { auto: true, force: true }); }
+            else join(w0.stakeSats, { auto: true });
+          } }
         const open = openRows();
         const kinds = ARENACLIENT.hostedKinds(open);
         const key = kinds.map((k) => k.stakeSats).join(',');
@@ -10693,9 +10740,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         for (const c of rows.querySelectorAll('.arena-hosted-card')) {
           const k = Number(c.dataset.stake), here = !!(mine && t.stakeSats === k);
           const note = notes.get(k) || '';
-          const s = c.querySelector('.arena-hosted-said'); if (s) { s.textContent = here ? (words || note) : note; s.classList.toggle('bad', !!(here && j.state === 'refused')); }
-          c.classList.toggle('busy', !!(here && j.state !== 'refused' && words));
-          const b = c.querySelector('.arena-hosted-join-btn'); if (b) { b.textContent = here && j.state !== 'refused' && words ? 'Starting…' : (here && usedUp ? 'Come back tomorrow' : here && j.state === 'refused' ? 'Try again' : 'Play'); b.disabled = !!(here && usedUp); }
+          // kanban #5369: a kind whose join waits says why and that it waits - not the refusal it is waiting past
+          const waiting = !!(wait && wait.stakeSats === k);
+          const s = c.querySelector('.arena-hosted-said'); if (s) { s.textContent = waiting ? wait.why : here ? (words || note) : note; s.classList.toggle('bad', !waiting && !!(here && j.state === 'refused')); }
+          c.classList.toggle('busy', waiting || !!(here && j.state !== 'refused' && words));
+          const b = c.querySelector('.arena-hosted-join-btn'); if (b) { b.textContent = waiting ? 'Waiting…' : here && j.state !== 'refused' && words ? 'Starting…' : (here && usedUp ? 'Come back tomorrow' : here && j.state === 'refused' ? 'Try again' : 'Play'); b.disabled = !!(here && usedUp); }
         }
       };
       paint(); setInterval(paint, 1000);
