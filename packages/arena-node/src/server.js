@@ -170,7 +170,7 @@ import { runsCancelReady, cancelListAnswer, carryCancelReady, cancelDecisionMs, 
 import { PEER_READ_MS } from './peer-ask.js';   // kanban #4587: a signing READY pass ends before the READY cut
 import { OrderBook, sourcePoolLeft } from './order-batch.js';
 import { createPolymarketRouter } from './polymarket.js';
-import { PriceFeed } from './price-feed.js';
+import { PriceFeed, priceRefusalAsJson } from './price-feed.js';
 import { DayLevel } from './day-level.js';
 import { dayRanking, ticksGone, levelDayOfRound } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { levelDayOf, coreCandles } from '../../arena-protocol/src/day-level.js';
@@ -4601,6 +4601,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // ENFORCED (§11): where this seat runs the feed, a price round's batches carry only attested prices
   const feedFor = (contractBytes) => { if (!priceFeed) return false; try { return priceRound(decodeRoundContract(new Uint8Array(contractBytes))); } catch { return false; } };
   round.pricesRequired = feedFor;
+  // the largest certified sample this seat holds for a tick bounds the sets a batch may carry (spec ruling #5228 point 3, kanban #5246)
+  round.heldCertifiedSize = (rh, tick) => prices.heldCertifiedSize(rh, tick);
   if (priceFeed) {
     priceTimeout = prices.run({ report: (out) => { for (const [what, got] of out) if (!got.ok) console.log(`[prices] ${what}: ${got.why}`); } });
     // Protocol 39 and 42+ (kanban #3864, #5109): certification and pass-over between the 5 s beats, so SERVE_AFTER_MS and CERT_LEADER_WAIT_MS
@@ -17682,7 +17684,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           : url.pathname === '/price-cert' ? prices.holdCertified(body)
           : prices.hold(body);
         if (!got.ok) {
-          if (url.pathname === '/price-cert-sign' && got.certified) {
+          // JSON when the refusal carries the held certified sample or the missing readings (#5228 point 1, kanban #5246); text otherwise
+          if (priceRefusalAsJson(url.pathname.slice(1), got)) {
             res.writeHead(got.status || 409, { 'content-type': 'application/json', ...CORS });
             return res.end(JSON.stringify(got));
           }

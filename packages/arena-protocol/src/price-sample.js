@@ -525,8 +525,12 @@ export const centsToTapeUnits = (c) => Math.floor((c * 256 + 50) / 100);
  * `certified` (protocol 39, and 42+ on 2.0 - kanban #3864, #5109 - constants.js certifiesPrices): the batch's prices are kind 4 certified samples
  * [tick, 4, cents, readings, certSigs] and a kind 5 certified tape [tick, 5, prices, tapeReadings, certSigs]. Player-assembled
  * kind 2 / kind 3 samples and proposed kind 0 / kind 1 samples are refused.
+ *
+ * `heldSize` (42 and on, spec ruling #5228 point 3, kanban #5246): (tick) => the number of readings of the largest certified sample the seat knows
+ * for that tick, or 0. A kind 4 sample carrying fewer readings is refused: the set with the most readings stands, so a player cannot pick the
+ * smaller set's median once the larger is known. A batch accepted before the larger appeared stands (#4429).
  */
-export function checkBatchPrices({ batch, roundId, committee, threshold, verify, require = false, median = false, certified = false }) {
+export function checkBatchPrices({ batch, roundId, committee, threshold, verify, require = false, median = false, certified = false, heldSize = null }) {
   const attests = batch.attests || [];
   const at = (list, tick) => (list || []).filter((x) => x[0] === tick);
   const isTape = (kind) => kind === 1 || kind === 3 || kind === 5;
@@ -562,6 +566,11 @@ export function checkBatchPrices({ batch, roundId, committee, threshold, verify,
             ? `the certified sample at tick ${tick} names ${cents} cents; the median of its certified set is ${s.priceCents}`
             : `the certified tape at tick ${tick} is not the median of its certified readings`,
         };
+      }
+      if (kind === 4 && typeof heldSize === 'function') {
+        let held = 0; try { held = Number(heldSize(tick)) || 0; } catch { held = 0; }
+        const mine = (sigs || []).length;
+        if (held > mine) return { ok: false, why: `the certified sample at tick ${tick} carries ${mine} readings; a larger certified set of ${held} readings for that tick is held here, and the largest set stands (spec ruling #5228)` };
       }
       prices = kind === 4 ? s.priceCents : s.prices;
     } else {

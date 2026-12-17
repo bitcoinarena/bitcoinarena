@@ -37,7 +37,7 @@ import { carrierEscrowPegInId } from './census-key.js';
 import { reserveParts } from './slash-reserves.js';
 import {
   PROTOCOL_VERSION, speaksVersion, TYPE_SLASH_PROOF, TYPE_AUDIT_SLASH_PROOF, TYPE_CLIENT_SLASH_PROOF, TYPE_SETTLEMENT_ACK, TYPE_FRAUD_PROOF, TYPE_RERUN_RESULT, TYPE_RELEASE_EVIDENCE, TYPE_NAMED_CLAIM_EVIDENCE,
-  SLASH_REMAINDERS, TAG,
+  SLASH_REMAINDERS, TAG, runsHeldFixes,
 } from './constants.js';
 import { entryId, roundId as roundIdOf, encodeEntryContract, decodeEntryContract } from './contracts.js';
 import { decodePlayerResult, resultId, splitSignedResult, SIGNED_RESULT_BYTES, signedResultBytesOf } from './result.js';
@@ -1893,14 +1893,16 @@ export function twoCertifiedTapesProof({ nodePubkey, a, b, bondTxid, bondVout })
  * DID THIS NODE SIGN TWO DIFFERENT CERTIFIED PRICE SAMPLES FOR ONE (ROUND, TICK)? (kanban #3864)
  * Only bytes the accused signed and the injected BIP-340 verifier; same proof shape as slashHoldsOnTwoLockSetViews.
  */
-export function slashHoldsOnTwoCertifiedSamples({ proof, signedSamples, advert, committee, verify }) {
+export function slashHoldsOnTwoCertifiedSamples({ proof, signedSamples, advert, committee, verify, protocolVersion }) {
   return twoCertifiedPriceHold({
     proof, pair: signedSamples, advert, committee, verify,
     decode: decodeSignedCertifiedPriceSample,
     objOf: (s) => ({ roundId: s.sample.roundId, tick: s.sample.tick, bytes: s.sampleBytes, sig: s.sig }),
     idOf: certifiedPriceSampleId,
-    // spec ruling #5228 point 4: two NESTED sets (a strict superset signed later) are a growing chain, not an offence
-    nested: (x, y) => certifiedSamplesNested(x.sample, y.sample),
+    // spec ruling #5228 point 4: two NESTED sets (a strict superset signed later) are a growing chain, not an offence - in a round of 42 and on
+    // only. The signed bytes say 39 on both lines, so the judge is handed the ROUND's version; a round of 39 (or none named) keeps the 1.9
+    // rule, where any second set for the tick is TWO_CERTIFIED_SAMPLES (kanban #5246, review of #5228 F6 finding 2)
+    nested: runsHeldFixes(protocolVersion) ? (x, y) => certifiedSamplesNested(x.sample, y.sample) : null,
     mark: CERTIFIED_SAMPLE_OFFENCE_MARK,
     offence: TWO_CERTIFIED_SAMPLES,
     what: 'sample',

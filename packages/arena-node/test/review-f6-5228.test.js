@@ -12,7 +12,7 @@ import { decodeRoundContract, encodeRoundContract, roundId as roundIdOf, entryId
 import { encodeInputBatch, decodeInputBatch, signedBatchOf } from '../../arena-protocol/src/batch.js';
 import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { PriceFeed, SERVE_AFTER_MS, CERT_LEADER_WAIT_MS } from '../src/price-feed.js';
+import { PriceFeed, SERVE_AFTER_MS, CERT_LEADER_WAIT_MS, priceRefusalAsJson } from '../src/price-feed.js';
 import { Round } from '../src/round.js';
 import { openStore } from '../src/store.js';
 import { HOSTED } from './plugins/hosted.js';
@@ -31,17 +31,18 @@ const PRICES = [8297700, 8297800, 8297900, 8298300, 8298800, 8298900, 8299000];
 const KEYS = [1, 2, 3, 4, 5, 6, 7].map((n) => { const secret = b32(n + 50); return { secret, pubkey: schnorr.getPublicKey(secret) }; })
   .sort((a, b) => (toHex(a.pubkey) < toHex(b.pubkey) ? -1 : 1));
 
-// server.js 17676-17692 as it answers POST /price-cert-sign: JSON on ok, JSON on a refusal ONLY when it carries `certified`,
-// plain text (text(res, status, why)) on every other refusal. Real Response objects, so price-feed.js cappedJson reads the body stream.
-function asServerAnswers(door, got) {
+// server.js as it answers POST /price-cert-sign: JSON on ok; on a refusal JSON when priceRefusalAsJson says so (the rule server.js itself
+// answers by since kanban #5246), plain text (text(res, status, why)) otherwise. `old`: the answer at 08eae3c325 - JSON on a refusal ONLY when
+// it carries `certified`. Real Response objects, so price-feed.js cappedJson reads the body stream.
+function asServerAnswers(door, got, old = false) {
   if (got.ok === false) {
-    if (door === 'price-cert-sign' && got.certified) return new Response(JSON.stringify(got), { status: got.status || 409, headers: { 'content-type': 'application/json' } });
+    if (old ? door === 'price-cert-sign' && got.certified : priceRefusalAsJson(door, got)) return new Response(JSON.stringify(got), { status: got.status || 409, headers: { 'content-type': 'application/json' } });
     return new Response(String(got.why), { status: got.status || 409, headers: { 'content-type': 'text/plain' } });
   }
   return new Response(JSON.stringify(got), { status: 200, headers: { 'content-type': 'application/json' } });
 }
 
-function scene({ version = HELD_FIXES_VERSION, wire = false } = {}) {
+function scene({ version = HELD_FIXES_VERSION, wire = false, oldWire = false } = {}) {
   const keys = KEYS;
   const base = decodeRoundContract(fromHex(CONTRACT_HEX));
   const bytes = encodeRoundContract({ ...base, protocolVersion: version, nodes: keys.map((k) => k.pubkey), committeeTimeMs: BigInt(START - 60000),
@@ -55,7 +56,7 @@ function scene({ version = HELD_FIXES_VERSION, wire = false } = {}) {
     const door = /^seat\d\/([a-z-]+)/.exec(url)[1];
     const body = o && o.body ? JSON.parse(o.body) : null;
     const got = door === 'price-cert-sign' ? seats[i].countersign(body) : door === 'price-cert' ? seats[i].holdCertified(body) : { ok: false, why: 'not used here' };
-    if (wire) return asServerAnswers(door, got);
+    if (wire || oldWire) return asServerAnswers(door, got, oldWire);
     return { ok: got.ok !== false, status: got.ok === false ? (got.status || 409) : 200, json: async () => got };
   };
   keys.forEach((k, i) => seats.push(new PriceFeed({ identity: k, get pubkey() { return k.pubkey; }, get: (id) => (toHex(id) === rh ? { contract: bytes } : null),
@@ -86,12 +87,16 @@ test('lead 1: over server.js\'s answer to POST /price-cert-sign, the refusing se
   assert.match(tried[0], /^attempt 0 seat 5: certified$/, `point 1 (missing readings sent to the leader) must work over HTTP:\n  ${tried.join('\n  ')}`);
 });
 
-// FINDING: the F6 test's own point-1 assertion (assert.match(tried[0], /certified/)) also matches a refusal
-test('the F6 test\'s point-1 check passes with point 1 switched off (its regex matches the refusal text)', async () => {
-  const s = scene({ wire: true });
+// FINDING: the F6 test's own point-1 assertion (assert.match(tried[0], /certified/)) also matched a refusal. Since kanban #5246 it is anchored
+// (/^attempt 0 seat \d: certified$/): with point 1 switched off (the answer of 08eae3c325, `missing` as text) that check now fails, as it must.
+test('the F6 test\'s point-1 check fails with point 1 switched off (its regex no longer matches the refusal text)', async () => {
+  const s = scene({ oldWire: true });
   const tried = await s.leadAll();
-  console.log('tried over the wire:\n  ' + tried.join('\n  '));
-  assert.doesNotMatch(tried[0], /certified/, 'with point 1 broken, the F6 test\'s check of tried[0] should fail - it does not');
+  console.log('tried over the old wire:\n  ' + tried.join('\n  '));
+  assert.match(tried[0], /certified/, 'the refusal text holds the word "certified" (why the loose check passed)');
+  assert.doesNotMatch(tried[0], /^attempt 0 seat \d: certified$/, 'with point 1 broken, the F6 test\'s anchored check of tried[0] fails');
+  const f6 = readFileSync(new URL('./sm5152-certified-sample-split.test.js', import.meta.url), 'utf8');
+  assert.ok(!/assert\.match\(tried\[0\], \/certified\/,/.test(f6), 'the F6 test no longer checks point 1 with the loose regex');
 });
 
 // LEAD 3: the version gate - a round of 39 (1.9's rule, run "exactly as a 1.9 seat does") keeps ONE signed set per tick

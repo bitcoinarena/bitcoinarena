@@ -12,11 +12,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { readFileSync } from 'node:fs';
-import { HELD_FIXES_VERSION } from '../../arena-protocol/src/constants.js';
+import { HELD_FIXES_VERSION, CERTIFIED_SAMPLE_VERSION } from '../../arena-protocol/src/constants.js';
 import { priceReadingId, sampleTick, sampleLeaderIndex } from '../../arena-protocol/src/price-sample.js';
 import { decodeRoundContract, encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { PriceFeed, SERVE_AFTER_MS, CERT_LEADER_WAIT_MS } from '../src/price-feed.js';
+import { PriceFeed, SERVE_AFTER_MS, CERT_LEADER_WAIT_MS, priceRefusalAsJson } from '../src/price-feed.js';
 
 const CONTRACT_HEX = readFileSync(new URL('../../arena-client/test/page-collect-other-seeds.test.js', import.meta.url), 'utf8').match(/CONTRACT_HEX = '([0-9a-f]+)'/)[1];
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -24,7 +24,17 @@ const START = 1791700000000;
 const K = 12, TICK = sampleTick(K);
 const PRICES = [8297700, 8297800, 8297900, 8298300, 8298800, 8298900, 8299000];
 
-async function splitScene({ withMissing = true, lead = true } = {}) {
+// server.js's answer to a POST /price-cert-sign, by the same rule (priceRefusalAsJson): real Response objects, so price-feed.js reads the body
+// stream as it does over HTTP (kanban #5246, review of #5228 F6 findings 1 and 4)
+function overTheWire(door, got) {
+  if (got.ok === false) {
+    if (priceRefusalAsJson(door, got)) return new Response(JSON.stringify(got), { status: got.status || 409, headers: { 'content-type': 'application/json' } });
+    return new Response(String(got.why), { status: got.status || 409, headers: { 'content-type': 'text/plain' } });
+  }
+  return new Response(JSON.stringify(got), { status: 200, headers: { 'content-type': 'application/json' } });
+}
+
+async function splitScene({ withMissing = true, lead = true, wire = false } = {}) {
   const keys = [1, 2, 3, 4, 5, 6, 7].map((n) => { const secret = b32(n + 50); return { secret, pubkey: schnorr.getPublicKey(secret) }; })
     .sort((a, b) => (toHex(a.pubkey) < toHex(b.pubkey) ? -1 : 1));
   const base = decodeRoundContract(fromHex(CONTRACT_HEX));
@@ -40,6 +50,7 @@ async function splitScene({ withMissing = true, lead = true } = {}) {
     const body = o && o.body ? JSON.parse(o.body) : null;
     const got = door === 'price-cert-sign' ? seats[i].countersign(body) : door === 'price-cert' ? seats[i].holdCertified(body) : { ok: false, why: 'not used here' };
     if (!withMissing && got && got.missing) delete got.missing;   // a seat that does not send the readings it holds (point 1 off)
+    if (wire) return overTheWire(door, got);
     return { ok: got.ok !== false, status: got.ok === false ? (got.status || 409) : 200, json: async () => got };
   };
   keys.forEach((k, i) => seats.push(new PriceFeed({ identity: k, get pubkey() { return k.pubkey; }, get: (id) => (toHex(id) === rh ? { contract: bytes } : null),
@@ -66,7 +77,14 @@ async function splitScene({ withMissing = true, lead = true } = {}) {
 test('#5152 #5228 a reading that reaches only part of the committee does not leave a tick of a 42 round uncertified at every attempt (missing readings sent)', async () => {
   const { held, tried } = await splitScene();
   assert.ok(held > 0, `tick ${TICK} is certified at no seat after every rank led:\n  ${tried.join('\n  ')}`);
-  assert.match(tried[0], /certified/, 'the first leader rebuilds with the readings the refusing seats sent (point 1)');
+  // anchored: a refusal's text can hold the word "certified" too (kanban #5246, review finding 4)
+  assert.match(tried[0], /^attempt 0 seat \d: certified$/, `the first leader rebuilds with the readings the refusing seats sent (point 1):\n  ${tried.join('\n  ')}`);
+});
+
+test('#5246 #5228 point 1 over server.js\'s answer: the refusing seats\' missing readings reach the leader over HTTP and the first attempt certifies', async () => {
+  const { held, tried } = await splitScene({ wire: true });
+  assert.ok(held > 0, `tick ${TICK} is certified at no seat:\n  ${tried.join('\n  ')}`);
+  assert.match(tried[0], /^attempt 0 seat \d: certified$/, `point 1 must work over HTTP:\n  ${tried.join('\n  ')}`);
 });
 
 test('#5228 point 2 alone: with no readings sent back, a later leader\'s superset is countersigned by the seats that signed the smaller set', async () => {
@@ -110,7 +128,7 @@ test('#5228 TWO_CERTIFIED_SAMPLES: two nested sets signed by one key are no offe
   const verify = (s, m, k) => schnorr.verify(s, m, k);
   const committee = keys.map((k) => k.pubkey);
   const advert = { nodePubkey: me.pubkey, bondTxid: b32(3), bondVout: 0 };
-  const judge = (a, b) => slashHoldsOnTwoCertifiedSamples({ proof: twoCertifiedSamplesProof({ nodePubkey: me.pubkey, a, b, bondTxid: b32(3), bondVout: 0 }), signedSamples: [a, b], advert, committee, verify });
+  const judge = (a, b, protocolVersion = HELD_FIXES_VERSION) => slashHoldsOnTwoCertifiedSamples({ proof: twoCertifiedSamplesProof({ nodePubkey: me.pubkey, a, b, bondTxid: b32(3), bondVout: 0 }), signedSamples: [a, b], advert, committee, verify, protocolVersion });
   const A = signed([0, 1, 2, 3, 4].map((j) => rd(j))), B = signed([0, 1, 2, 3, 4, 5].map((j) => rd(j)));
   const nested = judge(A, B);
   assert.equal(nested.slashed, false); assert.match(nested.why, /strictly growing/);
@@ -118,4 +136,7 @@ test('#5228 TWO_CERTIFIED_SAMPLES: two nested sets signed by one key are no offe
   assert.equal(judge(A, C).slashed, true, 'neither holds the other');
   const D = signed([0, 1, 2, 3, 4, 5].map((j) => rd(j, j === 4 ? PRICES[4] + 1 : PRICES[j])));
   assert.equal(judge(A, D).slashed, true, 'the same keys with another price are not nested');
+  // a round of 39 keeps the 1.9 rule: any second set for the tick is the offence, nested or not; no version named = the 1.9 rule (kanban #5246)
+  assert.equal(judge(A, B, CERTIFIED_SAMPLE_VERSION).slashed, true, 'at 39 a strict superset signed later is TWO_CERTIFIED_SAMPLES');
+  assert.equal(judge(A, B, null).slashed, true, 'with no round version the nested exemption does not apply');
 });

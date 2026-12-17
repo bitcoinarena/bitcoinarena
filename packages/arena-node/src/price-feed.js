@@ -54,11 +54,11 @@ import {
   priceSampleId, priceTapeId, priceAttestationStands, sampleTick, sampleLeaderIndex,
   PRICE_SAMPLE_EVERY_MS, PRICE_TAPE_LENGTH, priceReadingId, priceTapeReadingId, medianOf,
   priceSampleStands5, priceTapeStands5, certifiedPriceSampleId, certifiedPriceTapeId,
-  certifiedPriceSampleStands, certifiedPriceTapeStands,
+  certifiedPriceSampleStands, certifiedPriceTapeStands, sampleIndexForTick,
 } from '../../arena-protocol/src/price-sample.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { roundResultFrom, roundResultFromReadings, roundResultId, frontName } from '../../arena-protocol/src/round-result.js';
-import { mediansPrices, certifiesPrices } from '../../arena-protocol/src/constants.js';
+import { mediansPrices, certifiesPrices, runsHeldFixes } from '../../arena-protocol/src/constants.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
@@ -93,6 +93,12 @@ export const HELD_LOG_EVERY_MS = 600000;
 export const DEFAULT_TOLERANCE = 0.0005;
 const verify = (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } };
 const refuse = (why, status = 409) => ({ ok: false, status, why });
+/**
+ * HOW A SEAT ANSWERS A REFUSED POST /price-cert-sign (kanban #5246, review of #5228 F6 finding 1): as JSON when the refusal carries something the
+ * leader acts on - the certified sample this seat holds (`certified`), or the signed readings the asked set lacks (`missing`, spec ruling #5228
+ * point 1) - and as plain text otherwise. server.js answers by this, so the leader reads `missing` over HTTP and rebuilds the set.
+ */
+export const priceRefusalAsJson = (door, got) => door === 'price-cert-sign' && !!got && got.ok === false && (!!got.certified || Array.isArray(got.missing));
 // a peer's JSON answer read to at most `cap` bytes (kanban #1729): a streamed body is cut off past it and refused; an answer without a body
 // stream (a test's stub) is read as it is
 async function cappedJson(r, cap) {
@@ -393,7 +399,10 @@ export class PriceFeed {
     if (!this.priceRound(contract)) return refuse('that round does not play against the price feed');
     // a committee too small for the network's rule (a one-seat test round) needs every seat
     let needed; try { needed = receiptsNeeded(contract.gameVerifySlots); } catch { needed = contract.nodes.length; }
-    return { ok: true, contract, needed, committee: contract.nodes, median: mediansPrices(contract), certified: certifiesPrices(contract) };
+    // `grows`: the round runs spec ruling #5228 (missing readings sent back, a strictly growing set countersigned, the largest set stands) -
+    // 42 and on only; a round of 39 keeps ONE signed set per tick, exactly as a 1.9 seat (kanban #5246, review of F6 finding 2)
+    return { ok: true, contract, needed, committee: contract.nodes, median: mediansPrices(contract), certified: certifiesPrices(contract),
+      grows: runsHeldFixes(contract.protocolVersion) };
   }
   #sign(id) { return { key: toHex(this.round.identity.pubkey || this.round.pubkey), signature: toHex(schnorr.sign(id, this.round.identity.secret)) }; }
 
@@ -445,7 +454,12 @@ export class PriceFeed {
    * (round, k) when it signed nothing for it, the same set again, or a STRICT SUPERSET of the largest set it signed (every reading of that set in
    * this one, at least one more). Written before the signature leaves (kanban #1181). { ok, why }.
    */
-  #stepSignCert(rh, k, idHex, readings, n) {
+  #stepSignCert(rh, k, idHex, readings, n, grows = true) {
+    // a round below 42 (39): one signed set per tick, the slot cert:k alone, as before #5228 (kanban #5246)
+    if (!grows) {
+      const st = this.#stepSign(rh, `cert:${k}`, idHex);
+      return st.ok ? st : { ok: false, why: 'this seat already signed another certified sample for that tick' };
+    }
     const mine = readings.map((r) => `${r.key}:${r.priceCents}`);
     const top = this.#certChain(rh, k, n);
     const keep = () => {
@@ -1314,6 +1328,18 @@ export class PriceFeed {
     this.certified.get(roundHex).set(k, x);
     return x;
   }
+  /**
+   * HOW MANY READINGS THE CERTIFIED SAMPLE THIS SEAT HOLDS FOR (round, tick) CARRIES, or 0 (kanban #5246, review of #5228 F6 finding 3): the Round
+   * refuses a batch whose certified set for that tick is smaller - the largest set stands (spec ruling #5228 point 3).
+   */
+  heldCertifiedSize(roundHex, tick) {
+    const rh = String(roundHex || '').toLowerCase();
+    const m = this.certified.get(rh);
+    if (m) for (const x of m.values()) if (x && x.tick === tick) return (x.readings || []).length;
+    let k = null; try { k = sampleIndexForTick(tick); } catch { return 0; }
+    const x = this.#heldCertified(rh, k);
+    return x && x.tick === tick ? (x.readings || []).length : 0;
+  }
 
   #normalizeSampleReadings(list) {
     if (!Array.isArray(list)) return null;
@@ -1415,13 +1441,17 @@ export class PriceFeed {
       if (list.length !== 1) continue;
       const p = byKey.get(key);
       // REFUSE WITH THE MISSING READINGS (spec ruling #5228 point 1): the leader rebuilds the set before it signs
-      if (p === undefined) return { ...refuse(`that sample is missing the reading of ${key.slice(0, 16)} that this seat holds for tick ${tick}`), missing: this.#counted(this.#heardAt(rh, k), (x) => ({ priceCents: x.priceCents })).filter((r) => !byKey.has(r.key)) };
+      // (42 and on; a round of 39 refuses without them, kanban #5246)
+      if (p === undefined) {
+        const why = refuse(`that sample is missing the reading of ${key.slice(0, 16)} that this seat holds for tick ${tick}`);
+        return c.grows ? { ...why, missing: this.#counted(this.#heardAt(rh, k), (x) => ({ priceCents: x.priceCents })).filter((r) => !byKey.has(r.key)) } : why;
+      }
       if (p !== list[0].priceCents) return refuse(`that sample carries ${p} cents for ${key.slice(0, 16)}, not the ${list[0].priceCents} cents this seat holds`);
     }
     // (3) this seat has signed no other certified sample for tick t, or this one is a strict superset of the largest it signed (spec ruling
     // #5228 point 2; persisted before signing)
     const idHex = toHex(id);
-    const st = this.#stepSignCert(rh, k, idHex, readings, n);
+    const st = this.#stepSignCert(rh, k, idHex, readings, n, c.grows);
     if (!st.ok) {
       const held = this.#heldCertified(rh, k);
       return { ...refuse(st.why || 'this seat already signed another certified sample for that tick'), ...(held ? { certified: { kind: 'sample', k, readings: held.readings, sigs: held.sigs } } : {}) };
@@ -1469,7 +1499,8 @@ export class PriceFeed {
     const had = this.#heldCertified(rh, k);
     if (had && had.id === idHex) return { ok: true, id: idHex, priceCents: had.priceCents };
     // THE SET WITH THE MOST READINGS STANDS (spec ruling #5228 point 3): a smaller or equal one is refused once one is held
-    if (had && !(readings.length > (had.readings || []).length)) return refuse('another certified sample for that tick is held here');
+    // (42 and on; a round of 39 keeps the first set it holds, kanban #5246)
+    if (had && (!c.grows || !(readings.length > (had.readings || []).length))) return refuse('another certified sample for that tick is held here');
     const { s: certCheck, kept } = standsCounted({ id, sigs: shapedSigs, committee: c.committee, threshold: c.needed });
     if (!certCheck.ok || kept.length < c.needed) return refuse(`that certified sample does not stand: ${certCheck.why || 'insufficient signatures'}`);
     const full = certifiedPriceSampleStands({ roundId: rid, tick, readings, sigs: kept, committee: c.committee, threshold: c.needed, verify });
@@ -1479,7 +1510,7 @@ export class PriceFeed {
     if (this.certEnds && (k === 0 || k === kMax)) {
       let ch = 1;
       // a larger set replaces the end kept (#5228 point 3); a first one is kept first-wins as before
-      try { ch = (had ? this.certEnds.put : this.certEnds.putFirst).run(rh, k, tick, full.priceCents, idHex, JSON.stringify(readings), JSON.stringify(kept)).changes; } catch { ch = 1; }
+      try { ch = (had && c.grows ? this.certEnds.put : this.certEnds.putFirst).run(rh, k, tick, full.priceCents, idHex, JSON.stringify(readings), JSON.stringify(kept)).changes; } catch { ch = 1; }
       if (ch !== 1) return refuse('another certified sample for that tick is held here');
     }
     if (!this.certified.has(rh)) this.certified.set(rh, new Map());
@@ -1547,7 +1578,7 @@ export class PriceFeed {
       const id = certifiedPriceSampleId({ roundId: roundIdBytes, tick, readings: set });
       const idHex = toHex(id);
       // Persist own commitment BEFORE signing so this seat never equivocates (a strict superset of what it signed is no equivocation)
-      const st = this.#stepSignCert(rh, k, idHex, set, n);
+      const st = this.#stepSignCert(rh, k, idHex, set, n, c.grows);
       if (!st.ok) return refuse(st.why || 'this seat already signed another certified sample for that tick');
       const own = this.#sign(id);
       const { sigs: peerSigs, learned, missing } = await this.#askCertSign(roundIdBytes, {
@@ -1560,6 +1591,7 @@ export class PriceFeed {
       if (held.ok) break;
       const nowHeld = this.#heldCertified(rh, k);
       if (nowHeld) return { ok: true, ...nowHeld };
+      if (!c.grows) break;   // a round of 39 builds once (kanban #5246)
       let added = 0;
       for (const m of missing) {
         if (!m || typeof m.key !== 'string' || set.some((r) => r.key === m.key)) continue;

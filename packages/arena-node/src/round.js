@@ -46,7 +46,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
-import { namesNoDraw, mediansPrices, certifiesPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { namesNoDraw, mediansPrices, certifiesPrices, runsHeldFixes, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -252,6 +252,7 @@ export const FINAL_SIG_EVIDENCE_PER_SIGNER = 4;
  */
 // kanban #3868: bounds of the seat-local price-check memos (Round.refusedPriceBatches, Round.priceSigsStood)
 const PRICE_MEMO_REFUSED = 1024;
+const CERTIFIED_SIZES_MAX = 100000;   // round:tick entries of the largest certified sample sizes seen in batches (kanban #5246)
 const PRICE_MEMO_SIGS = 32768;
 export const PLAYER_CAUSED_REFUSAL = /send the batches first|names inputs this node has not seen|does not follow the chain head|expected a tick after|behind this seat's clock for the run|behind the round's clock/;   // kanban #2826: a run played behind the clock
 // kanban #4160 (audit #4138 q90-longrun-play-1): from 2026.0.39 the lag bound reads the ROUND's clock (#3704) - "... behind the round's clock
@@ -337,6 +338,9 @@ export class Round {
     // checkBatchPrices is a pure function of the batch, the round's contract and the seat's feed setting, so the answer is the same.
     this.refusedPriceBatches = new Map();   // batch id hex + feed flag -> why, at most PRICE_MEMO_REFUSED
     this.priceSigsStood = new Set();        // key|msg|sig hex of a schnorr check that held, at most PRICE_MEMO_SIGS
+    // round hex:tick -> readings of the largest certified sample that stood in a batch here (kanban #5246, #5228 point 3), at most CERTIFIED_SIZES_MAX
+    this.certifiedSampleSizes = new Map();
+    this.heldCertifiedSize = null;          // (round hex, tick) => readings of the price feed's held certified sample; server.js wires it
     // the moves of rows made ACCEPTED on a history txid before #1249, put right once at open (kanban #1275)
     try { const fixed = this.repairAcceptedMoves(); if (fixed) console.log(`#1275 [settlement] ${fixed} ACCEPTED row(s) had another txid's moves: rewritten from the history`); } catch { /* a store without those tables */ }
   }
@@ -1492,12 +1496,30 @@ export class Round {
         return ok;
       };
       // the ROUND's version picks the scheme: protocol 39+ requires committee-certified samples, protocol 5..38 plays medians of readings
+      // THE LARGEST CERTIFIED SET STANDS AT THE BATCH DOOR TOO (spec ruling #5228 point 3, kanban #5246 - review of F6 finding 3; 42 and on): the
+      // largest set this seat knows for the tick - from a batch that stood here, or the price feed's held certified sample (heldCertifiedSize,
+      // wired by server.js) - and a kind 4 sample with fewer readings is refused. A round of 39 keeps its one set per tick.
+      const grows = runsHeldFixes(c.protocolVersion);
+      const rhOfBatch = toHex(b.roundId);
+      const heldSize = (tick) => {
+        let fed = 0; try { fed = typeof this.heldCertifiedSize === 'function' ? Number(this.heldCertifiedSize(rhOfBatch, tick)) || 0 : 0; } catch { fed = 0; }
+        return Math.max(fed, this.certifiedSampleSizes.get(`${rhOfBatch}:${tick}`) || 0);
+      };
       const prices = checkBatchPrices({ batch: b, roundId: b.roundId, committee: c.nodes, threshold: (() => { try { return receiptsNeeded(c.gameVerifySlots); } catch { return c.nodes.length; } })(),
-        verify, require: requirePrices, median: mediansPrices(c), certified: certifiesPrices(c) });
+        verify, require: requirePrices, median: mediansPrices(c), certified: certifiesPrices(c), heldSize: grows ? heldSize : null });
       if (!prices.ok) {
         this.refusedPriceBatches.set(memoKey, prices.why);
         if (this.refusedPriceBatches.size > PRICE_MEMO_REFUSED) this.refusedPriceBatches.delete(this.refusedPriceBatches.keys().next().value);
         throw new Error(prices.why);
+      }
+      // the certified sets that stood are known from now on: a later batch with a smaller set for the tick is refused (#5228 point 3)
+      if (grows) for (const [tick, kind, , readings] of b.attests || []) {
+        if (kind !== 4) continue;
+        const key = `${rhOfBatch}:${tick}`, size = (readings || []).length;
+        if (!(size > (this.certifiedSampleSizes.get(key) || 0))) continue;
+        this.certifiedSampleSizes.delete(key);
+        this.certifiedSampleSizes.set(key, size);
+        if (this.certifiedSampleSizes.size > CERTIFIED_SIZES_MAX) this.certifiedSampleSizes.delete(this.certifiedSampleSizes.keys().next().value);
       }
     }
 
