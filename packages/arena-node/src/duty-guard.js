@@ -533,11 +533,11 @@ export const UPGRADE_DAY_TRIES = 2;
  * UPGRADE_DAY_TRIES); no emergency grid on its way and fewer than `max` posted. -> { due, why }
  */
 export function upgradeDayDue({ nowMs, day, newestIds, newestDrawn = false, postings = [], emergencies = 0, inFlight = false, upgrades = 0, liveUpgrade = false,
-  max = DUTY_EMERGENCY_MAX }) {
+  max = DUTY_EMERGENCY_MAX, tries = UPGRADE_DAY_TRIES }) {
   if (nowMs >= day.endMs) return { due: false, why: 'the day is over' };
   if (!newestIds || !newestIds.size) return { due: false, why: 'the newest version is not known' };
   if (liveUpgrade) return { due: false, why: 'its upgrade grid is posted' };
-  if (upgrades >= UPGRADE_DAY_TRIES) return { due: false, why: `${upgrades} upgrade grids were posted for it already` };
+  if (upgrades >= (Number.isInteger(tries) && tries > 0 ? tries : UPGRADE_DAY_TRIES)) return { due: false, why: `${upgrades} upgrade grids were posted for it already` };
   if (newestDrawn) return { due: false, why: 'the newest version\'s rounds of it are drawn on the seats' };
   const live = (postings || []).filter((p) => p && !p.dead);
   if (!live.length) return { due: false, why: 'no live posting of it: the day\'s own duty and its emergency grid post it' };

@@ -289,6 +289,8 @@ export function createDayDuty(o) {
     creator = {}, stakeMsat, feeRate = DUTY_FEE_RATE_DEFAULT, maxFeeRate = DUTY_MAX_FEE_RATE_DEFAULT, dry = false, gridDry = false, fromDay = 0,
     committeeLeadMs = guard.DUTY_DAY_COMMITTEE_LEAD_MS, rankCap = guard.DUTY_DAY_RANK_CAP, drawableByMs = guard.DUTY_DRAWABLE_BY_MS,
     emergencyOn = true, emergencyCommitteeLeadMs = guard.DUTY_EMERGENCY_COMMITTEE_LEAD_MS, seedWaitMs = guard.DUTY_SEED_WAIT_MS,
+    // kanban #5131: an upgrade grid's own committee lead and tries (testnet4: only pool blocks take a posting of several OP_RETURNs; 2 h was too short)
+    upgradeCommitteeLeadMs = null, upgradeTries = guard.UPGRADE_DAY_TRIES,
     drawSeats = 12, dryRank0 = false, seatsAgreeOn = null, role = 'primary', postedPrimary = async () => false, fetchFn = fetch, say = () => {}, now = Date.now, canPay = async () => ({ ok: true }),
     announce = null, publicSend = null, creatorOf = null, seriesInfoOf = null, creators = [], seriesRefused = null, hostingMarkerFor = null,
     // FIELDS THE CALLER SETS ON THE DAY'S ROUNDS (kanban #1398: a head-to-head game's 60 s objection window, once every seat takes it); none by default
@@ -634,7 +636,10 @@ export function createDayDuty(o) {
     let seatsAgree = null;
     if (k.censusHash && seatsAgreeOn) { try { seatsAgree = await seatsAgreeOn(k.censusHash); } catch { seatsAgree = null; } }
     // A REORG THAT DROPPED THE PUBLICATION BACK TO THE MEMPOOL (10-26, 157661): not in a block any more - watched as unconfirmed again
-    const pubHeight = idx.at.has(k.txid) ? idx.at.get(k.txid) : null;
+    // kanban #5131: OR THE ORIGINAL A FEE RAISE REPLACED, mined in its place (12-16 166720: a4a7bf83 / 6949e1c1 / 3f12e311 mined, their raises not) -
+    // the posting is judged by that block, not as never mined
+    const minedTxid = [k.txid, ...(k.replaced || [])].find((t) => idx.at.has(t)) || null;
+    const pubHeight = minedTxid ? idx.at.get(minedTxid) : null;
     const cut = { firstHeight: Math.max(view.firstHeight, idx.tip - 299), blocks: view.blocks.slice(-300) };
     const beaconAt = beaconBlockIn({ committeeTimeMs: BigInt(committeeMs) }, cut);
     const deep = beaconAt !== null && pubHeight !== null && pubHeight < beaconAt && idx.tip - beaconAt + 1 >= guard.DUTY_BEACON_DEPTH;
@@ -830,7 +835,9 @@ export function createDayDuty(o) {
       // only a marker that counts (kanban #1168: a bare marker anyone wrote held the day and its emergency grid back)
       const foreign = [];
       for (const m of markers) {
-        if (!(m.counts && m.slot === slot && (m.tag === tag || m.tag === emergencyTag) && !ks.some((k) => k.txid === m.txid) && !deadTxids(slot).has(m.txid))) continue;
+        if (!(m.counts && m.slot === slot && (m.tag === tag || m.tag === emergencyTag) && !ks.some((k) => k.txid === m.txid) && !deadTxids(slot).has(m.txid)
+          // kanban #5131: the original a fee raise replaced is ours too (12-16: originals mined in 166720 after their beacons counted as another node's live v19/v31)
+          && !ks.some((k) => (k.replaced || []).includes(m.txid)))) continue;
         // ANOTHER NODE'S POSTING EVERY SEAT REFUSES (kanban #3380) is not the day's: not pending, not under the cap
         if (await refusedOf(m.series)) continue;
         foreign.push(m);
@@ -889,7 +896,7 @@ export function createDayDuty(o) {
           ...(await Promise.all(foreign.map(async (m) => ({ gameId: await gameOfSeries(m.series), dead: false }))))];
         const ups = ks.filter((k) => k.upgrade);
         const u = guard.upgradeDayDue({ nowMs, day, newestIds, newestDrawn: !!(drawnNow.of && drawnNow.drawn * 2 > drawnNow.of), postings, emergencies, inFlight,
-          upgrades: ups.length, liveUpgrade: ups.some((k) => !(k.verdict && k.verdict.state === 'dead')) });
+          upgrades: ups.length, tries: upgradeTries, liveUpgrade: ups.some((k) => !(k.verdict && k.verdict.state === 'dead')) });
         if (!u.due) sayUpgrade(slot, { dutyDay: 'upgrade day not posted', item, day: dayName, why: u.why });
         else if (rank < 0) sayUpgrade(slot, { dutyDay: 'upgrade day not posted', item, day: dayName, why: 'this node is not in the day\'s census' });
         else if (!ready.ok) sayUpgrade(slot, { dutyDay: 'upgrade day waits', item, day: dayName, why: ready.why });
@@ -897,7 +904,7 @@ export function createDayDuty(o) {
           const pay = await canPay();
           if (!pay.ok) { seen.wouldPost.push({ app: game, slot, why: `upgrade day; ${pay.why}` }); sayUpgrade(slot, { dutyDay: 'UPGRADE DAY, CANNOT PAY', item, day: dayName, why: pay.why }); }
           else {
-            const how = { mtpMs, committeeLeadMs: emergencyCommitteeLeadMs, seedWaitMs, upgradeIds: newestIds };
+            const how = { mtpMs, committeeLeadMs: upgradeCommitteeLeadMs > 0 ? upgradeCommitteeLeadMs : emergencyCommitteeLeadMs, seedWaitMs, upgradeIds: newestIds };
             say({ dutyDay: 'UPGRADE DAY DUE', item, slot, day: dayName, why: u.why, newest: [...newestIds].map((x) => x.slice(0, 16)) });
             try { const k = await publish(slot, how); if (k) emergency = { ...(emergency || {}), why: u.why, upgrade: true, posted: k.txid }; }
             catch (e) { fail(`upgrade day ${dayName}: ${e.message}`); sayUpgrade(slot, { dutyDay: 'UPGRADE DAY NOT POSTED', item, day: dayName, why: e.message }); }

@@ -790,7 +790,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (named.length) upgradeDay = named;
     }
     const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}),
-      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), ...(upgradeDay ? { upgradeDay } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
+      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), ...(upgradeDay ? { upgradeDay, ...(Number(env.ARENA_DUTY_UPGRADE_LEAD_MS) > 0 ? { upgradeCommitteeLeadMs: Number(env.ARENA_DUTY_UPGRADE_LEAD_MS) } : {}),
+        ...(Number.isInteger(Number(env.ARENA_DUTY_UPGRADE_TRIES)) && Number(env.ARENA_DUTY_UPGRADE_TRIES) > 0 ? { upgradeTries: Number(env.ARENA_DUTY_UPGRADE_TRIES) } : {}) } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
       extraFields: extraOf,
       postedPrimary: async (slot) => { const p = engines.get(game); return !!p && (p.state().mine || []).some((x) => x.slot === slot && !x.emergency); },
       local: new Set([toHex(seat.nodeKey)]), dir: join(dir, role === 'backup' ? `${game}-backup` : game),
