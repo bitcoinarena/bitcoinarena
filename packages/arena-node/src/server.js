@@ -11345,8 +11345,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // GRIDS ANNOUNCED BY THEIR PUBLISHERS (kanban #560: "nodes not operated by us"): POST /expected takes a grid's signed series line and
   // its publication transaction, checks both (below), and keeps the grid here until its last round has closed - in this node's database
   round.db.exec('CREATE TABLE IF NOT EXISTS expected_grids (series TEXT PRIMARY KEY, body TEXT NOT NULL, last_close_ms INTEGER NOT NULL)');
-  const announced = new Map();
-  try { for (const r of round.db.prepare('SELECT series, body, last_close_ms FROM expected_grids WHERE last_close_ms > ?').all(Date.now())) announced.set(r.series, JSON.parse(r.body)); } catch { /* none kept */ }
+  // the rows still carrying replaced txids, by close (kanban #3767 review r3-3): the sweep below reads these and no other row
+  try { round.db.exec(`CREATE INDEX IF NOT EXISTS expected_grids_replaced ON expected_grids (last_close_ms) WHERE body LIKE '%"superseded":[%'`); } catch { /* swept by a scan */ }
+  const announced = new Map(), replacing = new Set();
+  try { for (const r of round.db.prepare('SELECT series, body, last_close_ms FROM expected_grids WHERE last_close_ms > ?').all(Date.now())) { const e = JSON.parse(r.body); announced.set(r.series, e); if (e.superseded) replacing.add(e); } } catch { /* none kept */ }
+  // THE TXIDS A SERIES REPLACED (superseded, below) LAST UNTIL ITS LAST CLOSE (kanban #3767 review r2-4), then are struck - in memory and in its
+  // row, the rest of the row kept as before - at the start and every ARENA_EXPECTED_SWEEP_MS (10 min). Each sweep reads only the entries that carry
+  // them (replacing; the index above), at most 1000 rows, and keeps no cursor: a row not struck yet is struck by the next sweep (review r3-1, r3-3)
+  const forgetReplaced = () => {
+    const now = Date.now();
+    for (const e of replacing) if (!(e.lastCloseMs > now)) { delete e.superseded; replacing.delete(e); }
+    try {
+      const put = round.db.prepare('UPDATE expected_grids SET body = ? WHERE series = ?');
+      for (const r of round.db.prepare(`SELECT series, body FROM expected_grids WHERE last_close_ms <= ? AND body LIKE '%"superseded":[%' LIMIT 1000`).all(now)) {
+        const b = JSON.parse(r.body); delete b.superseded; put.run(JSON.stringify(b), r.series);
+      }
+    } catch { /* the next sweep */ }
+  };
+  forgetReplaced();
+  const replacedSweep = setInterval(forgetReplaced, Number(process.env.ARENA_EXPECTED_SWEEP_MS || 600000));
+  if (replacedSweep.unref) replacedSweep.unref();
   const EXPECTED_AHEAD_MS = 96 * 3600000;   // kanban #1378: measured 2026-11-09 on live seats, honest grids close at most 42 h ahead
   async function announceGrid(line, txHex, sigHex = null) {
     let t; try { t = parseSeriesLine(String(line)); } catch (e) { return { ok: false, code: 400, why: `that is not a series line: ${e.message}` }; }
@@ -11364,6 +11382,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const took = seriesPublicationSigTake(sid, t, fromHex(String(txHex).toLowerCase()), sigHex);
       if (!took.ok) return { ok: false, code: took.status, why: `series ${id.slice(0, 16)}: ${took.why}` };
     }
+    // BELOW VERSION 40, THE PUBLISHER'S SIGNATURE OVER THIS SERIES AND TXID (kanban #3767): optional for backwards compatibility on
+    // chain-reading seats, required to replace a kept publication on a seat that reads no chain (closes copied-input unsigned replacement),
+    // and lets the creator immediately replace an unseen (stranger's) first announcement before the publisher's tx reaches this seat's mempool
+    // the message grid-build.js expectedAnnounceMessage signs, kept here rather than imported: a static import of grid-build.js into this
+    // file made lapsed-late-fill-4493 fail 6 of 14 runs (2 of 16 without it, 1 of 16 at the base; cause not found). The #3767 tests sign
+    // with that one and check with this one
+    const txidHex = toHex(Uint8Array.from(tx.txid).reverse());
+    const announceMessage = () => { const m = new Uint8Array(64); m.set(sid, 0); m.set(fromHex(txidHex), 32); return taggedHash('ARENA/v1/ExpectedAnnouncement', m); };
+    let creatorSigned = false;
+    if (!seriesPublicationSigned(t) && sigHex !== null && sigHex !== undefined && sigHex !== '') {
+      if (!(t.creatorPubkey instanceof Uint8Array)) return { ok: false, code: 403, why: `series ${id.slice(0, 16)} names no creator, so no announcement signature belongs to it` };
+      const s = String(sigHex).toLowerCase();
+      if (!/^[0-9a-f]{128}$/.test(s)) return { ok: false, code: 403, why: `series ${id.slice(0, 16)}: announcement signature must be 64 bytes (128 hex)` };
+      let good = false;
+      try { good = !!schnorr.verify(fromHex(s), announceMessage(), t.creatorPubkey); } catch { good = false; }
+      if (!good) return { ok: false, code: 403, why: `series ${id.slice(0, 16)}: that announcement signature is not the named creator's over this series and publication` };
+      creatorSigned = true;
+    }
     const period = BigInt(t.seriesPeriodMs), count = Number(t.seriesCount);
     const lastClose = Number(t.entryCloseMs + BigInt(count - 1) * period);
     if (lastClose < Date.now()) return { ok: false, code: 410, why: 'that grid\'s last round has closed' };
@@ -11378,34 +11414,63 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       committeeTimeMs: Number(t.committeeTimeMs), federation: t.federationId ? toHex(t.federationId) : '',
       // ITS CREATOR, whose signature over the series id was checked above: who a day marker of its publication is from (kanban #1168)
       creator: t.creatorPubkey instanceof Uint8Array ? toHex(t.creatorPubkey) : null,
-      publication: { txid: toHex(Uint8Array.from(tx.txid).reverse()), height: null, ...(seriesPublicationSigned(t) ? { sig: String(sigHex).toLowerCase() } : {}) }, announcedAtMs: Date.now(),
+      publication: { txid: txidHex, height: null, ...(seriesPublicationSigned(t) ? { sig: String(sigHex).toLowerCase() } : {}) }, announcedAtMs: Date.now(),
       // THE COINS IT SPENDS: a later announcement of this grid that spends one of them is a fee raise of it (kanban #3740)
       inputs: tx.inputs.map((i) => `${toHex(Uint8Array.from(i.previousTxid).reverse())}:${i.previousVout}`),
       // ITS SIGNED LINE (kanban #4035): served at GET /series-template, so a node that was down when the grid was announced reads who posted
       // the day from the seats that were up (the reader checks the hash and the creator signature itself)
-      line: seriesLineOf(t, encodeRoundContract) };
-    // ONE PUBLICATION REPLACES ANOTHER ONLY ON BETTER EVIDENCE (kanban #3740, audit gossip r2-2: the series line is public, the door is open,
-    // and the transaction is only parsed - a stranger re-posted the line with made-up bytes carrying the publication output, and since #1126
-    // every seat named a txid that never confirms, the honest grid "publication unconfirmed" until its last close). A fee raise (#1126) still
-    // replaces it: the new one must be in this node's mempool or recent blocks, and the kept one in neither or spent from the same coins. A
-    // seat that reads no chain takes only one spending a coin the kept one spends. The first announcement is still taken unread (#1378:
-    // the publication may reach this node's mempool seconds after it is announced); a made-up first one gives way to the real one this way.
+      line: seriesLineOf(t, encodeRoundContract),
+      ...(creatorSigned ? { creatorSigned: true } : {}) };
+    // ONE PUBLICATION REPLACES ANOTHER ONLY ON BETTER EVIDENCE (kanban #3740, #3767, audit gossip r2-2: the series line is public, the door
+    // is open, and the transaction is only parsed - a stranger re-posted the line with made-up bytes carrying the publication output, and since
+    // #1126 every seat named a txid that never confirms, the honest grid "publication unconfirmed" until its last close). A fee raise (#1126)
+    // still replaces it: on a chain-reading seat, the new one must be in this node's mempool or recent blocks, and the kept one in neither,
+    // spent from the same coins, or unsigned while the new one is creator-signed; a creator-signed announcement also immediately replaces an
+    // unseen kept txid (#3767). A seat that reads no chain takes a replacement of a grid below version 40 only with the series creator's
+    // signature (#3767), never on copied inputs alone; a version-40 one, whose every announcement is creator-signed (#4284), on a shared coin.
+    // The first announcement is still taken unread (#1378: the publication may reach this node's mempool seconds after it is announced).
+    // A PUBLICATION THIS SEAT REPLACED COMES BACK ONLY ON THIS NODE'S CHAIN (kanban #3767 review 1): its signature binds its txid, not its
+    // place in line, so anyone could post an old signed announcement again over its signed successor; the txids a series' kept
+    // publication replaced are kept with it until its last close (in expected_grids, so across a restart too)
     const kept = announced.get(id);
     if (kept && kept.publication && kept.publication.txid !== e.publication.txid) {
       const shares = Array.isArray(kept.inputs) && e.inputs.some((o) => kept.inputs.includes(o));
-      let better = shares;
+      const returning = Array.isArray(kept.superseded) && kept.superseded.includes(e.publication.txid);
+      let better = returning ? false : seriesPublicationSigned(t) ? shares : creatorSigned;
       if (typeof chainInMempool === 'function') {
+        // A RETURN READS EACH BLOCK AGAIN, ONCE (kanban #3767 review r2-2): a height's ids kept from before a reorg at that height are no proof either
+        // way, and a return refused on them was refused until the grid's last close
+        // - through idsAt, whose read drops the heights far below (review r3-2)
+        const fresh = new Set();
+        const at = async (h) => { if (returning && !fresh.has(h)) { fresh.add(h); blockIds.delete(h); } return idsAt(h); };
         const seen = async (txid) => {
           try { if (await chainInMempool(txid)) return true; } catch { /* read below */ }
           if (typeof chainTip !== 'function' || typeof chainBlockTxids !== 'function') return false;
-          try { const tip = Number(await chainTip()); for (let h = tip; h > tip - PENDING_BACK; h--) if ((await idsAt(h)).has(txid)) return true; } catch { /* not seen */ }
+          try { const tip = Number(await chainTip()); for (let h = tip; h > tip - PENDING_BACK; h--) if ((await at(h)).has(txid)) return true; } catch { /* not seen */ }
           return false;
         };
-        better = (await seen(e.publication.txid)) && (shares || !(await seen(String(kept.publication.txid))));
+        // the kept one read only when the answer turns on it (review 3: up to PENDING_BACK block reads on a cold cache) - never for a
+        // fee raise in this node's mempool that spends a kept coin, as before #3767
+        let keptSeen = null;
+        const keptIsSeen = async () => (keptSeen === null ? (keptSeen = await seen(String(kept.publication.txid))) : keptSeen);
+        if (creatorSigned && !returning && !(await keptIsSeen())) better = true;
+        else better = (await seen(e.publication.txid)) && (shares || (creatorSigned && !returning && !kept.creatorSigned) || !(await keptIsSeen()));
       }
-      if (!better) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} keeps publication ${String(kept.publication.txid).slice(0, 16)}: ${e.publication.txid.slice(0, 16)} is ${typeof chainInMempool === 'function' ? 'not in this node\'s mempool or chain, or the kept one is and this one spends none of its coins' : 'no fee raise of it (it spends none of its coins)'}` };
+      if (!better) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} keeps publication ${String(kept.publication.txid).slice(0, 16)}: ${e.publication.txid.slice(0, 16)} is ${returning ? `one it replaced, ${typeof chainInMempool === 'function' ? 'and this node\'s mempool and chain do not show it over the kept one' : 'and this seat reads no chain'}` : typeof chainInMempool === 'function' ? 'not in this node\'s mempool or chain, or the kept one is and this one spends none of its coins' : seriesPublicationSigned(t) ? 'no fee raise of it (it spends none of its coins)' : 'not signed by the series creator'}` };
       if (announced.get(id) !== kept) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} was announced again meanwhile` };
+    } else if (kept && kept.publication && kept.publication.txid === e.publication.txid && kept.creatorSigned && !creatorSigned) {
+      // an unsigned re-post of the same txid never strips creatorSigned from the kept entry
+      return { ok: true, series: id, publication: e.publication.txid, firstCloseMs: String(e.firstCloseMs), slots: count };
     }
+    if (kept && kept.publication) {
+      const was = (Array.isArray(kept.superseded) ? kept.superseded : []).filter((x) => x !== e.publication.txid);
+      if (kept.publication.txid !== e.publication.txid) was.push(String(kept.publication.txid));
+      if (was.length) e.superseded = was;
+    }
+    // A GRID THAT CLOSED WHILE THIS ANSWER READ THE CHAIN TAKES NO REPLACEMENT (kanban #3767 review r3-1): its replaced txids, written now, would outlive it
+    if (lastClose <= Date.now()) return { ok: false, code: 410, why: 'that grid\'s last round has closed' };
+    replacing.delete(kept);
+    if (e.superseded) replacing.add(e);
     announced.set(id, e);
     try { round.db.prepare('INSERT INTO expected_grids (series, body, last_close_ms) VALUES (?, ?, ?) ON CONFLICT(series) DO UPDATE SET body = excluded.body, last_close_ms = excluded.last_close_ms').run(id, JSON.stringify(e), lastClose); } catch { /* kept in memory */ }
     pendingKept.forget();
@@ -13393,6 +13458,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // line must be a grid its creator signed, and the transaction must carry that series' publication output; kept until its last close
       if (req.method === 'POST' && url.pathname === '/expected') {
         let j; try { j = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'an announcement is JSON { line, tx, sig? }'); }
+        if (!j || typeof j !== 'object') return text(res, 400, 'an announcement is JSON { line, tx, sig? }');
         const got = await announceGrid(j.line, j.tx, j.sig || null);
         return claimJson(got.ok ? 200 : got.code, got);
       }
@@ -17697,6 +17763,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         res.writeHead(201, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify({ cancelled: true, fresh: true }));
       }
+      // WHERE ONE ENTRY'S CANCEL STANDS AT THIS SEAT (kanban #3080, feedback #359): POST /cancel was the only answer that said "cancelled", so
+      // a page that read an order back from the seats in a new session showed a cancel made in another session as open, with Cancel.
+      // GET /cancel?entry=<id> answers { entry, round, order, held, cancelled[, batch] }: for a book order `held` = this seat holds the player's
+      // signed cancel (POST's 202 "inNextBatch"), `cancelled` = a certified batch carried it; for a plain pick both are its cancel (taken at
+      // once). Read-only, one entry by its 32-byte id; only this seat's word - a page counts hosts as it does for POST /cancel.
+      if (req.method === 'GET' && url.pathname === '/cancel') {
+        const eh = String(url.searchParams.get('entry') || '');
+        if (!/^[0-9a-fA-F]{64}$/.test(eh)) return text(res, 400, 'GET /cancel?entry=<the entry\'s 32-byte id>');
+        const eid = new Uint8Array(Buffer.from(eh, 'hex'));
+        const raw = round.entry(eid);
+        if (!raw) return text(res, 404, 'this node holds no such entry');
+        let entry; try { entry = decodeEntryContract(raw); } catch (e) { return text(res, 409, `that entry no longer decodes: ${e.message}`); }
+        if (!round.get(entry.roundId)) return text(res, 404, 'this node holds no round for that entry');
+        const order = entry.limitPrice !== undefined && entry.limitPrice !== null;
+        const plain = order ? null : !!round.cancelled(eid);
+        const s = order ? orderBook.cancelState(entry.roundId, eid) : { held: plain, cancelled: plain };
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify({ entry: toHex(eid), round: toHex(entry.roundId), order, held: s.held, cancelled: s.cancelled,
+          ...(s.batch !== undefined ? { batch: s.batch } : {}) }));
+      }
       // EVERY CANCEL THIS SEAT HOLDS FOR A ROUND, for the other seats, which pull them before they settle
       if (req.method === 'GET' && url.pathname === '/cancels') {
         const id = Buffer.from(url.searchParams.get('round') || '', 'hex');
@@ -21534,6 +21620,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (priceTimeout) { clearTimeout(priceTimeout); priceTimeout = null; }
         if (dayLevelTimer) { clearInterval(dayLevelTimer); dayLevelTimer = null; }
         clearInterval(priceTidy);
+        clearInterval(replacedSweep);
         clearInterval(lockSetTimer);
         clearTimeout(attestedBoot);
         signer.close().catch(() => {});

@@ -64,14 +64,15 @@ test('kanban #1126: a fee raise announced again replaces the publication the sea
   const s = await joinedWithLock({});
   try {
     const base = `http://127.0.0.1:${s.d.port}`;
-    const { line, sid } = aGrid(new Uint8Array(32).fill(9));
+    const secret = new Uint8Array(32).fill(9);
+    const { line, sid } = aGrid(secret);
     const first = txWith([seriesPublicationOutput(sid).script, Uint8Array.from([0x51])]);
-    // the fee raise: the same publication output, less change - another txid
+    // the fee raise: the same publication output, less change - another txid; signed by the series creator on a chain-less seat (#3767)
     const raised = txWith([seriesPublicationOutput(sid).script]);
-    const a = await announceGrid({ lines: [line], tx: first, targets: [base] });
+    const a = await announceGrid({ lines: [line], tx: first, targets: [base], creatorSecret: secret });
     assert.deepEqual(a, { took: 1, of: 1 });
     const was = (await (await fetch(base + '/expected')).json()).expected[0].publication.txid;
-    const b = await announceGrid({ lines: [line], tx: raised, targets: [base] });
+    const b = await announceGrid({ lines: [line], tx: raised, targets: [base], creatorSecret: secret });
     assert.deepEqual(b, { took: 1, of: 1 });
     const ex = (await (await fetch(base + '/expected')).json()).expected;
     assert.equal(ex.length, 1, 'one entry per grid, not two');
