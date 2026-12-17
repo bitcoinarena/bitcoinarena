@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// STATE MACHINE AUDIT #5152 (protocol 42 candidate): A SLASH CLAIM STANDS FOR A POCKET TICKET THAT WAS NEVER FUNDED.
+//
+// A pocket ticket is signed by the round's seats on a player's word alone (POST /pocket-ticket: any key, no money moves); a claim on a
+// SERVED_FOREIGN_FILE slash pays the ticket's amount less what the player's lock in that round holds. Nothing ties a claim to a pocket that
+// was funded: a ticket asked and never funded (or funded and handed back) is paid in full from the slashed bond. With POCKET_HOST_FULL the
+// seats let the open tickets of a hoster reach its whole bond - so a node about to serve a foreign file first fills its own bond with
+// tickets of keys it holds, and after the slash claims the escrow back ('as-claimed': first come, first paid), leaving the players it robbed
+// nothing. The slash takes nothing from it.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { openStore } from '../src/store.js';
+import { Round } from '../src/round.js';
+import { pocketTicketAsk } from '../src/pocket-door.js';
+import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
+import { pocketCapMsat, pocketTicketId, pocketTicketToJson } from '../../arena-protocol/src/pocket.js';
+import { slashClaimDigest, slashPayoutDue, servedFileClaims, SLASH_PAYOUT_RULE, SLASH_CLAIM_WINDOW_MS } from '../../arena-protocol/src/served-file.js';
+import { contractFor } from './window-fixture.js';
+
+const key = (n) => { const sk = new Uint8Array(32).fill(n); return { sk, pk: schnorr.getPublicKey(sk) }; };
+const SEATS = [1, 2, 3, 4, 5, 6, 7].map((n) => key(n));
+const HOSTER = SEATS[0];
+const NOW = 1_800_000_000_000;
+const BOND_SATS = 5_000n;
+const verify = (s, m, k) => schnorr.verify(s, m, k);
+const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://127.0.0.1:1']), protocolVersion: 42, stakeMsat: 100_000n, entryCloseMs: BigInt(NOW + 600000) };
+
+// SPEC RULING #5226 (comment 15531; the owner: "Anteilig"): for 42 on testnet the hole is narrowed, not closed - claims are paid pro rata at the
+// window's end (never first come), one claim per claim key and per round key, only tickets live at the offence count. The residual (a node's
+// own tickets dilute the players' share) is accepted and named; seat-witnessed funding closes it before mainnet.
+
+function scene() {
+  const r = new Round(openStore(':memory:'), () => NOW);
+  Object.defineProperty(r, 'pubkey', { value: SEATS[2].pk });
+  const bytes = encodeRoundContract(contract), rid = roundId(contract);
+  r.get = (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null);
+  const census = { ok: true, entries: [{ pubkey: HOSTER.pk, bondSats: BOND_SATS }] };
+  const cap = pocketCapMsat(contract), got = [];
+  // the honest player's ticket first, then the slashed node's own: a player key and a claim key each, nothing funded, no entry made
+  for (let n = 0; n < 60; n++) {
+    const player = key(100 + n), claim = key(170 + n);
+    const t = { hoster: HOSTER.pk, round: rid, player: player.pk, claimKey: claim.pk, amountMsat: cap, expiryMs: contract.entryCloseMs };
+    const a = pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), player.sk)) },
+      { round: r, censusFor: () => census, sign: (d) => schnorr.sign(d, SEATS[2].sk) });
+    if (a.status !== 200) break;
+    got.push({ t, claim, honest: n === 0 });
+  }
+  return { got, cap };
+}
+const SLASH = { id: 'cd'.repeat(32), node: toHex(HOSTER.pk), offenceMs: NOW + 1000, slashMs: NOW + 2000, confirmedMs: NOW + 3000, escrowMsat: BOND_SATS * 1000n };
+const posted = (t, claim, i, extra = {}) => {
+  const payTo = '5120' + toHex(new Uint8Array(32).fill(i + 1));
+  return { ticket: { id: toHex(pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), claimKey: toHex(t.claimKey), amountMsat: t.amountMsat, expiryMs: Number(t.expiryMs), ...extra },
+    payTo, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: SLASH.id, payTo }), claim.sk)), atMs: NOW + 4000 + i };
+};
+
+test('#5226 the rule is pro rata at the window\'s end: the slashed node claiming first takes nothing before every claim is in', () => {
+  assert.equal(SLASH_PAYOUT_RULE, 'window-end');
+  const { got } = scene();
+  const claims = got.map(({ t, claim }, i) => posted(t, claim, i));
+  const early = slashPayoutDue({ slash: SLASH, claims, escrowMsat: SLASH.escrowMsat, nowMs: NOW + 5000, lockedMsat: () => 0n, verify });
+  assert.equal(early.due.length, 0, 'nothing is paid before the window ends');
+  const end = SLASH.confirmedMs + SLASH_CLAIM_WINDOW_MS;
+  const due = slashPayoutDue({ slash: SLASH, claims, escrowMsat: SLASH.escrowMsat, nowMs: end, lockedMsat: () => 0n, verify });
+  const total = due.due.reduce((a, d) => a + d.msat, 0n);
+  assert.ok(total <= SLASH.escrowMsat);
+  const owed = claims.reduce((a, c) => a + BigInt(c.ticket.amountMsat), 0n);
+  for (const d of due.due) {
+    const c = claims.find((x) => x.ticket.id === d.ticket);
+    const share = owed > SLASH.escrowMsat ? (BigInt(c.ticket.amountMsat) * SLASH.escrowMsat) / owed : BigInt(c.ticket.amountMsat);
+    assert.equal(d.msat, share, 'every claim its pro-rata share, the honest one as the node\'s own');
+  }
+  assert.ok(due.due.some((d) => d.ticket === claims[0].ticket.id), 'the honest player is paid');
+});
+
+test('#5226 one claim per claim key and per round key on a slash; a ticket not live at the offence counts nothing', () => {
+  const { got } = scene();
+  const [a, b] = got;
+  const same = { ...posted(b.t, a.claim, 1), ticket: { ...posted(b.t, a.claim, 1).ticket, claimKey: toHex(a.t.claimKey) } };
+  const r = servedFileClaims({ slash: SLASH, escrowMsat: SLASH.escrowMsat, verify, claims: [posted(a.t, a.claim, 0), same] });
+  assert.equal(r.paid.length, 1); assert.match(r.refused[0].why, /one claim per claim key/);
+  const sameRoundKey = { ...posted(b.t, b.claim, 1), ticket: { ...posted(b.t, b.claim, 1).ticket, player: toHex(a.t.player) } };
+  const r2 = servedFileClaims({ slash: SLASH, escrowMsat: SLASH.escrowMsat, verify, claims: [posted(a.t, a.claim, 0), sameRoundKey] });
+  assert.equal(r2.paid.length, 1); assert.match(r2.refused[0].why, /one claim per round key/);
+  const before = servedFileClaims({ slash: { ...SLASH, offenceMs: Number(contract.entryCloseMs) + 1 }, escrowMsat: SLASH.escrowMsat, verify, claims: [posted(a.t, a.claim, 0)] });
+  assert.equal(before.paid.length, 0); assert.match(before.refused[0].why, /not live at the offence/);
+  const after = servedFileClaims({ slash: SLASH, escrowMsat: SLASH.escrowMsat, verify, claims: [posted(a.t, a.claim, 0, { signedMs: SLASH.offenceMs + 1 })] });
+  assert.equal(after.paid.length, 0, 'a ticket signed after the offence');
+});

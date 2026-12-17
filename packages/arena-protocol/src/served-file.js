@@ -257,9 +257,11 @@ export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }
   const t = claim && claim.ticket;
   if (!t) return { ok: false, why: 'no pocket ticket' };
   if (String(t.hoster).toLowerCase() !== String(slash.node).toLowerCase()) return { ok: false, why: 'that ticket\'s hoster is not the slashed node' };
-  const from = Number(slash.offenceMs) - SERVED_FILE_WINDOW_MS, to = Number(slash.slashMs);
-  // a pocket ticket (#4895) names no issue time: it was live up to its expiry (the round's entry close); one that names one is held to it too
-  if (!(Number(t.expiryMs) >= from && (t.issuedMs == null || Number(t.issuedMs) <= to))) return { ok: false, why: 'that ticket was not live between 30 days before the offence and the slash' };
+  // THE TIER LIMIT (spec 14814, kept by ruling #5226 point 1): only a ticket live at the offence's signed time counts - so what can be claimed is
+  // at most one bond's worth of tickets at that moment, never several bonds collected over 30 days. A pocket ticket (#4895) was live up to its
+  // expiry (the round's entry close); its issue time, where the claim names one (issuedMs, or the seat's signedMs), must not be after the offence.
+  const at = Number(slash.offenceMs), issued = t.issuedMs != null ? t.issuedMs : t.signedMs;
+  if (!(Number(t.expiryMs) >= at && (issued == null || Number(issued) <= at))) return { ok: false, why: 'that ticket was not live at the offence\'s signed time' };
   if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
   let good = false;
   // the ticket's claim key (spec 14810 point 2; protocol 42 tickets always carry one, kanban #4895) - never its player key
@@ -276,12 +278,18 @@ export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }
  */
 export function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () => 0n, verify }) {
   if (typeof escrowMsat !== 'bigint' || escrowMsat < 0n) throw new Error('the escrow is BigInt msat');
-  const seen = new Set(), ok = [], refused = [];
+  const seen = new Set(), keys = new Set(), players = new Set(), ok = [], refused = [];
   for (const c of claims || []) {
     const id = c && c.ticket && String(c.ticket.id);
     if (!id || seen.has(id)) { refused.push({ ticket: id || null, why: 'one claim per ticket' }); continue; }
     const st = slashClaimStands({ claim: c, slash, lockedMsat, verify });
     if (!st.ok) { refused.push({ ticket: id, why: st.why }); continue; }
+    // ONE CLAIM PER CLAIM KEY AND PER ROUND KEY (spec ruling #5226 point 1 D): per slash, the first standing claim of a key is the one taken,
+    // so tickets a slashed node opened on keys it holds weigh one entry's pocket per key at most (a seat signs a ticket for the round's amount only)
+    const ck = String(c.ticket.claimKey).toLowerCase(), pk = c.ticket.player ? String(c.ticket.player).toLowerCase() : null;
+    if (keys.has(ck)) { refused.push({ ticket: id, why: 'one claim per claim key on a slash' }); continue; }
+    if (pk && players.has(pk)) { refused.push({ ticket: id, why: 'one claim per round key on a slash' }); continue; }
+    keys.add(ck); if (pk) players.add(pk);
     seen.add(id); ok.push({ ticket: id, payTo: String(c.payTo), owed: st.stakeMsat, player: c.ticket.player || null });
   }
   const owed = ok.reduce((a, c) => a + c.owed, 0n);
@@ -320,7 +328,10 @@ export const servedFileBarred = (proofs) => new Set((proofs || []).filter((p) =>
 // 'as-claimed'  (the owner's other option): every valid claim is paid in full as soon as the slash stands (its start confirmed), first come
 //               first paid while the escrow lasts; what is left goes to the reserves when the window ends.
 // Changing the decision is this one line. OWNER DECISION 2026-12-14: paid right after the slash confirms (the window stays open for further claims).
-export const SLASH_PAYOUT_RULE = 'as-claimed';
+// SPEC RULING #5226 (2026-12-17, audit #5152 F4), CONFIRMED BY THE OWNER ("Anteilig", 2026-12-17): for protocol 42 pocket claims are paid PRO RATA
+// AT THE WINDOW'S END - first come must not let a slashed node take its escrow back by claiming first on tickets it opened itself. 'as-claimed'
+// comes back only with seat-witnessed funding (a funded ticket alone claimable), which the pocket needs before mainnet.
+export const SLASH_PAYOUT_RULE = 'window-end';
 /**
  * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat }], reservesMsat (only once the window ended, else null), waitUntilMs, rule }. `paid` the
  * ticket ids already paid (as-claimed), `escrowMsat` what the escrow still holds.
