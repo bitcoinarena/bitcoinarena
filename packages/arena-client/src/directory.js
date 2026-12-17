@@ -34,7 +34,7 @@ import {
 } from '../../arena-protocol/src/chain.js';
 import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
-import { agreedChain, agreedChainKey } from './headers.js';
+import { agreedChain, keepAgreedChain, agreedChainKey } from './headers.js';
 import { askForBond } from './bond.js';
 
 const BONDS_KEPT = new WeakMap();   // proof headers -> (bond providers -> a bond that held), see discover
@@ -369,6 +369,9 @@ export async function discover({
   // WHAT IS NOT REUSED IS THE BOND: it is checked against the chain every time, and a bond in a block the old proof
   // does not reach refuses here - which is the one case that falls back to a fresh read rather than failing.
   let chain = proved && proved.ok && Array.isArray(proved.headers) && proved.headers.length ? proved : null;
+  // kanban #5373: what this door agrees is kept in headers.js for the round's committee (committee.js), and the page hands the chain
+  // the client agreed there back here as `proved` (keptAgreedChain) - its bond is still proved into it, with a fresh read if it does not reach
+  const netKey = agreedChainKey(networkId);
   let reusedChain = !!chain;
   if (!chain) {
     chain = await agreedChain(headers, {
@@ -377,6 +380,7 @@ export async function discover({
       keep: agreedChainKey(networkId),   // kanban #5378: a delta read when this client holds a chain it agreed
     });
     if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
+    keepAgreedChain(netKey, chain);
   }
 
   // A BOND ALREADY PROVEN INTO THIS SAME PROOF BY THESE SAME PROVIDERS IS NOT ASKED AGAIN (2026-10-02, the join's
@@ -407,6 +411,7 @@ export async function discover({
     });
     if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
     chain = fresh;
+    keepAgreedChain(netKey, chain);
     bond = await askForBond(bonds, { chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS });
   }
   if (!bond.ok) return { ok: false, why: `no bond: ${bond.why}`, refused: bond.refused };

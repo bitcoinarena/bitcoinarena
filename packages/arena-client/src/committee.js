@@ -25,7 +25,7 @@ import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { setListingCensus } from '../../arena-protocol/src/game-registry.js';
 import { seriesRoundIdOf } from '../../arena-protocol/src/contracts.js';
 import { reseatDigest, reseatChecks, wordsSeatingProved, RESEATS_KEPT } from '../../arena-protocol/src/early-reseat.js';   // kanban #4455
-import { agreedChain, agreedChainKey, httpProvider, headerSources } from './headers.js';
+import { agreedChain, agreedChainKey, httpProvider, headerSources, keepAgreedChain, keptAgreedChain } from './headers.js';
 import { fetchRound } from './join.js';
 import { explorerAgrees } from './explorer-check.js';
 import { chainAnchorsFor } from './directory.js';
@@ -183,6 +183,14 @@ async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, expl
   };
   const had = (keptChains.get(key) || []).filter(serves).pop();
   if (had) return had;
+  // AND THE CHAIN THIS CLIENT AGREED FOR ANOTHER PURPOSE (kanban #5373: the endpoint's proof, directory.js discover, read the same 1 MB
+  // a moment before and a round's committee then read it again, in a busy tab, inside the page's 60 s wait): taken when it serves this
+  // round, under the client's own anchors only
+  if (!anchorAt && !explorer) {
+    const other = keptAgreedChain(agreedChainKey(contract.networkId), { nowMs, maxAgeMs: CHAIN_KEPT_MS });
+    const got = other && placed(other.chain, contract, null, other.at);
+    if (got && serves(got)) return got;
+  }
   // ONE READ AT A TIME PER CHAIN (kanban #3289, measured on the live page 2026-11-22 at 390x844: 16 GET /headers of 686 KB each, 11 MB, in one
   // RPS load - the games screen's federation check, the lobby's round and the warm-up each read the same chain at once, none kept yet): a
   // caller that finds a read of this chain under way waits for it and takes it if it serves its round; else it reads, as before
@@ -191,6 +199,13 @@ async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, expl
   const read = readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs });
   chainReads.set(key, read);
   try { return await read; } finally { if (chainReads.get(key) === read) chainReads.delete(key); }
+}
+// an agreed chain placed at its heights by the anchor it holds -> { ok, at, chain, firstHeight } | null
+function placed(chain, contract, anchorAt, at) {
+  const held = anchorAt ? anchorAt.hash : chain.anchor;   // kanban #3980: the anchor the agreed chain holds (a regtest round has two)
+  const i = held ? chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(held)) : -1;
+  if (i < 0) return null;
+  return { ok: true, at, chain, firstHeight: (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - i, explorer: null };
 }
 /** kanban #4708: how many more turns of header sources readChain asks after the first four failed. */
 export const HEADER_TURNS = 4;
@@ -220,10 +235,10 @@ async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, 
     }
   }
   if (!chain.ok) return { ok: false, why: `no agreed headers: ${chain.why}` };
-  const held = anchorAt ? anchorAt.hash : chain.anchor;   // kanban #3980: the anchor the agreed chain holds (a regtest round has two)
-  const at = held ? chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(held)) : -1;
-  if (at < 0) return { ok: false, why: 'the agreed headers do not hold the anchor' };
-  const firstHeight = (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - at;
+  const place = placed(chain, contract, anchorAt, nowMs);
+  if (!place) return { ok: false, why: 'the agreed headers do not hold the anchor' };
+  if (!anchorAt) keepAgreedChain(agreedChainKey(contract.networkId), chain, nowMs);   // kanban #5373: for the endpoint's proof too
+  const firstHeight = place.firstHeight;
   // A PARTY OUTSIDE THE NETWORK (§5A.4): with an explorer named, the agreed chain's block at the CENSUS HEIGHT must be the
   // explorer's - another block refuses the round by name. The TIP is asked too and only said: testnet4 reorganises 11-14 blocks deep,
   // so a tip that differs can be either side's lag. An explorer that cannot be asked is said, never taken as agreement.

@@ -4796,7 +4796,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // both signer nodes inside ten seconds and a busy tab took 8.7 s for 240 bytes. The headers do not change
         // behind us, so the next round of this same page opens from what the last one proved; `discover` still reads
         // afresh when there is nothing kept, and falls back to a read if the kept proof cannot carry the new bond.
-        return at(Object.assign({}, discovery, { nodes: nodes, proved: window.ARENA_PROVED_CHAIN || undefined }),
+        // AND, ON A PAGE WHOSE FIRST DOOR THIS IS, THE CHAIN THIS CLIENT AGREED FOR THE ROUND'S CENSUS AND COMMITTEE (kanban #5373, daily play
+        // test 2026-12-17 18:58Z, a free Orange Pill Run: "no proven endpoint: no chain: only 0 of 4 providers gave a chain ... no answer in
+        // 10000 ms" - 4 x 1 MB of /headers again in a busy tab, a minute after the same chain was agreed): the client's own kept chain
+        // (headers.js keptAgreedChain, never a value of this page), its bond still proved into it, a fresh read if it does not reach
+        let keptChain;
+        try { const k = ARENACLIENT.keptAgreedChain && ARENACLIENT.keptAgreedChain(ARENACLIENT.agreedChainKey(opts && opts.contract && opts.contract.networkId)); keptChain = k ? k.chain : undefined; } catch { keptChain = undefined; }
+        return at(Object.assign({}, discovery, { nodes: nodes, proved: window.ARENA_PROVED_CHAIN || keptChain || undefined }),
           Object.assign({}, opts, { verify: verify, stakeLock: window.ARENA_STAKE_LOCK || undefined }))
           .then(function (client) {
             if (client && client.provedChain) window.ARENA_PROVED_CHAIN = client.provedChain;
