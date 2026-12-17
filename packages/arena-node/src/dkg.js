@@ -1277,6 +1277,10 @@ export class Dkg {
     // kanban #4681: and so is a dealer a proven complaint names (its signed deal crooked for a member)
     const badDealers = new Set([...this.equivocatingDealers(epochIdBytes), ...this.complainedDealers(epochIdBytes)]);
     if (badDealers.size) stored = stored.filter((r) => !badDealers.has(toHex(r.dealer)));
+    // kanban #5235: a complaint or a two-signed-deals proof recorded while this run awaits (the slices between its ABANDONs, its peer ask for
+    // the ABANDONs of the last attempt it signed) is seen by this run: the set is read again in the same synchronous step as each proposal
+    // and each SIGN (a dealer proven bad meanwhile is in no Q this run proposes or signs; the next run drops it everywhere, as before)
+    const badNow = () => { for (const d of [...this.equivocatingDealers(epochIdBytes), ...this.complainedDealers(epochIdBytes)]) badDealers.add(d); return badDealers; };
     const decoded = stored.map((r) => decodeContribution(r.bytes));
     const idOf = new Map(decoded.map((c) => [toHex(c.from), toHex(contributionId(c))]));
     // B2 (ruling #4353 3): the members whose SIGNED, verified deal this node held at D (this node's own included), less proven equivocators
@@ -1338,8 +1342,9 @@ export class Dkg {
         // dead from D, or on code older than the attempts, is left out (ruling 2 + 4)
         // and every member whose signed deal this node held at D, answering or not (ruling #4353 3 - a silent one holds nothing in a full
         // Q, five of the others suffice); a known equivocator never (ruling #4352 A4)
+        const bad = badNow();   // kanban #5235: read again here, no await between it and the proposal
         const q = decoded.filter((c) => members.has(toHex(c.from)) && (answered.has(toHex(c.from)) || heldAtD.has(toHex(c.from)))
-          && !equivocators.has(toHex(c.from)) && inQ(toHex(c.from)));   // ruling #4358 A: signed deals only (below t signed, kanban #4427)
+          && !equivocators.has(toHex(c.from)) && !bad.has(toHex(c.from)) && inQ(toHex(c.from)));   // ruling #4358 A: signed deals only (below t signed, kanban #4427)
         if (proof && !waitLate && q.length >= t && q.some((c) => toHex(c.from) === meHex) && q.every((c) => c.commitments.length === t)) {
           const key = groupKeyOf(q, this.curve);
           if (key.ok) {
@@ -1383,8 +1388,9 @@ export class Dkg {
         const ps = (pool.signs.get(newest) || new Map()).get(toHex(p.proposer));
         const proposerSigned = toHex(p.proposer) === meHex || (!!ps && toHex(ps.proposal) === toHex(p.digest));
         // ruling #4358 A (kanban #4251): a proposal naming a dealer whose signed deal this node does not hold is not signed
-        const cleanQ = !qd.some((d) => equivocators.has(d) || badDealers.has(d) || !inQ(d));   // kanban #4427: below t signed, unsigned too
-        const fullQ = [...heldAtD].every((d) => !members.has(d) || qd.includes(d) || equivocators.has(d));
+        const bad = badNow();   // kanban #5235: read again after the ABANDON ask above, no await between it and the SIGN
+        const cleanQ = !qd.some((d) => equivocators.has(d) || bad.has(d) || !inQ(d));   // kanban #4427: below t signed, unsigned too
+        const fullQ = [...heldAtD].every((d) => !members.has(d) || qd.includes(d) || equivocators.has(d) || bad.has(d));
         const cleanProof = newest === 0 || p.abandons.filter((a) => !equivocated(toHex(a.signer), newest - 1)).length >= abandonsNeeded(n, t);
         const holdsAll = proposerSigned && cleanQ && fullQ && cleanProof && qd.includes(meHex) && p.q.every((h) => idOf.get(toHex(h.dealer)) === toHex(h.id)) && qc.length === qd.length
           && qc.every((c) => c.commitments.length === t);
