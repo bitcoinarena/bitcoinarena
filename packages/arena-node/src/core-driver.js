@@ -9,7 +9,7 @@
 // It imports nothing else and names no global the sandbox lacks: JSON, Map and arrays are the language's own.
 import * as M from 'arena:core';
 // RULED #4481 (kanban #4453): the sandbox's per-tick reset of a version-40 core's allocation count (a no-op count below 40)
-import { tick, startBegins, mark } from 'arena:depth';
+import { tick, startBegins, mark, levelSeedBegins, counted } from 'arena:depth';
 const tickBegins = tick;   // (replay's loop names its tick number `tick`)
 
 const A = M.CORE || null;
@@ -153,8 +153,36 @@ const OPS = {
   drop: ({ id }) => states.delete(id),
   decide: ({ moves, config }) => D.decide(moves, config),
   // kanban #3990: the level seed of a round's attested candles, by the core itself (null for a core without one)
-  levelSeed: ({ candles, roundId, config }) => (A && typeof A.levelSeed === 'function' ? A.levelSeed(candles, roundId, config) : null),
+  levelSeed,
 };
+
+// RULED #5219 (comment 15469, kanban #5144): THE LEVEL SEED IS A RUN START, REPEATED. At version 40 and later a core's levelSeed call is held
+// as a whole to CORE_LEVEL_SEED_ALLOCS (20 x the start's 4 M) and the start's string growth, and what it keeps is walked at the end of the
+// call (#4483 Q2). A core that exports levelSeedTry(candles, roundId, config, i) is asked try by try, i = 0 .. LEVEL_SEED_TRIES - 1, each try
+// under the start's own bound with the counters reset: the first answer that is not `none` is the seed; when every try answers `none`, try
+// 0's answer is (Orange Pill Run's rule: k = 0 if no scripted player reaches the flag); a try answering no object is a try that found nothing.
+// Below 40 levelSeed is asked exactly as before, and levelSeedTry is not read.
+const LEVEL_SEED_TRIES = 20;
+function levelSeed({ candles, roundId, config }) {
+  if (!A) return null;
+  if (counted() && typeof A.levelSeedTry === 'function') {
+    let first = null;
+    for (let i = 0; i < LEVEL_SEED_TRIES; i++) {
+      startBegins();
+      const got = A.levelSeedTry(candles, roundId, config, i);
+      const some = got !== null && typeof got === 'object';
+      if (i === 0) first = some ? got : null;
+      if (some && got.none !== true) { mark(null, M); return got; }
+    }
+    mark(null, M);
+    return first;
+  }
+  if (typeof A.levelSeed !== 'function') return null;
+  levelSeedBegins();
+  const got = A.levelSeed(candles, roundId, config);
+  mark(null, M);   // RULED #5219 2: what the core keeps, at the end of the call
+  return got;
+}
 
 /** kanban #3558: read by core-host.js right after the load - a binding the driver's body reaches only when the core's top level finished
  *  (one awaiting a promise that never settles left the module 'evaluated' and the driver's body never run) */
