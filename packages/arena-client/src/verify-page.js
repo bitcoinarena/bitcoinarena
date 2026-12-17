@@ -812,7 +812,7 @@ function startLogin() {
   // kanban #4530; #4813: the same page hosted elsewhere (arena-verify.github.io) is told it is the testnet page by ?net=testnet - still only a
   // census checked against the chain as testnet4's lets a testnet test build pass
   let auto = (/(^|[.-])testnet[.-]/.test(location.hostname) || new URLSearchParams(location.search).get('net') === 'testnet') && !confirmRound;
-  // THE WALLET FRAME (kanban #4895, verify-pocket.js; testnet, ?pocket=1): the wallet sealed into the hand-over under a key in this origin's
+  // THE WALLET FRAME (kanban #4895, verify-pocket.js; on by default on testnet since 42, ?pocket=0 opts out - #5152): the wallet sealed into the hand-over under a key in this origin's
   // cookie, so the frame inside the node's page opens it in the same tab; ?pair=1 is the pairing popup where the browser refuses storage access
   const pocket = installPocket({ win: window, on: pocketFlag({ search: location.search, store, testnet: auto }),
     pairing: () => (seed ? { seedHex: hex(seed), nwc, nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })) } : null) });

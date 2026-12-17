@@ -24,7 +24,7 @@ It runs on **testnet4** today.
 | **Bitcoin Up or Down** | prediction market | Will BTC be higher at the end of the 15-minute window? Seven nodes drawn for each round attest the price, 5 of 7 must agree. The market is an order book: you buy Up or Down, and the winning side is paid from the pot. 96 markets a day. |
 | **Orange Pill Run** | daily, replayed | Run the previous day's Bitcoin chart as a platformer. Free to play, 5 attempts a day; your best run counts on the daily leaderboard. No prize. |
 
-The game page is at [testnet.bitcoinarena.io](https://testnet.bitcoinarena.io). Your wallet is your 24 words or your Nostr key; your stake is locked in a federation until the round settles. From protocol 42 your words and your main balance stay at the login page: a node's page gets only a **pocket**, one entry's stake and fees, covered by a ticket the round's seats sign only up to that node's bond (on testnet4 behind `?pocket=1` for now).
+The game page is at [testnet.bitcoinarena.io](https://testnet.bitcoinarena.io). Your wallet is your 24 words or your Nostr key; your stake is locked in a federation until the round settles. From protocol 42 your words and your main balance stay at the login page: a node's page gets only a **pocket**, one entry's stake and fees, covered by a ticket the round's seats sign only up to that node's bond (on by default on testnet4; `?pocket=0` on the login page turns it off for that browser; not on mainnet yet).
 
 ## Run a node
 

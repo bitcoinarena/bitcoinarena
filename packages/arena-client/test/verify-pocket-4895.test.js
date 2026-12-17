@@ -23,14 +23,21 @@ function fakeWin(href, { opener = null } = {}) {
   return { win, fire: (ev) => listeners.message.forEach((f) => f(ev)), click: (id) => clicks.forEach((f) => f({ target: { closest: (sel) => (sel.includes(`#${id}`) ? { id } : null) } })), opened };
 }
 
-test('#4895 the flag: testnet only, ?pocket=1 kept, ?pocket=0 forgets', () => {
+test('#4895 #5152 the flag: on by default on testnet, never on mainnet; ?pocket=0 opts out and is kept, ?pocket=1 opts in again', () => {
   const s = kv();
-  assert.equal(pocketFlag({ search: '?pocket=1', store: s, testnet: false }), false, 'never off testnet');
-  assert.equal(pocketFlag({ search: '?pocket=1', store: s, testnet: true }), true);
-  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), true, 'kept');
-  assert.equal(pocketFlag({ search: '?pocket=0', store: s, testnet: true }), false);
-  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false);
-  assert.equal(s.m.get(POCKET_FLAG_KEY), '');
+  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), true, 'testnet: on with nothing asked or kept (owner 2026-12-17)');
+  assert.equal(pocketFlag({ search: '', store: s, testnet: false }), false, 'mainnet: off by default');
+  assert.equal(pocketFlag({ search: '?pocket=1', store: s, testnet: false }), false, 'never on mainnet, even when asked');
+  assert.equal(pocketFlag({ search: '?pocket=0', store: s, testnet: true }), false, 'the opt-out');
+  assert.equal(s.m.get(POCKET_FLAG_KEY), '0');
+  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false, 'the opt-out is kept');
+  assert.equal(pocketFlag({ search: '?pocket=1', store: s, testnet: true }), true, 'opted in again');
+  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), true, 'kept on');
+  const old = kv(); old.set(POCKET_FLAG_KEY, '');
+  assert.equal(pocketFlag({ search: '', store: old, testnet: true }), true, 'an older browser that once forgot ?pocket=1 is on by default now');
+  const broken = { get: () => { throw new Error('no storage'); }, set: () => { throw new Error('no storage'); } };
+  assert.equal(pocketFlag({ search: '', store: broken, testnet: true }), true, 'no storage: the default');
+  assert.equal(pocketFlag({ search: '?pocket=0', store: broken, testnet: true }), false, 'no storage: the opt-out for this visit');
 });
 
 test('#4895 off: nothing changes - no listener, no tab, the hand-over as before', () => {

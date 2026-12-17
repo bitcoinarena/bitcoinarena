@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE LOGIN PAGE'S SIDE OF THE WALLET FRAME (kanban #4895), behind the testnet flag ?pocket=1 (kept in this browser as arena.pocket = 1;
-// ?pocket=0 forgets it). The login page's origin is the trusted origin: wherever it is hosted (GitHub Pages, the player's own copy), it hands
+// THE LOGIN PAGE'S SIDE OF THE WALLET FRAME (kanban #4895), on by default on testnet since protocol 42 (kanban #5152; ?pocket=0 opts out,
+// kept in this browser as arena.pocket = 0; ?pocket=1 opts in again); never on mainnet. The login page's origin is the trusted origin: wherever it is hosted (GitHub Pages, the player's own copy), it hands
 // that origin to the node page and answers the wallet frames of that origin only.
 //
 // SAME TAB (owner 2026-12-14): this tab moves to the node's /site/ as today. A frame of the login origin inside the node's page has its storage
@@ -23,13 +23,19 @@ export function handoverWallet({ on, seedHex, nwc = null }) {
   return { seed: String(seedHex), ...(nwc ? { nwc } : {}) };
 }
 
-/** Is the pocket flow on in this browser? ?pocket=1 turns it on (kept), ?pocket=0 off; testnet only. */
+/**
+ * Is the pocket flow on in this browser? ON BY DEFAULT ON TESTNET with protocol 42 (owner decision 2026-12-17, kanban #5152): no ?pocket=1
+ * needed. The opt-out stays: ?pocket=0 turns it off and is kept in this browser (arena.pocket = '0'), ?pocket=1 turns it on again. Mainnet: off,
+ * whatever is asked or kept (unchanged).
+ */
 export function pocketFlag({ search, store, testnet }) {
   if (!testnet) return false;
   const q = new URLSearchParams(search || '').get('pocket');
-  try { if (q === '1') store.set(POCKET_FLAG_KEY, '1'); else if (q === '0') store.set(POCKET_FLAG_KEY, ''); } catch { /* this visit only */ }
+  try { if (q === '1') store.set(POCKET_FLAG_KEY, '1'); else if (q === '0') store.set(POCKET_FLAG_KEY, '0'); } catch { /* this visit only */ }
+  if (q === '1') return true;
+  if (q === '0') return false;
   let kept = ''; try { kept = store.get(POCKET_FLAG_KEY) || ''; } catch { kept = ''; }
-  return q === '1' || (q !== '0' && kept === '1');
+  return kept !== '0';
 }
 
 /** The login page's own address without its fragment and pair/logout words: what the node page opens as the pairing popup. */
