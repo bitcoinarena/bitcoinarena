@@ -474,6 +474,11 @@ export function lateDayPlan({ nowMs, mtpMs, dayStartMs, hour = null, committeeAf
     const named = dayStartMs + hour * HOUR;
     if (named < gridMin || named <= Number(nowMs)) return { ok: false, why: `a late day starting ${iso(named)} leaves its grid less than 45 min after its committee time ${iso(committeeMs)}: the earliest is ${iso(Math.ceil(gridMin / HOUR) * HOUR)}` };
     firstStartMs = named;
+    // A NAMED START TAKES THE LATEST COMMITTEE TIME IT ALLOWS (2026-12-15 03:4xZ: MTP ran 2 h ahead and a committee at MTP + 45 min left the
+    // posting under an hour of blocks to confirm in - it died twice): the grid's lead and the seed wait before the named start, never earlier
+    // than MTP + committeeAfterMtpMs
+    const latest = named - Math.max(Number(GRID_SERIES_LEAD_MIN_MS) + 1000, seedWaitMs);
+    if (latest > committeeMs) return { ok: true, committeeMs: latest, firstStartMs, endMs, dayMs: endMs - firstStartMs, slots: 1 };
   }
   if (endMs - firstStartMs < HOUR) return { ok: false, why: `no whole hour is left of ${iso(dayStartMs).slice(0, 10)} after ${iso(firstStartMs)}` };
   return { ok: true, committeeMs, firstStartMs, endMs, dayMs: endMs - firstStartMs, slots: 1 };
