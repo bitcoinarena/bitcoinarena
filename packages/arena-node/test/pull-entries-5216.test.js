@@ -74,11 +74,13 @@ const entryOf = (rid, n) => {
 
 // A PEER (B or C): GET /api/round-result lists `view` (entry ids, any strings), GET /entry?id= answers `entries[id]` (bytes), GET /seating the
 // certificate of the role; every other door answers what a seat with nothing to say would. `asked`: every request it got, path and query.
+// `held[path]`: a promise the door at that path waits on before it answers.
 const peer = () => new Promise((resolve) => {
-  const p = { view: [], entries: {}, certs: {}, asked: [] };
-  p.server = createServer((req, res) => {
+  const p = { view: [], entries: {}, certs: {}, asked: [], held: {} };
+  p.server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
     p.asked.push(`${u.pathname}${u.search}`);
+    if (p.held[u.pathname]) await p.held[u.pathname];
     const json = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     if (u.pathname === '/api/round-result') return json(200, { players: p.view.map((entry) => ({ entry })) });
     if (u.pathname === '/entry') { const b = p.entries[u.searchParams.get('id')]; if (!b) { res.writeHead(404); return res.end('no such entry'); } res.writeHead(200, { 'content-type': 'application/octet-stream' }); return res.end(Buffer.from(b)); }
@@ -90,11 +92,14 @@ const peer = () => new Promise((resolve) => {
 });
 
 // THE WORLD: seat A served with seating on, over a census of A, B and C; the round opened at A with no entry. certOf(role): the certificate its
-// first two drawn sign, which B and C hand at GET /seating. `logs`: A's console lines.
-async function world(t) {
-  const prior = process.env.ARENA_SEEN_REACH;
-  process.env.ARENA_SEEN_REACH = '0';   // the peers answer no /identity
-  t.after(() => { if (prior === undefined) delete process.env.ARENA_SEEN_REACH; else process.env.ARENA_SEEN_REACH = prior; });
+// first two drawn sign, which B and C hand at GET /seating. `logs`: A's console lines. `tickMs`: A's seating tick (ARENA_SEATING_TICK_MS).
+async function world(t, { tickMs = null } = {}) {
+  const env = { ARENA_SEEN_REACH: '0', ...(tickMs ? { ARENA_SEATING_TICK_MS: String(tickMs) } : {}) };   // the peers answer no /identity
+  for (const [k, v] of Object.entries(env)) {
+    const prior = process.env[k];
+    process.env[k] = v;
+    t.after(() => { if (prior === undefined) delete process.env[k]; else process.env[k] = prior; });
+  }
   const logs = [];
   const log = console.log;
   t.mock.method(console, 'log', (...a) => { logs.push(a.map(String).join(' ')); if (process.env.PULL_TEST_LOG) log(...a); });
@@ -137,7 +142,7 @@ async function world(t) {
   for (const p of [b, c]) for (const role of ROLES) p.certs[role] = certOf(role);
   const at = (path, init) => fetch(`http://127.0.0.1:${a.port}${path}`, init);
   const status = async (path) => { const r = await at(path); await r.arrayBuffer(); return r.status; };
-  return { a, b, c, rid, ridHex: toHex(rid), contract, certOf, logs, at, status };
+  return { a, b, c, db, rid, ridHex: toHex(rid), contract, certOf, logs, at, status };
 }
 
 // a peer's certificate handed to A by POST /seating: refused for want of an entry, and that refusal starts the pull
@@ -207,3 +212,47 @@ test('#5216 the peers list junk ahead of an honest entry - an id not 64 hex, byt
   }
   for (const p of [w.b, w.c]) assert.equal(asked(p, '/entry?id=not-an-entry-id').length, 0, 'an id not 64 hex is never asked for');
 });
+
+// The #5216 review, finding 3: one pull tries at most 3 ids, the most held first. Three ids both peers list and neither can hand over come ahead of
+// the honest entry both list too; the next pull, with the same views, tries the ids not tried yet - the honest entry lands
+test('#5216 review 3: three ids no peer can hand over ahead of the honest entry, the same views twice: the second pull tries the fourth id and it lands', async (t) => {
+  const w = await world(t);
+  const honest = entryOf(w.rid, 5), junk = [0xd1, 0xd2, 0xd3].map((n) => toHex(b32(n)));
+  for (const p of [w.b, w.c]) { p.view = [...junk, honest.hex]; p.entries[honest.hex] = honest.bytes; }
+  const real = Date.now.bind(Date);
+  let shift = 0;
+  t.mock.method(Date, 'now', () => real() + shift);
+  assert.equal((await postCert(w)).status, 409, 'posted: refused, a pull begun');
+  const tried = (id) => w.logs.some((l) => l.includes(`entry ${id.slice(0, 16)} named by 2 of 2 seats not taken`));
+  assert.ok(await until(() => junk.every(tried)), `the first pull tried the three junk ids: ${w.logs.filter((l) => /5216/.test(l)).join(' | ')}`);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(await w.status(`/entry?id=${honest.hex}`), 404, 'and not the honest entry: three ids a pull');
+  shift = 61000;   // past the rest
+  assert.equal((await postCert(w)).status, 409, 'posted again after the rest: refused, a second pull begun');
+  assert.ok(await until(async () => (await w.status(`/entry?id=${honest.hex}`)) === 200), `the second pull tries the fourth id: the honest entry lands: ${w.logs.filter((l) => /5216/.test(l)).join(' | ')}`);
+  assert.ok(await until(async () => (await w.status(`/seating?round=${w.ridHex}&role=game`)) === 200), 'and the certificate is kept');
+  for (const p of [w.b, w.c]) assert.equal(asked(p, '/api/round-result').length, 2, 'each peer\'s view read once a pull');
+});
+
+// Finding 4: a pull running when A closes writes nothing after close begins - no entry, no handout, no certificate - whether close comes while a view
+// or an entry's bytes are on their way, and before or after the seating agent's first tick
+for (const ticked of [false, true]) {
+  for (const door of ['/api/round-result', '/entry']) {
+    test(`#5216 review 4: A closes while ${door === '/entry' ? 'an entry\'s bytes are' : 'the peers\' views are'} on their way (${ticked ? 'after' : 'before'} the first tick): nothing is written after close`, async (t) => {
+      const w = await world(t, { tickMs: ticked ? 50 : 600000 });
+      if (ticked) await new Promise((r) => setTimeout(r, 300));
+      const e = entryOf(w.rid, 6);
+      let go;
+      const held = new Promise((r) => { go = r; });
+      for (const p of [w.b, w.c]) { p.view = [e.hex]; p.entries[e.hex] = e.bytes; p.held[door] = held; }
+      assert.equal((await postCert(w)).status, 409, 'posted: refused, a pull begun');
+      assert.ok(await until(() => [w.b, w.c].some((p) => asked(p, door).length)), `the pull is waiting on ${door}`);
+      await w.a.close();
+      go();
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(w.a.round.entriesOf(w.rid).length, 0, 'no entry written after close began');
+      assert.equal(w.db.prepare('SELECT COUNT(*) n FROM seat_certs').get().n, 0, 'no certificate written after close began');
+      for (const p of [w.b, w.c]) assert.equal(asked(p, '/seating?').length, 0, 'no certificate asked for again');
+    });
+  }
+}
