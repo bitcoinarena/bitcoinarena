@@ -40,7 +40,7 @@ async function run(siteRegistrar) {
     EVIDENCE_SLACK: 65536, SERVED_FILE_NOTICE: '', reportServed: () => {},
     signedFile: async (url) => { const bytes = await get(url); const got = bytes ? sha(bytes) : null; return { bytes, got, signed: { ok: !!bytes, tuple: {} } }; },
     fetch: async () => ({ ok: false }), federationForHandover: async () => null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false,
-    seed: new Uint8Array(32), hex: (u) => Buffer.from(u).toString('hex'), hostName: (e) => new URL(e).hostname, T: () => {},
+    seed: new Uint8Array(32), hex: (u) => Buffer.from(u).toString('hex'), hostName: (e) => new URL(e).hostname, nodeName: (e) => new URL(e).hostname.split('.')[0], T: () => {},   // nodeName: kanban #5186 (2f806a498a) names the node in goNodeSite's words
     window: { addEventListener: (t, f) => listeners.add(f), removeEventListener: (t, f) => listeners.delete(f) },
     location: { assign: (u) => assigned.push(u), origin: 'https://login.example', pathname: '/login.html', search: '?redirect=1' }, URL, setTimeout, clearTimeout,
   });
