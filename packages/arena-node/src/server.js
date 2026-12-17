@@ -120,7 +120,7 @@ import { displayNameFromKey } from '../../arena-protocol/src/display-name.js';
 import { donationsReadMessage, DONATIONS_READ_WINDOW_MS, SECP256K1_SPKI_PREFIX } from '../../arena-protocol/src/donations-read.js';
 import { WebSocketServer, WebSocket as WsClient } from 'ws';
 import { createP2pTunnels, carryP2p, carryApi, P2P_TUNNEL_PATHS, GUARDIAN_NEXT_PATH, GUARDIAN_API_RELAY_PATH } from './p2p-tunnel.js';
-import { siteEncodingOf, siteCompressed } from './site-compress.js';
+import { siteEncodingOf, siteCompressed, compressedOf, assetTagHeld } from './site-compress.js';   // kanban #4531, #5194
 import { createAddressBook, announceOwn, pullAnnouncements, peerEndpointRefusal, announceAtStart } from './address-book.js';
 import { reserveKeyCache, payeeReserveKeysAt } from './reserve-key-cache.js';
 import { ownServices } from './own-services.js';
@@ -13150,12 +13150,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!m) return text(res, 404, 'an asset is GET /asset/<sha256, 64 lower-case hex>');
         const f = hostedAssets.file(m[1]);
         if (!f.ok) return text(res, f.status, f.why);
+        // kanban #5194: an asset never changes under its address - a browser holding any encoding of it is answered 304 with its own tag
+        const assetCache = 'public, max-age=31536000, immutable, no-transform';
+        const held = assetTagHeld(req.headers['if-none-match'], m[1]);
+        if (held) { res.writeHead(304, { etag: held, 'cache-control': assetCache, vary: 'accept-encoding', ...SERVED_COMMON, 'cross-origin-resource-policy': 'cross-origin' }); return res.end(); }
+        // kanban #5194: a text asset goes brotli or gzip when the asker takes it - the first ask waits for it (site-compress.js compressedOf);
+        // the decoded bytes are the file's own, the hash the signature, the client's <script integrity> and a fetching seat check
+        const enc = siteEncodingOf(req.headers['accept-encoding'], f.type, f.size);
+        const packed = enc ? await compressedOf(f.abs, m[1], enc) : null;
         const signed = servedHeader({ kind: SERVED_KIND.ASSET, subject: fromHex(m[1]), bodyHash: fromHex(m[1]), time: Math.floor(Date.now() / 1000),
           nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
-        res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': ASSET_CSP,
-          'cache-control': 'public, max-age=31536000, immutable, no-transform', etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
+        res.writeHead(200, { 'content-type': f.type, 'content-length': packed ? packed.length : f.size, ...(packed ? { 'content-encoding': enc } : {}), vary: 'accept-encoding',
+          'content-security-policy': ASSET_CSP, 'cache-control': assetCache, etag: `"${m[1]}${packed ? `-${enc}` : ''}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
           'cross-origin-resource-policy': 'cross-origin' });
         if (req.method === 'HEAD') return res.end();
+        if (packed) return res.end(packed);
         const st = createReadStream(f.abs);
         st.on('error', () => res.destroy());
         return st.pipe(res);
