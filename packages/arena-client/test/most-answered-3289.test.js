@@ -31,11 +31,14 @@ test('games: seven of eight seats answered, the eighth silent - read after a sho
   assert.ok(got.refused.some((r) => r.startsWith('http://s7:')), got.refused.join('\n'));
 });
 
-test('games: half of the seats silent - each still gets its whole limit', async () => {
+// kanban #5121 (the owner 2026-12-15 15:08Z, "Finding the nodes …" at 8 % while the Beelink's seven seats answered in 3-8 s): half of the seats
+// silent no longer get the whole limit - 1 s after the half is in, the read ends (games-half-5121.test.js); within that second they still count
+test('games: half of the seats silent - they get 1 s after the half is in, not the whole limit', async () => {
   const listed = { id: toHex(NEXTBLOCK.gameId), name: NEXTBLOCK.name, title: NEXTBLOCK.title || NEXTBLOCK.name, icon: null, manifest: toHex(encodeManifest(NEXTBLOCK.manifest)) };
   const t0 = Date.now();
-  await fetchGames({ nodes, fetcher: slowFetcher(new Set(['http://s4', 'http://s5', 'http://s6', 'http://s7']), () => ({ games: [listed] })), answerMs: 1200, verify: () => true });
-  assert.ok(Date.now() - t0 >= 1150, 'not cut short');
+  await fetchGames({ nodes, fetcher: slowFetcher(new Set(['http://s4', 'http://s5', 'http://s6', 'http://s7']), () => ({ games: [listed] })), answerMs: 3000, verify: () => true });
+  const took = Date.now() - t0;
+  assert.ok(took >= 950 && took < 2000, `ended after ${took} ms`);
 });
 
 test('lobby: seven of eight seats answered - the eighth gets a short time more, not 2.5 s', async () => {
