@@ -47,7 +47,9 @@ test('#3732: a core process killed from outside ends only its own core\'s calls;
     const its = runners().find((r) => !before.has(r.pid));
     assert.ok(its, 'the new core started a process of its own');
     const v2id = victim2.call('open', { seedWord: 1, config: {}, runTicks: 10 });
-    process.kill(its.pid, 'SIGABRT');
+    // kanban #5188: SIGKILL, not SIGABRT - an abort is held while a core-dump writer saves it, and the exit then came 1.8-2.3 s later,
+    // past the 2000 ms call deadline; the test is about a kill from outside
+    process.kill(its.pid, 'SIGKILL');
     let why = null;
     for (let i = 0; i < 50 && !why; i++) { try { victim2.call('pose', { id: v2id }); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); } catch (e) { why = e.message; } }
     console.log(`#3732 the killed process's core: ${why}`);
