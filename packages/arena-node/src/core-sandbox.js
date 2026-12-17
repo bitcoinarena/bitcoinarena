@@ -50,6 +50,11 @@ export const STEP_MS = 1000;
 export const KEPT_MISSES_MAX = 2;
 /** Everything else the node asks a core (meta, run length, decide, a pose): a moment. */
 export const ASK_MS = 2000;
+/** RULED #5363 (comment 15947, kanban #5144): A LEVEL SEED HAS NO WALL-CLOCK RULE - its bound is the allocation bound of #5219, the same at
+ *  every seat. A seat keeps only a LOCAL GUARD for a hung core: LEVEL_SEED_GUARD_MS for a levelSeed call, LEVEL_SEED_TRY_GUARD_MS for one
+ *  levelSeedTry. Hitting it is no answer (the seat derives again later, level-seed.js): never "no seed", never signed from. ASK_MS is not it. */
+export const LEVEL_SEED_GUARD_MS = 120000;
+export const LEVEL_SEED_TRY_GUARD_MS = 10000;
 /** kanban #3883 (bypass of #3556): A WARM GHOST THAT ANSWERS JUST INSIDE ITS DEADLINE never missed, and held the seat's thread ~650 ms
  *  per picture without end. Now, misses or not, what each of one core's KEPT asks held the seat's thread beyond KEPT_FREE_MS counts,
  *  at most KEPT_SLOW_MS of it in any KEPT_WINDOW_MS: an ask's deadline is cut to what is left (plus KEPT_FREE_MS), and asks are
@@ -106,7 +111,7 @@ export function lingeringCores(name = null) {
   }
   return n;
 }
-const DEADLINE = { replay: 'callMs', stepTo: 'stepMs' };
+const DEADLINE = { replay: 'callMs', stepTo: 'stepMs', levelSeed: 'seedMs', levelSeedTry: 'seedTryMs' };
 
 /** A core's files as core-hash.js hashes a tree (the rule an app takes from arena-sdk/core-hash, kanban #691): the hash, and each file's text by path. */
 function treeOf(root) {
@@ -163,7 +168,7 @@ export const RUN_LENGTH_ANSWER_MAX = 64;
  *  characters. A day game's levelSeed padded with ~2 M values inside ANSWER_MAX was revived on the seat's thread at every pluginForRound of a
  *  day round and every stranger's GET /day-board, ~1.1 s each, again every 5 s. A longer answer is refused before it is parsed. */
 export const LEVEL_SEED_ANSWER_MAX = 256;
-const ANSWER_MAX_OF = { decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX };
+const ANSWER_MAX_OF = { decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX, levelSeedTry: LEVEL_SEED_ANSWER_MAX };
 const reviveFor = (op, s) => {
   const max = ANSWER_MAX_OF[op];
   if (max !== undefined && typeof s === 'string' && s.length > max) throw new Error(`the core answered ${op} with ${s.length} characters, and a ${op} answer has at most ${max}`);
@@ -278,7 +283,7 @@ function groupOf(files, entry) {
   return g;
 }
 
-function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, arrayBudget, liveCap, heap, rssBackstop, answerMax = ANSWER_MAX, until = null, lingerAs = null, loadUntil = null, v40 = false }) {
+function spawnThread({ files, entry }, { callMs, stepMs, askMs, seedMs = LEVEL_SEED_GUARD_MS, seedTryMs = LEVEL_SEED_TRY_GUARD_MS, loadMs, name, arrayBudget, liveCap, heap, rssBackstop, answerMax = ANSWER_MAX, until = null, lingerAs = null, loadUntil = null, v40 = false }) {
   // `lingerAs`: the label an ended, not yet gone thread is kept under for lingeringCores (the plugin trial's, kanban #1880) - never
   // the core's own name, which stays the seat's (kanban #1694)
   // `until` (kanban #1719, #1538): ONE ABSOLUTE DEADLINE (a Date.now() time) for the load AND the meta ask loadCore makes
@@ -368,7 +373,7 @@ function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, ar
     // kanban #1813: unknown until the core thread writes its own memory as it takes this call (before the post: never stale)
     Atomics.store(ctrl, C.FROM_MB, -1);
     port1.postMessage({ op: String(op), json: plain(input) });
-    const ms = Number.isFinite(within) ? Math.max(1, Math.min(within, { callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'])) : { callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'];
+    const ms = Number.isFinite(within) ? Math.max(1, Math.min(within, { callMs, stepMs, askMs, seedMs, seedTryMs }[DEADLINE[op] || 'askMs'])) : { callMs, stepMs, askMs, seedMs, seedTryMs }[DEADLINE[op] || 'askMs'];
     const a = yield* waitG(ms, op);
     // kanban #2165, #2232, #2304: a failure text past WHY_MAX (or not a string) is never thrown into the node - a bounded one is
     if (!a.ok && !whyBounded(a.why)) throw new Error(`the core failed in ${op} with a message longer than ${WHY_MAX} characters`);
@@ -414,14 +419,14 @@ const PURE_MAX = 4096;
  * loaded here serves only the warm ghost (KEPT), whose answers nobody signs - and every call with `oneThread` (the
  * plugin trial, which wants to see what an adapter keeps across calls). The small asks (PURE) are answered once per input.
  */
-export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS, askMs = ASK_MS, loadMs = LOAD_MS, name = entry,
+export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS, askMs = ASK_MS, seedMs = LEVEL_SEED_GUARD_MS, seedTryMs = LEVEL_SEED_TRY_GUARD_MS, loadMs = LOAD_MS, name = entry,
   arrayBudget = ARRAY_BUDGET, liveCap = 0, oneThread = false, heap = HEAP_LIMITS, rssBackstop = RSS_BACKSTOP, answerMax = ANSWER_MAX, until = null, lingerAs = null, loadUntil = null,
   budget = coreBudget(), v40 = false } = {}) {
   // answerMax (kanban #1691), until (kanban #1719), lingerAs (kanban #1880) and loadUntil (kanban #2058) reach every thread this core starts
   // v40 (kanban #4453, ruling #4445 items 2-3, #4446 (b)): a core named by a manifest that requires protocol 40 or later - instrumented with the
   // per-call allocation count and the engine's errors replaced (core-depth.js), in every thread it starts
   v40 = v40 === true;
-  const opts = { callMs, stepMs, askMs, loadMs, name, arrayBudget, liveCap, heap, rssBackstop, answerMax, until, lingerAs, loadUntil, v40 };
+  const opts = { callMs, stepMs, askMs, seedMs, seedTryMs, loadMs, name, arrayBudget, liveCap, heap, rssBackstop, answerMax, until, lingerAs, loadUntil, v40 };
   // THE DEPTH LIMIT, INJECTED AT LOAD (kanban #2220, #2476; core-depth.js): every file the core's threads compile counts its call
   // depth, so no thread - the kept one, a call's own, a seat's or a reload's - answers by where V8's stack overflowed
   // kanban #3052, #3067: one budget for all of the core's files - bytes and functions - before any of them is instrumented or compiled
@@ -479,7 +484,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
         if (slow >= KEPT_SLOW_MS)
           throw new Error(`this core's warm ghost held this seat's thread ${Math.round(slow)} ms past ${KEPT_FREE_MS} ms an ask in the last ${KEPT_WINDOW_MS / 1000} s: it is not asked again here for now`);
         const left = Math.floor(KEPT_SLOW_MS - slow + KEPT_FREE_MS);
-        const own = Math.min({ callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'], Number.isFinite(within) ? within : Infinity);
+        const own = Math.min({ callMs, stepMs, askMs, seedMs, seedTryMs }[DEADLINE[op] || 'askMs'], Number.isFinite(within) ? within : Infinity);
         if (left < own) { within = left; cut = true; }
       }
       try {

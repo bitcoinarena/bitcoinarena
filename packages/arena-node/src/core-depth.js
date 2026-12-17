@@ -82,6 +82,15 @@ export const STRING_SAID = `the core grew its strings by more than ${CORE_CALL_S
 export const CORE_START_ALLOCS = 4000000;
 export const CORE_START_STRING_BYTES = 64 * 1024 * 1024;
 export const CORE_STATE_BYTES = 8 * 1024 * 1024;
+// RULED #5219 (comment 15469, kanban #5144): A LEVEL SEED IS A RUN START, REPEATED. A core's levelSeed call may make up to LEVEL_SEED_TRIES
+// tries (Orange Pill Run builds a level and plays it with its scripted players per try, 1.25-1.5 M allocations each), so the WHOLE call is
+// held to CORE_LEVEL_SEED_ALLOCS = LEVEL_SEED_TRIES x CORE_START_ALLOCS allocations and CORE_START_STRING_BYTES of string growth - one fixed
+// number at every seat - and what the core keeps is walked once at the end of the call (CORE_STATE_BYTES, #4483 Q2). A core that exports
+// levelSeedTry(candles, roundId, config, i) is asked try by try instead, up to LEVEL_SEED_TRIES times, each try under the start's own bound
+// (CORE_START_ALLOCS, CORE_START_STRING_BYTES) with the counters reset per try (the ruling's shape for later cores). Read at version 40 and
+// later, as the other core bounds; below 40 levelSeed is asked exactly as before. A real heap death stays no answer (the seat abstains).
+export const LEVEL_SEED_TRIES = 20;
+export const CORE_LEVEL_SEED_ALLOCS = LEVEL_SEED_TRIES * CORE_START_ALLOCS;
 export const STATE_SAID = `the core keeps more than ${CORE_STATE_BYTES} bytes of state`;
 export const ENGINE_ERROR_SAID = 'an error of the engine (its text is not shown to a core)';
 const V40_NAMES = ['A', 'W', 'K', 'N', 'S', 'P', 'Q', 'U', 'T', 'R', 'M', 'F'];
@@ -89,7 +98,7 @@ const IMPORT_V40 = `import{e as ${RESERVED}e,x as ${RESERVED}x,c as ${RESERVED}c
 /** What the sandbox's own module exports (core-host.js): the depth count's, and the version-40 count's. */
 export const DEPTH_EXPORTS = ['e', 'x', 'c', ...V40_NAMES];
 /** What the driver (core-driver.js) imports of it: `tick`, the version-40 count's reset as each tick begins (RULED #4481). */
-export const DRIVER_EXPORTS = ['tick', 'startBegins', 'mark'];
+export const DRIVER_EXPORTS = ['tick', 'startBegins', 'mark', 'levelSeedBegins', 'counted'];
 // kanban #2731 (#1489 r5-hosting-4): what leaves a core function by a throw asks the count too - an overflow raised in a builtin the
 // function called (String() of a deep array) and taken by a promise's rejection handler passed no catch clause and was never made sticky;
 // it now turns sticky as it leaves the first function of the core's it passes through, before any handler can read it
@@ -496,6 +505,10 @@ export const depthLockdown = (v40) => `(() => {
     const START_ALLOCS = ${CORE_START_ALLOCS}, START_BYTES = ${CORE_START_STRING_BYTES};
     const startAllocsSaid = ${JSON.stringify(`the core allocated more than ${CORE_START_ALLOCS} objects, arrays, functions and strings in its run's start`)};
     const startBytesSaid = ${JSON.stringify(`the core grew its strings by more than ${CORE_START_STRING_BYTES} bytes in its run's start`)};
+    // RULED #5219: a level seed call as a whole (up to LEVEL_SEED_TRIES starts)
+    const SEED_ALLOCS = ${CORE_LEVEL_SEED_ALLOCS};
+    const seedAllocsSaid = ${JSON.stringify(`the core allocated more than ${CORE_LEVEL_SEED_ALLOCS} objects, arrays, functions and strings in its level seed`)};
+    const seedBytesSaid = ${JSON.stringify(`the core grew its strings by more than ${CORE_START_STRING_BYTES} bytes in its level seed`)};
     let allocs = 0, bytes = 0, elems = 0, limA = ALLOCS, limB = BYTES, saidA = allocsSaid, saidB = bytesSaid;
     const A = (k) => { if (sticky !== null) throw new RE(sticky); allocs += k; if (allocs > limA) { sticky = saidA; throw new RE(sticky); } };
     const grow = (k) => { if (k > 0) { bytes += 2 * k; if (bytes > limB) { sticky = saidB; throw new RE(sticky); } } };
@@ -550,6 +563,9 @@ export const depthLockdown = (v40) => `(() => {
     // driver calls tick() as each begins; a crossed bound stays sticky. Below 40 nothing reads the counters.
     const tick = () => { allocs = 0; bytes = 0; elems = 0; top = 0; pLen = -1; limA = ALLOCS; limB = BYTES; saidA = allocsSaid; saidB = bytesSaid; };
     const startBegins = () => { tick(); limA = START_ALLOCS; limB = START_BYTES; saidA = startAllocsSaid; saidB = startBytesSaid; };
+    const levelSeedBegins = () => { tick(); limA = SEED_ALLOCS; limB = START_BYTES; saidA = seedAllocsSaid; saidB = seedBytesSaid; };
+    // whether this core's calls are counted (version 40 or later): the driver asks levelSeedTry only then (RULED #5219 4-5)
+    const counted = () => v40;
     // RULED #4483 Q2: THE STATE WALK. Roots: the state object, the core's module namespace (the driver's) and every top-level binding of each
     // module (M, written in by instrumentCore). Sizes by fixed rules: typed arrays, ArrayBuffers and DataViews by byteLength; strings 2 bytes a
     // code unit; numbers 8; booleans, null, undefined 1; BigInt 8 per started 64 bits; symbols 8; arrays 16 + their elements; Map and Set 16 +
@@ -737,7 +753,7 @@ export const depthLockdown = (v40) => `(() => {
     };
     // at a mark and at the end of a replay or warm-run call (core-driver.js): below 40 nothing is walked
     const mark = (st, ns) => { if (!v40) return; if (sticky !== null) throw new RE(sticky); stateSizeOf([st, ns]); };
-    return Object.freeze({ e, x, c, n, fits, deny, lift, drop, A, E, W, K, N, S, P, Q, U, T, R, M, F, tick, startBegins, mark,
+    return Object.freeze({ e, x, c, n, fits, deny, lift, drop, A, E, W, K, N, S, P, Q, U, T, R, M, F, tick, startBegins, mark, levelSeedBegins, counted,
       begin() { d = 0; tick(); }, over: () => sticky });
   })()`;
 /** The depth count's lockdown for a core below version 40 (as before kanban #4453). */
