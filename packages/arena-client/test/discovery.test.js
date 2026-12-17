@@ -723,6 +723,9 @@ test('no file in the client reads an address off the page', () => {
       if (file === 'remember-login.js' && r === 'globalThis.indexedDB') continue;
       if (file === 'verify-pocket.js' && r === 'globalThis.window') continue;
       if (file === 'wallet-frame.js' && (r === 'globalThis.addEventListener' || r === 'globalThis.document' || r === 'globalThis.window')) continue;
+      // pocket-lobby's injectable defaults (#4895 part 4, protocol 42): the page's window, document and sessionStorage, none an address;
+      // the seats still come from the caller's list (kanban #5247)
+      if (file === 'pocket-lobby.js' && (r === 'globalThis.window' || r === 'globalThis.document' || r === 'globalThis.sessionStorage')) continue;
       guilty.push(`${file}: ${r}`);
     }
     for (const m of text.matchAll(/(?<![\w$.])location\s*\.\s*([\w$]+)/g)) guilty.push(`${file}: location.${m[1]}`);
