@@ -32578,13 +32578,15 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
     const at = dayLockExpiryHolds({ expiryHeight, expiration: l.fields.expiration });
     if (!at.ok) throw new Error(at.why);
   };
-  if (expiryHeight !== null && expiryHeight !== undefined) {
+  // read on the client that submits - again before a relock (#3665): a block between the two moves the count, and the delta with it
+  const dayDeltaOn = async (cl) => {
     let count = null;
-    try { count = Number(JSON.parse(await (typeof client.lockStatus === 'function' ? client.lockStatus('00'.repeat(32), 0) : client.arenaLockStatus('00'.repeat(32), 0))).block_count); } catch { count = null; }
+    try { count = Number(JSON.parse(await (typeof cl.lockStatus === 'function' ? cl.lockStatus('00'.repeat(32), 0) : cl.arenaLockStatus('00'.repeat(32), 0))).block_count); } catch { count = null; }
     const d = dayLockDelta({ expiryHeight, blockCount: count });
     if (!d.ok) throw new Error(`no stake is locked to this day round: ${d.why}`);
-    delta = d.delta;
-  }
+    return d.delta;
+  };
+  if (expiryHeight !== null && expiryHeight !== undefined) delta = await dayDeltaOn(client);
   // THE STAKE AND THE FEE IN ONE TRANSACTION (2026-10-02, the join's 2-3 s): `lockBoth` when the lock client has it
   // and a fee is due - one block count, one transaction, one acceptance, both outpoints read together - each half checked
   // exactly as a lone lock is. Measured before: the two locks one after the other, 7.2 s of a paid join (Q4).
@@ -32604,9 +32606,11 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
     // (lockSubmittedFor), as sendEcash(msat, key) keeps an e-cash send. An older lock client ignores the extra argument.
     onSubmitting();
     // one submission on `c` (the wallet's client), its outputs checked as built: the first one here, a relock (#3665) on the same client after it
+    let submits = 0;
     const submitOn = async (c, tag) => {
+      const dl = submits++ && expiryHeight !== null && expiryHeight !== undefined ? await dayDeltaOn(c) : delta;
       const submitted = JSON.parse(await c.lockSubmit(toHex(stake.stakePoint), String(amount), image ? toHex(image) : '',
-        String(feeGate.pays ? feeMsat : 0n), toHex(claimKey.claimPk), toHex(refundPk), delta,
+        String(feeGate.pays ? feeMsat : 0n), toHex(claimKey.claimPk), toHex(refundPk), dl,
         JSON.stringify(donationShares.map((d) => ({ pk: toHex(d.recipientPk), msat: String(d.amountMsat), image: toHex(playerPubkey) }))),
         ...(tag ? [tag] : [])));
       // WHERE THE LOCK'S TIME WENT, AS THE LOCK CLIENT MEASURED IT (kanban #623: a browser lock 0.3-2.7 s, a bot's 60-160 ms on the same
