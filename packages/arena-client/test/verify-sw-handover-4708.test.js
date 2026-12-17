@@ -53,7 +53,8 @@ test('#4708 the registrar keeps the seed and the nodes only after the guard says
 test('#4708 another guard, or a refused one: nothing is kept, no move to the lobby', async () => {
   for (const says of [() => ({ t: 'arena-sw-ready', files: 52, selfHash: '00'.repeat(32) }), () => ({ t: 'arena-sw-refused', why: 'changed guard refused' })]) {
     const r = registrar({ hash: handover(), guardSays: says });
-    await new Promise((res) => setTimeout(res, 4500));   // kanban #4531: the registrar retries a guard that is not this release's for ~4 s
+    // kanban #4531: the registrar retries a guard that is not this release's for ~4 s; kanban #5121b: then registers the guard afresh and asks ~4 s more
+    await new Promise((res) => setTimeout(res, 9500));
     assert.equal(r.session.size + r.local.size, 0);
     assert.deepEqual(r.replaced, []);
     assert.match(r.el.textContent, /^Stopped/);
@@ -75,7 +76,7 @@ test('#4708 the testnet login page moves to the node\'s registrar by default, th
 test('#4708 the app runs as a tab on a node\'s /site/ under the guard, and only there', () => {
   const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   const from = INDEX.indexOf('(function () {\n    if (window.ARENA_FRAME) return;');
-  const code = INDEX.slice(from, INDEX.indexOf("d.write('<plaintext hidden>');", from));
+  const code = INDEX.slice(from, INDEX.indexOf("if (top) { d.write(NOTICE", from)) + "if (top) { d.write(NOTICE + '<plaintext hidden>'); return; }";
   const run = (pathname, sw) => { const written = []; const win = {}; win.top = win; win.parent = win;
     vm.runInNewContext(code + '})();', { window: win, document: { write: (x) => written.push(x) }, location: { pathname }, URL,
       navigator: { serviceWorker: sw ? { controller: { scriptURL: 'https://seat6.example' + sw } } : undefined } });
@@ -88,7 +89,8 @@ test('#4708 the app runs as a tab on a node\'s /site/ under the guard, and only 
 
 test('#4708 the app on /site/ takes the routes the login page handed over', () => {
   const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  assert.match(INDEX, /JSON\.parse\(window\.localStorage\.getItem\('arena\.routes\.alt'\) \|\| 'null'\)/);
+  // kanban #5121: through the page's one store door (join.test.js)
+  assert.match(INDEX, /JSON\.parse\(window\.ARENA_BROWSER_STORE\(\)\.getItem\('arena\.routes\.alt'\) \|\| 'null'\)/);
   assert.match(VP, /const handover = \{ alt, \.\.\.\(federation \? \{ federation \} : \{\}\),[^}]*\}[^]*?list: c\.listText/);
 });
 

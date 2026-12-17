@@ -11,7 +11,7 @@ import { dayEntryOf } from '../src/day-entry.js';
 const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 
 test('#4888 the day board: one board per node, the majority over the round\'s seats', () => {
-  assert.match(html, /oneEach = boards\.filter\(\(b\) => \{ const k = String\(b && b\.node \|\| ''\);/);
+  assert.match(html, /oneEach = got\.boards\.filter\(\(b\) => \{ const k = String\(b && b\.node \|\| ''\);/);
   assert.match(html, /const roundSeats = Number\(round\.gameVerifySlots\) > 0 \? Number\(round\.gameVerifySlots\) : nodes\.length;/);
   assert.match(html, /ARENACLIENT\.dayEntryOf\(\{ boards: oneEach, seats: roundSeats,/);
   // 7 seats, 7 agreeing boards: an entry (63 asked, 14 answering, said "too few" before)

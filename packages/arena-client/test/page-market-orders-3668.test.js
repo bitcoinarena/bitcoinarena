@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const slice = (from, to) => { const a = HTML.indexOf(from), b = HTML.indexOf(to, a + from.length); return a < 0 || b < a ? null : HTML.slice(a, b); };
 const familyLine = slice('window.ARENA_GAME_FAMILY = ', ';\n');
-const ordersProp = slice('          orders: () => {', '          cancel: async (entryIdHex) => {');
+const ordersProp = slice('          orders: () => {', '          // kanban #5121b: the cancel and the sell are the page\'s own');   // kanban #5121b: cancel/sell moved to ARENA_ORDER_ACTS
 assert.ok(ordersProp, 'ARENA_GAME.market.orders is not found');
 
 const V26 = 'f8df58ed' + '0'.repeat(56), V24 = '8e47d27f' + '0'.repeat(56), V25 = '30d66419' + '0'.repeat(56), RPS = '5a1e0000' + '0'.repeat(56);

@@ -464,7 +464,8 @@ export function handoffRemember(store, rec) {
   if (rec.session !== undefined && rec.session !== null && !handoffHex(rec.session, 32)) throw new Error('a handoff record keeps the session\'s public key (32 bytes) and nothing else of it');
   // index: the entry's index in the round (its session key's, ruling 12096 (2)); clients: the manifest's client hashes; returned: when the
   // player came back with ?returned (a new tab then has nothing to move on)
-  const allowed = ['round', 'game', 'entry', 'session', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name', 'index', 'clients', 'returned'];
+  // stake (kanban #5122): the round's own stake in sat as the lobby listed it when the player tapped - the entry he started (confirmStakeStarted)
+  const allowed = ['round', 'game', 'entry', 'session', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name', 'index', 'clients', 'returned', 'stake'];
   const extra = Object.keys(rec).filter((k) => !allowed.includes(k));
   if (extra.length) throw new Error(`a handoff record keeps no ${extra.join(', ')}`);
   const all = handoffReadAll(store).filter((r) => r && r.round !== round);
@@ -772,4 +773,166 @@ export function confirmAllowanceSpend(store, round, act) {
 /** The answer the page posts back to the hoster's origin: { type, v, id, ok, why?, result? }. */
 export function confirmAnswer({ id, ok, why = null, result = null }) {
   return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, 200) } : {}), ...(result ? { result } : {}) };
+}
+
+// ------------------------------------------------------------ the hosted lobby in plain words (kanban #5121, #5122)
+
+const hostedSats = (r) => (r.free ? 0 : r.stakeMsat !== undefined ? Number(BigInt(r.stakeMsat) / 1000n) : Number(r.stakeSats) || 0);
+const HOSTED_OPEN_MS = 3000;
+
+/**
+ * THE KINDS A HOSTED GAME OFFERS (kanban #5122, the owner 2026-12-15: "wie in 1.9 die Runde automatisch auswaehlen"): free first, then each stake,
+ * of the rows still open for more than 3 s. [{ stakeSats }]. The player picks a kind; the page picks the round (hostedPick).
+ */
+export function hostedKinds(rows, { nowMs = Date.now() } = {}) {
+  const s = new Set((rows || []).filter((r) => r && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS).map(hostedSats));
+  return [...s].sort((a, b) => a - b).map((stakeSats) => ({ stakeSats }));
+}
+
+/** The button of a kind. */
+export const hostedPlayLabel = (stakeSats) => (Number(stakeSats) > 0 ? `Play for ${Number(stakeSats).toLocaleString('en-US')} sat` : 'Play free');
+
+/**
+ * THE ROUND THE PAGE PICKS FOR A KIND (kanban #5122; measured 14:21-14:22 local: a round tapped with a minute left closed while the move was made at its
+ * node, and its stake was then refused "its lobby does not list it"): the soonest open round of that stake with at least `minLeftMs` left - the time
+ * to reach the node, choose and enter - else the one that closes last. null when none of that stake is open.
+ */
+export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0 } = {}) {
+  const open = (rows || []).filter((r) => r && hostedSats(r) === Number(stakeSats) && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS)
+    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs));
+  if (!open.length) return null;
+  return open.find((r) => Number(r.entryCloseMs) - Number(nowMs) >= Number(minLeftMs)) || open[open.length - 1];
+}
+
+/**
+ * STRAIGHT INTO THE GAME (kanban #5121, the owner: "Beim zweiten sollte er direkt ins Spiel gehen"): a game opened afresh (its tile, not a way back,
+ * not a confirmation) whose only kind is free is joined by itself. A stake is joined only by the player's own tap.
+ */
+export const hostedAutoJoin = (kinds, { fresh = false } = {}) => !!fresh && Array.isArray(kinds) && kinds.length === 1 && Number(kinds[0].stakeSats) === 0;
+
+/**
+ * THE ENTRY THE PLAYER STARTED IS HIS CONSENT (kanban #5122, the owner: "Solche Meldungen sind ueberfluessig"): the stake request of the round he
+ * tapped (no entry made yet - confirmCheck held the round, origin and session key), naming exactly the stake the lobby listed when he tapped it,
+ * and the lobby's stake now too where it still lists the round. Anything else - another amount, an order, a top-up - is still asked.
+ */
+export function confirmStakeStarted(record, request) {
+  if (!record || !request || request.kind !== 'stake' || record.entry) return false;
+  if (!Number.isSafeInteger(record.stake) || request.stake !== record.stake) return false;
+  if (request.roundStakeSats !== undefined && request.roundStakeSats !== request.stake) return false;
+  return true;
+}
+
+/**
+ * THIS PLAYER'S RUN OF A DAY ROUND (kanban #5121) from the seats' GET /day-board answers: the run of `entryId` as most boards list it, with the day's
+ * attempts - { score, attempt, attempts, outcome } - or null. Unsigned: the day's signed ranking comes at its end; this is what the player is told now.
+ */
+export function dayRunOf(boards, entryId) {
+  const id = String(entryId || '').toLowerCase();
+  const votes = new Map();
+  let attempts = null;
+  for (const b of boards || []) {
+    if (!b || !b.day || !Array.isArray(b.runs)) continue;
+    if (attempts === null && Number.isInteger(Number(b.day.attempts))) attempts = Number(b.day.attempts);
+    const r = b.runs.find((x) => x && String(x.entryId || '').toLowerCase() === id);
+    if (!r) continue;
+    const k = JSON.stringify([Number(r.score), Number(r.attempt), String(r.outcome || '')]);
+    const v = votes.get(k) || { n: 0, run: r }; v.n++; votes.set(k, v);
+  }
+  const best = [...votes.values()].sort((a, b) => b.n - a.n)[0];
+  if (!best) return null;
+  return { score: Number(best.run.score), attempt: Number(best.run.attempt), attempts, outcome: best.run.outcome || null };
+}
+
+/**
+ * THE CARD AFTER A ROUND, IN PLAIN WORDS (kanban #5121, the owner: "Der erste Screenshot macht keinen Sinn, der User versteht das nicht"):
+ * { title, lines, again }. A day round: the run saved, its score and attempt, the day final at midnight UTC (`again` while attempts are left).
+ * Another round: its result (`got` from handoffSignedResult), or that it is not in yet. Which nodes signed stays on the page's Details line.
+ */
+export function hostedResult({ day = false, run = null, attempt = 0, got = null, headToHead = false } = {}) {
+  if (day) {
+    const n = run && Number.isInteger(run.attempt) ? run.attempt : Number(attempt) || 0;
+    const of = run && Number.isInteger(run.attempts) && run.attempts > 0 ? run.attempts : null;
+    const which = of ? `attempt ${n + 1} of ${of}` : `attempt ${n + 1}`;
+    return { title: 'Run saved',
+      lines: [run && Number.isFinite(run.score) ? `Your score: ${run.score} (${which}).` : `Your run is saved (${which}). Its score shows here once it is counted.`,
+        'The day\'s ranking is final at 00:00 UTC.'],
+      again: of === null || n + 1 < of };
+  }
+  if (!got || !got.ok) return { title: 'Your result is not in yet', lines: ['It shows here as soon as the round is counted. You can close this and play on.'], again: true };
+  const o = String(got.outcome || '').toUpperCase(), sc = Number(got.score);
+  const later = got.final ? [] : ['It may still change while the round is counted.'];
+  if (o === 'VOID') return { title: 'Round called off', lines: ['Nobody won this round. A stake goes back to your wallet.', ...later], again: true };
+  if (o === 'FORFEIT' || o === 'FORFEITED') return { title: 'Round forfeited', lines: ['No move was made in time.', ...later], again: true };
+  if (headToHead) return { title: sc === 2 ? 'You won' : sc === 0 ? 'You lost' : 'Draw', lines: later, again: true };
+  return { title: 'Your result', lines: [`Score: ${Number.isFinite(sc) ? sc : '-'}.`, ...later], again: true };
+}
+
+// THE GAME IN THE LOBBY'S TAB (kanban #5121, owner ruling #5128 2026-12-15: "Spiel wird in die Lobby eingebettet"; "Keine neuen Tabs fuer
+// Einsaetze"; the client side kanban #5126, PR #285): the lobby opens the hoster's /play/<round> in a full-size frame of its own tab - only for
+// a client that asks its parent (FRAME_FROM: Rock Paper Scissors from v18, Up or Down from v30); an older one keeps the navigation. The framed
+// client sends its stake or order request (§25B.4, the confirmation window's messages, unchanged) to window.parent at once on the tap - the lobby
+// listens before it frames - and takes the answer only from its parent; it goes back with FRAME_BACK { type, v: 1, round, url }, the url the
+// lobby's own ?returned= address.
+export const FRAME_BACK = 'arena-hosted-back';
+export const FRAME_NEXT = 'window-end';   // kanban #5126: FRAME_BACK's `next` when a framed market's window ended
+export const FRAME_FROM = Object.freeze({ 'rock-paper-scissors': 18, 'btc-updown-15m': 30 });
+/**
+ * Whether this page opens a round of `game` ({ name, version }: the signed manifest's) in its own frame: a client from FRAME_FROM's version on;
+ * not when switched off, nor inside the login page's frame (the login page opens the round).
+ */
+export function frameSpeaks({ off = false, loginFrame = false, game = null } = {}) {
+  if (off || loginFrame || !game) return false;
+  const from = Object.prototype.hasOwnProperty.call(FRAME_FROM, game.name) ? FRAME_FROM[game.name] : null;
+  return from !== null && Number(game.version) >= from;
+}
+/**
+ * The way back from the play frame: only from `win` (the frame's window), from `origin` (its hoster), for `round`, its url this page's own
+ * (`here`: { origin, pathname }) naming ?returned=<round>. -> { search } (the url's query, for this page's address) | null
+ */
+export function frameBackOf(event, { win, origin, round, here }) {
+  if (!event || event.source !== win || event.origin !== origin) return null;
+  const d = event.data;
+  if (!d || typeof d !== 'object' || d.type !== FRAME_BACK || d.v !== 1 || d.round !== round || typeof d.url !== 'string') return null;
+  let u; try { u = new URL(d.url); } catch { return null; }
+  if (!here || u.origin !== here.origin || u.pathname !== here.pathname || u.searchParams.get('returned') !== round) return null;
+  // kanban #5126: a framed market whose window ended says so (next: FRAME_NEXT) - the lobby then frames the next window of the same version
+  return d.next === FRAME_NEXT ? { search: u.search, next: true } : { search: u.search };
+}
+// kanban #5126: a framed market may say how tall its content is - FRAME_SIZE { type, v: 1, round, h } (css px) - and the lobby sizes its frame
+// to that (at least the screen) instead of the fixed height it keeps for a client that does not say it (Up or Down v31)
+export const FRAME_SIZE = 'arena-hosted-size';
+export const FRAME_SIZE_MAX = 20000;
+/** A size message from the play frame: only from `win`, from `origin`, for `round`; h a whole number of px in 1..FRAME_SIZE_MAX. -> h | null */
+export function frameSizeOf(event, { win, origin, round }) {
+  if (!event || event.source !== win || event.origin !== origin) return null;
+  const d = event.data;
+  if (!d || typeof d !== 'object' || d.type !== FRAME_SIZE || d.v !== 1 || d.round !== round) return null;
+  const h = d.h;
+  return typeof h === 'number' && Number.isInteger(h) && h >= 1 && h <= FRAME_SIZE_MAX ? h : null;
+}
+/**
+ * kanban #5126 (Up or Down v31 framed, live 2026-12-16 10:42Z: "Working …" alone for 59-128 s while the stake moved between federations): what the
+ * confirmation overlay says while a confirmed stake or order is being made - the join's raw step (`raw`) in a player's words, the seconds since
+ * Confirm (`startedMs`), and while money moves, that it may take a while and nothing is spent before the lock; `moved` once a step of the join
+ * moved sats (b9k live 11:08Z: the join then waits for them under "waiting for the deposit").
+ * -> { title, line, note? }
+ */
+export function confirmWorkingWords({ raw = '', startedMs = 0, nowMs = Date.now(), kind = 'order', moved = false } = {}) {
+  const r = String(raw || '');
+  const moving = /exchang|moving|swap|reissu|split|succession/i.test(r) && !/merg/i.test(r);
+  // after a move (`moved`: a step of this join moved sats), the join waits for them as for a deposit - said as the move arriving
+  const arriving = moved && /deposit|invoice|lightning/i.test(r);
+  const words = arriving ? 'Waiting for your moved sats to arrive in the round\u2019s federation'
+    : /deposit|invoice|lightning/i.test(r) ? 'Waiting for your deposit'
+    : /being issued|issuing/i.test(r) ? 'Your sats are still being issued by the federation'
+    : /merg/i.test(r) ? 'Merging your balance from your other wallets'
+    : moving ? 'Moving your stake into the round\u2019s federation'
+    : /lock|commit|submit|accept|refund/i.test(r) ? 'Locking your stake'
+    : /wallet|federation|guardian|notes/i.test(r) ? 'Opening your wallet'
+    : /entry|handout|session|post|order|seat/i.test(r) ? 'Sending your entry to the round\u2019s nodes'
+    : kind === 'stake' ? 'Preparing your entry' : 'Preparing your order';
+  const s = startedMs > 0 ? Math.max(0, Math.floor((nowMs - startedMs) / 1000)) : 0;
+  const out = { title: kind === 'stake' ? 'Entering your round \u2026' : 'Placing your order \u2026', line: words + ' \u2026' + (s >= 1 ? ' ' + s + ' s' : '') };
+  if (moving || arriving) out.note = 'Your sats are in another federation than this round\u2019s; moving them can take a minute or two. Nothing is spent until your stake is locked.';
+  return out;
 }
