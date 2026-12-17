@@ -21,12 +21,12 @@ const linux = process.platform === 'linux';
 
 /** Runs the wrapper on the fixtures in a process group of its own; past `deadline` ms the whole group is killed. Two files at a time, as on a
  *  machine with more than two cores, so the two hung files hang together. The caller kills what is left (`r.kill`) after its asserts. */
-function run(files, env, deadline, whileRunning) {
+function run(files, env, deadline, whileRunning, flags = []) {
   const out = mkdtempSync(join(tmpdir(), 'hang-guard-'));
   const childEnv = { ...process.env, ARENA_TEST_APPS: '0', HANG_FIXTURE_OUT: out, ...env };
   delete childEnv.NODE_TEST_CONTEXT;   // the outer runner's: with it the inner `node --test` would report to us as its parent
   const t0 = Date.now();
-  const p = spawn(process.execPath, [WRAPPER, '--test', '--test-concurrency=2', ...files], { cwd: FIXTURES, detached: true, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  const p = spawn(process.execPath, [WRAPPER, '--test', '--test-concurrency=2', ...flags, ...files], { cwd: FIXTURES, detached: true, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   let text = '';
   p.stdout.on('data', (d) => { text += d; });
   p.stderr.on('data', (d) => { text += d; });
@@ -96,4 +96,11 @@ test('a Ctrl-C (SIGINT to the run\'s process group) still ends the run and remov
   assert.notEqual(r.signal, 'SIGKILL', r.text);
   assert.equal(existsSync(r.recorded['server-left-open'].tmp), false);
   assert.equal(alive(r.recorded['server-left-open'].pid), false);
+});
+
+test('with --test-isolation=none a helper whose inline source ends in .test.js is not taken for a test file', { skip: !linux }, async (t) => {
+  const r = await run(['inline-helper.test.mjs'], { ARENA_TEST_FILE_WARN_S: '1', ARENA_TEST_FILE_LIMIT_S: '2' }, 30_000, undefined, ['--test-isolation=none']);
+  t.after(r.kill);
+  assert.equal(r.code, 0, r.text);
+  assert.doesNotMatch(r.text, /hang-guard/);
 });

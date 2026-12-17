@@ -14,7 +14,7 @@
 // as fetch-apps does); an app already at its pin costs one small file read. ARENA_TEST_APPS=0 skips the step (a machine without network).
 //
 //     node ../../tools/test-tmp.mjs --test --test-timeout=120000 test/*.test.js        (every package's `npm test`)
-import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync, statSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename, relative, resolve, isAbsolute } from 'node:path';
@@ -69,7 +69,11 @@ function commandLine(pid) { try { return readFileSync(`/proc/${pid}/cmdline`, 'u
  *  hold inline source, secrets or private paths, and CI logs are public. */
 function program(pid) { try { return basename(readlinkSync(`/proc/${pid}/exe`)); } catch { return '?'; } }
 function shown(file) { const r = relative(process.cwd(), resolve(file)); return r && !r.startsWith('..') && !isAbsolute(r) ? r : basename(file); }
-function testFile(pid) { const f = commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a)); return f ? shown(f) : null; }
+/** The test file a runner's child runs: an argument named like one that is a file from the child's own working directory (inline source is not). */
+function testFile(pid) {
+  const f = commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a));
+  try { return f && statSync(resolve(readlinkSync(`/proc/${pid}/cwd`), f)).isFile() ? shown(f) : null; } catch { return null; }
+}
 function listeningPorts(pid) {
   const sockets = new Set(), ports = [];
   try { for (const fd of readdirSync(`/proc/${pid}/fd`)) try { sockets.add(/^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1]); } catch {} } catch {}
