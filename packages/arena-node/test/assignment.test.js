@@ -30,7 +30,7 @@ const b32 = (n) => new Uint8Array(32).fill(n);
  *测 measuring is what happens when the source is broken.
  */
 const brokenNode = () => async () => { throw new Error('connect ECONNREFUSED'); };
-// TWO FREE PORTS (kanban #3919): the fixed 18120-18127 met a fedimintd listening on 18120 on the MacBook (EADDRINUSE); both are held open
+// TWO FREE PORTS (kanban #3919): the fixed 18120-18127 met a fedimintd listening on 18120 on the test machine (EADDRINUSE); both are held open
 // until both are known, so they differ
 const freePorts = async () => {
   const { createServer } = await import('node:net');

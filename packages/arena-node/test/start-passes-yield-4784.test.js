@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #4784 (CPU profile of Beelink seat 1's restart, 2026-12-14 06:46-06:52Z): a start's first passes each held the seat's thread for
+// kanban #4784 (CPU profile of seat 1 (the seat host)'s restart, 2026-12-14 06:46-06:52Z): a start's first passes each held the seat's thread for
 // tens of seconds - the seating agent's first index over every row of the rounds table, the head-to-head auditor's and the drawn attestor's
 // first reads of their windows (one .all() each), and the season's shares backfill planning the same 440 rounds at every start, none ever
 // filled - while /identity and every peer's ask waited (512 connections queued). Each now reads a page (or plans a round) a turn, with the

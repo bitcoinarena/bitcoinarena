@@ -23,7 +23,7 @@ test('unset, nothing is wrapped', () => {
   assert.equal(globalThis.WebSocket, before);
 });
 
-// kanban #3893 (measured 2026-11-27 20:40Z on the old Mac): the bot's overrides name each endpoint twice, with and without a trailing
+// kanban #3893 (measured 2026-11-27 20:40Z on the second host): the bot's overrides name each endpoint twice, with and without a trailing
 // slash, and the later pair won - wss://tn4.../fed2-N/guardian-next/ - which the fed2 seats' guardian path answers 400 (only the exact
 // path upgrades). All seven guardians of 4dc88be7 failed, so its wallet could neither join anew ("Failed to download client config")
 // nor claim a paid top-up ("no claim in 180 s"). A target with a path opens without the trailing slash; a bare host:port keeps its own.

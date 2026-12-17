@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // SIGN-IN SPEED (kanban #4531, the owner 2026-12-13: the "Signing in" card sat 10+ s on "finding the sync servers of this account").
-// Measured from the old Mac on 2026-12-13: seat1 and seat2.testnet.bitcoinarena.io answered nothing within 12 s, the other twelve seats'
+// Measured from the second host on 2026-12-13: seat1 and seat2.testnet.bitcoinarena.io answered nothing within 12 s, the other twelve seats'
 // /identity and /sync-servers in 0.07-0.46 s. The page asked the kept seats it had not verified this visit with an 8 s wait, then up to
 // five seats' /sync-servers with a 10 s wait each, all awaited: a dead seat among them held the card 8 + 10 s. Now: the seats are asked in
 // parallel with a short wait and the list is read as soon as a quorum of seats answered (still never one seat alone, #4861); the probes of

@@ -19,7 +19,7 @@
  *      off where it does not, and a dead trycloudflare name leaves.
  * Admin passwords are read only for a matched dir that needs a change, and never printed.
  *
- *   SEATS=http://127.0.0.1:31221,... GUARDIAN_ROOTS=/home/worker/blwp-testnet4,worker@192.168.1.18:m808/blwp-offload/fed2 \
+ *   SEATS=http://127.0.0.1:31221,... GUARDIAN_ROOTS=/home/worker/blwp-testnet4,worker@10.0.0.18:data/fed2 \
  *     [GUARDIAN_HOST=tn4.bitcoin-arena.io] [GW_DIR=~/blwp-gw] [GW_PORTS=a:31270,b:31280,c:31290] node tools/gateway-register.mjs [--dry]
  */
 import { readFileSync, readdirSync, existsSync } from 'node:fs';

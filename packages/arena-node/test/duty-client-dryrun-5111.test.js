@@ -36,10 +36,15 @@ test('#5111 the dry run: a grid at 41 for a client that reads to 40 is held back
 
 test('#5111 openGrid runs the dry run after its last build and before anything is sent, and says NOT POSTED', () => {
   const src = readFileSync(new URL('../src/duty-poster.js', import.meta.url), 'utf8');
-  const at = src.indexOf('const no = clientDryRun(built.templates || [])');
-  assert.ok(at > 0);
-  assert.ok(at > src.lastIndexOf('built = buildGrid(', src.indexOf('publishGridTx({ outs: built.outs')), 'after the grid is built for the last time');
-  assert.ok(at < src.indexOf('publishGridTx({ outs: built.outs'), 'before the transaction is made or sent');
+  // the first dry run, and - when the grid is written down to the client's most (kanban #5111 write-down) - a second one after that rebuild
+  const first = src.indexOf('let no = clientDryRun(built.templates || [])');
+  assert.ok(first > 0);
+  const send = src.indexOf('publishGridTx({ outs: built.outs');
+  const at = src.lastIndexOf('no = clientDryRun(built.templates || [])', send);
+  assert.ok(at >= first);
+  assert.ok(at > src.lastIndexOf('built = buildGrid(', send), 'after the grid is built for the last time');
+  assert.ok(at < send, 'before the transaction is made or sent');
+  assert.match(src.slice(first, first + 2000), /dutyDay: 'WRITTEN DOWN TO THE CLIENT'/);
   assert.match(src.slice(at, at + 600), /dutyDay: 'NOT POSTED'/);
   assert.match(src.slice(at, at + 600), /return \{ ok: false, why: `NOT POSTED: \$\{no\.text\}` \}/);
   const srv = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');

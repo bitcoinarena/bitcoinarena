@@ -678,7 +678,18 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     }
     // THE GAME'S PINNED CLIENT READS EVERY SERIES OF THE GRID, OR NOTHING IS POSTED (kanban #5111, after 2026-12-14: OPR v2/v3 days at 41, their
     // client reads to 40): the seat's own check (client-reads.js clientReadsRound, the one its doors refuse by) on each series' first round
-    { const no = clientDryRun(built.templates || []);
+    { let no = clientDryRun(built.templates || []);
+      // WRITTEN DOWN TO WHAT THE CLIENT READS (kanban #5111, 2026-12-15 00:06Z: the OPR v3 late day was picked at 41 - the cap above saw no
+      // client range on this path - and refused here with most 40): once, rebuilt at the client's most (not below 2.0) and checked again
+      if (no && Number.isInteger(no.most) && no.most >= TWO_ZERO_VERSION && no.most < protocolVersion) {
+        say({ dutyDay: 'WRITTEN DOWN TO THE CLIENT', game, from: protocolVersion, to: no.most, client: no.client });
+        protocolVersion = no.most;
+        contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
+        census = await censusFor({ ...contract, ...kind.fields });
+        await lessAbsent();
+        built = buildGrid({ contract, kind, ...opts, censusRootFor: () => census.root, censusEntries: () => census.entries, blockTicksAt: null });
+        no = clientDryRun(built.templates || []);
+      }
       if (no) {
         say({ dutyDay: 'NOT POSTED', game, why: no.text, client: no.client, protocol: no.protocol, most: no.most });
         notPosted.set(game, { atMs: now(), game, why: no.text, client: no.client, protocol: no.protocol, most: no.most });
@@ -779,7 +790,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (named.length) upgradeDay = named;
     }
     const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}),
-      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), ...(upgradeDay ? { upgradeDay } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
+      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), ...(upgradeDay ? { upgradeDay, ...(Number(env.ARENA_DUTY_UPGRADE_LEAD_MS) > 0 ? { upgradeCommitteeLeadMs: Number(env.ARENA_DUTY_UPGRADE_LEAD_MS) } : {}),
+        ...(Number.isInteger(Number(env.ARENA_DUTY_UPGRADE_TRIES)) && Number(env.ARENA_DUTY_UPGRADE_TRIES) > 0 ? { upgradeTries: Number(env.ARENA_DUTY_UPGRADE_TRIES) } : {}) } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
       extraFields: extraOf,
       postedPrimary: async (slot) => { const p = engines.get(game); return !!p && (p.state().mine || []).some((x) => x.slot === slot && !x.emergency); },
       local: new Set([toHex(seat.nodeKey)]), dir: join(dir, role === 'backup' ? `${game}-backup` : game),

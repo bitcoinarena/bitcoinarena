@@ -62,7 +62,13 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
   }
   const me = () => toHex(round.pubkey);
   let lastTick = null;
-  const contractOfStall = (rid) => { const row = round.get(rid); if (!row) return null; try { return decodeRoundContract(new Uint8Array(row.contract)); } catch { return null; } };
+  // THROUGH THE ROUND'S OWN contractOf (kanban #5163, a seat's profile 2026-12-16: the tick's contractOfStall 7 % of the seat - round.get read the
+  // whole row and decoded the contract to check it parses, then it was decoded again): one read of the contract, one decode, an open
+  // round's kept; the same null for no round or a contract that does not parse. A round without contractOf (a test's) reads as before.
+  const contractOfStall = (rid) => {
+    if (typeof round.contractOf === 'function') return round.contractOf(rid instanceof Uint8Array ? rid : new Uint8Array(rid));
+    const row = round.get(rid); if (!row) return null; try { return decodeRoundContract(new Uint8Array(row.contract)); } catch { return null; }
+  };
 
   const keep = (rid, stage, signer, c, bytes) => db.prepare('INSERT OR IGNORE INTO stall_notes (round_id, stage, signer, close_ms, bytes) VALUES (?, ?, ?, ?, ?)').run(rid, stage, signer, Number(stallCloseMs(c)), bytes);
   /** A note handed over: kept when it stands, this seat holds its round, and its round's draw holds its signer. The door is open, and the signer's key is all a stranger needs to bring. */

@@ -23,7 +23,7 @@
 // decided (FEDERATION.md F5); the fee lock expires back to its player as before.
 import { feeBpsOf, donationBpsOf, donationInFee } from '../../arena-protocol/src/fee.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';
-import { ed25519 } from '@noble/curves/ed25519.js';
+import { verifyEd25519Compat } from './ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 
 import { decodeRoundContract, decodeEntryContract, entryFederation, entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
@@ -852,7 +852,7 @@ export class LockSettlement {
         let entry; try { entry = decodeEntryContract(raw); } catch { continue; }
         if (toHex(entry.roundId) !== toHex(roundIdBytes)) continue;
         let good = false;
-        try { good = ed25519.verify(fromHex(c.signature), cancelId({ roundId: roundIdBytes, entryId }), entry.sessionPubkey); } catch { good = false; }
+        try { good = verifyEd25519Compat(fromHex(c.signature), cancelId({ roundId: roundIdBytes, entryId }), entry.sessionPubkey); } catch { good = false; }
         if (!good) continue;
         // VERSION 40 (kanban #4181): a carried cancel is one seat's word - inside the last margin before the close it is provisional here, and
         // stands only with 2f + 1 seats' READY marks at the decision instant (cancel-ready.js)
@@ -1454,7 +1454,7 @@ export class LockSettlement {
    * round this node signed whose kept shares are empty is planned again from its store (planOf - no preimage opened, no client
    * run), and the shares that plan names are kept when the plan pays as many as the signed one did. Answers how many were filled.
    */
-  // ONCE A DAY PER ROUND, AND THE LOOP LET GO BETWEEN ROUNDS (kanban #4784, measured 2026-12-14 on Beelink seat 1's restart: the 440 rounds of
+  // ONCE A DAY PER ROUND, AND THE LOOP LET GO BETWEEN ROUNDS (kanban #4784, measured 2026-12-14 on seat 1 (the seat host)'s restart: the 440 rounds of
   // a testnet4 seat whose shares stay empty were planned again at every start, signatures checked, ~30 s of the seat's thread in one go -
   // and none was ever filled): a round planned without filling is kept with when (lock_settlement_shares_tried) and planned again only
   // `retryMs` later; one round a turn
