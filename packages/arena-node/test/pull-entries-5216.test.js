@@ -8,7 +8,8 @@
 // The certificate seats B and C - A missed its seating (spec ruling #5216 c15961: only the keys it seats count). world(t, { slots: 7 }): a census of
 // nine, all drawn (5A.7: 9 for 7), the certificate seating five peers (threshold 5) and three reserves it does not seat, which may hand over an
 // entry's bytes but whose listings count for nothing.
-import { test } from 'node:test';
+// The share opening of a handout (arena-protocol handout.js openMyShare) is held at will (shareGate): the #5216 re-review's finding 4.
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -18,13 +19,12 @@ import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js'
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
 import { openStore, adoptIdentity } from '../src/store.js';
-import { serve } from '../src/server.js';
 import { Roster } from '../src/roster.js';
 import { signSeating, encodeSeatingCertificate, decodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { encodeRoundContract, decodeRoundContract, encodeEntryContract, entryId, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { chainOf, publicationOf } from '../../arena-protocol/tools/chainview.js';
 import { bondTransaction } from '../../arena-protocol/tools/bond.js';
 import { deriveCensus } from '../../arena-protocol/src/census.js';
@@ -33,6 +33,27 @@ import { bondSetFor } from '../src/curve.js';
 import { bondFor } from './curve.js';
 import { beaconFromChain } from '../../arena-protocol/src/beacon.js';
 import { HOSTED } from './plugins/hosted.js';
+import * as protocolHandout from '../../arena-protocol/src/handout.js';
+import { feldmanGroup } from '../src/curve.js';
+import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
+import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
+import { randomBytes } from 'node:crypto';
+
+// THE SHARE OPENING, HELD AT WILL: armed, the next openMyShare waits until the test lets it go (the real one runs after)
+const shareGate = { armed: false };
+const armShare = () => {
+  shareGate.reached = new Promise((r) => { shareGate.signal = r; });
+  shareGate.hold = new Promise((r) => { shareGate.release = r; });
+  shareGate.armed = true;
+};
+mock.module('../../arena-protocol/src/handout.js', { namedExports: { ...protocolHandout,
+  openMyShare: async (...a) => {
+    if (shareGate.armed) { shareGate.armed = false; shareGate.signal(); await shareGate.hold; }
+    return protocolHandout.openMyShare(...a);
+  } } });
+const { serve } = await import('../src/server.js');   // after the mock: server.js takes the held openMyShare (no static import above loads it)
+const rand = (n) => new Uint8Array(randomBytes(n));
+const secretScalar = () => { let p = rand(32); while (scalarFrom32(p) >= FIELD) p = rand(32); return p; };
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const keyOf = (b) => { const secret = b32(b); return { secret, pubkey: schnorr.getPublicKey(secret) }; };
@@ -65,22 +86,22 @@ const contractFor = (nodes, censusRoot, extra = {}) => ({
   stakeMsat: 0n, bondMinSats: 50000n, blockTicks: BLOCK_TICKS, exposureReference: 1000, corridorHalfWidth: 40,
   spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes, ...extra,
 });
-// a free entry of round `rid`, its bytes and id
-const entryOf = (rid, n) => {
+// a free entry of round `rid`, its bytes and id; `extra`: fields set over the defaults (a handout's ref and stake point)
+const entryOf = (rid, n, extra = {}) => {
   const fields = {
     roundId: rid, playerPubkey: keyOf(0x60 + n).pubkey, sessionPubkey: keyOf(0x70 + n).pubkey, stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: entryFeeMsat(0n), donationMsat: 0n,
     joinTick: 0, worldSecret: b32(0x5e), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
-    stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32),
+    stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32), ...extra,
   };
   return { bytes: encodeEntryContract(fields), hex: toHex(entryId(fields)) };
 };
 
 // A PEER (B or C): GET /api/round-result lists `view` (entry ids, any strings), GET /entry?id= answers `entries[id]` (bytes), GET /seating the
 // certificate of the role; every other door answers what a seat with nothing to say would. `asked`: every request it got, path and query; GET /results
-// answers 404 (no signed result names anything).
+// answers 404 (no signed result names anything). GET /handout?id= answers `handouts[id]` (bytes).
 // `held[path]`: a promise the door at that path waits on before it answers.
 const peer = () => new Promise((resolve) => {
-  const p = { view: [], entries: {}, certs: {}, asked: [], held: {} };
+  const p = { view: [], entries: {}, handouts: {}, certs: {}, asked: [], held: {} };
   p.server = createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
     p.asked.push(`${u.pathname}${u.search}`);
@@ -88,6 +109,7 @@ const peer = () => new Promise((resolve) => {
     const json = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     if (u.pathname === '/api/round-result') return json(200, { players: p.view.map((entry) => ({ entry })) });
     if (u.pathname === '/entry') { const b = p.entries[u.searchParams.get('id')]; if (!b) { res.writeHead(404); return res.end('no such entry'); } res.writeHead(200, { 'content-type': 'application/octet-stream' }); return res.end(Buffer.from(b)); }
+    if (u.pathname === '/handout') { const b = p.handouts[u.searchParams.get('id')]; if (!b) { res.writeHead(404); return res.end('no such handout'); } res.writeHead(200, { 'content-type': 'application/octet-stream' }); return res.end(Buffer.from(b)); }
     if (u.pathname === '/seating') { const c = p.certs[u.searchParams.get('role')]; return c ? json(200, { cert: c }) : json(404, {}); }
     if (u.pathname === '/seating-batch') return json(200, { rounds: {} });
     res.writeHead(404); res.end('no such door');
@@ -98,6 +120,7 @@ const peer = () => new Promise((resolve) => {
 // THE WORLD: seat A served with seating on, over a census of A and its peers (B, C; eight for `slots` 7), every one drawn; the round opened at A with
 // no entry. certOf(role): the certificate the first threshold of drawn peers other than A sign (`seated`: B and C; five for 7), which every peer hands
 // at GET /seating; `reserves`: the drawn peers it does not seat. `logs`: A's console lines. `tickMs`: A's seating tick (ARENA_SEATING_TICK_MS).
+// another(i): round i more opened at A, of the same contract but its start i ms later - { rid, ridHex, cert(role) }, the certificate its draw seats.
 async function world(t, { tickMs = null, slots = 2 } = {}) {
   const env = { ARENA_SEEN_REACH: '0', ...(tickMs ? { ARENA_SEATING_TICK_MS: String(tickMs) } : {}) };   // the peers answer no /identity
   for (const [k, v] of Object.entries(env)) {
@@ -140,12 +163,18 @@ async function world(t, { tickMs = null, slots = 2 } = {}) {
   const secretOf = new Map([ka, ...kothers].map((k) => [toHex(k.pubkey), k.secret]));
   const made = new Map();
   const certOf = (role) => made.get(role) || made.set(role, makeCert(role)).get(role);
-  const makeCert = (role) => {
-    const drawn = roster.committeeFor(rid, role);
+  const makeCert = (role, of = rid) => {
+    const drawn = roster.committeeFor(of, role);
     assert.equal(drawn.ok, true, drawn.why);
     const seated = drawn.drawn.map((e) => e.pubkey).filter((k) => toHex(k) !== toHex(ka.pubkey)).slice(0, sitting);
-    const signatures = seated.map((k) => ({ nodePubkey: k, signature: signSeating({ roundId: rid, role, seated }, (d) => schnorr.sign(d, secretOf.get(toHex(k)))) }));
-    return toHex(encodeSeatingCertificate({ roundId: rid, role, seated, signatures }));
+    const signatures = seated.map((k) => ({ nodePubkey: k, signature: signSeating({ roundId: of, role, seated }, (d) => schnorr.sign(d, secretOf.get(toHex(k)))) }));
+    return toHex(encodeSeatingCertificate({ roundId: of, role, seated, signatures }));
+  };
+  const another = (i) => {
+    const r = a.round.open({ ...contract, startTimeMs: contract.startTimeMs + BigInt(i) });
+    const j = roster.assignSignerNodes(r);
+    assert.equal(j.ok, true, j.why);
+    return { rid: r, ridHex: toHex(r), cert: (role) => makeCert(role, r) };
   };
   for (const p of others) for (const role of ROLES) p.certs[role] = certOf(role);
   const drawnHex = new Set(roster.committeeFor(rid, 'settlement').drawn.map((e) => toHex(e.pubkey)));
@@ -154,7 +183,7 @@ async function world(t, { tickMs = null, slots = 2 } = {}) {
   assert.ok(seated.every(Boolean) && seated.length === sitting && drawnHex.size === keys.length && reserves.length === others.length - sitting, 'every node drawn, the first peers seated');
   const at = (path, init) => fetch(`http://127.0.0.1:${a.port}${path}`, init);
   const status = async (path) => { const r = await at(path); await r.arrayBuffer(); return r.status; };
-  return { a, b, c, seated, reserves, db, rid, ridHex: toHex(rid), contract, certOf, logs, at, status };
+  return { a, b, c, seated, reserves, db, rid, ridHex: toHex(rid), contract, certOf, logs, at, status, another, keyOf: (p) => fromHex(p.key) };
 }
 
 // a peer's certificate handed to A by POST /seating: refused for want of an entry, and that refusal starts the pull
@@ -315,4 +344,64 @@ test('#5216 c15961: a certificate whose signature does not verify, after entry c
   for (const p of [w.b, w.c]) for (const door of ['/api/round-result', '/entry', '/seating?']) assert.equal(asked(p, door).length, 0, `no peer read: nothing asked at ${door}`);
   assert.equal(await w.status(`/entry?id=${e.hex}`), 404, 'no entry pulled');
   assert.equal(await w.status(`/seating?round=${w.ridHex}&role=game`), 404, 'no certificate kept');
+});
+
+// THE #5216 RE-REVIEW, finding 4: the handout of an entry a pull takes is kept only while the shutdown has not begun - read again after the share is
+// opened (an await), right before the handout is written. An entry dealt to A and B: A opens its share, the handout is kept with the entry; with A's
+// close begun while its share opens, neither is
+const dealtEntry = async (w, n) => {
+  const e = rand(32);
+  const dealt = await protocolHandout.dealHandout({ preimage: secretScalar(), signerNodes: [w.a.round.pubkey, w.keyOf(w.b)], roundId: w.rid, playerPubkey: keyOf(0x60 + n).pubkey,
+    ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e), coefficients: Array.from({ length: receiptsNeeded(2) - 1 }, () => scalarFrom32(rand(32)) % FIELD),
+    needed: receiptsNeeded(2), curve: feldmanGroup });
+  assert.equal(dealt.ok, true, dealt.why);
+  const entry = entryOf(w.rid, n, { vssSharesRef: dealt.id, stakePoint: dealt.handout.commitments[0] });
+  for (const p of [w.b, w.c]) { p.view = [entry.hex]; p.entries[entry.hex] = entry.bytes; p.handouts[toHex(dealt.id)] = protocolHandout.encodeHandout(dealt.handout); }
+  return { entry, id: dealt.id };
+};
+test('#5216 re-review 4: an entry with a handout, pulled: its handout is opened and kept with it (the control)', async (t) => {
+  const w = await world(t);
+  const { entry, id } = await dealtEntry(w, 10);
+  assert.equal((await postCert(w)).status, 409, 'posted: refused, a pull begun');
+  assert.ok(await until(async () => (await w.status(`/entry?id=${entry.hex}`)) === 200), `the entry lands: ${w.logs.filter((l) => /5216/.test(l)).join(' | ')}`);
+  assert.ok(w.a.round.handout(id), 'its handout is kept');
+});
+test('#5216 re-review 4: A closes while the share of a pulled entry\'s handout opens: neither the handout nor the entry is written', async (t) => {
+  const w = await world(t);
+  const { entry, id } = await dealtEntry(w, 11);
+  armShare();
+  assert.equal((await postCert(w)).status, 409, 'posted: refused, a pull begun');
+  await shareGate.reached;
+  await w.a.close();
+  shareGate.release();
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(w.a.round.handout(id), null, 'no handout written after close began');
+  assert.equal(w.a.round.entriesOf(w.rid).length, 0, `no entry written after close began (${entry.hex.slice(0, 16)})`);
+});
+
+// Finding 5: which ids a pull tries turns with the agent's lap, so no state is lost to other rounds - the review 3 case, with the views of 256 other
+// rounds read between its first pull and its second (the tried ids the server kept for 256 rounds were pushed out by them)
+test('#5216 re-review 5: three ids no peer can hand over ahead of the honest entry, 256 other rounds pulled between: the second pull still tries the fourth id', async (t) => {
+  const w = await world(t);
+  const honest = entryOf(w.rid, 12), junk = [0xd1, 0xd2, 0xd3].map((n) => toHex(b32(n)));
+  for (const p of [w.b, w.c]) { p.view = [...junk, honest.hex]; p.entries[honest.hex] = honest.bytes; }
+  const real = Date.now.bind(Date);
+  let shift = 0;
+  t.mock.method(Date, 'now', () => real() + shift);
+  const triedIn = (hex) => w.logs.filter((l) => l.includes(`[seating] ${hex.slice(0, 16)}: entry `) && l.includes('not taken')).length;
+  assert.equal((await postCert(w)).status, 409, 'posted: refused, a pull begun');
+  assert.ok(await until(() => triedIn(w.ridHex) === 3), 'the first pull tried three ids');
+  assert.equal(await w.status(`/entry?id=${honest.hex}`), 404, 'and not the honest entry');
+  const others = Array.from({ length: 256 }, (_, i) => w.another(i + 1));
+  for (let i = 0; i < others.length; i += 4) {
+    const batch = others.slice(i, i + 4);
+    for (const o of batch) {
+      const r = await w.at('/seating', { method: 'POST', body: Buffer.from(o.cert('game'), 'hex') });
+      assert.equal(r.status, 409, await r.text());
+    }
+    assert.ok(await until(() => batch.every((o) => triedIn(o.ridHex) === 3)), `round ${i + 1}'s batch pulled, its views read and three ids tried`);
+  }
+  shift = 61000;   // past the first round's rest
+  assert.equal((await postCert(w)).status, 409, 'posted again after the rest: refused, a second pull begun');
+  assert.ok(await until(async () => (await w.status(`/entry?id=${honest.hex}`)) === 200), `the second pull tries the fourth id: the honest entry lands: ${w.logs.filter((l) => l.includes(w.ridHex.slice(0, 16))).join(' | ')}`);
 });

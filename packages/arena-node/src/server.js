@@ -9803,6 +9803,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // order pins the same seat first.
     const k = from.length ? (takeTurn = (takeTurn + 1) % 1048576) % from.length : 0, order = [...from.slice(k), ...from.slice(0, k)];
     for (const base of order) {
+      if (stopped()) return { ok: false, why: 'this seat is closing' };   // the #5216 re-review, finding 4: a failed read goes on to no next holder
       let entry, proof = null;
       try {
         const r = await peerGet(`${base}/entry?id=${entryHex}`);
@@ -9820,6 +9821,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // OR THE ROUND'S CERTIFIED LOCK SET NAMES IT (kanban #4130): a threshold of seats signed that its stake was seen before the close
       const held = heldBy >= needed || certified;
       let signers = null;   // kanban #4327: one peer's answer never throws out of the take
+      if (!held && stopped()) return { ok: false, why: 'this seat is closing' };
       if (!held) { try { signers = await verifier.signersNaming(rid, eid, entry.playerPubkey, { entry }); } catch { signers = new Set(); } }
       if (!held && counts) signers = new Set([...signers].filter((k) => counts.has(k)));
       if (!held && signers.size < needed) return { ok: false, why: `${signers.size} of ${needed} seats signed a result naming it, ${heldBy} hold it` };
@@ -9835,7 +9837,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const same = stakePointIsTheHandouts(entry, decodeHandout(bytes));
           if (!same.ok) { why = `${base}'s handout: ${same.why}`; continue; }
           if (stopped()) return { ok: false, why: 'this seat is closing' };
-          const took = await takeHandout(bytes, { accepted: true });
+          const took = await takeHandout(bytes, { accepted: true, stopped });
           if (!took.ok) { why = `${base}'s handout: ${took.why}`; continue; }
         } catch (e) { why = `${base}'s handout: ${e.message}`; continue; }
       }
@@ -10104,12 +10106,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // (ruling #5216 c15961: the agent passes them, `counted`), its bytes hash to its id, of this round - never on one peer's word. A lock is no separate
   // read: a seat takes one only for an entry it holds (its lock door answers 404 without it), so every lock is of an entry listed. At most
   // PULL_ENTRIES_TRIED ids a pull, the most held by seated keys first: a peer naming junk ids costs that many reads. The
-  // next pull of the round tries the ids not tried yet (the #5216 review, finding 3: with the same views the same three junk ids came first every time),
-  // and once every id listed is tried it starts again; PULL_TRIED_ROUNDS rounds' tried ids kept. Nothing is written once the shutdown has begun.
+  // next lap of the round's pulls tries the next ids in that order (the #5216 review, finding 3: with the same views the same three junk ids came first
+  // every time), wrapping round: the agent's `lap` turns the order, so no state kept here can be pushed out by other rounds (the re-review, finding 5:
+  // a tried set of 256 rounds lost a round's place within one lap of a long table). Nothing is written once the shutdown has begun.
   // True once the round holds an entry here
-  const PULL_ENTRIES_TRIED = 3, PULL_TRIED_ROUNDS = 256;
-  const pullTried = new Map();   // round hex -> the ids its pulls tried since the last time every listed id was
-  pullRoundEntries = async (rid, { peers: given, counted }) => {
+  const PULL_ENTRIES_TRIED = 3;
+  pullRoundEntries = async (rid, { peers: given, counted, lap = 0 }) => {
     if (!round.get(rid)) return false;
     if (round.entriesOf(rid).length) return true;
     // WHO COUNTS (spec ruling #5216 c15961 point 2): a listing counts once per key the verified certificate seats (`counted`); a drawn seat it does not
@@ -10123,15 +10125,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     views.forEach((v, i) => { if (v) for (const e of v) if (/^[0-9a-f]{64}$/.test(e)) (holders.get(e) || holders.set(e, []).get(e)).push(peers[i]); });
     const countOf = (from) => new Set(from.map((b) => nodeAt.get(b)).filter((k) => k && counted.has(k))).size;
     const ranked = [...holders].map(([e, from]) => [e, from, countOf(from)]).sort((a, b) => b[2] - a[2] || b[1].length - a[1].length);
-    let tried = pullTried.get(hex);
-    if (!tried || ranked.every(([e]) => tried.has(e))) tried = new Set();
-    pullTried.delete(hex); pullTried.set(hex, tried);
-    if (pullTried.size > PULL_TRIED_ROUNDS) pullTried.delete(pullTried.keys().next().value);
-    for (const [e, from, heldBy] of ranked.filter(([e]) => !tried.has(e)).slice(0, PULL_ENTRIES_TRIED)) {
+    const at = ranked.length ? (lap * PULL_ENTRIES_TRIED) % ranked.length : 0;
+    for (const [e, from, heldBy] of [...ranked.slice(at), ...ranked.slice(0, at)].slice(0, PULL_ENTRIES_TRIED)) {
       if (shuttingDown) return false;
-      tried.add(e);
       let got; try { got = await takeAcceptedEntry(rid, e, from, { stopped: () => shuttingDown, heldBy, counts: counted }); } catch (err) { got = { ok: false, why: err.message }; }
-      if (got.ok) { pullTried.delete(hex); return true; }
+      if (got.ok) return true;
       console.log(`[seating] ${hex.slice(0, 16)}: entry ${e.slice(0, 16)} named by ${from.length} of ${peers.length} seats not taken, ${heldBy} of them seated: ${String(got.why).slice(0, 120)} (kanban #5216)`);
     }
     return false;
@@ -10213,8 +10211,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     } catch (e) { return `the federation could not be asked: ${e.message}`; }
     return null;
   };
-  // `lockMade`: the STAKE_LOCK_HEADER a client sent with the handout, or null.
-  const takeHandout = async (bytes, { accepted = false, lockMade = null } = {}) => {
+  // `lockMade`: the STAKE_LOCK_HEADER a client sent with the handout, or null. `stopped()` (the #5216 re-review, finding 4; only the seating pull passes
+  // one): the shutdown has begun - read again after the share is opened, so nothing is kept once it has
+  const takeHandout = async (bytes, { accepted = false, lockMade = null, stopped = () => false } = {}) => {
     let handout;
     try { handout = decodeHandout(bytes); } catch (e) { return { ok: false, status: 400, why: 'that is not a handout: ' + e.message }; }
     const forRound = round.get(handout.roundId);
@@ -10296,6 +10295,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!seen.ok) return { ok: false, status: 409, why: seen.why };
     const mine = await openMyShare(handout, { pubkey: round.pubkey, secret: round.identity.secret, curve: feldmanGroup });
     if (!mine.ok) return { ok: false, status: 409, why: mine.why };
+    if (stopped()) return { ok: false, status: 503, why: 'this seat is closing' };
     const id = handoutId(handout);
     // A ROUND KEEPS A BOUNDED NUMBER OF HANDOUTS NO ENTRY NAMES (kanban #1605): a handout needs no entry, no lock and no known key, so a
     // stranger dealing fresh player keys stored 320 of 320 for one round (the disk, and every POST /refused-lock decodes them all). Past

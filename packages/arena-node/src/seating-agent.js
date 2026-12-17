@@ -160,10 +160,11 @@ export function writeStamped(db, { stamp, stampAll }) {
 export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, nowMs = () => Date.now(), log = () => {}, windowOf = () => null,
   onSeated = () => {}, leftNode = () => false, contractOf = () => null, leftOutOf = () => [], testHoldPresents = null, endpointOf = null, holdsOf = null, servesRound = () => true, proveReach = null, silentAfterMs = SILENT_AFTER_MS,
   pullEntries = null, closing = () => false }) {
-  // `pullEntries(rid, { peers, counted })` (kanban #5216, ruling #5206 c15419 point 2, ruling #5216 c15961): pulls round `rid`'s entries into this seat's
+  // `pullEntries(rid, { peers, counted, lap })` (kanban #5216, ruling #5206 c15419 point 2, ruling #5216 c15961): pulls round `rid`'s entries into this seat's
   // store from the drawn seats `peers` ([{ base, node }]: an address and the node key hex it is, null for an address two nodes name), each checked as an
   // entry taken past the door is (server.js pullRoundEntries: a threshold of holders, or signed results) - counting only the keys `counted` (a Set of
-  // node keys hex, the ones the verified certificate seats) - true once the round holds one. Given, a certificate after entry close is taken only with
+  // node keys hex, the ones the verified certificate seats); `lap`, the pull's lap of the covered rounds, turns which listed ids are tried - true once
+  // the round holds one. Given, a certificate after entry close is taken only with
   // a verified entry or lock held or pulled. Not given (the unit harnesses): a seat that
   // ran no retry of the round still takes a peer's certificate with none held, as before #5216 (#576, #765, #803)
   // `closing()`: the server's shutdown has begun (kanban #4784, #5216 review finding 4) - from the start, so a pull begun before the first tick hands in
@@ -544,11 +545,17 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     let canonicalKey = null;
     try {
       const d = decodeSeatingCertificate(bytes), by = new Map(d.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
-      const canon = encodeSeatingCertificate({ roundId: d.roundId, role: d.role, seated: d.seated, signatures: d.seated.map((k) => ({ nodePubkey: k, signature: by.get(toHex(k)) || new Uint8Array(64) })) });
-      if (held && Buffer.compare(Buffer.from(held.cert), Buffer.from(canon)) === 0) return { ok: true, kept: false };
+      // THE SEEN GROUPS, JUSTIFICATIONS AND PRESIGS AS THEY CAME (the #5216 re-review, finding 1): verifySeating and the presig check read every byte
+      // after the signatures, so a copy without them (or with them unsorted, or an empty justification list) refused first answered for the complete
+      // copy of the same signatures. Only the signatures are normalized; the rest follows them byte for byte (the head's length is the count's alone)
+      const head = encodeSeatingCertificate({ roundId: d.roundId, role: d.role, seated: d.seated, signatures: d.signatures });
+      const canon = Buffer.concat([encodeSeatingCertificate({ roundId: d.roundId, role: d.role, seated: d.seated, signatures: d.seated.map((k) => ({ nodePubkey: k, signature: by.get(toHex(k)) || new Uint8Array(64) })) }),
+        Buffer.from(bytes).subarray(head.length)]);
+      if (held && Buffer.compare(Buffer.from(held.cert), canon) === 0) return { ok: true, kept: false };
       canonicalKey = `${toHex(rid)}:${role}:${supersede ? 's' : '-'}:${held ? toHex(seatingIdOfCert(held.cert)) : '-'}:${toHex(sha256(canon))}`;   // kanban #3296: the hash, not the ~65 KB canonical bytes (a stranger's padded junk filled the heap)
       const was = refusedCerts.get(canonicalKey);
-      if (was && !(was.after && mayCertify(was.after, role))) { lastRound = was.after; return was.r; }
+      // the keys that count are read again (finding 3): a legacy game certificate's are the settlement seating held now, which may have come since
+      if (was && !(was.after && mayCertify(was.after, role))) { lastRound = was.after && { ...was.after, counted: countedBy(rid, role, was.after.seated, was.after.contract) }; return was.r; }
       lastCanonicalKey = canonicalKey;   // after the cached answer (the re-review of W3t fix 1): a hit never rewrites its entry, so an `after` is never lost
     } catch { /* it does not decode: verifySeating says why */ }
     const check = checkFor(rid, role, index);
@@ -558,7 +565,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // A FIRST CERTIFICATE AFTER ENTRY CLOSE, by the batch answer or POST /seating (kanban #5206 c15419, #5201): kept only as mayCertify says (a verified
     // entry or lock of the round, and for now no retry run here); one held before entry close stands. Its signatures are checked first (spec ruling
     // #5216 c15961 point 1): only a certificate that verifies starts a pull (keepCert), whose entries count by the keys it seats (`counted`)
-    lastRound = { rid, contract: check.contract, counted: countedBy(rid, role, v.seating.seated.map(seatedHexOf), check.contract) };
+    const seated = v.seating.seated.map(seatedHexOf);
+    lastRound = { rid, contract: check.contract, seated, counted: countedBy(rid, role, seated, check.contract) };
     if (!held && !mayCertify(lastRound, role)) return { ok: false, why: NO_CERT_AFTER_CLOSE };
     // KEPT ONLY IN ITS CANONICAL FORM (kanban #1711): verifySeating checks the seated members' signatures and nothing else, so a
     // stranger who read them off GET /seating-batch could pad a standing certificate with 65,000 junk (nodePubkey, signature)
@@ -828,7 +836,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // a long table goes on from there next time); PULLS_KEPT rounds' state kept, an idle one let go first (a running one never).
   // Each round's read is server.js's, capped per peer (GET /api/round-result, GET /entry: their timeouts and body caps) and in entries tried
   const PULL_REST_MS = 60000, PULL_REST_MOST_MS = 1800000, PULLS_AT_ONCE = 4, PULL_ROUNDS = 8, PULLS_KEPT = 4096;
-  const pulls = new Map();   // round hex -> { at: its last pull's end, wait: from then until the next, rest: the wait after the next lap that finds nothing, cursor, running }
+  const pulls = new Map();   // round hex -> { at: its last pull's end, wait: from then until the next, rest: the wait after the next lap that finds nothing, cursor, lap, running }
   const pullsRunning = new Set();
   const pullFor = (t, role) => {
     if (!pullEntries || stopped()) return;
@@ -838,7 +846,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     let p = pulls.get(k);
     if (p && (p.running || now - p.at < p.wait)) return;
     if (!p) {
-      p = { at: 0, wait: 0, rest: PULL_REST_MS, cursor: 0, running: null };
+      p = { at: 0, wait: 0, rest: PULL_REST_MS, cursor: 0, lap: 0, running: null };
       pulls.set(k, p);
       if (pulls.size > PULLS_KEPT) for (const [key, q] of pulls) if (!q.running && key !== k) { pulls.delete(key); break; }
     }
@@ -853,9 +861,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const k = toHex(t.rid), lacking = SEATING_ROLES.filter((x) => !hasCert(t.rid, x));
     if (!lacking.length) return PULL_REST_MS;
     // every drawn seat is asked (one not seated may still hand over the bytes), each address with the node it is; an address two nodes name is the
-    // view of neither, so it counts for none (server.js pullRoundEntries)
+    // view of neither, so it counts for none (server.js pullRoundEntries). The settlement draw is asked too when only the game lacks one (the #5216
+    // re-review, finding 2): on a legacy split draw the settlement seating's keys are the ones that count (countedBy), and some may not be game-drawn
     const nodeAt = new Map();
-    for (const x of lacking) {
+    for (const x of new Set([...lacking, 'settlement'])) {
       const c = roster.committeeFor(t.rid, x, round.get(t.rid) ? {} : { posted: t.contract });
       if (c.ok) for (const { url, key } of endpointKeysOf(c.drawn, round.pubkey, endpointOf)) if (!rests(url)) nodeAt.set(url, nodeAt.has(url) && nodeAt.get(url) !== key ? null : key);
     }
@@ -863,10 +872,14 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const bases = [...nodeAt.keys()], peers = bases.map((base) => ({ base, node: nodeAt.get(base) }));
     const list = [...coveredRounds(t.rid, role, t.contract)], from = p.cursor < list.length ? p.cursor : 0, part = list.slice(from, from + PULL_ROUNDS);
     p.cursor = from + PULL_ROUNDS < list.length ? from + PULL_ROUNDS : 0;
+    // `lap`: the laps of the covered rounds begun before this one - server.js turns each round's ids by it, so a lap tries ids the last one did not
+    // (the #5216 re-review, finding 5: a tried set the server kept for 256 rounds lost a round's place within one lap of a long table)
+    const lap = p.lap;
+    if (!p.cursor) p.lap++;
     let landed = null;
     for (const r of part) {
       if (stopped()) return PULL_REST_MS;
-      if (await pullEntries(r, { peers, counted: t.counted })) { landed = r; break; }
+      if (await pullEntries(r, { peers, counted: t.counted, lap })) { landed = r; break; }
     }
     if (stopped()) return PULL_REST_MS;
     if (!landed) { const wait = p.cursor ? PULL_REST_MS : p.rest; if (!p.cursor) p.rest = Math.min(p.rest * 2, PULL_REST_MOST_MS); return wait; }
