@@ -449,7 +449,8 @@ export function createDayDuty(o) {
       : tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
     const kind = { ...creator, fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
       base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
-    const gridAsk = (withHosting) => openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(withHosting && hostingOut ? [hostingOut] : [])], waitBeacon: false,
+    // the first announcement handed back unsent (announceLater, kanban #3767 review r2): sent once the posting is kept
+    const gridAsk = (withHosting) => openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(withHosting && hostingOut ? [hostingOut] : [])], waitBeacon: false, announceLater: true,
       slots: times.slots, windowMs: BigInt(shape.periodMs), entryAfterStartMs: BigInt(shape.entryAfterStartMs), firstCloseMs: BigInt(times.firstStartMs + shape.entryAfterStartMs) });
     let got = await gridAsk(true);
     // THE ROOT NEVER MAKES THE DUTY TRANSACTION NON-STANDARD (ruling 12701 on kanban #4392 (2)): a posting the node's relay policy refuses for its
@@ -462,7 +463,7 @@ export function createDayDuty(o) {
       series: (got.series || []).length, firstStart: got.firstStart, lastClose: got.lastClose, committeeTime: got.committeeTime }); return null; }
     if (!got.ok) throw new Error(got.why || 'the grid was not published');
     const n = plan || late ? keptOf(slot).filter((k) => k.emergency).length + 1 : 0;
-    const tracksFirstAnnounce = !!(got.announcePending || got.announced);
+    const tracksFirstAnnounce = !!(got.announceLater || got.announcePending || got.announced);
     // the dead primary this one posts again (kanban #4900 Q2): moved aside, kept as this node's own
     if (!plan && !late && existsSync(fileOf(slot))) renameSync(fileOf(slot), join(dir, `${item}-${slot}-dead${deadKeptOf(slot).length + 1}.json`));
     const k = { file: plan || late ? join(dir, `${item}-${slot}-e${n}.json`) : fileOf(slot), item, slot, target: new Date(startMs).toISOString(), txid: got.txid, series: got.series, lines: got.lines,
@@ -471,8 +472,8 @@ export function createDayDuty(o) {
       // THE FIRST ANNOUNCEMENT'S TRY, KEPT BEFORE ITS ANSWER (kanban #3767 review 2): a restart while it is out waits DUTY_RESEND_EVERY_MS
       ...(tracksFirstAnnounce ? { announce: { txid: got.txid, tries: 1, atMs: now() } } : {}) };
     keep(k);
-    // AND ITS ANSWER TAKEN BEHIND THE PASS (review 4: up to announceGrid's 20 s each, and the next game's posting waited on it)
-    if (tracksFirstAnnounce) firstAnswered(k, got.announcePending || got.announced);
+    // AND SENT ONLY THEN, ITS ANSWER TAKEN BEHIND THE PASS (review 4: up to announceGrid's 20 s each, and the next game's posting waited on it)
+    if (tracksFirstAnnounce) answered(k, got.announceLater ? got.announceLater() : got.announcePending || got.announced, 1);
     seen.mine.push({ app: game, slot, txid: got.txid, emergency: !!(plan || late), atMs: now() });
     say({ dutyDay: plan ? 'EMERGENCY PUBLISHED' : late ? 'LATE DAY PUBLISHED' : 'published', item, slot, target: k.target, txid: got.txid, series: got.series.map((x) => x.slice(0, 16)), rounds: got.rounds,
       version: base.version, gameId: String(base.id || '').slice(0, 16), censusHeight: base.censusHeight, committeeTime: new Date(times.committeeMs).toISOString(), firstStart: new Date(times.firstStartMs).toISOString() });
@@ -689,11 +690,16 @@ export function createDayDuty(o) {
     const raw = await hexOf(k.txid);
     if (!raw) { say({ dutyDay: 'not re-announced', item, slot: k.slot, txid: k.txid.slice(0, 16), why: 'its bytes are neither in the wallet nor in the mempool' }); k.announce = { ...a, tries: a.tries + 1, atMs: nowMs, why: 'no bytes' }; return true; }
     // the try kept before it is sent (kanban #3767 review 2): a restart while it is out counts it and waits DUTY_RESEND_EVERY_MS
-    k.announce = { txid: k.txid, tries: a.tries + 1, atMs: nowMs }; keep(k);
-    let r; try { r = await announce({ lines: k.lines, tx: raw.hex, targets: k.announcedTo || [] }); } catch (e) { r = { took: 0, of: 0, why: e.message }; }
-    k.announce = { txid: k.txid, tries: a.tries + 1, atMs: nowMs, took: r.took, of: r.of };
-    if (r.of > 0 && r.took === r.of) k.announcedTxid = k.txid;
-    say({ dutyDay: 're-announced', item, slot: k.slot, txid: k.txid.slice(0, 16), replaced: (k.replaced || []).map((x) => x.slice(0, 16)), seats: `${r.took}/${r.of}`, try: k.announce.tries, ...(r.why ? { why: r.why } : {}) });
+    const tries = a.tries + 1, txid = k.txid, replaced = (k.replaced || []).map((x) => x.slice(0, 16));
+    k.announce = { txid, tries, atMs: nowMs }; keep(k);
+    const sent = Promise.resolve().then(() => announce({ lines: k.lines, tx: raw.hex, targets: k.announcedTo || [] })).catch((e) => ({ took: 0, of: 0, why: e.message }))
+      .then((r) => { say({ dutyDay: 're-announced', item, slot: k.slot, txid: txid.slice(0, 16), replaced, seats: `${r.took}/${r.of}`, try: tries, ...(r.why ? { why: r.why } : {}) }); return r; });
+    // A REFUSED FIRST ANNOUNCEMENT'S RETRY IS ANSWERED BEHIND THE PASS (kanban #3767 review r2-3: a held retry held every later game's pass, and two
+    // 20 s timeouts let the next rank take an on-demand table after 30 s); a fee raise's (#1126) is still waited for here
+    if (!k.bumped) { answered(k, sent, tries); return true; }
+    const r = await sent;
+    k.announce = { txid, tries, atMs: nowMs, took: r.took, of: r.of };
+    if (r.of > 0 && r.took === r.of) k.announcedTxid = txid;
     return true;
   };
   /**
@@ -744,22 +750,24 @@ export function createDayDuty(o) {
   };
   const sending = new Set();
   /**
-   * A FIRST ANNOUNCEMENT'S ANSWER (kanban #3767 review 4), taken when it comes: merged into the posting's file as it stands then - and the
-   * pass's copy - only while both still name that txid and that first try (a fee raise or a retry meanwhile keeps its own); settled() waits on it.
+   * AN ANNOUNCEMENT'S ANSWER TAKEN WHEN IT COMES (kanban #3767 review 4): a first one's, or a refused first one's retry (review r2-3) - merged
+   * into the posting's file as it stands then, only while it still names that txid and that try (a fee raise or a later try keeps its own).
+   * One that comes during a pass waits for the pass's end (review r2-1: the pass writes the copies it read, and its verdict write took the
+   * answer back out); settled() waits for it to be taken or queued.
    */
-  const firstAnswered = (k, answer) => {
+  const afterPass = [];
+  const answered = (k, answer, tries) => {
     const { file, txid } = k;
-    const into = (x, r) => {
-      if (!x || x.txid !== txid || !x.announce || x.announce.txid !== txid || x.announce.tries !== 1) return false;
+    const merge = (r) => {
+      let x = null; try { x = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
+      if (!x || x.txid !== txid || !x.announce || x.announce.txid !== txid || x.announce.tries !== tries) return;
       x.announce = { ...x.announce, took: r.took, of: r.of };
       if (r.of > 0 && r.took === r.of) x.announcedTxid = txid;
-      return true;
+      keep({ file, ...x });
     };
     const p = Promise.resolve(answer).catch(() => null).then((got) => {
       const r = got || { took: 0, of: 0 };
-      into(k, r);
-      let cur = null; try { cur = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
-      if (into(cur, r)) keep({ file, ...cur });
+      if (busy) afterPass.push(() => merge(r)); else merge(r);
     }).catch(() => {}).finally(() => sending.delete(p));
     sending.add(p);
   };
@@ -993,7 +1001,10 @@ export function createDayDuty(o) {
       if (lateDay) await lateStep(view, idx, marks, ready);
       await watch(view, idx, await standingOf([...idx.markers, ...(await mempoolMarkers())].filter(mine), seen.orders), rank, ready);
       seen.lookedAtMs = now();
-    } catch (e) { fail(e.message); say({ dutyDay: 'look failed', item, why: e.message }); } finally { busy = false; }
+    } catch (e) { fail(e.message); say({ dutyDay: 'look failed', item, why: e.message }); } finally {
+      busy = false;
+      for (const merge of afterPass.splice(0)) { try { merge(); } catch { /* the next answer or pass */ } }
+    }
     return seen;
   };
   // for the tests: the public sends still running

@@ -11250,6 +11250,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   round.db.exec('CREATE TABLE IF NOT EXISTS expected_grids (series TEXT PRIMARY KEY, body TEXT NOT NULL, last_close_ms INTEGER NOT NULL)');
   const announced = new Map();
   try { for (const r of round.db.prepare('SELECT series, body, last_close_ms FROM expected_grids WHERE last_close_ms > ?').all(Date.now())) announced.set(r.series, JSON.parse(r.body)); } catch { /* none kept */ }
+  // THE TXIDS A SERIES REPLACED (superseded, below) LAST UNTIL ITS LAST CLOSE (kanban #3767 review r2-4), then are struck - in memory and in its
+  // row, the rest of the row kept as before - at the start (every row closed since) and every ARENA_EXPECTED_SWEEP_MS (10 min: the rows closed since the last)
+  let replacedSweptTo = 0;
+  const forgetReplaced = () => {
+    const now = Date.now();
+    for (const e of announced.values()) if (e.superseded && !(e.lastCloseMs > now)) delete e.superseded;
+    try {
+      const put = round.db.prepare('UPDATE expected_grids SET body = ? WHERE series = ?');
+      for (const r of round.db.prepare(`SELECT series, body FROM expected_grids WHERE last_close_ms >= ? AND last_close_ms <= ? AND body LIKE '%"superseded"%'`).all(replacedSweptTo, now)) {
+        const b = JSON.parse(r.body); delete b.superseded; put.run(JSON.stringify(b), r.series);
+      }
+      replacedSweptTo = now;
+    } catch { /* the next sweep */ }
+  };
+  forgetReplaced();
+  const replacedSweep = setInterval(forgetReplaced, Number(process.env.ARENA_EXPECTED_SWEEP_MS || 600000));
+  if (replacedSweep.unref) replacedSweep.unref();
   const EXPECTED_AHEAD_MS = 96 * 3600000;   // kanban #1378: measured 2026-11-09 on live seats, honest grids close at most 42 h ahead
   async function announceGrid(line, txHex, sigHex = null) {
     let t; try { t = parseSeriesLine(String(line)); } catch (e) { return { ok: false, code: 400, why: `that is not a series line: ${e.message}` }; }
@@ -11323,10 +11340,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const returning = Array.isArray(kept.superseded) && kept.superseded.includes(e.publication.txid);
       let better = returning ? false : seriesPublicationSigned(t) ? shares : creatorSigned;
       if (typeof chainInMempool === 'function') {
+        // A RETURN READS EACH BLOCK AGAIN, ONCE (kanban #3767 review r2-2): a height's ids kept from before a reorg at that height are no proof either
+        // way, and a return refused on them was refused until the grid's last close
+        const fresh = new Set();
+        const at = async (h) => { if (returning && !fresh.has(h)) { fresh.add(h); blockIds.set(h, new Set(await chainBlockTxids(h))); } return idsAt(h); };
         const seen = async (txid) => {
           try { if (await chainInMempool(txid)) return true; } catch { /* read below */ }
           if (typeof chainTip !== 'function' || typeof chainBlockTxids !== 'function') return false;
-          try { const tip = Number(await chainTip()); for (let h = tip; h > tip - PENDING_BACK; h--) if ((await idsAt(h)).has(txid)) return true; } catch { /* not seen */ }
+          try { const tip = Number(await chainTip()); for (let h = tip; h > tip - PENDING_BACK; h--) if ((await at(h)).has(txid)) return true; } catch { /* not seen */ }
           return false;
         };
         // the kept one read only when the answer turns on it (review 3: up to PENDING_BACK block reads on a cold cache) - never for a
@@ -21494,6 +21515,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (priceTimeout) { clearTimeout(priceTimeout); priceTimeout = null; }
         if (dayLevelTimer) { clearInterval(dayLevelTimer); dayLevelTimer = null; }
         clearInterval(priceTidy);
+        clearInterval(replacedSweep);
         clearInterval(lockSetTimer);
         clearTimeout(attestedBoot);
         signer.close().catch(() => {});

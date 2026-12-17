@@ -10,7 +10,8 @@
 //    retries a refused/failed first announcement on the #1126 schedule until every seat takes it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -232,15 +233,16 @@ test('#3767 gap 2b: the duty poster retries a refused/failed first announcement 
     assert.equal(retries.length, 0);
 
     // After 10 min: poster retries first announcement, seat accepts 200 and replaces the stranger's fake txid!
+    // (the retry is answered behind the pass since kanban #3767 review r2-3: settled() waits for it)
     nowMs += 6 * MIN;
-    await d.look();
+    await d.look(); await d.settled();
     assert.equal(retries.length, 1, 'poster retried the refused first announcement');
     assert.deepEqual(retries[0], { took: 1, of: 1 });
     assert.equal((await (await fetch(base + '/expected')).json()).expected[0].publication.txid, realTxid, 'seat now names the publisher\'s real txid');
 
     // Once all seats took it, no further retries
     nowMs += 11 * MIN;
-    await d.look();
+    await d.look(); await d.settled();
     assert.equal(retries.length, 1, 'no more retries after all seats accepted');
     const kept = JSON.parse(readFileSync(join(dir, `nextblock-day-${DAY}.json`), 'utf8'));
     assert.equal(kept.announcedTxid, realTxid);
@@ -399,7 +401,7 @@ function heldWorld(dir) {
   const outBytes = (o) => Buffer.concat([(() => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(o.value || 0)); return b; })(), Buffer.from([o.script.length]), Buffer.from(o.script)]);
   const realHex = serializeUnsigned([{ txid: '11'.repeat(32), vout: 0 }], [seriesPublicationOutput(sid), dutyMarkerOutput(DAY, 'nextblock-day')].map(outBytes), null);
   const realTxid = txidOf(realHex);
-  const w = { nowMs: T0 + 10 * MIN, retries: [], firsts: [], held: [], holdRetries: false, posted: 0, file: join(dir, `nextblock-day-${DAY}.json`), realTxid };
+  const w = { nowMs: T0 + 10 * MIN, retries: [], firsts: [], held: [], holdRetries: false, posted: 0, hook: null, opts: [], sentWith: [], file: join(dir, `nextblock-day-${DAY}.json`), realTxid };
   const header = (timeS, n) => { const h = new Uint8Array(80); h[0] = n & 0xff; h[1] = (n >> 8) & 0xff; new DataView(h.buffer).setUint32(68, timeS, true); return h; };
   const firstHeight = 1000, blocks = [];
   for (let t = T0 - 40 * H, i = 0; t <= w.nowMs; t += 10 * MIN, i++) blocks.push({ header: header(Math.floor(t / 1000), i), transactions: [], t });
@@ -407,13 +409,17 @@ function heldWorld(dir) {
   w.duty = () => createDayDuty({
     game: 'nextblock', item: 'nextblock-day', role: 'primary', networkId: NETWORK_ID_TESTNET4, local: new Set([toHex(ORDER[0])]), dir,
     chain: { view: async () => ({ blocks, firstHeight }), censusEntriesAt: async () => ENTRIES, seatUrls: async () => ['http://seat'] },
-    chainCall: async (m) => { if (m === 'getrawmempool') return w.posted ? [realTxid] : []; if (m === 'getrawtransaction') { if (!w.posted) throw new Error('gone'); return realHex; } if (m === 'getblockhash') return 'hash-ok'; if (m === 'getblockcount') return tip; throw new Error(`no ${m}`); },
+    chainCall: async (m) => { if (m === 'getrawmempool') return w.posted ? [realTxid] : []; if (m === 'getrawtransaction') { if (!w.posted) throw new Error('gone'); return realHex; } if (m === 'getblockhash') { const h = w.hook; w.hook = null; if (h && w.posted) await h(); return 'hash-ok'; } if (m === 'getblockcount') return tip; throw new Error(`no ${m}`); },
     walletRpc: async (m) => { if (m === 'gettransaction') return { confirmations: 0, hex: realHex }; throw new Error(`no ${m}`); },
     gridBase: async (g, slot, o2 = {}) => ({ ok: true, fields: { gameId: fromHex(GID) }, periodMs: 90000, version: 24, id: GID, censusHeight: tip - (o2.depth || 6), censusHash: 'hash-ok', donationSetId: new Uint8Array(32) }),
     openGrid: async (kind, o2) => {
       w.posted++;
-      let settle; const announcePending = new Promise((r) => { settle = r; }); w.firsts.push(settle);
-      return { ok: true, published: true, txid: realTxid, series: [toHex(sid)], lines: [line], rounds: o2.slots, announcedTo: ['http://seat'], announcePending };
+      w.opts.push(o2);
+      let settle; const announcePending = new Promise((r) => { settle = r; });
+      const sent = () => { w.sentWith.push(existsSync(w.file) ? w.kept() : null); w.firsts.push(settle); return announcePending; };
+      // a duty that asks for the send later (o2.announceLater) gets it as a function; otherwise it is out at once
+      return { ok: true, published: true, txid: realTxid, series: [toHex(sid)], lines: [line], rounds: o2.slots, announcedTo: ['http://seat'],
+        ...(o2.announceLater ? { announceLater: sent } : { announcePending: sent() }) };
     },
     announce: async () => { w.retries.push(w.nowMs); return w.holdRetries ? new Promise((r) => w.held.push(r)) : { took: 1, of: 1 }; },
     postSeries: async () => ({ took: 1, of: 1, refused: [] }), fedsNow: async () => [FED],
@@ -513,3 +519,121 @@ test('#3767 review 2: a restart while a retry of the first announcement is out c
     assert.equal(w.kept().announce.tries, 2, 'the retry out at the restart was counted');
   } finally { for (const r of w.held) r({ took: 0, of: 1 }); await pass2; await pass3; }
 });
+
+// THE RE-REVIEW OF THE 2.0 PORT (kanban #3767, review round 2): four findings, each reproduced here before its fix
+test('#3767 review 2-1: a first announcement every seat took while the pass judged its posting stays taken - no send after a restart', async () => {
+  const w = heldWorld(mkdtempSync(join(tmpdir(), 'duty-3767-r21-')));
+  const d = w.duty();
+  // the answer comes while the pass reads the posting's census block (judge), between watch()'s read of the file and its verdict write
+  w.hook = async () => { w.firsts[0]({ took: 1, of: 1 }); await d.settled(); };
+  try {
+    await d.look(); await d.settled();
+    assert.equal(w.hook, null, 'the answer came inside judge()');
+    assert.deepEqual([w.kept().announcedTxid, w.kept().announce.took, w.kept().announce.of], [w.realTxid, 1, 1], 'the pass\'s verdict write lost the answer');
+    w.nowMs += 11 * 60000;
+    await w.duty().look();
+    assert.equal(w.retries.length, 0, 'a restart sent the taken announcement again');
+  } finally { for (const s of w.firsts) s({ took: 0, of: 0 }); }
+});
+
+test('#3767 review 2-3: a held retry of a refused first announcement does not hold the duty pass; its answer is merged by its try', async () => {
+  const w = heldWorld(mkdtempSync(join(tmpdir(), 'duty-3767-r23-')));
+  const d = w.duty();
+  await d.look();
+  w.firsts[0]({ took: 0, of: 1 });   // refused by the one seat
+  await d.settled();
+  w.nowMs += 11 * 60000; w.holdRetries = true;
+  const pass = d.look();
+  try {
+    assert.equal(await within(pass, 3000), true, 'the duty pass waited for the retry');
+    assert.equal(w.retries.length, 1);
+    assert.deepEqual([w.kept().announcedTxid, w.kept().announce.tries], [null, 2]);
+    w.held[0]({ took: 1, of: 1 });
+    await d.settled();
+    assert.deepEqual([w.kept().announcedTxid, w.kept().announce.tries, w.kept().announce.took], [w.realTxid, 2, 1], 'the retry\'s answer merged once it came');
+    w.nowMs += 11 * 60000; await d.look();
+    for (const s of w.firsts.slice(1)) s({ took: 1, of: 1 });   // (this world's next pass posts the day's emergency grid: its first announcement answered)
+    await d.settled();
+    assert.equal(w.retries.length, 1, 'every seat took it: no more retries');
+  } finally { for (const s of w.firsts) s({ took: 0, of: 0 }); for (const r of w.held) r({ took: 0, of: 1 }); await pass; }
+});
+
+test('#3767 review 2 (ordering): a day posting is kept before its first announcement goes out', async () => {
+  const w = heldWorld(mkdtempSync(join(tmpdir(), 'duty-3767-r2o-')));
+  const d = w.duty();
+  const pass = d.look();
+  try {
+    assert.equal(await within(pass, 3000), true);
+    assert.equal(w.opts[0].announceLater, true, 'the duty asks openGrid for a send it starts itself');
+    assert.equal(w.sentWith.length, 1, 'the first announcement was sent');
+    assert.ok(w.sentWith[0], 'the first announcement went out before the posting was kept');
+    assert.deepEqual([w.sentWith[0].txid, w.sentWith[0].announce.tries], [w.realTxid, 1]);
+    w.firsts[0]({ took: 1, of: 1 }); await d.settled();
+    assert.equal(w.kept().announcedTxid, w.realTxid);
+  } finally { for (const s of w.firsts) s({ took: 0, of: 0 }); await pass; }
+});
+
+test('#3767 review 2-2: after a same-height reorg, a replaced publication now in this node\'s block comes back - the height cache is no proof', async () => {
+  let tipIds = [], reads = 0;
+  const mempool = new Set();
+  const s = await joinedWithLock({ chainInMempool: async (txid) => mempool.has(txid), chainTip: async () => 5000, chainBlockTxids: async (h) => { reads++; return h === 5000 ? tipIds : []; } });
+  try {
+    const base = `http://127.0.0.1:${s.d.port}`;
+    const post = async (body) => (await fetch(base + '/expected', { method: 'POST', body: JSON.stringify(body) })).status;
+    const named = async () => (await (await fetch(base + '/expected')).json()).expected.map((e) => e.publication.txid);
+    const secret = new Uint8Array(32).fill(41);
+    const { line, sid } = aGrid(secret);
+    const pub = seriesPublicationOutput(sid).script;
+    const sent = [];
+    const A = txWith([pub, Uint8Array.from([0x51])], 7), B = txWith([pub, Uint8Array.from([0x52])], 8);
+    assert.deepEqual(await announceGrid({ lines: [line], tx: A, targets: [base], creatorSecret: secret, fetchFn: capturing(sent) }), { took: 1, of: 1 });
+    assert.deepEqual(await announceGrid({ lines: [line], tx: B, targets: [base], creatorSecret: secret, fetchFn: capturing(sent) }), { took: 1, of: 1 });
+    assert.equal(await post(sigOf(sent, txidOf(A))), 409, 'A, seen by no chain here, does not return over B');
+    // a reorg at the same height: block 5000 now holds A, and B is in no block and no mempool
+    tipIds = [txidOf(A)]; reads = 0;
+    assert.equal(await post(sigOf(sent, txidOf(A))), 200, 'A in this node\'s block at the tip, B nowhere: A is the publication');
+    assert.ok(reads > 0, 'the blocks were read again');
+    assert.deepEqual(await named(), [txidOf(A)]);
+    // B, in the mempool now, spends none of A's coins and A is in a block: B does not return
+    mempool.add(txidOf(B));
+    assert.equal(await post(sigOf(sent, txidOf(B))), 409);
+    assert.deepEqual(await named(), [txidOf(A)]);
+  } finally { await s.d.close(); }
+});
+
+// a grid whose last round closes `ms` from now
+function aGridClosingIn(secret, ms) {
+  const t = parseSeriesLine(LIVE);
+  const last = t.entryCloseMs + BigInt(Number(t.seriesCount) - 1) * BigInt(t.seriesPeriodMs);
+  const shift = BigInt(Date.now() + ms) - last;
+  return aGrid(secret, { startTimeMs: t.startTimeMs + shift, entryCloseMs: t.entryCloseMs + shift, committeeTimeMs: t.committeeTimeMs + shift });
+}
+const rowOf = (path, sid) => { const db = new DatabaseSync(path, { readOnly: true }); try { const r = db.prepare('SELECT body FROM expected_grids WHERE series = ?').get(toHex(sid)); return r ? JSON.parse(r.body) : null; } finally { db.close(); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+for (const restart of [false, true]) {
+  test(`#3767 review 2-4: the txids a series replaced are forgotten once its last round closed - ${restart ? 'at the next start' : 'by the running seat\'s sweep'}`, async () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'exp-3767-r24-')), 'node.db');
+    const was = process.env.ARENA_EXPECTED_SWEEP_MS;
+    process.env.ARENA_EXPECTED_SWEEP_MS = restart ? '3600000' : '100';
+    const start = () => serve(openStore(path), { plugins: HOSTED, port: 0 });
+    let d = await start();
+    try {
+      const at = () => `http://127.0.0.1:${d.port}`;
+      const secret = new Uint8Array(32).fill(restart ? 43 : 42);
+      const { line, sid } = aGridClosingIn(secret, 4000);
+      const pub = seriesPublicationOutput(sid).script;
+      const A = txWith([pub, Uint8Array.from([0x51])], 7), B = txWith([pub, Uint8Array.from([0x52])], 8);
+      assert.deepEqual(await announceGrid({ lines: [line], tx: A, targets: [at()], creatorSecret: secret }), { took: 1, of: 1 });
+      assert.deepEqual(await announceGrid({ lines: [line], tx: B, targets: [at()], creatorSecret: secret }), { took: 1, of: 1 });
+      assert.deepEqual(rowOf(path, sid).superseded, [txidOf(A)], 'kept while the grid runs');
+      if (restart) await d.close();
+      await sleep(4600);
+      if (restart) d = await start();
+      else await sleep(400);
+      const row = rowOf(path, sid);
+      assert.equal(row.superseded, undefined, 'the replaced txids outlived the grid');
+      assert.deepEqual([row.publication.txid, row.series, row.line, row.creatorSigned], [txidOf(B), toHex(sid), line, true], 'the rest of the row is kept');
+    } finally { await d.close(); if (was === undefined) delete process.env.ARENA_EXPECTED_SWEEP_MS; else process.env.ARENA_EXPECTED_SWEEP_MS = was; }
+  });
+}
