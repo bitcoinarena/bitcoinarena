@@ -5450,7 +5450,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const holdsOfRound = (rid, contract) => roster.slashHoldsFor(rid, { posted: contract });
   // kanban #4593: the silent-member grace after seating_close (default SILENT_AFTER_MS, 75 s); ARENA_SILENT_AFTER_MS sets it (every seat of a draw alike)
   const silentAfterMs = /^\d{4,6}$/.test(String(process.env.ARENA_SILENT_AFTER_MS || '')) ? Number(process.env.ARENA_SILENT_AFTER_MS) : undefined;
+  // kanban #5216: set with takeAcceptedEntry further down; a pull asked before then finds nothing
+  let pullRoundEntries = async () => false;
   const seating = (seatingOn ?? process.env.ARENA_SEATING === '1') ? seatingAgent({ round, roster, endpointOf: addressBook.endpointOf, ...(silentAfterMs ? { silentAfterMs } : {}),
+    // kanban #5216: a seat that missed its seating pulls the round's entries from the drawn seats before it takes a peer's certificate after entry close
+    pullEntries: (rid, bases) => pullRoundEntries(rid, bases),
     // kanban #3932 (spec ruling 2026-11-28 point 2): a node is named in this seat's SEEN only if it signed this seat's nonce at its endpoint
     // in the seating window; ARENA_SEEN_REACH=0 turns it off (a harness whose peers answer no /identity)
     proveReach: process.env.ARENA_SEEN_REACH === '0' ? null : (at, node) => provesNodeKey(at, node, { ms: 8000 }),
@@ -10083,6 +10087,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       await new Promise((go) => { const t = setTimeout(go, every); if (t.unref) t.unref(); });
       every = Math.min(every * 2, 15000);
     }
+  };
+  // A ROUND'S ENTRIES PULLED FROM ITS DRAWN SEATS (kanban #5216, ruling #5206 c15419 point 2): a seat that missed its seating holds none - its door
+  // refuses an entry while it holds no certificate - so before it takes a peer's certificate after entry close the seating agent asks for them
+  // (seating-agent.js pullFor). Each seat's view (seatView: GET /api/round-result, 3 s, 1 MiB) lists what it holds, a hint only; an entry is taken as
+  // takeAcceptedEntry takes one past the door - a threshold of the round's seats hold it, or signed results name it, its bytes hash to its id, of this
+  // round - never on one peer's word. A lock is no separate read: a seat takes one only for an entry it holds (its lock door answers 404 without it),
+  // so every lock is of an entry listed. At most PULL_ENTRIES_TRIED ids a round, the most held first: a peer naming junk ids costs that many reads.
+  // True once the round holds an entry here
+  const PULL_ENTRIES_TRIED = 3;
+  pullRoundEntries = async (rid, bases) => {
+    if (!round.get(rid)) return false;
+    if (round.entriesOf(rid).length) return true;
+    const peers = [...new Set(bases.map((b) => String(b).replace(/(?<!\/)\/+$/, '')))], hex = toHex(rid);
+    const views = await Promise.all(peers.map((b) => asksPeers(b, hex).catch(() => null)));
+    const holders = new Map();
+    views.forEach((v, i) => { if (v) for (const e of v) if (/^[0-9a-f]{64}$/.test(e)) (holders.get(e) || holders.set(e, []).get(e)).push(peers[i]); });
+    for (const [e, from] of [...holders].sort((a, b) => b[1].length - a[1].length).slice(0, PULL_ENTRIES_TRIED)) {
+      let got; try { got = await takeAcceptedEntry(rid, e, from); } catch (err) { got = { ok: false, why: err.message }; }
+      if (got.ok) return true;
+      console.log(`[seating] ${hex.slice(0, 16)}: entry ${e.slice(0, 16)} named by ${from.length} of ${peers.length} seats not taken: ${String(got.why).slice(0, 120)} (kanban #5216)`);
+    }
+    return false;
   };
   headToHeadReady = true;   // both headToHeadRound and membersKnown stand from here (kanban #1068)
   headToHeadReadyGo();       // and a close asked for before now runs (kanban #1587)
