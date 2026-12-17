@@ -147,6 +147,10 @@ const PAIR_HOLD_MIN_MS = 60000;
 // misnamedSigners and spoiltShares live in signer-guard.js (kanban #2369, #2372): the winnings send and the reserve payout run them too
 export { misnamedSigners, spoiltShares } from './signer-guard.js';
 import { misnamedSigners, spoiltShares } from './signer-guard.js';
+import { pastG, G_AFTER_FINAL_MS } from './round-g.js';
+
+/** G = final_after + 30 min (ruling #4408), as the order book and the share door read it (kanban #5190). */
+export const RETURN_G_MS = G_AFTER_FINAL_MS;
 
 /**
  * WHAT THIS SEAT COMMITTED A LOCK TO, ONE ENUM AND ONE TRANSITION FUNCTION (kanban #1184, the 2026-11-06 state-machine audit). A lock has two ways
@@ -551,7 +555,13 @@ export class Forfeit {
     const lock = kind === 'fee' ? (this.round.feeLock ? this.round.feeLock(entryIdBytes) : null) : this.round.stakeLock(entryIdBytes);
     if (!lock) return refuse(`this signer node verified no ${kind} lock for that order, so it returns none`);
     if (this.#marketRefund(roundIdBytes, contract).ok) return this.#signable(contract, lock, roundIdBytes);
-    if (book.inPending) return refuse('that order is in a batch not decided yet: its locks wait for it');
+    // FROM G A LAPSED BATCH HOLDS NO RETURN (kanban #5190, measured 2026-12-17 on testnet4: 48 unfilled Up/Down orders of 15 rounds, every seat
+    // holding a lapsed batch that named or would fill them refused here for good, the others could not reach the threshold, and each stake
+    // waited for its lock's expiry). The share door (#5162) and the settlement's #bookPlan already read the book without a lapsed batch from
+    // G = final_after + 30 min; the return door now does too, so an order held only by a lapsed batch is decided by the certified book. Before
+    // G a lapsed batch still holds the order (#4493: a certificate gathered before the lapse may still come)
+    if (book.inPending && !(book.lapsedOnly && pastG(contract, this.round.now ? this.round.now() : Date.now())))
+      return refuse('that order is in a batch not decided yet: its locks wait for it');
     if (book.filled) return refuse('that order filled: its locks are claimed at resolution and its unfilled rest paid back there');
     if (book.cancelled) return this.#signable(contract, lock, roundIdBytes);
     // FINAL ON THE ROUND'S PERSISTED STATE (kanban #1151): nothing can fill it then

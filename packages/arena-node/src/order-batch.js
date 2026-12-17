@@ -42,6 +42,7 @@ import { marketOfRound } from '../../arena-protocol/src/manifest.js';
 import { verifySchnorrKept, verifyEd25519Kept } from './verified.js';
 import { jsonUpTo, BODY_MOST } from './body-read.js';
 import { textUpTo } from './peer-read.js';
+import { pastG } from './round-g.js';
 /** The most of a peer's refusal read as its reason (kanban #2705). */
 const REFUSAL_MOST = 4096;
 
@@ -1074,6 +1075,13 @@ export class OrderBook {
         if (pre.ok && pre.id === held.batch_id) { const rec = this.#recordId(roundIdBytes, cert.record); if (rec.ok && rec.id === held.batch_id) return { ok: true, fresh: false }; }
       }
     }
+    // NO CERTIFICATE OF A LAPSED BATCH TAKEN FROM G (kanban #5190, ruling #5245 point 3 = rule 3 of 15278 on #5162): from G = final_after + 30 min
+    // the settlement's #bookPlan, the share door and the return door read the book without lapsed batches, and the return door hands back the
+    // locks that plan leaves unfilled. A certificate of a lapsed k that reaches this seat only now (another seat gathered its threshold before the
+    // lapse, #4493) would change that plan after a lock was returned - so it is not taken in; the plan as it stood at G stands. A certificate
+    // this seat already holds still answers as held (above); before G a certificate still wins (#4356)
+    if (cert && cert.record && /^[0-9]{1,15}$/.test(String(cert.record.k)) && this.lapsed(Number(cert.record.k)) && pastG(m.contract, this.now()))
+      return refuse(`batch ${cert.record.k} lapsed here and the round is past G: a certificate of it that comes only now is not taken into the book (kanban #5245)`, 409);
     // AT MOST ONE SIGNATURE PER SEAT (kanban #1686): a certificate carrying more signatures than the round has seats is refused before
     // any verify - a stranger's padded list held the seat's event loop for seconds, one BIP-340 verify per junk element.
     if (cert && Array.isArray(cert.sigs) && cert.sigs.length > m.seats.length) return refuse(`that certificate carries ${cert.sigs.length} signatures and the round has ${m.seats.length} seats`, 400);
