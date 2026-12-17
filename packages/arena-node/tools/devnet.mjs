@@ -1093,6 +1093,23 @@ async function restartCmd() {
   say({ step: 'restart', node: n, was: stopped ? stopped.pid : null, pid: readPid(`node-${n}`).pid, version: env.ARENA_RELEASE_VERSION || 'the tree\'s' });
 }
 
+// restart-runner (kanban #3666): the runner alone started again with the games games.json names now - after a new version of a game was
+// added to games.json and every node moved or restarted onto a tree holding it, so the rounds it opens are of that newest version.
+// Its state.json is set aside, as `up` does; the bonds it finds on chain are reused (round-2of2.mjs).
+async function restartRunnerCmd() {
+  const stopped = await stopPart('runner');
+  setAside(path('runner', 'state.json'));
+  startPart('runner', process.execPath, [fileURLToPath(import.meta.url), 'runner'], { env: fedEnv({ DEVNET_DIR: D, DEVNET_APPS: APP_FILES.join(',') }) });
+  let state = null;
+  for (let i = 0; ; i++) {
+    try { state = JSON.parse(readFileSync(path('runner', 'state.json'), 'utf8')); } catch { state = null; }
+    if (state && (state.status === 'up' || state.status === 'failed')) break;
+    if (i > 1200) throw new Error('the runner did not come up in 10 min: see logs/runner.log');
+    await wait(500);
+  }
+  say({ step: 'restart-runner', was: stopped ? stopped.pid : null, pid: readPid('runner').pid, status: state.status, games: APP_FILES.length });
+}
+
 // move <n> <tree> <fed> (kanban #3918): node n moved to another line - its packages/arena-node tree and its custody bin dir - with its own store
 // and guardian db, as an operator's update (or its way back) moves it: written into mix.json, then the node restarted. `move <n> here` runs it
 // from this tree with FEDIMINT_BIN again. The store is the same file: a 1.9 store opened by 2.0 and back is what this measures.
@@ -1640,6 +1657,6 @@ async function playDay() {
 }
 
 const cmd = process.argv[2];
-const run = { up, runner, page, status, play, 'play-day': playDay, replay: replayCmd, down, stop: stopCmd, restart: restartCmd, move: moveCmd, advert: advertCmd, 'new-game': newGame, liquidity, lnurl: lnurlDoor, auditors: auditorsCmd, fed2: fed2Cmd, arbiter: arbiterCmd, liq: liqCmd }[cmd];
+const run = { up, runner, page, status, play, 'play-day': playDay, replay: replayCmd, down, stop: stopCmd, restart: restartCmd, move: moveCmd, 'restart-runner': restartRunnerCmd, advert: advertCmd, 'new-game': newGame, liquidity, lnurl: lnurlDoor, auditors: auditorsCmd, fed2: fed2Cmd, arbiter: arbiterCmd, liq: liqCmd }[cmd];
 if (!run) { console.error('devnet.mjs up | liquidity | status | play [round] [--game name] | replay [round entry] | down | new-game <dir> [name]     (DEVNET_DIR, DEVNET_BASE_PORT, BITCOIN_BIN, FEDIMINT_BIN)'); process.exit(2); }
 run().catch((e) => { console.error(`devnet ${cmd}: ${e.message}`); process.exit(1); });

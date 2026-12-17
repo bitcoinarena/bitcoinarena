@@ -14,7 +14,9 @@
     "btc-updown-15m@28": 41,
     "btc-updown-15m@29": 41,
     "btc-updown-15m@30": 41,
-    "btc-updown-15m@31": 41
+    "btc-updown-15m@31": 41,
+    "btc-updown-15m@32": 41,
+    "btc-updown-15m@33": 41
   },
   "apps": {
     "arena-app-next-block": {
@@ -52,7 +54,7 @@
     },
     "arena-app-up-or-down": {
       "repo": "bitcoinarena/arena-app-up-or-down",
-      "commit": "644a797cdfd886c2154c0d9233a020e57abfafe4",
+      "commit": "c968377c00d0c794d02929097546b93377c29319",
       "copy": "packages/btc-updown",
       "paths": [
         "/*"
