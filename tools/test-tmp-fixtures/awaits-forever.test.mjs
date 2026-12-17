@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { record } from './record.mjs';
 test('awaits forever', async () => {
-  const seat = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('node:net').createServer().listen(0, '127.0.0.1', function () { console.log(this.address().port); })"],
+  const seat = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('node:net').createServer().listen(0, '127.0.0.1', function () { console.log(this.address().port); }) // inline-source-marker.js"],
     { stdio: ['ignore', 'pipe', 'inherit'] });
   const [port] = await once(seat.stdout, 'data');
   record('awaits-forever', { pid: process.pid, seat: seat.pid, ports: [Number(port)], tmp: tmpdir() });

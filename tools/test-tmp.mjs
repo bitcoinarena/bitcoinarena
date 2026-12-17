@@ -17,7 +17,7 @@
 import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, dirname, basename } from 'node:path';
+import { join, dirname, basename, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,8 +65,11 @@ function processes() {
   return all;
 }
 function commandLine(pid) { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean); } catch { return []; } }
-/** The program and its script by base name only: the rest of argv can hold secrets or private paths, and CI logs are public. */
-function program(pid) { const [exe = '?', ...args] = commandLine(pid); return [exe, args.find((a) => /\.[cm]?js$/.test(a))].filter(Boolean).map((a) => basename(a)).join(' '); }
+/** A process by its executable's base name only, and a test file by its path below the working directory (else its base name): argv can
+ *  hold inline source, secrets or private paths, and CI logs are public. */
+function program(pid) { try { return basename(readlinkSync(`/proc/${pid}/exe`)); } catch { return '?'; } }
+function shown(file) { const r = relative(process.cwd(), resolve(file)); return r && !r.startsWith('..') && !isAbsolute(r) ? r : basename(file); }
+function testFile(pid) { const f = commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a)); return f ? shown(f) : null; }
 function listeningPorts(pid) {
   const sockets = new Set(), ports = [];
   try { for (const fd of readdirSync(`/proc/${pid}/fd`)) try { sockets.add(/^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1]); } catch {} } catch {}
@@ -90,7 +93,7 @@ function hangGuard(runner) {
   const timer = setInterval(() => {
     const all = processes(), now = Date.now(), report = now - reported >= REPORT_S * 1000;
     for (const [pid, p] of all) {
-      if (p.ppid === runner && files.get(pid)?.start !== p.start) files.set(pid, { start: p.start, seen: now, file: commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a)) ?? null });
+      if (p.ppid === runner && files.get(pid)?.start !== p.start) files.set(pid, { start: p.start, seen: now, file: testFile(pid) });
     }
     for (const [pid, f] of files) {
       const live = all.get(pid);

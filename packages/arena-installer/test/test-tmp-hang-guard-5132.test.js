@@ -54,7 +54,7 @@ const listens = (port) => new Promise((resolve) => {
 
 test('a hung file is named and stopped with its process tree; the run goes on, ends non-zero and leaves nothing behind', { skip: !linux }, async (t) => {
   const LIMIT = 6;
-  const r = await run(['ends.test.mjs', 'server-left-open.test.mjs', 'awaits-forever.test.mjs'],
+  const r = await run(['ends.test.mjs', 'server-left-open.test.mjs', join(FIXTURES, 'awaits-forever.test.mjs')],   // one path absolute
     { ARENA_TEST_FILE_WARN_S: '2', ARENA_TEST_FILE_LIMIT_S: String(LIMIT) }, 60_000);
   t.after(r.kill);   // after the asserts: they check that nothing was left
   assert.ok(r.secs < LIMIT + 10, `the wrapper ended after ${r.secs} s:\n${r.text}`);
@@ -67,7 +67,9 @@ test('a hung file is named and stopped with its process tree; the run goes on, e
   assert.doesNotMatch(r.text, /hang-guard.*ends\.test\.mjs/, 'the file that ended is never reported');
   const { seat, ports } = r.recorded['awaits-forever'];
   assert.match(r.text, new RegExp(`pid ${seat} listening on ${ports[0]}`), 'the stop names the seat and its port');
-  assert.doesNotMatch(r.text, /createServer/, 'a process is named by its program and script only, never its whole argv (it can hold secrets)');
+  assert.doesNotMatch(r.text, /createServer|inline-source-marker/, 'a process is named by its executable only, never its argv (it can hold secrets)');
+  const guard = r.text.split('\n').filter((l) => l.startsWith('[hang-guard]')).join('\n');
+  assert.ok(!guard.includes(FIXTURES), `a test file given by an absolute path is named below the working directory:\n${guard}`);
   assert.match(r.text.trim().split('\n').at(-1), /^\[hang-guard\] stopped 2 hung test files: (server-left-open|awaits-forever)\.test\.mjs (server-left-open|awaits-forever)\.test\.mjs$/);
   const pids = Object.values(r.recorded).flatMap((x) => [x.pid, x.seat].filter(Boolean));
   assert.deepEqual(pids.filter(alive), [], 'no process of the run is left');
