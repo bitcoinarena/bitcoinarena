@@ -171,3 +171,27 @@ test('#3665 a refusal for another reason is not relocked', async () => {
   await assert.rejects(made.accepted, /some other reason/);
   assert.equal(F.handedIn.length, 1);
 });
+
+// A PAID DAY ROUND'S RELOCK (kanban #5125 audit 2026-12-17): its lock must expire at the round's one height. A block between the refused
+// submission and the relock moved the federation's count; the relock reused the first delta and was built one block past the height.
+test('#5125 a paid day round\'s relock after an "already spent" refusal reads the count again and still expires at the round\'s height', async () => {
+  const S = browser();
+  staleWallet(S, ['aa01', 'aa02', 'aa03']);
+  const F = federation({ spent: ['aa01'] });
+  let count = 1000;
+  F.LockClient.prototype.lockStatus = async () => JSON.stringify({ block_count: count, stored: null });
+  const submit = F.LockClient.prototype.lockSubmit;
+  F.LockClient.prototype.lockSubmit = async function (...a) {
+    const out = JSON.parse(await submit.apply(this, a));
+    const exp = count + Number(a[6]);
+    for (const o of out.outputs) if (o.role !== 'donation') o.computed_expiration = exp;
+    count += 1;   // a block comes in after each submission
+    return JSON.stringify({ ...out, block_count_at_lock: count - 1 });
+  };
+  const made = await PL.lockStake({ round, roundId: rid, invite: INVITE, seed, stake: await dealt(), claimKey, playerPubkey: player,
+    LockClient: F.LockClient, storage: S, keep: true, federationId: round.federationId, expiryHeight: 3000 });
+  const said = await made.accepted.then((x) => x, (e) => ({ refused: e.message }));
+  assert.equal(made.relocked, 1);
+  assert.equal(said.ok, true);
+  assert.equal(Number(made.fields.expiration), 3000, 'the relock is built at the round\'s height');
+});

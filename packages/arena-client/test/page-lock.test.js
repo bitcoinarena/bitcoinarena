@@ -2493,3 +2493,26 @@ test('a protocol-27 round: one arenaLockSubmit with stake, fee and donations, no
   await assert.rejects(lockStake({ round: { ...round27, protocolVersion: 26 }, roundId: rid27, invite: INVITE, seed, stake: { stakePoint: POINT }, playerPubkey: player,
     LockClient, storage: tabStorage() }), /no claim key has its seats' attestation/);
 });
+
+// A PAID DAY ROUND ON A CHAIN WITH NO ARENA LOCK (kanban #5125, found on the #3899 devnet run 2026-12-17): testnet4 names no NAMED_CLAIM_HEIGHT,
+// so a paid day round locks through the claim-key path, and the seats take its lock only at the round's one expiry height (stake-lock.js
+// lockFieldsMatchEntry). That path used the round's span as the delta (expiration = the federation's count + span), never the height.
+test('#5125 a paid day round\'s lock through the claim-key path expires at the round\'s one height: the delta is the height less the federation\'s count', async () => {
+  for (const submit of [false, true]) {
+    const { LockClient, log } = lockClient({ feeRule: submit ? RULE : null, both: submit, submit });
+    LockClient.prototype.lockStatus = async () => JSON.stringify({ block_count: 1000 });
+    const tab = tabStorage();
+    await fundPlayerWallet({ round, invite: INVITE, seed, LockClient, storage: tab });
+    const got = await ask({ LockClient, storage: tab, expiryHeight: 3000 });
+    const asked = log.find((l) => l.lock || l.lockSubmit || l.lockBoth);
+    assert.equal(Number(got.fields.expiration), 3000, `${submit ? 'submitted' : 'plain'} lock: built at the round's height`);
+    if (asked.lock) assert.equal(asked.lock.delta, 2000);
+  }
+  // too close to the height: nothing is locked
+  const { LockClient, log } = lockClient();
+  LockClient.prototype.lockStatus = async () => JSON.stringify({ block_count: 2900 });
+  const tab = tabStorage();
+  await fundPlayerWallet({ round, invite: INVITE, seed, LockClient, storage: tab });
+  await assert.rejects(ask({ LockClient, storage: tab, expiryHeight: 3000 }), /too close to the lock's end, nothing is locked/);
+  assert.equal(log.filter((l) => l.lock).length, 0);
+});

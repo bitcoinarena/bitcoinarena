@@ -46,7 +46,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
-import { namesNoDraw, mediansPrices, certifiesPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { namesNoDraw, mediansPrices, certifiesPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION, networkOf } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -72,6 +72,7 @@ import { isValueAttestationBytes, decodeValueAttestation, encodeValueAttestation
 import { pluginForRound, hostedPlugins, runLengthFits, takeRunLength } from './plugins.js';
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4912
 import { dayRoundOf, dayEntryFits } from '../../arena-protocol/src/day-round.js';   // kanban #3990
+import { dayDoorFits } from '../../arena-protocol/src/day-pot.js';   // kanban #5125
 import { chainIndex } from './finality.js';
 import { withinTolerance } from '../../arena-protocol/src/window.js';
 import { decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
@@ -908,7 +909,8 @@ export class Round {
     // entry too, so every seat counts the same; the clock rules only at this seat's own door. The same entry posted again is still taken.
     { const day = this.dayOf(asks);
       if (day && !this.db.prepare('SELECT 1 FROM entries WHERE entry_id = ?').get(Buffer.from(entryId(contract)))) {
-        if (contract.stakeMsat !== 0n) throw new Error('a day round is free: its entries stake nothing');
+        // kanban #5125: a paid day round's attempt 0 stakes the round's stake, its later attempts nothing (dayEntryFits); a free one nothing
+        if (!day.paid && contract.stakeMsat !== 0n) throw new Error('a day round is free: its entries stake nothing');
         // kanban #4601: AND ONLY WITH ITS ROUND KEY'S CONSENT - the attempts and one-run-at-a-time below count by player_pubkey, which the day board shows
         // to everyone; a stranger's free entry under a victim's round key (his own session key, the last entry tick) took the victim's day. On every
         // path, relayed copies too, so no seat counts an entry the round key did not sign for (entry-proof.js dayEntryPlayerHolds)
@@ -919,8 +921,15 @@ export class Round {
         // free day-round entries (fresh keys all day) made each later door call, relayed copies included, grow with the day's entries.
         const held = this.entriesOfKey(contract.roundId, contract.playerPubkey)
           .map((r) => ({ attempt: r.entry.attempt, joinTick: r.entry.joinTick }));
-        const fits = dayEntryFits({ day, entry: contract, held, nowMs: accepted ? day.entryOpenMs : now, slackMs: LATE_ENTRY_TICK_SLACK_MS });
+        const fits = dayEntryFits({ day, entry: contract, held, nowMs: accepted ? day.entryOpenMs : now, slackMs: LATE_ENTRY_TICK_SLACK_MS, accepted });
         if (!fits.ok && !(accepted && /takes entries from|last entry was before|the round's clock is at/.test(fits.why))) throw new Error(fits.why);
+        // A PAID DAY ROUND'S DOOR (kanban #5125; ruling on #5202 points 2 and 4): at most DAY_POT_MAX_PLAYERS paid entries ("today's round is full"),
+        // and no declared bot on mainnet - a relayed copy the round already took passes (every seat counts the same entries)
+        if (day.paid && !accepted) {
+          const paidKeys = this.entriesOf(contract.roundId).filter((r) => r.entry.attempt === 0 && r.entry.stakeMsat > 0n).map((r) => r.entry.playerPubkey);
+          const door = dayDoorFits({ day, entry: contract, paidKeys, network: networkOf(asks.networkId) });
+          if (!door.ok) throw new Error(door.why);
+        }
         if (!accepted && typeof this.dayGate === 'function') { const g = this.dayGate(contract.roundId); if (g && g.ok === false) throw new Error(g.why); }
       } else if (!day && contract.attempt !== undefined && contract.attempt !== null) throw new Error('an attempt index belongs to an entry of a day round only');
     }
@@ -1095,12 +1104,14 @@ export class Round {
     // second copy here would be a second place for it to drift.
     // AN ORDER IN A PAID MARKET ROUND STAKES ITS OWN AMOUNT (order-book.js MIN_ORDER_MSAT .. MAX_ORDER_MSAT); every
     // other entry stakes exactly the round's
+    // A PAID DAY ROUND'S LATER ATTEMPT (kanban #5125 rule 1) stakes nothing: the day's entry, attempt 0, staked for all of them (dayEntryFits)
+    const freeAttempt = (() => { const d = this.dayOf(asks); return !!(d && d.paid && Number.isInteger(contract.attempt) && contract.attempt > 0 && contract.stakeMsat === 0n); })();
     const ownAmount = contract.limitPrice !== undefined && contract.limitPrice !== null && asks.stakeMsat > 0n
       && (() => { const g = pluginForRound(asks, this.plugins); return g.ok && !!g.attested; })();
     if (ownAmount) {
       if (typeof contract.stakeMsat !== 'bigint' || contract.stakeMsat < MIN_ORDER_MSAT || contract.stakeMsat > MAX_ORDER_MSAT)
         throw new Error(`an order stakes ${MIN_ORDER_MSAT} to ${MAX_ORDER_MSAT} msat, and that one names ${contract.stakeMsat}`);
-    } else if (contract.stakeMsat !== asks.stakeMsat)
+    } else if (!freeAttempt && contract.stakeMsat !== asks.stakeMsat)
       throw new Error(
         `that round asks a stake of ${asks.stakeMsat} msat and that entry names `
         + `${contract.stakeMsat}`);
@@ -1119,7 +1130,7 @@ export class Round {
     const gifts = entryGiftsInFee(asks, feeGame.ok ? feeGame.plugin.manifest : null);
     const giftSplit = gifts ? (() => { const set = typeof this.feesFor === 'function' ? this.feesFor(asks) : null; return set ? roundSplitBps(set) : ROUND_SPLIT_BPS; })() : null;
     if (gifts) {
-      const g = giftsEntryExpected({ entry: { ...contract, stakeMsat: ownAmount ? contract.stakeMsat : asks.stakeMsat }, split: giftSplit });
+      const g = giftsEntryExpected({ entry: { ...contract, stakeMsat: ownAmount ? contract.stakeMsat : freeAttempt ? 0n : asks.stakeMsat }, split: giftSplit });
       if (!g.ok) throw new Error(g.why);
     }
     const feeBps = gifts ? giftsFeeBps(giftSplit) : reserves ? RESERVES_NODE_FEE_BPS : feeGame.ok ? entryFeeBpsOf(feeGame.plugin.manifest) : NODE_FEE_BPS;
@@ -1131,7 +1142,7 @@ export class Round {
       if (!contract.reserveOutpoint) throw new Error(`on protocol version ${asks.protocolVersion} an entry names its reserve lock`);
     }
     const fee = feeMatchesEntry({
-      stakeMsat: ownAmount ? contract.stakeMsat : asks.stakeMsat, feeMsat: contract.feeMsat, donationMsat: contract.donationMsat,
+      stakeMsat: ownAmount ? contract.stakeMsat : freeAttempt ? 0n : asks.stakeMsat, feeMsat: contract.feeMsat, donationMsat: contract.donationMsat,
     }, { feeBps, donationInFee: gifts || (feeGame.ok && donationInFee(feeGame.plugin.manifest)) });
     if (!fee.ok) throw new Error(fee.why);
     const donationCap = feeGame.ok ? donationBpsOf(feeGame.plugin.manifest) : null;
@@ -3149,7 +3160,36 @@ export class Round {
   stakeSeen(entryIdBytes) {
     const row = this.db.prepare('SELECT paid_msat, seen_ms FROM stake_seen WHERE entry_id = ?')
       .get(Buffer.from(entryIdBytes));
-    return row ? { paidMsat: BigInt(row.paid_msat), seenMs: row.seen_ms } : null;
+    if (row) return { paidMsat: BigInt(row.paid_msat), seenMs: row.seen_ms };
+    return this.#dayAttemptSeen(entryIdBytes);
+  }
+
+  /**
+   * A PAID DAY ROUND'S LATER ATTEMPT IS SEEN WITH ITS PLAYER'S DAY ENTRY (kanban #5125 rule 1): attempts 1.. stake nothing - the player's attempt 0
+   * staked the day for all of them - so such an attempt counts wherever a seen stake is asked (members, seats, results, the board) exactly when its
+   * player's attempt 0 is seen here, from the later of that and its own join. Every other entry without a stake_seen row: null, as before. Which
+   * entries are no paid day round's is kept (a free round never becomes one); a paid day's answer is read each time (attempt 0 may be seen later).
+   */
+  #dayAttemptSeen(entryIdBytes) {
+    const k = Buffer.from(entryIdBytes).toString('hex');
+    const notDay = this.notPaidDayEntry || (this.notPaidDayEntry = new Set());
+    if (notDay.has(k)) return null;
+    const keepNo = () => { notDay.add(k); if (notDay.size > 65536) notDay.delete(notDay.values().next().value); return null; };
+    const raw = this.entry(entryIdBytes);
+    if (!raw) return null;
+    let e; try { e = decodeEntryContract(new Uint8Array(raw)); } catch { return keepNo(); }
+    if (!(Number.isInteger(e.attempt) && e.attempt > 0 && e.stakeMsat === 0n)) return keepNo();
+    const r = this.get(e.roundId);
+    if (!r) return null;
+    let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { return keepNo(); }
+    const day = this.dayOf(c);
+    if (!(day && day.paid)) return keepNo();
+    const first = this.entriesOfKey(e.roundId, e.playerPubkey).find((x) => x.entry.attempt === 0 && x.entry.stakeMsat > 0n);
+    if (!first) return null;
+    const seen = this.db.prepare('SELECT seen_ms FROM stake_seen WHERE entry_id = ?').get(Buffer.from(first.entryId));
+    if (!seen) return null;
+    const joined = this.db.prepare('SELECT joined_ms FROM entries WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
+    return { paidMsat: 0n, seenMs: Math.max(Number(seen.seen_ms), joined ? Number(joined.joined_ms) : 0), dayAttempt: true };
   }
 
   /** The hold's HTLC expiry height, written once, when it was first seen paid (M3.3-30). */

@@ -40,6 +40,7 @@ import { splitDonation, donationSetPaysKeys } from '../../arena-protocol/src/don
 import { namedClaims, namedClaimKeys, arenaLockFor, arenaLockContractId, arenaLockValid, arenaLockFieldsToJson, lockStallBlocks, fallbackAfterFor } from '../../arena-protocol/src/arena-lock.js';
 import { lockClaimDigest } from '../../arena-protocol/src/lock-claim.js';
 import { readJsonUpTo } from './item-buy.js';   // kanban #3834
+import { dayLockDelta, dayLockExpiryHolds, DAY_PAID_FROM_VERSION } from './day-paid.js';   // kanban #5125
 import { bytesUpTo, reasonUpTo } from './reread.js';   // kanban #3945, #3946
 
 const namesNothing = (b) => !(b instanceof Uint8Array) || b.every((x) => x === 0);
@@ -702,10 +703,13 @@ export const seedRecovers = (storage, seed) => {
  * THE CHECKS A PAYING ROUND'S STAKE IS HELD TO, before the player wallet is even opened: a round that names a
  * federation, custody fields in full (M3 W7, §23), an invite to reach it, a lock client to reach it with.
  */
-function paysIntoALock(round, invite, LockClient) {
+function paysIntoALock(round, invite, LockClient, gameManifest = null) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so its stake is not a lock');
   // A MARKET ROUND'S LOCK SPAN is checked by its terms - the page set them on the round (its market's); else 144
-  const custody = custodyFieldsAreValid(round, { manifest: round.marketTerms ? { resultType: 2, marketTerms: round.marketTerms } : null });
+  // A PAID DAY ROUND'S (kanban #5125, ruling 15371 point 1) by its game's signed manifest - its DAY template staking 100 sat: the span is the one
+  // the signed network manifest fixes, never 144, so the check needs the real manifest: the page sets it on the round as `dayManifest` (as it
+  // sets a market's terms), so every path that opens the wallet for this round reads it
+  const custody = custodyFieldsAreValid(round, { manifest: round.marketTerms ? { resultType: 2, marketTerms: round.marketTerms } : (gameManifest || round.dayManifest || null) });
   if (!custody.ok) throw new Error(`no stake is locked to this round: ${custody.why}`);
   if (!invite)
     throw new Error('this round\'s stake goes into a federation lock, and the link names no federation '
@@ -1897,14 +1901,14 @@ export async function lockStake(ask = {}) {
   // own (a bot, a tool) leaves it out, and nothing changes for it
   return ask.keep ? keptLockStake(ask) : lockStakeNow(ask);
 }
-async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, playerPubkey, LockClient,
+async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, playerPubkey, LockClient, manifest = null, expiryHeight = null,
   storage, donationMsat = 0n, donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, onSubmitting = () => {}, submitTag = '',
   onRelocking = () => {}, relockUntilMs = undefined } = {}) {
-  paysIntoALock(round, invite, LockClient);
+  paysIntoALock(round, invite, LockClient, manifest);
   if (!stake || namesNothing(stake.stakePoint)) throw new Error('a lock is to the stake\'s point, and this stake names none');
   // A PROTOCOL-27 ROUND LOCKS TO AN ARENA LOCK (kanban #1044 B1, ruling #1131 2): its claim names the round's settlement seats' own node keys,
   // so there is no per-round claim key and no step-0 attestation to wait for
-  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted });
+  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted, expiryHeight });
   if (!claimKey || !claimKey.ok || namesNothing(claimKey.claimPk))
     throw new Error('no claim key has its seats\' attestation: a client must refuse to lock to a key without it (23.1 step 0)');
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
@@ -1924,7 +1928,24 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
   onStep(`the player wallet holds ${before} msat; locking ${amount} msat (and ${feeMsat} msat of node fee after it) from it`);
   const refundPk = refundKeyOf(playerPubkey);
   // A LOCK IS MADE FOR EXACTLY stake_expiry_blocks (§23.1 step 4, RULED 2026-09-24: no margin).
-  const delta = Number(round.stakeExpiryBlocks);
+  let delta = Number(round.stakeExpiryBlocks);
+  // A PAID DAY ROUND ON A CHAIN WITH NO ARENA LOCK (kanban #5125; testnet4 names no NAMED_CLAIM_HEIGHT): its locks expire at the round's one
+  // height, as lockArenaStake makes them - the delta is what is left to it from the federation's count, read just before the lock (a status
+  // read of no outpoint answers it), and every lock built is checked to expire there before any entry names it (the seats refuse another)
+  const dayHeld = (l) => {
+    if (expiryHeight === null || expiryHeight === undefined) return;
+    const at = dayLockExpiryHolds({ expiryHeight, expiration: l.fields.expiration });
+    if (!at.ok) throw new Error(at.why);
+  };
+  // read on the client that submits - again before a relock (#3665): a block between the two moves the count, and the delta with it
+  const dayDeltaOn = async (cl) => {
+    let count = null;
+    try { count = Number(JSON.parse(await (typeof cl.lockStatus === 'function' ? cl.lockStatus('00'.repeat(32), 0) : cl.arenaLockStatus('00'.repeat(32), 0))).block_count); } catch { count = null; }
+    const d = dayLockDelta({ expiryHeight, blockCount: count });
+    if (!d.ok) throw new Error(`no stake is locked to this day round: ${d.why}`);
+    return d.delta;
+  };
+  if (expiryHeight !== null && expiryHeight !== undefined) delta = await dayDeltaOn(client);
   // THE STAKE AND THE FEE IN ONE TRANSACTION (2026-10-02, the join's 2-3 s): `lockBoth` when the lock client has it
   // and a fee is due - one block count, one transaction, one acceptance, both outpoints read together - each half checked
   // exactly as a lone lock is. Measured before: the two locks one after the other, 7.2 s of a paid join (Q4).
@@ -1944,9 +1965,11 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
     // (lockSubmittedFor), as sendEcash(msat, key) keeps an e-cash send. An older lock client ignores the extra argument.
     onSubmitting();
     // one submission on `c` (the wallet's client), its outputs checked as built: the first one here, a relock (#3665) on the same client after it
+    let submits = 0;
     const submitOn = async (c, tag) => {
+      const dl = submits++ && expiryHeight !== null && expiryHeight !== undefined ? await dayDeltaOn(c) : delta;
       const submitted = JSON.parse(await c.lockSubmit(toHex(stake.stakePoint), String(amount), image ? toHex(image) : '',
-        String(feeGate.pays ? feeMsat : 0n), toHex(claimKey.claimPk), toHex(refundPk), delta,
+        String(feeGate.pays ? feeMsat : 0n), toHex(claimKey.claimPk), toHex(refundPk), dl,
         JSON.stringify(donationShares.map((d) => ({ pk: toHex(d.recipientPk), msat: String(d.amountMsat), image: toHex(playerPubkey) }))),
         ...(tag ? [tag] : [])));
       // WHERE THE LOCK'S TIME WENT, AS THE LOCK CLIENT MEASURED IT (kanban #623: a browser lock 0.3-2.7 s, a bot's 60-160 ms on the same
@@ -2026,6 +2049,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
       cur = await submitOn(owner, relockTag);
       onSubmitted(cur.submitted);
     }
+    dayHeld(cur.lock);
     const made = { ...cur.lock, client, feeLock: cur.feeLock, feeGate, donations: cur.donations, walletBeforeMsat: before, walletAfterMsat: null,
       ...(tries ? { relocked: tries } : {}) };
     const by = tries ? owner : client;
@@ -2057,6 +2081,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
       feeLock = { ...made, preimage };
     }
     const donations = donationOutputsFromClient(all.donations, donationShares);
+    dayHeld(lock);
     return { ...lock, client, feeLock, feeGate, donations, walletBeforeMsat: before, walletAfterMsat: BigInt(await client.balanceMsat()) };
   }
   if (feeGate.pays && typeof client.lockBoth === 'function') {
@@ -2071,6 +2096,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
     const made = lockFromClient(both.fee, { hash: image, claimPk: claimKey.claimPk, refundPk });
     if (made.fields.amountMsat !== feeMsat)
       throw new Error(`the lock client locked ${made.fields.amountMsat} msat as the fee, and this entry's fee is ${feeMsat}`);
+    dayHeld(lock);
     return { ...lock, client, feeLock: { ...made, preimage }, feeGate, walletBeforeMsat: before, walletAfterMsat: BigInt(await client.balanceMsat()) };
   }
   onStep('locking the stake');
@@ -2078,6 +2104,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
   const lock = lockFromClient(answer, { point: stake.stakePoint, claimPk: claimKey.claimPk, refundPk });
   if (lock.fields.amountMsat !== amount)
     throw new Error(`the lock client locked ${lock.fields.amountMsat} msat, and this entry's net stake is ${amount}`);
+  dayHeld(lock);
 
   let feeLock = null;
   if (feeGate.pays) {
@@ -2102,7 +2129,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
  * the lock's JSON (lockFieldsToJson, `arena: true`).
  */
 export async function lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat = 0n,
-  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {} } = {}) {
+  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, expiryHeight = null } = {}) {
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
     throw new Error('a lock refunds to the player\'s key, and that is 32 bytes');
   if (!(roundId instanceof Uint8Array) || roundId.length !== 32) throw new Error('an Arena lock names its round, and this one names none');
@@ -2122,7 +2149,17 @@ export async function lockArenaStake({ round, roundId, invite, seed, stake, play
     throw new Error(`no stake is locked to this round: the player wallet holds ${before} msat and this round's locks need `
       + `${n.need === null ? `at least ${n.floor}` : n.need} msat - top the player wallet up first; the stake itself asks for no deposit`);
   const refundPk = refundKeyOf(playerPubkey);
-  const delta = Number(round.stakeExpiryBlocks);
+  // A PAID DAY ROUND'S LOCK EXPIRES AT ONE ABSOLUTE HEIGHT (kanban #5125, ruling 15371 point 1: the round contract's census height + its span;
+  // day-paid.js paidDayExpiryHeight, handed in as `expiryHeight`). The lock client adds its delta to the federation's count, so the count is read
+  // here, just before the lock (a status read of no outpoint answers it), and the delta is what is left to the height - refused with 144 or less
+  let delta = Number(round.stakeExpiryBlocks);
+  if (expiryHeight !== null && expiryHeight !== undefined) {
+    let count = null;
+    try { count = Number(JSON.parse(await client.arenaLockStatus('00'.repeat(32), 0)).block_count); } catch { count = null; }
+    const d = dayLockDelta({ expiryHeight, blockCount: count });
+    if (!d.ok) throw new Error(`no stake is locked to this day round: ${d.why}`);
+    delta = d.delta;
+  }
   const donationShares = donationKeyShares(donationMsat, donationRecipients);
   const preimage = feeGate.pays ? feeSecretFor(seed, roundId) : null;
   const image = preimage ? sha256(preimage) : null;
@@ -2156,6 +2193,8 @@ export async function lockArenaStake({ round, roundId, invite, seed, stake, play
   };
   const lock = built(outs.find((o) => o.role === 'stake'), stakeFields);
   if (!lock) throw new Error('the lock client built no stake lock');
+  // AND BUILT AT THE DAY'S HEIGHT, or never named in an entry (kanban #5125): the seats refuse a lock with another expiry
+  if (expiryHeight !== null && expiryHeight !== undefined) { const at = dayLockExpiryHolds({ expiryHeight, expiration: lock.fields.expiration }); if (!at.ok) throw new Error(at.why); }
   const feeMade = feeFields ? built(outs.find((o) => o.role === 'fee'), feeFields) : null;
   if (feeFields && !feeMade) throw new Error('the lock client built no fee lock, and this entry pays one');
   const feeLock = feeMade ? { ...feeMade, preimage } : null;
@@ -3526,23 +3565,26 @@ export async function redeemPayoutsAcross({ round, roundId, seed, curve, storage
   for (const f of s.federations) {
     const at = f.moved.payouts.findIndex((p) => isQualifierTo(p, mine));
     if (at < 0) continue;
-    const fid = String(f.federation).toLowerCase();
-    const noted = noteKeyOf(PAYOUT_NOTE, roundId, mine, order, `.${fid.slice(0, 16)}`);
+    // A PAID DAY ROUND'S BATCH (kanban #5125 rule 7, ruling on #5221): its row is named by its batch scope, its transaction is in `home`, the
+    // round's one federation - the wallet is that federation's, the note the batch's
+    const part = String(f.federation).toLowerCase();
+    const fid = String(f.home || f.federation).toLowerCase();
+    const noted = noteKeyOf(PAYOUT_NOTE, roundId, mine, order, `.${part.slice(0, 16)}`);
     try { const kept = storage && storage.getItem(noted); if (kept) { const k = JSON.parse(kept); collected.push({ ...k, amountMsat: BigInt(k.amountMsat), kept: true }); continue; } } catch { /* no note */ }
     const p = f.moved.payouts[at];
     const fields = { paymentImage: { kind: 'hash', bytes: '00'.repeat(32) }, amountMsat: String(p.msat), claimPk: mine, refundPk: mine, expiration: 0 };
-    onStep(`collecting the payout in federation ${fid.slice(0, 8)}`);
+    onStep(f.home ? `collecting the payout of batch ${Number(f.batch) + 1}` : `collecting the payout in federation ${fid.slice(0, 8)}`);
     let said;
     try { said = JSON.parse(await (await clientFor(fid)).refund(f.txid, at, JSON.stringify(fields), toHex(player.secret))); }
-    catch (e) { waiting.push({ federation: fid, why: e.message }); continue; }
+    catch (e) { waiting.push({ federation: part, why: e.message }); continue; }
     // (kanban #3859, the #2748 rule) below the threshold (f.short) nothing at the outpoint is no proof of a spend - one seat may have made
     // the txid up - so it is waited for, not noted, not final
     const spent = said.accepted !== true && (said.stored_before === null || said.stored_before === undefined) && !f.short;
     if (said.accepted === true || spent) {
-      const got = { federation: fid, txid: f.txid, outIdx: at, amountMsat: BigInt(p.msat), spent };
+      const got = { federation: part, txid: f.txid, outIdx: at, amountMsat: BigInt(p.msat), spent };
       collected.push(got);
       if (storage) try { storage.setItem(noted, JSON.stringify({ ...got, amountMsat: String(got.amountMsat) })); } catch { /* a reload asks again */ }
-    } else waiting.push({ federation: fid, why: f.short && (said.stored_before === null || said.stored_before === undefined)
+    } else waiting.push({ federation: part, why: f.short && (said.stored_before === null || said.stored_before === undefined)
       ? `only ${f.agreeing} of the ${f.needed} seats needed name this settlement yet, and its payout is not at its outpoint: waiting for them`
       : (said.error || 'the federation did not accept the refund') });
   }
@@ -4728,6 +4770,7 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
   let payout;
   const paidNote = note(noteKeyOf(PAYOUT_NOTE, roundId, mine, order));
   if (paidNote) payout = { state: 'collected', msat: BigInt(paidNote.amountMsat) };
+  else if (!s.ok && Number(round.protocolVersion) >= DAY_PAID_FROM_VERSION) payout = await batchedPayoutOf({ round, roundId, nodes, fetcher, curve, mine, order, storage, heldPayout, why: s.why });
   else if (!s.ok) payout = { state: 'waiting', why: s.why };
   else {
     const at = s.moved.payouts.findIndex((x) => isQualifierTo(x, mine));
@@ -4909,6 +4952,28 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
     settledWhy: s.ok ? null : s.why, lockAnswers };
 }
 
+/**
+ * A PAID DAY ROUND SETTLED IN BATCHES (kanban #5125 rule 7, ruling on #5221): the seats list one row per batch (`federations`, each with its
+ * `batch` and `home`); this key's payout is one contract per batch that pays it. Owed: what the batches not yet noted collected pay this key and
+ * still hold; waiting while a batch is pending or the seats list no batches (then the round's own settlement is what is waited for, `why`).
+ */
+async function batchedPayoutOf({ round, roundId, nodes, fetcher, curve, mine, order, storage, heldPayout, why }) {
+  let f;
+  try { f = await federationSettlementsOf({ roundId, nodes, fetcher, needed: settlementAgreement(round, nodes), payee: mine, ...seatProofs(round, curve) }); } catch { f = null; }
+  if (!f || !f.ok || !f.federations.length || !f.federations.every((x) => x.home)) return { state: 'waiting', why };
+  let msat = 0n, pays = false;
+  for (const x of f.federations) {
+    const at = x.moved.payouts.findIndex((p) => isQualifierTo(p, mine));
+    if (at < 0) continue;
+    pays = true;
+    try { if (storage && storage.getItem(noteKeyOf(PAYOUT_NOTE, roundId, mine, order, `.${String(x.federation).toLowerCase().slice(0, 16)}`))) continue; } catch { /* no note */ }
+    if (await heldPayout(x.txid, at, x.moved.payouts[at])) msat += BigInt(x.moved.payouts[at].msat);
+  }
+  if (f.pending && f.pending.length) return { state: 'waiting', why: `${f.pending.length} batch(es) of the day's settlement not agreed yet` };
+  if (!pays) return { state: 'none' };
+  return msat > 0n ? { state: 'owed', msat, batched: true } : { state: 'collected', msat: 0n, batched: true };
+}
+
 /** WHAT THE PLAYER IS OWED, AS THEY SEE IT: yours in the federation until you withdraw, when it comes back, or nothing. */
 export function owedToLine(o) {
   if (!o || !o.payout || !o.stake) return '';
@@ -4940,7 +5005,11 @@ export function owedToLine(o) {
  */
 export async function collectOwed({ look, client, ...ask } = {}) {
   const got = { payout: null, stake: null, refund: null };
-  if (look.payoutMsat > 0n) got.payout = await redeemPayout({ ...ask, client });
+  // a paid day round settled in batches (kanban #5125 rule 7): one payout per batch, all in the round's one federation, into the one wallet
+  if (look.payoutMsat > 0n) got.payout = look.payout && look.payout.batched
+    ? await redeemPayoutsAcross({ ...ask, clientFor: async () => client || ask.LockClient.join(ask.invite, toHex(ask.round.federationId), toHex(lockSecretFor(ask.seed, ask.roundId)),
+      ask.storage ? lockStoreFor(ask.storage, ask.roundId, lockSecretFor(ask.seed, ask.roundId)) : unkeptLockStore()) })
+    : await redeemPayout({ ...ask, client });
   // the kept fee lock alone, its stake already back (kanban #1642): never the stake's collect again, whose note answers at once
   if (look.stakeMsat > 0n && look.stake && look.stake.fee) got.stake = await redeemFee({ ...ask, client, entryId: look.stake.entryId || null });
   else if (look.stakeMsat > 0n) got.stake = await returnStake({ ...ask, client, refused: !!(look.stake && look.stake.refused),
@@ -5472,7 +5541,7 @@ export async function swapForRound({ from, to, amountMsat, gateways = [], storag
   // THE INVOICE IS THE RECEIVING WALLET'S OWN, made for exactly the amount, and paid as a withdraw pays; the lock client never
   // takes the gateway on the invoice's own node. TWO GATEWAYS, PAIR BY PAIR (measured 2026-10-18 on testnet4: left
   // to the lock client's pick, the legs landed on gateway C's node twice - once paying, its one channel's 775 sat leaving no
-  // outbound, "InsufficientBalance"; once receiving, gw-b's node then finding "NoRoute" - and every swap ended Refunded):
+  // outbound, "InsufficientBalance"; once receiving, gateway B's node then finding "NoRoute" - and every swap ended Refunded):
   // receive through one listed gateway, pay through another, and a payment that ends Refunded - the money back - tries the next
   // pair; any other end stops, as money may be on its way.
   // each leg's own federation's seated gateways first (§23A.9), then the lobby's named, then its list (kanban #2870: the named led, and after a

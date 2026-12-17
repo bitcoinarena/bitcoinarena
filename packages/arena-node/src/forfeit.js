@@ -38,6 +38,7 @@ import { lockFieldsFromJson } from '../../arena-protocol/src/stake-lock.js';
 import { FINAL, SUSPENDED, PROVISIONALLY_FINAL } from '../../arena-protocol/src/objection.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { resultFinality, settledResult, agreedRerunOf } from './finality.js';
+import { paidDayOf, dayLockFate, dayPotOfRound } from './day-pot-seat.js';   // kanban #5125
 import { stateOf } from './settlement-state.js';
 import { pluginForRound } from './plugins.js';
 import { giftsInFeeLock } from '../../arena-protocol/src/reserves.js';
@@ -78,6 +79,12 @@ export function lostForfeitAllowed(round, roundIdBytes, entryIdBytes, { finality
   // AN AGREED RE-RUN THAT MAKES THE ENTRY A QUALIFIER ALLOWS ITS STAKE BACK (kanban #1173, row (b)): a seat that saw the objection late holds FINAL on the
   // lost first run, while the seats that saw it in time went FINAL on the committee's re-run and forfeit the qualifier's stake back, as ruled - by the
   // re-run, not by this seat's own window, that forfeit is no offence. Measured in reading: lostForfeitAllowed read only this seat's finality
+  // A PAID DAY ROUND (kanban #5125): a lock the day's table returns (won, or a void day) is a forfeit the protocol allows
+  if (paidDayOf(round, roundIdBytes)) {
+    const fate = dayLockFate(round, roundIdBytes, entryIdBytes, { finalityOf, settledOf });
+    if (!fate.ok) return { allowed: null, why: fate.why };
+    return fate.action === 'RETURN' ? { allowed: true, why: fate.why } : { allowed: false };
+  }
   const rr = rerunOf(round, roundIdBytes, entryIdBytes);
   if (rr && rr.ok && rr.result && isQualifier(rr.result, contract.minScore))
     return { allowed: true, why: `the committee agreed a re-run (${String(rr.runId).slice(0, 16)}) by which the entry qualifies: its stake comes back by its own forfeit` };
@@ -258,6 +265,14 @@ export class Forfeit {
       // one that moves it; the lock-fate guard in #signable still holds.
       const b = this.bookStanding ? this.bookStanding(roundIdBytes, entryIdBytes) : null;
       if (b && !b.book && b.wrongType) return this.#signable(contract, fl, roundIdBytes);
+      // A VOID PAID DAY (kanban #5125 rule 5: "every entry is refunded", its fee too): the fee lock back at once with its stake
+      const dayFee = paidDayOf(this.round, roundIdBytes) ? dayLockFate(this.round, roundIdBytes, entryIdBytes) : null;
+      if (dayFee) {
+        if (!dayFee.ok) return refuse(`a paid day round's fee lock waits for the day to be decided: ${dayFee.why}`);
+        const t = dayPotOfRound(this.round, roundIdBytes);
+        if (t.ok && t.table.refunded && dayFee.action === 'RETURN') return this.#signable(contract, fl, roundIdBytes);
+        return refuse('a paid day round\'s fee lock is claimed at its settlement (only a void day returns it at once)');
+      }
       if (!cancelled && !this.#marketRefund(roundIdBytes, contract).ok) {
         let back = await this.#feeBackWithStake(roundIdBytes, entryIdBytes, contract);
         // AN ENTRY LEFT OUTSIDE THE SEATS GETS ITS FEE LOCK BACK WITH ITS STAKE (kanban #2430): a paying head-to-head entry that got no
@@ -385,6 +400,14 @@ export class Forfeit {
       const moves = this.round.lockSettlementMoves ? this.round.lockSettlementMoves(roundIdBytes) : null;
       if (!moves) return refuse('this signer node keeps no record of what its settlement moved');
       if ((moves.claims || []).includes(String(lock.outpoint))) return refuse('that pick lost: its lock was claimed into the winners\' payouts');
+    }
+    // A PAID DAY ROUND (kanban #5125): a lock comes back when the day's table owes its player more than it holds, or the day is void - on this
+    // seat's own reading of the whole day (day-pot-seat.js), the one its stake secret and its settlement read; never on the run alone
+    if (!voided && !refused && !cancelled && paidDayOf(this.round, roundIdBytes)) {
+      const fate = dayLockFate(this.round, roundIdBytes, entryIdBytes);
+      if (!fate.ok) return refuse(`no forfeit of a paid day round's lock before the day is decided: ${fate.why}`);
+      if (fate.action !== 'RETURN') return refuse(`${fate.why}: its stake lock is not forfeited`);
+      return this.#signable(contract, lock, roundIdBytes);
     }
     if (!voided && !refused && !attested && !cancelled) {
       const standing = resultFinality(this.round, roundIdBytes, entryIdBytes);

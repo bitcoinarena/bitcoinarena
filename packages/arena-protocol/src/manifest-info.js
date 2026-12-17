@@ -32,7 +32,7 @@
 //     attempts      how many entries (attempts) a player may hold in one day round, 1 .. DAY_ATTEMPTS_MAX (Orange Pill Run 5)
 //     entryOpenAfterS  entries are taken from start + this, 0 .. 3,599 s (#3986: 600; no attested level by start + 3,600 s is VOID)
 //     levelValueId  the 32-byte id of the attested value the level is built from (§0A.7e), never zero
-//     A day round is free and one a day: stakes [0], perDay 1, late join 0, players 0, its entry the whole day (entry close is derived,
+//     A day round is one a day: stakes [0] (free), or [100] from protocol 43 (a paid day round, kanban #5125), perDay 1, late join 0, players 0, its entry the whole day (entry close is derived,
 //     #3986 point 6).
 //     and a MARKET_PERIOD shape only (kanban #4410 ruling 12921, for #1425), after perDay:
 //     marketKind    the market's kind, BOOK 1 (the order book of §0A.7b: signed limit orders cleared per batch - Up or Down 15m) or POOL 2
@@ -52,7 +52,9 @@
 // ALL THREE ARE 2.0's (kanban #3921): a manifest naming either requires protocol version 40 (TWO_ZERO_VERSION) or later, so its rounds are 2.0
 // rounds only. A 1.9 node cannot read the manifest at all (trailing bytes after its last marker) and hosts none of it; every manifest
 // without them keeps its bytes and its game id.
-import { TWO_ZERO_VERSION } from './constants.js';
+import { TWO_ZERO_VERSION, PAID_DAY_VERSION } from './constants.js';
+/** The one stake a paid day round takes, per player per day (kanban #5125, ruling 14997 rule 1). */
+export const DAY_PAID_STAKE_SAT = 100n;
 import { protocolVersionName } from './protocol-version.js';
 import { toHex, bytesEqual, isBytes32 } from './bytes.js';
 
@@ -147,7 +149,11 @@ export function dutyFits(duty, m) {
 function dayFits(s, m, at) {
   if (s.roundMs !== INFO_DAY_MS || s.entryMs !== INFO_DAY_MS) return { ok: false, why: `${at}: a day round is the UTC day, 86,400,000 ms, its entry the whole day` };
   if (s.lateJoinMs !== 0) return { ok: false, why: `${at}: a day round has no late join (each entry's run has its own clock)` };
-  if (!(Array.isArray(s.stakesSat) && s.stakesSat.length === 1 && s.stakesSat[0] === 0n)) return { ok: false, why: `${at}: a day round is free: stakes [0]` };
+  // kanban #5125 (ruling 14997): from PAID_DAY_VERSION a day round may stake 100 sat a player a day; below it, free
+  const paidOk = Number.isInteger(m && m.requiredProtocolVersion) && m.requiredProtocolVersion >= PAID_DAY_VERSION;
+  const oneStake = Array.isArray(s.stakesSat) && s.stakesSat.length === 1;
+  if (!(oneStake && (s.stakesSat[0] === 0n || (paidOk && s.stakesSat[0] === DAY_PAID_STAKE_SAT))))
+    return { ok: false, why: paidOk ? `${at}: a day round stakes [0] or [${DAY_PAID_STAKE_SAT}] sat` : `${at}: a day round is free: stakes [0] (a paid day round needs protocol ${PAID_DAY_VERSION})` };
   if (s.perDay !== 1) return { ok: false, why: `${at}: one day round a day` };
   if (!Number.isInteger(s.runTicks) || s.runTicks < 1 || !(m && Number.isInteger(m.runTicksMax) && s.runTicks <= m.runTicksMax))
     return { ok: false, why: `${at}: a run is 1 to the game's ${m && m.runTicksMax} ticks` };

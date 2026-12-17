@@ -749,7 +749,7 @@ async function runner() {
           const ids = (published && published.contracts ? published.contracts : []).map((h) => { const c = decodeRoundContract(fromHex(h)); return { id: toHex(roundId(c)), start: Number(c.startTimeMs), close: Number(c.entryCloseMs), censusHeight: c.censusHeight }; });
           return send(answer.ok ? 201 : 409, { ok: !!answer.ok, why: answer.why || null, txid: published ? published.txid : null, rounds: ids });
         }
-        // POST /open-day?game=&dayMs=&leadMs= (kanban #3990): a day round of a game whose manifest names the day shape (ruling 12010) - free, its
+        // POST /open-day?game=&dayMs=&leadMs=[&paid=1] (kanban #3990, #5125): a day round of a game whose manifest names the day shape (ruling 12010) - free, its
         // run the template's, starting at the next multiple of the day (dayMs: a regtest devnet's short day; 86,400,000 the UTC day) at least
         // leadMs ahead, its entry close round_end - (run + 2 x start deadline), so every seat closes it at the day's end
         if (req.method === 'POST' && u.pathname === '/open-day') {
@@ -763,7 +763,22 @@ async function runner() {
           const fields = { ...fieldsOf(g), blockTicks: shape.runTicks, startTimeMs: start, objectionWindowMs: 600000n, minScore: Number(reg.manifest.minScore || 0),
             entryCloseMs: dayEntryCloseMs(start, { dayMs, runTicks: shape.runTicks, deadlineTicks: START_DEADLINE_TICKS }),
             protocolVersion: Math.max(40, Number(reg.manifest.requiredProtocolVersion || 0)) };
-          const id = await open('day', { stakeMsat: 0n, committeeAtMs: start - lead / 2n, fields });
+          // `paid=1` (kanban #5125, #3899): a PAID day round - the template's one stake (100 sat), protocol 43 or the manifest's, its locks' span
+          // read from the signed network manifest (lock-expiry.js dayExpiryBlocks); its absolute expiry height is the census height + that span
+          let stakeMsat = 0n, stakeExpiryFor;
+          if (u.searchParams.get('paid') === '1') {
+            const { dayExpiryBlocks } = await import('../../arena-protocol/src/lock-expiry.js');
+            const { registerShippedNetworkManifests } = await import('../../arena-protocol/src/network-manifest.js');
+            const { networkOf } = await import('../../arena-protocol/src/constants.js');
+            const { verifyEd25519 } = await import('../src/ed25519.js');
+            registerShippedNetworkManifests({ verify: verifyEd25519, networkOf });
+            const sat = Array.isArray(shape.stakesSat) && shape.stakesSat.length === 1 ? BigInt(shape.stakesSat[0]) : 0n;
+            if (!(sat > 0n)) return send(409, { why: `${g}'s day template stakes nothing: no paid day round` });
+            stakeMsat = sat * 1000n;
+            fields.protocolVersion = Math.max(43, fields.protocolVersion);
+            stakeExpiryFor = (t) => { const n = dayExpiryBlocks(t.networkId); if (n === null) throw new Error('no signed network manifest for this network'); return n; };
+          }
+          const id = await open('day', { stakeMsat, committeeAtMs: start - lead / 2n, fields, ...(stakeExpiryFor ? { stakeExpiryFor } : {}) });
           return send(201, state.rounds.find((r) => r.id === id));
         }
         send(404, { why: 'GET /state, POST /open-free, POST /open-paid, POST /open-grid, POST /open-day' });

@@ -36,6 +36,7 @@ import { sealShare, openShare } from '../../arena-protocol/src/seal.js';
 import { isQualifier } from '../../arena-protocol/src/payout.js';
 import { lockAction, CLAIM } from '../../arena-protocol/src/lock-action.js';
 import { resultFinality, settledResult, finalRerunResult } from './finality.js';
+import { paidDayOf, dayLockFate } from './day-pot-seat.js';   // kanban #5125
 import { FINAL } from '../../arena-protocol/src/objection.js';
 import { decodeRoundContract, decodeEntryContract, stakePointIsTheHandouts } from '../../arena-protocol/src/contracts.js';
 import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -159,6 +160,14 @@ export class StakeSecrets {
   mayRelease(roundIdBytes, entryIdBytes) {
     const row = this.round.get(roundIdBytes);
     if (!row) return { ok: false, why: 'no such round' };
+    // A PAID DAY ROUND (kanban #5125, ruling 14997): a lock's fate is the day's ranking, not its own run's (day-pot-seat.js) - the share is
+    // handed out only for a lock the day's table claims, once every entry of the day is decided here; a won lock and a void day's: sealed
+    if (paidDayOf(this.round, roundIdBytes)) {
+      const fate = dayLockFate(this.round, roundIdBytes, entryIdBytes);
+      if (!fate.ok) return { ok: false, why: `no share of a paid day round is handed out before the day is decided: ${fate.why}` };
+      if (fate.action !== 'CLAIM') return { ok: false, why: `${fate.why}: its stake secret stays sealed` };
+      return { ok: true, outcome: 'DAY_CLAIMED' };
+    }
     // AN ATTESTED ROUND (§0A.7a): no run, no result - the share of a LOSING PICK is handed out once the
     // round's outcome is final (600 s after its first standing attestation, no contradiction), and only when somebody picked
     // the outcome (else every stake comes back and none is claimed). A winning pick's share never: its lock is its own.

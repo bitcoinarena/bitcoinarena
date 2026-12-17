@@ -25,6 +25,8 @@ import { refundKeyOf } from './stake-lock.js';
 import { scalarFrom32, FIELD } from './shares.js';
 import { takesAnyFederation } from './constants.js';
 import { namesNoEntry } from './settlement-ack.js';
+import { dayTableDiffers } from './day-pot-check.js';   // kanban #5125
+import { dayBatchOfNonce } from './day-pot.js';   // kanban #5125, ruling on #5221 point 5
 
 const hex = (b) => toHex(b);
 const isZero = (b) => b.every((x) => x === 0);
@@ -98,14 +100,17 @@ function stakePart({ table, rows, entries, contract, payoutShares, feesOf }) {
  * hex)` -> the guardians' { ppm, baseMsat } or null; `attested`: a market's round, whose rows name no entry; `ownTable`: a late table's check, the round's own
  * table if a threshold of seats acked one. Answers what is false, by name. An empty list says only that nothing shown is false.
  */
-export function tableFalse({ table, contract, entries, payoutShares = null, feesOf = () => null, attested = false, ownTable = null }) {
+// `dayPot` (kanban #5125, ruling on #5202 point 6): a paid day round's table - read as a pool's for F, and its payout list checked against the day's rule
+export function tableFalse({ table, contract, entries, payoutShares = null, feesOf = () => null, attested = false, ownTable = null, dayPot = false }) {
   const differs = [];
   const late = !isZero(table.lateEntryId);
   const fed = !isZero(table.federationId);
   // NO MONEY MOVES IN IT, AND IT NAMES A TRANSACTION
   if (!table.claims.length || !table.payouts.length) differs.push('the table moves no money, and the ack names a transaction');
   const nonce = late ? lateSettlementNonce(table.roundId, table.lateEntryId) : fed ? federationSettlementNonce(table.roundId, table.federationId) : settlementNonce(table.roundId);
-  if (hex(nonce) !== hex(table.nonce)) differs.push('the nonce is not the one this settlement takes');
+  // a paid day round's batch transaction takes its batch's own nonce (ruling on #5221 point 5); day-pot-check.js reads the batch it names
+  const dayBatch = dayPot && !late && !fed ? dayBatchOfNonce(table.roundId, table.nonce) : null;
+  if (hex(nonce) !== hex(table.nonce) && dayBatch === null) differs.push('the nonce is not the one this settlement takes');
   if (fed && !takesAnyFederation(contract)) differs.push('the table names a federation, and the round takes one');
 
   // EACH CLAIM, BY THE ENTRY CONTRACT IT NAMES
@@ -143,6 +148,8 @@ export function tableFalse({ table, contract, entries, payoutShares = null, fees
     if (outMsat > inMsat) differs.push(`it pays ${outMsat} msat with the guardians' fees out of ${inMsat}`);
   }
 
+  // A PAID DAY ROUND'S TABLE (ruling on #5202 point 6): its payout list follows the day's ranking, split and ties, from its own rows
+  if (dayPot && !late) { differs.push(...dayTableDiffers({ table, entries, fees, contract })); return differs; }
   // A PLAYED ROUND'S OWN TABLE NAMES ITS ENTRIES, and what it says of them makes the rest
   if (late || attested) return differs;
   if (table.rows.some((r) => namesNoEntry(r) || !r.outcome)) { differs.push('a played round\'s own table names an entry and an outcome in every row'); return differs; }

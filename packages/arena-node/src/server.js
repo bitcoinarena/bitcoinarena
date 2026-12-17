@@ -451,6 +451,10 @@ import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
 import { keptRead } from './kept-read.js';
 import { guardianAnswers } from './guardian-probe.js';
 import { messageBudget, requestBudgetKey } from './body-budget.js';
+import { dayPotOfRound, dayExpiryHeightOf } from './day-pot-seat.js';   // kanban #5125
+import { registerShippedNetworkManifests } from '../../arena-protocol/src/network-manifest.js';   // kanban #5125
+import { dayPotTable, dayPotShares, DAY_POT_MIN_PLAYERS, DAY_POT_MAX_PLAYERS } from '../../arena-protocol/src/day-pot.js';
+import { dayLockExpiryHeight } from '../../arena-protocol/src/lock-expiry.js';
 import { readBody as readRequestBody, attachBody, BODY_MOST } from './body-read.js';   // named apart: stake-lock-port.js's readBody is another thing
 
 // ANOTHER SEAT'S ANSWER TO A SEAT-TO-SEAT GET, READ UP TO A CAP (kanban #1900, #1942, bypass of #1550 / #1744): verify.js
@@ -1701,6 +1705,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
     } catch (e) { console.error(`[replay] cannot keep this node's core in ${replayCores}: ${e.message}`); }
   }
+  // THE SIGNED NETWORK MANIFESTS (kanban #5125, ruling on #5202 point 1): every one this build ships, verified with the release key set, held
+  // before any round is read - a paid day round's lock span is read from them only (lock-expiry.js dayExpiryBlocks)
+  for (const r of registerShippedNetworkManifests({ verify: verifyEd25519, networkOf })) if (!r.ok) console.warn(`#5125 [network-manifest] ${r.network}: not held - ${r.why}`);
   const round = new Round(db, undefined, { plugins: hosted });
   round.entryCloseGraceMs = entryCloseGraceMs === null || entryCloseGraceMs === undefined ? null : BigInt(entryCloseGraceMs);
   // AN OBJECTION'S CHECK DOES NOT OUTLIVE ITS PROCESS (kanban #1173): its pending row held the entry SUSPENDED while the replay ran; the replay is gone
@@ -4686,7 +4693,30 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         entryClose: new Date(Number(day.entryCloseMs)).toISOString(), attempts: day.attempts, runTicks: day.runTicks,
         // a testnet4 late day (kanban #4911, spec comment 14849 point 5): its own board, labelled
         ...(day.late ? { late: true, label: `late round, from ${new Date(Number(day.startMs)).toISOString().slice(11, 13)}:00Z` } : {}) },
-      level: level ? { levelHash: level.levelHash, candlesHash: level.candlesHash, seed: level.seed, dayStartS: level.dayStartS, candles: level.cents } : null, holdAbove, runs, boards };
+      level: level ? { levelHash: level.levelHash, candlesHash: level.candlesHash, seed: level.seed, dayStartS: level.dayStartS, candles: level.cents } : null, holdAbove, runs, boards,
+      ...(day.paid ? { pot: dayPotView(rid, day, runs) } : {}) };
+  };
+  // A PAID DAY ROUND'S POT ON THE BOARD (kanban #5125 rule 9): the stake, the players, the pot, the payout table for the players so far and
+  // each place's payout by the runs on the board - provisional until the day is decided here, then the day's own table (day-pot-seat.js)
+  const dayPotView = (rid, day, runs) => {
+    const entries = round.entriesOf(rid).map(({ entryId: eid, entry }) => {
+      const r = runs.find((x) => x.entryId === toHex(eid));
+      const staked = entry.stakeMsat > 0n && (!round.stakeSeen || !!round.stakeSeen(eid));
+      return { entryId: toHex(eid), pubkey: entry.playerPubkey, attempt: entry.attempt, stakeMsat: staked ? entry.stakeMsat : 0n, feeMsat: staked ? entry.feeMsat : 0n,
+        donationMsat: staked ? entry.donationMsat : 0n, outcome: r && r.outcome && r.outcome !== 'STOPPED' ? r.outcome : null, score: r ? r.score : null, bot: entry.bot === true };
+    });
+    const decided = dayPotOfRound(round, rid);
+    let t = decided.ok ? decided.table : null;
+    if (!t) { try { t = dayPotTable({ entries }); } catch (e) { return { why: e.message }; } }
+    // ruling on #5202: the federation that holds every lock of the round (point 5), the one expiry height of its locks (point 1), full at 50
+    // (point 4), bots marked (point 2); a seat that cannot read a FINAL's score says it abstains (point 3)
+    const row = round.get(rid);
+    let contract = null; try { contract = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { contract = null; }
+    return { stakeMsat: day.stakeMsat, attempts: day.attempts, minPlayers: DAY_POT_MIN_PLAYERS, maxPlayers: DAY_POT_MAX_PLAYERS, full: t.players >= DAY_POT_MAX_PLAYERS,
+      players: t.players, potMsat: t.potMsat, shares: dayPotShares(t.players), refunded: !!t.refunded, why: t.why || null, decided: decided.ok,
+      ...(decided.abstain ? { abstain: decided.why } : {}),
+      federation: contract ? toHex(contract.federationId) : null, expiryHeight: contract ? dayLockExpiryHeight(contract) : null,
+      ranking: t.ranking.map((r) => ({ place: r.place, player: toHex(r.pubkey), best: r.best, payoutMsat: r.payoutMsat, bot: !!r.bot })) };
   };
   let dayLevelTimer = null;
   if (dayLevel) {
@@ -9357,7 +9387,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const fields = { paymentImage: { kind: 'point', bytes: contract.stakePoint }, amountMsat: netStakeMsat(contract), claimPk,
         refundPk: refundKeyOf(contract.playerPubkey), expiration: st.blockCount + st.stored.blocksLeft };
       if (String(await port.contractId(fields)) !== String(st.stored.contractId)) return false;
-      return lockMatchesEntry({ lock: fields, entry: contract, kind: 'stake', claimPk, height: st.blockCount, expiryBlocks: rc.stakeExpiryBlocks }).ok;
+      return lockMatchesEntry({ lock: fields, entry: contract, kind: 'stake', claimPk, height: st.blockCount, expiryBlocks: rc.stakeExpiryBlocks, expiryHeight: dayExpiryHeightOf(round, rc) }).ok;   // kanban #5125
     } catch { return false; }
   };
   const takeFeeLock = async (eid, fields, atMs = undefined, { certified = false } = {}) => {
