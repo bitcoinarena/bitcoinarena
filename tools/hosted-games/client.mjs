@@ -47,11 +47,10 @@ export const LIBS_BOOK = Object.freeze(LIBS.map((l) => (l[0] === 'client'
 /**
  * ORANGE PILL RUN V4'S OWN LIBRARY (kanban #5125): the paid day round of protocol 43 - its entry with the stake lock, the lock's one expiry
  * height and the network manifests the lock is checked against - is read only by the page bundle as built with #5125 (SUPPORTED up to
- * 43), frozen here beside the others: arena-client.js e16ff0ad, this tree's bundle with the source comments of b675455b52 and one more comment
- * in neutral words (code the same; the two differ in five comment lines). Versions 1 to 3 keep theirs: their clients, manifests and game ids
- * do not move.
+ * 43), frozen here beside the others: arena-client.js 39d60ab4, the bundle of protocol 42 with the testnet key-2 manifest rule (#5124) and
+ * the paid day round, built from neutral source comments. Versions 1 to 3 keep theirs: their clients, manifests and game ids do not move.
  */
-export const LIB_OPR_V4 = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-e16ff0ad.js', 'e16ff0ad3facffa50736b2b31ce7673ffe1c6689cfb7769d0517e6b6e289fc32']);
+export const LIB_OPR_V4 = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-39d60ab4.js', '39d60ab4b3e62d532fcf97bac43237f5c7dfb1daff9f981d2dd990f8d6f4b04e']);
 export const LIBS_OPR_V4 = Object.freeze(LIBS.map((l) => (l[0] === 'client' ? LIB_OPR_V4 : l)));
 
 const STYLE = `:root{color-scheme:dark;--bg:#0b0e13;--panel:#141922;--line:#2a3242;--dim:#8b95a5;--btc:#f7931a;--win:#2fd38a;--loss:#ff5d5d;--draw:#9aa7ff}

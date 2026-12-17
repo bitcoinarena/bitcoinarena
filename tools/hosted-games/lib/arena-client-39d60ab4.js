@@ -4855,6 +4855,7 @@ function privateAddress(ip) {
 
 
 
+
 /**
  * What a game's result is (§0A.7, §0A.7a): a replayed run, or an outcome its attestors sign (a price, an
  * event - a prediction market), with no core and no run.
@@ -5448,13 +5449,38 @@ function manSignedPlan(dev, list) {
   }
   return { plan, threshold };
 }
-function manSignedVerdict(p, results) {
+function manSignedVerdict(p, results, m = null) {
   if (p.why) return { ok: false, why: p.why };
   const bad = results.findIndex((x) => x !== true);
   if (bad >= 0) return { ok: false, why: `its signature by key ${toHex(p.plan[bad].key).slice(0, 16)} does not verify` };
   const by = [...new Set(p.plan.map((x) => toHex(x.key)))];
-  if (by.length < p.threshold) return { ok: false, why: `${by.length} distinct key${by.length === 1 ? '' : 's'} signed it, ${p.threshold} needed` };
+  if (by.length < p.threshold) {
+    // kanban #5124: a developer's own manifest (never a handover) of the release set, signed by key 2, on a testnet4 build
+    if (m && testnetKey2Stands(m, by)) return { ok: true, by, testnetKey2: true };
+    return { ok: false, why: `${by.length} distinct key${by.length === 1 ? '' : 's'} signed it, ${p.threshold} needed` };
+  }
   return { ok: true, by };
+}
+
+/**
+ * A TESTNET GAME VERSION BY RELEASE KEY 2 ALONE (kanban #5124, the owner's decision 2026-12-15 "A ja", as #4507's testnet test builds): on a
+ * build for testnet4 a manifest whose developer is the release key set of #3920 (2 of 3; its id below) stands when its signatures - every one
+ * verifying - include release key 2's, though fewer than the threshold. Nothing else: another key set keeps its threshold, key 1 or key 3
+ * alone does not stand, a handover (continuesFamily) keeps its parent's threshold. THE NETWORK IS THE BUILD'S OWN CONSTANT (constants.js
+ * NETWORK_ID, 27A.9: never a value from a manifest, a round or a setting): a mainnet build has another id, and there the 2-of-3 rule is the
+ * only one. `networkId` is for the tests alone; no caller passes it.
+ */
+const TESTNET_KEY2_MANIFESTS = Object.freeze({
+  developer: '2688a7e16858e564f310c5ce4d00845bee70d9da0024e168b139541fb97801a7',   // devKeySetId of the release set, 2 of 3, keys ascending
+  key: '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e',         // release key 2
+  network: toHex(NETWORK_ID_TESTNET4) });
+function testnetKey2Stands(m, by, networkId = NETWORK_ID) {
+  try {
+    if (!(networkId instanceof Uint8Array) || toHex(networkId) !== TESTNET_KEY2_MANIFESTS.network) return false;
+    if (!hasKeySet(m) || toHex(m.gameDevPubkey) !== TESTNET_KEY2_MANIFESTS.developer) return false;
+    if (toHex(devKeySetId(m.devKeySet)) !== TESTNET_KEY2_MANIFESTS.developer) return false;
+    return Array.isArray(by) && by.includes(TESTNET_KEY2_MANIFESTS.key);
+  } catch { return false; }
 }
 const manTryCheck = (check, sig, digest, key) => { try { return check(sig, digest, key) === true; } catch { return false; } };
 const manSigsOf = (m) => (hasKeySet(m) ? m.signatures : [{ index: 0, signature: m.signature }]);
@@ -5464,7 +5490,7 @@ function developerSigned(m, verify, digest = null) {
   let d; try { d = digest || manifestBodyId(m); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
   if (typeof verify !== 'function') return { ok: false, why: 'no verifier to check its developer\'s signature' };
   const p = manSignedPlan(m, manSigsOf(m));
-  return manSignedVerdict(p, p.why ? [] : p.plan.map((x) => manTryCheck(verify, x.sig, d, x.key)));
+  return manSignedVerdict(p, p.why ? [] : p.plan.map((x) => manTryCheck(verify, x.sig, d, x.key)), m);
 }
 async function developerSignedAsync(m, verify, digest = null) {
   let d; try { d = digest || manifestBodyId(m); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
@@ -5472,7 +5498,7 @@ async function developerSignedAsync(m, verify, digest = null) {
   const p = manSignedPlan(m, manSigsOf(m));
   const results = [];
   if (!p.why) for (const x of p.plan) { let v = false; try { v = (await verify(x.sig, d, x.key)) === true; } catch { v = false; } results.push(v); }
-  return manSignedVerdict(p, results);
+  return manSignedVerdict(p, results, m);
 }
 
 /**
@@ -30510,8 +30536,8 @@ const DAY_PAID_FROM_VERSION = 43;
 const DAY_LOCK_LEFT_MIN = 144;
 /** Below this many players a paid day is void and every entry refunded (day-pot.js DAY_POT_MIN_PLAYERS). */
 const DAY_PAID_MIN_PLAYERS = 3;
-/** The most players one paid day round takes (ruling 15371 point 4, until rule 7's batches are built). */
-const DAY_PAID_MAX_PLAYERS = 50;
+/** The most players one paid day round takes (arena-protocol day-pot.js DAY_POT_MAX_PLAYERS; ruling 15495 on #5221 point 3, rule 7's batches built). */
+const DAY_PAID_MAX_PLAYERS = 500;
 /** The splits of rule 3, basis points of the pot (day-pot.js DAY_POT_SPLITS). */
 const DAY_PAID_SPLITS = Object.freeze({ WINNER: [10000], TOP3: [6000, 2500, 1500], TOP5: [4000, 2500, 1500, 1200, 800] });
 
@@ -34156,23 +34182,26 @@ async function redeemPayoutsAcross({ round, roundId, seed, curve, storage, nodes
   for (const f of s.federations) {
     const at = f.moved.payouts.findIndex((p) => isQualifierTo(p, mine));
     if (at < 0) continue;
-    const fid = String(f.federation).toLowerCase();
-    const noted = noteKeyOf(PAYOUT_NOTE, roundId, mine, order, `.${fid.slice(0, 16)}`);
+    // A PAID DAY ROUND'S BATCH (kanban #5125 rule 7, ruling on #5221): its row is named by its batch scope, its transaction is in `home`, the
+    // round's one federation - the wallet is that federation's, the note the batch's
+    const part = String(f.federation).toLowerCase();
+    const fid = String(f.home || f.federation).toLowerCase();
+    const noted = noteKeyOf(PAYOUT_NOTE, roundId, mine, order, `.${part.slice(0, 16)}`);
     try { const kept = storage && storage.getItem(noted); if (kept) { const k = JSON.parse(kept); collected.push({ ...k, amountMsat: BigInt(k.amountMsat), kept: true }); continue; } } catch { /* no note */ }
     const p = f.moved.payouts[at];
     const fields = { paymentImage: { kind: 'hash', bytes: '00'.repeat(32) }, amountMsat: String(p.msat), claimPk: mine, refundPk: mine, expiration: 0 };
-    onStep(`collecting the payout in federation ${fid.slice(0, 8)}`);
+    onStep(f.home ? `collecting the payout of batch ${Number(f.batch) + 1}` : `collecting the payout in federation ${fid.slice(0, 8)}`);
     let said;
     try { said = JSON.parse(await (await clientFor(fid)).refund(f.txid, at, JSON.stringify(fields), toHex(player.secret))); }
-    catch (e) { waiting.push({ federation: fid, why: e.message }); continue; }
+    catch (e) { waiting.push({ federation: part, why: e.message }); continue; }
     // (kanban #3859, the #2748 rule) below the threshold (f.short) nothing at the outpoint is no proof of a spend - one seat may have made
     // the txid up - so it is waited for, not noted, not final
     const spent = said.accepted !== true && (said.stored_before === null || said.stored_before === undefined) && !f.short;
     if (said.accepted === true || spent) {
-      const got = { federation: fid, txid: f.txid, outIdx: at, amountMsat: BigInt(p.msat), spent };
+      const got = { federation: part, txid: f.txid, outIdx: at, amountMsat: BigInt(p.msat), spent };
       collected.push(got);
       if (storage) try { storage.setItem(noted, JSON.stringify({ ...got, amountMsat: String(got.amountMsat) })); } catch { /* a reload asks again */ }
-    } else waiting.push({ federation: fid, why: f.short && (said.stored_before === null || said.stored_before === undefined)
+    } else waiting.push({ federation: part, why: f.short && (said.stored_before === null || said.stored_before === undefined)
       ? `only ${f.agreeing} of the ${f.needed} seats needed name this settlement yet, and its payout is not at its outpoint: waiting for them`
       : (said.error || 'the federation did not accept the refund') });
   }
@@ -35358,6 +35387,7 @@ async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, c
   let payout;
   const paidNote = note(noteKeyOf(PAYOUT_NOTE, roundId, mine, order));
   if (paidNote) payout = { state: 'collected', msat: BigInt(paidNote.amountMsat) };
+  else if (!s.ok && Number(round.protocolVersion) >= DAY_PAID_FROM_VERSION) payout = await batchedPayoutOf({ round, roundId, nodes, fetcher, curve, mine, order, storage, heldPayout, why: s.why });
   else if (!s.ok) payout = { state: 'waiting', why: s.why };
   else {
     const at = s.moved.payouts.findIndex((x) => isQualifierTo(x, mine));
@@ -35539,6 +35569,28 @@ async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, c
     settledWhy: s.ok ? null : s.why, lockAnswers };
 }
 
+/**
+ * A PAID DAY ROUND SETTLED IN BATCHES (kanban #5125 rule 7, ruling on #5221): the seats list one row per batch (`federations`, each with its
+ * `batch` and `home`); this key's payout is one contract per batch that pays it. Owed: what the batches not yet noted collected pay this key and
+ * still hold; waiting while a batch is pending or the seats list no batches (then the round's own settlement is what is waited for, `why`).
+ */
+async function batchedPayoutOf({ round, roundId, nodes, fetcher, curve, mine, order, storage, heldPayout, why }) {
+  let f;
+  try { f = await federationSettlementsOf({ roundId, nodes, fetcher, needed: settlementAgreement(round, nodes), payee: mine, ...seatProofs(round, curve) }); } catch { f = null; }
+  if (!f || !f.ok || !f.federations.length || !f.federations.every((x) => x.home)) return { state: 'waiting', why };
+  let msat = 0n, pays = false;
+  for (const x of f.federations) {
+    const at = x.moved.payouts.findIndex((p) => isQualifierTo(p, mine));
+    if (at < 0) continue;
+    pays = true;
+    try { if (storage && storage.getItem(noteKeyOf(PAYOUT_NOTE, roundId, mine, order, `.${String(x.federation).toLowerCase().slice(0, 16)}`))) continue; } catch { /* no note */ }
+    if (await heldPayout(x.txid, at, x.moved.payouts[at])) msat += BigInt(x.moved.payouts[at].msat);
+  }
+  if (f.pending && f.pending.length) return { state: 'waiting', why: `${f.pending.length} batch(es) of the day's settlement not agreed yet` };
+  if (!pays) return { state: 'none' };
+  return msat > 0n ? { state: 'owed', msat, batched: true } : { state: 'collected', msat: 0n, batched: true };
+}
+
 /** WHAT THE PLAYER IS OWED, AS THEY SEE IT: yours in the federation until you withdraw, when it comes back, or nothing. */
 function owedToLine(o) {
   if (!o || !o.payout || !o.stake) return '';
@@ -35570,7 +35622,11 @@ function owedToLine(o) {
  */
 async function collectOwed({ look, client, ...ask } = {}) {
   const got = { payout: null, stake: null, refund: null };
-  if (look.payoutMsat > 0n) got.payout = await redeemPayout({ ...ask, client });
+  // a paid day round settled in batches (kanban #5125 rule 7): one payout per batch, all in the round's one federation, into the one wallet
+  if (look.payoutMsat > 0n) got.payout = look.payout && look.payout.batched
+    ? await redeemPayoutsAcross({ ...ask, clientFor: async () => client || ask.LockClient.join(ask.invite, toHex(ask.round.federationId), toHex(lockSecretFor(ask.seed, ask.roundId)),
+      ask.storage ? lockStoreFor(ask.storage, ask.roundId, lockSecretFor(ask.seed, ask.roundId)) : unkeptLockStore()) })
+    : await redeemPayout({ ...ask, client });
   // the kept fee lock alone, its stake already back (kanban #1642): never the stake's collect again, whose note answers at once
   if (look.stakeMsat > 0n && look.stake && look.stake.fee) got.stake = await redeemFee({ ...ask, client, entryId: look.stake.entryId || null });
   else if (look.stakeMsat > 0n) got.stake = await returnStake({ ...ask, client, refused: !!(look.stake && look.stake.refused),
@@ -43344,7 +43400,8 @@ async function entryProofHeadersFor(entryIdBytes, sign, signPlayer = null) {
     const sig = await sign(entryProofDigest(entryIdBytes));
     if (!(sig && sig.length === 64)) return null;
     let tail = null;
-    if (typeof signPlayer === 'function') { try { const t = await signPlayer(dayEntryPlayerDigest(entryIdBytes), entryIdBytes);   // kanban #4895: the entry id too - a wallet frame signs only the digest it makes itself tail = t && t.length === 64 ? t : null; } catch { tail = null; } }
+    // kanban #4895: the entry id too - a wallet frame signs only the digest it makes itself
+    if (typeof signPlayer === 'function') { try { const t = await signPlayer(dayEntryPlayerDigest(entryIdBytes), entryIdBytes); tail = t && t.length === 64 ? t : null; } catch { tail = null; } }
     return { [ENTRY_PROOF_HEADER]: toHex(sig) + (tail ? toHex(tail) : '') };
   } catch { return null; }
 }
