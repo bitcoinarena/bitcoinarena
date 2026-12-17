@@ -13918,6 +13918,13 @@ function seatingBody({ roundId, role, seated }) {
   return w.finish();
 }
 const seatingId = (s) => taggedHash(TAG.seating, seatingBody(s));
+/**
+ * THE ORDER OF TWO SEATING IDS (kanban #4891 rules 3 and 4, #5101): an id is compared as the 32 bytes it is, lowest first. The ids handled are
+ * lowercase hex of one length (bytes.js toHex), and such strings compare exactly as their bytes do. -> whether `a` comes before `b`
+ */
+const seatingIdBelow = (a, b) => a < b;
+/** Of two candidate lists { id, n } (n: the other drawn members that signed it), does `x` lead `best`: more signers, on a tie the lower list hash (#4891 rule 3)? */
+const leadsSeating = (x, best) => !best || x.n > best.n || (x.n === best.n && seatingIdBelow(x.id, best.id));
 /** One seated node's signature over a seating. */
 const signSeating = (s, sign) => sign(seatingId(s));
 /** The hash a 22 SEATING signature binds (kanban #746): of a justification's bytes, or of the empty string for a first signature. */
@@ -18753,16 +18760,23 @@ const TAG_SWITCH = Object.freeze({
 
 const EPOCH_BLOCKS = 144;
 
-let network = 'testnet4';
+// NO NETWORK UNTIL ONE IS NAMED (kanban #5012, spec ruling #5242 Q3 (b)): a process that never names its network computes no tag, rather
+// than every tag under testnet4's point - a tool or an entry point on regtest or mainnet would sign and check under another network's.
+let network;
 let given;   // a test's own point; undefined: the network's
-/** Which network's point this process uses (a node, a provider and a custody agent name theirs at start). */
+/** Which network's point this process uses: a seat names its chain's, a provider and a custody agent theirs, at start; a test its fixtures'. */
 function setTagNetwork(name) {
   if (!Object.prototype.hasOwnProperty.call(TAG_SWITCH, name)) throw new Error(`no tag switch for network ${name}`);
   network = name;
 }
 /** A test's own point ({ height, timeMs } or null); undefined goes back to the network's. Answers the one it replaced. */
 function setTagSwitchForTests(sw) { const was = given; given = sw; return was; }
-const tagSwitch = () => (given !== undefined ? given : TAG_SWITCH[network]);
+/** This process's point: a test's own, else its network's. Throws while no network is named. */
+function tagSwitch() {
+  if (given !== undefined) return given;
+  if (network === undefined) throw new Error("the tag switch's network is not named: call setTagNetwork('mainnet' | 'testnet4' | 'regtest') before the first tag use (kanban #5012)");
+  return TAG_SWITCH[network];
+}
 
 const reached = (at, sw) => {
   if (!sw || !at) return false;
