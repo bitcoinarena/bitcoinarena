@@ -1765,6 +1765,8 @@ export class OrderBook {
     // unbatched (then the seats that would sign without it are the ones that refuse a set leaving it out).
     const heldOutEvent = (id) => {
       if (!lapsedEvents.has(id)) return false;
+      // from version 40 the signers count the reports that name it (#reportsShown), whether or not they handed over its body (kanban #5255)
+      if (eventsByProposals) return (named.get(id) || 0) < m.needed;
       const entry = lapsedEvents.get(id);
       let n = 0;
       for (const p of proposals) {
@@ -1804,9 +1806,10 @@ export class OrderBook {
         let cid;
         try { cid = toHex(cancelId({ roundId: roundIdBytes, entryId: fromHex(e) })); } catch { continue; }
         if (eventBatched(cid) || heldOutEvent(cid)) continue;   // kanban #4466
-        const key = `${e}|${c.signature}`;
-        if (!cancelChecked.has(key)) cancelChecked.set(key, this.#cancelStands(roundIdBytes, c));
-        const x = cancelChecked.get(key);
+        // only a well-formed signature is a cache key: [hex] reads as hex in a string but #cancelStands refuses it (kanban #5255)
+        const key = isHex(c.signature, 64) ? `${e}|${c.signature}` : null;
+        if (key && !cancelChecked.has(key)) cancelChecked.set(key, this.#cancelStands(roundIdBytes, c));
+        const x = key ? cancelChecked.get(key) : this.#cancelStands(roundIdBytes, c);
         if (!x.ok && x.status === 403) break;
         if (!x.ok) continue;
         if (counts) holds(x.id, seat);

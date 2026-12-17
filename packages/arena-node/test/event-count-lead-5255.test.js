@@ -45,14 +45,19 @@ async function market(keyBase, extra) {
   const carried = (d, k) => { const c = d.orderBook.certificates(w.rid).find((x) => String(x.record.k) === String(k)); if (!c) return null;
     return [...c.record.cancels.map((x) => toHex(cancelId({ roundId: w.rid, entryId: Buffer.from(x.entry, 'hex') }))),
       ...c.record.sells.map((s) => toHex(sellId({ roundId: w.rid, entryId: Buffer.from(s.entry, 'hex'), outcome: s.outcome, price: BigInt(s.price), sharesMsat: BigInt(s.sharesMsat), nonce: BigInt(s.nonce) })))]; };
-  // THE BATCH UNDER TEST: k is the next batch, L its leader; `setup(L, others)` hands events to seats before k's cutoff and may return
-  // { rewrite: Map(seat -> proposal => proposal), repeat: [seat] }: L reads that seat's proposal rewritten, or asks the seat twice
-  const batch = async (setup) => {
-    const k = Math.floor(testNow() / B) + 1, L = leaderOf(k), others = w.nodes.filter((d) => d !== L);
-    const { rewrite = new Map(), repeat = [] } = (await setup(L, others)) || {};
+  // THE BATCH UNDER TEST: k is the next batch not led by a seat in `avoid`, L its leader; `setup(L, others)` hands events to seats before k's
+  // cutoff and may return { rewrite: Map(seat -> proposal => proposal), repeat: [seat], own: proposal => proposal, drop: [[seat, door]] }: L reads
+  // that seat's proposal rewritten, asks the seat twice, reads its own proposal rewritten, or what it sends to that door of the seat is lost
+  const batch = async (setup, { avoid = [] } = {}) => {
+    let k = Math.floor(testNow() / B) + 1;
+    while (avoid.includes(leaderOf(k))) k++;
+    const L = leaderOf(k), others = w.nodes.filter((d) => d !== L);
+    const { rewrite = new Map(), repeat = [], own = null, drop = [] } = (await setup(L, others)) || {};
     assert.ok(testNow() < (k + 1) * B, 'the events were asked after the cutoff of the batch under test');
     const fetcher = L.orderBook.fetcher, peersFor = L.orderBook.peersFor;
+    if (own) { const proposal = L.orderBook.proposal; L.orderBook.proposal = (...x) => own(proposal.apply(L.orderBook, x)); }
     L.orderBook.fetcher = async (u, o) => {
+      if (drop.some(([d, door]) => u.startsWith(`${base(d)}${door}?`))) throw new Error('lost');
       const seat = [...rewrite.keys()].find((d) => u.startsWith(`${base(d)}/batch-proposal?`));
       const r = await fetcher(u, o);
       if (!seat || !r.ok) return r;
@@ -64,7 +69,7 @@ async function market(keyBase, extra) {
       const a = await L.orderBook.lead(w.rid, k);
       console.log(`  BATCH ${k}:`, JSON.stringify({ ok: a.ok, certified: a.certified, heldBy: a.heldBy, cancels: a.cancels, sells: a.sells, why: a.why, refused: (a.refused || []).slice(0, 1) }));
       return { a, k, L, carried: carried(L, k) };
-    } finally { L.orderBook.fetcher = fetcher; L.orderBook.peersFor = peersFor; }
+    } finally { L.orderBook.fetcher = fetcher; L.orderBook.peersFor = peersFor; delete L.orderBook.proposal; }
   };
   const take = (ev, seats) => { for (const d of seats) assert.ok(d.orderBook.ask(w.rid, ev.kind, ev.body).ok, `seat did not take the ${ev.kind}`); };
   // a proposal handing over the signed ids only: the bodies of these events are left out
@@ -78,7 +83,7 @@ async function market(keyBase, extra) {
   const b0 = await leaderOf(k0).orderBook.lead(w.rid, k0);
   assert.equal(b0.certified, true, b0.why);
   assert.equal(b0.orderIds.length, 5);
-  return { w, base, batch, take, withoutBodies, sell, cancel, P, Q };
+  return { w, base, batch, take, withoutBodies, sell, cancel, P, Q, leaderOf };
 }
 
 const certifiedWith = (r, want, notWant = []) => {
@@ -141,5 +146,53 @@ test('kanban #5255 finding 3, below version 40: a seat counts once, and only wit
       });
       certifiedWith(r, [all], [C]);
     });
+  } finally { await m.w.close(); }
+});
+
+test('kanban #5255 re-review, below version 40: a cancel whose signature is not a hex string is not one more verified copy', { timeout: 300000 }, async (t) => {
+  const m = await market(0xa0, {});
+  const { w, take, sell, cancel, P, Q } = m;
+  const unread = (C) => ({ ...C.body, signature: [C.body.signature] });   // String() of it is the valid signature
+  try {
+    await t.test('needed seats hand over a valid copy after the leader\'s own copy with signature [hex]: carried', async () => {
+      const C = cancel(Q[0]), all = sell(P, 11);
+      const r = await m.batch((L, o) => {
+        take(C, [L, ...o.slice(0, w.needed)]); take(all, [L, ...o]);
+        return { own: (p) => ({ ...p, cancels: [unread(C), ...p.cancels] }) };
+      });
+      certifiedWith(r, [C, all]);
+    });
+    await t.test('needed - 1 seats hold a cancel, and one more seat hands over a copy with signature [hex]: not carried', async () => {
+      const C = cancel(Q[1]), all = sell(P, 12);
+      const r = await m.batch((L, o) => {
+        take(C, [L, ...o.slice(0, w.needed - 2)]); take(all, [L, ...o]);
+        return { rewrite: new Map([[o[w.needed - 2], (p) => ({ ...p, cancels: [...p.cancels, unread(C)] })]]) };
+      });
+      certifiedWith(r, [all], [C]);
+    });
+  } finally { await m.w.close(); }
+});
+
+test('kanban #5255 re-review, version 40: a lapsed batch\'s cancel the threshold of reports name is carried, even when fewer hand over its body', { timeout: 300000 }, async () => {
+  const m = await market(0xb0, { protocolVersion: 40, marketKind: 'book' });
+  const { w, take, withoutBodies, sell, cancel, P, Q } = m;
+  try {
+    // batch j carries cancel C but reaches one other seat only: two signatures, never certified
+    const C = cancel(Q[0]);
+    let signers = [];
+    const j = await m.batch((L, o) => { take(C, [L, ...o]); signers = [L, o[0]]; return { drop: o.slice(1).map((d) => [d, '/batch']) }; });
+    assert.ok(j.a.certified !== true && j.carried === null, 'batch j was certified');
+    assert.ok(signers.every((d) => d.orderBook.batchState(w.rid, j.k) === 'SIGNED'), 'batch j is not signed by its two');
+    skipTo((j.k + 1) * B + 10000 + 50);
+    // the five that did not sign j name C unbatched; four proposals hand over its body (the leader's own and three others). Two of them never
+    // get the void ask: three declines are too few to void j, so past BATCH_LAPSE_MS it lapses
+    const all = sell(P, 21);
+    const r = await m.batch((L, o) => {
+      take(all, [L, ...o]);
+      const free = o.filter((d) => !signers.includes(d)), keep = free.slice(0, 3);
+      return { rewrite: new Map(o.filter((d) => !keep.includes(d)).map((d) => [d, withoutBodies(C)])), drop: free.slice(0, 2).map((d) => [d, '/batch-void-ask']) };
+    }, { avoid: signers });
+    assert.ok(r.a.decided.some((d) => Number(d.k) === j.k && d.state === 'LAPSED'), `batch ${j.k} did not lapse: ${JSON.stringify(r.a.decided)}`);
+    certifiedWith(r, [C, all]);
   } finally { await m.w.close(); }
 });
