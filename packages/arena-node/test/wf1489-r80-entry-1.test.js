@@ -132,7 +132,9 @@ test('r80-entry-1 (#4356 2): a 3 signed / 4 declined batch lapses after 10 s, th
     await untilCutoff(kD + 1);
     const before = await leaderOf(kD + 1).orderBook.lead(w.rid, kD + 1);
     assert.equal(before.ok, false, 'k does not lapse before 10 s');
-    assert.match(String(before.why), /still undecided/);
+    // kanban #5213, rulings 15957 / 15989: kD is kD+1's k-1, signed by three and pending - kD+1 is SKIPPED, not refused
+    assert.equal(before.state, 'SKIPPED', `batch ${kD + 1} with ${kD} pending: ${before.why}`);
+    assert.match(String(before.why), /^k-1 pending: .*still undecided/);
     // 10 s past k's cutoff: a third order, and the next leader's batch
     skipTo((kD + 1) * B + 10000 + 50);
     const T = await lockAndPlay(w, { ...LOSER, name: 'r80e1b-t', key: b32(0xef), worldSecret: b32(0) }, { noMarks: true, pick: YES, order: cents(60) });
