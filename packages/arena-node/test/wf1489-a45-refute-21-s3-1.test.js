@@ -18,6 +18,7 @@ import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { ownerSecretFromSeed, signOwnerRequest } from '../src/owner.js';
 import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper-scissors.js';
+import { closeEach } from './close-each.js';
 import { testGame } from './plugins/sign.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, decodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
@@ -35,29 +36,34 @@ async function ownerSeat() {
   const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
   const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
   const s = await serve(openStore(), { plugins: [], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: () => {}, writeCode: () => {} } } });
-  const url = `http://127.0.0.1:${s.port}`;
-  const node = (await (await fetch(`${url}/owner`)).json()).node;
-  const install = async (from) => {
-    const body = signOwnerRequest({ node, action: 'install', args: { game: RPS_ID, from }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
-    const r = await fetch(`${url}/owner/plugins/install`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    return [r.status, await r.json()];
-  };
-  return { s, url, install };
+  // kanban #5210: a setup step that throws closes the seat it started, or its server holds the test file open forever
+  try {
+    const url = `http://127.0.0.1:${s.port}`;
+    const node = (await (await fetch(`${url}/owner`)).json()).node;
+    const install = async (from) => {
+      const body = signOwnerRequest({ node, action: 'install', args: { game: RPS_ID, from }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
+      const r = await fetch(`${url}/owner/plugins/install`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return [r.status, await r.json()];
+    };
+    return { s, url, install };
+  } catch (e) { try { await s.close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
 
 test('a window with repeated versions does not stop an honest seat from handing the game on', async () => {
-  const h = await serve(openStore(), { plugins: [ROCK_PAPER_SCISSORS], port: 0 });
-  const genuine = await (await fetch(`http://127.0.0.1:${h.port}/plugin?game=${RPS_ID}`)).json();
-  const real = genuine.ancestors || [];
-  const half = filler((64 - real.length) / 2 | 0).map((m) => toHex(encodeManifest(m)));
-  const win = [...half, ...half];
-  while (win.length + real.length < 64) win.push(half[half.length - 1]);
-  const junk = 'ab'.repeat(40);   // the cut marker: never decoded
-  const evil = { ...genuine, ancestors: [junk, ...win, ...real] };
-  const x = createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(evil)); });
-  await new Promise((r) => x.listen(0, '127.0.0.1', r));
-  const b = await ownerSeat(), d = await ownerSeat();
+  let h, x, b, d, failed = false;
+  // kanban #5210: a setup step that throws closes the seats and the stub it already started, or they hold the test file open forever
   try {
+    h = await serve(openStore(), { plugins: [ROCK_PAPER_SCISSORS], port: 0 });
+    const genuine = await (await fetch(`http://127.0.0.1:${h.port}/plugin?game=${RPS_ID}`)).json();
+    const real = genuine.ancestors || [];
+    const half = filler((64 - real.length) / 2 | 0).map((m) => toHex(encodeManifest(m)));
+    const win = [...half, ...half];
+    while (win.length + real.length < 64) win.push(half[half.length - 1]);
+    const junk = 'ab'.repeat(40);   // the cut marker: never decoded
+    const evil = { ...genuine, ancestors: [junk, ...win, ...real] };
+    x = createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(evil)); });
+    await new Promise((r) => x.listen(0, '127.0.0.1', r));
+    b = await ownerSeat(); d = await ownerSeat();
     const [st1, j1] = await b.install(`http://127.0.0.1:${x.address().port}`);
     // kanban #4144: a window that repeats versions is refused since (each version once: no cut, and the junk does not decode) - B then
     // holds nothing of it to serve wrong
@@ -65,5 +71,7 @@ test('a window with repeated versions does not stop an honest seat from handing 
     const served = await (await fetch(`${b.url}/plugin?game=${RPS_ID}`)).json();
     const [st2, j2] = await d.install(b.url);
     assert.equal(st2, 200, `honest D cannot take the game from honest B (B serves ${served.ancestors.length} earlier versions): ${j2.why}`);
-  } finally { await h.close(); await b.s.close(); await d.s.close(); x.close(); }
+  } catch (e) { failed = true; throw e; } finally {
+    await closeEach([h && (() => h.close()), b && (() => b.s.close()), d && (() => d.s.close()), x && (() => { x.close(); })], failed);
+  }
 });

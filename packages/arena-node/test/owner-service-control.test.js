@@ -32,15 +32,18 @@ async function seatAt(file, extra = {}) {
   let running = true;
   const guardianControl = { has: () => true, running: () => running, stop: async () => { calls.push('stop'); running = false; return { ok: true }; }, start: async () => { calls.push('start'); running = true; return { ok: true }; } };
   const d = await serve(openStore(file), { port: 0, owner: { store }, publicEndpoint: 'ws://127.0.0.1:9/', guardian: { apiPort: 1, p2pPort: 2 }, guardianControl, ...extra });
-  const base = `http://127.0.0.1:${d.port}`;
-  const node = (await (await fetch(`${base}/owner`)).json()).node;
-  const ask = async (path, action, args = {}) => {
-    const r = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(signOwnerRequest({ node, action, args, secret, sign: (m, x) => schnorr.sign(m, x), pubkeyOf: (x) => schnorr.getPublicKey(x) })) });
-    return { status: r.status, j: await r.json() };
-  };
-  const row = async (id) => (await ask('/owner/services', 'services')).j.services.find((x) => x.id === id);
-  return { d, ask, row, calls };
+  // kanban #5210: a setup step that throws closes the seat it started, or its server holds the test file open forever
+  try {
+    const base = `http://127.0.0.1:${d.port}`;
+    const node = (await (await fetch(`${base}/owner`)).json()).node;
+    const ask = async (path, action, args = {}) => {
+      const r = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(signOwnerRequest({ node, action, args, secret, sign: (m, x) => schnorr.sign(m, x), pubkeyOf: (x) => schnorr.getPublicKey(x) })) });
+      return { status: r.status, j: await r.json() };
+    };
+    const row = async (id) => (await ask('/owner/services', 'services')).j.services.find((x) => x.id === id);
+    return { d, ask, row, calls };
+  } catch (e) { try { await d.close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
 
 test('a node set up by hand: its own services started, stopped, restarted and kept off at boot across a restart; what runs outside it refused with the reason', async () => {
@@ -65,11 +68,11 @@ test('a node set up by hand: its own services started, stopped, restarted and ke
     const chainBoot = await s.ask('/owner/service', 'service', { id: 'chain', action: 'boot-on' });
     assert.equal(chainBoot.status, 409);
     assert.equal((await s.ask('/owner/service', 'service', { id: 'node', action: 'restart' })).status, 409);
-    await s.d.close();
+    await s.d.close(); s = null;
     s = await seatAt(file);                                     // the node restarted: announcements stay off, as the owner set
     const r = await s.row('announcements');
     assert.deepEqual([r.controls, r.atBoot, r.running], [['start'], false, true]);
-  } finally { await s.d.close(); }
+  } finally { if (s) await s.d.close(); }
 });
 
 test('an installed node: the installer\'s gateway, tunnel (its address) and Bitcoin Core handed to its service control and boot setting; the seat restart only', async () => {
@@ -83,10 +86,11 @@ test('an installed node: the installer\'s gateway, tunnel (its address) and Bitc
     ? `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>${serviceName(id)}</string><key>ProgramArguments</key><array><string>/usr/bin/true</string></array></dict></plist>\n`
     : '[Service]\nExecStart=/bin/true\n'); }
   process.env.ARENA_HOME = home;
-  const s = await seatAt(join(home, 'node.db'));
-  writeFileSync(join(home, 'arena.conf'), `port=${s.d.port}\nroles=verify\n`);
-  writeFileSync(join(home, 'state.json'), '{}');
+  let s = null;
   try {
+    s = await seatAt(join(home, 'node.db'));
+    writeFileSync(join(home, 'arena.conf'), `port=${s.d.port}\nroles=verify\n`);
+    writeFileSync(join(home, 'state.json'), '{}');
     assert.match(unitName('gateway'), /t563x/, 'an instance no machine runs');
     const gw = await s.row('gateway');
     const by = (r) => (r.running === false ? ['start'] : r.running === true ? ['stop', 'restart'] : ['start', 'stop', 'restart']);
@@ -103,6 +107,6 @@ test('an installed node: the installer\'s gateway, tunnel (its address) and Bitc
     assert.deepEqual([seat.status, /restart only/.test(seat.j.why)], [409, true]);
   } finally {
     for (const [k, v] of [['ARENA_HOME', was.home], ['XDG_CONFIG_HOME', was.xdg], ['HOME', was.user]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
-    await s.d.close(); rmSync(root, { recursive: true, force: true });
+    if (s) await s.d.close(); rmSync(root, { recursive: true, force: true });
   }
 });
