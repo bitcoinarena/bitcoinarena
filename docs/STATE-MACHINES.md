@@ -571,6 +571,7 @@ Files: `server.js` announceGrid 6074-6098, door 7174-7178, expectedEntries 6100-
 States per series id: absent -> announced {creator, publication.txid} -> (ON CONFLICT) re-announced with another publication -> gone after lastClose.
 Guards: creator signature over series id (6080-6081), the tx bytes carry the series' ARNS output (6083-6084). Not guarded: who posts, whether the tx is valid, signed, broadcast or the same one as before (FED-C5).
 Persisted: `expected_grids` table + `announced` Map.
+Swept: the txids a series replaced (`superseded`) last until its last close; at start and every `ARENA_EXPECTED_SWEEP_MS` (default 600000 ms, 10 min) they are struck from memory and from at most 1000 rows (kanban #3767).
 
 ##### SM-C8 Owner (owner.js)
 Files: `owner.js` createOwner 70-171; `owner-leave.js` takesRound 42; doors `server.js` 7302-8215.
