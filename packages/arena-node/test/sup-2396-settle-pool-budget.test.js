@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -34,7 +35,7 @@ const base = (k) => `http://seat${k}`;
 
 function stubRound() {
   const rows = { settlement: null };
-  return { get: () => null, lockSettlement: () => rows.settlement, putLockSettlement: (r) => { rows.settlement = r; }, putLockSettlementMoves: () => {}, lockSettlementMoves: () => null, rows };
+  return { ...moneyWriters(), get: () => null, lockSettlement: () => rows.settlement, putLockSettlement: (r) => { rows.settlement = r; }, putLockSettlementMoves: () => {}, lockSettlementMoves: () => null, rows };
 }
 
 function seven({ beforeShare = async () => {} } = {}) {

@@ -62,38 +62,42 @@ async function signerNodes({ endIn = 9000 } = {}) {
   const port = slot.port;
   const mk = (db, p = 0) => serve(db, { plugins: HOSTED, port: p, ...opts, stakeLocks: port, poolCurve: curve, finality: { everyMs: 100 }, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor });
   const dbB = openStore(':memory:');
-  const a = await mk(openStore(':memory:'));
-  let b = await mk(dbB);
-  const bPort = b.port;
-  const wire = () => {
-    for (const [d, o] of [[a, b], [b, a]]) {
-      const there = [`http://127.0.0.1:${o.port}`];
-      d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+  let a, b;
+  // kanban #5132: close both seats if setup fails before returning w
+  try {
+    a = await mk(openStore(':memory:'));
+    b = await mk(dbB);
+    const bPort = b.port;
+    const wire = () => {
+      for (const [d, o] of [[a, b], [b, a]]) {
+        const there = [`http://127.0.0.1:${o.port}`];
+        d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+      }
+    };
+    wire();
+    // THIS ROUND NAMES NO START DEADLINE: the page's own window, 900.
+    const base = { ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
+      custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, startDeadlineTicks: undefined };
+    // `endIn`: THE ROUND IN THE PRESENT, its end this many ms ahead - its result window open (WINDOW-10-SPEC). Left out, the
+    // round ended in 1970 and its window closed long ago.
+    const drafted = endIn === null ? base : presentDay(base, testNow() + endIn);
+    const c = { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot,
+      { endpoints: [a, b].map((d) => `ws://127.0.0.1:${d.port}`) }).censusRoot };
+    const rid = roundId(c);
+    const randomness = slot.randomnessFor({ contract: c }).hash;
+    for (const d of [a, b]) {
+      const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
+      assert.equal(r.status, 201, await r.text());
+      assumeAssigned(d.round, rid, c.nodes);
     }
-  };
-  wire();
-  // THIS ROUND NAMES NO START DEADLINE: the page's own window, 900.
-  const base = { ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
-    custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, startDeadlineTicks: undefined };
-  // `endIn`: THE ROUND IN THE PRESENT, its end this many ms ahead - its result window open (WINDOW-10-SPEC). Left out, the
-  // round ended in 1970 and its window closed long ago.
-  const drafted = endIn === null ? base : presentDay(base, testNow() + endIn);
-  const c = { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot,
-    { endpoints: [a, b].map((d) => `ws://127.0.0.1:${d.port}`) }).censusRoot };
-  const rid = roundId(c);
-  const randomness = slot.randomnessFor({ contract: c }).hash;
-  for (const d of [a, b]) {
-    const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
-    assert.equal(r.status, 201, await r.text());
-    assumeAssigned(d.round, rid, c.nodes);
-  }
-  for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
-  return {
-    a, get b() { return b; }, c, rid, port, randomness, claimPk: a.dkg.signerNodeFor(c.nodes).pool.groupPublicKey,
-    async downB() { await b.close(); },
-    async upB() { b = await mk(dbB, bPort); wire(); },
-    async close() { await a.close(); try { await b.close(); } catch { /* down */ } },
-  };
+    for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
+    return {
+      a, get b() { return b; }, c, rid, port, randomness, claimPk: a.dkg.signerNodeFor(c.nodes).pool.groupPublicKey,
+      async downB() { await b.close(); },
+      async upB() { b = await mk(dbB, bPort); wire(); },
+      async close() { let err; try { await a.close(); } catch (e) { err = e; } try { await b.close(); } catch { /* down */ } if (err) throw err; },
+    };
+  } catch (e) { for (const d of [a, b]) if (d) try { await d.close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
 
 async function joinAndBuild(w, { firstAt = 60, key = WINNER.key } = {}) {

@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A SEAT DEALS ONCE PER KEY EPOCH, ALSO WHEN TWO OF ITS RUNS OVERLAP (kanban #5200). deal() checked `held.mine`, awaited a fresh random
+// contribution and only then stored it, so two overlapping calls both dealt: two signed deals reached the peers, they logged "signed two
+// different deals" and left the seat out of every Q, and a 2-of-2 committee never formed its claim key (PR #306 CI, 2 of 8 shards).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { openStore } from '../src/store.js';
+import { serve } from '../src/server.js';
+import { feldmanGroup, tweakPoint } from '../src/curve.js';
+import { encodeContribution } from '../../arena-protocol/src/dkg.js';
+import { HOSTED } from './plugins/hosted.js';
+
+const curve = { ...feldmanGroup, tweakPoint };
+
+async function twoSeats() {
+  const seats = [];
+  for (let i = 0; i < 2; i++) seats.push(await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, poolCurve: curve }));
+  for (const s of seats) s.dkg.peers = seats.filter((o) => o !== s).map((o) => `http://127.0.0.1:${o.port}`);
+  const nodes = seats.map((s) => s.round.pubkey);
+  // every putEpoch that stores a seat's own deal
+  const minePuts = seats.map((s) => {
+    const puts = [];
+    const put = s.round.putEpoch.bind(s.round);
+    s.round.putEpoch = (row) => { if (row && row.mine) puts.push(Buffer.from(row.mine).toString('hex')); return put(row); };
+    return puts;
+  });
+  return { seats, nodes, minePuts, close: () => Promise.all(seats.map((s) => s.close())) };
+}
+
+/** The lines console.log writes while `fn` runs. */
+async function logsOf(fn) {
+  const lines = [];
+  const was = console.log;
+  console.log = (...a) => { lines.push(a.join(' ')); was(...a); };
+  try { await fn(); } finally { console.log = was; }
+  return lines;
+}
+
+test('two overlapping deal() calls of one seat for one epoch make one deal', async () => {
+  const c = await twoSeats();
+  try {
+    const [a] = c.seats;
+    const [one, two] = await Promise.all([a.dkg.deal(c.nodes), a.dkg.deal(c.nodes)]);
+    assert.equal(one.ok, true, one.why);
+    assert.equal(two.ok, true, two.why);
+    assert.equal(Buffer.from(encodeContribution(two.contribution)).toString('hex'), Buffer.from(encodeContribution(one.contribution)).toString('hex'),
+      'the second call got another deal');
+    assert.equal(c.minePuts[0].length, 1, 'the seat stored its own deal more than once');
+    const after = await a.dkg.deal(c.nodes);
+    assert.equal(after.again, true, 'a call after the deal is made reads the stored one');
+    assert.equal(Buffer.from(encodeContribution(after.contribution)).toString('hex'), c.minePuts[0][0]);
+    assert.equal(c.minePuts[0].length, 1);
+  } finally { await c.close(); }
+});
+
+test('two overlapping run() calls of one seat: its peer holds one deal of it and logs no double deal', async () => {
+  const c = await twoSeats();
+  try {
+    const [a, b] = c.seats;
+    const lines = await logsOf(async () => {
+      await b.dkg.run(c.nodes);                                       // b knows the epoch, so it takes a's deals
+      await Promise.all([a.dkg.run(c.nodes), a.dkg.run(c.nodes)]);    // the fixture's run beside the seat's own claim-key loop
+      await b.dkg.run(c.nodes);
+      await a.dkg.run(c.nodes);
+    });
+    assert.deepEqual(lines.filter((l) => l.includes('signed two different deals')), []);
+    assert.equal(c.minePuts[0].length, 1, 'seat a stored its own deal more than once');
+    const ofA = b.round.contributionsOf(b.dkg.epochFor(c.nodes).epochId).filter((r) => Buffer.from(r.dealer).equals(Buffer.from(a.round.pubkey)));
+    assert.equal(ofA.length, 1);
+    assert.equal(Buffer.from(ofA[0].bytes).toString('hex'), c.minePuts[0][0], 'b holds another deal of a than a stored');
+  } finally { await c.close(); }
+});

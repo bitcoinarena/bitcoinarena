@@ -128,7 +128,7 @@ test('a fallback carries the same OP_RETURN fields and a table of the same forma
 
 // ---- THE RUN: eight panel members, each with its own store, reading each other at their doors ----
 function world({ lossesOk = true, federationsOf = async () => federations, tip = () => START_HEIGHT + 1, cut = () => false, serve = (k, body) => body, handles = undefined, logs = null,
-  portOf = null, hang = () => false } = {}) {
+  portOf = null, hang = () => false, keyOf = reserveKey } = {}) {
   let lossReads = 0;
   const members = [...A, ...B];
   const runs = new Map();
@@ -163,7 +163,7 @@ function world({ lossesOk = true, federationsOf = async () => federations, tip =
       fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract }) }),
       panelsOf: () => ({ ok: true, ...panels }), ...(handles ? { handles } : {}), ...(logs ? { log: (l) => logs.push(l) } : {}), lossesFor: async () => (lossReads++, lossesOk ? { ok: true, losses: new Map([[player.hex, LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) } : { ok: false, why: 'no seat answers' }),
       federations: federationsOf, portFor: async () => port, scriptOf: (address) => fromHex(`5120${toHex(taggedHash('ARENA/test/Address', new TextEncoder().encode(address)))}`),
-      reserveKeyOf: async (fid) => reserveKey(fid), keepReserveRow: (row) => kept.push({ carrier: p.hex, row }), urlOf, send: async (hex) => { sent.push({ by: p.hex, hex }); if (hang(p.hex)) return new Promise(() => {}); return toHex([...parseTransaction(fromHex(hex)).txid].reverse()); }, fetchFn: fetchOf(p.hex) }));
+      reserveKeyOf: async (fid) => keyOf(fid), keepReserveRow: (row) => kept.push({ carrier: p.hex, row }), urlOf, send: async (hex) => { sent.push({ by: p.hex, hex }); if (hang(p.hex)) return new Promise(() => {}); return toHex([...parseTransaction(fromHex(hex)).txid].reverse()); }, fetchFn: fetchOf(p.hex) }));
   };
   for (const p of members) make(p);
   return { runs, members, sent, kept, paid, lossReads: () => lossReads, restart: (hex) => make(members.find((p) => p.hex === hex)), dbs };
@@ -444,4 +444,36 @@ test('kanban #4940: a carry whose margin write SQLite rolled back logs the real 
   const waits = logs.filter((l) => /\[slash\] carrying .* waits:/.test(l));
   assert.ok(waits.length, 'the carry waits');
   assert.ok(waits.every((l) => /the real cause/.test(l)), waits.join('\n'));
+});
+
+test('#5183 a carried output with nothing to pay records completion without a transaction id, is not paid on the next pass, and an old \'nothing\' row reads the same', async () => {
+  // no reserve key read at the carrier yet: a reserves' output's claim stays on its client as unused margin, nothing is paid
+  let known = false;
+  const w = world({ keyOf: (fid) => (known ? reserveKey(fid) : null) });
+  for (const q of w.members) await w.runs.get(q.hex).pass();
+  for (const q of w.members) await w.runs.get(q.hex).pass();
+  const first = A[0].hex, run = w.runs.get(first);
+  await run.carry();
+  const empty = () => (run.served(startHex).carried || []).filter((c) => c.path !== 'escrow' && !(c.players || []).length);
+  const rows = empty();
+  assert.equal(rows.length, 2, 'both reserves\' outputs carried with nothing to pay');
+  for (const row of rows) {
+    assert.equal(row.paidTxid, null);
+    assert.equal(row.paidNothing, true);
+  }
+  // THE KEY READ NOW: an output already done is not paid again
+  known = true;
+  const before = w.paid.length;
+  await run.carry();
+  assert.equal(w.paid.length, before, 'nothing paid twice');
+  assert.deepEqual(empty(), rows);
+  // A ROW KEPT BEFORE #5183, with the old 'nothing' placeholder: read as an empty payout, done, and not paid
+  const db = w.dbs.get(first);
+  for (const row of db.prepare('SELECT start, path, out_index, state FROM slash_carried').all()) {
+    const { paidNothing, ...state } = JSON.parse(row.state);
+    if (paidNothing) db.prepare('UPDATE slash_carried SET state = ? WHERE start = ? AND path = ? AND out_index = ?').run(JSON.stringify({ ...state, paidTxid: 'nothing' }), row.start, row.path, row.out_index);
+  }
+  await run.carry();
+  assert.equal(w.paid.length, before, 'an old row is not paid');
+  assert.deepEqual(empty(), rows);
 });

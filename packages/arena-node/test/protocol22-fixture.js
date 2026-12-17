@@ -39,15 +39,20 @@ export async function seatsAndAuditor() {
   const audit = { everyMs: 0, setFor: () => (box.key ? { eligible: new Map([[box.key, 1n]]), total: 1n } : null) };
   const w = await lockRound({ n: 7, round: ROUND, endMs: testNow() + 6000,
     serveOpts: { plugins: [NEXTBLOCK], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], audit, finality: { everyMs: 100 } } });
-  const auditor = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...opts, stakeLocks: w.slot.port, chainFor: w.slot.chainFor,
-    randomnessFor: w.slot.randomnessFor, claimKeyFor: () => new Uint8Array(33).fill(2), audit, donationSets: [TEST_DONATION_SET_KEYS_REGTEST] });
-  auditor.round.chainView = CLOCK.chainView();
-  box.key = toHex(auditor.round.pubkey);
-  // IT HOLDS THE ROUND and sits in none of its committees: the seven the census assigned
-  auditor.round.open(w.c);
-  assumeAssigned(auditor.round, w.rid, w.c.nodes);
-  auditor.verifier.peers = w.nodes.map((d) => `http://127.0.0.1:${d.port}`);
-  return { w, auditor, key: box.key, close: async () => { await auditor.close(); await w.close(); } };
+  let auditor = null;
+  const close = async () => { let err; for (const x of [auditor, w]) if (x) try { await x.close(); } catch (e) { err ??= e; } if (err) throw err; };
+  // kanban #5164: a failed auditor setup closes the auditor and the seven seats, or their servers hold the test file open forever
+  try {
+    auditor = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...opts, stakeLocks: w.slot.port, chainFor: w.slot.chainFor,
+      randomnessFor: w.slot.randomnessFor, claimKeyFor: () => new Uint8Array(33).fill(2), audit, donationSets: [TEST_DONATION_SET_KEYS_REGTEST] });
+    auditor.round.chainView = CLOCK.chainView();
+    box.key = toHex(auditor.round.pubkey);
+    // IT HOLDS THE ROUND and sits in none of its committees: the seven the census assigned
+    auditor.round.open(w.c);
+    assumeAssigned(auditor.round, w.rid, w.c.nodes);
+    auditor.verifier.peers = w.nodes.map((d) => `http://127.0.0.1:${d.port}`);
+  } catch (e) { try { await close(); } catch { /* the setup error is the one to report */ } throw e; }
+  return { w, auditor, key: box.key, close };
 }
 
 /** The winner: a real player key (qualifiersUnder: secret 0x30 + i) driven to deliver under the round's beacon - its secret collects. */

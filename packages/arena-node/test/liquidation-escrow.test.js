@@ -374,3 +374,28 @@ test('#1093: one player\'s claims share a key: each is listed with its own outpu
   assert.deepEqual(rows[0].payouts.map((x) => [x.nonce, x.payoutPk, x.msat, x.outIdx]),
     [[claim(1, 0).nonce, pk, '150000000', 0], [claim(5, 0).nonce, pk, '150000000', 1], [claim(6, 0).nonce, pk, '60000000', 2]], 'each claim its own output');
 });
+
+test('#4957 a carrier with nothing to pay records completion without a transaction id', async () => {
+  const w = world({ ledger: () => ({ accepted: [], coveredMsat: new Map(), afterWindow: true }) });
+  w.c.tip = START_HEIGHT + clocks.fallbackBlocks - 1;
+  await w.passAll();
+  w.c.mine();
+  w.live.entries = w.live.entries.filter((e) => !e.hold);
+  await w.passAll();
+  w.c.tip += clocks.fallbackBlocks;
+  await w.passAll();
+  w.c.mine();
+  // No deposit credit in this fixture, so the reserve output has no payable remainder.
+  await w.carryAll();
+  const carried = () => holders.flatMap(([p]) => w.run(p).liquidation.listed(fedL)).flatMap((r) => r.carried);
+  const rows = carried();
+  assert.ok(rows.length);
+  for (const row of rows) {
+    assert.equal(row.paidTxid, null);
+    assert.equal(row.paidNothing, true);
+    assert.deepEqual(row.payouts, []);
+  }
+  await w.carryAll();
+  assert.deepEqual(carried(), rows);
+  assert.equal(w.paid.length, 0);
+});

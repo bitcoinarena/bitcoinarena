@@ -68,17 +68,15 @@ export function renameToSignerNodes(db) {
  */
 export function durably(db, fn) {
   if (!db || typeof db.exec !== 'function' || db.isTransaction === true) return fn();
-  let was = null;
-  try { const r = db.prepare('PRAGMA synchronous').get(); was = r ? Number(Object.values(r)[0]) : null; } catch { was = null; }
+  const level = () => { try { const r = db.prepare('PRAGMA synchronous').get(); return r ? Number(Object.values(r)[0]) : null; } catch { return null; } };
+  const was = level();
   if (was !== null && was >= 2) return fn();
-  // FAIL CLOSED (review of kanban #4948): a write-ahead record that cannot be made FULL is not written at NORMAL in its place
+  // FAIL CLOSED (review of kanban #4948, #5137): a write-ahead record that cannot be made FULL is not written at NORMAL in its place,
+  // and a level that cannot be read counts as not FULL
   db.exec('PRAGMA synchronous = FULL');
-  if (was !== null) {
-    let now = null;
-    try { const r = db.prepare('PRAGMA synchronous').get(); now = r ? Number(Object.values(r)[0]) : null; } catch { now = null; }
-    if (now === null || now < 2) throw new Error('durably: synchronous = FULL did not take effect, so the write-ahead record is not written');
-  }
-  try { return fn(); } finally { try { db.exec(`PRAGMA synchronous = ${was === null ? 1 : was}`); } catch { /* left at FULL: safe, and the next open sets it again */ } }
+  const now = level();
+  if (now === null || now < 2) throw new Error('durably: synchronous = FULL did not take effect, so the write-ahead record is not written');
+  try { return fn(); } finally { if (was !== null) { try { db.exec(`PRAGMA synchronous = ${was}`); } catch { /* left at FULL: safe, and the next open sets it again */ } } }
 }
 
 /**

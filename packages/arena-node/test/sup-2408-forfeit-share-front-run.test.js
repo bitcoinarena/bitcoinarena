@@ -8,6 +8,7 @@
 // asker that drew it, PLAN_ASK.FORFEIT_SHARE over the list's bytes). The same front-run on 1.9's fixture (wf1489-a45-refute-0-s3-4: each
 // seat a node key of the round's contract), sent both ways the bad seat can: with the asker's own header handed on, and signed with its
 // own node key. Network: asker -> seat 6 and seat 6 -> others 5 ms, asker -> the other seats 40 ms.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -42,7 +43,7 @@ const hang = (o) => new Promise((_, reject) => {
 
 function stubRound(k) {
   const kept = new Map();
-  return { identity: { secret: NODE_KEYS[k].secret }, pubkey: NODE_KEYS[k].pubkey, forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
+  return { ...moneyWriters(), identity: { secret: NODE_KEYS[k].secret }, pubkey: NODE_KEYS[k].pubkey, forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
 }
 
 /**

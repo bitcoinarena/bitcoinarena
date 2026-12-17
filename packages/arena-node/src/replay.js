@@ -202,15 +202,27 @@ export function replay(transcript, entry, { core, seedWord, roundRandomness, mar
   //): blockTicks - joinTick ticks, the same as every run for joinTick 0.
   const unl = unlocksOf(entry, core);
   if (!unl.ok) return { ok: false, why: unl.why };
+  // THE RUN'S RESULT NEVER DEPENDS ON THE MARKS ASKED (kanban #4692): a core's stateHash (or a state the v40 walk reaches through a Proxy)
+  // may write the state, so a re-check - an objection's, an audit's - takes the outcome, score, heat, bot, final hash and counts from a
+  // call that asks nothing, the very call the close makes, and only the marks checked, where they diverged, the hashes and the pictures
+  // from a second call that asks them. EACH IN A SANDBOX OF ITS OWN (kanban #5138): every call starts a core thread for itself
+  // (core-sandbox.js), so the second run does not find what the first left in the core's module scope.
   let ran;
   try {
-    ran = s.call('replay', {
+    // BUILT INSIDE THE TRY (review of #5138): a malformed mark or world answers { ok: false } as before, it does not throw
+    const run = {
       seedWord, config: core.config, runTicks: runTicksForEntry(start, runTicks, own), start, ...(unl.unlocks.length ? { items: unl.unlocks } : {}), slot: slotOf(entry, core),
       ...((level ?? core.level) != null ? { level: level ?? core.level } : {}),
       words: ticks.map((t) => t.words),
       events: { liquidations: transcript.liquidations, loads: transcript.loads, samples: transcript.samples, tapes: transcript.tapes },
-      marks: marks.map((m) => [m.tick, hex(m.stateHash)]), pictures, ...(hashTicks.length ? { hashAt: hashTicks } : {}),
-    });
+    };
+    const asked = { marks: marks.map((m) => [m.tick, hex(m.stateHash)]), pictures, ...(hashTicks.length ? { hashAt: hashTicks } : {}) };
+    if (!marks.length && !hashTicks.length) ran = s.call('replay', { ...run, ...asked });
+    else {
+      const signed = s.call('replay', { ...run, marks: [], pictures: [] });
+      const marked = s.call('replay', { ...run, ...asked });
+      ran = { ...signed, taken: marked.taken, checked: marked.checked, divergedAt: marked.divergedAt, hashes: marked.hashes };
+    }
   } catch (e) { return { ok: false, why: e.message }; }
   const taken = new Map(ran.taken.map((p) => [p.tick, p]));
   const { checked, divergedAt } = ran;

@@ -326,14 +326,33 @@ export function createDayDuty(o) {
   let busy = false, lastSaid = '';
   const seen = { slot: null, anchor: null, order: [], rank: -1, posted: false, due: false, markers: [], days: {}, error: null, mine: [], wouldPost: [], lookedAtMs: null };
   const fail = (why) => { seen.error = { atMs: now(), why: String(why).slice(0, 400) }; };
-  // THE POSTINGS KEPT FOR A DAY SLOT: the day's own (<item>-<slot>.json) and its emergency grids (<item>-<slot>-e<n>.json)
-  const keptOf = (slot) => readdirSync(dir).filter((f) => f === `${item}-${slot}.json` || new RegExp(`^${item}-${slot}-e\\d+\\.json$`).test(f)).sort()
-    .map((f) => { try { return { file: join(dir, f), ...JSON.parse(readFileSync(join(dir, f), 'utf8')) }; } catch { return null; } }).filter(Boolean);
+  // THE POSTINGS KEPT FOR A DAY SLOT, from one read of the folder (kanban #5105): `kept` the day's own (<item>-<slot>.json) and its emergency grids
+  // (<item>-<slot>-e<n>.json); `dead` a day round's dead primaries, set aside when it is posted again (kanban #4900 Q2): <item>-<slot>-dead<n>.json -
+  // still this node's own postings, not the day's
+  const keptFiles = (slot) => {
+    const kept = [], dead = [], isEmergency = new RegExp(`^${item}-${slot}-e\\d+\\.json$`), isDead = new RegExp(`^${item}-${slot}-dead\\d+\\.json$`);
+    for (const f of readdirSync(dir).sort()) {
+      const to = f === `${item}-${slot}.json` || isEmergency.test(f) ? kept : isDead.test(f) ? dead : null;
+      if (!to) continue;
+      try { to.push({ file: join(dir, f), ...JSON.parse(readFileSync(join(dir, f), 'utf8')) }); } catch { /* unread */ }
+    }
+    return { kept, dead };
+  };
+  const keptOf = (slot) => keptFiles(slot).kept;
   const keep = (k) => { const { file, ...rest } = k; writeFileSync(file, JSON.stringify(rest) + '\n'); };
-  // A DAY ROUND'S DEAD PRIMARY, SET ASIDE WHEN IT IS POSTED AGAIN (kanban #4900 Q2): <item>-<slot>-dead<n>.json - still this node's own posting, not the day's
-  const deadKeptOf = (slot) => readdirSync(dir).filter((f) => new RegExp(`^${item}-${slot}-dead\\d+\\.json$`).test(f)).sort()
-    .map((f) => { try { return { file: join(dir, f), ...JSON.parse(readFileSync(join(dir, f), 'utf8')) }; } catch { return null; } }).filter(Boolean);
-  const deadTxids = (slot) => new Set(deadKeptOf(slot).flatMap((k) => [k.txid, ...(k.replaced || [])]).filter(Boolean));
+  const deadTxids = (slot) => new Set(keptFiles(slot).dead.flatMap((k) => [k.txid, ...(k.replaced || [])]).filter(Boolean));
+  // A DAY'S NEW PRIMARY IS ON THE DISK BEFORE THE DEAD ONE IS MOVED (kanban #5105): the dead primary was renamed after the new posting was published and
+  // before its file was written, so a crash between them left no file of the live posting, and the restarted node posted the day once more. The new
+  // record is written to <item>-<slot>.json.next first; then the dead primary goes to -dead<n> and .next takes its place. A .next left by a crash is
+  // finished the same way when the duty starts.
+  const NEXT = '.next';
+  const settleNext = (slot) => {
+    const next = fileOf(slot) + NEXT;
+    if (!existsSync(next)) return;
+    if (existsSync(fileOf(slot))) renameSync(fileOf(slot), join(dir, `${item}-${slot}-dead${keptFiles(slot).dead.length + 1}.json`));
+    renameSync(next, fileOf(slot));
+  };
+  for (const f of readdirSync(dir)) { const m = new RegExp(`^${item}-(\\d+)\\.json\\${NEXT}$`).exec(f); if (m) settleNext(Number(m[1])); }
   // THIS DUTY'S OWN POSTINGS OF A DAY: their txids, and the ones a fee raise replaced
   const ownTxids = (slot) => new Set([...keptOf(slot).flatMap((k) => [k.txid, ...(k.replaced || [])]), ...deadTxids(slot), ...seen.mine.filter((x) => x.slot === slot).map((x) => x.txid)].filter(Boolean));
   /**
@@ -343,7 +362,8 @@ export function createDayDuty(o) {
    * (verdict dead, stage publication or census) does not count as posted while the day's committee time is still REPOST_MARGIN_MS ahead: the duty
    * order posts the day's primary again - its shape, the round at the day start, a new census. Not an emergency grid. -> the dead primaries' txids
    */
-  const REPOST_MARGIN_MS = guard.DUTY_BEACON_DEPTH * 10 * 60000;
+  const BLOCK_MS = 10 * 60000;   // a block's nominal spacing
+  const REPOST_MARGIN_MS = guard.DUTY_BEACON_DEPTH * BLOCK_MS;
   const deadPrimaries = (slot, nowMs) => {
     if (!clock || backup) return new Set();
     if (nowMs > targetDay(slot).startMs - leadMs - REPOST_MARGIN_MS) return new Set();
@@ -464,14 +484,14 @@ export function createDayDuty(o) {
     if (!got.ok) throw new Error(got.why || 'the grid was not published');
     const n = plan || late ? keptOf(slot).filter((k) => k.emergency).length + 1 : 0;
     const tracksFirstAnnounce = !!(got.announceLater || got.announcePending || got.announced);
-    // the dead primary this one posts again (kanban #4900 Q2): moved aside, kept as this node's own
-    if (!plan && !late && existsSync(fileOf(slot))) renameSync(fileOf(slot), join(dir, `${item}-${slot}-dead${deadKeptOf(slot).length + 1}.json`));
+    // the dead primary this one posts again (kanban #4900 Q2): moved aside, kept as this node's own - after the new record is written (kanban #5105)
+    const replacing = !plan && !late && existsSync(fileOf(slot));
     const k = { file: plan || late ? join(dir, `${item}-${slot}-e${n}.json`) : fileOf(slot), item, slot, target: new Date(startMs).toISOString(), txid: got.txid, series: got.series, lines: got.lines,
       posted: null, emergency: !!(plan || late), ...(late ? { late: true, endMs: late.endMs } : {}), committeeMs: times.committeeMs, firstStartMs: times.firstStartMs, censusHeight: base.censusHeight, censusHash: base.censusHash,
       gameId: base.id, version: base.version, publishedAtMs: now(), announcedTxid: tracksFirstAnnounce ? null : got.txid, ...(got.announcedTo ? { announcedTo: got.announcedTo } : {}),
       // THE FIRST ANNOUNCEMENT'S TRY, KEPT BEFORE ITS ANSWER (kanban #3767 review 2): a restart while it is out waits DUTY_RESEND_EVERY_MS
       ...(tracksFirstAnnounce ? { announce: { txid: got.txid, tries: 1, atMs: now() } } : {}) };
-    keep(k);
+    if (replacing) { keep({ ...k, file: fileOf(slot) + NEXT }); settleNext(slot); } else keep(k);
     // AND SENT ONLY THEN, ITS ANSWER TAKEN BEHIND THE PASS (review 4: up to announceGrid's 20 s each, and the next game's posting waited on it)
     if (tracksFirstAnnounce) answered(k, got.announceLater ? got.announceLater() : got.announcePending || got.announced, 1);
     seen.mine.push({ app: game, slot, txid: got.txid, emergency: !!(plan || late), atMs: now() });
@@ -844,9 +864,9 @@ export function createDayDuty(o) {
       if (drawnNow.of && drawnNow.drawn * 2 > drawnNow.of) verdicts.push({ state: 'drawable', stage: 'drawn', why: `rounds of it drawn on ${drawnNow.drawn} of ${drawnNow.of} seats` });
       // AND ANOTHER MACHINE'S POSTING OF IT (its marker, no kept file here): pending until the seats draw it
       // only a marker that counts (kanban #1168: a bare marker anyone wrote held the day and its emergency grid back)
-      const foreign = [];
+      const foreign = [], gone = deadTxids(slot);
       for (const m of markers) {
-        if (!(m.counts && m.slot === slot && (m.tag === tag || m.tag === emergencyTag) && !ks.some((k) => k.txid === m.txid) && !deadTxids(slot).has(m.txid))) continue;
+        if (!(m.counts && m.slot === slot && (m.tag === tag || m.tag === emergencyTag) && !ks.some((k) => k.txid === m.txid) && !gone.has(m.txid))) continue;
         // ANOTHER NODE'S POSTING EVERY SEAT REFUSES (kanban #3380) is not the day's: not pending, not under the cap
         if (await refusedOf(m.series)) continue;
         foreign.push(m);
@@ -970,8 +990,8 @@ export function createDayDuty(o) {
         // DUTY_DRY_RANK0 with a dry grid: build today's post as if this machine were first in order - nothing published
         rank = dryRank0 && gridDry ? 0 : got.rank;
         // POSTED: the day's marker in the chain or the mempool, or this machine's own kept posting while the wallet still holds its transaction
-        const dead = deadPrimaries(slot, nowMs);   // kanban #4900 Q2: a dead day primary is not the day posted
-        let posted = marks.some((m) => m.counts && m.tag === tag && m.slot === slot && !dead.has(m.txid) && !deadTxids(slot).has(m.txid));
+        const dead = deadPrimaries(slot, nowMs), gone = deadTxids(slot);   // kanban #4900 Q2: a dead day primary is not the day posted
+        let posted = marks.some((m) => m.counts && m.tag === tag && m.slot === slot && !dead.has(m.txid) && !gone.has(m.txid));
         if (!posted) for (const k of keptOf(slot).filter((x) => !x.emergency && !dead.has(x.txid))) {
           // A WALLET THAT DID NOT ANSWER (kanban #1371: still loading after a restart, a reset) says nothing: the day is not posted again on this
           // pass - only a definite no ("not a wallet transaction") reads as not this wallet's

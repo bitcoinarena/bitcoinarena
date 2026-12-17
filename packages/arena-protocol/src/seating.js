@@ -140,6 +140,13 @@ function seatingBody({ roundId, role, seated }) {
   return w.finish();
 }
 export const seatingId = (s) => taggedHash(TAG.seating, seatingBody(s));
+/**
+ * THE ORDER OF TWO SEATING IDS (kanban #4891 rules 3 and 4, #5101): an id is compared as the 32 bytes it is, lowest first. The ids handled are
+ * lowercase hex of one length (bytes.js toHex), and such strings compare exactly as their bytes do. -> whether `a` comes before `b`
+ */
+export const seatingIdBelow = (a, b) => a < b;
+/** Of two candidate lists { id, n } (n: the other drawn members that signed it), does `x` lead `best`: more signers, on a tie the lower list hash (#4891 rule 3)? */
+export const leadsSeating = (x, best) => !best || x.n > best.n || (x.n === best.n && seatingIdBelow(x.id, best.id));
 /** One seated node's signature over a seating. */
 export const signSeating = (s, sign) => sign(seatingId(s));
 /** The hash a 22 SEATING signature binds (kanban #746): of a justification's bytes, or of the empty string for a first signature. */

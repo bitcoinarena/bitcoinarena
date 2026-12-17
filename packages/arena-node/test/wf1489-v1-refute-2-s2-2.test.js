@@ -5,6 +5,7 @@
 // draws its own SELF commitment - so the two lists differ and each peer signs whichever share reaches it first and refuses the other ("keeps no
 // second pair"). Before the slot (a pair per ask) the two passes were independent. A stranger only has to ask GET /forfeit twice at once.
 // (fixture from forfeit-withheld-hung.test.js, with signed asks as server.js hands them on)
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -30,7 +31,7 @@ const seatOf = (u) => Number(new URL(u).hostname.slice(4));
 
 function stubRound(k) {
   const kept = new Map();
-  return { identity: { secret: SECRETS[k] }, pubkey: NODES[k],
+  return { ...moneyWriters(), identity: { secret: SECRETS[k] }, pubkey: NODES[k],
     forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
 }
 

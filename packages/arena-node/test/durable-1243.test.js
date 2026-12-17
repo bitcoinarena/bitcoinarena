@@ -64,7 +64,7 @@ test('#1243 a send marked FUNDING and a settlement SUBMITTING row are durable; o
   // kanban #4948: durable is the caller's word (winnings-send.js passes it before the guardians are handed the re-send), not the state's name
   const moved = round.markSend({ entryId: E, attempt: 0, state: 'FUNDING', why: 'test', durable: true });
   const n1 = log.length;
-  round.putLockSettlement({ roundId: RID, txid: 't', message: b, signature: b, state: 'SUBMITTING', why: '' });
+  round.putLockSettlement({ roundId: RID, txid: 't', message: b, signature: b, state: 'SUBMITTING', why: '', durable: true });
   const n2 = log.length;
   round.putLockSettlement({ roundId: RID, txid: 't', message: b, signature: b, state: 'ACCEPTED', why: '' });
   console.log('  MEASURED #1243 rows:', JSON.stringify({ funding: { moved, durable: n1 - n0 }, submitting: n2 - n1, accepted: log.length - n2 }));

@@ -141,6 +141,8 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
     p.on('message', (m) => {
       if (!m || typeof m !== 'object') return;
       if (m.t === 'ready') {
+        // kanban #5184: a 'ready' handled after this child's exit, or said twice, finds no queue - it was sent or lost already
+        if (children.get(group) !== k || !k.queued) return;
         k.ready = true;
         const q = k.queued; k.queued = null;
         for (const x of q) p.send(x);
