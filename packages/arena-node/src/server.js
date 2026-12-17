@@ -3312,7 +3312,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   });
   // kanban #4490: the round's one key for its seats and its lock set view (round.js seatedEntriesOf, onKeyEntriesOf)
   round.lockKeyOf = (rid) => { const c = round.contractOf(rid); return c && !namedClaims(c) && c.stakeMsat > 0n ? roundLockKeyOf(round, rid, dkg, c.nodes) : null; };
-  earlyReseat = createEarlyReseat({ db: round.db, me: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret), verify: (sg, m, k) => schnorr.verify(sg, m, k),
+  // THE WORDS' SIGNATURES CHECKED ONCE (kanban #5233, CPU profile of a restarted test host seat 2026-12-17, 2 x 120 s): every early-reseat pass pulls each
+  // table's STALLED words from every seat (GET /claim-key-stalled) and takeWords checked each again - the word's signature and the settlement certificate
+  // it carries, every seated member's signature (verifySeating) - 7.7-9.2 % of the seat's samples, 14-15 % of its busy thread, the largest single path.
+  // A verification is a pure function of (signature, message, key): its answer is kept (keptVerifierOf, the one used longest ago dropped first)
+  const EARLY_RESEAT_VERIFY_KEEP = 16384;
+  earlyReseat = createEarlyReseat({ db: round.db, me: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret),
+    verify: keptVerifierOf((sg, m, k) => schnorr.verify(sg, m, k), EARLY_RESEAT_VERIFY_KEEP),
     fetcher: (u, o) => fetch(u, o), seats: () => { try { return everySeat(); } catch { return []; } },
     tipHeight: typeof chainTip === 'function' ? async () => Number(await chainTip()) : (ballot && typeof ballot.tipHeight === 'function' ? ballot.tipHeight : null),
     blockHashAt: ballot && typeof ballot.blockHashAt === 'function' ? ballot.blockHashAt : null,
@@ -19573,7 +19579,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (seating && req.method === 'GET' && url.pathname === '/seating-batch') {
         const ids = String(url.searchParams.get('rounds') || '').toLowerCase().split(',').filter(Boolean);
         if (!ids.length || ids.length > 64 || !ids.every((h) => /^[0-9a-f]{64}$/.test(h))) return text(res, 400, 'rounds: 1 to 64 round ids, 32 bytes hex, comma-separated');
-        return json(res, 200, seating.batchOf(ids));
+        // kanban #5233: the same bytes, each round's part kept as text until it changes
+        const out = seating.batchJsonOf ? seating.batchJsonOf(ids) : JSON.stringify(seating.batchOf(ids));
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(out);
       }
       if (seating && req.method === 'GET' && ['/present', '/seating', '/seating-sig', '/seating-equivocation'].includes(url.pathname)) {
         let rid; try { rid = fromHex(url.searchParams.get('round') || ''); } catch { rid = null; }
