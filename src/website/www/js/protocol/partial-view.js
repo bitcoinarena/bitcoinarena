@@ -4,7 +4,7 @@
 // stands. census.js chainViewOf proves them (see the note there: a branch proves inclusion, not completeness); the readers that need a
 // transaction's position or branch (advert-update.js, reaffirm.js, the seat's evidence and presence proofs) ask here, and a whole block
 // answers as it always did.
-import { parseTransaction } from './tx.js';
+import { parseTransactionKept } from './tx.js';
 import { merkleBranchOf } from './chain.js';
 
 const PARTIAL_BLOCKS = new WeakSet();
@@ -18,7 +18,7 @@ export const txCountOf = (block) => (isPartialBlock(block) ? block.txCount : (bl
 /** The merkle branch of a view's block's `i`-th transaction: kept for a partial block, computed from `txids` (all of them) for a whole one. */
 export function branchIn(block, i, txids = null) {
   if (isPartialBlock(block)) return block.branches[i];
-  return merkleBranchOf(txids || block.transactions.map((raw) => parseTransaction(raw).txid), i);
+  return merkleBranchOf(txids || block.transactions.map((raw) => parseTransactionKept(raw).txid), i);
 }
 
 /**

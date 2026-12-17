@@ -30,7 +30,7 @@ test('q92-1: a runTicks answer that is no integer is refused, or re-asking it co
   mkdirSync(dir, { recursive: true });
   const file = join(dir, 'core.mjs'); writeFileSync(file, SRC);
   const core = { name: 'pad', hash: createHash('sha256').update(SRC).digest('hex'), url: pathToFileURL(file).href };
-  // the trial as registrationFromPackage runs it (a generous deadline: the MacBook is loaded; the seat's TRIAL_MS is 1.5 s)
+  // the trial as registrationFromPackage runs it (a generous deadline: the test machine is loaded; the seat's TRIAL_MS is 1.5 s)
   const trial = trialRun(SRC, { resultType: RESULT_TYPE.REPLAY, runTicksMax: 300 }, { ms: 20000, configs: ['00'.repeat(32)] });
   console.log(`trial: ${JSON.stringify(trial).slice(0, 200)}`);
   if (!trial.ok) return;   // refused at the trial: safe

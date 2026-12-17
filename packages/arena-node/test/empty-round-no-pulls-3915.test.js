@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A ROUND NOBODY ENTERED ASKS NO PEER (kanban #3915, owner 2026-11-28): measured on the live Beelink seats, 35-65 requests/s each, GET /lock-set 11.5/s
+// A ROUND NOBODY ENTERED ASKS NO PEER (kanban #3915, owner 2026-11-28): measured on the live the seat host's seats, 35-65 requests/s each, GET /lock-set 11.5/s
 // and GET /names 12/s of seat 1's - nearly all for the RPS grid's empty rounds: the decide of an empty head-to-head round pulled every peer's lock set
 // every LOCK_SET_PULL_MS until its window closed and carried names from every peer. A round with no entry now makes no peer request at its close; a
 // round with an entry still certifies its lock set at every seat and decides.

@@ -23,7 +23,7 @@
 // THE KIND BYTE IS OURS. The spec writes `ROUND` and fixes no value for it; it
 // is 0x52, 'R', in keeping with the ASCII "ARN". A vote (27A.7.3) is "ARN" 'V'
 // (ballot.js, 2026-10-13), 77 bytes: the kind byte keeps them apart.
-import { commitmentsOf, parseTransaction, OP_RETURN } from './tx.js';
+import { commitmentsOf, parseTransactionKept, OP_RETURN } from './tx.js';
 import { fromHex } from './hash.js';
 import { bytesEqual } from './bytes.js';
 import { MIN_PUBLICATION_LEAD_MS } from './constants.js';
@@ -73,7 +73,7 @@ export function findPublication(view, roundIdBytes) {
   for (let i = 0; i < view.blocks.length; i++) {
     for (const raw of view.blocks[i].transactions || []) {
       let tx;
-      try { tx = parseTransaction(raw); } catch { continue; }
+      try { tx = parseTransactionKept(raw); } catch { continue; }
       if (publishesRound(tx, roundIdBytes)) return { tx, height: view.firstHeight + i };
     }
   }

@@ -6,7 +6,10 @@
 //
 // The game runs top-level at the node's own origin (§25B.4): never the frontend's, never framed. So the play page's content security
 // policy lets it load only from this node and talk only to this node and the round's committee endpoints (its play frames go to all seven
-// seats, §11); it sets no cookie, is not framed (frame-ancestors 'none') and sends no referrer. An asset is never a page: its policy is
+// seats, §11); it sets no cookie and sends no referrer. FRAMED BY THE LOBBY IN THE PLAYER'S OWN TAB (kanban #5126, the owner 2026-12-15: "Keine neuen
+// Tabs für Einsätze"): the login page may frame it (frame-ancestors https:, and http: for a node at a plain http address - a devnet), so a stake or
+// an order is confirmed in the lobby's own overlay; the game still runs at the node's origin, cross-origin to the lobby (no storage, no script
+// of the other), and asks only window.parent at the login page's origin named in its handoff (tools/hosted-games/hosted.js). An asset is never a page: its policy is
 // "default-src 'none'; sandbox", so one opened directly runs nothing at the node's origin.
 //
 // 1.9 COMPATIBILITY (kanban #3921): a round is hosted by its nodes from protocol 40 (TWO_ZERO_VERSION) on; a round below it is played in the
@@ -75,13 +78,17 @@ export function playCsp({ origin, client, peers = [] }) {
   return ["default-src 'none'", ['script-src', asset, ...inlineHashes(client, 'script'), "'wasm-unsafe-eval'"].join(' '),
     ['style-src', asset, ...inlineHashes(client, 'style')].join(' '),
     `img-src ${asset} data: blob:`, `media-src ${asset} data: blob:`, `font-src ${asset} data: blob:`, `worker-src ${asset} blob:`,
-    `connect-src ${[...mine, ...connect].join(' ')}`, "frame-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"].join('; ');
+    `connect-src ${[...mine, ...connect].join(' ')}`, "frame-src 'none'", "form-action 'none'", "base-uri 'none'", `frame-ancestors ${frameAncestorsOf(own)}`].join('; ');
 }
+/** Who may frame a play page (kanban #5126): any https page - the login page wherever it is served - and, at a plain http node (a devnet), http too. */
+export const frameAncestorsOf = (own) => (/^http:/.test(String(own)) ? 'https: http:' : 'https:');
 export const ASSET_CSP = "default-src 'none'; sandbox";
 
 /** The headers every /play and /asset answer carries beside its own (no cookie is ever set). */
 export const SERVED_COMMON = Object.freeze({ 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
   'cross-origin-resource-policy': 'same-origin', 'x-frame-options': 'DENY' });
+/** A play page's (kanban #5126): the same without x-frame-options DENY - its policy's frame-ancestors says who may frame it. */
+export const PLAY_COMMON = Object.freeze(Object.fromEntries(Object.entries(SERVED_COMMON).filter(([k]) => k !== 'x-frame-options')));
 
 /**
  * The client a node serves for game `g` (a hosted entry: manifest, clientUrls): the file of clientUrls whose bytes hash to the first hash of
@@ -234,5 +241,5 @@ export function playAnswer({ rid, contract, hosted, committeeOf, peersOf, nodePu
   const signed = servedHeader({ kind: SERVED_KIND.PLAY, subject: rid, bodyHash: Uint8Array.from(Buffer.from(client.hash, 'hex')), time: nowSec, nodeKey: nodePubkey, sign });
   return { status: 200, body: client.bytes, headers: { 'content-type': 'text/html; charset=utf-8', 'content-length': client.bytes.length,
     'content-security-policy': csp, 'cache-control': 'no-cache, no-transform', etag: `"${client.hash}"`, 'x-arena-client': client.hash,
-    [SERVED_HEADER]: signed, ...SERVED_COMMON } };
+    [SERVED_HEADER]: signed, ...PLAY_COMMON } };
 }

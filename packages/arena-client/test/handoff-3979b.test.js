@@ -130,5 +130,6 @@ test('#3979b (3) the way back names the hosters the game used; the page takes on
   assert.equal(handoffResultLine({ signers: [], hosters: [] }), 'No game node has signed this result yet.', 'nothing reported: the line as before');
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   assert.match(html, /const reported = rec \? C\.handoffReturnedVia\(returnedSearch\(\), \(rec\.hosters \|\| \[\]\)\.map\(\(x\) => x\.node\)\) : \[\];/);
-  assert.match(html, /C\.handoffResultLine\(\{ signers: got\.ok \? got\.signers : \[\], hosters: rec\.sent, reported \}\)/);
+  // kanban #5121b (owner 2026-12-15 18:22): no result is drawn in the lobby; the via the game reports is kept with the quietly read result
+  assert.match(html, /window\.ARENA_HANDOFF_RETURNED = \{ round: rid, got, sent: rec\.sent, reported, shown: false \}/);
 });

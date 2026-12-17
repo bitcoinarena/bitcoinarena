@@ -17,6 +17,9 @@
  * REPLACED  (kanban #1124) a publication the public chain refuses as spent: the spender of its inputs (Esplora outspend) is read; one that
  *           carries the same OP_RETURN scripts IS the publication (the payload landed): it is tracked from then on and the replaced txid
  *           dropped - resolved, not alerted. A spender without the payload is alerted with that reason: the payload needs a new publication.
+ * TWINS     (kanban #5250) a twin - the same input, the same payload - confirmed on the public chain drops the unconfirmed one for good: no
+ *           reverse 'replaced' entry, no resend, no public mining, and its CPFP child goes with it. A tx confirmed on the public chain is never
+ *           'replaced'; a kept txid is always read (a 'replaced' entry only keeps the seats' sources from tracking it again).
  * WHEN      (kanban #1124, the owner: "fuer wann die runde ist und fuer welche app") each line names the app and the time its rounds are for:
  *           the "ARN" 'S' series ids of its payload by GET /series (start + horizon), a grid's first window to last close, a duty
  *           posting's day, the "ARN" 'D' marker's day
@@ -91,7 +94,9 @@ export function opsPublished(text) {
 export async function gatherPubs(io, pc, prev, f) {
   f.pubSources = pubSources({ duty: f.duty, pending: f.pending, expected: f.expected || [], ops: io.opsPublished ? await io.opsPublished() : [], nowMs: f.nowMs, sourceMs: pc.sourceMs });
   const kept = (prev && prev.pubs) || {}, gone = (prev && prev.replaced) || {};
-  const txids = [...new Set([...Object.keys(kept), ...f.pubSources.map((s) => s.txid)])].filter((t) => !gone[t]);
+  // kanban #5250: a kept txid is always read - 'replaced' only keeps a source from tracking it again (twins recorded both ways were never
+  // read again: a confirmed one stayed 'missing', the losing one was rebroadcast and held the public mining step)
+  const txids = [...new Set([...Object.keys(kept), ...f.pubSources.map((s) => s.txid).filter((t) => !gone[t])])];
   f.chains = {}; f.raw = {}; f.replaced = {};
   if (!txids.length) return;
   const web = io.publicHttp && pc.esplora && pc.esplora.length ? io.publicHttp : null;
@@ -110,6 +115,8 @@ export async function gatherPubs(io, pc, prev, f) {
       const b = sc && fresh.length ? await io.chainLook(chain, { txids: fresh, from: null, back: pc.scanBack, max: pc.scanBack + 1, verify: [] }) : null;
       f.chains[chain] = { tip: a.tip, mem: a.mem, found: [...a.found, ...(b ? b.found : [])], stale: a.stale, to: a.scannedTo, known: txids, via: webErr ? 'ssh' : undefined };
     } catch (e) { f.chains[chain] = { error: webErr ? `esplora: ${webErr}; ssh: ${e.message}` : e.message }; }
+    // kanban #5250: the ssh scan sees only blocks it scans; before one is called missing there, Esplora is asked for its status
+    if (chain === 'public' && web && f.chains.public && !f.chains.public.error) await esploraConfirmed(web, f.chains.public, txids, (sc && sc.found) || {});
   }
   // the raw tx of each tracked one not kept yet, from a chain that has it (ours first: it has the fee and the posting wallet)
   const need = txids.filter((t) => !(kept[t] && kept[t].hex));
@@ -156,6 +163,15 @@ export function rawOf(j) {
 export const payloadOf = (vout) => (vout || []).map((o) => String(o.spk || '')).filter((x) => x.startsWith('6a'));
 
 // ---------------------------------------------------------------- THE PUBLIC CHAIN BY ESPLORA (kanban #1124)
+/** The ones a scan calls missing, asked by Esplora /tx/:id/status: a confirmed one joins c.found (kanban #5250). */
+export async function esploraConfirmed(http, c, txids, known = {}) {
+  const miss = txids.filter((t) => !known[t] && !c.mem.includes(t) && !c.found.some((x) => x.txid === t)).slice(0, 20);
+  for (const x of miss) {
+    let s; try { s = await http('GET', `/tx/${x}/status`); } catch { continue; }
+    let j = null; try { j = JSON.parse(s.text); } catch { /* no */ }
+    if (s.ok && j && j.confirmed && Number.isInteger(j.block_height) && HEX64.test(j.block_hash || '')) c.found.push({ txid: x, h: j.block_height, hash: j.block_hash });
+  }
+}
 /** Each tracked txid's status on the public chain: { tip, mem, found, unread }; throws when no base gives the tip. */
 export async function esploraLook(http, txids) {
   const t = await http('GET', '/blocks/tip/height');
@@ -164,11 +180,12 @@ export async function esploraLook(http, txids) {
   const r = { tip, mem: [], found: [], unread: [] };
   for (let i = 0; i < txids.length; i += 5) {
     await Promise.all(txids.slice(i, i + 5).map(async (x) => {
-      const s = await http('GET', `/tx/${x}/status`);
+      // GET /tx/<id>, not /status: /status answers {"confirmed":false} for a txid nobody knows (measured 2026-11-04 on both bases)
+      const s = await http('GET', `/tx/${x}`);
       if (s.status === 404) return;                     // the chain and its mempool do not know it
       let j = null; try { j = JSON.parse(s.text); } catch { /* no */ }
-      if (!s.ok || !j) { r.unread.push(x); return; }
-      if (j.confirmed) r.found.push({ txid: x, h: j.block_height, hash: j.block_hash }); else r.mem.push(x);
+      if (!s.ok || !j || !j.status) { r.unread.push(x); return; }
+      if (j.status.confirmed) r.found.push({ txid: x, h: j.status.block_height, hash: j.status.block_hash }); else r.mem.push(x);
     }));
   }
   return r;
@@ -297,6 +314,10 @@ export function assessPubs(f, st, pc, problems, fixes, nowMs) {
   // replaced publications (kanban #1124): their payload landed in another tx - not tracked again while a seat still names them
   st.replaced = st.replaced || {};
   for (const [t, r] of Object.entries(st.replaced)) if (nowMs - r.atMs > pc.keepMs) delete st.replaced[t];
+  // kanban #5250: a tx confirmed on the public chain is never 'replaced' (twins were recorded both ways); a replacement confirmed there is final
+  const pubFound = (st.scan.public && st.scan.public.found) || {};
+  for (const t of Object.keys(st.replaced)) if (pubFound[t]) delete st.replaced[t];
+  const final = (r) => !!(r && (r.final || pubFound[r.by]));
   for (const s of f.pubSources || []) {
     if (st.replaced[s.txid]) continue;
     const p = st.pubs[s.txid] || (st.pubs[s.txid] = { game: s.game, source: s.source, firstMs: s.atMs || nowMs });
@@ -313,7 +334,9 @@ export function assessPubs(f, st, pc, problems, fixes, nowMs) {
     const q = st.pubs[r.by] || (st.pubs[r.by] = { game: p.game, source: `replaces ${t.slice(0, 8)}`, firstMs: p.firstMs, live: nowMs, depth: 0, addedMs: nowMs });
     Object.assign(q, r.raw); q.when = q.when || p.when; q.replaces = t;
     landed.push(`${p.game} ${whatText(p, seriesById) || p.source}, txid ${t.slice(0, 8)}: replaced by ${r.by.slice(0, 8)} with the same payload, ${r.confirmed ? `confirmed at ${r.h}` : 'in the public mempool'}`);
-    st.replaced[t] = { by: r.by, atMs: nowMs, game: p.game };
+    // kanban #5250: one entry per twin pair - the one on the public chain is tracked, never also 'replaced' by the other
+    delete st.replaced[r.by];
+    st.replaced[t] = { by: r.by, atMs: nowMs, game: p.game, final: !!r.confirmed };
     delete st.pubs[t];
   }
   const bad = [], resend = { ours: [], public: [] }, bumps = [], mine = [];
@@ -322,6 +345,14 @@ export function assessPubs(f, st, pc, problems, fixes, nowMs) {
     if (f.raw && f.raw[txid]) Object.assign(p, f.raw[txid]);
     p.what = whatText(p, seriesById) || p.what || null;
     const ours = chainState(f.chains.ours, txid, st.scan.ours && st.scan.ours.found), pub = chainState(f.chains.public, txid, st.scan.public && st.scan.public.found);
+    // kanban #5250: the CPFP child of a twin dropped for good (its twin confirmed) can never confirm - dropped with it, never resent
+    const parent = p.child && pub.s !== 'confirmed' && (p.childOf || (/^cpfp child of ([0-9a-f]{8})$/.exec(p.source || '') || [])[1]);
+    const gone = parent && Object.keys(st.replaced).find((x) => x.startsWith(parent) && final(st.replaced[x]));
+    if (gone) {
+      landed.push(`${p.game} CPFP child ${txid.slice(0, 8)} of ${gone.slice(0, 8)}: dropped with it (its twin ${st.replaced[gone].by.slice(0, 8)} confirmed)`);
+      st.replaced[txid] = { by: st.replaced[gone].by, atMs: nowMs, game: p.game, final: true, childOf: gone };
+      delete st.pubs[txid]; continue;
+    }
     if (pub.s !== 'missing') delete p.orphan;
     p.ours = ours.s === '?' ? p.ours : ours; p.public = pub.s === '?' ? p.public : pub;
     // parents of one not confirmed on the public chain, tracked too (4 deep)
@@ -479,7 +510,7 @@ export async function doCpfp(io, st, pc, txid, nowMs, { plan = false } = {}) {
   if (!onOurs.ok) return fail(`ours: ${shortErr(onOurs.err)}`);
   const childId = String(onOurs.out).trim();
   const [onPublic] = await io.chainCalls('public', [inPool ? ['sendrawtransaction', hex] : ['submitpackage', JSON.stringify([p.hex, hex])]]);
-  st.pubs[childId] = { game: p.game, source: `cpfp child of ${txid.slice(0, 8)}`, firstMs: nowMs, live: nowMs, hex, depth: 0, child: true };
+  st.pubs[childId] = { game: p.game, source: `cpfp child of ${txid.slice(0, 8)}`, firstMs: nowMs, live: nowMs, hex, depth: 0, child: true, childOf: txid };
   p.bumps = [...(p.bumps || []), { atMs: nowMs, ok: onPublic.ok, child: childId, feeSat: childFee, rate: going }];
   p.bumpErr = onPublic.ok ? null : `public: ${shortErr(onPublic.err || onPublic.out)}`;
   return { ok: onPublic.ok, child: childId, text: `${txid.slice(0, 8)} child ${childId.slice(0, 8)} ${childFee} sat at ${going.toFixed(1)} sat/vB${onPublic.ok ? '' : ` (${p.bumpErr})`}` };

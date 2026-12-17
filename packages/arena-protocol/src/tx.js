@@ -71,7 +71,7 @@ function readSlice(bytes, at, what) {
 
 // ONE PARSE PER RAW TRANSACTION, SHARED BY EVERY READER OF THE SAME BLOCKS (kanban #4063, measured 2026-12-02 on a live seat's chain: the
 // census of one height parsed every transaction of its ~8,300-block view again in newestUpdates, and a posted series derives seven such
-// censuses - 115 s of processor a posting on a Beelink seat, the loop held ~2 min). Kept with the raw bytes (a WeakMap: they go with the
+// censuses - 115 s of processor a posting on a test seat, the loop held ~2 min). Kept with the raw bytes (a WeakMap: they go with the
 // block); the same bytes parse to the same transaction, so a kept parse is the parse. Nothing writes a parse or its raw in place.
 const PARSED_KEPT = new WeakMap();
 export function parseTransactionKept(raw) {

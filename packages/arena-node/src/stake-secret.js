@@ -43,6 +43,13 @@ import { marketStateOf, attestedTable } from './game-market.js';
 import { isScalar } from '../../arena-protocol/src/manifest.js';
 import { pluginForRound } from './plugins.js';
 import { askPeers } from './peer-ask.js';
+import { windowsOf } from '../../arena-protocol/src/window.js';
+import { GATHER_DEADLINE_MS } from './settlement.js';
+
+/** Past the round's deadline G = final_after + 30 min (ruling #4408), the settlement's own #pastG. */
+function pastG(contract, nowMs) {
+  try { return BigInt(Math.floor(Number(nowMs))) >= windowsOf(contract).finalAfterMs + GATHER_DEADLINE_MS; } catch { return false; }
+}
 import { textUpTo, binaryUpTo } from './peer-read.js';
 // EVERY PEER ANSWER HERE IS READ UP TO A BOUND (kanban #2728, #1489 r5-gossip-2): a sealed share, a commitment or a share is ~100 bytes and a
 // refusal one line, but they were read whole (arrayBuffer / text), bounded only in time - one seat answered GET /share with 64 MiB and every
@@ -176,7 +183,12 @@ export class StakeSecrets {
         // unfilled order it called "lost". One rule decides both the claim and the share: the table runs only for a pool.
         const book = this.bookStanding ? this.bookStanding(roundIdBytes, entryIdBytes) : null;
         if (book && book.book) {
-          if (book.inPending) return { ok: false, why: 'that order is in a batch not decided yet: no share of it is handed out' };
+          // FROM G A LAPSED BATCH HOLDS NO SHARE (kanban #5162, measured 2026-12-16 on testnet4 round 5016441f): a batch signed by 4 of 7 lapsed,
+          // no seat may sign it late, and the four seats holding it refused this share for good - the settlement, which passes a lapsed batch
+          // over (#bookPlan), never gathered the loser's P. From G = final_after + 30 min (ruling #4408) the share follows the settlement's
+          // own reading of the book; before G, and at the return door (forfeit.js), a lapsed batch still holds the order as before (#4493).
+          if (book.inPending && !(book.lapsedOnly && pastG(contract, this.round.now ? this.round.now() : Date.now())))
+            return { ok: false, why: 'that order is in a batch not decided yet: no share of it is handed out' };
           if (!book.filled) return { ok: false, why: 'that order never filled: its lock comes back whole, and its stake secret stays sealed' };
           return { ok: true, outcome: 'FILLED_ORDER' };
         }

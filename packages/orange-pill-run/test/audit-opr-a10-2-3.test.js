@@ -31,7 +31,7 @@ test("one IPv6 /48's never-played first attempts of a round stay bounded, and an
   const timeBoard = () => { const t0 = performance.now(); opr.publicBoard(r.id); return performance.now() - t0; };
   const quietSubmit = await timeHonest(), quietBoard = timeBoard();
   // the stranger: 25 minutes, each minute 100 POST /attempt from each of 24 /64s of 2001:db8:4400::/48 (fresh keys, nothing submitted) -
-  // 60,000 asks, 30 times the bound below (kanban #3919 round 10: 120 /64s, 300,000 asks, ran past the suite's 180 s per file on the MacBook)
+  // 60,000 asks, 30 times the bound below (kanban #3919 round 10: 120 /64s, 300,000 asks, ran past the suite's 180 s per file on the test machine)
   let opened = 0;
   for (let m = 0; m < 25; m++) {
     for (let n = 0; n < 24; n++) {
