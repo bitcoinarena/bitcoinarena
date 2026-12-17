@@ -648,8 +648,9 @@ const copies22Of = (r) => {
   const present = keys(SEVEN).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   const sid = seenId({ roundId: r.rid, role, seating: seatingId(s), present, leftOut: [] });
   const signatures = SEVEN.map((i) => ({ nodePubkey: nodes[i].pubkey, signature: signSeatingBound(s, signer(nodes[i])) }));
-  return { bare: encodeSeatingCertificate({ ...s, signatures }),
-    full: encodeSeatingCertificate({ ...s, signatures, seen: [{ present, leftOut: [], signatures: SEVEN.map((i) => ({ nodePubkey: nodes[i].pubkey, signature: signer(nodes[i])(sid) })) }] }) };
+  const seen = [{ present, leftOut: [], signatures: SEVEN.map((i) => ({ nodePubkey: nodes[i].pubkey, signature: signer(nodes[i])(sid) })) }];
+  return { bare: encodeSeatingCertificate({ ...s, signatures }), full: encodeSeatingCertificate({ ...s, signatures, seen }),
+    withPresigs: (presigs) => encodeSeatingCertificate({ ...s, signatures, seen, presigs }) };   // the complete copy carrying `presigs`
 };
 const NO_SEEN = /names nobody present/, NOT_AFTER_CLOSE = /its entry close has passed and it holds no verified entry or lock/;
 const after22Close = () => {
@@ -684,6 +685,27 @@ test('#5216 re-review 1: a 22 round, the complete copy posted first and refused 
   assert.match(String(bare.why), NO_SEEN, `the copy without SEEN: refused for it, not answered by the complete copy's refusal: ${bare.why}`);
   await world.agent.settled();
   assert.equal(world.pulls.length, 1, 'and it starts no pull');
+});
+
+// The final re-review, finding 2: a presig of a key the certificate does not seat is dropped before either check reads it, so copies that differ
+// only there share one refusal; a seated key's presig still keys a refusal of its own (the presig check reads it)
+test('#5216 final re-review 2: a 22 round, copies differing only in a presig of a key not seated share one refusal; a seated key\'s presig is checked again', async () => {
+  const { world, r } = after22Close();
+  const { withPresigs } = copies22Of(r);
+  const presig = (i, n) => ({ nodePubkey: nodes[i].pubkey, txid: new Uint8Array(32).fill(n), vout: 0, signature: new Uint8Array(65).fill(n) });
+  let checks = 0;
+  world.onVerify(() => { checks++; });
+  assert.match(String(world.agent.keepCert(r.rid, role, withPresigs([presig(8, 1)])).why), NOT_AFTER_CLOSE, 'a copy with a presig of node 8, not seated: refused for want of an entry');
+  assert.ok(checks >= 14, `its seating and SEEN signatures checked: ${checks}`);
+  checks = 0;
+  assert.match(String(world.agent.keepCert(r.rid, role, withPresigs([presig(8, 2)])).why), NOT_AFTER_CLOSE, 'another presig of node 8: refused the same');
+  assert.equal(checks, 0, 'answered from the first refusal: no signature checked');
+  assert.match(String(world.agent.keepCert(r.rid, role, withPresigs([])).why), NOT_AFTER_CLOSE, 'the copy with no presig');
+  assert.ok(checks >= 14, `is checked: no presig list is not an empty one: ${checks}`);
+  checks = 0;
+  assert.match(String(world.agent.keepCert(r.rid, role, withPresigs([presig(1, 3)])).why), NOT_AFTER_CLOSE, 'a copy with a presig of node 1, seated');
+  assert.ok(checks >= 14, `is checked again: ${checks}`);
+  await world.agent.settled();
 });
 
 // Finding 2: a legacy split draw, the settlement seating held, the game certificate missing: the settlement seating's keys count, so the settlement draw

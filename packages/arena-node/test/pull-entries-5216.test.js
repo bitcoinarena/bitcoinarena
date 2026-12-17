@@ -405,3 +405,26 @@ test('#5216 re-review 5: three ids no peer can hand over ahead of the honest ent
   assert.equal((await postCert(w)).status, 409, 'posted again after the rest: refused, a second pull begun');
   assert.ok(await until(async () => (await w.status(`/entry?id=${honest.hex}`)) === 200), `the second pull tries the fourth id: the honest entry lands: ${w.logs.filter((l) => l.includes(w.ridHex.slice(0, 16))).join(' | ')}`);
 });
+
+// The final re-review, finding 1: a threshold-qualified id is tried first, whatever the lap. The first pull reads two empty views (its lap ends and
+// turns); the next, a threshold of seated peers lists the honest entry, and B alone lists ten ids below it. The lap's window over all eleven would start
+// at the fourth id and pass the honest entry by; the qualified ids are tried ahead of the wider list, so it lands on that pull
+test('#5216 final re-review 1: an empty first read, then a newly qualified entry ahead of ten lower-ranked ids: the next pull tries it first and it lands', async (t) => {
+  const w = await world(t);
+  const honest = entryOf(w.rid, 13), junk = Array.from({ length: 10 }, (_, i) => toHex(b32(0xc0 + i)));
+  const real = Date.now.bind(Date);
+  let shift = 0;
+  t.mock.method(Date, 'now', () => real() + shift);
+  assert.equal((await postCert(w)).status, 409, 'posted: refused, a pull begun');
+  assert.ok(await until(() => [w.b, w.c].every((p) => asked(p, '/api/round-result').length === 1)), 'the first pull read both views');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(await w.status(`/entry?id=${honest.hex}`), 404, 'and found nothing to take');
+  w.b.view = [...junk, honest.hex];
+  w.c.view = [honest.hex];
+  for (const p of [w.b, w.c]) p.entries[honest.hex] = honest.bytes;
+  shift = 61000;   // past the rest
+  assert.equal((await postCert(w)).status, 409, 'posted again after the rest: refused, a second pull begun');
+  assert.ok(await until(async () => (await w.status(`/entry?id=${honest.hex}`)) === 200), `the second pull tries the qualified id first: the honest entry lands: ${w.logs.filter((l) => l.includes(w.ridHex.slice(0, 16))).join(' | ')}`);
+  assert.ok(await until(async () => (await w.status(`/seating?round=${w.ridHex}&role=game`)) === 200), 'and the certificate is kept');
+  for (const p of [w.b, w.c]) assert.equal(asked(p, '/api/round-result').length, 2, 'each peer\'s view read once a pull');
+});

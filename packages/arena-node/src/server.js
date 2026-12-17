@@ -10105,8 +10105,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // takeAcceptedEntry takes one past the door - a threshold of the keys the verified certificate seats hold it, or signed results of those keys name it
   // (ruling #5216 c15961: the agent passes them, `counted`), its bytes hash to its id, of this round - never on one peer's word. A lock is no separate
   // read: a seat takes one only for an entry it holds (its lock door answers 404 without it), so every lock is of an entry listed. At most
-  // PULL_ENTRIES_TRIED ids a pull, the most held by seated keys first: a peer naming junk ids costs that many reads. The
-  // next lap of the round's pulls tries the next ids in that order (the #5216 review, finding 3: with the same views the same three junk ids came first
+  // PULL_ENTRIES_TRIED ids a pull, the ids a threshold of seated keys lists first, then the rest, the most held first: a peer naming junk ids costs
+  // that many reads. The next lap of the round's pulls tries the next ids in that order (the #5216 review, finding 3: with the same views the same three junk ids came first
   // every time), wrapping round: the agent's `lap` turns the order, so no state kept here can be pushed out by other rounds (the re-review, finding 5:
   // a tried set of 256 rounds lost a round's place within one lap of a long table). Nothing is written once the shutdown has begun.
   // True once the round holds an entry here
@@ -10125,8 +10125,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     views.forEach((v, i) => { if (v) for (const e of v) if (/^[0-9a-f]{64}$/.test(e)) (holders.get(e) || holders.set(e, []).get(e)).push(peers[i]); });
     const countOf = (from) => new Set(from.map((b) => nodeAt.get(b)).filter((k) => k && counted.has(k))).size;
     const ranked = [...holders].map(([e, from]) => [e, from, countOf(from)]).sort((a, b) => b[2] - a[2] || b[1].length - a[1].length);
-    const at = ranked.length ? (lap * PULL_ENTRIES_TRIED) % ranked.length : 0;
-    for (const [e, from, heldBy] of [...ranked.slice(at), ...ranked.slice(0, at)].slice(0, PULL_ENTRIES_TRIED)) {
+    // THE QUALIFIED IDS FIRST (the final re-review, finding 1): the ids `needed` seated keys list are tried ahead of the rest, each tier turned by
+    // `lap` on its own - one window over the whole list could start past an id that has just qualified and, behind a long list, not come back to it
+    const needed = roundThreshold(decodeRoundContract(new Uint8Array(round.get(rid).contract)).settlementSlots);
+    const turned = (ids) => { const at = ids.length ? (lap * PULL_ENTRIES_TRIED) % ids.length : 0; return [...ids.slice(at), ...ids.slice(0, at)]; };
+    const qualified = ranked.filter((x) => x[2] >= needed), wider = ranked.filter((x) => x[2] < needed);
+    for (const [e, from, heldBy] of [...turned(qualified), ...turned(wider)].slice(0, PULL_ENTRIES_TRIED)) {
       if (shuttingDown) return false;
       let got; try { got = await takeAcceptedEntry(rid, e, from, { stopped: () => shuttingDown, heldBy, counts: counted }); } catch (err) { got = { ok: false, why: err.message }; }
       if (got.ok) return true;

@@ -544,13 +544,22 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // canonical form refused for a bad signature is answered from REFUSED_CERTS_MOST kept refusals while the held certificate stays the same
     let canonicalKey = null;
     try {
-      const d = decodeSeatingCertificate(bytes), by = new Map(d.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
-      // THE SEEN GROUPS, JUSTIFICATIONS AND PRESIGS AS THEY CAME (the #5216 re-review, finding 1): verifySeating and the presig check read every byte
-      // after the signatures, so a copy without them (or with them unsorted, or an empty justification list) refused first answered for the complete
-      // copy of the same signatures. Only the signatures are normalized; the rest follows them byte for byte (the head's length is the count's alone)
-      const head = encodeSeatingCertificate({ roundId: d.roundId, role: d.role, seated: d.seated, signatures: d.signatures });
-      const canon = Buffer.concat([encodeSeatingCertificate({ roundId: d.roundId, role: d.role, seated: d.seated, signatures: d.seated.map((k) => ({ nodePubkey: k, signature: by.get(toHex(k)) || new Uint8Array(64) })) }),
-        Buffer.from(bytes).subarray(head.length)]);
+      const d = decodeSeatingCertificate(bytes), raw = Buffer.from(bytes), by = new Map(d.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
+      // THE SEEN GROUPS, JUSTIFICATIONS AND SEATED PRESIGS AS THEY CAME (the #5216 re-review, finding 1): verifySeating and the presig check read every
+      // byte after the signatures, so a copy without them (or with them unsorted, or an empty justification list) refused first answered for the complete
+      // copy of the same signatures. Only the signatures are normalized; the rest follows them byte for byte. A vector's count is 2 bytes and a
+      // signature pair 96, so the signature list ends where the seated ones' would, moved by the pairs more (no re-encoding, no sort)
+      const signed = encodeSeatingCertificate({ roundId: d.roundId, role: d.role, seated: d.seated, signatures: d.seated.map((k) => ({ nodePubkey: k, signature: by.get(toHex(k)) || new Uint8Array(64) })) });
+      const sigsEnd = signed.length + 96 * (d.signatures.length - d.seated.length);
+      let tail = raw.subarray(sigsEnd);
+      // the presigs come last, 133 bytes each: a key the certificate does not seat is dropped (the final re-review, finding 2: the canonical form below
+      // drops it, so neither check reads it); the list stays, even empty - its presence makes an empty justification list read as none
+      if (d.presigs) {
+        const at = raw.length - 2 - 133 * d.presigs.length, seatedHex = new Set(d.seated.map(toHex));
+        const kept = d.presigs.flatMap((x, i) => (seatedHex.has(toHex(x.nodePubkey)) ? [raw.subarray(at + 2 + 133 * i, at + 2 + 133 * (i + 1))] : []));
+        tail = Buffer.concat([raw.subarray(sigsEnd, at), Buffer.from([kept.length >> 8, kept.length & 0xff]), ...kept]);
+      }
+      const canon = Buffer.concat([signed, tail]);
       if (held && Buffer.compare(Buffer.from(held.cert), canon) === 0) return { ok: true, kept: false };
       canonicalKey = `${toHex(rid)}:${role}:${supersede ? 's' : '-'}:${held ? toHex(seatingIdOfCert(held.cert)) : '-'}:${toHex(sha256(canon))}`;   // kanban #3296: the hash, not the ~65 KB canonical bytes (a stranger's padded junk filled the heap)
       const was = refusedCerts.get(canonicalKey);
