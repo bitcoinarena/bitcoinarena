@@ -206,6 +206,8 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
       said[k.door] = { committed: tookLock.get(k.door).size, needed: nodes.length, said: r.said };
     }));
     if (tookLock.get('lock').size) seatSaw();
+    // kanban #5374: how many seats hold the stake lock now, for a caller that answers "entered" only on the seats' holding it
+    if (typeof stakeLock.onHeld === 'function') { try { stakeLock.onHeld(tookLock.get('lock').size); } catch { /* the caller's own fault */ } }
     // THE PAGE TOLD ONCE ENOUGH SEATS HOLD THE STAKE LOCK (kanban #593, playtest 2026-10-23: a market order never said so -
     // the game's client does (client.js) - so the page's lock record never named its entry: every order's stake row read
     // "not entered", and no pending note was kept for its winnings)
