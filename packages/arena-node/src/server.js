@@ -4552,20 +4552,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const prices = new PriceFeed(round, { priceRound, now: () => round.now(),
     ...(priceFeed && typeof priceFeed === 'object' && priceFeed.readPrice ? { readPrice: priceFeed.readPrice } : {}),
     peersFor: (rid) => committeePeers(rid, 'settlement', { orElse: dkg.peers || [] }).peers });
-  let priceTimeout = null;
+  let priceTimeout = null;   // the feed's stop(): its reading timer and its beat (kanban #5155)
   // ENFORCED (§11): where this seat runs the feed, a price round's batches carry only attested prices
   const feedFor = (contractBytes) => { if (!priceFeed) return false; try { return priceRound(decodeRoundContract(new Uint8Array(contractBytes))); } catch { return false; } };
   round.pricesRequired = feedFor;
   if (priceFeed) {
-    const schedulePrices = () => {
-      priceTimeout = setTimeout(async () => {
-        const out = await prices.beat().catch((e) => [['error', { ok: false, why: e.message }]]);
-        for (const [what, got] of out) if (!got.ok) console.log(`[prices] ${what}: ${got.why}`);
-        if (priceTimeout) schedulePrices();
-      }, 5000 - (Date.now() % 5000) + 300);
-      if (priceTimeout.unref) priceTimeout.unref();
-    };
-    schedulePrices();
+    priceTimeout = prices.run({ report: (out) => { for (const [what, got] of out) if (!got.ok) console.log(`[prices] ${what}: ${got.why}`); } });
   }
   // THE DAY LEVEL (kanban #3988): a day round is one whose game names the day level (its plugin's or manifest's `dayLevel`; the duty
   // template's day shape, kanban #3989/#3990) - or what a harness says
@@ -21474,7 +21466,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (marketsTimer) clearInterval(marketsTimer);
         clearInterval(keyEpochTimer); if (keyEpochSoonTimer) clearTimeout(keyEpochSoonTimer); clearInterval(earlyReseatTimer);
         if (orderBatchTimeout) { clearTimeout(orderBatchTimeout); orderBatchTimeout = null; }
-        if (priceTimeout) { clearTimeout(priceTimeout); priceTimeout = null; }
+        if (priceTimeout) { priceTimeout(); priceTimeout = null; }
         if (dayLevelTimer) { clearInterval(dayLevelTimer); dayLevelTimer = null; }
         clearInterval(priceTidy);
         clearInterval(lockSetTimer);

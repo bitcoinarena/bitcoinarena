@@ -65,6 +65,9 @@ const EVERY = PRICE_SAMPLE_EVERY_MS;
 export const SIGN_SLACK_MS = 15000;
 /** A failed read is tried once more only while this much of its 5 s period is left (kanban #2780). */
 export const READ_RETRY_ROOM_MS = 1000;
+/** kanban #5155: the reading timer fires this long after each 5 s mark, the beat (signing and posting) this long after it. */
+export const READ_AFTER_MARK_MS = 100;
+export const BEAT_AFTER_MARK_MS = 300;
 /** Protocol 5: a standing sample is served once every committee reading is in, or this long after its moment (all were posted). */
 export const SERVE_AFTER_MS = 2500;
 /** Protocol 5: a seat short of an end's readings asks the committee again at most this often. */
@@ -291,7 +294,20 @@ export class PriceFeed {
     return best ? best.cents : null;
   }
 
-  async read() {
+  /**
+   * This seat's own reading of the current 5 s moment. ONE READ A MOMENT (kanban #5155): the reading timer and the beat both ask for it; a
+   * read already running for the same moment is shared, never sent twice to the venue.
+   */
+  read() {
+    const at = grid(this.now());
+    if (this.readings.has(at)) return Promise.resolve(this.readings.get(at).cents);
+    if (this.readingNow && this.readingNow.at === at) return this.readingNow.p;
+    const p = this.#readNow().finally(() => { if (this.readingNow && this.readingNow.p === p) this.readingNow = null; });
+    this.readingNow = { at, p };
+    return p;
+  }
+
+  async #readNow() {
     const now = this.now();
     const at = grid(now);
     if (this.readings.has(at)) return this.readings.get(at).cents;
@@ -1161,12 +1177,16 @@ export class PriceFeed {
   async #beat5(rid, contract, now, me) {
     if (!contract.nodes.some((k) => toHex(k) === me)) return [];   // only the committee reads for the round
     const rh = toHex(rid), start = Number(contract.startTimeMs), out = [];
+    // SIGNED AT ITS MOMENT, POSTED BESIDE THE REST (kanban #5155): each post waited for its peers' answers (up to 5 s for a seat that is down
+    // or slow) before the next reading was signed, so the tape's post pushed sample 0 - and the catch-up samples - past their signing slack.
+    // Every reading of this beat is signed first; the posts run together and the beat ends once they have all answered
+    const posts = [];
     const send = async (got) => {
       if (!got.ok) return got;
       const { ok, ...body } = got;
       const kept = this.reading(body);
       if (!kept.ok) return kept;
-      await this.#post(rid, body);
+      posts.push(this.#post(rid, body));
       return { ok: true, ...(body.kind === 'tape' ? {} : { priceCents: body.priceCents }) };
     };
     if (!this.mine.has(`${rh}:tape`) && now <= start + SIGN_SLACK_MS * 4) out.push(['tape', await send(this.ownTapeReading(rid)).catch((e) => refuse(e.message))]);
@@ -1181,6 +1201,32 @@ export class PriceFeed {
       const got = await send(this.ownReading(rid, j)).catch((e) => refuse(e.message));
       if (j === k || got.ok) out.push([j, got]);   // a caught-up one that is no longer signable says nothing
     }
+    await Promise.all(posts);
     return out;
+  }
+
+  /**
+   * THE FEED'S TIMERS (kanban #5155). Measured 12-16 on the live seats: sample 0 of an Up or Down window stood with 3 of 7 readings, so the
+   * page showed no price to beat for the whole window - the seats had no reading of their own for its moment. The seat read the venue only
+   * at the start of a beat, and a beat was set for the next 5 s mark only once the last one had ended: a beat that ran past a mark (a read
+   * retried, posts waiting on a slow peer, many rounds) left that mark - and the next - with no reading at all, so the tape and the samples
+   * of those moments could not be signed by this seat. The reads now have their own timer, one each 5 s mark whatever the beat is doing;
+   * the beat follows a little after the mark and takes the reading already made. Returns stop().
+   */
+  run({ setTimer = setTimeout, clearTimer = clearTimeout, clock = () => Date.now(), report = () => {} } = {}) {
+    let stopped = false, readT = null, beatT = null;
+    const next = (lead) => EVERY - (clock() % EVERY) + lead;
+    const unref = (t) => { if (t && typeof t.unref === 'function') t.unref(); return t; };
+    const reads = () => { readT = unref(setTimer(() => { if (stopped) return; reads(); this.read().catch(() => null); }, next(READ_AFTER_MARK_MS))); };
+    const beats = () => {
+      beatT = unref(setTimer(async () => {
+        if (stopped) return;
+        const out = await this.beat().catch((e) => [['error', refuse(e.message)]]);
+        try { report(out); } catch { /* a report never stops the beat */ }
+        if (!stopped) beats();
+      }, next(BEAT_AFTER_MARK_MS)));
+    };
+    reads(); beats();
+    return () => { stopped = true; clearTimer(readT); clearTimer(beatT); };
   }
 }
