@@ -54,7 +54,7 @@ import { decodeFinalSig, splitSignedFinalSig, finalSigned } from './final-sig.js
 import { decodeAudit, auditId, auditStands, auditResultsHash, AUDIT_TICK_VERSION } from './auditor.js';
 import { decodeSignedLockSet, lockSetId, lockSetSignatureId, lockSetViewId } from './lock-set.js';
 import {
-  decodeSignedCertifiedPriceSample, certifiedPriceSampleId,
+  decodeSignedCertifiedPriceSample, certifiedPriceSampleId, certifiedSamplesNested,
   decodeSignedCertifiedPriceTape, certifiedPriceTapeId,
 } from './price-sample.js';
 
@@ -1899,6 +1899,8 @@ export function slashHoldsOnTwoCertifiedSamples({ proof, signedSamples, advert, 
     decode: decodeSignedCertifiedPriceSample,
     objOf: (s) => ({ roundId: s.sample.roundId, tick: s.sample.tick, bytes: s.sampleBytes, sig: s.sig }),
     idOf: certifiedPriceSampleId,
+    // spec ruling #5228 point 4: two NESTED sets (a strict superset signed later) are a growing chain, not an offence
+    nested: (x, y) => certifiedSamplesNested(x.sample, y.sample),
     mark: CERTIFIED_SAMPLE_OFFENCE_MARK,
     offence: TWO_CERTIFIED_SAMPLES,
     what: 'sample',
@@ -1920,7 +1922,7 @@ export function slashHoldsOnTwoCertifiedTapes({ proof, signedTapes, advert, comm
   });
 }
 
-function twoCertifiedPriceHold({ proof, pair, advert, committee, verify, decode, objOf, idOf, mark, offence, what, why }) {
+function twoCertifiedPriceHold({ proof, pair, advert, committee, verify, decode, objOf, idOf, mark, offence, what, why, nested = null }) {
   if (typeof verify !== 'function') return { slashed: false, why: `checking two certified ${what}s needs a verifier, and none was injected` };
   if (!Array.isArray(committee) || !committee.length) return { slashed: false, why: 'no committee, so nobody was serving this round' };
   if (!proof || !committee.some((k) => hex(k) === hex(proof.nodePubkey)))
@@ -1929,8 +1931,10 @@ function twoCertifiedPriceHold({ proof, pair, advert, committee, verify, decode,
     return { slashed: false, why: `this offence is a PAIR: two signed certified ${what}s, and no other number of them` };
   const ids = [];
   const ticks = [];
+  const decodedAll = [];
   for (const [at, bytes] of pair.entries()) {
     let decoded; try { decoded = decode(bytes); } catch (e) { return { slashed: false, why: `${what} ${at} is not a signed certified price ${what}: ${e.message}` }; }
+    decodedAll.push(decoded);
     const obj = objOf(decoded);
     if (hex(obj.roundId) !== hex(proof.roundId)) return { slashed: false, why: `${what} ${at} is for a different round` };
     const id = idOf(obj.bytes);
@@ -1942,6 +1946,7 @@ function twoCertifiedPriceHold({ proof, pair, advert, committee, verify, decode,
   }
   if (ticks[0] !== ticks[1]) return { slashed: false, why: `those certified ${what}s are for different ticks (${ticks[0]} and ${ticks[1]}): signing different ticks is no offence` };
   if (hex(ids[0]) === hex(ids[1])) return { slashed: false, why: `those are the same ${what}, signed twice: a retransmission, not an offence` };
+  if (nested && nested(decodedAll[0], decodedAll[1])) return { slashed: false, why: `one ${what} holds every reading of the other and more: a strictly growing set is no offence (spec ruling #5228)` };
   const { named, other } = orderedResultIds(ids[0], ids[1]);
   if (hex(proof.signedResultId) !== hex(named) || hex(proof.transcriptHash) !== hex(other))
     return { slashed: false, why: 'the pair is named in the wrong order: the lower id is the one the proof names, or one offence could be minted as two proofs' };

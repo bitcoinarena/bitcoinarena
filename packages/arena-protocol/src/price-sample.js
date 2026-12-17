@@ -297,6 +297,19 @@ export function encodeSignedCertifiedPriceSample({ sample, sig }) {
   return w.finish();
 }
 
+/**
+ * ARE TWO CERTIFIED SAMPLES NESTED? (spec ruling #5228 point 4): true when every (key, reading) of the smaller is in the larger and the larger
+ * holds more - a seat that signed a strict superset of a set it signed for the tick committed no offence. Takes two decoded samples.
+ */
+export function certifiedSamplesNested(a, b) {
+  const of = (s) => new Set(s.entries.map((e) => `${toHex(e.key)}:${toHex(e.readingId)}`));
+  const x = of(a), y = of(b);
+  if (x.size === y.size) return false;
+  const [small, big] = x.size < y.size ? [x, y] : [y, x];
+  for (const e of small) if (!big.has(e)) return false;
+  return true;
+}
+
 export function decodeSignedCertifiedPriceSample(bytes) {
   const r = new Reader(bytes);
   const sampleBytes = r.bytes(r.u16());
