@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { lockRound, lockAndPlay, closeRound } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
@@ -138,6 +138,77 @@ test('#5190/#5245: a certificate of a lapsed batch that comes only after G is no
     assert.ok(states.every((s) => s !== 'CERTIFIED'), `k is certified nowhere: ${states}`);
     assert.ok(standY.every((f) => !f), 'Y filled nowhere');
     assert.deepEqual([then.Yfee, then.Rfee], ['200', '200'], `the returns still stand after the late certificate: ${JSON.stringify(then)}`);
+  } finally { await w.close(); }
+});
+
+// NEVER BOTH, NEVER NEITHER (ruling #5245 point 2): from G the return door returns exactly the locks the book plan leaves unfilled and refuses
+// the ones it fills - and the share door hands out exactly for the filled ones, so the settlement claims them. X (Up) and Z (Down) cross in a
+// certified batch: both FILLED. Y sits in a batch signed by four seats only, which lapses: the plan passes it over, Y is unfilled.
+test('#5190/#5245: from G a filled order is refused at the return door and its share handed out; the lapsed-only order the plan leaves unfilled is returned and its share kept', { timeout: 170000 }, async () => {
+  const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
+    serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
+  skipTo(Number(w.c.committeeTimeMs) + 100);
+  const rid = toHex(w.rid);
+  const base = (d) => `http://127.0.0.1:${d.port}`;
+  for (const d of w.nodes) d.orderBook.intervalMs = B;
+  const order = (n, outcome, c) => lockAndPlay(w, player(20 + n), { noMarks: true, pick: outcome, order: cents(c) });
+  const leaderOf = (k) => w.nodes.find((d) => d.orderBook.leads(w.rid, k));
+  const untilCutoff = async (k, extra = 20) => { while (testNow() < (k + 1) * B + extra) await wait(5); };
+  const back = async (d, e, lock = '') => { const r = await fetch(`${base(d)}/forfeit?round=${rid}&entry=${toHex(e.eid)}${lock}`); return r.status === 200 ? '200' : `${r.status} ${(await r.text()).trim().slice(0, 80)}`; };
+  try {
+    // X and Z cross (Up at 70 against Down at 40): one certified batch fills both
+    const X = await order(0, YES, 70);
+    const Z = await order(1, NO, 40);
+    const k1 = Math.floor(testNow() / B) + 1;
+    await untilCutoff(k1);
+    const b1 = await leaderOf(k1).orderBook.lead(w.rid, k1);
+    assert.equal(b1.ok, true, b1.why);
+    assert.ok(w.nodes.every((d) => d.orderBook.standing(w.rid, X.eid).filled && d.orderBook.standing(w.rid, Z.eid).filled), 'X and Z filled on the certified book');
+    // Y (Down at 20, crosses nothing left) - in batch k2, signed by four seats only: it lapses
+    const Y = await order(2, NO, 20);
+    const k2 = Math.floor(testNow() / B) + 1;
+    await untilCutoff(k2);
+    const Lk = leaderOf(k2);
+    const signers = [Lk, ...w.nodes.filter((d) => d !== Lk).slice(0, 3)];
+    const id = bookBatchId({ roundId: w.rid, k: BigInt(k2), orderIds: [toHex(Y.eid)] });
+    const rec = { k: String(k2), orders: [toHex(Y.eid)], cancels: [], sells: [], leader: toHex(Lk.round.pubkey), leaderSig: toHex(schnorr.sign(id, Lk.round.identity.secret)) };
+    for (const d of signers) await fetch(`${base(d)}/batch?round=${rid}`, { method: 'POST', body: JSON.stringify(rec) });
+    assert.ok(signers.every((d) => d.orderBook.batchState(w.rid, k2) === 'SIGNED'), 'k2 signed by its four');
+    skipTo((k2 + 1) * B + 10000 + 50);
+    skipTo(Number(w.c.entryCloseMs) + 2 * B + 10);
+    await closeRound(w, { window: false });
+    const body = { roundId: w.rid, outcome: YES, observedAtMs: w.c.entryCloseMs + 1n };
+    await Promise.all(w.nodes.map((d) => fetch(`${base(d)}/outcome?round=${rid}`, { method: 'POST', body: encodeAttestation({ ...body, signatures: [A0, A1].map((a) => attestorSign(a, body)) }) })));
+    const o = await (await fetch(`${base(w.nodes[0])}/outcome?round=${rid}`)).json();
+    skipTo(Math.max(Number(o.finalAtMs), Number(windowsOf(w.c).finalAfterMs) + 30 * 60 * 1000) + 1000);
+    // FROM G, at a seat that holds the lapsed batch: each lock goes one way
+    const S = signers[0];
+    const share = (e) => { const r = S.stakeSecrets.mayRelease(w.rid, e.eid); return r.ok ? 'share' : `kept: ${String(r.why).slice(0, 70)}`; };
+    const doors = {
+      X: { back: [await back(S, X), await back(S, X, '&lock=fee')], share: share(X) },
+      Z: { back: [await back(S, Z), await back(S, Z, '&lock=fee')], share: share(Z) },
+      Y: { back: [await back(S, Y), await back(S, Y, '&lock=fee')], share: share(Y) },
+    };
+    // and the settlement, which claims what the plan fills - asked as the seats' sweep asks it
+    let got;
+    for (let nudged = 0, stop = Date.now() + 60000; Date.now() < stop; await wait(250)) {
+      got = await standing(w.a, w);
+      if (got.state === 'ACCEPTED') break;
+      if (Date.now() - nudged > 3000) { nudged = Date.now(); await Promise.all(w.nodes.map((d) => d.settlements.settle(w.rid).catch(() => null))); }
+    }
+    const claims = ((got && got.moved && got.moved.claims) || []).map((c) => String(c.outpoint || c.lock || JSON.stringify(c)));
+    const stored = async (e) => [!!(await w.port.status(e.outpoint)).stored, !!(await w.port.status(e.feeOutpoint)).stored];
+    const locks = { X: await stored(X), Z: await stored(Z), Y: await stored(Y) };
+    console.log('  MEASURED #5245 never both:', JSON.stringify({ k1, k2, doors, settlement: got && got.state, claims: claims.length, locks }));
+    for (const n of ['X', 'Z']) {
+      assert.ok(doors[n].back.every((b) => /^409 that order filled/.test(b)), `${n} is filled: its locks are never returned (${doors[n].back})`);
+      assert.equal(doors[n].share, 'share', `${n} is filled: its share is handed out for the claim`);
+    }
+    assert.deepEqual(doors.Y.back, ['200', '200'], `Y is unfilled in the plan: both locks come back (${doors.Y.back})`);
+    assert.match(doors.Y.share, /^kept: /, 'Y is unfilled: its stake secret stays sealed');
+    assert.equal(got && got.state, 'ACCEPTED', `the settlement of the plan forms: ${got && got.why}`);
+    assert.equal(claims.length, 4, 'the settlement claims exactly the two locks of X and of Z');
+    assert.deepEqual([...locks.X, ...locks.Z], [false, false, false, false], 'X and Z claimed');
   } finally { await w.close(); }
 });
 
