@@ -1729,10 +1729,12 @@ export class OrderBook {
     // AND IT IS FINAL AT THE LEADER (ruling 15989 A (i)): kept in its market_batch_skips - never led again here, never signed here (#signGuard). The
     // other seats need no record of it (A (ii)): #signGuard's `above` refuses k at a seat holding a batch above it. (The one exception stays: a late
     // signature, #4080, passes a batch above that is only SIGNED, and only when nothing of k is in it - so it never carries the held orders again.)
-    // A k THIS SEAT HOLDS IS NOT SKIPPED (review w3v3 finding 4): a lead(k) retried after k was signed or certified here, its k-1 leader unreachable,
-    // wrote no skip and still answered SKIPPED. It answers what k is here.
+    // A k DECIDED HERE IS NOT SKIPPED (review w3v3 finding 4, re-review of w3v4 finding 4): a lead(k) retried after k was signed or certified here,
+    // its k-1 leader unreachable, wrote no skip and still answered SKIPPED; after k was voided here (the void removes k's row) it wrote a skip for
+    // good, and every retry read it first. It answers what k is here.
     const skipped = (why) => {
       const text = `k-1 pending: ${why}`;
+      if (this.#state(ridBuf, Number(k)) === BATCH.VOID) return { ok: false, state: BATCH.VOID, k: String(k), why: `batch ${k} is void here`, decided, already: true };
       const held = this.db.prepare('SELECT batch_id, record, certificate FROM market_batches WHERE round_id = ? AND k = ?').get(ridBuf, Number(k));
       if (held) {
         const rec = JSON.parse(held.record), sigs = held.certificate ? JSON.parse(held.certificate) : [], ms = this.now() - t0;
@@ -1786,9 +1788,9 @@ export class OrderBook {
     // went unanswered. An unanswered re-ask left its old `leading` standing, and k-1 open past its maxLag: k+1 skipped though k had ended.
     let prevSaid = (() => { const p = asked.find(isPrev); return p ? { p, sent: t0 } : null; })();
     const swap = (i, p) => { const at = asked[i] ? proposals.indexOf(asked[i]) : -1; if (at >= 0) proposals[at] = p; else proposals.push(p); asked[i] = p; };
-    const askAgain = async (i) => {
+    const askAgain = async (i, until = budgetEnd) => {
       const sent = this.now();
-      const p = await this.#proposalOf(peers[i], rid, k, Math.max(1, Math.min(this.fetchTimeoutMs, budgetEnd - this.now())));
+      const p = await this.#proposalOf(peers[i], rid, k, Math.max(1, Math.min(this.fetchTimeoutMs, until - this.now())));
       if (p) { if (isPrev(p)) prevSaid = { p, sent }; swap(i, p); } else if (isPrev(asked[i])) prevSaid = null;
       return p;
     };
@@ -1798,13 +1800,16 @@ export class OrderBook {
     // are asked once more and the batch is decided on what they list then: certified at once when the threshold signed it. Only for k-1 and k-2,
     // whose leads may still be on their way: one seat listing many pending items of its own k's (#2114) costs at most two such rounds, and only the
     // items of that k are read from them.
+    // ONLY WHEN THE DECISION STILL FITS AFTER IT (review w3v3 finding 1): with one seat slow on both (650 ms, then 400 ms a void ask) the refresh and
+    // the void ask after it pushed k's own signing past its maxLag - in the last slot the fresh order never traded. Without the refresh the void ask
+    // decides k-1 (its late signatures, #lateSign). AND THE VOID ASK KEEPS ITS WHOLE TIMEOUT (re-review of w3v4 finding 1): the void ask was estimated
+    // from the first answers, and neither ask was bound to that - a seat 450 ms on its proposal and 800 ms on each later ask let the refresh run and
+    // the void ask end at +2150 ms, past maxLag. The refresh ends fetchTimeoutMs before k's budget does and runs only when the slowest seat that
+    // answered fits before that.
     const retake = (pk) => { pending.delete(pk); for (const p of proposals) if (p) takePending(p, pk); };
-    const refresh = async (pk) => { await Promise.all(peers.map((_, i) => i).filter((i) => asked[i]).map(askAgain)); retake(pk); };
-    // ONLY WHEN THE DECISION STILL FITS AFTER IT (review w3v3 finding 1): the refresh costs what the slowest seat that answered took, the void ask
-    // after it what the slowest seat of all took. With one seat slow on both (650 ms, then 400 ms a void ask) they pushed k's own signing past its
-    // maxLag - in the last slot the fresh order never traded. Without the refresh the void ask decides k-1 (its late signatures, #lateSign).
-    const slowest = (answered) => Math.max(0, ...took.filter((_, i) => !answered || asked[i]));
-    const refreshFits = () => this.now() + slowest(true) + slowest(false) < budgetEnd;
+    const refreshEnd = budgetEnd - this.fetchTimeoutMs;
+    const refresh = async (pk) => { await Promise.all(peers.map((_, i) => i).filter((i) => asked[i]).map((i) => askAgain(i, refreshEnd))); retake(pk); };
+    const refreshFits = () => this.now() + Math.max(0, ...took.filter((_, i) => asked[i])) < refreshEnd;
     const short = (pk) => { const q = pending.get(pk); return !!q && ![...q.ids.keys()].some((bid) => this.#counted(m, bid, q.sigs.filter((x) => x.batchId === bid)).length >= m.needed); };
     for (const [pk] of [...pending].sort((a, b) => Number(a[0]) - Number(b[0]))) {
       if (Number(pk) >= prevK - 1 && short(pk) && refreshFits()) await refresh(pk);
@@ -1836,7 +1841,7 @@ export class OrderBook {
       const targets = known >= 0 ? (prevMayLead() ? [known] : []) : (tries === 0 ? peers.map((_, i) => i).filter((i) => !asked[i]) : []);
       if (!targets.length) break;
       if (tries > 0) await new Promise((r) => setTimeout(r, Math.max(1, Math.min(Math.floor(this.intervalMs / 10), budgetEnd - this.now()))));
-      await Promise.all(targets.map(askAgain));
+      await Promise.all(targets.map((i) => askAgain(i)));
       if (!prevSaid || !listsPrev(prevSaid.p)) continue;
       // k-1's leader holds its set signed now: it is decided, with the other seats' signatures of it (refresh) when that fits
       if (refreshFits()) await refresh(String(prevK)); else retake(String(prevK));
