@@ -57,6 +57,15 @@ export const ASK_MS = 2000;
  *  (A cap on the total share was tried and refused an honest catch-up burst - a viewer arriving late - so many short asks are not
  *  bounded here; each is bounded by KEPT_FREE_MS.) */
 export const KEPT_FREE_MS = 100;
+/** kanban #5377: AN HONEST CATCH-UP ON A SLOW MACHINE IS NOT THE #3883 GHOST. A stepTo that steps many ticks at once (a late viewer:
+ *  ghosts.js steps at most STEP_BUDGET 150 a picture) is free for KEPT_TICK_FREE_MS per tick it steps, when that is more than
+ *  KEPT_FREE_MS. On a slow CI runner or a loaded seat the truck's 150-tick step took >100 ms, every step of a 6000-tick catch-up was
+ *  charged, a later step's deadline was cut to ~227 ms and missed, and the warm ghost ended. Per published tick this is far less than
+ *  the KEPT_FREE_MS a live picture of ONE tick is already free for (3 ms against 100 ms), and the ticks a ghost can step are the ones
+ *  its driver published, so a core gains nothing over the live case; the picture-only asks (pose, open, drop) and a one-tick stepTo keep
+ *  KEPT_FREE_MS. Counted up to KEPT_TICKS_MAX ticks an ask (STEP_BUDGET), so no caller's larger step buys more. */
+export const KEPT_TICK_FREE_MS = 3;
+export const KEPT_TICKS_MAX = 150;
 export const KEPT_SLOW_MS = ASK_MS;
 export const KEPT_WINDOW_MS = 60000;
 /** Loading a core: its thread started and its modules' top level evaluated. */
@@ -453,7 +462,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   const heldNow = (now) => {
     while (keptHeld.length && keptHeld[0][0] <= now - KEPT_WINDOW_MS) keptHeld.shift();
     let slow = 0;
-    for (const [, ms] of keptHeld) slow += Math.max(0, ms - KEPT_FREE_MS);
+    for (const [, ms, free] of keptHeld) slow += Math.max(0, ms - free);
     return slow;
   };
   const end = (why) => { ended = why; kept.end(why); };
@@ -474,11 +483,14 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
       // seats need not agree on them.
       const t0 = oneThread ? 0 : performance.now();
       let cut = false;
+      // kanban #5377: what this ask may hold the thread without being charged (KEPT_TICK_FREE_MS above)
+      const ticks = op === 'stepTo' && input && Array.isArray(input.words) ? Math.min(input.words.length, KEPT_TICKS_MAX) : 0;
+      const free = Math.max(KEPT_FREE_MS, ticks * KEPT_TICK_FREE_MS);
       if (!oneThread) {
         const slow = heldNow(t0);
         if (slow >= KEPT_SLOW_MS)
           throw new Error(`this core's warm ghost held this seat's thread ${Math.round(slow)} ms past ${KEPT_FREE_MS} ms an ask in the last ${KEPT_WINDOW_MS / 1000} s: it is not asked again here for now`);
-        const left = Math.floor(KEPT_SLOW_MS - slow + KEPT_FREE_MS);
+        const left = Math.floor(KEPT_SLOW_MS - slow + free);
         const own = Math.min({ callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'], Number.isFinite(within) ? within : Infinity);
         if (left < own) { within = left; cut = true; }
       }
@@ -495,7 +507,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
       catch (e) { if (!oneThread && !cut && /did not stop within \d+ ms/.test(String(e && e.message))) keptMisses++; throw e; }
       finally {
         if (oneThread && kept.ended()) ended = kept.ended();
-        if (!oneThread) { const now = performance.now(); if (now - t0 > KEPT_FREE_MS) keptHeld.push([now, now - t0]); }
+        if (!oneThread) { const now = performance.now(); if (now - t0 > free) keptHeld.push([now, now - t0, free]); }
       }
     }
     const key = PURE.has(op) ? `${op}\0${plain(input)}` : null;
