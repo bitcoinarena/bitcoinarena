@@ -637,3 +637,73 @@ for (const restart of [false, true]) {
     } finally { await d.close(); if (was === undefined) delete process.env.ARENA_EXPECTED_SWEEP_MS; else process.env.ARENA_EXPECTED_SWEEP_MS = was; }
   });
 }
+
+test('#3767 review 3-1: a replacement whose chain read ends after the grid\'s last close is refused (410), and no replaced txid outlives the grid', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'exp-3767-r31-')), 'node.db');
+  const was = process.env.ARENA_EXPECTED_SWEEP_MS;
+  process.env.ARENA_EXPECTED_SWEEP_MS = '100';
+  let release, reading = false;
+  const held = new Promise((r) => { release = r; });
+  const d = await serve(openStore(path), { plugins: HOSTED, port: 0, chainInMempool: async () => { reading = true; await held; return false; } });
+  try {
+    const at = `http://127.0.0.1:${d.port}`;
+    const secret = new Uint8Array(32).fill(44);
+    const { line, sid } = aGridClosingIn(secret, 1500);
+    const pub = seriesPublicationOutput(sid).script;
+    const A = txWith([pub, Uint8Array.from([0x51])], 7), B = txWith([pub, Uint8Array.from([0x52])], 8);
+    assert.deepEqual(await announceGrid({ lines: [line], tx: A, targets: [at], creatorSecret: secret }), { took: 1, of: 1 });
+    const codes = [];
+    const replacing = announceGrid({ lines: [line], tx: B, targets: [at], creatorSecret: secret, fetchFn: async (u, init) => { const r = await fetch(u, init); codes.push(r.status); return r; } });
+    while (!reading) await sleep(10);
+    // the grid's last round closes and the sweep runs while the replacement waits on this node's mempool
+    await sleep(1800);
+    release();
+    await replacing;
+    assert.deepEqual(codes, [410], 'a grid closed meanwhile takes no replacement');
+    await sleep(300);
+    const row = rowOf(path, sid);
+    assert.equal(row.superseded, undefined, 'the replaced txids outlived the grid');
+    assert.equal(row.publication.txid, txidOf(A));
+  } finally { release(); await d.close(); if (was === undefined) delete process.env.ARENA_EXPECTED_SWEEP_MS; else process.env.ARENA_EXPECTED_SWEEP_MS = was; }
+});
+
+test('#3767 review 3-2: the heights a return read again leave the height cache once the tip moves past them, as every other read does', async () => {
+  let tip = 1000;
+  const reads = new Map();
+  const s = await joinedWithLock({ chainInMempool: async () => false, chainTip: async () => tip, chainBlockTxids: async (h) => { reads.set(h, (reads.get(h) || 0) + 1); return []; } });
+  try {
+    const base = `http://127.0.0.1:${s.d.port}`;
+    const post = async (body) => (await fetch(base + '/expected', { method: 'POST', body: JSON.stringify(body) })).status;
+    const secret = new Uint8Array(32).fill(45);
+    const { line, sid } = aGrid(secret);
+    const pub = seriesPublicationOutput(sid).script;
+    const sent = [];
+    const A = txWith([pub, Uint8Array.from([0x51])], 7), B = txWith([pub, Uint8Array.from([0x52])], 8), C = txWith([pub, Uint8Array.from([0x53])], 9);
+    assert.deepEqual(await announceGrid({ lines: [line], tx: A, targets: [base], creatorSecret: secret, fetchFn: capturing(sent) }), { took: 1, of: 1 });
+    assert.deepEqual(await announceGrid({ lines: [line], tx: B, targets: [base], creatorSecret: secret, fetchFn: capturing(sent) }), { took: 1, of: 1 });
+    assert.equal(await post(sigOf(sent, txidOf(A))), 409, 'a return at tip 1000 reads blocks 1000..701 again');
+    tip = 5000;
+    assert.equal(await post(sigOf(sent, txidOf(A))), 409, 'a return at tip 5000 reads blocks 5000..4701');
+    // back at tip 1000 (a test fixture's tip, so the cache can be seen): blocks 1000..701 are read again - they had left the cache
+    tip = 1000; reads.clear();
+    assert.deepEqual(await announceGrid({ lines: [line], tx: C, targets: [base], creatorSecret: secret }), { took: 1, of: 1 });
+    assert.ok((reads.get(1000) || 0) > 0, 'the heights a return read stayed in the height cache after the tip moved 4000 blocks past them');
+  } finally { await s.d.close(); }
+});
+
+test('#3767 review 3-3: the sweep of replaced txids reads its rows through an index of the rows still carrying them - no scan of the grids kept', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'exp-3767-r33-')), 'node.db');
+  const d = await serve(openStore(path), { plugins: HOSTED, port: 0 });
+  await d.close();
+  const db = new DatabaseSync(path);
+  try {
+    const put = db.prepare('INSERT INTO expected_grids (series, body, last_close_ms) VALUES (?, ?, ?)');
+    for (let i = 0; i < 2000; i++) put.run(`s${i}`, JSON.stringify({ series: `s${i}`, lastCloseMs: Date.now() + 3600000 }), Date.now() + 3600000);
+    put.run('r', JSON.stringify({ series: 'r', superseded: ['ab'] }), Date.now() + 3600000);
+    db.exec('ANALYZE');
+    // the sweep's own statement, as server.js runs it
+    const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT series, body FROM expected_grids WHERE last_close_ms <= ? AND body LIKE '%"superseded":[%' LIMIT 1000`).all(Date.now()).map((r) => r.detail);
+    assert.ok(plan.length === 1 && /^SEARCH expected_grids USING INDEX expected_grids_replaced /.test(plan[0]), `the sweep scans every kept grid: ${plan.join('; ')}`);
+    assert.deepEqual(db.prepare(`SELECT series FROM expected_grids INDEXED BY expected_grids_replaced WHERE last_close_ms > 0 AND body LIKE '%"superseded":[%'`).all().map((r) => r.series), ['r'], 'the index holds only the rows awaiting their strike');
+  } finally { db.close(); }
+});

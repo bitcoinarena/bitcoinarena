@@ -11248,20 +11248,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // GRIDS ANNOUNCED BY THEIR PUBLISHERS (kanban #560: "nodes not operated by us"): POST /expected takes a grid's signed series line and
   // its publication transaction, checks both (below), and keeps the grid here until its last round has closed - in this node's database
   round.db.exec('CREATE TABLE IF NOT EXISTS expected_grids (series TEXT PRIMARY KEY, body TEXT NOT NULL, last_close_ms INTEGER NOT NULL)');
-  const announced = new Map();
-  try { for (const r of round.db.prepare('SELECT series, body, last_close_ms FROM expected_grids WHERE last_close_ms > ?').all(Date.now())) announced.set(r.series, JSON.parse(r.body)); } catch { /* none kept */ }
+  // the rows still carrying replaced txids, by close (kanban #3767 review r3-3): the sweep below reads these and no other row
+  try { round.db.exec(`CREATE INDEX IF NOT EXISTS expected_grids_replaced ON expected_grids (last_close_ms) WHERE body LIKE '%"superseded":[%'`); } catch { /* swept by a scan */ }
+  const announced = new Map(), replacing = new Set();
+  try { for (const r of round.db.prepare('SELECT series, body, last_close_ms FROM expected_grids WHERE last_close_ms > ?').all(Date.now())) { const e = JSON.parse(r.body); announced.set(r.series, e); if (e.superseded) replacing.add(e); } } catch { /* none kept */ }
   // THE TXIDS A SERIES REPLACED (superseded, below) LAST UNTIL ITS LAST CLOSE (kanban #3767 review r2-4), then are struck - in memory and in its
-  // row, the rest of the row kept as before - at the start (every row closed since) and every ARENA_EXPECTED_SWEEP_MS (10 min: the rows closed since the last)
-  let replacedSweptTo = 0;
+  // row, the rest of the row kept as before - at the start and every ARENA_EXPECTED_SWEEP_MS (10 min). Each sweep reads only the entries that carry
+  // them (replacing; the index above), at most 1000 rows, and keeps no cursor: a row not struck yet is struck by the next sweep (review r3-1, r3-3)
   const forgetReplaced = () => {
     const now = Date.now();
-    for (const e of announced.values()) if (e.superseded && !(e.lastCloseMs > now)) delete e.superseded;
+    for (const e of replacing) if (!(e.lastCloseMs > now)) { delete e.superseded; replacing.delete(e); }
     try {
       const put = round.db.prepare('UPDATE expected_grids SET body = ? WHERE series = ?');
-      for (const r of round.db.prepare(`SELECT series, body FROM expected_grids WHERE last_close_ms >= ? AND last_close_ms <= ? AND body LIKE '%"superseded"%'`).all(replacedSweptTo, now)) {
+      for (const r of round.db.prepare(`SELECT series, body FROM expected_grids WHERE last_close_ms <= ? AND body LIKE '%"superseded":[%' LIMIT 1000`).all(now)) {
         const b = JSON.parse(r.body); delete b.superseded; put.run(JSON.stringify(b), r.series);
       }
-      replacedSweptTo = now;
     } catch { /* the next sweep */ }
   };
   forgetReplaced();
@@ -11342,8 +11343,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (typeof chainInMempool === 'function') {
         // A RETURN READS EACH BLOCK AGAIN, ONCE (kanban #3767 review r2-2): a height's ids kept from before a reorg at that height are no proof either
         // way, and a return refused on them was refused until the grid's last close
+        // - through idsAt, whose read drops the heights far below (review r3-2)
         const fresh = new Set();
-        const at = async (h) => { if (returning && !fresh.has(h)) { fresh.add(h); blockIds.set(h, new Set(await chainBlockTxids(h))); } return idsAt(h); };
+        const at = async (h) => { if (returning && !fresh.has(h)) { fresh.add(h); blockIds.delete(h); } return idsAt(h); };
         const seen = async (txid) => {
           try { if (await chainInMempool(txid)) return true; } catch { /* read below */ }
           if (typeof chainTip !== 'function' || typeof chainBlockTxids !== 'function') return false;
@@ -11368,6 +11370,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (kept.publication.txid !== e.publication.txid) was.push(String(kept.publication.txid));
       if (was.length) e.superseded = was;
     }
+    // A GRID THAT CLOSED WHILE THIS ANSWER READ THE CHAIN TAKES NO REPLACEMENT (kanban #3767 review r3-1): its replaced txids, written now, would outlive it
+    if (lastClose <= Date.now()) return { ok: false, code: 410, why: 'that grid\'s last round has closed' };
+    replacing.delete(kept);
+    if (e.superseded) replacing.add(e);
     announced.set(id, e);
     try { round.db.prepare('INSERT INTO expected_grids (series, body, last_close_ms) VALUES (?, ?, ?) ON CONFLICT(series) DO UPDATE SET body = excluded.body, last_close_ms = excluded.last_close_ms').run(id, JSON.stringify(e), lastClose); } catch { /* kept in memory */ }
     pendingKept.forget();
