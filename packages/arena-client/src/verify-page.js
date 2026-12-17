@@ -1393,7 +1393,7 @@ function startLogin() {
     const handover = { alt, ...(federation ? { federation } : {}), ...handoverWallet({ on: pocket.on, seedHex: hex(seed), nwc }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
       node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, ...(c.trust ? { trust: c.trust } : {}),
-      nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(typeof pocket !== 'undefined' && pocket ? pocket.handover() : {}) };
+      nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...pocket.handover() };
     stateOk(`All good - opening ${nodeName(n.endpoint)}…`); progress(100, `All good - opening ${nodeName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
     location.assign(`${base}/site/verify-sw.html#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
