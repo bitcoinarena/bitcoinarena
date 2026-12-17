@@ -385,6 +385,7 @@ import { genesisFor, committeesStand } from '../../arena-protocol/src/genesis.js
 import { nonceGen as musigNonceGen, bondSigningContext as musigBondContext, bondPartialSign as musigBondPartial } from './musig2.js';
 import { marketWindowOf, decodeAttestation, attestationStands, attestationBodyId, outcomeStanding, marketTerminal, attestationTimely, roundTermsOf, backupOpensAtMs, marketCutOf, MARKET_CUT_GRACE_MS } from '../../arena-protocol/src/attested.js';
 import { verifyEd25519 } from './ed25519.js';
+import { createHeightCache } from './height-cache.js';   // kanban #5238
 import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync, createReadStream, rmSync, mkdtempSync } from 'node:fs';
 import { join as joinPath, dirname as dirnamePath, basename as basenamePath } from 'node:path';
 import { parseConf } from './arena-conf.js';   // kanban #3929: the installer home's arena.conf (release_publishers)
@@ -11256,9 +11257,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // GET /pending's reading (kanban #560): the grids on their way and the peg-ins confirming. A publication is looked for in this node's
   // last PENDING_BACK blocks (each block's ids kept once read); a beacon in the blocks above it (each median time kept once read)
   const PENDING_BACK = 300;
-  const blockIds = new Map(), blockMtp = new Map();
-  const idsAt = async (h) => { if (!blockIds.has(h)) { blockIds.set(h, new Set(await chainBlockTxids(h))); for (const k of blockIds.keys()) if (k < h - PENDING_BACK - 10) blockIds.delete(k); } return blockIds.get(h); };
-  const mtpAt = async (h) => { if (!blockMtp.has(h)) blockMtp.set(h, Number(await blockTimeAt(h))); return blockMtp.get(h); };
+  // EACH KEPT BLOCK HELD TO ITS HASH (kanban #5238): a reader calls heightsKept.sync(tip) once per pass, which drops every height whose
+  // block is no longer on this node's active chain (a same-height reorg, or one deeper than the 13 blocks dropped on a new tip)
+  const heightsKept = createHeightCache({ hashAt: ballot && typeof ballot.blockHashAt === 'function' ? ballot.blockHashAt : null, keepBack: PENDING_BACK + 10 });
+  const idsAt = (h) => heightsKept.get('ids', h, async (x) => new Set(await chainBlockTxids(x)));
+  const mtpAt = (h) => heightsKept.get('mtp', h, async (x) => Number(await blockTimeAt(x)));
   // GRIDS ANNOUNCED BY THEIR PUBLISHERS (kanban #560: "nodes not operated by us"): POST /expected takes a grid's signed series line and
   // its publication transaction, checks both (below), and keeps the grid here until its last round has closed - in this node's database
   round.db.exec('CREATE TABLE IF NOT EXISTS expected_grids (series TEXT PRIMARY KEY, body TEXT NOT NULL, last_close_ms INTEGER NOT NULL)');
@@ -11315,7 +11318,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const seen = async (txid) => {
           try { if (await chainInMempool(txid)) return true; } catch { /* read below */ }
           if (typeof chainTip !== 'function' || typeof chainBlockTxids !== 'function') return false;
-          try { const tip = Number(await chainTip()); for (let h = tip; h > tip - PENDING_BACK; h--) if ((await idsAt(h)).has(txid)) return true; } catch { /* not seen */ }
+          try { const tip = Number(await chainTip()); await heightsKept.sync(tip); for (let h = tip; h > tip - PENDING_BACK; h--) if ((await idsAt(h)).has(txid)) return true; } catch { /* not seen */ }
           return false;
         };
         better = (await seen(e.publication.txid)) && (shares || !(await seen(String(kept.publication.txid))));
@@ -11409,8 +11412,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let pendingHash = null;
   async function pendingRead(tip, chain) {
     // ANOTHER BRANCH TAKEN (a reorganisation): the blocks read near the top may be the old branch's - read them again
-    if (chain && pendingHash && pendingHash !== chain.hash) for (const m of [blockIds, blockMtp]) for (const k of [...m.keys()]) if (k > tip - 13) m.delete(k);
+    // (a node that reads no block hashes; with them, sync below holds every kept block to the active chain - kanban #5238)
+    if (chain && pendingHash && pendingHash !== chain.hash) heightsKept.dropAbove(tip - 13);
     pendingHash = chain ? chain.hash : null;
+    await heightsKept.sync(tip);
     const now = Date.now(), grids = [], pegIns = [];
     // the grids its publishers named (ARENA_EXPECTED_FILE) - each checked here on this node's own chain
     for (const e of expectedEntries()) {
