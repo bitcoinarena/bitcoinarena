@@ -25,6 +25,7 @@
 // that it runs in a worker and the transcript comes off the wire rather than
 // off disk." Same loop, same order, no second reading of the rules.
 import { isMainThread, parentPort, workerData, Worker } from 'node:worker_threads';
+const IN_REPLAY_POOL = !isMainThread && !!(workerData && workerData.blwpReplayPool);
 // AND SINCE M3 R1 (2026-09-15 08:03/08:07) IT IS HANDED THE CORE: the round names one, the
 // signer node's plugins.js resolves it, and this file drives that core's adapter - it imports none. The
 // loop is the same; what a tick's events are, what a run came to and what a picture is are the
@@ -138,7 +139,9 @@ function runTicksIn(core, s) {
 // `hashTicks` [tick]: the run's state hash at each, clamped to the run - min(t, its last tick) (kanban #1383, an AUDIT's tick hash)
 // `level` (kanban #3987): the round's level for a core that plays one (Orange Pill Run: { candles, seed }), else the core's own `level`
 export function replay(transcript, entry, { core, seedWord, roundRandomness, marks = [], pictures = [], hashTicks = [], level } = {}) {
-  const box = sandboxOf(core, { lazyKept: true });
+  // kanban #4906: only a pooled replay worker drops the idle kept thread after meta - the seat's own thread (ghosts.js) asks the same
+  // sandbox for warm ghosts, which would start that thread again at once
+  const box = sandboxOf(core, IN_REPLAY_POOL ? { lazyKept: true } : undefined);
   if (!box.ok) return { ok: false, why: box.why };
   const s = box.s;
   if (!Number.isInteger(seedWord)) {
