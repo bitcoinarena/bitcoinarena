@@ -153,6 +153,8 @@ export function writeStamped(db, { stamp, stampAll }) {
       return w;
     },
     exec(sql) { try { return db.exec(sql); } finally { stampAll(); } },
+    // store.js transact reads it: without it a throw in a transaction left it open and unrolled (kanban #4963 under #5233's wrapper)
+    get isTransaction() { return db.isTransaction; },
   };
 }
 
