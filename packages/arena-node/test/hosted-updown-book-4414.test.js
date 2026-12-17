@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { createRequire } from 'node:module';
-import { LIBS, LIBS_BOOK, LIB_KEY2, LIB_UPDOWN, scriptsOf, clientHash } from '../../../tools/hosted-games/client.mjs';
+import { LIBS, LIBS_BOOK, LIB_KEY2, LIB_UPDOWN, LIB_P42, scriptsOf, clientHash } from '../../../tools/hosted-games/client.mjs';
 import { confirmCheck, confirmOrderMost, handoffMake, CONFIRM_REQUEST, CONFIRM_PRICE_SCALE } from '../../arena-client/src/handoff.js';
 
 const ROOT = new URL('../../../', import.meta.url).pathname;
@@ -27,13 +27,15 @@ test('#4414 Up or Down loads the newer frozen library, pinned; Rock Paper Scisso
   // kanban #5132: Up or Down v31 and Rock Paper Scissors v19 take the library frozen with #5124's key-2 rule (LIB_KEY2); 182b1d4e stays
   // frozen for v28-v30 (their built clients on disk), Orange Pill Run keeps the old one
   const up = scriptsOf('btc-updown-15m').find((s) => s.key === 'client');
-  // kanban #3666: Up or Down v33 takes the same library built from the neutral comments (LIB_UPDOWN); RPS keeps LIB_KEY2
-  assert.equal(up.path, LIB_UPDOWN[1]);
-  assert.equal(up.hash, LIB_UPDOWN[2]);
+  // kanban #3666: Up or Down v33 took the same library built from the neutral comments (LIB_UPDOWN, its package on disk); kanban #5152: the
+  // protocol 42 versions (Up or Down v34, RPS v20) take the candidate's page bundle (LIB_P42, protocol up to 42)
+  assert.equal(up.path, LIB_P42[1]);
+  assert.equal(up.hash, LIB_P42[2]);
   assert.equal(sha(readFileSync(join(ROOT, LIB_KEY2[1]))), LIB_KEY2[2]);
+  assert.equal(sha(readFileSync(join(ROOT, LIB_UPDOWN[1]))), LIB_UPDOWN[2]);
   assert.equal(sha(readFileSync(join(ROOT, up.path))), up.hash);
   assert.equal(sha(readFileSync(join(ROOT, LIBS_BOOK.find((l) => l[0] === 'client')[1]))), '182b1d4e4787263eb1b42bc86f8852ed85aec534ef9ff18a2b769ca1ef1e168d');
-  assert.equal(scriptsOf('rock-paper-scissors').find((s) => s.key === 'client').path, LIB_KEY2[1]);
+  assert.equal(scriptsOf('rock-paper-scissors').find((s) => s.key === 'client').path, LIB_P42[1]);
   assert.equal(scriptsOf('orange-pill-run').find((s) => s.key === 'client').path, 'tools/hosted-games/lib/arena-client.js');
   assert.deepEqual(LIBS_BOOK.map((l) => l[0]), LIBS.map((l) => l[0]), 'the same libraries in the same order, only the client library newer');
   assert.match(clientHash('btc-updown-15m'), /^[0-9a-f]{64}$/);

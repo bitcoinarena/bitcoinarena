@@ -57,7 +57,14 @@ export const LIBS_BOOK = Object.freeze(LIBS.map((l) => (l[0] === 'client'
  * old ones. A new client, so new game versions; the older versions keep theirs.
  */
 export const LIB_KEY2 = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-da745bfc.js', 'da745bfcaab485471193df08bee99747a7dfa9643c59e9fef33eccf9a445af73']);
-const withKey2Lib = (libs) => libs.map((l) => (l[0] === 'client' ? LIB_KEY2 : l));
+/**
+ * THE LIBRARY OF THE PROTOCOL 42 VERSIONS (kanban #5152): Rock Paper Scissors and Up or Down read rounds of protocol 42 (the pocket) only with a
+ * library whose decoder lists 42; their next versions (RPS v20, Up or Down v34) take the page bundle as built from the protocol 42 candidate
+ * (arena-client.js 03464721, protocol up to 42, the key-2 rule of #5124 in it), frozen beside the older ones. A new client, so new game
+ * versions; the older versions keep their built packages on disk.
+ */
+export const LIB_P42 = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-03464721.js', '03464721943ac38b08518cf9f07cbb739c6d8e076ba32c2b812c32fc423a11f5']);
+const withKey2Lib = (libs) => libs.map((l) => (l[0] === 'client' ? LIB_P42 : l));
 export const LIBS_RPS = Object.freeze(withKey2Lib([...LIBS,
   ['three', 'tools/hosted-games/lib/three-0.160.0.js', 'a1d40c0e797f879de6b030b8b3146799399dd25bc1f48f598291538796a513f1'],
   ['stage', 'tools/hosted-games/rps-stage.js', null]]));
@@ -72,7 +79,7 @@ export const LIBS_RPS = Object.freeze(withKey2Lib([...LIBS,
  * Rock Paper Scissors keeps LIB_KEY2 (its signed versions name their clients), and Up or Down v31/v32 keep their built packages on disk.
  */
 export const LIB_UPDOWN = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-89b93f40.js', '89b93f4015eb1bc08b135a086c48cbe9a5b13e9f32e54dd9f1f5ce65b411b8a0']);
-export const LIBS_UPDOWN_V30 = Object.freeze([...LIBS_BOOK.map((l) => (l[0] === 'client' ? LIB_UPDOWN : l)),
+export const LIBS_UPDOWN_V30 = Object.freeze([...LIBS_BOOK.map((l) => (l[0] === 'client' ? LIB_P42 : l)),   // v34 (kanban #5152); v33 keeps LIB_UPDOWN on disk
   ['view', 'tools/hosted-games/lib/updown-view-v26.js', '228e87327049089a94d3e30636631743fdd2abaaa605efc1c5c2a657f823895e'],
   ['market', 'tools/hosted-games/updown-v30-market.js', null]]);
 /** Up or Down v30's look: version 26's own <style> as 1.9 signed it, and what the hosted page adds (no inline style attributes under the play policy). */
