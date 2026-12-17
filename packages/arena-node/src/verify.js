@@ -42,7 +42,7 @@ import {
   provesEquivocation, SIGNED_CHECKPOINT_BYTES as SIGNED_MARK_BYTES, splitSigned as splitMark,
   decodeCheckpoint as decodeMark, checkpointId as markIdOf,
 } from '../../arena-protocol/src/checkpoint.js';
-import { ed25519 as sessionCurve } from '@noble/curves/ed25519.js';
+import { verifyEd25519Strict, verifyEd25519Compat } from './ed25519.js';
 import { requiresRevealProof, revealProofHolds, revealProofNeeded, UNSIGNED_REVEAL_GAMES } from '../../arena-protocol/src/entry-proof.js';
 import { resultFinality as finalityOf, chainIndex, resultWindow } from './finality.js';
 import { holdsRun } from './finality.js';
@@ -868,7 +868,7 @@ export class Verifier {
     const byParent = new Map();
     const file = (map, key, i) => { const l = map.get(key); if (l) l.push(i); else map.set(key, [i]); };
     mine.forEach((m, i) => { m.hex = hex(m.bytes); file(byTick, m.c.tick, i); file(byParent, hex(m.c.previousHash), i); });
-    const verify = (sig, msg, pub) => { try { return sessionCurve.verify(sig, msg, pub, { zip215: false }); } catch { return false; } };
+    const verify = (sig, msg, pub) => verifyEd25519Strict(sig, msg, pub);
     const cap = (mine.length + PEER_MARKS_AHEAD) * SIGNED_MARK_BYTES;
     for (const { peer, body } of await peersCheckpoints(this.peersOf(roundIdBytes), roundIdBytes, entryId, cap, PEER_DATA_WAIT_MS)) {
       if (!body) continue;                   // a peer that is down proves nothing
@@ -1027,7 +1027,7 @@ export class Verifier {
         if (typeof this.round.inputsLagged === 'function' && this.round.heldInputTicks(roundIdBytes, entryId) >= c.tick
           && this.round.inputsLagged(roundIdBytes, entryId, c.tick) !== false) continue;
         let ok = false;
-        try { ok = sessionCurve.verify(sig, id, entry.sessionPubkey, { zip215: false }); } catch { ok = false; }
+        ok = verifyEd25519Strict(sig, id, entry.sessionPubkey);
         if (!ok) continue;
         return { mark: bytes, tick: c.tick };
       }
@@ -1125,7 +1125,7 @@ export class Verifier {
         const id = hex(checkpointId(c));
         if (!want.has(id) || placed.has(id)) continue;
         let ok = false;
-        try { ok = !!entry && sessionCurve.verify(sig, checkpointId(c), entry.sessionPubkey, { zip215: false }); } catch { ok = false; }
+        ok = !!entry && verifyEd25519Strict(sig, checkpointId(c), entry.sessionPubkey);
         if (ok) placed.add(id);
       }
     }
@@ -1300,7 +1300,7 @@ export class Verifier {
       try { if (hex(headToHeadCommit({ roundId: entry.roundId, entryKey: entry.sessionPubkey, move, salt })) !== hex(entry.commit)) return false; } catch { return false; }
       // kanban #4885: an unsigned reveal of a round of a game whose client cannot sign (UNSIGNED_REVEAL_GAMES) opens it as below 40
       if (signedOnly && proof !== undefined && revealProofNeeded(contractOf, proof, games) && !revealProofHolds({ roundId: entry.roundId, entryId: entryIdBytes, move, salt, sessionPubkey: entry.sessionPubkey, proof,
-        verify: (sg, m, k) => sessionCurve.verify(sg, m, k) })) return false;
+        verify: verifyEd25519Compat })) return false;
       return true;
     };
     const own = (typeof this.round.revealsOf === 'function' ? this.round.revealsOf(roundIdBytes) : []).find((r) => hex(r.entryId) === hex(entryIdBytes));
@@ -1588,7 +1588,7 @@ export class Verifier {
         if (signedOnly && revealProofNeeded(contractOf, r.proof, this.unsignedRevealGames || UNSIGNED_REVEAL_GAMES)) {
           proof = /^[0-9a-f]{128}$/i.test(String(r.proof)) ? new Uint8Array(Buffer.from(String(r.proof), 'hex')) : null;
           if (!revealProofHolds({ roundId: roundIdBytes, entryId: new Uint8Array(Buffer.from(r.entry, 'hex')), move: r.move, salt, sessionPubkey: entry.sessionPubkey, proof,
-            verify: (sg, m, k) => sessionCurve.verify(sg, m, k) })) continue;
+            verify: verifyEd25519Compat })) continue;
         }
         this.round.putReveal({ roundId: roundIdBytes, entryId: new Uint8Array(Buffer.from(r.entry, 'hex')), move: r.move, salt, proof, receivedMs: carriedAt(r.receivedMs) });   // kanban #4637
         // ITS IDENTITY TOO, kept only if its key signed it over this round and entry
@@ -1920,7 +1920,7 @@ export class Verifier {
     // is placed at the earliest block this node then holds; a pair counts only if both its marks sit before the end block.
     if (window) await this.#pullEvidenceBlocks(roundIdBytes, entryId);
     const counts = (m) => !window || this.round.markCounts(entryId, m, window.chain, window.end);
-    const verify = (sig, msg, pub) => { try { return sessionCurve.verify(sig, msg, pub, { zip215: false }); } catch { return false; } };
+    const verify = (sig, msg, pub) => verifyEd25519Strict(sig, msg, pub);
     // Each pair carries where it came from: null for this seat's own records, the peer's address for a pulled one - kept
     // within that peer's bound, its marks' records as pulled (kanban #2060, round.js putForkPair).
     const pairs = this.round.equivocation(roundIdBytes, entryId).map((f) => [f.stored, f.offered, null]);
