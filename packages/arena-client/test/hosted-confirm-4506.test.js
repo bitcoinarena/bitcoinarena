@@ -85,7 +85,8 @@ test('#4506 (2) the stake a hosted round asked for goes out with its entry proof
   // and the asked stake's entry carries it to the seats, the index from the handoff record
   const asked = PAGE.slice(PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED'), PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED') + 6000);
   assert.match(asked, /const proof = await window\.ARENA_ASKED_STAKE_PROOF\(entry, askedStake\)/);
-  assert.match(asked, /ARENACLIENT\.submitPick\(\{ entry, stakeLock, nodes: named\.nodes, proof, /);
+  // kanban #5374: the stake lock goes out as lockFor (the same lock, with onCommitted/onHeld counting the seats that hold it)
+  assert.match(asked, /ARENACLIENT\.submitPick\(\{ entry, stakeLock: lockFor, nodes: named\.nodes, proof \}\)/);
   assert.match(PAGE, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0,/);
 });
 
