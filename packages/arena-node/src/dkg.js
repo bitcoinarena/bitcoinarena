@@ -263,6 +263,8 @@ export class Dkg {
     // kanban #4088: which member each peer endpoint is (url without trailing slash -> key hex), named by the caller from the census
     this.peerKeys = new Map();
     this.mineKept = new Map();
+    // kanban #5220: the attempt runs that decide from the deals they read (run token -> epoch hex): take() replaces no deal of their epoch
+    this.pinnedRuns = new Map();
     // WHICH PEERS ARE DONE FOR AN EPOCH (kanban #791, measured 2026-10-30 01:3xZ on second-host seat 3: 25,000 /dkg requests served and
     // 39,000 sent a minute - a committee one member never deals to is run every second until its entry closes, up to 5,878 runs a
     // key, and every run posted this node's contribution to each peer again and fetched each peer's again): a peer that took this
@@ -523,52 +525,62 @@ export class Dkg {
       if (!signed) return { ok: false, why: 'that deal\'s signature does not hold under the dealer it names' };
     }
     const dealerHex = toHex(c.from);
-    if (this.dealerEquivocated(c.epochId, dealerHex)) return { ok: false, why: 'that dealer dealt two signed deals for this committee: none is kept' };
-    // kanban #4681: a dealer a proven complaint names (a signed deal whose share for a member does not open or is off its polynomial)
-    if (this.dealerComplained(c.epochId, dealerHex)) return { ok: false, why: 'a proven complaint shows that dealer\'s signed deal crooked: none of its deals is kept' };
-    // two different SIGNED deals of one dealer for one scope: the pair is the proof (ruling #4353 4) - kept and served, neither is that dealer's
-    const mineOfDealer = signed ? this.round.contributionsOf(c.epochId).find((r) => toHex(r.dealer) === dealerHex) : null;
-    let replacesUnsigned = false;
-    if (signed && mineOfDealer && Buffer.compare(Buffer.from(mineOfDealer.bytes), Buffer.from(encodeContribution(c))) !== 0) {
-      const otherSig = this.dealSigHex(c.epochId, dealerHex);
-      if (otherSig) {
-        this.keepAttempt(c.epochId, `dealeq-${dealerHex}`, 0, JSON.stringify([
-          { bytes: Buffer.from(mineOfDealer.bytes).toString('base64'), sig: otherSig },
-          { bytes: Buffer.from(encodeContribution(c)).toString('base64'), sig: toHex(sigBytes) }]));
-        console.log(`[claim-key] ${toHex(c.epochId).slice(0, 16)}: dealer ${dealerHex.slice(0, 16)} signed two different deals - it is in no Q of this committee (kanban #4090, ruling #4353 4)`);
-        return { ok: false, why: 'that dealer dealt two signed deals for this committee: none is kept' };
+    const id = toHex(c.epochId);
+    // WHAT THIS NODE HOLDS DECIDES, checked before the deal is opened and again right after it, with no await before the write (kanban
+    // #5220, review of 37a130ba9b): the open awaits, and another take of the dealer, a share, a proposal or SIGN naming it or a complaint
+    // can land meanwhile - each is then answered as if it had come first. { res } ends the take; { replaces } says how the deal is kept
+    const decide = () => {
+      const held = this.round.epoch(c.epochId);
+      if (!held) return { res: { ok: false, why: 'this node knows no such epoch, so it is not making that key' } };
+      if (this.dealerEquivocated(c.epochId, dealerHex)) return { res: { ok: false, why: 'that dealer dealt two signed deals for this committee: none is kept' } };
+      // kanban #4681: a dealer a proven complaint names (a signed deal whose share for a member does not open or is off its polynomial)
+      if (this.dealerComplained(c.epochId, dealerHex)) return { res: { ok: false, why: 'a proven complaint shows that dealer\'s signed deal crooked: none of its deals is kept' } };
+      // two different SIGNED deals of one dealer for one scope: the pair is the proof (ruling #4353 4) - kept and served, neither is that dealer's
+      const mineOfDealer = signed ? this.round.contributionsOf(c.epochId).find((r) => toHex(r.dealer) === dealerHex) : null;
+      let replaces = null;
+      if (signed && mineOfDealer && Buffer.compare(Buffer.from(mineOfDealer.bytes), Buffer.from(encodeContribution(c))) !== 0) {
+        const otherSig = this.dealSigHex(c.epochId, dealerHex);
+        if (otherSig) {
+          this.keepAttempt(c.epochId, `dealeq-${dealerHex}`, 0, JSON.stringify([
+            { bytes: Buffer.from(mineOfDealer.bytes).toString('base64'), sig: otherSig },
+            { bytes: Buffer.from(encodeContribution(c)).toString('base64'), sig: toHex(sigBytes) }]));
+          console.log(`[claim-key] ${id.slice(0, 16)}: dealer ${dealerHex.slice(0, 16)} signed two different deals - it is in no Q of this committee (kanban #4090, ruling #4353 4)`);
+          return { res: { ok: false, why: 'that dealer dealt two signed deals for this committee: none is kept' } };
+        }
+        // A SIGNED DEAL REPLACES AN UNSIGNED ONE OF ITS DEALER in attempts mode (kanban #5220, the #4251 residual): a dealer served its
+        // unsigned deal Y to half the members off its own GET /dkg and its deal X signed to the rest (its proposal of attempt 0 carries X
+        // with its signature). The X half held the dealer signed at D (fullQ named it), the Y half refused X and never signed a Q naming it:
+        // no attempt formed. Taking X here, all seats hold the same signed deal of that dealer (ruling #4358 A: only a signed deal names its
+        // dealer into Q, and Y never did). Not once a share is held, nor when a proposal this node made or signed names that dealer (Y could
+        // be in it only below t signed deals, kanban #4427), nor on the whole-committee path - nor while an attempt run of this node decides
+        // from the deals it read (pinnedRuns): that run never sees a deal change under it
+        const namedInMine = () => typeof this.round.dkgAttemptsOfKind === 'function' && ['proposal', 'seen'].some((kind) =>
+          this.round.dkgAttemptsOfKind(c.epochId, kind).some((r) => { try { return decodeAttemptMessage(r.text).q.some((h) => toHex(h.dealer) === dealerHex); } catch { return true; } }));
+        if (held.share || !this.qualifiedEpoch(c.epochId, held) || [...this.pinnedRuns.values()].includes(id) || namedInMine())
+          return { res: { ok: false, why: 'this node keeps another deal of that dealer, unsigned, fetched from the dealer itself' } };
+        replaces = new Uint8Array(mineOfDealer.bytes);
       }
-      // A SIGNED DEAL REPLACES AN UNSIGNED ONE OF ITS DEALER in attempts mode (kanban #5220, the #4251 residual): a dealer served its
-      // unsigned deal Y to half the members off its own GET /dkg and its deal X signed to the rest (its proposal of attempt 0 carries X
-      // with its signature). The X half held the dealer signed at D (fullQ named it), the Y half refused X and never signed a Q naming it:
-      // no attempt formed. Taking X here, all seats hold the same signed deal of that dealer (ruling #4358 A: only a signed deal names its
-      // dealer into Q, and Y never did). Not once a share is held, nor when a proposal this node made or signed names that dealer (Y could
-      // be in it only below t signed deals, kanban #4427), nor on the whole-committee path
-      const namedInMine = () => typeof this.round.dkgAttemptsOfKind === 'function' && ['proposal', 'seen'].some((kind) =>
-        this.round.dkgAttemptsOfKind(c.epochId, kind).some((r) => { try { return decodeAttemptMessage(r.text).q.some((h) => toHex(h.dealer) === dealerHex); } catch { return true; } }));
-      if (held.share || !this.qualifiedEpoch(c.epochId, held) || namedInMine())
-        return { ok: false, why: 'this node keeps another deal of that dealer, unsigned, fetched from the dealer itself' };
-      replacesUnsigned = true;
-    }
-    if (signed && mineOfDealer && !replacesUnsigned) {
-      if (!this.round.dkgAttempt(c.epochId, `dealsig-${dealerHex}`, 0)) this.keepAttempt(c.epochId, `dealsig-${dealerHex}`, 0, JSON.stringify({ sig: toHex(sigBytes), at: this.now() }));
-      return { ok: true, fresh: false, from: c.from };
-    }
+      if (signed && mineOfDealer && !replaces) {
+        if (!this.round.dkgAttempt(c.epochId, `dealsig-${dealerHex}`, 0)) this.keepAttempt(c.epochId, `dealsig-${dealerHex}`, 0, JSON.stringify({ sig: toHex(sigBytes), at: this.now() }));
+        return { res: { ok: true, fresh: false, from: c.from } };
+      }
+      // ONE THIS NODE HOLDS ALREADY, byte for byte, is not proven and opened again: every run of a peer posts
+      // its contribution anew, and checking it each time was a third of a seat's processor at grid density.
+      // kanban #3937: and an unsigned deal of a dealer already held in other bytes is refused at once (rememberContribution keeps only the
+      // first per dealer); an epoch whose key is already made takes no other unsigned contribution either (a signed one goes on as #4090 says)
+      const sameDealer = this.round.contributionsOf(c.epochId).find((r) => same(r.dealer, c.from));
+      if (sameDealer) {
+        if (Buffer.compare(Buffer.from(sameDealer.bytes), Buffer.from(bytes)) === 0) return { res: { ok: true, fresh: false, from: c.from } };
+        if (!signed) return { res: { ok: false, from: c.from, why: 'this node already holds a different contribution from that dealer' } };
+      }
+      if (held.share && !signed)
+        return { res: { ok: false, from: c.from, why: 'this node already holds that committee\'s key' } };
+      return { replaces };
+    };
+    const before = decide();
+    if (before.res) return before.res;
     if (signed) pushed = false;   // ruling #4353 1: a signed deal is kept from anywhere (B1)
 
-    // ONE THIS NODE HOLDS ALREADY, byte for byte, is not proven and opened again: every run of a peer posts
-    // its contribution anew, and checking it each time was a third of a seat's processor at grid density.
-    // kanban #3937: and an unsigned deal of a dealer already held in other bytes is refused at once (rememberContribution keeps only the
-    // first per dealer); an epoch whose key is already made takes no other unsigned contribution either (a signed one goes on as #4090 says)
-    const sameDealer = this.round.contributionsOf(c.epochId).find((r) => same(r.dealer, c.from));
-    if (sameDealer) {
-      if (Buffer.compare(Buffer.from(sameDealer.bytes), Buffer.from(bytes)) === 0) return { ok: true, fresh: false, from: c.from };
-      if (!signed) return { ok: false, from: c.from, why: 'this node already holds a different contribution from that dealer' };
-    }
-    if (held.share && !signed)
-      return { ok: false, from: c.from, why: 'this node already holds that committee\'s key' };
-
-    const id = toHex(c.epochId);
     const dealerKey = `${id}:${dealerHex}`;
     let bodyKey = null;
     if (pushed) {
@@ -624,11 +636,15 @@ export class Dkg {
       return res;
     }
 
-    const fresh = (replacesUnsigned ? this.round.replaceContribution : this.round.rememberContribution).call(this.round, {
-      epochId: c.epochId, dealer: c.from, bytes: encodeContribution(c),
-    });
-    this.bundleKept.delete(toHex(c.epochId));   // kanban #4082: the dealings a bundle serves may have changed
-    if (signed && !this.round.dkgAttempt(c.epochId, `dealsig-${dealerHex}`, 0)) this.keepAttempt(c.epochId, `dealsig-${dealerHex}`, 0, JSON.stringify({ sig: toHex(sigBytes), at: this.now() }));
+    const after = decide();
+    if (after.res) return after.res;
+    const sigText = signed ? JSON.stringify({ sig: toHex(sigBytes), at: this.now() }) : null;
+    // the replacement and its signature in one transaction, only over the unsigned deal decide() read (Round.replaceContribution)
+    const fresh = after.replaces
+      ? this.round.replaceContribution({ epochId: c.epochId, dealer: c.from, was: after.replaces, bytes: encodeContribution(c), sigText })
+      : this.round.rememberContribution({ epochId: c.epochId, dealer: c.from, bytes: encodeContribution(c) });
+    this.bundleKept.delete(id);   // kanban #4082: the dealings a bundle serves may have changed
+    if (signed && !after.replaces && !this.round.dkgAttempt(c.epochId, `dealsig-${dealerHex}`, 0)) this.keepAttempt(c.epochId, `dealsig-${dealerHex}`, 0, sigText);
     return { ok: true, fresh, signerNode: mine.signerNode, from: c.from };
   }
 
@@ -1142,8 +1158,18 @@ export class Dkg {
    * from the proposer's bundle by that id), the claim key is the sum of them, and it neither abandoned that attempt nor signed a later
    * one; (4) a share is kept when t members of Q signed the proposal this node signed - an ABANDON and a SIGN of one attempt by one seat
    * is an equivocation and that SIGN is not counted. After `voidAtMs` (entry close - 30 s, paying rounds) nothing more is signed.
+   *
+   * kanban #5220: from the moment a run reads the epoch's deals after its peer I/O to its end it is PINNED - take() replaces none of that
+   * epoch's deals while a run is, so what it proposes, signs and keeps a share of is the deal it read (a replacement after it is refused
+   * by the proposal, SIGN or share it left)
    */
-  async finishAttempts(epochIdBytes, held, peers, { extra = null } = {}) {
+  async finishAttempts(epochIdBytes, held, peers, opts = {}) {
+    const run = {};
+    try { return await this.attemptsRun(epochIdBytes, held, peers, opts, () => this.pinnedRuns.set(run, toHex(epochIdBytes))); }
+    finally { this.pinnedRuns.delete(run); }
+  }
+
+  async attemptsRun(epochIdBytes, held, peers, { extra = null } = {}, pin) {
     const id = toHex(epochIdBytes);
     const now = this.now();
     if (!this.started.has(id)) Dkg.keep(this.started, id, now, 4096);
@@ -1289,13 +1315,13 @@ export class Dkg {
     // A RELAYED DEALING is kept only when its dealer signed it (ruling #4353 1-2, kanban #4090): checked under the dealer it names, from
     // whoever relays it; an unsigned one is never taken from a relay (only from its dealer's own GET /dkg, #4088). Two different signed
     // deals of one dealer are the dealer's equivocation (take() keeps the pair; that dealer is in no Q)
-    if (relayed.length) {
-      for (const { bytes, sig } of relayed) {
-        if (!sig) continue;
-        await this.take(bytes, { sig });
-      }
-      stored = storedNow();
+    for (const { bytes, sig } of relayed) {
+      if (!sig) continue;
+      await this.take(bytes, { sig });
     }
+    // THE DEALS THIS RUN DECIDES FROM, read after every await of its peer I/O and pinned with no await between (kanban #5220): a signed
+    // deal that replaced an unsigned one meanwhile is read here, and none is replaced from here to the run's end
+    stored = storedNow(); pin();
     // ruling #4353 4: a dealer proven to have dealt two signed deals is nobody's dealing here
     // kanban #4681: and so is a dealer a proven complaint names (its signed deal crooked for a member)
     const badDealers = new Set([...this.equivocatingDealers(epochIdBytes), ...this.complainedDealers(epochIdBytes)]);
