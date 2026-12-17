@@ -1928,7 +1928,22 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
   onStep(`the player wallet holds ${before} msat; locking ${amount} msat (and ${feeMsat} msat of node fee after it) from it`);
   const refundPk = refundKeyOf(playerPubkey);
   // A LOCK IS MADE FOR EXACTLY stake_expiry_blocks (§23.1 step 4, RULED 2026-09-24: no margin).
-  const delta = Number(round.stakeExpiryBlocks);
+  let delta = Number(round.stakeExpiryBlocks);
+  // A PAID DAY ROUND ON A CHAIN WITH NO ARENA LOCK (kanban #5125; testnet4 names no NAMED_CLAIM_HEIGHT): its locks expire at the round's one
+  // height, as lockArenaStake makes them - the delta is what is left to it from the federation's count, read just before the lock (a status
+  // read of no outpoint answers it), and every lock built is checked to expire there before any entry names it (the seats refuse another)
+  const dayHeld = (l) => {
+    if (expiryHeight === null || expiryHeight === undefined) return;
+    const at = dayLockExpiryHolds({ expiryHeight, expiration: l.fields.expiration });
+    if (!at.ok) throw new Error(at.why);
+  };
+  if (expiryHeight !== null && expiryHeight !== undefined) {
+    let count = null;
+    try { count = Number(JSON.parse(await (typeof client.lockStatus === 'function' ? client.lockStatus('00'.repeat(32), 0) : client.arenaLockStatus('00'.repeat(32), 0))).block_count); } catch { count = null; }
+    const d = dayLockDelta({ expiryHeight, blockCount: count });
+    if (!d.ok) throw new Error(`no stake is locked to this day round: ${d.why}`);
+    delta = d.delta;
+  }
   // THE STAKE AND THE FEE IN ONE TRANSACTION (2026-10-02, the join's 2-3 s): `lockBoth` when the lock client has it
   // and a fee is due - one block count, one transaction, one acceptance, both outpoints read together - each half checked
   // exactly as a lone lock is. Measured before: the two locks one after the other, 7.2 s of a paid join (Q4).
@@ -2030,6 +2045,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
       cur = await submitOn(owner, relockTag);
       onSubmitted(cur.submitted);
     }
+    dayHeld(cur.lock);
     const made = { ...cur.lock, client, feeLock: cur.feeLock, feeGate, donations: cur.donations, walletBeforeMsat: before, walletAfterMsat: null,
       ...(tries ? { relocked: tries } : {}) };
     const by = tries ? owner : client;
@@ -2061,6 +2077,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
       feeLock = { ...made, preimage };
     }
     const donations = donationOutputsFromClient(all.donations, donationShares);
+    dayHeld(lock);
     return { ...lock, client, feeLock, feeGate, donations, walletBeforeMsat: before, walletAfterMsat: BigInt(await client.balanceMsat()) };
   }
   if (feeGate.pays && typeof client.lockBoth === 'function') {
@@ -2075,6 +2092,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
     const made = lockFromClient(both.fee, { hash: image, claimPk: claimKey.claimPk, refundPk });
     if (made.fields.amountMsat !== feeMsat)
       throw new Error(`the lock client locked ${made.fields.amountMsat} msat as the fee, and this entry's fee is ${feeMsat}`);
+    dayHeld(lock);
     return { ...lock, client, feeLock: { ...made, preimage }, feeGate, walletBeforeMsat: before, walletAfterMsat: BigInt(await client.balanceMsat()) };
   }
   onStep('locking the stake');
@@ -2082,6 +2100,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
   const lock = lockFromClient(answer, { point: stake.stakePoint, claimPk: claimKey.claimPk, refundPk });
   if (lock.fields.amountMsat !== amount)
     throw new Error(`the lock client locked ${lock.fields.amountMsat} msat, and this entry's net stake is ${amount}`);
+  dayHeld(lock);
 
   let feeLock = null;
   if (feeGate.pays) {
