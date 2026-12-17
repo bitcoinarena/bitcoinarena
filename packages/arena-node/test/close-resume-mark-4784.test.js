@@ -18,15 +18,11 @@ const DAY = 86400000;
 const contract = encodeRoundContract(contractFor([b32(0x11), b32(0x33)], 3000n, ['wss://r.example']));
 const putClosed = (db, n, closedMs) => db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms, closed_ms) VALUES (?, ?, ?, ?, ?)')
   .run(id(n), contract, CLOSED, closedMs - 1000, closedMs);
-// every row a read of closed rounds handed back
-const counting = (db) => {
-  const seen = { rows: 0 };
-  const prepare = db.prepare.bind(db);
-  db.prepare = (sql) => {
-    const st = prepare(sql);
-    if (!/FROM rounds WHERE state = \?/.test(sql)) return st;
-    return new Proxy(st, { get: (t, k) => (k === 'all' ? (...a) => { const r = t.all(...a); seen.rows += r.length; return r; } : (typeof t[k] === 'function' ? t[k].bind(t) : t[k])) });
-  };
+// what the start's walk says it read (kanban #5107: its own log line, "[close] the start's walk read N closed round(s)", not a Proxy on its SQL)
+const walkSaid = (t) => {
+  const seen = { rows: null };
+  const log = console.log;
+  t.mock.method(console, 'log', (...a) => { const m = /\[close\] the start's walk read (\d+) closed round/.exec(String(a[0])); if (m) seen.rows = Number(m[1]); else log(...a); });
   return seen;
 };
 const markOf = async (b) => { for (const stop = Date.now() + 10000; Date.now() < stop; await new Promise((r) => setTimeout(r, 50))) { const m = b.round.startMark('close-resume'); if (m) return m; } return null; };
@@ -42,7 +38,7 @@ test('#4784 the rounds a start walks again: those it picked, then those closed s
   db.close();
 });
 
-test('#4784 a start keeps its walk\'s mark; the next start reads only the rounds closed since', async () => {
+test('#4784 a start keeps its walk\'s mark; the next start reads only the rounds closed since', async (t) => {
   const db = openStore(':memory:');
   const now = Date.now();
   for (let n = 0; n < 600; n++) putClosed(db, n, now - 30 * DAY + n * 1000);   // a store's history, none of it this node's
@@ -55,11 +51,10 @@ test('#4784 a start keeps its walk\'s mark; the next start reads only the rounds
     assert.deepEqual(mark.picked, []);
     assert.ok(mark.closedBefore <= now - DAY + 5000 && mark.closedBefore >= now - DAY - 60000, `closedBefore ${mark.closedBefore} is not a day before the walk`);
   } finally { await a.close(); }
-  const seen = counting(db);
+  const seen = walkSaid(t);
   const b = await serve(db, { plugins: [], port: 0 });
   try {
-    for (const stop = Date.now() + 10000; Date.now() < stop && seen.rows < 5; await new Promise((r) => setTimeout(r, 50))) { /* the walk runs */ }
-    await new Promise((r) => setTimeout(r, 300));
+    for (const stop = Date.now() + 10000; Date.now() < stop && seen.rows === null; await new Promise((r) => setTimeout(r, 50))) { /* the walk runs */ }
     // the five rounds of the last minute, not the 600 before the mark
     assert.ok(seen.rows >= 5 && seen.rows < 100, `the second start read ${seen.rows} closed rounds`);
   } finally { await b.close(); db.close(); }

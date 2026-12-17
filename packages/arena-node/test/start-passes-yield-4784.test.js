@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import * as seating from '../src/seating-agent.js';
-import { rowsCatchUp, firstRowidOpenedAfter } from '../src/rows-catch-up.js';
+import { rowsCatchUp, firstRowidOpenedAfter, pageReads } from '../src/rows-catch-up.js';
 import { LockSettlement } from '../src/settlement.js';
 import { openStore } from '../src/store.js';
 import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
@@ -28,14 +28,13 @@ test('#4784 the seating agent\'s first index lets the loop go between its pages'
   const total = 4 * INDEX_PAGE + 10;
   for (let i = 0; i < total; i++) { const c = { ...base, startTimeMs: START - 10n * 86400000n - BigInt(i) }; put.run(roundIdOf(c), encodeRoundContract(c)); }
   let pages = 0;
-  const prepare = db.prepare.bind(db);
-  db.prepare = (sql) => { const st = prepare(sql); if (!/FROM rounds WHERE rowid/.test(sql)) return st; const all = st.all.bind(st); st.all = (...a) => { pages++; return all(...a); }; return st; };
+  pageReads.onPage = (name) => { if (name === 'seating-index') pages++; };   // kanban #5107: the pass's pages by its name, not its SQL
   const round = { db, pubkey: nodes[0].pubkey, get: () => null };
   const agent = seating.seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn: [] }) }, sign: (m) => schnorr.sign(m, nodes[0].secret),
     verify: () => true, fetcher: async () => new Response('{}', { status: 200 }), nowMs: () => now });
   let pagesWhenOtherWorkRan = null;
   setImmediate(() => { pagesWhenOtherWorkRan = pages; });
-  await agent.tick();
+  try { await agent.tick(); } finally { pageReads.onPage = null; }
   assert.ok(pages >= 5, `the index read ${pages} pages`);
   assert.ok(pagesWhenOtherWorkRan !== null && pagesWhenOtherWorkRan < pages, `other work ran only after all ${pages} pages (at ${pagesWhenOtherWorkRan})`);
 });
@@ -103,16 +102,12 @@ test('#4784 a start\'s head-to-head due pass reads its window a page per stateme
   const put = db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)');
   for (let i = 0; i < 3000; i++) { const c = { ...base, startTimeMs: BigInt(now) + 7200000n + BigInt(i) }; put.run(roundIdOf(c), encodeRoundContract(c), now - 1000); }
   let most = 0, reads = 0;
-  const prepare = db.prepare.bind(db);
-  db.prepare = (sql) => {
-    const st = prepare(sql);
-    if (!/rowid AS n, round_id, contract FROM rounds WHERE rowid > \?/.test(sql)) return st;   // the head-to-head due pass's read
-    return new Proxy(st, { get: (t, k) => (k === 'all' ? (...a) => { const r = t.all(...a); reads++; most = Math.max(most, r.length); return r; } : (typeof t[k] === 'function' ? t[k].bind(t) : t[k])) });
-  };
+  // kanban #5107: the head-to-head due pass's pages, by its name (rows-catch-up.js roundsFollower) - not a Proxy matched on its SQL text
+  pageReads.onPage = (name, rows) => { if (name !== 'h2h-due') return; reads++; most = Math.max(most, rows.length); };
   const b = await serve(db, { plugins: [], port: 0 });
   try {
     for (const stop = Date.now() + 8000; Date.now() < stop && reads < 1; await new Promise((r) => setTimeout(r, 100))) { /* the first passes */ }
     assert.ok(reads > 0, 'no due pass read the rounds');
     assert.ok(most <= 1024, `one statement handed back ${most} rows`);
-  } finally { await b.close(); db.close(); }
+  } finally { pageReads.onPage = null; await b.close(); db.close(); }
 });
