@@ -42,10 +42,7 @@ const child = spawn(process.execPath, process.argv.slice(2), { stdio: 'inherit',
 // Ctrl-C reaches the child through the terminal; a signal sent to this process alone is passed on, and the folder goes once node ends
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
 child.on('error', (e) => { tidy(); console.error(e.message); process.exit(1); });
-// With --test-isolation=none the test files run inside the runner, and its children are the tests' own helpers: there is no file to name.
-const inProcess = process.argv.slice(2).some((a, i, v) => /^--(experimental-)?test-isolation=none$/.test(a) || (/^--(experimental-)?test-isolation$/.test(a) && v[i + 1] === 'none'));
-if (inProcess) say('off: --test-isolation=none runs every test file inside one process');
-const guard = existsSync('/proc/self/stat') && !inProcess ? hangGuard(child.pid) : null;
+const guard = existsSync('/proc/self/stat') ? hangGuard(child.pid) : null;
 child.on('exit', async (code, signal) => {
   const stopped = await guard?.end() ?? [];
   tidy();
@@ -72,7 +69,14 @@ function commandLine(pid) { try { return readFileSync(`/proc/${pid}/cmdline`, 'u
  *  hold inline source, secrets or private paths, and CI logs are public. */
 function program(pid) { try { return basename(readlinkSync(`/proc/${pid}/exe`)); } catch { return '?'; } }
 function shown(file) { const r = relative(process.cwd(), resolve(file)); return r && !r.startsWith('..') && !isAbsolute(r) ? r : basename(file); }
-function testFile(pid) { const f = commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a)); return f ? shown(f) : null; }
+/** The test file a child of the runner runs. node --test marks each test-file process it starts with NODE_TEST_CONTEXT; without isolation
+ *  (however it is set) the runner's children are the tests' own helpers, which carry no mark and are never taken for a file. */
+function testFile(pid) {
+  let env = '';
+  try { env = readFileSync(`/proc/${pid}/environ`, 'utf8'); } catch {}
+  const f = env.split('\0').some((v) => v.startsWith('NODE_TEST_CONTEXT=')) && commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a));
+  return f ? shown(f) : null;
+}
 function listeningPorts(pid) {
   const sockets = new Set(), ports = [];
   try { for (const fd of readdirSync(`/proc/${pid}/fd`)) try { sockets.add(/^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1]); } catch {} } catch {}

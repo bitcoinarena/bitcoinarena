@@ -98,9 +98,11 @@ test('a Ctrl-C (SIGINT to the run\'s process group) still ends the run and remov
   assert.equal(alive(r.recorded['server-left-open'].pid), false);
 });
 
-test('with --test-isolation=none the guard is off: the tests\' own helpers are never taken for test files', { skip: !linux }, async (t) => {
-  const r = await run(['inline-helper.test.mjs'], { ARENA_TEST_FILE_WARN_S: '1', ARENA_TEST_FILE_LIMIT_S: '2' }, 30_000, undefined, ['--test-isolation=none']);
-  t.after(r.kill);
-  assert.equal(r.code, 0, r.text);
-  assert.deepEqual(r.text.split('\n').filter((l) => l.startsWith('[hang-guard]')), ['[hang-guard] off: --test-isolation=none runs every test file inside one process']);
-});
+for (const [how, flags, env] of [['--test-isolation=none', ['--test-isolation=none'], {}], ['NODE_OPTIONS=--test_isolation=none', [], { NODE_OPTIONS: '--test_isolation=none' }]]) {
+  test(`without isolation (${how}) the tests' own helpers are never taken for test files`, { skip: !linux }, async (t) => {
+    const r = await run(['inline-helper.test.mjs'], { ARENA_TEST_FILE_WARN_S: '1', ARENA_TEST_FILE_LIMIT_S: '2', ...env }, 30_000, undefined, flags);
+    t.after(r.kill);
+    assert.equal(r.code, 0, r.text);
+    assert.doesNotMatch(r.text, /hang-guard/);
+  });
+}
