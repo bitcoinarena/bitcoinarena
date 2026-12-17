@@ -47,7 +47,10 @@ function utf8Encode(str) {
  * bad input accepts messages a stricter peer rejects.
  */
 function utf8Decode(bytes) {
-  let s = '';
+  // ONE FLAT STRING, NOT A CHAIN OF `s +=` (kanban #5215): appending a character at a time left a cons-string tree in V8 - a 40-character
+  // relay URL held ~0.8 KB - and a seat keeps tens of thousands of decoded contracts (7 relays each): 6.8 M such pieces, ~360 MB of a
+  // seat's heap. The code units are gathered and made into one string at the end; the string and every error are as before.
+  const units = [];
   for (let i = 0; i < bytes.length;) {
     const b0 = bytes[i];
     let c, need;
@@ -72,14 +75,17 @@ function utf8Decode(bytes) {
     if (c > 0x10ffff) throw new Error('code point out of range at ' + i);
     if (c >= 0xd800 && c <= 0xdfff) throw new Error('surrogate encoded in UTF-8 at ' + i);
 
-    if (c < 0x10000) s += String.fromCharCode(c);
+    if (c < 0x10000) units.push(c);
     else {
       c -= 0x10000;
-      s += String.fromCharCode(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
+      units.push(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
     }
     i += need + 1;
   }
-  return s;
+  if (units.length <= 4096) return String.fromCharCode.apply(null, units);
+  const parts = [];
+  for (let k = 0; k < units.length; k += 4096) parts.push(String.fromCharCode.apply(null, units.slice(k, k + 4096)));
+  return parts.join('');
 }
 
 // ---- arena-protocol/src/encode.js
@@ -288,13 +294,63 @@ const K = new Int32Array([
 
 const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) | 0;
 
+// On Node 22.3+/24, use OpenSSL's hardware-accelerated SHA-256 via process.getBuiltinModule
+// with no static `node:crypto` import, so browser bundles (arena-client/tools/bundle.js) and
+// sandboxed game cores stay pure JS with zero bundler or runtime changes.
+const _sha256NodeCrypto = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
+  ? process.getBuiltinModule('node:crypto')
+  : null;
+const _sha256NativeHash = _sha256NodeCrypto && typeof _sha256NodeCrypto.hash === 'function'
+  ? _sha256NodeCrypto.hash
+  : null;
+const _sha256NativeCreate = _sha256NodeCrypto && typeof _sha256NodeCrypto.createHash === 'function'
+  ? _sha256NodeCrypto.createHash
+  : null;
+
+function _toTightUint8(buf) {
+  // Copy out of Node's 8 KB Buffer slab pool when pooled so long-lived 32-byte IDs
+  // do not pin whole 8 KB slabs in memory.
+  if (buf.buffer.byteLength === 32 && buf.byteOffset === 0) {
+    return new Uint8Array(buf.buffer, 0, 32);
+  }
+  const out = new Uint8Array(32);
+  out.set(buf);
+  return out;
+}
+
+/** Pure-JS SHA-256 (32 raw digest bytes). Always available; used in browsers and parity tests. */
+function sha256bytesPure(bytes) {
+  return words(bytes);
+}
+
 /** Returns the 32 raw digest bytes. */
 function sha256bytes(bytes) {
+  if (_sha256NativeHash !== null) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return _toTightUint8(_sha256NativeHash('sha256', view, 'buffer'));
+  }
   return words(bytes);
+}
+
+/** Returns the 32 raw digest bytes of `a || b` without copying on Node. */
+function sha256pair(a, b) {
+  if (_sha256NativeCreate !== null) {
+    const va = a instanceof Uint8Array ? a : new Uint8Array(a);
+    const vb = b instanceof Uint8Array ? b : new Uint8Array(b);
+    return _toTightUint8(_sha256NativeCreate('sha256').update(va).update(vb).digest());
+  }
+  const buf = new Uint8Array(a.length + b.length);
+  buf.set(a, 0);
+  buf.set(b, a.length);
+  return words(buf);
 }
 
 /** Returns a 64-character lower-case hex digest of the bytes given. */
 function sha256hex(bytes) {
+  if (_sha256NativeHash !== null) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return _sha256NativeHash('sha256', view, 'hex');
+  }
   const w = words(bytes);
   const digits = '0123456789abcdef';
   let out = '';
@@ -485,11 +541,7 @@ function tagPrefix(tag) {
 const sha256 = (bytes) => sha256bytes(bytes);
 
 function taggedHash(tag, bytes) {
-  const prefix = tagPrefix(tag);
-  const buf = new Uint8Array(prefix.length + bytes.length);
-  buf.set(prefix, 0);
-  buf.set(bytes, prefix.length);
-  return sha256bytes(buf);
+  return sha256pair(tagPrefix(tag), bytes);
 }
 
 
