@@ -40,12 +40,25 @@ export function nextToAsk(rows, { asked, now, askMs, soonMs = DUP_SOON_MS }) {
  * emergency grid after three refused ones is the one held. -> Set of txids kept (refused rows are not in it, and are not dropped for it)
  */
 export function dayPostingsKept(rows, seatedTxids = new Set()) {
-  const live = (rows || []).filter((r) => !r.refused);
+  // A LATE POSTING IS NO POSTING OF THE DAY EITHER (kanban #5222, 2026-12-17: Up/Down v31's emergency grid 6cc796d0, confirmed at 166720 after
+  // its beacon block 166718, was held as the day's lead - every round of it refused, "not below its beacon block" - and every seat dropped the
+  // drawable emergency grid ffa76b01 (166732, beacon 166741) beside it; the day had no v31 round that could be seated). `late: true` - published
+  // at or after its own beacon block - does not take the lead and is not kept, so it is dropped like any other posting beside the lead.
+  const live = (rows || []).filter((r) => !r.refused && !r.late);
   const firstOf = (role) => live.filter((r) => r.role === role).sort((a, b) => (a.height - b.height) || (a.txid < b.txid ? -1 : a.txid > b.txid ? 1 : 0))[0];
   // THE EARLIEST PRIMARY IS KEPT BESIDE AN EMERGENCY (kanban #4419, 2026-12-04 ~23:00Z: an RPS emergency grid posted at 20:47Z - the day not yet
   // listed by any seat - made every seat drop the healthy primary 74419c9d before its day began, and 12-05 had no RPS round 00:00-01:54Z). An
   // emergency grid covers only what is left of the day; it never replaces a primary that may still play. At most three postings a day.
   const emergency = firstOf('emergency'), primary = firstOf('primary'), back = firstOf('backup');
   const lead = emergency || primary;
-  return { lead, back, keep: new Set([emergency && emergency.txid, primary && primary.txid, back && back.txid, ...live.filter((r) => seatedTxids.has(r.txid)).map((r) => r.txid)].filter(Boolean)) };
+  return { lead, back, keep: new Set([emergency && emergency.txid, primary && primary.txid, back && back.txid, ...(rows || []).filter((r) => !r.refused && seatedTxids.has(r.txid)).map((r) => r.txid)].filter(Boolean)) };
+}
+
+/**
+ * WHETHER A DAY'S DROPS WAIT (kanban #5222): a posting not yet known to be on time or late (its beacon block not named yet in this seat's view,
+ * `late` undefined) may still turn out late; while one of the day's lead candidates is undecided, nothing of that day is dropped - a drop is
+ * not taken back, and a late lead would drop the drawable grid beside it. Backups never lead, so only emergency and primary rows count.
+ */
+export function dayDropWaits(rows) {
+  return (rows || []).some((r) => !r.refused && r.late === undefined && (r.role === 'emergency' || r.role === 'primary'));
 }
