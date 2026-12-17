@@ -102,7 +102,7 @@ done
 ln -s ../arena-node/node_modules "$STAGE/packages/arena-installer/node_modules"
 # AND arena-client/src's (kanban #3919): the seat imports arena-client/src/sync-crypto.js since #3994 (main.js, oprfKeyPair), which imports
 # @noble/curves and @noble/hashes - with no node_modules beside arena-client/src a seat from the archive stopped at "Cannot find package
-# '@noble/curves'" (measured by arena-installer/test/update.test.js on the MacBook)
+# '@noble/curves'" (measured by arena-installer/test/update.test.js on the test machine)
 ln -s ../arena-node/node_modules "$STAGE/packages/arena-client/node_modules"
 # (Windows: the link is replaced by a copy once the dependencies are in (step 3) - a .zip carries no symlink, Expand-Archive made an
 # empty folder of it and the installer stopped at "Cannot find package '@noble/curves'": measured in the Windows VM, rc.10)
@@ -166,14 +166,14 @@ fi
 # AND THE LIQUIDATION PATCH (kanban #3910): d7d91d1e lacked packages/arena-node/tools/fedimint-spent-nonces.patch, so no guardian could publish a spent set
 # (blwp_spent_nonces) and no arbiter validate a claim (`module mintv2 validate`, check-pending). Now the fork 6aae042d92a (branch blwp/arena-lock-3910) =
 # d7d91d1e0b9 + that patch; tools/release/custody-check.sh holds every release to it.
-# Built 2026-11-28: FORK_HASH=6aae042d92aae94c32f9154dc0dc1329b0360227 STAKE_LOCK_FEATURES=arena-lock tools/release/custody-build.sh on the MacBook (zig 0.16.0).
+# Built 2026-11-28: FORK_HASH=6aae042d92aae94c32f9154dc0dc1329b0360227 STAKE_LOCK_FEATURES=arena-lock tools/release/custody-build.sh on the test machine (zig 0.16.0).
 CUSTODY_TAG=custody-6aae042d
 # arena-stake-lock REBUILT 2026-12-08 (kanban #4480: theft-verify finds the session of a walletv2 first deposit by its WalletInputV0 tweak): the same
 # fork 6aae042d, arena-stake-lock from 2.0 43f7c6e8f (fix cc239cddc), --features arena-lock, zig 0.16.0 (custody-build.sh BINS=arena-stake-lock on the
-# MacBook).
+# test machine).
 # arena-stake-lock REBUILT 2026-12-09 (kanban #4492, RULED comment 13863 point 1: session-audit reports firstInflationHeight, the first inflation
 # session's consensus height): the same fork 6aae042d, arena-stake-lock from 2.0 worktree-health-199 (this commit's audit.rs), --features arena-lock,
-# zig 0.16.0 (custody-build.sh BINS=arena-stake-lock on the MacBook); its five binaries uploaded to $CUSTODY_TAG (gh --clobber), the digests below.
+# zig 0.16.0 (custody-build.sh BINS=arena-stake-lock on the test machine); its five binaries uploaded to $CUSTODY_TAG (gh --clobber), the digests below.
 # the pinned binaries, "<bin>:<os>-<arch>" -> SHA-256 (out/SHA256SUMS.custody of tools/release/custody-build.sh)
 declare -A CUSTODY_SHA=(
   [gatewayd:darwin-arm64]=b99642100d379388b13fffd83064b3c2404904bb0a49c4e81ca013760dd22a27

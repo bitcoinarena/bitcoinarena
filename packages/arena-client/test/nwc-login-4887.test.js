@@ -49,7 +49,7 @@ test('#4887 the login page: NWC at sign-in and create, the login remembered and 
   for (const id of ['nwc-in', 'remember', 'bar-logout', 'nodes-logout']) assert.match(html, new RegExp(`id="${id}"`), id);
   assert.match(html, />Nostr Wallet Connect<\/summary>/);
   assert.match(js, /found = await servers\(\); made = await W\.createPortableWallet\(\{ name, pin, seed: s, servers: found, fewOk: onTestnet\(\), onStep: step, nwc \}\)/);
-  assert.match(js, /W\.resharePortableWallet\(\{ name, pin, signedIn: r, servers: set, onStep: \(x\) => st\.step\(x\), \.\.\.\(newNwc \? \{ nwc: newNwc \} : \{\}\) \}\)/);
+  assert.match(js, /W\.resharePortableWallet\(\{ name, pin, signedIn: r, servers: set, onStep: \(x, d\) => st\.step\(x, d\), \.\.\.\(newNwc \? \{ nwc: newNwc \} : \{\}\) \}\)/);
   assert.match(js, /nwc = newNwc \|\| r\.nwc \|\| null;/);
   assert.match(js, /await rememberLogin\(rememberKv, \{ seed: s, nwc \}\)/);
   assert.match(js, /signed\(r\.seed, 'Signed in - remembered on this device/);
@@ -82,7 +82,8 @@ test('#4887 the lobby\'s menu: Log out clears this origin and opens the login pa
   const localStorage = storage({ 'arena.seeds': JSON.stringify([{ hex: 'aa'.repeat(32), from: 'imported' }]), 'arena.nwc': NWC, 'arena.login.back': 'https://arena-verify.github.io/login.html?net=testnet' });
   const sessionStorage = storage({ 'arena.player.seed': 'aa'.repeat(32) });
   let went = null;
-  const ctx = vm.createContext({ window: {}, localStorage, sessionStorage, JSON, String, Array, URL, location: { assign: (u) => { went = u; }, reload: () => { went = 'reload'; } } });
+  // kanban #5121: the page reaches the browser's store through its one door, ARENA_BROWSER_STORE (join.test.js counts the direct uses)
+  const ctx = vm.createContext({ window: { ARENA_BROWSER_STORE: () => localStorage }, localStorage, sessionStorage, JSON, String, Array, URL, location: { assign: (u) => { went = u; }, reload: () => { went = 'reload'; } } });
   vm.runInContext(fn, ctx); ctx.window.ARENA_LOG_OUT();
   assert.equal(went, 'https://arena-verify.github.io/login.html?net=testnet&logout=1');
   assert.equal(localStorage.getItem('arena.nwc'), null);
@@ -94,7 +95,7 @@ test('#4887 a return visit with a kept node and a remembered login goes straight
   assert.match(js, /homeRun = !!\(chosen && chosen\.endpoint && !confirmRound && await rememberedP\);/);
   assert.match(js, /if \(homeRun\) \{ show\(null\);/, 'no list');
   assert.match(js, /if \(!holdForm && !homeRun\) \$\('signin-form'\)\.className = '';/, 'no form');
-  assert.match(js, /setTimeout\(\(\) => \{ if \(!facts\.has\(chosen\.node\)\) homeFailed\(`Node \$\{hostName\(chosen\.endpoint\)\} is offline`\); \}, HOME_WAIT_MS\)/);
+  assert.match(js, /setTimeout\(\(\) => \{ if \(!facts\.has\(chosen\.node\)\) homeFailed\(`Node \$\{nodeName\(chosen\.endpoint\)\} is offline`\); \}, HOME_WAIT_MS\)/);
   assert.match(js, /const HOME_WAIT_MS = 3000;/);
   for (const id of ['home-offline', 'home-offline-title', 'home-logout']) assert.match(html, new RegExp(`id="${id}"`), id);
   assert.ok(!/id="home-again"/.test(html), 'no Log in again button (the owner\'s correction): the list is shown right below the card');

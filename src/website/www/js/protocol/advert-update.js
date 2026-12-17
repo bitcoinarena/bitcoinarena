@@ -160,7 +160,7 @@ export function newestUpdates(view, entries, { atHeight, network = 'regtest', ve
     if (height > atHeight) return;
     // WHAT EACH BLOCK CARRIES, READ ONCE PER BLOCK AND NETWORK (kanban #4063, measured 2026-12-02 on a live testnet4 seat's ~8,300-block
     // view: this loop parsed and hashed every transaction and decoded every bond body again for each census - 3.8 s of a 8.7 s derivation
-    // on a MacBook). Only the transactions this rule reads are kept: the ones carrying an update payload (their reading, when it is one),
+    // on a test machine). Only the transactions this rule reads are kept: the ones carrying an update payload (their reading, when it is one),
     // and those paying the bond marker (their committed bodies). What follows - which node, which entry, whose signature - is per call.
     const carried = keptForBlock(block.transactions || [], `updates:${network}`, () => updatesInBlock(block.transactions || [], network));
     for (const c of carried) {

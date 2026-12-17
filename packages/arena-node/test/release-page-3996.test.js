@@ -85,7 +85,7 @@ test('#3996 the directory CID is the one IPFS gives (CIDv1, raw leaves, 256 KiB 
   assert.equal(fileCid(Buffer.from('hello world')), 'bafkreifzjut3te2nhyekklss27nh3k72ysco7y32koao5eei66wof36n5e');
   assert.equal(fileCid(Buffer.alloc(0)), 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku');
   assert.equal(directoryCid({}).cid, 'bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354');
-  // measured with kubo (ipfs add -r -Q --only-hash --cid-version=1) on the MacBook, kanban #3996
+  // measured with kubo (ipfs add -r -Q --only-hash --cid-version=1) on the test machine, kanban #3996
   const KUBO = JSON.parse(readFileSync(new URL('./fixtures/unixfs-kubo-3996.json', import.meta.url), 'utf8'));
   assert.equal(fileCid(pattern(CHUNK)), KUBO.oneChunk);
   assert.equal(fileCid(pattern(CHUNK + 1)), KUBO.twoChunks);

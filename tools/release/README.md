@@ -28,7 +28,7 @@ pinned key set (`PINNED_KEYSET` in `packages/arena-installer/src/release-verify.
 
 | Key | Public key | Held by |
 |---|---|---|
-| key 1 | `ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892` | the owner, encrypted, on his MacBook (the key of every release before #3920) |
+| key 1 | `ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892` | the owner, encrypted, on his own machine (the key of every release before #3920) |
 | key 2 | `7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e` | the code session's signer |
 | key 3 | `5fca22462162d1b75cea8cee12684243eac20ddaba11466c6dc392e5b6c7fe95` | the third key holder |
 

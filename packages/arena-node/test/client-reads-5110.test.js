@@ -53,14 +53,16 @@ test('#5110 the measured case: Orange Pill Run v1 and v2\'s pinned clients (lib 
   }
 });
 
-test('#5110 the hosted clients built from this tree agree with apps.lock protocolMost (RPS 40, Up or Down 41)', () => {
-  for (const [game, pins] of [['rock-paper-scissors', ['rock-paper-scissors@16', 'rock-paper-scissors@17']], ['btc-updown-15m', ['btc-updown-15m@28', 'btc-updown-15m@29']]]) {
+// kanban #5132: the clients this tree builds are Rock Paper Scissors v19 and Up or Down v31, on the library with #5124's rule (reads up to 41);
+// each version's rounds stay where its previous version's were (RPS 40, Up or Down 41), so a pin is at most what the client reads
+test('#5110 the hosted clients built from this tree read what apps.lock protocolMost pins them at (RPS v19 40, Up or Down v31 41)', () => {
+  for (const [game, pins] of [['rock-paper-scissors', ['rock-paper-scissors@19']], ['btc-updown-15m', ['btc-updown-15m@31']]]) {
     const out = mkdtempSync(join(tmpdir(), `client-reads-5110-${game}-`));
     const p = buildPackage(game, out);
     const e = { manifest: { gameName: game, version: 0, clients: [fromHex(p.client)] }, ...registrationOf(out) };
     const r = clientRangeOf(e);
     console.log(`  ${game} client ${p.client.slice(0, 8)}: reads up to ${r.most}; apps.lock ${pins.map((k) => `${k}=${LOCK.protocolMost[k]}`).join(' ')}`);
-    for (const k of pins) assert.equal(r.most, LOCK.protocolMost[k], `${k}: the pinned client reads up to ${r.most}, apps.lock says ${LOCK.protocolMost[k]}`);
+    for (const k of pins) assert.ok(Number.isInteger(LOCK.protocolMost[k]) && r.most >= LOCK.protocolMost[k], `${k}: the pinned client reads up to ${r.most}, apps.lock says ${LOCK.protocolMost[k]}`);
   }
 });
 

@@ -190,6 +190,30 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return { drawn: c.drawn.map((e) => toHex(e.pubkey)), slots, closeMs };
   };
 
+  // THE DRAWN OF A SEATING, KEPT ACROSS PASSES (kanban #5163, a seat's 30 s profile 2026-12-16 13:10Z: 91 % in absentForPosting, 43 % of it
+  // drawing committees again): presentsIn asked drawOf for every PRESENT of the 24 h on every pass - three passes a posting, a posting per
+  // game - and the roster's own committee cache (sized by the open rounds) never held a day of closed ones. A draw is fixed by the round's
+  // census and its beacon seed; it is kept DRAWN_TTL_MS (a reorg past the beacon is read again after that), a refusal is never kept, and
+  // only presentsIn reads it - a certificate or a note handed over is still checked against a fresh drawOf.
+  const DRAWN_KEPT = 40000;
+  const DRAWN_TTL_MS = 600000;
+  const drawnKept = new Map();
+  const nodeHexes = new Map();   // one string per node key: the kept sets share them
+  const nodeHex = (k) => { let s = nodeHexes.get(k); if (s === undefined) { if (nodeHexes.size >= 8192) nodeHexes.clear(); nodeHexes.set(k, k); s = k; } return s; };
+  const drawnSetOf = (ridHex, role) => {
+    const k = `${ridHex}:${role}`, at = Date.now();
+    const hit = drawnKept.get(k);
+    if (hit && at - hit.at < DRAWN_TTL_MS) return hit.set;
+    let d = null; try { d = drawOf(ridHex, role); } catch { d = null; }
+    const set = d && Array.isArray(d.drawn) ? new Set(d.drawn.map(nodeHex)) : null;
+    drawnKept.delete(k);
+    if (set) {
+      drawnKept.set(k, { at, set });
+      if (drawnKept.size > DRAWN_KEPT) drawnKept.delete(drawnKept.keys().next().value);
+    }
+    return set;
+  };
+
   /** A stored round's contract, decoded once; null for a round this seat does not hold. */
   const contractOf = (rid) => {
     const h = toHex(rid);
@@ -455,7 +479,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     const drawn = new Map();
     const wasDrawn = (ridHex, role, node) => {
       const k = `${ridHex}:${role}`;
-      if (!drawn.has(k)) { let d = null; try { d = drawOf(ridHex, role); } catch { d = null; } drawn.set(k, d && Array.isArray(d.drawn) ? new Set(d.drawn) : null); }
+      if (!drawn.has(k)) drawn.set(k, drawnSetOf(ridHex, role));   // kanban #5163: kept across passes
       const d = drawn.get(k);
       return d !== null && d.has(node);
     };
@@ -471,8 +495,12 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   }
   /** THE NODES SEEN IN THE WINDOW BY WHAT THIS SEAT HOLDS: a PRESENT, or present in a window certificate. */
   function seenIn(w) {
-    const seen = presentsIn(w);
-    for (const s of seatingsIn(w)) { for (const k of s.present) seen.add(k); for (const k of s.seated) seen.add(k); }
+    return seenFrom(presentsIn(w), seatingsIn(w));
+  }
+  /** seenIn on a pass already read (kanban #5163): `presents` is copied, never changed. */
+  function seenFrom(presents, seatings) {
+    const seen = new Set(presents);
+    for (const s of seatings) { for (const k of s.present) seen.add(k); for (const k of s.seated) seen.add(k); }
     return seen;
   }
 
@@ -559,9 +587,12 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     // THE CAP (kanban #1291): with the chain census's entries, the claim leaves out at most 20 % of its bonded weight, oldest-missed first
     const weights = entries ? weightsOf(entries) : null;
     // only the duty postings' rounds are named as proofs (dutyOf); every certificate still keeps the nodes it lists in
-    let claims = absentFrom({ seatings: seatingsIn(w), census, window: w, seen: presentsIn(w), dutyOf, weights });
+    // ONE READ OF THE WINDOW FOR BOTH (kanban #5163): the claim and the candidates were each read off a fresh presentsIn and seatingsIn -
+    // the same answers, nothing runs between them; read again below only after the other seats' proofs were taken
+    const seatings0 = seatingsIn(w), presents0 = presentsIn(w);
+    let claims = absentFrom({ seatings: seatings0, census, window: w, seen: presents0, dutyOf, weights });
     // THE CANDIDATES: every node of the census this seat saw nowhere - the certificates it holds are only of seatings it was drawn for
-    const seen = seenIn(w);
+    const seen = seenFrom(presents0, seatings0);
     const unseen = [...new Set([...census].map((k) => String(k).toLowerCase()))].filter((n) => !seen.has(n));
     if (unseen.length && ask) {
       let got = null;

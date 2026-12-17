@@ -3,7 +3,7 @@
 // KANBAN #4033 (feedback #624's log, 2026-11-29): "blwp-lock-client panicked ... Unrecoverable decoding DatabaseValue as
 // fedimint_client::db::OperationLogEntryV0" - a player wallet whose database held operation-log rows and no version row (0x50 fd00ff). Fedimint reads
 // such a database as version 0 and runs its core migrations over it; migration 1 decodes each operation-log row as the 2024 format and panics on one
-// with an outcome, and the page's lock client is dead until a reload (measured with the live lock client on the MacBook: the panic, "RefCell already
+// with an outcome, and the page's lock client is dead until a reload (measured with the live lock client on the test machine: the panic, "RefCell already
 // borrowed", the join never answers in 240 s; the same rows with the version row handed: joined in 3.6 s). The stores hand the version row with such a
 // database; a whole database, an empty one and a database of no migrated row are handed as kept.
 import { test } from 'node:test';

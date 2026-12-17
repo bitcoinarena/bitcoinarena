@@ -139,10 +139,10 @@ try {
   rec.played = !isVoid && !!((signed && /^(WON|LOST|DRAW)$/.test(signed.word)) || (pay && /DELIVERED|FAILED|FORFEIT/.test(pay)));
   if (!rec.result && rec.played) rec.result = rec.verdict || (/DELIVERED/.test(pay) ? 'DELIVERED' : 'LOST');
   // OPPONENT-BROKE, NOT VOID (kanban #3893, 2026-11-27: the bot ran out at 16:32Z and three hours of rounds said only "void"): a void round the
-  // bot never entered asks the Beelink what the bot logged for it (canary-beelink.py bot <round>, its run.log on the old Mac)
+  // bot never entered asks the seat host what the bot logged for it (canary-host.py bot <round>, its run.log on the second host)
   let bot = null;
-  if (isVoid && !(them > 0) && rec.round && process.env.CANARY_BEELINK) {
-    try { bot = JSON.parse(execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', process.env.CANARY_BEELINK, 'python3', 'arena-canary/canary-beelink.py', 'bot', r8], { timeout: 60000 }).toString().trim().split('\n').pop()); }
+  if (isVoid && !(them > 0) && rec.round && process.env.CANARY_HOST) {
+    try { bot = JSON.parse(execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', process.env.CANARY_HOST, 'python3', 'arena-canary/canary-host.py', 'bot', r8], { timeout: 60000 }).toString().trim().split('\n').pop()); }
     catch (e) { bot = { ok: false, why: String(e.message || e).slice(0, 120) }; }
     rec.bot = bot;
   }

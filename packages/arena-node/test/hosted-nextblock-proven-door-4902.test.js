@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4902 (live 2026-12-14 08:51Z, Next Block v12 hosted at seat5, a free round): "Not played: the seats refused the session: a hosted
-// client asks nobody outside the round (beelink.tail1723e2.ts.net)". The bridge's session opens through Client.at, which proves a committee
+// client asks nobody outside the round (seat-host.tail0000aa.ts.net)". The bridge's session opens through Client.at, which proves a committee
 // member's bond and reaches the member at the endpoint its advertisement names. Node 5549ca25 is reached at seat5.testnet.bitcoinarena.io (the
-// handoff's committee) and advertises https://beelink.tail1723e2.ts.net/guardian-5 - so the shell (#4009: nobody outside the round) refused the
+// handoff's committee) and advertises https://seat-host.tail0000aa.ts.net/guardian-5 - so the shell (#4009: nobody outside the round) refused the
 // session's own POST /round to a seat of the round. The door Client.at proved is inside, path kept; the other nodes behind that host, and every
 // real outsider, stay outside.
 import test from 'node:test';

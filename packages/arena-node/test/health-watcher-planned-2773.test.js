@@ -11,7 +11,7 @@ import { config, pass } from '../tools/health-watcher.mjs';
 
 const T = Date.UTC(2026, 10, 21, 20, 3, 30);   // :03 of a quarter: a seat restart would be allowed
 const HOST = 'http://127.0.0.1:31241', MAC2 = 'http://192.0.2.226:6231', MAC3 = 'http://192.0.2.226:6241';
-const env = { HW_STATE: '/nonexistent/hw.json', HW_HOST_SEATS: HOST, HW_BEELINK_SEATS: HOST, HW_MAC_SEATS: `${MAC2},${MAC3}`, HW_SEAT_DOWN_ALERT_MIN: '0',
+const env = { HW_STATE: '/nonexistent/hw.json', HW_HOST_SEATS: HOST, HW_MAC_SEATS: `${MAC2},${MAC3}`, HW_SEAT_DOWN_ALERT_MIN: '0',
   HW_LIST_SEATS: HOST, HW_DUTY_SEATS: HOST, HW_PENDING_SEATS: HOST };
 
 function watcher({ down = [], planned = [], rolls = [] } = {}) {

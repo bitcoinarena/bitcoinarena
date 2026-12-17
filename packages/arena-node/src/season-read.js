@@ -65,7 +65,7 @@ function* signedSeasonRoundsSteps(round, rounds, sign) {
 
 /**
  * IN SLICES, THE LOOP FREE BETWEEN THEM (kanban #3702, measured 2026-12-02 after the roll: the season read behind GET /season-rounds and
- * the boards held a seat's loop 5-7 s at a time - "[lag] nobody timed", GET /games probes waiting up to 7.5 s on the Beelink seats; on a
+ * the boards held a seat's loop 5-7 s at a time - "[lag] nobody timed", GET /games probes waiting up to 7.5 s on the seat host's seats; on a
  * copy of seat 7's store the RPS read was 3.3 s, one round's results verified at most ~7 ms). The same reads, step by step: at most
  * SEASON_SLICE_MS of work, then the loop takes its other doors (setImmediate) before the next slice. What comes out is the read's, byte for
  * byte; the store may take new rows between two slices, as it may between two reads.
@@ -89,7 +89,7 @@ export function signedSeasonRoundsJsonSliced(round, rounds, sign, { sliceMs } = 
 /**
  * THE ROUNDS WITH ENTRIES, FOUND BY THE ENTRIES' INDEX (kanban #3562, the outage of 2026-11-24 00:00-00:40Z): asked as a scan of every
  * round with an EXISTS per row, a pass read the whole rounds table - seat 1's copy: 673,190 rounds, 2,358 with entries, 920 MB read, 3.3 s
- * cold on the Beelink's disk - and GET /season and /season-rounds run it every 5 minutes per game set; with the seats' load the passes held
+ * cold on the seat host's disk - and GET /season and /season-rounds run it every 5 minutes per game set; with the seats' load the passes held
  * the loop 28-46 s at a time. Driven from entries_by_round: 23 MB, 0.26 s. The rows and their order (the table's rowid order) are the scan's.
  * Since kanban #3702 the read goes page by page (seasonRoundRows below); this statement stays the reference for its rows and order.
  */
