@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
-import { replayInWorker, closeReplayWorkers } from '../src/replay.js';
+import { replayInWorker, closeReplayWorkers, idleReplayWorkerCount } from '../src/replay.js';
 
 const STATEFUL_CORE_SRC = `
 let calls = 0;
@@ -79,6 +79,36 @@ test('#4906 persistent replay workers keep fresh VM isolate per signed replay (z
     assert.deepEqual(r2, r1);
     assert.deepEqual(r3, r1);
     console.log(`#4906 replayInWorker timing: cold=${coldMs.toFixed(1)} ms, warmAvg=${warmAvgMs.toFixed(1)} ms (${(coldMs / Math.max(1, warmAvgMs)).toFixed(1)}x)`);
+  } finally {
+    await closeReplayWorkers();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// OWNER RULING 2026-12-16 (#4906): no per-worker rejected-core cache. A core refused in a pooled worker (here: its file does not
+// match its hash) must not stay refused for later replays - the next replay, with the file right again, is ok.
+test('#4906 a refused core is not kept in a pooled worker: the worker is retired, the next replay loads the core again', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'arena-4906-refused-'));
+  try {
+    const good = makeCore(dir, 'core.js', STATEFUL_CORE_SRC);
+    const transcript = makeTranscript(5);
+    const entry = { joinTick: 0 };
+    // warm one worker with an ok replay of another core
+    const other = makeCore(dir, 'other.js', STATEFUL_CORE_SRC.replace("'stateful-test'", "'stateful-other'"));
+    const w = await replayInWorker(transcript, entry, { core: other, seedWord: 1 });
+    assert.equal(w.ok, true, w.why);
+    assert.equal(idleReplayWorkerCount(), 1, 'an ok replay leaves its worker warm');
+    // the same url and hash, but the file on disk is not the core the hash names: refused
+    writeFileSync(join(dir, 'core.js'), STATEFUL_CORE_SRC.replace('calls += 1', 'calls += 2'), 'utf8');
+    const bad = await replayInWorker(transcript, entry, { core: good, seedWord: 42 });
+    assert.equal(bad.ok, false, 'a core whose file does not match its hash is refused');
+    assert.equal(idleReplayWorkerCount(), 0, 'the worker that refused a core is not kept');
+    // the file is right again: the refusal is not remembered anywhere
+    writeFileSync(join(dir, 'core.js'), STATEFUL_CORE_SRC, 'utf8');
+    const again = await replayInWorker(transcript, entry, { core: good, seedWord: 42 });
+    assert.equal(again.ok, true, again.why);
+    assert.equal(again.score, 105);
+    assert.equal(idleReplayWorkerCount(), 1);
   } finally {
     await closeReplayWorkers();
     rmSync(dir, { recursive: true, force: true });

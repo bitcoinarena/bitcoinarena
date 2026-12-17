@@ -320,6 +320,15 @@ function releaseReplayWorker(slot) {
   idleReplayWorkers.push(slot);
 }
 
+function retireReplayWorker(slot) {
+  if (slot.dead) return;
+  slot.dead = true;
+  slot.worker.terminate().catch(() => {});
+}
+
+/** How many warm replay workers wait for the next replay (tests). */
+export const idleReplayWorkerCount = () => idleReplayWorkers.length;
+
 /** Terminate all idle pooled replay workers (e.g. on clean shutdown or in tests). */
 export async function closeReplayWorkers() {
   const slots = idleReplayWorkers.splice(0, idleReplayWorkers.length);
@@ -373,7 +382,11 @@ export function replayInWorker(transcript, entry, options = {}) {
       if (!m || m.id !== id) return;
       settled = true;
       cleanup();
-      releaseReplayWorker(slot);
+      // NO REFUSAL IS KEPT IN A POOLED WORKER (owner ruling 2026-12-16 on #4906): sandboxFor keeps a refused core and
+      // compileApart a failed compile for the life of its thread. A fresh worker per replay forgot both after one run; a
+      // pooled one would carry them into later replays. A worker whose replay did not come back ok is ended, never reused.
+      if (m.result && m.result.ok === true) releaseReplayWorker(slot);
+      else retireReplayWorker(slot);
       resolve(m.result);
     };
     const onError = (err) => {
