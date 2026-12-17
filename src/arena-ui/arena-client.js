@@ -30519,7 +30519,8 @@ function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now
 //     signed network manifest fixes). The lock client makes expiration = the federation's block count + a delta, so the page reads the count
 //     just before the lock and asks for delta = height - count; a lock whose built expiration is not the height is never named in an entry (the
 //     seats refuse it: it comes back to the player at its own expiry). Too close to the height (144 blocks or less left) no lock is made.
-//   ONE ROUND, AT MOST 50 PLAYERS (point 4): a board that says `full` refuses attempt 0 before anything is paid - "today's round is full".
+//   ONE ROUND, AT MOST 500 PLAYERS (point 4, raised from 50 by the ruling on #5221 point 3): a board that says `full` refuses attempt 0 before
+//     anything is paid - "today's round is full".
 //   THE POT ON THE PAGE (rule 9): the pot, the payout table for the players so far, the player's best score and place, the federation the
 //     round's locks are in (point 5), bots marked (point 2), and plainly: 100 sat per day, 5 attempts, refunded if fewer than 3 players.
 
