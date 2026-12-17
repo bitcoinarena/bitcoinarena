@@ -11182,6 +11182,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const anchorWallet = (() => {
     let w = null, tried = false;
     return async () => {
+      if (!chainNetworkId()) return null;   // kanban #5375: no known network id, no wallet action
       if (tried) return w;
       tried = true;
       try {
@@ -11216,7 +11217,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // operator's own vote (POST /operator/vote, seq 1 and up) replaces it. ARENA_AUTO_ABSTAIN=0 switches it off.
   if (ballot && typeof ballot.tipHeight === 'function' && typeof ballot.censusAt === 'function' && proposals && round.identity && round.identity.secret) {
     const abstainFile = db && db.arenaPath ? `${db.arenaPath}.auto-abstain.json` : null;
-    const autoAbstain = createAutoAbstain({ proposals, tipHeight: ballot.tipHeight, censusAt: ballot.censusAt, bondKey: round.pubkey,
+    // kanban #5375: only the proposals of this seat's own network - saved ones load across networks
+    const ownProposals = { ...proposals, list: () => { const net = chainNetworkId(); return net ? proposals.list().filter((p) => String(p.networkId || '').toLowerCase() === net) : []; } };
+    const autoAbstain = createAutoAbstain({ proposals: ownProposals, tipHeight: ballot.tipHeight, censusAt: ballot.censusAt, bondKey: round.pubkey,
       sign: (message) => schnorr.sign(message, round.identity.secret),
       voted: (id) => { try { return !!round.db.prepare('SELECT seq FROM ballot_vote_seq WHERE proposal = ?').get(id); } catch { return false; } },
       wallet: { buildData: async (bytes, kind) => { const w = await anchorWallet(); return w && typeof w.buildData === 'function' ? w.buildData(bytes, kind) : { ok: false, why: 'this node names no wallet to pay its vote from (ARENA_BOND_CLI, or an installed node\'s own)' }; },
@@ -14457,6 +14460,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             const { bondCliFrom, addBondFromWallet } = await import('./add-bond-wallet.js');
             const w = bondCliFrom();
             if (!w) return answer(501, { ok: false, why: 'this node names no bond wallet (ARENA_BOND_CLI), so it cannot add to its bond from here' });
+            if (!chainNetworkId()) return answer(503, { ok: false, why: 'this node knows no network id, so its wallet sends nothing (kanban #5375)' });
             const args = body.args || {};
             try {
               const net = chainNetworkId() ? (toHex(fromHex(chainNetworkId())) === toHex(NETWORK_ID_TESTNET4) ? 'testnet4' : 'regtest') : 'testnet4';
@@ -14622,6 +14626,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const { bondCliFrom, changeRolesFromWallet } = await import('./add-bond-wallet.js');
           const w = bondCliFrom();
           if (!w) return answer(501, { ok: false, why: 'this node names no bond wallet (ARENA_BOND_CLI), so it cannot pay for an advertisement update from here' });
+          if (!chainNetworkId()) return answer(503, { ok: false, why: 'this node knows no network id, so its wallet sends nothing (kanban #5375)' });
           const args = body.args || {};
           try {
             const net = chainNetworkId() ? (toHex(fromHex(chainNetworkId())) === toHex(NETWORK_ID_TESTNET4) ? 'testnet4' : 'regtest') : 'testnet4';
@@ -14811,6 +14816,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const id = String((body.args || {}).proposalId || '').toLowerCase(), word = String((body.args || {}).choice || '').toUpperCase(), choice = CHOICE[word];
           const kept = proposals.list().find((p) => p.id === id);
           if (!kept || !choice) return answer(400, { ok: false, why: 'A vote names a kept proposal and YES, NO or ABSTAIN' });
+          // ONLY ON THIS SEAT'S OWN NETWORK (kanban #5375): saved proposals load across networks, so a seat restarted on another chain with an
+          // old database would sign and pay a vote for a proposal of a network it does not run on; with no known network id it votes on nothing
+          const ownNet = chainNetworkId();
+          if (!ownNet) return answer(503, { ok: false, why: 'this node knows no network id, so it casts no vote and its wallet sends nothing' });
+          if (String(kept.networkId || '').toLowerCase() !== ownNet) return answer(409, { ok: false, why: 'that proposal is of another network than this node runs on' });
           if (word === 'YES') {
             for (const e of kept.added || []) {
               const read = await tryExample(e);
