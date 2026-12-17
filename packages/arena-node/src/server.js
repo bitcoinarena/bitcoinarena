@@ -2930,6 +2930,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const ballotNetKind = (net) => { const k = donationKeysForNetworkId(fromHex(net)); return k && (k.network === 'regtest' || k.network === 'testnet4') ? k.network : 'mainnet'; };
   const ballotDepthHeightFor = (net) => BALLOT_DEPTH_HEIGHT[ballotNetKind(net)];
   const ballotMinDepthFor = (net) => MIN_DECIDE_DEPTHS[ballotNetKind(net)];
+  // AND BY VERSION (spec ruling #5242 Q1, a version and not a height): the version in force at a proposal's publication, read off the
+  // census there (version-in-force.js) once and kept - a buried height's census does not move. undefined while it cannot be read yet,
+  // so neither the door nor the tally guesses; null when no version is in force there. A test's inForceAt is asked instead.
+  const ballotVersionByHeight = new Map();
+  const ballotDepthVersionHeld = (net, height) => ballotVersionByHeight.get(`${String(net).toLowerCase()}:${Number(height)}`);
+  const ballotDepthVersionAt = async (net, height) => {
+    const h = Number(height), k = `${String(net).toLowerCase()}:${h}`;
+    if (!Number.isSafeInteger(h) || h < 0) return null;
+    if (ballotVersionByHeight.has(k)) return ballotVersionByHeight.get(k);
+    let v;
+    if (givenInForceAt) { try { const r = await givenInForceAt({ networkId: fromHex(net) }, h); v = Number.isInteger(r) ? r : (r === null ? null : undefined); } catch { v = undefined; } }
+    else if (ballot && typeof ballot.censusEntriesAt === 'function') {
+      let entries = null; try { entries = await ballot.censusEntriesAt(net, h); } catch { entries = null; }
+      v = Array.isArray(entries) ? versionInForce(entries, { network: networkOf(fromHex(net)), versions: SUPPORTED_PROTOCOL_VERSIONS }).version : undefined;
+    } else v = null;                                   // no census to read: the height rule alone, as before
+    if (v === undefined) return undefined;
+    if (ballotVersionByHeight.size >= 256) ballotVersionByHeight.delete(ballotVersionByHeight.keys().next().value);
+    ballotVersionByHeight.set(k, v);
+    return v;
+  };
   let ballotTally = null;
   const ballotRecipients = (net, height) => {
     const networkId = fromHex(net); const keys = donationKeysForNetworkId(networkId);
@@ -2950,7 +2970,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     bindHeightFor: (net) => ballotBindHeight(isRegtestNet(net) ? 'regtest' : toHex(fromHex(net)) === toHex(NETWORK_ID_TESTNET4) ? 'testnet4' : 'mainnet'),
     keyHeightFor: (net) => ballotKeyHeight(isRegtestNet(net) ? 'regtest' : toHex(fromHex(net)) === toHex(NETWORK_ID_TESTNET4) ? 'testnet4' : 'mainnet'),   // kanban #2671
     ...(counts ? { historyFor: (net, height, cls) => (ballotTally ? ballotTally.historyAt(net, height, cls) : null) } : {}),
-    depthHeightFor: ballotDepthHeightFor, minDecideDepthFor: ballotMinDepthFor,
+    depthHeightFor: ballotDepthHeightFor, minDecideDepthFor: ballotMinDepthFor, depthVersionAt: ballotDepthVersionAt, depthVersionHeld: ballotDepthVersionHeld,
     // ONLY A BONDED NODE PROPOSES (27A.7.2, kanban #1489): the proposer is checked against the census the tally reads
     ...(typeof ballot.censusAt === 'function' ? { censusAt: ballot.censusAt } : {}),
     ...(typeof ballot.blockHeightOf === 'function' ? { blockHeightOf: ballot.blockHeightOf } : {}),   // kanban #2670
@@ -2977,7 +2997,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     ballotTally = createBallotTally({ proposals, tipHeight: ballot.tipHeight, votesAt: ballot.votesAt, censusAt: ballot.censusAt,
       ...(hashRead ? { blockHashAt: hashRead } : {}),
       verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },
-      decideDepthFor: (net) => (isRegtestNet(net) ? 1 : 6), minDecideDepthFor: ballotMinDepthFor, depthHeightFor: ballotDepthHeightFor, log: (l) => console.log(l) });
+      decideDepthFor: (net) => (isRegtestNet(net) ? 1 : 6), minDecideDepthFor: ballotMinDepthFor, depthHeightFor: ballotDepthHeightFor,
+      depthVersionAt: ballotDepthVersionAt, depthVersionHeld: ballotDepthVersionHeld, log: (l) => console.log(l) });
   }
   // THE PROPOSALS THIS SEAT DID NOT HEAR OF, PULLED FROM THE SEATS IT KNOWS (kanban #1152): a seat that was down when a proposal
   // was posted, or one posted to a single seat, still counts it - each one checked by proposals.add as if posted here (its

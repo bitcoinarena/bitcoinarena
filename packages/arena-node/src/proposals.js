@@ -21,7 +21,7 @@ import { bondWeightedMedian } from '../../arena-protocol/src/census-median.js';
 // A PROPOSED SOURCE'S EXAMPLE (kanban #921): the list without one does not stand on any seat (hostListProblem). Each seat also reads the example of every host the
 // proposal adds and keeps what it saw (`example`), for the voters to see. It does not refuse on that read: a seat keeps what stands on its face, or a page that
 // answers one seat and not another would give the seats different lists. A new socket's init code is another matter: its check gives every seat the same answer, so code that fails stands nowhere.
-import { CLASS, addedHosts, decodeConfigProposalBody, proposalId, proposalStands, SCHEDULES, REPEAL_SCHEDULES, encodeConfigProposalBody, configHashOf, proposalBodyId } from '../../arena-protocol/src/ballot.js';
+import { CLASS, addedHosts, decodeConfigProposalBody, proposalId, proposalStands, SCHEDULES, REPEAL_SCHEDULES, encodeConfigProposalBody, configHashOf, proposalBodyId, underDepthRule } from '../../arena-protocol/src/ballot.js';
 import { depositOf } from '../../arena-protocol/src/ballot-chain.js';
 import { checkMarketCode, decodeSourceList } from '../../arena-protocol/src/market-check.js';
 import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
@@ -35,6 +35,9 @@ import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
  * none given: no proposal is read as a repeal (the first slice's behaviour). `exampleCheck(entry)` -> { ok, value, why }: the read of a new source's example.
  * `depthHeightFor(net)` -> the network's BALLOT_DEPTH_HEIGHT (kanban #1196; none given: 0, every proposal under the rule) and
  * `minDecideDepthFor(net)` -> the depth its seats decide at (none given: the schedule's, ballot.js minDecideDepthOf).
+ * `depthVersionAt(net, height)` -> (async) the protocol version in force at that height, null when none is, undefined while the census there
+ * cannot be read yet; `depthVersionHeld(net, height)` the same, read only from what is already held (sync). A proposal published below the
+ * network's BALLOT_DEPTH_HEIGHT is under the #1196 rule when 42 is in force at its publication (ruling #5242 Q1); none given: the height alone.
  * `censusAt(networkIdHex, height)` -> [{ pubkey }] or
  * null: the bonds active at that height (the tally's census, ballot-tally.js); given, a proposer outside it is refused (kanban #1489).
  * `tipHeight()` -> this seat's tip (or set later by the tally, `useTip`); given, a proposal first posted once its voting has begun is
@@ -68,7 +71,7 @@ const MOVES = Object.freeze({ [S.COUNTING]: [S.PASSED, S.FAILED, S.ORPHANED], [S
 export const stateOf = (r) => (r && S[r.state] ? r.state : r && r.orphaned ? S.ORPHANED : r && r.decided ? (r.decided.passed ? S.PASSED : S.FAILED) : S.COUNTING);
 
 export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsFor, verify, store, schedule = SCHEDULES.mainnet, scheduleFor = null,
-  repealSchedule = REPEAL_SCHEDULES.mainnet, repealScheduleFor = null, historyFor = null, exampleCheck = null, depthHeightFor = null, minDecideDepthFor = null, censusAt = null, tipHeight = null, bindHeightFor = null, keyHeightFor = null, blockHashAt = null,
+  repealSchedule = REPEAL_SCHEDULES.mainnet, repealScheduleFor = null, historyFor = null, exampleCheck = null, depthHeightFor = null, minDecideDepthFor = null, depthVersionAt = null, depthVersionHeld = null, censusAt = null, tipHeight = null, bindHeightFor = null, keyHeightFor = null, blockHashAt = null,
   seenSigner = null, blockHeightOf = null, censusNow = null }) {
   let tipOf = typeof tipHeight === 'function' ? tipHeight : null;
   /** BOUND: deposited at or above its network's BALLOT_BIND_HEIGHT (kanban #2125); below it, or with no gate given, the old reading. */
@@ -371,7 +374,15 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
       const history = historyFor ? historyFor(net, dep.publishedAt, p.class) : null;
       if (historyFor && !history)
         return { ok: false, status: 503, why: `this seat has not yet decided every proposal that activates by height ${dep.publishedAt}, so it cannot yet say whether this one is a repeal: ask again shortly` };
-      const stands = proposalStands(p, { publishedAt: dep.publishedAt, depositSats: dep.depositSats, lowestBondMinSats: lowestBondMinSatsFor(net),
+      // THE #1196 RULE BY VERSION (ruling #5242 Q1): below the network's BALLOT_DEPTH_HEIGHT a proposal is under it when 42 is in force at its
+      // publication - read off the census there; a census not readable yet is a 503, never a guess (a guess would split the seats)
+      let versionAtPublication = null;
+      if (depthVersionAt && !underDepthRule(dep.publishedAt, depthHeightFor ? depthHeightFor(net) : 0)) {
+        try { versionAtPublication = await depthVersionAt(net, dep.publishedAt); } catch { versionAtPublication = undefined; }
+        if (versionAtPublication === undefined)
+          return { ok: false, status: 503, why: `this seat cannot yet read the census at height ${dep.publishedAt}, so it cannot yet say which ballot rule the proposal is under: ask again shortly` };
+      }
+      const stands = proposalStands(p, { versionAtPublication, publishedAt: dep.publishedAt, depositSats: dep.depositSats, lowestBondMinSats: lowestBondMinSatsFor(net),
         schedule: (scheduleFor && scheduleFor(net)) || schedule, repealSchedule: (repealScheduleFor && repealScheduleFor(net)) || repealSchedule, verify, history,
         // THE #1196 RULE FROM THE NETWORK'S BALLOT_DEPTH_HEIGHT (§27A.7.4): before it the old rule; from it a repeal's cooldown 2 and an
         // activation fewer than the network's decide depth after the last voting block refused here, so it is never counted
@@ -622,10 +633,16 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
       const net = had.networkId;
       const history = historyFor(net, had.publishedAt, p.class);
       if (!history) return 'pending';
+      // the version in force at its publication, as add() read it (ruling #5242 Q1); not held yet: read again later
+      let versionAtPublication = null;
+      if (depthVersionHeld && !underDepthRule(had.publishedAt, depthHeightFor ? depthHeightFor(net) : 0)) {
+        versionAtPublication = depthVersionHeld(net, had.publishedAt);
+        if (versionAtPublication === undefined) return 'pending';
+      }
       // 2.0 (kanban #1489 port of #1631): the schedule is read by proposalStands itself, as add() reads it - host removals, the #1196
       // depth rule and its repeal cooldown included. Signature and deposit were checked at intake and do not move with the history:
       // `probe` (activation at the top, so it stands) gives the window, `face` whether its own activation still stands on it.
-      const opts = { publishedAt: had.publishedAt, depositSats: 0, lowestBondMinSats: 10n ** 30n, verify: () => true, history,
+      const opts = { publishedAt: had.publishedAt, versionAtPublication, depositSats: 0, lowestBondMinSats: 10n ** 30n, verify: () => true, history,
         schedule: (scheduleFor && scheduleFor(net)) || schedule, repealSchedule: (repealScheduleFor && repealScheduleFor(net)) || repealSchedule,
         ...(depthHeightFor ? { depthHeight: depthHeightFor(net) } : {}), ...(minDecideDepthFor ? { minDecideDepth: minDecideDepthFor(net) } : {}) };
       const probe = proposalStands({ ...p, activationHeight: 0xffffffff }, opts);

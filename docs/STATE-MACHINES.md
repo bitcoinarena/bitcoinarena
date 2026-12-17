@@ -2371,3 +2371,22 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
 - The rules that belong to no round follow versionInForce at the census height: the gateway's Lightning-key proof per epoch and the
   signed-guardian body.
 - The login page hands over a pocket by default on testnet4 (?pocket=0 opts out, kept per browser); never on mainnet.
+
+#### Ballot depth rule by version (ballot.js underDepthRule, proposals.js add/reschedule, ballot-tally.js ruleOf; spec ruling #5242 Q1, #1202)
+- On the 2.0 line the #1196 rule switches by version, not by a compiled height (§27A.10 point 4). The rule: decided 3 deep at least,
+  a repeal's or host removal's cooldown 2, an activation fewer than 3 blocks after the last voting block invalid on its face.
+- Which rule a proposal is under:
+  - published at or after its network's BALLOT_DEPTH_HEIGHT (mainnet and regtest 0): under the rule;
+  - published lower, and the version in force at its publication height is 42 or later (version-in-force.js, read off the census there):
+    under the rule (BALLOT_DEPTH_VERSION = 42);
+  - published lower, and 41 or no version is in force there: the old rule (depth 1, cooldown 0). Testnet4's BALLOT_DEPTH_HEIGHT stays
+    Infinity, kept only as 1.9 history.
+- States of that reading, per (network, publication height): not read -> read (a version, or null for none). A read value is kept,
+  at most 256 entries; a buried height's census does not move.
+- Invariant: no seat decides on a guess.
+  - While the census there cannot be read, POST /proposal answers 503.
+  - reschedule answers 'pending'.
+  - The tally does not decide the proposal and reads it again next pass.
+- Test: `packages/arena-node/test/sm5242-ballot-depth-version.test.js`. A proposal published under 41 is decided at depth 1, and a
+  repeal there takes cooldown 0. One published under 42 is decided 3 deep, a repeal there needs cooldown 2, and a too-short activation
+  is never counted. A census that cannot be read gives a 503 and no decision.
