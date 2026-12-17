@@ -19,7 +19,7 @@
 import { Writer } from './encode.js';
 import { taggedHash } from './hash.js';
 import { TAG } from './constants.js';
-import { parseTransaction, commitmentsOf } from './tx.js';
+import { parseTransactionKept, commitmentsOf } from './tx.js';
 import { positionIn } from './partial-view.js';
 
 export const REAFFIRM_MAGIC = Uint8Array.from([0x41, 0x52, 0x4e, 0x46]);     // "ARN" 'F'
@@ -72,7 +72,7 @@ export function reaffirmedBonds(view, entries, { atHeight, networkId, verify } =
     (block.transactions || []).forEach((raw, i) => {
       const position = positionIn(block, i);   // a partial block's kept position (partial-view.js)
       let tx;
-      try { tx = parseTransaction(raw); } catch { return; }
+      try { tx = parseTransactionKept(raw); } catch { return; }
       for (const c of commitmentsOf(tx)) {
         const p = readReaffirmationPayload(c);
         if (!p || !sameReaffirmBytes(p.networkPrefix, prefix)) continue;

@@ -189,7 +189,7 @@
 
   /**
    * THE DOOR THE SESSION PROVED IS INSIDE THE ROUND (kanban #4902, live 2026-12-14 Next Block v12: "the seats refused the session: a hosted client
-   * asks nobody outside the round (beelink.tail1723e2.ts.net)"): Client.at reaches a committee member at the endpoint its bond's advertisement
+   * asks nobody outside the round (seat-host.tail0000aa.ts.net)"): Client.at reaches a committee member at the endpoint its bond's advertisement
    * names - proven into the agreed chain, signed by the node key, that key one of the round contract's committee (the contract bound to the round
    * id) - and a seat's advert may name another address than the one the handoff lists for it (seat5 is reached at seat5.testnet.bitcoinarena.io and
    * advertises a tailnet Funnel path). That endpoint is a seat of the committee, as the play policy already lets the page reach it (#4888,

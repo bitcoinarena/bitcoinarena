@@ -41,7 +41,10 @@ export function utf8Encode(str) {
  * bad input accepts messages a stricter peer rejects.
  */
 export function utf8Decode(bytes) {
-  let s = '';
+  // ONE FLAT STRING, NOT A CHAIN OF `s +=` (kanban #5215): appending a character at a time left a cons-string tree in V8 - a 40-character
+  // relay URL held ~0.8 KB - and a seat keeps tens of thousands of decoded contracts (7 relays each): 6.8 M such pieces, ~360 MB of a
+  // seat's heap. The code units are gathered and made into one string at the end; the string and every error are as before.
+  const units = [];
   for (let i = 0; i < bytes.length;) {
     const b0 = bytes[i];
     let c, need;
@@ -66,12 +69,15 @@ export function utf8Decode(bytes) {
     if (c > 0x10ffff) throw new Error('code point out of range at ' + i);
     if (c >= 0xd800 && c <= 0xdfff) throw new Error('surrogate encoded in UTF-8 at ' + i);
 
-    if (c < 0x10000) s += String.fromCharCode(c);
+    if (c < 0x10000) units.push(c);
     else {
       c -= 0x10000;
-      s += String.fromCharCode(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
+      units.push(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
     }
     i += need + 1;
   }
-  return s;
+  if (units.length <= 4096) return String.fromCharCode.apply(null, units);
+  const parts = [];
+  for (let k = 0; k < units.length; k += 4096) parts.push(String.fromCharCode.apply(null, units.slice(k, k + 4096)));
+  return parts.join('');
 }

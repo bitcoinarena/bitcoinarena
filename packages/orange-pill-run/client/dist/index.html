@@ -99,7 +99,7 @@ td button.rp { padding: 3px 8px; font-size: .8rem; border-radius: 7px; }
 body.bridged header h1, body.bridged header p { display: none; }
 body.bridged header { justify-content: space-between; }
 body.bridged .tag { margin-left: 0; }
-/* kanban #3251 (owner 2026-11-22, iPhone): the intro fits the frame with no scrollbar. The three short facts stay one row; short frames
+/* kanban #3251 (owner 2026-11-22, a phone): the intro fits the frame with no scrollbar. The three short facts stay one row; short frames
    (a phone with its browser bars: the frame is the screen less the bars and the Arena's 41 + 30 px) get tighter type and spacing. If a
    frame is smaller still, only the sheet scrolls, without a visible bar. */
 .facts .f3 dd { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -122,7 +122,7 @@ body.bridged .tag { margin-left: 0; }
 .topup { flex: none; margin-top: 6px; padding: 6px 12px; font-size: .86rem; border-color: var(--green); color: var(--green); white-space: nowrap; }
 /* a small phone (owner 2026-11-22): one-line eligibility, a smaller facts row */
 @media (max-height: 760px) { .facts dt { font-size: .66rem; } .facts dd { font-size: .86rem; } .facts { margin: 0 0 8px; } }
-/* THE RESULT ON A PHONE (owner 2026-11-22, iPhone: "alle Knöpfe in eine Zeile"; the sheet scrolled): the three buttons in one row of equal
+/* THE RESULT ON A PHONE (owner 2026-11-22, a phone: "alle Knöpfe in eine Zeile"; the sheet scrolled): the three buttons in one row of equal
    widths, short labels on a phone; a compact score table; one line for the facts */
 .row.r3 { flex-wrap: nowrap; } .row.r3 button { flex: 1 1 0; min-width: 0; padding: 11px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row.r3 .sm { display: none; }
@@ -142,7 +142,7 @@ body.bridged .tag { margin-left: 0; }
 body.bridged.nowal header { display: none; }
 /* kanban #3251: the speaker toggle in the header (music + effects, effects only, off) */
 .snd { font-size: .9rem; line-height: 1; padding: 3px 8px; border-radius: 99px; color: var(--soft); white-space: nowrap; flex: none; }
-/* ONE TOP ROW, ALWAYS (owner 2026-11-22, iPhone): the wallet truncates, the speaker and the round badge stay right */
+/* ONE TOP ROW, ALWAYS (owner 2026-11-22, a phone): the wallet truncates, the speaker and the round badge stay right */
 body.bridged header { flex-wrap: nowrap; align-items: center; gap: 8px; } body.bridged .wal { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; } body.bridged .tag { flex: none; }
 body.bridged .snd { margin-left: auto; } body:not(.bridged) .snd { margin-left: auto; } body:not(.bridged) .tag { margin-left: 0; }
 /* kanban #3251 (owner 2026-11-22): the top 10 on the intro, compact rows; on a short frame only this list scrolls, never the page */
@@ -2223,7 +2223,7 @@ function paintIntro() {
   tg.classList.toggle("test", !!(S.round && S.round.test)); tg.title = !bridge ? "Practice: open the game in the Arena to play the round" : S.round ? (S.round.test ? "Test round " : "Round ") + (S.round.number || "") : "";
   paintWallet();
   HOOKS.intro = m;
-  // A SMALL PHONE (owner 2026-11-22, iPhone): the whole intro, Rules and Leaderboard included, fits its frame - if the 10 rows do not, the top 3
+  // A SMALL PHONE (owner 2026-11-22, a phone): the whole intro, Rules and Leaderboard included, fits its frame - if the 10 rows do not, the top 3
   // and the player's own row (the full 10 in the Leaderboard sheet); the 10 again once there is room
   // (the board's own box scrolling counts as not fitting: the rows are shown whole)
   const sh = $("intro"), ib = $("iBoard");
@@ -2372,7 +2372,7 @@ function paintResult({ res, mode: m, entry: en, sending = false }) {
     saved.best.push({ score: res.total, time: res.timeS, finished: res.finished }); saved.best.sort((a, z) => z.score - a.score); saved.best = saved.best.slice(0, 5); save();
     model.rank = "Practice best: " + saved.best[0].score; model.left = bridge ? "" : "Open the game in the Arena to play the daily round.";
   }
-  // compact (owner 2026-11-22, iPhone): one facts row when the service answered; the practice and replay lines as before
+  // compact (owner 2026-11-22, a phone): one facts row when the service answered; the practice and replay lines as before
   if (model.facts) { $("rRank").textContent = model.facts; $("rBeat").textContent = ""; $("rLeft").textContent = ""; }
   else { $("rRank").textContent = model.rank || ""; $("rBeat").textContent = model.beat || ""; $("rLeft").textContent = model.left || ""; }
   const used = usedOf(S.me, openedIn()), max = S.round ? Number(S.round.maxAttempts || 5) : 5;

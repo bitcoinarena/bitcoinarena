@@ -48,7 +48,7 @@ export function marketKeyWindowFromMs(env = process.env) {
  * A ROUND'S ATTEMPT CLOCK (kanban #4082, ruling #4055 (1) and (5)): D counts from its seating close, and attempts go on only until 30 s
  * before ITS entry close - for every round, free ones too (the ruling names no stake). #4056 cut off paying rounds only, and dropped the
  * cut-off for a run begun past it: a committee's key asked for again by a later round, or a free round's, went on attempting for hours
- * (live 2026-12-04: 1,649 attempts in 9 h, 6,450 in 34 h, the Beelink's load 17-19). A run begun past its round's cut-off (a table's later
+ * (live 2026-12-04: 1,649 attempts in 9 h, 6,450 in 34 h, the seat host's load 17-19). A run begun past its round's cut-off (a table's later
  * ask, a key asked for again after the entries closed - that round is VOID whatever forms, #4056; the committee's key serves its next
  * rounds) gets LATE_RUN_MS from its start and no more: five windows, enough for a committee whose members are all there, and the run ends.
  */

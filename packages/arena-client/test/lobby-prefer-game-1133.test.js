@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE OPENED GAME'S CONTRACTS FIRST (kanban #1133): the first lobby read on the owner's iPhone fetched 64 contracts of other games first.
+// THE OPENED GAME'S CONTRACTS FIRST (kanban #1133): the first lobby read on the owner's phone fetched 64 contracts of other games first.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchLobby, LOBBY_OTHER_CONTRACTS_PER_READ } from '../src/lobby.js';

@@ -74,7 +74,7 @@ const same = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array
  * contributions held at the last run short of some. With every contribution in (or no count at all) the next run is in `everyMs`; short
  * of one, a run that added a peer or a contribution goes back to `everyMs`, one that added nothing doubles the wait, up to `maxMs`.
  *
- * STUCK PAST THE COUNT BACKS OFF TOO (kanban #4054, measured 2026-12-01 on the Beelink seats: 1,350-4,200 GET /dkg-agreement a minute per seat,
+ * STUCK PAST THE COUNT BACKS OFF TOO (kanban #4054, measured 2026-12-01 on the seat host's seats: 1,350-4,200 GET /dkg-agreement a minute per seat,
  * 47-57 % CPU; the seat logs: "no key after 3944 runs - 4 of the 5 members of the qualified set have signed it", "no key after 1428 runs - 7 of
  * the committee's 7 signer nodes have contributed and no qualified set this node can sign was proposed yet"). Every contribution held but no
  * share was "no count" and ran every second until the entry closed, each run asking every peer. Now any run that kept no share is progress
@@ -185,7 +185,7 @@ export const dealDigest = (epochId, bytes) => {
 const sigOf = (x) => { try { const h = String(x || '').trim(); return /^[0-9a-f]{128}$/.test(h) ? Uint8Array.from(Buffer.from(h, 'hex')) : null; } catch { return null; } };
 
 /**
- * A PUSHED CONTRIBUTION IS NOT TAKEN; THE DEALER IS ASKED FOR IT (kanban #3852, wf1489 r20 gossip-3, measured on the MacBook: a stranger
+ * A PUSHED CONTRIBUTION IS NOT TAKEN; THE DEALER IS ASKED FOR IT (kanban #3852, wf1489 r20 gossip-3, measured on the test machine: a stranger
  * who knows only the committee's public keys dealt a polynomial of its own "from" an honest member H and POSTed it to the other members
  * before H's own arrived - nothing in a contribution is signed by the key it names (the proof of knowledge is bound to the dealer's
  * signer node number, and the dealer picks its sealing key), dkg_contributions keeps the first one per dealer, so both seats held the

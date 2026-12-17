@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A NODE WHOSE READ FAILED IS SKIPPED FOR FAILED_NODE_SKIP_MS (kanban #1133): every lobby read on the owner's iPhone asked the stopped T3
+// A NODE WHOSE READ FAILED IS SKIPPED FOR FAILED_NODE_SKIP_MS (kanban #1133): every lobby read on the owner's phone asked the stopped T3
 // seats and the dead quick tunnels of its kept list.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

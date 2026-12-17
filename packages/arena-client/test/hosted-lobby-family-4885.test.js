@@ -12,7 +12,7 @@ const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.met
 test('#4885 the hosted lobby takes a row of any hosted version of the tile family', () => {
   const at = html.indexOf('function hostedGameLobby(game)');
   assert.ok(at > 0);
-  const body = html.slice(at, at + 4000);
+  const body = html.slice(at, at + 9000);   // kanban #5121b: the lobby's first part grew (no window for a day game or a market)
   assert.match(body, /const ids = new Set\(\[id, \.\.\.\(window\.ARENA_GAME_FAMILY \|\| \[\]\)\.map/);
   assert.match(body, /ids\.has\(ARENACLIENT\.toHex\(r\.contract\.gameId\)\) && \(ARENACLIENT\.toHex\(r\.contract\.gameId\) === id \|\| rowHosted\(r\)\)/);
   assert.ok(!/ARENACLIENT\.toHex\(r\.contract\.gameId\) === id && Number\(r\.entryCloseMs\)/.test(body), 'not the shown version alone');

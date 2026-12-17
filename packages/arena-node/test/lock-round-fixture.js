@@ -23,7 +23,7 @@ import { DKG_VOID_BEFORE_ENTRY_CLOSE_MS, attemptClockRules } from '../src/dkg-at
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
 // the claim key's lead before a paying round's entry close (ruling #4055 (5): 30 s) and 30 s for the members' runs themselves - seven members'
-// runs took over 10 s in a full parallel run (load 39 on the MacBook, h2h-lock-set-2561)
+// runs took over 10 s in a full parallel run (load 39 on the test machine, h2h-lock-set-2561)
 const KEY_LEAD_MS = DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 30000;
 // the most a paying round whose key is still to be made starts after its entry close: its DKG deadline (start - 90 s) is then 60 s before the close
 const START_AFTER_CLOSE_MS = 30000;
@@ -182,7 +182,7 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
     }
     // AND ITS KEY CAN FORM IN TIME (kanban #3919): no attempt is signed before the DKG deadline, the seating close + 30 s = start - 90 s
     // (server.js claimKeyTiming), nor from 30 s before the entry close. The template closes the entries 58.5 s before the start, which
-    // leaves the members 1.5 s between the two - at load 30 on the MacBook their runs took longer and the key never stood. A round whose key
+    // leaves the members 1.5 s between the two - at load 30 on the test machine their runs took longer and the key never stood. A round whose key
     // is still to be made starts at most 30 s after its close here (the deadline 60 s before the close), and its committee time stays the
     // protocol's 60 s (MIN_ENTRY_WINDOW_MS) before the start - its entries open earlier; its end follows the start.
     const roomy = drafted.entryCloseMs + BigInt(START_AFTER_CLOSE_MS);

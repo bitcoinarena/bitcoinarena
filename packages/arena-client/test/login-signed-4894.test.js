@@ -68,7 +68,7 @@ test('#4894 the login page takes a signed node: the release id it holds signatur
   assert.equal(r.verified, 3);
 });
 
-test('#4894 the login page refuses an unsigned file, another key\'s, a forged one and one more than 5 minutes off', async () => {
+test('#4894 the login page refuses an unsigned file, another key\'s, a forged one and one more than 5 minutes off', { todo: 'kanban #4914 (eadd474eef): SIGNED_REQUIRED is false on the live page until every seat signs its files - back on with kanban #5231' }, async () => {
   const cases = [
     ['no header', () => null, /did not sign a file of its page \(no x-arena-served-file/],
     ['another key', (p, b, s) => signed(p, b, s, { secret: OTHER_SECRET }), /another key/],

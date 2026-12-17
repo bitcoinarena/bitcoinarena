@@ -125,6 +125,37 @@ function leavesFor(rank, p, q) {
 }
 const joinBytes = (list) => { const out = new Uint8Array(list.reduce((n, x) => n + x.length, 0)); let at = 0; for (const x of list) { out.set(x, at); at += x.length; } return out; };
 
+// THE SEATING AGENT'S WRITES, COUNTED PER ROUND (kanban #5233, measured 2026-12-17 on the test host seats: GET /seating-batch was 242 of ~2,000 requests a
+// minute at one seat but 61 of its 95 MB a minute of answers - the same 12-round query ~170 times a minute, 254-400 KB each, built from ~10 SELECTs per
+// round and JSON.stringify'd again for every peer; the 500 ms door cache took 14-43 of them). Every write the agent makes goes through this db: a write
+// naming its round first (INSERT (round_id, ...) / DELETE ... WHERE round_id = ?) stamps that round, any other write stamps every round. A round's answer
+// is kept as its JSON text until its stamp moves (batchJsonOf).
+const WRITE_SQL = /^\s*(INSERT|UPDATE|DELETE|REPLACE|ALTER|CREATE|DROP)\b/i;
+const ROUND_FIRST_SQL = /^\s*(INSERT(\s+OR\s+\w+)?\s+INTO\s+\w+\s*\(\s*round_id\b|DELETE\s+FROM\s+\w+\s+WHERE\s+round_id\s*=\s*\?)/i;
+export function writeStamped(db, { stamp, stampAll }) {
+  const kinds = new Map();   // sql -> 0 read, 1 write of one round (first parameter), 2 any other write
+  const wrapped = new WeakMap();
+  const kindOf = (sql) => { let k = kinds.get(sql); if (k === undefined) { k = !WRITE_SQL.test(sql) ? 0 : ROUND_FIRST_SQL.test(sql) ? 1 : 2; kinds.set(sql, k); } return k; };
+  const after = (k, args) => { const a = args[0]; if (k === 1 && a instanceof Uint8Array && a.length === 32) stamp(a); else stampAll(); };
+  return {
+    prepare(sql) {
+      const st = db.prepare(sql), k = kindOf(sql);
+      if (k === 0) return st;
+      let w = wrapped.get(st);
+      if (!w) {
+        w = {
+          run: (...args) => { try { return st.run(...args); } finally { after(k, args); } },
+          get: (...args) => { try { return st.get(...args); } finally { after(k, args); } },
+          all: (...args) => { try { return st.all(...args); } finally { after(k, args); } },
+        };
+        wrapped.set(st, w);
+      }
+      return w;
+    },
+    exec(sql) { try { return db.exec(sql); } finally { stampAll(); } },
+  };
+}
+
 export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, nowMs = () => Date.now(), log = () => {}, windowOf = () => null,
   onSeated = () => {}, leftNode = () => false, contractOf = () => null, leftOutOf = () => [], testHoldPresents = null, endpointOf = null, holdsOf = null, servesRound = () => true, proveReach = null, silentAfterMs = SILENT_AFTER_MS }) {
   // `proveReach(endpoint, nodeHex)` (kanban #3932, spec ruling 2026-11-28 point 2): does the node at its advertised (or announced) endpoint
@@ -137,7 +168,15 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // undrawn, and every seated node names them in its SEEN
   // `leftNode(nodeHex)`: the node's owner took it out of every seating with the emergency key (§23A.5a, protocol 17) - its PRESENT is
   // not counted, and this node signs none once it holds its own request
-  const db = round.db;
+  // kanban #5233: the agent's writes stamp the rounds they touch (writeStamped), so GET /seating-batch can keep a round's answer until it changes
+  let stampAllAt = 0, stampAt = 0;
+  const roundStamps = new Map();   // round hex -> stamp of its last write
+  const ROUND_STAMPS_MOST = 20000;
+  const db = writeStamped(round.db, {
+    stamp: (rid) => { const h = toHex(rid); roundStamps.delete(h); roundStamps.set(h, ++stampAt);
+      if (roundStamps.size > ROUND_STAMPS_MOST) { roundStamps.delete(roundStamps.keys().next().value); stampAllAt = ++stampAt; } },
+    stampAll: () => { stampAllAt = ++stampAt; },
+  });
   db.exec(`
     CREATE TABLE IF NOT EXISTS seat_presents (round_id BLOB NOT NULL, role TEXT NOT NULL, node TEXT NOT NULL, bytes BLOB NOT NULL,
       PRIMARY KEY (round_id, role, node));
@@ -771,11 +810,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   const closeOf = (w) => (w.t.attempt ? Number(w.t.close) : Number(seatingCloseMs(w.t.contract)));
   /** Until when a seating may still move (#4891 before the start): an attempt's end (kanban #4900). */
   const movesUntil = (w) => (w.t.attempt ? w.t.attemptEnd : w.t.start);
-  // PAGE BY PAGE (kanban #3904, a copy of Beelink seat 2's store on the MacBook): the first tick read every row of the rounds table in one
+  // PAGE BY PAGE (kanban #3904, a copy of seat 2 (the seat host)'s store on the test machine): the first tick read every row of the rounds table in one
   // .all() - 869,467 contracts, 858 MB of BLOBs, each its own malloc'd buffer, all alive together - so glibc's heap reached ~1.3 GB in the
   // first minutes of every start and kept it for good (a seat at ~2.4 GB resident within 20 min), larger with every round stored.
   // INDEX_PAGE rows a statement now; the rows and their order are the same.
-  // AND THE LOOP LET GO BETWEEN PAGES (kanban #4784, measured 2026-12-14 on Beelink seat 1's restart: the first tick read ~900,000 rows in one
+  // AND THE LOOP LET GO BETWEEN PAGES (kanban #4784, measured 2026-12-14 on seat 1 (the seat host)'s restart: the first tick read ~900,000 rows in one
   // turn, 20 s of a cold store's disk on the seat's thread while /identity and every peer's ask waited): one page a turn, the tick awaits them all
   const indexPage = roundsFollower(db, { name: 'seating-index', columns: 'round_id, contract', onRows: (rows) => {
     for (const r of rows) {
@@ -1400,6 +1439,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
             const cert = hexOf(a.cert && a.cert[w.role]);
             if (cert) keepCert(w.t.rid, w.role, cert);
             const sig = a.sig && a.sig[w.role];
+            // the members' signatures it hands on (kanban #5204), at most `slots` of them, each checked as from its signer
+            const relayed = a.relay && Array.isArray(a.relay[w.role]) ? a.relay[w.role].slice(0, w.slots) : [];
+            if (w.phase === PHASE.CLOSED) for (const x of relayed) if (x && typeof x === 'object') keepSig(w, x);
             if (sig && typeof sig === 'object') {
               if (w.phase === PHASE.CLOSED) keepSig(w, sig);
               if (w.phase === PHASE.JOINING || (w.phase === PHASE.CLOSED && !mySignature(w.t.rid, w.role))) sigs.push(sig);
@@ -2129,16 +2171,68 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     }
     return { ok: true, taken, refused: refused.slice(0, 8) };
   }
+  // THE OTHER MEMBERS' SIGNATURES OVER THIS NODE'S SEATING, HANDED ON (kanban #5204, measured 2026-12-16): a seating signature was read only from its signer,
+  // so a seat that timed out on a member (load; a 5 s timeout, then a rest of 30 s doubling) never held that member's signature - it could not make the
+  // certificate, and at close + grace it called the member silent and re-signed without it, each seat past a different set. Handed on by every peer that
+  // holds them, each with its SEEN, justification and slash_presigs, a signature reaches every seat that reaches anyone; it is checked as if it came from
+  // its signer (keepSig). Only while the round has no certificate here, only over the seating this node signs now: at most slots - 1 per role.
+  // An older seat reads past the field.
+  function relayOf(rid, role) {
+    if (db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, role)) return [];
+    const r = db.prepare('SELECT seated FROM seat_signed WHERE round_id = ? AND role = ?').get(rid, role);
+    if (!r) return [];
+    const seated = JSON.parse(r.seated);
+    const id = toHex(seatingId({ roundId: rid, role, seated: seated.map(fromHex) }));
+    return db.prepare('SELECT node, signature, justification FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node != ?').all(rid, role, id, me)
+      .filter((x) => seated.includes(x.node)).map((x) => {
+        const seen = db.prepare('SELECT present, left_out, signature FROM seat_seen WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(rid, role, id, x.node);
+        const presigs = presigRows(rid, x.node);
+        return { node: x.node, seated, signature: toHex(new Uint8Array(x.signature)),
+          ...(seen ? { seen: { present: JSON.parse(seen.present), leftOut: JSON.parse(seen.left_out), signature: toHex(new Uint8Array(seen.signature)) } } : {}),
+          ...(x.justification ? { justification: toHex(new Uint8Array(x.justification)) } : {}),
+          ...(presigs.length ? { presigs: presigs.map((p) => ({ txid: p.txid, vout: Number(p.vout), signature: toHex(new Uint8Array(p.signature)) })) } : {}) };
+      });
+  }
   /** GET /seating-batch: for each named round, the PRESENTs held, this node's seating signatures and the certificates. */
   function batchOf(ridHexes) {
     const rounds = {};
     for (const h of ridHexes) {
       const rid = fromHex(h);
       const t = starts.get(h);
-      rounds[h] = { presents: presentsOf(rid), sig: Object.fromEntries(SEATING_ROLES.map((r) => [r, mySignature(rid, r)])),
+      const relay = Object.fromEntries(SEATING_ROLES.map((r) => [r, relayOf(rid, r)]).filter(([, l]) => l.length));
+      rounds[h] = { presents: presentsOf(rid), sig: Object.fromEntries(SEATING_ROLES.map((r) => [r, mySignature(rid, r)])), ...(Object.keys(relay).length ? { relay } : {}),
         cert: Object.fromEntries(SEATING_ROLES.map((r) => [r, certOf(rid, r)])), ...(t && t.attempt ? { attempt: t.attempt } : {}) };   // kanban #4900
     }
     return { rounds };
+  }
+  // GET /seating-batch AS TEXT (kanban #5233): exactly JSON.stringify(batchOf(ids)), each round's part kept as text until a write of the agent stamps
+  // that round (or every round) or BATCH_KEPT_MS pass (a round transcript-prune.js deletes is let go by forget(), and at the latest then). The
+  // round's attempt (kanban #4900) lives in memory, not in a row: it is put in at each answer, never kept
+  const batchKept = new Map();   // round hex -> { stamp, at, text } (text without the attempt)
+  const BATCH_KEPT_MOST = 2048, BATCH_KEPT_MS = 15000;
+  const roundTextOf = (h) => {
+    const stamp = Math.max(stampAllAt, roundStamps.get(h) || 0), now = Date.now();
+    const had = batchKept.get(h);
+    if (had && had.stamp === stamp && now - had.at < BATCH_KEPT_MS) return had.text;
+    const rid = fromHex(h);
+    const relay = Object.fromEntries(SEATING_ROLES.map((r) => [r, relayOf(rid, r)]).filter(([, l]) => l.length));
+    const text = JSON.stringify({ presents: presentsOf(rid), sig: Object.fromEntries(SEATING_ROLES.map((r) => [r, mySignature(rid, r)])), ...(Object.keys(relay).length ? { relay } : {}),
+      cert: Object.fromEntries(SEATING_ROLES.map((r) => [r, certOf(rid, r)])) });
+    batchKept.delete(h); batchKept.set(h, { stamp, at: now, text });
+    if (batchKept.size > BATCH_KEPT_MOST) batchKept.delete(batchKept.keys().next().value);
+    return text;
+  };
+  function batchJsonOf(ridHexes) {
+    const seen = new Set(), parts = [];
+    for (const h of ridHexes) {
+      if (seen.has(h)) continue;   // one key per round, as JSON.stringify of the object batchOf builds
+      seen.add(h);
+      const t = starts.get(h);
+      let text = roundTextOf(h);
+      if (t && t.attempt) text = `${text.slice(0, -1)},"attempt":${JSON.stringify(t.attempt)}}`;
+      parts.push(`${JSON.stringify(h)}:${text}`);
+    }
+    return `{"rounds":{${parts.join(',')}}}`;
   }
 
   // A TABLE'S ROUND IS SEATED BY ITS TABLE'S FIRST ROUND (pick (c)): every lookup by round maps it there
@@ -2237,12 +2331,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     /** The other members' seating signatures this seat holds of a round's role: { node, seated } each (kanban #5107: read here, not off the table by SQL). */
     sigsOf: (rid, role) => db.prepare('SELECT node, seated FROM seat_sigs WHERE round_id = ? AND role = ?').all(rid, role).map((r) => {
       let seated = null; try { seated = JSON.parse(r.seated); } catch { seated = null; } return { node: r.node, seated }; }),
-    takePresent, presentsOf, mySignature, certOf: (rid, role, at = rid) => certOf(seatRoundOf(at, role), role), keepCert, equivocationOf, takePresents, batchOf,
+    takePresent, presentsOf, mySignature, certOf: (rid, role, at = rid) => certOf(seatRoundOf(at, role), role), keepCert, equivocationOf, takePresents, batchOf, batchJsonOf,
     /** The round whose certificate seats `rid`: itself, its table's first, or a later check-in (kanban #1020). */
     seatRoundOf: (rid, role = 'settlement') => seatRoundOf(rid, role),
     /** The table round a door's certificate is on, and its index (kanban #1020): 0 for the table's first. */
     certRoundOf: (at, role) => { const r = toHex(seatRoundOf(at, role)); const e = (reseats.get(`${toHex(seatOf(at))}:${role}`) || []).find((x) => toHex(x.rid) === r); return e ? e.index : 0; },
     /** A round deleted from the store (transcript-prune.js, unused and past its windows): its certificates leave memory too. */
-    forget: (ridHex) => { for (const role of SEATING_ROLES) { certs.delete(`${ridHex}:${role}`); pending.delete(`${ridHex}:${role}`); signedAt.delete(`${ridHex}:${role}`); } },   // kanban #4192: signedAt too
+    forget: (ridHex) => { batchKept.delete(ridHex); for (const role of SEATING_ROLES) { certs.delete(`${ridHex}:${role}`); pending.delete(`${ridHex}:${role}`); signedAt.delete(`${ridHex}:${role}`); } },   // kanban #4192: signedAt too
   };
 }

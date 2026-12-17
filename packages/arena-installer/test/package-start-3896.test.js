@@ -4,7 +4,7 @@
 // rolled onto it needed packages/arena-donor copied from git - main.js imports arena-donor/src/donor.js and runs bin/arena-donor.mjs on a
 // node given ARENA_DEV_WASM_PKG, as the seats are. This test takes a built archive (ARENA_PACKAGE=<...linux-x64.tar.gz>), unpacks it
 // into a fresh directory and starts its packages/arena-node/src/main.js as a seat is started (ARENA_DEV_WASM_PKG set, no checkout
-// beside it) far enough to answer GET /identity. The package's own runtime/node runs it on Linux; elsewhere (the MacBook) this node
+// beside it) far enough to answer GET /identity. The package's own runtime/node runs it on Linux; elsewhere (the test machine) this node
 // runs the package's code - its dependencies are JavaScript only. Without ARENA_PACKAGE it is skipped: it is a release step.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

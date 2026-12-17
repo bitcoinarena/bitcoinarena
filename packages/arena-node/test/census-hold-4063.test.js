@@ -3,8 +3,8 @@
 // kanban #4063: A POSTED SERIES HELD A SEAT'S LOOP ~2 MIN. Measured 2026-12-02 on the live testnet4 seats (pin 0646119ea): every POST /series
 // of the next day's grids checks the series' bond_min against the census at seven heights (server.js bondMinFloorFor), and every census
 // read the whole ~8,300-block view again - every transaction parsed and hashed in newestUpdates, every block's merkle tree hashed in
-// chainViewOf, chainFactsAt's maps built twice, every bond body's signature verified. 1.3 s a census on a MacBook, ~115 s of processor a
-// posting on a Beelink seat; /roles 3-7 s or no answer, the watcher at 8 of 14 seats.
+// chainViewOf, chainFactsAt's maps built twice, every bond body's signature verified. 1.3 s a census on a laptop, ~115 s of processor a
+// posting on a seat host seat; /roles 3-7 s or no answer, the watcher at 8 of 14 seats.
 // SAFE: what each block carries is read once (kept with the block), the chain facts are one index extended as the chain grows, a signature
 // is checked once, and a view's blocks are read ahead in slices - so after the read-ahead no census of the view holds the loop 200 ms, and
 // the census of one more block costs about what one block holds. What a census answers is unchanged (the same census at every height,

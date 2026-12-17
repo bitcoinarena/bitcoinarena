@@ -191,7 +191,7 @@ export const BOOK_PAGE_BYTES = Math.floor(BODY_MOST / 4);
 export const SYNC_TAKE_YIELD = 32;
 // A ROUND WHOSE SEATS DO NOT ANSWER IS NOT READ AGAIN EVERY SWEEP (kanban #3914, measured 2026-11-28: 275 market rounds at one seat with two dead
 // seats in their committee never heard a threshold, and every settle sweep - 60 s at most - asked every other seat of each again: ~11 MB/min from
-// one external seat into the seven Beelink seats). A failed read waits SYNC_RETRY_FIRST_MS, doubling to SYNC_RETRY_MAX_MS; a round failing for
+// one external seat into the seat host's seven seats). A failed read waits SYNC_RETRY_FIRST_MS, doubling to SYNC_RETRY_MAX_MS; a round failing for
 // SYNC_GIVE_UP_MS is not read again (until a restart, or a forced read). A peer that failed SYNC_PEER_FAILS reads in a row (any round) is
 // skipped, counted unheard, for SYNC_PEER_SKIP_MS doubling to SYNC_PEER_SKIP_MAX_MS. A read that reaches the threshold clears its round.
 export const SYNC_RETRY_FIRST_MS = Number(process.env.ARENA_SYNC_RETRY_FIRST_MS || 30000);
@@ -2228,8 +2228,12 @@ export class OrderBook {
     };
     const inLapsed = () => this.db.prepare('SELECT k, record FROM market_batches WHERE round_id = ? AND certificate IS NULL').all(rid)
       .some((r) => { if (!this.lapsed(Number(r.k))) return false; try { const rec = JSON.parse(r.record); return (rec.orders || []).some((o) => String(o).toLowerCase() === eh) || wouldFill(rec); } catch { return true; } });
-    const inPending = this.pending(roundIdBytes, { lapsedOut: true }).length > 0 || inLapsed();
-    return { book: true, filled: positionFilled(p), cancelled: !!(p && p.cancelled), inPending };
+    // kanban #5162: `lapsedOnly` says the wait is for a LAPSED batch alone (no live pending one) - the share door passes it over from G, as
+    // the settlement (#bookPlan, pending({ lapsedOut: true })) already does; the return door reads inPending as before
+    const live = this.pending(roundIdBytes, { lapsedOut: true }).length > 0;
+    const lapsedOnly = !live && inLapsed();
+    const inPending = live || lapsedOnly;
+    return { book: true, filled: positionFilled(p), cancelled: !!(p && p.cancelled), inPending, ...(lapsedOnly ? { lapsedOnly: true } : {}) };
   }
 
   /**
