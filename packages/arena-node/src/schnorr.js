@@ -11,7 +11,7 @@
 // 3. Exact accept/reject parity with @noble/curves/secp256k1.js across all BIP-340 test vectors
 //    and randomized/edge-case inputs (verified by test/schnorr-wasm-4910.test.js).
 // 4. Non-32-byte messages fall back to @noble/curves/secp256k1.js (tiny-secp256k1 BIP-340 takes 32-byte h).
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -42,6 +42,21 @@ function loadWasm() {
     if (typeof mod.verifySchnorr !== 'function' || typeof mod.signSchnorr !== 'function' || typeof mod.xOnlyPointFromScalar !== 'function') {
       return null;
     }
+    // A SELF-CHECK BEFORE THE FIRST USE (owner ruling 2026-12-16 on #4910): BIP-340 vector 1 must verify, its flipped
+    // signature must not, and a fresh signature must verify under @noble/curves. Anything else: the pure-JS path.
+    const h = (x) => Uint8Array.from(Buffer.from(x, 'hex'));
+    const pub = h('DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659');
+    const msg = h('243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89');
+    const sig = h('6896BD60EEAE296DB48A229FF71DFE071BDE413E6D43F917DC8DCF8C78DE33418906D11AC976ABCCB20B091292BFF4EA897EFCB639EA871CFA95F6DE339E4B0A');
+    const bad = sig.slice(); bad[63] ^= 1;
+    const sk = h('B7E151628AED2A6ABF7158809CF4F3C762E7160F38B4DA56A784D9045190CFEF');
+    const fresh = mod.signSchnorr(msg, sk, randomBytes(32));
+    if (mod.verifySchnorr(msg, pub, sig) !== true || mod.verifySchnorr(msg, pub, bad) !== false
+        || nobleSchnorr.verify(fresh, msg, pub) !== true
+        || Buffer.compare(Buffer.from(mod.xOnlyPointFromScalar(sk)), Buffer.from(pub)) !== 0) {
+      console.warn('[schnorr] tiny-secp256k1 WASM failed its self-check; using pure-JS fallback');
+      return null;
+    }
     return mod;
   } catch {
     return null;
@@ -55,36 +70,30 @@ export function schnorrBackend() {
   return wasm !== null ? 'wasm' : 'js';
 }
 
-/** BIP-340 Schnorr verify: (signature, message, publicKey) -> boolean. Never throws on invalid bytes. */
+/** BIP-340 Schnorr verify: (signature, message, publicKey) -> boolean, as @noble/curves answers it. */
 export function verifySchnorr(signature, message, publicKey) {
-  if (!(signature instanceof Uint8Array) || !(message instanceof Uint8Array) || !(publicKey instanceof Uint8Array)) {
-    return false;
+  // ONLY THE ONE SHAPE BIP-340 FIXES (64-byte signature, 32-byte message and key, all Uint8Array) goes to WASM; every other input is
+  // answered by @noble/curves exactly as before this file (it throws where it threw), so no caller sees a new answer
+  if (wasm !== null && signature instanceof Uint8Array && message instanceof Uint8Array && publicKey instanceof Uint8Array
+      && signature.length === 64 && message.length === 32 && publicKey.length === 32) {
+    // a WASM throw (an x that is no point, r or s out of range) is answered by @noble/curves, never by a guess here
+    try { return wasm.verifySchnorr(message, publicKey, signature) === true; } catch { /* noble below */ }
   }
-  if (signature.length !== 64 || publicKey.length !== 32) return false;
-  if (wasm !== null && message.length === 32) {
-    try {
-      return wasm.verifySchnorr(message, publicKey, signature) === true;
-    } catch {
-      return false;
-    }
-  }
-  try {
-    return nobleSchnorr.verify(signature, message, publicKey) === true;
-  } catch {
-    return false;
-  }
+  return nobleSchnorr.verify(signature, message, publicKey);
 }
 
-/** BIP-340 Schnorr sign: (message, secretKey, auxRand?) -> Uint8Array(64). */
+/** BIP-340 Schnorr sign: (message, secretKey, auxRand?) -> Uint8Array(64).
+ *  RANDOM AUX (owner ruling 2026-12-16 on #4910): with no auxRand given, 32 fresh random bytes - as @noble/curves does - never
+ *  libsecp256k1's deterministic no-aux nonce. A caller that hands its own auxRand keeps it. */
 export function signSchnorr(message, secretKey, auxRand) {
   if (wasm !== null && message instanceof Uint8Array && message.length === 32
       && secretKey instanceof Uint8Array && secretKey.length === 32
       && (auxRand === undefined || (auxRand instanceof Uint8Array && auxRand.length === 32))) {
-    const out = auxRand === undefined
-      ? wasm.signSchnorr(message, secretKey)
-      : wasm.signSchnorr(message, secretKey, auxRand);
-    // Return a tight Uint8Array(64) (same constructor as @noble/curves).
-    return out.constructor === Uint8Array && out.buffer.byteLength === 64 ? out : new Uint8Array(out);
+    try {
+      const out = wasm.signSchnorr(message, secretKey, auxRand === undefined ? new Uint8Array(randomBytes(32)) : auxRand);
+      // Return a tight Uint8Array(64) (same constructor as @noble/curves).
+      return out.constructor === Uint8Array && out.buffer.byteLength === 64 ? out : new Uint8Array(out);
+    } catch { /* a key WASM refuses: @noble/curves answers (and throws its own error) */ }
   }
   return auxRand === undefined
     ? nobleSchnorr.sign(message, secretKey)
@@ -94,8 +103,10 @@ export function signSchnorr(message, secretKey, auxRand) {
 /** BIP-340 x-only public key from 32-byte secret scalar -> Uint8Array(32). */
 export function getPublicKeySchnorr(secretKey) {
   if (wasm !== null && secretKey instanceof Uint8Array && secretKey.length === 32) {
-    const out = wasm.xOnlyPointFromScalar(secretKey);
-    return out.constructor === Uint8Array && out.buffer.byteLength === 32 ? out : new Uint8Array(out);
+    try {
+      const out = wasm.xOnlyPointFromScalar(secretKey);
+      return out.constructor === Uint8Array && out.buffer.byteLength === 32 ? out : new Uint8Array(out);
+    } catch { /* @noble/curves answers */ }
   }
   return nobleSchnorr.getPublicKey(secretKey);
 }

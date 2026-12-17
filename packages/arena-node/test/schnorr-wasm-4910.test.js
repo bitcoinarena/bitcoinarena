@@ -196,9 +196,42 @@ test('#4910 randomized parity: 300 valid, mutated, non-32-byte, and malformed in
     const sig = signSchnorr(msg, sk);
     assert.equal(verifySchnorr(sig, msg, pk), safeNoble(sig, msg, pk), `non-32-byte msg len=${len}`);
   }
-  assert.equal(verifySchnorr(new Uint8Array(63), new Uint8Array(32), pk), false);
-  assert.equal(verifySchnorr(new Uint8Array(64), new Uint8Array(32), new Uint8Array(31)), false);
-  assert.equal(verifySchnorr(null, new Uint8Array(32), pk), false);
+  // malformed shapes: whatever @noble/curves does (an answer or a throw), the same here
+  const same = (s, m, k, what) => {
+    let a, b;
+    try { a = { v: verifySchnorr(s, m, k) }; } catch { a = 'throws'; }
+    try { b = { v: nobleSchnorr.verify(s, m, k) }; } catch { b = 'throws'; }
+    assert.deepEqual(a, b, what);
+  };
+  same(new Uint8Array(63), new Uint8Array(32), pk, 'a 63-byte signature');
+  same(new Uint8Array(64), new Uint8Array(32), new Uint8Array(31), 'a 31-byte key');
+  same(null, new Uint8Array(32), pk, 'no signature');
+  same(new Uint8Array(64), new Uint8Array(32), new Uint8Array(32), 'all zero');
+});
+
+// OWNER RULING 2026-12-16 (#4910): signing takes RANDOM aux, not libsecp256k1's deterministic no-aux nonce
+test('#4910 sign with no aux is randomized (two signatures differ) and both verify, under WASM and @noble/curves', () => {
+  const sk = nobleSchnorr.utils.randomSecretKey();
+  const pk = getPublicKeySchnorr(sk);
+  const msg = new Uint8Array(randomBytes(32));
+  const a = signSchnorr(msg, sk);
+  const b = schnorr.sign(msg, sk);
+  assert.notDeepEqual(a, b, 'two signatures without aux must not be the same (deterministic nonce)');
+  for (const s of [a, b]) {
+    assert.equal(verifySchnorr(s, msg, pk), true);
+    assert.equal(nobleSchnorr.verify(s, msg, pk), true);
+  }
+  // nor is it the zero-aux signature
+  assert.notDeepEqual(a, signSchnorr(msg, sk, new Uint8Array(32)));
+});
+
+test('#4910 a key WASM refuses is answered by @noble/curves (the same throw), never a WASM-only answer', () => {
+  const msg = new Uint8Array(32).fill(1);
+  for (const sk of [new Uint8Array(32), new Uint8Array(32).fill(0xff)]) {   // zero and >= n: no secret key
+    assert.throws(() => signSchnorr(msg, sk));
+    assert.throws(() => nobleSchnorr.sign(msg, sk));
+    assert.throws(() => getPublicKeySchnorr(sk));
+  }
 });
 
 test('#4910 pure-JS fallback works cleanly when WASM is disabled', () => {
