@@ -3533,7 +3533,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // NOT ENTERED, IN PLAIN WORDS (kanban #5122, the owner 2026-12-15 14:22: "Not done - Nothing was signed or paid: this page could not start the
         // entry for that round: its lobby does not list it ..."): what happened, that nothing was paid, and the next round of the same kind one tap away;
         // the technical reason behind Details
-        const plainWhy = (why) => /does not list|closed|too late|is over|expiry passed/i.test(why) ? 'This round closed while you were choosing.'
+        const plainWhy = (why) => /already full|already seats/i.test(why) ? 'This round is already full: its seats took other players first. Your stake lock was refused by every seat and comes back to your wallet.'   // kanban #5374
+          : /does not list|closed|too late|is over|expiry passed/i.test(why) ? 'This round closed while you were choosing.'
           : /declined/i.test(why) ? 'You declined.' : /enough|balance|deposit|spendable|CRITICAL/i.test(why) ? 'Your wallet does not hold enough for this stake.'
           : /stake of|stakes/i.test(why) ? 'The game asked for another stake than this round\'s.' : 'The round could not be entered right now.';
         const notDone = (out) => {
@@ -6144,14 +6145,30 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (commit) entry.commit = commit;
         // NAMED BEFORE IT GOES OUT (kanban #2035), as every other entry of this page: the admin's report marks it by its key (kanban #3919)
         try { if (window.ARENA_MADE_ENTRY) window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))); } catch { /* the stake still goes */ }
-        let sent;
+        // ENTERED ONLY WHEN THE SEATS HOLD IT (kanban #5374, RPS paid rerun 12-17 19:49Z): this answered on the seats' first word to the entry, and one 2xx
+        // anywhere - a 201 "held aside for its lock" whose lock the seat then refused as the round already sat its 2 players - was "entered": the game showed the
+        // move, the stake stayed pending, no result came. Now submitPick's own answer (a seat holds the entry AND its stake lock), then up to 45 s for the
+        // round's `needed` seats to hold the lock (onCommitted); C.askedEntryVerdict decides, and a full round is said as full (the window offers the next round)
+        const needed = Math.max(1, Number(stakeLock && stakeLock.needed) || Number(ARENACLIENT.sharesNeededFor(named.round)) || 1);
+        let sent, reached = false, heldNow = 0;
+        const lockFor = stakeLock ? Object.assign({}, stakeLock, { onCommitted: (eid) => { reached = true; if (typeof stakeLock.onCommitted === 'function') stakeLock.onCommitted(eid); },
+          onHeld: (n) => { heldNow = Math.max(heldNow, Number(n) || 0); } }) : null;
         try {
           const proof = await window.ARENA_ASKED_STAKE_PROOF(entry, askedStake);   // kanban #4506 (2): with its entry proof (#3824)
-          sent = await new Promise((res, no) => { ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, proof, onEntries: (x) => res(x) }).then((x) => res(x), no); });
+          sent = await ARENACLIENT.submitPick({ entry, stakeLock: lockFor, nodes: named.nodes, proof });
         } catch (e) { said({ ok: false, why: 'the entry did not go out: ' + (e && e.message ? e.message : e) }); return; }
-        const took = (sent.entries || []).some((x) => x.status === 201 || x.status === 200);
-        console.log('[arena] #3978 stake asked by the hosted client of ' + named.roundIdHex.slice(0, 16) + ': ' + JSON.stringify((sent.entries || []).map((x) => x.status)));
-        said(took ? { ok: true, entry: sent.entryId } : { ok: false, why: 'the seats refused the entry: ' + ([...new Set((sent.entries || []).map((x) => String(x.why || '').trim()).filter(Boolean))].slice(0, 2).join(' | ') || 'no seat took it') });
+        // also when no seat holds the lock yet but some took the entry (a slow federation): the locks are handed again in the background meanwhile
+        if (stakeLock && !reached && (sent.ok || (sent.entries || []).some((x) => x.status === 201))) {
+          const untilMs = Date.now() + Math.max(0, Math.min(45000, Number(named.round.entryCloseMs) - Date.now()));
+          let gone = false; if (sent.handing) sent.handing.then(() => { gone = true; }, () => { gone = true; });
+          while (!reached && !gone && Date.now() < untilMs) await new Promise((r) => setTimeout(r, 250));
+        }
+        const verdict = ARENACLIENT.askedEntryVerdict({ entries: sent.entries || [], stakeLocked: !!stakeLock,
+          held: !stakeLock ? 0 : reached ? Math.max(needed, heldNow) : sent.ok ? Math.max(1, heldNow) : heldNow, needed,
+          lockSaid: (sent.lock && sent.lock.said) || [] });
+        console.log('[arena] #3978 stake asked by the hosted client of ' + named.roundIdHex.slice(0, 16) + ': ' + JSON.stringify((sent.entries || []).map((x) => x.status))
+          + ' - #5374 ' + (verdict.ok ? 'entered, ' + verdict.held + ' of ' + verdict.needed + ' seats hold it' + (verdict.partial ? ' (partial: the reveal\'s certificate decides)' : '') : 'not entered' + (verdict.full ? ' (round full)' : '') + ': ' + verdict.why));
+        said(verdict.ok ? { ok: true, entry: sent.entryId } : { ok: false, why: verdict.why, full: verdict.full });
         return;
       }
       const hiding = hiddenFor(named.roundIdHex);
