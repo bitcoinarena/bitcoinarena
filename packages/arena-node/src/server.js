@@ -203,7 +203,7 @@ import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { servedFileHeader, servedFileStands, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
-  servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
+  servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE, slashClaimTimeDigest } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { pocketTicketAsk, pocketTicketsOfClaim, pocketTicketRateLimit, pocketTicketHeard } from './pocket-door.js';   // kanban #4895
 import { pocketProbePass } from './pocket-probe.js';   // spec ruling #5239 R2
 import { pocketTicketToJson } from '../../arena-protocol/src/pocket.js';   // spec ruling #5239 B
@@ -8556,13 +8556,32 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // and the ticket's claim key's signature over (slash id, payout script); kept once per ticket, pushed to the other census seats like the
   // offence; GET /slash-payout?proof= this seat's payout list for a standing slash, by SLASH_PAYOUT_RULE (one rule point), signed by its node key.
   /** The slash a proof id stands as here: { id, node, offenceMs, slashMs, confirmedMs, escrowMsat } or null (no start of it seen). */
+  // T, THE OFFENCE TIME FOR CLAIMS (spec ruling #5226 comment 15743, kanban #5247): the node's signed time, never later than the median time of the
+  // block holding the first SLASH marker (the slash start this seat saw for the proof, its lowest height) - read once from the chain and kept
+  const slashMarkerMs = new Map();   // proof id hex -> median time (ms) of the marker's block
+  const readSlashMarker = async (proofHex, height) => {
+    if (slashMarkerMs.has(proofHex) || typeof blockTimeAt !== 'function' || !Number.isSafeInteger(height) || height < 0) return slashMarkerMs.get(proofHex) ?? null;
+    try { const ms = Number(await blockTimeAt(height)); if (Number.isFinite(ms) && ms > 0) { slashMarkerMs.set(proofHex, ms); if (slashMarkerMs.size > 4096) slashMarkerMs.delete(slashMarkerMs.keys().next().value); } } catch { /* next ask */ }
+    return slashMarkerMs.get(proofHex) ?? null;
+  };
+  /** The slash a proof id stands as here: { id, node, offenceMs, markerMs, slashMs, confirmedMs, escrowMsat, markerHeight } or null (no start of it seen). */
   const servedFileSlashOf = (proofHex) => {
     if (servedFileGiven && servedFileGiven.slashOf) return servedFileGiven.slashOf(proofHex);
     const p = round.servedFileProofs({ limit: 500 }).find((x) => toHex(x.proofId) === proofHex && x.slashable);
     if (!p) return null;
-    let h = null; try { h = round.db.prepare('SELECT * FROM slash_holds WHERE proof_id = ?').get(proofHex); } catch { h = null; }
+    let h = null; try { h = round.db.prepare('SELECT * FROM slash_holds WHERE proof_id = ? ORDER BY height ASC LIMIT 1').get(proofHex); } catch { h = null; }
     if (!h) return null;
-    return { id: proofHex, node: toHex(p.nodePubkey), offenceMs: p.signedMs, slashMs: Number(h.seen_ms), confirmedMs: Number(h.seen_ms), escrowMsat: BigInt(h.hold_value || 0) * 1000n };
+    const markerHeight = Number(h.height);
+    if (!slashMarkerMs.has(proofHex)) readSlashMarker(proofHex, markerHeight).catch(() => {});
+    return { id: proofHex, node: toHex(p.nodePubkey), offenceMs: p.signedMs, markerMs: slashMarkerMs.get(proofHex) ?? null, markerHeight,
+      slashMs: Number(h.seen_ms), confirmedMs: Number(h.seen_ms), escrowMsat: BigInt(h.hold_value || 0) * 1000n };
+  };
+  /** The slash with its marker's median time read (a seat that reads block times waits for it: every seat's T is the same). */
+  const servedFileSlashReady = async (proofHex) => {
+    const slash = servedFileSlashOf(proofHex);
+    if (!slash || slash.markerMs != null || typeof blockTimeAt !== 'function' || !Number.isSafeInteger(slash.markerHeight)) return slash;
+    const ms = await readSlashMarker(proofHex, slash.markerHeight);
+    return ms === null ? { ...slash, markerUnread: true } : { ...slash, markerMs: ms };
   };
   /** A pocket ticket with its seat signatures, verified: the ticket object or null. */
   const servedFileTicket = async (json, sigs) => {
@@ -8577,7 +8596,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const drawn = roster.committeeFor(rid, 'game', { posted: contract });
       const seats = [...(contract.nodes || []), ...(drawn.ok ? drawn.committee.map((e) => e.pubkey || e) : [])];
       if (!P.pocketTicketStands(t, sigs, { seats, need: P.pocketThreshold(contract), verify: verifyBip340 }).ok) return null;
-      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs), claimKey: toHex(t.claimKey) };
+      // the ticket's signed issue time goes with it: the claim rule needs it (spec ruling #5226 comment 15743, review finding 2, kanban #5247)
+      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs),
+        issuedMs: Number(t.issuedMs), claimKey: toHex(t.claimKey) };
     } catch { return null; }
   };
   /** What a player's verified lock in the ticket's round holds (this seat's entries of that player). */
@@ -8589,28 +8610,44 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const proofHex = String((b && b.slash) || '').toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(proofHex) || !b.ticket || !/^([0-9a-f]{2}){2,80}$/.test(String(b.payTo || '')) || !/^[0-9a-f]{128}$/.test(String(b.sig || '')))
       return { status: 400, body: { ok: false, why: 'JSON { slash: proof id, ticket, sigs, payTo (script hex), sig (the claim key over slash id and payTo) }' } };
-    const slash = servedFileSlashOf(proofHex);
+    const slash = await servedFileSlashReady(proofHex);
     if (!slash) return { status: 409, body: { ok: false, why: 'no SERVED_FOREIGN_FILE slash of that proof stands here (yet)' } };
+    if (slash.markerUnread) return { status: 503, body: { ok: false, why: 'the block of the slash marker cannot be read here yet: ask again' } };
     const t = await servedFileTicket(b.ticket, b.sigs || []);
     if (!t) return { status: 409, body: { ok: false, why: 'that pocket ticket does not stand under its round\'s seats here' } };
-    const claim = { ticket: t, payTo: String(b.payTo), sig: String(b.sig), atMs: Number.isSafeInteger(b.atMs) && b.atMs <= Date.now() ? b.atMs : Date.now() };
+    // ONE AGREED CLAIM TIME (review of #5226 findings 1 and 6, kanban #5247): never the claimer's own number - this seat's time, or an earlier time a
+    // census seat other than the slashed node stamped and signed (served-file.js slashClaimTimeDigest); not before the offence, not ahead of this clock
+    const nowMs = Date.now();
+    let atMs = nowMs, stamp = null;
+    const sp = b && b.stamp;
+    if (sp && /^[0-9a-f]{64}$/.test(String(sp.seat || '')) && /^[0-9a-f]{128}$/.test(String(sp.sig || '')) && Number.isSafeInteger(sp.atMs)
+      && sp.seat !== String(slash.node).toLowerCase() && sp.atMs <= nowMs + 120000 && sp.atMs >= Number(slash.offenceMs)
+      && servedFilePeers().some((p) => p && String(p.node).toLowerCase() === sp.seat)) {
+      let good = false; try { good = verifyBip340(fromHex(sp.sig), slashClaimTimeDigest({ slashId: proofHex, ticketId: t.id, atMs: sp.atMs }), fromHex(sp.seat)) === true; } catch { good = false; }
+      if (good) { atMs = Math.min(nowMs, sp.atMs); stamp = { seat: sp.seat, atMs: sp.atMs, sig: sp.sig }; }
+    }
+    const claim = { ticket: t, payTo: String(b.payTo), sig: String(b.sig), atMs };
     const st = slashClaimStands({ claim, slash, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
     if (!st.ok) return { status: 409, body: { ok: false, why: st.why } };
-    const r = round.db.prepare('INSERT OR IGNORE INTO served_file_claims (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)')
-      .run(t.id, proofHex, JSON.stringify({ ...claim, ticket: { ...t, amountMsat: String(t.amountMsat) }, raw: { ticket: b.ticket, sigs: b.sigs || [] } }), claim.atMs);
+    if (!stamp) { try { stamp = { seat: toHex(round.pubkey), atMs, sig: toHex(schnorr.sign(slashClaimTimeDigest({ slashId: proofHex, ticketId: t.id, atMs }), round.identity.secret)) }; } catch { stamp = null; } }
+    const body = (x) => JSON.stringify({ ...claim, atMs: x, ticket: { ...t, amountMsat: String(t.amountMsat) }, raw: { ticket: b.ticket, sigs: b.sigs || [] } });
+    const r = round.db.prepare('INSERT OR IGNORE INTO served_file_claims (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)').run(t.id, proofHex, body(atMs), atMs);
     const fresh = Number(r.changes) > 0;
-    if (fresh && gossip) for (const p of servedFilePeers()) fetch(`${p.base}/slash-claim`, { method: 'POST', body: JSON.stringify({ ...b, atMs: claim.atMs, relayed: true }), signal: AbortSignal.timeout(15000) }).catch(() => {});
-    return { status: fresh ? 201 : 200, body: { ok: true, ticket: t.id, stakeMsat: String(st.stakeMsat), rule: SLASH_PAYOUT_RULE } };
+    // a claim held with a later time takes the earlier stamped one: the seats converge on the earliest stamp
+    if (!fresh) round.db.prepare('UPDATE served_file_claims SET at_ms = ?, body = ? WHERE ticket_id = ? AND proof_id = ? AND at_ms > ?').run(atMs, body(atMs), t.id, proofHex, atMs);
+    if (fresh && gossip) for (const p of servedFilePeers()) fetch(`${p.base}/slash-claim`, { method: 'POST', body: JSON.stringify({ slash: b.slash, ticket: b.ticket, sigs: b.sigs || [], payTo: b.payTo, sig: b.sig, stamp, relayed: true }), signal: AbortSignal.timeout(15000) }).catch(() => {});
+    return { status: fresh ? 201 : 200, body: { ok: true, ticket: t.id, stakeMsat: String(st.stakeMsat), rule: SLASH_PAYOUT_RULE, atMs } };
   };
   /** What the escrow of a slash pays now (served-file-payout-run.js): the list under SLASH_PAYOUT_RULE, `paid` the tickets earlier spends carried. */
   const servedFilePayoutDueHere = (proofHex, escrowMsat, paid = []) => {
     const slash = servedFileSlashOf(proofHex);
-    if (!slash) return null;
+    // no payout before the marker's median time is read (T must be the same at every seat, kanban #5247)
+    if (!slash || (slash.markerMs == null && typeof blockTimeAt === 'function')) return null;
     return slashPayoutDue({ slash, claims: servedFileClaimsOf(proofHex), escrowMsat, paid, nowMs: Date.now(), lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
   };
   const slashPayoutNow = (proofHex, nowMs = Date.now()) => {
     const slash = servedFileSlashOf(proofHex);
-    if (!slash) return null;
+    if (!slash || (slash.markerMs == null && typeof blockTimeAt === 'function')) return null;
     const got = slashPayoutDue({ slash, claims: servedFileClaimsOf(proofHex), escrowMsat: slash.escrowMsat, nowMs, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
     const due = got.due.map((d) => ({ ticket: d.ticket, payTo: d.payTo, msat: String(d.msat) }));
     const digest = slashPayoutDigest({ slashId: proofHex, due: got.due, reservesMsat: got.reservesMsat ?? 0n });
@@ -8829,7 +8866,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return Promise.all(round.ownOpenPocketTickets(round.now()).map((t) => {
       const idHex = toHex(t.id);
       if (!pocketGossipSigs.has(idHex)) pocketGossipSigs.set(idHex, toHex(schnorr.sign(t.id, round.identity.secret)));
-      return gossipPocketTicket({ ticket: pocketTicketToJson(t), seat: me, sig: pocketGossipSigs.get(idHex) }).catch(() => 0);
+      // the round's contract travels with the ticket (review of #5227 finding 4, kanban #5247)
+      let contract = null; try { const row = round.get(t.round); contract = row ? toHex(new Uint8Array(row.contract)) : null; } catch { contract = null; }
+      if (!contract) return 0;
+      return gossipPocketTicket({ ticket: pocketTicketToJson(t), seat: me, sig: pocketGossipSigs.get(idHex), contract }).catch(() => 0);
     }));
   };
   { const ms = Number(process.env.ARENA_POCKET_GOSSIP_MS) > 0 ? Number(process.env.ARENA_POCKET_GOSSIP_MS) : 60000;

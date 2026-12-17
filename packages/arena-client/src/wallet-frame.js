@@ -25,7 +25,7 @@ import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { dayEntryPlayerDigest } from '../../arena-protocol/src/entry-proof.js';
-import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
+import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
 
 export const WALLET_FRAME_PROTO = 'arena-wallet/1';
 export const WALLET_FRAME_FILE = 'wallet.html';
@@ -51,7 +51,7 @@ export function trustedFile(trusted, file) {
  */
 export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher = fetch, ms = POCKET_TICKET_ASK_MS }) {
   const id = pocketTicketId(ticket), body = JSON.stringify({ ticket: pocketTicketToJson(ticket), playerSig: await signTicket(id) });
-  const sigs = [], refusals = []; let full = false, belowVersion = false;
+  const sigs = [], refusals = [], held = []; let full = false, belowVersion = false;
   await new Promise((resolve) => {
     let left = seats.length; if (!left) resolve();
     const done = () => { if (--left <= 0 || sigs.length >= need) resolve(); };
@@ -61,12 +61,12 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher
       Promise.resolve().then(() => fetcher(`${String(s.endpoint).replace(/\/+$/, '')}/pocket-ticket`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, ...(ctl ? { signal: ctl.signal } : {}) }))
         .then(async (r) => { let j = null; try { j = await r.json(); } catch { j = null; }
           if (j && j.ok && String(j.seat).toLowerCase() === String(s.pubkey).toLowerCase() && j.id === toHex(id)) sigs.push({ seat: String(j.seat).toLowerCase(), sig: String(j.sig) });
-          else { if (j && j.full) full = true; if (j && j.belowVersion) belowVersion = true; refusals.push(`${s.pubkey.slice(0, 8)}: ${(j && j.why) || `HTTP ${r.status}`}`); } })
+          else { if (j && j.full) full = true; if (j && j.belowVersion) belowVersion = true; if (j && j.held && typeof j.held === 'object') held.push(j.held); refusals.push(`${s.pubkey.slice(0, 8)}: ${(j && j.why) || `HTTP ${r.status}`}`); } })
         .catch((e) => refusals.push(`${String(s.pubkey).slice(0, 8)}: ${e && e.name === 'AbortError' ? 'no answer' : (e && e.message) || e}`))
         .finally(() => { clearTimeout(t); done(); });
     }
   });
-  return { id, sigs, full, belowVersion, refusals };
+  return { id, sigs, full, belowVersion, refusals, held };
 }
 
 /** The refusal when a ticket was funded already (#5152 F3): the page asks again with another order (another round key, another ticket). */
@@ -196,13 +196,25 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       // THE TICKET NAMES THE ENTRY'S ROUND KEY (made here) AND THIS PLAYER'S CLAIM KEY AT THIS HOSTER (protocol 42, #4894 spec 14810 point 2)
       const rk = roundKeyOf(rid, n);
       const claimKey = keys && typeof keys.claimKey === 'function' ? keys.claimKey(fromHex(hoster)).pubkey : identity.pubkey;
-      const ticket = { hoster: fromHex(hoster), round: rid, player: rk.pubkey, claimKey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs) };
+      // THE TICKET SIGNS ITS ISSUE TIME (spec ruling #5226 comment 15743, kanban #5247): the time this frame asks at; each seat signs it only within
+      // 2 minutes of its own clock
+      let ticket = { hoster: fromHex(hoster), round: rid, player: rk.pubkey, claimKey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs), issuedMs: BigInt(now()) };
       // ONE TICKET IS FUNDED ONCE (state machine audit #5152 F3): the seats count a ticket id once, so the frame never sends a second pocket on it
       // - unless the first came back whole (the very notes it sent, taken as new: pocket.return). Kept in storage every tab of this origin shares.
-      const tid = toHex(pocketTicketId(ticket));
+      let tid = toHex(pocketTicketId(ticket));
       if (fundedOnce(ledger.get(tid))) return refuse(TICKET_FUNDED);
       const need = pocketThreshold(c), seats = cm.seats.filter((s) => s.pubkey.toLowerCase() !== hoster);
-      const asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await rk.sign(id)), fetcher });
+      let asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await rk.sign(id)), fetcher });
+      // THIS ROUND KEY'S TICKET, SIGNED BEFORE (a retry, a reload, another tab): a seat answers the one it holds; the same ticket in every field but
+      // the issue time is asked again once, with the issue time the seats signed - and it is the same ticket for the funded-once ledger
+      const same = (j) => { try { const h = pocketTicketFromJson(j); return toHex(h.hoster) === hoster && toHex(h.round) === ridHex && toHex(h.player) === toHex(rk.pubkey)
+        && toHex(h.claimKey) === toHex(claimKey) && h.amountMsat === amount.amountMsat && h.expiryMs === BigInt(c.entryCloseMs) ? h : null; } catch { return null; } };
+      const earlier = asked.sigs.length < need ? (asked.held || []).map(same).find(Boolean) : null;
+      if (earlier && earlier.issuedMs !== ticket.issuedMs) {
+        ticket = earlier; tid = toHex(pocketTicketId(ticket));
+        if (fundedOnce(ledger.get(tid))) return refuse(TICKET_FUNDED);
+        asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await rk.sign(id)), fetcher });
+      }
       if (asked.sigs.length === 0 && asked.belowVersion) return refuse('that round is below protocol 42: no pocket ticket is signed for it', { belowVersion: true });
       const st = pocketTicketStands(ticket, asked.sigs, { seats: cm.seats.map((s) => s.pubkey), need, verify });
       if (!st.ok) return refuse(asked.full ? POCKET_HOST_FULL : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7) });

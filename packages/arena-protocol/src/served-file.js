@@ -240,8 +240,8 @@ export function servedFileSlashes(versionInForce) {
 
 // ---- THE CLAIMS (spec 14810 points 2-5): affected players are proven by pocket tickets (#4895) ----
 // A ticket (already verified by the caller against its threshold of seat signatures): { id (hex), hoster (hex), round (hex), amountMsat (BigInt),
-// issuedMs, expiryMs, claimKey (hex, x-only) }. It counts if its hoster is the slashed node and it was live at any time from 30 days before the
-// offence's signed time to the slash. A claim: { ticket, payTo (hex script), sig (hex) } - the claim key's BIP-340 signature over
+// issuedMs (the signed issue time), expiryMs, claimKey (hex, x-only) }. It counts if its hoster is the slashed node and it was live at the
+// offence time T (issued by T, expiring after it - slashOffenceT, spec ruling #5226 comment 15743). A claim: { ticket, payTo (hex script), sig (hex) } - the claim key's BIP-340 signature over
 // taggedHash("ARENA/v1/SlashClaim", slash id || u16 len || pay_to). The claimable stake is the ticket's amount less what that player's verified
 // lock in the ticket's round holds (`lockedMsat(ticket)`); one claim per ticket. The window: 30 days from the slash's confirmation.
 export const SLASH_CLAIM_TAG = 'ARENA/v1/SlashClaim';
@@ -252,16 +252,42 @@ export function slashClaimDigest({ slashId, payTo }) {
   const m = new Uint8Array(32 + 2 + s.length); m.set(id, 0); new DataView(m.buffer).setUint16(32, s.length); m.set(s, 34);
   return taggedHash(SLASH_CLAIM_TAG, m);
 }
+/**
+ * T, THE OFFENCE TIME FOR CLAIMS (spec ruling #5226 comment 15743 point 2): the node's signed time in the offence tuple (`slash.offenceMs`), never
+ * later than the median time of the block holding the first valid SLASH marker (`slash.markerMs`, when the seat read it). A number, or null.
+ */
+export function slashOffenceT(slash) {
+  const o = Number(slash && slash.offenceMs);
+  if (!Number.isFinite(o)) return null;
+  const m = slash && slash.markerMs != null ? Number(slash.markerMs) : NaN;
+  return Number.isFinite(m) ? Math.min(o, m) : o;
+}
+/**
+ * ONE AGREED CLAIM TIME (review of #5226 finding 6, kanban #5247): the census seat that first takes a claim stamps it with its own time and signs
+ * (slash id, ticket id, time) with its node key; the stamp travels with the relayed claim. A seat keeps, per claim, the EARLIEST time a census seat
+ * other than the slashed node stamped (never a player's number), so once the claims have gone round every seat orders them alike.
+ */
+export const SLASH_CLAIM_TIME_TAG = 'ARENA/v1/SlashClaimTime';
+export function slashClaimTimeDigest({ slashId, ticketId, atMs }) {
+  const id = typeof slashId === 'string' ? fromHex(slashId) : slashId, t = typeof ticketId === 'string' ? fromHex(ticketId) : ticketId;
+  if (!sfIs32(id) || !sfIs32(t) || !Number.isSafeInteger(atMs) || atMs < 0) throw new Error('a claim time names a 32-byte slash id, a 32-byte ticket id and a time');
+  const m = new Uint8Array(72); m.set(id, 0); m.set(t, 32); new DataView(m.buffer).setBigUint64(64, BigInt(atMs));
+  return taggedHash(SLASH_CLAIM_TIME_TAG, m);
+}
 /** One claim judged: { ok, stakeMsat, why }. */
 export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
   const t = claim && claim.ticket;
   if (!t) return { ok: false, why: 'no pocket ticket' };
   if (String(t.hoster).toLowerCase() !== String(slash.node).toLowerCase()) return { ok: false, why: 'that ticket\'s hoster is not the slashed node' };
-  // THE TIER LIMIT (spec 14814, kept by ruling #5226 point 1): only a ticket live at the offence's signed time counts - so what can be claimed is
-  // at most one bond's worth of tickets at that moment, never several bonds collected over 30 days. A pocket ticket (#4895) was live up to its
-  // expiry (the round's entry close); its issue time, where the claim names one (issuedMs, or the seat's signedMs), must not be after the offence.
-  const at = Number(slash.offenceMs), issued = t.issuedMs != null ? t.issuedMs : t.signedMs;
-  if (!(Number(t.expiryMs) >= at && (issued == null || Number(issued) <= at))) return { ok: false, why: 'that ticket was not live at the offence\'s signed time' };
+  // THE TIER LIMIT (spec 14814, kept by ruling #5226 point 1): only a ticket live at the offence time counts - so what can be claimed is at most
+  // one bond's worth of tickets at that moment, never several bonds collected over 30 days. Spec ruling #5226 comment 15743 (kanban #5247): the
+  // ticket signs its ISSUE TIME (the signing seats' time), and it counts only if issue <= T and expiry > T, where T is the node's signed offence
+  // time but never later than the median time of the block holding the first valid SLASH marker (slashOffenceT) - backdating the offence only
+  // shrinks the set, dating it forward cannot pass the marker. Every input is shared: the signed ticket, the signed tuple, the chain.
+  const at = slashOffenceT(slash), issued = t.issuedMs;
+  if (at === null) return { ok: false, why: 'the slash names no offence time' };
+  if (issued == null || !(Number(issued) > 0)) return { ok: false, why: 'that ticket names no issue time (a protocol 42 ticket signs one)' };
+  if (!(Number(issued) <= at && Number(t.expiryMs) > at)) return { ok: false, why: 'that ticket was not live at the offence time (issued after it, or expired by then)' };
   if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
   let good = false;
   // the ticket's claim key (spec 14810 point 2; protocol 42 tickets always carry one, kanban #4895) - never its player key
@@ -350,7 +376,12 @@ export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrow
     return { due: r.paid, reservesMsat: r.reservesMsat, refused: r.refused, proRata: r.proRata, waitUntilMs: null, rule };
   }
   const done = new Set(paid.map(String));
-  const byTime = (claims || []).filter((c) => c && c.ticket).slice().sort((a, b) => Number(a.atMs) - Number(b.atMs));
+  // CLAIM ORDER, THE SAME AT EVERY SEAT (review of #5226 findings 1 and 6, kanban #5247): by the agreed claim time, ties by ticket id; and the claims
+  // already PAID go first, so their claim keys and round keys are taken before any other claim is judged - a later claim on another ticket of a
+  // paid key never wins the dedupe by naming an earlier time
+  const order = (a, b) => (Number(a.atMs) - Number(b.atMs)) || (String(a.ticket.id) < String(b.ticket.id) ? -1 : String(a.ticket.id) > String(b.ticket.id) ? 1 : 0);
+  const all = (claims || []).filter((c) => c && c.ticket);
+  const byTime = [...all.filter((c) => done.has(String(c.ticket.id))).sort(order), ...all.filter((c) => !done.has(String(c.ticket.id))).sort(order)];
   if (rule === 'in-order') {
     // every claim judged in claim order (one per ticket, claim key and round key across all batches), then the ones not paid yet
     const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify });
@@ -366,9 +397,9 @@ export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrow
     return { due, reservesMsat: left - due.reduce((a, p) => a + p.msat, 0n), refused: r.refused, proRata, waitUntilMs: null, rule };
   }
   if (rule !== 'as-claimed') throw new Error(`no payout rule ${rule}`);
-  const r = servedFileClaims({ slash, claims: byTime.filter((c) => !done.has(String(c.ticket.id))), escrowMsat: 1n << 62n, lockedMsat, verify });
+  const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify });
   let left = escrowMsat; const due = [];
-  for (const p of r.paid) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
+  for (const p of r.paid.filter((x) => !done.has(String(x.ticket)))) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
   return { due, reservesMsat: over ? left : null, refused: r.refused, proRata: false, waitUntilMs: over ? null : end, rule };
 }
 

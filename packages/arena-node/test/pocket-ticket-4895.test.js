@@ -34,8 +34,10 @@ function seat(seatKey, contract, { now = () => NOW, barred = () => false } = {})
   const bytes = encodeRoundContract(contract), rid = roundId(contract);
   r.get = (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null);
   const census = { ok: true, entries: [{ pubkey: HOSTER.pk, bondSats: BOND_SATS - 1000n }, { pubkey: HOSTER.pk, bondSats: 1000n }, { pubkey: OTHER_HOSTER.pk, bondSats: BOND_SATS }] };
-  const ask = (t, signer = null) => pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), signer || t.playerSk)) },
-    { round: r, censusFor: () => census, sign: (d) => schnorr.sign(d, seatKey.sk), barred });
+  // a ticket signs its issue time (spec ruling #5226 comment 15743, kanban #5247): the frame's time, here the seat's own clock
+  const ask = (t0, signer = null) => { const t = t0.issuedMs === undefined ? { ...t0, issuedMs: BigInt(now()) } : t0;
+    return pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), signer || t.playerSk)) },
+      { round: r, censusFor: () => census, sign: (d) => schnorr.sign(d, seatKey.sk), barred }); };
   return { r, rid, ask };
 }
 const ticketOf = (rid, contract, n, amountMsat, hoster = HOSTER) => {
@@ -125,7 +127,7 @@ test('#4895 protocol 42 only (owner 2026-12-16: with #5109): 40 and 41 rounds ge
 test('#4895 the wallet frame funds only against a threshold of the round\'s seats; the hoster\'s own and a stranger\'s signature count for nothing', () => {
   const c = contractV(42), need = pocketThreshold(c);
   assert.equal(need, 5, '5 of 7');
-  const t = ticketOf(roundId(c), c, 1, pocketCapMsat(c)), id = pocketTicketId(t);
+  const t = { ...ticketOf(roundId(c), c, 1, pocketCapMsat(c)), issuedMs: BigInt(NOW) }, id = pocketTicketId(t);
   const sig = (k) => ({ seat: toHex(k.pk), sig: toHex(schnorr.sign(id, k.sk)) });
   const seats = c.nodes;
   // the four other seats and the hoster: four count
@@ -166,7 +168,7 @@ test('#4895 a real seat answers POST /pocket-ticket (a round before 42 is refuse
   const s = await joinedWithLock({});
   try {
     const p = key(60);
-    const t = { hoster: s.c.nodes[1], round: s.rid, player: p.pk, claimKey: key(61).pk, amountMsat: 1000n, expiryMs: s.c.entryCloseMs };
+    const t = { hoster: s.c.nodes[1], round: s.rid, player: p.pk, claimKey: key(61).pk, amountMsat: 1000n, expiryMs: s.c.entryCloseMs, issuedMs: BigInt(Date.now()) };
     const res = await fetch(`http://127.0.0.1:${s.d.port}/pocket-ticket`, { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), p.sk)) }) });
     const body = await res.json();

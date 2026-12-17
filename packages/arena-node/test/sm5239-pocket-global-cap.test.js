@@ -28,7 +28,9 @@ const HOSTER = key(90);                                      // a bonded node on
 const C1 = [1, 2, 3, 4, 5, 6, 7].map((n) => key(n));         // round 1's committee
 const C2 = [11, 12, 13, 14, 15, 16, 17].map((n) => key(n));  // round 2's committee: no seat in common
 const CENSUS = new Set([HOSTER, ...C1, ...C2].map((k) => toHex(k.pk)));
-const contractOf = (seats, closeMs, salt) => ({ ...contractFor(seats.map((s) => s.pk), 600000n + BigInt(salt), ['http://127.0.0.1:1']), protocolVersion: 42, stakeMsat: STAKE, entryCloseMs: BigInt(closeMs) });
+const CONTRACTS = new Map();   // round hex -> contract hex: the gossip carries its round's contract (kanban #5247)
+const contractOf = (seats, closeMs, salt) => { const c = { ...contractFor(seats.map((s) => s.pk), 600000n + BigInt(salt), ['http://127.0.0.1:1']), protocolVersion: 42, stakeMsat: STAKE, entryCloseMs: BigInt(closeMs) };
+  CONTRACTS.set(toHex(roundId(c)), toHex(encodeRoundContract(c))); return c; };
 
 function seat(seatKey, contracts, { bondSats, clock = { now: NOW } }) {
   const r = new Round(openStore(':memory:'), () => clock.now);
@@ -41,8 +43,9 @@ function seat(seatKey, contracts, { bondSats, clock = { now: NOW } }) {
   const hear = (msg) => pocketTicketHeard(msg, { round: r, isCensusKey: (hex) => CENSUS.has(hex), verify });
   return { r, ask, hear, clock };
 }
-const ticketFor = (c, n) => ({ hoster: HOSTER.pk, round: roundId(c), player: key(100 + n).pk, claimKey: key(170 + n).pk, amountMsat: pocketCapMsat(c), expiryMs: c.entryCloseMs });
-const gossipOf = (t, by) => ({ ticket: pocketTicketToJson(t), seat: toHex(by.pk), sig: toHex(schnorr.sign(pocketTicketId(t), by.sk)) });
+// a ticket signs its issue time (spec ruling #5226 comment 15743, kanban #5247)
+const ticketFor = (c, n) => ({ hoster: HOSTER.pk, round: roundId(c), player: key(100 + n).pk, claimKey: key(170 + n).pk, amountMsat: pocketCapMsat(c), expiryMs: c.entryCloseMs, issuedMs: BigInt(NOW) });
+const gossipOf = (t, by) => ({ ticket: pocketTicketToJson(t), seat: toHex(by.pk), sig: toHex(schnorr.sign(pocketTicketId(t), by.sk)), contract: CONTRACTS.get(toHex(t.round)) });
 
 test('#5239 B: a ticket one committee signed is counted by a seat of another committee - the hoster\'s tickets across committees stay within one bond', () => {
   const c1 = contractOf(C1, NOW + 600000, 1), c2 = contractOf(C2, NOW + 900000, 2), cap = pocketCapMsat(c1);
@@ -63,7 +66,7 @@ test('#5239 B: a ticket one committee signed is counted by a seat of another com
   assert.match(out.body.why, /this host is full/);
   // the first ticket expires at its round's entry close: the hoster's bond is free again everywhere
   b.clock.now = Number(c1.entryCloseMs) + 1;
-  assert.equal(b.ask(t2, key(102).sk).status, 200, 'an expired ticket counts no more');
+  assert.equal(b.ask({ ...t2, issuedMs: BigInt(b.clock.now) }, key(102).sk).status, 200, 'an expired ticket counts no more');
 });
 
 test('#5239 B: one seat alone cannot fill a host by gossip; a hoster\'s own signature, a stranger, a forged signature and a far expiry are refused', () => {
@@ -123,7 +126,7 @@ const T0 = 1_900_000_000_000;
 const SLASH = { id: 'ab'.repeat(32), node: toHex(HOSTER.pk), offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0 };
 const claim = (i, amount, atMs) => {
   const k = key(60 + i), payTo = '5120' + toHex(new Uint8Array(32).fill(i));
-  return { ticket: { id: `t${i}`, hoster: toHex(HOSTER.pk), round: 'cd'.repeat(32), player: toHex(key(30 + i).pk), amountMsat: amount, expiryMs: T0 + 3600e3, claimKey: toHex(k.pk) },
+  return { ticket: { id: `t${i}`, hoster: toHex(HOSTER.pk), round: 'cd'.repeat(32), player: toHex(key(30 + i).pk), amountMsat: amount, issuedMs: T0 - 7200e3, expiryMs: T0 + 3600e3, claimKey: toHex(k.pk) },
     payTo, atMs, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: SLASH.id, payTo }), k.sk)) };
 };
 

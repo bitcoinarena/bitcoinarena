@@ -71,7 +71,7 @@ import { marketWindowOf, decodeAttestation, encodeAttestation, attestationBodyId
 import { isValueAttestationBytes, decodeValueAttestation, encodeValueAttestation, valueAttestationBodyId } from '../../arena-protocol/src/scalar.js';
 import { pluginForRound, hostedPlugins, runLengthFits, takeRunLength } from './plugins.js';
 import { LOCK_SET_MAX_ENTRIES } from '../../arena-protocol/src/lock-set.js';   // spec ruling #5227 point 3: what a round can seat
-import { POCKET_HEARD_SEATS } from '../../arena-protocol/src/pocket.js';   // spec ruling #5239 B
+import { POCKET_HEARD_SEATS, POCKET_HEARD_PER_SEAT } from '../../arena-protocol/src/pocket.js';   // spec ruling #5239 B; #5247
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4912
 import { dayRoundOf, dayEntryFits } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { chainIndex } from './finality.js';
@@ -3768,30 +3768,54 @@ export class Round {
     const nowMs = this.now();
     // synchronous (node:sqlite): no other ask runs between the read and the write
     return (() => {
+      // HEARD ROWS STAY BOUNDED (review of #5227 finding 4, kanban #5247): expired rows go (at most once a minute), and one seat opens at most
+      // POCKET_HEARD_PER_SEAT running rows - a census key alone cannot grow the table without end
+      if (!(nowMs - (this.pocketHeardPrunedMs || 0) < 60000)) {
+        this.pocketHeardPrunedMs = nowMs;
+        try { this.db.prepare('DELETE FROM pocket_tickets_heard WHERE expiry_ms <= ?').run(nowMs); } catch { /* next time */ }
+      }
       const got = this.db.prepare('SELECT seats FROM pocket_tickets_heard WHERE hoster = ? AND id = ?').get(hoster, id);
       let seats = []; try { seats = got ? JSON.parse(got.seats) : []; } catch { seats = []; }
       if (seats.includes(seat)) return { seats: seats.length, fresh: false };
+      if (!got) {
+        const n = Number(this.db.prepare('SELECT COUNT(*) AS n FROM pocket_tickets_heard WHERE first_seat = ? AND expiry_ms > ?').get(seat, nowMs).n);
+        if (n >= POCKET_HEARD_PER_SEAT) return { seats: 0, fresh: false, full: true };
+      }
       if (seats.length < 16) seats.push(seat);
       if (got) this.db.prepare('UPDATE pocket_tickets_heard SET seats = ? WHERE hoster = ? AND id = ?').run(JSON.stringify(seats), hoster, id);
-      else this.db.prepare('INSERT INTO pocket_tickets_heard (hoster, id, round_id, player, amount_msat, expiry_ms, seats, heard_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(hoster, id, roundId, player, String(amountMsat), Number(expiryMs), JSON.stringify(seats), nowMs);
+      else this.db.prepare('INSERT INTO pocket_tickets_heard (hoster, id, round_id, player, amount_msat, expiry_ms, seats, heard_ms, first_seat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(hoster, id, roundId, player, String(amountMsat), Number(expiryMs), JSON.stringify(seats), nowMs, seat);
       return { seats: seats.length, fresh: true };
     })();
   }
 
   /**
    * THE TICKETS THIS SEAT SIGNED THAT STILL RUN (spec ruling #5239: what it gossips again and the hosters its probe looks at, R2), longest
-   * running first: [{ hoster, round, player, claimKey, id, amountMsat, expiryMs }] (bytes), at most `limit`.
+   * running first: [{ hoster, round, player, claimKey, id, amountMsat, expiryMs, issuedMs }] (bytes), every one (the re-gossip tells each until it
+   * expires - review of #5227 finding 7, kanban #5247), or at most `limit`.
    */
-  ownOpenPocketTickets(nowMs, { limit = 500 } = {}) {
-    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms FROM pocket_tickets WHERE expiry_ms > ? ORDER BY expiry_ms DESC LIMIT ?').all(nowMs, limit)
+  ownOpenPocketTickets(nowMs, { limit = -1 } = {}) {
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms FROM pocket_tickets WHERE expiry_ms > ? ORDER BY expiry_ms DESC LIMIT ?').all(nowMs, limit)
       .map((r) => ({ hoster: new Uint8Array(r.hoster), round: new Uint8Array(r.round_id), player: new Uint8Array(r.player), claimKey: new Uint8Array(r.claim_key), id: new Uint8Array(r.id),
-        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms) }));
+        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), issuedMs: BigInt(r.issued_ms || 0) }));
   }
 
-  /** The tickets this seat signed for one (round, player round key) (spec ruling #5227 point 2: one per entry). */
+  /**
+   * THE HOSTERS OF THE TICKETS THIS SEAT SIGNED THAT STILL RUN (spec ruling #5239 R2; review of #5227 finding 7, kanban #5247): one row per hoster,
+   * with the round of its longest running ticket - [{ hoster hex, round hex, expiryMs }], longest running first. No row cap: a hoster with short
+   * tickets is never pushed out by 500 longer ones of other hosters.
+   */
+  ownOpenPocketHosters(nowMs) {
+    return this.db.prepare('SELECT hoster, round_id, MAX(expiry_ms) AS expiry_ms FROM pocket_tickets WHERE expiry_ms > ? GROUP BY hoster ORDER BY expiry_ms DESC').all(nowMs)
+      .map((r) => ({ hoster: Buffer.from(r.hoster).toString('hex'), round: Buffer.from(r.round_id).toString('hex'), expiryMs: Number(r.expiry_ms) }));
+  }
+
+  /** The tickets this seat signed for one (round, player round key) (spec ruling #5227 point 2: one per entry), each with its ticket as JSON. */
   pocketTicketsOfRoundPlayer(roundId, player) {
-    return this.db.prepare('SELECT id FROM pocket_tickets WHERE round_id = ? AND player = ?').all(roundId, player).map((r) => ({ id: Buffer.from(r.id).toString('hex') }));
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms FROM pocket_tickets WHERE round_id = ? AND player = ?').all(roundId, player)
+      .map((r) => ({ id: Buffer.from(r.id).toString('hex'), ticket: { hoster: Buffer.from(r.hoster).toString('hex'), round: Buffer.from(r.round_id).toString('hex'),
+        player: Buffer.from(r.player).toString('hex'), claimKey: Buffer.from(r.claim_key).toString('hex'), amountMsat: String(r.amount_msat), expiryMs: String(r.expiry_ms),
+        issuedMs: String(r.issued_ms || 0) } }));
   }
 
   /**
@@ -3811,21 +3835,34 @@ export class Round {
     return Math.max(0, LOCK_SET_MAX_ENTRIES - held);
   }
 
+  /**
+   * THE ROUND'S WHOLE ENTRY CAPACITY (spec comment 15744 on #5227, kanban #5247): what bounds a hoster's open tickets of one round - a head-to-head
+   * table its players, any other round what one lock set holds (LOCK_SET_MAX_ENTRIES). Fixed by the round contract, the same at every seat.
+   */
+  pocketCapacityOf(roundIdBytes) {
+    const row = this.get(roundIdBytes);
+    if (!row) return 0;
+    let c = null, g = null;
+    try { c = decodeRoundContract(new Uint8Array(row.contract)); g = pluginForRound(c, this.plugins); } catch { g = null; }
+    if (g && g.ok && g.headToHead && g.plugin && g.plugin.manifest && Number(g.plugin.manifest.players) > 0) return Number(g.plugin.manifest.players);
+    return LOCK_SET_MAX_ENTRIES;
+  }
+
   /** THE TICKETS THIS SEAT SIGNED THAT NAME `claimKey` (kanban #4895, #4894): every one, expired too - a claim on a slash reaches 30 days back. */
   pocketTicketsByClaim(claimKey, { limit = 500 } = {}) {
-    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms FROM pocket_tickets WHERE claim_key = ? ORDER BY signed_ms DESC LIMIT ?').all(claimKey, limit)
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms FROM pocket_tickets WHERE claim_key = ? ORDER BY signed_ms DESC LIMIT ?').all(claimKey, limit)
       .map((r) => ({ hoster: new Uint8Array(r.hoster), round: new Uint8Array(r.round_id), player: new Uint8Array(r.player), claimKey: new Uint8Array(r.claim_key), id: new Uint8Array(r.id),
-        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), signedMs: Number(r.signed_ms) }));
+        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), issuedMs: BigInt(r.issued_ms || 0), signedMs: Number(r.signed_ms) }));
   }
 
   /** Decide and keep in one step - synchronous, so no other ask runs between the sum and the row: `decide(open)` answers { ok, ... }; kept only when ok. */
-  takePocketTicket({ hoster, roundId, player, claimKey, id, amountMsat, expiryMs }, decide) {
+  takePocketTicket({ hoster, roundId, player, claimKey, id, amountMsat, expiryMs, issuedMs = 0n }, decide) {
     const nowMs = this.now();
-    const d = decide(this.openPocketTickets(hoster, nowMs), { samePlayer: this.pocketTicketsOfRoundPlayer(roundId, player), roomEntries: this.pocketRoomOf(roundId) });
+    const d = decide(this.openPocketTickets(hoster, nowMs), { samePlayer: this.pocketTicketsOfRoundPlayer(roundId, player), capacityEntries: this.pocketCapacityOf(roundId) });
     // the same ticket asked again (a retry, a reload, another tab) is the row already there: kept once, its first signing time kept
     // `fresh` (spec ruling #5239 B): a row new here is gossiped to the census seats once
-    if (d.ok) d.fresh = Number(this.db.prepare('INSERT OR IGNORE INTO pocket_tickets (hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(hoster, roundId, player, claimKey, id, String(amountMsat), Number(expiryMs), nowMs).changes) > 0;
+    if (d.ok) d.fresh = Number(this.db.prepare('INSERT OR IGNORE INTO pocket_tickets (hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(hoster, roundId, player, claimKey, id, String(amountMsat), Number(expiryMs), nowMs, Number(issuedMs)).changes) > 0;
     return d;
   }
 

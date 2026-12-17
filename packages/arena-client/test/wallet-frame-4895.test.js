@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { walletFrameServer, walletFrameClient, askPocketTicket, pairingAnswer, trustedFile, WALLET_FRAME_PROTO } from '../src/wallet-frame.js';
+import { walletFrameServer, walletFrameClient, askPocketTicket, pairingAnswer, trustedFile, WALLET_FRAME_PROTO, pocketLedger, TICKET_FUNDED } from '../src/wallet-frame.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { pocketCapMsat, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
@@ -141,7 +141,20 @@ test('#4895 the login page answers a pairing only from its own origin', () => {
 
 test('#4895 askPocketTicket stops once a threshold signed', async () => {
   const s = seats();
-  const t = { hoster: SEATS[0].pk, round: rid, player: player.pk, claimKey: player.pk, amountMsat: 120_000n, expiryMs: contract.entryCloseMs };
+  const t = { hoster: SEATS[0].pk, round: rid, player: player.pk, claimKey: player.pk, amountMsat: 120_000n, expiryMs: contract.entryCloseMs, issuedMs: BigInt(NOW) };   // the signed issue time (kanban #5247)
   const got = await askPocketTicket({ ticket: t, seats: s.list.slice(1), need: 5, signTicket: async (id) => toHex(schnorr.sign(id, player.sk)), fetcher: s.fetcher });
   assert.ok(got.sigs.length >= 5, got.refusals.join('; '));
+});
+
+// THE TICKET SIGNS ITS ISSUE TIME (spec ruling #5226 comment 15743, kanban #5247): a second ask for the same round key (a reload, another tab) names
+// another time; the seats answer the ticket they hold, the frame asks again with it - and it is the same ticket for the funded-once ledger
+test('#5247 a reload asks with a new issue time: the seats answer the held ticket, the frame takes it and refuses to fund it twice', async () => {
+  const s = seats(), ledger = pocketLedger();
+  const frame = (at) => walletFrameServer({ nodes: NODES, parentOrigin: SEAT1, wallet: mainWallet(3_000_000n), identity: { pubkey: player.pk, sign: (d) => schnorr.sign(d, player.sk) }, verify,
+    committeeOf: async () => ({ ok: true, seats: s.list }), fetcher: s.fetcher, now: () => at, ledger });
+  const first = await ask(frame(NOW), 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32) });
+  assert.equal(first.ok, true, first.why);
+  assert.equal(first.ticket.issuedMs, String(NOW), 'the frame names the time it asks at');
+  const again = await ask(frame(NOW + 30000), 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32) });
+  assert.equal(again.ok, false); assert.equal(again.why, TICKET_FUNDED, 'the held ticket is the funded one');
 });

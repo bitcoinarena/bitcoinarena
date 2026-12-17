@@ -44,7 +44,7 @@ function scene() {
   // the honest player's ticket first, then the slashed node's own: a player key and a claim key each, nothing funded, no entry made
   for (let n = 0; n < 60; n++) {
     const player = key(100 + n), claim = key(170 + n);
-    const t = { hoster: HOSTER.pk, round: rid, player: player.pk, claimKey: claim.pk, amountMsat: cap, expiryMs: contract.entryCloseMs };
+    const t = { hoster: HOSTER.pk, round: rid, player: player.pk, claimKey: claim.pk, amountMsat: cap, expiryMs: contract.entryCloseMs, issuedMs: BigInt(NOW) };
     const a = pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), player.sk)) },
       { round: r, censusFor: () => census, sign: (d) => schnorr.sign(d, SEATS[2].sk) });
     if (a.status !== 200) break;
@@ -55,7 +55,7 @@ function scene() {
 const SLASH = { id: 'cd'.repeat(32), node: toHex(HOSTER.pk), offenceMs: NOW + 1000, slashMs: NOW + 2000, confirmedMs: NOW + 3000, escrowMsat: BOND_SATS * 1000n };
 const posted = (t, claim, i, extra = {}) => {
   const payTo = '5120' + toHex(new Uint8Array(32).fill(i + 1));
-  return { ticket: { id: toHex(pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), claimKey: toHex(t.claimKey), amountMsat: t.amountMsat, expiryMs: Number(t.expiryMs), ...extra },
+  return { ticket: { id: toHex(pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), claimKey: toHex(t.claimKey), amountMsat: t.amountMsat, expiryMs: Number(t.expiryMs), issuedMs: Number(t.issuedMs), ...extra },
     payTo, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: SLASH.id, payTo }), claim.sk)), atMs: NOW + 4000 + i };
 };
 
@@ -86,6 +86,7 @@ test('#5226 one claim per claim key and per round key on a slash; a ticket not l
   assert.equal(r2.paid.length, 1); assert.match(r2.refused[0].why, /one claim per round key/);
   const before = servedFileClaims({ slash: { ...SLASH, offenceMs: Number(contract.entryCloseMs) + 1 }, escrowMsat: SLASH.escrowMsat, verify, claims: [posted(a.t, a.claim, 0)] });
   assert.equal(before.paid.length, 0); assert.match(before.refused[0].why, /not live at the offence/);
-  const after = servedFileClaims({ slash: SLASH, escrowMsat: SLASH.escrowMsat, verify, claims: [posted(a.t, a.claim, 0, { signedMs: SLASH.offenceMs + 1 })] });
-  assert.equal(after.paid.length, 0, 'a ticket signed after the offence');
+  // the ticket's signed issue time (spec ruling #5226 comment 15743, kanban #5247)
+  const after = servedFileClaims({ slash: SLASH, escrowMsat: SLASH.escrowMsat, verify, claims: [posted(a.t, a.claim, 0, { issuedMs: SLASH.offenceMs + 1 })] });
+  assert.equal(after.paid.length, 0, 'a ticket issued after the offence');
 });

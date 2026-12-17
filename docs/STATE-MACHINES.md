@@ -2268,36 +2268,44 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   probe of off-committee hosters (R2), and the immediate payout in claim order (R3).
 
 #### Pocket ticket at a seat (pocket-door.js, round.js, store.js pocket_tickets)
-- States: absent -> signed (a row with hoster, id, round_id, player, claim_key, amount_msat, expiry_ms = the round's entry close, and
-  signed_ms) -> expired (expiry_ms <= now; the row is kept for claims).
+- States: absent -> signed (a row with hoster, id, round_id, player, claim_key, amount_msat, expiry_ms = the round's entry close,
+  issued_ms = the ticket's signed issue time, and signed_ms) -> expired (expiry_ms <= now; the row is kept for claims).
 - Transitions: POST /pocket-ticket signs a ticket only when all of these hold:
   - the round is paid, runs 42 or later, and this seat sits on it;
   - entry is open;
   - the amount is exactly the round's: its stake plus fees (#5227);
   - the expiry is the entry close;
+  - the issue time (part of the signed ticket, #5226 comment 15743) is within 2 minutes of this seat's clock, unless this seat signed
+    this very id before;
   - the player has signed the ticket id;
   - the hoster holds a bond. It need not sit on the round (the owner, 2026-12-17: "Er braucht nur einen Bond, und er wird geslasht
     wenn er Geld klaut.");
   - this seat holds no slashable SERVED_FOREIGN_FILE proof against the hoster;
-  - no other ticket exists for this (round, round key);
-  - the hoster's open tickets of this round stay within the round's free entries times the amount;
+  - no other ticket exists for this (round, round key). Otherwise the refusal carries the ticket this seat holds (`held`), and the wallet
+    frame asks again once with it;
+  - the hoster's open tickets of this round stay within the round's WHOLE entry capacity times the amount (#5227 comment 15744: a
+    head-to-head table's players, else one lock set's 256);
   - the hoster's open tickets over all rounds, plus this amount, stay within the hoster's bond. "Open tickets" are the ones this seat
     signed and the ones it heard from other census seats (#5239 B, below).
-  The same id asked again is the same row. Each caller address gets ARENA_POCKET_TICKETS_PER_MINUTE asks a minute (a seat setting).
+  The same id asked again is the same row. Each caller (an IPv4 address, or an IPv6 /64) gets ARENA_POCKET_TICKETS_PER_MINUTE asks a
+  minute (a seat setting); the limiter keeps at most 10,000 callers, least recently seen dropped first.
 - Invariant: per hoster, the unexpired tickets this seat knows sum to at most the hoster's census bond. The seat decides and inserts
   synchronously, so two concurrent asks cannot both pass.
 - Global cap (#5239 B; pocket-door.js pocketTicketHeard, round.js hearPocketTicket, store.js pocket_tickets_heard):
   - A ticket new at this seat (takePocketTicket answers fresh) is told at once to every other census seat except the hoster: POST
-    /pocket-ticket-heard { ticket, seat, sig }. It is told again each pass (ARENA_POCKET_GOSSIP_MS, default 60 s) to the seats that have
+    /pocket-ticket-heard { ticket, seat, sig, contract }. It is told again each pass (ARENA_POCKET_GOSSIP_MS, default 60 s) to the seats that have
     not answered (an answer below 500), until it expires.
   - A heard ticket: absent -> heard by 1 seat -> counted (POCKET_HEARD_SEATS = 2 distinct census seats other than the hoster signed its
     id) -> expired. A seat outside the census, the hoster's own signature, a bad signature, an expired ticket, or one that runs more than
-    7 days are refused. One row per (hoster, id); at most 16 seats kept per row.
+    7 days are refused; so is a ticket whose round contract does not come with it, a seat that does not sit on that round, an amount
+    other than the round's, or an expiry other than its entry close (#5247). One row per (hoster, id); at most 16 seats kept per row;
+    one seat opens at most 20,000 running rows (first_seat); expired rows are deleted at most once a minute.
   - Invariant: a hoster's tickets known network-wide stay within one bond. Tickets that two committees sign in the same moment, before
     either heard the other, can overshoot it. That overshoot is bounded by the committees signing at once, and it is the only case where
     claims exceed the escrow (paid pro rata at the window's end, below).
 - Hoster probe (#5239 R2; pocket-probe.js pocketProbePass, server.js probePocketHoster): each pass (ARENA_POCKET_PROBE_MS, default 60 s),
-  every hoster this seat holds an unexpired ticket for, once per hoster (at most 64 a pass), for the round whose ticket runs longest:
+  the hosters this seat holds an unexpired ticket for (round.js ownOpenPocketHosters, one row per hoster), at most 64 a pass, the next pass
+  going on where the last stopped, each for the round whose ticket runs longest:
   - the round's /play client against its manifest (as lookAtHosters does for the committee);
   - /site/index.html and /site/verify-sw.js under their x-arena-served-file signature: a signed file the release does not list is a
     SERVED_FOREIGN_FILE proof, judged and gossiped as a reporter's.
@@ -2327,12 +2335,16 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
 - A claim is a ticket with a threshold of seat signatures, a payTo, and a claim-key signature over (slash id, payTo).
 - It stands when all of these hold:
   - the ticket's hoster is the slashed node;
-  - the ticket was live within [offence - 30 d, slash];
+  - the ticket was live at T: issued at or before T and expiring after it (#5226 comment 15743). T is the node's signed offence time,
+    never later than the median time of the block holding the first SLASH marker (served-file.js slashOffenceT); a seat takes no claim
+    and pays nothing until it has read that time;
   - the claim comes within 30 d of the slash's confirmation.
   It pays the amount minus the locked stake.
-- One row per ticket id, gossiped once.
-- Tier limit: only a ticket live at the offence's signed time counts.
-- One claim per claim key and per round key on a slash, across every batch.
+- One row per ticket id, gossiped once. Its claim time is never the claimer's number: the first seat stamps its own time and signs
+  (slash id, ticket id, time); a relayed claim keeps the earliest stamp of a census seat other than the slashed node (not before the
+  offence, not ahead of the clock), so the seats converge on one time.
+- One claim per claim key and per round key on a slash, across every batch: paid claims are judged first, then the rest in order of
+  (claim time, ticket id).
 - Payout (#5239 R3): SLASH_PAYOUT_RULE = 'in-order'. A claim: waiting -> paid (in full, in claim order, while the escrow covers it) or
   -> shared (at the window's end, pro rata).
   - Before the window's end: claims are paid in claim order, each in full, while what the escrow still holds covers it. A claim it cannot
@@ -2363,6 +2375,12 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
 - The certified set with the most readings stands; a smaller or equal one is refused once a larger one is held (#5228 point 3).
 - Attempt a is due at moment + SERVE_AFTER_MS + a * CERT_LEADER_WAIT_MS. Signing two sets for one tick is TWO_CERTIFIED_SAMPLES (the whole bond).
 - TWO_CERTIFIED_SAMPLES holds only for two sets of one key that are not nested (#5228 point 4).
+- Points 1-4 of #5228 hold for rounds of 42 and on (runsHeldFixes). A round of 39 runs exactly as a 1.9 seat: one signed set per tick, no
+  missing readings, the first held set kept, and any second set for the tick is TWO_CERTIFIED_SAMPLES (the slash judge is given the
+  round's version, #5246).
+- A refusal of POST /price-cert-sign is JSON when it carries `certified` or `missing` (priceRefusalAsJson), else text.
+- At 42 and on a batch whose certified sample for a tick has fewer readings than the largest set the seat knows for it (from a batch, or
+  the price feed's held sample) is refused; a batch accepted before stands.
 
 #### Activation of 42
 - Rounds: gridProtocolOf raises a day of 40/41 to 42 when the nodes listing 42 meet the census minimum and TWO_ZERO_CAPITAL_BPS. The

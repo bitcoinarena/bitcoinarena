@@ -181,7 +181,7 @@ test('#4894 the claim door: a pocket ticket of the slashed hoster, signed by its
   const PROOF = 'ab'.repeat(32);
   const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 70 + i));
   const tickets = new Map();
-  const ticketOf = (i, o = {}) => { const t = { id: `t${i}`, hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i + 50))), claimKey: hex(schnorr.getPublicKey(keyOf(i))), amountMsat: 2_000_000n * BigInt(i), expiryMs: T0 + 3600e3, ...o }; tickets.set(t.id, t); return { id: t.id }; };
+  const ticketOf = (i, o = {}) => { const t = { id: `t${i}`, hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i + 50))), claimKey: hex(schnorr.getPublicKey(keyOf(i))), amountMsat: 2_000_000n * BigInt(i), issuedMs: T0 - 7200e3, expiryMs: T0 + 3600e3, ...o }; tickets.set(t.id, t); return { id: t.id }; };
   const s = await joinedWithLock({ servedFileGiven: { peers: () => [],
     slashOf: (p) => (p === PROOF ? { id: PROOF, node: BAD, offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0, escrowMsat: 5_000_000n } : null),
     ticketStands: (json) => tickets.get(json.id) || null } });

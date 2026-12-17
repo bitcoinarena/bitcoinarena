@@ -32,7 +32,7 @@ const census = { ok: true, entries: [{ pubkey: LOBBY.pk, bondSats: 5_000n }] };
 test('#5152 an off-committee bonded hoster: the round\'s seats sign its ticket, the ticket stands, and the player\'s claim on its slash is paid', () => {
   assert.equal(contract.nodes.some((k) => toHex(k) === LOBBY.hex), false, 'the hoster does not sit on the round');
   const player = key(60), claim = key(61), cap = pocketCapMsat(contract);
-  const t = { hoster: LOBBY.pk, round: rid, player: player.pk, claimKey: claim.pk, amountMsat: cap, expiryMs: contract.entryCloseMs };
+  const t = { hoster: LOBBY.pk, round: rid, player: player.pk, claimKey: claim.pk, amountMsat: cap, expiryMs: contract.entryCloseMs, issuedMs: BigInt(NOW) };   // the issue time, signed (kanban #5247)
   const sigs = [];
   for (const s of SEATS) {
     const r = new Round(openStore(':memory:'), () => NOW); Object.defineProperty(r, 'pubkey', { value: s.pk });
@@ -48,7 +48,7 @@ test('#5152 an off-committee bonded hoster: the round\'s seats sign its ticket, 
   // the hoster served a foreign file and was slashed (its proof convicts it without a round: served-file-offence-4894); the player claims
   const slash = { id: 'cd'.repeat(32), node: LOBBY.hex, offenceMs: NOW + 1000, slashMs: NOW + 2000, confirmedMs: NOW + 3000, escrowMsat: 5_000_000n };
   const payTo = '5120' + 'ee'.repeat(32);
-  const posted = { ticket: { id: toHex(st.id), hoster: LOBBY.hex, round: toHex(rid), player: player.hex, claimKey: claim.hex, amountMsat: cap, expiryMs: Number(t.expiryMs) },
+  const posted = { ticket: { id: toHex(st.id), hoster: LOBBY.hex, round: toHex(rid), player: player.hex, claimKey: claim.hex, amountMsat: cap, expiryMs: Number(t.expiryMs), issuedMs: Number(t.issuedMs) },
     payTo, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: slash.id, payTo }), claim.sk)), atMs: NOW + 4000 };
   const stands = slashClaimStands({ claim: posted, slash, verify });
   assert.equal(stands.ok, true, stands.why);
@@ -59,7 +59,7 @@ test('#5152 an off-committee bonded hoster: the round\'s seats sign its ticket, 
 
 test('#5152 a node with no bond hosts no pocket: there would be nothing to slash', () => {
   const nobody = key(41), player = key(62), cap = pocketCapMsat(contract);
-  const t = { hoster: nobody.pk, round: rid, player: player.pk, claimKey: key(63).pk, amountMsat: cap, expiryMs: contract.entryCloseMs };
+  const t = { hoster: nobody.pk, round: rid, player: player.pk, claimKey: key(63).pk, amountMsat: cap, expiryMs: contract.entryCloseMs, issuedMs: BigInt(NOW) };
   const r = new Round(openStore(':memory:'), () => NOW); Object.defineProperty(r, 'pubkey', { value: SEATS[0].pk });
   r.get = (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null);
   const got = pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), player.sk)) },

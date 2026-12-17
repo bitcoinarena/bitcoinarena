@@ -26,13 +26,15 @@ test('#5239 a seat tells the census seats each ticket it signed, until one answe
   const s = await joinedWithLock({ servedFileGiven: { peers: () => [{ base: `http://127.0.0.1:${peer.address().port}`, node: 'ab'.repeat(32) }] } });
   try {
     const r = s.d.round, now = r.now(), hoster = key(90), player = key(91), claim = key(92);
-    const t = { hoster: hoster.pk, round: new Uint8Array(32).fill(7), player: player.pk, claimKey: claim.pk, amountMsat: 120000n, expiryMs: BigInt(now + 600000) };
-    r.takePocketTicket({ hoster: t.hoster, roundId: t.round, player: t.player, claimKey: t.claimKey, id: pocketTicketId(t), amountMsat: t.amountMsat, expiryMs: t.expiryMs }, () => ({ ok: true }));
+    // a ticket of the seat's own round: the gossip carries that round's contract (kanban #5247), and the ticket signs its issue time
+    const t = { hoster: hoster.pk, round: s.rid, player: player.pk, claimKey: claim.pk, amountMsat: 120000n, expiryMs: BigInt(now + 600000), issuedMs: BigInt(now) };
+    r.takePocketTicket({ hoster: t.hoster, roundId: t.round, player: t.player, claimKey: t.claimKey, id: pocketTicketId(t), amountMsat: t.amountMsat, expiryMs: t.expiryMs, issuedMs: t.issuedMs }, () => ({ ok: true }));
     const until = Date.now() + 5000;
     while (heard.length < 2 && Date.now() < until) await new Promise((x) => setTimeout(x, 50));
     assert.ok(heard.length >= 2, `told ${heard.length} time(s): a seat that has not answered is told again next pass`);
     const m = heard[0];
     assert.equal(m.path, '/pocket-ticket-heard');
+    assert.equal(m.body.contract, toHex(new Uint8Array(r.get(s.rid).contract)), 'the round\'s contract travels with the ticket');
     assert.equal(m.body.seat, toHex(r.pubkey));
     const got = pocketTicketFromJson(m.body.ticket);
     assert.equal(toHex(pocketTicketId(got)), toHex(pocketTicketId(t)));

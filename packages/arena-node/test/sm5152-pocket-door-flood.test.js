@@ -35,8 +35,10 @@ function seat(seatKey, contract) {
   const bytes = encodeRoundContract(contract), rid = roundId(contract);
   r.get = (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null);
   const census = { ok: true, entries: [{ pubkey: HOSTER.pk, bondSats: BOND_SATS }, { pubkey: STRANGER.pk, bondSats: BOND_SATS }, { pubkey: SEATS[1].pk, bondSats: BOND_SATS }] };
-  const ask = (t, sk) => pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), sk)) },
-    { round: r, censusFor: () => census, sign: (d) => schnorr.sign(d, seatKey.sk) });
+  // a ticket signs its issue time (spec ruling #5226 comment 15743, kanban #5247): here the seat's own clock
+  const ask = (t0, sk) => { const t = t0.issuedMs === undefined ? { ...t0, issuedMs: BigInt(NOW) } : t0;
+    return pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), sk)) },
+      { round: r, censusFor: () => census, sign: (d) => schnorr.sign(d, seatKey.sk) }); };
   return { r, rid, ask };
 }
 
@@ -78,15 +80,15 @@ test('#5227 the same round key asks again: the same ticket id; another claim key
   assert.equal(less.status, 409); assert.match(less.body.why, /stake and fees/);
 });
 
-test('#5227 the cap per (hoster, round): open tickets of the round stay within its free entries x the amount; other rounds do not count', () => {
+test('#5227 the cap per (hoster, round): open tickets of the round stay within its whole capacity x the amount (spec comment 15744); other rounds do not count', () => {
   const c = contract42(), cap = pocketCapMsat(c), rid = roundId(c), ridHex = toHex(rid);
   const mk = (n) => ({ hoster: HOSTER.pk, round: rid, player: key(120 + n).pk, claimKey: key(180 + n).pk, amountMsat: cap, expiryMs: c.entryCloseMs });
   const open = [{ id: 'aa'.repeat(32), amountMsat: cap, round: ridHex }, { id: 'bb'.repeat(32), amountMsat: cap, round: 'cc'.repeat(32) }];
-  const d = (roomEntries) => pocketTicketDecision({ ticket: mk(1), contract: c, hosterBondMsat: 100n * cap, open, nowMs: NOW, roomEntries });
-  assert.equal(d(2).ok, true, 'two free entries: one open of this round + this one');
+  const d = (capacityEntries) => pocketTicketDecision({ ticket: { ...mk(1), issuedMs: BigInt(NOW) }, contract: c, hosterBondMsat: 100n * cap, open, nowMs: NOW, capacityEntries });
+  assert.equal(d(2).ok, true, 'two places: one open of this round + this one');
   const full = d(1);
-  assert.equal(full.ok, false); assert.equal(full.full, true, 'one free entry, one already open: full for this round');
-  assert.equal(d(0).ok, false, 'a seated table takes no ticket');
+  assert.equal(full.ok, false); assert.equal(full.full, true, 'one place, one already open: full for this round');
+  assert.equal(d(0).ok, false, 'a round with no place takes no ticket');
 });
 
 test('#5227 an honest player refused by a full host gets a ticket through another bonded node', () => {

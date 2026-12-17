@@ -1317,6 +1317,7 @@ export function openStore(path = ':memory:') {
       amount_msat TEXT NOT NULL,
       expiry_ms   INTEGER NOT NULL,
       signed_ms   INTEGER NOT NULL,
+      issued_ms   INTEGER NOT NULL DEFAULT 0,   -- the ticket's signed issue time (spec ruling #5226 comment 15743, kanban #5247)
       PRIMARY KEY (hoster, id)
     );
     CREATE INDEX IF NOT EXISTS pocket_tickets_open ON pocket_tickets (hoster, expiry_ms);   -- named apart from the v40 table's index (#5152 F1)
@@ -1333,6 +1334,7 @@ export function openStore(path = ':memory:') {
       expiry_ms   INTEGER NOT NULL,
       seats       TEXT NOT NULL,
       heard_ms    INTEGER NOT NULL,
+      first_seat  TEXT,                         -- the seat whose gossip opened the row (its running rows are capped, kanban #5247)
       PRIMARY KEY (hoster, id)
     );
     CREATE INDEX IF NOT EXISTS pocket_tickets_heard_open ON pocket_tickets_heard (hoster, expiry_ms);
@@ -1835,6 +1837,11 @@ export function openStore(path = ':memory:') {
     db.exec('ALTER TABLE lag_refused_marks ADD COLUMN tick INTEGER');
   }
   db.exec('CREATE INDEX IF NOT EXISTS lag_refused_marks_entry ON lag_refused_marks (round_id, entry_id)');
+  // THE POCKET TICKET SIGNS ITS ISSUE TIME, AND A HEARD ROW NAMES THE SEAT THAT OPENED IT (kanban #5247; spec ruling #5226 comment 15743, review of
+  // #5227 finding 4): a store from before 42 went live (a devnet of the candidate) gets the two columns; old rows keep 0 / NULL
+  if (!db.prepare('PRAGMA table_info(pocket_tickets)').all().some((c) => c.name === 'issued_ms')) db.exec('ALTER TABLE pocket_tickets ADD COLUMN issued_ms INTEGER NOT NULL DEFAULT 0');
+  if (!db.prepare('PRAGMA table_info(pocket_tickets_heard)').all().some((c) => c.name === 'first_seat')) db.exec('ALTER TABLE pocket_tickets_heard ADD COLUMN first_seat TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS pocket_tickets_heard_by_seat ON pocket_tickets_heard (first_seat, expiry_ms)');
   // A RELAYED COPY NAMES ITS ROUND AND ENTRY (kanban #1725, #1795, refute of #1532): the relay door bounds what one entry and one round
   // may park there, and keeps a reserve for transcripts a held result names and for slash proofs, so it needs them without reading
   // every blob. `named` is 1 when a held result or posting of that entry names the transcript's hash. A row from before gets them

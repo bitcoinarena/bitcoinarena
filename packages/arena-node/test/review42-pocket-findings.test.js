@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Independent review of F4/F2/#5239 at 08eae3c325: each test is red at that head and names a finding.
+// Since the fixes (kanban #5247): a pocket ticket signs its issue time (spec ruling #5226 comment 15743), so the tickets below name one; F4's
+// gossip of a ticket of no round is refused at the door (it was taken at 08eae3c325).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -25,7 +27,7 @@ const SLASH = { id: 'ab'.repeat(32), node: toHex(HOSTER.pk), offenceMs: T0 - 360
 const ck = key(61);
 const claimOf = (id, player, atMs) => {
   const payTo = '5120' + 'ee'.repeat(32);
-  return { ticket: { id, hoster: toHex(HOSTER.pk), round: 'cd'.repeat(32), player: toHex(key(player).pk), amountMsat: 1_000_000n, expiryMs: T0 + 3600e3, claimKey: toHex(ck.pk) },
+  return { ticket: { id, hoster: toHex(HOSTER.pk), round: 'cd'.repeat(32), player: toHex(key(player).pk), amountMsat: 1_000_000n, issuedMs: T0 - 7200e3, expiryMs: T0 + 3600e3, claimKey: toHex(ck.pk) },
     payTo, atMs, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: SLASH.id, payTo }), ck.sk)) };
 };
 test('F1 in-order: a claim key paid in batch 1 is not paid again by a second ticket claimed later with an earlier atMs', () => {
@@ -60,7 +62,7 @@ test('F3 an honest player is refused "host full" while the round still has free 
   const census = { ok: true, entries: [{ pubkey: HOSTER.pk, bondSats: 10_000_000_000n }] };
   const ask = (n) => {
     const p = { sk: new Uint8Array(32).fill(0).map((_, i) => (i === 0 ? 7 : i === 1 ? (n >> 8) + 1 : i === 2 ? (n & 255) + 1 : 3)) }; p.pk = schnorr.getPublicKey(p.sk);
-    const t = { hoster: HOSTER.pk, round: rid, player: p.pk, claimKey: p.pk, amountMsat: cap, expiryMs: contract.entryCloseMs };
+    const t = { hoster: HOSTER.pk, round: rid, player: p.pk, claimKey: p.pk, amountMsat: cap, expiryMs: contract.entryCloseMs, issuedMs: BigInt(NOW) };
     return pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), p.sk)) }, { round: r, censusFor: () => census, sign: (d) => schnorr.sign(d, SEATS[2].sk) });
   };
   for (let n = 0; n < 128; n++) assert.equal(ask(n).status, 200, `ticket ${n}`);
@@ -79,11 +81,15 @@ test('F4 a gossiped ticket of no real round, any amount, blocks an honest hoster
   r.get = (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null);
   const E1 = key(201), E2 = key(202);   // two bonded census nodes, on no committee with the hoster
   const census = new Set([HOSTER, E1, E2, ...SEATS].map((k) => toHex(k.pk)));
-  const fake = { hoster: HOSTER.pk, round: new Uint8Array(32).fill(9), player: key(203).pk, claimKey: key(203).pk, amountMsat: 1n << 60n, expiryMs: BigInt(NOW + 6 * 24 * 3600e3) };
+  const fake = { hoster: HOSTER.pk, round: new Uint8Array(32).fill(9), player: key(203).pk, claimKey: key(203).pk, amountMsat: 1n << 60n, expiryMs: BigInt(NOW + 6 * 24 * 3600e3), issuedMs: BigInt(NOW) };
+  // refused at the door: no round contract travels with it, so no round, no committee seat, no amount ceiling (kanban #5247)
   for (const e of [E1, E2]) assert.equal(pocketTicketHeard({ ticket: pocketTicketToJson(fake), seat: toHex(e.pk), sig: toHex(schnorr.sign(pocketTicketId(fake), e.sk)) },
-    { round: r, isCensusKey: (h) => census.has(h), verify }).status, 200);
+    { round: r, isCensusKey: (h) => census.has(h), verify }).status, 409);
+  // and with this round's contract it is still refused: E1 and E2 sit on no seat of it, and its amount is not the round's
+  for (const e of [E1, E2]) assert.equal(pocketTicketHeard({ ticket: pocketTicketToJson({ ...fake, round: rid }), seat: toHex(e.pk), sig: toHex(schnorr.sign(pocketTicketId({ ...fake, round: rid }), e.sk)), contract: toHex(bytes) },
+    { round: r, isCensusKey: (h) => census.has(h), verify }).status, 409);
   const p = key(150);
-  const t = { hoster: HOSTER.pk, round: rid, player: p.pk, claimKey: key(151).pk, amountMsat: cap, expiryMs: contract.entryCloseMs };
+  const t = { hoster: HOSTER.pk, round: rid, player: p.pk, claimKey: key(151).pk, amountMsat: cap, expiryMs: contract.entryCloseMs, issuedMs: BigInt(NOW) };
   const got = pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), p.sk)) },
     { round: r, censusFor: () => ({ ok: true, entries: [{ pubkey: HOSTER.pk, bondSats: 5_000n }] }), sign: (d) => schnorr.sign(d, SEATS[2].sk) });
   assert.equal(got.status, 200, `an honest player at an honest hoster: ${got.body.why}`);
