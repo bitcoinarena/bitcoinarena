@@ -46,10 +46,13 @@ test('#1489 q91 outsider-entry-3: a stranger\'s copy of a certified batch padded
     const leadA = w.nodes.find((d) => d.orderBook.leads(w.rid, kA));
     const lagging = w.nodes.filter((d) => d !== leadA).slice(-2);
     const healthy = w.nodes.filter((d) => !lagging.includes(d));
-    const peersA = leadA.orderBook.peersFor;
-    leadA.orderBook.peersFor = (r) => peersA(r).filter((b) => !lagging.some((d) => b === base(d)));
+    // The two still answer the leader's proposal ask (kanban #5213): with them left out of peersFor, an order that reached the leader before
+    // kA-1's cutoff waited for kA-1's leader whenever that leader was one of the two (lead()'s prevOpen, #4357 option D), and batch A came out empty
+    const fetchA = leadA.orderBook.fetcher;
+    const missed = (u) => lagging.some((d) => u.startsWith(`${base(d)}/batch?`) || u.startsWith(`${base(d)}/batch-certificate?`));
+    leadA.orderBook.fetcher = async (u, o) => (missed(u) ? new Response('lagging', { status: 503 }) : fetchA(u, o));
     const a = await leadA.orderBook.lead(w.rid, kA);
-    leadA.orderBook.peersFor = peersA;
+    leadA.orderBook.fetcher = fetchA;
     assert.equal(a.ok, true, a.why);
     assert.deepEqual([a.certified, a.heldBy], [true, 5]);
 

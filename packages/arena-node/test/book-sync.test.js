@@ -45,10 +45,13 @@ test('a seat that missed a batch certificate reads the other seats\' batches bef
     // the two lagging seats lead none of the next batches (kanban #1330: a leader reads what it lacks before it signs its own set, so a lagging leader would catch up)
     const lagging = w.nodes.filter((d) => d !== leadA && ![1, 2, 3].some((i) => d.orderBook.leads(w.rid, kA + i))).slice(-2);
     const healthy = w.nodes.filter((d) => !lagging.includes(d));
-    const peersA = leadA.orderBook.peersFor;
-    leadA.orderBook.peersFor = (r) => peersA(r).filter((b) => !lagging.some((d) => b === base(d)));
+    // The two still answer the leader's proposal ask (kanban #5213): with them left out of peersFor, an order that reached the leader before
+    // kA-1's cutoff waited for kA-1's leader whenever that leader was one of the two (lead()'s prevOpen, #4357 option D), and batch A came out empty
+    const fetchA = leadA.orderBook.fetcher;
+    const missed = (u) => lagging.some((d) => u.startsWith(`${base(d)}/batch?`) || u.startsWith(`${base(d)}/batch-certificate?`));
+    leadA.orderBook.fetcher = async (u, o) => (missed(u) ? new Response('lagging', { status: 503 }) : fetchA(u, o));
     const a = await leadA.orderBook.lead(w.rid, kA);
-    leadA.orderBook.peersFor = peersA;
+    leadA.orderBook.fetcher = fetchA;
     assert.equal(a.ok, true, a.why);
     assert.deepEqual([a.certified, a.heldBy, a.orderIds.length], [true, 5, 1]);
     // THE CURSOR (kanban #740 ruling, 2026-10-28: the seats ran out of memory): a seat's first read of the round asks every seat for the
