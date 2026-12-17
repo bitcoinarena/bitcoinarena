@@ -147,7 +147,7 @@ Two things made the first devnet differ from live, and both are set now:
    |---|---|---|
    | fedimintd (darwin-arm64) | release `custody-328fc346`, fork commit 328fc3466a6, the build live `fedimintd-4011` comes from (its linux-x64 sha 46af63ef9dabaf8be368ff472a585e917bdc9a97804bee4c3d3120e5fc389e66 is the binary all 7 live guardians run) | 898972dca2f39ea69c6a914654e971e59365d660eae8b0ef7685a64057db1d99 |
    | fedimint-cli (darwin-arm64) | release `custody-328fc346` | 1bb1c61f909590e0f8d853f91f974bd503bbd6c442c7ff2b5cd7e884d466611c |
-   | stake-lock tool | a copy of the macOS arm64 build `blwp-stake-lock-1106` that live seats run (built with the linux bin-1106 on 2026-11-06; no source commit is recorded for it) | 8c502e4402410d82764fbd69340a841a4bce2cf0772948c8fe4c608fbc1b788f (the copy's sha equals the live file's) |
+   | stake-lock tool | a copy of the stake-lock build of 2026-11-06 that live seats run (its Linux twin built the same day; no source commit is recorded for it) | 8c502e4402410d82764fbd69340a841a4bce2cf0772948c8fe4c608fbc1b788f (the copy's sha equals the live file's) |
    | gatewayd (darwin-arm64) | release `custody-5fa01c5d` (fork 5fa01c5d7e6, upstream 0.12.2 + LNv2 gateway fixes). Live gateways run upstream gatewayd 0.12.2, which has no macOS build: the one deviation | e7bf5c7abeba4e594258b9c172289981cde006d7dfbfabc4e216866378650915 |
 
    The custody dir holds them under the names the tooling expects (`arena-stake-lock` is a link to the stake-lock copy).
