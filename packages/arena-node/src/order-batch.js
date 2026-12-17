@@ -1768,8 +1768,12 @@ export class OrderBook {
       }
       return n < m.needed;
     };
+    // A CANCEL OR SELL ONLY ENOUGH OF THE PROPOSALS NAME (kanban #5255): one seat's lone sell went into the set it led, and every other seat
+    // refused the set (below version 40 a seat signs only an event it took itself, #4261; from 40 it is named by f + 1 or refused, #4432 (c)).
+    // As an order needs the threshold of proposals (#2103), an event needs that many seats to hold it; the rest wait unbatched for a later batch
+    const named = new Map(), namedFloor = eventsByProposals ? m.seats.length - m.needed + 1 : m.needed;
     for (const p of proposals) {
-      const cancelTried = new Set(), sellTried = new Map();
+      const cancelTried = new Set(), sellTried = new Map(), namedHere = new Set();
       for (const c of Array.isArray(p.cancels) ? p.cancels : []) {
         if (cancelTried.size >= MAX_PROPOSAL_SELLS) break;
         const e = c && typeof c.entry === 'string' ? c.entry : null;
@@ -1779,6 +1783,7 @@ export class OrderBook {
         // cancels after one its order's session key did not sign
         let cid;
         try { cid = toHex(cancelId({ roundId: roundIdBytes, entryId: fromHex(e) })); } catch { continue; }
+        namedHere.add(cid);
         if (cancels.has(cid) || eventBatched(cid) || heldOutEvent(cid)) continue;   // kanban #4466
         const x = this.#cancelStands(roundIdBytes, c);
         if (!x.ok && x.status === 403) break;
@@ -1793,9 +1798,12 @@ export class OrderBook {
         const x = this.#sellStands(roundIdBytes, s);
         // a seat that hands over a sell its entry's session key did not sign is not read further in this batch (kanban #1728, #1797)
         if (!x.ok && x.status === 403) break;
+        if (x.ok) namedHere.add(x.id);
         if (x.ok && !sells.has(x.id) && !eventBatched(x.id) && !heldOutEvent(x.id)) sells.set(x.id, s);   // kanban #4466
       }
+      for (const id of namedHere) named.set(id, (named.get(id) || 0) + 1);
     }
+    for (const events of [cancels, sells]) for (const id of [...events.keys()]) if ((named.get(id) || 0) < namedFloor) events.delete(id);
     const record = { k: String(k), orders, cancels: [...cancels.values()], sells: [...sells.values()], leader: toHex(this.round.pubkey) };
     // THE LEADER SHOWS ITS WORK (RULED #4361 (b), comment 12661): the signed proposals the set was built from - every seat that answered,
     // one each - so a seat that reported an order the threshold could not trade accepts its omission. Not in the batch id (#recordId).
