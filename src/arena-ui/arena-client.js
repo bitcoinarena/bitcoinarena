@@ -288,13 +288,74 @@ const K = new Int32Array([
 
 const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) | 0;
 
+// On Node 22.3+/24, use OpenSSL's hardware-accelerated SHA-256 via process.getBuiltinModule
+// with no static `node:crypto` import, so browser bundles (arena-client/tools/bundle.js) and
+// sandboxed game cores stay pure JS with zero bundler or runtime changes.
+const _sha256NodeCrypto = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
+  ? process.getBuiltinModule('node:crypto')
+  : null;
+const _sha256NativeHash = _sha256NodeCrypto && typeof _sha256NodeCrypto.hash === 'function'
+  ? _sha256NodeCrypto.hash
+  : null;
+const _sha256NativeCreate = _sha256NodeCrypto && typeof _sha256NodeCrypto.createHash === 'function'
+  ? _sha256NodeCrypto.createHash
+  : null;
+
+// The native hash takes only what the pure-JS code hashes the same way: a plain Uint8Array or Node Buffer of this realm. The
+// checks read the engine's own type slot (the %TypedArray% toStringTag getter: a Proxy or a relabelled Uint16Array fails it), the
+// exact prototype (another subclass fails) and no own `length`, so `.length` is the real byte count. Anything else goes to the pure-JS code, so Node
+// answers or throws exactly as a browser does. Below 64 bytes the call into OpenSSL costs more than it saves (55 bytes: 1.4 us
+// native vs 1.05 us pure JS); above 1 GiB the pure-JS code's own limits apply.
+const NATIVE_MIN_BYTES = 64;
+const NATIVE_MAX_BYTES = 2 ** 30;
+const typedArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+const BYTE_PROTOTYPES = [Uint8Array.prototype, globalThis.Buffer?.prototype].filter(Boolean);
+const isOwnBytes = (x) => typedArrayTag.call(x) === 'Uint8Array' && BYTE_PROTOTYPES.includes(Object.getPrototypeOf(x))
+  && !Object.prototype.hasOwnProperty.call(x, 'length');
+const nativeFits = (bytes) => isOwnBytes(bytes) && bytes.length >= NATIVE_MIN_BYTES && bytes.length <= NATIVE_MAX_BYTES;
+
+function _toTightUint8(buf) {
+  // Copy out of Node's 8 KB Buffer slab pool when pooled so long-lived 32-byte IDs
+  // do not pin whole 8 KB slabs in memory.
+  if (buf.buffer.byteLength === 32 && buf.byteOffset === 0) {
+    return new Uint8Array(buf.buffer, 0, 32);
+  }
+  const out = new Uint8Array(32);
+  out.set(buf);
+  return out;
+}
+
+/** Pure-JS SHA-256 (32 raw digest bytes). Always available; used in browsers and parity tests. */
+function sha256bytesPure(bytes) {
+  return words(bytes);
+}
+
 /** Returns the 32 raw digest bytes. */
 function sha256bytes(bytes) {
+  if (_sha256NativeHash !== null && nativeFits(bytes)) {
+    return _toTightUint8(_sha256NativeHash('sha256', bytes, 'buffer'));
+  }
   return words(bytes);
+}
+
+/** Returns the 32 raw digest bytes of `a || b` without copying on Node. */
+function sha256pair(a, b) {
+  // both parts non-empty: a detached or out-of-bounds view reads as length 0, and the pure-JS concatenation throws on it
+  if (_sha256NativeCreate !== null && isOwnBytes(a) && isOwnBytes(b) && a.length > 0 && b.length > 0
+    && a.length + b.length >= NATIVE_MIN_BYTES && a.length + b.length <= NATIVE_MAX_BYTES) {
+    return _toTightUint8(_sha256NativeCreate('sha256').update(a).update(b).digest());
+  }
+  const buf = new Uint8Array(a.length + b.length);
+  buf.set(a, 0);
+  buf.set(b, a.length);
+  return words(buf);
 }
 
 /** Returns a 64-character lower-case hex digest of the bytes given. */
 function sha256hex(bytes) {
+  if (_sha256NativeHash !== null && nativeFits(bytes)) {
+    return _sha256NativeHash('sha256', bytes, 'hex');
+  }
   const w = words(bytes);
   const digits = '0123456789abcdef';
   let out = '';
@@ -485,11 +546,7 @@ function tagPrefix(tag) {
 const sha256 = (bytes) => sha256bytes(bytes);
 
 function taggedHash(tag, bytes) {
-  const prefix = tagPrefix(tag);
-  const buf = new Uint8Array(prefix.length + bytes.length);
-  buf.set(prefix, 0);
-  buf.set(bytes, prefix.length);
-  return sha256bytes(buf);
+  return sha256pair(tagPrefix(tag), bytes);
 }
 
 
