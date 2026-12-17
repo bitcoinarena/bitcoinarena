@@ -10,7 +10,7 @@
 //       --out <claim file> [--lightning-addr host:port] [--members <seat url>,...]
 //       [--peg-in <sat> | --gateway-cli <path> --gateway-addr <url> --gateway-password <file>]
 //       [--peg-in-pending <txid>:<vout>,... --bitcoin-rpc <url> --bitcoin-cookie <file>]
-//       [--network <testnet4|regtest|mainnet>]   the network the claim is signed on (its tag point; default testnet4)
+//       [--network <testnet4|regtest|mainnet>]   the network the claim is signed on (its tag point, its LND's chain dir; default testnet4)
 //       [--bitcoin-rpc <url> --bitcoin-cookie <file>]   each outpoint's height, once the network has a
 //                                                 seating rules epoch (§23A.3a): read from the gateway's own chain. Without them an
 //                                                 outpoint names none and counts nothing from that epoch on
@@ -44,7 +44,7 @@ const need = (k) => { const v = arg(k); if (!v) { console.error(`--${k} is requi
 const lnd = need('lnd'), rest = need('rest'), out = need('out'), federationId = need('federation').toLowerCase(), gatewayUrl = need('gateway-url');
 if (!/^https?:\/\/\S+\/$/.test(gatewayUrl)) { console.error('--gateway-url is the gateway\'s public address, ending in /'); process.exit(2); }
 const [host, port] = rest.split(':');
-const mac = readFileSync(`${lnd}/data/chain/bitcoin/testnet4/admin.macaroon`).toString('hex');
+const mac = readFileSync(`${lnd}/data/chain/bitcoin/${net}/admin.macaroon`).toString('hex');
 const ca = readFileSync(`${lnd}/tls.cert`);
 const get = (path) => new Promise((ok, no) => https.get({ host, port: Number(port), path, ca, headers: { 'Grpc-Metadata-macaroon': mac } }, (r) => {
   let b = ''; r.on('data', (d) => (b += d)); r.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } });
