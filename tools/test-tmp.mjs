@@ -42,7 +42,8 @@ const child = spawn(process.execPath, process.argv.slice(2), { stdio: 'inherit',
 // Ctrl-C reaches the child through the terminal; a signal sent to this process alone is passed on, and the folder goes once node ends
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
 child.on('error', (e) => { tidy(); console.error(e.message); process.exit(1); });
-const guard = existsSync('/proc/self/stat') ? hangGuard(child.pid) : null;
+// Run inside another node --test, every process here inherits its NODE_TEST_CONTEXT mark, so no child can be told for a test file (below).
+const guard = existsSync('/proc/self/stat') && !process.env.NODE_TEST_CONTEXT ? hangGuard(child.pid) : null;
 child.on('exit', async (code, signal) => {
   const stopped = await guard?.end() ?? [];
   tidy();
@@ -69,12 +70,14 @@ function commandLine(pid) { try { return readFileSync(`/proc/${pid}/cmdline`, 'u
  *  hold inline source, secrets or private paths, and CI logs are public. */
 function program(pid) { try { return basename(readlinkSync(`/proc/${pid}/exe`)); } catch { return '?'; } }
 function shown(file) { const r = relative(process.cwd(), resolve(file)); return r && !r.startsWith('..') && !isAbsolute(r) ? r : basename(file); }
-/** The test file a child of the runner runs. node --test marks each test-file process it starts with NODE_TEST_CONTEXT; without isolation
- *  (however it is set) the runner's children are the tests' own helpers, which carry no mark and are never taken for a file. */
+/** The test file a child of the runner runs. node --test starts each test-file process with NODE_TEST_CONTEXT=child-v8 and a numeric
+ *  NODE_TEST_WORKER_ID; without isolation (however it is set) the runner's children are the tests' own helpers, which carry no
+ *  NODE_TEST_CONTEXT, and are never taken for a file. */
 function testFile(pid) {
-  let env = '';
-  try { env = readFileSync(`/proc/${pid}/environ`, 'utf8'); } catch {}
-  const f = env.split('\0').some((v) => v.startsWith('NODE_TEST_CONTEXT=')) && commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a));
+  let env = [];
+  try { env = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0'); } catch {}
+  const marked = env.includes('NODE_TEST_CONTEXT=child-v8') && env.some((v) => /^NODE_TEST_WORKER_ID=\d+$/.test(v));
+  const f = marked && commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a));
   return f ? shown(f) : null;
 }
 function listeningPorts(pid) {
