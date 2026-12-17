@@ -5,6 +5,9 @@
 // takeAcceptedEntry (a threshold of holders or signed results, the bytes hashed to the id, of this round). first-seating-checkin-5108 stubs the pull.
 // One served seat (A) holds the round and no entry; its two drawn peers (B, C) are plain HTTP servers that answer what each test says. A census of
 // three bonds (the announced-endpoints-757 wiring), settlement and game slots 2 (threshold 2), protocol 2; the entry close was hours ago.
+// The certificate seats B and C - A missed its seating (spec ruling #5216 c15961: only the keys it seats count). world(t, { slots: 7 }): a census of
+// nine, all drawn (5A.7: 9 for 7), the certificate seating five peers (threshold 5) and three reserves it does not seat, which may hand over an
+// entry's bytes but whose listings count for nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -17,7 +20,7 @@ import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donat
 import { openStore, adoptIdentity } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { Roster } from '../src/roster.js';
-import { signSeating, encodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
+import { signSeating, encodeSeatingCertificate, decodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { encodeRoundContract, decodeRoundContract, encodeEntryContract, entryId, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
@@ -73,7 +76,8 @@ const entryOf = (rid, n) => {
 };
 
 // A PEER (B or C): GET /api/round-result lists `view` (entry ids, any strings), GET /entry?id= answers `entries[id]` (bytes), GET /seating the
-// certificate of the role; every other door answers what a seat with nothing to say would. `asked`: every request it got, path and query.
+// certificate of the role; every other door answers what a seat with nothing to say would. `asked`: every request it got, path and query; GET /results
+// answers 404 (no signed result names anything).
 // `held[path]`: a promise the door at that path waits on before it answers.
 const peer = () => new Promise((resolve) => {
   const p = { view: [], entries: {}, certs: {}, asked: [], held: {} };
@@ -91,9 +95,10 @@ const peer = () => new Promise((resolve) => {
   p.server.listen(0, '127.0.0.1', () => { p.base = `http://127.0.0.1:${p.server.address().port}`; resolve(p); });
 });
 
-// THE WORLD: seat A served with seating on, over a census of A, B and C; the round opened at A with no entry. certOf(role): the certificate its
-// first two drawn sign, which B and C hand at GET /seating. `logs`: A's console lines. `tickMs`: A's seating tick (ARENA_SEATING_TICK_MS).
-async function world(t, { tickMs = null } = {}) {
+// THE WORLD: seat A served with seating on, over a census of A and its peers (B, C; eight for `slots` 7), every one drawn; the round opened at A with
+// no entry. certOf(role): the certificate the first threshold of drawn peers other than A sign (`seated`: B and C; five for 7), which every peer hands
+// at GET /seating; `reserves`: the drawn peers it does not seat. `logs`: A's console lines. `tickMs`: A's seating tick (ARENA_SEATING_TICK_MS).
+async function world(t, { tickMs = null, slots = 2 } = {}) {
   const env = { ARENA_SEEN_REACH: '0', ...(tickMs ? { ARENA_SEATING_TICK_MS: String(tickMs) } : {}) };   // the peers answer no /identity
   for (const [k, v] of Object.entries(env)) {
     const prior = process.env[k];
@@ -103,20 +108,23 @@ async function world(t, { tickMs = null } = {}) {
   const logs = [];
   const log = console.log;
   t.mock.method(console, 'log', (...a) => { logs.push(a.map(String).join(' ')); if (process.env.PULL_TEST_LOG) log(...a); });
-  const [b, c] = [await peer(), await peer()];
-  t.after(() => { b.server.close(); c.server.close(); });
-  const ka = keyOf(0x11), kb = keyOf(0x12), kc = keyOf(0x13);
-  const keys = [ka.pubkey, kb.pubkey, kc.pubkey];
-  const bonds = [bondOf(keys[0], 1, 'ws://127.0.0.1:1'), bondOf(keys[1], 2, b.base.replace('http', 'ws')), bondOf(keys[2], 3, c.base.replace('http', 'ws'))];
+  const others = [];
+  const sitting = slots === 7 ? 5 : 2;
+  for (let i = 0; i < (slots === 7 ? 8 : 2); i++) others.push(await peer());
+  t.after(() => { for (const p of others) p.server.close(); });
+  const ka = keyOf(0x11), kothers = others.map((_, i) => keyOf(0x12 + i));
+  others.forEach((p, i) => { p.key = toHex(kothers[i].pubkey); });
+  const keys = [ka.pubkey, ...kothers.map((k) => k.pubkey)];
+  const bonds = [bondOf(keys[0], 1, 'ws://127.0.0.1:1'), ...others.map((p, i) => bondOf(keys[i + 1], i + 2, p.base.replace('http', 'ws')))];
   const view = chainWith(bonds);
   const byTxid = new Map();
   for (const block of view.blocks) for (const raw of block.transactions) byTxid.set(toHex(parseTransaction(raw).txid), raw);
   const census = deriveCensus(view, {
-    contract: decodeRoundContract(encodeRoundContract(contractFor(keys, b32(2)))), bond: bondSetFor('regtest'),
+    contract: decodeRoundContract(encodeRoundContract(contractFor(keys, b32(2), { gameVerifySlots: slots, settlementSlots: slots }))), bond: bondSetFor('regtest'),
     resolve: (e) => { const raw = byTxid.get(toHex(e.txid)); return raw ? { transaction: raw } : null; },
   });
   assert.equal(census.ok, true, census.why);
-  const contract = contractFor(keys, census.root);
+  const contract = contractFor(keys, census.root, { gameVerifySlots: slots, settlementSlots: slots });
   const published = chainWith(bonds, contract);
   const named = beaconFromChain(contract, { headers: published.blocks.map((x) => x.header), firstHeight: published.firstHeight });
   const beacon = { hash: named.hash, height: named.height, timeMs: named.timeMs };
@@ -129,20 +137,24 @@ async function world(t, { tickMs = null } = {}) {
   const roster = new Roster(a.round, chain);
   const joined = roster.assignSignerNodes(rid);
   assert.equal(joined.ok, true, joined.why);
-  const secretOf = new Map([[toHex(ka.pubkey), ka.secret], [toHex(kb.pubkey), kb.secret], [toHex(kc.pubkey), kc.secret]]);
+  const secretOf = new Map([ka, ...kothers].map((k) => [toHex(k.pubkey), k.secret]));
   const made = new Map();
   const certOf = (role) => made.get(role) || made.set(role, makeCert(role)).get(role);
   const makeCert = (role) => {
     const drawn = roster.committeeFor(rid, role);
     assert.equal(drawn.ok, true, drawn.why);
-    const seated = drawn.drawn.slice(0, 2).map((e) => e.pubkey);
+    const seated = drawn.drawn.map((e) => e.pubkey).filter((k) => toHex(k) !== toHex(ka.pubkey)).slice(0, sitting);
     const signatures = seated.map((k) => ({ nodePubkey: k, signature: signSeating({ roundId: rid, role, seated }, (d) => schnorr.sign(d, secretOf.get(toHex(k)))) }));
     return toHex(encodeSeatingCertificate({ roundId: rid, role, seated, signatures }));
   };
-  for (const p of [b, c]) for (const role of ROLES) p.certs[role] = certOf(role);
+  for (const p of others) for (const role of ROLES) p.certs[role] = certOf(role);
+  const drawnHex = new Set(roster.committeeFor(rid, 'settlement').drawn.map((e) => toHex(e.pubkey)));
+  const seatedHex = decodeSeatingCertificate(Buffer.from(certOf('settlement'), 'hex')).seated.map(toHex);
+  const seated = seatedHex.map((k) => others.find((p) => p.key === k)), [b, c] = seated, reserves = others.filter((p) => !seatedHex.includes(p.key));
+  assert.ok(seated.every(Boolean) && seated.length === sitting && drawnHex.size === keys.length && reserves.length === others.length - sitting, 'every node drawn, the first peers seated');
   const at = (path, init) => fetch(`http://127.0.0.1:${a.port}${path}`, init);
   const status = async (path) => { const r = await at(path); await r.arrayBuffer(); return r.status; };
-  return { a, b, c, db, rid, ridHex: toHex(rid), contract, certOf, logs, at, status };
+  return { a, b, c, seated, reserves, db, rid, ridHex: toHex(rid), contract, certOf, logs, at, status };
 }
 
 // a peer's certificate handed to A by POST /seating: refused for want of an entry, and that refusal starts the pull
@@ -256,3 +268,51 @@ for (const ticked of [false, true]) {
     });
   }
 }
+
+// SPEC RULING #5216 c15961: the pulling seat checks the incoming certificate's signatures first, and a pulled entry counts as held only when `needed`
+// of the keys that certificate seats list it - a drawn reserve it does not seat may hand over the bytes, its listing counts for nothing. A round of
+// 5-of-7, nine drawn: the five seated peers, three reserves. (The reserves alone never reach the threshold on one draw - 9 drawn, 5 seated at least -
+// so the reserves' listing is tested where it would make up the threshold with two seated peers'.)
+test('#5216 c15961: five of five seated peers list the entry, the reserves nothing: the seat pulls it and takes the certificate', async (t) => {
+  const w = await world(t, { slots: 7 });
+  const e = entryOf(w.rid, 7);
+  for (const p of w.seated) { p.view = [e.hex]; p.entries[e.hex] = e.bytes; }
+  const first = await postCert(w);
+  assert.equal(first.status, 409, first.why);
+  assert.match(first.why, NOT_AFTER_CLOSE);
+  assert.ok(await until(async () => (await w.status(`/entry?id=${e.hex}`)) === 200), `the entry the seated list is pulled: ${w.logs.filter((l) => /5216/.test(l)).join(' | ')}`);
+  assert.ok(await until(async () => (await w.status(`/seating?round=${w.ridHex}&role=game`)) === 200), 'and the certificate is kept');
+  for (const p of w.reserves) assert.ok(asked(p, '/api/round-result').length >= 1, 'a reserve is asked too');
+});
+
+test('#5216 c15961: two seated peers and the three reserves list the entry and hand its bytes, five in all: only the two count, no entry taken, no certificate kept', async (t) => {
+  const w = await world(t, { slots: 7 });
+  const e = entryOf(w.rid, 8);
+  for (const p of [...w.seated.slice(0, 2), ...w.reserves]) { p.view = [e.hex]; p.entries[e.hex] = e.bytes; }
+  const first = await postCert(w);
+  assert.equal(first.status, 409, first.why);
+  assert.match(first.why, NOT_AFTER_CLOSE);
+  const refused = (l) => l.includes(`entry ${e.hex.slice(0, 16)} named by 5 of 8 seats not taken, 2 of them seated`);
+  assert.ok(await until(() => w.logs.some(refused)), `the pull tried the entry and refused it: ${w.logs.filter((l) => /5216/.test(l)).join(' | ')}`);
+  assert.ok(w.logs.find(refused).includes('0 of 5 seats signed a result naming it, 2 hold it'), 'the reserves\' listings hold it for nobody');
+  await new Promise((res) => setTimeout(res, 500));
+  assert.equal(await w.status(`/entry?id=${e.hex}`), 404, 'no entry is taken on the reserves\' word');
+  for (const role of ROLES) assert.equal(await w.status(`/seating?round=${w.ridHex}&role=${role}`), 404, `no ${role} certificate is kept`);
+  assert.equal((await postCert(w)).status, 409, 'the certificate handed again is still refused');
+});
+
+test('#5216 c15961: a certificate whose signature does not verify, after entry close with no entry held: refused for it, and no pull is made', async (t) => {
+  const w = await world(t);
+  const e = entryOf(w.rid, 9);
+  for (const p of [w.b, w.c]) { p.view = [e.hex]; p.entries[e.hex] = e.bytes; }
+  const d = decodeSeatingCertificate(Buffer.from(w.certOf('game'), 'hex'));
+  const forged = encodeSeatingCertificate({ ...d, signatures: d.signatures.map((x, i) => ({ ...x, signature: i ? x.signature : Uint8Array.from(x.signature, (v, j) => (j ? v : v ^ 1)) })) });
+  const r = await w.at('/seating', { method: 'POST', body: Buffer.from(forged) });
+  const why = await r.text();
+  assert.notEqual(r.status, 200, why);
+  assert.match(why, /signature on that seating does not verify/, 'refused for its signature, not for want of an entry');
+  await new Promise((res) => setTimeout(res, 1500));
+  for (const p of [w.b, w.c]) for (const door of ['/api/round-result', '/entry', '/seating?']) assert.equal(asked(p, door).length, 0, `no peer read: nothing asked at ${door}`);
+  assert.equal(await w.status(`/entry?id=${e.hex}`), 404, 'no entry pulled');
+  assert.equal(await w.status(`/seating?round=${w.ridHex}&role=game`), 404, 'no certificate kept');
+});

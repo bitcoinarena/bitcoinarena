@@ -5454,7 +5454,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let pullRoundEntries = async () => false;
   const seating = (seatingOn ?? process.env.ARENA_SEATING === '1') ? seatingAgent({ round, roster, endpointOf: addressBook.endpointOf, ...(silentAfterMs ? { silentAfterMs } : {}),
     // kanban #5216: a seat that missed its seating pulls the round's entries from the drawn seats before it takes a peer's certificate after entry close
-    pullEntries: (rid, bases) => pullRoundEntries(rid, bases),
+    pullEntries: (rid, asked) => pullRoundEntries(rid, asked),
     // kanban #4784, #5216 review finding 4: the shutdown from the start - a pull begun before the first tick stops at it too
     closing: () => shuttingDown,
     // kanban #3932 (spec ruling 2026-11-28 point 2): a node is named in this seat's SEEN only if it signed this seat's nonce at its endpoint
@@ -9794,7 +9794,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const PEER_PART_BYTES = 64 * 1024;
   let takeTurn = 0;
   // `stopped()` (kanban #5216 review finding 4, the seating pull): the shutdown has begun - nothing is written after it, the entry nor its handout
-  const takeAcceptedEntry = async (rid, entryHex, from, { certified = false, stopped = () => false } = {}) => {
+  // `heldBy` / `counts` (spec ruling #5216 c15961, the seating pull): how many of the keys that count list it (default: every peer in `from`), and the
+  // keys whose signed results count (default: every committee key); the bytes are still asked of every peer in `from`
+  const takeAcceptedEntry = async (rid, entryHex, from, { certified = false, stopped = () => false, heldBy = from.length, counts = null } = {}) => {
     const eid = fromHex(entryHex), needed = roundThreshold(decodeRoundContract(new Uint8Array(round.get(rid).contract)).settlementSlots);
     let why = 'no peer that holds it handed the entry over';
     // A BAD PEER IS SKIPPED AND THE NEXT ONE ASKED (kanban #1870, #1901; #1507's rule, #1755): the order is turned a step each pass too, so no fixed
@@ -9816,10 +9818,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // kanban #2063: only results about THIS entry (its reveal record, verify.js) - a VOID still counts here: taking the entry gives it no seat,
       // and a late lock it lacks comes only through takeEntryParts below, which counts seated results alone
       // OR THE ROUND'S CERTIFIED LOCK SET NAMES IT (kanban #4130): a threshold of seats signed that its stake was seen before the close
-      const held = from.length >= needed || certified;
+      const held = heldBy >= needed || certified;
       let signers = null;   // kanban #4327: one peer's answer never throws out of the take
       if (!held) { try { signers = await verifier.signersNaming(rid, eid, entry.playerPubkey, { entry }); } catch { signers = new Set(); } }
-      if (!held && signers.size < needed) return { ok: false, why: `${signers.size} of ${needed} seats signed a result naming it, ${from.length} hold it` };
+      if (!held && counts) signers = new Set([...signers].filter((k) => counts.has(k)));
+      if (!held && signers.size < needed) return { ok: false, why: `${signers.size} of ${needed} seats signed a result naming it, ${heldBy} hold it` };
       if (stopped()) return { ok: false, why: 'this seat is closing' };
       const ref = entry.vssSharesRef;
       if (ref && !ref.every((b) => b === 0) && !round.handout(ref)) {
@@ -9838,7 +9841,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       if (stopped()) return { ok: false, why: 'this seat is closing' };
       try { round.enter(entry, { accepted: true, proof }); } catch (e) { if (e.code === ENTRY_PROOF) { why = `${base}: ${e.message}`; continue; } return { ok: false, why: e.message }; }
-      console.log(`[entry] ${entryHex.slice(0, 16)} taken from ${base} past the door: ${held ? `${from.length} seats hold it${certified ? ', the certified lock set names it' : ''}` : `${signers.size} seats signed results naming it`} (§17)`);
+      console.log(`[entry] ${entryHex.slice(0, 16)} taken from ${base} past the door: ${held ? `${heldBy} seats hold it${certified ? ', the certified lock set names it' : ''}` : `${signers.size} seats signed results naming it`} (§17)`);
       return { ok: true };
     }
     return { ok: false, why };
@@ -10097,33 +10100,39 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // A ROUND'S ENTRIES PULLED FROM ITS DRAWN SEATS (kanban #5216, ruling #5206 c15419 point 2): a seat that missed its seating holds none - its door
   // refuses an entry while it holds no certificate - so before it takes a peer's certificate after entry close the seating agent asks for them
   // (seating-agent.js pullFor). Each seat's view (seatView: GET /api/round-result, 3 s, 1 MiB) lists what it holds, a hint only; an entry is taken as
-  // takeAcceptedEntry takes one past the door - a threshold of the round's seats hold it, or signed results name it, its bytes hash to its id, of this
-  // round - never on one peer's word. A lock is no separate read: a seat takes one only for an entry it holds (its lock door answers 404 without it),
-  // so every lock is of an entry listed. At most PULL_ENTRIES_TRIED ids a pull, the most held first: a peer naming junk ids costs that many reads. The
+  // takeAcceptedEntry takes one past the door - a threshold of the keys the verified certificate seats hold it, or signed results of those keys name it
+  // (ruling #5216 c15961: the agent passes them, `counted`), its bytes hash to its id, of this round - never on one peer's word. A lock is no separate
+  // read: a seat takes one only for an entry it holds (its lock door answers 404 without it), so every lock is of an entry listed. At most
+  // PULL_ENTRIES_TRIED ids a pull, the most held by seated keys first: a peer naming junk ids costs that many reads. The
   // next pull of the round tries the ids not tried yet (the #5216 review, finding 3: with the same views the same three junk ids came first every time),
   // and once every id listed is tried it starts again; PULL_TRIED_ROUNDS rounds' tried ids kept. Nothing is written once the shutdown has begun.
   // True once the round holds an entry here
   const PULL_ENTRIES_TRIED = 3, PULL_TRIED_ROUNDS = 256;
   const pullTried = new Map();   // round hex -> the ids its pulls tried since the last time every listed id was
-  pullRoundEntries = async (rid, bases) => {
+  pullRoundEntries = async (rid, { peers: given, counted }) => {
     if (!round.get(rid)) return false;
     if (round.entriesOf(rid).length) return true;
-    const peers = [...new Set(bases.map((b) => String(b).replace(/(?<!\/)\/+$/, '')))], hex = toHex(rid);
+    // WHO COUNTS (spec ruling #5216 c15961 point 2): a listing counts once per key the verified certificate seats (`counted`); a drawn seat it does not
+    // seat - a reserve not called, legacy game seats - may still hand over the bytes, and an address two nodes name counts for neither
+    const nodeAt = new Map();
+    for (const { base, node } of given) { const b = String(base).replace(/(?<!\/)\/+$/, ''); nodeAt.set(b, nodeAt.has(b) && nodeAt.get(b) !== node ? null : node); }
+    const peers = [...nodeAt.keys()], hex = toHex(rid);
     const views = await Promise.all(peers.map((b) => asksPeers(b, hex).catch(() => null)));
     if (shuttingDown) return false;
     const holders = new Map();
     views.forEach((v, i) => { if (v) for (const e of v) if (/^[0-9a-f]{64}$/.test(e)) (holders.get(e) || holders.set(e, []).get(e)).push(peers[i]); });
-    const ranked = [...holders].sort((a, b) => b[1].length - a[1].length);
+    const countOf = (from) => new Set(from.map((b) => nodeAt.get(b)).filter((k) => k && counted.has(k))).size;
+    const ranked = [...holders].map(([e, from]) => [e, from, countOf(from)]).sort((a, b) => b[2] - a[2] || b[1].length - a[1].length);
     let tried = pullTried.get(hex);
     if (!tried || ranked.every(([e]) => tried.has(e))) tried = new Set();
     pullTried.delete(hex); pullTried.set(hex, tried);
     if (pullTried.size > PULL_TRIED_ROUNDS) pullTried.delete(pullTried.keys().next().value);
-    for (const [e, from] of ranked.filter(([e]) => !tried.has(e)).slice(0, PULL_ENTRIES_TRIED)) {
+    for (const [e, from, heldBy] of ranked.filter(([e]) => !tried.has(e)).slice(0, PULL_ENTRIES_TRIED)) {
       if (shuttingDown) return false;
       tried.add(e);
-      let got; try { got = await takeAcceptedEntry(rid, e, from, { stopped: () => shuttingDown }); } catch (err) { got = { ok: false, why: err.message }; }
+      let got; try { got = await takeAcceptedEntry(rid, e, from, { stopped: () => shuttingDown, heldBy, counts: counted }); } catch (err) { got = { ok: false, why: err.message }; }
       if (got.ok) { pullTried.delete(hex); return true; }
-      console.log(`[seating] ${hex.slice(0, 16)}: entry ${e.slice(0, 16)} named by ${from.length} of ${peers.length} seats not taken: ${String(got.why).slice(0, 120)} (kanban #5216)`);
+      console.log(`[seating] ${hex.slice(0, 16)}: entry ${e.slice(0, 16)} named by ${from.length} of ${peers.length} seats not taken, ${heldBy} of them seated: ${String(got.why).slice(0, 120)} (kanban #5216)`);
     }
     return false;
   };

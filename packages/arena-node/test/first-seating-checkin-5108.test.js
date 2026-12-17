@@ -29,9 +29,11 @@ const hex = (list) => keys(list).map(toHex);
 // `entry` on a round row: the round holds a verified entry (round.entriesOf, kanban #5206); world.lock(r) writes a verified stake lock of it.
 // world.posts: every POST this seat sent, `${host}${path}`. `holds`: the seat reads the round's holds (none asked); world.onHolds(f) runs f on each read.
 // `peerEntry` on a round row: the round's other seats hold a verified entry of it, which this seat's pull (kanban #5216, server.js pullRoundEntries) takes
-// into its store; world.pulls: every pull asked, { rid (hex), bases }; world.onPull(f): f(rid hex) awaited inside each pull. GET /seating answers `certs[role]`
+// into its store; world.pulls: every pull asked, { rid (hex), bases, nodes (each base's node hex), counted (the keys that count, hex) }; world.onPull(f):
+// f(rid hex) awaited inside each pull. GET /seating answers `certs[role]`
 // (hex), or `cert` for `role`. `unwritten`: indices of check-ins this seat holds no row of, which contractOf builds only when handed their index (#1020).
-// world.close(): the server's shutdown begins (the agent's `closing`). world.draw(n): the draw is the first n nodes from here on.
+// world.close(): the server's shutdown begins (the agent's `closing`). world.draw(n, { reach }): the draw is the first n nodes from here on - with
+// `reach: false` none advertises an endpoint. world.trust(on): every signature verifies (a test of many rounds signs none).
 function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false, window = 0, drawn: drawnCount = 9, holds = false, unwritten = [] } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
@@ -47,8 +49,8 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
     rounds[index] = { rid, contract, start, close: Number(seatingCloseMs(c)), present: [], lists: [], unwritten: unwritten.includes(index), index };
     rows.set(toHex(rid), rounds[index]);
   }
-  const drawOf = (n) => nodes.slice(0, n).map((x) => ({ pubkey: x.pubkey, advert: { endpoint: x.endpoint } }));
-  let drawn = drawOf(drawnCount), closed = false;
+  const drawOf = (n, { reach = true } = {}) => nodes.slice(0, n).map((x) => ({ pubkey: x.pubkey, advert: reach ? { endpoint: x.endpoint } : {} }));
+  let drawn = drawOf(drawnCount), closed = false, trusted = false;
   let now = 0;
   const fetcher = async (url, init = {}) => {
     const u = new URL(url), out = {};
@@ -76,8 +78,8 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
   const entriesOf = (id) => (rows.get(toHex(id))?.entry ? [{ entryId: new Uint8Array(32).fill(0xe1), entry: {} }] : []);
   const pulls = [];
   let onPull = null;
-  const pullEntries = async (rid, bases) => {
-    pulls.push({ rid: toHex(rid), bases });
+  const pullEntries = async (rid, { peers, counted }) => {
+    pulls.push({ rid: toHex(rid), bases: peers.map((p) => p.base), nodes: peers.map((p) => p.node), counted: [...counted] });
     if (onPull) await onPull(toHex(rid));
     const r = rows.get(toHex(rid));
     if (!r || !r.peerEntry) return false;
@@ -90,7 +92,7 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
   // restart(): a new agent on the same store, as a seat restarted
   const make = () => seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now,
     log: (l) => logs.push(l), contractOf, onSeated: (...a) => seatedCalls.push(a), pullEntries, closing: () => closed,
-    verify: (s, m, k) => { if (onVerify) onVerify(); try { return schnorr.verify(s, m, k); } catch { return false; } },
+    verify: (s, m, k) => { if (onVerify) onVerify(); if (trusted) return true; try { return schnorr.verify(s, m, k); } catch { return false; } },
     ...(holds && { holdsOf: () => { if (onHolds) onHolds(); return { ok: true, plan: new Map() }; } }) });
   let agent = make();
   const tick = async (...times) => { for (now of times) { await agent.tick(); await agent.settled(); } };
@@ -98,7 +100,7 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
   const attempt = (r) => agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)]?.attempt ?? 0;
   const lock = (r) => db.prepare('INSERT INTO stake_locks VALUES (?, ?)').run(new Uint8Array(32).fill(0xe2), r.rid);
   return { db, get agent() { return agent; }, rounds, tick, mine, attempt, logs, seatedCalls, posts, pulls, lock, restart: () => (agent = make()), at: (ms) => { now = ms; },
-    onVerify: (f) => { onVerify = f; }, onHolds: (f) => { onHolds = f; }, onPull: (f) => { onPull = f; }, close: () => { closed = true; }, draw: (n) => { drawn = drawOf(n); } };
+    onVerify: (f) => { onVerify = f; }, onHolds: (f) => { onHolds = f; }, onPull: (f) => { onPull = f; }, close: () => { closed = true; }, draw: (n, o) => { drawn = drawOf(n, o); }, trust: (on) => { trusted = on; } };
 }
 
 test('#4892 rule 1: a check-in already in its start lead is never the target; the next not-started check-in is, and rounds before it stay unseated', async () => {
@@ -514,7 +516,7 @@ test('#5216 review 1: a check-in this seat never wrote (113), its next round 114
 const throwing = () => { throw new Error('a peer read failed'); };
 for (const [exit, setup] of [
   ['a pull that threw', (world) => world.onPull(throwing), (world) => world.onPull(null)],
-  ['a pull that found no peer to ask', (world) => world.draw(1), (world) => world.draw(9)],
+  ['a pull that found no peer to ask', (world) => world.draw(9, { reach: false }), (world) => world.draw(9)],
   ['a pull that took 64 s', (world, entryClose) => world.onPull(() => world.at(entryClose + 65000)), (world) => world.onPull(null)],
 ].map(([n, a, b]) => [n, { begin: a, end: b }])) {
   test(`#5216 review 2: ${exit} rests 60 s from its end before the next, and does not double the rest`, async () => {
@@ -572,6 +574,7 @@ for (const ticked of [false, true]) {
 // Finding 5: the pulls kept (4096 rounds) never forget a running one - a 4097th round evicts an idle record, and the running round is not pulled twice
 test('#5216 review 5: 4096 more rounds pulled while one round\'s pull runs: that round is not pulled a second time at once', async () => {
   const n = 4097, world = tableWorld({ only: true, indices: Array.from({ length: n + 1 }, (_, i) => i) });
+  world.trust(true);   // unsigned: a pull starts only for a certificate that verifies (#5216 c15961)
   const cheap = (x) => encodeSeatingCertificate({ roundId: x.rid, role, seated: keys(SEVEN), signatures: SEVEN.map((i) => ({ nodePubkey: nodes[i].pubkey, signature: new Uint8Array(64) })) });
   const a = world.rounds[0], aHex = toHex(a.rid);
   world.at(world.rounds[n].start + 1000);
@@ -586,6 +589,51 @@ test('#5216 review 5: 4096 more rounds pulled while one round\'s pull runs: that
   assert.equal(world.pulls.filter((p) => p.rid === aHex).length, 1, 'round 0, still running, is not pulled again');
   go();
   await world.agent.settled();
+});
+
+// SPEC RULING #5216 c15961: the incoming certificate's signatures are checked before any pull, and the pull counts only the keys that certificate
+// seats - every drawn seat is still asked, each address with the node it is. A game certificate of a legacy split draw (below protocol 2) seats game
+// seats: the settlement seating held here counts instead, and with none held the game certificate starts no pull
+test('#5216 c15961: a certificate after entry close whose signature does not verify is refused for it, and no pull is made', async () => {
+  const { world, r } = await backAfterClose(true, [0], 0);
+  r.peerEntry = true;
+  const d = certOfSeven(r), bad = new Uint8Array(d);
+  bad[bad.length - 1] ^= 1;   // the last seated member's signature
+  const got = world.agent.keepCert(r.rid, role, bad);
+  assert.equal(got.ok, false);
+  assert.match(got.why, /signature on that seating does not verify/, 'refused for its signature, not for want of an entry');
+  assert.equal(world.agent.keepCert(r.rid, role, bad).ok, false, 'posted again: refused again');
+  await world.agent.settled();
+  assert.deepEqual(world.pulls, [], 'no pull');
+  assert.equal(seatCertRows(world, r), 0);
+});
+
+test('#5216 c15961: the pull is handed the keys the certificate seats, and every other drawn seat with the node it is', async () => {
+  const { world, r } = await backAfterClose(true, [0], 0);
+  const five = [1, 2, 3, 4, 5];
+  assert.equal(world.agent.keepCert(r.rid, role, certOf(r, five)).ok, false, 'a certificate seating nodes 1-5 (this seat, node 0, missed it): refused, a pull begun');
+  await world.agent.settled();
+  assert.equal(world.pulls.length, 1);
+  const [pull] = world.pulls;
+  assert.deepEqual(pull.counted.sort(), hex(five).sort(), 'the keys it seats count, this seat and the reserves not');
+  assert.deepEqual(pull.bases, nodes.slice(1, 9).map((n) => n.endpoint), 'every drawn seat but this one is asked');
+  assert.deepEqual(pull.nodes, hex([1, 2, 3, 4, 5, 6, 7, 8]), 'each with its node');
+});
+
+test('#5216 c15961: a legacy split draw: a game certificate counts the settlement seating held, and with none held starts no pull', async () => {
+  const world = tableWorld({ only: true, indices: [0], protocolVersion: 1, window: Q + 10 * 60000 });
+  const r = world.rounds[0], entryClose = r.start + Q + 10 * 60000;
+  world.at(entryClose + 1000);
+  assert.equal(world.agent.keepCert(r.rid, 'game', certOf(r, [0, 1, 2, 3, 4], 'game')).ok, false, 'no settlement seating held: refused');
+  await world.agent.settled();
+  assert.deepEqual(world.pulls, [], 'and no pull: its game seats do not count');
+  world.at(entryClose - 1);
+  assert.equal(world.agent.keepCert(r.rid, 'settlement', certOf(r, [2, 3, 4, 5, 6], 'settlement')).ok, true, 'the settlement seating, kept before entry close');
+  world.at(entryClose + 61000);
+  assert.equal(world.agent.keepCert(r.rid, 'game', certOf(r, [1, 2, 3, 4, 5], 'game')).ok, false, 'another game certificate after entry close: refused, a pull begun');
+  await world.agent.settled();
+  assert.equal(world.pulls.length, 1);
+  assert.deepEqual(world.pulls[0].counted.sort(), hex([2, 3, 4, 5, 6]).sort(), 'the settlement seating\'s keys count, not the game certificate\'s');
 });
 
 // rule 3: no verified entry or lock - nothing is signed or taken, whatever signatures exist; the round lapses unsigned (#4896)
