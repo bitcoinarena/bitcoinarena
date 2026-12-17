@@ -32,6 +32,7 @@ release commit and brings this file up to date with it - new machines added, cha
 14. [State audit 2026-11-12](#14-state-audit-2026-11-12)
 15. [State audit 2026-11-12](#15-state-audit-2026-11-12)
 15. [State audit 2026-11-12 (kanban #1489, base f64efd1bb)](#15-state-audit-2026-11-12-kanban-1489-base-f64efd1bb)
+16. [Protocol 42: the pocket, slash claims, certified prices, activation (kanban #5152, base eb92e74d5b)](#16-protocol-42-the-pocket-slash-claims-certified-prices-activation-kanban-5152-base-eb92e74d5b)
 
 ## 1. Rounds and settlement
 
@@ -2255,3 +2256,77 @@ State machine audit round 9 (#1489, base f64efd1bb). Each machine as it stands a
 
 #### SM-1 (change) Order batch: a late signature passes a higher batch only signed here (order-batch.js `#signGuard`, `#lateSign`; kanban #4080, sm1-market-5)
 - Invariant: every pending batch is decidable while at least `needed` seats are up. Two overlapping leads (k's leader still collecting proposals when k+1's leader starts) may split the seats - some sign k, the rest sign k+1 while k is ABSENT there and refuse k. A void ask for k that carries its record and the signatures of at least n - needed + 1 seats (#lateSign) is now signed at a seat that holds a higher batch only SIGNED: `#signGuard` with `late` refuses on a CERTIFIED batch above k only, and still refuses an order or event of k held in another batch, or a cancel or sell of k on an entry with a cancel or sell in a batch above k. A fresh POST /batch keeps the full rule (no batch below any batch held here). Monotonicity rests on certified batches; k+1 then waits on k as any later batch does. Measured: 4/3 split, both k and k+1 CERTIFIED at all seven seats at the next lead (before: SIGNED/ABSENT x4, DECLINED/SIGNED x3 for good).
+
+## 16. Protocol 42: the pocket, slash claims, certified prices, activation (kanban #5152, base eb92e74d5b)
+
+The release gate's audit of the protocol 42 candidate. Its findings are on the board: F1, F3 and F5 are fixed in the candidate with
+their tests; F2, F4 and F6 wait for spec rulings (#5227, #5226, #5228). Their tests stay red until the rulings are in:
+`sm5152-pocket-door-flood`, `sm5152-slash-claim-unfunded` and `sm5152-certified-sample-split`.
+
+#### Pocket ticket at a seat (pocket-door.js, round.js, store.js pocket_tickets)
+- States: absent -> signed (a row with hoster, id, round_id, player, claim_key, amount_msat, expiry_ms = the round's entry close, and
+  signed_ms) -> expired (expiry_ms <= now; the row is kept for claims).
+- Transitions: POST /pocket-ticket signs a ticket only when all of these hold:
+  - the round is paid, runs 42 or later, and this seat sits on it;
+  - entry is open;
+  - the amount is at most the stake plus fees;
+  - the expiry is the entry close;
+  - the player has signed the ticket id;
+  - this seat holds no slashable SERVED_FOREIGN_FILE proof against the hoster;
+  - the hoster's open tickets plus this amount stay within the hoster's bond.
+  The same id asked again is the same row.
+- Invariant: per hoster, the unexpired rows sum to at most the hoster's census bond. The seat decides and inserts synchronously, so two
+  concurrent asks cannot both pass.
+- Upgrade (F1): a db holding the version-40 table (no claim_key, keyed by hoster, round and player) has that table renamed to
+  pocket_tickets_v40 before the schema runs. Its rows are kept, and 42 never counts them. The new table's hoster index is pocket_tickets_open.
+- GET /pocket-tickets?claim= returns every row for that claim key, each signed again by this seat.
+
+#### Wallet frame pocket (wallet-frame.js; localStorage arena.wallet.pockets and arena.wallet.tickets)
+- The pocket per round: none -> funded (the ticket stands at the threshold, the notes are sent, the scope is signed) -> spent (pocket.spent)
+  or returned (notes received with the round named). collected is a flag, set after the round key's payout is collected into the main wallet.
+- The ticket ledger (F3, F5): ticket id -> funding, funded, unsent or returned, plus paid msat and a hash of the notes sent. It is kept
+  in the login origin's localStorage, which every tab and every frame at one node shares, and read fresh on every ask, under
+  navigator.locks.
+  - funding: written before the notes leave.
+  - funded: once they have left.
+  - unsent: the send failed, so no notes left the frame.
+  - returned: pocket.return took back the very notes sent, and the wallet took them as new (Success).
+  The pocket's state, which the node page can set, plays no part in it.
+- Invariants:
+  - A ticket id is funded at most once at a time. It is funded again only after its notes came back whole, so the notes out on one
+    ticket never exceed its amount, which the seats count once.
+  - paidMsat <= amountMsat, also across reloads and tabs: the amount is written ahead before nwc.pay and taken back only on a definite failure.
+  - NWC pays only while the pocket is funded, before the close, and with the scope standing.
+
+#### Slash claim (served-file.js slashClaimStands, server.js served_file_claims)
+- A claim is a ticket with a threshold of seat signatures, a payTo, and a claim-key signature over (slash id, payTo).
+- It stands when all of these hold:
+  - the ticket's hoster is the slashed node;
+  - the ticket was live within [offence - 30 d, slash];
+  - the claim comes within 30 d of the slash's confirmation.
+  It pays the amount minus the locked stake.
+- One row per ticket id, gossiped once. Payout rule 'as-claimed': claims are paid in order while the escrow lasts; at the window's end
+  the rest goes to the reserves.
+- Open (F4, #5226): nothing in a claim shows that the pocket was funded.
+
+#### Certified price sample (price-feed.js; protocol 39 and 42+)
+- Per (round, tick k): uncertified -> led -> certified.
+  - led: the leader, rank sampleLeaderIndex(k, n, attempt), builds the set from all held readings at SERVE_AFTER_MS, persists
+    cert:k = id, and signs.
+  - certified: the leader's signature plus countersignatures reach the threshold; the set is held via /price-cert. The ends k = 0 and
+    kMax are kept in price_cert_ends.
+- A seat countersigns only when all of these hold:
+  - every reading verifies under a distinct committee key;
+  - the set holds every reading this seat holds;
+  - price_signed cert:k is empty or equal to this id.
+- Attempt a is due at moment + SERVE_AFTER_MS + a * CERT_LEADER_WAIT_MS. Signing two sets for one tick is TWO_CERTIFIED_SAMPLES (the whole bond).
+- Open (F6, #5228): a reading that reaches only part of the committee can split the signers across two sets, and then no attempt
+  reaches the threshold.
+
+#### Activation of 42
+- Rounds: gridProtocolOf raises a day of 40/41 to 42 when the nodes listing 42 meet the census minimum and TWO_ZERO_CAPITAL_BPS. The
+  census keeps only nodes whose advert lists the round's version.
+- Pocket, slash bar and certified prices are round rules (contract.protocolVersion >= 42).
+- The rules that belong to no round follow versionInForce at the census height: the gateway's Lightning-key proof per epoch and the
+  signed-guardian body.
+- The login page hands over a pocket by default on testnet4 (?pocket=0 opts out, kept per browser); never on mainnet.
