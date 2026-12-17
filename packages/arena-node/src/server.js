@@ -1177,7 +1177,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // a seasonFetch handed in (a test's seats, a harness) reads its answers through the same bound as `fetch` (kanban #2637, #1469)
   seasonFetch = answersUpTo(seasonFetch);
   // THE TAG SWITCH'S NETWORK (tag-switch.js, kanban #525): the chain this seat follows names whose BLWP/v1 -> ARENA/v1 point it uses
-  { const n = { 'bitcoin-regtest': 'regtest', 'bitcoin-testnet4': 'testnet4' }[chain]; if (n) setTagNetwork(n); }
+  // (kanban #5364: mainnet's too; a chain with no point refuses to serve)
+  if (chain) setTagNetwork(String(chain).replace(/^bitcoin-/, ''));
   let bondWarned = false;   //: a foreign bond proof is said once
   // THE GAMES THIS NODE HOSTS (M3 R1), made once: the round store opens only rounds of them, and the door,
   // the replay and the ghosts resolve each round's game and core through the same registry.

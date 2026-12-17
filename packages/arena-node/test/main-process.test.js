@@ -132,7 +132,7 @@ async function refusals() {
   const cases = [
     ['a line that is not a series', `${'ab'.repeat(40)}\n`, {}, /^ARENA_SERIES_FILE: a line is not a series: /],
     ['count=x', line(a, 'count=x'), {}, /^ARENA_SERIES_FILE: a line is not a series: a series line names count=x, not count=N, cut=N, period=N, grid or creator=<signature>$/],
-    ['a donation network of mainnet', line(a), { ARENA_DONATION_NETWORK: 'mainnet' }, /^ARENA_DONATION_NETWORK is regtest or testnet4, not mainnet$/],
+    ['a donation network of signet', line(a), { ARENA_DONATION_NETWORK: 'signet' }, /^ARENA_DONATION_NETWORK is regtest, testnet4 or mainnet, not signet$/],
   ];
   for (const [name, text, env, why] of cases) {
     const file = join(dir, `${name.replace(/\W+/g, '-')}.txt`);

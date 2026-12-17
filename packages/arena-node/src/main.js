@@ -20,7 +20,7 @@
 // 2026-09-29: the seven blwp-tn4-node units own the guardians; tools/run-testnet4-paid.mjs ARENA_ATTACH=1):
 //     ARENA_CLOSE_AT_END=1         this node closes every round that is over, itself
 //     ARENA_PRICE_FEED=1           this node reads BTC/USD every 5 s and signs the price samples of its nextblock rounds (§11)
-//     ARENA_DONATION_NETWORK       regtest | testnet4: the network's signed test donation set, which the rounds name - and
+//     ARENA_DONATION_NETWORK       regtest | testnet4 | mainnet: the network's signed test donation set, which the rounds name - and
 //                                 the chain this seat reads, for the network store
 //     ARENA_FEDERATION_INVITE      the federation invite this seat hands out with its network (GET /network)
 //     ARENA_ATTACH_PROOF_DIR       the launcher's headers.bin and bond.json, served on GET /headers and GET /bond,
@@ -240,7 +240,7 @@ if (process.env.ARENA_PRICE_FEED === '1') options.priceFeed = true;
 if (process.env.ARENA_PRICE_FEED === '1' || process.env.ARENA_DAY_LEVEL === '1') options.dayLevel = true;
 {
   const net = process.env.ARENA_DONATION_NETWORK;
-  if (net && net !== 'regtest' && net !== 'testnet4') { console.error(`ARENA_DONATION_NETWORK is regtest or testnet4, not ${net}`); process.exit(2); }
+  if (net && net !== 'regtest' && net !== 'testnet4' && net !== 'mainnet') { console.error(`ARENA_DONATION_NETWORK is regtest, testnet4 or mainnet, not ${net}`); process.exit(2); }
   // testnet4 also holds the set series 3cfbe516 names, under the old id (PICK B, arena-protocol/src/old-series.js)
   // AND TESTNET4'S SET WITH REAL RECIPIENTS (LNURL-0822, serial 2): for the contracts that name it; a contract names its set
   // by id (22A), so the rounds already written keep theirs
@@ -249,10 +249,12 @@ if (process.env.ARENA_PRICE_FEED === '1' || process.env.ARENA_DAY_LEVEL === '1')
 // ON REGTEST THE KEY SET WHEN ASKED: ARENA_REGTEST_DONATION_SET=keys - a market whose own game set pays keys
 // (the Up/Down test market) settles only beside a protocol set that pays keys too ("never one of each"); every other
 // regtest tool keeps the LNURL set
-// THE CHAIN THIS SEAT READS, as its network's genesis names it (the network store takes no package for another chain)
-if (net) options.chain = net === 'regtest' ? 'bitcoin-regtest' : 'bitcoin-testnet4';
+// THE CHAIN THIS SEAT READS, as its network's genesis names it (the network store takes no package for another chain; serve names
+// the tag switch's network from it, kanban #5364)
+if (net) options.chain = `bitcoin-${net}`;
 if (process.env.ARENA_FEDERATION_INVITE) options.federationInvite = process.env.ARENA_FEDERATION_INVITE.trim();
-if (net) options.donationSets = net === 'regtest' ? (process.env.ARENA_REGTEST_DONATION_SET === 'keys' ? [TEST_DONATION_SET_KEYS_REGTEST] : [TEST_DONATION_SET_REGTEST]) : [TESTNET4_DONATION_SET_KEYS, TESTNET4_DONATION_SET, TEST_DONATION_SET_TESTNET4, TEST_DONATION_SET_TESTNET4_BEFORE_SERIES_GENESIS];
+// mainnet has no test donation set (kanban #5364)
+if (net === 'regtest' || net === 'testnet4') options.donationSets = net === 'regtest' ? (process.env.ARENA_REGTEST_DONATION_SET === 'keys' ? [TEST_DONATION_SET_KEYS_REGTEST] : [TEST_DONATION_SET_REGTEST]) : [TESTNET4_DONATION_SET_KEYS, TESTNET4_DONATION_SET, TEST_DONATION_SET_TESTNET4, TEST_DONATION_SET_TESTNET4_BEFORE_SERIES_GENESIS];
 // ON REGTEST A SET THE TEST SIGNED ITSELF (kanban #1346): ARENA_REGTEST_EXTRA_DONATION_SET=<file of hex body || 64-byte signature> - a set the regtest
 // donation authority signed (a contribution agreement's set), beside the one above; the in-force rule (serial, valid_from) picks between them
 if (net === 'regtest' && process.env.ARENA_REGTEST_EXTRA_DONATION_SET) {
