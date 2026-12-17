@@ -51,7 +51,7 @@ test('a new node whose default service name belongs to another node folder takes
   const mine = '/Users/player/.arena-node', other = '<string>/Users/player/tests/run12/home/arena.conf</string>';
   const files = (m) => (f) => (f in m ? m[f] : null);
   const A = '/Users/player/Library/LaunchAgents/io.bitcoin-arena.node.plist', B = '/Users/player/Library/LaunchAgents/io.bitcoin-arena.node--2.plist';
-  const opts = (m, inUse = []) => ({ platform: 'darwin', env: { HOME: '/Users/d' }, read: files(m), busy: (ports) => ports.filter((p) => inUse.includes(p)) });
+  const opts = (m, inUse = []) => ({ platform: 'darwin', env: { HOME: '/Users/player' }, read: files(m), busy: (ports) => ports.filter((p) => inUse.includes(p)) });
   assert.deepEqual(freeInstance(mine, opts({})), { instance: '', offset: 0 }, 'nothing there: the default name');
   assert.deepEqual(freeInstance(mine, opts({ [A]: other })), { instance: '2', offset: 100 }, 'the default is another node\'s: --2');
   assert.deepEqual(freeInstance(mine, opts({ [A]: other, [B]: other })), { instance: '3', offset: 200 });
@@ -71,7 +71,7 @@ test('a name is taken only when none of the node\'s ports is in use, its guardia
   const { freeInstance, nodePorts } = await import('../src/instance.js');
   const ports = nodePorts(100);
   for (const p of [8570, 8576, 8578, 9570, 10570, 11570, 12570, 13570, 14570, 15570, 16570]) assert.ok(ports.includes(p), `offset 100 uses ${p}`);
-  const opts = (inUse) => ({ platform: 'darwin', env: { HOME: '/Users/d' }, read: () => null, busy: (x) => x.filter((p) => inUse.includes(p)) });
+  const opts = (inUse) => ({ platform: 'darwin', env: { HOME: '/Users/player' }, read: () => null, busy: (x) => x.filter((p) => inUse.includes(p)) });
   assert.deepEqual(freeInstance('/Users/player/.bitcoinarena', opts([9470])), { instance: '2', offset: 100 }, 'the default\'s guardian API port held by another node: --2');
   assert.deepEqual(freeInstance('/Users/player/.bitcoinarena', opts([12470, 9570])), { instance: '3', offset: 200 }, 'the guardian\'s UI port, then --2\'s API port: --3');
   assert.deepEqual(freeInstance('/Users/player/.bitcoinarena', opts([8478])), { instance: '2', offset: 100 }, 'the gateway\'s metrics port');
