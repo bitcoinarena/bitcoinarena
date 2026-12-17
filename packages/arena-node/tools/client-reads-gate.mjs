@@ -76,11 +76,14 @@ export function gate(regs, { network = Math.max(...SUPPORTED_PROTOCOL_VERSIONS) 
       continue;
     }
     const most = range.most;
-    const creation = Math.max(required, Math.min(network, Number.isInteger(m.maxProtocolVersion) ? Math.min(m.maxProtocolVersion, most) : most));
+    // A PIN BELOW WHAT THE CLIENT READS IS AN INTENDED CAP (spec ruling #5234 comment 15569 (a), kanban #5254): rounds are created at most at
+    // the pin; only a pin ABOVE what the pinned client reads is a drift and fails
+    const capped = Number.isInteger(pin) && pin < most ? pin : most;
+    const creation = Math.max(required, Math.min(network, Number.isInteger(m.maxProtocolVersion) ? Math.min(m.maxProtocolVersion, capped) : capped));
     const reads = clientReadsRound(r, { protocolVersion: creation });
     Object.assign(row, { client: range.client.slice(0, 8), reads: rangeText(range.versions), most, pin, required, creation });
     if (creation < TWO_ZERO_VERSION) { rows.push({ ...row, level: 'skip', ok: true, why: `created at ${creation}: played in the frontend` }); continue; }
-    if (Number.isInteger(pin) && pin !== most) { rows.push({ ...row, level: 'fail', ok: false, why: `apps.lock.json protocolMost says ${pin}, the pinned client ${row.client} reads up to ${most}` }); continue; }
+    if (Number.isInteger(pin) && pin > most) { rows.push({ ...row, level: 'fail', ok: false, why: `apps.lock.json protocolMost says ${pin}, the pinned client ${row.client} reads up to ${most}` }); continue; }
     if (!reads.ok) {
       rows.push({ ...row, level: isNewest ? 'fail' : 'warn', ok: !isNewest,
         why: `its rounds would be created at ${creation} (floor ${required}, network ${network}, client most ${most}) and ${reads.why}` });
