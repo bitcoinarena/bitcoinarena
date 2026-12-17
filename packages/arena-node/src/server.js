@@ -29,7 +29,6 @@ import { seriesWriter, writeGuarded } from './series-writer.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
-import { expectedAnnounceMessage } from './grid-build.js';
 import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-random.js';
 import { servedNodes, mergeServedRounds, servedFinalFacts, servedNodesOfFacts, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX, undrawnRootTaken } from '../../arena-protocol/src/served-nodes.js';
 import { decodePurchase, purchaseSigned } from '../../arena-protocol/src/purchase.js';
@@ -11271,14 +11270,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // BELOW VERSION 40, THE PUBLISHER'S SIGNATURE OVER THIS SERIES AND TXID (kanban #3767): optional for backwards compatibility on
     // chain-reading seats, required to replace a kept publication on a seat that reads no chain (closes copied-input unsigned replacement),
     // and lets the creator immediately replace an unseen (stranger's) first announcement before the publisher's tx reaches this seat's mempool
+    // the message grid-build.js expectedAnnounceMessage signs, kept here rather than imported: a static import of grid-build.js into this
+    // file made lapsed-late-fill-4493 fail 6 of 14 runs (2 of 16 without it, 1 of 16 at the base; cause not found). The #3767 tests sign
+    // with that one and check with this one
     const txidHex = toHex(Uint8Array.from(tx.txid).reverse());
+    const announceMessage = () => { const m = new Uint8Array(64); m.set(sid, 0); m.set(fromHex(txidHex), 32); return taggedHash('ARENA/v1/ExpectedAnnouncement', m); };
     let creatorSigned = false;
     if (!seriesPublicationSigned(t) && sigHex !== null && sigHex !== undefined && sigHex !== '') {
       if (!(t.creatorPubkey instanceof Uint8Array)) return { ok: false, code: 403, why: `series ${id.slice(0, 16)} names no creator, so no announcement signature belongs to it` };
       const s = String(sigHex).toLowerCase();
       if (!/^[0-9a-f]{128}$/.test(s)) return { ok: false, code: 403, why: `series ${id.slice(0, 16)}: announcement signature must be 64 bytes (128 hex)` };
       let good = false;
-      try { good = !!schnorr.verify(fromHex(s), expectedAnnounceMessage(sid, txidHex), t.creatorPubkey); } catch { good = false; }
+      try { good = !!schnorr.verify(fromHex(s), announceMessage(), t.creatorPubkey); } catch { good = false; }
       if (!good) return { ok: false, code: 403, why: `series ${id.slice(0, 16)}: that announcement signature is not the named creator's over this series and publication` };
       creatorSigned = true;
     }
