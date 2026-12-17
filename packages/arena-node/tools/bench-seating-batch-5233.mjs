@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5233: GET /seating-batch answered as JSON.stringify(batchOf(ids)) (before) against batchJsonOf(ids) (after), on a store shaped like the
 // measured answer of 2026-12-17 (12 rounds, 14-18 PRESENTs each, a seating signature with SEEN and justification per role, 4-5 relayed signatures,
 // certificates of ~4 KB) - random bytes, no live data. Statements are kept as store.js keeps them. Usage: node tools/bench-seating-batch-5233.mjs [n]
