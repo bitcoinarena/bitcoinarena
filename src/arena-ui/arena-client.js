@@ -7856,6 +7856,19 @@ function encodeSignedCertifiedPriceSample({ sample, sig }) {
   return w.finish();
 }
 
+/**
+ * ARE TWO CERTIFIED SAMPLES NESTED? (spec ruling #5228 point 4): true when every (key, reading) of the smaller is in the larger and the larger
+ * holds more - a seat that signed a strict superset of a set it signed for the tick committed no offence. Takes two decoded samples.
+ */
+function certifiedSamplesNested(a, b) {
+  const of = (s) => new Set(s.entries.map((e) => `${toHex(e.key)}:${toHex(e.readingId)}`));
+  const x = of(a), y = of(b);
+  if (x.size === y.size) return false;
+  const [small, big] = x.size < y.size ? [x, y] : [y, x];
+  for (const e of small) if (!big.has(e)) return false;
+  return true;
+}
+
 function decodeSignedCertifiedPriceSample(bytes) {
   const r = new Reader(bytes);
   const sampleBytes = r.bytes(r.u16());
@@ -16042,9 +16055,11 @@ function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
   const t = claim && claim.ticket;
   if (!t) return { ok: false, why: 'no pocket ticket' };
   if (String(t.hoster).toLowerCase() !== String(slash.node).toLowerCase()) return { ok: false, why: 'that ticket\'s hoster is not the slashed node' };
-  const from = Number(slash.offenceMs) - SERVED_FILE_WINDOW_MS, to = Number(slash.slashMs);
-  // a pocket ticket (#4895) names no issue time: it was live up to its expiry (the round's entry close); one that names one is held to it too
-  if (!(Number(t.expiryMs) >= from && (t.issuedMs == null || Number(t.issuedMs) <= to))) return { ok: false, why: 'that ticket was not live between 30 days before the offence and the slash' };
+  // THE TIER LIMIT (spec 14814, kept by ruling #5226 point 1): only a ticket live at the offence's signed time counts - so what can be claimed is
+  // at most one bond's worth of tickets at that moment, never several bonds collected over 30 days. A pocket ticket (#4895) was live up to its
+  // expiry (the round's entry close); its issue time, where the claim names one (issuedMs, or the seat's signedMs), must not be after the offence.
+  const at = Number(slash.offenceMs), issued = t.issuedMs != null ? t.issuedMs : t.signedMs;
+  if (!(Number(t.expiryMs) >= at && (issued == null || Number(issued) <= at))) return { ok: false, why: 'that ticket was not live at the offence\'s signed time' };
   if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
   let good = false;
   // the ticket's claim key (spec 14810 point 2; protocol 42 tickets always carry one, kanban #4895) - never its player key
@@ -16061,12 +16076,18 @@ function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
  */
 function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () => 0n, verify }) {
   if (typeof escrowMsat !== 'bigint' || escrowMsat < 0n) throw new Error('the escrow is BigInt msat');
-  const seen = new Set(), ok = [], refused = [];
+  const seen = new Set(), keys = new Set(), players = new Set(), ok = [], refused = [];
   for (const c of claims || []) {
     const id = c && c.ticket && String(c.ticket.id);
     if (!id || seen.has(id)) { refused.push({ ticket: id || null, why: 'one claim per ticket' }); continue; }
     const st = slashClaimStands({ claim: c, slash, lockedMsat, verify });
     if (!st.ok) { refused.push({ ticket: id, why: st.why }); continue; }
+    // ONE CLAIM PER CLAIM KEY AND PER ROUND KEY (spec ruling #5226 point 1 D): per slash, the first standing claim of a key is the one taken,
+    // so tickets a slashed node opened on keys it holds weigh one entry's pocket per key at most (a seat signs a ticket for the round's amount only)
+    const ck = String(c.ticket.claimKey).toLowerCase(), pk = c.ticket.player ? String(c.ticket.player).toLowerCase() : null;
+    if (keys.has(ck)) { refused.push({ ticket: id, why: 'one claim per claim key on a slash' }); continue; }
+    if (pk && players.has(pk)) { refused.push({ ticket: id, why: 'one claim per round key on a slash' }); continue; }
+    keys.add(ck); if (pk) players.add(pk);
     seen.add(id); ok.push({ ticket: id, payTo: String(c.payTo), owed: st.stakeMsat, player: c.ticket.player || null });
   }
   const owed = ok.reduce((a, c) => a + c.owed, 0n);
@@ -16105,7 +16126,10 @@ const servedFileBarred = (proofs) => new Set((proofs || []).filter((p) => p && p
 // 'as-claimed'  (the owner's other option): every valid claim is paid in full as soon as the slash stands (its start confirmed), first come
 //               first paid while the escrow lasts; what is left goes to the reserves when the window ends.
 // Changing the decision is this one line. OWNER DECISION 2026-12-14: paid right after the slash confirms (the window stays open for further claims).
-const SLASH_PAYOUT_RULE = 'as-claimed';
+// SPEC RULING #5226 (2026-12-17, audit #5152 F4), CONFIRMED BY THE OWNER ("Anteilig", 2026-12-17): for protocol 42 pocket claims are paid PRO RATA
+// AT THE WINDOW'S END - first come must not let a slashed node take its escrow back by claiming first on tickets it opened itself. 'as-claimed'
+// comes back only with seat-witnessed funding (a funded ticket alone claimable), which the pocket needs before mainnet.
+const SLASH_PAYOUT_RULE = 'window-end';
 /**
  * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat }], reservesMsat (only once the window ended, else null), waitUntilMs, rule }. `paid` the
  * ticket ids already paid (as-claimed), `escrowMsat` what the escrow still holds.
@@ -56870,6 +56894,8 @@ const POCKET_FEE_ALLOWANCE_BPS = 200n;
 const POCKET_FEE_ALLOWANCE_FLOOR_MSAT = 20000n;
 /** The words a seat answers when a hoster's pockets have reached its bond (ruling 14792 tests: "this host is full, choose another"). */
 const POCKET_HOST_FULL = 'this host is full, choose another';
+/** A pocket entry's hoster only needs a bond (owner decision 2026-12-17 on spec ruling #5227 point 1: "Er muss nur eine Bond haben."). */
+const POCKET_HOSTER_NO_BOND = 'the hoster holds no bond: a pocket entry is hosted by a bonded node';
 
 const is32P = (b) => b instanceof Uint8Array && b.length === 32;
 const b32 = (k, what) => {
@@ -56895,14 +56921,18 @@ function pocketCapMsat(contract) {
   return stake + (pct > POCKET_FEE_ALLOWANCE_FLOOR_MSAT ? pct : POCKET_FEE_ALLOWANCE_FLOOR_MSAT);
 }
 
-/** What the player's page funds for one entry: the stake and fees the page computed, never above the cap and never above the player's own limit. */
+/**
+ * What the player's page funds for one entry: THE ROUND'S AMOUNT, its stake and fees (spec ruling #5227 point 2: one ticket per round key, its
+ * amount fixed by the round, so a retry is the same ticket). The page's own need must fit in it; the player's own limit must hold the whole
+ * amount. What the entry does not use goes back to the main wallet with the rest of the pocket.
+ */
 function pocketAmountFor(contract, { needMsat, playerMostMsat = null } = {}) {
   const cap = pocketCapMsat(contract), need = BigInt(needMsat ?? 0n);
   if (cap <= 0n) return { ok: false, why: 'a free round needs no pocket' };
   if (need <= 0n) return { ok: false, why: 'an entry funds a pocket of more than nothing' };
   if (need > cap) return { ok: false, why: `this entry asks ${need} msat, more than its stake and fees (${cap} msat)` };
-  if (playerMostMsat !== null && need > BigInt(playerMostMsat)) return { ok: false, why: `this entry asks ${need} msat, more than your own limit (${BigInt(playerMostMsat)} msat)` };
-  return { ok: true, amountMsat: need };
+  if (playerMostMsat !== null && cap > BigInt(playerMostMsat)) return { ok: false, why: `this entry's pocket is ${cap} msat, more than your own limit (${BigInt(playerMostMsat)} msat)` };
+  return { ok: true, amountMsat: cap };
 }
 
 /** The ticket's bytes and id. */
@@ -56930,17 +56960,31 @@ function pocketTicketFromJson(j) {
  * round; the same ticket asked again (same id) is not counted twice; `bondMsat` the hoster's bond as the round's census counts it (the whole
  * bond a #4894 slash takes). { ok, why, openMsat }.
  */
-function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs }) {
+function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs, samePlayer = [], roomEntries = null }) {
   const t = ticket, idHex = toHex(pocketTicketId(t));
   if (!contract) return { ok: false, why: 'this seat holds no such round' };
   if (!runsPocketRule(contract.protocolVersion)) return { ok: false, why: `pocket tickets are a rule of protocol ${POCKET_VERSION}; that round runs ${contract.protocolVersion}` };
   if (BigInt(contract.stakeMsat || 0n) <= 0n) return { ok: false, why: 'a free round needs no pocket ticket' };
   if (BigInt(t.expiryMs) !== BigInt(contract.entryCloseMs)) return { ok: false, why: 'a pocket ticket expires at its round\'s entry close' };
   if (!(BigInt(nowMs) < BigInt(contract.entryCloseMs))) return { ok: false, why: 'that round\'s entry is closed' };
+  // THE AMOUNT IS THE ROUND'S (#5227 point 2): stake and fees, so a retry is the same ticket and nothing is replaced
   const cap = pocketCapMsat(contract);
-  if (BigInt(t.amountMsat) <= 0n || BigInt(t.amountMsat) > cap) return { ok: false, why: `a pocket for that round holds at most ${cap} msat (its stake and fees)` };
+  if (BigInt(t.amountMsat) !== cap) return { ok: false, why: `a pocket ticket of that round holds its stake and fees: ${cap} msat` };
+  // ONE TICKET PER (round, player round key) (#5227 point 2): the same id again is the same ticket; another one is refused
+  for (const o of samePlayer) if (o.id !== idHex) return { ok: false, why: 'that round key holds a pocket ticket of this round already: one per entry' };
+  // THE HOSTER ONLY NEEDS A BOND (OWNER DECISION 2026-12-17 on spec ruling #5227 point 1, for good - mainnet too: "Er muss nur eine Bond
+  // haben."): any node with a valid, bonded advert may host a pocket entry - no committee check, no other membership check; that bond (as the
+  // round's census reads it) is what the round's seats count its open tickets against (#4895 rule 2)
   const bond = BigInt(hosterBondMsat || 0n);
-  if (bond <= 0n) return { ok: false, why: 'the hoster holds no bond in that round\'s census' };
+  if (bond <= 0n) return { ok: false, noBond: true, why: POCKET_HOSTER_NO_BOND };
+  // A ROUND NEEDS NO MORE THAN IT CAN SEAT (#5227 point 3): the hoster's open tickets of this round stay within its remaining entries x the amount
+  if (roomEntries !== null) {
+    const ridHex = toHex(t.round);
+    let roundMsat = 0n;
+    for (const o of open) if (o.id !== idHex && o.round === ridHex) roundMsat += BigInt(o.amountMsat);
+    const most = BigInt(Math.max(0, Number(roomEntries))) * cap;
+    if (roundMsat + cap > most) return { ok: false, full: true, why: `${POCKET_HOST_FULL} (this round's open pockets at that host ${roundMsat} msat + ${cap} msat > what its ${Number(roomEntries)} free entries need, ${most} msat)` };
+  }
   let openMsat = 0n;
   for (const o of open) if (o.id !== idHex) openMsat += BigInt(o.amountMsat);
   if (openMsat + BigInt(t.amountMsat) > bond) return { ok: false, full: true, why: `${POCKET_HOST_FULL} (open pockets ${openMsat} msat + ${BigInt(t.amountMsat)} msat > its bond ${bond} msat)`, openMsat };

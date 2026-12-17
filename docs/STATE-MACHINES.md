@@ -2259,9 +2259,11 @@ State machine audit round 9 (#1489, base f64efd1bb). Each machine as it stands a
 
 ## 16. Protocol 42: the pocket, slash claims, certified prices, activation (kanban #5152, base eb92e74d5b)
 
-The release gate's audit of the protocol 42 candidate. Its findings are on the board: F1, F3 and F5 are fixed in the candidate with
-their tests; F2, F4 and F6 wait for spec rulings (#5227, #5226, #5228). Their tests stay red until the rulings are in:
-`sm5152-pocket-door-flood`, `sm5152-slash-claim-unfunded` and `sm5152-certified-sample-split`.
+The release gate's audit of the protocol 42 candidate. Its findings are on the board, and each one is fixed in the candidate with a test:
+- F1, F3, F5: fixed as found.
+- F2: fixed by spec ruling #5227 and the owner's decision on its point 1.
+- F4: fixed by spec ruling #5226, which the owner confirmed.
+- F6: fixed by spec ruling #5228.
 
 #### Pocket ticket at a seat (pocket-door.js, round.js, store.js pocket_tickets)
 - States: absent -> signed (a row with hoster, id, round_id, player, claim_key, amount_msat, expiry_ms = the round's entry close, and
@@ -2269,12 +2271,16 @@ their tests; F2, F4 and F6 wait for spec rulings (#5227, #5226, #5228). Their te
 - Transitions: POST /pocket-ticket signs a ticket only when all of these hold:
   - the round is paid, runs 42 or later, and this seat sits on it;
   - entry is open;
-  - the amount is at most the stake plus fees;
+  - the amount is exactly the round's: its stake plus fees (#5227);
   - the expiry is the entry close;
   - the player has signed the ticket id;
+  - the hoster holds a bond. It need not sit on the round (the owner, 2026-12-17: "Er braucht nur einen Bond, und er wird geslasht
+    wenn er Geld klaut.");
   - this seat holds no slashable SERVED_FOREIGN_FILE proof against the hoster;
-  - the hoster's open tickets plus this amount stay within the hoster's bond.
-  The same id asked again is the same row.
+  - no other ticket exists for this (round, round key);
+  - the hoster's open tickets of this round stay within the round's free entries times the amount;
+  - the hoster's open tickets over all rounds, plus this amount, stay within the hoster's bond.
+  The same id asked again is the same row. Each caller address gets ARENA_POCKET_TICKETS_PER_MINUTE asks a minute (a seat setting).
 - Invariant: per hoster, the unexpired rows sum to at most the hoster's census bond. The seat decides and inserts synchronously, so two
   concurrent asks cannot both pass.
 - Upgrade (F1): a db holding the version-40 table (no claim_key, keyed by hoster, round and player) has that table renamed to
@@ -2307,7 +2313,11 @@ their tests; F2, F4 and F6 wait for spec rulings (#5227, #5226, #5228). Their te
   It pays the amount minus the locked stake.
 - One row per ticket id, gossiped once. Payout rule 'as-claimed': claims are paid in order while the escrow lasts; at the window's end
   the rest goes to the reserves.
-- Open (F4, #5226): nothing in a claim shows that the pocket was funded.
+- Tier limit: only a ticket live at the offence's signed time counts.
+- One claim per claim key and per round key on a slash.
+- Payout (#5226, the owner "Anteilig"): SLASH_PAYOUT_RULE = 'window-end', pro rata at the end of the 30-day window. The 'as-claimed'
+  rule above comes back only with seat-witnessed funding (#5232, required before mainnet).
+- Residual on testnet: a node's own tickets can dilute the players' share; the node still loses its bond and its census place.
 
 #### Certified price sample (price-feed.js; protocol 39 and 42+)
 - Per (round, tick k): uncertified -> led -> certified.
@@ -2317,11 +2327,13 @@ their tests; F2, F4 and F6 wait for spec rulings (#5227, #5226, #5228). Their te
     kMax are kept in price_cert_ends.
 - A seat countersigns only when all of these hold:
   - every reading verifies under a distinct committee key;
-  - the set holds every reading this seat holds;
-  - price_signed cert:k is empty or equal to this id.
+  - the set holds every reading this seat holds. If it does not, the seat answers with the readings it lacks, and the leader rebuilds
+    the set once (#5228 point 1);
+  - this seat signed nothing for the tick, or this very set, or a set of which this one is a STRICT SUPERSET (#5228 point 2). Slot
+    cert:k keeps the first id; slot cert:k:set<size> keeps each set of the growing chain.
+- The certified set with the most readings stands; a smaller or equal one is refused once a larger one is held (#5228 point 3).
 - Attempt a is due at moment + SERVE_AFTER_MS + a * CERT_LEADER_WAIT_MS. Signing two sets for one tick is TWO_CERTIFIED_SAMPLES (the whole bond).
-- Open (F6, #5228): a reading that reaches only part of the committee can split the signers across two sets, and then no attempt
-  reaches the threshold.
+- TWO_CERTIFIED_SAMPLES holds only for two sets of one key that are not nested (#5228 point 4).
 
 #### Activation of 42
 - Rounds: gridProtocolOf raises a day of 40/41 to 42 when the nodes listing 42 meet the census minimum and TWO_ZERO_CAPITAL_BPS. The
