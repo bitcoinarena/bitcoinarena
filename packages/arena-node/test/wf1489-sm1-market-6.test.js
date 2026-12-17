@@ -103,11 +103,14 @@ test('wf1489 sm1 market 6 (#4357 1, option D): the next leader leaves out the or
     const k = Math.floor(testNow() / B) + 1;
     await untilCutoff(k + 1);
     const Lk = leaderOf(k), L1 = leaderOf(k + 1);
-    // k's leader is still collecting its proposals (slow peers) when k+1's leader starts: it says so in its proposals
+    // k's leader is still collecting its proposals (slow peers) when k+1's leader starts: it says so in its proposals. k+1's leader asks it
+    // again while it leads (kanban #5213, ruling 15989 1), so k's lead goes on meanwhile and ends with its set certified
     Lk.orderBook.leadingNow.add(`${toHex(w.rid)}:${k}`);
-    const g1 = await L1.orderBook.lead(w.rid, k + 1);
+    const led1 = L1.orderBook.lead(w.rid, k + 1);
+    await wait(100);
     Lk.orderBook.leadingNow.delete(`${toHex(w.rid)}:${k}`);
     const gk = await Lk.orderBook.lead(w.rid, k);
+    const g1 = await led1;
     const both = [toHex(R.eid), toHex(S.eid)].sort();
     const stateK = w.nodes.map((d) => d.orderBook.batchState(w.rid, k));
     console.log('  MEASURED #4357-D:', JSON.stringify({ k1: { ok: g1.ok, empty: !!g1.empty, orders: (g1.orderIds || []).length, why: g1.why || null }, k: { ok: gk.ok, orders: (gk.orderIds || []).length, why: gk.why || null }, stateK }));

@@ -1093,6 +1093,15 @@ export function openStore(path = ':memory:') {
       k           INTEGER NOT NULL,
       PRIMARY KEY (round_id, k)
     );
+    -- A BATCH THIS SEAT, ITS LEADER, SKIPPED (kanban #5213, spec ruling 15989 A): k-1 was pending when it led k, so it made no set. The skip is
+    -- final: this seat never leads k again and never signs a set of it, across a restart. why: the reason its lead gave.
+    CREATE TABLE IF NOT EXISTS market_batch_skips (
+      round_id    BLOB NOT NULL,
+      k           INTEGER NOT NULL,
+      why         TEXT NOT NULL,
+      skipped_ms  INTEGER NOT NULL,
+      PRIMARY KEY (round_id, k)
+    );
     -- A SEAT'S DECLINE OF A BATCH IT SIGNED A SET OF (kanban #3384): equivocation, slashable - its signed set (batch_id, set_sig) and its
     -- signed decline of k (decline_sig, over batchDeclineId), kept as they came. The decline never counts toward a void.
     -- k'S LEADER SIGNED TWO SETS OF k (RULED #4426, kanban #4184; version 40): the pair of leader-signed records, the proof that voids k at this
