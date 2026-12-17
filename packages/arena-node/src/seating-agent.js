@@ -81,6 +81,8 @@ const TABLE_ENTRY_SCAN = 20000;
 /** How long after its start a table's first round without a certificate is still read, and joined late (kanban #803): its table plays all day. */
 /** Rounds read per statement by the seating agent's index (kanban #3904): never the whole table at once. */
 export const INDEX_PAGE = 1024;
+/** Rows read per statement by the seating agent's start reads of seat_certs and seat_reseats (kanban #5178), as the index. */
+export const START_PAGE = INDEX_PAGE;
 export const TABLE_LATE_MS = BigInt(process.env.ARENA_TABLE_LATE_MS || 24 * 3600000);
 /** A table's check-in (kanban #1020): the first round of the table in each of these periods of UTC time exchanges PRESENTs. */
 export const TABLE_CHECK_IN_MS = 900000n;
@@ -217,9 +219,22 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   };
   /** The members this node left a seating for, as withholders (kanban #1509, kept in seat_withheld): a seating that seats one is never gone back to (#2208). */
   const leftFor = (w) => new Set(db.prepare('SELECT node FROM seat_withheld WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node));
+  // A START READ A PAGE AT A TIME (kanban #5178, as #3904): `sql` selects `rowid AS rowid_5178` and takes the rowid to go on after and the page size.
+  // Measured on a copy of a testnet4 seat (61,368 certificates, 160 MB): seat_certs was read whole three times at each start, each one .all()
+  // holding every row at once, about 9 s of the seat's thread. A certificate is now read and decoded once a start, a page (START_PAGE rows) a statement.
+  function* startPages(sql, after = 0) {
+    let at = Number(after) || 0;
+    for (;;) {
+      const rows = db.prepare(sql).all(at, START_PAGE);
+      for (const r of rows) { at = Number(r.rowid_5178); yield r; }
+      if (rows.length < START_PAGE) return;
+    }
+  }
   const certs = new Map();       // `${rid}:${role}` -> seated hex list (null: equivocated)
-  for (const r of db.prepare('SELECT round_id, role, cert FROM seat_certs').all()) {
-    try { certs.set(`${toHex(new Uint8Array(r.round_id))}:${r.role}`, decodeSeated(new Uint8Array(r.cert))); } catch { /* unread */ }
+  // the certificates that were read (decoded) at this start: only these take part in the start's reseat lists below, as when each was decoded there again
+  let readAtStart = new Set();
+  for (const r of startPages('SELECT rowid AS rowid_5178, round_id, role, cert FROM seat_certs WHERE rowid > ? ORDER BY rowid LIMIT ?')) {
+    try { const key = `${toHex(new Uint8Array(r.round_id))}:${r.role}`; certs.set(key, decodeSeated(new Uint8Array(r.cert))); readAtStart.add(key); } catch { /* unread */ }
   }
   // kanban #4891 rule 4: an equivocated pair kept from this rule on is seated by its lower list hash (seat_certs holds it), not voided
   for (const r of db.prepare('SELECT e.round_id, e.role FROM seat_equivocations e WHERE NOT EXISTS (SELECT 1 FROM seat_lower_stands l WHERE l.round_id = e.round_id AND l.role = e.role)').all()) certs.set(`${toHex(new Uint8Array(r.round_id))}:${r.role}`, null);
@@ -256,12 +271,30 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     list.push({ index, rid, seated });
     list.sort((x, y) => x.index - y.index);
   };
-  for (const r of db.prepare('SELECT round_id, role, cert FROM seat_certs').all()) {
-    try { noteReseat(new Uint8Array(r.round_id), r.role, decodeSeated(new Uint8Array(r.cert))); } catch { /* unread */ }
+  // THE #1020 BACKFILL ONCE PER STORE (kanban #5178): it notes the check-ins among certificates kept before seat_reseats existed. Every keep since
+  // notes its own check-in (keepCert -> noteReseat), so a certificate needs to be seen here once: seat_reseats_noted keeps the highest seat_certs rowid
+  // the backfill went through, and a start reads only the rows after it that hold no seat_reseats row yet. It ran over every certificate at every
+  // start before, with the round's row read and its contract decoded each time (4.5 s of the 9 s measured). The seated list is the certificate map's.
+  db.exec('CREATE TABLE IF NOT EXISTS seat_reseats_noted (id INTEGER PRIMARY KEY CHECK (id = 1), upto INTEGER NOT NULL)');
+  {
+    const upto = Number(db.prepare('SELECT upto FROM seat_reseats_noted WHERE id = 1').get()?.upto ?? 0);
+    const last = Number(db.prepare('SELECT MAX(rowid) AS m FROM seat_certs').get()?.m ?? 0);
+    if (last > upto) {
+      for (const r of startPages('SELECT c.rowid AS rowid_5178, c.round_id, c.role FROM seat_certs c WHERE c.rowid > ? AND NOT EXISTS (SELECT 1 FROM seat_reseats s WHERE s.round_id = c.round_id AND s.role = c.role) ORDER BY c.rowid LIMIT ?', upto)) {
+        const rid = new Uint8Array(r.round_id), key = `${toHex(rid)}:${r.role}`;
+        if (!readAtStart.has(key)) continue;
+        try { noteReseat(rid, r.role, certs.get(key)); } catch { /* unread */ }
+      }
+      db.prepare('INSERT INTO seat_reseats_noted (id, upto) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET upto = excluded.upto').run(last);
+    }
   }
-  for (const r of db.prepare('SELECT s.round_id, s.role, s.anchor, s.idx, c.cert FROM seat_reseats s JOIN seat_certs c ON c.round_id = s.round_id AND c.role = s.role').all()) {
-    try { listReseat(r.anchor, r.role, Number(r.idx), new Uint8Array(r.round_id), decodeSeated(new Uint8Array(r.cert))); } catch { /* unread */ }
+  // the check-ins kept, with their seated lists from the certificate map (an inner join with seat_certs before: one without a certificate read lists nothing)
+  for (const r of startPages('SELECT rowid AS rowid_5178, round_id, role, anchor, idx FROM seat_reseats WHERE rowid > ? ORDER BY rowid LIMIT ?')) {
+    const rid = new Uint8Array(r.round_id), key = `${toHex(rid)}:${r.role}`;
+    if (!readAtStart.has(key)) continue;
+    try { listReseat(r.anchor, r.role, Number(r.idx), rid, certs.get(key)); } catch { /* unread */ }
   }
+  readAtStart = null;
   // AN EQUIVOCATED CHECK-IN SEATS NOTHING (kanban #2091, #1489 sm7 census-1): keepCert records the pair and nulls the round's certificate, but
   // the check-in's first certificate stayed in the table's reseat list - every later round of the table was still seated by whichever of the
   // two reached this seat first, so two seats holding the same pair seated different nodes. The check-in's entry seats nothing (null), here
@@ -1026,7 +1059,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   let replayed = false;
   const replaySeated = () => {
     replayed = true;
-    for (const r of db.prepare("SELECT round_id, cert FROM seat_certs WHERE role = 'settlement'").all()) {
+    // a page a statement, and the certificate blob is not read: the seated list is the certificate map's (kanban #5178)
+    for (const r of startPages("SELECT rowid AS rowid_5178, round_id FROM seat_certs WHERE role = 'settlement' AND rowid > ? ORDER BY rowid LIMIT ?")) {
       try {
         const rid = new Uint8Array(r.round_id);
         const seated = certs.get(`${toHex(rid)}:settlement`);
