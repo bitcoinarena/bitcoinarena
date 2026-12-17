@@ -69,8 +69,9 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
   // is in force, kanban #5109 ruling 14897): first-come left the gateway to whichever claim this guardian read first - the federation
   // record's guardian order - so a guardian listed before the operator took its seat. Under 42 a claim counts only with a good
   // Lightning-key proof (gateway-claim.js: the gateway's Lightning key signed this node, this federation, this URL - and the gateway's
-  // routing_info answers that Lightning key), and it takes the gateway from a holder that proves nothing. Before 42 the seating is
-  // today's: first-come, a proof carried is accepted and not required
+  // routing_info answers that Lightning key). Before 42 the seating is today's: first-come, a proof carried is accepted and not required
+  // UNDER 42 THE PROBE ROUND DECIDES, NOT WHO CAME FIRST (kanban #3739, ruling 16034 case A): see `round` in probeOnce; `owners` is the
+  // rule before 42 only
   const owners = new Map();          // 'url:<normalized>' | 'pk:<module key>' -> node hex
   const provedCache = new WeakMap();
   const lnProved = (c) => { if (!c || typeof c !== 'object') return false; if (!provedCache.has(c)) provedCache.set(c, checkGatewayLnProof(c, recover).ok); return provedCache.get(c); };
@@ -152,22 +153,12 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
     } catch { /* none kept */ }
   }
   const gatewayKeyOf = (u) => { try { const x = new URL(String(u)); return `url:${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/(?<!\/)\/+$/, '').toLowerCase()}`; } catch { return `url:${String(u).toLowerCase()}`; } };
-  // whether `key` is held by another node that still names it (its newest row, this epoch's or the one before); under 42 a claimant that
-  // proves the gateway (`proves`) is not kept out by a holder that does not (kanban #3739, #5109), and with `ln`, the Lightning key the
-  // URL answers now, only by a holder whose claim names that key: one that matches the URL too (kanban #3739 case A)
-  const heldByOther = (key, node, epoch, proves = false, ln = null) => {
+  // before 42: whether `key` is held by another node that still names it (its newest row, this epoch's or the one before)
+  const heldByOther = (key, node, epoch) => {
     const o = owners.get(key);
     if (!o || o === node) return false;
     const r = (epochs.get(epoch) || new Map()).get(o) || (epochs.get(epoch - 1) || new Map()).get(o);
-    if (!(r && r.claim && (gatewayKeyOf(r.claim.gatewayUrl) === key || (r.modulePk && `pk:${r.modulePk}` === key)))) return false;
-    if (ln !== null) return lnProved(r.claim) && r.claim.lightningPubkey === ln;
-    return !(proves && !lnProved(r.claim));
-  };
-  // a key taken from a holder that proves nothing (under 42): that holder's row of this epoch loses the module key it was credited with
-  const take = (key, node, rows) => {
-    const o = owners.get(key);
-    if (o && o !== node) { const r = rows.get(o); if (r && r.modulePk && (key === `pk:${r.modulePk}` || key === gatewayKeyOf(r.claim.gatewayUrl))) delete r.modulePk; }
-    owners.set(key, node);
+    return !!(r && r.claim && (gatewayKeyOf(r.claim.gatewayUrl) === key || (r.modulePk && `pk:${r.modulePk}` === key)));
   };
   async function probeOnce() {
     const fid = await federationId();
@@ -186,8 +177,7 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
     const seatedList = (await seated(fid)) || [];
     const said = { atMs: Date.now(), epoch, seated: seatedList.length, census: all.length, withEndpoint: 0, claims: 0 };
     const required = await proofRequired(epoch);
-    // every claim read first, then judged - under 42 those that prove their gateway before those that do not (kanban #3739, #5109): the
-    // record's guardian order decides only between claims alike; before 42 the order read, as today
+    // every claim read first, then judged in the record's guardian order
     const read = [];
     for (const node of seatedList) {
       const e = all.find((x) => toHex(x.pubkey) === node);
@@ -201,23 +191,28 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
         if (r.status === 200) { const c = await r.json(); if (checkGatewayClaim(c, verify).ok && c.node === node && c.federationId === fid) claim = c; }
       } catch { claim = null; }
       if (!claim) continue;                 // no claim: this node does not stand
-      const proves = required && lnProved(claim);
       // UNDER 42, A CLAIM THAT DOES NOT PROVE ITS GATEWAY COUNTS FOR NOTHING (kanban #3739, #5109)
-      if (required && !proves) { rows.delete(node); continue; }
-      read.push({ node, claim, proves });
+      if (required && !lnProved(claim)) { rows.delete(node); continue; }
+      read.push({ node, claim });
     }
-    for (const { node, claim, proves } of [...read.filter((x) => x.proves), ...read.filter((x) => !x.proves)]) {
+    // UNDER 42, THIS ROUND'S HOLDERS (kanban #3739, ruling 16034 case A): 'url:<normalized>' | 'pk:<module key>' -> node hex. A URL is held
+    // by the first claim in record order whose Lightning key that URL's routing_info answers in this probe, and its module key with it;
+    // the others naming it are down, no module key. A claim that does not match holds nothing, so a withdrawn claim, a claim that moved
+    // to another URL or Lightning key, or one whose URL answers another key keeps no one out - one LND proving for two guardians (a
+    // handover) seats one of them, and the successor takes the URL once the first stops matching
+    const round = new Map();
+    for (const { node, claim } of read) {
       said.claims++;
-      const row = rows.get(node) || { probes: 0, up: 0, claim };
+      const urlKey = gatewayKeyOf(claim.gatewayUrl);
+      const kept = rows.get(node);
+      // UNDER 42 A ROW'S COUNTS BELONG TO THE URL THEY WERE EARNED AT: a claim naming another URL starts again, its old successes never
+      // credited to the new one (kanban #3739 review: a guardian at its own gateway for 30 probes that named another's URL was seated there)
+      const row = kept && !(required && gatewayKeyOf(kept.claim.gatewayUrl) !== urlKey) ? kept : { probes: 0, up: 0, claim };
       row.probes++; row.claim = claim;
       // ANOTHER NODE'S GATEWAY (kanban #2422): counted as down, no module key - no availability, no volume
-      const urlKey = gatewayKeyOf(claim.gatewayUrl);
-      // UNDER 42 THE URL GOES TO THE CLAIM WHOSE LIGHTNING KEY IT ANSWERS (kanban #3739 case A, ruling 16034): a seated guardian with its
-      // own LND proves its own key for the operator's URL; listed first it held the URL and both were probed down. Under 42 the URL is
-      // taken below, once its routing_info answers the claim's key; a claim it does not answer takes nothing and holds no one out
       if (!required) {
-        if (heldByOther(urlKey, node, epoch, proves)) { delete row.modulePk; rows.set(node, row); continue; }
-        take(urlKey, node, rows);
+        if (heldByOther(urlKey, node, epoch)) { delete row.modulePk; rows.set(node, row); continue; }
+        owners.set(urlKey, node);
       }
       try {
         const r = await fetcher(`${claim.gatewayUrl}routing_info`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fid), signal: AbortSignal.timeout(timeoutMs) });
@@ -227,17 +222,24 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
         // key, or none, is not the claim's - down this probe. Before 42 not asked, as today
         const ln = ri && typeof ri === 'object' && /^0[23][0-9a-f]{64}$/.test(String(ri.lightning_public_key || '').toLowerCase()) ? String(ri.lightning_public_key).toLowerCase() : null;
         const sameLn = !required || (ln !== null && ln === claim.lightningPubkey);
-        // TWO CLAIMS THE URL ANSWERS (one LND proving for two guardians, a handover): one gateway, one seat - the first in record order
-        // holds it, as before 42; the second is down, no module key (kanban #3739 review)
-        if (required && sameLn && heldByOther(urlKey, node, epoch, true, ln)) { delete row.modulePk; rows.set(node, row); continue; }
-        if (required && sameLn) take(urlKey, node, rows);
+        // under 42 a claim that matches holds the URL unless one before it in record order matched it this round
+        if (required && sameLn) { if (round.has(urlKey)) { delete row.modulePk; rows.set(node, row); continue; } round.set(urlKey, node); }
         if (body && body !== 'null' && sameLn) { row.up++; try { const k = ri.module_public_key; if (/^0[23][0-9a-f]{64}$/.test(k || '')) {
           // another node's module key (kanban #2422): not up, no key
-          if (heldByOther(`pk:${k}`, node, epoch, proves)) { row.up--; delete row.modulePk; } else { row.modulePk = k; take(`pk:${k}`, node, rows); } }
+          if (required ? round.has(`pk:${k}`) : heldByOther(`pk:${k}`, node, epoch)) { row.up--; delete row.modulePk; } else { row.modulePk = k; (required ? round : owners).set(`pk:${k}`, node); } }
           // ITS PUBLISHED FEES, the newest probe's (kanban #1324, §23A.9): ranked against the federation's gateway fee cap
           const f = feesOfRoutingInfo(ri); if (f) row.fees = f; } catch { /* no key */ } } else if (body && body !== 'null') delete row.modulePk;
       } catch { /* down this probe */ }
       rows.set(node, row);
+    }
+    // UNDER 42, ONE UP ROW FOR A URL, ONE ROW CREDITED A MODULE KEY: another row of the epoch naming a URL held this round loses its
+    // counts there (they were the holder's gateway's), and one with a module key held this round loses that key - so a withdrawn claim
+    // (no row read this round) or one that stopped matching is neither seated beside its successor nor credited its volume
+    if (required) for (const [node, r] of rows) {
+      const u = round.get(gatewayKeyOf(r.claim.gatewayUrl));
+      if (u && u !== node) { r.up = 0; delete r.modulePk; }
+      const k = r.modulePk && round.get(`pk:${r.modulePk}`);
+      if (k && k !== node) delete r.modulePk;
     }
     let credited = 0;
     if (incoming) {

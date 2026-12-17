@@ -207,3 +207,50 @@ test('42 in force: two claims the same Lightning node proves for one URL seat on
     assert.equal(v.gateways[second].volumeSats, '0', `order ${order}: the second matching claim is credited ${v.gateways[second].volumeSats}`);
   }
 });
+
+// A ROW'S COUNTS BELONG TO ITS URL (kanban #3739 re-review, ruling 16034 case A): a guardian at its own gateway whose claim then names
+// another operator's URL, with a proof that operator's Lightning node signs for it, brings none of its old successes to that URL. The URL
+// goes to the first matching claim in record order this probe; one guardian is up there, and the routed volume is credited once
+test('42 in force: a guardian whose claim moves to another operator\'s URL starts its counts again there, and that URL seats one guardian', async () => {
+  for (const order of [[0, 2], [2, 0]]) {
+    const claims = { 0: honest0(), 2: honest2() };
+    const w = run({ claims, order });
+    for (let i = 0; i < 30; i++) await w.probe();
+    const before = await w.view();
+    assert.deepEqual([...before.seated].sort(), [keys[0].hex, keys[2].hex].sort(), `order ${order}: both gateways seated before the move`);
+    claims[2] = claimOf(2, N0, { lightningPubkey: lnKey(0), lightningProof: proofBy(0, 2, N0) });
+    await w.probe();
+    const v = await w.view();
+    const first = keys[order[0]].hex;
+    const upAtN0 = Object.entries(v.gateways).filter(([, g]) => g.url === N0 && g.availabilityPct > 0).map(([n]) => n);
+    assert.deepEqual(upAtN0, [first], `order ${order}: up at n0: ${upAtN0.map((n) => n.slice(0, 8)).join(', ')}`);
+    assert.deepEqual(v.seated, [first], `order ${order}: seated ${v.seated.map((n) => n.slice(0, 8)).join(', ')}`);
+    assert.equal(v.gateways[keys[2].hex].probes, 1, `order ${order}: the moved claim kept its counts from n2`);
+    assert.equal(v.gateways[keys[2].hex].availabilityPct, first === keys[2].hex ? 100 : 0);
+    const volume = Object.values(v.gateways).reduce((s, g) => s + BigInt(g.volumeSats), 0n);
+    assert.equal(volume, 5000n, `order ${order}: n0's 5,000 sat credited ${volume} in all`);
+    assert.equal(v.gateways[first].volumeSats, '5000');
+  }
+});
+
+// A HANDOVER (kanban #3739 re-review): one Lightning node proves for two guardians at one URL; the first in record order holds it. When
+// that first guardian withdraws its claim (its seat answers 404), its row of the epoch holds no one out: the successor takes the URL and
+// the module key at the next probe, and is seated in that same epoch
+test('42 in force: the first of two claims one Lightning node proves for a URL withdrawn, the successor takes that URL in the same epoch', async () => {
+  const claims = { 0: honest0(), 1: claimOf(1, N0, { lightningPubkey: lnKey(0), lightningProof: proofBy(0, 1, N0) }), 2: honest2() };
+  const w = run({ claims, order: [0, 1, 2] });
+  const before = await probed(w);
+  assert.deepEqual([...before.seated].sort(), [keys[0].hex, keys[2].hex].sort());
+  delete claims[0];
+  await w.probe();
+  const one = await w.view();
+  assert.equal(one.epoch, 10);
+  assert.equal(one.gateways[keys[1].hex].availabilityPct, 25, 'the successor was probed down after the first withdrew');
+  assert.equal(one.gateways[keys[1].hex].volumeSats, '5000', 'the successor holds no module key after the first withdrew');
+  assert.equal(one.gateways[keys[0].hex].availabilityPct, 0, 'the withdrawn claim\'s row is still up at the successor\'s URL');
+  assert.equal(one.gateways[keys[0].hex].volumeSats, '0', 'the withdrawn claim\'s row is still credited the volume');
+  for (let i = 0; i < 56; i++) await w.probe();
+  const v = await w.view();
+  assert.equal(v.epoch, 10);
+  assert.deepEqual([...v.seated].sort(), [keys[1].hex, keys[2].hex].sort(), `seated ${v.seated.map((n) => n.slice(0, 8)).join(', ')} (${JSON.stringify(v.ineligible || [])})`);
+});
