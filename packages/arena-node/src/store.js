@@ -60,6 +60,23 @@ export function renameToSignerNodes(db) {
 }
 
 /**
+ * THE VERSION-40 POCKET TABLE IS SET ASIDE (state machine audit #5152 F1): the first pocket build keyed pocket_tickets by (hoster, round_id,
+ * player) without claim_key; protocol 42 keys it by (hoster, id) with claim_key and indexes claim_key. CREATE TABLE IF NOT EXISTS leaves an old
+ * table as it is, so the index on claim_key threw and a seat rolled to 42 did not start. The old table is renamed to pocket_tickets_v40 (its
+ * rows kept, never deleted; 42 never counts them - they are tickets of rounds below 42) and the schema then makes the new one. Its old index
+ * moves with it, so the new table's hoster index has a name of its own (pocket_tickets_open).
+ */
+export function setAsideOldPocketTickets(db) {
+  const table = (t) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
+  if (!table('pocket_tickets')) return false;
+  const cols = db.prepare('PRAGMA table_info(pocket_tickets)').all().map((c) => c.name);
+  if (cols.includes('claim_key')) return false;
+  const aside = table('pocket_tickets_v40') ? `pocket_tickets_v40_${Date.now()}` : 'pocket_tickets_v40';
+  db.exec(`ALTER TABLE pocket_tickets RENAME TO ${aside}`);
+  return aside;
+}
+
+/**
  * A WRITE-AHEAD RECORD, ON THE DISK BEFORE ITS EFFECT (kanban #1243, audit 3 #1210 CRASH-2): the store runs synchronous = NORMAL, so a commit is
  * durable only at the next WAL sync - and a power loss could take the very record a write-ahead fix stands on (an exchange's RECEIVING row while
  * the federation already holds the notes, a deal, an epoch contribution, a settlement SUBMITTING, a send FUNDING). `fn` runs with synchronous =
@@ -131,6 +148,7 @@ export function openStore(path = ':memory:') {
   const compiled = new Map();
   db.prepare = (sql) => { let st = compiled.get(sql); if (!st) { st = compile(sql); compiled.set(sql, st); } return st; };
   renameToSignerNodes(db);
+  setAsideOldPocketTickets(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     -- A COMMIT WITHOUT A DISK SYNC (NODE-OPT-1648): in WAL mode NORMAL keeps every commit across a crash of this process
@@ -1301,7 +1319,7 @@ export function openStore(path = ':memory:') {
       signed_ms   INTEGER NOT NULL,
       PRIMARY KEY (hoster, id)
     );
-    CREATE INDEX IF NOT EXISTS pocket_tickets_by_hoster ON pocket_tickets (hoster, expiry_ms);
+    CREATE INDEX IF NOT EXISTS pocket_tickets_open ON pocket_tickets (hoster, expiry_ms);   -- named apart from the v40 table's index (#5152 F1)
     CREATE INDEX IF NOT EXISTS pocket_tickets_by_claim ON pocket_tickets (claim_key);
 
     -- THE LAST PAGE FILE THIS NODE SIGNED (kanban #4894, ruling 14786 point 4): a bond withdrawal waits out 30 days after it; one row, written at most once a minute
