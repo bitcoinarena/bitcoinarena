@@ -10055,7 +10055,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // closed 48 s after the tap, "the round's entry closed ... before the deposit arrived"): a paid kind's round is picked with at least 2 minutes left
       const leadFor = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return Number(stakeSats) > 0 && (!b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0) ? Math.max(minLeftMs, 120000) : minLeftMs; };
       const pickOf = (rows, stakeSats) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); const minLeft = leadFor(stakeSats); return ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs: minLeft }) || ARENACLIENT.hostedPick(rows, { stakeSats, minLeftMs: minLeft }); };
-      const join = (stakeSats) => {
+      // ONE MORE JOIN WHEN A NEW WALLET'S FIRST STAKE CAME TOO LATE (kanban #5369, daily play test 2026-12-17 15:59Z, 16:52Z, 17:23Z, 17:34Z: a
+      // fresh wallet's first Next Block PLAY - its welcome sats in another federation than the round's - was refused with "the round's entry
+      // closed ... before the deposit arrived: nothing was taken", even with 98 s left; a second PLAY 1 s later reached the game in 12 s, the sats
+      // having arrived). A stake made by this page's join (not chosen in the game) that is refused for exactly that is joined once more by itself,
+      // with the next round; once per tap, so a second refusal is said as before. A longer lead is no way out: these rounds are listed ~122 s ahead
+      const retryMissed = (j, t, tappedId, left) => !entersInGame && left > 0 && !!(j && t) && j.round === tappedId && t.round === tappedId && Number(t.stakeSats) > 0 && j.state === 'refused' && /before the deposit arrived/i.test(String(j.why || ''));
+      let autoLeft = 0;
+      const join = (stakeSats, { auto = false } = {}) => {
+        if (!auto) autoLeft = 1;
         const r = pickOf(openRows(), stakeSats);
         if (!r) { notes.set(stakeSats, 'No round of this kind is open right now - try again in a moment.'); return; }
         // kanban #5118: a paid round its stake cannot reach in time (a move across federations) is not joined - the next table's round is, said here
@@ -10087,6 +10095,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         return true;
       };
       const paint = () => {
+        { const j0 = window.ARENA_JOIN, t0 = window.ARENA_HOSTED_TAPPED;
+          if (retryMissed(j0, t0, tapped, autoLeft)) { autoLeft -= 1; console.log('[arena] #5369 round ' + String(tapped).slice(0, 8) + ': the stake came after its close - joining the next round once more'); join(t0.stakeSats, { auto: true }); } }
         const open = openRows();
         const kinds = ARENACLIENT.hostedKinds(open);
         const key = kinds.map((k) => k.stakeSats).join(',');
