@@ -1104,7 +1104,8 @@ export class Roster {
     if (!named.ok) answer = named;
     else if (series) {
       const found = findSeriesPublication(view, contract.seriesId, { signed: this.#seriesRule(contract) });
-      answer = !found ? { ok: false, why: `this node's chain view holds no publication of series ${toHex(contract.seriesId).slice(0, 16)}` }
+      // kanban #5223: `missing` - its beacon named and no publication below it in this view, so no round of it is ever drawn here
+      answer = !found ? { ok: false, missing: true, why: `this node's chain view holds no publication of series ${toHex(contract.seriesId).slice(0, 16)}` }
         : found.height < named.height ? { ok: true }
           // kanban #5222: `late` - published at or after its beacon, so no round of it is ever drawn (dup-ask.js dayPostingsKept)
           : { ok: false, late: true, why: `series ${toHex(contract.seriesId).slice(0, 16)} was published at ${found.height}, not below its beacon block ${named.height}` };

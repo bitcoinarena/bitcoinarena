@@ -9131,13 +9131,25 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // refused them here - "no new round or deposit names it" - while the return door refused them too ("that player entered the round at this
   // signer node"), so the stake sat in the federation until its lock's expiry. The drain blocks new rounds, entries and deposits; a lock of an
   // entry taken before it is a stake the round already holds, and it settles there (§23A.6 step 2). `held`: the lock doors' ask.
+  // A ROUND OF A DEAD GRID TAKES NO NEW ENTRY (kanban #5223, measured 2026-12-17 ~03:40Z in #5222: the Up/Down v31 rounds of grids e0d14e25 - no
+  // publication in the seats' views - and 6cc796d0 - confirmed at 166720, after its beacon block 166718 - were listed by every seat with entryOpen
+  // true and took paid orders; no committee was ever drawn for them (#chainCheck, §5A.5: "a round with no publication, or one confirmed at or
+  // after the beacon block, is invalid and gets no entry receipts"), so each went VOID at its deadline). Decided only once this seat's own view
+  // names the beacon (roster.js publishedBelowBeacon: `late`, or `missing` below it) - the same view and rule its committee draw reads, so a seat
+  // refuses only what it could never seat. A round whose beacon is not named yet is not touched; a free round is not either (it is not posted).
+  // New entries only, as a drain (#1848): a lock of an entry already held still settles - here VOID, every lock back.
+  const deadGridRefusal = (rid, c) => {
+    if (!c || !(BigInt(c.stakeMsat) > 0n)) return null;
+    let a; try { a = roster.publishedBelowBeacon(rid instanceof Uint8Array ? rid : new Uint8Array(rid), c); } catch { return null; }
+    return a && !a.ok && (a.late || a.missing) ? `that round can never be seated: ${a.why} - no committee is drawn for it (§5A.5), so nothing is locked or entered for it (kanban #5223)` : null;
+  };
   const offerRefusalOfRound = (rid, { held = false } = {}) => {
     const row = round.get(rid);
     if (!row) return null;
     let c;
     try { c = decodeRoundContract(new Uint8Array(row.contract)); } catch { return null; }
     { const p = playedHere(rid, c); if (!p.played) return p.why; }
-    return offerRefusal(c, { held });
+    return offerRefusal(c, { held }) || (held ? null : deadGridRefusal(rid, c));
   };
   // AN ORDER'S LOCK THAT CAME AFTER ITS MARKET CLOSED (kanban #1150: POST /lock had no entry-close check, and a late lock filled against
   // the resting orders): kept and verified - so it can come back by the return door - but the order never trades (order-batch.js refuses
@@ -10014,7 +10026,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // refusedReturn) re-hands its kept handout with that lock before POST /refused-lock, which keeps a lock only against a handout held here.
     // A stranger's junk could push that handout out while the round was offered (#2136); refusing the re-hand here then left the stake locked
     // to its expiry. The lock the federation holds (image A0, the player's refund key, the round's claim key) shows nothing new is dealt.
-    { const why = accepted ? null : offerRefusal(roundContract);
+    { const why = accepted ? null : (offerRefusal(roundContract) || deadGridRefusal(handout.roundId, roundContract));   // kanban #5223
       if (why && (!lockMade || (await lockShown()) !== null)) return { ok: false, status: 409, why: `handout refused: ${why}` }; }
     // NO HANDOUT FOR A HEAD-TO-HEAD ROUND WHOSE TABLE IS ALREADY FULL (kanban #2634, a bypass of #1485 found by the #1489 audit): #1485 refuses the
     // handout of an order that cannot land before the close, but a paid head-to-head round that already seats its game's players on locks took a
@@ -12617,8 +12629,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // A MARKET is open in its window only (2026-10-11): from entry_close - period, never from its committee time
       const marketWindow = marketWindowFor(c);
       const opensMs = marketWindow && marketWindow.startMs > c.committeeTimeMs ? marketWindow.startMs : c.committeeTimeMs;
+      // A ROUND OF A DEAD GRID IS LISTED CLOSED, WITH WHY (kanban #5223): the entry and handout doors refuse it (deadGridRefusal); not signed
+      const deadWhy = free ? null : deadGridRefusal(held.roundId, c);
       listed.push({
-        id, phase, entryOpen: nowMs >= opensMs && nowMs < c.entryCloseMs,
+        id, phase, entryOpen: nowMs >= opensMs && nowMs < c.entryCloseMs && !deadWhy,
+        ...(deadWhy ? { entryRefused: deadWhy } : {}),
         ...(marketWindow ? { windowStartMs: String(marketWindow.startMs) } : {}),
         // THE ROUND'S GAME: its id and the name this node hosts it under
         game: gameOfContract(c),
