@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { loadCore, coreFiles } from '../src/core-sandbox.js';
+import { deriveLevelSeed } from '../src/level-seed.js';
 import * as depth from '../src/core-depth.js';
 import { oprRegistration } from '../../orange-pill-run/plugin/opr.js';
 import { checkLevel } from '../../orange-pill-run/src/level-check.mjs';
@@ -20,12 +21,17 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 const { CORE_START_ALLOCS, CORE_LEVEL_SEED_ALLOCS, LEVEL_SEED_TRIES, CORE_STATE_BYTES } = depth;
 const day = JSON.parse(readFileSync(new URL('../../orange-pill-run/test/fixtures/prototype-day.json', import.meta.url), 'utf8'));
 const one = (src) => ({ files: new Map([['core.mjs', src]]), entry: 'core.mjs' });
-// each seat asks on a fresh thread of its own (the time a call may take is not what is measured here: askMs is lifted)
+// each seat asks on a fresh thread of its own (a levelSeed call has the local guard LEVEL_SEED_GUARD_MS, not ASK_MS: #5363)
 const seed = (files, v40, args = { candles: [], roundId: '00', config: {} }) => {
-  const box = loadCore(files, { v40, askMs: 60000 });
+  const box = loadCore(files, { v40 });
   try { return { ok: true, v: box.call('levelSeed', args) }; } catch (e) { return { ok: false, why: e.message }; } finally { try { box.end(); } catch { /* gone */ } }
 };
 const SEATS = 3;
+// RULED #5363: the seat derives the seed off its thread (level-seed.js), a try of a levelSeedTry core a call of its own
+const derive = async (files, v40, args = { candles: [], roundId: '00', config: {} }) => {
+  const box = loadCore(files, { v40 });
+  try { return { ok: true, v: await deriveLevelSeed(box, args) }; } catch (e) { return { ok: false, why: e.message }; } finally { try { box.end(); } catch { /* gone */ } }
+};
 const atEverySeat = (files, v40, args) => Array.from({ length: SEATS }, () => seed(files, v40, args));
 // n x 1 M allocations, cheaply: Array(4 M) is charged 1 M (#4812: 4 elements to one allocation) and holds no elements
 const millions = (n) => `for (let i = 0; i < ${n}; i++) Array(4000000);`;
@@ -36,8 +42,6 @@ test('#5219 the bounds are the ruled ones', () => {
   assert.equal(CORE_START_ALLOCS, 4000000);
   assert.equal(CORE_LEVEL_SEED_ALLOCS, 80000000);
   assert.equal(CORE_LEVEL_SEED_ALLOCS, LEVEL_SEED_TRIES * CORE_START_ALLOCS);
-  const driver = readFileSync(new URL('../src/core-driver.js', import.meta.url), 'utf8');
-  assert.match(driver, new RegExp(`const LEVEL_SEED_TRIES = ${LEVEL_SEED_TRIES};`), 'the driver tries as often as the ruling says');
 });
 
 test('#5219 1: Orange Pill Run\'s level seed at version 40 is derived under the call\'s bound, the same seed at every seat', () => {
@@ -84,24 +88,23 @@ test('#5219 2: a levelSeed that keeps 9 MiB of state fails the walk at the end o
   assert.equal(seed(src(9), false).ok, true, 'below 40 nothing is walked');
 });
 
-test('#5219 4: a core exporting levelSeedTry gets 4 M per try with the counters reset, up to 20 tries', () => {
+test('#5219 4, #5363 2: a core exporting levelSeedTry(candles, roundId, config, i) gets 4 M per try, each try a call of its own, up to 20 tries', async () => {
   // each try 3.9 M (19 tries: 74 M in all, far past one start's 4 M): the counters start again at every try; try 18 answers
   const tryCore = (body) => one(`export const CORE = { name: "t", levelSeed() { throw new Error("levelSeed is not asked when levelSeedTry is there"); },
     levelSeedTry(candles, roundId, config, i) { ${body} } };\n`);
-  const reset = atEverySeat(tryCore(`for (let j = 0; j < 39; j++) Array(400000); return i === 18 ? { seed: 100 + i, k: i } : { seed: 1, k: i, none: true };`), true);
+  const reset = await Promise.all(Array.from({ length: SEATS }, () => derive(tryCore(`for (let j = 0; j < 39; j++) Array(400000); return i === 18 ? { seed: 100 + i, k: i } : { seed: 1, k: i, none: true };`), true)));
   for (const r of reset) assert.deepEqual(r, { ok: true, v: { seed: 118, k: 18 } }, r.why);
   // one try past 4 M is refused, though the whole call is far under 80 M
-  const over = atEverySeat(tryCore(`${millions(4)} Array(8); return { seed: 5, k: i };`), true);
+  const over = await Promise.all(Array.from({ length: SEATS }, () => derive(tryCore(`${millions(4)} Array(8); return { seed: 5, k: i };`), true)));
   for (const r of over) { assert.equal(r.ok, false); assert.match(r.why, /allocated more than 4000000 objects, arrays, functions and strings in its run's start/); }
-  // no try finds a level: try 0's answer; at most 20 tries (i = 0 .. 19)
-  const none = seed(tryCore(`if (i > 19) throw new Error("try " + i); return { seed: 1000 + i, k: i, none: true };`), true);
-  assert.deepEqual(none, { ok: true, v: { seed: 1000, k: 0, none: true } });
-  const nothing = seed(tryCore('return null;'), true);
-  assert.deepEqual(nothing, { ok: true, v: null });
+  // no try finds a level: try 0's answer; at most 20 tries (i = 0 .. 19); the inputs are levelSeed's plus i
+  const none = await derive(tryCore(`if (i > 19) throw new Error("try " + i); return { seed: 1000 + i, k: i, none: true, r: roundId, n: candles.length, c: config.v };`), true, { candles: [[1, 2, 3, 4, 5]], roundId: 'ab', config: { v: 3 } });
+  assert.deepEqual(none, { ok: true, v: { seed: 1000, k: 0, none: true, r: 'ab', n: 1, c: 3 } });
+  assert.deepEqual(await derive(tryCore('return null;'), true), { ok: true, v: null });
   // below 40 levelSeedTry is not read: levelSeed is asked as before
-  const old = seed(tryCore('return { seed: 1, k: 0 };'), false);
+  const old = await derive(tryCore('return { seed: 1, k: 0 };'), false);
   assert.equal(old.ok, false); assert.match(old.why, /levelSeed is not asked/);
-  // the end-of-call walk holds for the try shape too
-  const kept = seed(one(`const kept = [];\nexport const CORE = { name: "t", levelSeedTry(c, r, cfg, i) { kept.push("x".repeat(3 * 512 * 1024)); return i < 3 ? null : { seed: 9, k: i }; } };\n`), true);
+  // the end-of-call walk holds for each try
+  const kept = await derive(one(`const kept = [];\nexport const CORE = { name: "t", levelSeedTry(c, r, cfg, i) { kept.push("x".repeat(9 * 512 * 1024)); return { seed: 9, k: i }; } };\n`), true);
   assert.equal(kept.ok, false); assert.match(kept.why, /keeps more than/);
 });

@@ -114,7 +114,14 @@ test('kanban #4666: a stranger\'s GET /day-board does not read every run nor rep
       const one = body && Array.isArray(body.runs) ? body.runs[0] : null;
       return { status: res.status, held: Math.round(held), ms: Math.round(ms), runs: body && body.runs ? body.runs.length : null, level: !!(body && body.level), ticks: one ? one.ticks : null, why: one && one.why ? String(one.why).slice(0, 80) : undefined };
     };
-    const first = await ask();                       // every run replayed once (dayRuns)
+    // RULED #5363 (kanban #5144): the seed is derived off the seat's thread once the level is held - until then the board is "not ready"
+    // (503), never refused; the first board that answers is the one measured
+    let first = null;
+    for (let i = 0; i < 240; i++) {
+      first = await ask();                           // every run replayed once (dayRuns), once the level is there
+      if (first.status !== 503) break;
+      await new Promise((ok) => setTimeout(ok, 500));
+    }
     const same = [];
     for (let i = 0; i < 3; i++) same.push(await ask());   // nothing changed: no replay - yet every tick table is read again
     runs[0].post(1);

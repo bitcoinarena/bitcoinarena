@@ -110,6 +110,19 @@ export class DayLevel {
     map.set(rh, v);
   }
 
+  // RULED #5363 (kanban #5144): THE LEVEL SEED A SEAT DERIVED (level-seed.js), kept on its disk beside the level - slot `seed:<core and
+  // config>` - so a restart reads it and does not derive it again. Only a seed is kept: never "no seed".
+  seedKept(rh, slot) {
+    if (!/^seed:[0-9a-f]{64}$/.test(slot)) return null;
+    return this.#slot(rh, slot, this.#seeds(slot));
+  }
+  keepSeed(rh, slot, v) {
+    if (!/^seed:[0-9a-f]{64}$/.test(slot) || !v || !Number.isSafeInteger(v.seed)) throw new Error('a kept level seed is a safe integer');
+    this.#keep(rh, slot, this.#seeds(slot), v);
+  }
+  #seedMaps = new Map();
+  #seeds(slot) { let m = this.#seedMaps.get(slot); if (!m) { m = new Map(); this.#seedMaps.set(slot, m); } return m; }
+
   #contract(rid) {
     const row = this.round.get(rid);
     if (!row) return refuse('this seat holds no such round', 404);

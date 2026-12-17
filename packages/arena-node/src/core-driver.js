@@ -58,6 +58,8 @@ function readMeta() {
     start: !!(A && typeof A.start === 'function'),
     // kanban #3990: a core that derives its round's level seed (Orange Pill Run, ruling 12050 Q2), and its bot hold line (Q1)
     levelSeed: !!(A && typeof A.levelSeed === 'function'),
+    // RULED #5219 4 / #5363 2: a version-40 core that derives its seed try by try (levelSeedTry); below 40 it is not read
+    levelSeedTry: !!(A && counted() && typeof A.levelSeedTry === 'function'),
     botHoldAbove: A && Number.isFinite(A.BOT_HOLD_ABOVE) ? A.BOT_HOLD_ABOVE : null,
   };
 }
@@ -154,33 +156,28 @@ const OPS = {
   decide: ({ moves, config }) => D.decide(moves, config),
   // kanban #3990: the level seed of a round's attested candles, by the core itself (null for a core without one)
   levelSeed,
+  levelSeedTry,
 };
 
 // RULED #5219 (comment 15469, kanban #5144): THE LEVEL SEED IS A RUN START, REPEATED. At version 40 and later a core's levelSeed call is held
 // as a whole to CORE_LEVEL_SEED_ALLOCS (20 x the start's 4 M) and the start's string growth, and what it keeps is walked at the end of the
-// call (#4483 Q2). A core that exports levelSeedTry(candles, roundId, config, i) is asked try by try, i = 0 .. LEVEL_SEED_TRIES - 1, each try
-// under the start's own bound with the counters reset: the first answer that is not `none` is the seed; when every try answers `none`, try
-// 0's answer is (Orange Pill Run's rule: k = 0 if no scripted player reaches the flag); a try answering no object is a try that found nothing.
-// Below 40 levelSeed is asked exactly as before, and levelSeedTry is not read.
-const LEVEL_SEED_TRIES = 20;
+// call (#4483 Q2). Below 40 levelSeed is asked exactly as before.
 function levelSeed({ candles, roundId, config }) {
-  if (!A) return null;
-  if (counted() && typeof A.levelSeedTry === 'function') {
-    let first = null;
-    for (let i = 0; i < LEVEL_SEED_TRIES; i++) {
-      startBegins();
-      const got = A.levelSeedTry(candles, roundId, config, i);
-      const some = got !== null && typeof got === 'object';
-      if (i === 0) first = some ? got : null;
-      if (some && got.none !== true) { mark(null, M); return got; }
-    }
-    mark(null, M);
-    return first;
-  }
-  if (typeof A.levelSeed !== 'function') return null;
+  if (!A || typeof A.levelSeed !== 'function') return null;
   levelSeedBegins();
   const got = A.levelSeed(candles, roundId, config);
   mark(null, M);   // RULED #5219 2: what the core keeps, at the end of the call
+  return got;
+}
+// RULED #5219 4, #5363 2: ONE TRY of a version-40 core that exports levelSeedTry(candles, roundId, config, i), i = 0 .. 19, under the start's
+// own bound (CORE_START_ALLOCS, CORE_START_STRING_BYTES) and the state walk at its end. The node asks the tries one by one, each a call of its
+// own (level-seed.js deriveLevelSeed): the first answer that is not `none` is the seed, else try 0's.
+function levelSeedTry({ candles, roundId, config, i }) {
+  if (!A || !counted() || typeof A.levelSeedTry !== 'function') throw new Error('this core derives no level seed try by try');
+  if (!Number.isInteger(i) || i < 0 || i >= 20) throw new Error('a level seed try is 0 .. 19');
+  startBegins();
+  const got = A.levelSeedTry(candles, roundId, config, i);
+  mark(null, M);
   return got;
 }
 

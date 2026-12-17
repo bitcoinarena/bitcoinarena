@@ -172,6 +172,7 @@ import { OrderBook, sourcePoolLeft } from './order-batch.js';
 import { createPolymarketRouter } from './polymarket.js';
 import { PriceFeed } from './price-feed.js';
 import { DayLevel } from './day-level.js';
+import { LevelSeeds, seedSlot } from './level-seed.js';
 import { dayRanking, ticksGone, levelDayOfRound } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { levelDayOf, coreCandles } from '../../arena-protocol/src/day-level.js';
 import { replayInWorker } from './replay.js';   // kanban #4666: the day board replays off the seat's thread
@@ -4599,26 +4600,39 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // every replay of a day round's run gets the level - the held candles in dollars and the seed its core derives from them (ruling 12050 Q2),
   // worked out once per round (the first certificate that stood is kept for good) - and its hash H(candles hash || seed) is served with it
   round.dayGate = (rid) => dayLevels.entryOpen(rid);
-  const DAY_LEVEL_REFUSED_MS = 60000;   // kanban #4797: how long a core's refused level seed is kept before it is asked again
-  const dayLevelKept = new Map();   // round hex -> { candles, seed, levelHash, gameLevelHash } | { none: until ms }
+  // RULED #5363 (kanban #5144): the seed is derived OFF this thread once per round and kept on disk (level-seed.js); an ask before it is there
+  // answers "not ready" - no wall clock decides a seed (the 2 s ASK_MS was the bound before, and a slow seat had no seed where a fast one had)
+  const levelSeeds = new LevelSeeds({ store: dayLevels, sandboxOf: (core) => h2hSandboxFor(core), now: () => Date.now() });
+  const dayLevelKept = new Map();   // round hex|core -> { candles, seed, levelHash, gameLevelHash } | { none: until ms }
+  const dayLevelWhy = new Map();    // round hex -> why it has no level here now
   const dayLevelFor = (contract, core, config) => {
-    const rid = roundIdOf(contract), k = toHex(rid), kept = dayLevelKept.get(k);
+    const rid = roundIdOf(contract), k = toHex(rid), cfg = config || core.config || {}, kk = `${k}|${seedSlot(core, cfg)}`, kept = dayLevelKept.get(kk);
     if (kept && !kept.none) return kept;
     if (kept && kept.none > Date.now()) return null;
     const held = dayLevels.levelHeld(rid);
-    if (!held) { dayLevelKept.set(k, { none: Date.now() + 5000 }); return null; }
-    const candles = coreCandles(held.candles);
-    let got = null;
-    try { got = h2hSandboxFor(core).call('levelSeed', { candles, roundId: k, config: config || core.config || {} }); } catch (e) { console.log(`[day-round] ${k.slice(0, 16)}: no level seed from its core: ${e.message}`); }
-    // kanban #4797: a core that refused, threw, timed out or answered no safe-integer seed is not asked again for a minute (it was 5 s, so a
-    // hostile levelSeed - a 2 s spin, or an answer refused at its cap - cost the seat's thread again at every stranger's GET 5 s apart)
-    if (!got || !Number.isSafeInteger(got.seed)) { dayLevelKept.set(k, { none: Date.now() + DAY_LEVEL_REFUSED_MS }); return null; }
+    if (!held) { dayLevelKept.set(kk, { none: Date.now() + 5000 }); dayLevelWhy.set(k, 'this seat holds no level of that day yet'); return null; }
+    const candles = coreCandles(held.candles), candlesHash = typeof held.levelHash === 'string' ? held.levelHash : toHex(held.levelHash);
+    const got = levelSeeds.ask({ roundHex: k, core, config: cfg, candles, candlesHash });
+    if (!got.ready) { dayLevelWhy.set(k, got.why); return null; }
     const seedBytes = new Uint8Array(4); new DataView(seedBytes.buffer).setInt32(0, got.seed);
-    const both = new Uint8Array(36); both.set(fromHex(held.levelHash.length === 64 ? held.levelHash : toHex(held.levelHash)), 0); both.set(seedBytes, 32);
-    const out = Object.freeze({ candles, cents: held.candles, dayStartS: held.dayStartS, seed: got.seed, k: got.k, levelHash: toHex(sha256(both)), candlesHash: typeof held.levelHash === 'string' ? held.levelHash : toHex(held.levelHash) });
-    dayLevelKept.set(k, out);
+    const both = new Uint8Array(36); both.set(fromHex(candlesHash), 0); both.set(seedBytes, 32);
+    const out = Object.freeze({ candles, cents: held.candles, dayStartS: held.dayStartS, seed: got.seed, k: got.k, levelHash: toHex(sha256(both)), candlesHash });
+    dayLevelKept.set(kk, out);
+    dayLevelWhy.delete(k);
     if (dayLevelKept.size > 64) dayLevelKept.delete(dayLevelKept.keys().next().value);
     return out;
+  };
+  // and it is started as soon as the seat holds the level, not at the first ask: each beat, every open day round whose level is held
+  const primeDaySeeds = () => {
+    for (const r of round.openRounds ? round.openRounds() : []) {
+      try {
+        const rid = r.roundId instanceof Uint8Array ? r.roundId : fromHex(String(r.roundId)), row = round.get(rid);
+        if (!row) continue;
+        const contract = decodeRoundContract(new Uint8Array(row.contract));
+        if (!round.dayOf(contract) || !dayLevels.levelHeld(rid)) continue;
+        pluginForRound(contract, hosted);   // asks dayLevelFor (setDayLevelSource), which starts the seed's derivation
+      } catch { /* a round that cannot be read is not primed */ }
+    }
   };
   setDayLevelSource((contract, core) => { const l = dayLevelFor(contract, core); return l ? { candles: l.candles, seed: l.seed } : null; });
   // THE DAY'S BOARD (ruling 12010 items 7, 8; ruling 12050 Q1): every run of the round this seat holds that has ended, replayed here (kept per
@@ -4666,7 +4680,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // A SEAT WITHOUT THE DAY'S LEVEL SAYS NO BOARD (kanban #4898, measured 2026-12-14 10:2xZ): the seven old-Mac seats, not drawn for Orange Pill
     // Run's day round d1d716af, answered its day and runs with no level; the page counted 14 answers, 7 with a level, and refused every entry
     // ("the round's nodes do not hold the day's level yet"). A board without the level is no board of that day here.
-    if (!level) return { ok: false, status: 409, why: 'this seat holds no level of that day yet' };
+    // RULED #5363: while the seed is being derived the board is "not ready" (503), not refused
+    if (!level) { const why = dayLevelWhy.get(ridHex) || 'this seat holds no level of that day yet'; return { ok: false, status: /^not ready/.test(why) ? 503 : 409, why }; }
     let holdAbove = null; try { holdAbove = h2hSandboxFor(found.core).meta.botHoldAbove; } catch { holdAbove = null; }
     const runs = [];
     for (const { entryId: eid, entry } of round.entriesOf(rid)) {
@@ -4707,6 +4722,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     dayLevelTimer = setInterval(async () => {
       const out = await dayLevels.beat().catch((e) => [['error', { ok: false, why: e.message }]]);
       for (const [what, got] of out) if (!got.ok) console.log(`[day-level] ${what}: ${got.why}`);
+      try { primeDaySeeds(); } catch (e) { console.log(`[day-level] seeds: ${e.message}`); }
     }, dayLevel && typeof dayLevel === 'object' && Number.isInteger(dayLevel.everyMs) ? dayLevel.everyMs : 10000);
     if (dayLevelTimer.unref) dayLevelTimer.unref();
   }
