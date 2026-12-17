@@ -12,7 +12,7 @@
 import { taggedHash, toHex } from './hash.js';
 import { TAG } from './constants.js';
 import { splitBlock } from './block.js';
-import { parseTransaction, commitmentsOf } from './tx.js';
+import { parseTransactionKept, commitmentsOf } from './tx.js';
 
 export const FEE_SIGNAL_MARKER = Uint8Array.from([0x41, 0x52, 0x4e, 0x53]);     // "ARN" 'S'
 export const FEE_APPROVAL_MARKER = Uint8Array.from([0x41, 0x52, 0x4e, 0x41]);   // "ARN" 'A'
@@ -54,7 +54,7 @@ export function decodeFeeApprovalOnChain(payload) {
 export function feeItemsInBlock(raw, height) {
   const out = [];
   for (const t of splitBlock(raw).transactions) {
-    let tx; try { tx = parseTransaction(t); } catch { continue; }
+    let tx; try { tx = parseTransactionKept(t); } catch { continue; }
     for (const payload of commitmentsOf(tx)) {
       const kind = decodeFeeSignal(payload) ? 'signal' : decodeFeeApprovalOnChain(payload) ? 'approval' : null;
       if (kind) out.push({ kind, payload, height, txid: toHex(Uint8Array.from(tx.txid).reverse()) });

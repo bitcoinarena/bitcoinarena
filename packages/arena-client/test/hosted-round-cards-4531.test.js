@@ -10,12 +10,15 @@ import { readFileSync } from 'node:fs';
 const TEXT = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const LOBBY = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
 
-test('#4531 a hosted round is a card with its name, its price, its close and a Join button', () => {
+// kanban #5122 (the owner 2026-12-15 14:23: "Wir wollen, dass er wie in 1.9 die Runde automatisch auswaehlt"): the cards are the game's kinds - free or
+// a stake - each with an orange Play; the page picks the round of the kind (hostedPick); no round names, no Join, no close times
+test('#4531 #5122 a hosted game\'s kind is a card with its price and a Play button', () => {
   assert.match(LOBBY, /card\.className = 'arena-hosted-card'/);
-  assert.match(LOBBY, /join\.className = 'arena-hosted-join-btn'; join\.textContent = 'Join'/);
-  assert.match(LOBBY, /closes in /);
+  assert.match(LOBBY, /btn\.className = 'arena-hosted-join-btn'; btn\.textContent = 'Play'/);
+  assert.doesNotMatch(LOBBY, /closes in /);
+  assert.doesNotMatch(LOBBY, /textContent = 'Join'/);
   assert.doesNotMatch(LOBBY, /' · Play'/, 'no grey chip with "· Play" any more');
-  assert.match(LOBBY, /card\.onclick = go; join\.onclick = \(e\) => \{ e\.stopPropagation\(\); go\(\); \};/);
+  assert.match(LOBBY, /card\.onclick = go; btn\.onclick = \(e\) => \{ e\.stopPropagation\(\); go\(\); \};/);
   // the styles exist: an Arena card, an orange Join
   assert.match(TEXT, /#arena-hosted-rows \.arena-hosted-card \{[^}]*border-radius: 16px/);
   assert.match(TEXT, /#arena-hosted-rows \.arena-hosted-join-btn \{[^}]*background: #f7931a/);

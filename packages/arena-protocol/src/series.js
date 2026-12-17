@@ -25,7 +25,7 @@ import { toHex, bytesEqual } from './bytes.js';
 import { isOldTestnet4Id, isOldTestnet4Series } from './old-series.js';
 import { encodeRoundContract, idBodyOf } from './contracts.js';
 import { PUBLICATION_MAGIC, PUBLICATION_BYTES } from './publication.js';
-import { OP_RETURN, parseTransaction, commitmentsOf } from './tx.js';
+import { OP_RETURN, parseTransactionKept, commitmentsOf } from './tx.js';
 import { NETWORK_ID_TESTNET4 } from './genesis-ids.js';
 import { genesisFor } from './genesis.js';
 import { networkOf, TWO_ZERO_VERSION } from './constants.js';
@@ -315,7 +315,7 @@ export function findSeriesPublication(view, seriesIdBytes, { signed = null } = {
   for (let i = 0; i < view.blocks.length; i++) {
     for (const raw of view.blocks[i].transactions || []) {
       let tx;
-      try { tx = parseTransaction(raw); } catch { continue; }
+      try { tx = parseTransactionKept(raw); } catch { continue; }
       if (commitmentsOf(tx).some((p) => p.length === want.length && p.every((b, j) => b === want[j]))
         && (typeof signed !== 'function' || signed(seriesHexOf(tx.txid)))) return { tx, height: view.firstHeight + i };
     }

@@ -34,7 +34,7 @@ function registrar({ hash, guardSays }) {
 }
 const SELF = 'ab'.repeat(32), SEED = 'cd'.repeat(32);
 const handover = (o = {}) => '#arena-handover=' + encodeURIComponent(JSON.stringify({ list: 'arena-page-hashes/1\n', release: 'r', bundle: 'b', selfHash: SELF, seed: SEED,
-  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: 'https://login.example/login.html?net=testnet', alt: { 'beelink.tail0000aa.ts.net/guardian-6': 'testnet.bitcoinarena.io', 'x/y': 'bad host/', }, federation: 'fed11' + 'q'.repeat(40), ...o }));
+  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: 'https://login.example/login.html?net=testnet', alt: { 'seat-host.tail0000aa.ts.net/guardian-6': 'testnet.bitcoinarena.io', 'x/y': 'bad host/', }, federation: 'fed11' + 'q'.repeat(40), ...o }));
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
 test('#4708 the registrar keeps the seed and the nodes only after the guard says it serves the signed files, then opens the lobby', async () => {
@@ -47,13 +47,14 @@ test('#4708 the registrar keeps the seed and the nodes only after the guard says
   assert.equal(JSON.parse(r.local.get('arena.seeds'))[0].hex, SEED);
   assert.deepEqual(r.replaced, ['./']);
   assert.equal(r.local.get('arena.wallet.invite'), 'fed11' + 'q'.repeat(40), 'kanban #4531: the wallet opens on the handed-over federation at once');
-  assert.deepEqual(JSON.parse(r.local.get('arena.routes.alt')), { 'beelink.tail0000aa.ts.net/guardian-6': 'testnet.bitcoinarena.io' }, 'the login page\'s routes, host names only');
+  assert.deepEqual(JSON.parse(r.local.get('arena.routes.alt')), { 'seat-host.tail0000aa.ts.net/guardian-6': 'testnet.bitcoinarena.io' }, 'the login page\'s routes, host names only');
 });
 
 test('#4708 another guard, or a refused one: nothing is kept, no move to the lobby', async () => {
   for (const says of [() => ({ t: 'arena-sw-ready', files: 52, selfHash: '00'.repeat(32) }), () => ({ t: 'arena-sw-refused', why: 'changed guard refused' })]) {
     const r = registrar({ hash: handover(), guardSays: says });
-    await new Promise((res) => setTimeout(res, 4500));   // kanban #4531: the registrar retries a guard that is not this release's for ~4 s
+    // kanban #4531: the registrar retries a guard that is not this release's for ~4 s; kanban #5121b: then registers the guard afresh and asks ~4 s more
+    await new Promise((res) => setTimeout(res, 9500));
     assert.equal(r.session.size + r.local.size, 0);
     assert.deepEqual(r.replaced, []);
     assert.match(r.el.textContent, /^Stopped/);
@@ -70,12 +71,12 @@ test('#4708 the testnet login page moves to the node\'s registrar by default, th
   assert.match(VP, /location\.assign\(`\$\{base\}\/site\/verify-sw\.html#arena-handover=\$\{encodeURIComponent\(JSON\.stringify\(handover\)\)\}`\)/);
 });
 
-// kanban #4708 (measured on seat 6 at f928f432a, MacBook Chrome): the handover reached /site/ under the guard and the app said "Open your login
+// kanban #4708 (measured on seat 6 at f928f432a, Chrome on a test machine): the handover reached /site/ under the guard and the app said "Open your login
 // page" - it ran only framed. On a node's /site/ under its guard it runs as the page itself; anywhere else as a tab it still refuses.
 test('#4708 the app runs as a tab on a node\'s /site/ under the guard, and only there', () => {
   const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   const from = INDEX.indexOf('(function () {\n    if (window.ARENA_FRAME) return;');
-  const code = INDEX.slice(from, INDEX.indexOf("d.write('<plaintext hidden>');", from));
+  const code = INDEX.slice(from, INDEX.indexOf("if (top) { d.write(NOTICE", from)) + "if (top) { d.write(NOTICE + '<plaintext hidden>'); return; }";
   const run = (pathname, sw) => { const written = []; const win = {}; win.top = win; win.parent = win;
     vm.runInNewContext(code + '})();', { window: win, document: { write: (x) => written.push(x) }, location: { pathname }, URL,
       navigator: { serviceWorker: sw ? { controller: { scriptURL: 'https://seat6.example' + sw } } : undefined } });
@@ -88,7 +89,8 @@ test('#4708 the app runs as a tab on a node\'s /site/ under the guard, and only 
 
 test('#4708 the app on /site/ takes the routes the login page handed over', () => {
   const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  assert.match(INDEX, /JSON\.parse\(window\.localStorage\.getItem\('arena\.routes\.alt'\) \|\| 'null'\)/);
+  // kanban #5121: through the page's one store door (join.test.js)
+  assert.match(INDEX, /JSON\.parse\(window\.ARENA_BROWSER_STORE\(\)\.getItem\('arena\.routes\.alt'\) \|\| 'null'\)/);
   assert.match(VP, /const handover = \{ alt, \.\.\.\(federation \? \{ federation \} : \{\}\),[^}]*\}[^]*?list: c\.listText/);
 });
 
@@ -99,7 +101,7 @@ test('#4708 the hosters are asked at the public address their key was verified a
   const at = INDEX.indexOf('const verifiedAddr = new Map();');
   const code = INDEX.slice(at, INDEX.indexOf('const hosters = ', at));
   const kept = { 'arena.nodes.testnet': JSON.stringify([{ node: 'AA'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { node: 'bb'.repeat(32), endpoint: 'https://evil.example/path' }]) };
-  const o = { committee: [{ node: 'aa'.repeat(32), endpoint: 'wss://beelink.tail.ts.net/guardian-6' }, { node: 'bb'.repeat(32), endpoint: 'wss://beelink.tail.ts.net/guardian-2' }, { node: 'cc'.repeat(32), endpoint: 'https://x.example' }] };
+  const o = { committee: [{ node: 'aa'.repeat(32), endpoint: 'wss://seat-host.tail.ts.net/guardian-6' }, { node: 'bb'.repeat(32), endpoint: 'wss://seat-host.tail.ts.net/guardian-2' }, { node: 'cc'.repeat(32), endpoint: 'https://x.example' }] };
   const got = vm.runInNewContext(`(() => { ${code} return committeeAt; })()`, { o, Map, JSON, String, store: () => ({ getItem: (k) => kept[k] ?? null }) });
-  assert.equal(JSON.stringify(got.map((c) => c.endpoint)), JSON.stringify(['https://seat6.testnet.example.org', 'wss://beelink.tail.ts.net/guardian-2', 'https://x.example']));
+  assert.equal(JSON.stringify(got.map((c) => c.endpoint)), JSON.stringify(['https://seat6.testnet.example.org', 'wss://seat-host.tail.ts.net/guardian-2', 'https://x.example']));
 });

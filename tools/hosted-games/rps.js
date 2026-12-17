@@ -107,9 +107,50 @@
   var buttons = [0, 1, 2].map(function (m) { return $('move-' + m); });
   var enable = function (on) { buttons.forEach(function (b) { b.disabled = !on; }); };
   enable(false);
+  // THE 3D TABLE (kanban #5122, owner playtest 2026-12-15: "no 3D hands any more"): v14's stage (rps-stage.js) over three.js, the client's own
+  // assets. It only draws: the move, the entry, the reveal and the result are decided below as before. No WebGL: the plain buttons, as v17.
+  var stage = null;
+  try {
+    if (W.ARENA_RPS_STAGE) {
+      stage = W.ARENA_RPS_STAGE.create();
+      $('stagehost').appendChild(stage.box);
+      stage.attachIcons($('moves'), buttons.map(function (b) { return b.querySelector('.ic'); }));
+      document.body.classList.add('stage-on');
+      buttons.forEach(function (b, i) {
+        b.addEventListener('pointerenter', function () { if (!b.disabled) { stage.iconHover(i); stage.preview(i); } });
+        b.addEventListener('pointerleave', function () { stage.iconHover(null); if (!b.disabled) stage.preview(null); });
+      });
+    }
+  } catch (e) { stage = null; console.warn('[rps] no 3D table: ' + (e && e.message)); }
+  W.RPS_STAGE = stage;
+  // what the stage shows (v14's table state): pick, wait (my move hidden, the opponent's seat taken or not), result (both moves: the strike)
+  var view = { phase: 'pick', id: null, move: null, theirs: null, here: [], joined: false, them: 0 };
+  var paint = function (v) { view = Object.assign({}, view, v); if (stage) try { stage.show(view); } catch (e) { console.warn('[rps] stage: ' + e.message); } };
+  var bigVerdict = function (v) {
+    var d = document.createElement('div'); d.className = 'verdict-big ' + v;
+    var b = document.createElement('b'); b.textContent = v === 'win' ? 'WIN' : v === 'loss' ? 'LOSS' : 'DRAW'; d.appendChild(b);
+    document.body.appendChild(d); setTimeout(function () { d.remove(); }, 2800);
+    if (v === 'win' && stage) stage.celebrate();
+  };
+  // the words wait for the strike as the table draws it (its own clock: a slow device draws it later), never more than 8 s
+  var shownAt = 0;
+  var whenStruck = function (cb) {
+    if (!stage) { shownAt = Date.now(); return cb(); }
+    var t0 = Date.now();
+    (function tick() { if (stage.strikeIn() <= 0.05 || Date.now() - t0 > 8000) { shownAt = Date.now(); cb(); } else setTimeout(tick, 100); })();
+  };
+  // the way back waits until the verdict was on screen for 3 s (and the table's show is over, at most 15 s more)
+  var backAfter = function (ms) {
+    var t0 = Date.now();
+    (function tick() {
+      var seen = !stage || (shownAt && Date.now() - shownAt >= 3000 && !stage.busy);
+      if ((Date.now() - t0 >= ms && (seen || !A.verdict)) || Date.now() - t0 > ms + 15000) A.back('round over'); else setTimeout(tick, 250);
+    })();
+  };
 
   A.ready.then(function () {
     var h = A.handoff, round = A.round, closeMs = Number(round.entryCloseMs);
+    paint({ id: h.round });
     var stake = A.stakeSatsOf(round);
     $('stake').textContent = stake ? stake.toLocaleString('en-US') + ' sat' : 'free';
     $('stake').className = 'chip ' + (stake ? 'paid' : 'free');
@@ -127,7 +168,9 @@
     // 3./4. after the entry: the reveal, both moves, the signed result, the way back
     var play = function (entryHex, move) {
       enable(false);
-      buttons[move].classList.add('mine');
+      buttons[move].classList.add('mine'); buttons[move].classList.add('chosen');
+      if (stage) { stage.iconChosen(move); stage.preview(move); }
+      paint({ phase: 'wait', move: move, here: [1] });
       $('mine').textContent = GLYPH[move] + ' ' + MOVES[move];
       A.step('entered', { entry: entryHex.slice(0, 16), move: move });
       say('Your move is hidden at the round\'s nodes. It is revealed after the table closes.');
@@ -163,9 +206,14 @@
           var v = verdict(move, t.move);
           A.verdict = { mine: move, theirs: t.move, verdict: v };
           A.step('decided', A.verdict);
-          $('theirs').textContent = GLYPH[t.move] + ' ' + MOVES[t.move];
-          $('verdict').textContent = v === 'win' ? 'You win' : v === 'loss' ? 'You lose' : 'Draw';
-          $('verdict').className = 'verdict ' + v;
+          // the strike on the 3D table first (kanban #5122), then the words - as v14 showed it
+          paint({ phase: 'result', move: move, theirs: t.move, them: 1 });
+          whenStruck(function () {
+            $('theirs').textContent = GLYPH[t.move] + ' ' + MOVES[t.move];
+            $('verdict').textContent = v === 'win' ? 'You win' : v === 'loss' ? 'You lose' : 'Draw';
+            $('verdict').className = 'verdict ' + v;
+            if (stage) bigVerdict(v);
+          });
           say('Both moves are open. The round\'s nodes now sign the result …');
         } else if (A.revealed && !A.revealed.void) { say('No opponent\'s move came: the round\'s nodes decide the table by its rules.'); }
         // THE RESULT AS THE COMMITTEE SIGNS IT (the login page reads it again itself)
@@ -183,7 +231,7 @@
         A.step('signed', A.signed);
         say(sr && sr.ok ? 'Result signed by ' + sr.signers.length + ' nodes: ' + String(sr.outcome).toLowerCase() + '. Back to your login page …'
           : 'No signed result yet: your login page reads it from the round\'s nodes. Back to it …');
-        setTimeout(function () { A.back('round over'); }, 4000);
+        backAfter(4000);
       });
     };
 
@@ -195,16 +243,18 @@
     return salt.then(function (s) {
     enable(true);
     A.step('choose');
-    say('Pick your move. Your login page then asks you to confirm the stake.');
+    say(stake ? 'Pick your move. Your stake of ' + stake.toLocaleString('en-US') + ' sat is entered with it.' : 'Pick your move.');
     buttons.forEach(function (b, move) {
       b.onclick = function () {
         enable(false);
         var commit = C.toHex(commitOf(move, s));
         A.commit = commit;
-        say('Confirm the stake in your login page\'s window …');
+        if (stage) { stage.iconChosen(move); stage.preview(move); }
+        say('Entering the round …');
         A.askStake({ stake: stake, commit: commit }).then(function (a) {
           if (!a.ok || !a.result || !/^[0-9a-f]{64}$/.test(String(a.result.entry))) {
             say('Not entered: ' + (a.why || 'your login page made no entry') + '. Pick again to try once more.', true);
+            if (stage) { stage.iconChosen(null); stage.preview(null); }
             enable(Date.now() < closeMs);
             return null;
           }

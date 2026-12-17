@@ -484,6 +484,14 @@ export class Roster {
     if (typeof this.round.seriesPublicationRule === 'function') return this.round.seriesPublicationRule(contract);
     return seriesPublicationSigned(contract) ? () => false : null;
   }
+  /**
+   * A SERIES' SIGNED PUBLICATION PROOF CAME (kanban #5112): its chain checks and its published-below-beacon answers, kept per view extent,
+   * are asked again - a "holds no publication" kept before the proof would stand for good on a view that no longer grows.
+   */
+  forgetSeriesChecks(seriesIdBytes) {
+    const prefix = `series:${toHex(seriesIdBytes)}:`;
+    for (const m of [this.chainChecks, this.publishedChecks]) for (const k of [...m.keys()]) if (k.startsWith(prefix)) m.delete(k);
+  }
   #perRoundKept() { return Math.max(Roster.PER_ROUND_KEPT, 3 * (Number(this.round.openCount) || 0) + 512); }
 
   /** A held round's contract, decoded once while it is open (Round.contractOf, kanban #742); null for none. Shared: never changed. */

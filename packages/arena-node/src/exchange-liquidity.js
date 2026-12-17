@@ -3,7 +3,7 @@
 /*
  * THE SEATS' E-CASH EXCHANGE KEPT FILLED (kanban #4015, #4025). The page's exchange (ecash-exchange.js, POST /exchange) pays a player out of
  * the seat's own notes in the round's federation; exchanges run into the federation a round is in, so that client only drains. Measured
- * 2026-11-29 ~11:30Z on testnet4: the seven Beelink seats' client of 337ae01a held 28 sat and every stake from another federation failed.
+ * 2026-11-29 ~11:30Z on testnet4: the seat host's seven seats' client of 337ae01a held 28 sat and every stake from another federation failed.
  *
  * ONE PASS (`keepPass`) over the targets - one client directory of one federation each: the balance is read (the first seat that answers);
  * below LOW the target is filled to FILL: e-cash bought over Lightning into a keeper wallet of that federation (the gateways tried in turn),

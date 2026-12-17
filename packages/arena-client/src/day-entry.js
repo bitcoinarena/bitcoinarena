@@ -68,3 +68,32 @@ export function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = D
   if (joinTick > (sinceStart > 0n ? Number(ticksForMs(sinceStart).ticks) : 0) + attempts * runTicks) return { ok: false, why: 'the round\'s nodes name a run of yours far ahead: try again in a minute' };
   return { ok: true, attempt, joinTick, attempts, runTicks };
 }
+
+/** How long the page waits for the round's seats' GET /day-board (kanban #5121: 10 s missed seats answering in 14.7 s under load). */
+export const DAY_BOARD_WAIT_MS = 30000;
+/**
+ * THE DAY FROM EVERY SEAT AT ONCE, FIRST MAJORITY WINS (kanban #5121): each of `nodes` is asked GET /day-board?round=<roundIdHex> (`fetchJson(url,
+ * waitMs)` -> the answer or null); the read ends once needBoards + 1 distinct nodes answered with the day's level, or every node answered, or
+ * after `waitMs`. -> { boards, answered: [{ url, ms, level }] (every node that answered, and how fast), ms }
+ */
+export function readDayBoards({ nodes, roundIdHex, needBoards, fetchJson, waitMs = DAY_BOARD_WAIT_MS, nowMs = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
+  const t0 = nowMs();
+  return new Promise((resolve) => {
+    const got = [], answered = [], keys = new Set(); let left = (nodes || []).length, done = false, timer = null;
+    const end = () => { if (!done) { done = true; if (timer) clearTimer(timer); resolve({ boards: got.slice(), answered: answered.slice(), ms: nowMs() - t0 }); } };
+    if (!left) { end(); return; }
+    timer = setTimer(end, waitMs);
+    for (const n of nodes) {
+      const url = String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex;
+      Promise.resolve().then(() => fetchJson(url, waitMs)).catch(() => null).then((b) => {
+        if (done) return;
+        if (b) {
+          const level = !!(b.level && /^[0-9a-f]{64}$/.test(String(b.node || '')));
+          got.push(b); answered.push({ url, ms: nowMs() - t0, level });
+          if (level) keys.add(String(b.node));
+        }
+        if (--left <= 0 || keys.size >= needBoards + 1) end();
+      });
+    }
+  });
+}

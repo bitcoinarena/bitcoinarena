@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A ROUND WHOSE SEATS DO NOT ANSWER IS NOT READ AGAIN EVERY SWEEP (kanban #3914, measured 2026-11-28): a market round with two dead seats in its
 // committee never heard a threshold, so every settle sweep (60 s at most, settle-backoff.js) read every other seat's GET /book-certificates again -
-// 275 such rounds at seat 4, ~11 MB/min from one external seat for the seven Beelink seats. A failed read of a round now waits, doubling from
+// 275 such rounds at seat 4, ~11 MB/min from one external seat for the seat host's seven seats. A failed read of a round now waits, doubling from
 // SYNC_RETRY_FIRST_MS to SYNC_RETRY_MAX_MS, and a round that failed for SYNC_GIVE_UP_MS is not read again; a peer that failed SYNC_PEER_FAILS
 // reads in a row is skipped for a while. A read that reaches the threshold clears it all.
 import { test } from 'node:test';

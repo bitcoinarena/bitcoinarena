@@ -47,3 +47,29 @@ test('malformed input is rejected rather than repaired', () => {
   for (const [what, bytes] of Object.entries(bad))
     assert.throws(() => utf8Decode(new Uint8Array(bytes)), undefined, what + ' was accepted');
 });
+
+// kanban #5215: a seat keeps tens of thousands of decoded contracts; a string built a character at a time stayed a cons-string tree
+// (~0.8 KB for a 40-character relay URL). The decoded strings must be flat: 20,000 kept 64-character URLs: ~34 MB of heap as trees before the fix.
+test('decoded strings are flat: 20,000 kept URLs stay a few MB of heap', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const src = new URL('../src/utf8.js', import.meta.url).href;
+  const code = `
+    const { utf8Encode, utf8Decode } = await import(${JSON.stringify(src)});
+    const b = utf8Encode('wss://relay-' + 'x'.repeat(40) + '.example/nostr');
+    const keep = []; gc(); gc();
+    const before = process.memoryUsage().heapUsed;
+    for (let i = 0; i < 20000; i++) keep.push(utf8Decode(b));
+    gc(); gc();
+    console.log(JSON.stringify({ mb: (process.memoryUsage().heapUsed - before) / 1048576, n: keep.length }));`;
+  const r = spawnSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', code], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const { mb, n } = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(n, 20000);
+  assert.ok(mb < 8, `20,000 decoded URLs took ${mb.toFixed(1)} MB of heap (a cons-string tree each)`);
+});
+
+test('a long string and surrogate pairs across the 4096-unit chunks round-trip', () => {
+  const s = 'a'.repeat(4095) + '🚀'.repeat(3000) + 'Grüße'.repeat(2000);
+  assert.equal(utf8Decode(utf8Encode(s)), s);
+  assert.equal(utf8Decode(new TextEncoder().encode(s)), s);
+});

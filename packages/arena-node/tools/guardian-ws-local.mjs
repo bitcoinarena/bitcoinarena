@@ -14,7 +14,7 @@
  */
 // kanban #3893: the overrides name each endpoint with and without a trailing slash and the later pair wins; a seat's guardian path
 // (fed2-N/guardian-next) upgrades only on its exact path and answers 400 to ".../guardian-next/" - all of 4dc88be7's guardians failed
-// from the old Mac (measured 2026-11-27 20:40Z). A target with a path opens without the slash; a bare host:port target is kept as written.
+// from the second host (measured 2026-11-27 20:40Z). A target with a path opens without the slash; a bare host:port target is kept as written.
 const pathTarget = (v) => { try { return new URL(v).pathname.length > 1 ? v.replace(/\/+$/, '') : v; } catch { return v; } };
 
 export function routeGuardianSockets(overrides = process.env.FM_WS_API_CONNECT_OVERRIDES) {

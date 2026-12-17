@@ -11,7 +11,7 @@ import { config, pass } from '../tools/health-watcher.mjs';
 const T = Date.UTC(2026, 10, 21, 20, 59, 30);
 const seat = (n) => `http://127.0.0.1:${31211 + 10 * n}`;
 const HOST = [1, 2, 3, 4, 5, 6, 7].map(seat), MAC = 'http://192.0.2.226:6221';
-const env = { HW_STATE: '/nonexistent/hw.json', HW_HOST_SEATS: HOST.join(','), HW_BEELINK_SEATS: HOST.join(','), HW_MAC_SEATS: MAC,
+const env = { HW_STATE: '/nonexistent/hw.json', HW_HOST_SEATS: HOST.join(','), HW_MAC_SEATS: MAC,
   HW_LIST_SEATS: HOST[0], HW_DUTY_SEATS: HOST[0], HW_PENDING_SEATS: HOST[0] };
 const STALL = [2, 5, 6, 7].map(seat);
 

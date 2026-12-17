@@ -18,11 +18,11 @@
 //   3d0b43dc702af6fb packages/orange-pill-run/client/src/frameloop.js
 //   3803c9df28bef425 packages/orange-pill-run/client/src/rules.js
 //   cf5c80411d0b814d packages/arena-protocol/src/threshold.js
-//   c44b2ff17d4002d1 packages/arena-protocol/src/utf8.js
+//   8a3f50ac008998d9 packages/arena-protocol/src/utf8.js
 //   3ba39b03f462208b packages/arena-protocol/src/encode.js
-//   03cf3f8efa98f133 packages/arena-protocol/src/sha256.js
+//   d37961d4c145447b packages/arena-protocol/src/sha256.js
 //   3d9727361acb2f35 packages/arena-protocol/src/bytes.js
-//   cb39718053970060 packages/arena-protocol/src/hash.js
+//   16973fcc579507f6 packages/arena-protocol/src/hash.js
 //   43a6acec9cbbb306 packages/arena-protocol/src/old-series.js
 //   6f4c793364d64821 packages/arena-protocol/src/genesis-ids.js
 //   9333948ed722fb7e packages/arena-protocol/src/constants.js
@@ -30,7 +30,7 @@
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
 //   a8eaddde8fbcfe27 packages/arena-client/src/reread.js
 //   65c74bcb88576f02 packages/arena-protocol/src/lock-expiry.js
-//   e04022a6149a7989 packages/arena-protocol/src/point.js
+//   17797ad58199b0ff packages/arena-protocol/src/point.js
 //   6bd8bf1129ee7c74 packages/arena-protocol/src/contracts.js
 //   85b2337cb70e172e packages/arena-protocol/src/payout.js
 //   569208b5a74074fc packages/arena-protocol/src/tick.js
@@ -2058,7 +2058,10 @@ function utf8Encode(str) {
  * bad input accepts messages a stricter peer rejects.
  */
 function utf8Decode(bytes) {
-  let s = '';
+  // ONE FLAT STRING, NOT A CHAIN OF `s +=` (kanban #5215): appending a character at a time left a cons-string tree in V8 - a 40-character
+  // relay URL held ~0.8 KB - and a seat keeps tens of thousands of decoded contracts (7 relays each): 6.8 M such pieces, ~360 MB of a
+  // seat's heap. The code units are gathered and made into one string at the end; the string and every error are as before.
+  const units = [];
   for (let i = 0; i < bytes.length;) {
     const b0 = bytes[i];
     let c, need;
@@ -2083,14 +2086,17 @@ function utf8Decode(bytes) {
     if (c > 0x10ffff) throw new Error('code point out of range at ' + i);
     if (c >= 0xd800 && c <= 0xdfff) throw new Error('surrogate encoded in UTF-8 at ' + i);
 
-    if (c < 0x10000) s += String.fromCharCode(c);
+    if (c < 0x10000) units.push(c);
     else {
       c -= 0x10000;
-      s += String.fromCharCode(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
+      units.push(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
     }
     i += need + 1;
   }
-  return s;
+  if (units.length <= 4096) return String.fromCharCode.apply(null, units);
+  const parts = [];
+  for (let k = 0; k < units.length; k += 4096) parts.push(String.fromCharCode.apply(null, units.slice(k, k + 4096)));
+  return parts.join('');
 }
 
 return { utf8Decode, utf8Encode };
@@ -2303,13 +2309,63 @@ const K = new Int32Array([
 
 const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) | 0;
 
+// On Node 22.3+/24, use OpenSSL's hardware-accelerated SHA-256 via process.getBuiltinModule
+// with no static `node:crypto` import, so browser bundles (arena-client/tools/bundle.js) and
+// sandboxed game cores stay pure JS with zero bundler or runtime changes.
+const _sha256NodeCrypto = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
+  ? process.getBuiltinModule('node:crypto')
+  : null;
+const _sha256NativeHash = _sha256NodeCrypto && typeof _sha256NodeCrypto.hash === 'function'
+  ? _sha256NodeCrypto.hash
+  : null;
+const _sha256NativeCreate = _sha256NodeCrypto && typeof _sha256NodeCrypto.createHash === 'function'
+  ? _sha256NodeCrypto.createHash
+  : null;
+
+function _toTightUint8(buf) {
+  // Copy out of Node's 8 KB Buffer slab pool when pooled so long-lived 32-byte IDs
+  // do not pin whole 8 KB slabs in memory.
+  if (buf.buffer.byteLength === 32 && buf.byteOffset === 0) {
+    return new Uint8Array(buf.buffer, 0, 32);
+  }
+  const out = new Uint8Array(32);
+  out.set(buf);
+  return out;
+}
+
+/** Pure-JS SHA-256 (32 raw digest bytes). Always available; used in browsers and parity tests. */
+function sha256bytesPure(bytes) {
+  return words(bytes);
+}
+
 /** Returns the 32 raw digest bytes. */
 function sha256bytes(bytes) {
+  if (_sha256NativeHash !== null) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return _toTightUint8(_sha256NativeHash('sha256', view, 'buffer'));
+  }
   return words(bytes);
+}
+
+/** Returns the 32 raw digest bytes of `a || b` without copying on Node. */
+function sha256pair(a, b) {
+  if (_sha256NativeCreate !== null) {
+    const va = a instanceof Uint8Array ? a : new Uint8Array(a);
+    const vb = b instanceof Uint8Array ? b : new Uint8Array(b);
+    return _toTightUint8(_sha256NativeCreate('sha256').update(va).update(vb).digest());
+  }
+  const buf = new Uint8Array(a.length + b.length);
+  buf.set(a, 0);
+  buf.set(b, a.length);
+  return words(buf);
 }
 
 /** Returns a 64-character lower-case hex digest of the bytes given. */
 function sha256hex(bytes) {
+  if (_sha256NativeHash !== null) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return _sha256NativeHash('sha256', view, 'hex');
+  }
   const w = words(bytes);
   const digits = '0123456789abcdef';
   let out = '';
@@ -2379,7 +2435,7 @@ function words(bytes) {
   return out;
 }
 
-return { sha256bytes, sha256hex };
+return { sha256bytes, sha256bytesPure, sha256hex, sha256pair };
 })();
 __m["packages/arena-protocol/src/bytes.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -2474,7 +2530,7 @@ __m["packages/arena-protocol/src/hash.js"] = (() => {
 // already carried through the determinism harness, and a hash that pins money
 // should not gain a dependency whose version could change its output.
 
-const { sha256bytes } = __m["packages/arena-protocol/src/sha256.js"];
+const { sha256bytes, sha256pair } = __m["packages/arena-protocol/src/sha256.js"];
 const { utf8Encode } = __m["packages/arena-protocol/src/utf8.js"];
 
 const tagCache = new Map();
@@ -2504,11 +2560,7 @@ function tagPrefix(tag) {
 const sha256 = (bytes) => sha256bytes(bytes);
 
 function taggedHash(tag, bytes) {
-  const prefix = tagPrefix(tag);
-  const buf = new Uint8Array(prefix.length + bytes.length);
-  buf.set(prefix, 0);
-  buf.set(bytes, prefix.length);
-  return sha256bytes(buf);
+  return sha256pair(tagPrefix(tag), bytes);
 }
 
 const { toHex, fromHex } = __m["packages/arena-protocol/src/bytes.js"];
@@ -4591,25 +4643,51 @@ __m["packages/arena-protocol/src/point.js"] = (() => {
 // settlement tool parses every payout key as a point, so one 0x02/0x03 || 32 bytes that is no point makes the round's ONE
 // settlement transaction unbuildable for every entry in it. A prefix check alone let 0x02 || 0xff*32 through; every such
 // check now asks this module.
+const { toHex } = __m["packages/arena-protocol/src/hash.js"];
 
 const P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
+const SQRT_EXP = (P + 1n) / 4n;
 const modpow = (b, e, m) => { let r = 1n; b %= m; while (e > 0n) { if (e & 1n) r = (r * b) % m; b = (b * b) % m; e >>= 1n; } return r; };
 const bigOf = (x) => { let v = 0n; for (const b of x) v = (v << 8n) | BigInt(b); return v; };
+
+// Strictly bounded LRU cache (kanban #4908) so repeated validation of known pubkeys skips BigInt modpow
+// while random attacker-supplied 32-byte keys cannot exhaust memory.
+const ON_CURVE_CACHE_MAX = 8192;
+const onCurveCache = new Map();
+
+function onCurveCacheSize() {
+  return onCurveCache.size;
+}
 
 /** Is `x` (32 bytes) the x coordinate of a secp256k1 point (BIP340 lift_x)? */
 function onCurveX(x) {
   if (!(x instanceof Uint8Array) || x.length !== 32) return false;
+  const key = toHex(x);
+  const hit = onCurveCache.get(key);
+  if (hit !== undefined) {
+    onCurveCache.delete(key);
+    onCurveCache.set(key, hit);
+    return hit;
+  }
   const v = bigOf(x);
-  if (v >= P) return false;
-  const c = (modpow(v, 3n, P) + 7n) % P;
-  const y = modpow(c, (P + 1n) / 4n, P);
-  return (y * y) % P === c;
+  let ok = false;
+  if (v < P) {
+    const v2 = (v * v) % P;
+    const c = ((v2 * v) % P + 7n) % P;
+    const y = modpow(c, SQRT_EXP, P);
+    ok = (y * y) % P === c;
+  }
+  if (onCurveCache.size >= ON_CURVE_CACHE_MAX) {
+    onCurveCache.delete(onCurveCache.keys().next().value);
+  }
+  onCurveCache.set(key, ok);
+  return ok;
 }
 
 /** Is `k` a 33-byte compressed secp256k1 point: 0x02 or 0x03, then an x on the curve? */
 const isCompressedPoint = (k) => k instanceof Uint8Array && k.length === 33 && (k[0] === 0x02 || k[0] === 0x03) && onCurveX(k.subarray(1));
 
-return { isCompressedPoint, onCurveX };
+return { ON_CURVE_CACHE_MAX, isCompressedPoint, onCurveCacheSize, onCurveX };
 })();
 __m["packages/arena-protocol/src/contracts.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0

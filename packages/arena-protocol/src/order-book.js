@@ -98,6 +98,66 @@ export const orderNetMsat = (stakeMsat, feeBps) => stakeMsat - (stakeMsat * BigI
 // the payout an order buys at side price q: floor(net * SCALE / q) - 0 above its limit
 const demandAt = (o, q) => (q <= o.price ? (o.net * PRICE_SCALE) / q : 0n);
 
+/** Books with at most this many candidate prices are cleared by the full scan (kanban #4908): the search saves nothing there. */
+export const CLEAR_SCAN_MAX = 64;
+
+// THE FULL SCAN (the rule as written): every candidate, ascending; the most matched wins, then the smallest gap, then the lowest price.
+function clearingScan(n, evalAt) {
+  let best = null;
+  for (let i = 0; i < n; i++) {
+    const c = evalAt(i);
+    if (c.v === 0n) continue;
+    if (!best || c.v > best.v || (c.v === best.v && c.gap < best.gap)) best = c;
+  }
+  return best;
+}
+
+// THE SAME ANSWER IN O(log P) EVALUATIONS (kanban #4908). YES demand d0 does not rise with the price, NO demand d1 does not fall, so
+// min(d0, d1) peaks where they cross: binary-search the first index k with d0 <= d1, then the leftmost index of the (d0, d1) plateau
+// that ends at k - 1 (the lowest price among equal answers). Answers those (at most two) candidates; pickClearing checks the premise.
+function clearingSearch(n, evalAt) {
+  let lo = 0, hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (evalAt(mid).d[0] <= evalAt(mid).d[1]) hi = mid; else lo = mid + 1;
+  }
+  const picks = [];
+  if (lo < n) picks.push(evalAt(lo));
+  if (lo > 0) {
+    const edge = evalAt(lo - 1);
+    let pLo = 0, pHi = lo - 1;
+    while (pLo < pHi) {
+      const mid = (pLo + pHi) >> 1;
+      const r = evalAt(mid);
+      if (r.d[0] === edge.d[0] && r.d[1] === edge.d[1]) pHi = mid; else pLo = mid + 1;
+    }
+    picks.push(evalAt(pLo));
+  }
+  return picks;
+}
+
+/** The clearing point of `n` candidate prices, `evalAt(i)` -> { pi, v, gap, d }: `search` 'scan' (every candidate), 'binary' (the search,
+ *  the scan where its monotone premise does not hold), 'auto' (the search past CLEAR_SCAN_MAX candidates). Exported for the parity test. */
+export function pickClearing(n, evalAt, search = 'auto') {
+  if (search === 'scan' || (search === 'auto' && n <= CLEAR_SCAN_MAX)) return clearingScan(n, evalAt);
+  const looked = new Set();
+  const at = (i) => { looked.add(i); return evalAt(i); };
+  let picks;
+  try { picks = clearingSearch(n, at); } catch { return clearingScan(n, evalAt); }
+  // THE PREMISE, CHECKED ON EVERY POINT THE SEARCH LOOKED AT: d0 never rises and d1 never falls with the index. Else the scan.
+  const idx = [...looked].sort((x, y) => x - y);
+  for (let j = 1; j < idx.length; j++) {
+    const p = evalAt(idx[j - 1]), q = evalAt(idx[j]);
+    if (q.d[0] > p.d[0] || q.d[1] < p.d[1]) return clearingScan(n, evalAt);
+  }
+  let best = null;
+  for (const c of picks) {
+    if (c.v === 0n) continue;
+    if (!best || c.v > best.v || (c.v === best.v && (c.gap < best.gap || (c.gap === best.gap && c.pi < best.pi)))) best = c;
+  }
+  return best;
+}
+
 /**
  * CLEAR ONE BATCH. `orders`: [{ id (hex), outcome, price (BigInt), stakeMsat (BigInt) }] - the batch's set, in any order;
  * `feeBps`: the market's whole fee (entryFeeBpsOf: node fee + donation). Answers { price (of YES, or null if nothing
@@ -112,7 +172,7 @@ const demandAt = (o, q) => (q <= o.price ? (o.net * PRICE_SCALE) / q : 0n);
  * is one more order of the other side, its demand fixed at s; its cost (`costMsat`) is owed out of that set at settlement,
  * what is left of the set is its proceeds, and its fee is the market's rate of the proceeds.
  */
-export function clearBatch({ orders, feeBps }) {
+export function clearBatch({ orders, feeBps }, { search = 'auto' } = {}) {
   if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps >= 10000) throw new Error('a fee is 0 to 9999 bps');
   const seen = new Set();
   const book = [];
@@ -134,17 +194,22 @@ export function clearBatch({ orders, feeBps }) {
   const sides = [book.filter((o) => o.outcome === YES), book.filter((o) => o.outcome === NO)];
   const want = (o, q) => (o.fixed !== undefined ? (q <= o.price ? o.fixed : 0n) : demandAt(o, q));
 
-  // THE CANDIDATE PRICES: every limit, as the price of YES it means
+  // THE CANDIDATE PRICES: every limit, as the price of YES it means (sorted ascending)
   const candidates = [...new Set(book.map((o) => String(o.outcome === YES ? o.price : PRICE_SCALE - o.price)))].map(BigInt).sort((a, b) => (a < b ? -1 : 1));
-  let best = null;
-  for (const pi of candidates) {
+  const evalCache = new Map();
+  const evalAt = (idx) => {
+    let r = evalCache.get(idx);
+    if (r !== undefined) return r;
+    const pi = candidates[idx];
     const q = [pi, PRICE_SCALE - pi];
-    const d = sides.map((s, k) => s.reduce((t, o) => t + want(o, q[k]), 0n));
+    const d = sides.map((side, k) => side.reduce((t, o) => t + want(o, q[k]), 0n));
     const v = d[0] < d[1] ? d[0] : d[1];
-    if (v === 0n) continue;
     const gap = d[0] > d[1] ? d[0] - d[1] : d[1] - d[0];
-    if (!best || v > best.v || (v === best.v && gap < best.gap)) best = { pi, v, gap, d };
-  }
+    r = { pi, v, gap, d };
+    evalCache.set(idx, r);
+    return r;
+  };
+  const best = pickClearing(candidates.length, evalAt, search);
   const fills = new Map(book.map((o) => [o.id, 0n]));
   if (best) {
     const q = [best.pi, PRICE_SCALE - best.pi];

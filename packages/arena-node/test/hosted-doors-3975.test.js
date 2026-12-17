@@ -113,7 +113,8 @@ test('#3975 GET /play: the client of a round of 40+ this node sits on, its polic
   assert.match(csp, /connect-src https:\/\/quiet-river-4821\.trycloudflare\.com wss:\/\/quiet-river-4821\.trycloudflare\.com http:\/\/127\.0\.0\.1:24011 https:\/\/n3\.example:8443 ws:\/\/127\.0\.0\.1:24011 wss:\/\/n3\.example:8443;/);
   assert.doesNotMatch(csp, /'unsafe-inline'|'unsafe-eval'|'unsafe-hashes'|'self'/);
   assert.doesNotMatch(csp, /javascript|x\.example|script-src \*/, 'an endpoint that is not a plain URL adds nothing');
-  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /frame-ancestors https:$/);   // kanban #5126: framed by the lobby in the player's own tab, https pages only
+  assert.equal(a.headers['x-frame-options'], undefined, 'kanban #5126: no DENY beside it');
   const s = servedStands(a.headers[SERVED_HEADER], { kind: SERVED_KIND.PLAY, subject: rid, bodyHash: fromHex(sha(a.body)), node, verify: verifySchnorr });
   assert.equal(s.ok, true, s.why); assert.equal(s.time, 1795000000);
   assert.equal(servedStands(a.headers[SERVED_HEADER], { kind: SERVED_KIND.ASSET, subject: rid, bodyHash: fromHex(sha(a.body)), verify: verifySchnorr }).ok, false);

@@ -7,13 +7,14 @@ import { oneTilePerGame } from '../src/games.js';
 
 const g = (id, name, version, rounds, devKey = 'dev') => ({ id, name, devKey, manifest: { version }, live: { rounds, players: 0 }, nodes: [] });
 
-test('one tile per game: always the newest version, live or not (kanban #685); the others listed', () => {
+test('one tile per game: the newest version with live rounds, else the newest (kanban #685, #5121b); the others listed', () => {
   const tiles = oneTilePerGame([g('rps1', 'rock-paper-scissors', 1, 3), g('rps2', 'rock-paper-scissors', 2, 0),
     g('nb1', 'nextblock', 1, 2), g('nb2', 'nextblock', 2, 1), g('ud1', 'btc-updown-15m', 1, 0), g('ud2', 'btc-updown-15m', 2, 0)]);
   const by = Object.fromEntries(tiles.map((t) => [t.name, t]));
   console.log('  TILES:', JSON.stringify(tiles.map((t) => [t.name, t.id, t.versions])));
   assert.equal(tiles.length, 3);
-  assert.equal(by['rock-paper-scissors'].id, 'rps2', 'only version 1 has live rounds: still the newest');
+  assert.equal(by['rock-paper-scissors'].id, 'rps1', 'kanban #5121b: only version 1 has live rounds - it plays until version 2 has a round');
+  assert.equal(by['rock-paper-scissors'].live.rounds, 3);
   assert.equal(by.nextblock.id, 'nb2', 'both live: the newest');
   assert.equal(by['btc-updown-15m'].id, 'ud2', 'none live: the newest');
   assert.deepEqual(by.nextblock.versions, ['nb2', 'nb1']);
@@ -41,4 +42,19 @@ test('a tile without a description of its own shows the one its developer signed
   console.log('  INFO OF THE v2 TILE:', JSON.stringify(got), '- v2 alone:', JSON.stringify(await checkedGameInfoOfTile({ ...v2, older: [] }, ver)));
   assert.equal(got.description, 'the game');
   assert.equal(await checkedGameInfoOfTile({ ...v2, older: [] }, ver), null, 'v1\'s signature does not stand for v2\'s id');
+});
+
+// kanban #5121b (live 2026-12-15 18:36Z: the tiles "rock-paper-scissors" and "btc-updown-15m", a letter for an icon, Up/Down 0 rounds)
+test('#5121b the tile plays the newest version with rounds; its title and icon come from a version the seats agree on', () => {
+  const v = (id, version, rounds, o = {}) => ({ id, name: 'btc-updown-15m', devKey: 'dev', manifest: { version }, live: { rounds, players: 0 }, nodes: [], title: 'btc-updown-15m', icon: null, ...o });
+  const old = v('ud29', 29, 2, { title: 'Bitcoin Up or Down', titleAgreed: true, icon: 'https://seat3/game-icon?game=ud29' });
+  let [t] = oneTilePerGame([old, v('ud30', 30, 0)]);
+  assert.deepEqual([t.id, t.title, t.icon, t.live.rounds], ['ud29', 'Bitcoin Up or Down', 'https://seat3/game-icon?game=ud29', 2], 'v30 has no round yet: v29 plays');
+  // v30 has rounds, its title not agreed yet: it plays, with v29's words
+  [t] = oneTilePerGame([old, v('ud30', 30, 1)]);
+  assert.deepEqual([t.id, t.title, t.icon, t.live.rounds], ['ud30', 'Bitcoin Up or Down', 'https://seat3/game-icon?game=ud29', 1], 'Up/Down counts the version its lobby lists');
+  assert.deepEqual(t.older.map((g) => g.id), ['ud29']);
+  // agreed: its own words
+  [t] = oneTilePerGame([old, v('ud30', 30, 1, { title: 'Bitcoin Up or Down v30', titleAgreed: true, icon: 'https://seat1/x' })]);
+  assert.deepEqual([t.title, t.icon], ['Bitcoin Up or Down v30', 'https://seat1/x']);
 });

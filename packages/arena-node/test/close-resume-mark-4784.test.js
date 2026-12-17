@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #4784 (measured 2026-12-14 on Beelink seat 1's restart): every start walked every closed round of the store (~900,000 on a testnet4
+// kanban #4784 (measured 2026-12-14 on seat 1 (the seat host)'s restart): every start walked every closed round of the store (~900,000 on a testnet4
 // seat) for runs short of final - each round's signer row read and its runs' finality checked signature by signature - 6+ minutes of the
 // seat's thread while its peers queued 512 connections deep and /identity timed out. The walk keeps how far it got (start_marks), and the
 // next start reads only the rounds it picked again and the rounds closed since.

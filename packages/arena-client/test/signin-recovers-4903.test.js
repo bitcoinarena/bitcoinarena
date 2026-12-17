@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #4903 (the owner 2026-12-14 ~08:40Z, iPhone, seat3's lobby at "0 sat"). Measured on the MacBook in WebKit (iPhone 13) and Chrome: an account
+// kanban #4903 (the owner 2026-12-14 ~08:40Z, a phone, seat3's lobby at "0 sat"). Measured on the test machine in WebKit (iPhone 13) and Chrome: an account
 // holding 3,300 sat, signed in at the login page from a fresh browser, read 0 sat for 90 s and after a reload - the hand-over's seed was kept as imported
 // but never marked to recover (markSeedRecover), so its wallet was joined empty ("joining the federation with the player wallet") and only the lobby's
 // federation was read. The registrar notes a sign-in that is not a new wallet; the page marks that seed before any wallet opens.

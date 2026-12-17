@@ -28,9 +28,9 @@ mkdirSync(DIR, { recursive: true });
 const POOL = env.POOL || join(DIR, 'pool');
 const say = (o) => console.log(JSON.stringify({ at: new Date().toISOString(), ...o }));
 
-// EVERY FEDERATION STEP HAS AN END (kanban #4025, measured 2026-11-29 12:27Z on the Beelink): the exchange keeper's wallet of 4dc88be7 did not
+// EVERY FEDERATION STEP HAS AN END (kanban #4025, measured 2026-11-29 12:27Z on the seat host): the exchange keeper's wallet of 4dc88be7 did not
 // finish opening in 300 s - no "wallet open", nothing paid - while its six sockets to the guardians were up (through the Tailscale Funnel to the
-// fed2 guardians behind a LAN/Tailscale forward, the old Mac at load 22), and the same open 7 minutes later took 1.4 s. The wasm client asks the
+// fed2 guardians behind a LAN/Tailscale forward, the second host at load 22), and the same open 7 minutes later took 1.4 s. The wasm client asks the
 // guardians without a time limit, so a step that does not answer waited until the caller killed the run, and the keeper said only "no answer".
 // Now each step (open, invoice, claim, mint) ends after its own time with {"step":"timeout","what":...} and exit code 3; the caller tries again
 // (the next gateway, the next pass). A tool that runs beside the guardians reaches them as the seats do (FM_WS_API_CONNECT_OVERRIDES, the local

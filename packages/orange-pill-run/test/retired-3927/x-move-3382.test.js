@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { world, openRound, keypair, logOf, MIN } from './server-helpers.mjs';
 import { DEFAULTS } from '../server/opr-service.mjs';
 
-const xWorld = () => world({ start: '2026-11-23T01:00:00Z', xAccounts: new Map([['georgeprime', '111'], ['alice', '222']]), cfg: { entrySats: DEFAULTS.entrySats } });
+const xWorld = () => world({ start: '2026-11-23T01:00:00Z', xAccounts: new Map([['sampleplayer', '111'], ['alice', '222']]), cfg: { entrySats: DEFAULTS.entrySats } });
 const gap = (w) => w.clock.add(16000);
 const start = async (w, kp, r) => { const s = await w.opr.startAttempt(kp.pk, { round: r.id }); assert.equal(s.ok, true, s.why); return s; };
 const play = async (w, kp, r, n) => {
@@ -83,10 +83,10 @@ test('#3382 abuse: one account moving back and forth within one round places at 
   await play(w, b, r, 30); await play(w, c, r, 40);
   // the other way round: b takes it before playing, plays; then neither a nor c can take it back
   const d = keypair(), e = keypair();
-  assert.equal((await save(w, d, 'georgeprime')).ok, true);
-  assert.equal((await save(w, e, 'georgeprime')).ok, true);
+  assert.equal((await save(w, d, 'sampleplayer')).ok, true);
+  assert.equal((await save(w, e, 'sampleplayer')).ok, true);
   await play(w, e, r, 20);
-  assert.equal((await save(w, d, 'georgeprime')).ok, false);
+  assert.equal((await save(w, d, 'sampleplayer')).ok, false);
   await play(w, d, r, 50);
   const placed = (who) => who.filter((k) => w.opr.xOf(k.pk, r).placed).map((k) => k.pk);
   assert.deepEqual(placed([a, b, c]), [a.pk]);
@@ -94,7 +94,7 @@ test('#3382 abuse: one account moving back and forth within one round places at 
   w.clock.set(r.end_ms); await w.opr.tick();
   // after the end: moves again, and still one key per account in r
   assert.equal((await save(w, b, 'alice')).ok, true);
-  assert.equal((await save(w, d, 'georgeprime')).ok, true);
+  assert.equal((await save(w, d, 'sampleplayer')).ok, true);
   assert.deepEqual(placed([a, b, c]), [a.pk]);
   assert.deepEqual(placed([d, e]), [e.pk]);
   w.clock.add(60 * MIN); await w.opr.tick();
@@ -108,10 +108,10 @@ test('#3382 a row released by hand (user_id "released-...", username renamed) is
   const w = xWorld(); await openRound(w);
   const old = keypair(), b = keypair();
   w.opr.db.prepare('INSERT INTO x_links (pubkey, user_id, username, linked_ms, checked_ms) VALUES (?, ?, ?, ?, ?)')
-    .run(old.pk, 'released-111', 'released-owner-20261123-georgeprime', w.clock.now() - 3600000, w.clock.now() - 3600000);
+    .run(old.pk, 'released-111', 'released-owner-20261123-sampleplayer', w.clock.now() - 3600000, w.clock.now() - 3600000);
   assert.equal(w.opr.xOf(old.pk).x, null);
-  assert.equal((await save(w, b, 'georgeprime')).ok, true);
+  assert.equal((await save(w, b, 'sampleplayer')).ok, true);
   assert.equal(w.opr.xOf(b.pk).x.userId, '111');
-  assert.equal((await save(w, old, 'georgeprime')).ok, true, 'b has not played: it moves to the old key again');
-  assert.equal(w.opr.xOf(old.pk).x.username, 'georgeprime');
+  assert.equal((await save(w, old, 'sampleplayer')).ok, true, 'b has not played: it moves to the old key again');
+  assert.equal(w.opr.xOf(old.pk).x.username, 'sampleplayer');
 });
