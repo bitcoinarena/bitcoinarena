@@ -9,11 +9,11 @@ import { botsConfig, botProblems, signalSend } from '../tools/health-watcher-bot
 
 const NOW = Date.UTC(2026, 10, 27, 16, 40, 0);
 const iso = (ms) => new Date(ms).toISOString();
-const BC = botsConfig({ HW_BOTS: 'opp=bot@192.0.2.18:m808/bot926/opp/bot/balance.json', HW_SIGNAL_TO_FILE: '/x/to' });
+const BC = botsConfig({ HW_BOTS: 'opp=bot@192.0.2.18:data/bot/opp/balance.json', HW_SIGNAL_TO_FILE: '/x/to' });
 
 test('config: the LND units and the bots from the environment', () => {
   assert.deepEqual(BC.lnds, ['lnd-testnet.service', 'lnd-testnet4-b.service', 'arena-gw-c-lnd.service']);
-  assert.deepEqual(BC.bots, [{ name: 'opp', host: 'bot@192.0.2.18', path: 'm808/bot926/opp/bot/balance.json' }]);
+  assert.deepEqual(BC.bots, [{ name: 'opp', host: 'bot@192.0.2.18', path: 'data/bot/opp/balance.json' }]);
   assert.equal(botsConfig({ HW_TESTNET_LNDS: '' }).lnds.length, 0);
 });
 
@@ -60,7 +60,7 @@ test('signalSend: the number from its file, signal-cli JSON-RPC send', async () 
 
 // the whole pass: a fake world with every seat healthy, the bot failing; chat and Signal once, again only after an hour, then resolved
 test('pass: one alert to chat and Signal, at most hourly, resolved when the bot tops up again', async () => {
-  const cfg = config({ HW_STATE: '/nonexistent/hw.json', HW_BEELINK_SEATS: '', HW_MAC_SEATS: '', HW_LIST_SEATS: '', HW_DUTY_SEATS: '', HW_PENDING_SEATS: '', HW_PUB_CHAINS: '',
+  const cfg = config({ HW_STATE: '/nonexistent/hw.json', HW_MAC_SEATS: '', HW_LIST_SEATS: '', HW_DUTY_SEATS: '', HW_PENDING_SEATS: '', HW_PUB_CHAINS: '',
     HW_BOTS: 'opp=-:/x/balance.json', HW_SIGNAL_TO_FILE: '/x/to', HW_TESTNET_LNDS: 'lnd-testnet' }, []);
   const w = { now: NOW, posts: [], signals: [], file: body({ lastFail: { at: iso(NOW - 11 * 60000), why: 'all gateways failed' } }) };
   const io = { now: () => w.now, loadavg: async () => [1, 1, 1], identity: async () => ({ ok: false }), get: async () => ({ ok: false, why: 'none' }),

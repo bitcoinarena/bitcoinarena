@@ -69,6 +69,9 @@ const EVERY = PRICE_SAMPLE_EVERY_MS;
 export const SIGN_SLACK_MS = 15000;
 /** A failed read is tried once more only while this much of its 5 s period is left (kanban #2780). */
 export const READ_RETRY_ROOM_MS = 1000;
+/** kanban #5155: the reading timer fires this long after each 5 s mark, the beat (signing and posting) this long after it. */
+export const READ_AFTER_MARK_MS = 100;
+export const BEAT_AFTER_MARK_MS = 300;
 /** Protocol 5: a standing sample is served once every committee reading is in, or this long after its moment (all were posted). */
 export const SERVE_AFTER_MS = 2500;
 /** Protocol 39 and 42+ (kanban #3864, #5109): how long a silent sample leader is waited on before the next committee rank passes it over (matches order-batch.js BATCH_FETCH_MS). */
@@ -217,8 +220,8 @@ export class PriceFeed {
    * the feed. `readPrice()`: cents, the seat's own read. `peersFor(roundIdBytes)`: the other seats' base URLs.
    */
   constructor(round, { priceRound = () => false, readPrice = () => coinbaseReading(), peersFor = () => [], fetcher = (u, o) => fetch(u, o),
-    now = () => Date.now(), tolerance = DEFAULT_TOLERANCE, certLeaderWaitMs = CERT_LEADER_WAIT_MS, log = (line) => console.log(line) } = {}) {
-    Object.assign(this, { round, priceRound, readPrice, peersFor, fetcher, now, tolerance, certLeaderWaitMs, log });
+    now = () => Date.now(), tolerance = DEFAULT_TOLERANCE, certLeaderWaitMs = CERT_LEADER_WAIT_MS, log = (line) => console.log(line), marketWindow = () => null } = {}) {
+    Object.assign(this, { round, priceRound, readPrice, peersFor, fetcher, now, tolerance, certLeaderWaitMs, log, marketWindow });
     this.readings = new Map();   // grid ms -> cents, this seat's own
     this.samples = new Map();    // round hex -> Map(k -> { tick, priceCents, sigs })
     this.tapes = new Map();      // round hex -> { tick, prices, sigs }
@@ -309,7 +312,20 @@ export class PriceFeed {
     return best ? best.cents : null;
   }
 
-  async read() {
+  /**
+   * This seat's own reading of the current 5 s moment. ONE READ A MOMENT (kanban #5155): the reading timer and the beat both ask for it; a
+   * read already running for the same moment is shared, never sent twice to the venue.
+   */
+  read() {
+    const at = grid(this.now());
+    if (this.readings.has(at)) return Promise.resolve(this.readings.get(at).cents);
+    if (this.readingNow && this.readingNow.at === at) return this.readingNow.p;
+    const p = this.#readNow().finally(() => { if (this.readingNow && this.readingNow.p === p) this.readingNow = null; });
+    this.readingNow = { at, p };
+    return p;
+  }
+
+  async #readNow() {
     const now = this.now();
     const at = grid(now);
     if (this.readings.has(at)) return this.readings.get(at).cents;
@@ -357,6 +373,19 @@ export class PriceFeed {
   }
 
   #within(price, own) { return Number.isInteger(price) && Number.isInteger(own) && own > 0 && Math.abs(price - own) <= own * this.tolerance; }
+  /**
+   * A ROUND'S SAMPLE CLOCK (kanban #5126, the owner: "warum kein BTC-Preis"): a game round's samples run from its start_time to its
+   * last tick (closeSampleK). A market on a period (BTC Up or Down 15m: `marketWindow(contract)` names its window, attested.js
+   * marketWindowOf) has no run: its samples are the price over its window - sample k is read at window start + k x 5 s, k 0 the price to
+   * beat at the window's start, the last (period / 5 s) at its end - and it takes no tape. Its outcome stays the attestors' (no result
+   * is made from these samples): they are what the page shows, from the round's own seats.
+   */
+  #clock(contract) {
+    let w = null; try { w = this.marketWindow(contract); } catch { w = null; }
+    if (w && w.startMs !== undefined && w.periodMs !== undefined)
+      return { startMs: Number(w.startMs) + EVERY, closeK: Math.floor(Number(w.periodMs) / EVERY), tape: false, market: true };
+    return { startMs: Number(contract.startTimeMs), closeK: closeSampleK(Number(contract.blockTicks)), tape: true, market: false };
+  }
   #contract(roundIdBytes) {
     const row = this.round.get(roundIdBytes);
     if (!row) return refuse('this seat holds no such round', 404);
@@ -436,7 +465,7 @@ export class PriceFeed {
     if (!rid) return refuse('a price ask names its round (64 hex)', 400);
     const c = this.#contract(rid); if (!c.ok) return c;
     if (c.median) return refuse(NO_PROPOSAL);
-    const start = Number(c.contract.startTimeMs);
+    const clock = this.#clock(c.contract), start = clock.startMs;
     const me = toHex(this.round.identity.pubkey || this.round.pubkey);
     // THE LEADER'S OWN SIGNATURE ON THE ASK (kanban #1181): checked before anything is signed or written
     const leaderOk = (leader, id) => {
@@ -447,6 +476,7 @@ export class PriceFeed {
       return verify(sig, id, leader) ? null : refuse('that ask is not signed by the leader of its moment', 403);
     };
     if (body.kind === 'tape') {
+      if (!clock.tape) return refuse('a market on a period takes no tape');
       if (!Array.isArray(body.prices) || body.prices.length !== PRICE_TAPE_LENGTH) return refuse(`a tape is ${PRICE_TAPE_LENGTH} prices`, 400);
       if (this.now() < start - EVERY - 1000 || this.now() > start + SIGN_SLACK_MS * 4) return refuse('a round\'s tape is signed at its start');
       let held = 0;
@@ -479,7 +509,7 @@ export class PriceFeed {
       return { ok: true, ...this.#sign(id) };
     }
     const k = Number(body.k);
-    if (!Number.isInteger(k) || k < 0) return refuse('a sample names its k (0, 1, ... every 5 s of round time)', 400);
+    if (!Number.isInteger(k) || k < 0 || (clock.market && k > clock.closeK)) return refuse('a sample names its k (0, 1, ... every 5 s of round time)', 400);
     if (!Number.isInteger(body.priceCents) || body.priceCents <= 0) return refuse('a sample names its price in whole cents', 400);
     const sid = priceSampleId({ roundId: rid, tick: sampleTick(k), priceCents: body.priceCents });
     const lead = leaderOk(c.contract.nodes[k % c.contract.nodes.length], sid); if (lead) return lead;
@@ -532,7 +562,7 @@ export class PriceFeed {
     const step = legacySampleStep({ signed: null, held: had ? had.priceCents : null }, { kind: 'hold', value: body.priceCents });
     if (!step.ok) return refuse(step.why);
     if (step.again) return { ok: true };
-    if (this.ends && (k === 0 || k === closeSampleK(Number(c.contract.blockTicks)))) {
+    if (this.ends && (k === 0 || k === this.#clock(c.contract).closeK)) {
       let ch = 1; try { ch = this.ends.putFirst.run(body.round, k, sample.tick, body.priceCents, JSON.stringify(sigs)).changes; } catch { ch = 1; /* kept in memory */ }
       if (ch !== 1) return refuse('another attested value of that moment is held here: the first stands');
     }
@@ -577,6 +607,7 @@ export class PriceFeed {
     const rid = typeof roundHex === 'string' && /^[0-9a-f]{64}$/.test(roundHex) ? fromHex(roundHex) : null;
     if (!rid) return refuse('GET /round-result?round=<id, 64 hex>', 400);
     const c = this.#contract(rid); if (!c.ok) return c;
+    if (this.#clock(c.contract).market) return refuse('a market\'s outcome is attested: no result is made from its price samples');
     const endTick = Number(c.contract.blockTicks);
     const endMs = Number(c.contract.startTimeMs) + Number(msForTicks(BigInt(endTick)).ms);
     if (this.now() < endMs) return refuse(`the round runs until ${new Date(endMs).toISOString()}: its result is made at its end`);
@@ -635,7 +666,7 @@ export class PriceFeed {
   async leadSample(roundIdBytes, k) {
     const rh = toHex(roundIdBytes);
     const c = this.#contract(roundIdBytes); if (!c.ok) return c;
-    const at = readingMoment(Number(c.contract.startTimeMs), k);
+    const at = readingMoment(this.#clock(c.contract).startMs, k);
     const priceCents = this.ownAt(at);
     if (priceCents === null) return refuse('this seat has no reading for that moment');
     const own = this.#signAsk({ round: rh, kind: 'sample', k, priceCents }, { leading: true }); if (!own.ok) return own;
@@ -650,6 +681,7 @@ export class PriceFeed {
   async leadTape(roundIdBytes) {
     const rh = toHex(roundIdBytes);
     const c = this.#contract(roundIdBytes); if (!c.ok) return c;
+    if (!this.#clock(c.contract).tape) return refuse('a market on a period takes no tape');
     const start = Number(c.contract.startTimeMs);
     const prices = [];
     for (let i = 0; i < PRICE_TAPE_LENGTH; i++) prices.push(this.ownAt(start - (PRICE_TAPE_LENGTH - i) * EVERY));
@@ -712,15 +744,16 @@ export class PriceFeed {
     const out = [], fives = [];
     for (const r of this.#openPriceRounds()) {
       const contract = r.contract;
-      const start = Number(contract.startTimeMs);
+      const clock = this.#clock(contract), start = clock.startMs;
       if (now < start - EVERY) continue;   // the tape and sample 0 go out a period before the start
       const rh = toHex(r.roundId);
       const n = contract.nodes.length;
       const me = toHex(this.round.identity.pubkey || this.round.pubkey);
       // protocol 5: every round's readings at once (kanban #2780: one after another, the posts of many rounds made the beat run past its mark)
       if (mediansPrices(contract)) { fives.push(this.#beat5(r.roundId, contract, now, me).catch((e) => [['error', refuse(e.message)]])); continue; }
-      if (!this.tapes.has(rh) && toHex(contract.nodes[0]) === me) out.push(['tape', await this.leadTape(r.roundId).catch((e) => refuse(e.message))]);
+      if (clock.tape && !this.tapes.has(rh) && toHex(contract.nodes[0]) === me) out.push(['tape', await this.leadTape(r.roundId).catch((e) => refuse(e.message))]);
       const k = Math.floor((now - start) / EVERY) + 1;   // the next sample: one period ahead of its tick
+      if (clock.market && k > clock.closeK) continue;
       const m = this.samples.get(rh);
       if (!(m && m.has(k)) && toHex(contract.nodes[k % n]) === me) out.push([k, await this.leadSample(r.roundId, k).catch((e) => refuse(e.message))]);
     }
@@ -828,7 +861,9 @@ export class PriceFeed {
     const rh = toHex(roundIdBytes);
     const mine = this.mine.get(`${rh}:${k}`);
     if (mine) return { ok: true, ...mine };
-    const at = readingMoment(Number(c.contract.startTimeMs), k);
+    const clock = this.#clock(c.contract);
+    if (clock.market && !(Number.isInteger(k) && k >= 0 && k <= clock.closeK)) return refuse(`a reading names its sample, k 0..${clock.closeK}`, 400);
+    const at = readingMoment(clock.startMs, k);
     if (this.now() < at - 1000 || this.now() > at + SIGN_SLACK_MS) return refuse(`sample ${k} reads the price of ${new Date(at).toISOString()}, not now`);
     const priceCents = this.ownAt(at);
     if (priceCents === null) return refuse('this seat has no reading of its own for that moment');
@@ -844,6 +879,7 @@ export class PriceFeed {
     const rh = toHex(roundIdBytes);
     const mine = this.mine.get(`${rh}:tape`);
     if (mine) return { ok: true, ...mine };
+    if (!this.#clock(c.contract).tape) return refuse('a market on a period takes no tape');
     const start = Number(c.contract.startTimeMs);
     if (this.now() < start - EVERY - 1000 || this.now() > start + SIGN_SLACK_MS * 4) return refuse('a round\'s tape is signed at its start');
     const prices = [];
@@ -871,7 +907,8 @@ export class PriceFeed {
     if (!signature) return refuse('a reading carries its 64-byte signature (128 hex)', 400);
     const tape = body.kind === 'tape';
     const k = tape ? null : Number(body.k);
-    const kMax = closeSampleK(Number(c.contract.blockTicks));
+    const kMax = this.#clock(c.contract).closeK;
+    if (tape && !this.#clock(c.contract).tape) return refuse('a market on a period takes no tape');
     if (!tape && !(Number.isInteger(k) && k >= 0 && k <= kMax)) return refuse(`a reading names its sample, k 0..${kMax}`, 400);
     let id;
     try { id = tape ? priceTapeReadingId({ roundId: rid, tick: 0, prices: body.prices }) : priceReadingId({ roundId: rid, tick: sampleTick(k), priceCents: body.priceCents }); }
@@ -948,7 +985,7 @@ export class PriceFeed {
       // ONLY THE ROUND'S OWN SAMPLES ARE ASKED OF (kanban #1545): a k past the round's last sample (closeSampleK) is no sample, and
       // asking of it held an empty readings map until the round was finished - so a stranger's ?ks= of made-up numbers grew the map
       // without bound and every honest read after sorted and built them all. Such a k is answered with nothing and creates nothing.
-      const kMax = closeSampleK(Number(c.contract.blockTicks));
+      const kMax = this.#clock(c.contract).closeK;
       return { round: rh, samples: ks.filter((k) => Number.isInteger(k) && k >= 0 && k <= kMax).map((k) => {
         if (c.certified) {
           const cert = this.#heldCertified(rh, k);
@@ -972,7 +1009,7 @@ export class PriceFeed {
       return { round: rh, samples, tape };
     }
     // a standing sample is served once the whole committee's readings are in, or SERVE_AFTER_MS after its moment
-    const start = Number(c.contract.startTimeMs), n = c.committee.length, now = this.now();
+    const start = this.#clock(c.contract).startMs, n = c.committee.length, now = this.now();
     const served = (count, moment) => count >= n || now >= moment + SERVE_AFTER_MS;
     const samples = [];
     for (const k of [...(this.heard.get(rh) || new Map()).keys()].sort((a, b) => a - b)) {
@@ -1227,27 +1264,32 @@ export class PriceFeed {
   /** One beat for a protocol-5 round: this seat's own tape (once, at the start) and its own reading of the next sample, posted. */
   async #beat5(rid, contract, now, me) {
     if (!contract.nodes.some((k) => toHex(k) === me)) return [];   // only the committee reads for the round
-    const rh = toHex(rid), start = Number(contract.startTimeMs), out = [];
+    const clock = this.#clock(contract), rh = toHex(rid), start = clock.startMs, out = [];
+    // SIGNED AT ITS MOMENT, POSTED BESIDE THE REST (kanban #5155): each post waited for its peers' answers (up to 5 s for a seat that is down
+    // or slow) before the next reading was signed, so the tape's post pushed sample 0 - and the catch-up samples - past their signing slack.
+    // Every reading of this beat is signed first; the posts run together and the beat ends once they have all answered
+    const posts = [];
     const send = async (got) => {
       if (!got.ok) return got;
       const { ok, ...body } = got;
       const kept = this.reading(body);
       if (!kept.ok) return kept;
-      await this.#post(rid, body);
+      posts.push(this.#post(rid, body));
       return { ok: true, ...(body.kind === 'tape' ? {} : { priceCents: body.priceCents }) };
     };
-    if (!this.mine.has(`${rh}:tape`) && now <= start + SIGN_SLACK_MS * 4) out.push(['tape', await send(this.ownTapeReading(rid)).catch((e) => refuse(e.message))]);
+    if (clock.tape && !this.mine.has(`${rh}:tape`) && now <= start + SIGN_SLACK_MS * 4) out.push(['tape', await send(this.ownTapeReading(rid)).catch((e) => refuse(e.message))]);
     const k = Math.floor((now - start) / EVERY) + 1;
     // AND THE SAMPLES A LATE BEAT PASSED OVER (kanban #2780): a beat is set for the next 5 s mark only once the last one ended, and one that
     // ran past a mark (a slow read, the posts of many rounds) skipped that mark's sample for good - measured 11-15 09:00Z on rounds whose 7
     // seats are all ours: 9 and 10 of 17 samples attested, k 5, 6, 9, 13-16 missing. The two before this one are read too while their moment
     // is still signable (ownReading: within SIGN_SLACK_MS); each is posted once (`mine`)
-    const closeK = closeSampleK(Number(contract.blockTicks));
+    const closeK = clock.closeK;
     for (const j of [k - 2, k - 1, k]) {
       if (j < 0 || j > closeK || this.mine.has(`${rh}:${j}`)) continue;
       const got = await send(this.ownReading(rid, j)).catch((e) => refuse(e.message));
       if (j === k || got.ok) out.push([j, got]);   // a caught-up one that is no longer signable says nothing
     }
+    await Promise.all(posts);
     if (certifiesPrices(contract)) {
       const certOut = await this.#certifyDue(rid, contract, now, me);
       out.push(...certOut);
@@ -1313,7 +1355,7 @@ export class PriceFeed {
     if (!c.certified) return refuse('that round does not use certified price samples');
     const rh = body.round;
     const n = c.committee.length;
-    const start = Number(c.contract.startTimeMs);
+    const start = this.#clock(c.contract).startMs;   // the round's sample clock (a market's window, kanban #5126)
     const attempt = body.attempt === undefined ? 0 : Number(body.attempt);
     if (!Number.isInteger(attempt) || attempt < 0 || attempt >= n) return refuse(`attempt must be 0..${n - 1}`, 400);
     const leaderSig = typeof body.leaderSig === 'string' && HEX128.test(body.leaderSig) ? fromHex(body.leaderSig.toLowerCase()) : null;
@@ -1352,7 +1394,7 @@ export class PriceFeed {
     }
 
     const k = Number(body.k);
-    const kMax = closeSampleK(Number(c.contract.blockTicks));
+    const kMax = this.#clock(c.contract).closeK;
     if (!Number.isInteger(k) || k < 0 || k > kMax) return refuse(`a certified sample names its k (0..${kMax})`, 400);
     const tick = sampleTick(k);
     const moment = readingMoment(start, k);
@@ -1417,7 +1459,7 @@ export class PriceFeed {
     }
 
     const k = Number(body.k);
-    const kMax = closeSampleK(Number(c.contract.blockTicks));
+    const kMax = this.#clock(c.contract).closeK;
     if (!Number.isInteger(k) || k < 0 || k > kMax) return refuse(`a certified sample names its k (0..${kMax})`, 400);
     const tick = sampleTick(k);
     const readings = this.#normalizeSampleReadings(body.readings);
@@ -1491,7 +1533,7 @@ export class PriceFeed {
     const readings = this.#counted(this.#heardAt(rh, k), (x) => ({ priceCents: x.priceCents }));
     if (readings.length < c.needed) return refuse(`only ${readings.length} readings held for sample ${k}, ${c.needed} needed`);
     const tick = sampleTick(k);
-    const moment = readingMoment(Number(c.contract.startTimeMs), k);
+    const moment = readingMoment(this.#clock(c.contract).startMs, k);
     if (attempt === 0 && readings.length < n && this.now() < moment + SERVE_AFTER_MS) {
       return refuse(`sample ${k} waits until SERVE_AFTER_MS (${SERVE_AFTER_MS} ms) when fewer than ${n} readings are held`);
     }
@@ -1548,7 +1590,7 @@ export class PriceFeed {
     if (me !== expectedLeader) return refuse(`this seat does not lead the tape at attempt ${attempt}`);
     const readings = this.#counted(this.#tapeHeard(rh), (x) => ({ prices: x.prices }));
     if (readings.length < c.needed) return refuse(`only ${readings.length} tape readings held, ${c.needed} needed`);
-    const moment = Number(c.contract.startTimeMs) - EVERY;
+    const moment = this.#clock(c.contract).startMs - EVERY;
     if (attempt === 0 && readings.length < n && this.now() < moment + SERVE_AFTER_MS) {
       return refuse(`the tape waits until SERVE_AFTER_MS (${SERVE_AFTER_MS} ms) when fewer than ${n} readings are held`);
     }
@@ -1582,7 +1624,7 @@ export class PriceFeed {
     const jobs = [];
     for (const r of this.#openPriceRounds()) {
       if (!certifiesPrices(r.contract)) continue;
-      if (now < Number(r.contract.startTimeMs) - EVERY) continue;
+      if (now < this.#clock(r.contract).startMs - EVERY) continue;
       jobs.push(this.#certifyDue(r.roundId, r.contract, now, me).catch((e) => [['error', refuse(e.message)]]));
     }
     if (!jobs.length) return [];
@@ -1598,7 +1640,7 @@ export class PriceFeed {
     const n = contract.nodes.length;
     const myRank = contract.nodes.findIndex((k) => toHex(k) === me);
     if (myRank < 0) return [];
-    const start = Number(contract.startTimeMs);
+    const clock = this.#clock(contract), start = clock.startMs;
     const activeAttempt = (moment, count, k) => {
       if (myRank === sampleLeaderIndex(k, n, 0) && (count >= n || now >= moment + SERVE_AFTER_MS)) return 0;
       if (now >= moment + SERVE_AFTER_MS + this.certLeaderWaitMs) {
@@ -1610,7 +1652,7 @@ export class PriceFeed {
       return -1;
     };
     const out = [];
-    if (!this.certifiedTapes.has(rh)) {
+    if (clock.tape && !this.certifiedTapes.has(rh)) {   // a market on a period takes no tape (kanban #5126)
       const t = this.#tape5(rh, c);
       if (t) {
         const att = activeAttempt(start - EVERY, t.readings.length, 0);
@@ -1625,5 +1667,30 @@ export class PriceFeed {
       if (att >= 0) out.push([`cert-${k}`, await this.leadCertifiedSample(rid, k, { attempt: att }).catch((e) => refuse(e.message))]);
     }
     return out;
+  }
+
+  /**
+   * THE FEED'S TIMERS (kanban #5155). Measured 12-16 on the live seats: sample 0 of an Up or Down window stood with 3 of 7 readings, so the
+   * page showed no price to beat for the whole window - the seats had no reading of their own for its moment. The seat read the venue only
+   * at the start of a beat, and a beat was set for the next 5 s mark only once the last one had ended: a beat that ran past a mark (a read
+   * retried, posts waiting on a slow peer, many rounds) left that mark - and the next - with no reading at all, so the tape and the samples
+   * of those moments could not be signed by this seat. The reads now have their own timer, one each 5 s mark whatever the beat is doing;
+   * the beat follows a little after the mark and takes the reading already made. Returns stop().
+   */
+  run({ setTimer = setTimeout, clearTimer = clearTimeout, clock = () => Date.now(), report = () => {} } = {}) {
+    let stopped = false, readT = null, beatT = null;
+    const next = (lead) => EVERY - (clock() % EVERY) + lead;
+    const unref = (t) => { if (t && typeof t.unref === 'function') t.unref(); return t; };
+    const reads = () => { readT = unref(setTimer(() => { if (stopped) return; reads(); this.read().catch(() => null); }, next(READ_AFTER_MARK_MS))); };
+    const beats = () => {
+      beatT = unref(setTimer(async () => {
+        if (stopped) return;
+        const out = await this.beat().catch((e) => [['error', refuse(e.message)]]);
+        try { report(out); } catch { /* a report never stops the beat */ }
+        if (!stopped) beats();
+      }, next(BEAT_AFTER_MARK_MS)));
+    };
+    reads(); beats();
+    return () => { stopped = true; clearTimer(readT); clearTimer(beatT); };
   }
 }

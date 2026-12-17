@@ -56,9 +56,14 @@ window.ARENA_LOGOUT_HERE = () => {
   };
   if (!('serviceWorker' in navigator)) { stop('this browser has no service workers'); return; }
   // kanban #4531: with a handover the guard's kept configuration is cleared first (it is sent again below), so a new release's guard installs
-  const ready = (handover ? caches.delete('arena-verify-sw').catch(() => false) : Promise.resolve())
+  // kanban #5129: the guard keeps it in IndexedDB too - cleared there as well
+  const forget = () => Promise.all([caches.delete('arena-verify-sw').catch(() => false), new Promise((res) => { try { const d = indexedDB.deleteDatabase('arena-verify-sw'); d.onsuccess = d.onerror = d.onblocked = () => res(true); setTimeout(() => res(false), 3000); } catch { res(false); } })]);
+  const ready = (handover ? forget() : Promise.resolve())
     .then(() => navigator.serviceWorker.register('verify-sw.js', { scope: './', updateViaCache: 'none' })).then(() => navigator.serviceWorker.ready);
-  const configure = (reg, c) => new Promise((resolve) => {
+  // NEVER A SILENT WAIT (kanban #5121b, the owner 2026-12-15 17:30 local: "Opening your lobby..." at 40 % and nothing): every wait on the service
+  // worker has a limit - its registration 10 s, its answer to the configuration 5 s
+  const within = (p, ms, v) => Promise.race([p, new Promise((res) => setTimeout(() => res(v), ms))]);
+  const configure = (reg, c) => within(new Promise((resolve) => {
     const ch = new MessageChannel();
     ch.port1.onmessage = (r) => resolve(r.data || {});
     // kanban #4894: the key of this node (named by the login page, else the verified node list's entry at this origin), the release's
@@ -70,26 +75,40 @@ window.ARENA_LOGOUT_HERE = () => {
     const seats = nodes.map((n) => n && originOf(n.endpoint)).filter((o) => o && /^https:/.test(o) && o !== location.origin);
     reg.active.postMessage({ t: 'arena-sw-config', list: String(c.list), release: String(c.release || ''), bundle: String(c.bundle || ''), selfHash: String(c.selfHash || ''),
       node, releaseId: hex64(c.releaseId) ? String(c.releaseId) : '', sums: typeof c.sums === 'string' ? c.sums : '', sigs: typeof c.sigs === 'string' ? c.sigs : '',
-      back: typeof c.back === 'string' ? c.back : '', seats }, [ch.port2]);
-  });
+      back: typeof c.back === 'string' ? c.back : '', seats, ...(c.trust && typeof c.trust === 'object' ? { trust: c.trust } : {}) }, [ch.port2]);   // kanban #5121b
+  }), 5000, { t: 'arena-sw-refused', why: 'the guard did not answer within 5 s' });
   if (handover) {
     say('Opening your lobby…', false, 40);
     if (!hex64(handover.seed) || !hex64(handover.selfHash) || typeof handover.list !== 'string') { stop('the login page handed nothing usable'); return; }
     // A GUARD OF AN EARLIER RELEASE IN THIS BROWSER (kanban #4531): it keeps the configuration that named its own bytes, refuses a list
     // naming another guard and refuses to be replaced by bytes it did not name. The configuration is cleared before the register (above),
     // so this release's guard - whose sha256 the login page checked - installs; it is configured once it is the active one
-    const fresh = async () => {
-      let reg = await ready;
-      try { await reg.update(); } catch { /* the one there */ }
+    const NO = { t: 'arena-sw-refused', why: 'the guard did not start within 10 s' };
+    const tries = async (first) => {
+      let reg = await within(first, 10000, null);
+      if (!reg) return NO;
+      try { await within(reg.update(), 5000); } catch { /* the one there */ }
+      let w = NO;
       for (let i = 0; i < 8; i++) {
-        reg = await navigator.serviceWorker.ready;
-        if (reg.active && !reg.installing && !reg.waiting) { const w = await configure(reg, handover); if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w; if (i === 0) say('Opening your lobby…', false, 60); }
+        reg = await within(navigator.serviceWorker.ready, 5000, null);
+        if (reg && reg.active && !reg.installing && !reg.waiting) { w = await configure(reg, handover); if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w; if (i === 0) say('Opening your lobby…', false, 60); }
         await new Promise((res) => setTimeout(res, 500));
       }
-      return configure(await navigator.serviceWorker.ready, handover);
+      return w;
+    };
+    // A GUARD OF AN OLDER PAGE THAT WILL NOT STEP ASIDE (kanban #5121b): every registration of this origin is dropped with its kept
+    // configuration, the current guard registered afresh and asked once more
+    const fresh = async () => {
+      const w = await tries(ready);
+      if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w;
+      say('Opening your lobby…', false, 70);
+      console.warn('[arena] #5121b the guard did not take the list (' + (w.why || w.t) + '): registered afresh');
+      try { for (const r of await within(navigator.serviceWorker.getRegistrations(), 5000, [])) await within(r.unregister(), 5000); } catch { /* none to drop */ }
+      try { await forget(); } catch { /* nothing kept */ }
+      return tries(navigator.serviceWorker.register('verify-sw.js', { scope: './', updateViaCache: 'none' }).then(() => navigator.serviceWorker.ready));
     };
     fresh().then((w) => {
-      if (w.t !== 'arena-sw-ready' || w.selfHash !== handover.selfHash) { stop('the guard of this node did not start (' + (w.why || 'another guard') + ')'); return; }
+      if (w.t !== 'arena-sw-ready' || w.selfHash !== handover.selfHash) { stop('this node\'s check did not start on this device (' + (w.why || 'another guard') + ')'); return; }
       try {
         // the wallet for this tab (the app's seed keeper reads it), kept in this browser's list of phrases like an imported one
         if (handover.pocket === 1) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A PASS THAT FOLLOWS A TABLE BY ROWID, CAUGHT UP OFF THE SEAT'S THREAD (kanban #4784, measured 2026-12-14 on Beelink seat 1's restart): the
+// A PASS THAT FOLLOWS A TABLE BY ROWID, CAUGHT UP OFF THE SEAT'S THREAD (kanban #4784, measured 2026-12-14 on seat 1 (the seat host)'s restart): the
 // head-to-head auditor's and the drawn attestor's passes read every row new since their last rowid - at a start that is every row in their
 // window, the whole rounds table for the drawn attestor (40 days), one .all() each: 30-60 s of a cold store's disk in one turn of the loop,
 // while /identity and every peer's ask waited and the accept queue filled. Now the rows a start owes are read one page a turn, the loop free

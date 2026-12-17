@@ -77,7 +77,7 @@ test('the kept txids are the bitcoin txids the history signed, never the peg-out
   assert.deepEqual(b.kept.get(FED).pegOutTxids, ['dd'.repeat(32), 'bb'.repeat(32)], 'lower-case hex, old garbage gone; session 3 was before this range');
 });
 
-// KANBAN #4478 (from #1093, MacBook devnet dn1093f 2026-12-07): a pass while the federation's first session was still open - the tool answers
+// KANBAN #4478 (from #1093, test machine devnet dn1093f 2026-12-07): a pass while the federation's first session was still open - the tool answers
 // lastSession null (no session finished) - was kept as lastSession 0 (Number(null)), so session 0 was never read: its peg-ins and the
 // federation's own walletv2 sweep (its Signatures txid) were missing, and the sweep raised a false CONFIRMED theft alarm.
 test('no session finished yet (lastSession null): nothing is kept, and session 0 is read once it finishes', async () => {

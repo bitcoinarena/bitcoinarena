@@ -340,7 +340,7 @@ export async function startGuardian({ nodePort, host, storePath, bitcoindUrl, co
   // has since finished its DKG runs the federation on these ports, and a second fedimintd would not start - and started kept when the
   // node asks (`keep`: it waits in setup). Closing the node leaves it running; `halt` stops it (a fresh setup, the owner page's stop).
   if (storePath !== ':memory:') {
-    // AND THE BINARY AND THE ENDPOINT IN THE FINGERPRINT (kanban #3916, measured 2026-11-28 on the owner's MacBook node, 2026.1.9.30): the
+    // AND THE BINARY AND THE ENDPOINT IN THE FINGERPRINT (kanban #3916, measured 2026-11-28 on the owner's machine node, 2026.1.9.30): the
     // fedimintd a 2026.1.9.28 node started after a reboot was adopted by the 2026.1.9.29 and 2026.1.9.30 nodes - it ran the 1.9.28 binary
     // from a release folder the update had already removed, and announced the quick tunnel name of 11-19 (FM_API_URL) while the node's
     // endpoint was another one. A guardian started from another release's fedimintd, or for another endpoint, is started again once.

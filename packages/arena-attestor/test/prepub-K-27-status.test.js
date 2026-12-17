@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { statusNodes } from '../src/seat-discovery.js';
 
-const LIST = ['http://127.0.0.1:31221', 'http://192.168.1.18:6231', 'https://seat1.testnet.bitcoinarena.io', 'http://localhost:9', 'https://n2.example/x'];
+const LIST = ['http://127.0.0.1:31221', 'http://10.0.0.18:6231', 'https://seat1.testnet.bitcoinarena.io', 'http://localhost:9', 'https://n2.example/x'];
 
 test('K-27 a stranger asking /status sees only public node addresses and a count of the rest', () => {
   assert.deepEqual(statusNodes(LIST, '203.0.113.9'), { nodes: ['https://seat1.testnet.bitcoinarena.io', 'https://n2.example/x'], otherNodes: 3 });
