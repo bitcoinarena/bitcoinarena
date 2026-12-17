@@ -2,14 +2,14 @@
 // when 2 counted rounds in a row failed (VOID with the bot expected, no signed result within 60 s, lock > 6 s, no entry, page down) or no
 // round was played for 90 min (time inside a seat roll does not count). At most one alert an hour; one "wieder ok" when a round passes again.
 // Usage: node canary-alert.mjs [--test]   --test (or CANARY_ALERT_TEST=1): the message goes only to the card, marked TEST, state untouched.
-// Env: CANARY_DIR, CANARY_BEELINK (ssh target, default user@test-host), CANARY_CARD (default 2905)
+// Env: CANARY_DIR, CANARY_HOST (ssh target, default user@test-host), CANARY_CARD (default 2905)
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 
 const DIR = process.env.CANARY_DIR || `${homedir()}/arena-canary`;
 const TEST = process.argv.includes('--test') || process.env.CANARY_ALERT_TEST === '1';
-const BEE = process.env.CANARY_BEELINK || 'user@test-host', CARD = process.env.CANARY_CARD || '2905';
+const BEE = process.env.CANARY_HOST || 'user@test-host', CARD = process.env.CANARY_CARD || '2905';
 const HOUR = 3600000, STALE = 90 * 60000, now = Date.now();
 const lines = (() => { try { return readFileSync(`${DIR}/canary.jsonl`, 'utf8').trim().split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); } catch { return []; } })();
 const stateFile = `${DIR}/alert-state.json`;
@@ -44,7 +44,7 @@ if (!inRoll && (twoFailed || stale)) {
   msg = `#2905 Canary wieder ok: Runde ${latest.round ? latest.round.slice(0, 8) : ''} gespielt (${latest.result}), Lock ${(latest.lockMs / 1000).toFixed(1)} s, Ergebnis ${((latest.resultAfterCloseMs ?? latest.signedAfterCloseMs) / 1000).toFixed(0)} s nach Schluss.`;
 }
 
-const send = (target, text) => execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', BEE, 'python3', 'arena-canary/canary-beelink.py', ...target],
+const send = (target, text) => execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', BEE, 'python3', 'arena-canary/canary-host.py', ...target],
   { input: text, encoding: 'utf8', timeout: 60000 }).trim();
 
 if (TEST) {

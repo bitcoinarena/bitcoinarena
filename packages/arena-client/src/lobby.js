@@ -190,7 +190,7 @@ function namesToCheck(counts, signerNodes) {
   return out;
 }
 
-// A NODE WHOSE READ FAILED IS NOT ASKED AGAIN FOR FAILED_NODE_SKIP_MS (kanban #1133: every lobby read on the owner's iPhone asked the 7 stopped
+// A NODE WHOSE READ FAILED IS NOT ASKED AGAIN FOR FAILED_NODE_SKIP_MS (kanban #1133: every lobby read on the owner's phone asked the 7 stopped
 // T3 seats and the dead quick tunnels its kept list holds, 11 nodes, and paid for them each second). Failed means the read failed outright -
 // it could not load, or answered a status that is not OK; a node that is only slow (silent) is asked as before. Kept in the browser's storage
 // (key arena.nodes.down: node -> until, ms), so a reload skips them too; a node that answers is out of the list at once; when every node of a
@@ -319,7 +319,7 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
   const why = { listings: 0, rounds: said.size, contracts: 0, stale: 0, sigFalse: 0, notEnough: 0 };
   for (const counts of said.values()) why.listings += counts.length;
   // A ROUND'S CONTRACT FROM A NODE THAT ANSWERED FIRST, so a silent one costs its limit once per paint, not once per row.
-  // AND A NODE WHOSE READ FAILED OUTRIGHT GOES LAST TOO (kanban #1133, the owner's iPhone 2026-11-05 09:10 local: "raw 0 ... ref 11" - the page's
+  // AND A NODE WHOSE READ FAILED OUTRIGHT GOES LAST TOO (kanban #1133, the owner's phone 2026-11-05 09:10 local: "raw 0 ... ref 11" - the page's
   // kept list began with dead quick tunnels and the stopped T3 seats; fetchRound asked each of them twice, in order, before a live seat, so
   // every contract came late or not at all, and a round that failed is held unreadable for UNREADABLE_MS: the lobby showed no window).
   // Order: answered, then silent, then failed.
@@ -329,7 +329,7 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
   // KEPT BY ID, FETCHED 16 AT A TIME (2026-09-30, testnet4 series 3cfbe516: ~450 rounds listed, each contract
   // fetched one after another on every paint). A round's id is its contract's hash, so a kept contract cannot go stale.
   // THE SOONEST FIRST, A FEW AT A READ (kanban #946, measured 2026-11-01: 304 contracts before the first paint, 3.6 of 7.7 s): a lobby shows the next round of each kind; the far ones come with the next reads
-  // THE OPENED GAME'S CONTRACTS FIRST (kanban #1133, the owner's iPhone on UI 549: client 3.1 s, the lobby's first answer 13.2 s - its first read
+  // THE OPENED GAME'S CONTRACTS FIRST (kanban #1133, the owner's phone on UI 549: client 3.1 s, the lobby's first answer 13.2 s - its first read
   // listed 157 rounds of every game and fetched 64 contracts, soonest first, mostly another game's, before it answered): with `preferGames`
   // (the page's chosen game's version ids), that game's rounds are fetched first and every one of them, the rest of the read at most
   // LOBBY_OTHER_CONTRACTS_PER_READ; the others follow on the next reads, a second apart

@@ -118,7 +118,7 @@ fi
 # wizard says so (gateway.js findGatewayd).
 # AND THE LIQUIDATION PATCH (kanban #3910): 5fa01c5d's fedimintd and fedimint-cli lacked packages/arena-node/tools/fedimint-spent-nonces.patch - no guardian
 # could publish a spent set (blwp_spent_nonces), no arbiter validate a claim (`module mintv2 validate`, check-pending). Release custody-20d79ed6: fedimintd and
-# fedimint-cli of the fork 20d79ed6d24 (branch blwp/custody-19-3910) = 5fa01c5d7e6 + that patch, built 2026-11-28 on the MacBook (FORK_HASH=20d79ed6d240f358c4484b57d4366ce146f859dd
+# fedimint-cli of the fork 20d79ed6d24 (branch blwp/custody-19-3910) = 5fa01c5d7e6 + that patch, built 2026-11-28 on the test machine (FORK_HASH=20d79ed6d240f358c4484b57d4366ce146f859dd
 # BINS="fedimintd fedimint-cli" tools/release/custody-build.sh); gatewayd and arena-stake-lock unchanged, the bytes of custody-5fa01c5d. custody-check.sh holds every release to it.
 CUSTODY_TAG=custody-20d79ed6   # was custody-5fa01c5d: kanban #584 (2026-10-22, urgent): fork 5fa01c5d7e6 = upstream v0.12.2 (the LNv2 gateway fund-loss fixes) + the BLWP commits of 7e8caa9fd3a
 # the pinned binaries, "<bin>:<os>-<arch>" -> SHA-256 (out/SHA256SUMS.custody of tools/release/custody-build.sh)
