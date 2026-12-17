@@ -106,6 +106,7 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       PRIMARY KEY (anchor, h));
     CREATE TABLE IF NOT EXISTS early_reseats_set_aside (anchor TEXT NOT NULL, h INTEGER NOT NULL, block_hash TEXT NOT NULL, chain_hash TEXT NOT NULL,
       body TEXT NOT NULL, PRIMARY KEY (anchor, h, block_hash));
+    -- kanban #4821's attested runs: no longer written or read (kanban #5371, ruling #5370 comment 16021); the table stays as it is in old dbs
     CREATE TABLE IF NOT EXISTS claim_key_attested_runs (anchor TEXT NOT NULL, base TEXT NOT NULL, key_epoch INTEGER NOT NULL,
       from_tip INTEGER NOT NULL, to_tip INTEGER NOT NULL, PRIMARY KEY (anchor, base, key_epoch, from_tip));
   `);
@@ -243,51 +244,19 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
   /**
    * kanban #4470 (ruling 13636 (ii)): ONE PASS OF A SEATED MEMBER'S WATCH OVER THE KEY IT HOLDS. `attestedBy` the holders whose valid
    * attestation came this pass (gatherAttests, this seat included), `attested` whether the page's count (claimKeyIsAttested) stands now.
-   * Attested: the watch of that key ends, and the tip is noted (a reseat whose H is later than it does not run here - "a key that reaches
-   * threshold attests before the reseat's H is mined stops the reseat at that seat"). Short: counted from the first short pass, the
+   * Attested: the watch of that key ends and no word is signed - the only place "the key is fine" counts (kanban #5371, ruling #5370
+   * comment 16021 (4): never after the words exist; `tip` is no longer read). Short: counted from the first short pass, the
    * attesters of every pass gathered; UNATTESTED_MS short on end -> { stall: { keyEpoch, absent, kind: 'unattested' } } (absent = the
    * holders, not this seat, that never attested in those minutes), which the caller signs with signWord. Else { short: since } / { attested }.
    */
   const unattested = new Map();   // `${anchor}|${claimPk}` -> { since, by: Set }
-  /**
-   * kanban #4821: THE TIPS AT WHICH THIS SEAT SAW THE KEY AT THRESHOLD ATTESTATIONS, KEPT ON DISK AS RUNS. Before, only the LAST such tip was
-   * kept, in memory: the watch runs right before evaluate on every pass, so once block H was mined it wrote a tip >= H and the guard below
-   * never held - two colluders releasing their STALLED words after H (or an honest seat restarting after H) reseated a healthy, attested
-   * table and left its honest holders out. Now each unbroken stretch of attested passes is a run [from_tip, to_tip] in
-   * claim_key_attested_runs (a pass short of threshold, or a restart, ends it; a new run starts at the next attested pass), never
-   * overwritten, and the guard asks whether any run meets [lowest canonical word tip, H). At most ATTESTED_RUNS_KEPT runs per key, the newest.
-   */
-  const ATTESTED_RUNS_KEPT = 64;
-  const openRun = new Map();      // `${anchor}|${base}|${keyEpoch}` -> from_tip of the run the last pass extended (memory: a restart ends it)
-  function noteAttested(anchorHex, base, keyEpoch, tip) {
-    const k = `${anchorHex}|${base}|${keyEpoch}`;
-    const from = openRun.get(k);
-    if (Number.isInteger(from) && from <= tip) {
-      db.prepare('UPDATE claim_key_attested_runs SET to_tip = max(to_tip, ?) WHERE anchor = ? AND base = ? AND key_epoch = ? AND from_tip = ?').run(tip, anchorHex, base, keyEpoch, from);
-      return;
-    }
-    db.prepare('INSERT INTO claim_key_attested_runs (anchor, base, key_epoch, from_tip, to_tip) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET to_tip = max(to_tip, excluded.to_tip)')
-      .run(anchorHex, base, keyEpoch, tip, tip);
-    openRun.set(k, tip);
-    if (openRun.size > 4096) openRun.delete(openRun.keys().next().value);
-    db.prepare(`DELETE FROM claim_key_attested_runs WHERE anchor = ? AND base = ? AND key_epoch = ? AND from_tip NOT IN
-      (SELECT from_tip FROM claim_key_attested_runs WHERE anchor = ? AND base = ? AND key_epoch = ? ORDER BY from_tip DESC LIMIT ?)`)
-      .run(anchorHex, base, keyEpoch, anchorHex, base, keyEpoch, ATTESTED_RUNS_KEPT);
-  }
-  /** kanban #4821: did this seat see a key of this seating (one key epoch, or any with keyEpoch null) at threshold attestations at a tip in [lo, hi)? */
-  const attestedWithin = (anchorHex, base, keyEpoch, lo, hi) => !!db.prepare(
-    `SELECT 1 FROM claim_key_attested_runs WHERE anchor = ? AND base = ? ${keyEpoch === null ? '' : 'AND key_epoch = ?'} AND from_tip < ? AND to_tip >= ? LIMIT 1`)
-    .get(...(keyEpoch === null ? [anchorHex, base, hi, lo] : [anchorHex, base, keyEpoch, hi, lo]));
   function attestStep({ anchorHex, nodes, keyEpoch, claimPkHex, holders, attestedBy, attested, nowMs, tip = null }) {
     const k = `${anchorHex}|${claimPkHex}`;
     const nodesHex = sortedHex(nodes);
-    const runBase = () => toHex(reseatScopeBase(nodesHex, anchorHex, scopeOf(anchorHex, nodesHex)));
     if (attested) {
       unattested.delete(k);
-      if (Number.isInteger(tip) && tip >= 0) noteAttested(anchorHex, runBase(), keyEpoch, tip);   // kanban #4821: kept on disk, never overwritten
       return { attested: true };
     }
-    openRun.delete(`${anchorHex}|${runBase()}|${keyEpoch}`);   // kanban #4821: a pass short of threshold ends the run
     let s = unattested.get(k);
     if (!s) { s = { since: nowMs, by: new Set() }; unattested.set(k, s); if (unattested.size > 4096) unattested.delete(unattested.keys().next().value); }
     for (const h of (attestedBy instanceof Map ? attestedBy.keys() : attestedBy) || []) s.by.add(typeof h === 'string' ? h : toHex(h));
@@ -388,20 +357,11 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
         noop.delete(nk);
         log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: the "no early reseat" at ${t.H} was drawn on block ${held.hash.slice(0, 16)}, and this chain holds ${String(h).slice(0, 16)} at ${held.D} now - drawn again (kanban #4713)`);
       }
-      // kanban #4470 (ruling 13636 (1)): the key reached threshold attestations here after the words were signed and before block H - no
-      // reseat at this seat
-      // kanban #4821: read from the runs kept on disk (any attested tip in [lowest word tip, H), not only the last one seen); and words of a
-      // seating that is no longer the table's (ctx.ownNodes, a superseded scope-0 seating proved by an older certificate) are stopped as well
-      // when this seat saw the CURRENT seating's key at threshold attestations in that span - those words say nothing of the key in use.
-      { const lo = Math.min(...t.canonical.map((w) => w.tip));
-        const ownHex = sortedHex(ctx.ownNodes);
-        const ownBase = ownHex.length ? toHex(reseatScopeBase(ownHex, ctx.anchorHex, scopeOf(ctx.anchorHex, ownHex))) : null;
-        const stale = g.nodes.join() !== ownHex.join() && ownBase && attestedWithin(ctx.anchorHex, ownBase, null, lo, t.H);
-        if (attestedWithin(ctx.anchorHex, t.base, t.keyEpoch, lo, t.H) || stale) {
-          noop.set(nk, 'its key reached threshold attestations before H');
-          log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: key epoch ${t.keyEpoch}${stale ? ' (of a superseded seating; the current seating\'s key)' : ''} reached threshold attestations here between tip ${lo} and H ${t.H} - no early reseat (kanban #4470, #4821)`);
-          continue;
-        } }
+      // kanban #5371 (spec ruling #5370 comment 16021, correcting #4470 13636 (1)(ii) and #4821): NO PER-SEAT "ATTESTED BEFORE H" STOP. A seat
+      // that holds f+1 valid STALLED words takes the reseat at their H whatever it saw of the old key's attestations since - that view was
+      // each seat's own (its GET /claim-key polling), and on 2026-12-17 nine seats took a reseat that five did not, every later reseat of
+      // the table forking from there. A key attested after the words is superseded by the new seating's key (scope = table + H); "the key
+      // is fine" is decided only when a member would sign its word (attestStep: an attested key signs none).
       if (typeof tipHeight !== 'function' || typeof blockHashAt !== 'function' || typeof censusEntriesAt !== 'function') return { why: 'this seat reads no chain to draw on' };
       let tip; try { tip = Number(await tipHeight()); } catch { return { why: 'the tip did not answer' }; }
       if (!(tip >= t.H)) { waiting = waiting || { waiting: true, H: t.H, why: `the trigger stands (key epoch ${t.keyEpoch}); waiting for block ${t.H} (tip ${tip})` }; continue; }
