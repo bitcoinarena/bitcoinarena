@@ -151,7 +151,7 @@ const attLnKey = toHex(secp256k1.getPublicKey(attLn, true));
 const attackerProving = (url) => claimOf(1, url, { lightningPubkey: attLnKey, lightningProof: lndSign(attLn, gatewayLnProofMessage(keys[1].hex, fid, url)) });
 
 test('42 in force, the honest case alone: both operators that run a gateway and prove it are seated and credited, whatever the order', async () => {
-  for (const order of [[0, 2], [2, 0], [1, 0, 2]]) {
+  for (const order of [[0, 2], [2, 0], [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
     const v = await probed(run({ claims: { 0: honest0(), 2: honest2() }, order }));   // node 1, when listed, serves no claim (404)
     assert.deepEqual([...v.seated].sort(), [keys[0].hex, keys[2].hex].sort(), `order ${order}: ${JSON.stringify(v.ineligible || [])}`);
     assert.equal(v.gateways[keys[0].hex].volumeSats, '5000');
@@ -159,23 +159,35 @@ test('42 in force, the honest case alone: both operators that run a gateway and 
   }
 });
 
-test('42 in force: a guardian listed first that proves ITS OWN Lightning key for the operator\'s gateway URL does not unseat the operator', async () => {
-  // node 1 runs an LND (no gateway), proves attLn for n0's URL; n0's routing_info answers n0's keys
-  const claims = { 0: honest0(), 1: attackerProving(N0), 2: honest2() };
-  const v = await probed(run({ claims, order: [1, 0, 2] }));
-  assert.ok(!v.seated.includes(keys[1].hex), 'the node that runs no gateway of its own holds a gateway seat');
-  assert.ok(v.seated.includes(keys[0].hex), `the operator that runs gateway n0 lost its seat; seated ${v.seated.map((n) => n.slice(0, 8)).join(', ')} (${JSON.stringify(v.ineligible || [])})`);
-  assert.equal(v.gateways[keys[0].hex].volumeSats, '5000', 'the operator of gateway n0 is credited nothing of what it routed');
+test('42 in force: a guardian that proves ITS OWN Lightning key for the operator\'s gateway URL does not hold it or unseat the operator, in either order', async () => {
+  // node 1 runs an LND (no gateway), proves attLn for n0's URL; n0's routing_info answers n0's keys. Ruling 16034 case A (kanban #3739): a
+  // claim holds a URL only if the URL answers the Lightning key it proves, and one it does not answer does not count against the one it does
+  for (const order of [[1, 0, 2], [0, 1, 2]]) {
+    const claims = { 0: honest0(), 1: attackerProving(N0), 2: honest2() };
+    const v = await probed(run({ claims, order }));
+    assert.ok(!v.seated.includes(keys[1].hex), `order ${order}: the node that runs no gateway of its own holds a gateway seat`);
+    assert.ok(v.seated.includes(keys[0].hex), `order ${order}: the operator that runs gateway n0 lost its seat; seated ${v.seated.map((n) => n.slice(0, 8)).join(', ')} (${JSON.stringify(v.ineligible || [])})`);
+    assert.equal(v.gateways[keys[0].hex].availabilityPct, 100, `order ${order}: the operator's gateway was probed down`);
+    assert.equal(v.gateways[keys[0].hex].volumeSats, '5000', `order ${order}: the operator of gateway n0 is credited nothing of what it routed`);
+    assert.equal(v.gateways[keys[1].hex].availabilityPct, 0, `order ${order}: a URL that does not answer the claim's Lightning key was probed up`);
+    assert.equal(v.gateways[keys[1].hex].volumeSats, '0');
+  }
 });
 
-test('42 in force: a guardian listed first at its own URL, proving its own Lightning key, whose routing_info answers the operator\'s module key, takes neither the seat nor the volume', async () => {
+// CASE B IS A RESIDUAL OF 42 (ruling 16034, kanban #3739): an attacker at its own URL whose routing_info answers the operator's module key
+// and the attacker's own Lightning key proves its claim, so between it and the operator - two proving claims naming one module key - the
+// record's guardian order decides, as today. The fix is protocol 43 (kanban #5372); until then this case pins today's result
+test('42 in force (residual until 43, #5372): a guardian at its own URL, proving its own Lightning key, whose routing_info answers the operator\'s module key, takes the seat and the volume only when listed first', async () => {
   // node 1 serves n1 itself: routing_info { module_public_key: n0's K0, lightning_public_key: its own attLn } - the claim's Lightning key,
   // so 42's sameLn check holds; the routed volume is credited by module key (the contracts' refundPk), which is n0's
   const claims = { 0: honest0(), 1: attackerProving('https://n1.example/gateway/'), 2: honest2() };
   const answers = { 0: { module_public_key: K0, lightning_public_key: lnKey(0) }, 1: { module_public_key: K0, lightning_public_key: attLnKey }, 2: { module_public_key: K2, lightning_public_key: lnKey(2) } };
-  const v = await probed(run({ claims, order: [1, 0, 2], answers }));
-  assert.ok(!v.seated.includes(keys[1].hex), `the node that runs no gateway of its own holds a gateway seat; seated ${v.seated.map((n) => n.slice(0, 8)).join(', ')} (${JSON.stringify(v.ineligible || [])})`);
-  assert.ok(v.seated.includes(keys[0].hex), `the operator that runs gateway n0 lost its seat (${JSON.stringify(v.ineligible || [])})`);
-  assert.equal((v.gateways[keys[1].hex] || {}).volumeSats || '0', '0', 'gateway n0\'s routed volume is credited to the node that answered its module key first');
-  assert.equal(v.gateways[keys[0].hex].volumeSats, '5000', 'the operator of gateway n0 is credited nothing of what it routed');
+  const first = await probed(run({ claims, order: [1, 0, 2], answers }));
+  assert.deepEqual([...first.seated].sort(), [keys[1].hex, keys[2].hex].sort(), 'attacker listed first: it takes the module key, the seat and the volume (today)');
+  assert.equal(first.gateways[keys[1].hex].volumeSats, '5000');
+  assert.equal(first.gateways[keys[0].hex].volumeSats, '0');
+  const after = await probed(run({ claims, order: [0, 1, 2], answers }));
+  assert.deepEqual([...after.seated].sort(), [keys[0].hex, keys[2].hex].sort(), 'operator listed first: it keeps the seat (today)');
+  assert.equal(after.gateways[keys[0].hex].volumeSats, '5000');
+  assert.equal(after.gateways[keys[1].hex].volumeSats, '0');
 });

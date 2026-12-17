@@ -210,8 +210,13 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
       row.probes++; row.claim = claim;
       // ANOTHER NODE'S GATEWAY (kanban #2422): counted as down, no module key - no availability, no volume
       const urlKey = gatewayKeyOf(claim.gatewayUrl);
-      if (heldByOther(urlKey, node, epoch, proves)) { delete row.modulePk; rows.set(node, row); continue; }
-      take(urlKey, node, rows);
+      // UNDER 42 THE URL GOES TO THE CLAIM WHOSE LIGHTNING KEY IT ANSWERS (kanban #3739 case A, ruling 16034): a seated guardian with its
+      // own LND proves its own key for the operator's URL; listed first it held the URL and both were probed down. Under 42 the URL is
+      // taken below, once its routing_info answers the claim's key; a claim it does not answer takes nothing and holds no one out
+      if (!required) {
+        if (heldByOther(urlKey, node, epoch, proves)) { delete row.modulePk; rows.set(node, row); continue; }
+        take(urlKey, node, rows);
+      }
       try {
         const r = await fetcher(`${claim.gatewayUrl}routing_info`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fid), signal: AbortSignal.timeout(timeoutMs) });
         const body = r.status === 200 ? (await r.text()).trim() : 'null';
@@ -220,6 +225,7 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
         // key, or none, is not the claim's - down this probe. Before 42 not asked, as today
         const ln = ri && typeof ri === 'object' && /^0[23][0-9a-f]{64}$/.test(String(ri.lightning_public_key || '').toLowerCase()) ? String(ri.lightning_public_key).toLowerCase() : null;
         const sameLn = !required || (ln !== null && ln === claim.lightningPubkey);
+        if (required && sameLn) take(urlKey, node, rows);
         if (body && body !== 'null' && sameLn) { row.up++; try { const k = ri.module_public_key; if (/^0[23][0-9a-f]{64}$/.test(k || '')) {
           // another node's module key (kanban #2422): not up, no key
           if (heldByOther(`pk:${k}`, node, epoch, proves)) { row.up--; delete row.modulePk; } else { row.modulePk = k; take(`pk:${k}`, node, rows); } }
