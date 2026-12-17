@@ -17771,10 +17771,13 @@ async function answerJsonUpTo(r, max) {
  * counted while reading rather than only on `content-length`, because that
  * header is the provider's word too.
  */
-async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000 } = {}) {
+async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, onProgress } = {}) {
   const cap = maxHeaders * HEADER_BYTES;
+  // kanban #5373: `onProgress` is told when the answer starts and at every part of its body, so the caller's wait runs from the last byte, not the ask
+  const moved = typeof onProgress === 'function' ? () => { try { onProgress(); } catch { /* the read goes on */ } } : () => {};
   const r = await readWithOneRetry(fetcher, url, { signal });
   if (!r.ok) throw new Error(`the provider answered ${r.status}`);
+  moved();
 
   const offered = Number(r.headers.get('content-length') || 0);
   if (offered > cap)
@@ -17789,6 +17792,7 @@ async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 1000
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
+      moved();
       if (total > cap) {
         await reader.cancel();
         throw new Error(`the provider sent more than the ${cap} bytes this client reads`);
@@ -17834,6 +17838,39 @@ function httpProvider(where, { tag, ...rest } = {}) {
 }
 
 const tips = (headers) => headers.map((h) => toHex(blockHashOf(h)));
+/**
+ * A CHAIN THAT IS STILL ARRIVING IS AN ANSWER (kanban #5373, daily play test 2026-12-17 18:28Z: "only 0 of 4 providers gave a chain
+ * ... no answer in 10000 ms" in a busy tab while curl read the same 1,033,120 bytes of /headers in 0.6-2.0 s): the wait was for the
+ * whole body, so four 1 MB reads in a tab that is paying, opening a wallet and reading the census were cut while bytes still came. A
+ * provider that tells its progress (httpProvider does) now has `timeoutMs` without a byte, not for the whole chain, and never more
+ * than HEADER_READ_CAP_MS in all; one that tells nothing has `timeoutMs` as before. A provider that never answers still stops at
+ * `timeoutMs`.
+ */
+const HEADER_READ_CAP_MS = 30000;
+/**
+ * THE CHAIN THIS CLIENT LAST AGREED, PER NETWORK (kanban #5373): the round's committee (committee.js) and the endpoint's proof
+ * (directory.js discover) each read the whole chain from four seats again, 1 MB each, although the client had agreed that same
+ * chain a minute before - kept here by the client itself (never a page's value), under the client's own anchors, for
+ * AGREED_KEPT_MS. Whoever takes it still checks what it needs against it (census and beacon held, the bond proved into it) and
+ * reads afresh when it does not serve.
+ */
+const AGREED_KEPT_MS = 600000;
+/** the key a kept chain is filed under: the round's network id, or mainnet */
+const agreedChainKey = (networkId) => (networkId instanceof Uint8Array ? toHex(networkId) : 'mainnet');
+const agreedKept = new Map();   // network key -> { at, chain }
+function keepAgreedChain(key, chain, nowMs = Date.now()) {
+  if (!key || !chain || !chain.ok || !Array.isArray(chain.headers) || !chain.headers.length) return;
+  const had = agreedKept.get(key);
+  // a shorter chain does not replace a longer one read less than a minute before it (two reads that ended out of order)
+  if (had && nowMs - had.at < 60000 && had.chain.headers.length > chain.headers.length) return;
+  agreedKept.set(key, { at: nowMs, chain });
+}
+function keptAgreedChain(key, { nowMs = Date.now(), maxAgeMs = AGREED_KEPT_MS } = {}) {
+  const had = key ? agreedKept.get(key) : null;
+  return had && nowMs - had.at < maxAgeMs ? { at: had.at, chain: had.chain } : null;
+}
+/** for tests: forget every kept chain */
+function forgetAgreedChains() { agreedKept.clear(); }
 /** How deep a split at the tip may run and still be a split, not a fork: twice the six blocks a beacon is taken under. */
 const TIP_SPLIT_BLOCKS = 12;
 /**
@@ -17900,15 +17937,24 @@ async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, ancho
       // The read is aborted, not merely abandoned: a provider that never
       // answers would otherwise hold a socket open for the rest of the run.
       const stop = new AbortController();
-      const headers = await Promise.race([
-        Promise.resolve().then(() => p(ask, { signal: stop.signal })),
-        new Promise((_, no) => {
+      // kanban #5373: the wait is re-armed at every sign of progress, up to HEADER_READ_CAP_MS from the ask
+      const started = Date.now();
+      let arm = () => {}, moving = false;
+      const late = new Promise((_, no) => {
+        arm = (ms) => {
+          clearTimeout(timer);
           timer = setTimeout(() => {
             stop.abort();
-            no(new Error(`no answer in ${timeoutMs} ms`));
-          }, timeoutMs);
+            no(new Error(moving ? `no whole chain in ${Date.now() - started} ms (it stopped arriving or took too long)` : `no answer in ${timeoutMs} ms`));
+          }, ms);
           if (timer.unref) timer.unref();
-        }),
+        };
+        arm(timeoutMs);
+      });
+      const onProgress = () => { moving = true; arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now()))); };
+      const headers = await Promise.race([
+        Promise.resolve().then(() => p(ask, { signal: stop.signal, onProgress })),
+        late,
       ]);
       const seen = chainWork(headers);
       if (!seen.ok) return { at, ok: false, why: seen.why };
@@ -21122,6 +21168,9 @@ async function discover({
   // WHAT IS NOT REUSED IS THE BOND: it is checked against the chain every time, and a bond in a block the old proof
   // does not reach refuses here - which is the one case that falls back to a fresh read rather than failing.
   let chain = proved && proved.ok && Array.isArray(proved.headers) && proved.headers.length ? proved : null;
+  // kanban #5373: what this door agrees is kept in headers.js for the round's committee (committee.js), and the page hands the chain
+  // the client agreed there back here as `proved` (keptAgreedChain) - its bond is still proved into it, with a fresh read if it does not reach
+  const netKey = agreedChainKey(networkId);
   let reusedChain = !!chain;
   if (!chain) {
     chain = await agreedChain(headers, {
@@ -21129,6 +21178,7 @@ async function discover({
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
     });
     if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
+    keepAgreedChain(netKey, chain);
   }
 
   // A BOND ALREADY PROVEN INTO THIS SAME PROOF BY THESE SAME PROVIDERS IS NOT ASKED AGAIN (2026-10-02, the join's
@@ -21158,6 +21208,7 @@ async function discover({
     });
     if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
     chain = fresh;
+    keepAgreedChain(netKey, chain);
     bond = await askForBond(bonds, { chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS });
   }
   if (!bond.ok) return { ok: false, why: `no bond: ${bond.why}`, refused: bond.refused };
@@ -21620,6 +21671,14 @@ async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, expl
   };
   const had = (keptChains.get(key) || []).filter(serves).pop();
   if (had) return had;
+  // AND THE CHAIN THIS CLIENT AGREED FOR ANOTHER PURPOSE (kanban #5373: the endpoint's proof, directory.js discover, read the same 1 MB
+  // a moment before and a round's committee then read it again, in a busy tab, inside the page's 60 s wait): taken when it serves this
+  // round, under the client's own anchors only
+  if (!anchorAt && !explorer) {
+    const other = keptAgreedChain(agreedChainKey(contract.networkId), { nowMs, maxAgeMs: CHAIN_KEPT_MS });
+    const got = other && placed(other.chain, contract, null, other.at);
+    if (got && serves(got)) return got;
+  }
   // ONE READ AT A TIME PER CHAIN (kanban #3289, measured on the live page 2026-11-22 at 390x844: 16 GET /headers of 686 KB each, 11 MB, in one
   // RPS load - the games screen's federation check, the lobby's round and the warm-up each read the same chain at once, none kept yet): a
   // caller that finds a read of this chain under way waits for it and takes it if it serves its round; else it reads, as before
@@ -21628,6 +21687,13 @@ async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, expl
   const read = readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs });
   chainReads.set(key, read);
   try { return await read; } finally { if (chainReads.get(key) === read) chainReads.delete(key); }
+}
+// an agreed chain placed at its heights by the anchor it holds -> { ok, at, chain, firstHeight } | null
+function placed(chain, contract, anchorAt, at) {
+  const held = anchorAt ? anchorAt.hash : chain.anchor;   // kanban #3980: the anchor the agreed chain holds (a regtest round has two)
+  const i = held ? chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(held)) : -1;
+  if (i < 0) return null;
+  return { ok: true, at, chain, firstHeight: (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - i, explorer: null };
 }
 /** kanban #4708: how many more turns of header sources readChain asks after the first four failed. */
 const HEADER_TURNS = 4;
@@ -21655,10 +21721,10 @@ async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, 
     }
   }
   if (!chain.ok) return { ok: false, why: `no agreed headers: ${chain.why}` };
-  const held = anchorAt ? anchorAt.hash : chain.anchor;   // kanban #3980: the anchor the agreed chain holds (a regtest round has two)
-  const at = held ? chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(held)) : -1;
-  if (at < 0) return { ok: false, why: 'the agreed headers do not hold the anchor' };
-  const firstHeight = (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - at;
+  const place = placed(chain, contract, anchorAt, nowMs);
+  if (!place) return { ok: false, why: 'the agreed headers do not hold the anchor' };
+  if (!anchorAt) keepAgreedChain(agreedChainKey(contract.networkId), chain, nowMs);   // kanban #5373: for the endpoint's proof too
+  const firstHeight = place.firstHeight;
   // A PARTY OUTSIDE THE NETWORK (§5A.4): with an explorer named, the agreed chain's block at the CENSUS HEIGHT must be the
   // explorer's - another block refuses the round by name. The TIP is asked too and only said: testnet4 reorganises 11-14 blocks deep,
   // so a tip that differs can be either side's lag. An explorer that cannot be asked is said, never taken as agreement.
@@ -55953,6 +56019,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          discover: discover, agreedChain: agreedChain,
          askForBond: askForBond, provenBond: provenBond,
          headersOverHttp: headersOverHttp, httpProvider: httpProvider,
+         keptAgreedChain: keptAgreedChain, agreedChainKey: agreedChainKey,
          GENESIS: GENESIS, NO_PREVIOUS: NO_PREVIOUS,
          encodeRoundContract: encodeRoundContract, roundId: roundId,
          encodeEntryContract: encodeEntryContract, entryId: entryId,
