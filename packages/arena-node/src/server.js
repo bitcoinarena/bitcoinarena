@@ -5450,7 +5450,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const holdsOfRound = (rid, contract) => roster.slashHoldsFor(rid, { posted: contract });
   // kanban #4593: the silent-member grace after seating_close (default SILENT_AFTER_MS, 75 s); ARENA_SILENT_AFTER_MS sets it (every seat of a draw alike)
   const silentAfterMs = /^\d{4,6}$/.test(String(process.env.ARENA_SILENT_AFTER_MS || '')) ? Number(process.env.ARENA_SILENT_AFTER_MS) : undefined;
+  // kanban #5216: set with takeAcceptedEntry further down; a pull asked before then finds nothing
+  let pullRoundEntries = async () => false;
   const seating = (seatingOn ?? process.env.ARENA_SEATING === '1') ? seatingAgent({ round, roster, endpointOf: addressBook.endpointOf, ...(silentAfterMs ? { silentAfterMs } : {}),
+    // kanban #5216: a seat that missed its seating pulls the round's entries from the drawn seats before it takes a peer's certificate after entry close
+    pullEntries: (rid, asked) => pullRoundEntries(rid, asked),
+    // kanban #4784, #5216 review finding 4: the shutdown from the start - a pull begun before the first tick stops at it too
+    closing: () => shuttingDown,
     // kanban #3932 (spec ruling 2026-11-28 point 2): a node is named in this seat's SEEN only if it signed this seat's nonce at its endpoint
     // in the seating window; ARENA_SEEN_REACH=0 turns it off (a harness whose peers answer no /identity)
     proveReach: process.env.ARENA_SEEN_REACH === '0' ? null : (at, node) => provesNodeKey(at, node, { ms: 8000 }),
@@ -9787,13 +9793,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // address answer a few KiB. A bare arrayBuffer() / json() buffered whatever one peer sent inside the deadline.
   const PEER_PART_BYTES = 64 * 1024;
   let takeTurn = 0;
-  const takeAcceptedEntry = async (rid, entryHex, from, { certified = false } = {}) => {
+  // `stopped()` (kanban #5216 review finding 4, the seating pull): the shutdown has begun - nothing is written after it, the entry nor its handout
+  // `heldBy` / `counts` (spec ruling #5216 c15961, the seating pull): how many of the keys that count list it (default: every peer in `from`), and the
+  // keys whose signed results count (default: every committee key); the bytes are still asked of every peer in `from`
+  const takeAcceptedEntry = async (rid, entryHex, from, { certified = false, stopped = () => false, heldBy = from.length, counts = null } = {}) => {
     const eid = fromHex(entryHex), needed = roundThreshold(decodeRoundContract(new Uint8Array(round.get(rid).contract)).settlementSlots);
     let why = 'no peer that holds it handed the entry over';
     // A BAD PEER IS SKIPPED AND THE NEXT ONE ASKED (kanban #1870, #1901; #1507's rule, #1755): the order is turned a step each pass too, so no fixed
     // order pins the same seat first.
     const k = from.length ? (takeTurn = (takeTurn + 1) % 1048576) % from.length : 0, order = [...from.slice(k), ...from.slice(0, k)];
     for (const base of order) {
+      if (stopped()) return { ok: false, why: 'this seat is closing' };   // the #5216 re-review, finding 4: a failed read goes on to no next holder
       let entry, proof = null;
       try {
         const r = await peerGet(`${base}/entry?id=${entryHex}`);
@@ -9809,10 +9819,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // kanban #2063: only results about THIS entry (its reveal record, verify.js) - a VOID still counts here: taking the entry gives it no seat,
       // and a late lock it lacks comes only through takeEntryParts below, which counts seated results alone
       // OR THE ROUND'S CERTIFIED LOCK SET NAMES IT (kanban #4130): a threshold of seats signed that its stake was seen before the close
-      const held = from.length >= needed || certified;
+      const held = heldBy >= needed || certified;
       let signers = null;   // kanban #4327: one peer's answer never throws out of the take
+      if (!held && stopped()) return { ok: false, why: 'this seat is closing' };
       if (!held) { try { signers = await verifier.signersNaming(rid, eid, entry.playerPubkey, { entry }); } catch { signers = new Set(); } }
-      if (!held && signers.size < needed) return { ok: false, why: `${signers.size} of ${needed} seats signed a result naming it, ${from.length} hold it` };
+      if (!held && counts) signers = new Set([...signers].filter((k) => counts.has(k)));
+      if (!held && signers.size < needed) return { ok: false, why: `${signers.size} of ${needed} seats signed a result naming it, ${heldBy} hold it` };
+      if (stopped()) return { ok: false, why: 'this seat is closing' };
       const ref = entry.vssSharesRef;
       if (ref && !ref.every((b) => b === 0) && !round.handout(ref)) {
         // kanban #1755: ONE PEER'S HANDOUT ANSWER IS ONE PEER'S - a non-OK status, junk bytes, a handout of another stake or one takeHandout refuses
@@ -9823,12 +9836,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const bytes = await peerBody(h, BODY_MOST);   // capped (#1870, #1901)
           const same = stakePointIsTheHandouts(entry, decodeHandout(bytes));
           if (!same.ok) { why = `${base}'s handout: ${same.why}`; continue; }
-          const took = await takeHandout(bytes, { accepted: true });
+          if (stopped()) return { ok: false, why: 'this seat is closing' };
+          const took = await takeHandout(bytes, { accepted: true, stopped });
           if (!took.ok) { why = `${base}'s handout: ${took.why}`; continue; }
         } catch (e) { why = `${base}'s handout: ${e.message}`; continue; }
       }
+      if (stopped()) return { ok: false, why: 'this seat is closing' };
       try { round.enter(entry, { accepted: true, proof }); } catch (e) { if (e.code === ENTRY_PROOF) { why = `${base}: ${e.message}`; continue; } return { ok: false, why: e.message }; }
-      console.log(`[entry] ${entryHex.slice(0, 16)} taken from ${base} past the door: ${held ? `${from.length} seats hold it${certified ? ', the certified lock set names it' : ''}` : `${signers.size} seats signed results naming it`} (§17)`);
+      console.log(`[entry] ${entryHex.slice(0, 16)} taken from ${base} past the door: ${held ? `${heldBy} seats hold it${certified ? ', the certified lock set names it' : ''}` : `${signers.size} seats signed results naming it`} (§17)`);
       return { ok: true };
     }
     return { ok: false, why };
@@ -10084,6 +10099,45 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       every = Math.min(every * 2, 15000);
     }
   };
+  // A ROUND'S ENTRIES PULLED FROM ITS DRAWN SEATS (kanban #5216, ruling #5206 c15419 point 2): a seat that missed its seating holds none - its door
+  // refuses an entry while it holds no certificate - so before it takes a peer's certificate after entry close the seating agent asks for them
+  // (seating-agent.js pullFor). Each seat's view (seatView: GET /api/round-result, 3 s, 1 MiB) lists what it holds, a hint only; an entry is taken as
+  // takeAcceptedEntry takes one past the door - a threshold of the keys the verified certificate seats hold it, or signed results of those keys name it
+  // (ruling #5216 c15961: the agent passes them, `counted`), its bytes hash to its id, of this round - never on one peer's word. A lock is no separate
+  // read: a seat takes one only for an entry it holds (its lock door answers 404 without it), so every lock is of an entry listed. At most
+  // PULL_ENTRIES_TRIED ids a pull, the ids a threshold of seated keys lists first, then the rest, the most held first: a peer naming junk ids costs
+  // that many reads. The next lap of the round's pulls tries the next ids in that order (the #5216 review, finding 3: with the same views the same three junk ids came first
+  // every time), wrapping round: the agent's `lap` turns the order, so no state kept here can be pushed out by other rounds (the re-review, finding 5:
+  // a tried set of 256 rounds lost a round's place within one lap of a long table). Nothing is written once the shutdown has begun.
+  // True once the round holds an entry here
+  const PULL_ENTRIES_TRIED = 3;
+  pullRoundEntries = async (rid, { peers: given, counted, lap = 0 }) => {
+    if (!round.get(rid)) return false;
+    if (round.entriesOf(rid).length) return true;
+    // WHO COUNTS (spec ruling #5216 c15961 point 2): a listing counts once per key the verified certificate seats (`counted`); a drawn seat it does not
+    // seat - a reserve not called, legacy game seats - may still hand over the bytes, and an address two nodes name counts for neither
+    const nodeAt = new Map();
+    for (const { base, node } of given) { const b = String(base).replace(/(?<!\/)\/+$/, ''); nodeAt.set(b, nodeAt.has(b) && nodeAt.get(b) !== node ? null : node); }
+    const peers = [...nodeAt.keys()], hex = toHex(rid);
+    const views = await Promise.all(peers.map((b) => asksPeers(b, hex).catch(() => null)));
+    if (shuttingDown) return false;
+    const holders = new Map();
+    views.forEach((v, i) => { if (v) for (const e of v) if (/^[0-9a-f]{64}$/.test(e)) (holders.get(e) || holders.set(e, []).get(e)).push(peers[i]); });
+    const countOf = (from) => new Set(from.map((b) => nodeAt.get(b)).filter((k) => k && counted.has(k))).size;
+    const ranked = [...holders].map(([e, from]) => [e, from, countOf(from)]).sort((a, b) => b[2] - a[2] || b[1].length - a[1].length);
+    // THE QUALIFIED IDS FIRST (the final re-review, finding 1): the ids `needed` seated keys list are tried ahead of the rest, each tier turned by
+    // `lap` on its own - one window over the whole list could start past an id that has just qualified and, behind a long list, not come back to it
+    const needed = roundThreshold(decodeRoundContract(new Uint8Array(round.get(rid).contract)).settlementSlots);
+    const turned = (ids) => { const at = ids.length ? (lap * PULL_ENTRIES_TRIED) % ids.length : 0; return [...ids.slice(at), ...ids.slice(0, at)]; };
+    const qualified = ranked.filter((x) => x[2] >= needed), wider = ranked.filter((x) => x[2] < needed);
+    for (const [e, from, heldBy] of [...turned(qualified), ...turned(wider)].slice(0, PULL_ENTRIES_TRIED)) {
+      if (shuttingDown) return false;
+      let got; try { got = await takeAcceptedEntry(rid, e, from, { stopped: () => shuttingDown, heldBy, counts: counted }); } catch (err) { got = { ok: false, why: err.message }; }
+      if (got.ok) return true;
+      console.log(`[seating] ${hex.slice(0, 16)}: entry ${e.slice(0, 16)} named by ${from.length} of ${peers.length} seats not taken, ${heldBy} of them seated: ${String(got.why).slice(0, 120)} (kanban #5216)`);
+    }
+    return false;
+  };
   headToHeadReady = true;   // both headToHeadRound and membersKnown stand from here (kanban #1068)
   headToHeadReadyGo();       // and a close asked for before now runs (kanban #1587)
   // A STAKE'S HANDOUT, CHECKED AND KEPT: what POST /handout does, and what a seat does for the handout of an order a certified batch names
@@ -10161,8 +10215,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     } catch (e) { return `the federation could not be asked: ${e.message}`; }
     return null;
   };
-  // `lockMade`: the STAKE_LOCK_HEADER a client sent with the handout, or null.
-  const takeHandout = async (bytes, { accepted = false, lockMade = null } = {}) => {
+  // `lockMade`: the STAKE_LOCK_HEADER a client sent with the handout, or null. `stopped()` (the #5216 re-review, finding 4; only the seating pull passes
+  // one): the shutdown has begun - read again after the share is opened, so nothing is kept once it has
+  const takeHandout = async (bytes, { accepted = false, lockMade = null, stopped = () => false } = {}) => {
     let handout;
     try { handout = decodeHandout(bytes); } catch (e) { return { ok: false, status: 400, why: 'that is not a handout: ' + e.message }; }
     const forRound = round.get(handout.roundId);
@@ -10244,6 +10299,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!seen.ok) return { ok: false, status: 409, why: seen.why };
     const mine = await openMyShare(handout, { pubkey: round.pubkey, secret: round.identity.secret, curve: feldmanGroup });
     if (!mine.ok) return { ok: false, status: 409, why: mine.why };
+    if (stopped()) return { ok: false, status: 503, why: 'this seat is closing' };
     const id = handoutId(handout);
     // A ROUND KEEPS A BOUNDED NUMBER OF HANDOUTS NO ENTRY NAMES (kanban #1605): a handout needs no entry, no lock and no known key, so a
     // stranger dealing fresh player keys stored 320 of 320 for one round (the disk, and every POST /refused-lock decodes them all). Past
