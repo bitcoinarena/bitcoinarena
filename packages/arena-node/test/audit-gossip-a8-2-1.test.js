@@ -35,11 +35,11 @@ const entries = keys.map((k, i) => ({ pubkey: Uint8Array.from(Buffer.from(k.hex,
 
 // n0 routes 5,000 sat once, seen by the second probe (the first takes the stream's index); `answers`: routing_info per gateway index;
 // `from42` the height from which protocol 42 is in force (null: never)
-function run({ claims, order, answers = { 0: { module_public_key: K0, lightning_public_key: lnKey(0) }, 2: { module_public_key: K2, lightning_public_key: lnKey(2) } }, from42 = 0, tipAt = () => 144 * 10 + 5 }) {
+function run({ claims, order, answers = { 0: { module_public_key: K0, lightning_public_key: lnKey(0) }, 2: { module_public_key: K2, lightning_public_key: lnKey(2) } }, from42 = 0, tipAt = () => 144 * 10 + 5, keep = null }) {
   const fetcher = async (url) => {
     const seat = /^https:\/\/seat(\d)\.example\/gateway-claim\?federation=[0-9a-f]{64}$/.exec(url);
     if (seat) return claims[seat[1]] ? { status: 200, json: async () => claims[seat[1]] } : { status: 404, json: async () => ({}) };
-    const gw = /^https:\/\/n(\d)\.example\/gateway\/routing_info$/.exec(url);
+    const gw = /^https:\/\/n(\d)[a-z]?\.example\/gateway\/routing_info$/.exec(url);
     if (gw) return { status: 200, text: async () => JSON.stringify(answers[gw[1]] || null) };
     throw new Error(`unexpected ${url}`);
   };
@@ -47,7 +47,7 @@ function run({ claims, order, answers = { 0: { module_public_key: K0, lightning_
   const incoming = async () => { calls++; return { ok: true, next: calls, contracts: calls === 2 ? [{ refundPk: K0, amountMsat: '5000000' }] : [] }; };
   return createGatewayWatch({ federationId: async () => fid, seated: async () => order.map((i) => keys[i].hex), entries: async () => entries,
     tip: async () => tipAt(), beaconAt: async () => new Uint8Array(32).fill(7), verify, fetcher, incoming,
-    lnProofRequiredAt: async (h) => from42 !== null && h >= from42 });
+    lnProofRequiredAt: async (h) => from42 !== null && h >= from42, keep });
 }
 const probed = async (w) => { for (let i = 0; i < 3; i++) await w.probe(); return w.view(); };
 const honest0 = () => claimOf(0, N0, { lightningPubkey: lnKey(0), lightningProof: proofBy(0, 0, N0) });
@@ -253,4 +253,49 @@ test('42 in force: the first of two claims one Lightning node proves for a URL w
   const v = await w.view();
   assert.equal(v.epoch, 10);
   assert.deepEqual([...v.seated].sort(), [keys[1].hex, keys[2].hex].sort(), `seated ${v.seated.map((n) => n.slice(0, 8)).join(', ')} (${JSON.stringify(v.ineligible || [])})`);
+});
+
+// THE VIEW'S URL IS THE RANKED LIGHTNING NODE'S (kanban #3739 re-review, ruling 16034 case A): the view ranks the last whole epoch and
+// shows each gateway's newest signed URL. A guardian seated at its own gateway whose new claim, in the running epoch, names another
+// operator's URL (proved by that operator's Lightning node) is still ranked at its old Lightning key, so showing the new URL put two
+// seated routes at one node. Under 42 the newer URL is shown only while the newer claim keeps the ranked Lightning key; a restart
+// that reads the kept rows back shows the same
+const keptStore = () => {
+  const rows = new Map(), state = new Map();
+  return { load: async (f) => Object.fromEntries([...rows].filter(([k]) => k.startsWith(f)).map(([k, v]) => [k.split(':')[1], v])),
+    save: async (f, e, r) => { rows.set(`${f}:${e}`, JSON.parse(JSON.stringify(r))); },
+    state: { load: async (f) => state.get(f) || null, save: async (f, st) => { state.set(f, JSON.parse(JSON.stringify(st))); } } };
+};
+const seatedUrls = (v) => v.seated.map((n) => v.gateways[n].url).sort();
+test('42 in force: a seated guardian whose next-epoch claim names another Lightning node\'s URL keeps its ranked URL in the view, also after a restart', async () => {
+  for (const order of [[0, 2], [2, 0]]) {
+    const claims = { 0: honest0(), 2: honest2() };
+    let tip = 144 * 10 + 5;
+    const keep = keptStore();
+    const w = run({ claims, order, keep, tipAt: () => tip });
+    const before = await probed(w);
+    assert.deepEqual(seatedUrls(before), [N0, N2], `order ${order}: seated at ${seatedUrls(before).join(' ')} before the move`);
+    tip = 144 * 11 + 5;
+    claims[2] = claimOf(2, N0, { lightningPubkey: lnKey(0), lightningProof: proofBy(0, 2, N0) });
+    await w.probe();
+    const after = await w.view();
+    assert.deepEqual([after.epoch, after.measuredEpoch], [10, 'whole'], `order ${order}: the view ranks the whole epoch 10`);
+    assert.deepEqual(seatedUrls(after), [N0, N2], `order ${order}: seated at ${seatedUrls(after).join(' ')} after the move`);
+    const again = await run({ claims, order, keep, tipAt: () => tip }).view();
+    assert.deepEqual(seatedUrls(again), [N0, N2], `order ${order}: seated at ${seatedUrls(again).join(' ')} after a restart`);
+  }
+});
+
+// A TUNNEL RENAMED (the 2026-10-30 reason the view shows the newest URL): the same Lightning node at a new URL is shown at the new one
+test('42 in force: a seated gateway whose next-epoch claim keeps its Lightning key at a new URL is shown at the new URL', async () => {
+  const N2b = 'https://n2b.example/gateway/';
+  const claims = { 0: honest0(), 2: honest2() };
+  let tip = 144 * 10 + 5;
+  const w = run({ claims, order: [0, 2], tipAt: () => tip });
+  await probed(w);
+  tip = 144 * 11 + 5;
+  claims[2] = claimOf(2, N2b, { lightningPubkey: lnKey(2), lightningProof: proofBy(2, 2, N2b) });
+  await w.probe();
+  const v = await w.view();
+  assert.deepEqual(seatedUrls(v), [N0, N2b].sort(), `seated at ${seatedUrls(v).join(' ')}`);
 });

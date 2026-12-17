@@ -277,8 +277,11 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
     // WHERE A GATEWAY ANSWERS NOW, not where it answered in the epoch being ranked (2026-10-30, after a test host reboot: "no gateway made a
     // deposit invoice: https://viewers-propose-businesses-..." - the seats ranked the last whole epoch and said the address of its last probe, a
     // quick tunnel gone with the reboot, while the running epoch's probes already held the gateway's signed new claim). The ranking is the
-    // measured epoch's; the address is the newest signed one
-    const newestUrlOf = (node, url) => { const r = (epochs.get(epoch) || new Map()).get(node); return (r && r.claim && r.claim.gatewayUrl) || url; };
+    // measured epoch's; the address is the newest signed one. UNDER 42 ONLY WHILE IT IS THE RANKED LIGHTNING NODE'S (kanban #3739, ruling
+    // 16034 case A): a seated guardian whose newer claim names another operator's gateway was shown there, two seated routes at one
+    // Lightning node; `ln` the ranked claim's key under 42, null before it
+    const newestUrlOf = (node, url, ln) => { const c = ((epochs.get(epoch) || new Map()).get(node) || {}).claim;
+      return (c && c.gatewayUrl && (!ln || c.lightningPubkey === ln)) ? c.gatewayUrl : url; };
     // ONE EPOCH RANKED: its probes' candidates, by gateway-seats.js, the epoch before's holders (`inc`) stepping back
     const rank = async (e, inc) => {
       // only claims for the federation ranked (kanban #2290); under 42 only claims that prove their gateway (kanban #3739, #5109) - a row
@@ -339,7 +342,7 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
       let feeCap = null;
       if (aged) { let rec = null; try { rec = await pressureFor(fid); } catch { rec = null; } feeCap = (rec && rec.gatewayFeeMax) || GATEWAY_FEE_MAX_REFERENCE; }
       const s = seatGateways({ candidates, beacon, epoch: e, incumbents: inc, network, bondMinGuardian, seats, pegInStarSats, feeCap });
-      return { ok: true, s: { ...s, ...(pegInStarSats !== null ? { pegInPressure: { targetPegInSats: String(pegInStarSats) } } : {}) }, gateways: Object.fromEntries(candidates.map((c) => [toHex(c.node), { url: newestUrlOf(toHex(c.node), c.gatewayUrl), availabilityPct: Math.round(c.availabilityPct), probes: rows.get(toHex(c.node)).probes, volumeSats: String(c.volumeSats),
+      return { ok: true, s: { ...s, ...(pegInStarSats !== null ? { pegInPressure: { targetPegInSats: String(pegInStarSats) } } : {}) }, gateways: Object.fromEntries(candidates.map((c) => [toHex(c.node), { url: newestUrlOf(toHex(c.node), c.gatewayUrl, lnReq ? rows.get(toHex(c.node)).claim.lightningPubkey : null), availabilityPct: Math.round(c.availabilityPct), probes: rows.get(toHex(c.node)).probes, volumeSats: String(c.volumeSats),
         inboundSats: String(c.inboundSats), outboundSats: String(c.outboundSats), outsideInboundSats: String(c.outsideInboundSats), pegInSats: String(rows.get(toHex(c.node)).claim.pegInSats || 0), lightningPubkey: rows.get(toHex(c.node)).claim.lightningPubkey, lightningAddr: rows.get(toHex(c.node)).claim.lightningAddr || '',
         // what the operator states is still on its way (peg-ins confirming, kanban #552): beside the signed claim, shown as stated
         pending: rows.get(toHex(c.node)).claim.pending || null,
