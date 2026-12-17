@@ -44,6 +44,15 @@ export const LIBS = Object.freeze([
 export const LIBS_BOOK = Object.freeze(LIBS.map((l) => (l[0] === 'client'
   ? ['client', 'tools/hosted-games/lib/arena-client-182b1d4e.js', '182b1d4e4787263eb1b42bc86f8852ed85aec534ef9ff18a2b769ca1ef1e168d'] : l)));
 
+/**
+ * ORANGE PILL RUN V4'S OWN LIBRARY (kanban #5125): the paid day round of protocol 43 - its entry with the stake lock, the lock's one expiry
+ * height and the network manifests the lock is checked against - is read only by the page bundle as built with #5125 (SUPPORTED up to
+ * 43), frozen here beside the others: arena-client.js 39d60ab4, the bundle of protocol 42 with the testnet key-2 manifest rule (#5124) and
+ * the paid day round, built from neutral source comments. Versions 1 to 3 keep theirs: their clients, manifests and game ids do not move.
+ */
+export const LIB_OPR_V4 = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-39d60ab4.js', '39d60ab4b3e62d532fcf97bac43237f5c7dfb1daff9f981d2dd990f8d6f4b04e']);
+export const LIBS_OPR_V4 = Object.freeze(LIBS.map((l) => (l[0] === 'client' ? LIB_OPR_V4 : l)));
+
 const STYLE = `:root{color-scheme:dark;--bg:#0b0e13;--panel:#141922;--line:#2a3242;--dim:#8b95a5;--btc:#f7931a;--win:#2fd38a;--loss:#ff5d5d;--draw:#9aa7ff}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:#e6edf3;font:15px/1.45 system-ui,-apple-system,sans-serif}
 main{max-width:560px;margin:0 auto;padding:16px}
@@ -64,7 +73,7 @@ button:disabled{opacity:.45;cursor:default}
 #say{color:var(--dim);margin:10px 0 0;white-space:pre-line}#say.bad{color:#ff8a80}`;
 
 /** Each game's hosted client: its title, the body it shows, its own script. */
-export const GAMES = Object.freeze({
+export const GAMES = ({
   'rock-paper-scissors': { title: 'Rock Paper Scissors', script: 'tools/hosted-games/rps.js', body: `<main>
 <header><h1>Rock Paper Scissors</h1><span id="stake" class="chip">…</span></header>
 <button id="back" type="button">Back to the lobby</button>
@@ -111,6 +120,8 @@ export const GAMES = Object.freeze({
       <div class="tw"><table id="rScore"></table></div>
       <p class="eyebrow" id="bLine">Today's board</p>
       <div class="iboard"><table id="bTable"></table></div>
+      <p class="eyebrow" id="potLine" hidden>Today's pot</p>
+      <div class="iboard"><table id="pTable" hidden></table></div>
       <p class="why" id="rSay" role="status"></p>
       <div class="row"><button class="primary" id="againBtn" type="button">Back to the lobby</button></div>
     </div>
@@ -127,6 +138,11 @@ export const GAMES = Object.freeze({
   <div id="hudctl"><button class="snd" id="sndBtn" type="button" aria-label="Sound">🔊</button><span class="tag" id="modeTag">·</span></div>
 </div>` },
 });
+// ORANGE PILL RUN V4 (kanban #5125 rule 9): the same screen - with room on the result sheet for a paid day's pot (the stake, the players, the
+// pot, each place's share and payout and this player's place, as the round's seats name them: hosted-run.js showPot) - and its own library,
+// LIB_OPR_V4. Versions 1 to 3 keep the packages built for them (packages/orange-pill-run/hosted, hosted-v2, and the seats' hosted-v3).
+GAMES['orange-pill-run-v4'] = Object.freeze({ ...GAMES['orange-pill-run'], card: 5125, libs: LIBS_OPR_V4 });
+Object.freeze(GAMES);
 
 /** ORANGE PILL RUN'S LOOK: its page's own style (the template's one <style>), and what the hosted header adds. */
 const OPR_TEMPLATE = 'packages/orange-pill-run/client/index.template.html';

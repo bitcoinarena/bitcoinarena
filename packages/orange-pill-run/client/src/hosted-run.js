@@ -28,15 +28,15 @@ import { receiptsNeeded } from "../../../arena-protocol/src/threshold.js";
 import { SIGNED_RECEIPT_BYTES, splitSignedReceipt, decodeCheckpointReceipt, receiptId } from "../../../arena-protocol/src/receipt.js";
 import { splitSigned, decodeCheckpoint, checkpointId } from "../../../arena-protocol/src/checkpoint.js";
 import { bytesUpTo } from "../../../arena-client/src/reread.js";
-// THE ENTRY AS THE TREE DECODES IT (measured on dn3991: the games' frozen client library, built before #3990, refuses a day round's entry -
+// THE ENTRY AS THE TREE DECODES IT (measured on a devnet: the games' frozen client library, built before #3990, refuses a day round's entry -
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
 import { decodeEntryContract, entryId, runTicksForEntry } from "../../../arena-protocol/src/contracts.js";
 import { roundEndMs } from "../../../arena-protocol/src/first-mark.js";
 import { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, agreedBoard, coreCandles, entryRefusal,
-  boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf } from "./hosted-plan.js";
+  boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf, agreedPot, potTerms, sharePct } from "./hosted-plan.js";
 
 const W0 = window;
-W0.ARENA_OPR_HOSTED = { cutsOf, batchEnd, marksAt, dueMs, ticksDue, agreedLevel, agreedBoard, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, FIRST_MARK, LAG_MS };
+W0.ARENA_OPR_HOSTED = { cutsOf, batchEnd, marksAt, dueMs, ticksDue, agreedLevel, agreedBoard, agreedPot, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, FIRST_MARK, LAG_MS };
 const C = W0.ARENACLIENT, A = W0.ARENA_HOSTED;
 const O = W0.ARENA_OPR_HOSTED;
 const $ = (id) => document.getElementById(id);
@@ -134,6 +134,8 @@ else A.ready.then(async () => {
   try { runTicks = Math.min(CORE.RUN_TICKS, runTicksForEntry(join, round.blockTicks, true)); endMs = Number(roundEndMs(round)); } catch (e) { return stop("the round names no run length: " + e.message); }
   const named = new Map(); for (const b of bs) { const n = b && b.day ? Number(b.day.attempts) : NaN; if (Number.isInteger(n) && n > 0) named.set(n, (named.get(n) || 0) + 1); }
   const attempts = ([...named].find(([, c]) => c >= needed) || [0])[0];
+  // A PAID DAY (kanban #5125 rule 9): the stake, the players and the pot as `needed` seats name them; a free day shows none of it
+  const ap = agreedPot(bs, needed);
   const candles = coreCandles(lv.level.candles);
   // the seed derived here again: the same candles and round give the same level at every seat and in every page (CORE.levelSeed, ruling 12050 Q2)
   say("Building the level …");
@@ -151,7 +153,11 @@ else A.ready.then(async () => {
     bb.textContent = "BTC " + usd(lastC); sp.className = ch >= 0 ? "up" : "dn"; sp.textContent = (ch >= 0 ? "▲ " : "▼ ") + Math.abs(ch).toFixed(1) + "% in 24 h";
     sm.textContent = "the day's chart, as " + lv.seats + " of the round's nodes hold it"; el.append(bb, sp, sm);
     const dl = $("iFacts"); dl.textContent = ""; dl.hidden = false;
-    for (const [k, v] of [["Attempt", attempts ? (Number(entry.attempt) + 1) + " of " + attempts : String(Number(entry.attempt) + 1)], ["Run", Math.round(runTicks / 60) + " s at most"], ["Board until", Number.isFinite(endMs) ? new Date(endMs).toISOString().slice(11, 16) + " UTC" : "-"]]) {
+    const facts = [["Attempt", attempts ? (Number(entry.attempt) + 1) + " of " + attempts : String(Number(entry.attempt) + 1)], ["Run", Math.round(runTicks / 60) + " s at most"], ["Board until", Number.isFinite(endMs) ? new Date(endMs).toISOString().slice(11, 16) + " UTC" : "-"]];
+    if (ap.ok) facts.push(["Stake", ap.pot.stakeSat.toLocaleString("en-US") + " sat"], ["Pot", ap.pot.potSat.toLocaleString("en-US") + " sat · " + ap.pot.players + " players"]);
+    O.pot = ap.ok ? ap.pot : null;
+    if (ap.ok) $("iLine").textContent = "Run yesterday's Bitcoin chart. " + potTerms(ap.pot) + ".";
+    for (const [k, v] of facts) {
       const d = document.createElement("div"), dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = v; d.append(dt, dd); dl.append(d);
     }
   }
@@ -331,10 +337,31 @@ else A.ready.then(async () => {
     };
     // kanban #4597: only a board `needed` seats name identically is painted (final only when they all say final), never one seat's answer
     const showBoard = (got) => {
+      showPot(got);
       const ab = agreedBoard(got, needed);
       if (!ab.ok) { if (!O.board) $("bLine").textContent = "Today's board: " + ab.why; return; }
       const b = ab.board; paintBoard(b);
       O.board = { final: b.final === true, players: (b.boards.players || []).length, rank: ((b.boards.players || []).find((r) => r.entryId === h.entry) || {}).rank || null };
+    };
+    // THE PAID DAY'S POT (kanban #5125 rule 9): stake, players, pot, each place's share and payout so far, and this player's place - only as
+    // `needed` seats name it, and only where this client's page has the room for it (a client without #potLine shows none)
+    const showPot = (got) => {
+      const line = $("potLine"), tb = $("pTable");
+      if (!line) return;
+      const ap2 = agreedPot(got, needed);
+      if (!ap2.ok) { if (!ap2.free && !O.potShown) line.textContent = "Today's pot: " + ap2.why; return; }
+      const p = ap2.pot, me = C.toHex(entry.playerPubkey), mineAt = p.ranking.find((r) => r.player === me);
+      O.pot = p; O.potShown = true;
+      line.hidden = false;
+      line.textContent = p.refunded ? "Today's pot: " + p.players + " players - every stake is refunded (" + potTerms(p) + ")."
+        : "Today's pot: " + p.potSat.toLocaleString("en-US") + " sat from " + p.players + " players" + (p.decided ? ", final" : ", provisional") + (mineAt ? " · your place " + mineAt.place : "") + ". " + potTerms(p) + ".";
+      if (!tb) return;
+      tb.textContent = ""; tb.hidden = false;
+      p.shares.forEach((bp, i) => {
+        const r = p.ranking.find((x) => x.place === i + 1), tr = tb.insertRow();
+        if (r && r.player === me) tr.className = "me";
+        for (const v of ["#" + (i + 1), sharePct(bp), r ? short(r.player) : "-", r ? r.payoutSat.toLocaleString("en-US") + " sat" : "-"]) { const td = tr.insertCell(); td.textContent = v; }
+      });
     };
     let mine = null, agreeing = 0;
     for (let n = 0; n < 40 && !(mine && agreeing >= needed); n++) {
