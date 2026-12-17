@@ -80,6 +80,9 @@ test('#5213 (w3v3 finding 2): k\'s answers reach k+1\'s leader 710 ms late as we
     const outcomes = got.map((g, i) => `${k + i}:${g.state || (g.ok ? (g.certified ? 'CERTIFIED' : g.empty ? 'EMPTY' : 'UNCERTIFIED') : 'REFUSED')}@+${ends[i]}${g.why ? ` (${g.why.slice(0, 120)})` : ''}`);
     console.log('  MEASURED #5213 finding 2:', JSON.stringify(outcomes));
     assert.ok(got.filter((g) => g.state === 'SKIPPED').length <= 1, `more than one batch skipped: ${outcomes.join(' | ')}`);
+    // rulings 16093, 16094: every lead ends before its limit - maxLag, and the same seat's next turn (committee size x interval)
+    const limitMs = Math.min(leaderOf(k).orderBook.maxLagMs, w.nodes.length * B);
+    assert.ok(ends.every((e) => e < limitMs), `a lead ended past its limit ${limitMs} ms: ${outcomes.join(' | ')}`);
     assert.ok(got[1].ok && got[1].certified, `k+1 did not book: ${outcomes.join(' | ')}`);
     assert.deepEqual(ordersOf(k + 1), [toHex(O.eid)]);
     assert.ok(states(k + 1).filter((x) => x === 'CERTIFIED').length >= 5);

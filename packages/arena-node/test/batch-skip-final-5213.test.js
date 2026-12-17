@@ -40,6 +40,9 @@ test('#5213 (15989 point 1): an unreachable k-1 leader (asks fail after 710 ms, 
     const outcomes = got.map((g, i) => `${k + i}:${g.state || (g.ok ? (g.certified ? 'CERTIFIED' : g.empty ? 'EMPTY' : 'UNCERTIFIED') : 'REFUSED')}@+${ends[i]}${g.why ? ` (${g.why.slice(0, 120)})` : ''}`);
     console.log('  MEASURED #5213 chain:', JSON.stringify(outcomes));
     assert.ok(got.filter((g) => g.state === 'SKIPPED').length <= 1, `one unreachable k-1 leader skipped more than one batch: ${outcomes.join(' | ')}`);
+    // rulings 16093, 16094: every lead ends before its limit - maxLag, and the same seat's next turn (committee size x interval)
+    const limitMs = Math.min(leaderOf(k).orderBook.maxLagMs, w.nodes.length * B);
+    assert.ok(ends.every((e) => e < limitMs), `a lead ended past its limit ${limitMs} ms: ${outcomes.join(' | ')}`);
     const booked = got.findIndex((g) => g.ok && g.certified);
     assert.ok(booked >= 0 && booked <= 1, `the order is not certified in k or k+1: ${outcomes.join(' | ')}`);
     assert.deepEqual(ordersOf(k + booked), [toHex(O.eid)]);
