@@ -134,6 +134,8 @@ Each seat fetches it, runs the check and hosts it. An owner can turn this off.
 
 Every bonded node hosts a market with a source (the owner 2026-10-31). Its rounds say so in their question (`event.allBonded`, protocol 23), so no advertisement has to name a new market. The whitelist of sources is a separate vote (#921).
 
+A round contract's optional fields are found from its end, by lengths and end markers, until protocol 43 reads them forward (#5006, ruling #5242). Until then the encoder refuses a creator key (or a start deadline, series index or rule value) whose last bytes would read back as another field, with an error naming the field: choose another key. About one creator key in eight million is hit. No valid round is lost, as no node could read those bytes.
+
 A node must be bonded to publish. A seat refuses a market on an unlisted host, code that fails the check, or a sixth market from one developer. A market on a number cannot be signed yet: its nodes are not drawn. The category has no field in the manifest yet.
 
 ## Changes needed
