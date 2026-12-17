@@ -2648,8 +2648,17 @@ const isCompressedPoint = (k) => k instanceof Uint8Array && k.length === 33 && (
  * The balance constants live in the contract because 18A.7 says they must:
  * a contract that leaves the rank curve flat or exposure additive is one whose
  * safe route is +EV, and a client has to be able to see that before entering.
+ *
+ * ONLY BYTES THAT READ BACK AS THE ROUND THEY NAME (kanban #5006, ruling #5242 Q2, until protocol 43): the optional tail is
+ * found from its end, by lengths and end markers, so free bytes at the end of one field (a creator key, a start deadline, a
+ * series index, a rule's bond floor) can look like another field's marker. Such a contract is refused here, naming the field to
+ * change; it was never a round any node could read, so nothing valid is lost. The decoder is unchanged.
  */
 function encodeRoundContract(c) {
+  return tailReadsBack(writeRoundContract(c), c);
+}
+
+function writeRoundContract(c) {
   // A CUSTODY THIS NETWORK HAS FIRST (§23.6): anything but FEDERATION throws that it is not one - before any
   // question that only a FEDERATION round is asked.
   custodyByte(c.custody);
@@ -2921,13 +2930,8 @@ function encodeRoundContract(c) {
     }
     w.u16(w.len - start + 3);
     w.u8(EVENT_MARKER);
-    return kindReadsBack(w.finish(), c);
   }
-  // A CONTRACT THAT ASKS NO QUESTION NEVER READS AS ONE: its last bytes (a creator key is any 32) could end like a question's
-  // tail by chance, and its decoding would then be another round than the one written - refused here, never misread there
-  const out = w.finish();
-  if (out[out.length - 1] === EVENT_MARKER && contractEventTail(out, out.length - contractTailStart(out))) throw new Error('these contract bytes would read back as a round that asks its own question: name another creator key');
-  return kindReadsBack(out, c);
+  return w.finish();
 }
 
 /** The byte around a market round's kind (kanban #1425), and the kind's byte. */
@@ -2938,19 +2942,69 @@ const MARKET_KIND_OF = Object.freeze({ 1: 'book', 2: 'pool' });
 function marketKindAt(b, tailEnd, left, version) {
   return version >= TWO_ZERO_VERSION && left >= 3 && b[tailEnd - 1] === MARKET_KIND_MARKER && b[tailEnd - 3] === MARKET_KIND_MARKER && MARKET_KIND_OF[b[tailEnd - 2]] ? tailEnd - 3 : -1;
 }
-/** A contract whose bytes would read back with another kind than it names (a key ending like the kind's 3 bytes) is refused, never misread. */
-function kindReadsBack(out, c) {
-  const v = Number(c.protocolVersion === undefined || c.protocolVersion === null ? PROTOCOL_VERSION : c.protocolVersion);
-  if (!(v >= TWO_ZERO_VERSION)) return out;
+// THE FIELDS THE BACKWARD READ FINDS BY LENGTH AND END MARKERS (kanban #5006), as a reader names them; a question is found by
+// its own closing marker and length, so only the fields before it carry free bytes that can be misread.
+const TAIL_FIELDS = Object.freeze({ startDeadlineTicks: 'start deadline', seriesId: 'series', roundIndex: 'series', rules: 'rules',
+  creatorPubkey: 'creator key', sourceRoundId: 'source round', marketKind: 'market kind', event: 'question' });
+const tailShow = (x) => JSON.stringify(x === undefined ? null : x, (k, v) => (v instanceof Uint8Array ? Array.from(v).join(',') : typeof v === 'bigint' ? String(v) : v));
+function tailValue(c, f) {
+  const x = c[f];
+  if (f === 'startDeadlineTicks' && x === START_DEADLINE_TICKS) return 'null';                 // the default is written by omitting it
+  if (f === 'event' && x) return tailShow({ q: x.question, o: x.outcomes, t: x.resolveAtMs, s: x.scalar ?? null, a: x.allBonded === true });
+  if (f === 'rules' && x) return tailShow(['equivocation', 'noQuorum', 'finality', 'slashing', 'disconnect', 'claimWindowDays', 'bondMinGameVerifySats', 'bondMinSettlementSats'].map((k) => x[k]));
+  return tailShow(x ?? null);
+}
+/** The tail fields `bytes` read back with other than `c` names, [] when it reads back whole, or null when no node reads them. */
+function tailMisread(bytes, c) {
   let back;
-  try { back = decodeRoundContract(out).marketKind; } catch (e) {
-    // bytes naming no kind that end like one would be read as one and then fail: refused here, by name
-    if ((c.marketKind || null) === null && out.length >= 3 && out[out.length - 1] === MARKET_KIND_MARKER && out[out.length - 3] === MARKET_KIND_MARKER && MARKET_KIND_OF[out[out.length - 2]])
-      throw new Error('these contract bytes would read back with another market kind than they name: name another creator key or source');
-    return out;                                                // what else it is, its own checks say
+  try { back = decodeRoundContract(bytes); } catch { return null; }
+  return Object.keys(TAIL_FIELDS).filter((f) => tailValue(back, f) !== tailValue(c, f));
+}
+// a value of each free field that holds no marker byte (0x11 is none of 0xc1..0xc5, nor a kind byte)
+const NEUTRAL = Object.freeze({
+  creatorPubkey: () => new Uint8Array(32).fill(0x11),
+  sourceRoundId: () => new Uint8Array(32).fill(0x11),
+  startDeadlineTicks: (c) => (START_DEADLINE_TICKS === 1 ? 2 : 1),
+  seriesId: () => new Uint8Array(32).fill(0x11),
+  roundIndex: () => 0,
+  rules: (c) => ({ ...c.rules, equivocation: new Uint8Array(32).fill(0x11), noQuorum: new Uint8Array(32).fill(0x11), finality: new Uint8Array(32).fill(0x11),
+    slashing: new Uint8Array(32).fill(0x11), disconnect: 0, claimWindowDays: 0, bondMinGameVerifySats: 0x1111n, bondMinSettlementSats: 0x1111n }),
+});
+// bytes naming no kind whose part before the question ends like one: read as a kind, and then as no round
+function endsLikeKind(out, c) {
+  if ((c.marketKind ?? null) !== null || !(Number(c.protocolVersion ?? PROTOCOL_VERSION) >= TWO_ZERO_VERSION)) return false;
+  let end = out.length;
+  if (c.event) { try { end = writeRoundContract({ ...c, event: undefined }).length; } catch { return false; } }
+  return marketKindAt(out, end, 3, TWO_ZERO_VERSION) >= 0;
+}
+function tailReadsBack(out, c) {
+  const off = tailMisread(out, c);
+  if (off && off.length === 0) return out;
+  if (off === null) {
+    // bytes no node reads: the tail's doing only if the same contract with no tail reads; anything else its own checks say
+    const bare = { ...c };
+    for (const f of Object.keys(TAIL_FIELDS)) delete bare[f];
+    try { decodeRoundContract(writeRoundContract(bare)); } catch { return out; }
   }
-  if ((back || null) !== (c.marketKind || null)) throw new Error('these contract bytes would read back with another market kind than they name: name another creator key or source');
-  return out;
+  // which named field's free bytes did it: each one in turn given bytes that hold no marker
+  const blame = [];
+  for (const f of ['creatorPubkey', 'startDeadlineTicks', 'seriesId', 'roundIndex', 'rules', 'sourceRoundId']) {
+    if (c[f] === undefined || c[f] === null) continue;
+    const name = TAIL_FIELDS[f];
+    if (blame.includes(name)) continue;
+    const fixed = { ...c, [f]: NEUTRAL[f](c) };
+    let bytes;
+    try { bytes = writeRoundContract(fixed); } catch { continue; }
+    const left = tailMisread(bytes, fixed);
+    if (left && left.length === 0) blame.push(name);
+  }
+  const what = off === null ? (endsLikeKind(out, c) ? 'another market kind' : 'bytes no node reads')
+    : off.includes('marketKind') ? 'another market kind' : off.includes('event') ? 'a round that asks its own question'
+      : 'another ' + [...new Set(off.map((f) => TAIL_FIELDS[f]))].join(' and ');
+  const names = blame.length ? blame : ['creator key'];
+  throw new Error(`these contract bytes would read back as another round than they name (${what}): `
+    + `the round contract's optional tail is read from its end, and the ${names.join(' or the ')} ends in bytes it takes for another field - `
+    + `choose another ${names.join(' or another ')} (kanban #5006)`);
 }
 
 /**
