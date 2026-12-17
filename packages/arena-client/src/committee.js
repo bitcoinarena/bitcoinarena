@@ -25,7 +25,7 @@ import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { setListingCensus } from '../../arena-protocol/src/game-registry.js';
 import { seriesRoundIdOf } from '../../arena-protocol/src/contracts.js';
 import { reseatDigest, reseatChecks, wordsSeatingProved, RESEATS_KEPT } from '../../arena-protocol/src/early-reseat.js';   // kanban #4455
-import { agreedChain, httpProvider, headerSources } from './headers.js';
+import { agreedChain, agreedChainKey, httpProvider, headerSources } from './headers.js';
 import { fetchRound } from './join.js';
 import { explorerAgrees } from './explorer-check.js';
 import { chainAnchorsFor } from './directory.js';
@@ -200,7 +200,9 @@ async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, 
   // A FEW SEATS, NOT EVERY ONE (headers.js headerSources): two must agree, two may be slow
   const picked = headerSources(nodes);
   const providers = picked.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
-  let chain = await agreedChain(providers, { least: Math.min(least, providers.length), anchor });
+  // kanban #5378: with a chain this client agreed before (kept per network), each seat is asked only for the headers past it
+  const keep = anchorAt ? undefined : agreedChainKey(contract.networkId);
+  let chain = await agreedChain(providers, { least: Math.min(least, providers.length), anchor, keep });
   // AND THE OTHER SEATS WHEN TOO FEW OF THOSE ANSWERED (playtest 2026-10-24 21:08Z: "no agreed headers: only 1 of 4 providers gave a
   // chain" - two of the four picked were second-host seats answering /headers in 4-15 s right after a restart, while 12 others answered in
   // 0.2 s): every seat not asked yet is asked, the same two needed to agree
@@ -213,7 +215,7 @@ async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, 
     for (let i = 0, k = 0; !chain.ok && i < rest.length && k < HEADER_TURNS; i += turn, k++) {
       const some = rest.slice(i, i + turn);
       const more = some.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
-      const again = await agreedChain(more, { least: Math.min(least, more.length), anchor });
+      const again = await agreedChain(more, { least: Math.min(least, more.length), anchor, keep });
       chain = again.ok ? again : { ...chain, why: `${chain.why}; seats ${i + 1}-${i + some.length} of the other ${rest.length}: ${again.why}` };
     }
   }

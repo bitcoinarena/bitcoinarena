@@ -27,7 +27,7 @@
 // guessing which - so the answer is that there is no answer yet, by name. A
 // SHORTER chain is not a disagreement: it is omission, it is the case this
 // design expects, and the longer one simply carries it.
-import { chainWork, blockHashOf, targetOf } from '../../arena-protocol/src/chain.js';
+import { chainWork, blockHashOf, targetOf, previousHashOf } from '../../arena-protocol/src/chain.js';
 import { HEADER_BYTES } from '../../arena-protocol/src/chain.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { readWithOneRetry } from './reread.js';
@@ -47,10 +47,19 @@ import { readWithOneRetry } from './reread.js';
  * counted while reading rather than only on `content-length`, because that
  * header is the provider's word too.
  */
-export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000 } = {}) {
+export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, from } = {}) {
   const cap = maxHeaders * HEADER_BYTES;
+  // ONLY THE NEW HEADERS (kanban #5378): `from` asks a seat for the headers from that height on (GET /headers?from=<height>). A seat
+  // that knows the parameter names the height in X-Arena-Headers-From and the answer carries it as `fromHeight` (it may be empty: the
+  // seat holds nothing past it); an older seat ignores the parameter and answers its whole chain, which is returned as such.
+  const delta = Number.isSafeInteger(from) && from > 0;
+  if (delta) url = `${url}${String(url).includes('?') ? '&' : '?'}from=${from}`;
   const r = await readWithOneRetry(fetcher, url, { signal });
-  if (!r.ok) throw new Error(`the provider answered ${r.status}`);
+  if (!r.ok) { const e = new Error(`the provider answered ${r.status}`); e.status = r.status; throw e; }
+  const said = delta && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-arena-headers-from') : null;
+  if (said !== null && said !== undefined && said !== String(from))
+    throw new Error(`the provider answered from height ${said}, not the ${from} asked`);
+  const fromHeight = said !== null && said !== undefined ? from : undefined;
 
   const offered = Number(r.headers.get('content-length') || 0);
   if (offered > cap)
@@ -80,11 +89,12 @@ export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders
       throw new Error(`the provider sent more than the ${cap} bytes this client reads`);
   }
 
-  if (body.length === 0 || body.length % HEADER_BYTES !== 0)
+  if ((body.length === 0 && fromHeight === undefined) || body.length % HEADER_BYTES !== 0)
     throw new Error(`${body.length} bytes is not a whole number of headers`);
   const out = [];
   for (let at = 0; at < body.length; at += HEADER_BYTES)
     out.push(body.subarray(at, at + HEADER_BYTES));
+  if (fromHeight !== undefined) out.fromHeight = fromHeight;
   return out;
 }
 
@@ -106,10 +116,41 @@ export function httpProvider(where, { tag, ...rest } = {}) {
   const at = (ask) => (typeof where === 'function' ? where(ask) : where);
   const get = (ask, opts) => headersOverHttp(at(ask), { ...rest, ...opts });
   get.tag = tag || (typeof where === 'string' ? new URL(where).origin : undefined);
+  get.delta = true;   // kanban #5378: it can ask a seat for the headers from a height on
   return get;
 }
 
 const tips = (headers) => headers.map((h) => toHex(blockHashOf(h)));
+
+/**
+ * THE CHAIN THIS CLIENT LAST AGREED, PER NETWORK (kanban #5373; ported for #5378 as far as the delta read needs it): kept by the
+ * client itself (never a page's value), so the next agreed-chain read asks each seat only for the headers past it.
+ */
+export const AGREED_KEPT_MS = 600000;
+/** the key a kept chain is filed under: the round's network id, or mainnet */
+export const agreedChainKey = (networkId) => (networkId instanceof Uint8Array ? toHex(networkId)
+  : typeof networkId === 'string' && networkId ? networkId.toLowerCase() : 'mainnet');
+const agreedKept = new Map();   // network key -> { at, chain }
+export function keepAgreedChain(key, chain, nowMs = Date.now()) {
+  if (!key || !chain || !chain.ok || !Array.isArray(chain.headers) || !chain.headers.length) return;
+  const had = agreedKept.get(key);
+  // a shorter chain does not replace a longer one read less than a minute before it (two reads that ended out of order)
+  if (had && nowMs - had.at < 60000 && had.chain.headers.length > chain.headers.length) return;
+  agreedKept.set(key, { at: nowMs, chain });
+}
+export function keptAgreedChain(key, { nowMs = Date.now(), maxAgeMs = AGREED_KEPT_MS } = {}) {
+  const had = key ? agreedKept.get(key) : null;
+  return had && nowMs - had.at < maxAgeMs ? { at: had.at, chain: had.chain } : null;
+}
+/** for tests: forget every kept chain */
+export function forgetAgreedChains() { agreedKept.clear(); }
+/**
+ * HOW FAR BELOW THE PROVEN TIP A DELTA READ STARTS (kanban #5378): a reorganisation up to this deep is still read as a delta (the
+ * seat's new blocks link onto a block both hold); a deeper one does not link and is read whole. The same depth as a tip split.
+ */
+export const DELTA_BACK_BLOCKS = 12;
+/** how old a kept chain may be and still be the base of a delta read: it only saves bytes, a stale one fails the link and reads whole */
+export const DELTA_KEPT_MS = 6 * 3600 * 1000;
 /** How deep a split at the tip may run and still be a split, not a fork: twice the six blocks a beacon is taken under. */
 export const TIP_SPLIT_BLOCKS = 12;
 /**
@@ -131,7 +172,7 @@ export const TIP_LAG_BLOCKS = 1;
  * `least` is 2 and is not a tuning knob - it is the whole property. One source
  * is a directory, which is the thing 25.1 exists to remove.
  */
-export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, anchor } = {}) {
+export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, back = DELTA_BACK_BLOCKS } = {}) {
   // AN ANCHOR IS NOT OPTIONAL, and it may not come from the page.
   //
   // Agreement and mining together still only prove that a set of headers is a
@@ -166,6 +207,28 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
       return { ok: false, why: `providers ${tags.get(tag)} and ${i} are the same source, ${tag}` };
     tags.set(tag, i);
   }
+  // A CLIENT THAT HOLDS A PROVEN CHAIN ASKS ONLY FOR WHAT IS NEW (kanban #5378: ~1.03 MB of /headers per seat, four seats per round
+  // start, cut at 10 s in a busy tab). `proven` is a chain this client agreed itself (or the one kept under `keep`); each provider that
+  // can (httpProvider) is asked for the headers from DELTA_BACK_BLOCKS below its tip on, and its answer counts only if it links onto
+  // the proven block just below - then it IS that provider's whole chain (the hash link commits to every block below), weighed by the
+  // same rule as a whole read. A seat that does not know the parameter (400), answers nothing past the height, or whose answer does not
+  // link (a deeper reorganisation, another chain) is read whole, as before; an older seat that ignores the parameter answers whole anyway.
+  let base = Array.isArray(proven) ? proven : proven && Array.isArray(proven.headers) ? proven.headers : null;
+  if (!base && keep) { const kept = keptAgreedChain(keep, { maxAgeMs: DELTA_KEPT_MS }); base = kept ? kept.chain.headers : null; }
+  const from = base && base.length > back + 1 ? base.length - back : 0;
+  const below = from ? blockHashOf(base[from - 1]) : null;
+  const sameBytes = (x, y) => x.length === y.length && x.every((v, k) => v === y[k]);
+  const read = async (p, signal) => {
+    if (!from || !p.delta) return { headers: await p(ask, { signal }), delta: false };
+    let got;
+    try { got = await p(ask, { signal, from }); } catch (e) {
+      if (e && e.status === 400 && !signal.aborted) return { headers: await p(ask, { signal }), delta: false, whole: 'the seat does not read from=' };
+      throw e;
+    }
+    if (got.fromHeight !== from) return { headers: got, delta: false };   // an older seat: its whole chain
+    if (got.length && sameBytes(previousHashOf(got[0]), below)) return { headers: base.slice(0, from).concat(got), delta: true };
+    return { headers: await p(ask, { signal }), delta: false, whole: got.length ? 'its new headers do not link onto the proven chain' : 'it holds nothing past the proven chain' };
+  };
 
   const answers = await Promise.all(providers.map(async (p, at) => {
     let timer;
@@ -176,8 +239,8 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
       // The read is aborted, not merely abandoned: a provider that never
       // answers would otherwise hold a socket open for the rest of the run.
       const stop = new AbortController();
-      const headers = await Promise.race([
-        Promise.resolve().then(() => p(ask, { signal: stop.signal })),
+      const { headers, delta } = await Promise.race([
+        Promise.resolve().then(() => read(p, stop.signal)),
         new Promise((_, no) => {
           timer = setTimeout(() => {
             stop.abort();
@@ -196,7 +259,7 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
       if (!held)
         return { at, ok: false, why: `this chain does not contain ${anchors.map(toHex).join(' or ')}, the block this client is anchored to`
           + ` (it answered ${headers.length} headers, tip ${hashes[hashes.length - 1]})` };
-      return { at, ok: true, headers, work: seen.work, hashes, anchor: held };
+      return { at, ok: true, headers, work: seen.work, hashes, anchor: held, delta };
     } catch (e) {
       // THE CAUSE, NOT ONLY "fetch failed" (M3.3-27): Node's fetch puts the
       // socket's own words - a reset, a closed keep-alive - in `cause`.
@@ -246,15 +309,21 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
     const seen = weigh(best);
     // a heavier answer that forks off this chain is already in `refused` by name, with the block it does not share
     if (seen.ok) {
-      if (!seen.result.split) return cutBest && cutBest.headers.length >= seen.result.headers.length ? cutBest : seen.result;
+      if (!seen.result.split) return done(cutBest && cutBest.headers.length >= seen.result.headers.length ? cutBest : seen.result);
       if (!cutBest || seen.result.headers.length > cutBest.headers.length) cutBest = seen.result;
       continue;
     }
     if (!firstWhy) firstWhy = seen.why;
   }
-  if (cutBest) return cutBest;
+  if (cutBest) return done(cutBest);
   return { ok: false, why: firstWhy };
 
+  // kanban #5378: how many answers were delta reads, and the agreed chain kept for the next read
+  function done(result) {
+    const out = { ...result, deltaReads: good.filter((a) => a.delta).length };
+    if (keep) keepAgreedChain(keep, out);
+    return out;
+  }
   function weigh(best) {
     const inBest = new Set(best.hashes);
 

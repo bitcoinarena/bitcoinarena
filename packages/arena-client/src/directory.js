@@ -34,7 +34,7 @@ import {
 } from '../../arena-protocol/src/chain.js';
 import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
-import { agreedChain } from './headers.js';
+import { agreedChain, agreedChainKey } from './headers.js';
 import { askForBond } from './bond.js';
 
 const BONDS_KEPT = new WeakMap();   // proof headers -> (bond providers -> a bond that held), see discover
@@ -349,6 +349,7 @@ export async function discover({
     chain = await agreedChain(headers, {
       anchor: chainAnchorsFor(networkId), ask,
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
+      keep: agreedChainKey(networkId),   // kanban #5378: a delta read when this client holds a chain it agreed
     });
     if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
   }
@@ -377,6 +378,7 @@ export async function discover({
     const fresh = await agreedChain(headers, {
       anchor: chainAnchorsFor(networkId), ask,
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
+      keep: agreedChainKey(networkId),   // kanban #5378: a delta read when this client holds a chain it agreed
     });
     if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
     chain = fresh;

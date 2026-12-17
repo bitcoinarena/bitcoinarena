@@ -95,7 +95,7 @@ import { nodeStanding, endpointWarning, standingExplained } from './node-standin
 import { gameStanding, unpaidWarning, advertStaleWarning, advertFundsWarning, updaterWarning } from './game-standing.js';
 import { bondMinInForce, bondMinWarning, medianHistory, NOTICE_BLOCKS } from '../../arena-protocol/src/bond-min-notice.js';
 import { creatorSignatureStands, seriesCreatorStands } from '../../arena-protocol/src/creator.js';
-import { blockHashOf } from '../../arena-protocol/src/chain.js';
+import { blockHashOf, HEADER_BYTES } from '../../arena-protocol/src/chain.js';
 import { explorerAgrees } from '../../arena-client/src/explorer-check.js';
 import { rulesStand } from '../../arena-protocol/src/rules.js';
 import { stakeWithinCeiling, isTestNetwork, maxRoundPoolSats, attestedGrossCapSats, minCap, incomeSeatSats, INCOME_SEASON_BLOCKS } from '../../arena-protocol/src/census-health.js';
@@ -667,10 +667,13 @@ const CORS = {
     + 'x-marks, x-dropped, x-through-tick, x-equivocations, x-ticks-at, x-no-quorum, '
     + 'x-foreign-receipts, x-nostr-published, x-question, x-outcomes, x-resolve-at-ms, x-entry-close-in-ms, retry-after, '
     + 'x-arena-served, '   // kanban #4396 Q5: the login page keeps a node's signed serving header of a wrong /app/ answer as the proof it posts
-    + 'x-arena-served-file',   // kanban #4894: every page file signed over (origin, path, sha256, release id, time ms); the login page refuses one without it
+    + 'x-arena-served-file, '   // kanban #4894: every page file signed over (origin, path, sha256, release id, time ms); the login page refuses one without it
+    + 'x-arena-headers-from',   // kanban #5378: GET /headers?from=<height> says the height its first header is at
 };
 
 // kanban #4506 (3): the preflight of the entry door (POST /entry) alone allows the entry proof header
+// kanban #5378: the highest height GET /headers?from= takes (Bitcoin is far below it for centuries; a bigger number is a bad ask, 400)
+const HEADERS_FROM_MOST = 100000000;
 const CORS_ENTRY_DOOR = { ...CORS, 'access-control-allow-headers': CORS['access-control-allow-headers'] + ', ' + ENTRY_PROOF_HEADER };
 
 const bytes = (res, code, body) => {
@@ -15111,6 +15114,20 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const hb = typeof headerBytes === 'function' ? headerBytes() : headerBytes;
         if (!hb)
           return text(res, 404, 'this node was given no chain to serve; a chain comes from providers');
+        // ONLY THE NEW HEADERS FOR A CLIENT THAT HOLDS A PROVEN CHAIN (kanban #5378, after #5373: every agreed-chain read was ~1.03 MB per
+        // seat, four seats per round start): ?from=<height> answers the headers from that height on, the same 80-byte records, and says the
+        // height in X-Arena-Headers-From so a client can tell this answer from an older seat's whole chain. A height that is not a plain
+        // decimal or past HEADERS_FROM_MOST is refused (400); a height past this seat's tip is an empty answer, not an error.
+        const fromRaw = url.searchParams.get('from');
+        if (fromRaw !== null) {
+          if (!/^\d{1,9}$/.test(fromRaw) || Number(fromRaw) > HEADERS_FROM_MOST)
+            return text(res, 400, `from must be a block height from 0 to ${HEADERS_FROM_MOST}`);
+          const from = Number(fromRaw);
+          const all = Buffer.from(hb);
+          const part = from * HEADER_BYTES >= all.length ? Buffer.alloc(0) : all.subarray(from * HEADER_BYTES);
+          res.writeHead(200, { 'content-type': 'application/octet-stream', 'x-arena-headers-from': String(from), ...CORS });
+          return res.end(part);
+        }
         res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS });
         return res.end(Buffer.from(hb));
       }
