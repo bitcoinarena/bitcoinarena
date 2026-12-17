@@ -28,8 +28,8 @@ export const POCKET_FEE_ALLOWANCE_BPS = 200n;
 export const POCKET_FEE_ALLOWANCE_FLOOR_MSAT = 20000n;
 /** The words a seat answers when a hoster's pockets have reached its bond (ruling 14792 tests: "this host is full, choose another"). */
 export const POCKET_HOST_FULL = 'this host is full, choose another';
-/** A paid entry with a pocket is hosted by a node of the round's committee (spec ruling #5227 point 1). */
-export const POCKET_HOSTER_NOT_ON_ROUND = 'a pocket ticket names a hoster of the round\'s committee: open this round at one of its nodes';
+/** A pocket entry's hoster only needs a bond (owner decision 2026-12-17 on spec ruling #5227 point 1: "Er muss nur eine Bond haben."). */
+export const POCKET_HOSTER_NO_BOND = 'the hoster holds no bond: a pocket entry is hosted by a bonded node';
 
 const is32P = (b) => b instanceof Uint8Array && b.length === 32;
 const b32 = (k, what) => {
@@ -101,16 +101,16 @@ export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = 
   if (BigInt(contract.stakeMsat || 0n) <= 0n) return { ok: false, why: 'a free round needs no pocket ticket' };
   if (BigInt(t.expiryMs) !== BigInt(contract.entryCloseMs)) return { ok: false, why: 'a pocket ticket expires at its round\'s entry close' };
   if (!(BigInt(nowMs) < BigInt(contract.entryCloseMs))) return { ok: false, why: 'that round\'s entry is closed' };
-  // THE HOSTER IS A NODE OF THE ROUND (spec ruling #5227 point 1, audit #5152 F2): the round's seats count its open tickets, so they see its total
-  const hosterHex = toHex(t.hoster);
-  if (!(contract.nodes || []).some((k) => toHex(k) === hosterHex)) return { ok: false, notOnRound: true, why: POCKET_HOSTER_NOT_ON_ROUND };
   // THE AMOUNT IS THE ROUND'S (#5227 point 2): stake and fees, so a retry is the same ticket and nothing is replaced
   const cap = pocketCapMsat(contract);
   if (BigInt(t.amountMsat) !== cap) return { ok: false, why: `a pocket ticket of that round holds its stake and fees: ${cap} msat` };
   // ONE TICKET PER (round, player round key) (#5227 point 2): the same id again is the same ticket; another one is refused
   for (const o of samePlayer) if (o.id !== idHex) return { ok: false, why: 'that round key holds a pocket ticket of this round already: one per entry' };
+  // THE HOSTER ONLY NEEDS A BOND (OWNER DECISION 2026-12-17 on spec ruling #5227 point 1, for good - mainnet too: "Er muss nur eine Bond
+  // haben."): any node with a valid, bonded advert may host a pocket entry - no committee check, no other membership check; that bond (as the
+  // round's census reads it) is what the round's seats count its open tickets against (#4895 rule 2)
   const bond = BigInt(hosterBondMsat || 0n);
-  if (bond <= 0n) return { ok: false, why: 'the hoster holds no bond in that round\'s census' };
+  if (bond <= 0n) return { ok: false, noBond: true, why: POCKET_HOSTER_NO_BOND };
   // A ROUND NEEDS NO MORE THAN IT CAN SEAT (#5227 point 3): the hoster's open tickets of this round stay within its remaining entries x the amount
   if (roomEntries !== null) {
     const ridHex = toHex(t.round);

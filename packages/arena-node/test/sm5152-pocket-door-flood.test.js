@@ -53,15 +53,18 @@ test('#5152 one player key with a fresh claim key per ask cannot fill a hoster\'
   assert.equal(got.status, 200, `one key took ${granted} tickets (${BigInt(granted) * cap} msat of a ${BOND_SATS * 1000n} msat bond) for one entry; the honest player is refused: ${got.body.why}`);
 });
 
-test('#5152 a round\'s seat signs no ticket naming a hoster that is not a node of that round (it would count against that node\'s bond)', () => {
-  const c = contract42(), s = seat(SEATS[2], c), p = key(68);
-  const got = s.ask({ hoster: STRANGER.pk, round: s.rid, player: p.pk, claimKey: key(251).pk, amountMsat: 100_000n, expiryMs: c.entryCloseMs }, p.sk);
-  assert.equal(got.status, 409, `a ticket for a hoster outside the round was signed and counted: ${JSON.stringify(got.body).slice(0, 120)}`);
+test('#5152 owner decision 2026-12-17 (#5227 point 1, for good: "Er muss nur eine Bond haben."): a bonded node outside the round\'s committee hosts a pocket entry; a node without a bond does not', () => {
+  const c = contract42(), s = seat(SEATS[2], c), p = key(68), cap = pocketCapMsat(c);
+  const got = s.ask({ hoster: STRANGER.pk, round: s.rid, player: p.pk, claimKey: key(251).pk, amountMsat: cap, expiryMs: c.entryCloseMs }, p.sk);
+  assert.equal(got.status, 200, `a bonded node off the committee: ${got.body.why}`);
+  const q = key(73), nobody = key(74);
+  const out = s.ask({ hoster: nobody.pk, round: s.rid, player: q.pk, claimKey: key(249).pk, amountMsat: cap, expiryMs: c.entryCloseMs }, q.sk);
+  assert.equal(out.status, 409); assert.equal(out.body.why, POCKET_HOSTER_NO_BOND);
 });
 
 // THE RULING (spec #5227): hoster on the committee, one ticket per (round, round key) at the round's fixed amount, a cap per (hoster, round),
 // a rate limit per caller address (a seat setting)
-import { pocketTicketDecision, POCKET_HOSTER_NOT_ON_ROUND } from '../../arena-protocol/src/pocket.js';
+import { pocketTicketDecision, POCKET_HOSTER_NO_BOND } from '../../arena-protocol/src/pocket.js';
 import { pocketTicketRateLimit } from '../src/pocket-door.js';
 
 test('#5227 the same round key asks again: the same ticket id; another claim key or another amount for that round key is refused', () => {
@@ -75,12 +78,6 @@ test('#5227 the same round key asks again: the same ticket id; another claim key
   assert.equal(less.status, 409); assert.match(less.body.why, /stake and fees/);
 });
 
-test('#5227 a hoster outside the committee is refused with the words the page acts on', () => {
-  const c = contract42(), s = seat(SEATS[2], c), p = key(71);
-  const got = s.ask({ hoster: STRANGER.pk, round: s.rid, player: p.pk, claimKey: key(250).pk, amountMsat: pocketCapMsat(c), expiryMs: c.entryCloseMs }, p.sk);
-  assert.equal(got.status, 409); assert.equal(got.body.why, POCKET_HOSTER_NOT_ON_ROUND);
-});
-
 test('#5227 the cap per (hoster, round): open tickets of the round stay within its free entries x the amount; other rounds do not count', () => {
   const c = contract42(), cap = pocketCapMsat(c), rid = roundId(c), ridHex = toHex(rid);
   const mk = (n) => ({ hoster: HOSTER.pk, round: rid, player: key(120 + n).pk, claimKey: key(180 + n).pk, amountMsat: cap, expiryMs: c.entryCloseMs });
@@ -92,7 +89,7 @@ test('#5227 the cap per (hoster, round): open tickets of the round stay within i
   assert.equal(d(0).ok, false, 'a seated table takes no ticket');
 });
 
-test('#5227 an honest player refused by a full host gets a ticket through another node of the committee', () => {
+test('#5227 an honest player refused by a full host gets a ticket through another bonded node', () => {
   const c = contract42(), s = seat(SEATS[2], c), cap = pocketCapMsat(c);
   for (let n = 0; n < 60; n++) { const a = key(10 + n); s.ask({ hoster: HOSTER.pk, round: s.rid, player: a.pk, claimKey: key(80 + n).pk, amountMsat: cap, expiryMs: c.entryCloseMs }, a.sk); }
   const h = key(72);
@@ -100,7 +97,7 @@ test('#5227 an honest player refused by a full host gets a ticket through anothe
   const there = s.ask(t, h.sk);
   assert.equal(there.status, 409, 'the flooded host is full (its bond)');
   const other = s.ask({ ...t, hoster: SEATS[1].pk }, h.sk);
-  assert.equal(other.status, 200, `another node of the committee, with its own bond, hosts the honest entry: ${other.body.why}`);
+  assert.equal(other.status, 200, `another bonded node hosts the honest entry: ${other.body.why}`);
 });
 
 test('#5227 the rate limit per caller address: a seat setting, loopback not limited, 0 = off', () => {
