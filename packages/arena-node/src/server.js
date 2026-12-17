@@ -100,6 +100,7 @@ import { explorerAgrees } from '../../arena-client/src/explorer-check.js';
 import { rulesStand } from '../../arena-protocol/src/rules.js';
 import { stakeWithinCeiling, isTestNetwork, maxRoundPoolSats, attestedGrossCapSats, minCap, incomeSeatSats, INCOME_SEASON_BLOCKS } from '../../arena-protocol/src/census-health.js';
 import { pruneTranscripts, pruneRelayed, pruneUnusedRounds, readUsedRoundsSliced, PRUNE_EVERY_MS } from './transcript-prune.js';
+import { listingMarkOf } from './listing-mark.js';
 import { maxPlayersPerRound } from '../../arena-protocol/src/replay-budget.js';
 import { bondWeightedMedian, bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
 import { versionInForce, writtenVersionRefusal, SERIES_RUN_OUT_BLOCKS } from '../../arena-protocol/src/version-in-force.js';
@@ -12312,22 +12313,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // AND THE ROWS SIGNED AGAIN FOR NEW FACTS (kanban #3919, posted-ahead-restart on 2.0): the signer nodes written move the mark at once, the
   // listing built then still lists the row as its window signed it (the new facts are signed in the background, #2790), and nothing moved
   // the mark after - the round posted ahead stayed "not assigned here" for up to LISTING_MAX_AGE_MS. Counted once such a signing is stored.
-  let markKept = null, markSql = null, rowsResigned = 0;
-  const listingMark = () => {
-    const now = Date.now();
-    if (markKept && now - markKept.at < 1000) return `${markKept.mark}:${rowsResigned}`;
-    let mark;
-    try {
-      // prepared on the first ask: seat_certs is the seating agent's table, made when it starts
-      markSql = markSql || round.db.prepare(`SELECT (SELECT MAX(rowid) FROM rounds) AS r, (SELECT MAX(rowid) FROM entries) AS e,
-        (SELECT COUNT(*) FROM rounds WHERE closed_ms IS NOT NULL) AS c, (SELECT COUNT(*) FROM seat_certs) AS s,
-        (SELECT MAX(rowid) FROM signer_nodes) AS n`);
-      // AND THE SIGNER NODES WRITTEN (kanban #826): a round posted ahead is assigned at its beacon and no row of it is new - the listing said "not assigned here" for up to 45 s
-      const m = markSql.get(); mark = `${m.r}:${m.e}:${m.c}:${m.s}:${m.n}`;
-    } catch { mark = String(now); }
-    markKept = { at: now, mark };
-    return `${mark}:${rowsResigned}`;
-  };
+  // kanban #5244: the closed rounds and seating certificates no longer counted per read - the close counter, the prune's tally and the
+  // newest rowids move on the same writes (listing-mark.js)
+  let rowsResigned = 0;
+  const listingMark = listingMarkOf({ db: round.db, closes: () => round.closeSeq, pruned: () => unusedTally.deleted, resigned: () => rowsResigned });
   const listingBuilding = new Map();              // GET /rounds query -> the listing being built (one at a time)
   // THE DOORS' FEDERATION FACTS, KEPT A MINUTE (ORDER-2116, measured on testnet4 2026-10-02 03:5xZ): POST /round asked the
   // lock port for the federation's gateways and fee rule on every call - a client process each, pinging the gateways - and
@@ -18750,10 +18739,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let reservesMark = '';
         try { reservesMark = `${round.db.prepare('SELECT MAX(rowid) AS m FROM donation_outputs').get().m}:${reserveKeys.size}:${reservePayouts ? reservePayouts.list().length : 0}`; } catch { reservesMark = String(Date.now()); }
         const keptBody = reservesKept.get(keptKey);
-        if (keptBody && keptBody.mark === reservesMark && Date.now() - keptBody.at < RESERVES_KEEP_MS) {
-          res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
-          return res.end(keptBody.body);
-        }
+        // GZIPPED TO AN ASKER THAT TAKES IT (kanban #5244, measured on a testnet4 seat 2026-12-17: 17 GET /reserves?all=1 a minute from the
+        // other seats' reserve pass, all "accept-encoding: gzip, deflate", 1.8 MB each - 27 MB a minute; gzip makes it 34.6 % in ~45 ms), made
+        // once per kept body; the same bytes once decoded
+        const sendReserves = (kept) => {
+          if (kept.body.length > 8192 && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
+            if (!kept.gz) kept.gz = gzipSync(kept.body);
+            res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip', vary: 'accept-encoding', 'cache-control': 'no-store', ...CORS });
+            return res.end(kept.gz);
+          }
+          res.writeHead(200, { 'content-type': 'application/json', vary: 'accept-encoding', 'cache-control': 'no-store', ...CORS });
+          return res.end(kept.body);
+        };
+        if (keptBody && keptBody.mark === reservesMark && Date.now() - keptBody.at < RESERVES_KEEP_MS) return sendReserves(keptBody);
         const g = reserveGuardians();
         const feds = [...new Set([...Object.keys(g), ...reserveDkgs.keys()])].sort();
         // WHAT IS HELD AND WHAT CAME IN: per federation from this seat's own rows under its reserve key -
@@ -18789,12 +18787,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         const totalMsat = String(federations.reduce((t, f) => t + BigInt(f.heldMsat), 0n));
         const paidIn = federations.flatMap((f) => f.paidIn.map((p) => ({ ...p, federationId: f.federationId }))).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, RESERVES_LAST);
-        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
         const payouts = reservePayouts ? reservePayouts.list().map((x) => ({ proposal: x.proposal, state: x.state, federation: x.federation, amountSats: x.plan ? x.plan.amountSats : null,
           lnurl: x.plan ? x.plan.lnurl : null, txid: x.txid, paymentHash: x.plan ? x.plan.paymentHash : null, preimage: x.preimage, refundTxid: x.refundTxid, why: x.why })) : [];
         const reservesBody = JSON.stringify({ node: toHex(round.pubkey), totalMsat, entries: federations.reduce((t, f) => t + f.entries, 0), federations, paidIn, payouts });
-        reservesKept.set(keptKey, { mark: reservesMark, at: Date.now(), body: reservesBody });
-        return res.end(reservesBody);
+        const made = { mark: reservesMark, at: Date.now(), body: reservesBody };
+        reservesKept.set(keptKey, made);
+        return sendReserves(made);
       }
       // WHAT EACH WEBSITE EARNED (kanban #676, the explorer's metrics: "total referrer fees accumulated"): the 'website' payouts of the
       // settlements this seat indexed, per website payout key - their sum and count, and the total
