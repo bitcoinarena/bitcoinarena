@@ -47,10 +47,13 @@ import { readWithOneRetry } from './reread.js';
  * counted while reading rather than only on `content-length`, because that
  * header is the provider's word too.
  */
-export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000 } = {}) {
+export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, onProgress } = {}) {
   const cap = maxHeaders * HEADER_BYTES;
+  // kanban #5373: `onProgress` is told when the answer starts and at every part of its body, so the caller's wait runs from the last byte, not the ask
+  const moved = typeof onProgress === 'function' ? () => { try { onProgress(); } catch { /* the read goes on */ } } : () => {};
   const r = await readWithOneRetry(fetcher, url, { signal });
   if (!r.ok) throw new Error(`the provider answered ${r.status}`);
+  moved();
 
   const offered = Number(r.headers.get('content-length') || 0);
   if (offered > cap)
@@ -65,6 +68,7 @@ export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
+      moved();
       if (total > cap) {
         await reader.cancel();
         throw new Error(`the provider sent more than the ${cap} bytes this client reads`);
@@ -110,6 +114,39 @@ export function httpProvider(where, { tag, ...rest } = {}) {
 }
 
 const tips = (headers) => headers.map((h) => toHex(blockHashOf(h)));
+/**
+ * A CHAIN THAT IS STILL ARRIVING IS AN ANSWER (kanban #5373, daily play test 2026-12-17 18:28Z: "only 0 of 4 providers gave a chain
+ * ... no answer in 10000 ms" in a busy tab while curl read the same 1,033,120 bytes of /headers in 0.6-2.0 s): the wait was for the
+ * whole body, so four 1 MB reads in a tab that is paying, opening a wallet and reading the census were cut while bytes still came. A
+ * provider that tells its progress (httpProvider does) now has `timeoutMs` without a byte, not for the whole chain, and never more
+ * than HEADER_READ_CAP_MS in all; one that tells nothing has `timeoutMs` as before. A provider that never answers still stops at
+ * `timeoutMs`.
+ */
+export const HEADER_READ_CAP_MS = 30000;
+/**
+ * THE CHAIN THIS CLIENT LAST AGREED, PER NETWORK (kanban #5373): the round's committee (committee.js) and the endpoint's proof
+ * (directory.js discover) each read the whole chain from four seats again, 1 MB each, although the client had agreed that same
+ * chain a minute before - kept here by the client itself (never a page's value), under the client's own anchors, for
+ * AGREED_KEPT_MS. Whoever takes it still checks what it needs against it (census and beacon held, the bond proved into it) and
+ * reads afresh when it does not serve.
+ */
+export const AGREED_KEPT_MS = 600000;
+/** the key a kept chain is filed under: the round's network id, or mainnet */
+export const agreedChainKey = (networkId) => (networkId instanceof Uint8Array ? toHex(networkId) : 'mainnet');
+const agreedKept = new Map();   // network key -> { at, chain }
+export function keepAgreedChain(key, chain, nowMs = Date.now()) {
+  if (!key || !chain || !chain.ok || !Array.isArray(chain.headers) || !chain.headers.length) return;
+  const had = agreedKept.get(key);
+  // a shorter chain does not replace a longer one read less than a minute before it (two reads that ended out of order)
+  if (had && nowMs - had.at < 60000 && had.chain.headers.length > chain.headers.length) return;
+  agreedKept.set(key, { at: nowMs, chain });
+}
+export function keptAgreedChain(key, { nowMs = Date.now(), maxAgeMs = AGREED_KEPT_MS } = {}) {
+  const had = key ? agreedKept.get(key) : null;
+  return had && nowMs - had.at < maxAgeMs ? { at: had.at, chain: had.chain } : null;
+}
+/** for tests: forget every kept chain */
+export function forgetAgreedChains() { agreedKept.clear(); }
 /** How deep a split at the tip may run and still be a split, not a fork: twice the six blocks a beacon is taken under. */
 export const TIP_SPLIT_BLOCKS = 12;
 /**
@@ -176,15 +213,24 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
       // The read is aborted, not merely abandoned: a provider that never
       // answers would otherwise hold a socket open for the rest of the run.
       const stop = new AbortController();
-      const headers = await Promise.race([
-        Promise.resolve().then(() => p(ask, { signal: stop.signal })),
-        new Promise((_, no) => {
+      // kanban #5373: the wait is re-armed at every sign of progress, up to HEADER_READ_CAP_MS from the ask
+      const started = Date.now();
+      let arm = () => {}, moving = false;
+      const late = new Promise((_, no) => {
+        arm = (ms) => {
+          clearTimeout(timer);
           timer = setTimeout(() => {
             stop.abort();
-            no(new Error(`no answer in ${timeoutMs} ms`));
-          }, timeoutMs);
+            no(new Error(moving ? `no whole chain in ${Date.now() - started} ms (it stopped arriving or took too long)` : `no answer in ${timeoutMs} ms`));
+          }, ms);
           if (timer.unref) timer.unref();
-        }),
+        };
+        arm(timeoutMs);
+      });
+      const onProgress = () => { moving = true; arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now()))); };
+      const headers = await Promise.race([
+        Promise.resolve().then(() => p(ask, { signal: stop.signal, onProgress })),
+        late,
       ]);
       const seen = chainWork(headers);
       if (!seen.ok) return { at, ok: false, why: seen.why };

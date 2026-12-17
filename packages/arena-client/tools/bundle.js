@@ -202,6 +202,7 @@ out += '         reach: reach, endpointFor: endpointFor, roundCoreHex: roundCore
 out += '         discover: discover, agreedChain: agreedChain,\n';
 out += '         askForBond: askForBond, provenBond: provenBond,\n';
 out += '         headersOverHttp: headersOverHttp, httpProvider: httpProvider,\n';
+out += '         keptAgreedChain: keptAgreedChain, agreedChainKey: agreedChainKey,\n';   // kanban #5373: the page's first door takes the chain the client agreed
 out += '         GENESIS: GENESIS, NO_PREVIOUS: NO_PREVIOUS,\n';
 out += '         encodeRoundContract: encodeRoundContract, roundId: roundId,\n';
 out += '         encodeEntryContract: encodeEntryContract, entryId: entryId,\n';
