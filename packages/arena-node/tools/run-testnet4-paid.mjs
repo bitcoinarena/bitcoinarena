@@ -38,9 +38,9 @@ import { UPDOWN_TN4 } from '../../btc-updown/plugin/btc-updown.js';
 import { GAME as UPDOWN_V2 } from '../../btc-updown/plugin/btc-updown-v2.js';
 import { marketExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
 import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
-// THE TAG SWITCH'S NETWORK (kanban #5012): testnet4's point, the one this runner and its seats used while the switch defaulted to it - with ARENA_TN4_NETWORK=regtest too,
-// so no tag it signs or checks changes; whether a regtest run takes regtest's point is a question for the spec (#5012)
-setTagNetwork('testnet4');
+// THE TAG SWITCH'S NETWORK: the point of the network this runner and the seats it serves in its own process run on (spec ruling, kanban #5012 comment 15918)
+const network = process.env.ARENA_TN4_NETWORK || 'testnet4';
+setTagNetwork(network);
 // THE UP/DOWN VERSION THE RUNNER POSTS (2026-10-17: the market's protocol reserve fee): DUTY_UPDOWN_PLUGIN names a
 // btc-updown plugin file - btc-updown-v13.js, whose terms pay 0.4 % nodes + 0.4 % donation + 0.2 % protocol reserve; unset, version 2
 // A PIN THAT DOES NOT LOAD IS NO PIN (kanban #689, measured 2026-10-24 22:35Z: btc-updown-v24.js copied beside an older arena-protocol threw
@@ -115,7 +115,6 @@ const env = process.env;
 const say = (o) => console.log(JSON.stringify({ at: new Date().toISOString(), ...o }));
 const home = env.ARENA_TESTNET4_DIR || `${env.HOME}/blwp-testnet4`;
 // SEVEN NODES, SEVEN GUARDIANS, ONE EACH (2026-09-27 10:04): /guardian-1..7 on the Funnel, 127.0.0.1:31221..31281
-const network = env.ARENA_TN4_NETWORK || 'testnet4';
 // kanban #4922: the seats this runner serves in its own process take no rule switch outside regtest (main.js's check, here before anything starts)
 try { checkRuleSwitches(env, `bitcoin-${network}`); } catch (e) { console.error(e.message); process.exit(2); }
 const guardianPorts = env.ARENA_TN4_PORTS ? env.ARENA_TN4_PORTS.split(',').map(Number) : [31221, 31231, 31241, 31251, 31261, 31271, 31281];
