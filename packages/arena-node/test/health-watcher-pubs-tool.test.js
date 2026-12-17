@@ -283,7 +283,7 @@ test('#1124 the three real replaced publications: payload landed in another tx -
   // the next passes: the replacements read on the public chain, 59 and 202 deep there and confirmed on ours - done with; the old alert
   // RESOLVED; the replaced txids not tracked again
   ({ r, st } = await go(w, st, CFGE(), 2));
-  for (const c of CASES) { assert.ok(w.http.includes(`GET /tx/${c.by}/status`)); assert.equal(st.pubs[c.by], undefined); assert.equal(st.pubs[c.txid], undefined); }
+  for (const c of CASES) { assert.ok(w.http.includes(`GET /tx/${c.by}`)); assert.equal(st.pubs[c.by], undefined); assert.equal(st.pubs[c.txid], undefined); }
   assert.equal(w.posts.filter((t) => /RESOLVED: round publication not confirmed/.test(t)).length, 1, w.posts.join('\n'));
   assert.equal(w.posts.filter((t) => /PROBLEM|STILL/.test(t)).length, 0);
 });
@@ -365,4 +365,51 @@ test('#4058 a CPFP child is never bumped itself: its parent is (2026-12-01 05:18
   assert.deepEqual(tried.filter((t) => kids.includes(t)), [], 'no cpfp on a child');
   const childIds = Object.keys(st.pubs).filter((t) => st.pubs[t].child).map((t) => t.slice(0, 8));
   assert.ok(Object.values(st.pubs).filter((p) => p.child).every((p) => !childIds.includes(p.source.replace('cpfp child of ', ''))), 'no child of a child');
+});
+
+// kanban #5250 (2026-12-17 ~11:15Z: "round publication not confirmed" since 02:42Z while every duty posting of 12-17/12-18 was confirmed
+// on public testnet4). Twin postings - the same input spent by two txs with the IDENTICAL OP_RETURN payload - had been recorded as
+// "replaced" both ways (A by B, then B by A); a kept txid named by a 'replaced' entry was never read again, so a confirmed one stayed
+// 'missing' for good, the losing twin was rebroadcast every 30 min (bad-txns-inputs-missingorspent) and held the public mining step, and
+// the CPFP child of a losing twin with it. Now: a kept txid is always read; a tx confirmed on the public chain is never 'replaced'; a
+// twin with the same payload confirmed drops the unconfirmed one for good (no reverse entry); a child of a dropped twin goes with it.
+test('#5250 confirmed twins: the losing twin and its CPFP child dropped for good, a confirmed tx read again - no alert, no resend, no public mining', async () => {
+  const w = esploraWorld({ cases: [] });
+  w.runs = []; w.io.run = async (cmd, args) => { w.runs.push(args.join(' ')); return 'mined'; };
+  const P1 = [SER(T('5e1')), DAY('0000512a00000001')], P2 = [SER(T('5e2')), DAY('0000512a00000002')];
+  const WIN1 = T('a1a1'), LOSE1 = T('b1b1'), WIN2 = T('a2a2'), LOSE2 = T('b2b2'), KID = T('c2c2'), IN1 = T('d1d1'), IN2 = T('d2d2');
+  const kept = (txid, payload, input, extra = {}) => ({ game: 'RPS', source: 'grid', firstMs: NOV4 - 6 * 3600000, live: NOV4 - 60000, hex: `02${txid}`, vsize: 227, fee: 454,
+    vin: [input[0]], prev: [input], vout: [...payload.map((x, n) => ({ n, sat: 0, spk: x })), { n: payload.length, sat: 1000, spk: `0014${txid.slice(0, 40)}`, address: 'tb1qx' }],
+    ours: { s: 'missing' }, public: { s: 'missing' }, ...extra });
+  // the winners: confirmed on the public chain (and on ours), the same payload, the same input as their twin
+  for (const [t, p, input, h] of [[WIN1, P1, [IN1, 0], 158990], [WIN2, P2, [IN2, 0], 158995]]) {
+    w.txs.set(t, { txid: t, weight: 905, fee: 454, vin: [{ txid: input[0], vout: input[1] }], vout: [{ scriptpubkey: `0014${t.slice(0, 40)}`, value: 1000 }, ...p.map((x) => ({ scriptpubkey: x, value: 0 }))], hex: `02${t}` });
+    w.conf.set(t, [h, T('b')]); w.conf.set(input[0], [158700, T('a')]); w.outspend.set(`${input[0]}:${input[1]}`, t); w.oursConf.set(t, h);
+  }
+  // the state as the live watcher had it: WIN1 kept (confirmed before it was tracked), LOSE2 kept (the losing twin), KID the CPFP child of
+  // LOSE2; every pair "replaced" both ways
+  w.state = { pubs: { [WIN1]: kept(WIN1, P1, [IN1, 0], { source: `replaces ${LOSE1.slice(0, 8)}`, replaces: LOSE1 }),
+    [LOSE2]: kept(LOSE2, P2, [IN2, 0], { source: `replaces ${WIN2.slice(0, 8)}`, replaces: WIN2 }),
+    [KID]: { game: 'RPS', source: `cpfp child of ${LOSE2.slice(0, 8)}`, firstMs: NOV4 - 6 * 3600000, live: NOV4 - 6 * 3600000, hex: `02${KID}`, prev: [[LOSE2, 2]], vin: [LOSE2], vout: [{ n: 0, sat: 600, address: 'tb1qchild' }], depth: 0, child: true } },
+  replaced: { [WIN1]: { by: LOSE1, atMs: NOV4 - 3600000, game: 'RPS' }, [LOSE1]: { by: WIN1, atMs: NOV4 - 3000000, game: 'RPS' },
+    [WIN2]: { by: LOSE2, atMs: NOV4 - 3600000, game: 'RPS' }, [LOSE2]: { by: WIN2, atMs: NOV4 - 3000000, game: 'RPS' } },
+  scan: {}, fixes: {}, alerts: {} };
+  const cfg = CFGE({ HW_PUBLIC_CONFIRM: '1', HW_PUBLIC_MINE_CMD: 'mine' });
+  let st = w.state; const all = [];
+  for (let i = 0; i < 3; i++) { const g = await go(w, st, cfg); st = g.st; all.push(g.r); }
+  for (const r of all) {
+    assert.equal(r.problems.find((p) => p.key === 'publications'), undefined, r.problems.map((p) => `${p.key}: ${(p.lines || []).join(' | ')}`).join('\n'));
+    assert.equal(r.problems.find((p) => p.key === 'publications-lost'), undefined);
+    const sent = r.did.filter((x) => x.kind === 'resend' || x.kind === 'public-mine').flatMap((x) => x.txids);
+    assert.deepEqual(sent.filter((t) => [LOSE2, KID, WIN1, WIN2].includes(t)), [], 'no resend, no public mining of a twin, its child or a confirmed tx');
+  }
+  assert.deepEqual(w.sent, [], 'nothing rebroadcast on the public chain');
+  assert.deepEqual(w.runs, [], 'the public mining step never ran');
+  assert.ok(w.http.includes(`GET /tx/${WIN1}`) || w.http.includes(`GET /tx/${WIN1}/status`), 'the confirmed tx read on the public chain');
+  assert.equal(st.pubs[LOSE2], undefined, 'the losing twin no longer tracked');
+  assert.equal(st.pubs[KID], undefined, 'its CPFP child no longer tracked');
+  assert.equal(st.replaced[LOSE2].by, WIN2);
+  assert.equal(st.replaced[WIN2], undefined, 'no reverse entry: the confirmed twin is not "replaced"');
+  assert.equal(st.replaced[WIN1], undefined, 'no reverse entry: the confirmed twin is not "replaced"');
+  assert.ok(!st.pubs[WIN1] || st.pubs[WIN1].public.s === 'confirmed', 'the confirmed tx is confirmed (or done with)');
 });
