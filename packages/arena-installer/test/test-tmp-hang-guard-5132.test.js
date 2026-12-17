@@ -23,8 +23,9 @@ const linux = process.platform === 'linux';
  *  machine with more than two cores, so the two hung files hang together. The caller kills what is left (`r.kill`) after its asserts. */
 function run(files, env, deadline, whileRunning, flags = []) {
   const out = mkdtempSync(join(tmpdir(), 'hang-guard-'));
-  const childEnv = { ...process.env, ARENA_TEST_APPS: '0', HANG_FIXTURE_OUT: out, ...env };
+  const childEnv = { ...process.env, ARENA_TEST_APPS: '0', HANG_FIXTURE_OUT: out };
   delete childEnv.NODE_TEST_CONTEXT;   // the outer runner's: with it the inner `node --test` would report to us as its parent
+  Object.assign(childEnv, env);
   const t0 = Date.now();
   const p = spawn(process.execPath, [WRAPPER, '--test', '--test-concurrency=2', ...flags, ...files], { cwd: FIXTURES, detached: true, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   let text = '';
@@ -98,7 +99,8 @@ test('a Ctrl-C (SIGINT to the run\'s process group) still ends the run and remov
   assert.equal(alive(r.recorded['server-left-open'].pid), false);
 });
 
-for (const [how, flags, env] of [['--test-isolation=none', ['--test-isolation=none'], {}], ['NODE_OPTIONS=--test_isolation=none', [], { NODE_OPTIONS: '--test_isolation=none' }]]) {
+for (const [how, flags, env] of [['--test-isolation=none', ['--test-isolation=none'], {}], ['NODE_OPTIONS=--test_isolation=none', [], { NODE_OPTIONS: '--test_isolation=none' }],
+  ['--test-isolation=none, run inside another node --test', ['--test-isolation=none'], { NODE_TEST_CONTEXT: 'child-v8' }]]) {
   test(`without isolation (${how}) the tests' own helpers are never taken for test files`, { skip: !linux }, async (t) => {
     const r = await run(['inline-helper.test.mjs'], { ARENA_TEST_FILE_WARN_S: '1', ARENA_TEST_FILE_LIMIT_S: '2', ...env }, 30_000, undefined, flags);
     t.after(r.kill);
