@@ -48,8 +48,12 @@ const contractFor = (nodes, donationSetIdOfRound) => ({
 
 async function signerNodesWith(setsPerSignerNode, rotationsPerSignerNode = []) {
   const signerNodes = [];
-  for (const [i, donationSets] of setsPerSignerNode.entries())
-    signerNodes.push(await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, now: () => NOW, donationSets, donationRotations: rotationsPerSignerNode[i] || [] }));
+  const close = () => Promise.all(signerNodes.map((s) => s.close()));
+  // kanban #5164: a seat that fails to start closes the seats before it, or their servers hold the test file open forever
+  try {
+    for (const [i, donationSets] of setsPerSignerNode.entries())
+      signerNodes.push(await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, now: () => NOW, donationSets, donationRotations: rotationsPerSignerNode[i] || [] }));
+  } catch (e) { try { await close(); } catch { /* the start error is the one to report */ } throw e; }
   const nodes = signerNodes.map((s) => s.round.pubkey);
   const post = async (contract) => {
     for (const s of signerNodes) {
@@ -62,7 +66,7 @@ async function signerNodesWith(setsPerSignerNode, rotationsPerSignerNode = []) {
     const r = await fetch(`http://127.0.0.1:${s.port}/donation-set?round=${hex(rid)}`);
     return { status: r.status, bytes: new Uint8Array(await r.arrayBuffer()) };
   };
-  return { signerNodes, nodes, post, ask, close: () => Promise.all(signerNodes.map((s) => s.close())) };
+  return { signerNodes, nodes, post, ask, close };
 }
 
 test('each test set is signed by its network\'s Ed25519 donation authority and splits 2000 msat between two local recipients', () => {

@@ -99,31 +99,36 @@ const say = (port, message) => new Promise((resolve, reject) => {
  * its own receipt, and nobody forwards one to the other.
  */
 async function played() {
-  const a = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
-  const b = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
-  const c = contractFor([a.round.pubkey, b.round.pubkey]);
-  const rid = roundId(c);
-  const entry = entryFor(rid);
-  const eid = entryId(entry);
-  const input = { roundId: rid, entryId: eid, previousHash: GENESIS_HASH, firstTick: 0,
-    ticks: Array.from({ length: TICKS }, (_, t) => wordsAt(t)), liquidations: [], loads: bedFrom(0) };
-  const st = loaded(init(seedWordForEntry(entry, RANDOMNESS)));
-  for (let t = 0; t < TICKS; t++) step(st, ...wordsAt(t));
-  const mark = {
-    roundId: rid, entryId: eid, tick: TICKS,
-    stateHash: Uint8Array.from(stateHash(st).match(/../g).map((x) => parseInt(x, 16))),
-    inputChainHash: batchId(input), previousHash: NO_PREVIOUS, sessionPubkey: ed25519.getPublicKey(session),
-  };
-  const signedMark = joinSigned(encodeCheckpoint(mark), ed25519.sign(checkpointId(mark), session));
-  for (const d of [a, b]) {
-    await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
-    assumeAssigned(d.round, rid, c.nodes);
-    await fetch(`http://127.0.0.1:${d.port}/entry`, { method: 'POST', body: encodeEntryContract(entry) });
-    assert.equal(await say(d.port, signedBatchOf(input, (id) => ed25519.sign(id, session))), String(TICKS));
-    const receipt = await say(d.port, signedMark);
-    assert.equal(receipt.length, SIGNED_RECEIPT_BYTES, `the daemon did not receipt the mark: ${receipt}`);
-  }
-  return { a, b, rid, eid, mark, close: async () => { await a.close(); await b.close(); } };
+  let a, b;
+  const close = async () => { let err; for (const d of [a, b]) if (d) try { await d.close(); } catch (e) { err ??= e; } if (err) throw err; };
+  // kanban #5164: a setup that throws closes the seats it started, or their servers hold the test file open forever
+  try {
+    a = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+    b = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+    const c = contractFor([a.round.pubkey, b.round.pubkey]);
+    const rid = roundId(c);
+    const entry = entryFor(rid);
+    const eid = entryId(entry);
+    const input = { roundId: rid, entryId: eid, previousHash: GENESIS_HASH, firstTick: 0,
+      ticks: Array.from({ length: TICKS }, (_, t) => wordsAt(t)), liquidations: [], loads: bedFrom(0) };
+    const st = loaded(init(seedWordForEntry(entry, RANDOMNESS)));
+    for (let t = 0; t < TICKS; t++) step(st, ...wordsAt(t));
+    const mark = {
+      roundId: rid, entryId: eid, tick: TICKS,
+      stateHash: Uint8Array.from(stateHash(st).match(/../g).map((x) => parseInt(x, 16))),
+      inputChainHash: batchId(input), previousHash: NO_PREVIOUS, sessionPubkey: ed25519.getPublicKey(session),
+    };
+    const signedMark = joinSigned(encodeCheckpoint(mark), ed25519.sign(checkpointId(mark), session));
+    for (const d of [a, b]) {
+      await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
+      assumeAssigned(d.round, rid, c.nodes);
+      await fetch(`http://127.0.0.1:${d.port}/entry`, { method: 'POST', body: encodeEntryContract(entry) });
+      assert.equal(await say(d.port, signedBatchOf(input, (id) => ed25519.sign(id, session))), String(TICKS));
+      const receipt = await say(d.port, signedMark);
+      assert.equal(receipt.length, SIGNED_RECEIPT_BYTES, `the daemon did not receipt the mark: ${receipt}`);
+    }
+    return { a, b, rid, eid, mark, close };
+  } catch (e) { try { await close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
 
 /** Close a round on one daemon and read what its replay made of this run. */

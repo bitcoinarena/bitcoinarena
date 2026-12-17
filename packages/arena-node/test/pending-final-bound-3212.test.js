@@ -27,39 +27,44 @@ const [LOW] = CONFIGS;
 
 async function setup() {
   const mk = () => serve(openStore(':memory:'), { plugins: [NEXTBLOCK, COUNTER_GAME], port: 0, ...opts, finality: { everyMs: 100 } });
-  const a = await mk(); const b = await mk();
-  for (const [d, o] of [[a, b], [b, a]]) { const there = [`http://127.0.0.1:${o.port}`]; d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there; }
-  const c = presentDay({ ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
-    gameId: COUNTER_GAME_ID, stakeMsat: 0n, federationId: new Uint8Array(32), simCoreHash: fromHex(COUNTER.hash), configHash: LOW.hash,
-    blockTicks: LOW.config.ticks, startDeadlineTicks: 90 }, testNow() + 3000);
-  const rid = roundId(c);
-  for (const d of [a, b]) {
-    const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
-    assert.equal(r.status, 201, await r.text());
-    assumeAssigned(d.round, rid, c.nodes);
-  }
-  const session = ed25519.utils.randomSecretKey();
-  const entry = { roundId: rid, playerPubkey: WINNER.key, sessionPubkey: ed25519.getPublicKey(session),
-    stakeCommitment: rand(32), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0, worldSecret: WINNER.worldSecret,
-    vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
-    stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
-    claimKeyAttestationRef: new Uint8Array(32) };
-  const eid = entryId(entry);
-  for (const d of [a, b]) assert.equal((await fetch(`http://127.0.0.1:${d.port}/entry`, { method: 'POST', body: encodeEntryContract(entry) })).status, 201);
-  const ad = COUNTER.adapter;
-  const st = ad.start(seedWordForEntry(entry, RANDOMNESS), LOW.config);
-  const hashNow = () => fromHex(ad.stateHash(st));
-  const sign = (m) => joinSigned(encodeCheckpoint(m), ed25519.sign(checkpointId(m), session));
-  const words = (from) => Array.from({ length: 60 }, (_, t) => wordsAt(from + t));
-  for (let t = 0; t < 60; t++) ad.step(st, wordsAt(t));
-  const b1 = { roundId: rid, entryId: eid, previousHash: GENESIS_HASH, firstTick: 0, ticks: words(0), liquidations: [] };
-  const m1 = { roundId: rid, entryId: eid, tick: 60, stateHash: hashNow(), inputChainHash: batchId(b1), previousHash: NO_PREVIOUS, sessionPubkey: entry.sessionPubkey };
-  for (let t = 60; t < 120; t++) ad.step(st, wordsAt(t));
-  const b2 = { roundId: rid, entryId: eid, previousHash: batchId(b1), firstTick: 60, ticks: words(60), liquidations: [] };
-  const m2 = { roundId: rid, entryId: eid, tick: 120, stateHash: hashNow(), inputChainHash: batchId(b2), previousHash: checkpointId(m1), sessionPubkey: entry.sessionPubkey };
-  const sb = (x) => signedBatchOf(x, (id) => ed25519.sign(id, session));
-  return { a, b, c, rid, eid, played: ad.result(st), B1: sb(b1), M1: sign(m1), B2: sb(b2), M2: sign(m2),
-    async close() { try { await a.close(); } catch { /* down */ } try { await b.close(); } catch { /* down */ } } };
+  let a, b;
+  const close = async () => { if (a) try { await a.close(); } catch { /* down */ } if (b) try { await b.close(); } catch { /* down */ } };
+  // kanban #5164: a setup that throws closes the seats it started, or their servers hold the test file open forever
+  try {
+    a = await mk(); b = await mk();
+    for (const [d, o] of [[a, b], [b, a]]) { const there = [`http://127.0.0.1:${o.port}`]; d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there; }
+    const c = presentDay({ ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
+      gameId: COUNTER_GAME_ID, stakeMsat: 0n, federationId: new Uint8Array(32), simCoreHash: fromHex(COUNTER.hash), configHash: LOW.hash,
+      blockTicks: LOW.config.ticks, startDeadlineTicks: 90 }, testNow() + 3000);
+    const rid = roundId(c);
+    for (const d of [a, b]) {
+      const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
+      assert.equal(r.status, 201, await r.text());
+      assumeAssigned(d.round, rid, c.nodes);
+    }
+    const session = ed25519.utils.randomSecretKey();
+    const entry = { roundId: rid, playerPubkey: WINNER.key, sessionPubkey: ed25519.getPublicKey(session),
+      stakeCommitment: rand(32), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0, worldSecret: WINNER.worldSecret,
+      vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
+      stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
+      claimKeyAttestationRef: new Uint8Array(32) };
+    const eid = entryId(entry);
+    for (const d of [a, b]) assert.equal((await fetch(`http://127.0.0.1:${d.port}/entry`, { method: 'POST', body: encodeEntryContract(entry) })).status, 201);
+    const ad = COUNTER.adapter;
+    const st = ad.start(seedWordForEntry(entry, RANDOMNESS), LOW.config);
+    const hashNow = () => fromHex(ad.stateHash(st));
+    const sign = (m) => joinSigned(encodeCheckpoint(m), ed25519.sign(checkpointId(m), session));
+    const words = (from) => Array.from({ length: 60 }, (_, t) => wordsAt(from + t));
+    for (let t = 0; t < 60; t++) ad.step(st, wordsAt(t));
+    const b1 = { roundId: rid, entryId: eid, previousHash: GENESIS_HASH, firstTick: 0, ticks: words(0), liquidations: [] };
+    const m1 = { roundId: rid, entryId: eid, tick: 60, stateHash: hashNow(), inputChainHash: batchId(b1), previousHash: NO_PREVIOUS, sessionPubkey: entry.sessionPubkey };
+    for (let t = 60; t < 120; t++) ad.step(st, wordsAt(t));
+    const b2 = { roundId: rid, entryId: eid, previousHash: batchId(b1), firstTick: 60, ticks: words(60), liquidations: [] };
+    const m2 = { roundId: rid, entryId: eid, tick: 120, stateHash: hashNow(), inputChainHash: batchId(b2), previousHash: checkpointId(m1), sessionPubkey: entry.sessionPubkey };
+    const sb = (x) => signedBatchOf(x, (id) => ed25519.sign(id, session));
+    return { a, b, c, rid, eid, played: ad.result(st), B1: sb(b1), M1: sign(m1), B2: sb(b2), M2: sign(m2),
+      close };
+  } catch (e) { await close(); throw e; }
 }
 
 const look = (w, d) => ({
