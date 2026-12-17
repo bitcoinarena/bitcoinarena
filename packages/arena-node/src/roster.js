@@ -439,7 +439,7 @@ export class Roster {
     // answer that cannot change. A census is fixed at the round's own `censusHeight` - blocks mined above it are not
     // in it - so it is kept per round and per view start, and only when it matched the root the round names.
     this.censuses = new Map();
-    this.chainChecks = new Map();                // series or round : beacon : view extent -> the chain check's answer
+    this.chainChecks = new Map();                // series or round : beacon : view extent -> { tip: the view tip block hash, answer } (kanban #5243)
     this.publishedChecks = new Map();            // kanban #4315: series or round : beacon : view extent -> published below its beacon
     // AND THE SEED AND THE COMMITTEE THE SAME WAY, per round and per view.
     this.seeds = new Map();
@@ -586,9 +586,20 @@ export class Roster {
     const chainKey = view && Array.isArray(view.blocks) && view.blocks.length
       ? `${contract.seriesId instanceof Uint8Array ? `series:${toHex(contract.seriesId)}` : toHex(roundIdBytes)}:${contract.committeeTimeMs}:`
         + `${contract.censusConfirmations}:${toHex(randomness)}:${view.firstHeight}:${view.blocks.length}` : null;
+    // HELD TO THE VIEW'S TIP AND KEPT FOR EVERY ROUND ASKED ABOUT (kanban #5243): the answer stands only for the tip it was computed on
+    // (a chain on another branch of the same extent asks again; the entry is replaced, not kept beside it), and the answers are kept
+    // as the per-round ones are - a seat lists hundreds of rounds ahead of their beacon, each under its own committee time, and 64
+    // answers in insertion order were all pushed out before the next listing asked again (the same round checked up to 22 times)
+    const tipHash = chainKey ? hashOfBlock(view.blocks[view.blocks.length - 1]) : null;
     if (chainKey && this.chainChecks.has(chainKey)) {
-      const had = this.chainChecks.get(chainKey);
-      return had.ok ? { ...seeded, checkedAgainstChain: true } : had;
+      const kept = this.chainChecks.get(chainKey);
+      if (kept.tip === tipHash) {
+        this.chainChecks.delete(chainKey);
+        this.chainChecks.set(chainKey, kept);
+        const had = kept.answer;
+        return had.ok ? { ...seeded, checkedAgainstChain: true } : had;
+      }
+      this.chainChecks.delete(chainKey);
     }
     // kanban #4374 (gap in #3863): the chain check of a round this seat does not hold (findPublication reads every transaction of the
     // view, keyed per round id for a round of no series) is charged to the same budget as a foreign census derivation; past it, pending
@@ -596,8 +607,9 @@ export class Roster {
       return { ok: false, pending: true, why: `this node is still checking rounds it does not hold against its chain (at most ${Roster.FOREIGN_DERIVE_MAX} a minute)` };
     const checked = this.#chainCheck(roundIdBytes, contract, view, randomness, given);
     if (chainKey) {
-      this.chainChecks.set(chainKey, checked);
-      if (this.chainChecks.size > Roster.CENSUS_KEPT) this.chainChecks.delete(this.chainChecks.keys().next().value);
+      this.chainChecks.set(chainKey, { tip: tipHash, answer: checked });
+      const bound = this.#perRoundKept();
+      while (this.chainChecks.size > bound) this.chainChecks.delete(this.chainChecks.keys().next().value);
     }
     if (!checked.ok) return checked;
     checkedAgainstChain = checked.checked;
