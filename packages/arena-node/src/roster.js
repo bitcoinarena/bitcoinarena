@@ -74,7 +74,7 @@ export function findSeriesPublication(view, seriesIdBytes, { signed = null } = {
 }
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_CENSUS_FROM } from '../../arena-protocol/src/old-series.js';
 import { bondSetFor } from './curve.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 
 /**
  * WHERE THE BLOCKS COME FROM, AND THEY ARE NOT INVENTED HERE.

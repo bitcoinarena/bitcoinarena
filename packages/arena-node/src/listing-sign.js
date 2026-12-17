@@ -9,7 +9,7 @@
 // spawned, this module and the curve loaded and warmed every ~45 s, on all seven seats. The key crosses as bytes once,
 // when the worker starts, and never leaves the process.
 import { isMainThread, parentPort, workerData, Worker } from 'node:worker_threads';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 
 // A SMALL ASK IS NOT HELD BEHIND A LARGE ONE (2026-10-25, measured on testnet4 ~22:10Z): a full listing of 9,760 rows (10-25's grids
 // and 10-26's) signed again each window was ~30 s in the worker, and the lobby's `?next=8` asks queued behind it - 22-30 s per

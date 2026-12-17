@@ -28,7 +28,7 @@
 import { marketStateOf } from './game-market.js';
 import { isScalar } from '../../arena-protocol/src/manifest.js';
 import { scalarOneSided } from '../../arena-protocol/src/scalar.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { isQualifier, FORFEIT as FORFEIT_OUTCOME, VOID as VOID_OUTCOME } from '../../arena-protocol/src/payout.js';

@@ -16,7 +16,7 @@ import { splitSignedFinalSig, decodeFinalSig, finalSigId } from '../../arena-pro
 import { decodeAttestation, attestationBodyId } from '../../arena-protocol/src/attested.js';
 import { SEASON_NETWORK_AGREE } from '../../arena-protocol/src/season.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { ownerStatementMessage } from './owner.js';
 
 // a node's owner statement counts only signed by that node and at most this old (kanban #1418)

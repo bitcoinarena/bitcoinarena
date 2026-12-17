@@ -19,7 +19,7 @@
 // Refused off regtest: a seat started with the variable on any other network (ARENA_DONATION_NETWORK not 'regtest') does not start (main.js asks
 // namedOffenceSwitch first). Unset - every seat's default - nothing reads the file and every answer below is false.
 import { readFileSync } from 'node:fs';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 const ENV = 'ARENA_TEST_NAMED_OFFENCE_FILE';

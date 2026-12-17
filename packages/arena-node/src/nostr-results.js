@@ -22,7 +22,7 @@
 // published or not, so a client can check the id and the signature against the node's key.
 import { peerWsAgent } from './dial-guard.js';   // kanban #3934
 import WebSocket from 'ws';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { eventId } from './nostr-relay.js';
 import { relaySet } from '../../arena-protocol/src/nostr-relays.js';
 

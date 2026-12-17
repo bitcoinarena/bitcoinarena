@@ -13,7 +13,7 @@
 // (the contract's nodes) and the signature covers the very bytes it was sent. A header leaves the body as it was, so a seat that does not
 // read it yet takes the plan as before. And a seat's answer to GET /settle-sends is signed the same way (kind 3), so the asker that
 // adopts a peer's plan knows which seat kept it.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { sha256, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 export const SEND_PLAN_ASK_HEADER = 'x-send-plan-ask';

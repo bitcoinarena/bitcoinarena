@@ -24,7 +24,7 @@
 import { feeBpsOf, donationBpsOf, donationInFee } from '../../arena-protocol/src/fee.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';
 import { verifyEd25519Compat } from './ed25519.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 
 import { decodeRoundContract, decodeEntryContract, entryFederation, entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
 import { takesAnyFederation, acksSettlement, runsDisjointRules, latePaysNoPublisher } from '../../arena-protocol/src/constants.js';

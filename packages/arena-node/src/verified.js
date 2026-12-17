@@ -5,7 +5,7 @@
 // A verification is a pure function of (signature, message, key), so its answer - true or false - is kept under all three,
 // in one bounded map per curve: at most KEEP answers, the oldest dropped first. A malformed input throws inside and is false,
 // exactly as at the call sites this replaces.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { verifyEd25519Compat } from './ed25519.js';
 import { createHash } from 'node:crypto';
 

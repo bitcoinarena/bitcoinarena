@@ -6,7 +6,7 @@
 // and this round's results (the result most of the round's seats signed, as /api/round-result reads it). The record -
 // game, round, the two identities, their score, the round it continued - is signed with this seat's key and kept, so the
 // score is counted once per round and every round after continues from the same number.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { matchStep, matchRecordId, matchResultOf, MATCH_CONTINUE_MS } from '../../arena-protocol/src/match.js';

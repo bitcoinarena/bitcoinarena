@@ -5,7 +5,7 @@
 // the signed lines and the outputs are worked out from a contract and the census root (buildGrid); the coins, the fee and the broadcast are
 // the wallet's (publishGridTx); the announcement goes to the seats (announceGrid). openGrid and the node's duty poster (duty-poster.js)
 // both call these, so a grid is built one way only.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { seriesId, seriesRound, seriesLeadIsValid, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { seriesCreatorMessage } from '../../arena-protocol/src/creator.js';
