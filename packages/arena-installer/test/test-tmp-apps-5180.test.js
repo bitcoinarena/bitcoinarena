@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const TEST_TMP_SRC = join(REPO_ROOT, 'tools/test-tmp.mjs');
 
 function makeFixture(t, { lock, placed = [], cloned = [] }) {
