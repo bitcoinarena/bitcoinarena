@@ -6,16 +6,19 @@
 // client read the round - the play page left "Reading the round from its nodes" and shows no protocol/refusal error - within MAXMIN.
 // Last line: #5112 STEP {"ok", "step", "why", "round", "result", "shot"}; exit 0 on a pass, 1 otherwise.
 import { launch, player, log, text, shot, ctrls } from './lib.mjs';
+import { roundsUrls, roundsFrom } from './views.mjs';
 
 const OUT = process.env.OUT, NAME = process.env.GAMENAME, TILE = process.env.TILE, FREE = !process.env.PAID, LOADONLY = process.env.LOADONLY === '1';
 const SEATS_API = process.env.ROUNDS_URL || 'https://seat3.testnet.bitcoinarena.io/rounds';
+const ROUNDS_URLS = roundsUrls(SEATS_API, process.env.ROUNDS_FALLBACK ?? 'mseat1,seat1,mseat4');
 const CLICKS = (process.env.CLICKS || '').split('||').filter(Boolean).map((s) => new RegExp(s));
 const BAD = /protocol version \d+|this build speaks|cannot read|refused|not hosted|does not decode/i;
 const verdict = { ok: false, step: 'start', why: null, round: null, result: null, shot: null };
 const b = await launch();
 async function pickRound(minLeftMs) {
   for (let i = 0; i < Number(process.env.PICK_TRIES || 30); i++) {
-    const d = await (await fetch(SEATS_API)).json(); const now = Number(d.nowMs);
+    const { d, url, tried } = await roundsFrom(ROUNDS_URLS); const now = Number(d.nowMs);   // kanban #5209: an HTML answer is skipped, not fatal
+    if (tried.length) log('rounds list from', url, 'after', tried.join(' | '));
     const all = d.rounds.filter((r) => r.game && r.game.name === NAME);
     const c = all.filter((r) => r.free === FREE && r.entryOpen && r.committee && r.committee.seated && r.committee.seated.game && Number(r.entryCloseMs) - now > minLeftMs)
       .sort((x, y) => Number(x.entryCloseMs) - Number(y.entryCloseMs));
