@@ -2221,8 +2221,12 @@ export class OrderBook {
     };
     const inLapsed = () => this.db.prepare('SELECT k, record FROM market_batches WHERE round_id = ? AND certificate IS NULL').all(rid)
       .some((r) => { if (!this.lapsed(Number(r.k))) return false; try { const rec = JSON.parse(r.record); return (rec.orders || []).some((o) => String(o).toLowerCase() === eh) || wouldFill(rec); } catch { return true; } });
-    const inPending = this.pending(roundIdBytes, { lapsedOut: true }).length > 0 || inLapsed();
-    return { book: true, filled: positionFilled(p), cancelled: !!(p && p.cancelled), inPending };
+    // kanban #5162: `lapsedOnly` says the wait is for a LAPSED batch alone (no live pending one) - the share door passes it over from G, as
+    // the settlement (#bookPlan, pending({ lapsedOut: true })) already does; the return door reads inPending as before
+    const live = this.pending(roundIdBytes, { lapsedOut: true }).length > 0;
+    const lapsedOnly = !live && inLapsed();
+    const inPending = live || lapsedOnly;
+    return { book: true, filled: positionFilled(p), cancelled: !!(p && p.cancelled), inPending, ...(lapsedOnly ? { lapsedOnly: true } : {}) };
   }
 
   /**
