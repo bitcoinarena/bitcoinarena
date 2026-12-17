@@ -10118,10 +10118,20 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // ends, and the refusal is said with its Try again
       const WAIT_MS = 180000;
       let wait = null;   // { stakeSats, since, after (a retry of a refused join), why }
+      // NO ROUND OF THE KIND OPEN AT THE TAP (kanban #5379, daily play test 2026-12-17 22:58Z, RPS paid on live n3: Play found no 100 sat round open,
+      // the card said "No round of this kind is open right now - try again in a moment", new rounds opened every minute after and the player stayed
+      // on Play): the tap WAITS for the next round of that kind, the same bounded wait as above (its line, "Waiting…"), and joins it once; after
+      // WAIT_MS the card says there is none. Every hosted game. Its card stays while it waits, though no round of the kind is listed
+      const NO_ROUND_WAIT = 'No round of this kind is open right now - waiting for the next one, you join it as soon as it opens.';
+      const keepWaited = (kinds) => (wait && !kinds.some((k) => Number(k.stakeSats) === Number(wait.stakeSats)) ? [...kinds, { stakeSats: Number(wait.stakeSats) }].sort((a, b) => a.stakeSats - b.stakeSats) : kinds);
       const join = (stakeSats, { auto = false, force = false } = {}) => {
         if (!auto) { autoLeft = 1; wait = null; }
         const r = pickOf(openRows(), stakeSats);
-        if (!r) { if (!wait) notes.set(stakeSats, 'No round of this kind is open right now - try again in a moment.'); return; }
+        if (!r) {
+          if (!wait && !auto) { wait = { stakeSats, since: Date.now(), after: false, why: NO_ROUND_WAIT }; notes.set(stakeSats, NO_ROUND_WAIT); console.log('[arena] #5379 waiting: no round of ' + stakeSats + ' sat open - joining the next one'); }
+          else if (!wait) notes.set(stakeSats, 'No round of this kind is open right now - try again in a moment.');
+          return;
+        }
         // kanban #5118: a paid round its stake cannot reach in time (a move across federations) is not joined - the next table's round is, said here
         const go = () => { const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: entersInGame ? 30000 : 0 }) : { id: r.id, why: '' };
           const fitRow = (fit && fit.id && openRows().find((x) => x.id === fit.id)) || r;
@@ -10168,7 +10178,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             else join(w0.stakeSats, { auto: true });
           } }
         const open = openRows();
-        const kinds = ARENACLIENT.hostedKinds(open);
+        const kinds = keepWaited(ARENACLIENT.hostedKinds(open));   // kanban #5379: a waited kind keeps its card
         const key = kinds.map((k) => k.stakeSats).join(',');
         if (quiet) {
           const jq = window.ARENA_JOIN;
