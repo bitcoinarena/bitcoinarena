@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4531 (the owner 2026-12-12: "checking its software…" 5 s+ per node, "verifying files 23/52" too slow; measured on arena-verify.github.io
-// in MacBook Chrome at a phone's size: every card's verdict at 6.5 s first visit, 3.2 s repeat): this page's own files are checked once for
+// in Chrome on a test machine at a phone's size: every card's verdict at 6.5 s first visit, 3.2 s repeat): this page's own files are checked once for
 // all nodes; a node's last verdict for the bundle it runs is shown at once and checked again behind it; Choose waits for the fresh verdict;
 // before the move to the node's /site/ no file of the node is downloaded here (its guard checks each one as it loads).
 import { test } from 'node:test';

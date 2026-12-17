@@ -11,7 +11,7 @@ import { guardiansOfRecords, guardianDirOwn, matchGuardians, isLiveGuardianDir, 
 const id = (b) => new Uint8Array(32).fill(b);
 const hex = (b) => Buffer.from(b).toString('hex');
 const peer = (i) => { const k = new Uint8Array(33).fill(i); k[0] = 2; return k; };
-const T = 'wss://beelink.example.ts.net';
+const T = 'wss://seat-host.example.ts.net';
 const row = ({ fed, paths, status = FEDERATION_STATUS.OPEN, sigs = 5, gone = [] }) => {
   const guardians = paths.map((p, i) => ({ peerKey: peer(i + 1), nodePubkey: id(0x40 + i), operatorId: '', bondTxid: id(0x60 + i), bondVout: 0, endpoint: `${T}${p}` }));
   const body = encodeFederationRecord({ federationId: id(fed), networkId: id(9), invite: inviteForGuardians(id(fed), [{ url: `${T}${paths[0]}`, peer: 0 }]),
@@ -52,6 +52,6 @@ test('#3893c: a guardian dir is matched by its federation and its own endpoint; 
 test('#3893c: the guardian is asked on GUARDIAN_HOST when set; roots are local paths or host:path', () => {
   assert.equal(guardianUrl(`${T}/fed2-1/guardian-next`, 'tn4.bitcoin-arena.io'), 'wss://tn4.bitcoin-arena.io/fed2-1/guardian-next');
   assert.equal(guardianUrl(`${T}/fed2-1/guardian-next`, ''), `${T}/fed2-1/guardian-next`);
-  assert.deepEqual(parseRoots('/home/x/blwp-testnet4, worker@192.168.1.18:m808/blwp-offload/fed2'), [
-    { host: null, path: '/home/x/blwp-testnet4' }, { host: 'worker@192.168.1.18', path: 'm808/blwp-offload/fed2' }]);
+  assert.deepEqual(parseRoots('/home/x/blwp-testnet4, worker@10.0.0.18:data/fed2'), [
+    { host: null, path: '/home/x/blwp-testnet4' }, { host: 'worker@10.0.0.18', path: 'data/fed2' }]);
 });

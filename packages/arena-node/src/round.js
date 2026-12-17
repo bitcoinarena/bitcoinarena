@@ -41,8 +41,8 @@ import {
   encodeCheckpointReceipt, decodeCheckpointReceipt, receiptId,
   joinSignedReceipt, splitSignedReceipt, SIGNED_RECEIPT_BYTES,
 } from '../../arena-protocol/src/receipt.js';
-import { ed25519 } from '@noble/curves/ed25519.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { verifyEd25519Strict } from './ed25519.js';
+import { schnorr } from './schnorr.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
@@ -1182,7 +1182,7 @@ export class Round {
     if (!requiresEntryProof(asks)) return null;
     const id = entryId(contract);
     const pf = proof || this.entryProof(id);
-    if (!entryProofHolds({ entryId: id, sessionPubkey: contract.sessionPubkey, proof: pf, verify: (sig, msg, pk) => ed25519.verify(sig, msg, pk, STRICT) }))
+    if (!entryProofHolds({ entryId: id, sessionPubkey: contract.sessionPubkey, proof: pf, verify: verifyEd25519Strict }))
       throw Object.assign(new Error(`that round (protocol ${asks.protocolVersion}) takes an entry only with its entry proof: the session key's signature over the entry id (ARENA/v1/EntryProof, kanban #3824)${pf ? ' - this one does not verify' : ' - none came with it'}`), { code: ENTRY_PROOF });
     return pf;
   }
@@ -1328,7 +1328,7 @@ export class Round {
     if (!contract) throw new Error('no such entry');
     const sessionPubkey = decodeEntryContract(contract).sessionPubkey;
     let ok = false;
-    try { ok = ed25519.verify(signature, id, sessionPubkey, STRICT); } catch { ok = false; }
+    try { ok = verifyEd25519Strict(signature, id, sessionPubkey); } catch { ok = false; }
     if (!ok) throw new Error('the batch\'s signature does not verify under the entry\'s session key');
     // AND THE SIGNATURE IS KEPT BESIDE THE BATCH (kanban #1567): a reloaded page re-publishes a batch only on its own
     // signature, verified under its own session key, and never signs one it did not record (GET /batch-signatures)
@@ -1351,7 +1351,7 @@ export class Round {
     const e = decodeEntryContract(contract);
     if (!same(e.roundId, c.roundId)) return { ok: false, why: 'entry is not in this round' };
     let ok = false;
-    try { ok = ed25519.verify(signature, checkpointId(c), e.sessionPubkey, STRICT); } catch { ok = false; }
+    try { ok = verifyEd25519Strict(signature, checkpointId(c), e.sessionPubkey); } catch { ok = false; }
     if (!ok) return { ok: false, why: 'the mark\'s signature does not verify under the entry\'s session key' };
     if (!batchBytes.length) return { ok: true, taken: 0 };
     // A MARK AND CHAIN HELD ALREADY ARE NOT TAKEN AGAIN (kanban #3956, audit play a9 r3-1, gap in #3302): a re-send of a held first mark
@@ -1384,7 +1384,7 @@ export class Round {
       let sig = null;
       try { sig = signatures && signatures[i] ? new Uint8Array(signatures[i]) : null; } catch { sig = null; }
       if (!sig || sig.length !== 64) return null;
-      try { return ed25519.verify(sig, batchId(decodeInputBatch(bodies[i])), e.sessionPubkey, STRICT) ? sig : null; } catch { return null; }
+      try { return verifyEd25519Strict(sig, batchId(decodeInputBatch(bodies[i])), e.sessionPubkey) ? sig : null; } catch { return null; }
     };
     // kanban #4688 (audit c0-outsider-play-1, gap in #4177): each batch() read the run's batch count and byte total afresh (COUNT(*), SUM over
     // every held batch), so one POST /first-mark endorsing 10,800 one-tick batches held the seat's thread 9.4 s (O(n^2)). They are read once
@@ -1784,7 +1784,7 @@ export class Round {
     if (!at || !same(new Uint8Array(at.checkpoint_id), id)) return false;
     if (this.hasResult(c.roundId, c.entryId, this.pubkey)) return false;   // kanban #4662: signed already - nothing to replace, no verify spent
     let ok = false;
-    try { ok = ed25519.verify(signature, id, decodeEntryContract(new Uint8Array(e.contract)).sessionPubkey, STRICT); } catch { ok = false; }
+    try { ok = verifyEd25519Strict(signature, id, decodeEntryContract(new Uint8Array(e.contract)).sessionPubkey); } catch { ok = false; }
     return ok && this.lowerMarkSignature(c.roundId, c.entryId, c.tick, canon);
   }
 
@@ -1839,7 +1839,7 @@ export class Round {
     // THE PLAYER'S SESSION KEY IS STILL ED25519 and is not a node key: it
     // signs marks, it bonds nothing, and 26's one-key ruling is about
     // `node_pubkey`.
-    try { ok = ed25519.verify(signature, id, sessionPubkey, STRICT); } catch { ok = false; }
+    try { ok = verifyEd25519Strict(signature, id, sessionPubkey); } catch { ok = false; }
     if (!ok) throw new Error('the signature does not verify under the entry\'s session key');
 
     // A FIRST MARK SIGNED AFTER join_tick + THE START DEADLINE IS FORFEIT (§15).
@@ -4652,7 +4652,7 @@ export class Round {
     if (!round) return null;
     const joined = decodeEntryContract(new Uint8Array(entry.contract));
     let ok = false;
-    try { ok = ed25519.verify(signature, checkpointId(c), joined.sessionPubkey, STRICT); } catch { ok = false; }
+    try { ok = verifyEd25519Strict(signature, checkpointId(c), joined.sessionPubkey); } catch { ok = false; }
     if (!ok) return null;
     let decided;
     try {
@@ -4942,7 +4942,7 @@ export class Round {
     const e = this.db.prepare('SELECT contract FROM entries WHERE entry_id = ?').get(c.entryId);
     if (!e) throw new Error('no such entry');
     let ok = false;
-    try { ok = ed25519.verify(signature, checkpointId(c), decodeEntryContract(new Uint8Array(e.contract)).sessionPubkey, STRICT); } catch { ok = false; }
+    try { ok = verifyEd25519Strict(signature, checkpointId(c), decodeEntryContract(new Uint8Array(e.contract)).sessionPubkey); } catch { ok = false; }
     if (!ok) throw new Error('that mark is not signed by the entry\'s session key');
     return c;
   }
@@ -5623,12 +5623,21 @@ export class Round {
     // yet redeemed", and these locks are such contracts: a page that does not keep the round's record finds them only here. Listed at its close
     // time (state 'NONE', no payouts) with the refund keys of the locks this node verified; a round that settles later is listed again by its
     // settlement's time. Together the newest `limit` rounds, oldest first.
+    // AND A ROUND THAT TAKES ANY FEDERATION (kanban #5158): it has no lock_settlements row of its own - each federation's part is a
+    // fed_lock_settlements row (putFedLockSettlement; nostr-results.js reads both) - so it was listed only as 'NONE' at its close and never at
+    // its settlement. It is listed by its settlement's time (the newest of its federations' rows) and state (settlementState: ACCEPTED once
+    // every federation's part is), as a one-federation round is by its own row; from its first row on it is no longer listed as 'NONE'
+    const anyFed = this.db.prepare(`SELECT round_id, MAX(made_ms) AS made_ms FROM fed_lock_settlements f
+      WHERE f.made_ms >= ? AND NOT EXISTS (SELECT 1 FROM lock_settlements l WHERE l.round_id = f.round_id)
+      GROUP BY round_id ORDER BY made_ms DESC, round_id DESC LIMIT ?`).all(Number(sinceMs), limit)
+      .map((x) => ({ round_id: x.round_id, state: this.settlementState(new Uint8Array(x.round_id)) || 'SUBMITTING', made_ms: x.made_ms }));
     const unsettled = this.db.prepare(`SELECT r.round_id, 'NONE' AS state, r.closed_ms AS made_ms FROM rounds r
       WHERE r.state = ? AND r.closed_ms >= ?
         AND EXISTS (SELECT 1 FROM stake_locks s WHERE s.round_id = r.round_id)
         AND NOT EXISTS (SELECT 1 FROM lock_settlements l WHERE l.round_id = r.round_id)
+        AND NOT EXISTS (SELECT 1 FROM fed_lock_settlements f WHERE f.round_id = r.round_id)
       ORDER BY r.closed_ms DESC, r.round_id DESC LIMIT ?`).all(CLOSED, Number(sinceMs), limit);
-    return [...settled, ...unsettled].sort((a, b) => Number(b.made_ms) - Number(a.made_ms)).slice(0, limit).reverse()
+    return [...settled, ...anyFed, ...unsettled].sort((a, b) => Number(b.made_ms) - Number(a.made_ms)).slice(0, limit).reverse()
       .map((x) => ({ roundId: new Uint8Array(x.round_id), state: x.state, madeMs: Number(x.made_ms),
         // THE REFUND KEYS OF THE LOCKS THIS SIGNER NODE VERIFIED - each a player key's, public in its entry.
         refunds: refunds.all(x.round_id).map((l) => String(JSON.parse(l.fields).refundPk).toLowerCase()) }));

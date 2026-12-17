@@ -67,9 +67,10 @@ import { votesInBlock, outpointInBlock } from '../../arena-protocol/src/ballot-c
 import { feeItemsInBlock } from '../../arena-protocol/src/fee-signal-chain.js';
 import { departuresInBlock } from '../../arena-protocol/src/absence.js';
 import { chainHashReader } from './ballot-tally.js';
+import { keptViews } from './views-kept.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
 import { censusOfView, censusReplacer, censusReviver, censusEvidenceOf, warmCensusView } from './roster.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { createCensusKeyScan } from './census-key-chain.js';
 import { CensusKeyStore } from './census-key-store.js';
 import { createCensusKeyPoster, createFeeCoin } from './census-key-anchor.js';
@@ -404,7 +405,8 @@ if (url) {
   // other readers of a beacon ask synchronously.
   // AND ITS CENSUS BLOCKS, for the same reason: the roster reads a view
   // synchronously, and the signer nodes' addresses are in it.
-  const views = new Map();                     // view key -> the view
+  // view key -> the view, bounded (kanban #5215: one view per round's committee time, never let go, filled the 2 GB heap in hours)
+  const views = keptViews();
   const blocksKept = blockCache();             // block hash -> its one parsed copy, shared by every view
   let blocksFailedAtMs = 0;                    // when a block read last failed: every block reader rests a minute after it (below)
   // THE ARENA INDEX (kanban #925 part 2, spec ruling #1101 A: "Every network reads every unspent bond since its first block ... the index
@@ -527,8 +529,14 @@ if (url) {
     return chainCensusKept(contract.sumsBonds ? 'sum' : 'ballot', networkIdHex, height, contract, opts);
   };
   const reading = new Map();                   // view key -> its one read in flight
-  const keyOfRound = new Map();                // round id hex -> the view key it was asked under
+  // round id hex -> the view key it was asked under; bounded as the views (kanban #5215) - a key let go is read again from the round's stored contract
+  const keyOfRound = keptViews({ max: 65536 });
   const viewFailed = new Map();                // view key -> { atMs, why } of its last failed read
+  // THE VIEWS NOT ASKED FOR IN VIEW_IDLE_MS ARE LET GO (kanban #5215), and a failed read's minute of rest is forgotten once it is over
+  { const t = setInterval(() => {
+    views.sweep(); keyOfRound.sweep();
+    for (const [k, f] of viewFailed) if (Date.now() - f.atMs >= 60000) viewFailed.delete(k);
+  }, 60000); if (t.unref) t.unref(); }
   // UP TO THE BEACON, AND AS DEEP PAST IT AS THE ROUND ASKS. The beacon comes
   // after the census height in the normal order, and the roster checks the
   // seed block against this same view - at the round's own confirmation depth.

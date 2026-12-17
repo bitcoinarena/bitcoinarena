@@ -286,6 +286,9 @@ async function getWithHeader(url, name, { ms = 15000, most = READ_MOST } = {}) {
 // checked, the time in ms), the time at most 5 minutes off this clock. An answer without it is refused like other bytes; a signed answer the
 // release's list does not name is SERVED_FOREIGN_FILE, kept and reported to the census seats (createEvidenceBook, POST /served-file-proof).
 const EVIDENCE_SLACK = 65536;
+// kanban #4914 (coordinator 12-14): NOT YET REQUIRED - the refusal of an unsigned page file waits until every seat signs (7ac846ea30). Until then
+// an unsigned answer is taken on its hash alone, as before #4894; a signed foreign answer is still kept and reported.
+const SIGNED_FILES_REQUIRED = false;
 const verifyBip340 = (sg, m, k) => pageCurve.verify(sg, m, k);
 /** A page file read with its signature: { bytes, got, signed: { ok, tuple, why } }. */
 async function signedFile(url, { base, path, node, most, ms = 60000 }) {
@@ -570,9 +573,9 @@ export async function buildNodeList({ extra = [], localOk = false, censusCheck =
   let nodes = [...new Map([...facts].filter(Boolean).map((f) => [f.node, f])).values()];
   // the chain decides who is a node (ruling 12713 Q4 (a)): with a checked census only its nodes are listed; without one the list is what nodes
   // announced, and says so
-  onStep(`reading the census from the chain (${nodes.length} nodes)`, 45);
+  onStep(`checking the ${nodes.length} nodes against the Bitcoin chain`, 45);
   let chain; try { chain = await censusCheck(nodes.map((n) => n.endpoint), { localOk }); } catch (e) { chain = { ok: false, why: e.message }; }
-  onStep(chain && chain.ok ? `census checked against the chain at height ${chain.height}` : 'census not checked', 70);
+  onStep(chain && chain.ok ? `nodes checked against the Bitcoin chain (block ${chain.height})` : 'nodes not checked against the chain yet', 70);
   if (chain && chain.ok) nodes = nodes.filter((n) => chain.keys.has(n.node));
   const census = new Set(nodes.map((n) => n.node));
   const ops = new Map(nodes.map((n) => [n.node, n.operatorId]));
@@ -605,6 +608,8 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
     if (dev) { p = dev; testBuild = true; }
   }
   if (!p) return { ok: false, why: 'no publisher in your list signed the release this node runs' };
+  // kanban #5121b: the keys this release was taken under, handed to the node's guard - a newer release of that node is taken there only under them
+  const trust = { keys: [...p.keys], threshold: p.threshold, ...(testBuild ? { devMark: TESTNET_DEV.mark } : {}) };
   const bundle = await sha256(hashes);
   const releaseId = await sha256(sums);   // kanban #4894: the release id a node signs its page files under
   if (sumsLine(sums, 'PAGE-SHA256SUMS') !== bundle) return { ok: false, why: 'the node\'s page hashes are not a line of the signed sums', path: 'PAGE-SHA256SUMS', expected: sumsLine(sums, 'PAGE-SHA256SUMS'), got: bundle };
@@ -615,7 +620,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   const version = testBuild ? null : await signedVersion(await get(`${base}/release/pointer?publisher=${p.id}`, { ms }), sums, bundle);
   // `light` (kanban #4531, the testnet page's own pick): the signed release and its list only - the files are fetched for the one node chosen
   if (light) return { ok: true, light: true, base, bundle, files, testBuild, verified: 0, listText: dec.decode(hashes), releaseId, sumsText: dec.decode(sums), sigsText: dec.decode(sigs),
-    release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) } };
+    release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, trust };
   let done = new Set(); try { done = new Set(JSON.parse(store.get(VERIFIED_KEY) || '[]')); } catch { done = new Set(); }
   // THE FILES, 8 AT A TIME (kanban #4531: one by one took ~10 s for 50 files): each fetched from the node and hashed; a wrong one ends it
   const todo = [...files].filter(([path]) => !path.startsWith('legacy/'));
@@ -632,12 +637,12 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
     let origin = null; try { origin = new URL(base).origin; } catch { origin = null; }
     const signed = !b ? { ok: false, why: 'no answer' } : !/^[0-9a-f]{64}$/.test(String(node.node || '')) ? { ok: false, why: 'this page knows no key for that node' }
       : servedFileStands(a.fileHeader, { origin, path: `/app/${bundle}/${path}`, bodyHash: got, node: node.node, nowMs: Date.now(), verify: verifyBip340 });
-    if (b && !signed.ok) { if (!bad) bad = { ok: false, why: `the node did not sign a file of its page (${signed.why})`, path, expected: want.sha256, got }; return; }
+    if (b && !signed.ok && SIGNED_FILES_REQUIRED) { if (!bad) bad = { ok: false, why: `the node did not sign a file of its page (${signed.why})`, path, expected: want.sha256, got }; return; }
     // the release it signs under is the one it serves at /release/sums (read just now) - a node saying "another release" is refused here
-    if (b && signed.tuple.releaseId !== releaseId && b.length === want.size && got === want.sha256) { if (!bad) bad = { ok: false, why: 'the node signed a file of its page under another release than the one it serves', path, expected: want.sha256, got }; return; }
+    if (b && signed.ok && signed.tuple.releaseId !== releaseId && b.length === want.size && got === want.sha256) { if (!bad) bad = { ok: false, why: 'the node signed a file of its page under another release than the one it serves', path, expected: want.sha256, got }; return; }
     if (!b || b.length !== want.size || got !== want.sha256) {
       // SERVED_FOREIGN_FILE (kanban #4894): the signed tuple and the public release files, nothing else
-      const servedFile = b ? { tuple: signed.tuple, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
+      const servedFile = b && signed.ok ? { tuple: signed.tuple, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
       // A SIGNED WRONG ANSWER IS EVIDENCE (ruling 12713 Q5, §25B.7): the node's own serving header over a body the release does not list, posted
       // to the census seats, who check it themselves; an answer without that header proves nothing and is not sent - the node is only skipped
       const proof = b && a.header ? { header: a.header, path, bodyHash: got, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
@@ -649,7 +654,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   });
   if (bad) return bad;
   store.set(VERIFIED_KEY, JSON.stringify([...done].slice(-4096)));
-  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, verified, files, listText: dec.decode(hashes),   // kanban #4708: the list the node's guard is given
+  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, trust, verified, files, listText: dec.decode(hashes),   // kanban #4708: the list the node's guard is given
     releaseId, sumsText: dec.decode(sums), sigsText: dec.decode(sigs) };   // kanban #4894: what the guard holds signatures to and keeps as evidence
 }
 
@@ -736,7 +741,7 @@ function startLogin() {
   const refusal = secretRefusal(location, { top: window.top === window });
   // kanban #4531 (the owner 2026-12-13): the node list's state line is behind an info sign
   const say = (id, t) => { $(id).textContent = t; if (id === 'nodes-state' && $('nodes-info')) $('nodes-info').dataset.tip = t; };
-  // AN INFO SIGN IS A BUTTON (kanban #4531, the owner on an iPhone): a tap (or Enter / Space) opens its text in one small box under it; a tap
+  // AN INFO SIGN IS A BUTTON (kanban #4531, the owner on a phone): a tap (or Enter / Space) opens its text in one small box under it; a tap
   // elsewhere or Escape closes it. A sign inside a tappable row does not pick the row.
   const tipBox = $('tip');
   let tipFor = null;
@@ -782,6 +787,8 @@ function startLogin() {
   const onTestnet = () => listNetwork === TESTNET_DEV.network;
   const choosing = new URLSearchParams(location.search).get('choose') === '1';
   const hostName = (e) => { try { return new URL(e).hostname; } catch { return String(e); } };
+  // kanban #5186: what a player reads names a node by its short name (as the node bar does), never its full host
+  const nodeName = (e) => hostName(e).split('.')[0];
   let picked = null, checked = null, seed = null, frame = null, link = null, fstore = null, held = null, waiting = null;
   // THE REMEMBERED LOGIN AND THE WALLET CONNECTION (kanban #4887): `nwc` the player's Nostr Wallet Connect link for this sign-in (typed, or
   // restored from the wallet backup on the nodes); the remembered login opened at once, unless this visit is a log out (?logout=1)
@@ -893,14 +900,14 @@ function startLogin() {
     $('nodes').replaceChildren(...r.listed.map(row));
     $('nodes-apart').replaceChildren(...r.apart.map(row));
     $('apart-head').className = r.apart.length ? '' : 'hidden';
-    say('nodes-state', r.listed.length + r.apart.length ? `${r.listed.length + r.apart.length} node(s), in a random order drawn for this visit. None is ranked or recommended. ${r.chain.ok ? `The census was checked against the chain at height ${r.chain.height}.` : NOT_CHAIN_CHECKED}` : 'No node answered. Enter a node\'s address.');
+    say('nodes-state', r.listed.length + r.apart.length ? `${r.listed.length + r.apart.length} node(s), in a random order drawn for this visit. None is ranked or recommended. ${r.chain.ok ? `The list was checked against the Bitcoin chain at block ${r.chain.height}.` : NOT_CHAIN_CHECKED}` : 'No node answered. Enter a node\'s address.');
     // THE TESTNET PAGE (kanban #4530, owner 2026-12-11 "erst eine auswaehlen lassen und dann speichern und jederzeit die Moeglichkeit haben sie
     // zu wechseln"): the node the player chose before is gone to straight away - fully checked again, with the progress bar; without one, or
     // when it fails, the list, each node's software checked in the background and the first that passes marked as suggested
     if (auto && onTestnet() && r.chain.ok) {
       let chosen = null; try { chosen = JSON.parse(store.get(CHOSEN_KEY) || 'null'); } catch { chosen = null; }
       const n = chosen && !choosing ? [...r.listed, ...r.apart].find((x) => x.node === chosen.node) : null;
-      if (n) { if (await goChosen(n)) return; say('auto-state', `Your node ${hostName(n.endpoint)} did not pass the check just now - choose a node.`); }
+      if (n) { if (await goChosen(n)) return; say('auto-state', `Your node ${nodeName(n.endpoint)} did not pass the check just now - choose a node.`); }
       progress(null); show('nodes-step'); crumb('find');
       say('nodes-state', `${r.listed.length} node(s) checked against the chain at height ${r.chain.height}, in a random order drawn for this visit. Their software is checked now; the first that passes is marked as suggested. Your choice is kept in this browser; "Change node" is always at the top.`);
       softwareOf(r.listed);
@@ -995,12 +1002,12 @@ function startLogin() {
   // (mainnet) nothing changes: the player picks.
   // the chosen node, gone to straight away: the same full check a click runs, then its sign-in; false when it does not pass
   const goChosen = async (n) => {
-    crumb('check'); progress(78, `Checking your node ${hostName(n.endpoint)}…`);
-    const c = await checkPick(n, { localOk, network: listNetwork, onStep: (t, k, of) => { if (of) progress(78 + Math.round(20 * k / of), `Your node ${hostName(n.endpoint)}: ${t}`); } });
+    crumb('check'); progress(78, `Checking your node ${nodeName(n.endpoint)}…`);
+    const c = await checkPick(n, { localOk, network: listNetwork, onStep: (t, k, of) => { if (of) progress(78 + Math.round(20 * k / of), `Your node ${nodeName(n.endpoint)}: ${t}`); } });
     if (!c.ok) { if (c.servedFile) { reportServed(c.servedFile); say('notice', SERVED_FILE_NOTICE); $('notice').className = 'notice bad'; } say('signin-state', `Stopped: ${c.why}`); return false; }
     const own = await checkOwnDirectory(new Map(ownFiles().filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
     if (!own.ok) { say('signin-state', 'Stopped: it runs another release than this page'); return false; }
-    progress(100, `Node ${hostName(n.endpoint)} verified - connecting…`); applyPick(n, c); setTimeout(() => progress(null), 600);
+    progress(100, `Node ${nodeName(n.endpoint)} verified - connecting…`); applyPick(n, c); setTimeout(() => progress(null), 600);
     return true;
   };
   // each listed node's software, checked in the background (its signed release and list - small - and this page's release): the row says it
@@ -1043,7 +1050,7 @@ function startLogin() {
   const fastStart = async () => {
     let chosen = null; try { chosen = choosing ? null : JSON.parse(store.get(CHOSEN_KEY) || 'null'); } catch { chosen = null; }
     homeRun = !!(chosen && chosen.endpoint && !confirmRound && await rememberedP);
-    if (homeRun) { show(null); crumb('check'); progress(15, `Opening your node ${hostName(chosen.endpoint)}…`); }
+    if (homeRun) { show(null); crumb('check'); progress(15, `Opening your node ${nodeName(chosen.endpoint)}…`); }
     else { show('nodes-step'); crumb('find'); progress(10, 'Finding nodes…'); }
     // the kept node did not answer, or did not pass: its red card and, right below it, the node list (by ping, the suggested node marked);
     // a node picked there goes on as a sign-in always does (the remembered login stays). Log out stays on the card (the owner's correction)
@@ -1054,7 +1061,7 @@ function startLogin() {
       $('home-logout').onclick = logOut;
       show('nodes-step'); crumb('find'); shown();
     };
-    if (homeRun) setTimeout(() => { if (!facts.has(chosen.node)) homeFailed(`Node ${hostName(chosen.endpoint)} is offline`); }, HOME_WAIT_MS);
+    if (homeRun) setTimeout(() => { if (!facts.has(chosen.node)) homeFailed(`Node ${nodeName(chosen.endpoint)} is offline`); }, HOME_WAIT_MS);
     let census = null; try { census = JSON.parse(store.get(CENSUS_KEY) || 'null'); } catch { census = null; }
     if (census && !(Date.now() - census.atMs < CENSUS_KEPT_MS && census.network === TESTNET_DEV.network)) census = null;
     let keys = census ? new Set(census.keys) : null;
@@ -1101,7 +1108,7 @@ function startLogin() {
       if (!best.li.classList.contains('suggested')) { best.li.classList.add('suggested'); statusOf(best.n); best.li.insertBefore(homeTag(), best.li.querySelector('.ping')); }
       suggested = true; arrange();
     };
-    const shown = () => say('nodes-state', `${rows.size} node(s)${keys ? ' of the census checked against the chain' : ', checking the census against the chain…'}. Your choice is kept in this browser; "Change node" is always at the top.`);
+    const shown = () => say('nodes-state', `${rows.size} node(s)${keys ? ', checked against the Bitcoin chain' : ', checking them against the Bitcoin chain…'}. Your choice is kept in this browser; "Change node" is always at the top.`);
     const statusOf = (n) => {
       const r = rows.get(n.node); if (!r) return;
       const l = lights.get(n.node);
@@ -1179,7 +1186,7 @@ function startLogin() {
         l = own.ok ? { ok: true, c, line: `\u2713 ${c.testBuild ? 'Bitcoin Arena test build' : 'official Bitcoin Arena software'} - signature verified` } : { ok: false, line: 'runs another release than this page' };
       }
       lights.set(n.node, l); T(`software of ${hostName(n.endpoint)}: ${l.line}`); statusOf(n); decide(n);
-      if (!l.ok && chosen && chosen.node === n.node) homeFailed(/not reachable/.test(l.line) ? `Node ${hostName(n.endpoint)} is offline` : `Node ${hostName(n.endpoint)} did not pass the release check (${l.line})`);
+      if (!l.ok && chosen && chosen.node === n.node) homeFailed(/not reachable/.test(l.line) ? `Node ${nodeName(n.endpoint)} is offline` : `Node ${nodeName(n.endpoint)} did not pass the release check (${l.line})`);
       if (n.release && n.release.bundle && (l.ok || !/not reachable/.test(l.line))) {
         lightKept[n.node] = { bundle: n.release.bundle, ok: l.ok, line: l.line, at: Date.now() };
         try { store.set(LIGHT_KEY, JSON.stringify(lightKept)); } catch { /* not kept */ }
@@ -1248,7 +1255,7 @@ function startLogin() {
     // EVERY CANDIDATE'S SIGNED RELEASE AT ONCE, THEN THE FILES OF ONE (kanban #4531): a node's page is ~30 MB (the lock wasm 20 MB); three
     // nodes' files at once tripled the download from the seats' uplink. So the signatures and lists of all are read together (small), those
     // that pass and run this page's release are kept in this visit's random order, and the files are fetched from the first; a refusal moves on
-    const host = (n) => hostName(n.endpoint);
+    const host = (n) => nodeName(n.endpoint);   // kanban #5186: said to the player - the short name
     const passed = [], waiters = []; let left = order.length;
     const next = () => new Promise((r) => { if (passed.length) r(passed.shift()); else if (!left) r(null); else waiters.push(r); });
     for (const n of order) {
@@ -1278,7 +1285,7 @@ function startLogin() {
     if (!auto) return;
     if (won) {
       console.log(`[arena] node picked in ${Date.now() - t0} ms`);
-      progress(100, `Node ${hostName(won.n.endpoint)} verified - connecting…`);
+      progress(100, `Node ${nodeName(won.n.endpoint)} verified - connecting…`);
       applyPick(won.n, won.c);
       setTimeout(() => progress(null), 600); say('auto-state', '');
       return;
@@ -1356,19 +1363,19 @@ function startLogin() {
   };
   const goNodeSite = async () => {
     const c = checked, n = picked, base = c.base;
-    crumb('lobby'); stateOk(`Checking that ${hostName(n.endpoint)} is safe…`); progress(15, `Checking that ${hostName(n.endpoint)} is safe…`);
+    crumb('lobby'); stateOk(`Checking that ${nodeName(n.endpoint)} is safe…`); progress(15, `Checking that ${nodeName(n.endpoint)} is safe…`);
     // kanban #4894: each signed by the node picked, or refused
     const fileOk = async (url, path, at) => {
       const want = c.files.get(path); if (!want) return false;
       const f = await signedFile(url, { base, path: at, node: n.node, most: want.size + EVIDENCE_SLACK, ms: 15000 });
       // kanban #4894: a signed guard file the list does not name is reported like any other
       if (f.bytes && f.signed.ok && (f.bytes.length !== want.size || f.got !== want.sha256)) { reportServed({ tuple: f.signed.tuple, sums: c.sumsText, sigs: c.sigsText, pageHashes: c.listText }); say('notice', SERVED_FILE_NOTICE); $('notice').className = 'notice bad'; }
-      return !!(f.bytes && f.signed.ok && f.bytes.length === want.size && f.got === want.sha256);
+      return !!(f.bytes && (f.signed.ok || !SIGNED_FILES_REQUIRED) && f.bytes.length === want.size && f.got === want.sha256);
     };
     for (const [i, path] of ['verify-sw.js', 'verify-sw.html'].entries()) {
-      progress(25 + i * 25, `Checking that ${hostName(n.endpoint)} is safe (${i + 1} of 2)…`);
+      progress(25 + i * 25, `Checking that ${nodeName(n.endpoint)} is safe (${i + 1} of 2)…`);
       if (!(await fileOk(`${base}/app/${c.bundle}/${path}`, path, `/app/${c.bundle}/${path}`)) || !(await fileOk(`${base}/site/${path}`, path, `/site/${path}`))) {
-        progress(null); stateBad(`${hostName(n.endpoint)} did not pass the safety check, so we stopped. Please choose another node.`); return;
+        progress(null); stateBad(`${nodeName(n.endpoint)} did not pass the safety check, so we stopped. Please choose another node.`); return;
       }
     }
     // kanban #4708: this page's own public routes (daily.json testnet.alt: a seat the census names by a tailnet path -> its public host), for the lobby there
@@ -1381,9 +1388,9 @@ function startLogin() {
     const federation = await federationForHandover([...verifiedAt.values()]);
     const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
-      node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText,
+      node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, ...(c.trust ? { trust: c.trust } : {}),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(typeof pocket !== 'undefined' && pocket ? pocket.handover() : {}) };
-    stateOk(`All good - opening ${hostName(n.endpoint)}…`); progress(100, `All good - opening ${hostName(n.endpoint)}…`);
+    stateOk(`All good - opening ${nodeName(n.endpoint)}…`); progress(100, `All good - opening ${nodeName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
     location.assign(`${base}/site/verify-sw.html#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
   };
@@ -1424,7 +1431,8 @@ function startLogin() {
   const stepsList = () => {
     const list = $('create-steps'); list.replaceChildren(); list.className = '';
     openSteps('Signing in', () => $('signin').click());
-    const step = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); stepsProgress(); };
+    // kanban #5186: the player reads `x` (plain words); `detail` (servers, hosts) goes to the console only
+    const step = (x, detail) => { if (detail) console.log(`[arena] #5186 ${detail}`); for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); stepsProgress(); };
     const fail = (why) => { for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${why}`; } };
     const done = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; if (x) list.append(el('li', { cls: 'done', text: x })); };
     return { step, fail, done };
@@ -1444,15 +1452,16 @@ function startLogin() {
         let kept = W.keptAccountServers({ name, store, census: censusKeys, localOk });
         const t1 = Date.now();
         for (const t0 = Date.now(); ;) {
-          if (kept) { fromKept = true; set = kept; kept = null; st.step('using the sync servers this device keeps for this account'); }
-          else { fromKept = false; st.step('finding the sync servers of this account'); set = await servers(); }
-          st.step(`asking ${set.length} sync server(s) for your wallet`);
-          try { r = await W.signInPortableWallet({ name, pin, servers: set, ms: SIGNIN_PROBE_MS, onStep: (x) => st.step(x) }); break; }
+          if (kept) { fromKept = true; set = kept; kept = null; st.step('Connecting to your wallet backups…', `using the ${set.length} sync servers this device keeps for this account`); }
+          else { fromKept = false; st.step('Finding your wallet backups…', 'finding the sync servers of this account'); set = await servers(); }
+          try { r = await W.signInPortableWallet({ name, pin, servers: set, ms: SIGNIN_PROBE_MS, onStep: (x, d) => st.step(x, d) }); break; }
           catch (e) {
-            const m = String((e && e.message) || e);
-            if (fromKept && /fewer sync servers than the threshold|did not answer|try again later|no wallet under this sign-in name/.test(m)) { W.forgetAccountServers({ name, store }); continue; }
-            if (!/fewer sync servers than the threshold|did not answer|try again later/.test(m) || Date.now() - t0 > 60000) throw e;
-            st.step(`waiting for the sync servers of this account (one may be restarting) - asked again in 5 s (${Math.round((Date.now() - t0) / 1000)} s)`);
+            // kanban #5186: by the error's code, not its words (the words are for the player)
+            const code = e && e.code, again = code === W.SIGNIN_CODE.TOO_FEW || code === W.SIGNIN_CODE.SILENT;
+            if (e && e.detail) console.log(`[arena] #5186 sign-in: ${e.detail}`);
+            if (fromKept && (again || code === W.SIGNIN_CODE.NO_WALLET)) { W.forgetAccountServers({ name, store }); continue; }
+            if (!again || Date.now() - t0 > 60000) throw e;
+            st.step(`Some of your wallet backups did not answer yet (a node may be restarting). Trying again in 5 seconds… (${Math.round((Date.now() - t0) / 1000)} s)`);
             await new Promise((res) => setTimeout(res, 5000));
           }
         }
@@ -1463,22 +1472,28 @@ function startLogin() {
         const newNwc = tn.uri && tn.uri !== r.nwc ? tn.uri : null;
         console.log(`[arena] wallet opened in ${Date.now() - t1} ms (${fromKept ? 'servers kept on this device' : 'servers found'})`);
         // a re-share draws from the whole census: the seats are asked for it when the kept servers were used
-        if ((r.needsReshare || newNwc) && fromKept) { st.step('finding the sync servers of this account'); set = await servers(); }
+        if ((r.needsReshare || newNwc) && fromKept) { st.step('Finding your wallet backups…', 'finding the sync servers of this account'); set = await servers(); }
         let keepSet = r.set;
         if (r.needsReshare || newNwc) {
-          st.step(newNwc ? 'saving your wallet connection into your encrypted backup on the sync servers' : 're-sharing your wallet to a full set of sync servers');
-          try { const rs = await W.resharePortableWallet({ name, pin, signedIn: r, servers: set, onStep: (x) => st.step(x), ...(newNwc ? { nwc: newNwc } : {}) });
+          st.step(newNwc ? 'Saving your wallet connection in your encrypted backup…' : 'Refreshing your wallet backups…', newNwc ? 'saving the NWC link into the backup' : 're-sharing to a full set of sync servers');
+          try { const rs = await W.resharePortableWallet({ name, pin, signedIn: r, servers: set, onStep: (x, d) => st.step(x, d), ...(newNwc ? { nwc: newNwc } : {}) });
             if (rs && Array.isArray(rs.set)) keepSet = rs.set;
-            how = newNwc ? 'Signed in; your wallet connection is kept in your encrypted backup.' : 'Signed in; your wallet was re-shared to a full set of sync servers.'; }
-          catch (e) { how = `Signed in; ${newNwc ? 'saving your wallet connection' : 're-sharing to a full set of sync servers'} failed (${String(e.message || e)}) - it is tried again at the next sign-in.`; }
+            if (rs && rs.failed) {
+              console.log(`[arena] #5186 re-share stopped: the share at ${String(rs.failed.server).slice(0, 16)} was not written (${rs.failed.why})`);
+              how = `Signed in. ${newNwc ? 'Your wallet connection could not be saved' : 'Your wallet backups could not be refreshed'} this time - it is tried again at your next sign-in.`;
+            } else how = newNwc ? 'Signed in. Your wallet connection is saved in your encrypted backup.' : 'Signed in. Your wallet backups were refreshed.'; }
+          catch (e) {
+            console.log(`[arena] #5186 ${newNwc ? 'saving the wallet connection' : 're-share'} failed: ${(e && (e.detail || e.message)) || e}`);
+            how = `Signed in. ${newNwc ? 'Your wallet connection could not be saved' : 'Your wallet backups could not be refreshed'} this time - it is tried again at your next sign-in.`;
+          }
         }
         nwc = newNwc || r.nwc || null;
         W.keepAccountServers({ name, store, servers: set, set: keepSet });
         return { r, how };
       })();
-      let t; const late = new Promise((_, no) => { t = setTimeout(() => no(new Error(`Sign-in did not finish within ${SIGNIN_LIMIT_MS / 1000} s: the sync servers of this account did not answer. Try again in a minute, or change node.`)), SIGNIN_LIMIT_MS); });
+      let t; const late = new Promise((_, no) => { t = setTimeout(() => no(new Error(`Signing in took too long (${SIGNIN_LIMIT_MS / 1000} seconds): your wallet backups did not answer. Please try again in a minute, or choose another node.`)), SIGNIN_LIMIT_MS); });
       const { r, how } = await Promise.race([work, late]).finally(() => clearTimeout(t));
-      st.done('signed in');
+      st.done('Signed in');
       signed(r.seed, how);
     }
     catch (e) { const m = String((e && e.message) || e); st.fail(m); stateBad(m); }
@@ -1498,16 +1513,16 @@ function startLogin() {
       // THE ACCOUNT STATUS (kanban #4532): every step a line, done ones checked, a failing one red with its reason
       const list = $('create-steps'); list.replaceChildren(); list.className = '';
       openSteps('Creating your wallet', () => $('create').click());
-      const step = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); stepsProgress(); };
-      step('finding the sync servers');
+      const step = (x, detail) => { if (detail) console.log(`[arena] #5186 ${detail}`); for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); stepsProgress(); };
+      step('Finding nodes to keep your wallet backup…', 'finding the sync servers');
       let made, found;
       try { found = await servers(); made = await W.createPortableWallet({ name, pin, seed: s, servers: found, fewOk: onTestnet(), onStep: step, nwc });
         W.keepAccountServers({ name, store, servers: found, set: made.set }); }
-      catch (e) { for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${String(e.message || e)}`; } throw e; }
+      catch (e) { if (e && e.detail) console.log(`[arena] #5186 create: ${e.detail}`); for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${String(e.message || e)}`; } throw e; }
       for (const li of list.querySelectorAll('li.now')) li.className = 'done';
-      list.append(el('li', { cls: 'done', text: 'account created' }));
+      list.append(el('li', { cls: 'done', text: 'Account created' }));
       say('signin-state', 'Account created.'); closeSteps();
-      say('words-note', made.count < 3 ? `Backup on ${made.count} sync servers, ${made.threshold} of ${made.count} needed to open it${made.sameOperator ? ', both of one operator' : ''} (testnet; mainnet needs 3 independent ones).` : '');
+      say('words-note', made.count < 3 ? `Test network: your wallet backup is kept on ${made.count} nodes, and ${made.threshold} of them are needed to open it. On the main network it is kept on at least 3 independent nodes.` : '');
       $('words-note').className = made.count < 3 ? 'note warn' : 'hidden';
       showWords(w.seed, w.words);
     } catch (e) { stateBad(String(e.message || e)); }
@@ -1548,7 +1563,7 @@ function startLogin() {
   // was expected and found - and one way on; the node is not kept as the player's choice
   const launchError = (n, own) => {
     if (n) { try { const c = JSON.parse(store.get(CHOSEN_KEY) || 'null'); if (c && c.node === n.node) store.del(CHOSEN_KEY); } catch { /* none kept */ } }
-    say('launch-error-title', `Could not launch Lobby on ${n ? hostName(n.endpoint) : 'this node'}`);
+    say('launch-error-title', `Could not launch Lobby on ${n ? nodeName(n.endpoint) : 'this node'}`);
     say('launch-error-why', 'This node runs another release than this page, so the lobby is not started here.');
     const row = el('tr', {}, el('td', { text: String(own.path || '?') }), el('td', { text: String(own.expected || '?').slice(0, 16) + '…' }), el('td', { text: String(own.got || 'nothing').slice(0, 16) + '…' }));
     $('launch-error-files').querySelector('tbody').replaceChildren(row);

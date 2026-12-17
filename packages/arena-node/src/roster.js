@@ -74,7 +74,7 @@ export function findSeriesPublication(view, seriesIdBytes, { signed = null } = {
 }
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_CENSUS_FROM } from '../../arena-protocol/src/old-series.js';
 import { bondSetFor } from './curve.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 
 /**
  * WHERE THE BLOCKS COME FROM, AND THEY ARE NOT INVENTED HERE.
@@ -483,6 +483,14 @@ export class Roster {
   #seriesRule(contract) {
     if (typeof this.round.seriesPublicationRule === 'function') return this.round.seriesPublicationRule(contract);
     return seriesPublicationSigned(contract) ? () => false : null;
+  }
+  /**
+   * A SERIES' SIGNED PUBLICATION PROOF CAME (kanban #5112): its chain checks and its published-below-beacon answers, kept per view extent,
+   * are asked again - a "holds no publication" kept before the proof would stand for good on a view that no longer grows.
+   */
+  forgetSeriesChecks(seriesIdBytes) {
+    const prefix = `series:${toHex(seriesIdBytes)}:`;
+    for (const m of [this.chainChecks, this.publishedChecks]) for (const k of [...m.keys()]) if (k.startsWith(prefix)) m.delete(k);
   }
   #perRoundKept() { return Math.max(Roster.PER_ROUND_KEPT, 3 * (Number(this.round.openCount) || 0) + 512); }
 

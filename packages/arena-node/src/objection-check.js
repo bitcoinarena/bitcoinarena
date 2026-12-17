@@ -20,7 +20,7 @@
 import { decodeObjectionBundle, objectionId } from '../../arena-protocol/src/objection.js';
 import { decodeTranscript, transcriptHash, transcriptHashFor, checkTranscript, transcriptBelongsToEntry, flatten } from '../../arena-protocol/src/transcript.js';
 import { decodeCheckpoint, checkpointId, splitSigned } from '../../arena-protocol/src/checkpoint.js';
-import { ed25519 } from '@noble/curves/ed25519.js';   // kanban #4170
+import { verifyEd25519Compat } from './ed25519.js';   // kanban #4170, #4907
 import { splitSignedReceipt, decodeCheckpointReceipt, receiptId, SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
 import { entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
 import { resultFrom, runId, runIdAs, runIdAsWritten } from './verdict.js';
@@ -294,7 +294,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
     // objection held the winner SUSPENDED (a second one VOID). A mark commits the inputs it follows (its input chain hash), so a mark the
     // entry's session key signed binds the batches under it; one it did not sign is no mark of this entry
     let signed = false;
-    try { const sm = splitSigned(t.marks[i]); signed = !!(entry && entry.sessionPubkey) && ed25519.verify(sm.signature, id, entry.sessionPubkey); } catch { signed = false; }
+    try { const sm = splitSigned(t.marks[i]); signed = !!(entry && entry.sessionPubkey) && verifyEd25519Compat(sm.signature, id, entry.sessionPubkey); } catch { signed = false; }
     if (!signed) return no('marks', `checkpoint ${i} (${hex(id).slice(0, 16)}) is not signed by the entry's session key`);
   }
 

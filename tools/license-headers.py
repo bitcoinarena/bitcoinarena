@@ -18,7 +18,7 @@ EXCLUDE = re.compile(r'(^|/)node_modules/|/dist/|^packages/[^/]+/plugin/|^packag
                      r'|^packages/arena-client/(lock-client|nostr)/|WebGLTemplates/|^src/arena-ui/'
                      # kanban #5074: Orange Pill Run's core and hosted client (opr-build.mjs inlines them: a header would move its client hash and
                      # game id), its content-addressed hosted assets, the hosted games' built libraries, and two built page bundles
-                     r'|^packages/orange-pill-run/(src|client|hosted|hosted-v2)/|^tools/hosted-games/lib/'
+                     r'|^packages/orange-pill-run/(src|client|hosted(-v\d+)?)/|^tools/hosted-games/lib/'
                      r'|^packages/arena-installer/www/wizard\.js$|^packages/arena-node/pages/owner-client\.js$')
 KINDS = {'.js': '//', '.mjs': '//', '.cs': '//', '.sh': '#', '.py': '#'}
 PROTECTED = {'packages/arena-protocol/src/genesis-ids.js', 'packages/arena-protocol/src/donation-keys.js',

@@ -3,11 +3,11 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 /**
  * THE DAILY SYNTHETIC PLAY TEST (kanban #5112, prevention after 2026-12-14: Orange Pill Run, Up/Down and Next Block were each broken for hours
- * before a player saw it). On the MacBook only (headless Chrome, never the test host), from launchd every 10 min (--tick): it runs
+ * before a player saw it). On the test machine only (headless Chrome, never the test host), from launchd every 10 min (--tick): it runs
  *   - every day once from 00:20Z,
  *   - after every seat roll (every public seat's GET /release startedAtMs newer than the last run, the newest 15 min old),
  *   - after every page publish (the login page's bytes changed, the same new bytes two ticks in a row),
- * only while the MacBook's 1-min load is under PLAYTEST_LOAD_MAX (19), one Chrome at a time (the canary's lock, canary-timeout.pl).
+ * only while the test machine's 1-min load is under PLAYTEST_LOAD_MAX (19), one Chrome at a time (the canary's lock, canary-timeout.pl).
  * Each step is one game as a player plays it: login page -> seat -> new wallet -> join -> a signed result (RPS with two players, Up/Down), or the
  * hosted client reading the round (a day round: Orange Pill Run, Next Block); free and paid. The run's JSON goes to the test host
  * (PLAYTEST_PUSH, scp) where the health watcher reads it and alerts #code on a failure only (health-watcher-playable.mjs, kanban #5114).

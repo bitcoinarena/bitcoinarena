@@ -38,6 +38,6 @@ test('#2454 only wss:// relays on a public name and the default port are kept', 
   const { publicRelayUrl } = await import('../src/zap-address.js');
   for (const u of ['wss://relay.damus.io', 'wss://nos.lol/', 'wss://relay.example:443/x']) assert.equal(publicRelayUrl(u), true, u);
   for (const u of ['ws://relay.damus.io', 'wss://127.0.0.1', 'wss://localhost/', 'wss://10.0.0.5:18789/', 'wss://[::1]/', 'wss://box.local/',
-    'wss://seat.internal/', 'wss://beelink.tail1234.ts.net/', 'wss://relay.example:8080/', 'wss://2130706433/', 'wss://a:b@relay.example/', 'nonsense'])
+    'wss://seat.internal/', 'wss://seat-host.tail1234.ts.net/', 'wss://relay.example:8080/', 'wss://2130706433/', 'wss://a:b@relay.example/', 'nonsense'])
     assert.equal(publicRelayUrl(u), false, u);
 });

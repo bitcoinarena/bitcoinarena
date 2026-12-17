@@ -61,7 +61,7 @@ test('#4894 the guard\'s BIP-340 check agrees with @noble on good, forged and od
   assert.equal(hex(await sw.servedFileDigest(o)), hex(servedFileDigest({ ...o, bodyHash: Buffer.from(o.bodyHash, 'hex'), releaseId: Buffer.from(RELEASE, 'hex') })));
 });
 
-test('#4894 the guard refuses an unsigned answer, another key\'s, a forged one, one over other bytes and one more than 5 minutes off', async () => {
+test('#4894 the guard refuses an unsigned answer, another key\'s, a forged one, one over other bytes and one more than 5 minutes off', { todo: 'kanban #4914 (eadd474eef): SIGNED_REQUIRED is false on the live page until every seat signs its files - back on with kanban #5231' }, async () => {
   const files = { 'index.html': enc.encode('<p>app</p>'), 'a.js': enc.encode('x=1'), 'verify-sw.js': SRC };
   const net = new Map(Object.entries(files).map(([p, b]) => [p, { bytes: b, header: (path, bytes) => headerFor(path, bytes) }]));
   const { sw, told } = guard(net);

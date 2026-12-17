@@ -16,7 +16,7 @@
 //
 // What is live is a pure function of the passed proposals and a height; which proposals passed is the tally's.
 import { splitBlock } from './block.js';
-import { parseTransaction, commitmentsOf } from './tx.js';
+import { parseTransactionKept, commitmentsOf } from './tx.js';
 import { configHashOf, decodeVote, proposalCommitment } from './ballot.js';
 import { decodeHostList, decodeSourceList, encodeSourceList } from './market-check.js';
 import { SOURCE_ENTRIES } from './market-sources.js';
@@ -28,7 +28,7 @@ import { splitDonation, donationSetPaysKeys } from './donation.js';
 export function outpointInBlock(raw, outpoint) {
   const [txid, vout] = String(outpoint).split(':');
   for (const t of splitBlock(raw).transactions) {
-    let tx; try { tx = parseTransaction(t); } catch { continue; }
+    let tx; try { tx = parseTransactionKept(t); } catch { continue; }
     if (toHex(Uint8Array.from(tx.txid).reverse()) === txid) return Number(vout) < tx.outputs.length;
   }
   return false;
@@ -37,7 +37,7 @@ export function outpointInBlock(raw, outpoint) {
 export function votesInBlock(raw, height) {
   const out = [];
   for (const t of splitBlock(raw).transactions) {
-    let tx; try { tx = parseTransaction(t); } catch { continue; }
+    let tx; try { tx = parseTransactionKept(t); } catch { continue; }
     for (const payload of commitmentsOf(tx)) {
       if (!decodeVote(payload)) continue;
       out.push({ payload, height, txid: toHex(Uint8Array.from(tx.txid).reverse()) });
@@ -193,7 +193,7 @@ const isDepositPush = (b) => b.length >= 4 && DEPOSIT_MARKER.every((m, i) => b[i
  * Answers { ok, publishedAt, depositSats } - what proposalStands takes - or { ok: false, why }.
  */
 export function depositOf({ raw, height, proposal, recipients, bound = false }) {
-  let tx; try { tx = parseTransaction(raw); } catch (e) { return { ok: false, why: `that is no transaction: ${e.message}` }; }
+  let tx; try { tx = parseTransactionKept(raw); } catch (e) { return { ok: false, why: `that is no transaction: ${e.message}` }; }
   if (!proposal || !(proposal.depositTxid instanceof Uint8Array) || toHex(Uint8Array.from(tx.txid)) !== toHex(proposal.depositTxid))
     return { ok: false, why: 'that transaction is not the deposit the proposal names (deposit_txid)' };
   if (!Number.isInteger(height) || height < 0) return { ok: false, why: 'a deposit counts once it is confirmed at a height' };

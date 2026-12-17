@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A CLAIM KEY STUCK WAITING FOR SIGNATURES DOES NOT ASK EVERY PEER EVERY SECOND (kanban #4054).
 //
-// Measured 2026-12-01 on the Beelink seats (all on c5d0dd3a9): 1,350-4,200 GET /dkg-agreement a minute per seat, 47-57 % CPU. The seat logs
+// Measured 2026-12-01 on the seat host's seats (all on c5d0dd3a9): 1,350-4,200 GET /dkg-agreement a minute per seat, 47-57 % CPU. The seat logs
 // name the senders: the seats' own claim-key runs that never finish - "no key after 3944 runs - 4 of the 5 members of the qualified set have
 // signed it" and "no key after 1428 runs - 7 of the committee's 7 signer nodes have contributed and no qualified set this node can sign was
 // proposed yet". Neither answer carried a short count, so runAgainIn ran them every second until their entry closed, and every run asked

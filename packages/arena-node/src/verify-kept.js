@@ -5,7 +5,7 @@
 // same bytes against the same key. A CPU profile of a node watching 43 rounds past their window: 50 % of its loop in
 // schnorr.verify under resultFinality. A signature's verdict on fixed (signature, digest, key) bytes never changes, so
 // it is kept - both answers - in a bounded map, oldest dropped first.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 
 const KEPT_MAX = 65536;
 const kept = new Map();

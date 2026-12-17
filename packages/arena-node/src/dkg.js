@@ -28,7 +28,7 @@ import {
   censusRecordAgreed, combineCensusKey, encodeCensusDeal, decodeCensusDeal, checkReshareDeals, encodeCensusComplaint, decodeCensusComplaint,
 } from '../../arena-protocol/src/census-dkg.js';
 import { censusKeyRecordId } from '../../arena-protocol/src/census-key.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { signOnce } from './sign-memo.js';
 import { createHash } from 'node:crypto';
 import { scalarFrom32, scalarTo32, FIELD, shareOpensTo } from '../../arena-protocol/src/shares.js';
@@ -74,7 +74,7 @@ const same = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array
  * contributions held at the last run short of some. With every contribution in (or no count at all) the next run is in `everyMs`; short
  * of one, a run that added a peer or a contribution goes back to `everyMs`, one that added nothing doubles the wait, up to `maxMs`.
  *
- * STUCK PAST THE COUNT BACKS OFF TOO (kanban #4054, measured 2026-12-01 on the Beelink seats: 1,350-4,200 GET /dkg-agreement a minute per seat,
+ * STUCK PAST THE COUNT BACKS OFF TOO (kanban #4054, measured 2026-12-01 on the seat host's seats: 1,350-4,200 GET /dkg-agreement a minute per seat,
  * 47-57 % CPU; the seat logs: "no key after 3944 runs - 4 of the 5 members of the qualified set have signed it", "no key after 1428 runs - 7 of
  * the committee's 7 signer nodes have contributed and no qualified set this node can sign was proposed yet"). Every contribution held but no
  * share was "no count" and ran every second until the entry closed, each run asking every peer. Now any run that kept no share is progress
@@ -185,7 +185,7 @@ export const dealDigest = (epochId, bytes) => {
 const sigOf = (x) => { try { const h = String(x || '').trim(); return /^[0-9a-f]{128}$/.test(h) ? Uint8Array.from(Buffer.from(h, 'hex')) : null; } catch { return null; } };
 
 /**
- * A PUSHED CONTRIBUTION IS NOT TAKEN; THE DEALER IS ASKED FOR IT (kanban #3852, wf1489 r20 gossip-3, measured on the MacBook: a stranger
+ * A PUSHED CONTRIBUTION IS NOT TAKEN; THE DEALER IS ASKED FOR IT (kanban #3852, wf1489 r20 gossip-3, measured on the test machine: a stranger
  * who knows only the committee's public keys dealt a polynomial of its own "from" an honest member H and POSTed it to the other members
  * before H's own arrived - nothing in a contribution is signed by the key it names (the proof of knowledge is bound to the dealer's
  * signer node number, and the dealer picks its sealing key), dkg_contributions keeps the first one per dealer, so both seats held the
@@ -1277,6 +1277,10 @@ export class Dkg {
     // kanban #4681: and so is a dealer a proven complaint names (its signed deal crooked for a member)
     const badDealers = new Set([...this.equivocatingDealers(epochIdBytes), ...this.complainedDealers(epochIdBytes)]);
     if (badDealers.size) stored = stored.filter((r) => !badDealers.has(toHex(r.dealer)));
+    // kanban #5235: a complaint or a two-signed-deals proof recorded while this run awaits (the slices between its ABANDONs, its peer ask for
+    // the ABANDONs of the last attempt it signed) is seen by this run: the set is read again in the same synchronous step as each proposal
+    // and each SIGN (a dealer proven bad meanwhile is in no Q this run proposes or signs; the next run drops it everywhere, as before)
+    const badNow = () => { for (const d of [...this.equivocatingDealers(epochIdBytes), ...this.complainedDealers(epochIdBytes)]) badDealers.add(d); return badDealers; };
     const decoded = stored.map((r) => decodeContribution(r.bytes));
     const idOf = new Map(decoded.map((c) => [toHex(c.from), toHex(contributionId(c))]));
     // B2 (ruling #4353 3): the members whose SIGNED, verified deal this node held at D (this node's own included), less proven equivocators
@@ -1338,8 +1342,9 @@ export class Dkg {
         // dead from D, or on code older than the attempts, is left out (ruling 2 + 4)
         // and every member whose signed deal this node held at D, answering or not (ruling #4353 3 - a silent one holds nothing in a full
         // Q, five of the others suffice); a known equivocator never (ruling #4352 A4)
+        const bad = badNow();   // kanban #5235: read again here, no await between it and the proposal
         const q = decoded.filter((c) => members.has(toHex(c.from)) && (answered.has(toHex(c.from)) || heldAtD.has(toHex(c.from)))
-          && !equivocators.has(toHex(c.from)) && inQ(toHex(c.from)));   // ruling #4358 A: signed deals only (below t signed, kanban #4427)
+          && !equivocators.has(toHex(c.from)) && !bad.has(toHex(c.from)) && inQ(toHex(c.from)));   // ruling #4358 A: signed deals only (below t signed, kanban #4427)
         if (proof && !waitLate && q.length >= t && q.some((c) => toHex(c.from) === meHex) && q.every((c) => c.commitments.length === t)) {
           const key = groupKeyOf(q, this.curve);
           if (key.ok) {
@@ -1383,8 +1388,9 @@ export class Dkg {
         const ps = (pool.signs.get(newest) || new Map()).get(toHex(p.proposer));
         const proposerSigned = toHex(p.proposer) === meHex || (!!ps && toHex(ps.proposal) === toHex(p.digest));
         // ruling #4358 A (kanban #4251): a proposal naming a dealer whose signed deal this node does not hold is not signed
-        const cleanQ = !qd.some((d) => equivocators.has(d) || badDealers.has(d) || !inQ(d));   // kanban #4427: below t signed, unsigned too
-        const fullQ = [...heldAtD].every((d) => !members.has(d) || qd.includes(d) || equivocators.has(d));
+        const bad = badNow();   // kanban #5235: read again after the ABANDON ask above, no await between it and the SIGN
+        const cleanQ = !qd.some((d) => equivocators.has(d) || bad.has(d) || !inQ(d));   // kanban #4427: below t signed, unsigned too
+        const fullQ = [...heldAtD].every((d) => !members.has(d) || qd.includes(d) || equivocators.has(d) || bad.has(d));
         const cleanProof = newest === 0 || p.abandons.filter((a) => !equivocated(toHex(a.signer), newest - 1)).length >= abandonsNeeded(n, t);
         const holdsAll = proposerSigned && cleanQ && fullQ && cleanProof && qd.includes(meHex) && p.q.every((h) => idOf.get(toHex(h.dealer)) === toHex(h.id)) && qc.length === qd.length
           && qc.every((c) => c.commitments.length === t);

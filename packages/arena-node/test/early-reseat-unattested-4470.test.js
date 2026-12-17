@@ -8,8 +8,8 @@
 // seats 5-6 outside and silent. After 30 minutes below threshold each of the four signs STALLED (unattested) naming seat 4; f+1 words trigger at
 // every seat alike, seat 4 is left out, the new seating forms its own key, threshold attests it, five shares sign (the settlement), and the page
 // takes the reseat. Plus: a key that reaches threshold attests at minute 29 signs nothing; one member alone seeing 4 attests triggers nothing;
-// a seat still on 2005131ad reads the same trigger from these words (the kind is beside the signed bytes); a key attested before H stops the
-// reseat at that seat.
+// a seat still on 2005131ad reads the same trigger from these words (the kind is beside the signed bytes); a key attested at one seat after the
+// words and before H no longer stops the reseat there (kanban #5371, spec ruling #5370 comment 16021, correcting 13636 (1)(ii)).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -282,7 +282,9 @@ test('one member alone seeing only four attests (its own network) signs one word
   }
 });
 
-test('a key that reaches threshold attests at a seat after the words and before block H stops the reseat at that seat', async () => {
+// kanban #5371 (spec ruling #5370 comment 16021): this case stopped the reseat at seat 0 (ruling 13636 (1)(ii)) - each seat's own view, so seats
+// split (2026-12-17: 9 of 14 took reseat A). Now every seat holding the words takes the same reseat at H, whatever it saw of the old key since.
+test('a key that reaches threshold attests at a seat after the words and before block H no longer stops the reseat there - both seats reseat alike', async () => {
   const chain = chainOf({ tips: [101, 102, 103, 104] });
   const net = network({ chain });
   chain.entries = census(net.keys);
@@ -293,12 +295,15 @@ test('a key that reaches threshold attests at a seat after the words and before 
   for (const i of [0, 1, 2, 3, 7]) net.seats[i].er.takeWords(await net.seats[i].er.pull(ANCHOR), ctx);
   const t = reseatTrigger(net.seats[0].er.wordsOf(ANCHOR), { anchor: ANCHOR, nodes: k.S, verify });
   assert.equal(t.ok, true);
-  // seat 0 sees the fifth holder attest at tip 105 < H: no reseat there; seat 1 never saw it: reseats
+  // seat 0 sees the fifth holder attest at tip 105 < H; seat 1 never saw it: both reseat, the same reseat
   net.attests.add(4);
   net.seats[0].tip.h = 105;
   assert.equal((await pass(net, 0, k)).attested, true);
   net.attests.delete(4);
   for (const s of net.seats) s.tip.h = t.H;
-  assert.equal((await net.seats[0].er.evaluate(ctx, CONTRACT)).reseated, undefined, 'seat 0: its key reached threshold before H');
-  assert.ok((await net.seats[1].er.evaluate(ctx, CONTRACT)).reseated, 'seat 1 reseats');
+  const r0 = (await net.seats[0].er.evaluate(ctx, CONTRACT)).reseated;
+  const r1 = (await net.seats[1].er.evaluate(ctx, CONTRACT)).reseated;
+  assert.ok(r0, 'seat 0 reseats though its key reached threshold before H (ruling 16021)');
+  assert.ok(r1, 'seat 1 reseats');
+  assert.deepEqual({ H: r0.H, excluded: r0.excluded, seated: r0.seated.settlement.map(toHex) }, { H: r1.H, excluded: r1.excluded, seated: r1.seated.settlement.map(toHex) }, 'one reseat at both seats');
 });

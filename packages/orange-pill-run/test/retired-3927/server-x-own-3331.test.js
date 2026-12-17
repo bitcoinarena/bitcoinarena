@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { world, openRound, keypair, signIn, logOf, proveX, MIN } from './server-helpers.mjs';
 import { DEFAULTS } from '../server/opr-service.mjs';
 
-const xWorld = (o = {}) => world({ start: '2026-11-23T01:00:00Z', xAccounts: new Map([['georgeprime', '111'], ['alice', '222'], ['botty', '333']]), ...o,
+const xWorld = (o = {}) => world({ start: '2026-11-23T01:00:00Z', xAccounts: new Map([['sampleplayer', '111'], ['alice', '222'], ['botty', '333']]), ...o,
   cfg: { entrySats: DEFAULTS.entrySats, ...(o.cfg || {}) } });
 const play = async (w, kp, r, n) => {
   const s = await w.opr.startAttempt(kp.pk, { round: r.id });
@@ -23,10 +23,10 @@ test('#3331 a handle linked to a feedback key in the Season 2 book saves for a f
   const w = xWorld(); await openRound(w);
   const feedbackKey = keypair(), game = keypair();
   // kanban #3892 (2.0): 2.0's bounty book has no typed-name link (claimName, bounty-social.js, #2641 Week 2), so the book's link here is a code link
-  assert.equal(proveX(w.s2, feedbackKey.pk, { userId: '111', username: 'georgeprime', nowMs: w.clock.now() }).ok, true);
+  assert.equal(proveX(w.s2, feedbackKey.pk, { userId: '111', username: 'sampleplayer', nowMs: w.clock.now() }).ok, true);
   w.s2.record(feedbackKey.pk, 'x', { member: true, nowMs: w.clock.now() });
-  const r = await w.opr.saveX(game.pk, '@GeorgePrime');
-  assert.deepEqual(r, { ok: true, x: { username: 'GeorgePrime', follows: true } });
+  const r = await w.opr.saveX(game.pk, '@SamplePlayer');
+  assert.deepEqual(r, { ok: true, x: { username: 'SamplePlayer', follows: true } });
   assert.equal(w.s2.links(game.pk).length, 0, 'nothing written into the bug bounty book');
   assert.equal(w.s2.links(feedbackKey.pk)[0].userId, '111', 'the feedback link stays as it was');
   const x = w.opr.xOf(game.pk);
@@ -72,7 +72,7 @@ test('#3331 placement: linked before the first run of the round places; linked a
   assert.equal((await w.opr.saveX(bot.pk, 'botty')).ok, true);
   for (const k of [early, late, bot]) assert.equal((await w.opr.saveLnAddress(k.pk, `p${k.pk.slice(0, 6)}@walletofsatoshi.com`)).ok, true);
   await play(w, early, r, 10); await play(w, late, r, 30); await play(w, bot, r, 40);
-  assert.equal((await w.opr.saveX(late.pk, 'georgeprime')).ok, true);
+  assert.equal((await w.opr.saveX(late.pk, 'sampleplayer')).ok, true);
   assert.equal(w.opr.xOf(early.pk, r).placed, true);
   assert.ok(w.opr.xOf(late.pk, r).placed && w.opr.xOf(late.pk, r).late, '#3720: placed, marked late');
   assert.equal(w.opr.xOf(bot.pk, r).why, 'a known bot account');
@@ -105,8 +105,8 @@ test('#3331 POST /x over HTTP: signed in, the answers as the page reads them', a
       return [r.status, await r.json()]; };
     assert.deepEqual(await post({ x: 'nosuch' }), [404, { ok: false, why: 'no such X account', username: 'nosuch' }]);
     gap(w);
-    assert.deepEqual(await post({ x: '@georgeprime' }), [200, { ok: true, x: { username: 'georgeprime', follows: true } }]);
+    assert.deepEqual(await post({ x: '@sampleplayer' }), [200, { ok: true, x: { username: 'sampleplayer', follows: true } }]);
     const me = await fetch(`http://127.0.0.1:${port}/api/opr/me`, { headers: { authorization: signIn(kp, { path: '/me', createdAt: Math.floor(w.clock.now() / 1000) }) } }).then((r) => r.json());
-    assert.deepEqual(me.x, { username: 'georgeprime', follows: true }); assert.equal(me.placed, true);
+    assert.deepEqual(me.x, { username: 'sampleplayer', follows: true }); assert.equal(me.placed, true);
   } finally { srv.close(); }
 });

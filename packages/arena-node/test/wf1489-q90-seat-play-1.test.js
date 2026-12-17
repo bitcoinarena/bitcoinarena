@@ -67,38 +67,43 @@ async function signerNodes({ endIn = 9000, lagB = 0 } = {}) {
   const mk = (db, p = 0) => serve(db, { plugins: HOSTED, port: p, ...opts, stakeLocks: port, poolCurve: curve, finality: { everyMs: 100 }, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor });
   const dbA = openStore(':memory:');
   const dbB = openStore(':memory:');
-  let a = await mk(dbA);
   // `lagB`: B's chain view runs this many ms behind the clock - a node that has not got the latest blocks yet.
   const mkB = (db, p = 0) => serve(db, { plugins: HOSTED, port: p, ...opts, stakeLocks: portB, poolCurve: curve, finality: { everyMs: 100 }, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor,
     ...(lagB ? { windowChain: function lagging() { return CLOCK.viewAt(this.now() - lagB); } } : {}) });
-  let b = await mkB(dbB);
-  const bPort = b.port;
-  const wire = () => {
-    for (const [d, o] of [[a, b], [b, a]]) {
-      const there = [`http://127.0.0.1:${o.port}`];
-      d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+  let a, b;
+  const close = async () => { if (a) try { await a.close(); } catch { /* down */ } if (b) try { await b.close(); } catch { /* down */ } };
+  // kanban #5132: close both seats if setup fails before returning w
+  try {
+    a = await mk(dbA);
+    b = await mkB(dbB);
+    const bPort = b.port;
+    const wire = () => {
+      for (const [d, o] of [[a, b], [b, a]]) {
+        const there = [`http://127.0.0.1:${o.port}`];
+        d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there;
+      }
+    };
+    wire();
+    const base = { ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
+      custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, startDeadlineTicks: undefined, protocolVersion: 39 };
+    // `endIn`: THE ROUND IN THE PRESENT, its contract end this many ms from now (§13C's window opens at it).
+    const drafted = endIn === null ? base : presentDay(base, testNow() + endIn);
+    const c = { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot,
+      { endpoints: [a, b].map((d) => `ws://127.0.0.1:${d.port}`), protocolVersions: [39], signers: [a.round.identity.secret, b.round.identity.secret] }).censusRoot };   // 2.0: signed bonds (#3897)
+    const rid = roundId(c);
+    const randomness = slot.randomnessFor({ contract: c }).hash;
+    for (const d of [a, b]) {
+      { const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) }); assert.equal(r.status, 201, await r.text()); }
+      assumeAssigned(d.round, rid, c.nodes);
     }
-  };
-  wire();
-  const base = { ...contractFor([a.round.pubkey, b.round.pubkey], BigInt(WINDOW_MS), [a, b].map((d) => `http://127.0.0.1:${d.port}`)),
-    custody: 'FEDERATION', federationId: TEST_FEDERATION_ID, startDeadlineTicks: undefined, protocolVersion: 39 };
-  // `endIn`: THE ROUND IN THE PRESENT, its contract end this many ms from now (§13C's window opens at it).
-  const drafted = endIn === null ? base : presentDay(base, testNow() + endIn);
-  const c = { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot,
-    { endpoints: [a, b].map((d) => `ws://127.0.0.1:${d.port}`), protocolVersions: [39], signers: [a.round.identity.secret, b.round.identity.secret] }).censusRoot };   // 2.0: signed bonds (#3897)
-  const rid = roundId(c);
-  const randomness = slot.randomnessFor({ contract: c }).hash;
-  for (const d of [a, b]) {
-    { const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) }); assert.equal(r.status, 201, await r.text()); }
-    assumeAssigned(d.round, rid, c.nodes);
-  }
-  for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
-  return {
-    get a() { return a; }, get b() { return b; }, c, rid, port, hiddenFromB, randomness, claimPk: a.dkg.signerNodeFor(c.nodes).pool.groupPublicKey,
-    async downB() { await b.close(); },
-    async upB() { b = await mkB(dbB, bPort); wire(); },
-    async close() { try { await a.close(); } catch { /* down */ } try { await b.close(); } catch { /* down */ } },
-  };
+    for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
+    return {
+      get a() { return a; }, get b() { return b; }, c, rid, port, hiddenFromB, randomness, claimPk: a.dkg.signerNodeFor(c.nodes).pool.groupPublicKey,
+      async downB() { await b.close(); },
+      async upB() { b = await mkB(dbB, bPort); wire(); },
+      close,
+    };
+  } catch (e) { await close(); throw e; }
 }
 
 /**

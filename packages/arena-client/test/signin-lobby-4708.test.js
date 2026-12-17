@@ -18,13 +18,14 @@ test('#4708 sign-in: steps shown, a time limit, errors as a red card; account cr
   assert.equal(SIGNIN_LIMIT_MS, 120000);
   const si = VP.slice(VP.indexOf("$('signin').onclick"), VP.indexOf("$('create').onclick"));
   assert.match(si, /const st = stepsList\(\);/);
-  assert.match(si, /st\.step\('finding the sync servers of this account'\)/);
-  assert.match(si, /onStep: \(x\) => st\.step\(x\)/);
+  assert.match(si, /st\.step\('Finding your wallet backups…', 'finding the sync servers of this account'\)/);   // kanban #5186: plain words, the detail to the console
+  assert.match(si, /onStep: \(x, d\) => st\.step\(x, d\)/);
   assert.match(si, /Promise\.race\(\[work, late\]\)/);
   assert.match(si, /catch \(e\) \{ const m = String\(\(e && e\.message\) \|\| e\); st\.fail\(m\); stateBad\(m\); \}/);
   const cr = VP.slice(VP.indexOf("$('create').onclick"), VP.indexOf('const showWords'));
   assert.match(cr, /catch \(e\) \{ stateBad\(String\(e\.message \|\| e\)\); \}/);
-  assert.match(VP, /const stateBad = \(t\) => \{ say\('signin-state', t\); \$\('signin-state'\)\.className = 'errcard';/);
+  // (red since the steps modal, kanban #4531: the error also goes to the modal - the test named the older shape; updated with #5186)
+  assert.match(VP, /const stateBad = \(t\) => \{ say\('signin-state', t\); \$\('signin-state'\)\.className = 'errcard'; if \(stepsOpen\(\)\) stepsFail\(t\); \};/);
   assert.match(VH, /#signin-state\.errcard\{color:var\(--bad\);border:2px solid var\(--bad\)/);
 });
 
@@ -52,12 +53,12 @@ test('#4708 balance: the kept federation invite opens the wallet at once; the bu
   const at = INDEX.indexOf("{ const lob = window.ARENA_LEDGER_LOBBY; let kept = null;");
   assert.ok(at > 0);
   const block = INDEX.slice(at, INDEX.indexOf('\n', INDEX.indexOf('console.log', at)) + 1);
-  const run = (lob, kept) => { const win = { ARENA_LEDGER_LOBBY: lob, localStorage: { getItem: () => kept } }; new Function('window', 'console', block)(win, { log() {} }); return win; };
+  const run = (lob, kept) => { const win = { ARENA_LEDGER_LOBBY: lob, ARENA_BROWSER_STORE: () => ({ getItem: () => kept }) }; new Function('window', 'console', block)(win, { log() {} }); return win; };
   const invite = 'fed11' + 'q'.repeat(60);
   assert.equal(run({ nodes: [] }, invite).ARENA_LEDGER_LOBBY.federation, invite);
   assert.equal(run({ nodes: [], federation: 'fed11other' }, invite).ARENA_LEDGER_LOBBY.federation, 'fed11other', 'a lobby that names one keeps it');
   assert.equal(run({ nodes: [] }, 'javascript:x').ARENA_LEDGER_LOBBY.federation, undefined, 'only an invite');
-  assert.match(INDEX, /lob\.federation = pick\.invite;\n\s+try \{ window\.localStorage\.setItem\('arena\.wallet\.invite', pick\.invite\); \}/);
+  assert.match(INDEX, /lob\.federation = pick\.invite;\n\s+try \{ window\.ARENA_BROWSER_STORE\(\)\.setItem\('arena\.wallet\.invite', pick\.invite\); \}/);
   const f = INDEX.slice(INDEX.indexOf('function walletStepLine() {'), INDEX.indexOf('function paintWalletBar() {'));
   const line = (w) => new Function('window', f + ' return walletStepLine();')(w);
   assert.equal(line({ ARENA_LEDGER_LOBBY: {} }), 'Finding federation …');

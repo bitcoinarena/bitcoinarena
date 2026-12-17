@@ -23,6 +23,7 @@ import { startDeadlineOf } from '../../arena-protocol/src/first-mark.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { dayEntryCloseMs, DAY_ROUND_MS } from '../../arena-protocol/src/day-round.js';
 import { OPR_CORE_HASH, OPR_CONFIG_HASH } from '../../orange-pill-run/plugin/opr.js';
+import { pageTimers } from './page-timers.js';
 
 const OPR_SCRIPT = 'tools/hosted-games/opr.js';   // the built game script
 const ROOT = new URL('../../../', import.meta.url).pathname;
@@ -53,8 +54,8 @@ function receipt(id, sk) {
 }
 const isMark = (b) => { if (b.length !== SIGNED_CHECKPOINT_BYTES) return null; try { return checkpointId(decodeCheckpoint(splitSigned(b).body)); } catch { return null; } };
 
-/** One page load of the built hosted script; `answer(seat, bytes, markId)` is each seat's /play answer. -> { result, run, sent, stopped } */
-async function play(answer) {
+/** One page load of the built hosted script, its timers stopped when test `t` ends; `answer(seat, bytes, markId)` is each seat's /play answer. -> { result, run, sent, stopped } */
+async function play(t, answer) {
   const contract = dayContract(DAY0, 60), rid = toHex(roundId(contract));
   const session = ed25519.utils.randomSecretKey(), pub = ed25519.getPublicKey(session);
   const e = { roundId: fromHex(rid), playerPubkey: b32(0x51), sessionPubkey: pub, stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0,
@@ -78,7 +79,7 @@ async function play(answer) {
     send(b) { const seat = this.u.slice(5, 7), reply = answer(seat, b, isMark(b));
       setTimeout(() => this.onmessage && this.onmessage({ data: reply instanceof Uint8Array ? reply.slice().buffer : reply }), 1); } close() {} }
   const W = { document: doc, addEventListener() {}, getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: false }), devicePixelRatio: 1,
-    requestAnimationFrame: (f) => setTimeout(() => f(Date.now()), 5), setTimeout, clearTimeout, console, fetch: fetchStub, Response, AbortSignal, TextEncoder, Uint8Array, Promise, Math, Date, JSON, BigInt,
+    ...pageTimers(t), console, fetch: fetchStub, Response, AbortSignal, TextEncoder, Uint8Array, Promise, Math, Date, JSON, BigInt,
     WebSocket: FakeWS, crypto: { subtle: { sign: async (_a, _k, bytes) => ed25519.sign(bytes, session) } },
     location: { host: 'x', pathname: '/play/' + rid, hash: '' }, localStorage: null, sessionStorage: null,
     ARENACLIENT: lib,
@@ -100,8 +101,8 @@ const down = () => 'refused: not seated';
 // s1's batch answer: a real receipt of some mark (it has not seen this one yet)
 const s1last = new Uint8Array(32).fill(3);
 
-test('kanban #4569: one seat answering the batch and the mark with junk of a receipt\'s length is no receipt (card case)', async () => {
-  const p = await play((seat, b, id) => (seat === 's1' ? new Uint8Array(SIGNED_RECEIPT_BYTES).fill(0xee)
+test('kanban #4569: one seat answering the batch and the mark with junk of a receipt\'s length is no receipt (card case)', async (t) => {
+  const p = await play(t, (seat, b, id) => (seat === 's1' ? new Uint8Array(SIGNED_RECEIPT_BYTES).fill(0xee)
     : ['s2', 's3', 's4'].includes(seat) ? honest(seat, b, id) : down()));
   assert.equal(p.stopped, undefined, `stopped: ${p.stopped}`);
   console.log('3 seats hold the mark | counted:', p.result.receipts, '| needed:', p.run.needed, '|', JSON.stringify(p.sent));
@@ -109,9 +110,9 @@ test('kanban #4569: one seat answering the batch and the mark with junk of a rec
   assert.ok(p.result.receipts < p.run.needed, 'the page does not say the run is held');
 });
 
-test('kanban #4569: a seat counts once, only for its own receipt of this mark', async () => {
+test('kanban #4569: a seat counts once, only for its own receipt of this mark', async (t) => {
   let s2copy = null;
-  const p = await play((seat, b, id) => {
+  const p = await play(t, (seat, b, id) => {
     const m = id || null;
     if (seat === 's1') return receipt(m || s1last, KEY.get('s1'));                       // its real receipt, as the batch's answer AND the mark's
     if (seat === 's5') return m ? receipt(m, STRANGER) : '0';                            // a receipt by a key not on the committee
@@ -126,8 +127,8 @@ test('kanban #4569: a seat counts once, only for its own receipt of this mark', 
   assert.ok(p.result.receipts < p.run.needed);
 });
 
-test('kanban #4569: five honest seats\' real receipts hold the run', async () => {
-  const p = await play((seat, b, id) => (['s1', 's2', 's3', 's4', 's5'].includes(seat) ? honest(seat, b, id) : down()));
+test('kanban #4569: five honest seats\' real receipts hold the run', async (t) => {
+  const p = await play(t, (seat, b, id) => (['s1', 's2', 's3', 's4', 's5'].includes(seat) ? honest(seat, b, id) : down()));
   assert.equal(p.stopped, undefined, `stopped: ${p.stopped}`);
   assert.equal(p.result.receipts, 5);
   assert.ok(p.result.receipts >= p.run.needed);

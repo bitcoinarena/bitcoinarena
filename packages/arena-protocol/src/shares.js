@@ -72,17 +72,21 @@ export const SHARES_TOTAL = 7;
 
 const mod = (n) => ((n % FIELD) + FIELD) % FIELD;
 
-/** Fermat, since the field is prime: a^(p-2) is a's inverse. */
+/**
+ * Extended Euclidean Algorithm modular inverse mod FIELD (kanban #4908).
+ * NOTE: Variable-time; used ONLY on public participant index differences (xi - xj) in reconstruct(),
+ * never on secret scalars.
+ */
 function inverse(a) {
-  let result = 1n;
-  let base = mod(a);
-  let e = FIELD - 2n;
-  while (e > 0n) {
-    if (e & 1n) result = mod(result * base);
-    base = mod(base * base);
-    e >>= 1n;
+  let t = 0n, newT = 1n;
+  let r = FIELD, newR = mod(a);
+  if (newR === 0n) throw new RangeError('zero has no inverse mod FIELD');
+  while (newR !== 0n) {
+    const q = r / newR;
+    [t, newT] = [newT, t - q * newT];
+    [r, newR] = [newR, r - q * newR];
   }
-  return result;
+  return t < 0n ? t + FIELD : t;
 }
 
 /**
@@ -278,14 +282,16 @@ export function reconstruct(shares, { needed = SHARES_NEEDED, stakeCommitment } 
   const use = shares.slice(0, needed);
   let secret = 0n;
   for (let i = 0; i < use.length; i++) {
-    let term = use[i].value;
+    const xi = BigInt(use[i].signerNode);
+    let num = use[i].value;
+    let den = 1n;
     for (let j = 0; j < use.length; j++) {
       if (i === j) continue;
-      const xi = BigInt(use[i].signerNode);
       const xj = BigInt(use[j].signerNode);
-      term = mod(term * mod(-xj) * inverse(xi - xj));
+      num = mod(num * mod(-xj));
+      den = mod(den * mod(xi - xj));
     }
-    secret = mod(secret + term);
+    secret = mod(secret + mod(num * inverse(den)));
   }
   const opened = scalarTo32(secret);
 

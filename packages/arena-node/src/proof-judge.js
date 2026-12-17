@@ -20,7 +20,7 @@ import { decodeSettlementTable } from '../../arena-protocol/src/settlement-ack.j
 import { takesAnyFederation } from '../../arena-protocol/src/constants.js';
 import { slashHoldsOnClient } from '../../arena-protocol/src/client-slash.js';
 import { isServedFileProof, decodeServedFileProof } from '../../arena-protocol/src/served-file.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 
 const verifyBip340 = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 

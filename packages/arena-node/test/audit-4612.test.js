@@ -23,6 +23,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { createServer } from 'node:http';
 import { encodeManifest, decodeManifest } from '../../arena-protocol/src/manifest.js';
 import { signOwnerRequest } from '../src/owner.js';
+import { closeEach } from './close-each.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const srcDir = mkdtempSync(join(tmpdir(), 'wf20-d0-ch-1-'));
@@ -61,34 +62,36 @@ function v2(withHandover) {
 async function sweepWithEvilFirst(evilFirst = true) {
   const next = v2(true), id2 = toHex(next.gameId);
   const c = await serve(openStore(), { plugins: [next], port: 0 });
-  const C = `http://127.0.0.1:${c.port}`;
-  // E: one seat (or any peer named as a source) that relays C's answers but strips the handover of v2 in its GET /games listing
-  const evil = createServer(async (req, res) => {
-    try {
-      const up = await fetch(`${C}${req.url}`);
-      let text = await up.text();
-      if (req.url.startsWith('/games')) {
-        const j = JSON.parse(text);
-        for (const g of j.games || []) if (g.id === id2) {
-          const m = decodeManifest(fromHex(g.manifest)); delete m.handover;
-          const stripped = encodeManifest(m);
-          assert.equal(toHex(gameIdOf(decodeManifest(stripped))), id2, 'the stripped copy has the same game id');
-          g.manifest = toHex(stripped);
-        }
-        text = JSON.stringify(j);
-      }
-      res.writeHead(up.status, { 'content-type': up.headers.get('content-type') || 'application/json' }); res.end(text);
-    } catch (e) { res.writeHead(500); res.end(String(e.message)); }
-  });
-  await new Promise((ok) => evil.listen(0, '127.0.0.1', ok));
-  const E = `http://127.0.0.1:${evil.address().port}`;
-  const dir = mkdtempSync(join(tmpdir(), 'wf20-d0-ch-1-b-'));
-  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(evilFirst ? 21 : 22));
-  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
-  process.env.ARENA_AUTO_UPDATE_MS = '300';
-  const b = await serve(openStore(), { plugins: [v1], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
-  delete process.env.ARENA_AUTO_UPDATE_MS;
+  let evil = null, b = null, failed = false;
+  // kanban #5164: whatever this starts is closed when a step after the first seat throws, or it holds the test file open forever
   try {
+    const C = `http://127.0.0.1:${c.port}`;
+    // E: one seat (or any peer named as a source) that relays C's answers but strips the handover of v2 in its GET /games listing
+    evil = createServer(async (req, res) => {
+      try {
+        const up = await fetch(`${C}${req.url}`);
+        let text = await up.text();
+        if (req.url.startsWith('/games')) {
+          const j = JSON.parse(text);
+          for (const g of j.games || []) if (g.id === id2) {
+            const m = decodeManifest(fromHex(g.manifest)); delete m.handover;
+            const stripped = encodeManifest(m);
+            assert.equal(toHex(gameIdOf(decodeManifest(stripped))), id2, 'the stripped copy has the same game id');
+            g.manifest = toHex(stripped);
+          }
+          text = JSON.stringify(j);
+        }
+        res.writeHead(up.status, { 'content-type': up.headers.get('content-type') || 'application/json' }); res.end(text);
+      } catch (e) { res.writeHead(500); res.end(String(e.message)); }
+    });
+    await new Promise((ok) => evil.listen(0, '127.0.0.1', ok));
+    const E = `http://127.0.0.1:${evil.address().port}`;
+    const dir = mkdtempSync(join(tmpdir(), 'wf20-d0-ch-1-b-'));
+    const secret = ownerSecretFromSeed(new Uint8Array(32).fill(evilFirst ? 21 : 22));
+    const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
+    process.env.ARENA_AUTO_UPDATE_MS = '300';
+    b = await serve(openStore(), { plugins: [v1], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
+    delete process.env.ARENA_AUTO_UPDATE_MS;
     const B = `http://127.0.0.1:${b.port}`;
     const node = (await (await fetch(`${B}/owner`)).json()).node;
     const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
@@ -98,7 +101,9 @@ async function sweepWithEvilFirst(evilFirst = true) {
     let games = [];
     for (let i = 0; i < 60 && !games.some((g) => g.id === id2); i++) { await new Promise((ok) => setTimeout(ok, 100)); games = (await (await fetch(`${B}/games`)).json()).games; }
     return { id2, onB: games.map((g) => g.id) };
-  } finally { await b.close(); await c.close(); await new Promise((ok) => evil.close(ok)); }
+  } catch (e) { failed = true; throw e; } finally {
+    await closeEach([b && (() => b.close()), () => c.close(), evil && (() => new Promise((ok) => evil.close(ok)))], failed);
+  }
 }
 
 test('wf20 d0-ch-1: one source seat that strips the handover from its listing must not keep the honest source\'s handed-over v2 from being taken', async () => {
@@ -118,23 +123,27 @@ test('wf20 d0-ch-1 control: the same two sources with the honest one named first
 async function networkGamesWith(mangle) {
   const next = v2(true), id2 = toHex(next.gameId);
   const c = await serve(openStore(), { plugins: [next], port: 0 });
-  const C = `http://127.0.0.1:${c.port}`;
-  // the mangling seat answers at once from a listing read before; the honest seat (C behind a 300 ms delay) answers after it - the seats
-  // are read two at a time, so the mangled copy is read first
-  const j = await (await fetch(`${C}/games`)).json();
-  for (const g of j.games || []) if (g.id === id2) { const m = decodeManifest(fromHex(g.manifest)); mangle(m); g.manifest = toHex(encodeManifest(m)); assert.equal(toHex(gameIdOf(m)), id2); }
-  const evil = createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(req.url.startsWith('/games') ? JSON.stringify(j) : '{}'); });
-  const slow = createServer(async (req, res) => {
-    try { await new Promise((ok) => setTimeout(ok, 300)); const up = await fetch(`${C}${req.url}`); const t = await up.text(); res.writeHead(up.status, { 'content-type': 'application/json' }); res.end(t); }
-    catch (e) { res.writeHead(500); res.end(String(e.message)); }
-  });
-  await new Promise((ok) => evil.listen(0, '127.0.0.1', ok));
-  await new Promise((ok) => slow.listen(0, '127.0.0.1', ok));
-  const b = await serve(openStore(), { plugins: [v1], port: 0, peers: [`http://127.0.0.1:${evil.address().port}`, `http://127.0.0.1:${slow.address().port}`] });
+  let evil = null, slow = null, b = null, failed = false;
+  // kanban #5164: whatever this starts is closed when a step after the first seat throws, or it holds the test file open forever
   try {
+    const C = `http://127.0.0.1:${c.port}`;
+    // the mangling seat answers at once from a listing read before; the honest seat (C behind a 300 ms delay) answers after it - the seats
+    // are read two at a time, so the mangled copy is read first
+    const j = await (await fetch(`${C}/games`)).json();
+    for (const g of j.games || []) if (g.id === id2) { const m = decodeManifest(fromHex(g.manifest)); mangle(m); g.manifest = toHex(encodeManifest(m)); assert.equal(toHex(gameIdOf(m)), id2); }
+    evil = createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(req.url.startsWith('/games') ? JSON.stringify(j) : '{}'); });
+    slow = createServer(async (req, res) => {
+      try { await new Promise((ok) => setTimeout(ok, 300)); const up = await fetch(`${C}${req.url}`); const t = await up.text(); res.writeHead(up.status, { 'content-type': 'application/json' }); res.end(t); }
+      catch (e) { res.writeHead(500); res.end(String(e.message)); }
+    });
+    await new Promise((ok) => evil.listen(0, '127.0.0.1', ok));
+    await new Promise((ok) => slow.listen(0, '127.0.0.1', ok));
+    b = await serve(openStore(), { plugins: [v1], port: 0, peers: [`http://127.0.0.1:${evil.address().port}`, `http://127.0.0.1:${slow.address().port}`] });
     const ng = await (await fetch(`http://127.0.0.1:${b.port}/network-games?fresh=1`)).json();
     return ng.games.find((g) => g.id === id2) || null;
-  } finally { await b.close(); await c.close(); await new Promise((ok) => evil.close(ok)); await new Promise((ok) => slow.close(ok)); }
+  } catch (e) { failed = true; throw e; } finally {
+    await closeEach([b && (() => b.close()), () => c.close(), evil && (() => new Promise((ok) => evil.close(ok))), slow && (() => new Promise((ok) => slow.close(ok)))], failed);
+  }
 }
 
 test('kanban #4612: a copy with a junk extra signature read first does not hide the genuine id from /network-games', async () => {

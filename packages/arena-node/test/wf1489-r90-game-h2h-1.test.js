@@ -25,7 +25,7 @@ export const DECIDE = { name: 'pad', decide(moves) {
 const manifest = { gameName: 'pad', resultType: RESULT_TYPE.HEAD_TO_HEAD, payoutRule: PAYOUT_RULE.RANK_CURVE, players: 3, moveCount: 32, minScore: 2 };
 
 test('r90-game-h2h-1: a decide answer padded with 2 M values inside ANSWER_MAX does not hold the seat thread', async () => {
-  const trial = trialRun(ADAPTER, manifest, { ms: 20000 });   // a generous deadline: this MacBook is loaded; the seat's is TRIAL_MS
+  const trial = trialRun(ADAPTER, manifest, { ms: 20000 });   // a generous deadline: this test machine is loaded; the seat's is TRIAL_MS
   console.log(`  plugin trial: ${trial.ok ? `passed (${trial.cases} cases)` : `refused: ${trial.why}`}`);
   const box = loadCore({ files: new Map([[SINGLE_ENTRY, ADAPTER]]), entry: SINGLE_ENTRY });
   try {

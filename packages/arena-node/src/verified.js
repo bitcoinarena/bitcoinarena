@@ -5,8 +5,8 @@
 // A verification is a pure function of (signature, message, key), so its answer - true or false - is kept under all three,
 // in one bounded map per curve: at most KEEP answers, the oldest dropped first. A malformed input throws inside and is false,
 // exactly as at the call sites this replaces.
-import { schnorr } from '@noble/curves/secp256k1.js';
-import { ed25519 } from '@noble/curves/ed25519.js';
+import { schnorr } from './schnorr.js';
+import { verifyEd25519Compat } from './ed25519.js';
 import { createHash } from 'node:crypto';
 
 const KEEP = 16384;
@@ -31,8 +31,8 @@ function kept(verify) {
 
 /** schnorr.verify (BIP-340), kept. */
 export const verifySchnorrKept = kept((sig, msg, key) => schnorr.verify(sig, msg, key));
-/** ed25519.verify, kept. */
-export const verifyEd25519Kept = kept((sig, msg, key) => ed25519.verify(sig, msg, key));
+/** ed25519.verify (native OpenSSL fast path + noble parity fallback), kept. */
+export const verifyEd25519Kept = kept((sig, msg, key) => verifyEd25519Compat(sig, msg, key));
 
 /**
  * A SEAT'S OWN HELD SIGNATURES, CHECKED ONCE (kanban #3947, audit gossip a9 r2-1, gap in #2806): GET /served verified every FINAL the
