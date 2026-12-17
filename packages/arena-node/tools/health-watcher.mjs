@@ -627,7 +627,7 @@ export function realIo(cfg) {
       await run('pgrep', ['-af', '(^|[ /])(roll|restart)[A-Za-z0-9_.-]*\\.(sh|mjs)( |$)']).catch(() => '')),
     // kanban #2773: the announced moves; no file is none
     gatewayMoves: async () => { try { const j = JSON.parse(readFileSync(cfg.gatewayMovesFile, 'utf8')); return Array.isArray(j) ? j : (j && Array.isArray(j.moves) ? j.moves : []); } catch { return []; } },
-    // kanban #2773: the owner's Signal, through the local signal-cli daemon's JSON-RPC (memory signal-user; never restarted from here)
+    // kanban #2773: the owner's Signal, through the local signal-cli daemon's JSON-RPC (never restarted from here)
     signal: async (text) => {
       const r = await fetch(cfg.signal.url, { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'send', params: { recipient: [cfg.signal.to], message: text } }), signal: AbortSignal.timeout(20000) });

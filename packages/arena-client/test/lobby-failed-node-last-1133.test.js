@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A NODE WHOSE READ FAILED IS ASKED FOR A ROUND'S CONTRACT LAST (kanban #1133): the owner's iPhone kept a node list that began with dead
+// A NODE WHOSE READ FAILED IS ASKED FOR A ROUND'S CONTRACT LAST (kanban #1133): the owner's phone kept a node list that began with dead
 // quick tunnels and stopped seats, and the contracts were asked of those first - twice each, in order - so the lobby read no rows.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -3324,7 +3324,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const waiting = new Map(); let seq = 0;
         w.onmessage = (e) => { const f = waiting.get(e.data.id); if (f) { waiting.delete(e.data.id); if (e.data.error) f.fail(new Error(e.data.error)); else f.done(e.data.ok); } };
         w.onerror = () => { for (const f of waiting.values()) f.fail(new Error('the signature worker failed')); waiting.clear(); };
-        // THE WORKER CHECKED AGAINST THE PAGE (kanban #1133: the owner's iPhone read 15 live seats and kept no row, "raw 0"; a worker that
+        // THE WORKER CHECKED AGAINST THE PAGE (kanban #1133: the owner's phone read 15 live seats and kept no row, "raw 0"; a worker that
         // answers false for every signature is not caught by the fallback, which only covers a missing or silent worker): the first signature
         // of each batch is checked on the page too, and a worker that says false where the page says true is not used again - fetchLobby then
         // checks each listing on the page, as without a worker
@@ -9877,7 +9877,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             || (ARENACLIENT.rememberedInvite ? ARENACLIENT.rememberedInvite(vault(), k) : null);
           if (!inv) { console.log('[arena] wallets not combined in ' + k.slice(0, 8) + ': no invite for it'); return; }
           window.ARENA_COMBINE_IN(client, k, inv).catch((e) => console.log('[arena] wallets not combined in ' + k.slice(0, 8) + ': ' + (e && e.message ? e.message : e))); };
-        // THE ONES THE WALLET LOST ARE LOOKED FOR AT THE FEDERATION (kanban #883), not after the resume: on the owner's iPhone one waiting deposit held federation A's resume for good, and its 3,464 sat were never looked for
+        // THE ONES THE WALLET LOST ARE LOOKED FOR AT THE FEDERATION (kanban #883), not after the resume: on the owner's phone one waiting deposit held federation A's resume for good, and its 3,464 sat were never looked for
         const lostHere = []; let scanTimer = null;
         const scanLost = () => { if (!ARENACLIENT.scanLostDeposits) return;
           // THIS TAB'S PHRASE (kanban #1233): only its own lost deposits can be found with its key; one that names no phrase goes only in a browser
@@ -11075,7 +11075,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         },
       };
       // THE GAME'S OWN CLIENT DOES NOT WAIT FOR THE FIRST READ (kanban #1133, measured in WebKit with a kept node list holding dead nodes: the
-      // client mounted 10-13 s after the games, every second of it this first paint; the owner's iPhone: games 2.1 s, client 15.4 s). Another
+      // client mounted 10-13 s after the games, every second of it this first paint; the owner's phone: games 2.1 s, client 15.4 s). Another
       // game's client loads beside it, under the loading screen, which stays until its window is shown. Unity still waits: it reads the lobby
       // as it starts.
       let painting = false;
