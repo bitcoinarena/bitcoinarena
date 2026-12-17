@@ -3915,7 +3915,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // is the one this seat verified and took; a mark the player did not sign goes nowhere.
     if (held) bytes = round.firstMarkHeld(c.roundId, c.entryId) || bytes;
     try { round.playerSigned(bytes); } catch { return null; }
-    const batches = held ? round.batchesThrough(c.roundId, c.entryId, c.inputChainHash) : [];
+    // kanban #5197: the batches and their kept signatures in one read
+    const through = held ? round.batchesThroughSigned(c.roundId, c.entryId, c.inputChainHash) : { batches: [], signatures: [] };
+    const batches = through.batches;
     const own = held ? round.ownReceipt(id) : null;
     // AND ONCE THIS SIGNER NODE HOLDS THE ENTRY ENTRY_VOID (§16), THE EVIDENCE GOES WITH
     // IT: the player's own signed mark past the start line, or "closed". A signer node
@@ -3927,7 +3929,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // late, and all seven signed FAILED - the hold settled into the pool.
     // AND EACH BATCH'S SIGNATURE WHERE THIS SEAT HOLDS IT (kanban #1567), parallel to `batches`, null where none: the peer keeps
     // the ones that verify, so it too can show a reloaded page which batches the page signed. A seat before ignores the field.
-    const signatures = batches.map((b) => { try { const s = round.batchSignature(c.roundId, c.entryId, batchId(decodeInputBatch(b))); return s ? toHex(s) : null; } catch { return null; } });
+    const signatures = through.signatures.map((s) => (s ? toHex(s) : null));
     const body = JSON.stringify({ mark: toHex(bytes), batches: batches.map((b) => toHex(b)), signatures, receipt: own ? toHex(own) : null,
       receipts: voided ? round.receiptsOfMark(id).map((r) => toHex(r)) : [], ask,
       entryVoid: voided ? { kind: voided.evidenceKind, evidence: voided.evidence ? toHex(voided.evidence) : null } : null });

@@ -1364,6 +1364,7 @@ export class Round {
       return { ok: true, taken: 0, held: true };
     let prev = GENESIS;
     const bodies = [];
+    const decoded = [];
     let leading = 0, ticked = false;
     for (const raw of batchBytes) {
       let b;
@@ -1376,6 +1377,7 @@ export class Round {
       if (!same(b.previousHash, prev)) return { ok: false, why: 'the batches handed on with the mark are not one chain from its start' };
       prev = batchId(b);
       bodies.push(raw);
+      decoded.push({ b, id: prev });   // kanban #5197: batch() takes them as decoded and hashed here, not a second time
     }
     if (!same(prev, c.inputChainHash)) return { ok: false, why: 'the batches handed on with the mark do not end at its input chain hash' };
     // EACH BATCH'S OWN SIGNATURE, WHEN THE HANDING SEAT HELD ONE (kanban #1567): kept only when it verifies under the same
@@ -1384,14 +1386,29 @@ export class Round {
       let sig = null;
       try { sig = signatures && signatures[i] ? new Uint8Array(signatures[i]) : null; } catch { sig = null; }
       if (!sig || sig.length !== 64) return null;
-      try { return verifyEd25519Strict(sig, batchId(decodeInputBatch(bodies[i])), e.sessionPubkey) ? sig : null; } catch { return null; }
+      try { return verifyEd25519Strict(sig, decoded[i].id, e.sessionPubkey) ? sig : null; } catch { return null; }
     };
     // kanban #4688 (audit c0-outsider-play-1, gap in #4177): each batch() read the run's batch count and byte total afresh (COUNT(*), SUM over
     // every held batch), so one POST /first-mark endorsing 10,800 one-tick batches held the seat's thread 9.4 s (O(n^2)). They are read once
     // here and carried along the chain: every row stored below is counted into them, and nothing else writes this entry's batches meanwhile.
-    const run = this.runBatchTotals(c.roundId, c.entryId);
+    // kanban #5197: with them the chain's head, the run's next tick and whether it has ticks yet - three reads per batch before, two of them
+    // twice - read once and carried the same way (every batch stored below moves them as its row would)
+    const last = this.db.prepare('SELECT MAX(seq) m FROM batches WHERE round_id = ? AND entry_id = ?').get(c.roundId, c.entryId).m;
+    const run = { ...this.runBatchTotals(c.roundId, c.entryId), head: this.head(c.roundId, c.entryId), next: this.nextTick(c.roundId, c.entryId),
+      ticked: !!this.db.prepare('SELECT 1 FROM ticks WHERE round_id = ? AND entry_id = ? LIMIT 1').get(c.roundId, c.entryId),
+      seq: last === null ? -1 : Number(last) };
+    // ONE COMMIT FOR THE CHAIN, NOT ONE PER BATCH (kanban #5197): each batch() was its own transaction - 10,800 commits for one POST. Each
+    // batch still lands whole or not at all (its own savepoint), and one refused keeps the ones before it, as before.
     let taken = 0;
-    for (let i = 0; i < bodies.length; i++) { try { this.batch(bodies[i], sigOf(i), run); taken++; } catch { /* held already, or refused: the mark says which */ } }
+    try {
+      transact(this.db, () => {
+        for (let i = 0; i < bodies.length; i++) {
+          this.db.exec('SAVEPOINT endorsed_batch');
+          try { this.batch(bodies[i], sigOf(i), run, decoded[i]); this.db.exec('RELEASE endorsed_batch'); taken++; }
+          catch { this.db.exec('ROLLBACK TO endorsed_batch'); this.db.exec('RELEASE endorsed_batch'); /* held already, or refused: the mark says which */ }
+        }
+      });
+    } catch (x) { return { ok: false, why: `the batches handed on with the mark could not be stored: ${x.message}` }; }
     return { ok: true, taken };
   }
 
@@ -1413,12 +1430,13 @@ export class Round {
    * batchesEndorsedBy) - kept beside the row for GET /batch-signatures (kanban #1567), and added to a row taken bare
    * before. The stored bytes, id and chain are the same either way.
    */
-  batch(bytes, signature = null, run = null) {
+  batch(bytes, signature = null, run = null, known = null) {
     // NO BATCH A TRANSCRIPT CANNOT FRAME (measured live 2026-10-11 on round 6843f9fb: a 97,309-byte batch
     // was taken by all seven seats and every close then failed "u16 out of range" - the run could never be replayed)
     if (bytes.length > TRANSCRIPT_BATCH_MAX_BYTES)
       throw new Error(`a batch is at most ${TRANSCRIPT_BATCH_MAX_BYTES} bytes - a transcript frames each with a u16 length - and that one is ${bytes.length}: send its ticks as several batches`);
-    const b = decodeInputBatch(bytes);
+    // kanban #5197: `known` - this batch decoded and its id, by a caller that decoded these very bytes already (batchesEndorsedBy)
+    const b = known ? known.b : decodeInputBatch(bytes);
     const round = this.get(b.roundId);
     if (!round) throw new Error('no such round');
     // AFTER THE CLOSE ONLY FOR A HELD-BACK FINAL MARK (ruled 2026-09-23): the batches that mark commits to - ticks
@@ -1448,11 +1466,13 @@ export class Round {
     // a different history, and storing it would make the transcript a bag
     // again. A repeat of the CURRENT head is still a no-op, because that is
     // the message a client re-sends when it never learned the first landed.
-    const id = batchId(b);
+    const id = known ? known.id : batchId(b);
     const seen = this.db.prepare(
       'SELECT seq FROM batches WHERE round_id = ? AND entry_id = ? AND batch_id = ?')
       .get(b.roundId, b.entryId, id);
-    const head = this.head(b.roundId, b.entryId);
+    const head = run && run.head ? run.head : this.head(b.roundId, b.entryId);
+    // kanban #5197: the run's next tick, carried along an endorsed chain (batchesEndorsedBy) or read here
+    const nextTick = () => (run && run.next !== undefined ? run.next : this.nextTick(b.roundId, b.entryId));
     if (!seen && !same(b.previousHash, head))
       throw new Error('the batch does not follow the chain head');
 
@@ -1550,7 +1570,7 @@ export class Round {
     // fix it, and names the tick it is waiting for.
     const at = batchTicks(b);
     if (!seen && at.length) {
-      const next = this.nextTick(b.roundId, b.entryId);
+      const next = nextTick();
       if (at[0] !== next)
         throw new Error(`expected tick ${next}, got ${at[0]}`);
     }
@@ -1559,8 +1579,8 @@ export class Round {
     // after the first stored a link no seat could build a transcript over - no seat could replay or sign the run, a player's way to block
     // the result of a losing run. And a transcript's batch list is a u16: past 65,535 batches it cannot be encoded at all.
     if (!seen) {
-      if (!at.length && this.db.prepare('SELECT 1 FROM ticks WHERE round_id = ? AND entry_id = ? LIMIT 1').get(b.roundId, b.entryId))
-        throw new Error(`a batch of no ticks after the run's first ticks cannot be carried in its transcript: send it with the batch that reaches tick ${this.nextTick(b.roundId, b.entryId)}`);
+      if (!at.length && (run && run.ticked !== undefined ? run.ticked : this.db.prepare('SELECT 1 FROM ticks WHERE round_id = ? AND entry_id = ? LIMIT 1').get(b.roundId, b.entryId)))
+        throw new Error(`a batch of no ticks after the run's first ticks cannot be carried in its transcript: send it with the batch that reaches tick ${nextTick()}`);
       // kanban #4688: `run` - the run's count and byte total carried along an endorsed chain (batchesEndorsedBy) - read once, not per batch
       const held = run ? { n: run.n } : this.db.prepare('SELECT COUNT(*) n FROM batches WHERE round_id = ? AND entry_id = ?').get(b.roundId, b.entryId);
       // a batch of no ticks comes only before the run's first ticks (above): every batch held is one then
@@ -1583,7 +1603,7 @@ export class Round {
       // the next tick too (kanban #1740, #1800): a batch of no ticks carries its loads only at the next one
       const why = loadsRefusal(b, at, () => !!this.db.prepare(
         'SELECT 1 FROM ticks WHERE round_id = ? AND entry_id = ? AND substr(words, 1, 16) != zeroblob(16) LIMIT 1')
-        .get(b.roundId, b.entryId), this.nextTick(b.roundId, b.entryId));
+        .get(b.roundId, b.entryId), nextTick());
       if (why) throw new Error(why);
     }
 
@@ -1593,7 +1613,7 @@ export class Round {
     // canonical transcript did not hold it at all (the #1568 split). The honest client sends each with the batch that reaches its tick
     // (client.js publish: `at < through`, and its one tape at tick 0). A batch of no ticks carries them only at the next tick.
     if (!seen) {
-      const next = this.nextTick(b.roundId, b.entryId);
+      const next = nextTick();
       const first = b.firstTick, last = at.length ? at[at.length - 1] : b.firstTick;
       for (const [name, events] of [['liquidation', b.liquidations || []], ['sample', b.samples || []], ['tape', b.tapes || []], ['attestation', b.attests || []]]) {
         for (const ev of events) {
@@ -1646,6 +1666,7 @@ export class Round {
     // and the frames around it made stalls of 263-280 ms. The rows are the same rows and the checks above are
     // unchanged; what changes is that they land together, which is also what a batch means.
     // NOTHING HALF-STORED: a batch that threw leaves the store as it was, and the client is told, as before.
+    let seqStored = null;
     const fresh = transact(this.db, () => {
       let stored = 0;
       for (let i = 0; i < b.ticks.length; i++) {
@@ -1668,9 +1689,11 @@ export class Round {
         // THE NEXT SEQUENCE OFF THE LAST ONE, not off a count of them all: a count walks every batch this entry has
         // published, which by the end of a run is fifteen hundred rows, on the thread that also pushes other players'
         // trucks. The rows are only ever appended, so the last one's number plus one is the same number.
-        const last = this.db.prepare(
+        // kanban #5197: or off the one carried along an endorsed chain (batchesEndorsedBy)
+        const last = run && run.seq !== undefined ? run.seq : this.db.prepare(
           'SELECT MAX(seq) m FROM batches WHERE round_id = ? AND entry_id = ?').get(b.roundId, b.entryId).m;
-        const n = last === null ? 0 : last + 1;
+        const n = last === null || last < 0 ? 0 : last + 1;
+        seqStored = n;
         this.db.prepare(
           'INSERT INTO batches (round_id, entry_id, seq, batch_id, bytes, signature) VALUES (?, ?, ?, ?, ?, ?)')
           .run(b.roundId, b.entryId, n, id, bytes, signature);
@@ -1680,7 +1703,10 @@ export class Round {
       }
       return stored;
     });
-    if (!seen && run) { run.n += 1; run.bytes += bytes.length; }   // kanban #4688: the carried totals follow the row just stored
+    if (!seen && run) {   // kanban #4688, #5197: the carried totals, head and next tick follow the row just stored
+      run.n += 1; run.bytes += bytes.length; run.head = id; run.seq = seqStored;
+      if (at.length) { run.next = at[at.length - 1] + 1; run.ticked = true; }
+    }
     return fresh;
   }
 
@@ -4399,6 +4425,21 @@ export class Round {
     const r = this.db.prepare('SELECT signature FROM batches WHERE round_id = ? AND entry_id = ? AND batch_id = ?')
       .get(roundIdBytes, entryIdBytes, batchIdBytes);
     return r && r.signature && r.signature.length === 64 ? new Uint8Array(r.signature) : null;
+  }
+
+  /**
+   * An entry's batches in chain order through the one a mark names, each with the signature kept beside it (kanban #1567) or null - one
+   * read, where a lookup per batch (decode, batchId, SELECT) held the seat's thread on a long chain (kanban #5197).
+   */
+  batchesThroughSigned(roundIdBytes, entryIdBytes, inputChainHash) {
+    const batches = [], signatures = [];
+    for (const r of this.db.prepare('SELECT batch_id, bytes, signature FROM batches WHERE round_id = ? AND entry_id = ? ORDER BY seq')
+      .all(roundIdBytes, entryIdBytes)) {
+      batches.push(new Uint8Array(r.bytes));
+      signatures.push(r.signature && r.signature.length === 64 ? new Uint8Array(r.signature) : null);
+      if (same(new Uint8Array(r.batch_id), inputChainHash)) return { batches, signatures };
+    }
+    return same(inputChainHash, GENESIS) ? { batches: [], signatures: [] } : { batches, signatures };
   }
 
   /** An entry's batches in chain order, through the one a mark names. */
