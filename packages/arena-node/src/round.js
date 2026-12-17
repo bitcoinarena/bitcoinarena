@@ -3750,9 +3750,12 @@ export class Round {
    */
   openPocketTickets(hoster, nowMs) {
     const row = (r) => ({ id: Buffer.from(r.id).toString('hex'), amountMsat: BigInt(r.amount_msat), round: Buffer.from(r.round_id).toString('hex'), player: Buffer.from(r.player).toString('hex') });
-    const out = this.db.prepare('SELECT id, amount_msat, round_id, player FROM pocket_tickets WHERE hoster = ? AND expiry_ms > ?').all(hoster, nowMs).map(row);
+    // A ROW FROM BEFORE TICKETS SIGNED THEIR ISSUE TIME (issued_ms 0, a store that ran an earlier 42 candidate; cross-family review finding 4,
+    // kanban #5247) can back no claim, so it holds no room either; nor does a heard row kept before gossip was checked against its round
+    // (first_seat NULL)
+    const out = this.db.prepare('SELECT id, amount_msat, round_id, player FROM pocket_tickets WHERE hoster = ? AND expiry_ms > ? AND issued_ms > 0').all(hoster, nowMs).map(row);
     const have = new Set(out.map((o) => o.id));
-    for (const r of this.db.prepare('SELECT id, amount_msat, round_id, player, seats FROM pocket_tickets_heard WHERE hoster = ? AND expiry_ms > ?').all(hoster, nowMs)) {
+    for (const r of this.db.prepare('SELECT id, amount_msat, round_id, player, seats FROM pocket_tickets_heard WHERE hoster = ? AND expiry_ms > ? AND first_seat IS NOT NULL').all(hoster, nowMs)) {
       let n = 0; try { n = JSON.parse(r.seats).length; } catch { n = 0; }
       const o = row(r);
       if (n >= POCKET_HEARD_SEATS && !have.has(o.id)) { have.add(o.id); out.push(o); }
@@ -3792,7 +3795,8 @@ export class Round {
   /**
    * THE TICKETS THIS SEAT SIGNED THAT STILL RUN (spec ruling #5239: what it gossips again and the hosters its probe looks at, R2), longest
    * running first: [{ hoster, round, player, claimKey, id, amountMsat, expiryMs, issuedMs }] (bytes), every one (the re-gossip tells each until it
-   * expires - review of #5227 finding 7, kanban #5247), or at most `limit`.
+   * expires - review of #5227 finding 7, kanban #5247), or at most `limit`. A row from before issue times (issuedMs 0n) is listed as it is; the
+   * re-gossip and the probe pass it over (cross-family review finding 4, kanban #5247).
    */
   ownOpenPocketTickets(nowMs, { limit = -1 } = {}) {
     return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms FROM pocket_tickets WHERE expiry_ms > ? ORDER BY expiry_ms DESC LIMIT ?').all(nowMs, limit)
@@ -3806,13 +3810,13 @@ export class Round {
    * tickets is never pushed out by 500 longer ones of other hosters.
    */
   ownOpenPocketHosters(nowMs) {
-    return this.db.prepare('SELECT hoster, round_id, MAX(expiry_ms) AS expiry_ms FROM pocket_tickets WHERE expiry_ms > ? GROUP BY hoster ORDER BY expiry_ms DESC').all(nowMs)
+    return this.db.prepare('SELECT hoster, round_id, MAX(expiry_ms) AS expiry_ms FROM pocket_tickets WHERE expiry_ms > ? AND issued_ms > 0 GROUP BY hoster ORDER BY expiry_ms DESC').all(nowMs)
       .map((r) => ({ hoster: Buffer.from(r.hoster).toString('hex'), round: Buffer.from(r.round_id).toString('hex'), expiryMs: Number(r.expiry_ms) }));
   }
 
   /** The tickets this seat signed for one (round, player round key) (spec ruling #5227 point 2: one per entry), each with its ticket as JSON. */
   pocketTicketsOfRoundPlayer(roundId, player) {
-    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms FROM pocket_tickets WHERE round_id = ? AND player = ?').all(roundId, player)
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms FROM pocket_tickets WHERE round_id = ? AND player = ? AND issued_ms > 0').all(roundId, player)
       .map((r) => ({ id: Buffer.from(r.id).toString('hex'), ticket: { hoster: Buffer.from(r.hoster).toString('hex'), round: Buffer.from(r.round_id).toString('hex'),
         player: Buffer.from(r.player).toString('hex'), claimKey: Buffer.from(r.claim_key).toString('hex'), amountMsat: String(r.amount_msat), expiryMs: String(r.expiry_ms),
         issuedMs: String(r.issued_ms || 0) } }));
@@ -3850,7 +3854,7 @@ export class Round {
 
   /** THE TICKETS THIS SEAT SIGNED THAT NAME `claimKey` (kanban #4895, #4894): every one, expired too - a claim on a slash reaches 30 days back. */
   pocketTicketsByClaim(claimKey, { limit = 500 } = {}) {
-    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms FROM pocket_tickets WHERE claim_key = ? ORDER BY signed_ms DESC LIMIT ?').all(claimKey, limit)
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms FROM pocket_tickets WHERE claim_key = ? AND issued_ms > 0 ORDER BY signed_ms DESC LIMIT ?').all(claimKey, limit)
       .map((r) => ({ hoster: new Uint8Array(r.hoster), round: new Uint8Array(r.round_id), player: new Uint8Array(r.player), claimKey: new Uint8Array(r.claim_key), id: new Uint8Array(r.id),
         amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), issuedMs: BigInt(r.issued_ms || 0), signedMs: Number(r.signed_ms) }));
   }

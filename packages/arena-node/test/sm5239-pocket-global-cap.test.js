@@ -104,7 +104,7 @@ test('#5239 R2: a seat probes every hoster it holds an open ticket for, once per
   assert.equal(pass.hosters, 1);
   // a second hoster: each once
   const t = { ...ticketFor(c1, 7), hoster: other.pk };
-  a.r.takePocketTicket({ hoster: other.pk, roundId: t.round, player: t.player, claimKey: t.claimKey, id: pocketTicketId(t), amountMsat: t.amountMsat, expiryMs: t.expiryMs }, () => ({ ok: true }));
+  a.r.takePocketTicket({ hoster: other.pk, roundId: t.round, player: t.player, claimKey: t.claimKey, id: pocketTicketId(t), amountMsat: t.amountMsat, expiryMs: t.expiryMs, issuedMs: t.issuedMs }, () => ({ ok: true }));   // a 42 row names its issue time (kanban #5247: a 0 row is not probed)
   probed.length = 0;
   pass = await pocketProbePass({ round: a.r, nowMs: a.clock.now, self: toHex(C1[2].pk), probe });
   assert.deepEqual(probed.map((p) => p[0]).sort(), [toHex(HOSTER.pk), toHex(other.pk)].sort());

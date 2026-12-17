@@ -243,7 +243,8 @@ export function servedFileSlashes(versionInForce) {
 // issuedMs (the signed issue time), expiryMs, claimKey (hex, x-only) }. It counts if its hoster is the slashed node and it was live at the
 // offence time T (issued by T, expiring after it - slashOffenceT, spec ruling #5226 comment 15743). A claim: { ticket, payTo (hex script), sig (hex) } - the claim key's BIP-340 signature over
 // taggedHash("ARENA/v1/SlashClaim", slash id || u16 len || pay_to). The claimable stake is the ticket's amount less what that player's verified
-// lock in the ticket's round holds (`lockedMsat(ticket)`); one claim per ticket. The window: 30 days from the slash's confirmation.
+// lock in the ticket's round holds (`lockedMsat(ticket)`); one claim per ticket. The window: 30 days from the slash's confirmation - the median
+// time of the block holding the first SLASH marker (slashWindowFromMs), chain data every seat reads alike.
 export const SLASH_CLAIM_TAG = 'ARENA/v1/SlashClaim';
 export const SLASH_CLAIM_WINDOW_MS = 30 * 24 * 3600 * 1000;
 export function slashClaimDigest({ slashId, payTo }) {
@@ -261,6 +262,19 @@ export function slashOffenceT(slash) {
   if (!Number.isFinite(o)) return null;
   const m = slash && slash.markerMs != null ? Number(slash.markerMs) : NaN;
   return Number.isFinite(m) ? Math.min(o, m) : o;
+}
+/**
+ * WHERE THE CLAIMS WINDOW STARTS (cross-family review finding 3, kanban #5247): the slash's confirmation as the CHAIN dates it - the median time of
+ * the block holding the first valid SLASH marker (`slash.markerMs`, the block time ruling #5226 comment 15743 already takes for T) - never the
+ * moment a seat happened to see it, so two seats that saw the confirmation seconds apart end the window at the same time. A seat that reads
+ * block times waits for that time before it judges a payout (server.js); `slash.confirmedMs` (the seat's own sighting) only stands in where no
+ * block time can be read at all.
+ */
+export function slashWindowFromMs(slash) {
+  const m = slash && slash.markerMs != null ? Number(slash.markerMs) : NaN;
+  if (Number.isFinite(m)) return m;
+  const c = Number(slash && slash.confirmedMs);
+  return Number.isFinite(c) ? c : null;
 }
 /**
  * ONE AGREED CLAIM TIME (review of #5226 finding 6, kanban #5247): the census seat that first takes a claim stamps it with its own time and signs
@@ -288,7 +302,9 @@ export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }
   if (at === null) return { ok: false, why: 'the slash names no offence time' };
   if (issued == null || !(Number(issued) > 0)) return { ok: false, why: 'that ticket names no issue time (a protocol 42 ticket signs one)' };
   if (!(Number(issued) <= at && Number(t.expiryMs) > at)) return { ok: false, why: 'that ticket was not live at the offence time (issued after it, or expired by then)' };
-  if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
+  const from = slashWindowFromMs(slash);
+  if (from === null) return { ok: false, why: 'the slash names no confirmation time' };
+  if (Number(claim.atMs) > from + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
   let good = false;
   // the ticket's claim key (spec 14810 point 2; protocol 42 tickets always carry one, kanban #4895) - never its player key
   if (!/^[0-9a-f]{64}$/i.test(String(t.claimKey || ''))) return { ok: false, why: 'that ticket names no claim key' };
@@ -302,9 +318,10 @@ export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }
  * THE PAYOUT LIST at the window's end (point 5): every valid claim in full if the escrow covers them, else pro rata (rounded down to the msat);
  * the rest to the reserves. No reward to anyone. -> { paid: [{ ticket id, payTo, msat }], reservesMsat, refused: [{ ticket id, why }], proRata }
  */
-export function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () => 0n, verify }) {
+export function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () => 0n, verify, taken = null }) {
   if (typeof escrowMsat !== 'bigint' || escrowMsat < 0n) throw new Error('the escrow is BigInt msat');
-  const seen = new Set(), keys = new Set(), players = new Set(), ok = [], refused = [];
+  // `taken` (slashPayoutDue): the ticket ids, claim keys and round keys earlier payouts already paid - no other claim takes them again
+  const seen = new Set(taken ? taken.tickets : []), keys = new Set(taken ? taken.claimKeys : []), players = new Set(taken ? taken.players : []), ok = [], refused = [];
   for (const c of claims || []) {
     const id = c && c.ticket && String(c.ticket.id);
     if (!id || seen.has(id)) { refused.push({ ticket: id || null, why: 'one claim per ticket' }); continue; }
@@ -316,11 +333,11 @@ export function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () =>
     if (keys.has(ck)) { refused.push({ ticket: id, why: 'one claim per claim key on a slash' }); continue; }
     if (pk && players.has(pk)) { refused.push({ ticket: id, why: 'one claim per round key on a slash' }); continue; }
     keys.add(ck); if (pk) players.add(pk);
-    seen.add(id); ok.push({ ticket: id, payTo: String(c.payTo), owed: st.stakeMsat, player: c.ticket.player || null });
+    seen.add(id); ok.push({ ticket: id, payTo: String(c.payTo), owed: st.stakeMsat, player: c.ticket.player || null, claimKey: ck });
   }
   const owed = ok.reduce((a, c) => a + c.owed, 0n);
   const proRata = owed > escrowMsat;
-  const paid = ok.map((c) => ({ ticket: c.ticket, payTo: c.payTo, player: c.player, msat: proRata ? (c.owed * escrowMsat) / owed : c.owed }));
+  const paid = ok.map((c) => ({ ticket: c.ticket, payTo: c.payTo, player: c.player, claimKey: c.claimKey, msat: proRata ? (c.owed * escrowMsat) / owed : c.owed }));
   return { paid, reservesMsat: escrowMsat - paid.reduce((a, p) => a + p.msat, 0n), refused, proRata };
 }
 
@@ -365,27 +382,59 @@ export const SLASH_PAYOUT_RULE = 'in-order';
 /** A payout batch every this many blocks (spec 14814 4'): a payout's change escrow is spent once it is this deep (served-file-payout-run.js). */
 export const SLASH_PAYOUT_BATCH_BLOCKS = 6;
 /**
- * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat }], reservesMsat (only once the window ended, else null), waitUntilMs, rule, proRata }.
- * `paid` the ticket ids already paid (earlier batches), `escrowMsat` what the escrow still holds.
+ * WHAT IS PAID ALREADY, WITH ITS KEYS (cross-family review finding 1, kanban #5247): each earlier payment as { ticket, claimKey, player } - kept
+ * with the payment itself (served-file-payout-run.js), so the keys stay taken even when this seat holds no body of that claim (or a body that no
+ * longer stands). A bare ticket id (an older row, or a fallback table's entry) takes its keys from the claim body held here; one whose keys
+ * cannot be read at all is named in `unknown`, and nothing is paid until it is (a guess could pay one claim key twice).
+ * -> { tickets: Set, claimKeys: Set, players: Set, unknown: [ticket ids] }
+ */
+export function slashPaidKeys(paid, claims) {
+  const bodies = new Map();
+  for (const c of claims || []) if (c && c.ticket && c.ticket.id != null && !bodies.has(String(c.ticket.id).toLowerCase())) bodies.set(String(c.ticket.id).toLowerCase(), c.ticket);
+  const tickets = new Set(), claimKeys = new Set(), players = new Set(), unknown = [];
+  const hex64 = (x) => (x != null && /^[0-9a-f]{64}$/i.test(String(x)) ? String(x).toLowerCase() : null);
+  for (const p of paid || []) {
+    const id = String(p && typeof p === 'object' ? p.ticket : p).toLowerCase();
+    const body = bodies.get(id) || null;
+    const ck = hex64(p && typeof p === 'object' ? p.claimKey : null) || hex64(body && body.claimKey);
+    const pk = hex64(p && typeof p === 'object' ? p.player : null) || hex64(body && body.player);
+    tickets.add(id);
+    // the claim key always; the round key from the payment, or from a held body (a ticket that names none has none to take)
+    if (!ck || (!pk && !body)) { unknown.push(id); continue; }
+    claimKeys.add(ck); if (pk) players.add(pk);
+  }
+  return { tickets, claimKeys, players, unknown };
+}
+/**
+ * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat, player, claimKey }], reservesMsat (only once the window ended, else null), waitUntilMs, rule,
+ * proRata }. `paid` what earlier batches paid ([{ ticket, claimKey, player }], or bare ticket ids - slashPaidKeys), `escrowMsat` what the escrow
+ * still holds. `nowMs` the evaluation cut-off: the caller passes chain time (the median time of the block the payout is judged at,
+ * served-file-payout-run.js), so seats at the same block judge alike. `deferred` names why nothing is paid yet when an earlier payment's keys
+ * cannot be read.
  */
 export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify }) {
-  const end = Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
+  const from = slashWindowFromMs(slash);
+  if (from === null) return { due: [], reservesMsat: null, refused: [], proRata: false, waitUntilMs: null, rule, deferred: 'the slash names no confirmation time' };
+  const end = from + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
   if (rule === 'window-end') {
     if (!over) return { due: [], reservesMsat: null, waitUntilMs: end, rule, proRata: false };
     const r = servedFileClaims({ slash, claims, escrowMsat, lockedMsat, verify });
     return { due: r.paid, reservesMsat: r.reservesMsat, refused: r.refused, proRata: r.proRata, waitUntilMs: null, rule };
   }
-  const done = new Set(paid.map(String));
-  // CLAIM ORDER, THE SAME AT EVERY SEAT (review of #5226 findings 1 and 6, kanban #5247): by the agreed claim time, ties by ticket id; and the claims
-  // already PAID go first, so their claim keys and round keys are taken before any other claim is judged - a later claim on another ticket of a
-  // paid key never wins the dedupe by naming an earlier time
+  // THE KEYS ALREADY PAID ARE TAKEN FIRST (review of #5226 findings 1 and 6; cross-family review finding 1, kanban #5247): from the payments
+  // themselves, not from whichever claim bodies this seat holds - a seat holding a paid ticket's id but another claim's body of the same claim key
+  // never proposes that other claim. A paid id whose keys cannot be read defers the whole list.
+  const taken = slashPaidKeys(paid, claims);
+  if (taken.unknown.length) return { due: [], reservesMsat: null, refused: [], proRata: false, waitUntilMs: over ? null : end, rule,
+    deferred: `the keys of ${taken.unknown.length} paid ticket(s) cannot be read here (${taken.unknown[0].slice(0, 16)}...): no payout until they are` };
+  const done = taken.tickets;
+  // CLAIM ORDER, THE SAME AT EVERY SEAT: by the agreed claim time, ties by ticket id
   const order = (a, b) => (Number(a.atMs) - Number(b.atMs)) || (String(a.ticket.id) < String(b.ticket.id) ? -1 : String(a.ticket.id) > String(b.ticket.id) ? 1 : 0);
-  const all = (claims || []).filter((c) => c && c.ticket);
-  const byTime = [...all.filter((c) => done.has(String(c.ticket.id))).sort(order), ...all.filter((c) => !done.has(String(c.ticket.id))).sort(order)];
+  const byTime = (claims || []).filter((c) => c && c.ticket && !done.has(String(c.ticket.id).toLowerCase())).sort(order);
   if (rule === 'in-order') {
-    // every claim judged in claim order (one per ticket, claim key and round key across all batches), then the ones not paid yet
-    const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify });
-    const open = r.paid.filter((p) => !done.has(String(p.ticket)));
+    // every claim not paid yet judged in claim order (one per ticket, claim key and round key across all batches, the paid ones' keys taken)
+    const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify, taken });
+    const open = r.paid;
     let left = escrowMsat; const due = [];
     if (!over) {
       for (const p of open) { if (p.msat > left) break; due.push(p); left -= p.msat; }
@@ -397,9 +446,9 @@ export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrow
     return { due, reservesMsat: left - due.reduce((a, p) => a + p.msat, 0n), refused: r.refused, proRata, waitUntilMs: null, rule };
   }
   if (rule !== 'as-claimed') throw new Error(`no payout rule ${rule}`);
-  const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify });
+  const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify, taken });
   let left = escrowMsat; const due = [];
-  for (const p of r.paid.filter((x) => !done.has(String(x.ticket)))) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
+  for (const p of r.paid) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
   return { due, reservesMsat: over ? left : null, refused: r.refused, proRata: false, waitUntilMs: over ? null : end, rule };
 }
 

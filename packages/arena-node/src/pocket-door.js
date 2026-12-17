@@ -104,8 +104,10 @@ export const POCKET_RATE_CALLERS_MAX = 10_000;
 
 /**
  * THE DOOR'S RATE LIMIT (spec ruling #5227 point 4: a seat setting, the cheap first defence): at most `perMinute` asks a minute per caller
- * (default 60; 0 or "off" = no limit) - an IPv4 address, or an IPv6 /64 (rateCallerOf). Loopback callers are not limited (a seat behind its own
- * proxy sees every caller there). { allow(address) -> boolean }. The map is a least-recently-used list of at most POCKET_RATE_CALLERS_MAX callers
+ * (default 60; 0 or "off" = no limit) - an IPv4 address, or an IPv6 /64 (rateCallerOf). A loopback address is a caller like any other, with the
+ * same finite budget (cross-family review nit 5, kanban #5247): server.js passes the caller behind this seat's own proxy (reach-check.js
+ * askerAddress: the right-most hop the local proxy appended), so only a local caller - or a proxy that names no caller - is counted as
+ * loopback, and it can no longer ask without end. { allow(address) -> boolean }. The map is a least-recently-used list of at most POCKET_RATE_CALLERS_MAX callers
  * and no ask walks it: each ask touches its own caller's entry (at most `perMinute` times) and drops at most one old caller (kanban #5247).
  */
 export function pocketTicketRateLimit(setting, { now = () => Date.now(), most = POCKET_RATE_CALLERS_MAX } = {}) {
@@ -117,9 +119,7 @@ export function pocketTicketRateLimit(setting, { now = () => Date.now(), most = 
     get size() { return seen.size; },
     allow(address) {
       if (per === 0) return true;
-      const raw = String(address || '');
-      if (raw === '127.0.0.1' || raw === '::1' || raw.startsWith('127.') || raw === '::ffff:127.0.0.1') return true;
-      const a = rateCallerOf(raw);
+      const a = rateCallerOf(String(address || ''));
       const t = now(), was = seen.get(a);
       const fresh = was ? was.filter((x) => t - x < 60_000) : [];
       seen.delete(a);   // to the end: the most recently seen

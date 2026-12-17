@@ -8168,7 +8168,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return { accepted: p.accepted, coveredMsat: new Map((p.paidNotes || []).map((n) => [String(n.nonce).toLowerCase(), BigInt(n.msat)])), afterWindow: !!p.split };
     } catch { return null; }
   };
-  slashRelease = holdWatch ? createSlashRelease({ servedFilePayoutOf: (p, escrowMsat, paid) => servedFilePayoutDueHere(p, escrowMsat, paid), asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
+  slashRelease = holdWatch ? createSlashRelease({ servedFilePayoutOf: (p, escrowMsat, paid, o) => servedFilePayoutDueHere(p, escrowMsat, paid, o),
+    chainTimeAt: typeof blockTimeAt === 'function' ? blockTimeAt : null, asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
     tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
     fetchProof: (id) => proofBytesFetched(id), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
     lossesFor: slashLossesFor, handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
@@ -8615,22 +8616,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (slash.markerUnread) return { status: 503, body: { ok: false, why: 'the block of the slash marker cannot be read here yet: ask again' } };
     const t = await servedFileTicket(b.ticket, b.sigs || []);
     if (!t) return { status: 409, body: { ok: false, why: 'that pocket ticket does not stand under its round\'s seats here' } };
-    // ONE AGREED CLAIM TIME (review of #5226 findings 1 and 6, kanban #5247): never the claimer's own number - this seat's time, or an earlier time a
-    // census seat other than the slashed node stamped and signed (served-file.js slashClaimTimeDigest); not before the offence, not ahead of this clock
+    // ONE AGREED CLAIM TIME (review of #5226 findings 1 and 6, kanban #5247): never the claimer's own number - this seat's time, or the time a census
+    // seat other than the slashed node stamped and signed (served-file.js slashClaimTimeDigest). A STAMP IS KEPT AS SIGNED OR NOT TAKEN (cross-family
+    // review finding 2, kanban #5247): a verified stamp's time and signature are stored unchanged, so every seat holds the same time for the claim;
+    // a stamp outside the clock policy (before the offence, more than 2 minutes ahead of this clock), from an unknown or the slashed seat, or with a
+    // bad signature is refused - never rewritten to this seat's time
     const nowMs = Date.now();
     let atMs = nowMs, stamp = null;
     const sp = b && b.stamp;
-    if (sp && /^[0-9a-f]{64}$/.test(String(sp.seat || '')) && /^[0-9a-f]{128}$/.test(String(sp.sig || '')) && Number.isSafeInteger(sp.atMs)
-      && sp.seat !== String(slash.node).toLowerCase() && sp.atMs <= nowMs + 120000 && sp.atMs >= Number(slash.offenceMs)
-      && servedFilePeers().some((p) => p && String(p.node).toLowerCase() === sp.seat)) {
-      let good = false; try { good = verifyBip340(fromHex(sp.sig), slashClaimTimeDigest({ slashId: proofHex, ticketId: t.id, atMs: sp.atMs }), fromHex(sp.seat)) === true; } catch { good = false; }
-      if (good) { atMs = Math.min(nowMs, sp.atMs); stamp = { seat: sp.seat, atMs: sp.atMs, sig: sp.sig }; }
+    if (sp !== undefined && sp !== null) {
+      const seatHex = String((sp && sp.seat) || '').toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(seatHex) || !/^[0-9a-f]{128}$/.test(String(sp.sig || '')) || !Number.isSafeInteger(sp.atMs) || sp.atMs < 0)
+        return { status: 400, body: { ok: false, why: 'stamp: { seat (64 hex), atMs, sig (the seat over slash id, ticket id and time) }' } };
+      if (seatHex === String(slash.node).toLowerCase()) return { status: 409, body: { ok: false, why: 'the slashed node does not stamp claims on its own slash' } };
+      if (!servedFilePeers().some((p) => p && String(p.node).toLowerCase() === seatHex)) return { status: 409, body: { ok: false, why: 'that stamp is not by a census seat known here' } };
+      let good = false; try { good = verifyBip340(fromHex(String(sp.sig)), slashClaimTimeDigest({ slashId: proofHex, ticketId: t.id, atMs: sp.atMs }), fromHex(seatHex)) === true; } catch { good = false; }
+      if (!good) return { status: 409, body: { ok: false, why: 'that stamp is not signed by its seat over this slash, ticket and time' } };
+      if (sp.atMs < Number(slash.offenceMs)) return { status: 409, body: { ok: false, why: 'that stamp is dated before the offence' } };
+      if (sp.atMs > nowMs + 120000) return { status: 409, body: { ok: false, stampAhead: true, seatMs: nowMs, why: 'that stamp is more than 2 minutes ahead of this seat\'s clock' } };
+      atMs = sp.atMs; stamp = { seat: seatHex, atMs: sp.atMs, sig: String(sp.sig) };
     }
     const claim = { ticket: t, payTo: String(b.payTo), sig: String(b.sig), atMs };
     const st = slashClaimStands({ claim, slash, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
     if (!st.ok) return { status: 409, body: { ok: false, why: st.why } };
     if (!stamp) { try { stamp = { seat: toHex(round.pubkey), atMs, sig: toHex(schnorr.sign(slashClaimTimeDigest({ slashId: proofHex, ticketId: t.id, atMs }), round.identity.secret)) }; } catch { stamp = null; } }
-    const body = (x) => JSON.stringify({ ...claim, atMs: x, ticket: { ...t, amountMsat: String(t.amountMsat) }, raw: { ticket: b.ticket, sigs: b.sigs || [] } });
+    const body = (x) => JSON.stringify({ ...claim, atMs: x, stamp, ticket: { ...t, amountMsat: String(t.amountMsat) }, raw: { ticket: b.ticket, sigs: b.sigs || [] } });
     const r = round.db.prepare('INSERT OR IGNORE INTO served_file_claims (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)').run(t.id, proofHex, body(atMs), atMs);
     const fresh = Number(r.changes) > 0;
     // a claim held with a later time takes the earlier stamped one: the seats converge on the earliest stamp
@@ -8639,11 +8649,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return { status: fresh ? 201 : 200, body: { ok: true, ticket: t.id, stakeMsat: String(st.stakeMsat), rule: SLASH_PAYOUT_RULE, atMs } };
   };
   /** What the escrow of a slash pays now (served-file-payout-run.js): the list under SLASH_PAYOUT_RULE, `paid` the tickets earlier spends carried. */
-  const servedFilePayoutDueHere = (proofHex, escrowMsat, paid = []) => {
+  // `nowMs` the cut-off the payout run read off the chain (the median time of the block it judges at - cross-family review finding 3, kanban #5247)
+  const servedFilePayoutDueHere = (proofHex, escrowMsat, paid = [], { nowMs = Date.now() } = {}) => {
     const slash = servedFileSlashOf(proofHex);
-    // no payout before the marker's median time is read (T must be the same at every seat, kanban #5247)
+    // no payout before the marker's median time is read (T and the window's start must be the same at every seat, kanban #5247)
     if (!slash || (slash.markerMs == null && typeof blockTimeAt === 'function')) return null;
-    return slashPayoutDue({ slash, claims: servedFileClaimsOf(proofHex), escrowMsat, paid, nowMs: Date.now(), lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
+    return slashPayoutDue({ slash, claims: servedFileClaimsOf(proofHex), escrowMsat, paid, nowMs, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
   };
   const slashPayoutNow = (proofHex, nowMs = Date.now()) => {
     const slash = servedFileSlashOf(proofHex);
@@ -8863,7 +8874,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const pocketGossipPass = () => {
     const me = toHex(round.pubkey);
     if (pocketGossipTold.size > 20000) { pocketGossipTold.clear(); pocketGossipSigs.clear(); }
-    return Promise.all(round.ownOpenPocketTickets(round.now()).map((t) => {
+    // a row from before tickets signed their issue time (issuedMs 0) backs no claim and is not told (cross-family review finding 4, kanban #5247)
+    return Promise.all(round.ownOpenPocketTickets(round.now()).filter((t) => BigInt(t.issuedMs || 0n) > 0n).map((t) => {
       const idHex = toHex(t.id);
       if (!pocketGossipSigs.has(idHex)) pocketGossipSigs.set(idHex, toHex(schnorr.sign(t.id, round.identity.secret)));
       // the round's contract travels with the ticket (review of #5227 finding 4, kanban #5247)
@@ -13315,8 +13327,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // A POCKET TICKET (kanban #4895): the wallet frame asks before it funds a node page's pocket
       if (req.method === 'POST' && url.pathname === '/pocket-ticket') {
         // A RATE LIMIT PER CALLER ADDRESS (spec ruling #5227 point 4, a seat setting, not a rule): ARENA_POCKET_TICKETS_PER_MINUTE (default 60, 0 = off);
-        // a loopback caller (this seat's own proxy, through which every caller would share one address) is not limited
-        const ptWho = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+        // the caller is the one behind this seat's own proxy (askerAddress: the right-most hop a loopback proxy appended to X-Forwarded-For), and a
+        // loopback caller left over has the same finite budget (cross-family review nit 5, kanban #5247)
+        let ptWho; try { ptWho = askerAddress(req); } catch { ptWho = String((req.socket && req.socket.remoteAddress) || ''); }
+        ptWho = String(ptWho || '').replace(/^::ffff:/, '');
         if (!pocketTicketRate.allow(ptWho)) { res.writeHead(429, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS }); return res.end(JSON.stringify({ ok: false, why: 'too many pocket ticket asks from this address: ask again in a minute' })); }
         let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }
         const got = takePocketTicketAsk(o);

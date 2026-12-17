@@ -20,6 +20,7 @@ export async function pocketProbePass({ round, nowMs, self, probe, most = 64 }) 
   else {
     const seen = new Set(); all = [];
     for (const t of round.ownOpenPocketTickets(nowMs)) {   // the longest running first
+      if (!(BigInt(t.issuedMs || 0n) > 0n)) continue;   // a row from before issue times backs no claim (kanban #5247)
       const h = Buffer.from(t.hoster).toString('hex');
       if (h === me || seen.has(h)) continue;
       seen.add(h); all.push([h, Buffer.from(t.round).toString('hex')]);
