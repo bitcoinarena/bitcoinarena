@@ -85,4 +85,60 @@ test('#5190: from G an order held only by a lapsed batch gets its locks back who
   } finally { await w.close(); }
 });
 
+// RULE 3 (ruling #5245 point 3, rule 3 of 15278): batch k = {Y} is signed by FIVE seats (the threshold) but nobody gathers the certificate before
+// it lapses. From G the doors read the book without k and Y and R come back whole; a certificate of k that surfaces only after G must not
+// enter the book - else it would fill R and Y after their locks were returned (the doors and the plan would disagree)
+test('#5190/#5245: a certificate of a lapsed batch that comes only after G is not taken; the returns from G stand', { timeout: 170000 }, async () => {
+  const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
+    serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
+  skipTo(Number(w.c.committeeTimeMs) + 100);
+  const rid = toHex(w.rid);
+  const base = (d) => `http://127.0.0.1:${d.port}`;
+  for (const d of w.nodes) d.orderBook.intervalMs = B;
+  const order = (n, outcome, c) => lockAndPlay(w, player(10 + n), { noMarks: true, pick: outcome, order: cents(c) });
+  const leaderOf = (k) => w.nodes.find((d) => d.orderBook.leads(w.rid, k));
+  const untilCutoff = async (k, extra = 20) => { while (testNow() < (k + 1) * B + extra) await wait(5); };
+  const back = async (d, e, lock = '') => { const r = await fetch(`${base(d)}/forfeit?round=${rid}&entry=${toHex(e.eid)}${lock}`); return r.status === 200 ? '200' : `${r.status} ${(await r.text()).trim().slice(0, 80)}`; };
+  try {
+    const R = await order(0, YES, 70);
+    const k0 = Math.floor(testNow() / B) + 1;
+    await untilCutoff(k0);
+    const b0 = await leaderOf(k0).orderBook.lead(w.rid, k0);
+    assert.equal(b0.ok, true, b0.why);
+    const Y = await order(1, NO, 40);
+    const k = Math.floor(testNow() / B) + 1;
+    await untilCutoff(k);
+    const Lk = leaderOf(k);
+    const signers = [Lk, ...w.nodes.filter((d) => d !== Lk).slice(0, 4)];
+    const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: [toHex(Y.eid)] });
+    const recK = { k: String(k), orders: [toHex(Y.eid)], cancels: [], sells: [], leader: toHex(Lk.round.pubkey), leaderSig: toHex(schnorr.sign(id, Lk.round.identity.secret)) };
+    for (const d of signers) await fetch(`${base(d)}/batch?round=${rid}`, { method: 'POST', body: JSON.stringify(recK) });
+    assert.ok(signers.every((d) => d.orderBook.batchState(w.rid, k) === 'SIGNED'), 'k signed by its five');
+    // the threshold's own signatures over k, as a seat that gathered them before the lapse would hand them on later
+    const sigs = signers.map((d) => ({ seat: toHex(d.round.pubkey), signature: d.orderBook.db.prepare('SELECT own_sig FROM market_batches WHERE round_id = ? AND k = ?').get(Buffer.from(w.rid), k).own_sig }));
+    assert.ok(sigs.every((x) => /^[0-9a-f]{128}$/.test(String(x.signature))), 'every signer holds its signature over k');
+    skipTo((k + 1) * B + 10000 + 50);
+    skipTo(Number(w.c.entryCloseMs) + 2 * B + 10);
+    await closeRound(w, { window: false });
+    const body = { roundId: w.rid, outcome: YES, observedAtMs: w.c.entryCloseMs + 1n };
+    await Promise.all(w.nodes.map((d) => fetch(`${base(d)}/outcome?round=${rid}`, { method: 'POST', body: encodeAttestation({ ...body, signatures: [A0, A1].map((a) => attestorSign(a, body)) }) })));
+    const o = await (await fetch(`${base(w.nodes[0])}/outcome?round=${rid}`)).json();
+    skipTo(Math.max(Number(o.finalAtMs), Number(windowsOf(w.c).finalAfterMs) + 30 * 60 * 1000) + 1000);
+    // FROM G: the returns the plan (k passed over) gives - Y and R unfilled
+    const first = { Y: await back(signers[0], Y), R: await back(signers[1], R) };
+    // THE LATE CERTIFICATE: k's record with five valid signatures, handed to every seat after G
+    const certs = [];
+    for (const d of w.nodes) { const r = await fetch(`${base(d)}/batch-certificate?round=${rid}`, { method: 'POST', body: JSON.stringify({ record: recK, sigs }) }); certs.push(`${r.status} ${(await r.text()).trim().slice(0, 90)}`); }
+    const states = w.nodes.map((d) => d.orderBook.batchState(w.rid, k));
+    const standY = w.nodes.map((d) => !!d.orderBook.standing(w.rid, Y.eid).filled);
+    const then = { Yfee: await back(signers[2], Y, '&lock=fee'), Rfee: await back(signers[3], R, '&lock=fee') };
+    console.log('  MEASURED #5245 rule 3:', JSON.stringify({ k, first, certs, states, standY, then }));
+    assert.deepEqual([first.Y, first.R], ['200', '200'], `from G the unfilled orders come back: ${JSON.stringify(first)}`);
+    assert.ok(certs.every((c) => /^409 batch \d+ lapsed here and the round is past G/.test(c)), `no seat takes k's certificate after G: ${certs.join(' | ')}`);
+    assert.ok(states.every((s) => s !== 'CERTIFIED'), `k is certified nowhere: ${states}`);
+    assert.ok(standY.every((f) => !f), 'Y filled nowhere');
+    assert.deepEqual([then.Yfee, then.Rfee], ['200', '200'], `the returns still stand after the late certificate: ${JSON.stringify(then)}`);
+  } finally { await w.close(); }
+});
+
 test('#5190: the return door\'s G is the settlement\'s G', () => { assert.equal(RETURN_G_MS, GATHER_DEADLINE_MS); });

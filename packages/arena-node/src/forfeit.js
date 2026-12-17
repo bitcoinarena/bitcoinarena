@@ -147,14 +147,10 @@ const PAIR_HOLD_MIN_MS = 60000;
 // misnamedSigners and spoiltShares live in signer-guard.js (kanban #2369, #2372): the winnings send and the reserve payout run them too
 export { misnamedSigners, spoiltShares } from './signer-guard.js';
 import { misnamedSigners, spoiltShares } from './signer-guard.js';
-import { windowsOf } from '../../arena-protocol/src/window.js';
+import { pastG, G_AFTER_FINAL_MS } from './round-g.js';
 
-/** G = final_after + 30 min (ruling #4408): settlement.js's GATHER_DEADLINE_MS, written here because settlement.js imports this file. */
-export const RETURN_G_MS = 30n * 60n * 1000n;
-/** Past the round's deadline G, as settlement.js #pastG and stake-secret.js pastG read it (kanban #5190). */
-function pastG(contract, nowMs) {
-  try { return BigInt(Math.floor(Number(nowMs))) >= windowsOf(contract).finalAfterMs + RETURN_G_MS; } catch { return false; }
-}
+/** G = final_after + 30 min (ruling #4408), as the order book and the share door read it (kanban #5190). */
+export const RETURN_G_MS = G_AFTER_FINAL_MS;
 
 /**
  * WHAT THIS SEAT COMMITTED A LOCK TO, ONE ENUM AND ONE TRANSITION FUNCTION (kanban #1184, the 2026-11-06 state-machine audit). A lock has two ways
