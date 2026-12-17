@@ -140,19 +140,31 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
     for (const r of [...reseatsOf(anchorHex)]) {
       let h = null; try { h = await blockHashAt(Number(r.drawAt ?? r.H)); } catch { h = null; }
       if (!h || !/^[0-9a-f]{64}$/.test(String(h)) || String(h) === r.blockHash) continue;
-      try {
-        db.prepare('INSERT OR IGNORE INTO early_reseats_set_aside (anchor, h, block_hash, chain_hash, body) VALUES (?, ?, ?, ?, ?)')
-          .run(anchorHex, r.H, r.blockHash, String(h), JSON.stringify(r));
-        db.prepare('DELETE FROM early_reseats WHERE anchor = ? AND h = ?').run(anchorHex, r.H);
-      } catch { continue; }
-      records.set(anchorHex, reseatsOf(anchorHex).filter((x) => x !== r));
-      const key = sortedHex(r.seated.settlement).join();
-      const s = scopes.get(key);
-      if (s && s.anchor === anchorHex && s.H === r.H) { scopes.delete(key); bases.delete(key); }
-      for (const k of [...noop.keys()]) if (k.startsWith(`${anchorHex}:`)) noop.delete(k);
+      if (!setAside(anchorHex, r, String(h))) continue;
       log(`[reseat] table ${anchorHex.slice(0, 16)}: the early reseat at ${r.H} was drawn on block ${r.blockHash.slice(0, 16)}, and this chain holds ${String(h).slice(0, 16)} at ${r.drawAt ?? r.H} now - set aside, drawn again (kanban #4464)`);
     }
   }
+  /** A kept reseat moved to early_reseats_set_aside (never served, never deleted): out of the records, its scope and the table's noop notes dropped. */
+  function setAside(anchorHex, r, chainHash) {
+    try {
+      db.prepare('INSERT OR IGNORE INTO early_reseats_set_aside (anchor, h, block_hash, chain_hash, body) VALUES (?, ?, ?, ?, ?)')
+        .run(anchorHex, r.H, r.blockHash, chainHash, JSON.stringify(r));
+      db.prepare('DELETE FROM early_reseats WHERE anchor = ? AND h = ?').run(anchorHex, r.H);
+    } catch { return false; }
+    records.set(anchorHex, reseatsOf(anchorHex).filter((x) => x !== r));
+    const key = sortedHex(r.seated.settlement).join();
+    const s = scopes.get(key);
+    if (s && s.anchor === anchorHex && s.H === r.H) { scopes.delete(key); bases.delete(key); }
+    for (const k of [...noop.keys()]) if (k.startsWith(`${anchorHex}:`)) noop.delete(k);
+    return true;
+  }
+  /**
+   * TWO TRIGGERS AT ONE H (kanban #5367): the order of the reseats a table's words can make at the same H, the same at every seat - the
+   * reseat of the table's own seating (scope 0) before a link on an earlier reseat, then the lower base. Before, a seat drew the group it
+   * met first (its own words first) and kept it under (table, H) for good: live 2026-12-17 the 3 seats that had signed a link's words kept
+   * the link, 11 seats and the page the scope-0 reseat.
+   */
+  const ranksBefore = (a, b) => (a.scope !== b.scope ? a.scope < b.scope : String(a.base) < String(b.base));
 
   /** THE DKG BASE ID OF A COMMITTEE (Dkg epochOf): an early reseat's seating is epoch 0 of its own scope, every other its plain epoch id. */
   function epochOf(nodes) {
@@ -335,7 +347,7 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
   }
 
   /**
-   * EVALUATE a table (ruling 3-5): of the seatings this seat holds words of - its own committee first - the first whose words trigger. With
+   * EVALUATE a table (ruling 3-5): of the seatings this seat holds words of - in ranksBefore order (scope 0 first, then the lower base; kanban #5367) - the first whose words trigger. With
    * the block at H on this seat's chain (its time at or past the roll guard), the draw is made once and kept. `contract` a round of the table
    * (its slots, floors, eligibility and network). Answers { reseated: record } when a new reseat is kept now, else { waiting / why }.
    */
@@ -352,12 +364,17 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
     let waiting = null;   // kanban #4578: a group waiting for its block does not keep the seat from trying the next
     const groups = new Map();
     for (const w of words) { const k = `${w.scope}|${w.nodes.join()}`; if (!groups.has(k)) groups.set(k, { scope: w.scope, nodes: w.nodes }); }
-    const own = sortedHex(ctx.ownNodes).join();
-    const order = [...groups.values()].sort((a, b) => (a.nodes.join() === own ? -1 : 0) - (b.nodes.join() === own ? -1 : 0));
-    for (const g of order) {
-      const t = reseatTrigger(words, { anchor: ctx.anchorHex, scope: g.scope, nodes: g.nodes, verify });
-      if (!t.ok) continue;
+    // kanban #5367: the groups in ranksBefore order (scope, then base) - the same at every seat, whatever words it signed itself
+    const order = [...groups.values()].map((g) => ({ g, t: reseatTrigger(words, { anchor: ctx.anchorHex, scope: g.scope, nodes: g.nodes, verify }) }))
+      .filter((x) => x.t.ok).sort((x, y) => (ranksBefore({ scope: x.g.scope, base: x.t.base }, { scope: y.g.scope, base: y.t.base }) ? -1 : 1));
+    for (const { g, t } of order) {
       if (reseatsOf(ctx.anchorHex).some((r) => r.scope === g.scope && r.base === t.base && r.keyEpoch === t.keyEpoch)) continue;
+      // kanban #5367: words of a link (scope > 0) count only while the reseat they link on is held (as takeWords takes them) - a link on a
+      // reseat set aside is no seating of the table's
+      if (g.scope > 0 && !reseatsOf(ctx.anchorHex).some((r) => r.H === g.scope && sortedHex(r.seated.settlement).join() === g.nodes.join())) continue;
+      // kanban #5367: a reseat kept at this H that ranks before this trigger stands; one that ranks after is set aside when this one is kept
+      const atH = reseatsOf(ctx.anchorHex).find((r) => r.H === t.H) || null;
+      if (atH && !ranksBefore({ scope: g.scope, base: t.base }, atH)) continue;
       const nk = `${ctx.anchorHex}:${g.scope}:${t.base}:${t.keyEpoch}`;
       // kanban #4713: a "no reseat" of a DRAW (a failed draw, or one seating the members it would replace) was made at 0 confirmations on
       // block D - a reorg of D left this seat on the stalled seating for good (only kept records were read again, #4464) while every seat
@@ -415,6 +432,13 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       }
       const record = { anchor: ctx.anchorHex, scope: g.scope, base: t.base, keyEpoch: t.keyEpoch, H: t.H, drawAt: D, blockHash: String(hash),
         words: t.canonical, excluded: t.excluded, seated: drawn.seated, replaced: g.nodes };
+      if (atH) {
+        // the reseat it replaces goes aside, and every link kept on it (their words no longer name a seating of the table's)
+        const gone = [atH];
+        for (let i = 0; i < gone.length; i++) for (const r of reseatsOf(ctx.anchorHex)) if (r.scope === gone[i].H && !gone.includes(r)) gone.push(r);
+        for (const r of gone) setAside(ctx.anchorHex, r, `superseded:${t.base}`);
+        log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: two early reseats at ${t.H} - the one of scope ${g.scope} ranks before the one kept (scope ${atH.scope}); set aside ${gone.map((r) => `${r.H}/${r.scope}`).join(', ')} (kanban #5367)`);
+      }
       const kept = db.prepare('INSERT OR IGNORE INTO early_reseats (anchor, h, scope, body) VALUES (?, ?, ?, ?)').run(ctx.anchorHex, t.H, g.scope, JSON.stringify(record)).changes > 0;
       if (!kept) continue;
       remember(record);
