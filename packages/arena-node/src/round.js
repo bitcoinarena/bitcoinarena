@@ -3340,6 +3340,21 @@ export class Round {
   }
 
   /**
+   * A DEALER'S UNSIGNED CONTRIBUTION REPLACED BY ITS SIGNED ONE (kanban #5220): the one exception to the first deal standing, made by
+   * Dkg.take in attempts mode only, where an unsigned deal never named its dealer into a Q. Only over the deal `was` the caller read, and
+   * with the dealer's signature (`sigText`, the dealsig- row) in the same transaction: a deal is never kept under another deal's signature.
+   * A write-ahead record (kanban #4948): it commits at synchronous = FULL, as the signature's own insert does. True when the row changed.
+   */
+  replaceContribution({ epochId, dealer, was, bytes, sigText }) {
+    return transact(this.db, () => {
+      const changed = this.db.prepare('UPDATE dkg_contributions SET bytes = ?, accepted_ms = ? WHERE epoch_id = ? AND dealer = ? AND bytes = ?')
+        .run(Buffer.from(bytes), this.now(), Buffer.from(epochId), Buffer.from(dealer), Buffer.from(was)).changes > 0;
+      if (changed) this.keepDkgAttempt(epochId, `dealsig-${toHex(dealer)}`, 0, sigText);
+      return changed;
+    }, { durable: true });
+  }
+
+  /**
    * THE SET THIS NODE SIGNED FOR AN EPOCH (kanban #4051): written once - INSERT OR IGNORE - and the one kept is answered, so two
    * callers racing to sign two sets both get the first one back.
    */

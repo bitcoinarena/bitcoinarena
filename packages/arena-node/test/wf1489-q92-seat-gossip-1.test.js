@@ -74,19 +74,21 @@ async function settle(c, { steps, stepMs = 5000 }) {
   for (let s = 0; s < steps; s++) { await c.runAll(); await c.runAll(); c.clock.now += stepMs; }
 }
 
-async function run({ attack }) {
+async function run({ attack, proposesFirst = false }) {
   const c = committee();
-  c.attacker = 0;
-  const honest = [1, 2, 3, 4, 5, 6];
+  const order = [...c.nodes].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1));
+  // proposesFirst: the dealer is the member that sorts first, the proposer of attempt 0 (proposerOf), so its proposal reaches every
+  // member at D carrying its deal SIGNED (kanban #5220)
+  c.attacker = proposesFirst ? c.nodes.findIndex((k) => toHex(k) === toHex(order[0])) : 0;
+  const honest = c.nodes.map((_, i) => i).filter((i) => i !== c.attacker);
   if (attack) {
     // the dealer's second dealing: same epoch, same committee, its own key as `from`, valid proof and shares for every member
-    const order = [...c.nodes].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1));
     const e = rand(32);
-    const dealt = await dealContribution({ secret: scalarTo32(scalar()), signerNodes: order, epochId: c.epoch(), from: c.nodes[0],
+    const dealt = await dealContribution({ secret: scalarTo32(scalar()), signerNodes: order, epochId: c.epoch(), from: c.nodes[c.attacker],
       ephemeralSecret: e, ephemeralPubkey: curve.pointX(e), coefficients: Array.from({ length: 4 }, scalar), needed: 5, curve });
     assert.equal(dealt.ok, true, dealt.why);
     c.second = encodeContribution(dealt.contribution);
-    c.yGroup = new Set([4, 5, 6]);
+    c.yGroup = new Set(honest.slice(3));
   }
   await settle(c, { steps: 60 });       // 300 s past the start: D at +30 s, then 13 attempt windows - every rank proposes at least once
   const held = honest.map((i) => ({ i, h: c.dkgs[i].signerNodeFor(c.nodes) })).filter((x) => x.h.ok);
@@ -103,6 +105,17 @@ test('control: no equivocation, the key forms among the honest members', async (
 
 test('one member that answers the attempts and serves two valid dealings of its own does not freeze the claim key', async () => {
   const r = await run({ attack: true });
+  console.log(`  FACTS: ${r.held} of 6 honest members hold a share, ${r.keys} key(s); last word: ${r.why.slice(0, 600)}`);
+  assert.ok(r.held >= 5, `the equivocating dealer froze the claim key: ${r.held} of 6 honest members hold a share after 13 attempts`);
+  assert.equal(r.keys, 1, 'one key');
+});
+
+// kanban #5220: the case above failed whenever the dealer happened to sort first (1 run in 7). It proposed attempt 0 at D, and its
+// proposal carried its real deal SIGNED (a bundle serves each dealing with its dealer's signature): the half holding that deal unsigned
+// took the signature, so from D the dealer was in its B2 set (fullQ) - while the half holding the dealer's other, unsigned deal refused
+// the signed one ('keeps another deal of that dealer, unsigned') and could never sign a Q naming it. Every later attempt failed, 4 vs 3.
+test('the equivocating dealer that proposes the first attempt does not freeze the claim key either', async () => {
+  const r = await run({ attack: true, proposesFirst: true });
   console.log(`  FACTS: ${r.held} of 6 honest members hold a share, ${r.keys} key(s); last word: ${r.why.slice(0, 600)}`);
   assert.ok(r.held >= 5, `the equivocating dealer froze the claim key: ${r.held} of 6 honest members hold a share after 13 attempts`);
   assert.equal(r.keys, 1, 'one key');
