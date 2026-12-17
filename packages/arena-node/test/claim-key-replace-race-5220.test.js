@@ -8,6 +8,9 @@
 // 2. An attempt run took its snapshot of the deals before its peer I/O and kept it after (no relayed dealing, no refresh), and a replacement
 //    could land while the run still used it: a proposal named the old deal's id under the new deal's signature, a share was kept on the
 //    old deal while the node stored the new one.
+// 3. Review of 22c2ce1de6: a signed deal refused only because a run was pinned was lost for good (a one-off bundle has no retry): the
+//    unsigned deal stayed, and a later different signed deal of the dealer was taken with no proof; and the replacement with its signature
+//    committed at synchronous = NORMAL, where the signature's own insert had been FULL (kanban #4948).
 // Every interleaving here is set by an await the test holds (a peer's answer, or the open of a deal), never by time.
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
@@ -53,7 +56,7 @@ function committee() {
   const fetcherOf = (from) => async (url, o = {}) => {
     const u = new URL(url); const i = Number(u.hostname.slice(1)); const method = o.method || 'GET';
     const held = c.hold(from, i, u.pathname, method);
-    if (held) await held;
+    if (held && (await held) === 'refuse') return new Response('held back', { status: 409 });
     const d = dkgs[i];
     const epoch = fromHex(u.searchParams.get('epoch'));
     if (u.pathname === '/dkg' && method === 'POST') {
@@ -190,4 +193,62 @@ test('a signed deal taken while a member keeps its share of a formed attempt (op
   await answering;
   assert.ok(d.round.epoch(ep).share, 'the member keeps its share of attempt 0');
   assert.equal(idAt(m), Y, 'the deal of the dealer it holds is the one its share was made from (attempt 0\'s Q)');
+});
+
+// the proposer of attempt 0 runs at D + 1 s: its proposal (Q of the six signed dealers, the dealer left out) is pushed, and every push is
+// held until the test lets them go refused - its run stays pinned meanwhile
+async function pinnedProposer() {
+  const t = await dealt(3);
+  const { c, ep, dealerHex } = t;
+  const m = c.byRank[0];
+  let reached, release;
+  const pushing = new Promise((r) => { reached = r; });
+  const gate = new Promise((r) => { release = r; });
+  c.hold = (from, to, path, method) => (from === m && path === '/dkg-attempts' && method === 'POST' ? (reached(), gate) : null);
+  c.clock.now = c.D + 1000;
+  const running = c.dkgs[m].run(c.nodes, c.peersOf(m), c.optsOf);
+  await pushing;
+  const prop = c.dkgs[m].round.dkgAttempts(ep).find((r) => r.kind === 'proposal' && r.k === 0);
+  assert.ok(prop && !A.decodeAttemptMessage(prop.text).q.some((h) => toHex(h.dealer) === dealerHex), 'the proposal pushed leaves the dealer out');
+  // the dealer's signed deal X comes in one bundle only (a push of another member through answerProposal), while that run is pinned
+  await c.dkgs[m].answerProposal(ep, A.encodeBundle({ from: c.nodes[c.byRank[2]], messages: [], dealings: [t.X.bytes], dealSigs: [t.X.sig] }));
+  return { ...t, m, d: c.dkgs[m], done: async () => { release('refuse'); await running; } };
+}
+
+test('a signed deal refused while an attempt run is pinned is kept: taken when the run ends, and a later different signed deal is the proof', async () => {
+  const { c, ep, X, Z, dealerHex, idAt, m, d, done } = await pinnedProposer();
+  await done();
+  assert.ok(!d.round.epoch(ep).share, 'no share formed (every push was refused)');
+  assert.equal(idAt(m), X.id, 'the signed deal refused under the pin replaced the unsigned one when the run ended');
+  assert.ok(schnorr.verify(fromHex(d.dealSigHex(ep, dealerHex)), dealDigest(ep, new Uint8Array(c.dkgs[m].round.contributionsOf(ep)
+    .find((r) => toHex(r.dealer) === dealerHex).bytes)), c.nodes[c.dealer]), 'with its signature');
+  const z = await d.take(Z.bytes, { sig: Z.sig });
+  assert.equal(z.ok, false, 'the second signed deal is not taken');
+  assert.ok(d.dealerEquivocated(ep, dealerHex), 'the two signed deals are kept as the pair: the dealer is in no Q');
+});
+
+test('a second signed deal of the dealer while the run is still pinned: the pair is the proof at once, and neither deal is taken', async () => {
+  const { ep, Y, Z, dealerHex, idAt, m, d, done } = await pinnedProposer();
+  const z = await d.take(Z.bytes, { sig: Z.sig });
+  assert.equal(z.ok, false);
+  assert.ok(d.dealerEquivocated(ep, dealerHex), 'the deal kept from the pinned refusal and this one are the pair');
+  await done();
+  assert.equal(idAt(m), Y, 'the dealer is dropped: its unsigned deal stays and no signed one replaces it');
+  assert.equal(d.dealSigHex(ep, dealerHex), null);
+});
+
+test('the replacement and its signature commit at synchronous = FULL (a write-ahead record, kanban #4948); the store stays NORMAL', async () => {
+  const { c, ep, X, idAt } = await dealt(3);
+  const m = c.byRank[1];
+  const db = c.dkgs[m].round.db;
+  const level = () => Number(Object.values(db.prepare('PRAGMA synchronous').get())[0]);
+  const atCommit = [];
+  const exec = db.exec.bind(db);
+  db.exec = (sql) => { if (/^\s*COMMIT/i.test(sql)) atCommit.push(level()); return exec(sql); };
+  const t = await c.dkgs[m].take(X.bytes, { sig: X.sig });
+  db.exec = exec;
+  assert.ok(t.ok, t.why);
+  assert.equal(idAt(m), X.id, 'the signed deal replaced the unsigned one');
+  assert.deepEqual(atCommit, [2], 'its one transaction committed at FULL');
+  assert.equal(level(), 1, 'and NORMAL again after it');
 });

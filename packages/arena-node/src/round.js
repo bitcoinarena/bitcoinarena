@@ -3343,7 +3343,7 @@ export class Round {
    * A DEALER'S UNSIGNED CONTRIBUTION REPLACED BY ITS SIGNED ONE (kanban #5220): the one exception to the first deal standing, made by
    * Dkg.take in attempts mode only, where an unsigned deal never named its dealer into a Q. Only over the deal `was` the caller read, and
    * with the dealer's signature (`sigText`, the dealsig- row) in the same transaction: a deal is never kept under another deal's signature.
-   * True when the row changed.
+   * A write-ahead record (kanban #4948): it commits at synchronous = FULL, as the signature's own insert does. True when the row changed.
    */
   replaceContribution({ epochId, dealer, was, bytes, sigText }) {
     return transact(this.db, () => {
@@ -3351,7 +3351,7 @@ export class Round {
         .run(Buffer.from(bytes), this.now(), Buffer.from(epochId), Buffer.from(dealer), Buffer.from(was)).changes > 0;
       if (changed) this.keepDkgAttempt(epochId, `dealsig-${toHex(dealer)}`, 0, sigText);
       return changed;
-    });
+    }, { durable: true });
   }
 
   /**
