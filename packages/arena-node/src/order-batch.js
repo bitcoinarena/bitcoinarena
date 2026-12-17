@@ -1679,6 +1679,11 @@ export class OrderBook {
       if (![...q.ids.keys()].some((bid) => this.#counted(m, bid, others.filter((s) => s.batchId === bid)).length)) pending.delete(pk);
     }
     const decided = [], heldOut = new Set();
+    // BATCH k IS SKIPPED WHILE k-1 IS PENDING (spec ruling 15957, kanban #5213): k-1 neither certified nor LAPSED here, k carries no order and
+    // no set is made - not a set without the orders reported before cutoff(k) (the leader's own #signGuard refused it: ok:false) nor an empty
+    // certified one. Like a lapse, SKIPPED is no stored state: every seat holds k ABSENT, its reported orders unbatched, and k+1 carries them
+    // with k's (#omitted asks every k' <= k+1). A dishonest k-1 leader delays the book by one batch on its turns; no order is lost or overtaken.
+    const skipped = (why) => ({ ok: false, state: 'SKIPPED', k: String(k), why: `k-1 pending: ${why}`, decided });
     // kanban #4466: the cancels and sells a lapsed batch's sets name (id -> its entry), held out as its orders are - see below
     const lapsedEvents = new Map();
     for (const [pk, q] of [...pending].sort((a, b) => Number(a[0]) - Number(b[0]))) {
@@ -1699,6 +1704,7 @@ export class OrderBook {
         continue;
       }
       decided.push({ k: pk, ...d });
+      if (d.state === 'PENDING' && Number(pk) === Number(k) - 1) return skipped(`batch ${pk} is still undecided (${d.why})`);
       if (d.state === 'PENDING') return refuse(`batch ${pk} is still undecided (${d.why}): the book does not move on before it is`);
     }
     // A VOID BATCH'S ORDERS ARE UNBATCHED AGAIN at every seat now: the proposals are asked once more, so they count
@@ -1713,17 +1719,17 @@ export class OrderBook {
     const limit = Math.min(this.cutoffOf(k), Number(m.contract.entryCloseMs));
     // THE PREVIOUS BATCH'S SET IS HELD, OR NONE CAN STILL COME (kanban #4087, spec ruling #4357 1 - option D): two overlapping leads (k-1's
     // leader still collecting its proposals, BATCH_FETCH_MS 1 s > the 500 ms interval) put the same orders into k-1 and k and split the seats
-    // 4/3 for good. This leader takes an order that was tradable before k-1's cutoff only when it holds k-1's set (a record with its leader's
+    // 4/3 for good. This leader leads k only when it holds k-1's set (a record with its leader's
     // signature: signed, certified or listed pending by a seat), k-1 is void here, k-1's leader answered that it leads nothing of k-1, or
-    // k-1's maxLag has passed; else such an order waits for a later batch. A normal batch costs nothing; a slow or dead k-1 leader at most maxLag.
+    // k-1's maxLag has passed; else k is SKIPPED (ruling 15957, above) and its orders wait for k+1. A normal batch costs nothing.
     const prevK = Number(k) - 1;
     const prevLeader = toHex(this.leaderOf(m.contract, prevK)).toLowerCase();
     const prevHeld = pending.has(String(prevK)) || [BATCH.SIGNED, BATCH.CERTIFIED, BATCH.VOID].includes(this.#state(ridBuf, prevK))
       || proposals.some((p) => p && String(p.seat).toLowerCase() === prevLeader && !(Array.isArray(p.leading) && p.leading.map(String).includes(String(prevK)))
         && !(Array.isArray(p.pending) && p.pending.some((x) => x && String(x.k) === String(prevK))));
-    const prevOpen = !prevHeld && this.now() - this.cutoffOf(prevK) < this.maxLagMs;
+    if (!prevHeld && this.now() - this.cutoffOf(prevK) < this.maxLagMs) return skipped(`batch ${prevK}'s set may still come from its leader`);
     const readyHere = (o) => { const r = this.db.prepare('SELECT batch, received_ms FROM market_orders WHERE order_id = ?').get(o);
-      return !!r && r.batch === null && Number(r.received_ms) < limit && !(prevOpen && Number(r.received_ms) < this.cutoffOf(prevK)); };
+      return !!r && r.batch === null && Number(r.received_ms) < limit; };
     // ONE SET THE SAME THRESHOLD OF SEATS LISTED WHOLE (kanban #2103): R listed by one 5-seat subset and S by another went into one set,
     // and each seat missing one lock refused the whole set - 4 signatures with one seat down, a batch neither certified nor void. An
     // order joins only while at least the threshold of proposals list every order taken so far (most-listed first); the rest wait
