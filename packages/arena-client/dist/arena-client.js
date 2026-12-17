@@ -744,8 +744,8 @@ const HELD_FIXES_VERSION = 42;
 /** Whether version `v` (a round's, or the version in force at a census height) runs the rules of 42 (kanban #5109). */
 const runsHeldFixes = (v) => { const n = Number(v); return Number.isInteger(n) && n >= HELD_FIXES_VERSION; };
 /**
- * A BAD NODE NEVER TAKES MORE THAN ITS BOND (kanban #4895 + #4894; owner 2026-12-16 "als Protokoll mit consensus", and ~18:05Z: #5109, #5125 and
- * #4895 ship together as ONE protocol 42, one activation; spec rulings 14792, 14810, 14836, 14838). 42 carries, besides HELD_FIXES_VERSION's:
+ * A BAD NODE NEVER TAKES MORE THAN ITS BOND (kanban #4895 + #4894; owner 2026-12-16 "als Protokoll mit consensus", and later the same evening: #5109 and
+ * #4895 ship together as ONE protocol 42, one activation - the paid Orange Pill Run day round (#5125) comes later as 43; spec rulings 14792, 14810, 14836, 14838). 42 carries, besides HELD_FIXES_VERSION's:
  *   - the POCKET TICKET (pocket.js): a seat signs a ticket for one paid entry's pocket only for a round of 42+ it sits on, only while the
  *     unexpired tickets it signed for that hoster plus this one stay within the hoster's bond; the ticket names the player's CLAIM KEY.
  *     A round rule: the round's own version (runsPocketRule(contract.protocolVersion)).
@@ -4633,6 +4633,7 @@ function privateAddress(ip) {
 
 
 
+
 /**
  * What a game's result is (§0A.7, §0A.7a): a replayed run, or an outcome its attestors sign (a price, an
  * event - a prediction market), with no core and no run.
@@ -5226,13 +5227,38 @@ function manSignedPlan(dev, list) {
   }
   return { plan, threshold };
 }
-function manSignedVerdict(p, results) {
+function manSignedVerdict(p, results, m = null) {
   if (p.why) return { ok: false, why: p.why };
   const bad = results.findIndex((x) => x !== true);
   if (bad >= 0) return { ok: false, why: `its signature by key ${toHex(p.plan[bad].key).slice(0, 16)} does not verify` };
   const by = [...new Set(p.plan.map((x) => toHex(x.key)))];
-  if (by.length < p.threshold) return { ok: false, why: `${by.length} distinct key${by.length === 1 ? '' : 's'} signed it, ${p.threshold} needed` };
+  if (by.length < p.threshold) {
+    // kanban #5124: a developer's own manifest (never a handover) of the release set, signed by key 2, on a testnet4 build
+    if (m && testnetKey2Stands(m, by)) return { ok: true, by, testnetKey2: true };
+    return { ok: false, why: `${by.length} distinct key${by.length === 1 ? '' : 's'} signed it, ${p.threshold} needed` };
+  }
   return { ok: true, by };
+}
+
+/**
+ * A TESTNET GAME VERSION BY RELEASE KEY 2 ALONE (kanban #5124, the owner's decision 2026-12-15 "A ja", as #4507's testnet test builds): on a
+ * build for testnet4 a manifest whose developer is the release key set of #3920 (2 of 3; its id below) stands when its signatures - every one
+ * verifying - include release key 2's, though fewer than the threshold. Nothing else: another key set keeps its threshold, key 1 or key 3
+ * alone does not stand, a handover (continuesFamily) keeps its parent's threshold. THE NETWORK IS THE BUILD'S OWN CONSTANT (constants.js
+ * NETWORK_ID, 27A.9: never a value from a manifest, a round or a setting): a mainnet build has another id, and there the 2-of-3 rule is the
+ * only one. `networkId` is for the tests alone; no caller passes it.
+ */
+const TESTNET_KEY2_MANIFESTS = Object.freeze({
+  developer: '2688a7e16858e564f310c5ce4d00845bee70d9da0024e168b139541fb97801a7',   // devKeySetId of the release set, 2 of 3, keys ascending
+  key: '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e',         // release key 2
+  network: toHex(NETWORK_ID_TESTNET4) });
+function testnetKey2Stands(m, by, networkId = NETWORK_ID) {
+  try {
+    if (!(networkId instanceof Uint8Array) || toHex(networkId) !== TESTNET_KEY2_MANIFESTS.network) return false;
+    if (!hasKeySet(m) || toHex(m.gameDevPubkey) !== TESTNET_KEY2_MANIFESTS.developer) return false;
+    if (toHex(devKeySetId(m.devKeySet)) !== TESTNET_KEY2_MANIFESTS.developer) return false;
+    return Array.isArray(by) && by.includes(TESTNET_KEY2_MANIFESTS.key);
+  } catch { return false; }
 }
 const manTryCheck = (check, sig, digest, key) => { try { return check(sig, digest, key) === true; } catch { return false; } };
 const manSigsOf = (m) => (hasKeySet(m) ? m.signatures : [{ index: 0, signature: m.signature }]);
@@ -5242,7 +5268,7 @@ function developerSigned(m, verify, digest = null) {
   let d; try { d = digest || manifestBodyId(m); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
   if (typeof verify !== 'function') return { ok: false, why: 'no verifier to check its developer\'s signature' };
   const p = manSignedPlan(m, manSigsOf(m));
-  return manSignedVerdict(p, p.why ? [] : p.plan.map((x) => manTryCheck(verify, x.sig, d, x.key)));
+  return manSignedVerdict(p, p.why ? [] : p.plan.map((x) => manTryCheck(verify, x.sig, d, x.key)), m);
 }
 async function developerSignedAsync(m, verify, digest = null) {
   let d; try { d = digest || manifestBodyId(m); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
@@ -5250,7 +5276,7 @@ async function developerSignedAsync(m, verify, digest = null) {
   const p = manSignedPlan(m, manSigsOf(m));
   const results = [];
   if (!p.why) for (const x of p.plan) { let v = false; try { v = (await verify(x.sig, d, x.key)) === true; } catch { v = false; } results.push(v); }
-  return manSignedVerdict(p, results);
+  return manSignedVerdict(p, results, m);
 }
 
 /**
@@ -9285,7 +9311,7 @@ function readSlice(bytes, at, what) {
 
 // ONE PARSE PER RAW TRANSACTION, SHARED BY EVERY READER OF THE SAME BLOCKS (kanban #4063, measured 2026-12-02 on a live seat's chain: the
 // census of one height parsed every transaction of its ~8,300-block view again in newestUpdates, and a posted series derives seven such
-// censuses - 115 s of processor a posting on a Beelink seat, the loop held ~2 min). Kept with the raw bytes (a WeakMap: they go with the
+// censuses - 115 s of processor a posting on a test seat, the loop held ~2 min). Kept with the raw bytes (a WeakMap: they go with the
 // block); the same bytes parse to the same transaction, so a kept parse is the parse. Nothing writes a parse or its raw in place.
 const PARSED_KEPT = new WeakMap();
 function parseTransactionKept(raw) {
@@ -11433,7 +11459,7 @@ function newestUpdates(view, entries, { atHeight, network = 'regtest', verify, s
     if (height > atHeight) return;
     // WHAT EACH BLOCK CARRIES, READ ONCE PER BLOCK AND NETWORK (kanban #4063, measured 2026-12-02 on a live testnet4 seat's ~8,300-block
     // view: this loop parsed and hashed every transaction and decoded every bond body again for each census - 3.8 s of a 8.7 s derivation
-    // on a MacBook). Only the transactions this rule reads are kept: the ones carrying an update payload (their reading, when it is one),
+    // on a test machine). Only the transactions this rule reads are kept: the ones carrying an update payload (their reading, when it is one),
     // and those paying the bond marker (their committed bodies). What follows - which node, which entry, whose signature - is per call.
     const carried = keptForBlock(block.transactions || [], `updates:${network}`, () => updatesInBlock(block.transactions || [], network));
     for (const c of carried) {
@@ -15867,7 +15893,7 @@ const releaseIdOf = (sums, sha256) => (sums && sums.length ? sha256(sums) : NO_R
 // stake - their live pocket tickets at that node (#4895) less what reached their round's lock - and NO ONE is rewarded, the reporter
 // included; the rest goes to the reserves, spent only by a passed §27A.7 ballot proposal (servedFileClaims below). The node key is barred
 // from the census. VERSION: the slash is a rule of protocol 42 (POCKET_VERSION, kanban #4895, owner 2026-12-16: the pocket and its slash ship
-// in protocol 42 with #5109 and #5125, never on 40/41 rounds already made); before 42 in force an offence is recorded and named, as today.
+// in protocol 42 with #5109, never on 40/41 rounds already made); before 42 in force an offence is recorded and named, as today.
 // Reporting is automatic and carries no payout target.
 //
 //   proof  TYPE_SERVED_FILE_PROOF u8, version u16, node 32, bond txid 32, bond vout u32, origin str, path str, body hash 32, release id 32,
@@ -16664,7 +16690,7 @@ function chainViewOf(view) {
     if (view.blocks[i].positions !== undefined)
       return { ok: false, why: `block ${height} is offered as part of a block, and only a seat's own index (partialViewOf) makes one` };
     // THE ROOT OF A BLOCK'S TRANSACTIONS, READ ONCE PER LIST (kanban #4063: every census of a ~8,300-block view hashed every transaction's
-    // merkle tree again - 0.9 s of each derivation on a MacBook). Compared with this header's claim on every call, as before.
+    // merkle tree again - 0.9 s of each derivation on a test machine). Compared with this header's claim on every call, as before.
     let read;
     try { read = merkleKept(view.blocks[i].transactions); }
     catch (e) { return { ok: false, why: `block ${height} carries something that is not a transaction: ${e.message}` }; }
@@ -16853,7 +16879,7 @@ function chainFactsAt(blocks, censusHeight) {
 
 // THE SAME FACTS, READ ONCE PER CHAIN AND KEPT AS IT GROWS (kanban #4063, measured 2026-12-02: a live testnet4 seat's census reads every block
 // from 156,036 - ~8,300 blocks, 88,000 transactions - and chainFactsAt built its four maps over all of them twice per census, every census
-// height again; a posted series derives seven, and with newestUpdates and the merkle checks a posting held a Beelink seat's loop ~2 min).
+// height again; a posted series derives seven, and with newestUpdates and the merkle checks a posting held a seat's loop ~2 min).
 // A view of consecutive heights is read into one index per first block, extended block by block as later heights are asked, and answered at
 // any height it covers by the heights it holds: created where the first copy of a txid appeared, spent at the last spend at or below the
 // height - what reading the blocks up to that height gives. The blocks are compared by their transaction lists (the very objects, shared
@@ -18016,7 +18042,7 @@ function deriveCensus(views, { contract, candidates, resolve, verifyAdvert, bond
 
   // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1): a SERVED_FOREIGN_FILE slash start 6 deep at the census height takes
   // its node out of every census for good - the slashed bond and every later bond of that key. Read off the chain, so every seat draws alike.
-  // VERSION 42 (kanban #4895, owner 2026-12-16: the pocket ships in protocol 42 with #5109 and #5125): a census of a round of 42+ only; 40 and
+  // VERSION 42 (kanban #4895, owner 2026-12-16: the pocket ships in protocol 42 with #5109): a census of a round of 42+ only; 40 and
   // 41 draw as they always did, so a seat of this build and one of the release before draw one committee for every round below 42.
   const barredOut = [];
   if (runsPocketRule(contract.protocolVersion)) {
@@ -30105,7 +30131,7 @@ const KNOWN_GOOD_FEDERATIONS = Object.freeze({
   // federations", "always take the federation with less funds"); its record signed by all 7, measured on the live page 22:45Z
   'b18947f085d40df3ce4bc8ac64df9c45256223e88fe7fdbdebf3eae13fb10b73': Object.freeze({ name: 'Arena testnet4 B', network: 'testnet4', nominal: 7, threshold: 5 }),
   // B's successor (kanban #326 step 5, 2026-10-20): seven guardians, 5 of 7 (its client config: 7 api endpoints); its record OPEN and signed by
-  // 6 at 157,128 on every seat measured, B's record names it; gw-b holds 98,999 sat of its e-cash. A CRITICAL B's funds move here by themselves
+  // 6 at 157,128 on every seat measured, B's record names it; its gateway holds 98,999 sat of its e-cash. A CRITICAL B's funds move here by themselves
   // NO NEW DEPOSITS (kanban #807, the owner 2026-11-02): what it holds stays and plays out; new money goes to A.
   '4dc88be70830d3619fd8742eaf639ab297774850cc68a203aad5b10a21e1fe98': Object.freeze({ name: 'Arena testnet4 B2', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true, noNewRounds: true }),
   // the regtest stand-in every test and vector uses (test-federation.js) - never one that holds money
