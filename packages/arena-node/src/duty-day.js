@@ -896,7 +896,9 @@ export function createDayDuty(o) {
           ...(await Promise.all(foreign.map(async (m) => ({ gameId: await gameOfSeries(m.series), dead: false }))))];
         const ups = ks.filter((k) => k.upgrade);
         const u = guard.upgradeDayDue({ nowMs, day, newestIds, newestDrawn: !!(drawnNow.of && drawnNow.drawn * 2 > drawnNow.of), postings, emergencies, inFlight,
-          upgrades: ups.length, tries: upgradeTries, liveUpgrade: ups.some((k) => !(k.verdict && k.verdict.state === 'dead')) });
+          upgrades: ups.length, tries: upgradeTries, liveUpgrade: ups.some((k) => !(k.verdict && k.verdict.state === 'dead')
+            // kanban #5132: an upgrade grid of an older version than the newest is superseded (12-16: v18/v30 posted, v19/v31 replaced them)
+            && (!k.gameId || newestIds.has(String(k.gameId).toLowerCase()))) });
         if (!u.due) sayUpgrade(slot, { dutyDay: 'upgrade day not posted', item, day: dayName, why: u.why });
         else if (rank < 0) sayUpgrade(slot, { dutyDay: 'upgrade day not posted', item, day: dayName, why: 'this node is not in the day\'s census' });
         else if (!ready.ok) sayUpgrade(slot, { dutyDay: 'upgrade day waits', item, day: dayName, why: ready.why });
