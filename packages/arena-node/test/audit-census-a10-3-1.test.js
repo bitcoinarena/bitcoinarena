@@ -20,6 +20,8 @@ import { messageCurve } from '../src/curve.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
 import { seatingEpochAt } from '../../arena-protocol/src/gateway-seating.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 const from = src.indexOf('const gatherLiquidity = async () => {');

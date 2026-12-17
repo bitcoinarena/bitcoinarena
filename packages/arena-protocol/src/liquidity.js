@@ -62,8 +62,9 @@ export function checkLiquidityClaim(c, verify) {
   if (c.funds !== undefined && (!Array.isArray(c.funds) || c.funds.length > MAX_FUNDS || c.funds.some((x) => !/^[0-9a-f]{64}$/.test(x.txid || '')
     || !Number.isInteger(x.vout) || x.vout < 0 || !/^\d+$/.test(String(x.sats || '')) || typeof x.address !== 'string' || typeof x.signature !== 'string')))
     return { ok: false, why: `a liquidity claim lists at most ${MAX_FUNDS} coins: txid, vout, address, amount, signature` };
+  const tags = tagsAccepted('liquidityClaim', { ms: c.atMs });   // outside the try: with no network named this throws, not "not signed" (kanban #5012)
   let good = false;
-  try { good = tagsAccepted('liquidityClaim', { ms: c.atMs }).some((t) => verify(fromHex(c.signature), liquidityClaimHash(c, t), fromHex(c.node))); } catch { good = false; }
+  try { good = tags.some((t) => verify(fromHex(c.signature), liquidityClaimHash(c, t), fromHex(c.node))); } catch { good = false; }
   return good ? { ok: true } : { ok: false, why: 'the liquidity claim is not signed by its node key' };
 }
 

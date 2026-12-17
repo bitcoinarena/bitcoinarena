@@ -23,6 +23,9 @@ import { encodeAdvert, decodeAdvert, hostGroupOf } from '../../arena-protocol/sr
 import { advertFor } from '../../arena-installer/src/bond.js';
 import { createFounding } from '../src/founding.js';
 import { wsSessionCount } from '../src/halts.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+// THE TAG SWITCH'S NETWORK: the point of the network this tool runs on (spec ruling, kanban #5012 comment 15918): regtest's
+setTagNetwork('regtest');
 
 const env = process.env;
 const D = resolve(env.HG_DIR || 'host-group-founding');

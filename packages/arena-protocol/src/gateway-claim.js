@@ -89,7 +89,8 @@ export function checkGatewayClaim(c, verify) {
     || new Set(pegInOutpointsOf(c).map((x) => pegInItem(x).outpoint)).size !== c.pegInOutpoints.length))
     return { ok: false, why: 'a claim\'s peg-in outpoints are txid:vout or txid:vout@height, each outpoint once' };
   if (!/^[0-9a-f]{128}$/.test(c.signature || '')) return { ok: false, why: 'a claim is signed' };
+  const tags = tagsAccepted('gatewayClaim', { ms: c.atMs });   // outside the try: with no network named this throws, not "not signed" (kanban #5012)
   let good = false;
-  try { good = tagsAccepted('gatewayClaim', { ms: c.atMs }).some((t) => verify(fromHex(c.signature), gatewayClaimHash(c, t), fromHex(c.node))); } catch { good = false; }
+  try { good = tags.some((t) => verify(fromHex(c.signature), gatewayClaimHash(c, t), fromHex(c.node))); } catch { good = false; }
   return good ? { ok: true } : { ok: false, why: 'the claim is not signed by its node key' };
 }
