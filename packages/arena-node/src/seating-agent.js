@@ -620,11 +620,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   const closeOf = (w) => (w.t.attempt ? Number(w.t.close) : Number(seatingCloseMs(w.t.contract)));
   /** Until when a seating may still move (#4891 before the start): an attempt's end (kanban #4900). */
   const movesUntil = (w) => (w.t.attempt ? w.t.attemptEnd : w.t.start);
-  // PAGE BY PAGE (kanban #3904, a copy of Beelink seat 2's store on the MacBook): the first tick read every row of the rounds table in one
+  // PAGE BY PAGE (kanban #3904, a copy of seat 2 (the seat host)'s store on the test machine): the first tick read every row of the rounds table in one
   // .all() - 869,467 contracts, 858 MB of BLOBs, each its own malloc'd buffer, all alive together - so glibc's heap reached ~1.3 GB in the
   // first minutes of every start and kept it for good (a seat at ~2.4 GB resident within 20 min), larger with every round stored.
   // INDEX_PAGE rows a statement now; the rows and their order are the same.
-  // AND THE LOOP LET GO BETWEEN PAGES (kanban #4784, measured 2026-12-14 on Beelink seat 1's restart: the first tick read ~900,000 rows in one
+  // AND THE LOOP LET GO BETWEEN PAGES (kanban #4784, measured 2026-12-14 on seat 1 (the seat host)'s restart: the first tick read ~900,000 rows in one
   // turn, 20 s of a cold store's disk on the seat's thread while /identity and every peer's ask waited): one page a turn, the tick awaits them all
   const indexPage = () => {
     const rows = db.prepare('SELECT rowid, round_id, contract FROM rounds WHERE rowid > ? ORDER BY rowid LIMIT ?').all(lastRow, INDEX_PAGE);

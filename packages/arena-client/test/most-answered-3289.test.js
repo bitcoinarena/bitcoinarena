@@ -31,7 +31,7 @@ test('games: seven of eight seats answered, the eighth silent - read after a sho
   assert.ok(got.refused.some((r) => r.startsWith('http://s7:')), got.refused.join('\n'));
 });
 
-// kanban #5121 (the owner 2026-12-15 15:08Z, "Finding the nodes …" at 8 % while the Beelink's seven seats answered in 3-8 s): half of the seats
+// kanban #5121 (the owner 2026-12-15 15:08Z, "Finding the nodes …" at 8 % while a seat host's seven seats answered in 3-8 s): half of the seats
 // silent no longer get the whole limit - 1 s after the half is in, the read ends (games-half-5121.test.js); within that second they still count
 test('games: half of the seats silent - they get 1 s after the half is in, not the whole limit', async () => {
   const listed = { id: toHex(NEXTBLOCK.gameId), name: NEXTBLOCK.name, title: NEXTBLOCK.title || NEXTBLOCK.name, icon: null, manifest: toHex(encodeManifest(NEXTBLOCK.manifest)) };

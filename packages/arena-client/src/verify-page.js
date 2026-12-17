@@ -741,7 +741,7 @@ function startLogin() {
   const refusal = secretRefusal(location, { top: window.top === window });
   // kanban #4531 (the owner 2026-12-13): the node list's state line is behind an info sign
   const say = (id, t) => { $(id).textContent = t; if (id === 'nodes-state' && $('nodes-info')) $('nodes-info').dataset.tip = t; };
-  // AN INFO SIGN IS A BUTTON (kanban #4531, the owner on an iPhone): a tap (or Enter / Space) opens its text in one small box under it; a tap
+  // AN INFO SIGN IS A BUTTON (kanban #4531, the owner on a phone): a tap (or Enter / Space) opens its text in one small box under it; a tap
   // elsewhere or Escape closes it. A sign inside a tappable row does not pick the row.
   const tipBox = $('tip');
   let tipFor = null;

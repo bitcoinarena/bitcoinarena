@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #5129 (WebKit iPhone, measured 2026-12-15 18:54Z on b9e live): back from a game at mseat1 to seat2's /site/?returned=, the guard had
+// kanban #5129 (WebKit on a phone, measured 2026-12-15 18:54Z on b9e live): back from a game at mseat1 to seat2's /site/?returned=, the guard had
 // no kept configuration and served its red stop page "this browser has no verified release for this node - open it through the login page".
 // The way back must never end there: a navigation the guard cannot check for want of a configuration goes through the login page this browser
 // came from (arena.login.back, kept by the registrar), which checks the node again and hands the guard its list - automatically, at most once a

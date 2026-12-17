@@ -1146,7 +1146,7 @@ export class Verifier {
     // nobody and is signed VOID - its reveal cannot change the seated players' verdicts. Its stake SEEN, not only its stake lock waiting for its
     // fee lock (kanban #1544): the settlement counts only a seen stake, so an unseen one played was a stake never at risk
     let seated = new Set((typeof this.round.seatedEntriesOf === 'function' ? this.round.seatedEntriesOf(roundIdBytes, contract.stakeMsat, { played: true }) : entries).map(({ entryId }) => hex(entryId)));
-    // A ROUND NOBODY ENTERED HERE ASKS NO PEER (kanban #3915, owner 2026-11-28; measured on the live Beelink seats: 35-65 requests/s each, GET /lock-set
+    // A ROUND NOBODY ENTERED HERE ASKS NO PEER (kanban #3915, owner 2026-11-28; measured on the live the seat host's seats: 35-65 requests/s each, GET /lock-set
     // 11.5/s and GET /names 12/s of seat 1's, nearly all for the RPS grid's empty rounds): with no entry held there is no verdict to sign - the map below
     // is over `entries` - yet the decide pulled every peer's lock set every LOCK_SET_PULL_MS until the window closed, carried names and reveals and kept an
     // empty decision row. Now it returns at once. The lock set itself is untouched: a peer with an entry still steps this seat through GET / POST /lock-set

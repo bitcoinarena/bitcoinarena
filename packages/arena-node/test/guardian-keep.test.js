@@ -174,7 +174,7 @@ test('a running guardian whose federation config names peers is started again on
   assert.equal(g.adopted, true); assert.equal(then.calls.started.length, 0);
 });
 
-// kanban #3916 (2026-11-28, the owner's MacBook node on 2026.1.9.30): the fedimintd a 2026.1.9.28 node had started was adopted by every later
+// kanban #3916 (2026-11-28, the owner's machine node on 2026.1.9.30): the fedimintd a 2026.1.9.28 node had started was adopted by every later
 // release - the old binary from a removed release folder, announcing an old quick tunnel name. The binary and the endpoint are in the fingerprint.
 test('a kept guardian started from another release\'s fedimintd, or for another endpoint, is started again once with this release\'s; then adopted', async () => {
   const { dir, cookie, bin, call } = setup();

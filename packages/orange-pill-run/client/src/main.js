@@ -212,7 +212,7 @@ function paintIntro() {
   tg.classList.toggle("test", !!(S.round && S.round.test)); tg.title = !bridge ? "Practice: open the game in the Arena to play the round" : S.round ? (S.round.test ? "Test round " : "Round ") + (S.round.number || "") : "";
   paintWallet();
   HOOKS.intro = m;
-  // A SMALL PHONE (owner 2026-11-22, iPhone): the whole intro, Rules and Leaderboard included, fits its frame - if the 10 rows do not, the top 3
+  // A SMALL PHONE (owner 2026-11-22, a phone): the whole intro, Rules and Leaderboard included, fits its frame - if the 10 rows do not, the top 3
   // and the player's own row (the full 10 in the Leaderboard sheet); the 10 again once there is room
   // (the board's own box scrolling counts as not fitting: the rows are shown whole)
   const sh = $("intro"), ib = $("iBoard");
@@ -362,7 +362,7 @@ function paintResult({ res, mode: m, entry: en, sending = false }) {
     saved.best.push({ score: res.total, time: res.timeS, finished: res.finished }); saved.best.sort((a, z) => z.score - a.score); saved.best = saved.best.slice(0, 5); save();
     model.rank = "Practice best: " + saved.best[0].score; model.left = bridge ? "" : "Open the game in the Arena to play the daily round.";
   }
-  // compact (owner 2026-11-22, iPhone): one facts row when the service answered; the practice and replay lines as before
+  // compact (owner 2026-11-22, a phone): one facts row when the service answered; the practice and replay lines as before
   if (model.facts) { $("rRank").textContent = model.facts; $("rBeat").textContent = ""; $("rLeft").textContent = ""; }
   else { $("rRank").textContent = model.rank || ""; $("rBeat").textContent = model.beat || ""; $("rLeft").textContent = model.left || ""; }
   const used = usedOf(S.me, openedIn()), max = S.round ? Number(S.round.maxAttempts || 5) : 5;

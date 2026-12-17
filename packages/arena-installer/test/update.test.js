@@ -340,7 +340,7 @@ test('a gateway left on the old folder layout moves with the update, its data pa
   await sys.sh('launchctl', ['bootstrap', 'gui/501', seat]);
   assert.equal((await waitHealthy({ port, waitMs: 60000, everyMs: 300 })).ok, true);
 
-  // the command's links into the temp root, never the machine's /opt/homebrew/bin (kanban #4069: this test linked there on the MacBook)
+  // the command's links into the temp root, never the machine's /opt/homebrew/bin (kanban #4069: this test linked there on the test machine)
   const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', pathDirs: [join(root, 'bin')] });
   assert.equal(up.ok, true, up.why);
   const gw = readFileSync(gateway, 'utf8');

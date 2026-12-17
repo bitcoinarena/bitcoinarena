@@ -29865,7 +29865,7 @@ function lockSecretFor(seed, roundId) {
  * A WRITE THE BROWSER REFUSES FOR ROOM (2026-10-30, order at "locking your stake": a wallet's write that throws QuotaExceededError ends in the lock
  * client's panic, and every wallet call of that page then hangs until a reload): `onStorageFull` frees what it can, and the write is tried once more.
  */
-// A WALLET'S KEYS AND VALUES, PACKED (kanban #883, 2026-10-31, iPhone log: 4,992,831 characters in 3,759 keys, a deposit paid and never claimed): the client hands
+// A WALLET'S KEYS AND VALUES, PACKED (kanban #883, 2026-10-31, a phone's log: 4,992,831 characters in 3,759 keys, a deposit paid and never claimed): the client hands
 // hex, two characters a byte, and iOS Safari gives 5 million characters. 15 bits to a character is under a third of that, and nothing has to be deleted for it.
 const PACKED = '~';
 function packHex(hex) {
@@ -31338,7 +31338,7 @@ async function scanLostDeposits({ client, storage, federationId, lost = [], onCl
     next = got.next; done = !!got.done;
     for (const f of got.found) {
       foundN++;
-      // BOUNDED, ONE BY ONE (kanban #883, the owner's iPhone: one wait that never ended held the whole scan, so its "done" never came and unpaid invoices stayed in the red line)
+      // BOUNDED, ONE BY ONE (kanban #883, the owner's phone: one wait that never ended held the whole scan, so its "done" never came and unpaid invoices stayed in the red line)
       // AND ITS ENTRY GOES WHEN ITS RECEIVE ENDS, not before it (kanban #1179): a page closed meanwhile resumes it
       waits.push(withinMs(client.awaitReceive(f.operation), 60000, 'the claim did not end').then((final) => {
         if (!depositEnded(storage, federationId, f.operation, final, { operation: f.operation, amountMsat: BigInt(f.msat) })) return;
@@ -50166,7 +50166,7 @@ function namesToCheck(counts, signerNodes) {
   return out;
 }
 
-// A NODE WHOSE READ FAILED IS NOT ASKED AGAIN FOR FAILED_NODE_SKIP_MS (kanban #1133: every lobby read on the owner's iPhone asked the 7 stopped
+// A NODE WHOSE READ FAILED IS NOT ASKED AGAIN FOR FAILED_NODE_SKIP_MS (kanban #1133: every lobby read on the owner's phone asked the 7 stopped
 // T3 seats and the dead quick tunnels its kept list holds, 11 nodes, and paid for them each second). Failed means the read failed outright -
 // it could not load, or answered a status that is not OK; a node that is only slow (silent) is asked as before. Kept in the browser's storage
 // (key arena.nodes.down: node -> until, ms), so a reload skips them too; a node that answers is out of the list at once; when every node of a
@@ -50299,7 +50299,7 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
   const why = { listings: 0, rounds: said.size, contracts: 0, stale: 0, sigFalse: 0, notEnough: 0 };
   for (const counts of said.values()) why.listings += counts.length;
   // A ROUND'S CONTRACT FROM A NODE THAT ANSWERED FIRST, so a silent one costs its limit once per paint, not once per row.
-  // AND A NODE WHOSE READ FAILED OUTRIGHT GOES LAST TOO (kanban #1133, the owner's iPhone 2026-11-05 09:10 local: "raw 0 ... ref 11" - the page's
+  // AND A NODE WHOSE READ FAILED OUTRIGHT GOES LAST TOO (kanban #1133, the owner's phone 2026-11-05 09:10 local: "raw 0 ... ref 11" - the page's
   // kept list began with dead quick tunnels and the stopped T3 seats; fetchRound asked each of them twice, in order, before a live seat, so
   // every contract came late or not at all, and a round that failed is held unreadable for UNREADABLE_MS: the lobby showed no window).
   // Order: answered, then silent, then failed.
@@ -50309,7 +50309,7 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
   // KEPT BY ID, FETCHED 16 AT A TIME (2026-09-30, testnet4 series 3cfbe516: ~450 rounds listed, each contract
   // fetched one after another on every paint). A round's id is its contract's hash, so a kept contract cannot go stale.
   // THE SOONEST FIRST, A FEW AT A READ (kanban #946, measured 2026-11-01: 304 contracts before the first paint, 3.6 of 7.7 s): a lobby shows the next round of each kind; the far ones come with the next reads
-  // THE OPENED GAME'S CONTRACTS FIRST (kanban #1133, the owner's iPhone on UI 549: client 3.1 s, the lobby's first answer 13.2 s - its first read
+  // THE OPENED GAME'S CONTRACTS FIRST (kanban #1133, the owner's phone on UI 549: client 3.1 s, the lobby's first answer 13.2 s - its first read
   // listed 157 rounds of every game and fetched 64 contracts, soonest first, mostly another game's, before it answered): with `preferGames`
   // (the page's chosen game's version ids), that game's rounds are fetched first and every one of them, the rest of the read at most
   // LOBBY_OTHER_CONTRACTS_PER_READ; the others follow on the next reads, a second apart
@@ -53704,7 +53704,7 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
     const one = fetcher(`${node}/games`, { signal: AbortSignal.any ? AbortSignal.any([abort.signal, AbortSignal.timeout(answerMs)]) : AbortSignal.timeout(answerMs) })
       .then(async (r) => ({ r, body: r.ok ? await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
     // AND HALF IN, THE REST GET 1 s MORE (kanban #5121, the owner 2026-12-15 15:08Z on his phone: "Finding the nodes …" stayed at 8 % while the
-    // Beelink's seven seats answered in 3-8 s under load and the other seven at once - three quarters were never in before the read's own limit)
+    // seat host's seven seats answered in 3-8 s under load and the other seven at once - three quarters were never in before the read's own limit)
     one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS);
       else if (unique.length >= 4 && answeredCount * 2 >= unique.length) setTimeout(settle, GAMES_HALF_MS); });
     return Promise.race([one, settled.then(() => { abort.abort(); return { e: new Error(`did not answer within ${GAMES_MOST_MS} ms of three quarters of the seats`) }; })]);

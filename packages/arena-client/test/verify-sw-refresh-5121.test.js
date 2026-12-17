@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #5121b (the owner's iPhone 2026-12-15 17:25 local, "This page's code did not load on this device"): the node's guard kept the file list
+// kanban #5121b (the owner's phone 2026-12-15 17:25 local, "This page's code did not load on this device"): the node's guard kept the file list
 // of the sign-in; after a page swap every new file was refused until the login page ran again, and a reload never runs it. The guard now reads
 // its node's signed release again on a miss and takes it only under the release keys the login page configured; the lobby goes back through the
 // login page when the guard still stops a file.

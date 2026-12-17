@@ -88,7 +88,7 @@
     var late = null;
     // kanban #4507: the rewrite takes the held rest from <plaintext> - only after the first document has loaded (over a real network the
     // boot can come first, and the rest so far is a truncated app). Not at DOMContentLoaded: a rewrite before the first document's load
-    // event lost the new document's first parser-blocking script (ERR_ABORTED) and its parse ended there (MacBook Chrome, live seats).
+    // event lost the new document's first parser-blocking script (ERR_ABORTED) and its parse ended there (Chrome on a test machine, live seats).
     var waiting = false;
     var go = function () { if (d.readyState !== 'complete') { waiting = true; window.addEventListener('load', start, { once: true }); } else start(); };
     var answered = new Set();
@@ -3362,7 +3362,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         }
         // THE COMMITTEE IN RANK ORDER (kanban #3979): a hosted client whose hoster is gone takes the next of this list - no draw needed there
         // THE DOORS THE CHAIN NAMES, AFTER THE RANKS (kanban #4902, live 2026-12-14 08:51Z, Next Block v12 at seat5: "the seats refused the session: a
-        // hosted client asks nobody outside the round (beelink.tail1723e2.ts.net)"): the pinned Next Block shell lets its session reach only the
+        // hosted client asks nobody outside the round (a private-network node)"): the pinned Next Block shell lets its session reach only the
         // origins of the handoff's committee, and its session proves a member's bond and talks to the endpoint that bond's advert names - every
         // member's on-chain advert (and its update) names a tailnet Funnel path, while the ranks above carry the members' verified public
         // addresses. Each origin the drawn committee's own endpoints name that the ranks do not is handed too, after the ranks (a hoster is
@@ -4280,7 +4280,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const waiting = new Map(); let seq = 0;
         w.onmessage = (e) => { const f = waiting.get(e.data.id); if (f) { waiting.delete(e.data.id); if (e.data.error) f.fail(new Error(e.data.error)); else f.done(e.data.ok); } };
         w.onerror = () => { for (const f of waiting.values()) f.fail(new Error('the signature worker failed')); waiting.clear(); };
-        // THE WORKER CHECKED AGAINST THE PAGE (kanban #1133: the owner's iPhone read 15 live seats and kept no row, "raw 0"; a worker that
+        // THE WORKER CHECKED AGAINST THE PAGE (kanban #1133: the owner's phone read 15 live seats and kept no row, "raw 0"; a worker that
         // answers false for every signature is not caught by the fallback, which only covers a missing or silent worker): the first signature
         // of each batch is checked on the page too, and a worker that says false where the page says true is not used again - fetchLobby then
         // checks each listing on the page, as without a worker
@@ -4296,8 +4296,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     function vault() {
       try { const s = window.localStorage; s.getItem('arena.vault'); return s; } catch { return window.sessionStorage; }
     }
-    // A WALLET SIGNED IN TO AT THE LOGIN PAGE IS RECOVERED, NOT JOINED EMPTY (kanban #4903, the owner 2026-12-14 ~08:40Z, iPhone, seat3's lobby at "0 sat";
-    // measured on the MacBook in WebKit and Chrome: an account holding 3,300 sat signed in from a fresh browser read 0 sat for 90 s and after a reload - the
+    // A WALLET SIGNED IN TO AT THE LOGIN PAGE IS RECOVERED, NOT JOINED EMPTY (kanban #4903, the owner 2026-12-14 ~08:40Z, a phone, seat3's lobby at "0 sat";
+    // measured on a test machine in WebKit and Chrome: an account holding 3,300 sat signed in from a fresh browser read 0 sat for 90 s and after a reload - the
     // hand-over's seed was kept as imported but never marked to recover, so each federation's wallet was joined empty and only the lobby's one was read).
     // The registrar (verify-sw.html) notes a sign-in that is not a new wallet; its seed is marked here (markSeedRecover: a hash of it, never the seed) before
     // any wallet opens, so every listed federation's wallet is recovered and summed (ARENA_SUM_BALANCES, kanban #603). A wallet this browser keeps opens as before.
@@ -4564,7 +4564,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     let bootPct = 0;
     window.ARENA_BOOT_STEP = (at, words) => { if (at <= bootPct || window.unityInstance) return; const line = document.getElementById('stage'), bar = document.getElementById('bar'); if (!line || !LOADING_LINES.has(line.textContent)) return; bootPct = at; line.textContent = words; document.documentElement.classList.add('arena-boot-steps'); if (bar) bar.style.setProperty('--boot', at / 100); };
     window.ARENA_BOOT_STEP(8, 'Finding the nodes …');
-    // BACK THROUGH THE LOGIN PAGE WHEN THE GUARD HOLDS AN OLDER LIST (kanban #5121b, the owner's iPhone 2026-12-15 17:25 local: "This page's code did
+    // BACK THROUGH THE LOGIN PAGE WHEN THE GUARD HOLDS AN OLDER LIST (kanban #5121b, the owner's phone 2026-12-15 17:25 local: "This page's code did
     // not load on this device" - the node's guard kept the file list of the sign-in, and five page swaps later the new files were not on it; a
     // reload never asks the login page): a guard's stop for a file not on its list, or the page's code missing, sends the tab once through the
     // login page this browser came from (arena.login.back), which checks the node again and hands the guard the current list - then back here.
@@ -4603,8 +4603,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (window.unityInstance || !document.getElementById('boot') || err.classList.contains('show')) { clearInterval(loadWatch); return; }
       const now = pct.textContent + ' | ' + stage.textContent;
       if (now !== loadSeen || !LOADING_LINES.has(stage.textContent) || loadWaitsOnPlayer()) { loadSeen = now; loadChangedAt = Date.now(); return; }
-      // "FINDING THE NODES" IS SECONDS, NOT MINUTES (kanban #5121b, the owner's iPhone 2026-12-15 15:08Z and 16:00Z at 8 % while every seat answered at
-      // once; Chrome and WebKit on the MacBook read the games in 1-2 s): 20 s there is a stall - said with its reason (the page's code missing, or
+      // "FINDING THE NODES" IS SECONDS, NOT MINUTES (kanban #5121b, the owner's phone 2026-12-15 15:08Z and 16:00Z at 8 % while every seat answered at
+      // once; Chrome and WebKit on a test machine read the games in 1-2 s): 20 s there is a stall - said with its reason (the page's code missing, or
       // the step that waits), not after 90 s of an empty bar
       const nodesStep = stage.textContent === 'Finding the nodes …';
       if (nodesStep && typeof ARENACLIENT === 'undefined' && Date.now() - loadChangedAt >= 8000) {
@@ -6606,7 +6606,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       return open.length ? open[open.length - 1] : (kept.length ? kept[kept.length - 1] : null);
     }
     // A WITHDRAWAL CLAIMED ON ANOTHER DEVICE (spec §24, 2026-09-14): alice plays on her
-    // desktop, forgets to withdraw, and plays on her iPhone two hours later with her seed brought
+    // desktop, forgets to withdraw, and plays on her phone two hours later with her seed brought
     // in. The lobby's signer nodes list what they settled in the last 24 h; the rounds whose keys this
     // tab's seed derives are kept like the rounds this tab joined, and looked at and withdrawn the
     // same way. The signer nodes are asked nothing per round.
@@ -8079,7 +8079,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // NEVER A DEAD BUTTON (kanban #4899): a disabled button takes no tap at all, so the rest is only shown - the tap still comes here and is answered
           b.disabled = false; b.setAttribute('aria-disabled', asking || opened ? 'true' : 'false');
         };
-        // NEVER SILENT (kanban #4899, the owner 2026-12-14 ~08:40Z, iPhone, seat3's lobby at 0 sat, UI 2026.2.0-rc.5: "Wenn ich auf Get 300 sats klicke passiert
+        // NEVER SILENT (kanban #4899, the owner 2026-12-14 ~08:40Z, a phone, seat3's lobby at 0 sat, UI 2026.2.0-rc.5: "Wenn ich auf Get 300 sats klicke passiert
         // nix"): every tap opens a window or says why not, in plain words - no wallet in this tab, a top-up already on its way, its window still open (brought
         // forward), a wallet that does not open in time
         const notice = (text, link) => { if (window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Test sats', text, link); };
@@ -12074,7 +12074,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             || (ARENACLIENT.rememberedInvite ? ARENACLIENT.rememberedInvite(vault(), k) : null);
           if (!inv) { console.log('[arena] wallets not combined in ' + k.slice(0, 8) + ': no invite for it'); return; }
           window.ARENA_COMBINE_IN(client, k, inv).catch((e) => console.log('[arena] wallets not combined in ' + k.slice(0, 8) + ': ' + (e && e.message ? e.message : e))); };
-        // THE ONES THE WALLET LOST ARE LOOKED FOR AT THE FEDERATION (kanban #883), not after the resume: on the owner's iPhone one waiting deposit held federation A's resume for good, and its 3,464 sat were never looked for
+        // THE ONES THE WALLET LOST ARE LOOKED FOR AT THE FEDERATION (kanban #883), not after the resume: on the owner's phone one waiting deposit held federation A's resume for good, and its 3,464 sat were never looked for
         const lostHere = []; let scanTimer = null;
         const scanLost = () => { if (!ARENACLIENT.scanLostDeposits) return;
           // THIS TAB'S PHRASE (kanban #1233): only its own lost deposits can be found with its key; one that names no phrase goes only in a browser
@@ -13336,7 +13336,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         },
       };
       // THE GAME'S OWN CLIENT DOES NOT WAIT FOR THE FIRST READ (kanban #1133, measured in WebKit with a kept node list holding dead nodes: the
-      // client mounted 10-13 s after the games, every second of it this first paint; the owner's iPhone: games 2.1 s, client 15.4 s). Another
+      // client mounted 10-13 s after the games, every second of it this first paint; the owner's phone: games 2.1 s, client 15.4 s). Another
       // game's client loads beside it, under the loading screen, which stays until its window is shown. Unity still waits: it reads the lobby
       // as it starts.
       let painting = false;

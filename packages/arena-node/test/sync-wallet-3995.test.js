@@ -235,13 +235,13 @@ test('#4532 testnet: a census of 2 operators creates 2 of 2 only when the page a
 });
 
 test('#4532 a sync server is asked at the https address its key was verified at, and counts on that host', () => {
-  const net = network(2, { hosts: ['beelink.tail1.ts.net', 'beelink.tail1.ts.net'] });
+  const net = network(2, { hosts: ['seat-host.tail1.ts.net', 'seat-host.tail1.ts.net'] });
   const verified = new Map([[net.servers[0].node, 'https://seat1.testnet.example.org'], [net.servers[1].node, 'wss://seat2.testnet.example.org']]);
   const at = W.atVerifiedAddress(net.servers, verified);
   assert.equal(at[0].root, 'https://seat1.testnet.example.org'); assert.equal(at[0].host, 'seat1.testnet.example.org');
   assert.equal(at[1].host, 'seat2.testnet.example.org');
-  assert.equal(W.atVerifiedAddress(net.servers, new Map())[0].host, 'beelink.tail1.ts.net');
-  assert.equal(W.atVerifiedAddress(net.servers, new Map([[net.servers[0].node, 'http://evil.example.org']]))[0].host, 'beelink.tail1.ts.net');
+  assert.equal(W.atVerifiedAddress(net.servers, new Map())[0].host, 'seat-host.tail1.ts.net');
+  assert.equal(W.atVerifiedAddress(net.servers, new Map([[net.servers[0].node, 'http://evil.example.org']]))[0].host, 'seat-host.tail1.ts.net');
 });
 
 test('#4532 testnet: one operator on many hosts still makes 2 of 2 on two hosts (fewOk), marked as one operator; never without fewOk', async () => {

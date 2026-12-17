@@ -9,7 +9,7 @@
 // and the tip are never covered.
 //
 // what: "seat 3" (a test-host seat), "mac seat 3" / "fed2 seat 3" (a second-host seat), "seats" (every seat and what the seats
-// answer: rounds, duty, seating), "host" or "beelink" (the test-host seats), "fed2" or "mac" (the second-host seats), a gateway's name
+// answer: rounds, duty, seating), "host" or "seat-host" (the test-host seats), "fed2" or "mac" (the second-host seats), a gateway's name
 // ("gw-c": not read), "gateways", "minerc", "all", or a problem key itself ("seat-down:http://127.0.0.1:31241").
 
 const SEATS_WIDE = /^(seating|not-open|rounds-unread|duty-unread|partly:|posting:)/;
@@ -24,11 +24,11 @@ export function coverNames(key, cfg = {}) {
     const isMac = mac.includes(base) || (port > 6211 && port < 6300);
     if (!isMac && port > 31211 && (port - 31211) % 10 === 0) out.push(`seat ${(port - 31211) / 10}`);
     if (isMac && (port - 6211) % 10 === 0) { const n = (port - 6211) / 10; out.push(`mac seat ${n}`, `fed2 seat ${n}`, `second-host seat ${n}`); }
-    out.push('seats', 'all', ...(isMac ? ['fed2', 'mac'] : ['host', 'beelink']));
+    out.push('seats', 'all', ...(isMac ? ['fed2', 'mac'] : ['host', 'seat-host']));
   } else if ((m = /^flapping:.*@(\d+)/.exec(k))) {
-    out.push(`seat ${m[1]}`, 'seats', 'host', 'beelink', 'all');
+    out.push(`seat ${m[1]}`, 'seats', 'host', 'seat-host', 'all');
   } else if (SEATS_WIDE.test(k)) {
-    out.push('seats', 'host', 'beelink', 'fed2', 'mac', 'all');
+    out.push('seats', 'host', 'seat-host', 'fed2', 'mac', 'all');
   } else if ((m = /^gateway-unread:(.+)$/.exec(k))) {
     out.push(m[1].toLowerCase(), 'gateways', 'all');
   } else if (/^minerc-unreachable$/.test(k)) {

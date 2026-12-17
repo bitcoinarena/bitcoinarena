@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #4899 (the owner 2026-12-14 ~08:40Z, iPhone, seat3's lobby at 0 sat, UI 2026.2.0-rc.5: "Wenn ich auf Get 300 sats klicke passiert nix"). Measured in
+// kanban #4899 (the owner 2026-12-14 ~08:40Z, a phone, seat3's lobby at 0 sat, UI 2026.2.0-rc.5: "Wenn ich auf Get 300 sats klicke passiert nix"). Measured in
 // WebKit (iPhone 13) on seat3's games screen: ARENA_SHOW_NOTICE drew its box inside #boot, under the games screen (elementFromPoint at its middle: the screen's
 // H2), so every refusal of the foot's "Get 300 sats" was said where nobody sees it; and the button was disabled while a top-up ran or its window was open, so
 // a tap on it reached nothing at all. Here the page's own two blocks run against a small DOM: every tap opens a window or says why not, on top of the page.

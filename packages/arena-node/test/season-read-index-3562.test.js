@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A SEASON READ TAKES ITS ROUNDS BY THE ENTRIES' INDEX, NOT BY SCANNING EVERY ROUND (kanban #3562, feedback #407/#408, the outage of
 // 2026-11-24 00:00-00:40Z): seasonRounds asked "every round that has an entry" as a scan of the whole rounds table with an EXISTS per row.
-// Measured on a copy of seat 1's store (3 GB, 673,190 rounds, 2,358 with entries): 920 MB read per pass, 3.3 s cold on the Beelink's disk;
+// Measured on a copy of seat 1's store (3 GB, 673,190 rounds, 2,358 with entries): 920 MB read per pass, 3.3 s cold on the seat host's disk;
 // GET /season and /season-rounds each run it every 5 minutes per game set, and in the outage they held the seats' loop 28-46 s at a time
 // (seats 1-3 not answering, Up/Down's 00:15 committee not seated). Driven from entries_by_round the same rows read 23 MB in 0.26 s.
 import { test } from 'node:test';

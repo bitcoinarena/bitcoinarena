@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // RUNAWAY CLAIM-KEY ATTEMPTS (kanban #4082, ruling #4055 comment 12407, implementation #4056).
 //
-// Found live 2026-12-04 ~01:30Z, all 14 seats on f542231ab: Beelink load 17-19, GET /dkg-attempts 1.3 s a call, attempts past 1,600
+// Found live 2026-12-04 ~01:30Z, all 14 seats on f542231ab: the seat host load 17-19, GET /dkg-attempts 1.3 s a call, attempts past 1,600
 // ("attempt 1350: 2 of the 5 members of its Q have signed it"). Causes, read from the seats' dkg_attempts rows:
 //  - the attempt clock D lived in memory only, taken from whichever round a run was for since the process started: b1, restarted 8 min
 //    after its committee dealt, counted from a round 9 h later than b6/b7 - each side abandoned what the other proposed;

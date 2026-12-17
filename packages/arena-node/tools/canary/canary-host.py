@@ -3,11 +3,11 @@
 # Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 # kanban #2905: the test host side of the live canary, called by the test laptop over ssh (LAN). Nothing here is exposed; signal-cli and the board
 # stay on 127.0.0.1. No secret is printed.
-#   canary-beelink.py quiet          -> one JSON line {quiet, why}: a seat roll is running (a user unit roll-* active, or a roll log written in
+#   canary-host.py quiet          -> one JSON line {quiet, why}: a seat roll is running (a user unit roll-* active, or a roll log written in
 #                                       the last ROLL_QUIET_MIN minutes, default 60 - the second host part runs on after the test host unit ends)
-#   canary-beelink.py signal  < text -> Signal to the owner (signal-cli JSON-RPC on 127.0.0.1:8080, signal-user)
-#   canary-beelink.py card ID < text -> a comment on kanban card ID (key from ~/.config/blwp/kanban-key)
-#   canary-beelink.py bot ROUND8     -> one JSON line {ok, seen, entered, broke, why, balanceSat, low}: what the RPS opponent bot logged for that
+#   canary-host.py signal  < text -> Signal to the owner (signal-cli JSON-RPC on 127.0.0.1:8080)
+#   canary-host.py card ID < text -> a comment on kanban card ID (key from ~/.config/blwp/kanban-key)
+#   canary-host.py bot ROUND8     -> one JSON line {ok, seen, entered, broke, why, balanceSat, low}: what the RPS opponent bot logged for that
 #                                       round, and its balance file (kanban #3893: a void round because the bot was broke says so)
 import glob, json, os, re, subprocess, sys, time, urllib.request
 

@@ -10,7 +10,7 @@ import { headerSources } from '../src/headers.js';
 const quick = Array.from({ length: 40 }, (_, i) => `https://dead-tunnel-${i}.trycloudflare.com`);
 const seats = Array.from({ length: 7 }, (_, i) => `https://seat${i + 1}.testnet.example.org`);
 
-const lan = ['http://192.168.1.65:31221', 'http://127.0.0.1:31231', 'https://beelink.tail0000aa.ts.net/guardian-3', 'http://10.0.0.5:9000', 'http://172.20.1.1:80'];
+const lan = ['http://192.168.1.65:31221', 'http://127.0.0.1:31231', 'https://seat-host.tail0000aa.ts.net/guardian-3', 'http://10.0.0.5:9000', 'http://172.20.1.1:80'];
 test('#4708 header sources: public stable addresses first, then quick tunnels, private and tailnet addresses last', () => {
   for (let k = 0; k < 50; k++) {
     const got = headerSources([...quick, ...lan, ...seats].sort(() => Math.random() - 0.5));
@@ -39,7 +39,7 @@ import { agreedChainFor, HEADER_TURNS } from '../src/committee.js';
 import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 
 const deadPublic = ['https://gone-overjoyed-banjo.ngrok-free.dev', 'https://vicyl-2a04.free.pinggy.net', 'https://923cd820c36914.app.lhr.life', 'https://x.loca.lt'];
-const tailnet = Array.from({ length: 14 }, (_, i) => `wss://beelink.tail0000aa.ts.net/guardian-${i + 1}`);
+const tailnet = Array.from({ length: 14 }, (_, i) => `wss://seat-host.tail0000aa.ts.net/guardian-${i + 1}`);
 
 test('#4708 every quick tunnel service and tailnet names are left out when two other sources are there', () => {
   for (const u of deadPublic) assert.ok(QUICK_TUNNEL.test(new URL(u).hostname), u);

@@ -124,7 +124,7 @@ const ARENA_SW = (() => {
     }
     return files;
   };
-  // THE CONFIGURATION ALSO IN IndexedDB (kanban #5129, measured WebKit iPhone 2026-12-15 21:22Z and 21:26Z: 40 s with no page of this origin open -
+  // THE CONFIGURATION ALSO IN IndexedDB (kanban #5129, measured WebKit on a phone 2026-12-15 21:22Z and 21:26Z: 40 s with no page of this origin open -
   // at a game's hoster - and the Cache Storage entry was gone, its cache name kept; IndexedDB and localStorage kept their values; the way back
   // got the stop page): kept in both, read from the Cache first and from IndexedDB when the Cache lost it. One record; a page of this origin
   // could write either store as it could the Cache before - the files are still hashed against the list before they are served.
@@ -156,7 +156,7 @@ const ARENA_SW = (() => {
     + (ev && ev.back ? `<p><a style="color:#fff" href="${esc(ev.back + '#arena-evidence=' + encodeURIComponent(JSON.stringify(ev.item)))}">Back to the login page</a> (it keeps the report and sends it again until a node holds it).</p>` : '<p>Go back to the login page and choose another node.</p>')
     + '</div></body>',
     { status: 409, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'stopped' } });
-  // NO CONFIGURATION KEPT IS NOT A DEAD END (kanban #5129, WebKit iPhone 2026-12-15 18:54Z: back from a game at mseat1 to this node's
+  // NO CONFIGURATION KEPT IS NOT A DEAD END (kanban #5129, WebKit on a phone 2026-12-15 18:54Z: back from a game at mseat1 to this node's
   // /site/?returned=, the guard had nothing kept and the player saw this red page): a navigation goes through the login page this browser came
   // from (arena.login.back, kept by the registrar at the hand-over), which checks the node again and hands the guard its list - at most once a
   // minute in a tab; a second time the page says so and links it. Only an https address; the page loads nothing.
@@ -168,7 +168,7 @@ const ARENA_SW = (() => {
     + `var u=null;try{u=new URL(b);}catch(e){u=null;}if(!u||u.protocol!=='https:'||!/[^ ]/.test(b)||Date.now()-l<60000){el.hidden=false;return;}sessionStorage.setItem(k,String(Date.now()));location.replace(b);}catch(e){el.hidden=false;}})();</script></body>`,
     { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'relogin' } });
   const tell = async (msg) => { try { for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg); } catch { /* none open */ } };
-  // A NEWER SIGNED RELEASE OF THIS NODE (kanban #5121b, the owner's iPhone 2026-12-15: the page was swapped five times that day and a guard kept the
+  // A NEWER SIGNED RELEASE OF THIS NODE (kanban #5121b, the owner's phone 2026-12-15: the page was swapped five times that day and a guard kept the
   // list the login page gave at sign-in - every new file "not the signed ones" and the lobby stopped at "Finding the nodes" until the login page
   // ran again): on a file the kept list does not name or whose bytes differ, the node's own signed release is read again (/release/sums,
   // /release/sums.sigs, /release/page-hashes) and taken only when the release keys the login page configured (`trust`: keys, threshold, and for a

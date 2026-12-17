@@ -1454,7 +1454,7 @@ export class LockSettlement {
    * round this node signed whose kept shares are empty is planned again from its store (planOf - no preimage opened, no client
    * run), and the shares that plan names are kept when the plan pays as many as the signed one did. Answers how many were filled.
    */
-  // ONCE A DAY PER ROUND, AND THE LOOP LET GO BETWEEN ROUNDS (kanban #4784, measured 2026-12-14 on Beelink seat 1's restart: the 440 rounds of
+  // ONCE A DAY PER ROUND, AND THE LOOP LET GO BETWEEN ROUNDS (kanban #4784, measured 2026-12-14 on seat 1 (the seat host)'s restart: the 440 rounds of
   // a testnet4 seat whose shares stay empty were planned again at every start, signatures checked, ~30 s of the seat's thread in one go -
   // and none was ever filled): a round planned without filling is kept with when (lock_settlement_shares_tried) and planned again only
   // `retryMs` later; one round a turn

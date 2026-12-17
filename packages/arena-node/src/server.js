@@ -5296,7 +5296,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const drawnStore = drawnHosted ? drawnStoreOf(round.db) : null;
   const drawnDelivered = new Map();   // round hex -> the seats' base URLs that took its combined attestation (200/201, kanban #1989)
   // THE DRAWN ROUNDS' ROWS, ONE PAGE A TURN UNTIL CAUGHT UP (kanban #4784, rows-catch-up.js): a start's first pass read every row of the last
-  // 40 days (the whole rounds table on a testnet4 seat, contracts included) in one .all() - ~30 s of the seat's thread on Beelink seat 1
+  // 40 days (the whole rounds table on a testnet4 seat, contracts included) in one .all() - ~30 s of the seat's thread on seat 1 (the seat host)
   // (2026-12-14). It starts at the first row opened in the band (the opened_ms index); `+opened_ms` keeps SQLite on the rowid order
   const drawnPage = () => {
     const now = round.now();
@@ -5779,7 +5779,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // regtest) is FINAL in it only with two drawn auditors' H2H_AUDITs over this seat's own agreed results; the desk keeps them (h2h-audit-desk.js). Who may
   // audit is the §13A.1 eligible set (auditSetFor) less the round's players; the window's start is its close less W (the contract's own).
   // the window first (kanban #4784): pluginForRound of a day round asks its core's levelSeed in the sandbox, on the thread - at a start, for
-  // every round of the last 78 h (~12 % of Beelink seat 1's thread for a minute, 2026-12-14); a round on the long window is no such round anyway
+  // every round of the last 78 h (~12 % of seat 1 (the seat host)'s thread for a minute, 2026-12-14); a round on the long window is no such round anyway
   const h2hShortRound = (c) => {
     if (!c) return false;
     let w = null; try { w = BigInt(c.objectionWindowMs); } catch { w = null; }
@@ -5977,7 +5977,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const H2H_KEEP_MAX = 20000;
   const h2hBackMs = () => Number(SERIES_WRITE_AHEAD_MS) + 6 * 3600000;
   // ONE PAGE A TURN UNTIL CAUGHT UP (kanban #4784, rows-catch-up.js): a start's first pass read every row of the last 78 h in one .all() - 30+ s of
-  // the seat's thread on Beelink seat 1 (2026-12-14); it starts at the first row opened in the window (the opened_ms index), not at row 1.
+  // the seat's thread on seat 1 (the seat host) (2026-12-14); it starts at the first row opened in the window (the opened_ms index), not at row 1.
   // `+opened_ms` keeps SQLite on the rowid order (no sort of the whole window before the first page)
   const h2hPage = () => {
     const now = round.now();
@@ -7487,7 +7487,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // stayed there. Read off the store (results, entries), a start now runs the
   // close logic again for such a round, one at a time, after the stakes' own
   // pick-up. A run decided otherwise (ENTRY_VOID, a late start) does not count.
-  // ONLY WHAT CLOSED SINCE THE LAST START'S WALK, AND THE ROUNDS IT PICKED (kanban #4784, measured 2026-12-14 on Beelink seat 1's restart):
+  // ONLY WHAT CLOSED SINCE THE LAST START'S WALK, AND THE ROUNDS IT PICKED (kanban #4784, measured 2026-12-14 on seat 1 (the seat host)'s restart):
   // every start walked every closed round of the store (~900,000 on a testnet4 seat), each with its signer row read and its runs' finality
   // checked signature by signature - 6+ minutes of the seat's thread while peers queued 512 connections deep and /identity timed out. A round
   // that was not picked (not this node's, every run FINAL or decided, or no entry held past its window) stays so: the walk keeps
