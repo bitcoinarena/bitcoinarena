@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { onCurveX, isCompressedPoint, ON_CURVE_CACHE_MAX, onCurveCacheSize } from '../src/point.js';
 import { splitSecret, reconstruct, openStake } from '../src/shares.js';
-import { clearBatch, YES, NO, PRICE_SCALE, orderNetMsat } from '../src/order-book.js';
+import { clearBatch, pickClearing, CLEAR_SCAN_MAX, YES, NO, PRICE_SCALE, orderNetMsat } from '../src/order-book.js';
 import { sha256bytes } from '../src/sha256.js';
 
 // Reference O(P * N) clearing price finder (the exact original algorithm) for differential testing.
@@ -58,6 +58,62 @@ test('#4908 clearBatch O(N log P) binary search matches O(P * N) reference on 40
     assert.equal(got.price, ref.price, `trial ${trial}: price mismatch got=${got.price} ref=${ref.price}`);
     assert.equal(got.matchedMsat, ref.matchedMsat, `trial ${trial}: matchedMsat mismatch got=${got.matchedMsat} ref=${ref.matchedMsat}`);
   }
+});
+
+// OWNER RULING 2026-12-16 (#4908): the search keeps the scan as its fallback and is bit-identical to it - the whole answer
+// (price, matched, every fill row), not only the price.
+function randomBook(rng, trial, n) {
+  const orders = [];
+  for (let i = 0; i < n; i++) {
+    const outcome = rng() & 1 ? YES : NO;
+    const sell = (rng() % 5) === 0;
+    const pricePick = rng() % 10;
+    const price = pricePick === 0 ? 1n
+      : pricePick === 1 ? PRICE_SCALE - 1n
+      : pricePick < 6 ? BigInt(1 + (rng() % 20)) * (PRICE_SCALE / 25n)   // dense clusters: plateaus
+      : BigInt(1 + (rng() % Number(PRICE_SCALE - 2n)));                  // spread: many candidates
+    const id = `${trial.toString(16).padStart(4, '0')}${i.toString(16).padStart(4, '0')}`;
+    if (sell) orders.push({ id, outcome, sell: true, price, sharesMsat: BigInt(1000 + (rng() % 500000)) });
+    else orders.push({ id, outcome, price, stakeMsat: BigInt(1000 + (rng() % 500000)) });
+  }
+  return orders;
+}
+
+test('#4908 clearBatch: search, scan and auto give the bit-identical whole answer on 600 books of 1..400 orders', () => {
+  let seed = 0x0badf00d;
+  const rng = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed; };
+  let searched = 0;
+  for (let trial = 0; trial < 600; trial++) {
+    const n = trial < 400 ? 1 + (rng() % 60) : 61 + (rng() % 340);
+    const feeBps = rng() % 500;
+    const orders = randomBook(rng, trial, n);
+    const scan = clearBatch({ orders, feeBps }, { search: 'scan' });
+    const binary = clearBatch({ orders, feeBps }, { search: 'binary' });
+    const auto = clearBatch({ orders, feeBps });
+    assert.deepEqual(binary, scan, `trial ${trial} (${n} orders): the search differs from the scan`);
+    assert.deepEqual(auto, scan, `trial ${trial} (${n} orders): auto differs from the scan`);
+    // a candidate is every limit as the price of YES it means; a sell is a buy of the other side at 1 - p
+    const yesPrice = (o) => { const side = o.sell ? 1 - o.outcome : o.outcome; const p = o.sell ? PRICE_SCALE - o.price : o.price; return side === YES ? p : PRICE_SCALE - p; };
+    const cands = new Set(orders.map((o) => String(yesPrice(o)))).size;
+    if (cands > CLEAR_SCAN_MAX) searched++;
+  }
+  assert.ok(searched >= 100, `auto took the search path on ${searched} books only`);
+});
+
+test('#4908 pickClearing falls back to the scan when the demands it sees are not monotone', () => {
+  // the demands run the wrong way (d0 rises, d1 falls): not a book clearBatch can build. The search alone would answer index 0
+  // (nothing matched); the premise check sees the first two probes break it and the scan answers index 50 (500 matched).
+  const pts = Array.from({ length: 100 }, (_, i) => {
+    const d0 = BigInt(i * 10), d1 = BigInt(1000 - i * 10);
+    const v = d0 < d1 ? d0 : d1, gap = d0 > d1 ? d0 - d1 : d1 - d0;
+    return { pi: BigInt(i + 1), v, gap, d: [d0, d1] };
+  });
+  const evalAt = (i) => pts[i];
+  assert.deepEqual(pickClearing(pts.length, evalAt, 'binary'), pickClearing(pts.length, evalAt, 'scan'));
+  assert.deepEqual(pickClearing(pts.length, evalAt, 'auto'), pickClearing(pts.length, evalAt, 'scan'));
+  assert.equal(pickClearing(pts.length, evalAt, 'binary').v, 500n);
+  const throws = (i) => { if (i === 49) throw new Error('boom'); return pts[i]; };
+  assert.throws(() => pickClearing(pts.length, throws, 'scan'));
 });
 
 test('#4908 Shamir reconstruct & openStake with EEA match exact preimage across thresholds and subsets', () => {

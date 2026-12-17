@@ -899,10 +899,11 @@ function startOf(facts, key, nodeKey) {
  * OP_RETURN hint is a SERVED_FOREIGN_FILE slash mark and whose input 0 is a path-B spend (the slash-start leaf) by the very node key it names -
  * Bitcoin took that spend only with the census key's signature, so nobody else can bar a key. -> Set of node key hex.
  */
-function slashMarksInBlock(txs) {
-  return keptForBlock(txs, 'slashMarks', () => {
-    const keys = [];
-    for (const raw of txs) {
+export function barredByMarks(blocks, censusHeight) {
+  const out = new Set();
+  for (const block of blocks || []) {
+    if (!(block.height <= censusHeight - SLASH_MARK_DEPTH + 1)) continue;
+    for (const raw of block.transactions) {
       const tx = parsedTx(raw);
       let mark = null;
       for (const o of tx.outputs) {
@@ -917,17 +918,8 @@ function slashMarksInBlock(txs) {
       const items = stack.length > 2 && stack[stack.length - 1][0] === 0x50 ? stack.slice(0, -1) : stack;
       const leaf = items[items.length - 2];
       if (!leaf || leaf.length !== 68 || toHex(slashStartLeaf(mark.key, leaf.slice(35, 67))) !== toHex(leaf)) continue;
-      keys.push(toHex(mark.key));
+      out.add(toHex(mark.key));
     }
-    return keys;
-  });
-}
-
-export function barredByMarks(blocks, censusHeight) {
-  const out = new Set();
-  for (const block of blocks || []) {
-    if (!(block.height <= censusHeight - SLASH_MARK_DEPTH + 1)) continue;
-    for (const k of slashMarksInBlock(block.transactions)) out.add(k);
   }
   return out;
 }
