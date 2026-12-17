@@ -204,7 +204,7 @@ import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/sr
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
   servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
-import { pocketTicketAsk, pocketTicketsOfClaim } from './pocket-door.js';   // kanban #4895
+import { pocketTicketAsk, pocketTicketsOfClaim, pocketTicketRateLimit } from './pocket-door.js';   // kanban #4895
 import { runsPocketRule } from '../../arena-protocol/src/constants.js';   // kanban #4895: protocol 42
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
@@ -8734,6 +8734,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // over the ticket id) }. Signed only by a seat of the round, for a paid round of 40+ whose entry is open, for at most the round's stake and fees,
   // while the unexpired tickets this seat signed for that hoster (every round) plus this one are at most the hoster's bond in the round's census -
   // the bond a SERVED_FOREIGN_FILE slash (#4894) takes whole. The player's own earlier ticket of the same round is replaced, not added. { status, body }.
+  const pocketTicketRate = pocketTicketRateLimit(process.env.ARENA_POCKET_TICKETS_PER_MINUTE);
   const takePocketTicketAsk = (o) => pocketTicketAsk(o, { round, censusFor: (rid) => roster.censusFor(rid), sign: (d) => schnorr.sign(d, round.identity.secret),
     // spec 14838 point 4: no ticket for a hoster this seat holds a slashable SERVED_FOREIGN_FILE proof against
     barred: (hex) => round.servedFileProofs({ limit: 500, slashableOnly: true }).some((p) => toHex(p.nodePubkey) === hex) });
@@ -13109,6 +13110,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         prober: url.searchParams.get('prober'), at: url.searchParams.get('at'), sig: url.searchParams.get('sig'), kind: url.searchParams.get('kind') });
       // A POCKET TICKET (kanban #4895): the wallet frame asks before it funds a node page's pocket
       if (req.method === 'POST' && url.pathname === '/pocket-ticket') {
+        // A RATE LIMIT PER CALLER ADDRESS (spec ruling #5227 point 4, a seat setting, not a rule): ARENA_POCKET_TICKETS_PER_MINUTE (default 60, 0 = off);
+        // a loopback caller (this seat's own proxy, through which every caller would share one address) is not limited
+        const ptWho = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+        if (!pocketTicketRate.allow(ptWho)) { res.writeHead(429, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS }); return res.end(JSON.stringify({ ok: false, why: 'too many pocket ticket asks from this address: ask again in a minute' })); }
         let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }
         const got = takePocketTicketAsk(o);
         res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });

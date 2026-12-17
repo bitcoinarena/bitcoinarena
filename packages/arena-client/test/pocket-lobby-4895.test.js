@@ -106,8 +106,8 @@ test('#4895 the pocket mode is read from the node origin\'s storage: a session s
 
 test('#4895 the frame refuses a pocket without a session key and signs the scope with one (review F1d)', async () => {
   const { server } = framed();
-  assert.match((await ask(server, 'pocket.fund', { contract: hexContract, needMsat: '101000' })).why, /session key/);
-  const got = await ask(server, 'pocket.fund', { contract: hexContract, needMsat: '101000', session: sessionKeyOf(SESSION_SEED, curve) });
+  assert.match((await ask(server, 'pocket.fund', { contract: hexContract, needMsat: '120000' })).why, /session key/);
+  const got = await ask(server, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: sessionKeyOf(SESSION_SEED, curve) });
   assert.equal(got.ok, true, got.why);
   assert.equal(pocketStands(got, { player: player.hex, session: sessionKeyOf(SESSION_SEED, curve), verify, nowMs: NOW }).ok, true);
 });
@@ -116,17 +116,17 @@ test('#4895 the lobby funds one entry\'s pocket through the frame and checks the
   const { client, main } = framed();
   const pocket = wallet(0n);
   const lobby = pocketLobby({ client, sessionSeedHex: SESSION_SEED, curve, verify, now: () => NOW });
-  const f = await lobby.fund({ contractHex: hexContract, needMsat: 101_000n, receive: (e) => pocket.receiveEcash(e) });
+  const f = await lobby.fund({ contractHex: hexContract, needMsat: 120_000n, receive: (e) => pocket.receiveEcash(e) });
   assert.equal(f.ok, true, f.why);
-  assert.equal(pocket.msat, 101_000n, 'the pocket holds the entry\'s need, nothing more');
-  assert.equal(main.msat, 3_000_000n - 101_000n);
+  assert.equal(pocket.msat, 120_000n, 'the pocket holds the round\'s amount (stake and fees, spec ruling #5227)');
+  assert.equal(main.msat, 3_000_000n - 120_000n);
   const b = await lobby.balance();
-  assert.deepEqual([b.mainMsat, b.pocketMsat, b.line], ['2899000', '101000', '101 sat in play this round']);
+  assert.deepEqual([b.mainMsat, b.pocketMsat, b.line], ['2880000', '120000', '120 sat in play this round']);
   // the entry is locked (the frame is told), then the rest of the pocket and later winnings go back to the main wallet
   await lobby.spent(ridHex);
   pocket.msat = 0n; pocket.msat += 250_000n;   // the round's payout collected into the session wallet
   const sw = await lobby.sweep({ haveMsat: pocket.msat, send: async (m) => JSON.parse(await pocket.sendEcash(m)).ecash });
-  assert.equal(sw.ok, true, sw.why); assert.equal(pocket.msat, 0n); assert.equal(main.msat, 3_000_000n - 101_000n + 250_000n, 'winnings back in the main wallet');
+  assert.equal(sw.ok, true, sw.why); assert.equal(pocket.msat, 0n); assert.equal(main.msat, 3_000_000n - 120_000n + 250_000n, 'winnings back in the main wallet');
   assert.equal((await lobby.sweep({ haveMsat: 0n, send: () => { throw new Error('nothing to send'); } })).ok, true, 'an empty pocket sends nothing');
 });
 
@@ -135,11 +135,11 @@ test('#4895 a scope for another session, another player, or less than the notes 
   const { client, main } = framed({ identity: { pubkey: player.pk, sign: (d) => schnorr.sign(d, other.sk) } });   // signs with a key that is not the player's
   const pocket = wallet(0n);
   const lobby = pocketLobby({ client, sessionSeedHex: SESSION_SEED, curve, verify, now: () => NOW });
-  const f = await lobby.fund({ contractHex: hexContract, needMsat: 101_000n, receive: (e) => pocket.receiveEcash(e) });
+  const f = await lobby.fund({ contractHex: hexContract, needMsat: 120_000n, receive: (e) => pocket.receiveEcash(e) });
   assert.equal(f.ok, false); assert.match(f.why, /not signed by this player|ticket/);
   assert.equal(pocket.msat, 0n, 'nothing taken into the pocket'); assert.equal(main.msat, 3_000_000n, 'the notes went back to the main wallet');
   const good = framed();
-  const r = await ask(good.server, 'pocket.fund', { contract: hexContract, needMsat: '101000', session: sessionKeyOf(SESSION_SEED, curve) });
+  const r = await ask(good.server, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: sessionKeyOf(SESSION_SEED, curve) });
   assert.match(pocketStands(r, { player: player.hex, session: 'ab'.repeat(32), verify, nowMs: NOW }).why, /another session/);
   assert.match(pocketStands({ ...r, amountMsat: '999999' }, { player: player.hex, session: sessionKeyOf(SESSION_SEED, curve), verify, nowMs: NOW }).why, /more than its scope/);
   assert.match(pocketStands(r, { player: player.hex, session: sessionKeyOf(SESSION_SEED, curve), verify, nowMs: NOW + 600001 }).why, /expired/);
@@ -149,7 +149,7 @@ test('#4895 NWC pays in the frame only within a live, signed scope; deposits are
   const paid = [];
   const { server } = framed({ nwc: { pay: async (b) => { paid.push(b); return { ok: true, preimage: '00'.repeat(32) }; } } });
   const S = sessionKeyOf(SESSION_SEED, curve);
-  await ask(server, 'pocket.fund', { contract: hexContract, needMsat: '101000', session: S });
+  await ask(server, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: S });
   const SMALL = 'lntb1u1pjxyzpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpusp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs9qrsgq';
   const r = await ask(server, 'pay', { round: ridHex, bolt11: SMALL });
   // the invoice above may not decode in this build; either it is paid within the scope, or refused for its form - never outside the scope
@@ -157,7 +157,7 @@ test('#4895 NWC pays in the frame only within a live, signed scope; deposits are
   const dep = await ask(server, 'deposit', { msat: '5000000' });
   assert.equal(dep.ok, true); assert.equal(dep.invoice, 'lntb5000000');
   const listed = await ask(server, 'pockets');
-  assert.deepEqual(listed.pockets.map((p) => [p.round, p.amountMsat, p.state]), [[ridHex, '101000', 'funded']]);
+  assert.deepEqual(listed.pockets.map((p) => [p.round, p.amountMsat, p.state]), [[ridHex, '120000', 'funded']]);
   const broken = walletFrameServer({ nodes: NODES, parentOrigin: SEAT1, wallet: { balanceMsat: async () => { throw new Error('no federation to open the wallet in yet'); } },
     identity: { pubkey: player.pk, sign: (d) => schnorr.sign(d, player.sk) }, verify, committeeOf: async () => ({ ok: false }), now: () => NOW });
   const b = await broken.handle({ proto: WALLET_FRAME_PROTO, id: 'y', ask: 'balance' }, SEAT1);

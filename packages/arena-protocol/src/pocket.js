@@ -28,6 +28,8 @@ export const POCKET_FEE_ALLOWANCE_BPS = 200n;
 export const POCKET_FEE_ALLOWANCE_FLOOR_MSAT = 20000n;
 /** The words a seat answers when a hoster's pockets have reached its bond (ruling 14792 tests: "this host is full, choose another"). */
 export const POCKET_HOST_FULL = 'this host is full, choose another';
+/** A paid entry with a pocket is hosted by a node of the round's committee (spec ruling #5227 point 1). */
+export const POCKET_HOSTER_NOT_ON_ROUND = 'a pocket ticket names a hoster of the round\'s committee: open this round at one of its nodes';
 
 const is32P = (b) => b instanceof Uint8Array && b.length === 32;
 const b32 = (k, what) => {
@@ -53,14 +55,18 @@ export function pocketCapMsat(contract) {
   return stake + (pct > POCKET_FEE_ALLOWANCE_FLOOR_MSAT ? pct : POCKET_FEE_ALLOWANCE_FLOOR_MSAT);
 }
 
-/** What the player's page funds for one entry: the stake and fees the page computed, never above the cap and never above the player's own limit. */
+/**
+ * What the player's page funds for one entry: THE ROUND'S AMOUNT, its stake and fees (spec ruling #5227 point 2: one ticket per round key, its
+ * amount fixed by the round, so a retry is the same ticket). The page's own need must fit in it; the player's own limit must hold the whole
+ * amount. What the entry does not use goes back to the main wallet with the rest of the pocket.
+ */
 export function pocketAmountFor(contract, { needMsat, playerMostMsat = null } = {}) {
   const cap = pocketCapMsat(contract), need = BigInt(needMsat ?? 0n);
   if (cap <= 0n) return { ok: false, why: 'a free round needs no pocket' };
   if (need <= 0n) return { ok: false, why: 'an entry funds a pocket of more than nothing' };
   if (need > cap) return { ok: false, why: `this entry asks ${need} msat, more than its stake and fees (${cap} msat)` };
-  if (playerMostMsat !== null && need > BigInt(playerMostMsat)) return { ok: false, why: `this entry asks ${need} msat, more than your own limit (${BigInt(playerMostMsat)} msat)` };
-  return { ok: true, amountMsat: need };
+  if (playerMostMsat !== null && cap > BigInt(playerMostMsat)) return { ok: false, why: `this entry's pocket is ${cap} msat, more than your own limit (${BigInt(playerMostMsat)} msat)` };
+  return { ok: true, amountMsat: cap };
 }
 
 /** The ticket's bytes and id. */
@@ -88,17 +94,31 @@ export function pocketTicketFromJson(j) {
  * round; the same ticket asked again (same id) is not counted twice; `bondMsat` the hoster's bond as the round's census counts it (the whole
  * bond a #4894 slash takes). { ok, why, openMsat }.
  */
-export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs }) {
+export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs, samePlayer = [], roomEntries = null }) {
   const t = ticket, idHex = toHex(pocketTicketId(t));
   if (!contract) return { ok: false, why: 'this seat holds no such round' };
   if (!runsPocketRule(contract.protocolVersion)) return { ok: false, why: `pocket tickets are a rule of protocol ${POCKET_VERSION}; that round runs ${contract.protocolVersion}` };
   if (BigInt(contract.stakeMsat || 0n) <= 0n) return { ok: false, why: 'a free round needs no pocket ticket' };
   if (BigInt(t.expiryMs) !== BigInt(contract.entryCloseMs)) return { ok: false, why: 'a pocket ticket expires at its round\'s entry close' };
   if (!(BigInt(nowMs) < BigInt(contract.entryCloseMs))) return { ok: false, why: 'that round\'s entry is closed' };
+  // THE HOSTER IS A NODE OF THE ROUND (spec ruling #5227 point 1, audit #5152 F2): the round's seats count its open tickets, so they see its total
+  const hosterHex = toHex(t.hoster);
+  if (!(contract.nodes || []).some((k) => toHex(k) === hosterHex)) return { ok: false, notOnRound: true, why: POCKET_HOSTER_NOT_ON_ROUND };
+  // THE AMOUNT IS THE ROUND'S (#5227 point 2): stake and fees, so a retry is the same ticket and nothing is replaced
   const cap = pocketCapMsat(contract);
-  if (BigInt(t.amountMsat) <= 0n || BigInt(t.amountMsat) > cap) return { ok: false, why: `a pocket for that round holds at most ${cap} msat (its stake and fees)` };
+  if (BigInt(t.amountMsat) !== cap) return { ok: false, why: `a pocket ticket of that round holds its stake and fees: ${cap} msat` };
+  // ONE TICKET PER (round, player round key) (#5227 point 2): the same id again is the same ticket; another one is refused
+  for (const o of samePlayer) if (o.id !== idHex) return { ok: false, why: 'that round key holds a pocket ticket of this round already: one per entry' };
   const bond = BigInt(hosterBondMsat || 0n);
   if (bond <= 0n) return { ok: false, why: 'the hoster holds no bond in that round\'s census' };
+  // A ROUND NEEDS NO MORE THAN IT CAN SEAT (#5227 point 3): the hoster's open tickets of this round stay within its remaining entries x the amount
+  if (roomEntries !== null) {
+    const ridHex = toHex(t.round);
+    let roundMsat = 0n;
+    for (const o of open) if (o.id !== idHex && o.round === ridHex) roundMsat += BigInt(o.amountMsat);
+    const most = BigInt(Math.max(0, Number(roomEntries))) * cap;
+    if (roundMsat + cap > most) return { ok: false, full: true, why: `${POCKET_HOST_FULL} (this round's open pockets at that host ${roundMsat} msat + ${cap} msat > what its ${Number(roomEntries)} free entries need, ${most} msat)` };
+  }
   let openMsat = 0n;
   for (const o of open) if (o.id !== idHex) openMsat += BigInt(o.amountMsat);
   if (openMsat + BigInt(t.amountMsat) > bond) return { ok: false, full: true, why: `${POCKET_HOST_FULL} (open pockets ${openMsat} msat + ${BigInt(t.amountMsat)} msat > its bond ${bond} msat)`, openMsat };

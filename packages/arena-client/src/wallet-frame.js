@@ -25,7 +25,7 @@ import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { dayEntryPlayerDigest } from '../../arena-protocol/src/entry-proof.js';
-import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
+import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL, POCKET_HOSTER_NOT_ON_ROUND } from '../../arena-protocol/src/pocket.js';
 
 export const WALLET_FRAME_PROTO = 'arena-wallet/1';
 export const WALLET_FRAME_FILE = 'wallet.html';
@@ -186,6 +186,8 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const n = orderOf(order); if (n === null) return refuse('an order number is a whole number from 0');
       let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
       const rid = roundId(c), ridHex = toHex(rid);
+      // THE HOSTER SITS ON THE ROUND (spec ruling #5227 point 1): else the page opens this round at a node of its committee
+      if (!(c.nodes || []).some((k) => toHex(k) === hoster)) return refuse(POCKET_HOSTER_NOT_ON_ROUND, { notOnRound: true });
       const amount = pocketAmountFor(c, { needMsat: BigInt(String(needMsat || 0)), playerMostMsat });
       if (!amount.ok) return refuse(amount.why);
       if (!(BigInt(now()) < BigInt(c.entryCloseMs))) return refuse('that round\'s entry is closed');

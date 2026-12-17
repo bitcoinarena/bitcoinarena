@@ -48,7 +48,8 @@ test('#4895 one entry\'s pocket: the stake and that round\'s fees only, never ab
   const cap = pocketCapMsat(c);
   assert.equal(cap, STAKE + 20000n, '100 sat stake: 2 % is under the 20 sat floor');
   assert.equal(pocketCapMsat({ ...c, stakeMsat: 10_000_000n }), 10_200_000n, '10,000 sat: 2 % on top');
-  assert.equal(pocketAmountFor(c, { needMsat: 101_000n }).ok, true);
+  assert.deepEqual(pocketAmountFor(c, { needMsat: 101_000n }), { ok: true, amountMsat: cap }, 'the round\'s amount, whatever the page needs of it (spec ruling #5227)');
+  assert.equal(pocketAmountFor(c, { needMsat: 101_000n, playerMostMsat: cap - 1n }).ok, false, 'the player\'s limit must hold the whole amount');
   assert.equal(pocketAmountFor(c, { needMsat: cap + 1n }).ok, false, 'more than stake and fees is refused');
   assert.equal(pocketAmountFor(c, { needMsat: 101_000n, playerMostMsat: 100_000n }).ok, false, 'the player\'s own setting bounds it too');
   assert.equal(pocketCapMsat({ ...c, stakeMsat: 0n }), 0n);
@@ -71,17 +72,16 @@ test('#4895 two hundred players at one node: the seats\' tickets stop at the hos
   assert.ok(firstFull.body.why.startsWith(POCKET_HOST_FULL), firstFull.body.why);
   const open = s.r.openPocketTickets(HOSTER.pk, NOW).reduce((a, x) => a + x.amountMsat, 0n);
   assert.ok(open <= BOND_SATS * 1000n, `the sum held (${open}) is at most the bond`);
-  // another hoster is not full
-  assert.equal(s.ask(ticketOf(rid, c, 7, amount, OTHER_HOSTER)).status, 200);
+  // another hoster of the committee is not full (a new round key: one ticket per round key, spec ruling #5227)
+  assert.equal(s.ask(ticketOf(rid, c, 207, amount, OTHER_HOSTER)).status, 200);
   // THE SAME TICKET ASKED AGAIN (a retry, a reload, a second tab): signed again, counted once - granted although the host is full
   const again = s.ask(ticketOf(rid, c, 0, amount));
   assert.equal(again.status, 200, again.body.why);
   assert.equal(s.r.openPocketTickets(HOSTER.pk, NOW).length, fits, 'one row for it');
-  // kanban #4895 (state machine): a player holding a ticket asks for ANOTHER one of the same round (another amount): the first one may be funded,
-  // so it is not replaced - the new one counts on its own, and the host is full
+  // spec ruling #5227 point 2: the amount is the round's and one ticket per (round, round key) - another amount is refused, nothing replaced
   const other = s.ask(ticketOf(rid, c, 0, amount - 1000n));
   assert.equal(other.status, 409, 'a second ticket of the same player and round is not a replacement');
-  assert.equal(other.body.full, true);
+  assert.match(other.body.why, /stake and fees/);
   // and once the round's entry has closed the tickets expire: the hoster has room again (a later round)
   const later = contractV(42, { entryCloseMs: BigInt(NOW + 1_200_000), startTimeMs: c.startTimeMs + 1n });
   const s2 = seat(SEATS[2], later, { now: () => NOW + 700000 });
@@ -91,41 +91,41 @@ test('#4895 two hundred players at one node: the seats\' tickets stop at the hos
 
 test('#4895 the seat refuses: a round before protocol 42, a round it does not sit on, a closed entry, a ticket over stake and fees, another expiry, no player signature', () => {
   const c = contractV(42);
-  assert.equal(seat(SEATS[2], contractV(41)).ask(ticketOf(roundId(contractV(41)), c, 1, 100_000n)).status, 409);
+  assert.equal(seat(SEATS[2], contractV(41)).ask(ticketOf(roundId(contractV(41)), c, 1, pocketCapMsat(c))).status, 409);
   const outsider = seat(key(77), c);
-  assert.match(outsider.ask(ticketOf(outsider.rid, c, 1, 100_000n)).body.why, /does not sit on that round/);
+  assert.match(outsider.ask(ticketOf(outsider.rid, c, 1, pocketCapMsat(c))).body.why, /does not sit on that round/);
   const closed = seat(SEATS[2], c, { now: () => NOW + 600000 });
-  assert.match(closed.ask(ticketOf(closed.rid, c, 1, 100_000n)).body.why, /entry is closed/);
+  assert.match(closed.ask(ticketOf(closed.rid, c, 1, pocketCapMsat(c))).body.why, /entry is closed/);
   const s = seat(SEATS[2], c);
   assert.match(s.ask(ticketOf(s.rid, c, 1, pocketCapMsat(c) + 1n)).body.why, /stake and fees/);
-  assert.match(s.ask({ ...ticketOf(s.rid, c, 1, 100_000n), expiryMs: c.entryCloseMs + 1n }).body.why, /entry close/);
-  assert.equal(s.ask(ticketOf(s.rid, c, 1, 100_000n), key(55).sk).status, 400, 'signed by someone else than the player');
+  assert.match(s.ask({ ...ticketOf(s.rid, c, 1, pocketCapMsat(c)), expiryMs: c.entryCloseMs + 1n }).body.why, /entry close/);
+  assert.equal(s.ask(ticketOf(s.rid, c, 1, pocketCapMsat(c)), key(55).sk).status, 400, 'signed by someone else than the player');
   assert.equal(seat(SEATS[2], { ...c, stakeMsat: 0n }).ask(ticketOf(roundId({ ...c, stakeMsat: 0n }), c, 1, 1n)).status, 409, 'a free round');
   // spec 14838 point 4: a hoster this seat holds a slashable SERVED_FOREIGN_FILE proof against gets no ticket
   const barredSeat = seat(SEATS[2], c, { barred: (h) => h === toHex(HOSTER.pk) });
-  const b = barredSeat.ask(ticketOf(barredSeat.rid, c, 1, 100_000n));
+  const b = barredSeat.ask(ticketOf(barredSeat.rid, c, 1, pocketCapMsat(c)));
   assert.equal(b.status, 409); assert.match(b.body.why, /barred by a SERVED_FOREIGN_FILE proof/);
-  assert.equal(barredSeat.ask(ticketOf(barredSeat.rid, c, 1, 100_000n, OTHER_HOSTER)).status, 200, 'another hoster is not barred');
+  assert.equal(barredSeat.ask(ticketOf(barredSeat.rid, c, 1, pocketCapMsat(c), OTHER_HOSTER)).status, 200, 'another hoster is not barred');
   // a ticket without a claim key does not read
-  const noClaim = { ...pocketTicketToJson(ticketOf(s.rid, c, 1, 100_000n)) }; delete noClaim.claimKey;
+  const noClaim = { ...pocketTicketToJson(ticketOf(s.rid, c, 1, pocketCapMsat(c))) }; delete noClaim.claimKey;
   assert.equal(pocketTicketAsk({ ticket: noClaim, playerSig: '00'.repeat(64) }, { round: s.r, censusFor: () => null, sign: () => null }).status, 400);
 });
 
 test('#4895 protocol 42 only (owner 2026-12-16: with #5109): 40 and 41 rounds get no ticket (today\'s behaviour), 42 does', () => {
   for (const v of [40, 41]) {
     const c = contractV(v), s = seat(SEATS[2], c);
-    const got = s.ask(ticketOf(s.rid, c, 1, 100_000n));
+    const got = s.ask(ticketOf(s.rid, c, 1, pocketCapMsat(c)));
     assert.equal(got.status, 409, `protocol ${v}`); assert.equal(got.body.belowVersion, true); assert.match(got.body.why, /rule of protocol 42/);
     assert.equal(s.r.openPocketTickets(HOSTER.pk, NOW).length, 0, 'nothing kept');
   }
   const c = contractV(42), s = seat(SEATS[2], c);
-  assert.equal(s.ask(ticketOf(s.rid, c, 1, 100_000n)).status, 200);
+  assert.equal(s.ask(ticketOf(s.rid, c, 1, pocketCapMsat(c))).status, 200);
 });
 
 test('#4895 the wallet frame funds only against a threshold of the round\'s seats; the hoster\'s own and a stranger\'s signature count for nothing', () => {
   const c = contractV(42), need = pocketThreshold(c);
   assert.equal(need, 5, '5 of 7');
-  const t = ticketOf(roundId(c), c, 1, 100_000n), id = pocketTicketId(t);
+  const t = ticketOf(roundId(c), c, 1, pocketCapMsat(c)), id = pocketTicketId(t);
   const sig = (k) => ({ seat: toHex(k.pk), sig: toHex(schnorr.sign(id, k.sk)) });
   const seats = c.nodes;
   // the four other seats and the hoster: four count

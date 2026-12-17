@@ -38,7 +38,7 @@ export function pocketTicketAsk(o, { round, censusFor, sign, barred = () => fals
   if (!census || !census.ok) return { status: 503, body: { ok: false, why: `that round's census cannot be read here yet: ${(census && census.why) || 'none'}` } };
   const hosterBondMsat = census.entries.filter((e) => toHex(e.pubkey) === hosterHex).reduce((a, e) => a + BigInt(e.bondSats || 0n), 0n) * 1000n;
   const d = round.takePocketTicket({ hoster: t.hoster, roundId: t.round, player: t.player, claimKey: t.claimKey, id, amountMsat: t.amountMsat, expiryMs: t.expiryMs },
-    (open) => pocketTicketDecision({ ticket: t, contract, hosterBondMsat, open, nowMs: round.now() }));
+    (open, more = {}) => pocketTicketDecision({ ticket: t, contract, hosterBondMsat, open, nowMs: round.now(), ...more }));
   if (!d.ok) return { status: 409, body: { ok: false, full: !!d.full, why: d.why } };
   return { status: 200, body: { ok: true, ticket: pocketTicketToJson(t), id: toHex(id), seat: me, sig: toHex(sign(id)) } };
 }
@@ -53,4 +53,28 @@ export function pocketTicketsOfClaim(claimHex, { round, sign }) {
   const me = toHex(round.pubkey);
   const rows = round.pocketTicketsByClaim(fromHex(String(claimHex)));
   return { status: 200, body: { ok: true, seat: me, tickets: rows.map((t) => ({ ticket: pocketTicketToJson(t), id: toHex(t.id), seat: me, sig: toHex(sign(t.id)), signedMs: t.signedMs })) } };
+}
+
+/**
+ * THE DOOR'S RATE LIMIT (spec ruling #5227 point 4: a seat setting, the cheap first defence): at most `perMinute` asks a minute per caller
+ * address (default 60; 0 or "off" = no limit). Loopback callers are not limited (a seat behind its own proxy sees every caller there).
+ * { allow(address) -> boolean }. The map keeps at most 10,000 addresses; a full map drops the stale ones.
+ */
+export function pocketTicketRateLimit(setting, { now = () => Date.now() } = {}) {
+  const raw = setting === undefined || setting === null || setting === '' ? '60' : String(setting).trim().toLowerCase();
+  const per = raw === 'off' ? 0 : Math.max(0, Math.floor(Number(raw)) || 0);
+  const seen = new Map();
+  return {
+    perMinute: per,
+    allow(address) {
+      if (per === 0) return true;
+      const a = String(address || '');
+      if (a === '127.0.0.1' || a === '::1' || a.startsWith('127.')) return true;
+      const t = now(), fresh = (seen.get(a) || []).filter((x) => t - x < 60_000);
+      if (fresh.length >= per) { seen.set(a, fresh); return false; }
+      fresh.push(t); seen.set(a, fresh);
+      if (seen.size > 10_000) for (const [k, v] of seen) if (!v.some((x) => t - x < 60_000)) seen.delete(k);
+      return true;
+    },
+  };
 }

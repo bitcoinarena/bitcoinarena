@@ -71,7 +71,7 @@ test('#4895 frame-signed entries: the round key is the frame\'s (playerSecretFor
   assert.equal(k.ok, true, k.why);
   assert.equal(k.player, toHex(curve.pointX(playerSecretFor(SEED, rid, 2))), 'the key join.js playerFor makes for order 2');
   assert.notEqual(k.player, toHex(identity.pubkey), 'never the identity');
-  const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '101000', session: 'ab'.repeat(32), order: 2 });
+  const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32), order: 2 });
   assert.equal(got.ok, true, got.why);
   assert.equal(got.player, k.player); assert.equal(got.ticket.player, k.player);
   assert.equal(got.ticket.claimKey, toHex(curve.pointX(pocketClaimSecret(SEED, SEATS[0].pk))), 'one claim key per seed and hoster');
@@ -94,7 +94,7 @@ test('#4895 the day consent: the frame signs only the digest it makes from the e
 
 test('#4895 below protocol 42 the frame funds nothing and says so (every seat refused for the version)', async () => {
   const c41 = contractV(41), s = seatRounds(c41), f = frame({ s });
-  const got = await ask(f, 'pocket.fund', { contract: toHex(encodeRoundContract(c41)), needMsat: '101000', session: 'ab'.repeat(32), order: 0 });
+  const got = await ask(f, 'pocket.fund', { contract: toHex(encodeRoundContract(c41)), needMsat: '120000', session: 'ab'.repeat(32), order: 0 });
   assert.equal(got.ok, false); assert.equal(got.belowVersion, true); assert.match(got.why, /below protocol 42/);
 });
 
@@ -102,16 +102,16 @@ test('#4895 state machine: a reload keeps the funded pocket (no second pocket of
   let kept = null;
   const s = seatRounds();
   const f1 = frame({ s, onPockets: (m) => { kept = JSON.stringify([...m.values()].map((p) => ({ ...p, amountMsat: String(p.amountMsat), paidMsat: String(p.paidMsat) }))); } });
-  assert.equal((await ask(f1, 'pocket.fund', { contract: hexContract, needMsat: '101000', session: 'ab'.repeat(32), order: 0 })).ok, true);
-  assert.match((await ask(f1, 'pocket.fund', { contract: hexContract, needMsat: '101000', session: 'ab'.repeat(32), order: 0 })).why, /already funded/, 'a retry (another tab, a double tap) funds nothing more');
+  assert.equal((await ask(f1, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32), order: 0 })).ok, true);
+  assert.match((await ask(f1, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32), order: 0 })).why, /already funded/, 'a retry (another tab, a double tap) funds nothing more');
   assert.ok(kept, 'saved on fund');
   // the frame reloads: its pockets come back from what was kept
   const back = new Map(JSON.parse(kept).map((p) => [p.round, { ...p, amountMsat: BigInt(p.amountMsat), paidMsat: BigInt(p.paidMsat) }]));
   let asked = null;
   const f2 = frame({ s, pockets: back, collect: async (o) => { asked = o; return { collected: true, creditedMsat: 190_000n }; } });
-  assert.match((await ask(f2, 'pocket.fund', { contract: hexContract, needMsat: '101000', session: 'ab'.repeat(32), order: 0 })).why, /already funded/, 'after a reload too');
+  assert.match((await ask(f2, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32), order: 0 })).why, /already funded/, 'after a reload too');
   const p = (await ask(f2, 'pockets')).pockets.find((x) => x.round === ridHex);
-  assert.equal(p.state, 'funded'); assert.equal(p.amountMsat, '101000');
+  assert.equal(p.state, 'funded'); assert.equal(p.amountMsat, '120000');
   const c = await ask(f2, 'collect', { contract: hexContract, order: 0 });
   assert.equal(c.ok, true); assert.equal(c.collected, true); assert.equal(c.creditedMsat, '190000');
   assert.equal(toHex(asked.roundId), ridHex); assert.equal(asked.order, 0);
@@ -123,7 +123,7 @@ test('#4895 state machine: a reload keeps the funded pocket (no second pocket of
 test('#4895 the seats keep a ticket once: the same ticket asked again counts once, and GET by claim key returns it signed again', async () => {
   const s = seatRounds();
   const f = frame({ s });
-  const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '101000', session: 'ab'.repeat(32), order: 0 });
+  const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32), order: 0 });
   const { r, s: seat } = s.rounds.get(s.list[2].endpoint);
   const claimHex = got.ticket.claimKey;
   const got2 = pocketTicketsOfClaim(claimHex, { round: r, sign: (d) => schnorr.sign(d, seat.sk) });
@@ -138,7 +138,7 @@ test('#4895 the seats keep a ticket once: the same ticket asked again counts onc
 test('#4895 after a slash the login page claims its open tickets by claim key, paid to its own payout key; nothing without a slash', async () => {
   const s = seatRounds();
   const f = frame({ s });
-  const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '101000', session: 'ab'.repeat(32), order: 0 });
+  const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32), order: 0 });
   const SLASH = 'cd'.repeat(32), hoster = SEATS[0].hex;
   const posted = [];
   const seats = s.list.map((x) => ({ base: x.endpoint, pubkey: x.pubkey }));

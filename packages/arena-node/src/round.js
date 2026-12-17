@@ -70,6 +70,7 @@ import { H2H_REVEAL_MIN_MS, marketOfRound } from '../../arena-protocol/src/manif
 import { marketWindowOf, decodeAttestation, encodeAttestation, attestationBodyId } from '../../arena-protocol/src/attested.js';
 import { isValueAttestationBytes, decodeValueAttestation, encodeValueAttestation, valueAttestationBodyId } from '../../arena-protocol/src/scalar.js';
 import { pluginForRound, hostedPlugins, runLengthFits, takeRunLength } from './plugins.js';
+import { LOCK_SET_MAX_ENTRIES } from '../../arena-protocol/src/lock-set.js';   // spec ruling #5227 point 3: what a round can seat
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4912
 import { dayRoundOf, dayEntryFits } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { chainIndex } from './finality.js';
@@ -3726,6 +3727,28 @@ export class Round {
       .map((r) => ({ id: Buffer.from(r.id).toString('hex'), amountMsat: BigInt(r.amount_msat), round: Buffer.from(r.round_id).toString('hex'), player: Buffer.from(r.player).toString('hex') }));
   }
 
+  /** The tickets this seat signed for one (round, player round key) (spec ruling #5227 point 2: one per entry). */
+  pocketTicketsOfRoundPlayer(roundId, player) {
+    return this.db.prepare('SELECT id FROM pocket_tickets WHERE round_id = ? AND player = ?').all(roundId, player).map((r) => ({ id: Buffer.from(r.id).toString('hex') }));
+  }
+
+  /**
+   * THE ENTRIES A ROUND CAN STILL TAKE (spec ruling #5227 point 3): a head-to-head table its players minus the entries seated; any other round
+   * what one lock set holds (LOCK_SET_MAX_ENTRIES) minus the entries it holds. Never below 0.
+   */
+  pocketRoomOf(roundIdBytes) {
+    const row = this.get(roundIdBytes);
+    if (!row) return 0;
+    let c = null, g = null;
+    try { c = decodeRoundContract(new Uint8Array(row.contract)); g = pluginForRound(c, this.plugins); } catch { g = null; }
+    if (g && g.ok && g.headToHead && g.plugin && g.plugin.manifest && Number(g.plugin.manifest.players) > 0) {
+      let seated = 0; try { seated = this.seatedEntriesOf(roundIdBytes, BigInt(c.stakeMsat || 0n)).length; } catch { seated = 0; }
+      return Math.max(0, Number(g.plugin.manifest.players) - seated);
+    }
+    let held = 0; try { held = this.entriesOf(roundIdBytes).length; } catch { held = 0; }
+    return Math.max(0, LOCK_SET_MAX_ENTRIES - held);
+  }
+
   /** THE TICKETS THIS SEAT SIGNED THAT NAME `claimKey` (kanban #4895, #4894): every one, expired too - a claim on a slash reaches 30 days back. */
   pocketTicketsByClaim(claimKey, { limit = 500 } = {}) {
     return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms FROM pocket_tickets WHERE claim_key = ? ORDER BY signed_ms DESC LIMIT ?').all(claimKey, limit)
@@ -3736,7 +3759,7 @@ export class Round {
   /** Decide and keep in one step - synchronous, so no other ask runs between the sum and the row: `decide(open)` answers { ok, ... }; kept only when ok. */
   takePocketTicket({ hoster, roundId, player, claimKey, id, amountMsat, expiryMs }, decide) {
     const nowMs = this.now();
-    const d = decide(this.openPocketTickets(hoster, nowMs));
+    const d = decide(this.openPocketTickets(hoster, nowMs), { samePlayer: this.pocketTicketsOfRoundPlayer(roundId, player), roomEntries: this.pocketRoomOf(roundId) });
     // the same ticket asked again (a retry, a reload, another tab) is the row already there: kept once, its first signing time kept
     if (d.ok) this.db.prepare('INSERT OR IGNORE INTO pocket_tickets (hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(hoster, roundId, player, claimKey, id, String(amountMsat), Number(expiryMs), nowMs);
