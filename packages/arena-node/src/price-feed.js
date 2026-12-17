@@ -1329,6 +1329,7 @@ export class PriceFeed {
     if (!leaderSig) return refuse('a cert-sign ask carries its leader\'s signature (leaderSig, 128 hex)', 400);
 
     if (body.kind === 'tape') {
+      if (!this.#clock(c.contract).tape) return refuse('a market on a period takes no tape');
       const moment = start - EVERY;
       if (attempt > 0 && this.now() < moment + SERVE_AFTER_MS + attempt * this.certLeaderWaitMs) {
         return refuse(`pass-over attempt ${attempt} for the tape is not due yet`);
@@ -1406,6 +1407,7 @@ export class PriceFeed {
     const shapedSigs = (Array.isArray(body.sigs) ? body.sigs : []).map(sigShape).filter(Boolean);
 
     if (body.kind === 'tape') {
+      if (!this.#clock(c.contract).tape) return refuse('a market on a period takes no tape');
       const readings = this.#normalizeTapeReadings(body.readings);
       if (!readings || readings.length < c.needed || readings.length > n) return refuse('invalid certified tape readings', 400);
       let id; try { id = certifiedPriceTapeId({ roundId: rid, tick: 0, tapes: readings }); } catch (e) { return refuse(e.message, 400); }
@@ -1526,6 +1528,7 @@ export class PriceFeed {
     const rh = toHex(roundIdBytes);
     const c = this.#contract(roundIdBytes); if (!c.ok) return c;
     if (!c.certified) return refuse('that round does not use certified price samples');
+    if (!this.#clock(c.contract).tape) return refuse('a market on a period takes no tape');
     const existing = this.certifiedTapes.get(rh);
     if (existing) return { ok: true, ...existing };
     const n = c.committee.length;

@@ -10,7 +10,8 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { readFileSync } from 'node:fs';
 import { decodeRoundContract, encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { sampleTick } from '../../arena-protocol/src/price-sample.js';
+import { sampleTick, sampleLeaderIndex, priceTapeReadingId, certifiedPriceTapeId, PRICE_TAPE_LENGTH } from '../../arena-protocol/src/price-sample.js';
+import { HELD_FIXES_VERSION } from '../../arena-protocol/src/constants.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { PriceFeed } from '../src/price-feed.js';
 import { openStore } from '../src/store.js';
@@ -24,10 +25,10 @@ const CLOSE = 1797300000000 - (1797300000000 % PERIOD);   // on the 15 min grid
 const WSTART = CLOSE - PERIOD;
 
 // seven seats on one protocol-5 round; `market` gives each feed the round's window (as server.js does for btc-updown-15m)
-function network({ price = () => 8650012, now, market = true }) {
+function network({ price = () => 8650012, now, market = true, version = 5 }) {
   const keys = [1, 2, 3, 4, 5, 6, 7].map((n) => { const secret = b32(n + 60); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
   const base = decodeRoundContract(fromHex(CONTRACT_HEX));
-  const bytes = encodeRoundContract({ ...base, protocolVersion: 5, nodes: keys.map((k) => k.pubkey), startTimeMs: BigInt(WSTART - 3600000), entryCloseMs: BigInt(CLOSE) });
+  const bytes = encodeRoundContract({ ...base, protocolVersion: version, nodes: keys.map((k) => k.pubkey), startTimeMs: BigInt(WSTART - 3600000), entryCloseMs: BigInt(CLOSE) });
   const rid = roundIdOf(decodeRoundContract(bytes));
   const seats = [];
   const fetcher = async (url, o) => {
@@ -40,7 +41,7 @@ function network({ price = () => 8650012, now, market = true }) {
   keys.forEach((k, i) => seats.push(new PriceFeed({ identity: k, get pubkey() { return k.pubkey; }, get: (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null),
     openRounds: () => [{ roundId: rid, contract: bytes }] }, { priceRound: () => true, readPrice: async () => price(), now, fetcher,
     marketWindow: market ? () => window : () => null, peersFor: () => keys.map((_, j) => `seat${j}`).filter((u) => u !== `seat${i}`) })));
-  return { seats, rid, rh: toHex(rid) };
+  return { seats, keys, committee: decodeRoundContract(bytes).nodes, rid, rh: toHex(rid) };
 }
 const beatAll = async (net) => { const out = []; for (const s of net.seats) out.push(await s.beat()); return out; };
 
@@ -109,4 +110,36 @@ test('kanban #5126: a seat answers GET /price-samples for a btc-updown-15m round
     assert.equal(j.samples[0].readings[0].key, toHex(me));
     assert.equal(j.feed, false, 'the market\'s batches still need no prices');
   } finally { await d.close(); }
+});
+
+// A MARKET TAKES NO CERTIFIED TAPE EITHER (kanban #3864, review of the 2.0 refresh merge): its clock has no tape, and an ordinary tape
+// reading is refused, but the certified-tape doors did not ask the clock - a market at 42 countersigned a valid committee tape for its
+// round, held it and served it. Both doors now refuse it; a game round at 42 (no window) is the control that still takes it
+test('kanban #3864: a market at 42 neither countersigns nor holds a certified tape, and serves none; a game round at 42 does', () => {
+  for (const market of [true, false]) {
+    const net = network({ now: () => WSTART - 5000 + 300, market, version: HELD_FIXES_VERSION });
+    const readings = net.keys.map((k, i) => {
+      const prices = Array.from({ length: PRICE_TAPE_LENGTH }, (_, j) => 8650000 + j * 10 + i * 100);
+      return { key: toHex(k.pubkey), prices, signature: toHex(schnorr.sign(priceTapeReadingId({ roundId: net.rid, tick: 0, prices }), k.secret)) };
+    }).sort((a, b) => (a.key < b.key ? -1 : 1));
+    const id = certifiedPriceTapeId({ roundId: net.rid, tick: 0, tapes: readings });
+    const leaderKey = toHex(net.committee[sampleLeaderIndex(0, net.committee.length, 0)]);
+    const leader = net.keys.find((k) => toHex(k.pubkey) === leaderKey);
+    const ask = { round: net.rh, kind: 'tape', attempt: 0, readings, leaderSig: toHex(schnorr.sign(id, leader.secret)) };
+    const signed = net.seats[3].countersign(ask);
+    const sigs = net.keys.map((k) => ({ key: toHex(k.pubkey), signature: toHex(schnorr.sign(id, k.secret)) }));
+    const held = net.seats[3].holdCertified({ round: net.rh, kind: 'tape', readings, sigs });
+    const served = net.seats[3].list(net.rh).tape;
+    if (market) {
+      assert.equal(signed.ok, false, `a market countersigned a certified tape: ${JSON.stringify(signed)}`);
+      assert.match(signed.why, /takes no tape/);
+      assert.equal(held.ok, false, `a market held a certified tape: ${JSON.stringify(held)}`);
+      assert.match(held.why, /takes no tape/);
+      assert.equal(served, null, 'a market serves a certified tape');
+    } else {
+      assert.equal(signed.ok, true, `a game round at 42 refused to countersign its certified tape: ${JSON.stringify(signed)}`);
+      assert.equal(held.ok, true, `a game round at 42 refused to hold its certified tape: ${JSON.stringify(held)}`);
+      assert.deepEqual(served && served.readings.map((r) => r.key), readings.map((r) => r.key));
+    }
+  }
 });
