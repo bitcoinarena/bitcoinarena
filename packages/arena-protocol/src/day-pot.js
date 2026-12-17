@@ -19,7 +19,9 @@
 //   5. A VOID DAY'S REFUNDS are the committee's at once (the table says `refunded`); a lock's expiry is only the fallback.
 //   6. A LOCK OUTLIVES THE DAY: the round names stake_expiry_blocks = 2 x a day's blocks at the network's fastest block time + 144
 //      (lock-expiry.js dayExpiryBlocks), checked with the contract; every lock is made for exactly that span.
-//   7. MANY ENTRIES settle in batches of at most 50 stake-lock inputs, ordered by lock id (dayPotBatches), the same at every seat.
+//   7. MANY ENTRIES settle in batches of at most 50 inputs a transaction - stake and fee locks together, ordered by lock id (dayPotBatches),
+//      the same at every seat (ruling on #5221). The day's plan is decided once and every batch transaction pays every payout of it the same
+//      fraction of its own spendable pot (dayBatchSplit, the rule of a round in several federations); each batch has its own nonce.
 //
 // The table has the shape a scalar market's has (lock-settlement.js attestedLockSettlement): a row per paid entry, `netMsat` what its lock
 // holds, `payoutMsat` what the player is owed back, `won` when that is more than the lock - so a winner keeps its lock and is paid the
@@ -28,15 +30,18 @@ import { runsPaidDay, PAID_DAY_VERSION } from './constants.js';
 import { netStakeMsat, DELIVERED, FAILED, isRefund } from './payout.js';
 import { toHex } from './hash.js';
 import { dayRoundOf } from './day-round.js';
+import { sha256 } from './hash.js';
+import { splitByFederation } from './federation-settlement.js';
 
 export { PAID_DAY_VERSION };
 /** Below this many players a paid day is void and every entry refunded (rule 4). */
 export const DAY_POT_MIN_PLAYERS = 3;
 /**
- * The most players a paid day round takes (ruling on #5202 point 4, first activation on testnet): the 51st entry is refused at the lock, before any
- * payment, by name ("today's round is full"). It is the batch size: until rule 7's batches are built no settlement claims more than one batch.
+ * The most players a paid day round takes (ruling on #5221 point 3, replacing #5202 point 4's 50 now that rule 7's batches are built): 500 paid
+ * entries - 1,000 inputs, 20 batches. The 501st is refused at the lock, before any payment, by name ("today's round is full"). Raised only after a
+ * measured settlement of a full day on testnet.
  */
-export const DAY_POT_MAX_PLAYERS = 50;
+export const DAY_POT_MAX_PLAYERS = 500;
 /** The words the 51st entry is refused with (the page says the same before it locks anything). */
 export const DAY_POT_FULL_WHY = `today's round is full: a paid day round takes ${DAY_POT_MAX_PLAYERS} players`;
 
@@ -57,8 +62,10 @@ export function dayDoorFits({ day, entry, paidKeys = [], network = null }) {
   return { ok: true };
 }
 
-/** The most stake-lock inputs one settlement transaction of a day round claims (rule 7). */
+/** The most inputs one settlement transaction of a day round claims (rule 7; ruling on #5221 point 2: stake and fee locks together). */
 export const DAY_SETTLE_BATCH_MAX = 50;
+/** The most batches a day round can have: DAY_POT_MAX_PLAYERS entries, each a stake and a fee lock. */
+export const DAY_BATCHES_MOST = Math.ceil((DAY_POT_MAX_PLAYERS * 2) / DAY_SETTLE_BATCH_MAX);
 /** The splits of rule 3, basis points of the pot. */
 export const DAY_POT_SPLITS = Object.freeze({ WINNER: Object.freeze([10000]), TOP3: Object.freeze([6000, 2500, 1500]), TOP5: Object.freeze([4000, 2500, 1500, 1200, 800]) });
 
@@ -173,8 +180,9 @@ export function dayPotTable({ entries, expiryNear = null }) {
 export { dayExpiryBlocks } from './lock-expiry.js';
 
 /**
- * RULE 7: THE SETTLEMENT'S STAKE CLAIMS IN BATCHES of at most DAY_SETTLE_BATCH_MAX, ordered by lock id (the lock's outpoint, txid hex then
- * output index), so every seat builds the same batches. `claims` [{ outpoint: { txid, outIdx }, ... }] -> [[claim, ...], ...]
+ * RULE 7: THE SETTLEMENT'S CLAIMS IN BATCHES of at most DAY_SETTLE_BATCH_MAX inputs, ordered by lock id (the lock's outpoint, txid hex then
+ * output index), stake and fee locks mixed (ruling on #5221 point 2), so every seat builds the same batches. `claims` [{ outpoint: { txid, outIdx }, ... }]
+ * -> [[claim, ...], ...]
  */
 export function dayPotBatches(claims, max = DAY_SETTLE_BATCH_MAX) {
   const lockId = (c) => `${hexOf(c.outpoint.txid)}:${String(BigInt(c.outpoint.outIdx)).padStart(10, '0')}`;
@@ -183,3 +191,55 @@ export function dayPotBatches(claims, max = DAY_SETTLE_BATCH_MAX) {
   for (let i = 0; i < sorted.length; i += max) out.push(sorted.slice(i, i + max));
   return out;
 }
+
+const BATCH_NONCE_TAG = new TextEncoder().encode('arena day settlement batch v1');
+const BATCH_SCOPE_TAG = new TextEncoder().encode('arena day settlement batch scope v1');
+const u32be = (i) => Uint8Array.from([(i >>> 24) & 0xff, (i >>> 16) & 0xff, (i >>> 8) & 0xff, i & 0xff]);
+const tagged = (tag, roundId, index) => {
+  if (!(roundId instanceof Uint8Array) || roundId.length !== 32) throw new Error('a round id is 32 bytes');
+  if (!Number.isInteger(index) || index < 0) throw new Error('a batch index is a whole number');
+  const m = new Uint8Array(tag.length + 36);
+  m.set(tag); m.set(roundId, tag.length); m.set(u32be(index), tag.length + 32);
+  return sha256(m);
+};
+/** A day batch transaction's nonce (ruling on #5221 point 5): H(tag || round id || batch index)[0:8] - another per batch, the same at every seat. */
+export const dayBatchNonce = (roundId, index) => tagged(BATCH_NONCE_TAG, roundId, index).subarray(0, 8);
+/**
+ * A day batch's SCOPE: 32 bytes naming batch `index` of the round, the key its settlement row, its acks and its peers' asks go by (the seat's
+ * per-part pipeline, as a federation's part of a round in several federations). Not a federation id: the batch's transaction is in the round's
+ * one federation.
+ */
+export const dayBatchScope = (roundId, index) => tagged(BATCH_SCOPE_TAG, roundId, index);
+/** Which batch a table's nonce names (0 ..), or null when it names none of a day round's. */
+export function dayBatchOfNonce(roundId, nonce) {
+  if (!(nonce instanceof Uint8Array) || nonce.length !== 8 || !(roundId instanceof Uint8Array) || roundId.length !== 32) return null;
+  const want = hexOf(nonce);
+  for (let i = 0; i < DAY_BATCHES_MOST; i++) if (hexOf(dayBatchNonce(roundId, i)) === want) return i;
+  return null;
+}
+
+/** Does a day plan settle in batches? More claimed inputs (stake and fee) than one transaction takes. */
+export const dayPlanBatched = (plan) => !!plan && Array.isArray(plan.claims) && plan.claims.length > DAY_SETTLE_BATCH_MAX;
+
+/**
+ * RULE 7, THE BATCH TRANSACTIONS (ruling on #5221 point 1, "A"): the day's ONE plan - decided with no fee, as a round in several federations'
+ * (`plan`, attestedLockSettlement's answer) - split into one balanced transaction per batch: each claims its batch's locks (dayPotBatches over all
+ * the plan's claims) and pays every payout of the plan the same fraction of its own spendable pot, priced by the federation's `fees` (the
+ * splitByFederation rule: dust to the first payout, a part too small for its own output fee spread over the rest; a batch's fee locks whose fee
+ * part reaches nobody stay unclaimed under `unreachedFeesStay`). Answers { ok, settlements: [{ batch, federation: scope hex, nonce, claims,
+ * payouts, ... }] } in batch order - `federation` is the batch's scope (dayBatchScope), the key the seat's per-part rows go by.
+ */
+export function dayBatchSplit(plan, { roundId, fees, unreachedFeesStay = true }) {
+  if (!plan || !plan.ok) return { ok: false, why: plan && plan.why ? plan.why : 'no day plan to split' };
+  if (plan.nothing) return { ok: true, nothing: true, settlements: [] };
+  const batches = dayPotBatches(plan.claims);
+  if (batches.length > DAY_BATCHES_MOST) return { ok: false, why: `${plan.claims.length} inputs make ${batches.length} batches, and a day round has at most ${DAY_BATCHES_MOST}` };
+  const at = new Map(), index = new Map();
+  batches.forEach((b, i) => { const sc = hexOf(dayBatchScope(roundId, i)); index.set(sc, i); for (const c of b) at.set(batchOutKey(c.outpoint), sc); });
+  const split = splitByFederation(plan, { roundId, federationOf: (o) => at.get(batchOutKey(o)) || null, feesOf: () => fees, unreachedFeesStay });
+  if (!split.ok) return split;
+  const settlements = split.settlements.map((s) => ({ ...s, batch: index.get(s.federation), nonce: dayBatchNonce(roundId, index.get(s.federation)) }))
+    .sort((a, b) => a.batch - b.batch);
+  return { ...split, settlements, batches: batches.length };
+}
+const batchOutKey = (o) => `${hexOf(o.txid)}:${String(BigInt(o.outIdx))}`;

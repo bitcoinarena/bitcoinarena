@@ -26,8 +26,8 @@ export const DAY_PAID_FROM_VERSION = 43;
 export const DAY_LOCK_LEFT_MIN = 144;
 /** Below this many players a paid day is void and every entry refunded (day-pot.js DAY_POT_MIN_PLAYERS). */
 export const DAY_PAID_MIN_PLAYERS = 3;
-/** The most players one paid day round takes (ruling 15371 point 4, until rule 7's batches are built). */
-export const DAY_PAID_MAX_PLAYERS = 50;
+/** The most players one paid day round takes (arena-protocol day-pot.js DAY_POT_MAX_PLAYERS; ruling 15495 on #5221 point 3, rule 7's batches built). */
+export const DAY_PAID_MAX_PLAYERS = 500;
 /** The splits of rule 3, basis points of the pot (day-pot.js DAY_POT_SPLITS). */
 const DAY_PAID_SPLITS = Object.freeze({ WINNER: [10000], TOP3: [6000, 2500, 1500], TOP5: [4000, 2500, 1500, 1200, 800] });
 

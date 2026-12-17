@@ -39,6 +39,7 @@ export function dayExpiryHeightOf(round, contract) {
  * restarts sees it again at its next settlement try. -> the why, or null.
  */
 export function noteDayTip(round, roundIdBytes, contract, tip) {
+  if (dayInSettlement(round, roundIdBytes)) return null;
   const h = dayLockExpiryHeight(contract);
   if (h === null || !Number.isInteger(tip)) return dayExpiryNear(round, roundIdBytes);
   if (h - tip < DAY_LOCK_MIN_LEFT) {
@@ -48,7 +49,21 @@ export function noteDayTip(round, roundIdBytes, contract, tip) {
   }
   return dayExpiryNear(round, roundIdBytes);
 }
-const dayExpiryNear = (round, roundIdBytes) => (round && round.dayExpiryNear ? round.dayExpiryNear.get(toHex(roundIdBytes)) || null : null);
+const dayExpiryNear = (round, roundIdBytes) => (round && round.dayExpiryNear && !dayInSettlement(round, roundIdBytes) ? round.dayExpiryNear.get(toHex(roundIdBytes)) || null : null);
+
+/**
+ * IS THE DAY IN ITS SETTLEMENT (ruling on #5221 point 4)? Once any of its settlement transactions is ACCEPTED BY THE FEDERATION - a row is made
+ * ACCEPTED only on the guardians' word that it landed, a shared fact - rule 6's safety net no longer refunds the day: the batches left are settled
+ * as planned, and a lock that expires before its batch lands goes back to its player by its own expiry (that batch's payouts are not made, every
+ * other batch's fractions stand). Before any is accepted, the net applies as before.
+ */
+export function dayInSettlement(round, roundIdBytes) {
+  if (!round) return false;
+  const one = typeof round.lockSettlement === 'function' ? round.lockSettlement(roundIdBytes) : null;
+  if (one && one.state === 'ACCEPTED') return true;
+  const parts = typeof round.fedLockSettlementsOf === 'function' ? round.fedLockSettlementsOf(roundIdBytes) || [] : [];
+  return parts.some((r) => r.state === 'ACCEPTED');
+}
 
 /**
  * THE FINAL'S RESULT (ruling on #5202 point 3): the run's FINAL - its threshold-signed run id - is the evidence, not this seat's own signature. The

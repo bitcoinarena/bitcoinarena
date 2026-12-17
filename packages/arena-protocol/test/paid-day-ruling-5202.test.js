@@ -116,11 +116,13 @@ test('#5125/#5202 point 1: an Arena lock of a paid day round - its block count (
   assert.equal(ask(arena(124500), 0).ok, true, 'the height-free pre-check (before the federation is asked) passes the same lock');
 });
 
-test('#5125/#5202 point 4: the 51st paid entry is refused at the door by name; later attempts and a relayed copy are not counted twice', () => {
+// (the cap of point 4, 50, is 500 since the ruling on #5221 point 3 - rule 7's batches built; day-batches-5221.test.js)
+test('#5125/#5202 point 4 (cap 500 by #5221): the paid entry past the cap is refused at the door by name; later attempts and a relayed copy are not counted twice', () => {
   const day = { paid: true };
-  const keys = Array.from({ length: DAY_POT_MAX_PLAYERS }, (_, i) => b32(i + 1));
+  const b32k = (i) => { const k = new Uint8Array(32); k[30] = (i + 1) >> 8; k[31] = (i + 1) & 0xff; return k; };
+  const keys = Array.from({ length: DAY_POT_MAX_PLAYERS }, (_, i) => b32k(i));
   const e51 = { attempt: 0, stakeMsat: STAKE, playerPubkey: b32(0xee) };
-  assert.equal(DAY_POT_MAX_PLAYERS, 50);
+  assert.equal(DAY_POT_MAX_PLAYERS, 500);
   assert.deepEqual(dayDoorFits({ day, entry: e51, paidKeys: keys.slice(0, 49), network: 'testnet4' }), { ok: true });
   assert.equal(dayDoorFits({ day, entry: e51, paidKeys: keys, network: 'testnet4' }).why, DAY_POT_FULL_WHY);
   assert.match(DAY_POT_FULL_WHY, /today's round is full/);

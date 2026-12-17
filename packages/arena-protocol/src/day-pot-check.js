@@ -15,7 +15,7 @@
 //     or score than its row, or with no row at all, makes the table false.
 // Nothing here is read on what is not shown: an entry contract not handed in leaves the stakes unknown and the self-check is skipped (no
 // slash on missing evidence); the FINALs are the filer's to show.
-import { dayPotTable } from './day-pot.js';
+import { dayPotTable, dayBatchOfNonce, dayBatchSplit, dayPotBatches } from './day-pot.js';
 import { attestedLockSettlement } from './lock-settlement.js';
 import { refundKeyOf } from './stake-lock.js';
 import { entryId as entryIdOf } from './contracts.js';
@@ -66,6 +66,10 @@ export function dayTableDiffers({ table, entries, fees = null, contract = null, 
     const id = hex(r.entryId), want = owed.has(id) ? owed.get(id) : 0n;
     if (r.amountMsat !== want) out.push(`entry ${id.slice(0, 16)} is owed ${r.amountMsat} msat in the table and the day's ranking owes it ${want}`);
   }
+  // A BATCH TRANSACTION'S TABLE (ruling on #5221 point 5): its nonce names its batch, and it claims exactly the due locks of THAT batch and pays
+  // exactly that batch's fraction of the day's one plan
+  const batch = table.roundId ? dayBatchOfNonce(table.roundId, table.nonce) : null;
+  if (batch !== null) { out.push(...batchDiffers({ table, t, shown, entries, fees, contract, batch })); return out; }
   // THE STAKE LOCKS CLAIMED ARE EXACTLY THOSE THE DAY DOES NOT LET KEEP THEIR LOCK (a void day claims none: it settles nothing)
   const claimed = new Set(table.claims.filter((c) => c.kind !== 'fee').map((c) => hex(c.entryId)));
   const due = new Set(t.refunded ? [] : t.rows.filter((r) => !r.won && r.netMsat > 0n).map((r) => r.entryId));
@@ -90,6 +94,67 @@ export function dayTableDiffers({ table, entries, fees = null, contract = null, 
     const k = `${hex(p.payoutPk)}:${p.msat}`;
     if (lines.get(k)) lines.set(k, lines.get(k) - 1);
     else out.push(`the day's ranking pays ${hex(p.payoutPk).slice(0, 16)} ${p.msat} msat and the transaction does not`);
+  }
+  return out;
+}
+
+const NO_FEES = { ppm: 0n, baseMsat: 0n };
+/**
+ * ONE BATCH'S TABLE (ruling on #5221 point 5). The day's claimed locks - every due stake lock and every paid entry's fee lock, by the outpoints
+ * their Entry Contracts name - ordered and cut into batches as every seat cuts them (dayPotBatches): the table's stake claims are exactly the due
+ * stake locks of its batch, its fee claims only fee locks of its batch; and with `fees`, its stake payouts exactly that batch's fraction of the
+ * day's one plan (dayBatchSplit). An entry whose lock outpoints are not shown leaves the claims unread (no slash on missing evidence).
+ */
+function batchDiffers({ table, t, shown, entries, fees, contract, batch }) {
+  const out = [];
+  if (t.refunded) return ['a void day claims nothing, and this table is a batch of its settlement'];
+  const due = new Set(t.rows.filter((r) => !r.won && r.netMsat > 0n).map((r) => r.entryId));
+  const all = [];
+  for (const e of shown) {
+    const c = entries.get(e.entryId);
+    if (due.has(e.entryId)) {
+      if (!c || !c.stakeLockOutpoint) return out;
+      all.push({ entryId: e.entryId, kind: 'stake', outpoint: c.stakeLockOutpoint });
+    }
+    if (e.attempt === 0 && typeof e.stakeMsat === 'bigint' && e.stakeMsat > 0n && e.feeMsat > 0n) {
+      if (!c || !c.feeLockOutpoint) return out;
+      all.push({ entryId: e.entryId, kind: 'fee', outpoint: c.feeLockOutpoint });
+    }
+  }
+  const batches = dayPotBatches(all);
+  if (batch >= batches.length) return [`the table names batch ${batch} and the day's locks make ${batches.length}`];
+  const mine = batches[batch];
+  const want = new Set(mine.filter((c) => c.kind === 'stake').map((c) => outKey(c.outpoint)));
+  const feeIn = new Set(mine.filter((c) => c.kind === 'fee').map((c) => outKey(c.outpoint)));
+  const has = new Set(table.claims.filter((c) => c.kind !== 'fee').map((c) => outKey(c.outpoint)));
+  for (const k of has) if (!want.has(k)) out.push(`the stake lock at ${k.slice(0, 16)} is claimed in batch ${batch} and the day's ranking and lock order do not claim it there`);
+  for (const k of want) if (!has.has(k)) out.push(`the stake lock at ${k.slice(0, 16)} is left out of batch ${batch} and the day's ranking claims it there`);
+  for (const c of table.claims) if (c.kind === 'fee' && !feeIn.has(outKey(c.outpoint))) out.push(`the fee lock at ${outKey(c.outpoint).slice(0, 16)} is not of batch ${batch}`);
+  if (out.length || !fees) return out;
+  // THE BATCH'S STAKE PAYOUTS: the day's one plan (no fee), split over the batches at the federation's fee rule; the fee part is the nodes' and not read
+  const byId = new Map(shown.map((e) => [e.entryId, e]));
+  const locks = new Map();
+  for (const c of all) {
+    if (c.kind !== 'stake') continue;
+    const e = byId.get(c.entryId);
+    const r = t.rows.find((x) => x.entryId === c.entryId);
+    locks.set(hex(e.pubkey), { outpoint: c.outpoint, amountMsat: r.netMsat, refundPk: refundKeyOf(e.pubkey) });
+  }
+  let plan;
+  try { plan = attestedLockSettlement({ roundId: table.roundId, table: t, entries: shown, locks, fees: NO_FEES, feeLocks: new Map(), contract }); } catch { return out; }
+  if (!plan || !plan.ok || plan.nothing) return out;
+  const feeClaims = all.filter((c) => c.kind === 'fee').map((c) => ({ ...c, amountMsat: byId.get(c.entryId).feeMsat }));
+  let split;
+  try { split = dayBatchSplit({ ...plan, claims: [...plan.claims, ...feeClaims] }, { roundId: table.roundId, fees }); } catch { return out; }
+  if (!split.ok) return out;
+  const s = split.settlements.find((x) => x.batch === batch);
+  const lines = new Map();
+  for (const p of table.payouts) { const k = `${hex(p.payoutPk)}:${p.msat}`; lines.set(k, (lines.get(k) || 0) + 1); }
+  for (const p of (s ? s.payouts : [])) {
+    if (p.kind !== 'qualifier') continue;
+    const k = `${hex(p.payoutPk)}:${p.msat}`;
+    if (lines.get(k)) lines.set(k, lines.get(k) - 1);
+    else out.push(`batch ${batch} of the day's plan pays ${hex(p.payoutPk).slice(0, 16)} ${p.msat} msat and the transaction does not`);
   }
   return out;
 }
