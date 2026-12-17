@@ -42,8 +42,10 @@ test('#4531 guard: configured by the signed list, serves the signed bytes; other
   const net = new Map(Object.entries(files));
   const { sw, told } = guard(net);
   // before any configuration nothing is served
+  // (kanban #5129: a navigation gets no node file but the way through the login page; a file load is refused)
   const none = await sw.answer(req('index.html', true));
-  assert.equal(none.status, 409); assert.match(await none.text(), /open it through the login page/);
+  assert.equal(none.headers.get('x-arena-sw'), 'relogin'); assert.match(await none.text(), /Open it through the login page/);
+  assert.equal((await sw.answer(req('index.html'))).status, 409);
   // a configuration that names another guard is refused
   await assert.rejects(sw.configure({ list: listOf(files), selfHash: sha(enc.encode('other')), node: NODE }), /not the ones the login page checked/);
   const ok = await sw.configure({ list: listOf(files), release: '2026.2.0-rc.5', selfHash: sha(SRC), node: NODE });

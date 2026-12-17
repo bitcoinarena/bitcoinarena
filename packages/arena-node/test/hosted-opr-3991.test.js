@@ -144,7 +144,11 @@ test('#3991 the hosted client\'s batches and marks are the devnet player\'s byte
   { const lib = require3991(ROOT + 'tools/hosted-games/lib/arena-client.js');
     assert.throws(() => lib.decodeEntryContract(encodeEntryContract(e)), /neither its federation/);
     assert.equal(toHex(entryId(decodeEntryContract(encodeEntryContract(e)))), toHex(eid));
-    assert.match(readFileSync(ROOT + 'packages/orange-pill-run/client/src/hosted-run.js', 'utf8'), /import \{ decodeEntryContract, entryId \} from "\.\.\/\.\.\/\.\.\/arena-protocol\/src\/contracts\.js"/); }
+    // kanban #5160: the import names decodeEntryContract and entryId among whatever else it takes from contracts.js (runTicksForEntry since #4546)
+    const imp = readFileSync(ROOT + 'packages/orange-pill-run/client/src/hosted-run.js', 'utf8').match(/^import \{([^}]*)\} from "\.\.\/\.\.\/\.\.\/arena-protocol\/src\/contracts\.js";$/m);
+    assert.ok(imp, 'the hosted client imports from the protocol package\'s contracts.js');
+    const names = imp[1].split(',').map((x) => x.trim());
+    for (const n of ['decodeEntryContract', 'entryId']) assert.ok(names.includes(n), `the hosted client takes ${n} from contracts.js, not a copy`); }
   // the level the seats hold, the seed the core derives
   const candles = DAY.candles, seed = CORE.levelSeed(candles, toHex(rid)).seed;
   setDayLevelSource((contract, core) => ({ candles, seed: sandboxFor(core).call('levelSeed', { candles, roundId: toHex(rid), config: {} }).seed }));

@@ -26,6 +26,8 @@ export const GAMES_ANSWER_MAX_BYTES = 2 * 1024 * 1024;
 const GAMES_ANSWER_MS = 6000;
 /** How long GET /games waits for the last seats once three quarters of them answered (kanban #3289). */
 export const GAMES_MOST_MS = 500;
+/** kanban #5121: once half the seats answered, the rest are waited for this long at most. */
+export const GAMES_HALF_MS = 1000;
 // ONE SEAT'S ANSWER IS BOUNDED (kanban #2558, audit #1489 r13: one seat listing 2000 made-up manifests cost one games read 2001
 // developer-signature checks and 2002 refusals, and - signed under its own throwaway key - would have filled the lobby with tiles):
 // at most this many of a seat's games are decoded and checked, the census-listed ids first. An honest seat lists every VERSION it
@@ -72,7 +74,10 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
     const abort = new AbortController();
     const one = fetcher(`${node}/games`, { signal: AbortSignal.any ? AbortSignal.any([abort.signal, AbortSignal.timeout(answerMs)]) : AbortSignal.timeout(answerMs) })
       .then(async (r) => ({ r, body: r.ok ? await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
-    one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS); });
+    // AND HALF IN, THE REST GET 1 s MORE (kanban #5121, the owner 2026-12-15 15:08Z on his phone: "Finding the nodes …" stayed at 8 % while the
+    // seat host's seven seats answered in 3-8 s under load and the other seven at once - three quarters were never in before the read's own limit)
+    one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS);
+      else if (unique.length >= 4 && answeredCount * 2 >= unique.length) setTimeout(settle, GAMES_HALF_MS); });
     return Promise.race([one, settled.then(() => { abort.abort(); return { e: new Error(`did not answer within ${GAMES_MOST_MS} ms of three quarters of the seats`) }; })]);
   }));
   for (const [k, node] of unique.entries()) {
@@ -163,7 +168,7 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
   for (const got of byId.values()) {
     const named = got.named || [];
     const title = agreed(named, (n) => n.title);
-    if (title !== null) got.title = title;
+    if (title !== null) { got.title = title; got.titleAgreed = true; }   // kanban #5121b: a tile takes its words from a version that has them
     const icon = agreed(named, (n) => n.icon);
     // A LISTED GAME THE PAGE HAS AN ICON FOR SHOWS THE PAGE'S OWN (kanban #4156): its bytes came from the first seat in the lobby's order that
     // named the agreed path, so that one seat chose the image; a listed game the page has no copy of keeps the #2033 rule
@@ -205,15 +210,22 @@ export function oneTilePerGame(games) {
   const out = [];
   for (const versions of groups.values()) {
     versions.sort((a, b) => ((b.manifest && b.manifest.version) || 0) - ((a.manifest && a.manifest.version) || 0));
-    const shown = versions[0];
+    // THE NEWEST VERSION THAT HAS ROUNDS (kanban #5121b, 2026-12-15 live: RPS v18 and Up/Down v30 were hosted while the day's grids were posted at
+    // v17/v29 - the tile showed the new version with 0 rounds and its raw name "btc-updown-15m"): the tile plays the newest version with live
+    // rounds, the newest when none has any; its title and icon are the newest version's that the seats agree on, never a bare gameName while
+    // an older version has its words
+    const played = versions.find((g) => Number(g.live && g.live.rounds) > 0) || versions[0];
+    const worded = played.titleAgreed ? played : (versions.find((g) => g.titleAgreed) || played);
+    const shown = worded === played ? played : Object.assign({}, played, { title: worded.title, icon: played.icon || worded.icon || null });
     // `older`: the other versions, each with its own info - a description its developer signed for that version's id, which
     // the tile shows while the shown version carries none that stands (checkedGameInfoOfTile)
     // WHAT THE LOBBY LISTS, THE TILE COUNTS (2026-10-31: "keine Runden fuer next block", while the seats held v6's rounds and hosted v7
     // with none): Next Block's lobby shows every version's rounds (ARENA_GAME_IDS), so its tile adds them up.
     // ROCK PAPER SCISSORS THE SAME (the owner 2026-11-12 ~06:50Z "Es wird keine rps runde angezeigt": RPS v10 was hosted before any v10 table
     // was posted, its lobby read every version - index.html everyVersion - but the tile counted v10 alone: "14 | 0 | 0" beside 44 open v9 rounds)
+    // Up or Down's lobby lists one version (its tile, now the newest with rounds - kanban #5121b), so its tile counts that version's
     const live = (shown.name === 'nextblock' || shown.name === 'rock-paper-scissors') && shown.live ? { live: versions.reduce((n, g) => ({ rounds: n.rounds + (Number(g.live && g.live.rounds) || 0), players: n.players + (Number(g.live && g.live.players) || 0) }), { rounds: 0, players: 0 }) } : {};
-    out.push(Object.assign({}, shown, live, { versions: versions.map((g) => g.id), older: versions.filter((g) => g !== shown) }));
+    out.push(Object.assign({}, shown, live, { versions: versions.map((g) => g.id), older: versions.filter((g) => g !== played) }));
   }
   return out;
 }

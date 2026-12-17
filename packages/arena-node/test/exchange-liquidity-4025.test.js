@@ -128,7 +128,7 @@ test('#4025 an invoice the gateway does not make ends the fund with its reason; 
 });
 
 test('#4025 beside the guardians the keeper wallet reaches them at their local doors (the seats\' overrides), not through the Funnel', { timeout: 60000 }, async () => {
-  const pub = 'wss://beelink.example/fed2-4/guardian-next';
+  const pub = 'wss://seat-host.example/fed2-4/guardian-next';
   const r = await tool(['balance'], { FAKE_WS: pub, FM_WS_API_CONNECT_OVERRIDES: `${pub}=ws://127.0.0.1:9/guardian-next,${pub}/=ws://127.0.0.1:9/guardian-next/` });
   assert.equal(r.code, 0, r.out);
   assert.equal(r.lines.find((l) => l.step === 'ws').url, 'ws://127.0.0.1:9/guardian-next');

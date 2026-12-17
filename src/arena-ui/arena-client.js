@@ -47,7 +47,10 @@ function utf8Encode(str) {
  * bad input accepts messages a stricter peer rejects.
  */
 function utf8Decode(bytes) {
-  let s = '';
+  // ONE FLAT STRING, NOT A CHAIN OF `s +=` (kanban #5215): appending a character at a time left a cons-string tree in V8 - a 40-character
+  // relay URL held ~0.8 KB - and a seat keeps tens of thousands of decoded contracts (7 relays each): 6.8 M such pieces, ~360 MB of a
+  // seat's heap. The code units are gathered and made into one string at the end; the string and every error are as before.
+  const units = [];
   for (let i = 0; i < bytes.length;) {
     const b0 = bytes[i];
     let c, need;
@@ -72,14 +75,17 @@ function utf8Decode(bytes) {
     if (c > 0x10ffff) throw new Error('code point out of range at ' + i);
     if (c >= 0xd800 && c <= 0xdfff) throw new Error('surrogate encoded in UTF-8 at ' + i);
 
-    if (c < 0x10000) s += String.fromCharCode(c);
+    if (c < 0x10000) units.push(c);
     else {
       c -= 0x10000;
-      s += String.fromCharCode(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
+      units.push(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
     }
     i += need + 1;
   }
-  return s;
+  if (units.length <= 4096) return String.fromCharCode.apply(null, units);
+  const parts = [];
+  for (let k = 0; k < units.length; k += 4096) parts.push(String.fromCharCode.apply(null, units.slice(k, k + 4096)));
+  return parts.join('');
 }
 
 // ---- arena-protocol/src/encode.js
@@ -288,13 +294,63 @@ const K = new Int32Array([
 
 const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) | 0;
 
+// On Node 22.3+/24, use OpenSSL's hardware-accelerated SHA-256 via process.getBuiltinModule
+// with no static `node:crypto` import, so browser bundles (arena-client/tools/bundle.js) and
+// sandboxed game cores stay pure JS with zero bundler or runtime changes.
+const _sha256NodeCrypto = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
+  ? process.getBuiltinModule('node:crypto')
+  : null;
+const _sha256NativeHash = _sha256NodeCrypto && typeof _sha256NodeCrypto.hash === 'function'
+  ? _sha256NodeCrypto.hash
+  : null;
+const _sha256NativeCreate = _sha256NodeCrypto && typeof _sha256NodeCrypto.createHash === 'function'
+  ? _sha256NodeCrypto.createHash
+  : null;
+
+function _toTightUint8(buf) {
+  // Copy out of Node's 8 KB Buffer slab pool when pooled so long-lived 32-byte IDs
+  // do not pin whole 8 KB slabs in memory.
+  if (buf.buffer.byteLength === 32 && buf.byteOffset === 0) {
+    return new Uint8Array(buf.buffer, 0, 32);
+  }
+  const out = new Uint8Array(32);
+  out.set(buf);
+  return out;
+}
+
+/** Pure-JS SHA-256 (32 raw digest bytes). Always available; used in browsers and parity tests. */
+function sha256bytesPure(bytes) {
+  return words(bytes);
+}
+
 /** Returns the 32 raw digest bytes. */
 function sha256bytes(bytes) {
+  if (_sha256NativeHash !== null) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return _toTightUint8(_sha256NativeHash('sha256', view, 'buffer'));
+  }
   return words(bytes);
+}
+
+/** Returns the 32 raw digest bytes of `a || b` without copying on Node. */
+function sha256pair(a, b) {
+  if (_sha256NativeCreate !== null) {
+    const va = a instanceof Uint8Array ? a : new Uint8Array(a);
+    const vb = b instanceof Uint8Array ? b : new Uint8Array(b);
+    return _toTightUint8(_sha256NativeCreate('sha256').update(va).update(vb).digest());
+  }
+  const buf = new Uint8Array(a.length + b.length);
+  buf.set(a, 0);
+  buf.set(b, a.length);
+  return words(buf);
 }
 
 /** Returns a 64-character lower-case hex digest of the bytes given. */
 function sha256hex(bytes) {
+  if (_sha256NativeHash !== null) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return _sha256NativeHash('sha256', view, 'hex');
+  }
   const w = words(bytes);
   const digits = '0123456789abcdef';
   let out = '';
@@ -485,11 +541,7 @@ function tagPrefix(tag) {
 const sha256 = (bytes) => sha256bytes(bytes);
 
 function taggedHash(tag, bytes) {
-  const prefix = tagPrefix(tag);
-  const buf = new Uint8Array(prefix.length + bytes.length);
-  buf.set(prefix, 0);
-  buf.set(bytes, prefix.length);
-  return sha256bytes(buf);
+  return sha256pair(tagPrefix(tag), bytes);
 }
 
 
@@ -4596,6 +4648,7 @@ function privateAddress(ip) {
 
 
 
+
 /**
  * What a game's result is (§0A.7, §0A.7a): a replayed run, or an outcome its attestors sign (a price, an
  * event - a prediction market), with no core and no run.
@@ -5189,13 +5242,38 @@ function manSignedPlan(dev, list) {
   }
   return { plan, threshold };
 }
-function manSignedVerdict(p, results) {
+function manSignedVerdict(p, results, m = null) {
   if (p.why) return { ok: false, why: p.why };
   const bad = results.findIndex((x) => x !== true);
   if (bad >= 0) return { ok: false, why: `its signature by key ${toHex(p.plan[bad].key).slice(0, 16)} does not verify` };
   const by = [...new Set(p.plan.map((x) => toHex(x.key)))];
-  if (by.length < p.threshold) return { ok: false, why: `${by.length} distinct key${by.length === 1 ? '' : 's'} signed it, ${p.threshold} needed` };
+  if (by.length < p.threshold) {
+    // kanban #5124: a developer's own manifest (never a handover) of the release set, signed by key 2, on a testnet4 build
+    if (m && testnetKey2Stands(m, by)) return { ok: true, by, testnetKey2: true };
+    return { ok: false, why: `${by.length} distinct key${by.length === 1 ? '' : 's'} signed it, ${p.threshold} needed` };
+  }
   return { ok: true, by };
+}
+
+/**
+ * A TESTNET GAME VERSION BY RELEASE KEY 2 ALONE (kanban #5124, the owner's decision 2026-12-15 "A ja", as #4507's testnet test builds): on a
+ * build for testnet4 a manifest whose developer is the release key set of #3920 (2 of 3; its id below) stands when its signatures - every one
+ * verifying - include release key 2's, though fewer than the threshold. Nothing else: another key set keeps its threshold, key 1 or key 3
+ * alone does not stand, a handover (continuesFamily) keeps its parent's threshold. THE NETWORK IS THE BUILD'S OWN CONSTANT (constants.js
+ * NETWORK_ID, 27A.9: never a value from a manifest, a round or a setting): a mainnet build has another id, and there the 2-of-3 rule is the
+ * only one. `networkId` is for the tests alone; no caller passes it.
+ */
+const TESTNET_KEY2_MANIFESTS = Object.freeze({
+  developer: '2688a7e16858e564f310c5ce4d00845bee70d9da0024e168b139541fb97801a7',   // devKeySetId of the release set, 2 of 3, keys ascending
+  key: '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e',         // release key 2
+  network: toHex(NETWORK_ID_TESTNET4) });
+function testnetKey2Stands(m, by, networkId = NETWORK_ID) {
+  try {
+    if (!(networkId instanceof Uint8Array) || toHex(networkId) !== TESTNET_KEY2_MANIFESTS.network) return false;
+    if (!hasKeySet(m) || toHex(m.gameDevPubkey) !== TESTNET_KEY2_MANIFESTS.developer) return false;
+    if (toHex(devKeySetId(m.devKeySet)) !== TESTNET_KEY2_MANIFESTS.developer) return false;
+    return Array.isArray(by) && by.includes(TESTNET_KEY2_MANIFESTS.key);
+  } catch { return false; }
 }
 const manTryCheck = (check, sig, digest, key) => { try { return check(sig, digest, key) === true; } catch { return false; } };
 const manSigsOf = (m) => (hasKeySet(m) ? m.signatures : [{ index: 0, signature: m.signature }]);
@@ -5205,7 +5283,7 @@ function developerSigned(m, verify, digest = null) {
   let d; try { d = digest || manifestBodyId(m); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
   if (typeof verify !== 'function') return { ok: false, why: 'no verifier to check its developer\'s signature' };
   const p = manSignedPlan(m, manSigsOf(m));
-  return manSignedVerdict(p, p.why ? [] : p.plan.map((x) => manTryCheck(verify, x.sig, d, x.key)));
+  return manSignedVerdict(p, p.why ? [] : p.plan.map((x) => manTryCheck(verify, x.sig, d, x.key)), m);
 }
 async function developerSignedAsync(m, verify, digest = null) {
   let d; try { d = digest || manifestBodyId(m); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
@@ -5213,7 +5291,7 @@ async function developerSignedAsync(m, verify, digest = null) {
   const p = manSignedPlan(m, manSigsOf(m));
   const results = [];
   if (!p.why) for (const x of p.plan) { let v = false; try { v = (await verify(x.sig, d, x.key)) === true; } catch { v = false; } results.push(v); }
-  return manSignedVerdict(p, results);
+  return manSignedVerdict(p, results, m);
 }
 
 /**
@@ -8900,7 +8978,7 @@ function readSlice(bytes, at, what) {
 
 // ONE PARSE PER RAW TRANSACTION, SHARED BY EVERY READER OF THE SAME BLOCKS (kanban #4063, measured 2026-12-02 on a live seat's chain: the
 // census of one height parsed every transaction of its ~8,300-block view again in newestUpdates, and a posted series derives seven such
-// censuses - 115 s of processor a posting on a Beelink seat, the loop held ~2 min). Kept with the raw bytes (a WeakMap: they go with the
+// censuses - 115 s of processor a posting on a test seat, the loop held ~2 min). Kept with the raw bytes (a WeakMap: they go with the
 // block); the same bytes parse to the same transaction, so a kept parse is the parse. Nothing writes a parse or its raw in place.
 const PARSED_KEPT = new WeakMap();
 function parseTransactionKept(raw) {
@@ -11048,7 +11126,7 @@ function newestUpdates(view, entries, { atHeight, network = 'regtest', verify, s
     if (height > atHeight) return;
     // WHAT EACH BLOCK CARRIES, READ ONCE PER BLOCK AND NETWORK (kanban #4063, measured 2026-12-02 on a live testnet4 seat's ~8,300-block
     // view: this loop parsed and hashed every transaction and decoded every bond body again for each census - 3.8 s of a 8.7 s derivation
-    // on a MacBook). Only the transactions this rule reads are kept: the ones carrying an update payload (their reading, when it is one),
+    // on a test machine). Only the transactions this rule reads are kept: the ones carrying an update payload (their reading, when it is one),
     // and those paying the bond marker (their committed bodies). What follows - which node, which entry, whose signature - is per call.
     const carried = keptForBlock(block.transactions || [], `updates:${network}`, () => updatesInBlock(block.transactions || [], network));
     for (const c of carried) {
@@ -16277,7 +16355,7 @@ function chainViewOf(view) {
     if (view.blocks[i].positions !== undefined)
       return { ok: false, why: `block ${height} is offered as part of a block, and only a seat's own index (partialViewOf) makes one` };
     // THE ROOT OF A BLOCK'S TRANSACTIONS, READ ONCE PER LIST (kanban #4063: every census of a ~8,300-block view hashed every transaction's
-    // merkle tree again - 0.9 s of each derivation on a MacBook). Compared with this header's claim on every call, as before.
+    // merkle tree again - 0.9 s of each derivation on a test machine). Compared with this header's claim on every call, as before.
     let read;
     try { read = merkleKept(view.blocks[i].transactions); }
     catch (e) { return { ok: false, why: `block ${height} carries something that is not a transaction: ${e.message}` }; }
@@ -16466,7 +16544,7 @@ function chainFactsAt(blocks, censusHeight) {
 
 // THE SAME FACTS, READ ONCE PER CHAIN AND KEPT AS IT GROWS (kanban #4063, measured 2026-12-02: a live testnet4 seat's census reads every block
 // from 156,036 - ~8,300 blocks, 88,000 transactions - and chainFactsAt built its four maps over all of them twice per census, every census
-// height again; a posted series derives seven, and with newestUpdates and the merkle checks a posting held a Beelink seat's loop ~2 min).
+// height again; a posted series derives seven, and with newestUpdates and the merkle checks a posting held a seat's loop ~2 min).
 // A view of consecutive heights is read into one index per first block, extended block by block as later heights are asked, and answered at
 // any height it covers by the heights it holds: created where the first copy of a txid appeared, spent at the last spend at or below the
 // height - what reading the blocks up to that height gives. The blocks are compared by their transaction lists (the very objects, shared
@@ -29693,7 +29771,7 @@ const KNOWN_GOOD_FEDERATIONS = Object.freeze({
   // federations", "always take the federation with less funds"); its record signed by all 7, measured on the live page 22:45Z
   'b18947f085d40df3ce4bc8ac64df9c45256223e88fe7fdbdebf3eae13fb10b73': Object.freeze({ name: 'Arena testnet4 B', network: 'testnet4', nominal: 7, threshold: 5 }),
   // B's successor (kanban #326 step 5, 2026-10-20): seven guardians, 5 of 7 (its client config: 7 api endpoints); its record OPEN and signed by
-  // 6 at 157,128 on every seat measured, B's record names it; gw-b holds 98,999 sat of its e-cash. A CRITICAL B's funds move here by themselves
+  // 6 at 157,128 on every seat measured, B's record names it; its gateway holds 98,999 sat of its e-cash. A CRITICAL B's funds move here by themselves
   // NO NEW DEPOSITS (kanban #807, the owner 2026-11-02): what it holds stays and plays out; new money goes to A.
   '4dc88be70830d3619fd8742eaf639ab297774850cc68a203aad5b10a21e1fe98': Object.freeze({ name: 'Arena testnet4 B2', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true, noNewRounds: true }),
   // the regtest stand-in every test and vector uses (test-federation.js) - never one that holds money
@@ -29819,7 +29897,7 @@ function lockSecretFor(seed, roundId) {
  * A WRITE THE BROWSER REFUSES FOR ROOM (2026-10-30, order at "locking your stake": a wallet's write that throws QuotaExceededError ends in the lock
  * client's panic, and every wallet call of that page then hangs until a reload): `onStorageFull` frees what it can, and the write is tried once more.
  */
-// A WALLET'S KEYS AND VALUES, PACKED (kanban #883, 2026-10-31, iPhone log: 4,992,831 characters in 3,759 keys, a deposit paid and never claimed): the client hands
+// A WALLET'S KEYS AND VALUES, PACKED (kanban #883, 2026-10-31, a phone's log: 4,992,831 characters in 3,759 keys, a deposit paid and never claimed): the client hands
 // hex, two characters a byte, and iOS Safari gives 5 million characters. 15 bits to a character is under a third of that, and nothing has to be deleted for it.
 const PACKED = '~';
 function packHex(hex) {
@@ -31292,7 +31370,7 @@ async function scanLostDeposits({ client, storage, federationId, lost = [], onCl
     next = got.next; done = !!got.done;
     for (const f of got.found) {
       foundN++;
-      // BOUNDED, ONE BY ONE (kanban #883, the owner's iPhone: one wait that never ended held the whole scan, so its "done" never came and unpaid invoices stayed in the red line)
+      // BOUNDED, ONE BY ONE (kanban #883, the owner's phone: one wait that never ended held the whole scan, so its "done" never came and unpaid invoices stayed in the red line)
       // AND ITS ENTRY GOES WHEN ITS RECEIVE ENDS, not before it (kanban #1179): a page closed meanwhile resumes it
       waits.push(withinMs(client.awaitReceive(f.operation), 60000, 'the claim did not end').then((final) => {
         if (!depositEnded(storage, federationId, f.operation, final, { operation: f.operation, amountMsat: BigInt(f.msat) })) return;
@@ -47365,7 +47443,10 @@ function pickFederation(statuses, { known = () => true, need = 'deposit' } = {})
   // a federation whose deposits are stopped (an alarm, or its load on mainnet) is not picked (kanban #1093 part 5, #807); AND ITS allows SAY
   // SO for what is asked (kanban #2611, feedback #040): a federation #2605 holds (OPEN, but a record says HALTED or CLOSED and this client has
   // no guardian keys) is OPEN with deposit and join off - the lock picker and the evacuation target read only the status and took it
-  const open = (statuses || []).filter((f) => f && f.status === 'OPEN' && known(f.federation) && !(need === 'deposit' && f.alarm) && !(f.allows && f.allows[need] === false));
+  // AND NEVER, FOR A DEPOSIT, ONE THAT TAKES NO NEW DEPOSITS (kanban #5121, live 2026-12-15 ~14:50Z: the login page handed every new wallet
+  // 4dc88be7 - noNewDeposits since #807, load 8 % so always the lowest - and its welcome found no e-cash ready and no invoice allowed: 0 sat)
+  const open = (statuses || []).filter((f) => f && f.status === 'OPEN' && known(f.federation) && !(need === 'deposit' && f.alarm) && !(f.allows && f.allows[need] === false)
+    && !(need === 'deposit' && !takesDeposits(f.federation)));
   if (!open.length) return null;
   const loadOf = (f) => (typeof f.load === 'number' ? f.load : Infinity);
   return [...open].sort((a, b) => loadOf(a) - loadOf(b) || (b.height || 0) - (a.height || 0))[0];
@@ -50117,7 +50198,7 @@ function namesToCheck(counts, signerNodes) {
   return out;
 }
 
-// A NODE WHOSE READ FAILED IS NOT ASKED AGAIN FOR FAILED_NODE_SKIP_MS (kanban #1133: every lobby read on the owner's iPhone asked the 7 stopped
+// A NODE WHOSE READ FAILED IS NOT ASKED AGAIN FOR FAILED_NODE_SKIP_MS (kanban #1133: every lobby read on the owner's phone asked the 7 stopped
 // T3 seats and the dead quick tunnels its kept list holds, 11 nodes, and paid for them each second). Failed means the read failed outright -
 // it could not load, or answered a status that is not OK; a node that is only slow (silent) is asked as before. Kept in the browser's storage
 // (key arena.nodes.down: node -> until, ms), so a reload skips them too; a node that answers is out of the list at once; when every node of a
@@ -50250,7 +50331,7 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
   const why = { listings: 0, rounds: said.size, contracts: 0, stale: 0, sigFalse: 0, notEnough: 0 };
   for (const counts of said.values()) why.listings += counts.length;
   // A ROUND'S CONTRACT FROM A NODE THAT ANSWERED FIRST, so a silent one costs its limit once per paint, not once per row.
-  // AND A NODE WHOSE READ FAILED OUTRIGHT GOES LAST TOO (kanban #1133, the owner's iPhone 2026-11-05 09:10 local: "raw 0 ... ref 11" - the page's
+  // AND A NODE WHOSE READ FAILED OUTRIGHT GOES LAST TOO (kanban #1133, the owner's phone 2026-11-05 09:10 local: "raw 0 ... ref 11" - the page's
   // kept list began with dead quick tunnels and the stopped T3 seats; fetchRound asked each of them twice, in order, before a live seat, so
   // every contract came late or not at all, and a round that failed is held unreadable for UNREADABLE_MS: the lobby showed no window).
   // Order: answered, then silent, then failed.
@@ -50260,7 +50341,7 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
   // KEPT BY ID, FETCHED 16 AT A TIME (2026-09-30, testnet4 series 3cfbe516: ~450 rounds listed, each contract
   // fetched one after another on every paint). A round's id is its contract's hash, so a kept contract cannot go stale.
   // THE SOONEST FIRST, A FEW AT A READ (kanban #946, measured 2026-11-01: 304 contracts before the first paint, 3.6 of 7.7 s): a lobby shows the next round of each kind; the far ones come with the next reads
-  // THE OPENED GAME'S CONTRACTS FIRST (kanban #1133, the owner's iPhone on UI 549: client 3.1 s, the lobby's first answer 13.2 s - its first read
+  // THE OPENED GAME'S CONTRACTS FIRST (kanban #1133, the owner's phone on UI 549: client 3.1 s, the lobby's first answer 13.2 s - its first read
   // listed 157 rounds of every game and fetched 64 contracts, soonest first, mostly another game's, before it answered): with `preferGames`
   // (the page's chosen game's version ids), that game's rounds are fetched first and every one of them, the rest of the read at most
   // LOBBY_OTHER_CONTRACTS_PER_READ; the others follow on the next reads, a second apart
@@ -53671,6 +53752,8 @@ const GAMES_ANSWER_MAX_BYTES = 2 * 1024 * 1024;
 const GAMES_ANSWER_MS = 6000;
 /** How long GET /games waits for the last seats once three quarters of them answered (kanban #3289). */
 const GAMES_MOST_MS = 500;
+/** kanban #5121: once half the seats answered, the rest are waited for this long at most. */
+const GAMES_HALF_MS = 1000;
 // ONE SEAT'S ANSWER IS BOUNDED (kanban #2558, audit #1489 r13: one seat listing 2000 made-up manifests cost one games read 2001
 // developer-signature checks and 2002 refusals, and - signed under its own throwaway key - would have filled the lobby with tiles):
 // at most this many of a seat's games are decoded and checked, the census-listed ids first. An honest seat lists every VERSION it
@@ -53717,7 +53800,10 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
     const abort = new AbortController();
     const one = fetcher(`${node}/games`, { signal: AbortSignal.any ? AbortSignal.any([abort.signal, AbortSignal.timeout(answerMs)]) : AbortSignal.timeout(answerMs) })
       .then(async (r) => ({ r, body: r.ok ? await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
-    one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS); });
+    // AND HALF IN, THE REST GET 1 s MORE (kanban #5121, the owner 2026-12-15 15:08Z on his phone: "Finding the nodes …" stayed at 8 % while the
+    // seat host's seven seats answered in 3-8 s under load and the other seven at once - three quarters were never in before the read's own limit)
+    one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS);
+      else if (unique.length >= 4 && answeredCount * 2 >= unique.length) setTimeout(settle, GAMES_HALF_MS); });
     return Promise.race([one, settled.then(() => { abort.abort(); return { e: new Error(`did not answer within ${GAMES_MOST_MS} ms of three quarters of the seats`) }; })]);
   }));
   for (const [k, node] of unique.entries()) {
@@ -53808,7 +53894,7 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
   for (const got of byId.values()) {
     const named = got.named || [];
     const title = agreed(named, (n) => n.title);
-    if (title !== null) got.title = title;
+    if (title !== null) { got.title = title; got.titleAgreed = true; }   // kanban #5121b: a tile takes its words from a version that has them
     const icon = agreed(named, (n) => n.icon);
     // A LISTED GAME THE PAGE HAS AN ICON FOR SHOWS THE PAGE'S OWN (kanban #4156): its bytes came from the first seat in the lobby's order that
     // named the agreed path, so that one seat chose the image; a listed game the page has no copy of keeps the #2033 rule
@@ -53850,15 +53936,22 @@ function oneTilePerGame(games) {
   const out = [];
   for (const versions of groups.values()) {
     versions.sort((a, b) => ((b.manifest && b.manifest.version) || 0) - ((a.manifest && a.manifest.version) || 0));
-    const shown = versions[0];
+    // THE NEWEST VERSION THAT HAS ROUNDS (kanban #5121b, 2026-12-15 live: RPS v18 and Up/Down v30 were hosted while the day's grids were posted at
+    // v17/v29 - the tile showed the new version with 0 rounds and its raw name "btc-updown-15m"): the tile plays the newest version with live
+    // rounds, the newest when none has any; its title and icon are the newest version's that the seats agree on, never a bare gameName while
+    // an older version has its words
+    const played = versions.find((g) => Number(g.live && g.live.rounds) > 0) || versions[0];
+    const worded = played.titleAgreed ? played : (versions.find((g) => g.titleAgreed) || played);
+    const shown = worded === played ? played : Object.assign({}, played, { title: worded.title, icon: played.icon || worded.icon || null });
     // `older`: the other versions, each with its own info - a description its developer signed for that version's id, which
     // the tile shows while the shown version carries none that stands (checkedGameInfoOfTile)
     // WHAT THE LOBBY LISTS, THE TILE COUNTS (2026-10-31: "keine Runden fuer next block", while the seats held v6's rounds and hosted v7
     // with none): Next Block's lobby shows every version's rounds (ARENA_GAME_IDS), so its tile adds them up.
     // ROCK PAPER SCISSORS THE SAME (the owner 2026-11-12 ~06:50Z "Es wird keine rps runde angezeigt": RPS v10 was hosted before any v10 table
     // was posted, its lobby read every version - index.html everyVersion - but the tile counted v10 alone: "14 | 0 | 0" beside 44 open v9 rounds)
+    // Up or Down's lobby lists one version (its tile, now the newest with rounds - kanban #5121b), so its tile counts that version's
     const live = (shown.name === 'nextblock' || shown.name === 'rock-paper-scissors') && shown.live ? { live: versions.reduce((n, g) => ({ rounds: n.rounds + (Number(g.live && g.live.rounds) || 0), players: n.players + (Number(g.live && g.live.players) || 0) }), { rounds: 0, players: 0 }) } : {};
-    out.push(Object.assign({}, shown, live, { versions: versions.map((g) => g.id), older: versions.filter((g) => g !== shown) }));
+    out.push(Object.assign({}, shown, live, { versions: versions.map((g) => g.id), older: versions.filter((g) => g !== played) }));
   }
   return out;
 }
@@ -56089,7 +56182,8 @@ function handoffRemember(store, rec) {
   if (rec.session !== undefined && rec.session !== null && !handoffHex(rec.session, 32)) throw new Error('a handoff record keeps the session\'s public key (32 bytes) and nothing else of it');
   // index: the entry's index in the round (its session key's, ruling 12096 (2)); clients: the manifest's client hashes; returned: when the
   // player came back with ?returned (a new tab then has nothing to move on)
-  const allowed = ['round', 'game', 'entry', 'session', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name', 'index', 'clients', 'returned'];
+  // stake (kanban #5122): the round's own stake in sat as the lobby listed it when the player tapped - the entry he started (confirmStakeStarted)
+  const allowed = ['round', 'game', 'entry', 'session', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name', 'index', 'clients', 'returned', 'stake'];
   const extra = Object.keys(rec).filter((k) => !allowed.includes(k));
   if (extra.length) throw new Error(`a handoff record keeps no ${extra.join(', ')}`);
   const all = handoffReadAll(store).filter((r) => r && r.round !== round);
@@ -56202,7 +56296,7 @@ async function handoffHosterFetch(path, { handoff, origin, verify, fetcher = fet
 // ------------------------------------------------------------ the confirmation page (§25B.4)
 
 /** The money acts a game may ask the page for during a round: a market order, a second stake, a top-up. */
-const CONFIRM_KINDS = Object.freeze(['order', 'stake', 'topup']);
+const CONFIRM_KINDS = Object.freeze(['order', 'stake', 'topup', 'cancel', 'sell']);
 const CONFIRM_REQUEST = 'arena-confirm-request';
 const CONFIRM_ANSWER = 'arena-confirm-answer';
 const CONFIRM_READY = 'arena-confirm-ready';
@@ -56234,6 +56328,10 @@ const CONFIRM_PRICE_SCALE = 100000;
 //   order - a market order: side (the outcome bought: 0 YES, 1 NO), price (on CONFIRM_PRICE_SCALE), size (shares, one share pays 1 sat), expiry
 //           (ms, 0: until filled or cancelled). The page shows side, price, size and the most that can be lost, and signs on Confirm.
 //   topup - an amount the game asks the player to add; the page's own Deposit.
+//   cancel - (kanban #5126) the cancel of an order this page made in the round: entry (its entry id, 64 hex). Signed with the order's key, which
+//           only this page holds (made from the wallet's seed), on Confirm; the page refuses an entry that is not one of its own orders.
+//   sell  - (kanban #5126) a sell of shares an order of this page holds: entry, side (the outcome sold), price (at least, on CONFIRM_PRICE_SCALE),
+//           size (shares, one pays 1 sat). Signed with the order's key on Confirm; it rests in the book until it fills or the window closes.
 // A field marked optional (`OPTIONAL`) may be left out; when given it must pass its check.
 const OPTIONAL = Symbol('optional');
 const optional = (check) => Object.assign((x) => check(x), { [OPTIONAL]: true });
@@ -56245,6 +56343,8 @@ const CONFIRM_FIELDS = Object.freeze({
   order: { side: (x) => x === 0 || x === 1, price: (x) => Number.isInteger(x) && x >= 1 && x < CONFIRM_PRICE_SCALE, size: confirmPositive,
     expiry: (x) => Number.isSafeInteger(x) && x >= 0 },
   topup: { sats: confirmPositive },
+  cancel: { entry: (x) => !!handoffHex(x, 32) },
+  sell: { entry: (x) => !!handoffHex(x, 32), side: (x) => x === 0 || x === 1, price: (x) => Number.isInteger(x) && x >= 1 && x < CONFIRM_PRICE_SCALE, size: confirmPositive },
 });
 
 /**
@@ -56325,6 +56425,13 @@ function confirmWords(request, { title = 'this game', outcomes = [], feeBps = 10
     return head;
   }
   if (request.kind === 'topup') return `${title} asks you to add ${sat(request.sats)} to your wallet. Nothing is paid without your confirmation.`;
+  // kanban #5126: a cancel and a sell of the player's own order, in the page's words
+  if (request.kind === 'cancel') return `${title} asks to cancel your order ${request.entry.slice(0, 8)} in round ${request.round.slice(0, 8)}. What it has not bought comes back when the market settles.`;
+  if (request.kind === 'sell') {
+    const side = outcomes[request.side] || (request.side === 0 ? 'YES' : 'NO');
+    const price = (request.price / CONFIRM_PRICE_SCALE).toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
+    return `${title} asks to sell ${request.size.toLocaleString('en-US')} ${side} shares of your order ${request.entry.slice(0, 8)} at a price of at least ${price}. It stays in the book until it fills or the window closes; what it sells is paid when the market settles.`;
+  }
   return `${title} asks for something this page does not do.`;
 }
 
@@ -56384,6 +56491,168 @@ function confirmAllowanceSpend(store, round, act) {
 /** The answer the page posts back to the hoster's origin: { type, v, id, ok, why?, result? }. */
 function confirmAnswer({ id, ok, why = null, result = null }) {
   return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, 200) } : {}), ...(result ? { result } : {}) };
+}
+
+// ------------------------------------------------------------ the hosted lobby in plain words (kanban #5121, #5122)
+
+const hostedSats = (r) => (r.free ? 0 : r.stakeMsat !== undefined ? Number(BigInt(r.stakeMsat) / 1000n) : Number(r.stakeSats) || 0);
+const HOSTED_OPEN_MS = 3000;
+
+/**
+ * THE KINDS A HOSTED GAME OFFERS (kanban #5122, the owner 2026-12-15: "wie in 1.9 die Runde automatisch auswaehlen"): free first, then each stake,
+ * of the rows still open for more than 3 s. [{ stakeSats }]. The player picks a kind; the page picks the round (hostedPick).
+ */
+function hostedKinds(rows, { nowMs = Date.now() } = {}) {
+  const s = new Set((rows || []).filter((r) => r && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS).map(hostedSats));
+  return [...s].sort((a, b) => a - b).map((stakeSats) => ({ stakeSats }));
+}
+
+/** The button of a kind. */
+const hostedPlayLabel = (stakeSats) => (Number(stakeSats) > 0 ? `Play for ${Number(stakeSats).toLocaleString('en-US')} sat` : 'Play free');
+
+/**
+ * THE ROUND THE PAGE PICKS FOR A KIND (kanban #5122; measured 14:21-14:22 local: a round tapped with a minute left closed while the move was made at its
+ * node, and its stake was then refused "its lobby does not list it"): the soonest open round of that stake with at least `minLeftMs` left - the time
+ * to reach the node, choose and enter - else the one that closes last. null when none of that stake is open.
+ */
+function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0 } = {}) {
+  const open = (rows || []).filter((r) => r && hostedSats(r) === Number(stakeSats) && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS)
+    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs));
+  if (!open.length) return null;
+  return open.find((r) => Number(r.entryCloseMs) - Number(nowMs) >= Number(minLeftMs)) || open[open.length - 1];
+}
+
+/**
+ * STRAIGHT INTO THE GAME (kanban #5121, the owner: "Beim zweiten sollte er direkt ins Spiel gehen"): a game opened afresh (its tile, not a way back,
+ * not a confirmation) whose only kind is free is joined by itself. A stake is joined only by the player's own tap.
+ */
+const hostedAutoJoin = (kinds, { fresh = false } = {}) => !!fresh && Array.isArray(kinds) && kinds.length === 1 && Number(kinds[0].stakeSats) === 0;
+
+/**
+ * THE ENTRY THE PLAYER STARTED IS HIS CONSENT (kanban #5122, the owner: "Solche Meldungen sind ueberfluessig"): the stake request of the round he
+ * tapped (no entry made yet - confirmCheck held the round, origin and session key), naming exactly the stake the lobby listed when he tapped it,
+ * and the lobby's stake now too where it still lists the round. Anything else - another amount, an order, a top-up - is still asked.
+ */
+function confirmStakeStarted(record, request) {
+  if (!record || !request || request.kind !== 'stake' || record.entry) return false;
+  if (!Number.isSafeInteger(record.stake) || request.stake !== record.stake) return false;
+  if (request.roundStakeSats !== undefined && request.roundStakeSats !== request.stake) return false;
+  return true;
+}
+
+/**
+ * THIS PLAYER'S RUN OF A DAY ROUND (kanban #5121) from the seats' GET /day-board answers: the run of `entryId` as most boards list it, with the day's
+ * attempts - { score, attempt, attempts, outcome } - or null. Unsigned: the day's signed ranking comes at its end; this is what the player is told now.
+ */
+function dayRunOf(boards, entryId) {
+  const id = String(entryId || '').toLowerCase();
+  const votes = new Map();
+  let attempts = null;
+  for (const b of boards || []) {
+    if (!b || !b.day || !Array.isArray(b.runs)) continue;
+    if (attempts === null && Number.isInteger(Number(b.day.attempts))) attempts = Number(b.day.attempts);
+    const r = b.runs.find((x) => x && String(x.entryId || '').toLowerCase() === id);
+    if (!r) continue;
+    const k = JSON.stringify([Number(r.score), Number(r.attempt), String(r.outcome || '')]);
+    const v = votes.get(k) || { n: 0, run: r }; v.n++; votes.set(k, v);
+  }
+  const best = [...votes.values()].sort((a, b) => b.n - a.n)[0];
+  if (!best) return null;
+  return { score: Number(best.run.score), attempt: Number(best.run.attempt), attempts, outcome: best.run.outcome || null };
+}
+
+/**
+ * THE CARD AFTER A ROUND, IN PLAIN WORDS (kanban #5121, the owner: "Der erste Screenshot macht keinen Sinn, der User versteht das nicht"):
+ * { title, lines, again }. A day round: the run saved, its score and attempt, the day final at midnight UTC (`again` while attempts are left).
+ * Another round: its result (`got` from handoffSignedResult), or that it is not in yet. Which nodes signed stays on the page's Details line.
+ */
+function hostedResult({ day = false, run = null, attempt = 0, got = null, headToHead = false } = {}) {
+  if (day) {
+    const n = run && Number.isInteger(run.attempt) ? run.attempt : Number(attempt) || 0;
+    const of = run && Number.isInteger(run.attempts) && run.attempts > 0 ? run.attempts : null;
+    const which = of ? `attempt ${n + 1} of ${of}` : `attempt ${n + 1}`;
+    return { title: 'Run saved',
+      lines: [run && Number.isFinite(run.score) ? `Your score: ${run.score} (${which}).` : `Your run is saved (${which}). Its score shows here once it is counted.`,
+        'The day\'s ranking is final at 00:00 UTC.'],
+      again: of === null || n + 1 < of };
+  }
+  if (!got || !got.ok) return { title: 'Your result is not in yet', lines: ['It shows here as soon as the round is counted. You can close this and play on.'], again: true };
+  const o = String(got.outcome || '').toUpperCase(), sc = Number(got.score);
+  const later = got.final ? [] : ['It may still change while the round is counted.'];
+  if (o === 'VOID') return { title: 'Round called off', lines: ['Nobody won this round. A stake goes back to your wallet.', ...later], again: true };
+  if (o === 'FORFEIT' || o === 'FORFEITED') return { title: 'Round forfeited', lines: ['No move was made in time.', ...later], again: true };
+  if (headToHead) return { title: sc === 2 ? 'You won' : sc === 0 ? 'You lost' : 'Draw', lines: later, again: true };
+  return { title: 'Your result', lines: [`Score: ${Number.isFinite(sc) ? sc : '-'}.`, ...later], again: true };
+}
+
+// THE GAME IN THE LOBBY'S TAB (kanban #5121, owner ruling #5128 2026-12-15: "Spiel wird in die Lobby eingebettet"; "Keine neuen Tabs fuer
+// Einsaetze"; the client side kanban #5126, PR #285): the lobby opens the hoster's /play/<round> in a full-size frame of its own tab - only for
+// a client that asks its parent (FRAME_FROM: Rock Paper Scissors from v18, Up or Down from v30); an older one keeps the navigation. The framed
+// client sends its stake or order request (§25B.4, the confirmation window's messages, unchanged) to window.parent at once on the tap - the lobby
+// listens before it frames - and takes the answer only from its parent; it goes back with FRAME_BACK { type, v: 1, round, url }, the url the
+// lobby's own ?returned= address.
+const FRAME_BACK = 'arena-hosted-back';
+const FRAME_NEXT = 'window-end';   // kanban #5126: FRAME_BACK's `next` when a framed market's window ended
+const FRAME_FROM = Object.freeze({ 'rock-paper-scissors': 18, 'btc-updown-15m': 30 });
+/**
+ * Whether this page opens a round of `game` ({ name, version }: the signed manifest's) in its own frame: a client from FRAME_FROM's version on;
+ * not when switched off, nor inside the login page's frame (the login page opens the round).
+ */
+function frameSpeaks({ off = false, loginFrame = false, game = null } = {}) {
+  if (off || loginFrame || !game) return false;
+  const from = Object.prototype.hasOwnProperty.call(FRAME_FROM, game.name) ? FRAME_FROM[game.name] : null;
+  return from !== null && Number(game.version) >= from;
+}
+/**
+ * The way back from the play frame: only from `win` (the frame's window), from `origin` (its hoster), for `round`, its url this page's own
+ * (`here`: { origin, pathname }) naming ?returned=<round>. -> { search } (the url's query, for this page's address) | null
+ */
+function frameBackOf(event, { win, origin, round, here }) {
+  if (!event || event.source !== win || event.origin !== origin) return null;
+  const d = event.data;
+  if (!d || typeof d !== 'object' || d.type !== FRAME_BACK || d.v !== 1 || d.round !== round || typeof d.url !== 'string') return null;
+  let u; try { u = new URL(d.url); } catch { return null; }
+  if (!here || u.origin !== here.origin || u.pathname !== here.pathname || u.searchParams.get('returned') !== round) return null;
+  // kanban #5126: a framed market whose window ended says so (next: FRAME_NEXT) - the lobby then frames the next window of the same version
+  return d.next === FRAME_NEXT ? { search: u.search, next: true } : { search: u.search };
+}
+// kanban #5126: a framed market may say how tall its content is - FRAME_SIZE { type, v: 1, round, h } (css px) - and the lobby sizes its frame
+// to that (at least the screen) instead of the fixed height it keeps for a client that does not say it (Up or Down v31)
+const FRAME_SIZE = 'arena-hosted-size';
+const FRAME_SIZE_MAX = 20000;
+/** A size message from the play frame: only from `win`, from `origin`, for `round`; h a whole number of px in 1..FRAME_SIZE_MAX. -> h | null */
+function frameSizeOf(event, { win, origin, round }) {
+  if (!event || event.source !== win || event.origin !== origin) return null;
+  const d = event.data;
+  if (!d || typeof d !== 'object' || d.type !== FRAME_SIZE || d.v !== 1 || d.round !== round) return null;
+  const h = d.h;
+  return typeof h === 'number' && Number.isInteger(h) && h >= 1 && h <= FRAME_SIZE_MAX ? h : null;
+}
+/**
+ * kanban #5126 (Up or Down v31 framed, live 2026-12-16 10:42Z: "Working …" alone for 59-128 s while the stake moved between federations): what the
+ * confirmation overlay says while a confirmed stake or order is being made - the join's raw step (`raw`) in a player's words, the seconds since
+ * Confirm (`startedMs`), and while money moves, that it may take a while and nothing is spent before the lock; `moved` once a step of the join
+ * moved sats (b9k live 11:08Z: the join then waits for them under "waiting for the deposit").
+ * -> { title, line, note? }
+ */
+function confirmWorkingWords({ raw = '', startedMs = 0, nowMs = Date.now(), kind = 'order', moved = false } = {}) {
+  const r = String(raw || '');
+  const moving = /exchang|moving|swap|reissu|split|succession/i.test(r) && !/merg/i.test(r);
+  // after a move (`moved`: a step of this join moved sats), the join waits for them as for a deposit - said as the move arriving
+  const arriving = moved && /deposit|invoice|lightning/i.test(r);
+  const words = arriving ? 'Waiting for your moved sats to arrive in the round\u2019s federation'
+    : /deposit|invoice|lightning/i.test(r) ? 'Waiting for your deposit'
+    : /being issued|issuing/i.test(r) ? 'Your sats are still being issued by the federation'
+    : /merg/i.test(r) ? 'Merging your balance from your other wallets'
+    : moving ? 'Moving your stake into the round\u2019s federation'
+    : /lock|commit|submit|accept|refund/i.test(r) ? 'Locking your stake'
+    : /wallet|federation|guardian|notes/i.test(r) ? 'Opening your wallet'
+    : /entry|handout|session|post|order|seat/i.test(r) ? 'Sending your entry to the round\u2019s nodes'
+    : kind === 'stake' ? 'Preparing your entry' : 'Preparing your order';
+  const s = startedMs > 0 ? Math.max(0, Math.floor((nowMs - startedMs) / 1000)) : 0;
+  const out = { title: kind === 'stake' ? 'Entering your round \u2026' : 'Placing your order \u2026', line: words + ' \u2026' + (s >= 1 ? ' ' + s + ' s' : '') };
+  if (moving || arriving) out.note = 'Your sats are in another federation than this round\u2019s; moving them can take a minute or two. Nothing is spent until your stake is locked.';
+  return out;
 }
 
 // ---- arena-client/src/day-entry.js
@@ -56458,6 +56727,35 @@ function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now
   return { ok: true, attempt, joinTick, attempts, runTicks };
 }
 
+/** How long the page waits for the round's seats' GET /day-board (kanban #5121: 10 s missed seats answering in 14.7 s under load). */
+const DAY_BOARD_WAIT_MS = 30000;
+/**
+ * THE DAY FROM EVERY SEAT AT ONCE, FIRST MAJORITY WINS (kanban #5121): each of `nodes` is asked GET /day-board?round=<roundIdHex> (`fetchJson(url,
+ * waitMs)` -> the answer or null); the read ends once needBoards + 1 distinct nodes answered with the day's level, or every node answered, or
+ * after `waitMs`. -> { boards, answered: [{ url, ms, level }] (every node that answered, and how fast), ms }
+ */
+function readDayBoards({ nodes, roundIdHex, needBoards, fetchJson, waitMs = DAY_BOARD_WAIT_MS, nowMs = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
+  const t0 = nowMs();
+  return new Promise((resolve) => {
+    const got = [], answered = [], keys = new Set(); let left = (nodes || []).length, done = false, timer = null;
+    const end = () => { if (!done) { done = true; if (timer) clearTimer(timer); resolve({ boards: got.slice(), answered: answered.slice(), ms: nowMs() - t0 }); } };
+    if (!left) { end(); return; }
+    timer = setTimer(end, waitMs);
+    for (const n of nodes) {
+      const url = String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex;
+      Promise.resolve().then(() => fetchJson(url, waitMs)).catch(() => null).then((b) => {
+        if (done) return;
+        if (b) {
+          const level = !!(b.level && /^[0-9a-f]{64}$/.test(String(b.node || '')));
+          got.push(b); answered.push({ url, ms: nowMs() - t0, level });
+          if (level) keys.add(String(b.node));
+        }
+        if (--left <= 0 || keys.size >= needBoards + 1) end();
+      });
+    }
+  });
+}
+
 return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          reach: reach, endpointFor: endpointFor, roundCoreHex: roundCoreHex,
          discover: discover, agreedChain: agreedChain,
@@ -56528,7 +56826,9 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
          HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HANDOFF_HOSTER_GONE_MS, HANDOFF_ASKS_PER_MIN: HANDOFF_ASKS_PER_MIN, HANDOFF_FAIL_KEEP_MS: HANDOFF_FAIL_KEEP_MS, handoffReadyAt: handoffReadyAt, handoffPendingKeep: handoffPendingKeep, handoffPendingOf: handoffPendingOf, handoffPendingDone: handoffPendingDone, handoffMovedLine: handoffMovedLine, handoffWayBack: handoffWayBack, handoffSessionSecret: handoffSessionSecret, handoffSessionPkcs8: handoffSessionPkcs8, HANDOFF_SESSION_TAG: HANDOFF_SESSION_TAG, handoffReturnedVia: handoffReturnedVia, handoffRecordToResume: handoffRecordToResume, handoffRanksOf: handoffRanksOf, handoffFailover: handoffFailover, handoffHosterFetch: handoffHosterFetch, checkHostingReady: checkHostingReady,
          handoffEntersInGame: handoffEntersInGame,
-         dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS,
+         hostedKinds: hostedKinds, hostedPick: hostedPick, hostedAutoJoin: hostedAutoJoin, hostedPlayLabel: hostedPlayLabel, confirmStakeStarted: confirmStakeStarted, dayRunOf: dayRunOf, hostedResult: hostedResult,
+         FRAME_BACK: FRAME_BACK, FRAME_FROM: FRAME_FROM, frameSpeaks: frameSpeaks, frameBackOf: frameBackOf, FRAME_NEXT: FRAME_NEXT, confirmWorkingWords: confirmWorkingWords, FRAME_SIZE: FRAME_SIZE, frameSizeOf: frameSizeOf,
+         dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS, readDayBoards: readDayBoards, DAY_BOARD_WAIT_MS: DAY_BOARD_WAIT_MS,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
          ECASH_PENDING_PREFIX: ECASH_PENDING_PREFIX, ECASH_EXCHANGE_PREFIX: ECASH_EXCHANGE_PREFIX, ECASH_TRANSFER_STATES: ECASH_TRANSFER_STATES,
