@@ -34,7 +34,7 @@ const twoPasses = async (w) => { let r = await pass(w.io, CFG, {}); w.now += 600
 const GB = 1024;
 
 test('#3551: a down seat is not restarted while the host is short on memory - the 11-23 12:51Z case (swap full) is held', async () => {
-  // swap all gone, 3.3 GB available (the Beelink on 11-24 01:17Z): held
+  // swap all gone, 3.3 GB available (the seat host on 11-24 01:17Z): held
   let w = world({ mem: { availMb: 3379, swapTotalMb: 12 * GB, swapFreeMb: 0 } });
   let r = await twoPasses(w);
   assert.deepEqual(w.restarts, []);

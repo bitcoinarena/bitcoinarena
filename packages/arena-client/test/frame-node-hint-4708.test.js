@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #4708 (live 2026-12-12 08:3xZ, MacBook Chrome via arena-verify.github.io): the app framed by the login page on its own directory
+// kanban #4708 (live 2026-12-12 08:3xZ, Chrome on a test machine via arena-verify.github.io): the app framed by the login page on its own directory
 // said "bootstrap: 0 node(s) of 0 operator(s) answered, 42 known" and "no games answered after 8 tries" - a fresh browser keeps no nodes,
 // the compiled hints are tunnels and tailnet names that browser cannot reach, and the page's own origin serves no /bootstrap. The node the
 // login page picked and checked (its app-config, handed in the boot) is the app's first hint.

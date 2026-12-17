@@ -59,7 +59,7 @@ export const STRICT_POLICY = (scripts, styles) => [
 // "csp-legacy" - the documents under legacy/ and the app document (index.html) for as long as legacy/ exists, which run no game code but
 // the pinned clients of the frozen legacy ids: 'unsafe-eval' (a checked core through new Function), blob: (the WebGL loader runs the
 // pinned client files it checked from blob URLs), handlers and style attributes by hash with 'unsafe-hashes' (measured in Chrome on the
-// MacBook, kanban #3996).
+// test machine, kanban #3996).
 export const LEGACY_POLICY = (scripts, styles) => [
   `default-src 'none'`,
   `script-src 'self' blob: 'wasm-unsafe-eval' 'unsafe-eval' 'unsafe-hashes' ${scripts.join(' ')}`.trim(),

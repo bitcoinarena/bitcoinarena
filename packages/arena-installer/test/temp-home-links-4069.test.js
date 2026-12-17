@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A TEMP HOME LINKS NOTHING OUTSIDE ITS TEMP ROOT (kanban #4069): on a Mac the command's links went to /opt/homebrew/bin and
 // /usr/local/bin whenever the environment named any HOME - a test's temp folder too, so the update test left bitcoinarena/arenanode in the
-// MacBook's real /opt/homebrew/bin (#4068). Those shared folders are for the real user's home only; any other home gets <home>/.local/bin.
+// the test machine's real /opt/homebrew/bin (#4068). Those shared folders are for the real user's home only; any other home gets <home>/.local/bin.
 // No pathDirs given here: the guard in writeCommand alone. Meaningful on a macOS host (elsewhere the shared folders are never offered).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -24,13 +24,63 @@ const K = new Int32Array([
 
 const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) | 0;
 
+// On Node 22.3+/24, use OpenSSL's hardware-accelerated SHA-256 via process.getBuiltinModule
+// with no static `node:crypto` import, so browser bundles (arena-client/tools/bundle.js) and
+// sandboxed game cores stay pure JS with zero bundler or runtime changes.
+const _sha256NodeCrypto = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
+  ? process.getBuiltinModule('node:crypto')
+  : null;
+const _sha256NativeHash = _sha256NodeCrypto && typeof _sha256NodeCrypto.hash === 'function'
+  ? _sha256NodeCrypto.hash
+  : null;
+const _sha256NativeCreate = _sha256NodeCrypto && typeof _sha256NodeCrypto.createHash === 'function'
+  ? _sha256NodeCrypto.createHash
+  : null;
+
+function _toTightUint8(buf) {
+  // Copy out of Node's 8 KB Buffer slab pool when pooled so long-lived 32-byte IDs
+  // do not pin whole 8 KB slabs in memory.
+  if (buf.buffer.byteLength === 32 && buf.byteOffset === 0) {
+    return new Uint8Array(buf.buffer, 0, 32);
+  }
+  const out = new Uint8Array(32);
+  out.set(buf);
+  return out;
+}
+
+/** Pure-JS SHA-256 (32 raw digest bytes). Always available; used in browsers and parity tests. */
+export function sha256bytesPure(bytes) {
+  return words(bytes);
+}
+
 /** Returns the 32 raw digest bytes. */
 export function sha256bytes(bytes) {
+  if (_sha256NativeHash !== null) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return _toTightUint8(_sha256NativeHash('sha256', view, 'buffer'));
+  }
   return words(bytes);
+}
+
+/** Returns the 32 raw digest bytes of `a || b` without copying on Node. */
+export function sha256pair(a, b) {
+  if (_sha256NativeCreate !== null) {
+    const va = a instanceof Uint8Array ? a : new Uint8Array(a);
+    const vb = b instanceof Uint8Array ? b : new Uint8Array(b);
+    return _toTightUint8(_sha256NativeCreate('sha256').update(va).update(vb).digest());
+  }
+  const buf = new Uint8Array(a.length + b.length);
+  buf.set(a, 0);
+  buf.set(b, a.length);
+  return words(buf);
 }
 
 /** Returns a 64-character lower-case hex digest of the bytes given. */
 export function sha256hex(bytes) {
+  if (_sha256NativeHash !== null) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return _sha256NativeHash('sha256', view, 'hex');
+  }
   const w = words(bytes);
   const digits = '0123456789abcdef';
   let out = '';

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3904: the seating agent's first tick read the whole rounds table in one .all() (869,467 contracts, 858 MB of BLOBs on a copy
-// of Beelink seat 2's store) - glibc's heap reached ~1.3-1.7 GB at every start and kept it, more with every round stored. These fail when
+// of seat 2 (the seat host)'s store) - glibc's heap reached ~1.3-1.7 GB at every start and kept it, more with every round stored. These fail when
 // a round index holds more rows at once than its page, whatever the table holds.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

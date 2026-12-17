@@ -1,0 +1,11 @@
+#!/bin/bash
+# kanban #5112: one tick of the daily play test on the test machine (its scheduler, every 10 min): daily.mjs decides whether
+# a run is due (00:20Z daily, after a seat roll, after a page publish, load under 19) and runs it, one Chrome at a time (the canary's lock).
+# Install: this directory's files to $PLAYTEST_DIR, this script in the machine's scheduler every 10 min.
+# PLAYTEST_PUSH (user@host:<path>/playtest-5112.json) in $PLAYTEST_DIR/env: where the health watcher reads the result.
+DIR=${PLAYTEST_DIR:-$HOME/arena-playtest-5112}; export PLAYTEST_DIR=$DIR
+export PATH=$HOME/.nvm/versions/node/v24.22.3/bin:/usr/bin:/bin:/usr/sbin:/sbin
+[ -f "$DIR/env" ] && set -a && . "$DIR/env" && set +a
+cd "$DIR" || exit 2
+exec >> "$DIR/tick.log" 2>&1
+caffeinate -i node "$DIR/daily.mjs" --tick

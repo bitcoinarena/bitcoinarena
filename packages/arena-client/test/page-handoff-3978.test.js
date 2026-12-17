@@ -46,7 +46,10 @@ test('#3978 the handoff hands the session key only; the entry and its locks go t
   // the notice and the way back are drawn by the page's own script, and navigate with a real navigation
   const hosted = TEXT.slice(TEXT.indexOf('<script id="arena-hosted-script">'), TEXT.indexOf('</script>', TEXT.indexOf('<script id="arena-hosted-script">')));
   assert.match(hosted, /location\.assign\(url\)/);
-  assert.doesNotMatch(hosted, /iframe|srcdoc|createObjectURL/);
+  // kanban #5121 (owner ruling #5128 2026-12-15 "Spiel wird in die Lobby eingebettet", §25B.4 changed): the play page in a frame of this tab - the
+  // hoster's own address in it, never a document the page writes
+  assert.match(hosted, /createElement\('iframe'\)/);
+  assert.doesNotMatch(hosted, /srcdoc|createObjectURL/);
   assert.match(hosted, /C\.handoffReturned\(location\.search\)/);
   assert.match(hosted, /C\.confirmRoundOf\(location\.search\)/);
 });

@@ -34,7 +34,7 @@ test('#3975b the policy as ruled, exactly, and nothing unsafe in it', () => {
     `font-src ${A} data: blob:`,
     `worker-src ${A} blob:`,
     `connect-src ${O} wss://quiet-river-4821.trycloudflare.com https://n2.example https://n3.example:8443 wss://n2.example wss://n3.example:8443`,
-    "frame-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"].join('; '));
+    "frame-src 'none'", "form-action 'none'", "base-uri 'none'", 'frame-ancestors https:'].join('; '));   // kanban #5126: the lobby frames it in the player's tab
   assert.doesNotMatch(csp, /'unsafe-inline'|'unsafe-eval'|'unsafe-hashes'|'self'/);
   // the same bytes and origin give the same header (a prober derives it and compares); other bytes another one
   assert.equal(playCsp({ origin: `${O}/`, client: Buffer.from(CLIENT), peers: [...peers].reverse() }), csp);

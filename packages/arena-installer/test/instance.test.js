@@ -48,7 +48,7 @@ test('a second node\'s wizard reads its own quick tunnel\'s name, not the first 
 // the agent of mactest12, another node on that macOS): a new node takes the first free name, io.bitcoin-arena.node--2, and its own ports
 test('a new node whose default service name belongs to another node folder takes --2 (and ports 100 up); its own name stays its own', async () => {
   const { freeInstance } = await import('../src/instance.js');
-  const mine = '/Users/d/.arena-node', other = '<string>/Users/d/blwp-offload/mactest12/home/arena.conf</string>';
+  const mine = '/Users/d/.arena-node', other = '<string>/Users/d/tests/run12/home/arena.conf</string>';
   const files = (m) => (f) => (f in m ? m[f] : null);
   const A = '/Users/d/Library/LaunchAgents/io.bitcoin-arena.node.plist', B = '/Users/d/Library/LaunchAgents/io.bitcoin-arena.node--2.plist';
   const opts = (m, inUse = []) => ({ platform: 'darwin', env: { HOME: '/Users/d' }, read: files(m), busy: (ports) => ports.filter((p) => inUse.includes(p)) });

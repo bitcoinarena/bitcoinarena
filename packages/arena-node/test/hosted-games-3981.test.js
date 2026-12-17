@@ -43,24 +43,28 @@ for (const game of Object.keys(GAMES)) {
     assert.deepEqual(html, again, 'the same tree gives the same bytes');
     assert.equal(clientHash(game), sha(html));
     const s = scriptsOf(game);
-    assert.deepEqual(s.map((x) => x.key), ['curve', 'client', 'hosted', 'game']);
+    // kanban #5122: Rock Paper Scissors loads three.js and its 3D table (v14's stage) between the hosted part and its game script
+    // kanban #5126: Up or Down v30 loads 1.9's React view (v26, frozen) and its market screen between the hosted part and its game script
+    assert.deepEqual(s.map((x) => x.key), game === 'rock-paper-scissors' ? ['curve', 'client', 'hosted', 'three', 'stage', 'game']
+      : game === 'btc-updown-15m' ? ['curve', 'client', 'hosted', 'view', 'market', 'game'] : ['curve', 'client', 'hosted', 'game']);
     // FROZEN (ruling 12099 (4)): the client library and the curve are the game's own copies, held to their pinned hashes - not the page's bundle
     // each game's own frozen libraries (GAMES[game].libs): Up or Down's newer one since #4414 (812f62f50, ruling 12921 point 3), LIBS for the others
     for (const [key, path, pinned] of (GAMES[game].libs || LIBS).filter((l) => l[2])) {
       assert.match(path, /^tools\/hosted-games\/lib\//, `${key} is a copy of the game's own`);
       assert.equal(s.find((x) => x.key === key).hash, pinned);
     }
-    assert.deepEqual(assetRefsOf(html), new Set(s.map((x) => x.hash)), 'it references exactly its four scripts');
+    assert.deepEqual(assetRefsOf(html), new Set(s.map((x) => x.hash)), 'it references exactly its scripts');
     const t = html.toString('utf8');
     const tags = [...t.matchAll(/<script src="\/asset\/([0-9a-f]{64})" integrity="sha256-([A-Za-z0-9+/=]+)"><\/script>/g)];
     assert.deepEqual(tags.map((x) => x[1]), s.map((x) => x.hash), 'curve, library, the hosted part, then the game');
     for (const [, hex, b64] of tags) assert.equal(Buffer.from(b64, 'base64').toString('hex'), hex);
     // no inline code at all; its look one inline style, allowed by its hash
     assert.equal(inlineHashes(html, 'script').length, 0);
-    assert.equal(inlineHashes(html, 'style').length, 1);
+    // kanban #5126: Up or Down v30 carries the exchange's look as its own second inline style (#xv-style), so the library injects none
+    assert.equal(inlineHashes(html, 'style').length, game === 'btc-updown-15m' ? 2 : 1);
     const csp = playCsp({ origin: 'http://127.0.0.1:9', client: html, peers: ['ws://127.0.0.1:10'] });
     assert.doesNotMatch(csp, /'unsafe-inline'|'unsafe-eval'|'unsafe-hashes'|'self'/);
-    assert.ok(csp.includes(inlineHashes(html, 'style')[0]));
+    for (const h of inlineHashes(html, 'style')) assert.ok(csp.includes(h));
     // no outside address in the file: nothing but this node's /asset/ (ruling 12099 (1))
     assert.doesNotMatch(t, /https?:\/\/(?!127\.0\.0\.1)/);
   });
@@ -93,7 +97,7 @@ test('#3981 a seat hosts Rock Paper Scissors\' hosted client with its scripts an
   // package install's own cores are: a copy of each, its getters too
   const cores = new Map([...RPS_V14.cores].map(([h, c]) => [h, Object.defineProperties({}, Object.getOwnPropertyDescriptors(c))]));
   const reg = { ...RPS_V14, cores, manifest: m, gameId: gameIdOf(m), ...registrationOf(out) };
-  assert.equal(hostedPlugins([...HOSTED, reg]).get(toHex(reg.gameId)).assets.size, 4, 'its four scripts read and hashed at the start');
+  assert.equal(hostedPlugins([...HOSTED, reg]).get(toHex(reg.gameId)).assets.size, 6, 'its six scripts (kanban #5122: three.js and the 3D table) read and hashed at the start');
   const slot = bondedChainSlot();
   const d = await serve(openStore(':memory:'), { plugins: [...HOSTED, reg], port: 0, ...opts, stakeLocks: slot.port, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor });
   try {

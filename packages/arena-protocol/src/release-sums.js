@@ -9,12 +9,12 @@ const SUMS_LINE = /^([0-9a-f]{64}) [ *]([^\s/\\\x00-\x1f\x7f]+)$/;
 /**
  * Parse an outer SHA256SUMS file (`<64 lowercase hex>  <name>` or `<64 lowercase hex> *<name>`) into Map<name, hash>.
  * Returns null if any line is malformed, contains whitespace or path separators in the name, uses "."/"..", or repeats
- * a file name. Accepts a string or any byte view (a Buffer is one).
+ * a file name. Accepts a string or any byte view (a Buffer is one); a leading byte-order mark is kept, so it makes the first line malformed.
  */
 export function parseSums(sums) {
   if (sums == null) return null;
   const text = typeof sums === 'string' ? sums
-    : ArrayBuffer.isView(sums) ? new TextDecoder().decode(sums)
+    : ArrayBuffer.isView(sums) ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(sums)
       : null;
   if (text === null) return null;
   const m = new Map();
