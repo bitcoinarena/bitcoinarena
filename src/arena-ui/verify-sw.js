@@ -156,6 +156,17 @@ const ARENA_SW = (() => {
     + (ev && ev.back ? `<p><a style="color:#fff" href="${esc(ev.back + '#arena-evidence=' + encodeURIComponent(JSON.stringify(ev.item)))}">Back to the login page</a> (it keeps the report and sends it again until a node holds it).</p>` : '<p>Go back to the login page and choose another node.</p>')
     + '</div></body>',
     { status: 409, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'stopped' } });
+  // A NODE THAT DOES NOT ANSWER IS NOT A TAMPERING NODE (kanban #5208, 2026-12-16: a seat went down - 502, then no answer - and a signed-in
+  // profile got the red "served a file that is not in its signed release" page): no answer, a 5xx or any other failed answer gets this calm
+  // page - the node is down, pick another one on the login page (the link is the login page this browser came from, kept at the hand-over).
+  // The red page stays for files the release does not name or whose bytes differ. It loads nothing and runs no script.
+  const downPage = (why, path, back) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Node not answering</title>`
+    + `<body style="margin:0;background:#0b0f1a;color:#e8eaf0;font:16px/1.5 system-ui,-apple-system,sans-serif"><main style="max-width:520px;margin:0 auto;padding:48px 20px">`
+    + `<h1 style="margin:0 0 18px;color:#f7931a;font-size:22px">This node does not answer</h1>`
+    + `<p>It may be down or restarting. Nothing is wrong with your wallet: open the login page and choose another node.</p>`
+    + (back ? `<p><a style="display:inline-block;padding:10px 16px;border-radius:10px;background:#f7931a;color:#0b0f1a;font-weight:600;text-decoration:none" href="${esc(back)}">Open the login page</a></p>` : '<p>Go back to the login page and choose another node.</p>')
+    + `<p style="opacity:.7;font-size:14px">${esc(why)}${path ? ` - <code>${esc(path)}</code>` : ''}</p></main></body>`,
+    { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'unreachable' } });
   // NO CONFIGURATION KEPT IS NOT A DEAD END (kanban #5129, WebKit iPhone 2026-12-15 18:54Z: back from a game at mseat1 to this node's
   // /site/?returned=, the guard had nothing kept and the player saw this red page): a navigation goes through the login page this browser came
   // from (arena.login.back, kept by the registrar at the hand-over), which checks the node again and hands the guard its list - at most once a
@@ -213,6 +224,8 @@ const ARENA_SW = (() => {
     const rel = decodeURIComponent(url.pathname.slice(base.length)) || 'index.html';
     const nav = request.mode === 'navigate' || request.destination === 'document';
     const stop = async (why) => { await tell({ t: 'arena-sw-stop', path: rel, why }); return nav ? stopPage(why, rel) : new Response(`stopped: ${why}`, { status: 409, headers: { 'x-arena-sw': 'stopped' } }); };
+    // kanban #5208: the node did not answer (or answered with an error) - not a file outside the release
+    const down = async (why) => { await tell({ t: 'arena-sw-stop', path: rel, why, down: true }); return nav ? downPage(why, rel, (cfg && cfg.back) || null) : new Response(`unreachable: ${why}`, { status: 503, headers: { 'x-arena-sw': 'unreachable' } }); };
     const cfg = config || await load();
     if (!cfg || !cfg.files) { const why = 'this browser has no verified release for this node - open it through the login page'; if (!nav) return stop(why); await tell({ t: 'arena-sw-stop', path: rel, why }); return reloginPage(rel); }   // kanban #5129
     const want = cfg.files[rel];
@@ -227,8 +240,8 @@ const ARENA_SW = (() => {
     if (store) { try { const hit = await store.match(key); if (hit) { const b = await hit.arrayBuffer(); if (b.byteLength === want.size && await sha256(b) === want.sha256) { bytes = b; r = hit; } } } catch { bytes = null; } }
     const fromCache = !!bytes;
     if (!bytes) {
-      try { r = await fetcher(new Request(url.href, { method: 'GET', credentials: 'omit', cache: 'default', redirect: 'error' })); } catch (e) { return stop(`the node did not answer (${(e && e.message) || e})`); }
-      if (!r.ok) return stop(`the node answered ${r.status}`);
+      try { r = await fetcher(new Request(url.href, { method: 'GET', credentials: 'omit', cache: 'default', redirect: 'error' })); } catch (e) { return down(`the node did not answer (${(e && e.message) || e})`); }
+      if (!r.ok) return down(`the node answered ${r.status}`);
       bytes = await r.arrayBuffer();
       const got = await sha256(bytes);
       // kanban #4894: no signature by the node navigated to, no bytes; a signed answer the list does not name is kept as evidence
@@ -277,7 +290,7 @@ const ARENA_SW = (() => {
   const installCheck = async () => { const cfg = await load(); if (!cfg) return true; const h = await ownHash(); if (h !== cfg.selfHash) { await tell({ t: 'arena-sw-stop', path: 'verify-sw.js', why: 'a changed guard was refused' }); throw new Error('changed guard refused'); } return true; };
   /** The evidence this browser keeps (kanban #4894). */
   const evidence = async () => { try { const c = await caches.open(EVIDENCE); const r = await c.match('list'); const l = r ? await r.json() : []; return Array.isArray(l) ? l : []; } catch { return []; } };
-  return { parseList, answer, configure, refresh, installCheck, scopePath, stopPage, schnorrVerify, servedFileDigest, signedBy, evidence };
+  return { parseList, answer, configure, refresh, installCheck, scopePath, stopPage, downPage, schnorrVerify, servedFileDigest, signedBy, evidence };
 })();
 if (typeof self !== 'undefined' && typeof self.addEventListener === 'function' && !self.ARENA_SW_TEST) {
   self.addEventListener('install', (e) => e.waitUntil(ARENA_SW.installCheck().then(() => self.skipWaiting())));
