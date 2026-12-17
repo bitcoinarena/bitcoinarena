@@ -11387,8 +11387,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         };
         better = (await seen(e.publication.txid)) && (shares || !(await seen(String(kept.publication.txid))));
       }
-      if (!better) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} keeps publication ${String(kept.publication.txid).slice(0, 16)}: ${e.publication.txid.slice(0, 16)} is ${typeof chainInMempool === 'function' ? 'not in this node\'s mempool or chain, or the kept one is and this one spends none of its coins' : 'no fee raise of it (it spends none of its coins)'}` };
+      // A REPLACED ONE DOES NOT COME BACK BY ITS COINS ALONE (kanban #5236: A -> B -> A - the old publication spends the coins its fee raise
+      // spends, so a seat that reads no chain took it back and named a txid that never confirms). The txids the kept one replaced are kept
+      // with it (in its expected_grids row, so across a restart too); one of them comes back only on this node's chain's word above
+      const wasReplaced = Array.isArray(kept.replaced) && kept.replaced.includes(e.publication.txid);
+      if (wasReplaced && typeof chainInMempool !== 'function') better = false;
+      if (!better) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} keeps publication ${String(kept.publication.txid).slice(0, 16)}: ${e.publication.txid.slice(0, 16)} is ${wasReplaced && typeof chainInMempool !== 'function' ? 'one it replaced (this node reads no chain to bring it back)' : typeof chainInMempool === 'function' ? 'not in this node\'s mempool or chain, or the kept one is and this one spends none of its coins' : 'no fee raise of it (it spends none of its coins)'}` };
       if (announced.get(id) !== kept) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} was announced again meanwhile` };
+      e.replaced = [...(Array.isArray(kept.replaced) ? kept.replaced : []), String(kept.publication.txid)].filter((x) => x !== e.publication.txid).slice(-16);
     }
     announced.set(id, e);
     try { round.db.prepare('INSERT INTO expected_grids (series, body, last_close_ms) VALUES (?, ?, ?) ON CONFLICT(series) DO UPDATE SET body = excluded.body, last_close_ms = excluded.last_close_ms').run(id, JSON.stringify(e), lastClose); } catch { /* kept in memory */ }
