@@ -60,5 +60,5 @@ test('#5152 F1 the old rows are kept aside, the new table signs tickets, and a s
   db.close();
   const again = openStore(path);
   const tables = again.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'pocket_tickets%'").all().map((r) => r.name).sort();
-  assert.deepEqual(tables, ['pocket_tickets', 'pocket_tickets_v40']);
+  assert.deepEqual(tables, ['pocket_tickets', 'pocket_tickets_heard', 'pocket_tickets_v40'], 'the heard table (spec ruling #5239 B) beside them');
 });

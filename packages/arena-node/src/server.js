@@ -202,9 +202,11 @@ import { hostingMarkerOutput, hosterOrder, HOSTING_MISS_RANKS } from '../../aren
 import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '../../arena-protocol/src/client-slash.js';   // kanban #3983
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
-import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
+import { servedFileHeader, servedFileStands, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
   servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
-import { pocketTicketAsk, pocketTicketsOfClaim, pocketTicketRateLimit } from './pocket-door.js';   // kanban #4895
+import { pocketTicketAsk, pocketTicketsOfClaim, pocketTicketRateLimit, pocketTicketHeard } from './pocket-door.js';   // kanban #4895
+import { pocketProbePass } from './pocket-probe.js';   // spec ruling #5239 R2
+import { pocketTicketToJson } from '../../arena-protocol/src/pocket.js';   // spec ruling #5239 B
 import { runsPocketRule } from '../../arena-protocol/src/constants.js';   // kanban #4895: protocol 42
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
@@ -8738,10 +8740,49 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const takePocketTicketAsk = (o) => pocketTicketAsk(o, { round, censusFor: (rid) => roster.censusFor(rid), sign: (d) => schnorr.sign(d, round.identity.secret),
     // spec 14838 point 4: no ticket for a hoster this seat holds a slashable SERVED_FOREIGN_FILE proof against
     barred: (hex) => round.servedFileProofs({ limit: 500, slashableOnly: true }).some((p) => toHex(p.nodePubkey) === hex) });
+  // ONE GLOBAL CAP (spec ruling #5239 B, pocket-door.js): a ticket this seat signed fresh is told at once to every other census seat (POST
+  // /pocket-ticket-heard { ticket, seat, sig }), and again each pass (ARENA_POCKET_GOSSIP_MS, default once a minute) to the ones that have not
+  // answered it, until it expires; a seat counts it once POCKET_HEARD_SEATS census seats told it. The hoster is not told (it knows its tickets).
+  const pocketGossipTold = new Map();   // the seat's signature hex -> Set of seat bases that answered it
+  const pocketGossipSigs = new Map();   // ticket id hex -> this seat's signature hex
+  const pocketCensusKey = (hex) => { const h = String(hex || '').toLowerCase(); return !!(pageCensus && pageCensus.get(h)) || hostingCensusKeys().has(h); };
+  const gossipPocketTicket = async (msg) => {
+    if (!pocketGossipTold.has(msg.sig)) pocketGossipTold.set(msg.sig, new Set());
+    const told = pocketGossipTold.get(msg.sig);
+    const to = servedFilePeers().filter((p) => p && p.base && p.node !== msg.ticket.hoster && !told.has(p.base));
+    await Promise.all(to.map(async (p) => {
+      try { const r = await fetch(`${p.base}/pocket-ticket-heard`, { method: 'POST', body: JSON.stringify(msg), signal: AbortSignal.timeout(15000) }); if (r.status < 500) told.add(p.base); } catch { /* again next pass */ }
+    }));
+    return told.size;
+  };
+  const pocketGossipPass = () => {
+    const me = toHex(round.pubkey);
+    if (pocketGossipTold.size > 20000) { pocketGossipTold.clear(); pocketGossipSigs.clear(); }
+    return Promise.all(round.ownOpenPocketTickets(round.now()).map((t) => {
+      const idHex = toHex(t.id);
+      if (!pocketGossipSigs.has(idHex)) pocketGossipSigs.set(idHex, toHex(schnorr.sign(t.id, round.identity.secret)));
+      return gossipPocketTicket({ ticket: pocketTicketToJson(t), seat: me, sig: pocketGossipSigs.get(idHex) }).catch(() => 0);
+    }));
+  };
+  { const ms = Number(process.env.ARENA_POCKET_GOSSIP_MS) > 0 ? Number(process.env.ARENA_POCKET_GOSSIP_MS) : 60000;
+    const t = setInterval(() => { pocketGossipPass().catch(() => {}); }, ms); if (t.unref) t.unref(); }
+  const takePocketTicketHeard = (o) => pocketTicketHeard(o, { round, isCensusKey: pocketCensusKey, verify: verifyBip340 });
   // THIS SEAT LOOKS AT ITS ROUND'S HOSTERS (§25B.7 "the other seats of the round fetch /play/<round_id> as a browser would and compare"): once a minute,
   // for a round of 41+ it sits on whose entry is open, every other node of its game committee once - the bytes hashed against the manifest, a signed
   // false answer turned into a proof above
   const lookedAtHoster = new Set();
+  /** One round's /play at a node, its bytes against the manifest's clients; a signed false answer turned into a proof. true when it answered. */
+  const lookAtPlay = async (base, ridHex, clients, nodeHex) => {
+    try {
+      const res = await fetch(`${base}/play/${ridHex}`, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+      if (res.status !== 200) return false;
+      const body = Buffer.from(await res.arrayBuffer()), h = createHash('sha256').update(body).digest('hex');
+      if (clients.includes(h)) return true;
+      const got = takeServedReport({ round: ridHex, kind: SERVED_KIND.PLAY, subject: ridHex, bodyHash: h, header: res.headers.get(SERVED_HEADER) || '' });
+      console.log(`#3983 [hosting] ${nodeHex.slice(0, 16)} served round ${ridHex.slice(0, 16)} a client its manifest does not name: ${got.body.why}`);
+      return true;
+    } catch { return false; /* not answered: the hosting test's matter */ }
+  };
   const lookAtHosters = async () => {
     const now = round.now();
     let rows = [];
@@ -8774,19 +8815,46 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         lookedAtHoster.add(k);
         const base = peerEndpointsOf([x], null).map(baseOf)[0];
         if (!base) continue;
-        try {
-          const res = await fetch(`${base}/play/${ridHex}`, { signal: AbortSignal.timeout(15000), redirect: 'error' });
-          if (res.status !== 200) continue;
-          const body = Buffer.from(await res.arrayBuffer()), h = createHash('sha256').update(body).digest('hex');
-          if (clients.includes(h)) continue;
-          const got = takeServedReport({ round: ridHex, kind: SERVED_KIND.PLAY, subject: ridHex, bodyHash: h, header: res.headers.get(SERVED_HEADER) || '' });
-          console.log(`#3983 [hosting] ${toHex(x.pubkey).slice(0, 16)} served round ${ridHex.slice(0, 16)} a client its manifest does not name: ${got.body.why}`);
-        } catch { /* not answered: the hosting test's matter */ }
+        await lookAtPlay(base, ridHex, clients, toHex(x.pubkey));
       }
     }
     if (lookedAtHoster.size > 20000) lookedAtHoster.clear();
   };
   if (hostingBook) { const t = setInterval(() => { lookAtHosters().catch((e) => console.error(`[hosting] hoster look: ${e.message}`)); }, 60000); if (t.unref) t.unref(); }
+  // THE HOSTERS OF THE POCKET TICKETS THIS SEAT SIGNED (spec ruling #5239 R2, pocket-probe.js): a pocket entry's hoster only needs a bond, so it
+  // is often no node of the round's committee, which lookAtHosters reads alone. Each pass (ARENA_POCKET_PROBE_MS, default once a minute) every
+  // hoster this seat holds an unexpired ticket for is looked at once - the round's /play client against its manifest, and its guarded page files
+  // (/site/index.html, /site/verify-sw.js): a signed file its release does not list is a SERVED_FOREIGN_FILE proof, judged and gossiped as a
+  // reporter's - until its last ticket here expires.
+  const POCKET_PROBE_PATHS = ['/site/index.html', '/site/verify-sw.js'];
+  const probePocketHoster = async (hosterHex, ridHex) => {
+    const e = pageCensus && pageCensus.get(hosterHex);
+    let base = null; try { const at = e ? addressBook.endpointOf(e) : null; base = at ? httpBaseOf(at) : null; } catch { base = null; }
+    if (!base) return false;
+    let answered = false;
+    try {
+      const row = round.get(fromHex(ridHex)), c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
+      const found = c ? pluginForRound(c, hosted) : null;
+      if (found && found.ok && found.plugin.manifest) answered = (await lookAtPlay(base, ridHex, (found.plugin.manifest.clients || []).map(toHex), hosterHex)) || answered;
+    } catch { /* the page files below still */ }
+    let origin; try { origin = servedOrigin(base); } catch { return answered; }
+    for (const path of POCKET_PROBE_PATHS) {
+      try {
+        const res = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+        if (res.status !== 200) continue;
+        answered = true;
+        const bodyHash = createHash('sha256').update(Buffer.from(await res.arrayBuffer())).digest('hex');
+        const st = servedFileStands(res.headers.get(SERVED_FILE_HEADER) || '', { origin, path, bodyHash, node: hosterHex, verify: verifyBip340 });
+        if (!st.ok) continue;
+        const got = await takeServedFileProof({ tuple: st.tuple });
+        if (got.status === 201) console.log(`#5239 [pocket] hoster ${hosterHex.slice(0, 16)} served ${path} that its release does not list: ${got.body.why}`);
+      } catch { /* not answered this pass */ }
+    }
+    return answered;
+  };
+  { const ms = Number(process.env.ARENA_POCKET_PROBE_MS) > 0 ? Number(process.env.ARENA_POCKET_PROBE_MS) : 60000;
+    const t = setInterval(() => { pocketProbePass({ round, nowMs: round.now(), self: toHex(round.pubkey), probe: probePocketHoster }).catch((e) => console.error(`[pocket] hoster probe: ${e.message}`)); }, ms);
+    if (t.unref) t.unref(); }
   const releaseHere = () => {
     if (releaseHereKept) return releaseHereKept;
     const read = (f) => { try { return readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8').trim(); } catch { return null; } };
@@ -13116,7 +13184,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!pocketTicketRate.allow(ptWho)) { res.writeHead(429, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS }); return res.end(JSON.stringify({ ok: false, why: 'too many pocket ticket asks from this address: ask again in a minute' })); }
         let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }
         const got = takePocketTicketAsk(o);
+        if (got.gossip) gossipPocketTicket(got.gossip).catch(() => {});   // spec ruling #5239 B
         res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify(got.body));
+      }
+      // A POCKET TICKET ANOTHER CENSUS SEAT SIGNED (spec ruling #5239 B): counted against its hoster's bond here too
+      if (req.method === 'POST' && url.pathname === '/pocket-ticket-heard') {
+        let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }
+        const got = takePocketTicketHeard(o);
+        res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         return res.end(JSON.stringify(got.body));
       }
       // THE TICKETS THAT NAME A CLAIM KEY (kanban #4895, #4894): the login page assembles a claim on a slash from the seats alone

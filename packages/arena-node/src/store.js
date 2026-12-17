@@ -1322,6 +1322,21 @@ export function openStore(path = ':memory:') {
     CREATE INDEX IF NOT EXISTS pocket_tickets_open ON pocket_tickets (hoster, expiry_ms);   -- named apart from the v40 table's index (#5152 F1)
     CREATE INDEX IF NOT EXISTS pocket_tickets_by_claim ON pocket_tickets (claim_key);
 
+    -- POCKET TICKETS OTHER CENSUS SEATS SIGNED (spec ruling #5239 B, protocol 42): what this seat heard by gossip, one row per (hoster, ticket id),
+    -- seats: the JSON list of the census seats (hex) whose signature over the id it checked; counted against the hoster's bond once enough did
+    CREATE TABLE IF NOT EXISTS pocket_tickets_heard (
+      hoster      BLOB NOT NULL,
+      id          BLOB NOT NULL,
+      round_id    BLOB NOT NULL,
+      player      BLOB NOT NULL,
+      amount_msat TEXT NOT NULL,
+      expiry_ms   INTEGER NOT NULL,
+      seats       TEXT NOT NULL,
+      heard_ms    INTEGER NOT NULL,
+      PRIMARY KEY (hoster, id)
+    );
+    CREATE INDEX IF NOT EXISTS pocket_tickets_heard_open ON pocket_tickets_heard (hoster, expiry_ms);
+
     -- THE LAST PAGE FILE THIS NODE SIGNED (kanban #4894, ruling 14786 point 4): a bond withdrawal waits out 30 days after it; one row, written at most once a minute
     CREATE TABLE IF NOT EXISTS served_file_last (
       k     INTEGER PRIMARY KEY CHECK (k = 1),

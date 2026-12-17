@@ -8,8 +8,9 @@
 //                   id = taggedHash("ARENA/v1/PocketTicket", hoster || round || player || claim key || amount u64P BE || expiry u64P BE)
 //                   player: the entry's round key (the wallet frame's, kanban #4895 part 4); claim key: a key the login page makes for this
 //                   pocket and keeps - it alone signs a claim on a SERVED_FOREIGN_FILE slash of the hoster (#4894, spec 14810 point 2).
-//                   each seat of the round signs the id (BIP-340) only while the sum of the unexpired tickets it signed for that hoster (every
-//                   round it sees) plus this one is at most the hoster's bond (pocketTicketDecision); the wallet frame funds only against
+//                   each seat of the round signs the id (BIP-340) only while the sum of the unexpired tickets it knows for that hoster - its
+//                   own and the ones other census seats gossiped (spec ruling #5239 B), every round - plus this one is at most the hoster's
+//                   bond (pocketTicketDecision); the wallet frame funds only against
 //                   the signatures of a threshold of the round's seats (pocketTicketStands).
 //   POCKET SCOPE    what the node page's session key may ask the wallet frame for: { session key (32), ticket id (32), most msat (u64P), expiry ms
 //                   (u64P) }, signed by the player's identity key over taggedHash("ARENA/v1/PocketScope", ...).
@@ -90,8 +91,8 @@ export function pocketTicketFromJson(j) {
 }
 
 /**
- * A SEAT'S DECISION (ruling 14792 point 2). `open` the unexpired tickets this seat signed for the same hoster ({ id hex, amountMsat }), in any
- * round; the same ticket asked again (same id) is not counted twice; `bondMsat` the hoster's bond as the round's census counts it (the whole
+ * A SEAT'S DECISION (ruling 14792 point 2). `open` the unexpired tickets this seat knows for the same hoster ({ id hex, amountMsat }), in any
+ * round - signed here or heard from other census seats (spec ruling #5239 B); the same ticket asked again (same id) is not counted twice; `bondMsat` the hoster's bond as the round's census counts it (the whole
  * bond a #4894 slash takes). { ok, why, openMsat }.
  */
 export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs, samePlayer = [], roomEntries = null }) {
@@ -123,6 +124,37 @@ export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = 
   for (const o of open) if (o.id !== idHex) openMsat += BigInt(o.amountMsat);
   if (openMsat + BigInt(t.amountMsat) > bond) return { ok: false, full: true, why: `${POCKET_HOST_FULL} (open pockets ${openMsat} msat + ${BigInt(t.amountMsat)} msat > its bond ${bond} msat)`, openMsat };
   return { ok: true, why: null, openMsat };
+}
+
+/**
+ * ONE GLOBAL CAP (spec ruling #5239 B, protocol 42): a seat counts every pocket ticket it learns of for a hoster - the ones it signed and the ones
+ * other census seats gossip (POST /pocket-ticket-heard { ticket, seat, sig }: each seat that signs a ticket tells every census seat once) - so
+ * a hoster's tickets in the rounds of many committees together stay within its one bond. A heard ticket counts once POCKET_HEARD_SEATS distinct
+ * census seats other than the hoster signed it: one seat alone cannot fill a host with tickets nobody else signed. What two committees sign in
+ * the same moment, before either has heard the other, can still overshoot the bond: that overshoot is the one case where claims exceed the escrow,
+ * and the slash pays it pro rata at the window's end (served-file.js 'in-order').
+ */
+export const POCKET_HEARD_SEATS = 2;
+/** A ticket runs to its round's entry close; a heard ticket that runs longer than this is refused, so the heard rows stay bounded. */
+export const POCKET_HEARD_MOST_MS = 7 * 24 * 3600 * 1000;
+/**
+ * A GOSSIPED TICKET JUDGED: `msg` { ticket (JSON), seat (hex), sig (hex, the seat over the ticket id) }; `isCensusKey(hex)` the census this seat
+ * reads. { ok, status, why, ticket, id, seat }.
+ */
+export function pocketHeardStands(msg, { nowMs, isCensusKey, verify }) {
+  let t; try { t = pocketTicketFromJson(msg && msg.ticket); } catch (e) { return { ok: false, status: 400, why: `{ ticket, seat, sig }: ${e.message}` }; }
+  const seat = String((msg && msg.seat) || '').toLowerCase(), sig = String((msg && msg.sig) || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(seat) || !/^[0-9a-f]{128}$/.test(sig)) return { ok: false, status: 400, why: '{ ticket, seat: 64 hex, sig: 128 hex }' };
+  if (seat === toHex(t.hoster)) return { ok: false, status: 409, why: 'the hoster\'s own signature counts for nothing' };
+  let census = false; try { census = isCensusKey(seat) === true; } catch { census = false; }
+  if (!census) return { ok: false, status: 409, why: 'that seat is not in the census this seat reads' };
+  const id = pocketTicketId(t);
+  let good = false; try { good = verify(fromHex(sig), id, fromHex(seat)) === true; } catch { good = false; }
+  if (!good) return { ok: false, status: 409, why: 'the signature is not that seat\'s over the ticket id' };
+  if (!(BigInt(t.expiryMs) > BigInt(nowMs))) return { ok: false, status: 409, why: 'that ticket has expired' };
+  if (BigInt(t.expiryMs) > BigInt(nowMs) + BigInt(POCKET_HEARD_MOST_MS)) return { ok: false, status: 409, why: 'a pocket ticket runs to its round\'s entry close, not this long' };
+  if (!(BigInt(t.amountMsat) > 0n)) return { ok: false, status: 409, why: 'a pocket ticket holds more than nothing' };
+  return { ok: true, status: 200, why: null, ticket: t, id, seat };
 }
 
 /** The seats a round's ticket needs: the round's own threshold (2 of 2, 5 of 7), else a majority of its seats. */

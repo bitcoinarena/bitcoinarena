@@ -4,16 +4,23 @@
 // Each pass, for each slash with no round whose proof is SERVED_FOREIGN_FILE and whose fallback is confirmed: the escrow it stands at now (the
 // fallback's escrow output, then each payout's change), the list due under SLASH_PAYOUT_RULE from this seat's own claims, and - for a holder of
 // the census key, on its turn - the spend, signed by a threshold of holders who each rebuild it from their own claims (kind 'served-file-payout').
-// The first escrow waits its leaf's CSV (slash_fallback_blocks); every payout escrow after it pays at once.
+// The first escrow waits its leaf's CSV (slash_fallback_blocks); every payout escrow after it pays SLASH_PAYOUT_BATCH_BLOCKS (6) blocks after it
+// confirmed - a batch every 6 blocks for the claims come in since the last one (spec 14814 4', kept by ruling #5239 R3).
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { slashEscrowOutput, escrowWitness } from '../../arena-protocol/src/slash-release.js';
 import { payoutEscrowOutput, reservesOutput, servedFilePayoutSpend } from '../../arena-protocol/src/served-file-payout.js';
 import { scriptPathWitness, serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
+import { SLASH_PAYOUT_BATCH_BLOCKS } from '../../arena-protocol/src/served-file.js';   // spec ruling #5239 R3
 import { gatherCensusSignature } from './census-sign.js';
 
 const display = (internal) => toHex(Uint8Array.from(fromHex(internal)).reverse());
+/**
+ * WHEN AN ESCROW LEG MAY BE SPENT (spec ruling #5239 R3): the fallback's escrow at its leaf's CSV, each payout's change escrow once it is
+ * SLASH_PAYOUT_BATCH_BLOCKS deep - so the payouts come in batches every 6 blocks. `confHeight` the height it confirmed at, `tip` the tip now.
+ */
+export const payoutLegOpens = ({ firstLeg, confHeight, tip, fallbackBlocks }) => tip >= confHeight + (firstLeg ? fallbackBlocks : SLASH_PAYOUT_BATCH_BLOCKS) - 1;
 const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|block ?chain)|txn-already-known|txn-already-in-mempool|already known/i;
 
 /**
@@ -77,7 +84,7 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     return servedFilePayoutSpend({ escrow: { txid: fromHex(w.cur.txid).reverse(), vout: w.cur.vout, value: w.cur.value, leafHash: w.cur.firstLeg ? out.leaves.fallback : out.leafHash,
       sequence: w.cur.firstLeg ? clocks.fallbackBlocks : 0xfffffffd, script: out.script }, proofId: fromHex(ctx.proofHex), due: got.due, reservesMsat: got.reservesMsat, change: ctx.change, reserves: ctx.reserves, feeSats });
   }
-  const opens = (w, tip) => !w.cur.firstLeg || tip >= w.cur.confHeight + clocks.fallbackBlocks - 1;
+  const opens = (w, tip) => payoutLegOpens({ firstLeg: w.cur.firstLeg, confHeight: w.cur.confHeight, tip, fallbackBlocks: clocks.fallbackBlocks });
   function keep(ctx, w, b) {
     const txid = display(toHex(parseTransaction(serializeSpend({ ...b.tx, witnesses: [[new Uint8Array(64)]] })).txid));
     const back = b.tx.outputs.findIndex((o, i) => i > 0 && toHex(o.script) === toHex(ctx.change.script));

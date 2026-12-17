@@ -190,7 +190,7 @@ test('#4894 the claim door: a pocket ticket of the slashed hoster, signed by its
     const claim = async (i, t, secret = keyOf(i)) => { const payTo = '5120' + hex(Buffer.alloc(32, i)); const r = await fetch(`${base}/slash-claim`, { method: 'POST',
       body: JSON.stringify({ slash: PROOF, ticket: t, sigs: [], payTo, sig: hex(schnorr.sign(slashClaimDigest({ slashId: PROOF, payTo }), secret)) }) }); return { status: r.status, body: await r.json() }; };
     const a = await claim(1, ticketOf(1));
-    assert.equal(a.status, 201, a.body.why); assert.equal(a.body.stakeMsat, '2000000'); assert.equal(a.body.rule, 'window-end');
+    assert.equal(a.status, 201, a.body.why); assert.equal(a.body.stakeMsat, '2000000'); assert.equal(a.body.rule, 'in-order');
     assert.equal((await claim(1, { id: 't1' })).status, 200, 'one claim per ticket');
     assert.equal((await claim(2, ticketOf(2))).status, 201);
     assert.equal((await claim(3, ticketOf(3, { hoster: 'ef'.repeat(32) }))).status, 409, 'a ticket of another hoster');
@@ -198,10 +198,11 @@ test('#4894 the claim door: a pocket ticket of the slashed hoster, signed by its
     assert.equal((await claim(6, ticketOf(6), keyOf(56))).status, 409, 'signed by the ticket\'s player key, not its claim key (kanban #4895)');
     assert.equal((await fetch(`${base}/slash-claim`, { method: 'POST', body: JSON.stringify({ slash: 'cc'.repeat(32), ticket: ticketOf(5), payTo: '5120' + 'aa'.repeat(32), sig: '00'.repeat(64) }) })).status, 409, 'no such slash');
     const list = await (await fetch(`${base}/slash-payout?proof=${PROOF}`)).json();
-    // spec ruling #5226 (the owner "Anteilig"): pocket claims are paid pro rata at the window's end - nothing at once, so no first claimer wins
-    assert.equal(list.rule, 'window-end');
-    assert.deepEqual(list.due, [], 'nothing is due before the window ends');
-    assert.equal(list.reservesMsat, null, 'the list waits for the window end');
+    // spec ruling #5239 R3: paid at once in claim order while the escrow covers each claim in full - t1 (2 M of 5 M); t2 (4 M) does not fit
+    // what is left (3 M) and waits for the window's end, where only such an overshoot is shared pro rata
+    assert.equal(list.rule, 'in-order');
+    assert.deepEqual(list.due.map((d) => [d.ticket, d.msat]), [['t1', '2000000']], 'the first claim in full at once; the one past the escrow waits');
+    assert.equal(list.reservesMsat, null, 'the reserves wait for the window end');
     const digest = slashPayoutDigest({ slashId: PROOF, due: list.due.map((d) => ({ ...d, msat: BigInt(d.msat) })), reservesMsat: 0n });
     assert.equal(schnorr.verify(Buffer.from(list.sig, 'hex'), digest, Buffer.from(list.signer, 'hex')), true, 'the list is signed by the seat');
   } finally { await s.d.close(); }

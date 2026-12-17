@@ -28,9 +28,11 @@ const BOND_SATS = 5_000n;
 const verify = (s, m, k) => schnorr.verify(s, m, k);
 const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://127.0.0.1:1']), protocolVersion: 42, stakeMsat: 100_000n, entryCloseMs: BigInt(NOW + 600000) };
 
-// SPEC RULING #5226 (comment 15531; the owner: "Anteilig"): for 42 on testnet the hole is narrowed, not closed - claims are paid pro rata at the
-// window's end (never first come), one claim per claim key and per round key, only tickets live at the offence count. The residual (a node's
-// own tickets dilute the players' share) is accepted and named; seat-witnessed funding closes it before mainnet.
+// SPEC RULING #5226 (comment 15531; the owner: "Anteilig") narrowed the hole for 42: one claim per claim key and per round key, only tickets
+// live at the offence count. SPEC RULING #5239 (comment 15561) closes the dilution that remained: one global ticket cap (a seat counts the
+// tickets other census seats signed too), so the claims on a hoster's slash stay within its bond and each is paid in full at once, in claim
+// order ('in-order'); only an overshoot of tickets signed in the same moment is shared pro rata at the window's end. Named residual: a node may
+// fill its own capacity with tickets on keys it holds and claim that part of its bond back - it robs nobody of a share.
 
 function scene() {
   const r = new Round(openStore(':memory:'), () => NOW);
@@ -57,23 +59,20 @@ const posted = (t, claim, i, extra = {}) => {
     payTo, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: SLASH.id, payTo }), claim.sk)), atMs: NOW + 4000 + i };
 };
 
-test('#5226 the rule is pro rata at the window\'s end: the slashed node claiming first takes nothing before every claim is in', () => {
-  assert.equal(SLASH_PAYOUT_RULE, 'window-end');
+test('#5239 the hoster\'s tickets stay within its bond, so every claim - the honest player\'s too - is paid in full at once, in claim order', () => {
+  assert.equal(SLASH_PAYOUT_RULE, 'in-order');
   const { got } = scene();
   const claims = got.map(({ t, claim }, i) => posted(t, claim, i));
-  const early = slashPayoutDue({ slash: SLASH, claims, escrowMsat: SLASH.escrowMsat, nowMs: NOW + 5000, lockedMsat: () => 0n, verify });
-  assert.equal(early.due.length, 0, 'nothing is paid before the window ends');
-  const end = SLASH.confirmedMs + SLASH_CLAIM_WINDOW_MS;
-  const due = slashPayoutDue({ slash: SLASH, claims, escrowMsat: SLASH.escrowMsat, nowMs: end, lockedMsat: () => 0n, verify });
-  const total = due.due.reduce((a, d) => a + d.msat, 0n);
-  assert.ok(total <= SLASH.escrowMsat);
   const owed = claims.reduce((a, c) => a + BigInt(c.ticket.amountMsat), 0n);
-  for (const d of due.due) {
-    const c = claims.find((x) => x.ticket.id === d.ticket);
-    const share = owed > SLASH.escrowMsat ? (BigInt(c.ticket.amountMsat) * SLASH.escrowMsat) / owed : BigInt(c.ticket.amountMsat);
-    assert.equal(d.msat, share, 'every claim its pro-rata share, the honest one as the node\'s own');
-  }
-  assert.ok(due.due.some((d) => d.ticket === claims[0].ticket.id), 'the honest player is paid');
+  assert.ok(owed <= SLASH.escrowMsat, `the seat signed ${owed} msat of tickets for a ${SLASH.escrowMsat} msat bond`);
+  const now = slashPayoutDue({ slash: SLASH, claims, escrowMsat: SLASH.escrowMsat, nowMs: NOW + 5000, lockedMsat: () => 0n, verify });
+  assert.deepEqual(now.due.map((d) => d.ticket), claims.map((c) => c.ticket.id), 'every claim at once, in claim order');
+  for (const d of now.due) assert.equal(d.msat, BigInt(claims.find((x) => x.ticket.id === d.ticket).ticket.amountMsat), 'each in full');
+  assert.equal(now.proRata, false);
+  assert.ok(now.due.some((d) => d.ticket === claims[0].ticket.id), 'the honest player is paid');
+  const end = SLASH.confirmedMs + SLASH_CLAIM_WINDOW_MS;
+  const rest = slashPayoutDue({ slash: SLASH, claims, escrowMsat: SLASH.escrowMsat - owed, paid: claims.map((c) => c.ticket.id), nowMs: end, lockedMsat: () => 0n, verify });
+  assert.deepEqual(rest.due, []); assert.equal(rest.reservesMsat, SLASH.escrowMsat - owed, 'what is left goes to the reserves');
 });
 
 test('#5226 one claim per claim key and per round key on a slash; a ticket not live at the offence counts nothing', () => {

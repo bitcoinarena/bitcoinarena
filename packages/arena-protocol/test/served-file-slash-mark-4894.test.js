@@ -50,8 +50,8 @@ test('#4894 the census bar is read off the chain: a marked start by that node\'s
   assert.equal(barredByMarks(blocks(100, [startTx({ hint: new TextEncoder().encode('arena') })]), 200).size, 0);
 });
 
-test('#4894 #5226 the rule point: pro rata at the window\'s end for 42 (spec ruling #5226, the owner "Anteilig"); \'as-claimed\' pays first come while the escrow lasts', () => {
-  assert.equal(SLASH_PAYOUT_RULE, 'window-end', 'spec ruling #5226: pocket claims are paid pro rata at the window\'s end');
+test('#4894 #5239 the rule point: in order at once for 42 (spec ruling #5239 R3); \'as-claimed\' pays first come while the escrow lasts; \'window-end\' pro rata at the end', () => {
+  assert.equal(SLASH_PAYOUT_RULE, 'in-order', 'spec ruling #5239 R3: pocket claims are paid at once in claim order, an overshoot pro rata at the end');
   const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 60 + i));
   const T0 = 1_900_000_000_000;
   const slash = { id: 'ab'.repeat(32), node: hex(NODE), offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0 };
@@ -63,9 +63,9 @@ test('#4894 #5226 the rule point: pro rata at the window\'s end for 42 (spec rul
   assert.equal(now.reservesMsat, null, 'the reserves wait for the window\'s end');
   const later = slashPayoutDue({ rule: 'as-claimed', slash, claims, escrowMsat: 1_000_000n, paid: ['t1', 't2', 't3'], nowMs: T0 + SLASH_CLAIM_WINDOW_MS + 1, verify });
   assert.deepEqual(later.due, []); assert.equal(later.reservesMsat, 1_000_000n);
-  // the rule in force (window-end): nothing before the window's end, then each claim in full or pro rata
-  assert.deepEqual(slashPayoutDue({ slash, claims, escrowMsat: 9_000_000n, nowMs: T0 + 60000, verify }).due, []);
-  const end = slashPayoutDue({ slash, claims, escrowMsat: 6_000_000n, nowMs: T0 + SLASH_CLAIM_WINDOW_MS + 1, verify });
+  // 'window-end' (ruling #5226, replaced by #5239 for 42): nothing before the window's end, then each claim in full or pro rata
+  assert.deepEqual(slashPayoutDue({ rule: 'window-end', slash, claims, escrowMsat: 9_000_000n, nowMs: T0 + 60000, verify }).due, []);
+  const end = slashPayoutDue({ rule: 'window-end', slash, claims, escrowMsat: 6_000_000n, nowMs: T0 + SLASH_CLAIM_WINDOW_MS + 1, verify });
   assert.deepEqual(end.due.map((d) => [d.ticket, d.msat]), [['t1', 1_333_333n], ['t2', 2_000_000n], ['t3', 2_666_666n]], 'pro rata: 6 of 9 million msat owed');
   // the payout list's digest binds every line
   const d1 = slashPayoutDigest({ slashId: slash.id, due: now.due, reservesMsat: 0n });

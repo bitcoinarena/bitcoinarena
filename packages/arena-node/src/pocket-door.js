@@ -4,7 +4,8 @@
 // frame - code from the login page's own origin, never the node's - asks each seat of the round before it funds the node page's pocket:
 //   { ticket: { hoster, round, player, claimKey, amountMsat, expiryMs }, playerSig: BIP-340 by the player (the entry's round key) over the ticket id }
 // A seat signs only for a paid round of 42+ it sits on whose entry is open, for at most the round's stake and fees, while the unexpired tickets
-// it signed for that hoster (every round) plus this one are at most the hoster's bond in the round's census - the bond a SERVED_FOREIGN_FILE
+// it knows for that hoster (every round; signed here or heard from other census seats, spec ruling #5239 B) plus this one are at most the
+// hoster's bond in the round's census - the bond a SERVED_FOREIGN_FILE
 // slash (#4894) takes whole. The same ticket asked again (same id) is signed again and counted once; any other ticket counts on its own, also
 // one of the same player and round (a ticket once signed can be funded, so it counts until it expires). A hoster this seat holds a slashable
 // SERVED_FOREIGN_FILE proof against gets no ticket (spec 14838 point 4). The hoster's own seat signing counts for nothing at the frame
@@ -13,7 +14,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { POCKET_VERSION, runsPocketRule } from '../../arena-protocol/src/constants.js';
-import { pocketTicketFromJson, pocketTicketToJson, pocketTicketId, pocketTicketDecision } from '../../arena-protocol/src/pocket.js';
+import { pocketTicketFromJson, pocketTicketToJson, pocketTicketId, pocketTicketDecision, pocketHeardStands } from '../../arena-protocol/src/pocket.js';
 
 /**
  * `round` the seat's Round (get, pubkey, now, takePocketTicket), `censusFor(roundId)` { ok, entries: [{ pubkey, bondSats }] }, `sign(digest)` the
@@ -40,7 +41,24 @@ export function pocketTicketAsk(o, { round, censusFor, sign, barred = () => fals
   const d = round.takePocketTicket({ hoster: t.hoster, roundId: t.round, player: t.player, claimKey: t.claimKey, id, amountMsat: t.amountMsat, expiryMs: t.expiryMs },
     (open, more = {}) => pocketTicketDecision({ ticket: t, contract, hosterBondMsat, open, nowMs: round.now(), ...more }));
   if (!d.ok) return { status: 409, body: { ok: false, full: !!d.full, why: d.why } };
-  return { status: 200, body: { ok: true, ticket: pocketTicketToJson(t), id: toHex(id), seat: me, sig: toHex(sign(id)) } };
+  const sig = toHex(sign(id));
+  // ONE GLOBAL CAP (spec ruling #5239 B): a ticket new here is told to every census seat once ({ ticket, seat, sig }, POST /pocket-ticket-heard),
+  // so the seats of other committees count it against the same hoster's bond; a retry of the same ticket is not told again
+  return { status: 200, body: { ok: true, ticket: pocketTicketToJson(t), id: toHex(id), seat: me, sig },
+    gossip: d.fresh ? { ticket: pocketTicketToJson(t), seat: me, sig } : null };
+}
+
+/**
+ * POST /pocket-ticket-heard (spec ruling #5239 B): another census seat tells this one a pocket ticket it signed - { ticket, seat, sig }. Kept when
+ * the seat is a census key other than the hoster, its signature stands over the ticket id, and the ticket runs (pocket.js pocketHeardStands);
+ * counted against the hoster's bond once POCKET_HEARD_SEATS seats told it. `isCensusKey(hex)`, `verify(sig, msg, key)`. { status, body }.
+ */
+export function pocketTicketHeard(o, { round, isCensusKey, verify = (sg, m, k) => schnorr.verify(sg, m, k) }) {
+  const j = pocketHeardStands(o, { nowMs: round.now(), isCensusKey, verify });
+  if (!j.ok) return { status: j.status, body: { ok: false, why: j.why } };
+  const t = j.ticket;
+  const kept = round.hearPocketTicket({ hoster: t.hoster, roundId: t.round, player: t.player, id: j.id, amountMsat: t.amountMsat, expiryMs: t.expiryMs, seat: j.seat });
+  return { status: 200, body: { ok: true, id: toHex(j.id), seats: kept.seats, fresh: kept.fresh } };
 }
 
 /**
