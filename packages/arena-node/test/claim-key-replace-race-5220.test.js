@@ -8,11 +8,10 @@
 // 2. An attempt run took its snapshot of the deals before its peer I/O and kept it after (no relayed dealing, no refresh), and a replacement
 //    could land while the run still used it: a proposal named the old deal's id under the new deal's signature, a share was kept on the
 //    old deal while the node stored the new one.
-// 3. Review of 22c2ce1de6: a signed deal refused only because a run was pinned was lost for good (a one-off bundle has no retry): the
-//    unsigned deal stayed, and a later different signed deal of the dealer was taken with no proof; and the replacement with its signature
-//    committed at synchronous = NORMAL, where the signature's own insert had been FULL (kanban #4948).
-// 4. A signed deal kept waiting was taken only when a run ended: after a restart the first run read the unsigned deal and kept a share of
-//    it, and the signed deal was then refused for good.
+// 3. Reviews of 22c2ce1de6 to 98d127b863: a run that held replacements back while it decided lost the signed deal (a one-off bundle has
+//    no retry), after a restart and beside a second run of the epoch too. No run holds one back now: a signed deal is taken when it comes
+//    in, a later different signed deal of the dealer is the proof, and each run checks the deals it names right before it writes a
+//    proposal, a SIGN or a share. The replacement with its signature commits at synchronous = FULL, as the signature's own insert (#4948).
 // Every interleaving here is set by an await the test holds (a peer's answer, or the open of a deal), never by time.
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
@@ -74,7 +73,7 @@ function committee() {
       return a.ok ? new Response(a.text) : new Response(a.why, { status: 409 });
     }
     if (u.pathname === '/dkg-attempts') {
-      const a = d.attemptsBytes(epoch);
+      const a = d.attemptsBytes(epoch, { abandon: u.searchParams.get('abandon') });
       return a.ok ? new Response(a.text) : new Response(a.why, { status: 409 });
     }
     return new Response('no such door', { status: 404 });
@@ -173,8 +172,8 @@ test('a signed deal taken while the proposer\'s attempt run waits for a peer: it
   namesWhatItHolds(c, m, ep);
 });
 
-test('a signed deal taken while a member keeps its share of a formed attempt (opening Q\'s deals): the share and the deals it holds agree', async () => {
-  const { c, ep, X, Y, idAt } = await dealt(3);
+test('a signed deal taken while a member opens Q\'s deals for its share of a formed attempt: no share is kept of the deal it replaced', async () => {
+  const { c, ep, X, dealerHex, idAt } = await dealt(3);
   const m = c.byRank[1];
   const d = c.dkgs[m];
   // attempt 0 formed without this member's SIGN (kanban #4106): Q of six names the dealer with the deal it served unsigned, five of Q signed
@@ -190,16 +189,19 @@ test('a signed deal taken while a member keeps its share of a formed attempt (op
   armOpen();                                                 // the first deal of Q this member opens for its share waits
   const answering = d.answerProposal(ep, A.encodeBundle({ from: c.nodes[proposer], messages: [p, ...signs] }));
   await openGate.reached;
-  await d.take(X.bytes, { sig: X.sig });
+  const t = await d.take(X.bytes, { sig: X.sig });
+  assert.ok(t.ok, t.why);                                    // no share yet, and nothing of this node names the dealer: X replaces
   openGate.release();
   await answering;
-  assert.ok(d.round.epoch(ep).share, 'the member keeps its share of attempt 0');
-  assert.equal(idAt(m), Y, 'the deal of the dealer it holds is the one its share was made from (attempt 0\'s Q)');
+  assert.ok(!d.round.epoch(ep).share, 'no share is kept of attempt 0, whose Q names the deal replaced');
+  assert.equal(idAt(m), X.id, 'the signed deal is held');
+  assert.ok(schnorr.verify(fromHex(d.dealSigHex(ep, dealerHex)), dealDigest(ep, new Uint8Array(d.round.contributionsOf(ep)
+    .find((r) => toHex(r.dealer) === dealerHex).bytes)), c.nodes[c.dealer]), 'with its signature');
 });
 
 // the proposer of attempt 0 runs at D + 1 s: its proposal (Q of the six signed dealers, the dealer left out) is pushed, and every push is
-// held until the test lets them go refused - its run stays pinned meanwhile
-async function pinnedProposer() {
+// held until the test lets them go refused - its run waits meanwhile
+async function pushingProposer({ withX = true } = {}) {
   const t = await dealt(3);
   const { c, ep, dealerHex } = t;
   const m = c.byRank[0];
@@ -212,16 +214,18 @@ async function pinnedProposer() {
   await pushing;
   const prop = c.dkgs[m].round.dkgAttempts(ep).find((r) => r.kind === 'proposal' && r.k === 0);
   assert.ok(prop && !A.decodeAttemptMessage(prop.text).q.some((h) => toHex(h.dealer) === dealerHex), 'the proposal pushed leaves the dealer out');
-  // the dealer's signed deal X comes in one bundle only (a push of another member through answerProposal), while that run is pinned
-  await c.dkgs[m].answerProposal(ep, A.encodeBundle({ from: c.nodes[c.byRank[2]], messages: [], dealings: [t.X.bytes], dealSigs: [t.X.sig] }));
+  // the dealer's signed deal X comes in one bundle only (a push of another member through answerProposal), while that run waits
+  if (withX) await c.dkgs[m].answerProposal(ep, A.encodeBundle({ from: c.nodes[c.byRank[2]], messages: [], dealings: [t.X.bytes], dealSigs: [t.X.sig] }));
   return { ...t, m, d: c.dkgs[m], done: async () => { release('refuse'); await running; } };
 }
 
-test('a signed deal refused while an attempt run is pinned is kept: taken when the run ends, and a later different signed deal is the proof', async () => {
-  const { c, ep, X, Z, dealerHex, idAt, m, d, done } = await pinnedProposer();
+test('a signed deal that comes in while an attempt run waits on its pushes is taken at once, and a later different signed deal is the proof', async () => {
+  const { c, ep, X, Z, dealerHex, idAt, m, d, done } = await pushingProposer();
+  assert.equal(idAt(m), X.id, 'the signed deal replaced the unsigned one while the run waited');
   await done();
   assert.ok(!d.round.epoch(ep).share, 'no share formed (every push was refused)');
-  assert.equal(idAt(m), X.id, 'the signed deal refused under the pin replaced the unsigned one when the run ended');
+  assert.equal(idAt(m), X.id, 'and is held after the run');
+  namesWhatItHolds(c, m, ep);
   assert.ok(schnorr.verify(fromHex(d.dealSigHex(ep, dealerHex)), dealDigest(ep, new Uint8Array(c.dkgs[m].round.contributionsOf(ep)
     .find((r) => toHex(r.dealer) === dealerHex).bytes)), c.nodes[c.dealer]), 'with its signature');
   const z = await d.take(Z.bytes, { sig: Z.sig });
@@ -229,14 +233,67 @@ test('a signed deal refused while an attempt run is pinned is kept: taken when t
   assert.ok(d.dealerEquivocated(ep, dealerHex), 'the two signed deals are kept as the pair: the dealer is in no Q');
 });
 
-test('a second signed deal of the dealer while the run is still pinned: the pair is the proof at once, and neither deal is taken', async () => {
-  const { ep, Y, Z, dealerHex, idAt, m, d, done } = await pinnedProposer();
+test('a second signed deal of the dealer while that run still waits: the pair is the proof at once, and the second is not taken', async () => {
+  const { c, ep, X, Z, dealerHex, idAt, m, d, done } = await pushingProposer();
   const z = await d.take(Z.bytes, { sig: Z.sig });
   assert.equal(z.ok, false);
-  assert.ok(d.dealerEquivocated(ep, dealerHex), 'the deal kept from the pinned refusal and this one are the pair');
+  assert.ok(d.dealerEquivocated(ep, dealerHex), 'the signed deal taken and this one are the pair: the dealer is in no Q');
   await done();
-  assert.equal(idAt(m), Y, 'the dealer is dropped: its unsigned deal stays and no signed one replaces it');
-  assert.equal(d.dealSigHex(ep, dealerHex), null);
+  assert.equal(idAt(m), X.id, 'the second signed deal replaced nothing');
+  assert.ok(schnorr.verify(fromHex(d.dealSigHex(ep, dealerHex)), dealDigest(ep, new Uint8Array(d.round.contributionsOf(ep)
+    .find((r) => toHex(r.dealer) === dealerHex).bytes)), c.nodes[c.dealer]), 'the signature kept signs the deal held');
+  assert.ok(!d.round.epoch(ep).share);
+  namesWhatItHolds(c, m, ep);
+});
+
+test('a second attempt run, started by a push while the proposer\'s run waits on its pushes, after the signed deal came in: no share is kept of the deal it replaces', async () => {
+  const { c, ep, X, dealerHex, idAt, m, d, done } = await pushingProposer();
+  // attempt 1 formed without this node's SIGN (kanban #4106): its Q of six names the dealer with its unsigned deal, five of Q signed it
+  c.clock.now = c.D + WINDOW + 1000;
+  const sk = (i) => c.dkgs[i].round.identity.secret;
+  const proposer = c.byRank[1];
+  const qi = [0, 1, 2, 3, 4, 5].map((r) => c.byRank[r]);
+  const named = new Set(qi.map((i) => toHex(c.nodes[i])));
+  const ys = c.dkgs[c.byRank[2]].round.contributionsOf(ep).map((r) => decodeContribution(new Uint8Array(r.bytes))).filter((x) => named.has(toHex(x.from)));
+  const abandons = [4, 5, 6].map((r) => A.makeAbandon({ epochId: ep, k: 0, signer: c.nodes[c.byRank[r]] }, (g) => schnorr.sign(g, sk(c.byRank[r]))));
+  const p = A.makeProposal({ epochId: ep, k: 1, proposer: c.nodes[proposer], q: ys.map((x) => ({ dealer: x.from, id: contributionId(x) })),
+    claimPk: groupKeyOf(ys, curve).groupPublicKey, abandons: abandons.map((a) => ({ k: 0, signer: a.signer, sig: a.sig })) }, (g) => schnorr.sign(g, sk(proposer)));
+  const signs = qi.filter((i) => i !== m).map((i) => A.makeSign({ epochId: ep, k: 1, signer: c.nodes[i], proposal: p.digest }, (g) => schnorr.sign(g, sk(i))));
+  await d.answerProposal(ep, A.encodeBundle({ from: c.nodes[proposer], messages: [p, ...signs] }));
+  assert.ok(!d.round.epoch(ep).share, 'no share is kept of the deal the signed deal replaces');
+  await done();
+  assert.equal(idAt(m), X.id, 'the signed deal is held once the first run ended');
+  assert.ok(schnorr.verify(fromHex(d.dealSigHex(ep, dealerHex)), dealDigest(ep, new Uint8Array(d.round.contributionsOf(ep)
+    .find((r) => toHex(r.dealer) === dealerHex).bytes)), c.nodes[c.dealer]), 'with its signature');
+  namesWhatItHolds(c, m, ep);
+});
+
+test('a signed deal taken while a member asks its peers for the ABANDONs it needs before it signs: it signs no proposal naming the deal replaced', async () => {
+  const { c, ep, X, dealerHex, idAt, m, d, done } = await pushingProposer({ withX: false });
+  await done();                                              // m signed its attempt 0 (the dealer left out); no peer saw it
+  // attempt 2, its window open: a proposal naming the whole committee, the dealer with its unsigned deal, with its proposer's SIGN
+  c.clock.now = c.D + 2 * WINDOW + 1000;
+  const sk = (i) => c.dkgs[i].round.identity.secret;
+  const proposer = c.byRank[2];
+  const ys = c.dkgs[c.byRank[1]].round.contributionsOf(ep).map((r) => decodeContribution(new Uint8Array(r.bytes)));
+  const abandons = [4, 5, 6].map((r) => A.makeAbandon({ epochId: ep, k: 1, signer: c.nodes[c.byRank[r]] }, (g) => schnorr.sign(g, sk(c.byRank[r]))));
+  const p = A.makeProposal({ epochId: ep, k: 2, proposer: c.nodes[proposer], q: ys.map((x) => ({ dealer: x.from, id: contributionId(x) })),
+    claimPk: groupKeyOf(ys, curve).groupPublicKey, abandons: abandons.map((a) => ({ k: 1, signer: a.signer, sig: a.sig })) }, (g) => schnorr.sign(g, sk(proposer)));
+  const ps = A.makeSign({ epochId: ep, k: 2, signer: c.nodes[proposer], proposal: p.digest }, (g) => schnorr.sign(g, sk(proposer)));
+  // m lacks the ABANDON(0)s it needs before it signs past its attempt 0: it asks its peers, and the answers are held
+  let reached, release;
+  const asking = new Promise((r) => { reached = r; });
+  const gate = new Promise((r) => { release = r; });
+  c.hold = (from, to, path, method) => (from === m && path === '/dkg-attempts' && method === 'GET' ? (reached(), gate) : null);
+  const answering = d.answerProposal(ep, A.encodeBundle({ from: c.nodes[proposer], messages: [p, ps] }));
+  await asking;
+  const t = await d.take(X.bytes, { sig: X.sig });
+  assert.ok(t.ok, t.why);                                    // nothing of this node names the dealer: X replaces
+  release();
+  await answering;
+  assert.equal(idAt(m), X.id, 'the signed deal is held');
+  assert.ok(!d.round.hasDkgAttempt(ep, 'sign', 2), 'attempt 2, whose Q names the deal replaced, is not signed');
+  namesWhatItHolds(c, m, ep);
 });
 
 test('the replacement and its signature commit at synchronous = FULL (a write-ahead record, kanban #4948); the store stays NORMAL', async () => {
@@ -255,17 +312,13 @@ test('the replacement and its signature commit at synchronous = FULL (a write-ah
   assert.equal(level(), 1, 'and NORMAL again after it');
 });
 
-test('after a restart, a signed deal kept waiting is taken before the first attempt run reads the deals: no share is kept of the deal it replaces', async () => {
-  const { c, ep, X, Y, dealerHex, idAt } = await dealt(3);
+test('a signed deal taken before a restart is held after it: the first attempt run after the restart keeps no share of the deal it replaced', async () => {
+  const { c, ep, X, dealerHex, idAt } = await dealt(3);
   const m = c.byRank[1];
   const before = c.dkgs[m];
-  // a run of this node is pinned when X comes in: X is kept waiting (dealwait-), and the node stops before that run ends
-  before.pinnedRuns.set({}, toHex(ep));
   const w = await before.take(X.bytes, { sig: X.sig });
-  assert.equal(w.ok, false, 'refused while the run is pinned');
-  assert.ok(before.waitingDeal(ep, dealerHex), 'and kept waiting');
-  assert.equal(idAt(m), Y);
-  // the restart: a fresh Dkg on the same store, no run pinned and no run ended since
+  assert.ok(w.ok, w.why);
+  // the restart: a fresh Dkg on the same store
   const d = new Dkg(before.round, { curve, random: rand, fetcher: before.fetcher, qualified: true, deadlineMs: DEADLINE, windowMs: WINDOW,
     lateMs: LATE, now: () => c.clock.now });
   c.dkgs[m] = d;
@@ -273,14 +326,14 @@ test('after a restart, a signed deal kept waiting is taken before the first atte
   const proposer = c.byRank[0];
   const qi = [0, 1, 2, 3, 4, 5].map((r) => c.byRank[r]);
   const named = new Set(qi.map((i) => toHex(c.nodes[i])));
-  const qc = d.round.contributionsOf(ep).map((r) => decodeContribution(new Uint8Array(r.bytes))).filter((x) => named.has(toHex(x.from)));
+  const qc = c.dkgs[c.byRank[2]].round.contributionsOf(ep).map((r) => decodeContribution(new Uint8Array(r.bytes))).filter((x) => named.has(toHex(x.from)));
   const sk = (i) => c.dkgs[i].round.identity.secret;
   const p = A.makeProposal({ epochId: ep, k: 0, proposer: c.nodes[proposer], q: qc.map((x) => ({ dealer: x.from, id: contributionId(x) })),
     claimPk: groupKeyOf(qc, curve).groupPublicKey, abandons: [] }, (g) => schnorr.sign(g, sk(proposer)));
   const signs = qi.filter((i) => i !== m).map((i) => A.makeSign({ epochId: ep, k: 0, signer: c.nodes[i], proposal: p.digest }, (g) => schnorr.sign(g, sk(i))));
   c.clock.now = c.D + 1000;
   await d.answerProposal(ep, A.encodeBundle({ from: c.nodes[proposer], messages: [p, ...signs] }));
-  assert.equal(idAt(m), X.id, 'the signed deal kept waiting replaced the unsigned one before the run read the deals');
+  assert.equal(idAt(m), X.id, 'the signed deal is still held after the restart');
   assert.ok(schnorr.verify(fromHex(d.dealSigHex(ep, dealerHex)), dealDigest(ep, new Uint8Array(d.round.contributionsOf(ep)
     .find((r) => toHex(r.dealer) === dealerHex).bytes)), c.nodes[c.dealer]), 'with its signature');
   assert.ok(!d.round.epoch(ep).share, 'no share is kept of the deal it replaced');
