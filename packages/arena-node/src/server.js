@@ -20,7 +20,7 @@ import { runtimeSaid } from './runtime-pin.js';   // kanban #4221
 import { peerWsAgent, peerDialer } from './dial-guard.js';   // kanban #3934: a peer not reached directly, through a fallback egress
 import { createEgressRelay, relayProofFor, RELAY_PORTS } from './egress-relay.js';   // kanban #3934, #4172, #4868
 import { RELAY_PATH } from './peer-dial.js';   // kanban #3934
-import { identityBoundDigest as boundIdentityDigest, identityHostKey as boundIdentityHost } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
+import { identityBoundDigest as boundIdentityDigest, identityHostKey as boundIdentityHost, identityUrlKey, identityAtDigest } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800, #5212
 import { seasonRoundStands } from './season-stands.js';
 import { gzipSync } from 'node:zlib';
 import { tableAnchorOf, feeOfKnownGame } from '../../arena-protocol/src/known-game.js';
@@ -13437,10 +13437,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!/^[0-9a-f]{64}$/i.test(nonce)) return text(res, 400, 'GET /identity?nonce=<32 bytes hex>');
         // kanban #3800: `at` the Host this ask came in by (never X-Forwarded-Host: a relay sets that through every proxy), and `atSig` over it
         const n = fromHex(nonce.toLowerCase()), at = boundIdentityHost(req.headers.host);
+        // kanban #5212 (the #3751 ruling, rule 2): &url=<the URL the asker asked> - signed with the seat's clock over identityAtDigest
+        // (arena-protocol identity-proof.js, the byte layout and why the path is the asker's word) when its host is the Host this ask came
+        // in by; otherwise `urlRefused` says why and the rest of the answer is as before
+        const urlProof = (() => {
+          const asked = url.searchParams.get('url');
+          if (asked === null) return {};
+          const key = identityUrlKey(asked);
+          if (!key) return { urlRefused: 'url must be an http(s) URL of at most 2048 bytes, no user or password' };
+          const u = new URL(key), port = { http: '80', https: '443' }[u.protocol.slice(0, -1)];
+          if (!at || (u.host !== at && `${u.host}:${port}` !== at)) return { urlRefused: 'url names another host than the one this ask came in by' };
+          const time = Math.floor(Date.now() / 1000);
+          return { url: key, time, urlSig: toHex(schnorr.sign(identityAtDigest(n, key, time), round.identity.secret)) };
+        })();
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
         return res.end(JSON.stringify({ node: toHex(round.pubkey), nonce: nonce.toLowerCase(),
           sig: toHex(schnorr.sign(identityProofDigest(n), round.identity.secret)),
-          ...(at ? { at, atSig: toHex(schnorr.sign(boundIdentityDigest(n, at), round.identity.secret)) } : {}) }));
+          ...(at ? { at, atSig: toHex(schnorr.sign(boundIdentityDigest(n, at), round.identity.secret)) } : {}), ...urlProof }));
       }
 
       // THE ICON OF ITS PAGES (the 2026.1.9.11 install test: the dashboard and the owner page logged a missing favicon.ico at every load)
