@@ -191,3 +191,19 @@ test('42 in force (residual until 43, #5372): a guardian at its own URL, proving
   assert.equal(after.gateways[keys[0].hex].volumeSats, '5000');
   assert.equal(after.gateways[keys[1].hex].volumeSats, '0');
 });
+
+// ONE GATEWAY, ONE SEAT (kanban #3739 review of case A): one Lightning node can sign a proof for two guardians at one URL - a guardian
+// handover, or one LND serving two seats. Both claims match the URL. Under 42 the first matching claim in record order holds the URL and
+// its module key, as before 42; the second is probed down and takes neither the module key nor the routed volume
+test('42 in force: two claims the same Lightning node proves for one URL seat one gateway, the first in record order', async () => {
+  for (const order of [[0, 1, 2], [1, 0, 2]]) {
+    const claims = { 0: honest0(), 1: claimOf(1, N0, { lightningPubkey: lnKey(0), lightningProof: proofBy(0, 1, N0) }), 2: honest2() };
+    const v = await probed(run({ claims, order }));
+    const [first, second] = order.slice(0, 2).map((i) => keys[i].hex);
+    assert.deepEqual([...v.seated].sort(), [first, keys[2].hex].sort(), `order ${order}: seated ${v.seated.map((n) => n.slice(0, 8)).join(', ')}`);
+    assert.equal(v.gateways[first].availabilityPct, 100, `order ${order}: the first matching claim was probed down`);
+    assert.equal(v.gateways[second].availabilityPct, 0, `order ${order}: the second matching claim was probed up`);
+    assert.equal(v.gateways[first].volumeSats, '5000', `order ${order}: the first matching claim is credited ${v.gateways[first].volumeSats}`);
+    assert.equal(v.gateways[second].volumeSats, '0', `order ${order}: the second matching claim is credited ${v.gateways[second].volumeSats}`);
+  }
+});

@@ -153,12 +153,14 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
   }
   const gatewayKeyOf = (u) => { try { const x = new URL(String(u)); return `url:${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/(?<!\/)\/+$/, '').toLowerCase()}`; } catch { return `url:${String(u).toLowerCase()}`; } };
   // whether `key` is held by another node that still names it (its newest row, this epoch's or the one before); under 42 a claimant that
-  // proves the gateway (`proves`) is not kept out by a holder that does not (kanban #3739, #5109)
-  const heldByOther = (key, node, epoch, proves = false) => {
+  // proves the gateway (`proves`) is not kept out by a holder that does not (kanban #3739, #5109), and with `ln`, the Lightning key the
+  // URL answers now, only by a holder whose claim names that key: one that matches the URL too (kanban #3739 case A)
+  const heldByOther = (key, node, epoch, proves = false, ln = null) => {
     const o = owners.get(key);
     if (!o || o === node) return false;
     const r = (epochs.get(epoch) || new Map()).get(o) || (epochs.get(epoch - 1) || new Map()).get(o);
     if (!(r && r.claim && (gatewayKeyOf(r.claim.gatewayUrl) === key || (r.modulePk && `pk:${r.modulePk}` === key)))) return false;
+    if (ln !== null) return lnProved(r.claim) && r.claim.lightningPubkey === ln;
     return !(proves && !lnProved(r.claim));
   };
   // a key taken from a holder that proves nothing (under 42): that holder's row of this epoch loses the module key it was credited with
@@ -225,6 +227,9 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
         // key, or none, is not the claim's - down this probe. Before 42 not asked, as today
         const ln = ri && typeof ri === 'object' && /^0[23][0-9a-f]{64}$/.test(String(ri.lightning_public_key || '').toLowerCase()) ? String(ri.lightning_public_key).toLowerCase() : null;
         const sameLn = !required || (ln !== null && ln === claim.lightningPubkey);
+        // TWO CLAIMS THE URL ANSWERS (one LND proving for two guardians, a handover): one gateway, one seat - the first in record order
+        // holds it, as before 42; the second is down, no module key (kanban #3739 review)
+        if (required && sameLn && heldByOther(urlKey, node, epoch, true, ln)) { delete row.modulePk; rows.set(node, row); continue; }
         if (required && sameLn) take(urlKey, node, rows);
         if (body && body !== 'null' && sameLn) { row.up++; try { const k = ri.module_public_key; if (/^0[23][0-9a-f]{64}$/.test(k || '')) {
           // another node's module key (kanban #2422): not up, no key
