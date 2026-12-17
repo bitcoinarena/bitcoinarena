@@ -8136,8 +8136,12 @@ const centsToTapeUnits = (c) => Math.floor((c * 256 + 50) / 100);
  * `certified` (protocol 39, and 42+ on 2.0 - kanban #3864, #5109 - constants.js certifiesPrices): the batch's prices are kind 4 certified samples
  * [tick, 4, cents, readings, certSigs] and a kind 5 certified tape [tick, 5, prices, tapeReadings, certSigs]. Player-assembled
  * kind 2 / kind 3 samples and proposed kind 0 / kind 1 samples are refused.
+ *
+ * `heldSize` (42 and on, spec ruling #5228 point 3, kanban #5246): (tick) => the number of readings of the largest certified sample the seat knows
+ * for that tick, or 0. A kind 4 sample carrying fewer readings is refused: the set with the most readings stands, so a player cannot pick the
+ * smaller set's median once the larger is known. A batch accepted before the larger appeared stands (#4429).
  */
-function checkBatchPrices({ batch, roundId, committee, threshold, verify, require = false, median = false, certified = false }) {
+function checkBatchPrices({ batch, roundId, committee, threshold, verify, require = false, median = false, certified = false, heldSize = null }) {
   const attests = batch.attests || [];
   const at = (list, tick) => (list || []).filter((x) => x[0] === tick);
   const isTape = (kind) => kind === 1 || kind === 3 || kind === 5;
@@ -8173,6 +8177,11 @@ function checkBatchPrices({ batch, roundId, committee, threshold, verify, requir
             ? `the certified sample at tick ${tick} names ${cents} cents; the median of its certified set is ${s.priceCents}`
             : `the certified tape at tick ${tick} is not the median of its certified readings`,
         };
+      }
+      if (kind === 4 && typeof heldSize === 'function') {
+        let held = 0; try { held = Number(heldSize(tick)) || 0; } catch { held = 0; }
+        const mine = (sigs || []).length;
+        if (held > mine) return { ok: false, why: `the certified sample at tick ${tick} carries ${mine} readings; a larger certified set of ${held} readings for that tick is held here, and the largest set stands (spec ruling #5228)` };
       }
       prices = kind === 4 ? s.priceCents : s.prices;
     } else {
@@ -16090,8 +16099,8 @@ function servedFileSlashes(versionInForce) {
 
 // ---- THE CLAIMS (spec 14810 points 2-5): affected players are proven by pocket tickets (#4895) ----
 // A ticket (already verified by the caller against its threshold of seat signatures): { id (hex), hoster (hex), round (hex), amountMsat (BigInt),
-// issuedMs, expiryMs, claimKey (hex, x-only) }. It counts if its hoster is the slashed node and it was live at any time from 30 days before the
-// offence's signed time to the slash. A claim: { ticket, payTo (hex script), sig (hex) } - the claim key's BIP-340 signature over
+// issuedMs (the signed issue time), expiryMs, claimKey (hex, x-only) }. It counts if its hoster is the slashed node and it was live at the
+// offence time T (issued by T, expiring after it - slashOffenceT, spec ruling #5226 comment 15743). A claim: { ticket, payTo (hex script), sig (hex) } - the claim key's BIP-340 signature over
 // taggedHash("ARENA/v1/SlashClaim", slash id || u16 len || pay_to). The claimable stake is the ticket's amount less what that player's verified
 // lock in the ticket's round holds (`lockedMsat(ticket)`); one claim per ticket. The window: 30 days from the slash's confirmation.
 const SLASH_CLAIM_TAG = 'ARENA/v1/SlashClaim';
@@ -16102,16 +16111,42 @@ function slashClaimDigest({ slashId, payTo }) {
   const m = new Uint8Array(32 + 2 + s.length); m.set(id, 0); new DataView(m.buffer).setUint16(32, s.length); m.set(s, 34);
   return taggedHash(SLASH_CLAIM_TAG, m);
 }
+/**
+ * T, THE OFFENCE TIME FOR CLAIMS (spec ruling #5226 comment 15743 point 2): the node's signed time in the offence tuple (`slash.offenceMs`), never
+ * later than the median time of the block holding the first valid SLASH marker (`slash.markerMs`, when the seat read it). A number, or null.
+ */
+function slashOffenceT(slash) {
+  const o = Number(slash && slash.offenceMs);
+  if (!Number.isFinite(o)) return null;
+  const m = slash && slash.markerMs != null ? Number(slash.markerMs) : NaN;
+  return Number.isFinite(m) ? Math.min(o, m) : o;
+}
+/**
+ * ONE AGREED CLAIM TIME (review of #5226 finding 6, kanban #5247): the census seat that first takes a claim stamps it with its own time and signs
+ * (slash id, ticket id, time) with its node key; the stamp travels with the relayed claim. A seat keeps, per claim, the EARLIEST time a census seat
+ * other than the slashed node stamped (never a player's number), so once the claims have gone round every seat orders them alike.
+ */
+const SLASH_CLAIM_TIME_TAG = 'ARENA/v1/SlashClaimTime';
+function slashClaimTimeDigest({ slashId, ticketId, atMs }) {
+  const id = typeof slashId === 'string' ? fromHex(slashId) : slashId, t = typeof ticketId === 'string' ? fromHex(ticketId) : ticketId;
+  if (!sfIs32(id) || !sfIs32(t) || !Number.isSafeInteger(atMs) || atMs < 0) throw new Error('a claim time names a 32-byte slash id, a 32-byte ticket id and a time');
+  const m = new Uint8Array(72); m.set(id, 0); m.set(t, 32); new DataView(m.buffer).setBigUint64(64, BigInt(atMs));
+  return taggedHash(SLASH_CLAIM_TIME_TAG, m);
+}
 /** One claim judged: { ok, stakeMsat, why }. */
 function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
   const t = claim && claim.ticket;
   if (!t) return { ok: false, why: 'no pocket ticket' };
   if (String(t.hoster).toLowerCase() !== String(slash.node).toLowerCase()) return { ok: false, why: 'that ticket\'s hoster is not the slashed node' };
-  // THE TIER LIMIT (spec 14814, kept by ruling #5226 point 1): only a ticket live at the offence's signed time counts - so what can be claimed is
-  // at most one bond's worth of tickets at that moment, never several bonds collected over 30 days. A pocket ticket (#4895) was live up to its
-  // expiry (the round's entry close); its issue time, where the claim names one (issuedMs, or the seat's signedMs), must not be after the offence.
-  const at = Number(slash.offenceMs), issued = t.issuedMs != null ? t.issuedMs : t.signedMs;
-  if (!(Number(t.expiryMs) >= at && (issued == null || Number(issued) <= at))) return { ok: false, why: 'that ticket was not live at the offence\'s signed time' };
+  // THE TIER LIMIT (spec 14814, kept by ruling #5226 point 1): only a ticket live at the offence time counts - so what can be claimed is at most
+  // one bond's worth of tickets at that moment, never several bonds collected over 30 days. Spec ruling #5226 comment 15743 (kanban #5247): the
+  // ticket signs its ISSUE TIME (the signing seats' time), and it counts only if issue <= T and expiry > T, where T is the node's signed offence
+  // time but never later than the median time of the block holding the first valid SLASH marker (slashOffenceT) - backdating the offence only
+  // shrinks the set, dating it forward cannot pass the marker. Every input is shared: the signed ticket, the signed tuple, the chain.
+  const at = slashOffenceT(slash), issued = t.issuedMs;
+  if (at === null) return { ok: false, why: 'the slash names no offence time' };
+  if (issued == null || !(Number(issued) > 0)) return { ok: false, why: 'that ticket names no issue time (a protocol 42 ticket signs one)' };
+  if (!(Number(issued) <= at && Number(t.expiryMs) > at)) return { ok: false, why: 'that ticket was not live at the offence time (issued after it, or expired by then)' };
   if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
   let good = false;
   // the ticket's claim key (spec 14810 point 2; protocol 42 tickets always carry one, kanban #4895) - never its player key
@@ -16200,7 +16235,12 @@ function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, n
     return { due: r.paid, reservesMsat: r.reservesMsat, refused: r.refused, proRata: r.proRata, waitUntilMs: null, rule };
   }
   const done = new Set(paid.map(String));
-  const byTime = (claims || []).filter((c) => c && c.ticket).slice().sort((a, b) => Number(a.atMs) - Number(b.atMs));
+  // CLAIM ORDER, THE SAME AT EVERY SEAT (review of #5226 findings 1 and 6, kanban #5247): by the agreed claim time, ties by ticket id; and the claims
+  // already PAID go first, so their claim keys and round keys are taken before any other claim is judged - a later claim on another ticket of a
+  // paid key never wins the dedupe by naming an earlier time
+  const order = (a, b) => (Number(a.atMs) - Number(b.atMs)) || (String(a.ticket.id) < String(b.ticket.id) ? -1 : String(a.ticket.id) > String(b.ticket.id) ? 1 : 0);
+  const all = (claims || []).filter((c) => c && c.ticket);
+  const byTime = [...all.filter((c) => done.has(String(c.ticket.id))).sort(order), ...all.filter((c) => !done.has(String(c.ticket.id))).sort(order)];
   if (rule === 'in-order') {
     // every claim judged in claim order (one per ticket, claim key and round key across all batches), then the ones not paid yet
     const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify });
@@ -16216,9 +16256,9 @@ function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, n
     return { due, reservesMsat: left - due.reduce((a, p) => a + p.msat, 0n), refused: r.refused, proRata, waitUntilMs: null, rule };
   }
   if (rule !== 'as-claimed') throw new Error(`no payout rule ${rule}`);
-  const r = servedFileClaims({ slash, claims: byTime.filter((c) => !done.has(String(c.ticket.id))), escrowMsat: 1n << 62n, lockedMsat, verify });
+  const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify });
   let left = escrowMsat; const due = [];
-  for (const p of r.paid) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
+  for (const p of r.paid.filter((x) => !done.has(String(x.ticket)))) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
   return { due, reservesMsat: over ? left : null, refused: r.refused, proRata: false, waitUntilMs: over ? null : end, rule };
 }
 
@@ -26442,11 +26482,23 @@ const minDecideDepthOf = (schedule) => (schedule === SCHEDULES.regtest ? MIN_DEC
  *                        depth 1, cooldown 0). SET IT AT THE 2.0 ROLL to the first height the rolled seats count under.
  */
 const BALLOT_DEPTH_HEIGHT = Object.freeze({ mainnet: 0, regtest: 0, testnet4: Number.POSITIVE_INFINITY });
+/**
+ * ON THE 2.0 LINE THE #1196 RULE COMES WITH A VERSION, NOT A HEIGHT (spec ruling #5242 Q1 / #1202, 2026-12-17; §27A.10 point 4: no compiled
+ * height switches a rule): a proposal published where protocol 42 is in force (version-in-force.js, read off the census at its publication
+ * height) is under the rule on every network - one activation with the rest of 42, page bundle and seats together. BALLOT_DEPTH_HEIGHT above
+ * stays as it was: mainnet and regtest from their first block, testnet4's Infinity only as 1.9 history for proposals below 40.
+ */
+const BALLOT_DEPTH_VERSION = HELD_FIXES_VERSION;
 /** The old rule's (before BALLOT_DEPTH_HEIGHT) repeal and host-removal cooldown, and its fewest confirmations. */
 const LEGACY_REPEAL_COOLDOWN = 0;
 const LEGACY_DECIDE_DEPTH = 1;
-/** Is a proposal published at `publishedAt` under the #1196 rule, on a network whose BALLOT_DEPTH_HEIGHT is `depthHeight`. */
-const underDepthRule = (publishedAt, depthHeight = 0) => Number(publishedAt) >= Number(depthHeight);
+/**
+ * Is a proposal published at `publishedAt` under the #1196 rule, on a network whose BALLOT_DEPTH_HEIGHT is `depthHeight`, with
+ * `versionAtPublication` the protocol version in force at that height (null: none, or not asked): at or after the height, or 42 in force.
+ */
+const underDepthRule = (publishedAt, depthHeight = 0, versionAtPublication = null) => Number(publishedAt) >= Number(depthHeight)
+  || (versionAtPublication !== null && versionAtPublication !== undefined && Number.isInteger(Number(versionAtPublication))
+    && Number(versionAtPublication) >= BALLOT_DEPTH_VERSION);
 /**
  * Is `p` a repeal (§27A.7.6, RULED 2026-11-07 kanban #1335/#1307): its config byte-identical to the config in force's DIRECT PARENT - `history`
  * the configs that were live, [{ config, since }], the last one in force - and published within one normal cycle (REPEAL_WINDOW_BLOCKS) of the
@@ -26587,7 +26639,7 @@ function proposalId(p) {
  * the height it was published at, and its deposit within the cap - at most bond_min of the lowest bracket over 100.
  */
 function proposalStands(p, { publishedAt, depositSats, lowestBondMinSats, schedule = SCHEDULES.mainnet, verify, history = null, repealSchedule = REPEAL_SCHEDULES.mainnet,
-  depthHeight = 0, minDecideDepth = minDecideDepthOf(schedule) }) {
+  depthHeight = 0, versionAtPublication = null, minDecideDepth = minDecideDepthOf(schedule) }) {
   try { encodeConfigProposalBody(p); } catch (e) { return { ok: false, why: e.message }; }
   // THE HASH IT NAMES IS THE HASH OF THE CONFIG IT CARRIES (27A.7.1), or nobody voted on the config it would make live
   const named = toHex(p.configHash), carried = toHex(configHashOf(p.config));
@@ -26600,8 +26652,9 @@ function proposalStands(p, { publishedAt, depositSats, lowestBondMinSats, schedu
   }
   const removal = !!history && isHostRemoval(p, history);
   const repeal = removal || (!!history && isRepeal(p, history, { publishedAt }));
-  // THE #1196 RULE (BALLOT_DEPTH_HEIGHT): a repeal's cooldown 2 from that height, 0 before it - an older proposal keeps the old rule
-  const ruled = underDepthRule(publishedAt, depthHeight);
+  // THE #1196 RULE (BALLOT_DEPTH_HEIGHT, or 42 in force at its publication, ruling #5242 Q1): a repeal's cooldown 2 under it, 0 before -
+  // an older proposal keeps the old rule
+  const ruled = underDepthRule(publishedAt, depthHeight, versionAtPublication);
   const repealCooldown = ruled ? repealSchedule.cooldown : LEGACY_REPEAL_COOLDOWN;
   const s = removal ? { review: 0, voting: Math.min(HOST_REMOVAL_VOTING, repealSchedule.voting), cooldown: repealCooldown }
     : repeal ? { ...repealSchedule, cooldown: repealCooldown } : schedule[p.class];
@@ -57163,8 +57216,11 @@ function readDayBoards({ nodes, roundIdHex, needBoards, fetchJson, waitMs = DAY_
 // the login page's origin (its wallet frame); the node's page only ever holds a POCKET - one entry's stake and that round's fees, funded just
 // before the entry, handed back at once after it. Per node, the SUM of open pockets is held to the node's bond by the round's seats:
 //
-//   POCKET TICKET   { hoster (32), round (32), player (32), claim key (32), amount msat (u64P), expiry ms (u64P) = the round's entry close }
-//                   id = taggedHash("ARENA/v1/PocketTicket", hoster || round || player || claim key || amount u64P BE || expiry u64P BE)
+//   POCKET TICKET   { hoster (32), round (32), player (32), claim key (32), amount msat (u64P), expiry ms (u64P) = the round's entry close,
+//                   issue ms (u64P) = the signing seats' time (spec ruling #5226 comment 15743: each seat refuses one more than 2 minutes off
+//                   its clock; a claim counts only if issue <= T < expiry, T the slash's clamped offence time) }
+//                   id = taggedHash("ARENA/v1/PocketTicket", hoster || round || player || claim key || amount u64P BE || expiry u64P BE
+//                   || issue u64P BE)
 //                   player: the entry's round key (the wallet frame's, kanban #4895 part 4); claim key: a key the login page makes for this
 //                   pocket and keeps - it alone signs a claim on a SERVED_FOREIGN_FILE slash of the hoster (#4894, spec 14810 point 2).
 //                   each seat of the round signs the id (BIP-340) only while the sum of the unexpired tickets it knows for that hoster - its
@@ -57229,23 +57285,30 @@ function pocketAmountFor(contract, { needMsat, playerMostMsat = null } = {}) {
   return { ok: true, amountMsat: cap };
 }
 
-/** The ticket's bytes and id. */
-function pocketTicketBytes({ hoster, round, player, claimKey, amountMsat, expiryMs }) {
-  const m = new Uint8Array(32 * 4 + 16), v = new DataView(m.buffer);
+/**
+ * A TICKET SIGNS ITS ISSUE TIME (spec ruling #5226 comment 15743, kanban #5247, protocol 42): the player's frame names the time it asks at and
+ * each seat signs only an issue time within POCKET_ISSUE_SKEW_MS of its own clock, so every seat of a threshold vouches for it. A claim on a
+ * slash counts the ticket only if it was issued by the offence time and had not expired then (served-file.js slashClaimStands).
+ */
+const POCKET_ISSUE_SKEW_MS = 2 * 60 * 1000;
+/** The ticket's bytes and id. An absent issue time is 0 - a time no seat signs. */
+function pocketTicketBytes({ hoster, round, player, claimKey, amountMsat, expiryMs, issuedMs = 0n }) {
+  const m = new Uint8Array(32 * 4 + 24), v = new DataView(m.buffer);
   m.set(b32(hoster, 'hoster'), 0); m.set(b32(round, 'round'), 32); m.set(b32(player, 'player'), 64); m.set(b32(claimKey, 'claim key'), 96);
-  v.setBigUint64(128, u64P(amountMsat, 'amount')); v.setBigUint64(136, u64P(expiryMs, 'expiry'));
+  v.setBigUint64(128, u64P(amountMsat, 'amount')); v.setBigUint64(136, u64P(expiryMs, 'expiry')); v.setBigUint64(144, u64P(issuedMs ?? 0n, 'issue time'));
   return m;
 }
 const pocketTicketId = (t) => taggedHash(POCKET_TICKET_TAG, pocketTicketBytes(t));
 
 /** A ticket as JSON (hex and decimal strings) and back. */
 const pocketTicketToJson = (t) => ({ hoster: toHex(b32(t.hoster, 'hoster')), round: toHex(b32(t.round, 'round')), player: toHex(b32(t.player, 'player')), claimKey: toHex(b32(t.claimKey, 'claim key')),
-  amountMsat: String(u64P(t.amountMsat, 'amount')), expiryMs: String(u64P(t.expiryMs, 'expiry')) });
+  amountMsat: String(u64P(t.amountMsat, 'amount')), expiryMs: String(u64P(t.expiryMs, 'expiry')), issuedMs: String(u64P(t.issuedMs ?? 0n, 'issue time')) });
 function pocketTicketFromJson(j) {
   if (!j || typeof j !== 'object') throw new Error('a pocket ticket is { hoster, round, player, claimKey, amountMsat, expiryMs }');
-  if (!/^\d{1,20}$/.test(String(j.amountMsat)) || !/^\d{1,20}$/.test(String(j.expiryMs))) throw new Error('a pocket ticket\'s amount and expiry are decimal strings');
+  const issued = j.issuedMs === undefined || j.issuedMs === null ? '0' : String(j.issuedMs);
+  if (!/^\d{1,20}$/.test(String(j.amountMsat)) || !/^\d{1,20}$/.test(String(j.expiryMs)) || !/^\d{1,20}$/.test(issued)) throw new Error('a pocket ticket\'s amount, expiry and issue time are decimal strings');
   const t = { hoster: b32(String(j.hoster || ''), 'hoster'), round: b32(String(j.round || ''), 'round'), player: b32(String(j.player || ''), 'player'), claimKey: b32(String(j.claimKey || ''), 'claim key'),
-    amountMsat: u64P(j.amountMsat, 'amount'), expiryMs: u64P(j.expiryMs, 'expiry') };
+    amountMsat: u64P(j.amountMsat, 'amount'), expiryMs: u64P(j.expiryMs, 'expiry'), issuedMs: u64P(issued, 'issue time') };
   return t;
 }
 
@@ -57254,30 +57317,39 @@ function pocketTicketFromJson(j) {
  * round - signed here or heard from other census seats (spec ruling #5239 B); the same ticket asked again (same id) is not counted twice; `bondMsat` the hoster's bond as the round's census counts it (the whole
  * bond a #4894 slash takes). { ok, why, openMsat }.
  */
-function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs, samePlayer = [], roomEntries = null }) {
+function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs, samePlayer = [], capacityEntries = null }) {
   const t = ticket, idHex = toHex(pocketTicketId(t));
   if (!contract) return { ok: false, why: 'this seat holds no such round' };
   if (!runsPocketRule(contract.protocolVersion)) return { ok: false, why: `pocket tickets are a rule of protocol ${POCKET_VERSION}; that round runs ${contract.protocolVersion}` };
   if (BigInt(contract.stakeMsat || 0n) <= 0n) return { ok: false, why: 'a free round needs no pocket ticket' };
   if (BigInt(t.expiryMs) !== BigInt(contract.entryCloseMs)) return { ok: false, why: 'a pocket ticket expires at its round\'s entry close' };
   if (!(BigInt(nowMs) < BigInt(contract.entryCloseMs))) return { ok: false, why: 'that round\'s entry is closed' };
+  // THE ISSUE TIME IS THE SIGNING SEATS' TIME (#5226 comment 15743): within 2 minutes of this seat's clock - except the very ticket this seat
+  // signed already (a retry, a reload: the same id is the same signature, no new claim)
+  const issued = BigInt(t.issuedMs ?? 0n), skew = issued > BigInt(nowMs) ? issued - BigInt(nowMs) : BigInt(nowMs) - issued;
+  if (!samePlayer.some((o) => o.id === idHex) && skew > BigInt(POCKET_ISSUE_SKEW_MS))
+    return { ok: false, issueOff: true, why: `a pocket ticket's issue time is the signing seats' time: ${issued} is more than ${POCKET_ISSUE_SKEW_MS / 60000} minutes off this seat's clock` };
+  if (issued > BigInt(t.expiryMs)) return { ok: false, why: 'a pocket ticket is issued before it expires' };
   // THE AMOUNT IS THE ROUND'S (#5227 point 2): stake and fees, so a retry is the same ticket and nothing is replaced
   const cap = pocketCapMsat(contract);
   if (BigInt(t.amountMsat) !== cap) return { ok: false, why: `a pocket ticket of that round holds its stake and fees: ${cap} msat` };
-  // ONE TICKET PER (round, player round key) (#5227 point 2): the same id again is the same ticket; another one is refused
-  for (const o of samePlayer) if (o.id !== idHex) return { ok: false, why: 'that round key holds a pocket ticket of this round already: one per entry' };
+  // ONE TICKET PER (round, player round key) (#5227 point 2): the same id again is the same ticket; another one is refused - with the ticket this
+  // seat signed (`held`), so the frame can ask again with it (its issue time is the one the seats signed, kanban #5247)
+  for (const o of samePlayer) if (o.id !== idHex) return { ok: false, held: o.ticket || null, why: 'that round key holds a pocket ticket of this round already: one per entry' };
   // THE HOSTER ONLY NEEDS A BOND (OWNER DECISION 2026-12-17 on spec ruling #5227 point 1, for good - mainnet too: "Er muss nur eine Bond
   // haben."): any node with a valid, bonded advert may host a pocket entry - no committee check, no other membership check; that bond (as the
   // round's census reads it) is what the round's seats count its open tickets against (#4895 rule 2)
   const bond = BigInt(hosterBondMsat || 0n);
   if (bond <= 0n) return { ok: false, noBond: true, why: POCKET_HOSTER_NO_BOND };
-  // A ROUND NEEDS NO MORE THAN IT CAN SEAT (#5227 point 3): the hoster's open tickets of this round stay within its remaining entries x the amount
-  if (roomEntries !== null) {
+  // A ROUND NEEDS NO MORE THAN IT CAN SEAT (#5227 point 3, the word "whole" of spec comment 15744, kanban #5247): the hoster's open tickets of
+  // this round stay within the round's WHOLE entry capacity x the amount - fixed by the round contract, the same at every seat; a ticket of a
+  // player who entered already is one of those places, so nobody is counted twice
+  if (capacityEntries !== null) {
     const ridHex = toHex(t.round);
     let roundMsat = 0n;
     for (const o of open) if (o.id !== idHex && o.round === ridHex) roundMsat += BigInt(o.amountMsat);
-    const most = BigInt(Math.max(0, Number(roomEntries))) * cap;
-    if (roundMsat + cap > most) return { ok: false, full: true, why: `${POCKET_HOST_FULL} (this round's open pockets at that host ${roundMsat} msat + ${cap} msat > what its ${Number(roomEntries)} free entries need, ${most} msat)` };
+    const most = BigInt(Math.max(0, Number(capacityEntries))) * cap;
+    if (roundMsat + cap > most) return { ok: false, full: true, why: `${POCKET_HOST_FULL} (this round's open pockets at that host ${roundMsat} msat + ${cap} msat > what its ${Number(capacityEntries)} places need, ${most} msat)` };
   }
   let openMsat = 0n;
   for (const o of open) if (o.id !== idHex) openMsat += BigInt(o.amountMsat);
@@ -57296,17 +57368,26 @@ function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], now
 const POCKET_HEARD_SEATS = 2;
 /** A ticket runs to its round's entry close; a heard ticket that runs longer than this is refused, so the heard rows stay bounded. */
 const POCKET_HEARD_MOST_MS = 7 * 24 * 3600 * 1000;
+/** The running heard rows one census seat may open at another (review of #5227 finding 4, kanban #5247): the table stays bounded per seat. */
+const POCKET_HEARD_PER_SEAT = 20000;
 /**
  * A GOSSIPED TICKET JUDGED: `msg` { ticket (JSON), seat (hex), sig (hex, the seat over the ticket id) }; `isCensusKey(hex)` the census this seat
  * reads. { ok, status, why, ticket, id, seat }.
  */
-function pocketHeardStands(msg, { nowMs, isCensusKey, verify }) {
-  let t; try { t = pocketTicketFromJson(msg && msg.ticket); } catch (e) { return { ok: false, status: 400, why: `{ ticket, seat, sig }: ${e.message}` }; }
+function pocketHeardStands(msg, { nowMs, isCensusKey, verify, contract = null, contractRoundId = null }) {
+  let t; try { t = pocketTicketFromJson(msg && msg.ticket); } catch (e) { return { ok: false, status: 400, why: `{ ticket, seat, sig, contract }: ${e.message}` }; }
   const seat = String((msg && msg.seat) || '').toLowerCase(), sig = String((msg && msg.sig) || '').toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(seat) || !/^[0-9a-f]{128}$/.test(sig)) return { ok: false, status: 400, why: '{ ticket, seat: 64 hex, sig: 128 hex }' };
+  if (!/^[0-9a-f]{64}$/.test(seat) || !/^[0-9a-f]{128}$/.test(sig)) return { ok: false, status: 400, why: '{ ticket, seat: 64 hex, sig: 128 hex, contract }' };
   if (seat === toHex(t.hoster)) return { ok: false, status: 409, why: 'the hoster\'s own signature counts for nothing' };
   let census = false; try { census = isCensusKey(seat) === true; } catch { census = false; }
   if (!census) return { ok: false, status: 409, why: 'that seat is not in the census this seat reads' };
+  // THE TICKET OF A REAL ROUND, SIGNED BY ONE OF ITS SEATS, AT ITS AMOUNT AND EXPIRY (review of #5227 finding 4, kanban #5247): the gossip carries the
+  // round contract (decoded by the caller, `contractRoundId` its id); a made-up ticket of no round, of any amount, blocks no hoster
+  if (!contract || !(contractRoundId instanceof Uint8Array) || toHex(contractRoundId) !== toHex(t.round)) return { ok: false, status: 409, why: 'a heard pocket ticket comes with its round\'s contract' };
+  if (!runsPocketRule(contract.protocolVersion)) return { ok: false, status: 409, why: `pocket tickets are a rule of protocol ${POCKET_VERSION}; that round runs ${contract.protocolVersion}` };
+  if (!(contract.nodes || []).some((k) => toHex(k) === seat)) return { ok: false, status: 409, why: 'that seat does not sit on the ticket\'s round' };
+  if (BigInt(t.amountMsat) !== pocketCapMsat(contract)) return { ok: false, status: 409, why: 'a pocket ticket holds its round\'s stake and fees, no other amount' };
+  if (BigInt(t.expiryMs) !== BigInt(contract.entryCloseMs)) return { ok: false, status: 409, why: 'a pocket ticket expires at its round\'s entry close' };
   const id = pocketTicketId(t);
   let good = false; try { good = verify(fromHex(sig), id, fromHex(seat)) === true; } catch { good = false; }
   if (!good) return { ok: false, status: 409, why: 'the signature is not that seat\'s over the ticket id' };
@@ -57459,7 +57540,7 @@ function trustedFile(trusted, file) {
  */
 async function askPocketTicket({ ticket, seats, need, signTicket, fetcher = fetch, ms = POCKET_TICKET_ASK_MS }) {
   const id = pocketTicketId(ticket), body = JSON.stringify({ ticket: pocketTicketToJson(ticket), playerSig: await signTicket(id) });
-  const sigs = [], refusals = []; let full = false, belowVersion = false;
+  const sigs = [], refusals = [], held = []; let full = false, belowVersion = false;
   await new Promise((resolve) => {
     let left = seats.length; if (!left) resolve();
     const done = () => { if (--left <= 0 || sigs.length >= need) resolve(); };
@@ -57469,12 +57550,12 @@ async function askPocketTicket({ ticket, seats, need, signTicket, fetcher = fetc
       Promise.resolve().then(() => fetcher(`${String(s.endpoint).replace(/\/+$/, '')}/pocket-ticket`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, ...(ctl ? { signal: ctl.signal } : {}) }))
         .then(async (r) => { let j = null; try { j = await r.json(); } catch { j = null; }
           if (j && j.ok && String(j.seat).toLowerCase() === String(s.pubkey).toLowerCase() && j.id === toHex(id)) sigs.push({ seat: String(j.seat).toLowerCase(), sig: String(j.sig) });
-          else { if (j && j.full) full = true; if (j && j.belowVersion) belowVersion = true; refusals.push(`${s.pubkey.slice(0, 8)}: ${(j && j.why) || `HTTP ${r.status}`}`); } })
+          else { if (j && j.full) full = true; if (j && j.belowVersion) belowVersion = true; if (j && j.held && typeof j.held === 'object') held.push(j.held); refusals.push(`${s.pubkey.slice(0, 8)}: ${(j && j.why) || `HTTP ${r.status}`}`); } })
         .catch((e) => refusals.push(`${String(s.pubkey).slice(0, 8)}: ${e && e.name === 'AbortError' ? 'no answer' : (e && e.message) || e}`))
         .finally(() => { clearTimeout(t); done(); });
     }
   });
-  return { id, sigs, full, belowVersion, refusals };
+  return { id, sigs, full, belowVersion, refusals, held };
 }
 
 /** The refusal when a ticket was funded already (#5152 F3): the page asks again with another order (another round key, another ticket). */
@@ -57604,13 +57685,25 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       // THE TICKET NAMES THE ENTRY'S ROUND KEY (made here) AND THIS PLAYER'S CLAIM KEY AT THIS HOSTER (protocol 42, #4894 spec 14810 point 2)
       const rk = roundKeyOf(rid, n);
       const claimKey = keys && typeof keys.claimKey === 'function' ? keys.claimKey(fromHex(hoster)).pubkey : identity.pubkey;
-      const ticket = { hoster: fromHex(hoster), round: rid, player: rk.pubkey, claimKey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs) };
+      // THE TICKET SIGNS ITS ISSUE TIME (spec ruling #5226 comment 15743, kanban #5247): the time this frame asks at; each seat signs it only within
+      // 2 minutes of its own clock
+      let ticket = { hoster: fromHex(hoster), round: rid, player: rk.pubkey, claimKey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs), issuedMs: BigInt(now()) };
       // ONE TICKET IS FUNDED ONCE (state machine audit #5152 F3): the seats count a ticket id once, so the frame never sends a second pocket on it
       // - unless the first came back whole (the very notes it sent, taken as new: pocket.return). Kept in storage every tab of this origin shares.
-      const tid = toHex(pocketTicketId(ticket));
+      let tid = toHex(pocketTicketId(ticket));
       if (fundedOnce(ledger.get(tid))) return refuse(TICKET_FUNDED);
       const need = pocketThreshold(c), seats = cm.seats.filter((s) => s.pubkey.toLowerCase() !== hoster);
-      const asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await rk.sign(id)), fetcher });
+      let asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await rk.sign(id)), fetcher });
+      // THIS ROUND KEY'S TICKET, SIGNED BEFORE (a retry, a reload, another tab): a seat answers the one it holds; the same ticket in every field but
+      // the issue time is asked again once, with the issue time the seats signed - and it is the same ticket for the funded-once ledger
+      const same = (j) => { try { const h = pocketTicketFromJson(j); return toHex(h.hoster) === hoster && toHex(h.round) === ridHex && toHex(h.player) === toHex(rk.pubkey)
+        && toHex(h.claimKey) === toHex(claimKey) && h.amountMsat === amount.amountMsat && h.expiryMs === BigInt(c.entryCloseMs) ? h : null; } catch { return null; } };
+      const earlier = asked.sigs.length < need ? (asked.held || []).map(same).find(Boolean) : null;
+      if (earlier && earlier.issuedMs !== ticket.issuedMs) {
+        ticket = earlier; tid = toHex(pocketTicketId(ticket));
+        if (fundedOnce(ledger.get(tid))) return refuse(TICKET_FUNDED);
+        asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await rk.sign(id)), fetcher });
+      }
       if (asked.sigs.length === 0 && asked.belowVersion) return refuse('that round is below protocol 42: no pocket ticket is signed for it', { belowVersion: true });
       const st = pocketTicketStands(ticket, asked.sigs, { seats: cm.seats.map((s) => s.pubkey), need, verify });
       if (!st.ok) return refuse(asked.full ? POCKET_HOST_FULL : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7) });
