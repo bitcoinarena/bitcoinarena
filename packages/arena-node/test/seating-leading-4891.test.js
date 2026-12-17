@@ -22,7 +22,7 @@ const hx = (idx) => idx.map((i) => toHex(nodes[i].pubkey));
 
 // one seat `me`; its peers hand PRESENTs (`early` before the close, `late` from `lateAt` on) and signatures over lists (`lists` [{ seated, by, at }])
 function fixture({ me, early, late = [], lateAt = CLOSE + 100000, lists = [] }) {
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, protocolVersion: 2 };
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START, protocolVersion: 2 };
   const bytes = encodeRoundContract(c), rid = roundIdOf(c);
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');

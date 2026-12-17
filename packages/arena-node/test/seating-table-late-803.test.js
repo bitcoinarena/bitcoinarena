@@ -24,7 +24,8 @@ const LATER = Number(START) + 30 * 60000;     // half an hour after the table's 
 function table({ roundIndex = 0, others = 4, game = RPS_V2, hangPosts = null } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
-  const c = { ...contractFor([]), gameId: game, protocolVersion: 2, seriesId: new Uint8Array(32).fill(0x80), nodes: [], gameVerifySlots: 7, settlementSlots: 7, roundIndex, startTimeMs: START };
+  // its entry closes after LATER: a late join before entry close (kanban #5206 c15419 rule 1; after it nothing is signed - first-seating-checkin-5108)
+  const c = { ...contractFor([]), gameId: game, protocolVersion: 2, seriesId: new Uint8Array(32).fill(0x80), nodes: [], gameVerifySlots: 7, settlementSlots: 7, roundIndex, startTimeMs: START, entryCloseMs: BigInt(LATER) + 60000n };
   const b = encodeRoundContract(c); const rid = roundIdOf(c);
   db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid, b);
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));

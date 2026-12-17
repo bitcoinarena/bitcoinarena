@@ -23,7 +23,7 @@ const BAD = 1;   // drawn and seated by score; present; never hands out its seat
 
 // 2.0 (kanban #1489 port): below protocol 22 the withholder rule of #1509; from 22 the justified silent step of #1314/#1332 - both run here
 for (const protocolVersion of [20, 22]) test(`wf1489 r1 census-1 (protocol ${protocolVersion}): one present seat that withholds its seating signature does not leave the round uncertified`, async () => {
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, protocolVersion };
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START, protocolVersion };
   const bytes = encodeRoundContract(c);
   const rid = roundIdOf(c);
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));

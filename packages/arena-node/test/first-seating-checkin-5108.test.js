@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { seatingAgent } from '../src/seating-agent.js';
 import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { signPresent, signSeating, signSeatingBound, seatingCloseMs, encodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
+import { signPresent, signSeating, signSeatingBound, seatingCloseMs, encodeSeatingCertificate, seatingId } from '../../arena-protocol/src/seating.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { contractFor } from './window-fixture.js';
 
@@ -26,9 +26,13 @@ const hex = (list) => keys(list).map(toHex);
 // signature made over another round's id; `attempt`: the attempt the peers answer for, #4900; `until`: the clock when their answer for it arrives;
 // `cert`: a certificate the peers hand in their answer, hex).
 // `only`: a round of no table; `window`: entry close after the start; `drawn`: the draw, in score order.
-function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false, window = 0, drawn: drawnCount = 9 } = {}) {
+// `entry` on a round row: the round holds a verified entry (round.entriesOf, kanban #5206); world.lock(r) writes a verified stake lock of it.
+// world.posts: every POST this seat sent, `${host}${path}`. `holds`: the seat reads the round's holds (none asked); world.onHolds(f) runs f on each read.
+function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false, window = 0, drawn: drawnCount = 9, holds = false } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
+  db.exec('CREATE TABLE stake_locks (entry_id BLOB, round_id BLOB)');
+  const posts = [];
   const rows = new Map(), rounds = {};
   for (const index of indices) {
     const start = 100 * Q + index * 8000;
@@ -41,8 +45,9 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
   }
   const drawn = nodes.slice(0, drawnCount).map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
   let now = 0;
-  const fetcher = async (url) => {
+  const fetcher = async (url, init = {}) => {
     const u = new URL(url), out = {};
+    if ((init.method || 'GET') === 'POST') posts.push(`${u.host}${u.pathname}`);
     if (u.pathname === '/seating-batch') {
       const i = nodes.findIndex((n) => n.endpoint === u.origin);
       for (const h of u.searchParams.get('rounds').split(',')) {
@@ -61,16 +66,20 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
   };
   const logs = [], seatedCalls = [];
   let onVerify = null;   // called on each signature check: a test moves the clock in the middle of keepCert's checks
-  const round = { db, pubkey: nodes[0].pubkey, get: (id) => rows.get(toHex(id)) ?? null, playersOf: () => ({ joined: 0 }) };
+  let onHolds = null;    // called on each read of the round's holds: a test moves the clock in the middle of presigning
+  const entriesOf = (id) => (rows.get(toHex(id))?.entry ? [{ entryId: new Uint8Array(32).fill(0xe1), entry: {} }] : []);
+  const round = { db, pubkey: nodes[0].pubkey, get: (id) => rows.get(toHex(id)) ?? null, entriesOf, playersOf: (id) => ({ joined: entriesOf(id).length }) };
   // restart(): a new agent on the same store, as a seat restarted
   const make = () => seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now,
     log: (l) => logs.push(l), contractOf: () => null, onSeated: (...a) => seatedCalls.push(a),
-    verify: (s, m, k) => { if (onVerify) onVerify(); try { return schnorr.verify(s, m, k); } catch { return false; } } });
+    verify: (s, m, k) => { if (onVerify) onVerify(); try { return schnorr.verify(s, m, k); } catch { return false; } },
+    ...(holds && { holdsOf: () => { if (onHolds) onHolds(); return { ok: true, plan: new Map() }; } }) });
   let agent = make();
   const tick = async (...times) => { for (now of times) { await agent.tick(); await agent.settled(); } };
   const mine = (r) => agent.mySignature(r.rid, role)?.seated;
   const attempt = (r) => agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)]?.attempt ?? 0;
-  return { agent, rounds, tick, mine, attempt, logs, seatedCalls, restart: () => (agent = make()), at: (ms) => { now = ms; }, onVerify: (f) => { onVerify = f; } };
+  const lock = (r) => db.prepare('INSERT INTO stake_locks VALUES (?, ?)').run(new Uint8Array(32).fill(0xe2), r.rid);
+  return { db, get agent() { return agent; }, rounds, tick, mine, attempt, logs, seatedCalls, posts, lock, restart: () => (agent = make()), at: (ms) => { now = ms; }, onVerify: (f) => { onVerify = f; }, onHolds: (f) => { onHolds = f; } };
 }
 
 test('#4892 rule 1: a check-in already in its start lead is never the target; the next not-started check-in is, and rounds before it stay unseated', async () => {
@@ -305,18 +314,108 @@ test('#5182: the only round of a table: a late join begun 1 ms before entry clos
   assert.equal(!!agent.certOf(r.rid, role), false, 'no certificate after entry close');
 });
 
-// #803 as at the base, which W3k leaves alone: the only round of a table that started without its certificate is joined late - after its entry close too
-test('#803: the only round of a table with no retry, started without its certificate, is still joined late after its entry close', async () => {
-  const { agent, rounds, tick, mine } = tableWorld({ indices: [0] });
+// #803 before entry close, unchanged (#5206 c15419 rule 1): the only round of a table that started without its certificate is joined late
+test('#803: the only round of a table with no retry, started without its certificate, is joined late before its entry close', async () => {
+  const { agent, rounds, tick, mine } = tableWorld({ indices: [0], window: Q + 10 * 60000 });
   const r = rounds[0];
   r.present = SEVEN;
-  // the PRESENTs are held before the close; this seat's next tick comes only after the start (and the entry close): it signed nothing
+  // the PRESENTs are held before the close; this seat's next tick comes only after the start, before the entry close: it signed nothing
   await tick(r.close - 50000);
   r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
   await tick(r.start + 1, r.start + 5000);
   assert.deepEqual(mine(r), hex(SEVEN), 'it signed the seating the six others signed');
   assert.equal(!!agent.certOf(r.rid, role), true, 'the certificate stands');
 });
+
+// #5206 c15419 rule 2: from entry close on a seat signs no seating - #803's late join of the only round of a table included, entry or not
+for (const entry of [false, true]) {
+  test(`#5206: the only round of a table, started without its certificate, is not joined late after its entry close${entry ? ', also with an entry held' : ''}`, async () => {
+    const world = tableWorld({ indices: [0] });
+    const r = world.rounds[0];
+    r.present = SEVEN;
+    await world.tick(r.close - 50000);
+    r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+    r.entry = entry;
+    await world.tick(r.start + 1, r.start + 5000, r.start + 61000);
+    assert.equal(world.mine(r), undefined, 'this seat signed nothing');
+    assert.equal(world.agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)].sig[role], null, 'its batch door serves no signature of it');
+    assert.equal(world.agent.certOf(r.rid, role), null, 'no certificate made here');
+    assert.deepEqual(world.posts.filter((p) => p.endsWith('/seating')), [], 'none handed to a peer');
+  });
+}
+
+// #5206 c15419, the ruling's tests. This seat held the round's PRESENTs from before its seating close, then was down through every retry (attempt 1 at
+// minute 15, which the six others ran and signed: six attempt-1 signatures over the seven) and is back - restarted, no attempt row in its store - 1 s
+// after entry close. `ranRetry`: it ran attempt 1 instead (its attempt row held), and missed only the certificate.
+const backAfterClose = async (only, indices, at, { ranRetry = false } = {}) => {
+  const world = tableWorld({ only, indices, window: Q + 10 * 60000 });
+  const r = world.rounds[at], entryClose = r.start + Q + 10 * 60000;
+  r.present = SEVEN;
+  await world.tick(r.close - 50000);
+  if (ranRetry) { r.attempt = 1; await world.tick(r.start + 1, r.start + Q); assert.equal(world.attempt(r), 1); }
+  r.attempt = 1;
+  r.lists = [{ by: SEVEN.slice(1), seated: SEVEN }];
+  world.restart();
+  world.at(entryClose + 1000);
+  return { world, r, entryClose };
+};
+const EVIDENCE = [['a verified entry', (world, r) => { r.entry = true; }], ['a verified stake lock', (world, r) => world.lock(r)]];
+
+// rule 2: with a verified entry or lock the certificate stood before the close - the returning seat takes the peers' certificates (both roles: a
+// check-in with entries is served by its settlement seating, #4318) and serves the round
+for (const [name, only, indices, at] of RETRIED) {
+  for (const [evidence, hold] of EVIDENCE) {
+    for (const ranRetry of [false, true]) {
+      test(`#5206: ${name} holding ${evidence}: a seat ${ranRetry ? 'that ran the retry' : 'down during every retry'} takes the peers' certificate after entry close and serves the round`, async () => {
+        const { world, r, entryClose } = await backAfterClose(only, indices, at, { ranRetry });
+        hold(world, r);
+        const certs = { game: certOfSeven(r, 'game'), settlement: certOfSeven(r, 'settlement') };
+        for (const of of ['game', 'settlement']) assert.equal(world.agent.keepCert(r.rid, of, certs[of]).ok, true, `POST /seating, ${of}: kept`);
+        await world.tick(entryClose + 1000, entryClose + 61000);
+        const cert = toHex(certs[role]);
+        assert.equal(world.agent.certOf(r.rid, role), cert, 'GET /seating serves the certificate');
+        assert.equal(world.agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)].cert[role], cert, 'and so does its batch door');
+        assert.deepEqual(world.agent.seatedFor(r.rid, role), hex(SEVEN), 'the round is seated by it');
+        assert.equal(world.mine(r), undefined, 'this seat signed nothing itself');
+      });
+    }
+  }
+}
+
+// and the table's only round, which the tick still reads after entry close (#803): the certificate in a peer's batch answer is taken the same way
+for (const [evidence, hold] of EVIDENCE) {
+  test(`#5206: the only round of a table holding ${evidence}: the certificate a peer's batch answer hands after entry close is taken`, async () => {
+    const { world, r, entryClose } = await backAfterClose(false, [0], 0);
+    hold(world, r);
+    r.cert = toHex(certOfSeven(r));
+    await world.tick(entryClose + 1000, entryClose + 61000);
+    assert.equal(world.agent.certOf(r.rid, role), r.cert, 'GET /seating serves the peers\' certificate');
+    assert.deepEqual(world.agent.seatedFor(r.rid, role), hex(SEVEN));
+    assert.equal(world.mine(r), undefined, 'this seat signed nothing itself');
+  });
+}
+
+// rule 3: no verified entry or lock - nothing is signed or taken, whatever signatures exist; the round lapses unsigned (#4896)
+for (const [name, only, indices, at] of RETRIED) {
+  test(`#5206: ${name} with no entry: a seat down during every retry signs and certifies nothing after entry close, with six attempt-1 signatures and its own PRESENTs`, async () => {
+    const { world, r, entryClose } = await backAfterClose(only, indices, at);
+    assert.ok(world.agent.presentsOf(r.rid).length >= SEVEN.length, 'its own PRESENTs from before its downtime are held');
+    await world.tick(entryClose + 1000, entryClose + 5000, entryClose + 61000);
+    assert.equal(world.mine(r), undefined, 'it signed nothing');
+    assert.equal(world.agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)].sig[role], null, 'its batch door serves no signature of it');
+    assert.deepEqual(world.posts.filter((p) => p.endsWith('/seating')), [], 'no certificate handed to a peer');
+    unseated(world.agent, r);
+  });
+  // OPEN (kanban #5211): a seat that missed its seating holds no entry - its door refused them without a certificate - so it cannot tell this round
+  // from one whose entries went in at the other seats until the round's entries and locks are pulled from its peers
+  test(`#5206: ${name} with no entry: a seat down during every retry takes no peer certificate after entry close`, { todo: 'kanban #5211: the round\'s entries and locks are not pulled from peers yet' }, async () => {
+    const { world, r, entryClose } = await backAfterClose(only, indices, at);
+    assert.equal(world.agent.keepCert(r.rid, role, certOfSeven(r)).ok, false, 'POST /seating: the peers\' certificate is refused');
+    r.cert = toHex(certOfSeven(r));
+    await world.tick(entryClose + 1000, entryClose + 61000);
+    unseated(world.agent, r);
+  });
+}
 
 // #5182 c15310 rule 2 (a): "a last round that is neither round 0 nor a check-in therefore needs no attempt of its own: if the table has a standing
 // certificate, that round is seated by it; if the table never got one, ... that last round lapses unsigned".
@@ -354,8 +453,9 @@ test('#5182: a table\'s last round between check-ins is seated by the certificat
 // #5182 c15295 ("never after it") on the receiving side (kanban #5201): a certificate of the seven, every one signed, that a peer - on older code, or a
 // dishonest one - hands this seat by its /seating-batch answer or by POST /seating (which stores with keepCert). After the entry close of a round an
 // attempt ran for it is not kept, also by a seat restarted inside the attempt; 1 ms before it is. #803 and a round of no retry take it as before.
-const certOfSeven = (r) => encodeSeatingCertificate({ roundId: r.rid, role, seated: keys(SEVEN),
-  signatures: SEVEN.map((i) => ({ nodePubkey: nodes[i].pubkey, signature: signSeating({ roundId: r.rid, role, seated: keys(SEVEN) }, signer(nodes[i])) })) });
+const certOf = (r, seated, of = role) => encodeSeatingCertificate({ roundId: r.rid, role: of, seated: keys(seated),
+  signatures: seated.map((i) => ({ nodePubkey: nodes[i].pubkey, signature: signSeating({ roundId: r.rid, role: of, seated: keys(seated) }, signer(nodes[i])) })) });
+const certOfSeven = (r, of = role) => certOf(r, SEVEN, of);
 // attempt 1 of the round: its PRESENTs held, nothing signed, entry close 10 min after attempt 1's start
 const inAttempt1 = async (only, indices, at) => {
   const world = tableWorld({ only, indices, window: Q + 10 * 60000 });
@@ -414,19 +514,26 @@ for (const [name, only, indices, at] of RETRIED) {
   });
 }
 
-test('#5201: #803 and a round of no retry keep a certificate handed after entry close, by the batch answer and by POST /seating', async () => {
+// #803 and a round of no retry, after entry close (#5206 c15419): a certificate handed by the batch answer or POST /seating is kept only if the round
+// holds a verified entry
+const NO_RETRY_AFTER_CLOSE = (entries, todo = null) => test(`#5206: #803 and a round of no retry ${entries.includes(false) ? 'keep no' : 'keep a'} certificate handed after entry close ${entries.includes(false) ? 'with no entry held' : 'with an entry held'}, by the batch answer and by POST /seating`, todo ? { todo } : {}, async () => {
   for (const [name, only] of [['the only round of a table (#803)', false], ['a round of one', true]]) {
     for (const by of ['batch', 'post']) {
-      const { agent, rounds, tick, at } = tableWorld({ only, indices: [0] });
-      const r = rounds[0];
-      r.present = SEVEN;
-      await tick(r.close - 50000);
-      if (by === 'batch') { r.cert = toHex(certOfSeven(r)); await tick(r.start + 1); }
-      else { at(r.start + 1); assert.equal(agent.keepCert(r.rid, role, certOfSeven(r)).ok, true, `${name}, ${by}: kept`); }
-      assert.ok(agent.certOf(r.rid, role), `${name}, ${by}: the certificate stands`);
+      for (const entry of entries) {
+        const { agent, rounds, tick, at } = tableWorld({ only, indices: [0] });
+        const r = rounds[0];
+        r.present = SEVEN;
+        await tick(r.close - 50000);
+        r.entry = entry;
+        if (by === 'batch') { r.cert = toHex(certOfSeven(r)); await tick(r.start + 1); }
+        else { at(r.start + 1); assert.equal(agent.keepCert(r.rid, role, certOfSeven(r)).ok, entry, `${name}, ${by}, entry ${entry}: ${entry ? 'kept' : 'refused'}`); }
+        assert.equal(!!agent.certOf(r.rid, role), entry, `${name}, ${by}: ${entry ? 'the certificate stands' : 'no certificate'}`);
+      }
     }
   }
 });
+NO_RETRY_AFTER_CLOSE([true]);
+NO_RETRY_AFTER_CLOSE([false], 'kanban #5211: the round\'s entries and locks are not pulled from peers yet');
 
 // The W3k re-review: attempt 1's tick that crosses entry close stores the six peers' signatures (no certificate). They never combine into one later -
 // on the next ticks, or at a seat restarted on the same store - and none is served: a batch answer carries this seat's own signature only
@@ -455,4 +562,134 @@ for (const [name, only, indices, at] of RETRIED) {
     assert.equal(served.sig[role]?.node, toHex(nodes[0].pubkey), 'signed by this seat, not a peer: all seven sign the same list');
     assert.equal(served.cert[role], null, 'and no certificate');
   });
+}
+
+// The W3t review (kanban #5211), finding 1: entry close read before presigning, not after it. A seat whose first tick after its seating close comes
+// 1 ms before entry close signs; its presigning (the round's holds read) runs past entry close here. The clock moves inside that read, not by timing
+test('#5206: a seating signature whose presigning runs past entry close is not made; one whose presigning ends before it is', async () => {
+  for (const [to, signs] of [[0, false], [-1, true]]) {
+    const world = tableWorld({ only: true, indices: [0], holds: true });
+    const r = world.rounds[0], entryClose = r.start;
+    r.present = SEVEN;
+    await world.tick(r.close - 50000);
+    assert.equal(world.mine(r), undefined, 'not signed before its seating close');
+    world.onHolds(() => world.at(entryClose + to));
+    await world.tick(entryClose - 1);
+    world.onHolds(null);
+    assert.equal(!!world.mine(r), signs, `presigning ending at entry close ${to < 0 ? to : '+0'}: ${signs ? 'signed' : 'nothing signed'}`);
+    assert.equal(!!world.agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)].sig[role], signs, `its batch door serves ${signs ? 'its' : 'no'} signature`);
+  }
+});
+
+// finding 2: the after-close refusal waits on evidence that can come later (an entry or lock pulled in), so it is not kept as final. A seat that ran the
+// retry refuses the peers' certificates with no evidence, then holds a verified stake lock (or entry) and takes the same ones, with no restart (both
+// roles, as above: a check-in with entries is served by its settlement seating, #4318)
+for (const [name, only, indices, at] of RETRIED) {
+  for (const [evidence, hold] of EVIDENCE) {
+    test(`#5206: ${name}: a certificate refused after entry close for want of evidence is taken once ${evidence} is held`, async () => {
+      const { world, r } = await backAfterClose(only, indices, at, { ranRetry: true });
+      const certs = { game: certOfSeven(r, 'game'), settlement: certOfSeven(r, 'settlement') };
+      for (const of of ['game', 'settlement']) assert.equal(world.agent.keepCert(r.rid, of, certs[of]).ok, false, `POST /seating, ${of}, with no entry or lock: refused`);
+      // the re-review of fix 1 (finding 1): a repost before the evidence is answered from the refusal cache (#3254), and that answer must not make
+      // the refusal final
+      let checks = 0; world.onVerify(() => checks++);
+      for (const of of ['game', 'settlement']) assert.equal(world.agent.keepCert(r.rid, of, certs[of]).ok, false, `reposted, ${of}, with no entry or lock: refused`);
+      world.onVerify(null);
+      assert.equal(checks, 0, 'the repost runs no signature check');
+      hold(world, r);
+      for (const of of ['game', 'settlement']) assert.equal(world.agent.keepCert(r.rid, of, certs[of]).ok, true, `the same certificate, ${of}, with ${evidence}: kept`);
+      assert.equal(world.agent.certOf(r.rid, role), toHex(certs[role]), 'GET /seating serves it');
+      assert.deepEqual(world.agent.seatedFor(r.rid, role), hex(SEVEN), 'the round is seated by it');
+    });
+  }
+}
+
+// finding 3: a CHANGED certificate after entry close asks for the same evidence as a first one. A seat that ran the retry kept the seven's certificate
+// 1 s before entry close; 1 ms after it a different seven's (6 left out for withholding, reserve 7 in: #1681's replacement) comes, by POST /seating
+// or as the seating most drawn seats hold (#2245's majority read). With no entry or lock the held one stands and the caller hears the refusal; with a
+// lock the replacement is taken as before close. A repost of the held certificate stays accepted
+const MOVED = [0, 1, 2, 3, 4, 5, 7], CONFIRM_ASK_MS = 10000;   // the confirm pass's first ask of a round the tick reads no more (seating-agent.js)
+for (const [name, only, indices, at] of RETRIED) {
+  for (const by of ['post', 'majority']) {
+    for (const locked of [false, true]) {
+      test(`#5206: ${name}: a different seven's certificate after entry close ${locked ? 'replaces the held one with a lock held' : 'does not replace the held one with no entry or lock'} (${by === 'post' ? 'POST /seating' : 'the majority read'})`, async () => {
+        const { world, r, entryClose } = await inAttempt1(only, indices, at);
+        const held = certOfSeven(r), moved = certOf(r, MOVED);
+        world.at(entryClose - 1000);
+        assert.equal(world.agent.keepCert(r.rid, role, held).ok, true, 'the seven\'s certificate is kept 1 s before entry close');
+        if (locked) world.lock(r);
+        world.at(entryClose + 1);
+        if (by === 'post') {
+          assert.equal(world.agent.keepCert(r.rid, role, moved).ok, locked, `POST /seating: ${locked ? 'kept' : 'refused'}`);
+          // the refusal is answered again with no signature checked (#3254) while no entry or lock comes
+          let checks = 0; world.onVerify(() => checks++);
+          if (!locked) assert.equal(world.agent.keepCert(r.rid, role, moved).ok, false, 'reposted: refused');
+          world.onVerify(null);
+          assert.equal(checks, 0, 'the repost runs no signature check');
+        }
+        else { r.cert = toHex(moved); await world.tick(entryClose + 1, entryClose + 2 * CONFIRM_ASK_MS, entryClose + 61000); }
+        assert.equal(world.agent.certOf(r.rid, role), toHex(locked ? moved : held), `GET /seating serves ${locked ? 'the replacement' : 'the certificate held before entry close'}`);
+        assert.deepEqual(world.agent.seatedFor(r.rid, role), hex(locked ? MOVED : SEVEN));
+        if (!locked) assert.equal(world.agent.keepCert(r.rid, role, held).ok, true, 'a repost of the held certificate is accepted');
+      });
+    }
+  }
+}
+
+// the re-review of fix 1, finding 1, on a replacement: the different seven's certificate refused after entry close with no evidence, reposted (answered
+// from the refusal cache, #3254) and refused again, is taken when reposted once a verified stake lock is held - no restart between
+for (const [name, only, indices, at] of RETRIED) {
+  test(`#5206: ${name}: a replacement refused after entry close and reposted before any evidence is taken once a lock is held`, async () => {
+    const { world, r, entryClose } = await inAttempt1(only, indices, at);
+    const held = certOfSeven(r), moved = certOf(r, MOVED);
+    world.at(entryClose - 1000);
+    assert.equal(world.agent.keepCert(r.rid, role, held).ok, true, 'the seven\'s certificate is kept 1 s before entry close');
+    world.at(entryClose + 1);
+    assert.equal(world.agent.keepCert(r.rid, role, moved).ok, false, 'POST /seating, no entry or lock: refused');
+    assert.equal(world.agent.keepCert(r.rid, role, moved).ok, false, 'reposted, no entry or lock: refused');
+    world.lock(r);
+    assert.equal(world.agent.keepCert(r.rid, role, moved).ok, true, 'reposted with a lock held: kept');
+    assert.equal(world.agent.certOf(r.rid, role), toHex(moved), 'GET /seating serves the replacement');
+    assert.deepEqual(world.agent.seatedFor(r.rid, role), hex(MOVED));
+  });
+}
+
+// the re-review of fix 1, finding 2: #4891 rule 4's pair (two seatings, each with every signature; #4963's lists) where the lower list hash comes after
+// entry close at a seat that ran the retry and holds no entry or lock. Whichever came first, the pair is kept as its proof (GET /seating-equivocation
+// reads only these rows, and they keep the round from the prune). The lower list is not taken then: the certificate held stands, here and after a
+// restart, and "the lower list hash stands" is not flagged without its certificate (#4963). With a lock held, a repost takes the lower list and its flag
+const PAIR = [[0, 1, 2, 3, 4, 5, 8], [0, 1, 2, 3, 4, 6, 7]];
+const stored = (world, r) => Object.fromEntries(['seat_equivocations', 'seat_lower_stands'].map((t) => [t, world.db.prepare(`SELECT COUNT(*) n FROM ${t} WHERE round_id = ? AND role = ?`).get(r.rid, role).n]));
+for (const [name, only, indices, at] of RETRIED) {
+  for (const lowerFirst of [false, true]) {
+    test(`#5206: ${name}: #4891's pair with the ${lowerFirst ? 'higher' : 'lower'} list hash 1 ms after entry close and no evidence keeps its proof; the certificate held stands`, async () => {
+      const { world, r, entryClose } = await inAttempt1(only, indices, at);
+      const idOf = (list) => toHex(seatingId({ roundId: r.rid, role, seated: keys(list) }));
+      const [lower, higher] = idOf(PAIR[0]) < idOf(PAIR[1]) ? PAIR : [PAIR[1], PAIR[0]];
+      const [first, second] = lowerFirst ? [lower, higher] : [higher, lower];
+      const made = new Map(), cert = (list) => { if (!made.has(list)) made.set(list, certOf(r, list)); return made.get(list); };   // each signed once: Schnorr's aux randomness
+      world.at(entryClose - 1);
+      assert.equal(world.agent.keepCert(r.rid, role, cert(first)).ok, true, 'the first list is kept 1 ms before entry close');
+      world.at(entryClose + 1);
+      const k = world.agent.keepCert(r.rid, role, cert(second));
+      assert.equal(k.ok, lowerFirst, `the second list 1 ms after entry close: ${lowerFirst ? 'the pair recorded' : 'refused'}`);
+      const seats = (agent, list, when) => {
+        assert.equal(agent.certOf(r.rid, role), toHex(cert(list)), `${when}: GET /seating serves the certificate held`);
+        assert.deepEqual(agent.seatedFor(r.rid, role), hex(list), `${when}: the round is seated by it`);
+      };
+      assert.deepEqual(stored(world, r), { seat_equivocations: 1, seat_lower_stands: lowerFirst ? 1 : 0 }, 'the proof is kept; the flag only with the lower list held');
+      assert.equal(world.agent.equivocationOf(r.rid).length, 1, 'GET /seating-equivocation serves the pair');
+      seats(world.agent, first, 'no evidence');
+      const back = world.restart();
+      seats(back, first, 'after a restart');
+      assert.deepEqual(stored(world, r), { seat_equivocations: 1, seat_lower_stands: lowerFirst ? 1 : 0 }, 'after a restart: the same rows');
+      if (lowerFirst) return;
+      world.lock(r);
+      const again = back.keepCert(r.rid, role, cert(lower));
+      assert.equal(again.ok && again.equivocation, true, 'reposted with a lock held: the lower list hash stands');
+      assert.deepEqual(stored(world, r), { seat_equivocations: 1, seat_lower_stands: 1 }, 'with its flag');
+      seats(back, lower, 'with a lock held');
+      seats(world.restart(), lower, 'with a lock held, after a restart');
+    });
+  }
 }
