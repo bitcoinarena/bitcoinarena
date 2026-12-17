@@ -11314,10 +11314,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // unseen kept txid (#3767). A seat that reads no chain takes a replacement of a grid below version 40 only with the series creator's
     // signature (#3767), never on copied inputs alone; a version-40 one, whose every announcement is creator-signed (#4284), on a shared coin.
     // The first announcement is still taken unread (#1378: the publication may reach this node's mempool seconds after it is announced).
+    // A PUBLICATION THIS SEAT REPLACED COMES BACK ONLY ON THIS NODE'S CHAIN (kanban #3767 review 1): its signature binds its txid, not its
+    // place in line, so anyone could post an old signed announcement again over its signed successor; the txids a series' kept
+    // publication replaced are kept with it until its last close (in expected_grids, so across a restart too)
     const kept = announced.get(id);
     if (kept && kept.publication && kept.publication.txid !== e.publication.txid) {
       const shares = Array.isArray(kept.inputs) && e.inputs.some((o) => kept.inputs.includes(o));
-      let better = seriesPublicationSigned(t) ? shares : creatorSigned;
+      const returning = Array.isArray(kept.superseded) && kept.superseded.includes(e.publication.txid);
+      let better = returning ? false : seriesPublicationSigned(t) ? shares : creatorSigned;
       if (typeof chainInMempool === 'function') {
         const seen = async (txid) => {
           try { if (await chainInMempool(txid)) return true; } catch { /* read below */ }
@@ -11325,15 +11329,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           try { const tip = Number(await chainTip()); for (let h = tip; h > tip - PENDING_BACK; h--) if ((await idsAt(h)).has(txid)) return true; } catch { /* not seen */ }
           return false;
         };
-        const keptSeen = await seen(String(kept.publication.txid));
-        if (creatorSigned && !keptSeen) better = true;
-        else better = (await seen(e.publication.txid)) && (shares || !keptSeen || (creatorSigned && !kept.creatorSigned));
+        // the kept one read only when the answer turns on it (review 3: up to PENDING_BACK block reads on a cold cache) - never for a
+        // fee raise in this node's mempool that spends a kept coin, as before #3767
+        let keptSeen = null;
+        const keptIsSeen = async () => (keptSeen === null ? (keptSeen = await seen(String(kept.publication.txid))) : keptSeen);
+        if (creatorSigned && !returning && !(await keptIsSeen())) better = true;
+        else better = (await seen(e.publication.txid)) && (shares || (creatorSigned && !returning && !kept.creatorSigned) || !(await keptIsSeen()));
       }
-      if (!better) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} keeps publication ${String(kept.publication.txid).slice(0, 16)}: ${e.publication.txid.slice(0, 16)} is ${typeof chainInMempool === 'function' ? 'not in this node\'s mempool or chain, or the kept one is and this one spends none of its coins' : seriesPublicationSigned(t) ? 'no fee raise of it (it spends none of its coins)' : 'not signed by the series creator'}` };
+      if (!better) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} keeps publication ${String(kept.publication.txid).slice(0, 16)}: ${e.publication.txid.slice(0, 16)} is ${returning ? `one it replaced, ${typeof chainInMempool === 'function' ? 'and this node\'s mempool and chain do not show it over the kept one' : 'and this seat reads no chain'}` : typeof chainInMempool === 'function' ? 'not in this node\'s mempool or chain, or the kept one is and this one spends none of its coins' : seriesPublicationSigned(t) ? 'no fee raise of it (it spends none of its coins)' : 'not signed by the series creator'}` };
       if (announced.get(id) !== kept) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} was announced again meanwhile` };
     } else if (kept && kept.publication && kept.publication.txid === e.publication.txid && kept.creatorSigned && !creatorSigned) {
       // an unsigned re-post of the same txid never strips creatorSigned from the kept entry
       return { ok: true, series: id, publication: e.publication.txid, firstCloseMs: String(e.firstCloseMs), slots: count };
+    }
+    if (kept && kept.publication) {
+      const was = (Array.isArray(kept.superseded) ? kept.superseded : []).filter((x) => x !== e.publication.txid);
+      if (kept.publication.txid !== e.publication.txid) was.push(String(kept.publication.txid));
+      if (was.length) e.superseded = was;
     }
     announced.set(id, e);
     try { round.db.prepare('INSERT INTO expected_grids (series, body, last_close_ms) VALUES (?, ?, ?) ON CONFLICT(series) DO UPDATE SET body = excluded.body, last_close_ms = excluded.last_close_ms').run(id, JSON.stringify(e), lastClose); } catch { /* kept in memory */ }

@@ -467,17 +467,12 @@ export function createDayDuty(o) {
     if (!plan && !late && existsSync(fileOf(slot))) renameSync(fileOf(slot), join(dir, `${item}-${slot}-dead${deadKeptOf(slot).length + 1}.json`));
     const k = { file: plan || late ? join(dir, `${item}-${slot}-e${n}.json`) : fileOf(slot), item, slot, target: new Date(startMs).toISOString(), txid: got.txid, series: got.series, lines: got.lines,
       posted: null, emergency: !!(plan || late), ...(late ? { late: true, endMs: late.endMs } : {}), committeeMs: times.committeeMs, firstStartMs: times.firstStartMs, censusHeight: base.censusHeight, censusHash: base.censusHash,
-      gameId: base.id, version: base.version, publishedAtMs: now(), announcedTxid: tracksFirstAnnounce ? null : got.txid, ...(got.announcedTo ? { announcedTo: got.announcedTo } : {}) };
+      gameId: base.id, version: base.version, publishedAtMs: now(), announcedTxid: tracksFirstAnnounce ? null : got.txid, ...(got.announcedTo ? { announcedTo: got.announcedTo } : {}),
+      // THE FIRST ANNOUNCEMENT'S TRY, KEPT BEFORE ITS ANSWER (kanban #3767 review 2): a restart while it is out waits DUTY_RESEND_EVERY_MS
+      ...(tracksFirstAnnounce ? { announce: { txid: got.txid, tries: 1, atMs: now() } } : {}) };
     keep(k);
-    if (tracksFirstAnnounce) {
-      let firstAnn = null;
-      try { firstAnn = got.announcePending ? await got.announcePending : got.announced; } catch { firstAnn = { took: 0, of: 0 }; }
-      if (firstAnn) {
-        k.announce = { txid: got.txid, tries: 1, atMs: now(), took: firstAnn.took, of: firstAnn.of };
-        if (firstAnn.of > 0 && firstAnn.took === firstAnn.of) k.announcedTxid = got.txid;
-        keep(k);
-      }
-    }
+    // AND ITS ANSWER TAKEN BEHIND THE PASS (review 4: up to announceGrid's 20 s each, and the next game's posting waited on it)
+    if (tracksFirstAnnounce) firstAnswered(k, got.announcePending || got.announced);
     seen.mine.push({ app: game, slot, txid: got.txid, emergency: !!(plan || late), atMs: now() });
     say({ dutyDay: plan ? 'EMERGENCY PUBLISHED' : late ? 'LATE DAY PUBLISHED' : 'published', item, slot, target: k.target, txid: got.txid, series: got.series.map((x) => x.slice(0, 16)), rounds: got.rounds,
       version: base.version, gameId: String(base.id || '').slice(0, 16), censusHeight: base.censusHeight, committeeTime: new Date(times.committeeMs).toISOString(), firstStart: new Date(times.firstStartMs).toISOString() });
@@ -693,6 +688,8 @@ export function createDayDuty(o) {
     if (a.tries >= DUTY_REANNOUNCE_TRIES || nowMs - a.atMs < DUTY_RESEND_EVERY_MS) return false;
     const raw = await hexOf(k.txid);
     if (!raw) { say({ dutyDay: 'not re-announced', item, slot: k.slot, txid: k.txid.slice(0, 16), why: 'its bytes are neither in the wallet nor in the mempool' }); k.announce = { ...a, tries: a.tries + 1, atMs: nowMs, why: 'no bytes' }; return true; }
+    // the try kept before it is sent (kanban #3767 review 2): a restart while it is out counts it and waits DUTY_RESEND_EVERY_MS
+    k.announce = { txid: k.txid, tries: a.tries + 1, atMs: nowMs }; keep(k);
     let r; try { r = await announce({ lines: k.lines, tx: raw.hex, targets: k.announcedTo || [] }); } catch (e) { r = { took: 0, of: 0, why: e.message }; }
     k.announce = { txid: k.txid, tries: a.tries + 1, atMs: nowMs, took: r.took, of: r.of };
     if (r.of > 0 && r.took === r.of) k.announcedTxid = k.txid;
@@ -746,6 +743,26 @@ export function createDayDuty(o) {
     }
   };
   const sending = new Set();
+  /**
+   * A FIRST ANNOUNCEMENT'S ANSWER (kanban #3767 review 4), taken when it comes: merged into the posting's file as it stands then - and the
+   * pass's copy - only while both still name that txid and that first try (a fee raise or a retry meanwhile keeps its own); settled() waits on it.
+   */
+  const firstAnswered = (k, answer) => {
+    const { file, txid } = k;
+    const into = (x, r) => {
+      if (!x || x.txid !== txid || !x.announce || x.announce.txid !== txid || x.announce.tries !== 1) return false;
+      x.announce = { ...x.announce, took: r.took, of: r.of };
+      if (r.of > 0 && r.took === r.of) x.announcedTxid = txid;
+      return true;
+    };
+    const p = Promise.resolve(answer).catch(() => null).then((got) => {
+      const r = got || { took: 0, of: 0 };
+      into(k, r);
+      let cur = null; try { cur = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
+      if (into(cur, r)) keep({ file, ...cur });
+    }).catch(() => {}).finally(() => sending.delete(p));
+    sending.add(p);
+  };
   /**
    * A TESTNET4 LATE DAY, POSTED ONCE (kanban #4911, owner decision 2026-12-14 ~10:55Z: "Mach es dass es heute läuft"): `o.lateDay` (duty-poster.js,
    * from ARENA_DUTY_LATE_DAY, testnet4 only; duty-guard.js lateDaySetting) names a UTC day; on that day this duty posts one day round for what
