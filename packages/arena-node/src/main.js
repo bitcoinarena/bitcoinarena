@@ -20,7 +20,7 @@
 // 2026-09-29: the seven blwp-tn4-node units own the guardians; tools/run-testnet4-paid.mjs ARENA_ATTACH=1):
 //     ARENA_CLOSE_AT_END=1         this node closes every round that is over, itself
 //     ARENA_PRICE_FEED=1           this node reads BTC/USD every 5 s and signs the price samples of its nextblock rounds (§11)
-//     ARENA_DONATION_NETWORK       regtest | testnet4 | mainnet: the network's signed test donation set, which the rounds name - and
+//     ARENA_DONATION_NETWORK       regtest | testnet4 (mainnet from its switch-on): the network's signed test donation set, which the rounds name - and
 //                                 the chain this seat reads, for the network store
 //     ARENA_FEDERATION_INVITE      the federation invite this seat hands out with its network (GET /network)
 //     ARENA_ATTACH_PROOF_DIR       the launcher's headers.bin and bond.json, served on GET /headers and GET /bond,
@@ -240,7 +240,10 @@ if (process.env.ARENA_PRICE_FEED === '1') options.priceFeed = true;
 if (process.env.ARENA_PRICE_FEED === '1' || process.env.ARENA_DAY_LEVEL === '1') options.dayLevel = true;
 {
   const net = process.env.ARENA_DONATION_NETWORK;
-  if (net && net !== 'regtest' && net !== 'testnet4' && net !== 'mainnet') { console.error(`ARENA_DONATION_NETWORK is regtest, testnet4 or mainnet, not ${net}`); process.exit(2); }
+  // NO MAINNET SEAT BEFORE THE MAINNET SWITCH-ON (kanban #5364 review): a seat on a test network's database could spend on mainnet for
+  // a saved test vote. The chain and tag plumbing below already takes mainnet; the switch-on takes out this line.
+  if (net === 'mainnet') { console.error('mainnet seats start only after the mainnet switch-on (kanban #5364)'); process.exit(2); }
+  if (net && net !== 'regtest' && net !== 'testnet4') { console.error(`ARENA_DONATION_NETWORK is regtest or testnet4, not ${net}`); process.exit(2); }
   // testnet4 also holds the set series 3cfbe516 names, under the old id (PICK B, arena-protocol/src/old-series.js)
   // AND TESTNET4'S SET WITH REAL RECIPIENTS (LNURL-0822, serial 2): for the contracts that name it; a contract names its set
   // by id (22A), so the rounds already written keep theirs
