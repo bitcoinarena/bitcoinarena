@@ -446,7 +446,7 @@ import { Forfeit, lostForfeitAllowed, lockFateOf, LOCK_FATE } from './forfeit.js
 import { LockSettlement, locksStake, SUBMITTING, decodeCarried, CARRIED_MOST, roundLockKeyOf, roundKeyHeld } from './settlement.js';
 const CARRIED_BODY_MOST = 64 + CARRIED_MOST * 140 * 2;   // an ask's carried P (kanban #4323, ruling #4408): entry, P and player key hex per loser, bounded
 import { decodeCommitments, encodeCommitments, encodeShare, COMMITMENT_BYTES, MOST_COMMITMENTS } from './pool-wire.js';
-import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+import { setTagNetwork, TAG_SWITCH } from '../../arena-protocol/src/tag-switch.js';
 import { keptRead } from './kept-read.js';
 import { guardianAnswers } from './guardian-probe.js';
 import { messageBudget, requestBudgetKey } from './body-budget.js';
@@ -1172,12 +1172,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // results to ARENA_NOSTR_PUBLISH. Their images are named under ARENA_BADGE_IMAGE_BASE, else the first stable public address.
   nostrBadgesOn = badgesOn(), badgeImageBase = imageBaseOf(process.env.ARENA_BADGE_IMAGE_BASE) || replayPublic[0] || null,
   nostrBadgesTickMs = 60000 } = {}) {
+  // THE TAG SWITCH'S NETWORK (tag-switch.js, kanban #525): the chain this seat follows names whose BLWP/v1 -> ARENA/v1 point it uses
+  // (kanban #5364: mainnet's too). A chain with no point is refused, as serve's promise, before anything is set up.
+  const tagNetwork = chain ? String(chain).replace(/^bitcoin-/, '') : null;
+  if (tagNetwork !== null && !Object.hasOwn(TAG_SWITCH, tagNetwork)) {
+    return Promise.reject(new Error(`serve: chain ${chain} is not bitcoin-regtest, bitcoin-testnet4 or bitcoin-mainnet: refused`));
+  }
   // A standalone harness can serve without a chain. main always checks, including an unnamed network.
   if (chain || process.env.ARENA_DONATION_NETWORK) checkRuleSwitches(process.env, chain);
+  if (tagNetwork !== null) setTagNetwork(tagNetwork);
   // a seasonFetch handed in (a test's seats, a harness) reads its answers through the same bound as `fetch` (kanban #2637, #1469)
   seasonFetch = answersUpTo(seasonFetch);
-  // THE TAG SWITCH'S NETWORK (tag-switch.js, kanban #525): the chain this seat follows names whose BLWP/v1 -> ARENA/v1 point it uses
-  { const n = { 'bitcoin-regtest': 'regtest', 'bitcoin-testnet4': 'testnet4' }[chain]; if (n) setTagNetwork(n); }
   let bondWarned = false;   //: a foreign bond proof is said once
   // THE GAMES THIS NODE HOSTS (M3 R1), made once: the round store opens only rounds of them, and the door,
   // the replay and the ghosts resolve each round's game and core through the same registry.
