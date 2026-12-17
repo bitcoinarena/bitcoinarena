@@ -4782,8 +4782,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     let good = false; try { good = schnorr.verify(sig, seriesPublicationMessage(sid, parsed.txid), first.creatorPubkey); } catch { good = false; }
     if (!good) return { ok: false, status: 403, why: 'that is not the series creator\'s signature over (series id, txid)' };
     round.putSeriesPublicationSig(sid, toHex(parsed.txid), sig);
+    seriesSigsChanged(sid);
     return { ok: true };
   }
+  // kanban #5112: a signed proof newly kept makes this seat's chain checks of that series ask again - a "holds no publication" answered
+  // before it came is kept per view extent, and a complete view never grows, so it stood until a restart
+  function seriesSigsChanged(sid) { try { roster.forgetSeriesChecks(sid); } catch { /* the roster is not built yet: nothing kept */ } }
   // ...AND PULLED FROM PEERS (GET /series-publication-sigs) by a node that missed them, at most once a minute a series, each checked as above
   const sigsPulledAt = new Map();
   async function pullSeriesPublicationSigs(sid, first) {
@@ -4803,6 +4807,34 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (good) { round.putSeriesPublicationSig(sid, x.txid.toLowerCase(), fromHex(x.sig.toLowerCase())); took = true; }
       }
     }
+    if (took) seriesSigsChanged(sid);
+    return took;
+  }
+  // A HELD VERSION-40 SERIES WHOSE SIGNED PROOF THIS SEAT NEVER GOT (kanban #5112, measured on testnet4 seat 6 2026-12-16): the proof comes
+  // only with POST /expected - the poster announces it once to the seats it reaches ("14/36") - or with the pull in publishedHere, and a
+  // series taken from the grid file or at POST /series never runs publishedHere. Seat 6 was not reached on 12-15, took the day's three
+  // primaries from the grid file, kept no proof, and every chain check of their rounds answered "this node's chain view holds no
+  // publication of series ..." (roster.js #chainCheck under Round#seriesPublicationRule) while seats 1-5 and 7, on the same bitcoind,
+  // drew them. Every minute: each held series of version 40 or later with no proof kept and a round started in the last 24 h or still
+  // to come pulls its peers' proofs (pullSeriesPublicationSigs: each checked against the creator's key, once a minute a series). The rule
+  // is unchanged - the earliest confirmed publication its creator signed - so this seat only comes to the answer the seats holding the
+  // proof give; a seat that holds one pulls nothing.
+  let sigsCatchUpRunning = false;
+  async function catchUpSeriesPublicationSigs() {
+    if (sigsCatchUpRunning || shuttingDown) return 0;
+    sigsCatchUpRunning = true;
+    let took = 0;
+    try {
+      const nowMs = round.now();
+      for (const w of [...writers]) {
+        if (shuttingDown) break;
+        let first; try { first = seriesRound(w.template, 0); } catch { continue; }
+        if (!seriesPublicationSigned(first) || !(first.creatorPubkey instanceof Uint8Array)) continue;
+        if (round.seriesPublicationSigs(w.id).length) continue;
+        if (!w.startingWithin(Number(nowMs) - 86400000, Number.MAX_SAFE_INTEGER - Number(nowMs)).length) continue;
+        if (await pullSeriesPublicationSigs(w.id, first)) { took++; console.log(`[series] #5112 ${toHex(w.id).slice(0, 16)}: its creator's signed publication proof pulled from a peer`); }
+      }
+    } catch (e) { console.error(`[series] #5112 proof catch-up: ${e.message}`); } finally { sigsCatchUpRunning = false; }
     return took;
   }
   const publicationPulledAt = new Map();
@@ -10595,6 +10627,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     seriesPullTimer = setInterval(() => { seriesPull.pass().catch(() => {}); }, Number(process.env.ARENA_SERIES_PULL_MS || PULL_EVERY_MS));
     if (seriesPullTimer.unref) seriesPullTimer.unref();
   }
+  // kanban #5112: the held series' missing signed proofs, every ARENA_SERIES_SIGS_CATCHUP_MS (60 s; 0 off), the first pass 30 s after start
+  const sigsCatchUpEvery = Number(process.env.ARENA_SERIES_SIGS_CATCHUP_MS ?? 60000);
+  const sigsCatchUpTimer = chainFor && sigsCatchUpEvery > 0 ? setInterval(() => { catchUpSeriesPublicationSigs(); }, sigsCatchUpEvery) : null;
+  if (sigsCatchUpTimer && sigsCatchUpTimer.unref) sigsCatchUpTimer.unref();
+  const sigsCatchUpFirst = sigsCatchUpTimer ? setTimeout(() => { catchUpSeriesPublicationSigs(); }, Math.min(30000, sigsCatchUpEvery)) : null;
+  if (sigsCatchUpFirst && sigsCatchUpFirst.unref) sigsCatchUpFirst.unref();
 
   // THE NETWORK STORE ON THIS SEAT (2026-10-10: networks are updated from the owner page like games; a
   // seat's network settings are its federation invite, the donation sets in force, its series and the chain it reads). A
@@ -21509,6 +21547,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (seriesTimer) clearInterval(seriesTimer);
         if (seriesPullTimer) clearInterval(seriesPullTimer);
         if (seriesPullFirst) clearTimeout(seriesPullFirst);
+        if (sigsCatchUpTimer) clearInterval(sigsCatchUpTimer);
+        if (sigsCatchUpFirst) clearTimeout(sigsCatchUpFirst);
         if (ballotTimer) clearInterval(ballotTimer);
         if (proposalsPull) clearInterval(proposalsPull); if (proposalsFirstPull) clearTimeout(proposalsFirstPull); if (ballotsPull) clearInterval(ballotsPull); if (ballotsFirstPull) clearTimeout(ballotsFirstPull);
         if (censusKeyTimer) clearInterval(censusKeyTimer);
