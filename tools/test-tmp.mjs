@@ -14,7 +14,7 @@
 // as fetch-apps does); an app already at its pin costs one small file read. ARENA_TEST_APPS=0 skips the step (a machine without network).
 //
 //     node ../../tools/test-tmp.mjs --test --test-timeout=120000 test/*.test.js        (every package's `npm test`)
-import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename, relative, resolve, isAbsolute } from 'node:path';
@@ -42,7 +42,10 @@ const child = spawn(process.execPath, process.argv.slice(2), { stdio: 'inherit',
 // Ctrl-C reaches the child through the terminal; a signal sent to this process alone is passed on, and the folder goes once node ends
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
 child.on('error', (e) => { tidy(); console.error(e.message); process.exit(1); });
-const guard = existsSync('/proc/self/stat') ? hangGuard(child.pid) : null;
+// With --test-isolation=none the test files run inside the runner, and its children are the tests' own helpers: there is no file to name.
+const inProcess = process.argv.slice(2).some((a, i, v) => /^--(experimental-)?test-isolation=none$/.test(a) || (/^--(experimental-)?test-isolation$/.test(a) && v[i + 1] === 'none'));
+if (inProcess) say('off: --test-isolation=none runs every test file inside one process');
+const guard = existsSync('/proc/self/stat') && !inProcess ? hangGuard(child.pid) : null;
 child.on('exit', async (code, signal) => {
   const stopped = await guard?.end() ?? [];
   tidy();
@@ -69,11 +72,7 @@ function commandLine(pid) { try { return readFileSync(`/proc/${pid}/cmdline`, 'u
  *  hold inline source, secrets or private paths, and CI logs are public. */
 function program(pid) { try { return basename(readlinkSync(`/proc/${pid}/exe`)); } catch { return '?'; } }
 function shown(file) { const r = relative(process.cwd(), resolve(file)); return r && !r.startsWith('..') && !isAbsolute(r) ? r : basename(file); }
-/** The test file a runner's child runs: an argument named like one that is a file from the child's own working directory (inline source is not). */
-function testFile(pid) {
-  const f = commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a));
-  try { return f && statSync(resolve(readlinkSync(`/proc/${pid}/cwd`), f)).isFile() ? shown(f) : null; } catch { return null; }
-}
+function testFile(pid) { const f = commandLine(pid).findLast((a) => /\.test\.[cm]?js$/.test(a)); return f ? shown(f) : null; }
 function listeningPorts(pid) {
   const sockets = new Set(), ports = [];
   try { for (const fd of readdirSync(`/proc/${pid}/fd`)) try { sockets.add(/^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1]); } catch {} } catch {}
