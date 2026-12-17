@@ -11024,7 +11024,7 @@
      "Players"
     ],
     "summary": "[signed] Ask a seat to sign a pocket ticket",
-    "description": "A pocket ticket (protocol 42, kanban #4895): before the login page's wallet frame funds a node page's pocket for one paid entry, it asks each seat of the round to sign the ticket. A seat signs only for a paid round of protocol 42 or later that it sits on, with the entry still open, for at most the round's stake and fees, and only while the unexpired tickets it signed for that hoster (every round) plus this one stay within the hoster's bond in the round's census; past it the answer is \"this host is full, choose another\". The same ticket asked again is signed again and counted once. A hoster this seat holds a slashing SERVED_FOREIGN_FILE proof against gets no ticket. The frame funds only against a threshold of the round's seats. Below 42: refused with belowVersion.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the player's BIP-340 signature (the entry's round key) over the ticket id\n\nReturns: 200 JSON {ok, ticket, id, seat, sig}; 400 malformed or unsigned; 404 no such round; 409 {ok:false, full?, belowVersion?, why}; 503 census not readable yet\n\nSource: `packages/arena-node/src/server.js` line 13132.",
+    "description": "A pocket ticket (protocol 42, kanban #4895): before the login page's wallet frame funds a node page's pocket for one paid entry, it asks each seat of the round to sign the ticket. A seat signs only for a paid round of protocol 42 or later that it sits on, with the entry still open, for at most the round's stake and fees, and only while the unexpired tickets it knows for that hoster (every round; the ones it signed and the ones other census seats told it of, POST /pocket-ticket-heard) plus this one stay within the hoster's bond in the round's census; past it the answer is \"this host is full, choose another\". The same ticket asked again is signed again and counted once. A hoster this seat holds a slashing SERVED_FOREIGN_FILE proof against gets no ticket. The frame funds only against a threshold of the round's seats. Below 42: refused with belowVersion.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the player's BIP-340 signature (the entry's round key) over the ticket id\n\nReturns: 200 JSON {ok, ticket, id, seat, sig}; 400 malformed or unsigned; 404 no such round; 409 {ok:false, full?, belowVersion?, why}; 503 census not readable yet\n\nSource: `packages/arena-node/src/server.js` line 13132.",
     "operationId": "post_pocket_ticket",
     "requestBody": {
      "required": true,
@@ -11044,6 +11044,40 @@
      },
      "409": {
       "description": "{ok:false, why}: below protocol 42 (belowVersion), not a seat of the round, the hoster is full or barred (full), above the round's stake and fees.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/pocket-ticket-heard": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "[signed] Hear of a pocket ticket another seat signed",
+    "description": "A pocket ticket another census seat signed (protocol 42, spec ruling #5239): every seat that signs a ticket tells every census seat, so each counts the hoster's tickets of all committees against the same bond. A told ticket counts here once two census seats other than the hoster told it; one that has expired or runs more than 7 days is refused.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the telling seat's BIP-340 signature over the ticket id; the seat must be in the census this node reads and not the hoster\n\nReturns: 200 JSON {ok, id, seats, fresh}; 400 malformed; 409 {ok:false, why}\n\nSource: `packages/arena-node/src/server.js` line 13192.",
+    "operationId": "post_pocket_ticket_heard",
+    "requestBody": {
+     "required": true,
+     "description": "{ticket: {hoster, round, player, claimKey (64 hex each), amountMsat, expiryMs (decimal strings)}, seat (64 hex), sig (128 hex)}.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{ok:true, id, seats (how many seats told this one), fresh}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "409": {
+      "description": "{ok:false, why}: the seat is not in the census or is the hoster, the signature does not stand, or the ticket expired or runs too long.",
       "content": {
        "application/json": {}
       }
@@ -15536,7 +15570,7 @@
      "Players"
     ],
     "summary": "[signed] Claim stakes back from a slashed node",
-    "description": "A player's claim on a SERVED_FOREIGN_FILE slash (protocol 42, kanban #4894, #4895). The claim is one pocket ticket of a 42+ round at the slashed node, live from 30 days before the offence to the slash, signed by the ticket's claim key (never the player key), sent within 30 days of the slash's confirmation. It is worth the ticket's amount less what that player's lock in the round holds. One claim per ticket; a new claim is passed to the other census seats. Claims are paid in full as they come while the bond lasts; the rest goes to the reserves when the window ends. No one is rewarded for the proof. payTo is an output script in hex.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the ticket's claim key's BIP-340 signature over (slash id, payTo); the ticket stands under a threshold of its round's seats\n\nReturns: 201 JSON {ok, ticket, stakeMsat, rule} when new, 200 when held already; 400; 409 with why\n\nSource: `packages/arena-node/src/server.js` line 19303.",
+    "description": "A player's claim on a SERVED_FOREIGN_FILE slash (protocol 42, kanban #4894, #4895). The claim is one pocket ticket of a 42+ round at the slashed node, live from 30 days before the offence to the slash, signed by the ticket's claim key (never the player key), sent within 30 days of the slash's confirmation. It is worth the ticket's amount less what that player's lock in the round holds. One claim per ticket; a new claim is passed to the other census seats. Claims are paid at once in the order they came, each in full, while the bond covers them (a payout every 6 blocks); a claim the bond cannot cover waits, with every later one, and at the window's end the waiting claims share what is left pro rata; the rest goes to the reserves (spec ruling #5239, rule 'in-order'). No one is rewarded for the proof. payTo is an output script in hex.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the ticket's claim key's BIP-340 signature over (slash id, payTo); the ticket stands under a threshold of its round's seats\n\nReturns: 201 JSON {ok, ticket, stakeMsat, rule} when new, 200 when held already; 400; 409 with why\n\nSource: `packages/arena-node/src/server.js` line 19303.",
     "operationId": "post_slash_claim",
     "requestBody": {
      "required": true,
@@ -15635,7 +15669,7 @@
      "Players"
     ],
     "summary": "What a slash pays now",
-    "description": "What the bond of a SERVED_FOREIGN_FILE slash pays now under the payout rule (kanban #4894): the claims due, and the reserves' rest once the 30-day claims window has ended. Signed by this seat's node key.\n\nAccess: none\n\nReturns: 200 JSON {slash, rule, due:[{ticket, payTo, msat}], reservesMsat, waitUntilMs, proRata, signer, sig}; 400; 404\n\nSource: `packages/arena-node/src/server.js` line 19308.",
+    "description": "What the bond of a SERVED_FOREIGN_FILE slash pays now under the payout rule (kanban #4894): the claims due (rule 'in-order': in claim order, each in full, while the escrow covers it; pro rata only for the claims still waiting at the window's end), and the reserves' rest once the 30-day claims window has ended. Signed by this seat's node key.\n\nAccess: none\n\nReturns: 200 JSON {slash, rule, due:[{ticket, payTo, msat}], reservesMsat, waitUntilMs, proRata, signer, sig}; 400; 404\n\nSource: `packages/arena-node/src/server.js` line 19308.",
     "operationId": "get_slash_payout",
     "parameters": [
      {

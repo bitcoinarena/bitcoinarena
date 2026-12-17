@@ -16122,31 +16122,52 @@ const servedFileBarred = (proofs) => new Set((proofs || []).filter((p) => p && p
 
 
 // ---- WHEN THE STAKES ARE PAID (owner to decide, coordinator 2026-12-14): ONE RULE POINT ----
-// 'window-end'  (spec 14810 point 5): one payout list when the 30-day claims window has ended - in full, or pro rata when the escrow is short.
-// 'as-claimed'  (the owner's other option): every valid claim is paid in full as soon as the slash stands (its start confirmed), first come
-//               first paid while the escrow lasts; what is left goes to the reserves when the window ends.
-// Changing the decision is this one line. OWNER DECISION 2026-12-14: paid right after the slash confirms (the window stays open for further claims).
-// SPEC RULING #5226 (2026-12-17, audit #5152 F4), CONFIRMED BY THE OWNER ("Anteilig", 2026-12-17): for protocol 42 pocket claims are paid PRO RATA
-// AT THE WINDOW'S END - first come must not let a slashed node take its escrow back by claiming first on tickets it opened itself. 'as-claimed'
-// comes back only with seat-witnessed funding (a funded ticket alone claimable), which the pocket needs before mainnet.
-const SLASH_PAYOUT_RULE = 'window-end';
+// 'in-order'    (spec ruling #5239 R3, protocol 42): claims are paid IN CLAIM ORDER, EACH IN FULL, at once while the escrow covers them - a
+//               payout batch every SLASH_PAYOUT_BATCH_BLOCKS blocks (spec 14814 4'); a claim the escrow cannot cover in full waits, and so
+//               does every later one (no claim jumps the queue). At the window's end the claims still waiting share what is left PRO RATA
+//               (rounded down to the msat) - the overshoot, the one case of claims beyond the escrow left by the global ticket cap
+//               (pocket.js POCKET_HEARD_SEATS, ruling #5239 B: tickets two committees signed in the same moment) - and the rest goes to the
+//               reserves.
+// 'window-end'  (spec 14810 point 5, ruling #5226): one payout list when the 30-day claims window has ended - in full, or pro rata when short.
+// 'as-claimed'  (the owner's first option, 2026-12-14): first come first paid, the last claim in part, while the escrow lasts.
+// History: the owner decided 2026-12-14 "paid right after the slash confirms"; ruling #5226 (the owner: "Anteilig") moved 42 to 'window-end'
+// against the cross-committee dilution; ruling #5239 closes that dilution with one global ticket cap and brings the immediate payout back.
+// Changing the decision is this one line.
+const SLASH_PAYOUT_RULE = 'in-order';
+/** A payout batch every this many blocks (spec 14814 4'): a payout's change escrow is spent once it is this deep (served-file-payout-run.js). */
+const SLASH_PAYOUT_BATCH_BLOCKS = 6;
 /**
- * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat }], reservesMsat (only once the window ended, else null), waitUntilMs, rule }. `paid` the
- * ticket ids already paid (as-claimed), `escrowMsat` what the escrow still holds.
+ * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat }], reservesMsat (only once the window ended, else null), waitUntilMs, rule, proRata }.
+ * `paid` the ticket ids already paid (earlier batches), `escrowMsat` what the escrow still holds.
  */
 function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify }) {
   const end = Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
   if (rule === 'window-end') {
-    if (!over) return { due: [], reservesMsat: null, waitUntilMs: end, rule };
+    if (!over) return { due: [], reservesMsat: null, waitUntilMs: end, rule, proRata: false };
     const r = servedFileClaims({ slash, claims, escrowMsat, lockedMsat, verify });
     return { due: r.paid, reservesMsat: r.reservesMsat, refused: r.refused, proRata: r.proRata, waitUntilMs: null, rule };
   }
-  if (rule !== 'as-claimed') throw new Error(`no payout rule ${rule}`);
   const done = new Set(paid.map(String));
-  const r = servedFileClaims({ slash, claims: (claims || []).filter((c) => c && c.ticket && !done.has(String(c.ticket.id))).sort((a, b) => Number(a.atMs) - Number(b.atMs)), escrowMsat: 1n << 62n, lockedMsat, verify });
+  const byTime = (claims || []).filter((c) => c && c.ticket).slice().sort((a, b) => Number(a.atMs) - Number(b.atMs));
+  if (rule === 'in-order') {
+    // every claim judged in claim order (one per ticket, claim key and round key across all batches), then the ones not paid yet
+    const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify });
+    const open = r.paid.filter((p) => !done.has(String(p.ticket)));
+    let left = escrowMsat; const due = [];
+    if (!over) {
+      for (const p of open) { if (p.msat > left) break; due.push(p); left -= p.msat; }
+      return { due, reservesMsat: null, refused: r.refused, proRata: false, waitUntilMs: end, rule };
+    }
+    const owed = open.reduce((a, p) => a + p.msat, 0n);
+    const proRata = owed > left;
+    for (const p of open) { const msat = proRata ? (p.msat * left) / owed : p.msat; if (msat > 0n) due.push({ ...p, msat }); }
+    return { due, reservesMsat: left - due.reduce((a, p) => a + p.msat, 0n), refused: r.refused, proRata, waitUntilMs: null, rule };
+  }
+  if (rule !== 'as-claimed') throw new Error(`no payout rule ${rule}`);
+  const r = servedFileClaims({ slash, claims: byTime.filter((c) => !done.has(String(c.ticket.id))), escrowMsat: 1n << 62n, lockedMsat, verify });
   let left = escrowMsat; const due = [];
   for (const p of r.paid) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
-  return { due, reservesMsat: over ? left : null, refused: r.refused, waitUntilMs: over ? null : end, rule };
+  return { due, reservesMsat: over ? left : null, refused: r.refused, proRata: false, waitUntilMs: over ? null : end, rule };
 }
 
 /** THE PAYOUT LIST, SIGNED (the set's word on what an escrow pays): digest over slash id, each (ticket id, pay_to, msat) in order, reserves msat. */
@@ -56874,8 +56895,9 @@ function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now
 //                   id = taggedHash("ARENA/v1/PocketTicket", hoster || round || player || claim key || amount u64P BE || expiry u64P BE)
 //                   player: the entry's round key (the wallet frame's, kanban #4895 part 4); claim key: a key the login page makes for this
 //                   pocket and keeps - it alone signs a claim on a SERVED_FOREIGN_FILE slash of the hoster (#4894, spec 14810 point 2).
-//                   each seat of the round signs the id (BIP-340) only while the sum of the unexpired tickets it signed for that hoster (every
-//                   round it sees) plus this one is at most the hoster's bond (pocketTicketDecision); the wallet frame funds only against
+//                   each seat of the round signs the id (BIP-340) only while the sum of the unexpired tickets it knows for that hoster - its
+//                   own and the ones other census seats gossiped (spec ruling #5239 B), every round - plus this one is at most the hoster's
+//                   bond (pocketTicketDecision); the wallet frame funds only against
 //                   the signatures of a threshold of the round's seats (pocketTicketStands).
 //   POCKET SCOPE    what the node page's session key may ask the wallet frame for: { session key (32), ticket id (32), most msat (u64P), expiry ms
 //                   (u64P) }, signed by the player's identity key over taggedHash("ARENA/v1/PocketScope", ...).
@@ -56956,8 +56978,8 @@ function pocketTicketFromJson(j) {
 }
 
 /**
- * A SEAT'S DECISION (ruling 14792 point 2). `open` the unexpired tickets this seat signed for the same hoster ({ id hex, amountMsat }), in any
- * round; the same ticket asked again (same id) is not counted twice; `bondMsat` the hoster's bond as the round's census counts it (the whole
+ * A SEAT'S DECISION (ruling 14792 point 2). `open` the unexpired tickets this seat knows for the same hoster ({ id hex, amountMsat }), in any
+ * round - signed here or heard from other census seats (spec ruling #5239 B); the same ticket asked again (same id) is not counted twice; `bondMsat` the hoster's bond as the round's census counts it (the whole
  * bond a #4894 slash takes). { ok, why, openMsat }.
  */
 function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], nowMs, samePlayer = [], roomEntries = null }) {
@@ -56989,6 +57011,37 @@ function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = [], now
   for (const o of open) if (o.id !== idHex) openMsat += BigInt(o.amountMsat);
   if (openMsat + BigInt(t.amountMsat) > bond) return { ok: false, full: true, why: `${POCKET_HOST_FULL} (open pockets ${openMsat} msat + ${BigInt(t.amountMsat)} msat > its bond ${bond} msat)`, openMsat };
   return { ok: true, why: null, openMsat };
+}
+
+/**
+ * ONE GLOBAL CAP (spec ruling #5239 B, protocol 42): a seat counts every pocket ticket it learns of for a hoster - the ones it signed and the ones
+ * other census seats gossip (POST /pocket-ticket-heard { ticket, seat, sig }: each seat that signs a ticket tells every census seat once) - so
+ * a hoster's tickets in the rounds of many committees together stay within its one bond. A heard ticket counts once POCKET_HEARD_SEATS distinct
+ * census seats other than the hoster signed it: one seat alone cannot fill a host with tickets nobody else signed. What two committees sign in
+ * the same moment, before either has heard the other, can still overshoot the bond: that overshoot is the one case where claims exceed the escrow,
+ * and the slash pays it pro rata at the window's end (served-file.js 'in-order').
+ */
+const POCKET_HEARD_SEATS = 2;
+/** A ticket runs to its round's entry close; a heard ticket that runs longer than this is refused, so the heard rows stay bounded. */
+const POCKET_HEARD_MOST_MS = 7 * 24 * 3600 * 1000;
+/**
+ * A GOSSIPED TICKET JUDGED: `msg` { ticket (JSON), seat (hex), sig (hex, the seat over the ticket id) }; `isCensusKey(hex)` the census this seat
+ * reads. { ok, status, why, ticket, id, seat }.
+ */
+function pocketHeardStands(msg, { nowMs, isCensusKey, verify }) {
+  let t; try { t = pocketTicketFromJson(msg && msg.ticket); } catch (e) { return { ok: false, status: 400, why: `{ ticket, seat, sig }: ${e.message}` }; }
+  const seat = String((msg && msg.seat) || '').toLowerCase(), sig = String((msg && msg.sig) || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(seat) || !/^[0-9a-f]{128}$/.test(sig)) return { ok: false, status: 400, why: '{ ticket, seat: 64 hex, sig: 128 hex }' };
+  if (seat === toHex(t.hoster)) return { ok: false, status: 409, why: 'the hoster\'s own signature counts for nothing' };
+  let census = false; try { census = isCensusKey(seat) === true; } catch { census = false; }
+  if (!census) return { ok: false, status: 409, why: 'that seat is not in the census this seat reads' };
+  const id = pocketTicketId(t);
+  let good = false; try { good = verify(fromHex(sig), id, fromHex(seat)) === true; } catch { good = false; }
+  if (!good) return { ok: false, status: 409, why: 'the signature is not that seat\'s over the ticket id' };
+  if (!(BigInt(t.expiryMs) > BigInt(nowMs))) return { ok: false, status: 409, why: 'that ticket has expired' };
+  if (BigInt(t.expiryMs) > BigInt(nowMs) + BigInt(POCKET_HEARD_MOST_MS)) return { ok: false, status: 409, why: 'a pocket ticket runs to its round\'s entry close, not this long' };
+  if (!(BigInt(t.amountMsat) > 0n)) return { ok: false, status: 409, why: 'a pocket ticket holds more than nothing' };
+  return { ok: true, status: 200, why: null, ticket: t, id, seat };
 }
 
 /** The seats a round's ticket needs: the round's own threshold (2 of 2, 5 of 7), else a majority of its seats. */

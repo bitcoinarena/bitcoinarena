@@ -2264,6 +2264,8 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
 - F2: fixed by spec ruling #5227 and the owner's decision on its point 1.
 - F4: fixed by spec ruling #5226, which the owner confirmed.
 - F6: fixed by spec ruling #5228.
+- The residual risks (the owner, 2026-12-17: "Restrisiken minimieren schon jetzt"): spec ruling #5239 - one global ticket cap (B), a
+  probe of off-committee hosters (R2), and the immediate payout in claim order (R3).
 
 #### Pocket ticket at a seat (pocket-door.js, round.js, store.js pocket_tickets)
 - States: absent -> signed (a row with hoster, id, round_id, player, claim_key, amount_msat, expiry_ms = the round's entry close, and
@@ -2279,10 +2281,27 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   - this seat holds no slashable SERVED_FOREIGN_FILE proof against the hoster;
   - no other ticket exists for this (round, round key);
   - the hoster's open tickets of this round stay within the round's free entries times the amount;
-  - the hoster's open tickets over all rounds, plus this amount, stay within the hoster's bond.
+  - the hoster's open tickets over all rounds, plus this amount, stay within the hoster's bond. "Open tickets" are the ones this seat
+    signed and the ones it heard from other census seats (#5239 B, below).
   The same id asked again is the same row. Each caller address gets ARENA_POCKET_TICKETS_PER_MINUTE asks a minute (a seat setting).
-- Invariant: per hoster, the unexpired rows sum to at most the hoster's census bond. The seat decides and inserts synchronously, so two
-  concurrent asks cannot both pass.
+- Invariant: per hoster, the unexpired tickets this seat knows sum to at most the hoster's census bond. The seat decides and inserts
+  synchronously, so two concurrent asks cannot both pass.
+- Global cap (#5239 B; pocket-door.js pocketTicketHeard, round.js hearPocketTicket, store.js pocket_tickets_heard):
+  - A ticket new at this seat (takePocketTicket answers fresh) is told at once to every other census seat except the hoster: POST
+    /pocket-ticket-heard { ticket, seat, sig }. It is told again each pass (ARENA_POCKET_GOSSIP_MS, default 60 s) to the seats that have
+    not answered (an answer below 500), until it expires.
+  - A heard ticket: absent -> heard by 1 seat -> counted (POCKET_HEARD_SEATS = 2 distinct census seats other than the hoster signed its
+    id) -> expired. A seat outside the census, the hoster's own signature, a bad signature, an expired ticket, or one that runs more than
+    7 days are refused. One row per (hoster, id); at most 16 seats kept per row.
+  - Invariant: a hoster's tickets known network-wide stay within one bond. Tickets that two committees sign in the same moment, before
+    either heard the other, can overshoot it. That overshoot is bounded by the committees signing at once, and it is the only case where
+    claims exceed the escrow (paid pro rata at the window's end, below).
+- Hoster probe (#5239 R2; pocket-probe.js pocketProbePass, server.js probePocketHoster): each pass (ARENA_POCKET_PROBE_MS, default 60 s),
+  every hoster this seat holds an unexpired ticket for, once per hoster (at most 64 a pass), for the round whose ticket runs longest:
+  - the round's /play client against its manifest (as lookAtHosters does for the committee);
+  - /site/index.html and /site/verify-sw.js under their x-arena-served-file signature: a signed file the release does not list is a
+    SERVED_FOREIGN_FILE proof, judged and gossiped as a reporter's.
+  It stops when the hoster's last ticket here expires; the seat never probes itself.
 - Upgrade (F1): a db holding the version-40 table (no claim_key, keyed by hoster, round and player) has that table renamed to
   pocket_tickets_v40 before the schema runs. Its rows are kept, and 42 never counts them. The new table's hoster index is pocket_tickets_open.
 - GET /pocket-tickets?claim= returns every row for that claim key, each signed again by this seat.
@@ -2311,13 +2330,23 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   - the ticket was live within [offence - 30 d, slash];
   - the claim comes within 30 d of the slash's confirmation.
   It pays the amount minus the locked stake.
-- One row per ticket id, gossiped once. Payout rule 'as-claimed': claims are paid in order while the escrow lasts; at the window's end
-  the rest goes to the reserves.
+- One row per ticket id, gossiped once.
 - Tier limit: only a ticket live at the offence's signed time counts.
-- One claim per claim key and per round key on a slash.
-- Payout (#5226, the owner "Anteilig"): SLASH_PAYOUT_RULE = 'window-end', pro rata at the end of the 30-day window. The 'as-claimed'
-  rule above comes back only with seat-witnessed funding (#5232, required before mainnet).
-- Residual on testnet: a node's own tickets can dilute the players' share; the node still loses its bond and its census place.
+- One claim per claim key and per round key on a slash, across every batch.
+- Payout (#5239 R3): SLASH_PAYOUT_RULE = 'in-order'. A claim: waiting -> paid (in full, in claim order, while the escrow covers it) or
+  -> shared (at the window's end, pro rata).
+  - Before the window's end: claims are paid in claim order, each in full, while what the escrow still holds covers it. A claim it cannot
+    cover waits, and so does every later claim (no claim jumps the queue). Nothing is ever paid in part before the end.
+  - Batches: the fallback's escrow is spent at its leaf's CSV; each payout's change escrow once it is SLASH_PAYOUT_BATCH_BLOCKS (6) deep
+    (served-file-payout-run.js payoutLegOpens).
+  - At the window's end: the claims still waiting are paid in full if what is left covers them, else pro rata (rounded down to the msat).
+    The rest goes to the reserves.
+  - This replaces 'window-end' (#5226, the owner "Anteilig"), which answered the cross-committee dilution that the global cap now closes.
+- Residual on testnet (named in the 42 release notes): a hoster can fill its own capacity with tickets it funds itself on keys it holds,
+  claim that part of its bond back after a slash, and keep honest players out of that capacity ("this host is full, choose another").
+  It still loses the rest of its bond and its census place.
+- Mainnet (#5239): the frame makes the round's stake lock itself, so a node page never holds a stake (C). This is required before the
+  pocket, or any node-held stake, goes to mainnet. It replaces the earlier "seat-witnessed funding" requirement (#5232).
 
 #### Certified price sample (price-feed.js; protocol 39 and 42+)
 - Per (round, tick k): uncertified -> led -> certified.
