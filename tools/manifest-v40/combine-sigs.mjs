@@ -9,12 +9,14 @@
 // and - when its developer is not its parent's (Next Block v8, RPS v15, Up or Down v27 leave their old keys) - the parent's handover.
 // Exits 1, writing nothing, below that: a manifest one key signed, or one without its handover, is never written.
 //
-//     node tools/manifest-v40/combine-sigs.mjs <game> [--dir <dir>]
+//     node tools/manifest-v40/combine-sigs.mjs <game> [--dir <dir>] [--testnet-key2]
+// --testnet-key2 (kanban #5124, owner decision 2026-12-15): writes the release set's manifest with release key 2's signature alone - it stands
+// only on a testnet4 build (manifest.js testnetKey2Stands); a mainnet build refuses it. Without the flag, below the threshold nothing is written.
 import { readFileSync, writeFileSync, readdirSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { createPublicKey, verify as edVerify } from 'node:crypto';
-import { encodeManifest, gameIdOf, manifestBodyId, manifestStands, hasKeySet } from '../../packages/arena-protocol/src/manifest.js';
+import { encodeManifest, gameIdOf, manifestBodyId, manifestStands, hasKeySet, testnetKey2Stands } from '../../packages/arena-protocol/src/manifest.js';
 import { toHex } from '../../packages/arena-protocol/src/hash.js';
 import { partName, keysOf } from './sign-part.mjs';
 
@@ -42,13 +44,15 @@ function partsOf(dir, body, kind, dev, log) {
  * COMBINE: `body` the unsigned body, `parent` the manifest it builds on (null for a first version), `dir` the parts. Answers { ok, why,
  * manifest, gameId, file, signedBy, handover }; writes the manifest only when it stands.
  */
-export function combine({ body, parent = null, dir, log = console.log, write = true }) {
+export function combine({ body, parent = null, dir, log = console.log, write = true, testnetKey2 = false }) {
   if (!hasKeySet(body)) return { ok: false, why: `${body.gameName} v${body.version} names no developer key set` };
   const { threshold, keys } = keysOf(body);
   const signatures = partsOf(dir, body, 'sig', body, log);
   log(`${partName(body)}: signed by ${signatures.length} of ${keys.length} keys of its set (${threshold} needed): ${signatures.length >= threshold ? 'OK' : 'NOT ENOUGH'}`);
   for (const s of signatures) log(`  index ${s.index}: ${keys[s.index]}`);
-  if (signatures.length < threshold) return { ok: false, why: `${signatures.length} of ${threshold} signatures: not written` };
+  const key2Only = testnetKey2 && signatures.length < threshold && testnetKey2Stands(body, signatures.map((s) => keys[s.index]));
+  if (key2Only) log('TESTNET ONLY (kanban #5124): release key 2 alone - a testnet4 build takes it, a mainnet build refuses it');
+  if (signatures.length < threshold && !key2Only) return { ok: false, why: `${signatures.length} of ${threshold} signatures: not written` };
   const moves = !!parent && toHex(parent.gameDevPubkey) !== toHex(body.gameDevPubkey);
   let handover;
   if (moves) {
@@ -60,10 +64,10 @@ export function combine({ body, parent = null, dir, log = console.log, write = t
   const manifest = { ...body, signatures, ...(moves ? { handover } : {}) };
   const st = manifestStands(manifest, { verify: verifyEd25519, parentOf: (id) => (parent && toHex(id) === toHex(gameIdOf(parent)) ? parent : null) });
   if (!st.ok) return { ok: false, why: `it does not stand: ${st.why}` };
-  const file = join(dir, `${partName(body)}.manifest.hex`);
+  const file = join(dir, `${partName(body)}${key2Only ? '.testnet-key2' : ''}.manifest.hex`);
   if (write) writeFileSync(file, toHex(encodeManifest(manifest)) + '\n');
   log(`${write ? file : '(not written)'}: game ${toHex(st.gameId)}${moves ? ', handed over' : ''}`);
-  return { ok: true, manifest, gameId: toHex(st.gameId), file, signedBy: signatures.map((s) => keys[s.index]), handover: moves };
+  return { ok: true, manifest, gameId: toHex(st.gameId), file, signedBy: signatures.map((s) => keys[s.index]), handover: moves, ...(key2Only ? { testnetKey2: true } : {}) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
@@ -72,7 +76,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   if (!game) { console.error('usage: combine-sigs.mjs <game> [--dir <dir>]'); process.exit(2); }
   const { bodyOf, parentOf, V40_GAMES } = await import('../manifest-v40.mjs');
   if (!V40_GAMES.includes(game)) { console.error(`${game}: not one of ${V40_GAMES.join(', ')}`); process.exit(2); }
-  const r = combine({ body: await bodyOf(game), parent: await parentOf(game), dir });
+  const r = combine({ body: await bodyOf(game), parent: await parentOf(game), dir, testnetKey2: a.includes('--testnet-key2') });
   if (!r.ok) console.error(r.why);
   process.exit(r.ok ? 0 : 1);
 }
