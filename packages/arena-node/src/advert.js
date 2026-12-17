@@ -26,7 +26,7 @@
 // where it lives: inside, the signature would be covered by `advertId`, so the
 // id would move the moment the body was signed - and the bond commits to the
 // body as it was when the funding transaction was built.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { acceptAdvert } from '../../arena-protocol/src/chain.js';
 import { advertId, decodeAdvert, splitSignedAdvert } from '../../arena-protocol/src/advert.js';
 

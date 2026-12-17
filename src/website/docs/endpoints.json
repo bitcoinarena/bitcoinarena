@@ -16448,5 +16448,106 @@
   "changesState": false,
   "needsAuth": "none",
   "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/pocket-ticket",
+  "params": "body JSON {ticket: {hoster, round, player, amountMsat, expiryMs}, playerSig}",
+  "auth": "none (the player's BIP-340 signature over the ticket id)",
+  "returns": "200 JSON {ok:true, ticket, id, seat, sig}; 400 malformed or unsigned; 404 no such round; 409 {ok:false, full?, why} refused; 503 census not readable yet",
+  "purpose": "The wallet frame asks each seat of a paid round for a pocket ticket before it funds a node page's pocket (kanban #4895). A seat signs only for an open paid round it sits on, for at most the round's stake and fees, and while the hoster's open tickets stay within its bond in the round's census; the player's earlier ticket for the same round and hoster is replaced.",
+  "audience": "player/page",
+  "line": 13164,
+  "summary": "Ask a seat to sign a pocket ticket",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "{ticket: {hoster, round, player, amountMsat, expiryMs}, playerSig}."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok:true, ticket, id, seat, sig}: this seat's signature over the ticket id."
+   },
+   {
+    "status": "409",
+    "contentType": "application/json",
+    "description": "{ok:false, full?, why}: refused (round, version, seat or hoster cap)."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/slash-claim",
+  "params": "body JSON {slash, ticket, sigs, payTo, sig}",
+  "auth": "none (the claim key's BIP-340 signature over the slash id and payTo)",
+  "returns": "201 JSON {ok:true, ticket, stakeMsat, rule} when new, 200 when held already; 400 malformed; 409 {ok:false, why} when no slash stands or the ticket does not",
+  "purpose": "A player's claim on a SERVED_FOREIGN_FILE slash (kanban #4894): the pocket ticket the slashed node's page held, its seat signatures, and the output script to pay. The seat checks the ticket under its round's seats and the claim rules, keeps the claim and hands it to the other seats.",
+  "audience": "player/page",
+  "line": 19318,
+  "summary": "Claim from a slashed bond",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "{slash: proof id, ticket, sigs, payTo: script hex, sig}, 64 KiB at most."
+  },
+  "responses": [
+   {
+    "status": "201",
+    "contentType": "application/json",
+    "description": "{ok:true, ticket, stakeMsat, rule}."
+   },
+   {
+    "status": "409",
+    "contentType": "application/json",
+    "description": "{ok:false, why}."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/slash-payout",
+  "params": "query proof=<proof id, 64 hex>",
+  "auth": "none",
+  "returns": "200 JSON {slash, rule, due:[{ticket, payTo, msat}], reservesMsat, waitUntilMs, proRata, signer, sig}; 400 malformed; 404 no such slash here",
+  "purpose": "The payout list a SERVED_FOREIGN_FILE slash owes now under the payout rule (kanban #4894), signed by this seat, so a payout run can gather the seats' signatures over the same list.",
+  "audience": "operator/monitoring",
+  "line": 19323,
+  "summary": "Signed payout list of a slash",
+  "query": [
+   {
+    "name": "proof",
+    "required": true,
+    "description": "the slash's proof id, 64 hex"
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{slash, rule, due, reservesMsat, waitUntilMs, proRata, signer, sig}."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "No SERVED_FOREIGN_FILE slash of that proof stands here."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
  }
 ]

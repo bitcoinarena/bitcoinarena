@@ -5,7 +5,7 @@
 // fallback's escrow output, then each payout's change), the list due under SLASH_PAYOUT_RULE from this seat's own claims, and - for a holder of
 // the census key, on its turn - the spend, signed by a threshold of holders who each rebuild it from their own claims (kind 'served-file-payout').
 // The first escrow waits its leaf's CSV (slash_fallback_blocks); every payout escrow after it pays at once.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { slashEscrowOutput, escrowWitness } from '../../arena-protocol/src/slash-release.js';
 import { payoutEscrowOutput, reservesOutput, servedFilePayoutSpend } from '../../arena-protocol/src/served-file-payout.js';
 import { scriptPathWitness, serializeSpend } from '../../arena-protocol/src/bond-spend.js';

@@ -22,6 +22,7 @@ import { startDeadlineOf } from '../../arena-protocol/src/first-mark.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { dayEntryCloseMs, DAY_ROUND_MS } from '../../arena-protocol/src/day-round.js';
 import { OPR_CORE_HASH, OPR_CONFIG_HASH } from '../../orange-pill-run/plugin/opr.js';
+import { pageTimers } from './page-timers.js';
 
 const ROOT = new URL('../../../', import.meta.url).pathname;
 const req = createRequire(import.meta.url);
@@ -41,7 +42,7 @@ function dayContract(startMs = DAY0) {
   return c;
 }
 
-test('audit-4670: one seat\'s wrong GET /entry answer does not stop an honest player\'s run', async () => {
+test('audit-4670: one seat\'s wrong GET /entry answer does not stop an honest player\'s run', async (t) => {
   const contract = dayContract(), rid = toHex(roundId(contract));
   const session = ed25519.utils.randomSecretKey(), pub = ed25519.getPublicKey(session);
   const e = { roundId: fromHex(rid), playerPubkey: b32(0x51), sessionPubkey: pub, stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0,
@@ -69,7 +70,7 @@ test('audit-4670: one seat\'s wrong GET /entry answer does not stop an honest pl
   class FakeWS { constructor(u) { this.u = u; setTimeout(() => this.onopen && this.onopen(), 1); }
     send(b) { wire.push([this.u, b.length]); setTimeout(() => this.onmessage && this.onmessage({ data: '1' }), 1); } close() {} }
   const W = { document: doc, addEventListener() {}, getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: false }), devicePixelRatio: 1,
-    requestAnimationFrame: (f) => setTimeout(() => f(Date.now()), 5), setTimeout, clearTimeout, console, fetch: fetchStub, Response, AbortSignal, TextEncoder, Uint8Array, Promise, Math, Date, JSON, BigInt,
+    ...pageTimers(t), console, fetch: fetchStub, Response, AbortSignal, TextEncoder, Uint8Array, Promise, Math, Date, JSON, BigInt,
     WebSocket: FakeWS, crypto: { subtle: { sign: async (_a, _k, bytes) => ed25519.sign(bytes, session) } },
     location: { host: 'x', pathname: '/play/' + rid, hash: '' }, localStorage: null, sessionStorage: null,
     ARENACLIENT: lib,

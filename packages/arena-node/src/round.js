@@ -42,7 +42,7 @@ import {
   joinSignedReceipt, splitSignedReceipt, SIGNED_RECEIPT_BYTES,
 } from '../../arena-protocol/src/receipt.js';
 import { verifyEd25519Strict } from './ed25519.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
@@ -5623,12 +5623,21 @@ export class Round {
     // yet redeemed", and these locks are such contracts: a page that does not keep the round's record finds them only here. Listed at its close
     // time (state 'NONE', no payouts) with the refund keys of the locks this node verified; a round that settles later is listed again by its
     // settlement's time. Together the newest `limit` rounds, oldest first.
+    // AND A ROUND THAT TAKES ANY FEDERATION (kanban #5158): it has no lock_settlements row of its own - each federation's part is a
+    // fed_lock_settlements row (putFedLockSettlement; nostr-results.js reads both) - so it was listed only as 'NONE' at its close and never at
+    // its settlement. It is listed by its settlement's time (the newest of its federations' rows) and state (settlementState: ACCEPTED once
+    // every federation's part is), as a one-federation round is by its own row; from its first row on it is no longer listed as 'NONE'
+    const anyFed = this.db.prepare(`SELECT round_id, MAX(made_ms) AS made_ms FROM fed_lock_settlements f
+      WHERE f.made_ms >= ? AND NOT EXISTS (SELECT 1 FROM lock_settlements l WHERE l.round_id = f.round_id)
+      GROUP BY round_id ORDER BY made_ms DESC, round_id DESC LIMIT ?`).all(Number(sinceMs), limit)
+      .map((x) => ({ round_id: x.round_id, state: this.settlementState(new Uint8Array(x.round_id)) || 'SUBMITTING', made_ms: x.made_ms }));
     const unsettled = this.db.prepare(`SELECT r.round_id, 'NONE' AS state, r.closed_ms AS made_ms FROM rounds r
       WHERE r.state = ? AND r.closed_ms >= ?
         AND EXISTS (SELECT 1 FROM stake_locks s WHERE s.round_id = r.round_id)
         AND NOT EXISTS (SELECT 1 FROM lock_settlements l WHERE l.round_id = r.round_id)
+        AND NOT EXISTS (SELECT 1 FROM fed_lock_settlements f WHERE f.round_id = r.round_id)
       ORDER BY r.closed_ms DESC, r.round_id DESC LIMIT ?`).all(CLOSED, Number(sinceMs), limit);
-    return [...settled, ...unsettled].sort((a, b) => Number(b.made_ms) - Number(a.made_ms)).slice(0, limit).reverse()
+    return [...settled, ...anyFed, ...unsettled].sort((a, b) => Number(b.made_ms) - Number(a.made_ms)).slice(0, limit).reverse()
       .map((x) => ({ roundId: new Uint8Array(x.round_id), state: x.state, madeMs: Number(x.made_ms),
         // THE REFUND KEYS OF THE LOCKS THIS SIGNER NODE VERIFIED - each a player key's, public in its entry.
         refunds: refunds.all(x.round_id).map((l) => String(JSON.parse(l.fields).refundPk).toLowerCase()) }));

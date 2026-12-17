@@ -21,6 +21,7 @@ import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-proto
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { signAddressAnnouncement } from '../../arena-protocol/src/address-announcement.js';
+import { closeEach } from './close-each.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const dir0 = mkdtempSync(join(tmpdir(), 'wf1489-r60-hosting-1-'));
@@ -55,18 +56,22 @@ async function seatWith(endpoints) {
   const s = await serve(openStore(), { plugins: [plugin], port: 0, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
   const B = `http://127.0.0.1:${s.port}`;
   let n = 61;
-  for (const e of endpoints) {
-    const r = await realFetch(`${B}/address-announcement`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(announce(keyOf(n++), e)) });
-    assert.equal(r.status, 200, `the book takes ${e}: ${await r.text()}`);
-  }
+  // kanban #5164: a refused announcement closes the seat, or its server holds the test file open forever
+  try {
+    for (const e of endpoints) {
+      const r = await realFetch(`${B}/address-announcement`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(announce(keyOf(n++), e)) });
+      assert.equal(r.status, 200, `the book takes ${e}: ${await r.text()}`);
+    }
+  } catch (e) { try { await s.close(); } catch { /* the setup error is the one to report */ } throw e; }
   return { s, B };
 }
 const standing = async (B) => (await (await realFetch(`${B}/owner/standing`)).json());
 
 test('#4111 (r60-hosting-1): one seat\'s made-up GET /games live counts do not hide the warning that the node is left out of 90 % of the rounds', { timeout: 60000 }, async () => {
-  const a = await seatWith(['https://honest-1.example', 'https://honest-2.example']);
-  const b = await seatWith(['https://honest-1.example', 'https://honest-2.example', 'https://malicious.example']);
+  let a, b, failed = false;
   try {
+    a = await seatWith(['https://honest-1.example', 'https://honest-2.example']);
+    b = await seatWith(['https://honest-1.example', 'https://honest-2.example', 'https://malicious.example']);
     const ok = await standing(a.B);
     const g0 = (ok.games || []).find((g) => g.name === 'standgame');
     console.log('  honest only:', JSON.stringify({ share: g0 && g0.share, warnings: (ok.warnings || []).map((w) => w.kind) }));
@@ -77,5 +82,7 @@ test('#4111 (r60-hosting-1): one seat\'s made-up GET /games live counts do not h
     console.log('  with one forging seat:', JSON.stringify({ share: g && g.share, warnings: (got.warnings || []).map((w) => w.kind), rows: (got.games || []).map((x) => `${x.name}:${x.rounds}`) }));
     assert.ok((got.warnings || []).some((w) => w.kind === 'missing standgame'), 'one seat\'s unsigned counts must not hide the left-out warning');
     assert.ok(!(got.games || []).some((x) => x.name === 'invented'), 'a game only one seat claims is not shown as most of the network\'s rounds');
-  } finally { await a.s.close(); await b.s.close(); globalThis.fetch = realFetch; }
+  } catch (e) { failed = true; throw e; } finally {
+    await closeEach([a && (() => a.s.close()), b && (() => b.s.close()), () => { globalThis.fetch = realFetch; }], failed);
+  }
 });

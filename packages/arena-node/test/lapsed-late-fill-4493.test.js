@@ -40,8 +40,10 @@ test('#4493: a resting order a lapsed batch would fill is not returned as cancel
   const leaderOf = (k) => w.nodes.find((d) => d.orderBook.leads(w.rid, k));
   const untilCutoff = async (k, extra = 20) => { while (testNow() < (k + 1) * B + extra) await wait(5); };
   const post = async (d, path, rec) => { const r = await fetch(`${base(d)}${path}?round=${rid}`, { method: 'POST', body: JSON.stringify(rec) }); const t = await r.text(); return { status: r.status, t }; };
+  let away = null;   // kanban #5230: the seat off the network now - its batches are passed over, it leads nothing
   const leadNext = async () => {
-    const k = Math.floor(testNow() / B) + 1;
+    let k = Math.floor(testNow() / B) + 1;
+    while (away && leaderOf(k) === away) k++;
     await untilCutoff(k);
     const got = await leaderOf(k).orderBook.lead(w.rid, k).catch((e) => ({ ok: false, why: e.message }));
     return { k, ...got };
@@ -65,9 +67,13 @@ test('#4493: a resting order a lapsed batch would fill is not returned as cancel
     assert.ok(signers.every((d) => d.orderBook.batchState(w.rid, k) === 'SIGNED'), `k signed by its five: ${posts.join(' | ')}`);
     const S5 = signers[4];
     const orig = new Map(w.nodes.map((d) => [d, d.orderBook.fetcher]));
-    const cut = (on) => { for (const d of w.nodes) { const f = orig.get(d); d.orderBook.fetcher = on ? (u, o) => (String(u).includes(`:${S5.port}/`) ? Promise.reject(new Error('S5 unreachable')) : f(u, o)) : f; } };
+    const cut = (on) => { away = on ? S5 : null; for (const d of w.nodes) { const f = orig.get(d); d.orderBook.fetcher = on ? (u, o) => (String(u).includes(`:${S5.port}/`) ? Promise.reject(new Error('S5 unreachable')) : f(u, o)) : f; } };
     cut(true);
     skipTo((k + 1) * B + 10000 + 50);
+    // kanban #5230: an unreachable seat leads nothing anyone sees, so leadNext passes S5's batches over while it is cut. S5 still reaches the
+    // others: had it led one, it read its own and the four others' signatures over k in their pending lists and certified k before R's
+    // cancel (k mod 7 put S5 first after the skip in 1 run of 7 - the flake). The clock goes to S5's next batch, so every run passes one over.
+    { let j = Math.floor(testNow() / B) + 1; while (leaderOf(j) !== S5) j++; skipTo((j - 1) * B + 20); }
     // R's player cancels R; the next batch (not led by S5) carries the cancel and is certified by the six reachable seats
     const sig = ed25519.sign(cancelId({ roundId: w.rid, entryId: R.eid }), R.session);
     await Promise.all(w.nodes.map((d) => fetch(`${base(d)}/cancel?entry=${toHex(R.eid)}`, { method: 'POST', body: sig })));

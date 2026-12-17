@@ -48,7 +48,7 @@
 //         that holds fewer than the whole committee's asks the others (GET /price-samples?ks=) and takes every reading that
 //         verifies, so the seats sign the result over the same readings (round-result.js roundResultFromReadings).
 import { durably } from './store.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { priceSampleId, priceTapeId, priceAttestationStands, sampleTick, PRICE_SAMPLE_EVERY_MS, PRICE_TAPE_LENGTH,
   priceReadingId, priceTapeReadingId, medianOf } from '../../arena-protocol/src/price-sample.js';

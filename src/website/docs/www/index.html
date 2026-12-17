@@ -1081,6 +1081,9 @@ for (const node of committeeNodes)
   <h3 id="templates">Event-market templates</h3>
   <p>A <b>template</b> is one signed set of market rules whose rounds each ask their own question: 1 to 280 bytes, 2 to 16 outcome labels of 1 to 64 bytes, and a resolution time inside the template's window. Attestors sign an index into that round's labels. <code>GET /rounds</code> and <code>GET /outcome</code> carry the question and labels.</p>
 
+  <h3 id="creator-key">A round that names its creator</h3>
+  <p>A round contract's optional fields (start deadline, series, rules, creator key, source round, market kind, question) are found from the contract's end, by their lengths and end markers. So a few values cannot be written: a creator key, a start deadline, a series index or a rule's bond floor whose last bytes look like another field's marker would read back as another round, or as none. <code>encodeRoundContract</code> refuses such a contract with an error naming the field, for example <i>choose another creator key</i>. About one creator key in eight million is hit; take another key. Nothing valid is lost: no node could have read those bytes. From protocol 43 the optional fields are read forward and every key fits. A manifest's optional fields are already read forward, marker by marker.</p>
+
   <h3 id="game-markets">Markets on games</h3>
   <p>Spectators back BULLS or BEARS of one Tick Tock round, and that round's signed result decides the market. No attestors. Entries close before the round starts, and the round must end by the market's deadline, or the market is void. FLAT, or no result by the deadline, refunds every stake.</p>
 

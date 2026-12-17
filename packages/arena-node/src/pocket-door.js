@@ -7,7 +7,7 @@
 // it signed for that hoster (every round) plus this one are at most the hoster's bond in the round's census - the bond a SERVED_FOREIGN_FILE
 // slash (#4894) takes whole. The player's own earlier ticket of the same round with the same hoster is replaced, not added. The hoster's own
 // seat signing counts for nothing at the frame (pocket.js pocketTicketStands).
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';

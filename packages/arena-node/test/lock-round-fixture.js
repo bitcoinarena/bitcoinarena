@@ -109,6 +109,7 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
     chainFor: slot.chainFor, randomnessFor: slot.randomnessFor, lnurlFetch: address.fetchLike, ...serveOpts });
   // THE CHAIN §13A'S WINDOWS ARE READ FROM (RULED 2026-09-24): one block clock both signer nodes read.
   const nodes = [];
+  const close = async () => { let err; for (const d of nodes) try { await d.close(); } catch (e) { err ??= e; } if (err) throw err; };
   // THE ROUND'S TIMES COUNT FROM THE NODES STANDING, NOT FROM THE CALL (kanban #3071): a caller's `endMs` is "now + its lead", and
   // since 38abec6c5 (#2688) every node starts its own sandboxed cores - seven of them take 6-7 s on an idle machine and far more in a
   // full parallel run, which ate a 4 s or even a 40 s lead and closed the entries before the first handout. The time the nodes took
@@ -116,22 +117,32 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
   // A 2-of-2 round keeps the caller's end: its two nodes start in well under its lead, and tests that stand two such rounds on one clock
   // (hosted-apps) settle the second inside the first's window only at the old times.
   const booting = testNow();
-  for (let i = 0; i < n; i++) { const d = await mk(); d.round.chainView = CLOCK.chainView(); nodes.push(d); }
-  if (endMs !== null && n > 2) endMs += testNow() - booting;
-  const [a, b] = nodes;
-  for (const d of nodes) {
-    const there = nodes.filter((o) => o !== d).map((o) => `http://127.0.0.1:${o.port}`);
-    d.verifier.peers = there;
-    d.stakeSecrets.peers = there;
-    d.dkg.peers = there;
-  }
-  // THE GAMES THE NODES' ADVERTISEMENTS HOST: the games they were handed
-  const hostedGames = (serveOpts.plugins || HOSTED).map((p) => p.gameId);
-  const close = async () => { for (const d of nodes) await d.close(); };
-  // kanban #3919: a round that fails to open closes its nodes, or their servers hold the test file open until its timeout
+  // kanban #3919, #5132: a round that fails to open closes its nodes, or their servers hold the test file open
   try {
+    for (let i = 0; i < n; i++) { const d = await mk(); d.round.chainView = CLOCK.chainView(); nodes.push(d); }
+    if (endMs !== null && n > 2) endMs += testNow() - booting;
+    const [a, b] = nodes;
+    for (const d of nodes) {
+      const there = nodes.filter((o) => o !== d).map((o) => `http://127.0.0.1:${o.port}`);
+      d.verifier.peers = there;
+      d.stakeSecrets.peers = there;
+      d.dkg.peers = there;
+    }
+    // THE GAMES THE NODES' ADVERTISEMENTS HOST: the games they were handed
+    const hostedGames = (serveOpts.plugins || HOSTED).map((p) => p.gameId);
     return await openLockRound({ a, b, nodes, port, slot, lnurl: address, hostedGames, close }, { minScore, stakeMsat, endMs, round, alignCloseMs, stakeExpiryFor });
   } catch (e) { try { await close(); } catch { /* the failure is the one to report */ } throw e; }
+}
+
+// EVERY SEAT HOLDS ITS SHARE OF A COMMITTEE KEY BEFORE THE ROUND IS HANDED TO A TEST (kanban #5149): on a loaded runner a seat's share
+// landed after the members' last run had returned, and the test's first step met "this node has no share of that committee's key yet".
+// `run` runs the members once; it is run, a short pause apart, until `holds(seat)` is ok at every seat, for at most KEY_SHARED_MS.
+const KEY_SHARED_MS = 60000;
+async function untilEverySeatHolds(nodes, holds, run, what) {
+  const short = () => nodes.map((d, i) => [i, holds(d)]).filter(([, h]) => !h.ok).map(([i, h]) => `seat ${i}: ${h.why}`);
+  const stop = Date.now() + KEY_SHARED_MS;
+  for (let first = true; short().length && Date.now() < stop; first = false) { if (!first) await wait(100); await run(); }
+  assert.deepEqual(short(), [], `${what}: not every seat holds its share after ${KEY_SHARED_MS} ms`);
 }
 
 /**
@@ -207,10 +218,9 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
   if (!nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok)) {
     const at = Math.max(0, ...nodes.map((d) => d.dkg.deadlineAt(c.nodes) || 0));
     if (at > testNow()) skipTo(at + 1);
-    for (let pass = 0; pass < 4 && !nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok); pass++) for (const d of nodes) await d.dkg.run(c.nodes);
   }
+  await untilEverySeatHolds(nodes, (d) => d.dkg.signerNodeFor(c.nodes), async () => { for (const d of nodes) await d.dkg.run(c.nodes); }, 'the round\'s claim key');
   const held = a.dkg.signerNodeFor(c.nodes);
-  assert.equal(held.ok, true, held.why);
   // THE ROUND'S OWN BEACON (RULED 2026-09-25): the block of the bonded chain the node replays from - the players seed their
   // marks from the same one, not from the fixtures' constant RANDOMNESS.
   const beacon = slot.randomnessFor({ contract: c });
@@ -226,10 +236,10 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
   if (paysReserves(c)) {
     const fedHex = toHex(c.federationId);
     const peersOf = (d) => nodes.filter((o) => o !== d).map((o) => `http://127.0.0.1:${o.port}`);
-    for (let pass = 0; pass < 2; pass++) for (const d of nodes) await d.reserves.make(fedHex, c.nodes, peersOf(d));
     const sorted = [...c.nodes].sort((x, y) => (toHex(x) < toHex(y) ? -1 : toHex(x) > toHex(y) ? 1 : 0));
+    await untilEverySeatHolds(nodes, (d) => d.reserves.dkgOf(fedHex).signerNodeFor(sorted),
+      async () => { for (const d of nodes) await d.reserves.make(fedHex, c.nodes, peersOf(d)); }, 'their federation\'s reserve key');
     const own = a.reserves.dkgOf(fedHex).signerNodeFor(sorted);
-    assert.equal(own.ok, true, `the round's nodes made no reserve key for their federation: ${own.why}`);
     reserveKey = own.pool.groupPublicKey;
     console.log(`  RESERVE KEY (lockRound): ${toHex(reserveKey)} of ${n} guardian seats`);
   }

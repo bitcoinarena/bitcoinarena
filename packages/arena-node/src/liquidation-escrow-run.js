@@ -14,7 +14,7 @@
 //   A CARRIER, once the spend is mined, claims its peg-in and pays each claim it carries at face, a payout contract to the claim's key, and the rest to that federation's reserve key.
 //
 // After the claim window closes (3 months from the halt), what no claim takes goes to the protocol reserves by §27A.9.2, through the same carriers.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { carrierEscrowPegInId } from '../../arena-protocol/src/census-key.js';
 import { escrowWitness, slashEscrowOutput } from '../../arena-protocol/src/slash-release.js';
 import { claimsOwed, decodeLiquidationClaims, decodeLiquidationEscrowOutputs, encodeLiquidationClaims, liquidationClaimsId, liquidationEscrowSpend, liquidationSlices, liquidationTxOf } from '../../arena-protocol/src/liquidation-escrow.js';

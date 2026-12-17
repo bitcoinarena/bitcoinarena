@@ -18,7 +18,7 @@
 // and the round's seats) for the fallback leaf, none above its own bond, a member that has left the census skipped. The fee is the start's own rate, off the reserves' part, and
 // off each player's part pro rata to its loss only when there is no reserves' part (slash-release.js escrowSlices). Each players' output holds the table's carrier margin past
 // its part, out of the reserves' share, and outputs[] says when there is no such share and the players bear it (kanban #1086).
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { panelThreshold } from '../../arena-protocol/src/bond-script.js';
 import { carrierEscrowPegInId } from '../../arena-protocol/src/census-key.js';
 import { decodeSlashEscrowOutputs, decodeSlashPayoutTable, escrowTableSpend } from '../../arena-protocol/src/slash.js';

@@ -24,7 +24,7 @@
 // match, not a thing to sign beside them.
 import { frontOfRun } from '../../arena-protocol/src/round-result.js';
 import { CONSTANT_FRONT } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { verifyKept } from './verify-kept.js';
 import {
   resultId, encodePlayerResult, decodePlayerResult, splitSignedResult, SIGNED_RESULT_BYTES, signedResultBytesOf,

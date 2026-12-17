@@ -9,7 +9,7 @@
 //   - decideCancels: once, at or after the decision instant (cancelDecisionMs), one last pass that signs nothing (kanban #4587: marks are signed
 //     only before cancelReadyCutMs), then every cancel with 2f + 1 seats' READY marks stands here (market_cancels); the others stay out. Decided once: a mark that comes later changes nothing at this seat.
 // Below version 40 nothing here runs, and GET /cancels answers as before.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { verifyEd25519Compat } from './ed25519.js';
 import { decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';

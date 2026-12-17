@@ -25,7 +25,7 @@ import * as nodeFs from 'node:fs';
 import { readBody, BODY_MOST } from './body-read.js';
 // kanban #1592: the arbiter's MuSig doors take a few hundred bytes; 64 KiB is ample
 const ARBITER_DOOR_MOST = 64 * 1024;
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { haltProof, haltQuorum, decodeHaltObservation, decodeGuardianHaltObservation, haltObservationId, guardianHaltObservationId } from '../../arena-protocol/src/halt-proof.js';
