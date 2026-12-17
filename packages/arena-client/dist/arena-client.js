@@ -4570,6 +4570,7 @@ function privateAddress(ip) {
 
 
 
+
 /**
  * What a game's result is (§0A.7, §0A.7a): a replayed run, or an outcome its attestors sign (a price, an
  * event - a prediction market), with no core and no run.
