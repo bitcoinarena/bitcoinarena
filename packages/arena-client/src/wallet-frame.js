@@ -21,7 +21,7 @@
 // THE LOBBY (pocket-lobby.js, kanban #4895 part 4): with the flag on the hand-over carries no seed and no wallet connection; the lobby runs
 // on a session seed made at the node origin, whose wallet is the pocket, mounts this frame (mountWalletFrame) and asks it for the balance,
 // deposits and each entry's pocket; what the pocket still holds afterwards goes back here (receive).
-import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { dayEntryPlayerDigest } from '../../arena-protocol/src/entry-proof.js';
@@ -69,6 +69,51 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher
   return { id, sigs, full, belowVersion, refusals };
 }
 
+/** The refusal when a ticket was funded already (#5152 F3): the page asks again with another order (another round key, another ticket). */
+export const TICKET_FUNDED = 'this pocket ticket was funded already - the seats count it once; ask with another order';
+const fundedOnce = (rec) => !!rec && (rec.state === 'funding' || rec.state === 'funded');
+const notesHash = (ecash) => toHex(sha256(new TextEncoder().encode(String(ecash))));
+
+/**
+ * THE TICKETS THIS WALLET FUNDED (state machine audit #5152 F3/F5): ticket id -> { state funding | funded | unsent | returned, round, amountMsat,
+ * paidMsat, notes (hash of the notes sent), at }. Over `store` ({ getItem, setItem }: the login origin's localStorage, which every tab and every
+ * frame of that origin at one node shares) it is read fresh on every ask, so a reloaded frame or another tab sees what was sent; without a
+ * store it lives in memory. Old entries (past the round's close + a day) are dropped when it grows past 500.
+ */
+export function pocketLedger(store = null, { key = 'arena.wallet.tickets', now = () => Date.now() } = {}) {
+  const mem = new Map();
+  const read = () => { if (!store) return mem; try { return new Map(Object.entries(JSON.parse(store.getItem(key) || '{}'))); } catch { return new Map(); } };
+  const write = (m) => {
+    if (!store) return;
+    let e = [...m.entries()];
+    if (e.length > 500) e = e.filter(([, r]) => fundedOnce(r) || !(Number(r.at) < now() - 7 * 86_400_000)).slice(-500);
+    store.setItem(key, JSON.stringify(Object.fromEntries(e)));
+  };
+  return {
+    get: (id) => { const r = read().get(String(id)); return r ? { ...r } : null; },
+    set: (id, rec) => { const m = read(); m.set(String(id), { ...rec }); write(m); },
+  };
+}
+
+/** One ask at a time per name within this page (the in-memory lock; the wallet page passes navigator.locks, which every tab shares). */
+export function inRealmLock() {
+  const tails = new Map();
+  return (name, fn) => {
+    const prev = tails.get(name) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.then(() => {}, () => {});
+    tails.set(name, tail);
+    tail.then(() => { if (tails.get(name) === tail) tails.delete(name); });
+    return run;
+  };
+}
+/** navigator.locks as a lock (exclusive per name across every tab of the origin), or the in-memory one where the browser has none. */
+export function sharedLock(nav = globalThis.navigator) {
+  const own = inRealmLock();
+  if (!nav || !nav.locks || typeof nav.locks.request !== 'function') return own;
+  return (name, fn) => nav.locks.request(name, { mode: 'exclusive' }, () => fn());
+}
+
 /**
  * THE FRAME'S SIDE. `nodes` the verified nodes [{ node hex, endpoint }] the login page handed over (the parent must be one of them);
  * `parentOrigin` the frame's parent's origin as the browser reports it (location.ancestorOrigins[0], else document.referrer's);
@@ -84,7 +129,7 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher
 // key as before (a frame of an older page). `collect({ contract, roundId, order })` collects what a round owes this frame's round key into the
 // main wallet. `onPockets(map)` is told after every change, so the pockets outlive a reload (review #4916 F2).
 export function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf, verify, nwc = null, playerMostMsat = null, fetcher = fetch, now = () => Date.now(),
-  askTicket = askPocketTicket, pockets: given = undefined, keys = null, collect = null, onPockets = () => {} }) {
+  askTicket = askPocketTicket, pockets: given = undefined, keys = null, collect = null, onPockets = () => {}, ledger = pocketLedger(), lock = inRealmLock() }) {
   const parent = walletOriginOf(parentOrigin);
   const hosterOf = new Map((nodes || []).map((n) => [walletOriginOf(n.endpoint), String(n.node).toLowerCase()]).filter(([o, k]) => o && /^[0-9a-f]{64}$/.test(k)));
   const hoster = parent ? hosterOf.get(parent) || null : null;
@@ -152,13 +197,28 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const rk = roundKeyOf(rid, n);
       const claimKey = keys && typeof keys.claimKey === 'function' ? keys.claimKey(fromHex(hoster)).pubkey : identity.pubkey;
       const ticket = { hoster: fromHex(hoster), round: rid, player: rk.pubkey, claimKey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs) };
+      // ONE TICKET IS FUNDED ONCE (state machine audit #5152 F3): the seats count a ticket id once, so the frame never sends a second pocket on it
+      // - unless the first came back whole (the very notes it sent, taken as new: pocket.return). Kept in storage every tab of this origin shares.
+      const tid = toHex(pocketTicketId(ticket));
+      if (fundedOnce(ledger.get(tid))) return refuse(TICKET_FUNDED);
       const need = pocketThreshold(c), seats = cm.seats.filter((s) => s.pubkey.toLowerCase() !== hoster);
       const asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await rk.sign(id)), fetcher });
       if (asked.sigs.length === 0 && asked.belowVersion) return refuse('that round is below protocol 42: no pocket ticket is signed for it', { belowVersion: true });
       const st = pocketTicketStands(ticket, asked.sigs, { seats: cm.seats.map((s) => s.pubkey), need, verify });
       if (!st.ok) return refuse(asked.full ? POCKET_HOST_FULL : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7) });
-      let sent; try { sent = JSON.parse(await wallet.sendEcash(String(amount.amountMsat))); } catch (e) { return refuse(`the main wallet could not pay the pocket: ${(e && e.message) || e}`); }
-      if (!sent || typeof sent.ecash !== 'string') return refuse('the main wallet answered no notes');
+      // WRITE AHEAD, UNDER THE LOCK EVERY TAB SHARES: the ticket is marked before the notes leave; two asks (or two tabs) cannot both pass
+      const took = await lock(`arena-pocket-ticket-${tid}`, async () => {
+        if (fundedOnce(ledger.get(tid))) return { ok: false };
+        ledger.set(tid, { state: 'funding', round: ridHex, amountMsat: String(amount.amountMsat), paidMsat: '0', at: now() });
+        return { ok: true };
+      });
+      if (!took.ok) return refuse(TICKET_FUNDED);
+      let sent; try { sent = JSON.parse(await wallet.sendEcash(String(amount.amountMsat))); } catch (e) {
+        ledger.set(tid, { ...ledger.get(tid), state: 'unsent' });   // the frame handed no notes out: nothing of this ticket is in the node page's hands
+        return refuse(`the main wallet could not pay the pocket: ${(e && e.message) || e}`);
+      }
+      if (!sent || typeof sent.ecash !== 'string') { ledger.set(tid, { ...ledger.get(tid), state: 'unsent' }); return refuse('the main wallet answered no notes'); }
+      ledger.set(tid, { ...ledger.get(tid), state: 'funded', notes: notesHash(sent.ecash) });
       const scope = { session: String(session), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
       const scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
       pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs), scope: { ...scope, sig: scopeSig },
@@ -174,6 +234,9 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       if (typeof ecash === 'string' && ecash) {
         let got; try { got = JSON.parse(await wallet.receiveEcash(ecash)); } catch (e) { return refuse(`the notes were not taken: ${(e && e.message) || e}`); }
         if (!got || (got.state !== 'Success' && got.state !== 'AlreadyReceived')) return refuse(`the notes were not taken: ${got && got.state}`);
+        // THE TICKET IS FREE AGAIN ONLY FOR THE VERY NOTES IT SENT, TAKEN AS NEW (#5152 F3): a part, other notes or notes taken before free nothing
+        const rec = p.ticketId ? ledger.get(p.ticketId) : null;
+        if (rec && rec.state === 'funded' && got.state === 'Success' && rec.notes === notesHash(ecash)) ledger.set(p.ticketId, { ...rec, state: 'returned' });
       }
       p.state = 'returned';
       return withBalance({ ok: true });
@@ -216,11 +279,28 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       let inv; try { inv = decodeBolt11(String(bolt11)); } catch { inv = null; }
       const msat = inv && inv.amountMsat != null ? BigInt(inv.amountMsat) : null;
       if (msat === null || msat <= 0n) return refuse('an invoice without an amount is not paid');
-      if (p.paidMsat + msat > p.amountMsat) return refuse(`that invoice asks more than the pocket's ticket (${p.amountMsat - p.paidMsat} msat left)`);
-      p.paidMsat += msat;
-      let paid; try { paid = await nwc.pay(String(bolt11)); } catch (e) { p.paidMsat -= msat; return refuse(`not paid: ${(e && e.message) || e}`); }
+      // WRITE AHEAD (state machine audit #5152 F5): the amount is counted in the storage every frame of this origin reads BEFORE the payment
+      // goes out, so a frame re-added (or another tab) while it is out does not pay it again; it is taken back only on a definite failure
+      const room = await lock(`arena-pocket-ticket-${p.ticketId}`, async () => {
+        const rec = p.ticketId ? ledger.get(p.ticketId) : null;
+        const had = rec && /^\d+$/.test(String(rec.paidMsat || '')) ? BigInt(rec.paidMsat) : 0n;
+        if (had > p.paidMsat) p.paidMsat = had;
+        if (p.paidMsat + msat > p.amountMsat) return { ok: false };
+        p.paidMsat += msat;
+        if (rec) ledger.set(p.ticketId, { ...rec, paidMsat: String(p.paidMsat) });
+        saved();
+        return { ok: true };
+      });
+      if (!room.ok) return refuse(`that invoice asks more than the pocket's ticket (${p.amountMsat - p.paidMsat} msat left)`);
+      const unpay = () => {
+        p.paidMsat -= msat;
+        const rec = p.ticketId ? ledger.get(p.ticketId) : null;
+        if (rec) { let had = 0n; try { had = BigInt(rec.paidMsat || 0); } catch { had = 0n; } ledger.set(p.ticketId, { ...rec, paidMsat: String(had >= msat ? had - msat : 0n) }); }
+        saved();
+      };
+      let paid; try { paid = await nwc.pay(String(bolt11)); } catch (e) { unpay(); return refuse(`not paid: ${(e && e.message) || e}`); }
       // a wallet that may have paid (the relay failed after the request went out) keeps the amount counted against the pocket
-      if (paid && paid.ok === false) { if (!paid.unknown) p.paidMsat -= msat; return refuse(`not paid: ${paid.why}`, { unknown: !!paid.unknown }); }
+      if (paid && paid.ok === false) { if (!paid.unknown) unpay(); return refuse(`not paid: ${paid.why}`, { unknown: !!paid.unknown }); }
       saved();
       return { ok: true, paid };
     },

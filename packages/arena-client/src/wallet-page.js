@@ -14,7 +14,7 @@ import { identitySecretFor, playerSecretFor } from '../../arena-protocol/src/pla
 import { matchProofId } from '../../arena-protocol/src/match.js';
 import { pocketClaimSecret } from '../../arena-protocol/src/pocket.js';
 import { pageCurve } from './page-curve.js';
-import { walletFrameServer, walletOriginOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet } from './wallet-frame.js';
+import { walletFrameServer, walletOriginOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet, pocketLedger, sharedLock } from './wallet-frame.js';
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
 import { openPlayerWallet, walletDepositOffer, markSeedRecover, lookOwed, collectIntoPlayerWallet, withdrawCollected } from './page-lock.js';
@@ -27,6 +27,7 @@ const NODES_KEY = 'arena.wallet.nodes', INVITE_KEY = 'arena.wallet.invite', POCK
 // THE POCKETS THIS FRAME FUNDED, KEPT ACROSS A RELOAD (review #4916 F2): BigInt amounts as decimal strings
 const pocketsKept = () => { try { const a = JSON.parse(localStorage.getItem(POCKETS_KEY) || '[]'); return new Map(a.map((p) => [p.round, { ...p, amountMsat: BigInt(p.amountMsat), paidMsat: BigInt(p.paidMsat || 0) }])); } catch { return new Map(); } };
 const keepPockets = (m) => { try { localStorage.setItem(POCKETS_KEY, JSON.stringify([...m.values()].slice(-200).map((p) => ({ ...p, amountMsat: String(p.amountMsat), paidMsat: String(p.paidMsat || 0n) })))); } catch { /* this visit only */ } };
+const TICKETS = pocketLedger((() => { try { return localStorage; } catch { return null; } })()), LOCK = sharedLock();
 const PARENT = walletOriginOf((location.ancestorOrigins && location.ancestorOrigins.length ? location.ancestorOrigins[0] : '') || document.referrer || '');
 const kv = (() => { try { return idbKv({ db: 'arena-wallet-frame' }); } catch { return null; } })();
 // THE WALLET KEY, KEPT HERE TOO (sealed like the seed): a later hand-over's sealed wallet - a newer list of verified nodes - opens without asking again
@@ -111,7 +112,9 @@ function start({ seedHex, nwc, nodes, federation }, how) {
     return collectIntoPlayerWallet({ look, round, roundId, invite, seed, curve: pageCurve, LockClient: lock.LockClient, storage: localStorage, nodes: endpoints, order });
   };
   server = walletFrameServer({ pockets: server ? server.pockets : pocketsKept(), nodes, parentOrigin: PARENT, wallet: mainWalletOf(seedHex), identity, committeeOf, verify: pageCurve.verify, nwc: nwcOf(nwc),
-    keys, collect, onPockets: keepPockets });
+    keys, collect, onPockets: keepPockets,
+    // THE TICKETS FUNDED AND WHAT WAS PAID, SHARED BY EVERY TAB AND FRAME OF THIS ORIGIN, UNDER ONE LOCK (state machine audit #5152 F3/F5)
+    ledger: TICKETS, lock: LOCK });
   server.nodes = nodes;
   tell({ paired: true, hoster: server.hoster, keepWhy, how, wantsSealed: true });
   if (window.top === window) ownPage({ seed, wallet: server && mainWalletOf(seedHex), endpoints });
