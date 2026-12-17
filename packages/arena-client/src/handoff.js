@@ -432,7 +432,7 @@ export async function handoffSignedResult({ roundId, entryId, committee, verify,
         const id = resultId(res);
         let ok = false; try { ok = verify(signature, id, res.nodePubkey) === true; } catch { ok = false; }
         if (!ok) continue;
-        // ONE RESULT, SIGNED BY MANY (kanban #3981, measured on dn3981: a hosted RPS win read "signed by 1 of the 5 nodes" while all seven had
+        // ONE RESULT, SIGNED BY MANY (kanban #3981, measured on a devnet: a hosted RPS win read "signed by 1 of the 5 nodes" while all seven had
         // signed it): each node's record names its own key, so its result id is its own - the records are grouped by what they say, the
         // result with no node key, and each signature is checked over its own record's id
         counted.add(node);
