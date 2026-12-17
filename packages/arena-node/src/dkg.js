@@ -900,16 +900,22 @@ export class Dkg {
     try { if (row === null) return null; const w = JSON.parse(row); return { bytes: new Uint8Array(Buffer.from(w.bytes, 'base64')), sig: w.sig }; } catch { return null; }
   }
 
-  /** kanban #5220: each signed deal kept waiting for a pinned run of an epoch, and not the deal held of its dealer, taken now. */
+  /**
+   * kanban #5220: each signed deal kept waiting for a pinned run of an epoch, and not the deal held of its dealer, taken now - unless a run
+   * of the epoch is pinned (its end takes them). Asked when a run ends and before a run reads the deals: after a restart no run ended.
+   */
   async takeWaiting(epochIdBytes) {
-    if (typeof this.round.dkgAttemptsOfKind !== 'function') return;
-    for (const r of this.round.dkgAttemptsOfKind(epochIdBytes, 'dealwait-')) {
-      const dealerHex = r.kind.slice('dealwait-'.length);
-      const w = this.waitingDeal(epochIdBytes, dealerHex);
-      const held = this.round.contributionsOf(epochIdBytes).find((x) => toHex(x.dealer) === dealerHex);
-      if (!w || (held && Buffer.compare(Buffer.from(held.bytes), Buffer.from(w.bytes)) === 0)) continue;
-      await this.take(w.bytes, { sig: w.sig });
-    }
+    const id = toHex(epochIdBytes);
+    if (typeof this.round.dkgAttemptsOfKind !== 'function' || [...this.pinnedRuns.values()].includes(id)) return;
+    try {
+      for (const r of this.round.dkgAttemptsOfKind(epochIdBytes, 'dealwait-')) {
+        const dealerHex = r.kind.slice('dealwait-'.length);
+        const w = this.waitingDeal(epochIdBytes, dealerHex);
+        const held = this.round.contributionsOf(epochIdBytes).find((x) => toHex(x.dealer) === dealerHex);
+        if (!w || (held && Buffer.compare(Buffer.from(held.bytes), Buffer.from(w.bytes)) === 0)) continue;
+        await this.take(w.bytes, { sig: w.sig });
+      }
+    } catch (e) { console.log(`[claim-key] ${id.slice(0, 16)}: a signed deal kept waiting was not taken: ${e.message} (kanban #5220)`); }
   }
 
   /** The dealers (hex) proven to have dealt two signed deals for an epoch (ruling #4353 4). */
@@ -1190,17 +1196,14 @@ export class Dkg {
    *
    * kanban #5220: from the moment a run reads the epoch's deals after its peer I/O to its end it is PINNED - take() replaces none of that
    * epoch's deals while a run is, so what it proposes, signs and keeps a share of is the deal it read (a replacement after it is refused
-   * by the proposal, SIGN or share it left). A signed deal refused for a pin is kept waiting and taken when the epoch's last pin ends
+   * by the proposal, SIGN or share it left). A signed deal refused for a pin is kept waiting and taken when the epoch's last pin ends, and
+   * before any later run (after a restart too) reads the deals
    */
   async finishAttempts(epochIdBytes, held, peers, opts = {}) {
     const run = {};
     const id = toHex(epochIdBytes);
     try { return await this.attemptsRun(epochIdBytes, held, peers, opts, () => this.pinnedRuns.set(run, id)); }
-    finally {
-      this.pinnedRuns.delete(run);
-      if (![...this.pinnedRuns.values()].includes(id))
-        await this.takeWaiting(epochIdBytes).catch((e) => console.log(`[claim-key] ${id.slice(0, 16)}: a signed deal kept waiting was not taken: ${e.message} (kanban #5220)`));
-    }
+    finally { this.pinnedRuns.delete(run); await this.takeWaiting(epochIdBytes); }
   }
 
   async attemptsRun(epochIdBytes, held, peers, { extra = null } = {}, pin) {
@@ -1355,6 +1358,9 @@ export class Dkg {
     }
     // THE DEALS THIS RUN DECIDES FROM, read after every await of its peer I/O and pinned with no await between (kanban #5220): a signed
     // deal that replaced an unsigned one meanwhile is read here, and none is replaced from here to the run's end
+    // a signed deal kept waiting (dealwait-) is taken before the run reads the deals: after a restart no run's end took it, and a proposal,
+    // SIGN or share this run made of the deal it replaces would refuse it for good
+    await this.takeWaiting(epochIdBytes);
     stored = storedNow(); pin();
     // ruling #4353 4: a dealer proven to have dealt two signed deals is nobody's dealing here
     // kanban #4681: and so is a dealer a proven complaint names (its signed deal crooked for a member)

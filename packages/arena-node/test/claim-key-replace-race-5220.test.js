@@ -11,6 +11,8 @@
 // 3. Review of 22c2ce1de6: a signed deal refused only because a run was pinned was lost for good (a one-off bundle has no retry): the
 //    unsigned deal stayed, and a later different signed deal of the dealer was taken with no proof; and the replacement with its signature
 //    committed at synchronous = NORMAL, where the signature's own insert had been FULL (kanban #4948).
+// 4. A signed deal kept waiting was taken only when a run ended: after a restart the first run read the unsigned deal and kept a share of
+//    it, and the signed deal was then refused for good.
 // Every interleaving here is set by an await the test holds (a peer's answer, or the open of a deal), never by time.
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
@@ -251,4 +253,35 @@ test('the replacement and its signature commit at synchronous = FULL (a write-ah
   assert.equal(idAt(m), X.id, 'the signed deal replaced the unsigned one');
   assert.deepEqual(atCommit, [2], 'its one transaction committed at FULL');
   assert.equal(level(), 1, 'and NORMAL again after it');
+});
+
+test('after a restart, a signed deal kept waiting is taken before the first attempt run reads the deals: no share is kept of the deal it replaces', async () => {
+  const { c, ep, X, Y, dealerHex, idAt } = await dealt(3);
+  const m = c.byRank[1];
+  const before = c.dkgs[m];
+  // a run of this node is pinned when X comes in: X is kept waiting (dealwait-), and the node stops before that run ends
+  before.pinnedRuns.set({}, toHex(ep));
+  const w = await before.take(X.bytes, { sig: X.sig });
+  assert.equal(w.ok, false, 'refused while the run is pinned');
+  assert.ok(before.waitingDeal(ep, dealerHex), 'and kept waiting');
+  assert.equal(idAt(m), Y);
+  // the restart: a fresh Dkg on the same store, no run pinned and no run ended since
+  const d = new Dkg(before.round, { curve, random: rand, fetcher: before.fetcher, qualified: true, deadlineMs: DEADLINE, windowMs: WINDOW,
+    lateMs: LATE, now: () => c.clock.now });
+  c.dkgs[m] = d;
+  // its first attempt run: a push of attempt 0, formed without this node's SIGN (kanban #4106), whose Q of six names the dealer with Y
+  const proposer = c.byRank[0];
+  const qi = [0, 1, 2, 3, 4, 5].map((r) => c.byRank[r]);
+  const named = new Set(qi.map((i) => toHex(c.nodes[i])));
+  const qc = d.round.contributionsOf(ep).map((r) => decodeContribution(new Uint8Array(r.bytes))).filter((x) => named.has(toHex(x.from)));
+  const sk = (i) => c.dkgs[i].round.identity.secret;
+  const p = A.makeProposal({ epochId: ep, k: 0, proposer: c.nodes[proposer], q: qc.map((x) => ({ dealer: x.from, id: contributionId(x) })),
+    claimPk: groupKeyOf(qc, curve).groupPublicKey, abandons: [] }, (g) => schnorr.sign(g, sk(proposer)));
+  const signs = qi.filter((i) => i !== m).map((i) => A.makeSign({ epochId: ep, k: 0, signer: c.nodes[i], proposal: p.digest }, (g) => schnorr.sign(g, sk(i))));
+  c.clock.now = c.D + 1000;
+  await d.answerProposal(ep, A.encodeBundle({ from: c.nodes[proposer], messages: [p, ...signs] }));
+  assert.equal(idAt(m), X.id, 'the signed deal kept waiting replaced the unsigned one before the run read the deals');
+  assert.ok(schnorr.verify(fromHex(d.dealSigHex(ep, dealerHex)), dealDigest(ep, new Uint8Array(d.round.contributionsOf(ep)
+    .find((r) => toHex(r.dealer) === dealerHex).bytes)), c.nodes[c.dealer]), 'with its signature');
+  assert.ok(!d.round.epoch(ep).share, 'no share is kept of the deal it replaced');
 });
