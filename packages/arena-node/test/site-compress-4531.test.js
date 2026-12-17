@@ -8,6 +8,7 @@ import { writeFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { siteEncodingOf, siteCompressed } from '../src/site-compress.js';
 
 test('#4531 which encoding: brotli, else gzip, for text above 1 KiB; images and small files as they are', () => {
@@ -21,15 +22,17 @@ test('#4531 which encoding: brotli, else gzip, for text above 1 KiB; images and 
 test('#4531 the first ask is plain and starts the work behind; the next gets the compressed bytes, which decode to the file', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'site-compress-'));
   const abs = join(dir, 'a.js'); const raw = Buffer.from('const x = 1;\n'.repeat(5000)); writeFileSync(abs, raw);
+  // kanban #5194: the bytes read are compressed only when they are the file's hash - the file's own sha256 here (was a stand-in)
+  const H = createHash('sha256').update(raw).digest('hex');
   let made = null; const ready = new Promise((r) => { made = r; });
-  assert.equal(siteCompressed(abs, 'aa'.repeat(32), 'br', { done: made }), null, 'not made yet: plain');
+  assert.equal(siteCompressed(abs, H, 'br', { done: made }), null, 'not made yet: plain');
   await ready;
-  const br = siteCompressed(abs, 'aa'.repeat(32), 'br');
+  const br = siteCompressed(abs, H, 'br');
   assert.ok(br && br.length < raw.length / 10);
   assert.deepEqual(brotliDecompressSync(br), readFileSync(abs));
   let g = null; const r2 = new Promise((r) => { g = r; });
-  siteCompressed(abs, 'aa'.repeat(32), 'gzip', { done: g }); await r2;
-  assert.deepEqual(gunzipSync(siteCompressed(abs, 'aa'.repeat(32), 'gzip')), raw);
+  siteCompressed(abs, H, 'gzip', { done: g }); await r2;
+  assert.deepEqual(gunzipSync(siteCompressed(abs, H, 'gzip')), raw);
 });
 
 test('#4531 the seat answers /site/ with the compressed bytes and says so', () => {
