@@ -49,7 +49,7 @@ test('#4887 the login page: NWC at sign-in and create, the login remembered and 
   for (const id of ['nwc-in', 'remember', 'bar-logout', 'nodes-logout']) assert.match(html, new RegExp(`id="${id}"`), id);
   assert.match(html, />Nostr Wallet Connect<\/summary>/);
   assert.match(js, /found = await servers\(\); made = await W\.createPortableWallet\(\{ name, pin, seed: s, servers: found, fewOk: onTestnet\(\), onStep: step, nwc \}\)/);
-  assert.match(js, /W\.resharePortableWallet\(\{ name, pin, signedIn: r, servers: set, onStep: \(x\) => st\.step\(x\), \.\.\.\(newNwc \? \{ nwc: newNwc \} : \{\}\) \}\)/);
+  assert.match(js, /W\.resharePortableWallet\(\{ name, pin, signedIn: r, servers: set, onStep: \(x, d\) => st\.step\(x, d\), \.\.\.\(newNwc \? \{ nwc: newNwc \} : \{\}\) \}\)/);
   assert.match(js, /nwc = newNwc \|\| r\.nwc \|\| null;/);
   assert.match(js, /await rememberLogin\(rememberKv, \{ seed: s, nwc \}\)/);
   assert.match(js, /signed\(r\.seed, 'Signed in - remembered on this device/);
@@ -95,7 +95,7 @@ test('#4887 a return visit with a kept node and a remembered login goes straight
   assert.match(js, /homeRun = !!\(chosen && chosen\.endpoint && !confirmRound && await rememberedP\);/);
   assert.match(js, /if \(homeRun\) \{ show\(null\);/, 'no list');
   assert.match(js, /if \(!holdForm && !homeRun\) \$\('signin-form'\)\.className = '';/, 'no form');
-  assert.match(js, /setTimeout\(\(\) => \{ if \(!facts\.has\(chosen\.node\)\) homeFailed\(`Node \$\{hostName\(chosen\.endpoint\)\} is offline`\); \}, HOME_WAIT_MS\)/);
+  assert.match(js, /setTimeout\(\(\) => \{ if \(!facts\.has\(chosen\.node\)\) homeFailed\(`Node \$\{nodeName\(chosen\.endpoint\)\} is offline`\); \}, HOME_WAIT_MS\)/);
   assert.match(js, /const HOME_WAIT_MS = 3000;/);
   for (const id of ['home-offline', 'home-offline-title', 'home-logout']) assert.match(html, new RegExp(`id="${id}"`), id);
   assert.ok(!/id="home-again"/.test(html), 'no Log in again button (the owner\'s correction): the list is shown right below the card');
