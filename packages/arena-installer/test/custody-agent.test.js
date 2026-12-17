@@ -19,6 +19,8 @@ import { readAdvertUpdate, checkAgainstBond } from '../../arena-protocol/src/adv
 import { inviteForGuardians } from '../../arena-node/src/invite.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 test('the custody agent: waits for the founding, then guardian_of, the gateway\'s federation, the peg-in - each once', async () => {
   const home = mkdtempSync(join(tmpdir(), 'custody-'));

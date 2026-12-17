@@ -40,6 +40,10 @@ import { federationRecords } from '../src/federation-records.js';
 import { createEndpointsOf } from '../src/federation-endpoints.js';
 import { createHalts } from '../src/halts.js';
 import { decodeFederationRecord, splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+// THE TAG SWITCH'S NETWORK (kanban #5012): testnet4's point, the one this tool and its seats used while the switch defaulted to it - on regtest too,
+// so no tag it signs or checks changes; whether a regtest run takes regtest's point is a question for the spec (#5012)
+setTagNetwork('testnet4');
 
 const P = process.env.P, B = process.env.BITCOIN_CLI, ARGS = (process.env.BTC_ARGS || '').split(' ').filter(Boolean);
 const F = process.env.FEDIMINT_BIN, FH = process.env.FEDIMINT_HOME, BURL = process.env.BITCOIND_URL, COOKIE = process.env.BITCOIND_COOKIE;

@@ -33,6 +33,10 @@ import { execFileSync } from 'node:child_process';
 import https from 'node:https';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { signGatewayClaim, checkGatewayClaim, pegInItemsWithHeights } from '../../arena-protocol/src/gateway-claim.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+// THE TAG SWITCH'S NETWORK (kanban #5012): testnet4's point, the one this tool used while the switch defaulted to it - on regtest too,
+// so no tag it signs or checks changes; whether a regtest run takes regtest's point is a question for the spec (#5012)
+setTagNetwork('testnet4');
 
 const arg = (k, d = null) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const need = (k) => { const v = arg(k); if (!v) { console.error(`--${k} is required`); process.exit(2); } return v; };

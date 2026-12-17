@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { drawGuardians } from '../../arena-protocol/src/guardian-founding.js';
 import { BOND_MIN_DEFAULT_SATS } from '../../arena-protocol/src/census-median.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const node = (n, op, { bond = 1000000n, txid = b32(0x40 + n) } = {}) =>

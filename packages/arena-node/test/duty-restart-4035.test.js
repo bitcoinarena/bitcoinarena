@@ -30,6 +30,8 @@ import { peerSeriesInfoReader, peerTablesOf, wantDue } from '../src/duty-poster.
 import { joinedWithLock } from './lock-fixture.js';
 import { HOSTED } from './plugins/hosted.js';
 import { announceGrid } from '../src/grid-build.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const H = 3600000, MIN = 60000;
 const DAY = 20753;

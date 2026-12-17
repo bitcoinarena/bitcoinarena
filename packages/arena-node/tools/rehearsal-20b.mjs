@@ -23,6 +23,10 @@ import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { createFoundingSeat, cliSetup } from '../src/founding-seat.js';
 import { wsAdminStatus } from '../src/absence-producer.js';
 import { wsSessionCount } from '../src/halts.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+// THE TAG SWITCH'S NETWORK (kanban #5012): testnet4's point, the one this tool used while the switch defaulted to it - on regtest too,
+// so no tag it signs or checks changes; whether a regtest run takes regtest's point is a question for the spec (#5012)
+setTagNetwork('testnet4');
 
 const P = process.env.P, B = process.env.BITCOIN_CLI, ARGS = (process.env.BTC_ARGS || '').split(' ').filter(Boolean);
 const F = process.env.FEDIMINT_BIN, FH = process.env.FEDIMINT_HOME, N = Number(process.env.NODES || 6), SILENT = Number(process.env.SILENT ?? 1);

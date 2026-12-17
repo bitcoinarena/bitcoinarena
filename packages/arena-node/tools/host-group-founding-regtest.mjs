@@ -23,6 +23,10 @@ import { encodeAdvert, decodeAdvert, hostGroupOf } from '../../arena-protocol/sr
 import { advertFor } from '../../arena-installer/src/bond.js';
 import { createFounding } from '../src/founding.js';
 import { wsSessionCount } from '../src/halts.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+// THE TAG SWITCH'S NETWORK (kanban #5012): testnet4's point, the one this tool used while the switch defaulted to it - on regtest too,
+// so no tag it signs or checks changes; whether a regtest run takes regtest's point is a question for the spec (#5012)
+setTagNetwork('testnet4');
 
 const env = process.env;
 const D = resolve(env.HG_DIR || 'host-group-founding');
