@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+# Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 # kanban #5112: one tick of the daily play test on the test machine (its scheduler, every 10 min): daily.mjs decides whether
 # a run is due (00:20Z daily, after a seat roll, after a page publish, load under 19) and runs it, one Chrome at a time (the canary's lock).
 # Install: this directory's files to $PLAYTEST_DIR, this script in the machine's scheduler every 10 min.

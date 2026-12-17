@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5233: one early-reseat pass of one table as measured on 2026-12-17 - 3 STALLED words per seat answer, each carrying a settlement certificate
 // of 7 seated members, pulled from 13 seats (39 words, the same 3 over and over) - taken with the plain verifier (before) and the kept one (after).
 // Random keys, no live data. Usage: node tools/bench-early-reseat-5233.mjs [passes]
