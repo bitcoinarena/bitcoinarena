@@ -87,3 +87,25 @@ test('#3236 the byte fields share the raw buffer, and a commitment is still its 
   assert.equal(toHex(tx.txid), toHex(parseTransaction(TXS[1]).txid));
   for (const o of tx.outputs) assert.ok(inside(o.script, sub));
 });
+
+// kanban #5527: the witness stacks are built when first read (the kept parse of every transaction a census reads held most of a seat's heap),
+// still checked at parse time, and equal to an eager walk of the same bytes
+test('witness stacks: checked at parse, built on first read, the same views as before (kanban #5527)', () => {
+  const block = splitBlock(RAW);
+  let segwit = 0;
+  for (const raw of block.transactions) {
+    const tx = parseTransaction(raw);
+    if (!tx.segwit) { assert.deepEqual(tx.witnesses, []); continue; }
+    segwit++;
+    const w = tx.witnesses;
+    assert.equal(tx.witnesses, w, 'the stacks are built once and kept');
+    assert.equal(w.length, tx.inputs.length);
+    for (const stack of w) for (const item of stack) assert.equal(item.buffer, raw.buffer, 'an item is a view of the raw bytes');
+    assert.deepEqual({ ...tx }.witnesses, w);
+  }
+  assert.ok(segwit > 0, 'the fixture holds a segwit transaction');
+  // a witness item running past the end still fails the parse itself, not a later read
+  const raw = block.transactions.find((r) => r[4] === 0 && r[5] === 1);
+  const cut = raw.slice(0, raw.length - 6);
+  assert.throws(() => parseTransaction(cut));
+});
