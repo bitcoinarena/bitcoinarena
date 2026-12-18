@@ -312,7 +312,13 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       const j = JSON.parse(text);
       return Array.isArray(j.words) ? j.words : [];
     }));
-    return got.flatMap((a) => (a.status === 'fulfilled' ? a.value : []));
+    // ONE SEAT CANNOT CROWD OUT THE OTHERS (kanban #5401): takeWords reads the first WORDS_PER_TABLE words; joined seat after seat, one seat's
+    // 256 junk words filled that slice and the honest seats' STALLED words after it were never read. Taken in turns - each seat's first word,
+    // then each seat's second, ... - so every answering seat's words are read before any seat's 2nd page
+    const lists = got.map((a) => (a.status === 'fulfilled' && Array.isArray(a.value) ? a.value.slice(0, WORDS_PER_TABLE) : []));
+    const out = [];
+    for (let i = 0; out.length < WORDS_PER_TABLE && lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length && out.length < WORDS_PER_TABLE) out.push(l[i]);
+    return out;
   }
 
   /**
