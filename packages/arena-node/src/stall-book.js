@@ -285,10 +285,10 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    */
   // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> { n, ids, heights }, the rounds' ids (32 bytes each)
   // and census heights in rowid order. kanban #5537: an object and a hex id kept 128 bytes of heap a round, 113 MB at a seat's 926k rounds;
-  // packed, a round takes 36 bytes, and a root reserves room for 8 rounds (288 bytes) at first and doubles it when full, so a root with few
-  // rounds holds more than 36 bytes for each. A round deleted since keeps its place and its id,
+  // packed, a round takes 36 bytes; a root reserves room for 1 round at first and doubles it when full (kanban #5836: 8 at first left 4,096
+  // single-round roots holding 1 MiB of buffers). A round deleted since keeps its place and its id,
   // and a later round that takes its rowid is not read, as before.
-  const ROOT_START = 8;
+  const ROOT_START = 1;
   const byRoot = new Map();
   let scannedTo = 0;
   function roundsNamingRoot(rootHex) {
@@ -313,9 +313,9 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     const x = roundsNamingRoot(rootHex);
     for (let i = 0; x && i < x.n; i++) {
       if (!(x.heights[i] < height)) continue;
-      const rid = x.ids.toString('hex', 32 * i, 32 * i + 32);
-      const d = presence.dutyOf(rid);
-      if (d && d.ok) return { rid, height: x.heights[i] };
+      // kanban #5836: by the id's bytes, a hex string only for the round it answers
+      const d = presence.dutyOfId ? presence.dutyOfId(x.ids, 32 * i) : presence.dutyOf(x.ids.toString('hex', 32 * i, 32 * i + 32));
+      if (d && d.ok) return { rid: x.ids.toString('hex', 32 * i, 32 * i + 32), height: x.heights[i] };
     }
     return null;
   }
