@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5168: GET /page-checks?node= took 2-4 s on the loop - every request read up to 2000 kept checks and verified each one's BIP-340
 // signature again (twice: about() and stateOf()). A kept check's read is a pure function of its signed bytes: read once, by those bytes.
 // Counted, not timed: the decoder is handed in and its calls are counted.

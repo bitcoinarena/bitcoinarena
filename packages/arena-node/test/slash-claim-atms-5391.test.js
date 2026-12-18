@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5391 (found as #1489 r41-settle-1): POST /slash-claim takes the claim's time (`atMs`) from the claimant's own body. A claimant backdates it:
 // (a) a claim filed after the 30-day claims window closed is still taken, and (b) under 'as-claimed' (first come, first paid while the escrow
 // lasts) a claim filed LAST but dated 1 ms after the epoch is paid FIRST, and the honest claimant who filed first is short-paid.

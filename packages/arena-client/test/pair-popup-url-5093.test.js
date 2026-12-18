@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5093: the pairing popup's address is built in one place, and the wallet page takes a sealed wallet only from its parent's origin
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

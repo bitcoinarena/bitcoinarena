@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5081 (review of #4894, served-file finding 6): the seat's own reading of a SERVED_FOREIGN_FILE slash (servedFileSlashOf in server.js).
 // (a) The proof row was looked up by loading the newest 500 proofs and find() by hex: once more than 500 proofs are kept, an older slash no longer
 //     stands here - every claim of its affected players is refused and GET /slash-payout answers 404.

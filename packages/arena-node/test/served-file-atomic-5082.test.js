@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5082: keepServedFileProof writes the relay copy, the tuple and the proof row in one commit, and a tuple first kept as
 // recorded only stands for the slash once a later judgement finds it slashable.
 import { test } from 'node:test';
