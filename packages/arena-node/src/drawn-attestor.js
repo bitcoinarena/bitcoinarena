@@ -48,6 +48,12 @@ export const SETTLE_MS = 5000;
 export const ASK_MS = 4000;
 // kanban #2461: the longest stretch between two of this seat's readings it still counts as having read (two missed reads)
 export const READ_GAP_MS = 3 * READ_MS;
+// kanban #5112 (2026-12-18, second fix): THE MOST ONE PRICE READ MAY TAKE. Live, seats 5-7 kept readings 40-70 s apart about six times an
+// hour although their reads ran on their own timer: one read in flight at a time, and a read that hung (the venue's socket, the host's
+// load) or a rising market's source run behind it (up to 3 reads of 30 s, awaited inside read()) held every tick after it. Up or Down
+// 19:15Z: s5, s6 and s7 had such a gap inside an average, signed nothing, 4 of 5 words, VOID. A read now gives up after READ_DEADLINE_MS
+// and takes this seat's own feed reading of the same venue when that is at most READ_MS old (readLatest); a source run never holds it.
+export const READ_DEADLINE_MS = 7000;
 // kanban #4734: a market's own source (up to 3 reads of 30 s, the sandbox) runs beside the plain rounds, never in line before them:
 // at most SOURCES_AT_ONCE rounds' sources at a time, one run in flight per round, and a pass waits for them at most SOURCE_PASS_MS
 export const SOURCES_AT_ONCE = 8;
@@ -122,14 +128,16 @@ export class DrawnAttestor {
    * { held: true, delivered: false } held here but some seat has not taken it yet (asked again each pass while due, kanban #1989); `threshold` 5. A due round with `source` and `outcomes` is a market with its own source:
    * `runSource(source, market)` answers { ok, out }, and `opening()` names the source rounds whose window has just opened.
    */
-  constructor({ readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold = 5, fetcher = (u, o) => fetch(u, o), now = () => Date.now(), runSource = null, opening = () => [], store = null, db = null }) {
+  constructor({ readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold = 5, fetcher = (u, o) => fetch(u, o), now = () => Date.now(), runSource = null, opening = () => [], store = null, db = null,
+    readLatest = null, readDeadlineMs = READ_DEADLINE_MS }) {
+    // kanban #5112: `readLatest()` this seat's own newest feed reading { cents, atMs } or null - the fallback when a read fails or hangs
     if (typeof verify !== 'function') throw new Error('a drawn attestor needs verify(signature, bodyId, key): the drawn keys\' BIP-340 check (kanban #1487)');
     // `store` (kanban #1376, audit 2 #1204 MKT-3): { word(id), keepWord(id, json) -> the json now kept, start(id), keepStart(id, value) } - the seat's
     // database, so a restart serves the word it signed and never signs another from a later read of the source
     // `db` the seat's store (node:sqlite), where the readings are kept across a restart (kanban #1844)
     // (a `db` with no `store` keeps its words there too: drawnStoreOf, as server.js builds it)
     if (!store && db) store = drawnStoreOf(db);
-    Object.assign(this, { readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold, fetcher, now, runSource, opening, store, db });
+    Object.assign(this, { readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold, fetcher, now, runSource, opening, store, db, readLatest, readDeadlineMs });
     this.starts = new Map();    // round hex -> a "rises" market's value when its window opened
     this.samples = [];          // [{ atMs, price }] BigInt, this seat's own readings
     this.words = new Map();     // round hex -> this seat's word
@@ -174,18 +182,44 @@ export class DrawnAttestor {
     return undefined;
   }
 
+  /** One reading and the starts of the rising markets just opened (as before kanban #5112's second fix; the timers run them apart). */
   async read() {
-    let cents = null;
-    try { cents = await this.readPrice(); } catch { cents = null; }
-    const at = this.now();
+    await this.readSample();
+    await this.readStarts();
+  }
+
+  /**
+   * ONE PRICE READING (kanban #5112): this seat's read, given up after `readDeadlineMs`; when it failed, hung or answered no price, this
+   * seat's own feed reading when it is at most READ_MS old (taken at that reading's own time). Answers { ok, from: 'read' | 'feed' } or
+   * { ok: false, why }. The samples stay in time order: a fallback older than the newest sample is not added.
+   */
+  async readSample() {
+    let cents = null, why = null, t;
+    try {
+      cents = await Promise.race([Promise.resolve().then(() => this.readPrice()),
+        new Promise((_, no) => { t = setTimeout(() => no(new Error(`no answer in ${this.readDeadlineMs} ms`)), this.readDeadlineMs); if (t.unref) t.unref(); })]);
+    } catch (e) { cents = null; why = `the read failed: ${e && e.message ? e.message : e}`; } finally { clearTimeout(t); }
+    let at = this.now(), from = 'read';
     // a reader answers cents, or { cents, atMs } (the seat's feed: the exchange ticker's last trade)
     if (cents && typeof cents === 'object') cents = cents.cents;
-    if (Number.isFinite(Number(cents)) && Number(cents) > 0) {
-      const s = { atMs: BigInt(at), price: BigInt(Math.round(Number(cents))) };
-      this.samples.push(s);
-      // kanban #1844: kept in the store as it is taken, so a restart loses no window
-      if (this.db) try { this.db.prepare('INSERT OR REPLACE INTO drawn_samples (at_ms, price) VALUES (?, ?)').run(at, String(s.price)); } catch { /* memory still holds it */ }
+    if (!(Number.isFinite(Number(cents)) && Number(cents) > 0)) {
+      why = why || 'the read answered no price';
+      let l = null; try { l = this.readLatest ? this.readLatest() : null; } catch { l = null; }
+      const lat = l && Number.isFinite(Number(l.atMs)) ? Math.min(Math.floor(Number(l.atMs)), at) : null;
+      if (l && Number(l.cents) > 0 && lat !== null && at - lat <= READ_MS) { cents = l.cents; at = lat; from = 'feed'; } else cents = null;
     }
+    if (!(Number.isFinite(Number(cents)) && Number(cents) > 0)) return { ok: false, why };
+    const last = this.samples.length ? this.samples[this.samples.length - 1].atMs : null;
+    if (last !== null && BigInt(at) <= last) return { ok: from === 'read', from, why: from === 'read' ? null : `${why}; the feed's reading is not newer than the last one` };
+    const s = { atMs: BigInt(at), price: BigInt(Math.round(Number(cents))) };
+    this.samples.push(s);
+    // kanban #1844: kept in the store as it is taken, so a restart loses no window
+    if (this.db) try { this.db.prepare('INSERT OR REPLACE INTO drawn_samples (at_ms, price) VALUES (?, ?)').run(at, String(s.price)); } catch { /* memory still holds it */ }
+    this.#prune(this.now());
+    return { ok: true, from, why };
+  }
+
+  #prune(at) {
     // kanban #2186: kept from the earlier of KEEP_MS ago and a minute before the start of every round still due, and the reading in
     // force at that moment (the last one at or before it) kept too - upDownPrices needs a reading in force a minute before the start
     const keepFrom = this.keepFrom(at);
@@ -195,6 +229,11 @@ export class DrawnAttestor {
     if (this.db) try { this.db.prepare('DELETE FROM drawn_samples WHERE at_ms < (SELECT MAX(at_ms) FROM drawn_samples WHERE at_ms <= ?)').run(Number(keepFrom)); } catch { /* pruned next read */ }
     // kanban #4561: the words and starts of rounds long past their due time let go, next to the readings
     if (this.store && typeof this.store.prune === 'function') try { this.store.prune(at - STORE_KEEP_MS); } catch { /* pruned next read */ }
+  }
+
+  /** The starts of the rising markets whose window just opened (kanban #4595), apart from the price reading (kanban #5112). */
+  async readStarts() {
+    const at = this.now();
     if (this.runSource) {
       for (const r of this.opening()) {
         const id = toHex(r.roundId);
@@ -339,18 +378,38 @@ export class DrawnAttestor {
  * Answers stop(), which clears both.
  */
 export function drawnTimers(attestor, { everyMs = 10000, log = () => {}, setTimer = setInterval, clearTimer = clearInterval } = {}) {
-  let reading = false, passing = false;
+  let reading = false, passing = false, starting = false;
+  // kanban #5112 (second fix): an attestor with readSample() takes its price reading on this timer alone (each read given up after
+  // READ_DEADLINE_MS, its feed's reading taken instead) and the rising markets' starts on a third timer, so a source run of 30 s or more
+  // never holds the reading. A failed reading is logged once when the failures start and once when a reading is taken again.
+  const split = typeof attestor.readSample === 'function' && typeof attestor.readStarts === 'function';
+  let failing = 0;
   const r = setTimer(async () => {
     if (reading) return;
     reading = true;
-    try { await attestor.read(); } catch (e) { log(`[attest] read: ${e && e.message}`); } finally { reading = false; }
+    try {
+      if (!split) { await attestor.read(); return; }
+      const got = await attestor.readSample();
+      if (got && got.ok && got.from === 'read') {
+        if (failing) log(`[attest] read: the venue answered again after ${failing} failed read(s)`);
+        failing = 0;
+      } else {
+        if (!failing) log(`[attest] read: ${got && got.why ? got.why : 'no reading'}; ${got && got.ok ? 'this seat\'s own feed reading taken instead' : 'no fresh feed reading either'} (said once until it answers again)`);
+        failing++;
+      }
+    } catch (e) { log(`[attest] read: ${e && e.message}`); } finally { reading = false; }
   }, everyMs);
+  const st = split ? setTimer(async () => {
+    if (starting) return;
+    starting = true;
+    try { await attestor.readStarts(); } catch (e) { log(`[attest] starts: ${e && e.message}`); } finally { starting = false; }
+  }, everyMs) : null;
   const p = setTimer(async () => {
     if (passing) return;
     passing = true;
     try { for (const d of await attestor.pass()) log(`[attest] ${d.round.slice(0, 16)}: outcome ${d.outcome} attested by ${d.signers} of 7 drawn seats, held and handed on`); }
     catch (e) { log(`[attest] pass: ${e && e.message}`); } finally { passing = false; }
   }, everyMs);
-  for (const t of [r, p]) if (t && t.unref) t.unref();
-  return { stop: () => { clearTimer(r); clearTimer(p); } };
+  for (const t of [r, p, st]) if (t && t.unref) t.unref();
+  return { stop: () => { clearTimer(r); clearTimer(p); if (st) clearTimer(st); } };
 }

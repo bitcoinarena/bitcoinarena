@@ -5405,6 +5405,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const drawnAttestor = drawnHosted ? new DrawnAttestor({
     store: drawnStore,
     readPrice: () => prices.readPrice(), selfKey: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret),
+    // kanban #5112 (second fix): this seat's own newest feed reading (its 5 s reads of the same venue), taken when a drawn read fails or hangs
+    readLatest: () => { let best = null; for (const v of (prices.readings && prices.readings.values ? prices.readings.values() : [])) if (v && (!best || v.atMs > best.atMs)) best = v; return best; },
     verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },   // kanban #1487: every peer's word checked before it counts
     db: round.db,   // kanban #1844: its readings kept in the seat's store across a restart (its words through `store`)
     attestorsFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? got.attestors.map((e) => toHex(e.pubkey)) : null; },
