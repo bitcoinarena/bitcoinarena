@@ -22,3 +22,12 @@ test('#5095 a readable wallet still answers its balance', async () => {
   assert.equal(r.mainMsat, '250000');
   assert.equal(r.totalMsat, '250000');
 });
+
+test('#5095 the pockets ask lists round, amount, state and ticket - never notes', async () => {
+  const f = server({ balanceMsat: async () => '0' });
+  f.pockets.set('aa'.repeat(32), { round: 'aa'.repeat(32), amountMsat: 120000n, state: 'funded', ticketId: 'bb'.repeat(32), paidMsat: 0n, closeMs: 1 });
+  const r = await ask(f, 'pockets');
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.pockets, [{ round: 'aa'.repeat(32), amountMsat: '120000', state: 'funded', ticketId: 'bb'.repeat(32) }]);
+  assert.doesNotMatch(JSON.stringify(r), /ecash|seed/);
+});

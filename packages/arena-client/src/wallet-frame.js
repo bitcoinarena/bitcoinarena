@@ -7,7 +7,7 @@
 // the login page hands its own to the node page, and the node page frames wallet.html from that origin. Inside the node's page the frame:
 //
 //   - talks only to its parent, and only when the parent's origin is one of the nodes the login page verified (handed over at pairing);
-//   - answers the lobby's few asks over postMessage (each side names the other's origin as targetOrigin): hello, balance, pocket.fund,
+//   - answers the lobby's few asks over postMessage (each side names the other's origin as targetOrigin): hello, balance, pockets, pocket.fund,
 //     pocket.return, pocket.spent, pay;
 //   - funds a POCKET for one paid entry only: the round's seats (the committee the frame itself checked, never the node's word) sign a pocket
 //     ticket for this hoster - the node of the parent's origin, never a hoster the page names - and only a threshold of them is funded against;
@@ -107,6 +107,9 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
   const asks = {
     hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
     balance: async () => balance(),
+    // THE POCKETS AS THE FRAME HOLDS THEM (kanban #5095): a pocket.fund reply that came after the node page stopped waiting is found here -
+    // the notes may have moved - so the page reconciles instead of funding blind. Round, amount, state, ticket; never notes or keys
+    pockets: async () => ({ ok: true, pockets: [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, ticketId: p.ticketId || null })) }),
     // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key) }
     'pocket.fund': async ({ contract: hexContract, needMsat, session }) => {
       let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
@@ -191,7 +194,7 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
     waiting.set(id, { resolve, t });
     frame.postMessage({ proto: WALLET_FRAME_PROTO, id, ask: name, args }, origin);
   });
-  return { origin, ask, balance: () => ask('balance'), hello: () => ask('hello'),
+  return { origin, ask, balance: () => ask('balance'), hello: () => ask('hello'), pockets: () => ask('pockets'),
     fund: (o) => ask('pocket.fund', o), giveBack: (round, ecash) => ask('pocket.return', { round, ecash }), spent: (round) => ask('pocket.spent', { round }), pay: (round, bolt11) => ask('pay', { round, bolt11 }) };
 }
 
