@@ -546,8 +546,8 @@ export class OrderBook {
     // order's locks are verified here later it is proposed from then on, so a player's cancel that came before the lock is not lost.
     const events = this.db.prepare('SELECT kind, body FROM market_book_events WHERE round_id = ? AND batch IS NULL AND received_ms < ? '
       + "AND (kind <> 'cancel' OR lower(entry_id) IN (SELECT order_id FROM market_orders WHERE round_id = ?)) ORDER BY event_id").all(rid, cutoff, rid);
-    const pending = this.db.prepare('SELECT k, batch_id, record, own_sig FROM market_batches WHERE round_id = ? AND certificate IS NULL ORDER BY k').all(rid)
-      .map((r) => ({ k: String(r.k), batchId: r.batch_id, record: JSON.parse(r.record), ownSig: r.own_sig }));
+    const pending = this.db.prepare('SELECT k, batch_id, record, own_sig, reports FROM market_batches WHERE round_id = ? AND certificate IS NULL ORDER BY k').all(rid)
+      .map((r) => ({ k: String(r.k), batchId: r.batch_id, record: { ...JSON.parse(r.record), ...(r.reports ? { reports: JSON.parse(r.reports) } : {}) }, ownSig: r.own_sig }));
     // SIGNED, AND REMEMBERED (§0A.7b.5 RULED 2026-11-07, kanban #1313/#1330): the seat signs its answer - the orders it reports for batch k before
     // the cutoff - and keeps them, so it refuses a batch that leaves one out (#signGuard): omission by the leader was silence, and a free look at
     // the uniform price. Only once the cutoff has passed: what it reports then is what the batch must carry.
@@ -879,11 +879,10 @@ export class OrderBook {
     const seats = new Set(m.seats.map((x) => String(x).toLowerCase())), seen = new Set(), named = new Map();
     for (const r of rs) {
       const seat = String(r && r.seat).toLowerCase();
-      if (!seats.has(seat) || seen.has(seat)) return refuse('a proposal the batch carries is not one of the round\'s seats, once', 400);
+      if (seen.has(seat)) return refuse('a proposal the batch carries is not one of the round\'s seats, once', 400);
+      const bad = this.#proposalWhy(roundIdBytes, k, r, seats, withEvents);
+      if (bad) return bad;
       seen.add(seat);
-      if (!Array.isArray(r.orders) || r.orders.some((o) => !isHex(String(o), 32)) || !isHex(String(r.signature), 64)) return refuse('a proposal the batch carries does not read', 400);
-      if (withEvents && (!Array.isArray(r.events) || r.events.length > 2 * MAX_PROPOSAL_SELLS + 1024 || r.events.some((o) => !isHex(String(o), 32)))) return refuse('a proposal the batch carries names no cancels and sells', 400);
-      if (!verifySchnorr(fromHex(String(r.signature)), proposalDigest(roundIdBytes, k, r.orders, withEvents ? r.events : null), fromHex(seat))) return refuse(`seat ${seat.slice(0, 16)}'s proposal in batch ${k} does not verify`, 403);
       for (const o of new Set(r.orders.map((x) => String(x).toLowerCase()))) named.set(o, (named.get(o) || 0) + 1);
       if (withEvents) for (const e of new Set(r.events.map((x) => String(x).toLowerCase()))) namedEvents.set(e, (namedEvents.get(e) || 0) + 1);
     }
@@ -916,6 +915,16 @@ export class OrderBook {
     try { reported = this.db.prepare('SELECT order_id FROM market_reported WHERE round_id = ? AND k <= ?').all(Buffer.from(roundIdBytes), Number(k)).map((r) => r.order_id); } catch { reported = []; }
     for (const id of reported) if ((named.get(String(id).toLowerCase()) || 0) < m.needed) justified.add(id);
     return { ok: true, justified };
+  }
+
+  /** Why one signed proposal of batch k does not stand: not a seat of the round, unreadable, or its signature fails. Null when it stands. */
+  #proposalWhy(roundIdBytes, k, r, seats, withEvents) {
+    const seat = String(r && r.seat).toLowerCase();
+    if (!seats.has(seat)) return refuse('a proposal the batch carries is not one of the round\'s seats, once', 400);
+    if (!Array.isArray(r.orders) || r.orders.some((o) => !isHex(String(o), 32)) || !isHex(String(r.signature), 64)) return refuse('a proposal the batch carries does not read', 400);
+    if (withEvents && (!Array.isArray(r.events) || r.events.length > 2 * MAX_PROPOSAL_SELLS + 1024 || r.events.some((o) => !isHex(String(o), 32)))) return refuse('a proposal the batch carries names no cancels and sells', 400);
+    if (!verifySchnorr(fromHex(String(r.signature)), proposalDigest(roundIdBytes, k, r.orders, withEvents ? r.events : null), fromHex(seat))) return refuse(`seat ${seat.slice(0, 16)}'s proposal in batch ${k} does not verify`, 403);
+    return null;
   }
 
   /** The orders this seat reported up to batch k that `record` leaves out and no earlier batch held here carries (kanban #1330). */
@@ -977,7 +986,7 @@ export class OrderBook {
     let signature = null;
     const moved = this.#move(rid, k, BATCH.SIGNED, {
       guard: () => this.#signGuard(rid, k, c, record, shown.justified, { late }),
-      write: () => { signature = toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)); this.#store(rid, roundIdBytes, k, c.id, record, signature, null, storedAtMs); },
+      write: () => { signature = toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)); this.#store(rid, roundIdBytes, k, c.id, record, signature, null, storedAtMs, record.reports); },
     });
     if (!moved.ok) return moved;
     if (proposesEvents(m.contract)) this.#gossipSignature(roundIdBytes, record, seat, signature);   // RULED 16238 point 3 (kanban #5395)
@@ -1004,10 +1013,15 @@ export class OrderBook {
     if (r.leaderSig !== undefined) out.leaderSig = r.leaderSig;
     return out;
   }
-  #store(rid, roundIdBytes, k, id, record, ownSig, certificate, at) {
+  /**
+   * RULED #5533 (a), comment 16583: beside the record, the signed proposals carried with it (#reportsShown checked them), so a seat that serves
+   * k for a decision serves the evidence it was signed on. At most one per seat; never in the signed bytes.
+   */
+  #store(rid, roundIdBytes, k, id, record, ownSig, certificate, at, reports = null) {
     record = OrderBook.canonicalRecord(record);
-    this.db.prepare('INSERT INTO market_batches (round_id, k, batch_id, record, own_sig, certificate, stored_ms) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (round_id, k) DO UPDATE SET certificate = COALESCE(excluded.certificate, certificate)')
-      .run(rid, k, id, JSON.stringify(record), ownSig, certificate, at);
+    const kept = Array.isArray(reports) ? JSON.stringify(reports.map((p) => ({ seat: p.seat, orders: p.orders, ...(Array.isArray(p.events) ? { events: p.events } : {}), signature: p.signature }))) : null;
+    this.db.prepare('INSERT INTO market_batches (round_id, k, batch_id, record, own_sig, certificate, stored_ms, reports) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (round_id, k) DO UPDATE SET certificate = COALESCE(excluded.certificate, certificate)')
+      .run(rid, k, id, JSON.stringify(record), ownSig, certificate, at, kept);
     const claim = (what, row, x) => {
       if (!row || row.batch === null || Number(row.batch) === k) return;
       const other = this.#state(rid, Number(row.batch));
@@ -1190,7 +1204,7 @@ export class OrderBook {
    * hands its set out in its own interval, and the void ask comes from a later batch's leader - so no ask raced to the seats while k's set is
    * on its way voids it (the next leader decides it at once, as #1150's tests ask: a void at the very next batch, its orders in that one).
    */
-  voidAsk(roundIdBytes, k, ask = null) {
+  async voidAsk(roundIdBytes, k, ask = null) {
     const m = this.market(roundIdBytes);
     if (!m.ok) return m;
     const rid = Buffer.from(roundIdBytes), seat = toHex(this.round.pubkey);
@@ -1213,8 +1227,9 @@ export class OrderBook {
     // seat came back. A void ask that carries k's record and the signatures of at least n - needed + 1 seats (one of them honest, so
     // the set was signed at its cutoff, not back-dated) is signed here as POST /batch would sign it, with every other check
     if (state === BATCH.ABSENT && ask && ask.record) {
-      const s = this.#lateSign(roundIdBytes, m, k, ask);
+      const s = await this.#lateSign(roundIdBytes, m, k, ask);
       if (s.ok) return { ok: true, seat, signed: s.signature, batchId: ask.batchId };
+      if (s.notYet) return s;
       state = this.#state(rid, k);
     }
     if (state === BATCH.ABSENT) {
@@ -1239,9 +1254,10 @@ export class OrderBook {
    * valid signatures of at least n - needed + 1 distinct round seats over that id, k's leader counted - more than the seats that may
    * be faulty, so at least one honest seat signed it inside maxLagMs of its cutoff. Then accept() with every check but the lag one
    * (the leader, each order's locks verified here before the cutoff, the sells and cancels, #signGuard: nothing held above k, nothing
-   * below it undecided, nothing of the set in another batch). Answers { ok, signature } or why not (the ask is then declined as before).
+   * below it undecided, nothing of the set in another batch). Answers { ok, signature }, a refusal with `notYet` (the ask is not declined), or
+   * why not (the ask is then declined as before).
    */
-  #lateSign(roundIdBytes, m, k, ask) {
+  async #lateSign(roundIdBytes, m, k, ask) {
     const record = ask.record;
     if (!record || typeof record !== 'object' || !Array.isArray(record.orders) || String(record.k) !== String(k) || String(record.leaderSig) !== String(ask.leaderSig)) return refuse('that void ask carries no record of batch k');
     // THE CHEAP CHECKS FIRST (kanban #3919, the #2114 fault again): #recordId Ed25519-verifies every sell and cancel of the record, and it ran
@@ -1264,8 +1280,37 @@ export class OrderBook {
     if (this.lapsed(k)) return refuse(`batch ${k} lapsed here ${this.now() - this.cutoffOf(k)} ms after its cutoff: no late signature of it`);
     const rec = this.#recordId(roundIdBytes, record);
     if (!rec.ok || rec.id !== ask.batchId) return refuse('that void ask\'s record is not the set it names');
-    const a = this.accept(roundIdBytes, record, { late: true });
+    // RULED #5533 (a), comment 16583: judged on the same evidence as in time - k's signed proposals from the asker's record, else from the
+    // seats this seat reaches; each checked, the rest ignored. Without the threshold of them, "not yet": no signature and no decline
+    const reports = await this.#proposalsOf(roundIdBytes, m, k, record.reports);
+    const canonical = OrderBook.canonicalRecord(record);
+    if (reports.length < m.needed && (proposesEvents(m.contract) || this.#omitted(Buffer.from(roundIdBytes), Number(k), canonical).length))
+      return { ...refuse(`batch ${k}: not yet - this seat holds ${reports.length} valid proposals of it, fewer than the threshold ${m.needed} it judges the set on`), notYet: true };
+    const a = this.accept(roundIdBytes, reports.length >= m.needed ? { ...canonical, reports } : canonical, { late: true });
     return a.ok ? { ok: true, signature: a.signature } : a;
+  }
+
+  /** Batch k's signed proposals that stand, one per seat: those carried first, then those the other seats keep (GET /batch-reports). */
+  async #proposalsOf(roundIdBytes, m, k, carried) {
+    const seats = new Set(m.seats.map((x) => String(x).toLowerCase())), withEvents = proposesEvents(m.contract), valid = new Map();
+    const take = (rs) => {
+      for (const r of Array.isArray(rs) ? rs.slice(0, 2 * m.seats.length) : []) {
+        const seat = String(r && r.seat).toLowerCase();
+        if (!valid.has(seat) && !this.#proposalWhy(roundIdBytes, k, r, seats, withEvents)) valid.set(seat, r);
+      }
+    };
+    take(carried);
+    if (valid.size < m.needed) {
+      const rid = toHex(roundIdBytes);
+      for (const a of await Promise.all((this.peersFor(roundIdBytes) || []).map((b) => this.#ask(`${b}/batch-reports?round=${rid}&k=${k}`)))) if (a.ok && a.body) take(a.body.reports);
+    }
+    return [...valid.values()];
+  }
+
+  /** GET /batch-reports: the signed proposals this seat keeps beside its record of batch k ([] when none). */
+  reportsOf(roundIdBytes, k) {
+    const row = this.db.prepare('SELECT reports FROM market_batches WHERE round_id = ? AND k = ?').get(Buffer.from(roundIdBytes), Number(k));
+    try { return row && row.reports ? JSON.parse(row.reports) : []; } catch { return []; }
   }
 
   /** RULED #4426 (version 40): the id of a record of batch k led and signed by k's leader, or null. */
@@ -1574,7 +1619,7 @@ export class OrderBook {
       const ask = bare && { ...bare, record, sigs: counted };
       if (!ask) return { state: 'PENDING', why: `the set of batch ${k} does not read: no void ask for it` };
       const answers = await Promise.all(peers.map((b) => this.#post(b, `/batch-void-ask?round=${rid}&k=${k}`, ask)));
-      const own = this.voidAsk(roundIdBytes, k, ask);
+      const own = await this.voidAsk(roundIdBytes, k, ask);
       // AN ANSWER'S CERTIFICATE NO LONGER THAN THE ROUND'S SEATS (kanban #2175): a longer one is ignored, never verified
       const all = [own, ...answers.filter((a) => a.ok && (a.certificate == null || (Array.isArray(a.certificate) && a.certificate.length <= m.seats.length)))];
       // a seat that holds the batch certified without having signed it answers the certificate (kanban #1150: it used to decline it)
