@@ -28,6 +28,7 @@ import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { dayEntryPlayerDigest } from '../../arena-protocol/src/entry-proof.js';
+import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
 
 export const WALLET_FRAME_PROTO = 'arena-wallet/1';
@@ -79,6 +80,30 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher
 }
 
 /** The refusal when a ticket was funded already (#5152 F3): the page asks again with another order (another round key, another ticket). */
+/** How long the frame waits for one seat's word on a pocket's lock (pocket.spent, kanban #5086). */
+export const POCKET_LOCK_READ_MS = 8000;
+/**
+ * THE PLAYER'S LOCK IN THE ROUND, AS THE ROUND'S SEATS SAY (spec ruling on #5086, 2026-12-18): the frame asks each seat of the committee it
+ * checked itself - never the hoster, never the node page - for the locks it verified under `refundHex` (GET /stake-lock, the read the lobby's
+ * findLock makes). -> { seen, asked }: how many distinct seats named such a lock. A seat that does not answer, or answers something that is not
+ * a list of locks under that refund key, names none.
+ */
+export async function seatsSawLock({ seats, roundHex, refundHex, fetcher = fetch, ms = POCKET_LOCK_READ_MS }) {
+  const bySeat = new Map();
+  for (const s of seats || []) { const k = String((s && s.pubkey) || '').toLowerCase(); if (/^[0-9a-f]{64}$/.test(k) && s.endpoint && !bySeat.has(k)) bySeat.set(k, String(s.endpoint).replace(/\/+$/, '')); }
+  const said = await Promise.all([...bySeat.values()].map(async (base) => {
+    try {
+      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
+      const r = await fetcher(`${base}/stake-lock?round=${roundHex}&refund=${refundHex}`, signal ? { signal } : {});
+      if (!r || r.status !== 200) return false;
+      const j = await r.json();
+      return Array.isArray(j) && j.some((l) => l && typeof l === 'object' && l.fields && typeof l.fields === 'object'
+        && String(l.fields.refundPk || '').toLowerCase() === refundHex && typeof l.outpoint === 'string' && /^[0-9a-f]{64}:\d+$/.test(l.outpoint));
+    } catch { return false; }
+  }));
+  return { seen: said.filter(Boolean).length, asked: bySeat.size };
+}
+
 export const TICKET_FUNDED = 'this pocket ticket was funded already - the seats count it once; ask with another order';
 const fundedOnce = (rec) => !!rec && (rec.state === 'funding' || rec.state === 'funded');
 const notesHash = (ecash) => toHex(sha256(new TextEncoder().encode(String(ecash))));
@@ -216,8 +241,9 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
   }
   // THE SESSION KEY'S SCOPE LIMITS WHAT THE NODE PAGE MAY ASK (ruling 14792 point 3, kanban #5086): an ask that moves a pocket names the
   // session key the pocket was funded for, and the scope this frame signed must stand - signed by this player's identity key, naming this
-  // pocket's ticket, unexpired where money goes out (pay). Taking notes back (return) and marking a lock (spent) move no money out of the
-  // main wallet, so an expired scope does not stop them; a stranger session key or a scope that does not read does.
+  // pocket's ticket, unexpired where money goes out (pay). Taking notes back (return) and a report of a lock (spent, taken only on the seats'
+  // word) move no money out of the main wallet, so an expired scope does not stop them (spec ruling on #5086); a stranger session key or a
+  // scope that does not read does.
   // The session key is NAMED by the ask, not proven - any script of the parent's origin can name it. RULED (spec, #5086): the gap is accepted;
   // the node page's origin is the untrusted party as a whole and what bounds it is the scope: asks from the scope's origin only, mostMsat summed
   // over the ticket, each ask id answered once, nothing after expiry, and a threshold-signed ticket the frame holds - at most the one pocket.
@@ -320,13 +346,30 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       p.state = 'returned';
       return withBalance({ ok: true });
     },
-    // THE POCKET WENT INTO THE ROUND'S LOCK (the payout names the main wallet): no longer shown as in play
+    // THE POCKET WENT INTO THE ROUND'S LOCK (the payout names the main wallet): no longer shown as in play.
+    // A REPORT ONLY (spec ruling on #5086, 2026-12-18): the node page's word never lowers what the player can claim. The pocket is marked
+    // spent only when a threshold of the round's seats - asked here, the committee this frame checked, never the hoster - name the player's
+    // lock under the pocket's round key. A "spent" with no such lock (early, late, or made up) changes nothing: the pocket stays funded and
+    // its ticket claimable after a slash (#4894/#5226). Allowed after the scope's expiry: it moves no money.
     'pocket.spent': async ({ round, session }) => {
       const p = pockets.get(String(round || '').toLowerCase());
       if (!p) return refuse('no pocket of that round');
       const no = scopeHolds(p, session, { live: false }); if (no) return no;
+      if (p.state !== 'funded') return withBalance({ ok: true, state: p.state });
+      let c; try { c = decodeRoundContract(fromHex(String(p.contract || ''))); } catch { return refuse('the frame holds no round contract for that pocket: its lock cannot be checked'); }
+      const rid = roundId(c), ridHex = toHex(rid);
+      if (ridHex !== p.round) return refuse('the pocket\'s round contract names another round');
+      const cm = await committeeOf(c, ridHex);
+      if (!cm || !cm.ok) return refuse(`the round's seats could not be checked: ${(cm && cm.why) || 'no answer'}`);
+      const rk = roundKeyOf(rid, Number(p.order) || 0), need = pocketThreshold(c);
+      const seen = await seatsSawLock({ seats: cm.seats.filter((s) => String(s.pubkey).toLowerCase() !== hoster), roundHex: ridHex,
+        refundHex: toHex(refundKeyOf(rk.pubkey)), fetcher });
+      if (!(need > 0 && seen.seen >= need)) {
+        return refuse(`no lock of this pocket verified by the round's seats (${seen.seen} of ${need} named it): the pocket stays open and its ticket claimable`,
+          { lockSeats: seen.seen, need });
+      }
       if (p.state === 'funded') p.state = 'spent';
-      return withBalance({ ok: true });
+      return withBalance({ ok: true, state: p.state });
     },
     // WHAT THE NODE PAGE HANDS BACK (the rest of a pocket after its lock, a round's payout or refund collected into the session wallet): notes
     // into the main wallet. Giving money is no risk, so no pocket is needed; a round named marks its pocket returned.

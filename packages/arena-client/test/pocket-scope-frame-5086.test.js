@@ -67,7 +67,9 @@ test('#5086 a proper scope passes: the right session key gets past the scope to 
   const { f } = await funded();
   const r = await payAsk(f, SESSION);
   assert.match(r.why, /more than the pocket's ticket/, 'the scope stood; only the amount stopped it');
-  assert.equal((await ask(f, 'pocket.spent', { round: ridHex, session: SESSION })).ok, true);
+  // past the scope, spent is a report only (spec ruling on #5086, 2026-12-18): with no lock the round's seats verified it marks nothing
+  const sp = await ask(f, 'pocket.spent', { round: ridHex, session: SESSION });
+  assert.equal(sp.ok, false); assert.match(sp.why, /no lock of this pocket verified/, 'the scope stood; only the missing lock stopped it');
 });
 
 test('#5086 no scope: a pocket without the scope the player signed is refused for pay, return and spent', async () => {
