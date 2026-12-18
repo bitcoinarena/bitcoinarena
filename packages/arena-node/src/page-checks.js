@@ -28,6 +28,7 @@ export const SELF_CHECK_MS = 3600e3;
 export const REQUEST_SPACING_MS = 10 * 60e3;
 const FUTURE_SKEW_MS = 10 * 60e3;
 const PER_PAIR_MOST = 200;
+const DECODED_MOST = 20000;   // kept check reads (#5168): ~10 x the 2000 rows one about()/since() reads
 const LIST_MOST = 1048576;
 // what a browser sends - nothing that marks the fetch as a check (§24C.2 "fetched as a browser would")
 export const BROWSER_HEADERS = Object.freeze({
@@ -172,12 +173,26 @@ export function provenBy(check, { path, served, listOf, verify }) {
 }
 
 /** The book of checks a seat holds (db: node:sqlite-like prepare/exec). */
-export function createPageCheckBook({ db, nowMs = () => Date.now(), isCensusNode = () => null, operatorOf = () => null, verifyServed = null }) {
+export function createPageCheckBook({ db, nowMs = () => Date.now(), isCensusNode = () => null, operatorOf = () => null, verifyServed = null, decode = decodePageCheck }) {
   db.exec('CREATE TABLE IF NOT EXISTS page_checks (subject TEXT NOT NULL, checker TEXT NOT NULL, at_ms INTEGER NOT NULL, result INTEGER NOT NULL, body TEXT NOT NULL, path TEXT, served TEXT, PRIMARY KEY (subject, checker, at_ms))');
   db.exec('CREATE INDEX IF NOT EXISTS page_checks_at ON page_checks (at_ms)');
   const lists = new Map();   // bundle id -> parsed list (own, and every list a check verified)
   const keepList = (bundle, list) => { if (bundle && list) { lists.set(bundle, list); if (lists.size > 64) lists.delete(lists.keys().next().value); } };
-  const rowOf = (r) => { try { const c = decodePageCheck(r.body); return c.valid ? { ...c, path: r.path || null, served: r.served || null } : null; } catch { return null; } };
+  // EACH KEPT CHECK READ ONCE (kanban #5168, measured 2026-12-16/18: GET /page-checks?node= 2-4 s on the loop - about() read up to 2000 rows
+  // and checked every row's BIP-340 signature again, twice per request, and /page-states once per census node). The read is a pure function
+  // of the row's signed bytes (body = the whole check, signature included), so it is kept by those bytes: a new or replaced check is new
+  // bytes and is read and verified afresh, a pruned one is no longer selected; nothing else changes the answer, so nothing can go stale.
+  // path/served come from the row each time. At most DECODED_MOST kept (the oldest dropped first).
+  const decoded = new Map();   // body hex -> frozen decoded check (valid or not) | null (a wrong shape)
+  const decodedRow = (body) => {
+    const k = String(body);
+    if (decoded.has(k)) return decoded.get(k);
+    let c; try { c = Object.freeze(decode(k)); } catch { c = null; }
+    decoded.set(k, c);
+    if (decoded.size > DECODED_MOST) decoded.delete(decoded.keys().next().value);
+    return c;
+  };
+  const rowOf = (r) => { const c = decodedRow(r.body); return c && c.valid ? { ...c, path: r.path || null, served: r.served || null } : null; };
   const isProven = (c) => !!verifyServed && provenBy(c, { path: c.path, served: c.served, listOf: (b) => lists.get(b) || null, verify: verifyServed });
   /** One check in: { ok, kept, status, why }. `self`: this node's own (its checker key needs no census). */
   function take(hex, { path = null, served = null, self = false } = {}) {
