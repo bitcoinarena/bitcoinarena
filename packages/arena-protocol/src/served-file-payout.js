@@ -15,7 +15,7 @@ import { Writer } from './encode.js';
 export const PAYOUT_MARK = Object.freeze([0x41, 0x52, 0x4e, 0x02]);
 export const PAYOUT_DUST_SATS = 330n;
 export const RESERVES_TAG = 'ARENA/v1/SlashReserves';
-const is32 = (b) => b instanceof Uint8Array && b.length === 32;
+const is32Payout = (b) => b instanceof Uint8Array && b.length === 32;   // kanban #5392: its own name - the client bundle joins modules and contracts.js has an is32 at the top level
 /**
  * Kanban #5392: a claim's payTo becomes an output of the escrow spend every census-key holder signs, so a script bitcoind does not relay (a bare
  * script, an OP_RETURN beside the spend's own mark) would stop the spend for good - the same shape as #4580 (pegin-script.js). Only a standard
@@ -41,12 +41,12 @@ function leafOutput(leaf, { tweakPoint }) {
 }
 /** The payout escrow: `<census key> CHECKSIG`, no wait. */
 export function payoutEscrowOutput({ censusKey }, curve) {
-  if (!is32(censusKey)) throw new Error('a payout escrow is under a 32-byte census key');
+  if (!is32Payout(censusKey)) throw new Error('a payout escrow is under a 32-byte census key');
   return leafOutput(Uint8Array.from([0x20, ...censusKey, 0xac]), curve);
 }
 /** The reserves output: `<tag> DROP <census key> CHECKSIG` - a script of its own, so a holder knows it signs a reserves spend. */
 export function reservesOutput({ censusKey }, curve) {
-  if (!is32(censusKey)) throw new Error('a reserves output is under a 32-byte census key');
+  if (!is32Payout(censusKey)) throw new Error('a reserves output is under a 32-byte census key');
   return leafOutput(Uint8Array.from([0x20, ...taggedHash(RESERVES_TAG, new Uint8Array(0)), 0x75, 0x20, ...censusKey, 0xac]), curve);
 }
 
