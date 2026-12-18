@@ -25,7 +25,7 @@ import { seasonRoundStands } from './season-stands.js';
 import { gzipSync } from 'node:zlib';
 import { tableAnchorOf, feeOfKnownGame } from '../../arena-protocol/src/known-game.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
-import { seriesWriter, writeGuarded, writeInOneCommit } from './series-writer.js';
+import { seriesWriter, writeGuarded, writeInOneCommit, eachSeriesApart } from './series-writer.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
@@ -10663,8 +10663,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // ONE COMMIT FOR THE PASS (kanban #5167): every series' new rounds and their assignments land in one transaction, not two to
       // three commits a round; a pass that does not land is asked again next pass (series-writer.js writeInOneCommit)
       const kept = writeInOneCommit(round.db, writers, () => {
-        // a throw in one series' assignment stops that series for this pass, not the pass's commit for every other series
-        for (const w of writers) try {
+        // a throw in one series' work undoes that series' rows of this pass (its own savepoint), not the pass's commit for the others
+        eachSeriesApart(round.db, writers, (w) => {
           const added = leaving ? 0 : writeGuarded(w, round.now(), until);   // a series it cannot open stops only itself
           // a table whose certificate this seat took before this start (kanban #604): its rounds seated as it says, once
           if (seating && !tablesSeated.has(toHex(seriesRoundIdOf(w.id, 0)))) {
@@ -10703,7 +10703,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               else if (assigned.why !== NO_CHAIN_VIEW_WHY && !/still reading its chain view/.test(String(assigned.why))) refusedAt.set(hex, Date.now());
             }
           }
-        } catch (e) { console.error(`[series] ${toHex(w.id).slice(0, 16)}: this pass stopped for it (asked again next pass): ${e && e.message}`); }
+        }, undefined, () => round.contracts.clear());   // a contract decoded from an undone write-in is not kept
         return true;
       });
       // nothing landed: asked from the store again on the next pass, and no contract decoded inside the rolled-back pass is kept

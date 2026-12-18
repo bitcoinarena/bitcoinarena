@@ -55,6 +55,27 @@ export function writeInOneCommit(db, writers, pass, log = (l) => console.error(l
   }
 }
 
+/**
+ * EACH SERIES' PART OF THE PASS UNDONE ON ITS OWN (kanban #5167, review of PR #460): inside the pass's one transaction a write-in no longer
+ * rolls back by itself (store.js transact joins the open one), so each series' work runs in its own SAVEPOINT. A throw rolls back that
+ * series' rows of this pass only - its writer forgets its memo and asks the store again next pass - and is said; the other series' rows
+ * stay for the pass's one commit; `onUndo(w)` drops what the caller cached from the undone rows. Answers how many series threw.
+ */
+export function eachSeriesApart(db, writers, fn, log = (l) => console.error(l), onUndo = () => {}) {
+  let threw = 0;
+  for (const w of writers) {
+    db.exec('SAVEPOINT series_pass');
+    try { fn(w); db.exec('RELEASE series_pass'); } catch (e) {
+      threw++;
+      try { db.exec('ROLLBACK TO series_pass'); db.exec('RELEASE series_pass'); } catch { /* a transaction SQLite rolled back already: the pass's COMMIT says so */ }
+      if (typeof w.forget === 'function') w.forget();
+      onUndo(w);
+      log(`[series] ${toHex(w.id).slice(0, 16)}: this pass undone for it (asked again next pass): ${e && e.message}`);
+    }
+  }
+  return threw;
+}
+
 export function seriesWriter(round, template, { horizonMs: given = SERIES_HORIZON_MS } = {}) {
   const horizonMs = isGridSeries(template) && BigInt(given) > GRID_HORIZON_MS ? GRID_HORIZON_MS : given;
   const lead = seriesLeadIsValid(template);

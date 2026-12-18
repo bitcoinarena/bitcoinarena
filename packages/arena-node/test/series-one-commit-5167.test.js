@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
-import { seriesWriter, writeGuarded, writeInOneCommit } from '../src/series-writer.js';
+import { seriesWriter, writeGuarded, writeInOneCommit, eachSeriesApart } from '../src/series-writer.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
@@ -122,4 +122,31 @@ test('#5167 a pass inside a caller\'s open transaction joins it', () => {
   assert.ok(round.db.isTransaction, 'the caller\'s transaction is still open');
   round.db.exec('COMMIT');
   assert.equal(round.db.prepare('SELECT COUNT(*) n FROM rounds').get().n, n);
+});
+
+test('#5167 review: the 2nd of 3 series throws after writing - its rows of the pass are undone, the others land in the one commit', () => {
+  const { round, writers } = setup();
+  const three = writers.slice(0, 3);
+  const nc = countCommits(round.db);
+  const said = [];
+  const count = () => round.db.prepare('SELECT COUNT(*) n FROM rounds').get().n;
+  const written = new Map();
+  const out = writeInOneCommit(round.db, three, () => eachSeriesApart(round.db, three, (w) => {
+    const n = writeGuarded(w, NOW, Infinity);
+    written.set(w, n);
+    // its assignment half done: one more row of it (as a write-in's UPDATE/INSERT would be), then a throw
+    if (w === three[1]) { round.db.prepare('UPDATE rounds SET state = state WHERE round_id = ?').run(roundIdOf(seriesRound(w.template, seriesRoundsWithin(w.template, BigInt(NOW), BigInt(NOW) + BigInt(HORIZON))[0]))); throw new Error('assignment failed half-way'); }
+  }, (l) => said.push(l)));
+  assert.equal(out, 1, 'one series threw');
+  assert.equal(nc.commits, 1, 'the pass is still one commit');
+  assert.match(said[0], /: this pass undone for it \(asked again next pass\): assignment failed half-way/);
+  const ids = (w) => seriesRoundsWithin(w.template, BigInt(NOW), BigInt(NOW) + BigInt(HORIZON)).map((i) => roundIdOf(seriesRound(w.template, i)));
+  assert.ok(written.get(three[1]) > 100, 'the 2nd series wrote rows before it threw');
+  assert.ok(ids(three[1]).every((id) => !round.has(id)), 'none of the 2nd series\' rows is in the store');
+  assert.equal(three[1].summary(NOW).written, 0, 'and its writer remembers none as written');
+  for (const w of [three[0], three[2]]) assert.ok(ids(w).every((id) => round.has(id)), 'the 1st and 3rd series\' rows landed');
+  assert.equal(count(), written.get(three[0]) + written.get(three[2]));
+  // the next pass writes the 2nd series' rounds
+  writeInOneCommit(round.db, three, () => eachSeriesApart(round.db, three, (w) => writeGuarded(w, NOW, Infinity)));
+  assert.ok(ids(three[1]).every((id) => round.has(id)), 'the next pass writes them');
 });
