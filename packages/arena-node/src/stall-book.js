@@ -284,8 +284,9 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    * from other seats, each taken first. Answers { stalled, certs }: the claims (stall.js stalledFrom) and, by `${seatRound}:settlement`, the certificates they rest on.
    */
   // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> { n, ids, heights }, the rounds' ids (32 bytes each)
-  // and census heights in rowid order. kanban #5537: an object and a hex id a round kept 128 bytes of heap a round, 113 MB at a seat's 926k rounds;
-  // packed, a round keeps 36 to 72 bytes (a root starts at 8 rounds and doubles as it fills). A round deleted since keeps its place and its id,
+  // and census heights in rowid order. kanban #5537: an object and a hex id kept 128 bytes of heap a round, 113 MB at a seat's 926k rounds;
+  // packed, a round takes 36 bytes, and a root reserves room for 8 rounds (288 bytes) at first and doubles it when full, so a root with few
+  // rounds holds more than 36 bytes for each. A round deleted since keeps its place and its id,
   // and a later round that takes its rowid is not read, as before.
   const ROOT_START = 8;
   const byRoot = new Map();
