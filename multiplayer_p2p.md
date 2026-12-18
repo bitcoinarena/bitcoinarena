@@ -6865,9 +6865,15 @@ not rebuild from its table.
 ARENA_ROLES=verify | settlement | verify,settlement   (written by the installer; one set of 7 holds both roles since protocol 2, §5A.9)
 ```
 
-As built there is no `--roles` flag: `arena-node` takes a port and a db path, the
-installer writes `ARENA_ROLES=` (names `verify, audit, settlement, custody, liquidity`),
-and no node code reads it yet (kanban #3908).
+As built there is no `--roles` flag: `arena-node` takes a port and a db path. A
+node's roles are the `roles` of its bond advertisement in the census, and a seat
+is drawn for a role only when its census row names that role. The installer puts
+the roles chosen at install into that advertisement, and the owner page changes
+them with an advertisement update. `ARENA_ROLES=` (the `roles` key of
+`arena.conf`, names `verify, audit, settlement, custody, liquidity`) is the
+installer's record of the install choice: the installer's updater reads it to
+stage a guardian's updates, and `bitcoinarena status` shows it. The node does
+not read it (kanban #3908).
 
 **GAME/VERIFY role:** receives entries and checkpoints; stores transcripts;
 replays the deterministic simulation; signs final results; **does not move
