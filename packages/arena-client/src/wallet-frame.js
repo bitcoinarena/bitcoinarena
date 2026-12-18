@@ -79,10 +79,12 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
   const hosterOf = new Map((nodes || []).map((n) => [originOf(n.endpoint), String(n.node).toLowerCase()]).filter(([o, k]) => o && /^[0-9a-f]{64}$/.test(k)));
   const hoster = parent ? hosterOf.get(parent) || null : null;
   const pockets = new Map();   // round hex -> { round, amountMsat, state, ticketId, scope, paidMsat }
+  // A WALLET THAT CANNOT BE READ IS SAID SO (kanban #5095): it answered main 0 before, and the player saw a balance of 0 for a wallet that failed to open
   const balance = async () => {
-    let main = 0n; try { main = BigInt(await wallet.balanceMsat()); } catch { main = 0n; }
+    let main;
+    try { main = BigInt(await wallet.balanceMsat()); } catch (e) { return { ok: false, why: `the wallet could not be read: ${(e && e.message) || e}` }; }
     const b = wholeBalance({ mainMsat: main, pockets: [...pockets.values()] });
-    return { mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line };
+    return { ok: true, mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line };
   };
   const refuse = (why, extra = {}) => ({ ok: false, why, ...extra });
   async function fundPocket(c, rid, ridHex, amount, session) {   // kanban #5382: the body of pocket.fund once its place is taken
@@ -104,7 +106,7 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
   }
   const asks = {
     hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
-    balance: async () => ({ ok: true, ...(await balance()) }),
+    balance: async () => balance(),
     // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key) }
     'pocket.fund': async ({ contract: hexContract, needMsat, session }) => {
       let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
