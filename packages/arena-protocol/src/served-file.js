@@ -240,7 +240,7 @@ export function servedFileSlashes(versionInForce) {
 
 // ---- THE CLAIMS (spec 14810 points 2-5): affected players are proven by pocket tickets (#4895) ----
 // A ticket (already verified by the caller against its threshold of seat signatures): { id (hex), hoster (hex), round (hex), amountMsat (BigInt),
-// issuedMs, expiryMs, claimKey (hex, x-only) }. It counts if its hoster is the slashed node and it was live at any time from 30 days before the
+// issuedMs, expiryMs, player (hex, x-only: the claim key, ruling 16257) }. It counts if its hoster is the slashed node and it was live at any time from 30 days before the
 // offence's signed time to the slash. A claim: { ticket, payTo (hex script), sig (hex) } - the claim key's BIP-340 signature over
 // taggedHash("ARENA/v1/SlashClaim", slash id || u16 len || pay_to). The claimable stake is the ticket's amount less what that player's verified
 // lock in the ticket's round holds (`lockedMsat(ticket)`); one claim per ticket. The window: 30 days from the slash's confirmation.
@@ -264,8 +264,9 @@ export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }
   if (payoutDustSats(String(claim.payTo)) === null) return { ok: false, why: 'payTo is no standard output script (P2PKH, P2SH, P2WPKH, P2WSH, P2TR)' };
   if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
   let good = false;
-  // the ticket's claim key (spec 14810 point 2); until #4895's ticket carries one, its player key
-  try { good = verify(fromHex(claim.sig), slashClaimDigest({ slashId: slash.id, payTo: claim.payTo }), fromHex(t.claimKey || t.player)) === true; } catch { good = false; }
+  // THE CLAIM KEY IS THE TICKET'S PLAYER KEY (ruling 16257 on #5092, case 1): it is made and kept in the login page's wallet frame and never
+  // reaches the hoster's page; no other key beside the signed ticket names who is paid
+  try { good = verify(fromHex(claim.sig), slashClaimDigest({ slashId: slash.id, payTo: claim.payTo }), fromHex(t.player)) === true; } catch { good = false; }
   if (!good) return { ok: false, why: 'the claim is not signed by that ticket\'s claim key' };
   const locked = BigInt(lockedMsat(t) || 0n), amount = BigInt(t.amountMsat);
   const stakeMsat = amount > locked ? amount - locked : 0n;

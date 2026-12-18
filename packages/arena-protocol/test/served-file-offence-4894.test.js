@@ -136,7 +136,7 @@ test('#4894 the penalty: slashed from version 40 (recorded before); the key barr
 const claimKeyOf = (i) => Uint8Array.from(Buffer.alloc(32, 40 + i));
 const SLASH = { id: 'ab'.repeat(32), node: hex(NODE), offenceMs: NOW - DAY, slashMs: NOW + DAY, confirmedMs: NOW + DAY + 3600e3 };
 function ticket(i, o = {}) {
-  return { id: `t${i}`, hoster: hex(NODE), round: 'cd'.repeat(32), amountMsat: 1_000_000n * BigInt(i + 1), issuedMs: NOW - 2 * DAY, expiryMs: NOW + 3600e3, claimKey: hex(schnorr.getPublicKey(claimKeyOf(i))), ...o };
+  return { id: `t${i}`, hoster: hex(NODE), round: 'cd'.repeat(32), amountMsat: 1_000_000n * BigInt(i + 1), issuedMs: NOW - 2 * DAY, expiryMs: NOW + 3600e3, player: hex(schnorr.getPublicKey(claimKeyOf(i))), ...o };
 }
 function claim(i, t = ticket(i), { secret = claimKeyOf(i), atMs = NOW + 2 * DAY } = {}) {
   const payTo = '5120' + hex(Buffer.alloc(32, i));

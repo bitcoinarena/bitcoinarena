@@ -55,7 +55,7 @@ test('#4894 the stakes are paid right after the slash confirms (owner decision, 
   const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 60 + i));
   const T0 = 1_900_000_000_000;
   const slash = { id: 'ab'.repeat(32), node: hex(NODE), offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0 };
-  const claim = (i, amount, atMs) => { const payTo = '5120' + hex(Buffer.alloc(32, i)); return { ticket: { id: `t${i}`, hoster: hex(NODE), round: 'cd'.repeat(32), amountMsat: amount, expiryMs: T0 + 3600e3, claimKey: hex(schnorr.getPublicKey(keyOf(i))) }, payTo, atMs,
+  const claim = (i, amount, atMs) => { const payTo = '5120' + hex(Buffer.alloc(32, i)); return { ticket: { id: `t${i}`, hoster: hex(NODE), round: 'cd'.repeat(32), amountMsat: amount, expiryMs: T0 + 3600e3, player: hex(schnorr.getPublicKey(keyOf(i))) }, payTo, atMs,
     sig: hex(schnorr.sign(slashClaimDigest({ slashId: slash.id, payTo }), keyOf(i))) }; };
   const claims = [claim(1, 2_000_000n, T0 + 10), claim(2, 3_000_000n, T0 + 20), claim(3, 4_000_000n, T0 + 30)];
   const now = slashPayoutDue({ slash, claims, escrowMsat: 6_000_000n, nowMs: T0 + 60000, verify });
