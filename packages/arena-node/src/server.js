@@ -205,6 +205,7 @@ import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/sr
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
   servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
+import { payoutDustSats } from '../../arena-protocol/src/served-file-payout.js';   // kanban #5392
 import { pocketTicketAsk } from './pocket-door.js';   // kanban #4895
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
@@ -8673,6 +8674,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const proofHex = String((b && b.slash) || '').toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(proofHex) || !b.ticket || !/^([0-9a-f]{2}){2,80}$/.test(String(b.payTo || '')) || !/^[0-9a-f]{128}$/.test(String(b.sig || '')))
       return { status: 400, body: { ok: false, why: 'JSON { slash: proof id, ticket, sigs, payTo (script hex), sig (the claim key over slash id and payTo) }' } };
+    // kanban #5392: payTo becomes an output of the escrow spend every census-key holder signs - only a standard template is taken
+    if (payoutDustSats(String(b.payTo).toLowerCase()) === null) return { status: 400, body: { ok: false, why: 'payTo is no standard output script (P2PKH, P2SH, P2WPKH, P2WSH, P2TR)' } };
     const slash = servedFileSlashOf(proofHex);
     if (!slash) return { status: 409, body: { ok: false, why: 'no SERVED_FOREIGN_FILE slash of that proof stands here (yet)' } };
     const t = await servedFileTicket(b.ticket, b.sigs || []);

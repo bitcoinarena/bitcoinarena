@@ -16,6 +16,7 @@
 // the claimed release does not list is SERVED_FOREIGN_FILE, provable by the tuple and the public release lists alone (served-file-offence).
 import { taggedHash, toHex, fromHex } from './hash.js';
 import { Writer, Reader } from './encode.js';
+import { payoutDustSats } from './served-file-payout.js';
 import { TYPE_SERVED_FILE_PROOF, PROTOCOL_VERSION, speaksVersion, TWO_ZERO_VERSION } from './constants.js';
 
 export const SERVED_FILE_HEADER = 'x-arena-served-file';
@@ -259,6 +260,8 @@ export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }
   const from = Number(slash.offenceMs) - SERVED_FILE_WINDOW_MS, to = Number(slash.slashMs);
   // a pocket ticket (#4895) names no issue time: it was live up to its expiry (the round's entry close); one that names one is held to it too
   if (!(Number(t.expiryMs) >= from && (t.issuedMs == null || Number(t.issuedMs) <= to))) return { ok: false, why: 'that ticket was not live between 30 days before the offence and the slash' };
+  // kanban #5392: the payTo becomes an output of the escrow spend; one bitcoind does not relay would stop every holder's spend
+  if (payoutDustSats(String(claim.payTo)) === null) return { ok: false, why: 'payTo is no standard output script (P2PKH, P2SH, P2WPKH, P2WSH, P2TR)' };
   if (Number(claim.atMs) > Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS) return { ok: false, why: 'the claims window (30 days from the slash\'s confirmation) has ended' };
   let good = false;
   // the ticket's claim key (spec 14810 point 2); until #4895's ticket carries one, its player key
