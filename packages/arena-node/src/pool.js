@@ -58,11 +58,17 @@ export const classOf = (job) => {
  *   other games' closes start beside it instead of behind it, and a seat with one busy game still replays one at a time;
  * - a core whose replay did not stop is STRUCK on this pool: from then on it runs one job at a time, never in a spare slot, and
  *   its jobs go after every other lane's of the same class.
+ * kanban #5838: AND A STRUCK CORE'S LATER JOBS ARE NOT RUN. Run one at a time, each still spun up to CALL_MS (120 s) of one CPU before
+ * it was struck again, for as long as the game had jobs - on every seat. Now a struck core's jobs (those waiting when it is struck
+ * and every later one) are answered "not ok" at once, without a worker. The strike is per core hash and per pool: a core replaced
+ * by another has another hash and starts clean; `unstrike` clears it when the same core is loaded again.
  */
 export const TURN_MS = 5000;
 export const SPARE_MAX = 2;
 const laneOf = (job) => (job.core && typeof job.core.hash === 'string' ? job.core.hash : '');
 const DID_NOT_STOP = /did not stop within \d+ ms/;
+/** kanban #5838: what a struck core's later job is answered, without running it. */
+export const STRUCK_WHY = 'that run\'s core did not stop within its replay limit on this node before, so its replays are not run again here until the core is loaded again (kanban #5838)';
 
 export class ReplayPool {
   /**
@@ -111,14 +117,31 @@ export class ReplayPool {
     if (!job || !job.key) throw new Error('a replay job needs a key to be named by');
     // kanban #4221: off the release's runtime no replay is signed - the answer is "not ok", as any replay that does not run
     { const why = coreAnswersRefused(); if (why) return Promise.resolve({ ok: false, why }); }
+    const lane = laneOf(job);
+    // kanban #5838: a struck core is not run again (no worker, no CPU); the empty lane (no core named) is never struck
+    if (lane && this.struck.has(lane)) return Promise.resolve({ ok: false, why: STRUCK_WHY });
     return new Promise((resolve, reject) => {
       const q = this.queues[classOf(job)];
-      const lane = laneOf(job);
       if (!q.has(lane)) q.set(lane, []);
       q.get(lane).push({ job, resolve, reject });
       this.#pump();
     });
   }
+
+  /** kanban #5838: STRIKE `lane` - every job of it still waiting is answered "not ok" at once, in every class. */
+  #strike(lane) {
+    if (!lane) return;
+    this.struck.add(lane);
+    for (const q of this.queues) {
+      const jobs = q.get(lane);
+      if (!jobs) continue;
+      q.delete(lane);
+      for (const j of jobs) j.resolve({ ok: false, why: STRUCK_WHY });
+    }
+  }
+
+  /** kanban #5838: the core `hash` was loaded again (an operator's reload): its later jobs run again. */
+  unstrike(hash) { return this.struck.delete(hash); }
 
   /** How many of `lane`'s replays run now. */
   #runningIn(lane) { let n = 0; for (const r of this.live) if (r.lane === lane) n++; return n; }
@@ -169,7 +192,7 @@ export class ReplayPool {
       // THE CORE THE ROUND NAMES travels with the job (M3 R1): the worker replays under it, or refuses.
       const { transcript, entry, source, options, core } = next.job;
       const t0 = run.t0;
-      const strike = (why) => { if (typeof why === 'string' && DID_NOT_STOP.test(why)) this.struck.add(next.lane); };
+      const strike = (why) => { if (typeof why === 'string' && DID_NOT_STOP.test(why)) this.#strike(next.lane); };
       Promise.resolve()
         .then(() => replayInWorker(transcript, entry, { ...options, core, source }))
         .then((answer) => {
