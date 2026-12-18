@@ -122,6 +122,11 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   // counted as "seen" there and refused, for good, a census root the others served. Only one this seat held before its seating's close counts as seen.
   for (const t of ['presence_proofs', 'seat_presents'])
     if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'received_ms')) db.exec(`ALTER TABLE ${t} ADD COLUMN received_ms INTEGER`);
+  // THE WINDOW READS GO BY close_ms (kanban #5165, from #5163): presentsIn and proofsOf ask both tables for a window of seating closes, and
+  // with no index on close_ms each pass scanned them whole (~32 % of a seat's sqlite time). The index carries the columns presentsIn reads,
+  // so its hot pass is answered from the index alone; proofsOf finds its rows by it. Made at start, also on a store from before it.
+  db.exec('CREATE INDEX IF NOT EXISTS presence_proofs_by_close ON presence_proofs (close_ms, received_ms, node, role, round_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS hb_beats_by_close ON hb_beats (close_ms, node)');
   const nowMs = () => (typeof round.now === 'function' ? Number(round.now()) : Date.now());
 
   // EACH STORED ROUND'S SEATING CLOSE, read once: null for a round that seats nothing of its own (a table's later rounds)
