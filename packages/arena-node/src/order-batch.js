@@ -1728,7 +1728,7 @@ export class OrderBook {
     const ridBuf = Buffer.from(roundIdBytes);
     const certifiedHere = (kn) => { const r = this.db.prepare('SELECT batch_id, certificate FROM market_batches WHERE round_id = ? AND k = ?').get(ridBuf, kn); return r && r.certificate ? String(r.batch_id) : null; };
     const S = {
-      own: this.proposal(roundIdBytes, k),
+      own: null,
       latest: peers.map(() => null),
       inFlight: peers.map(() => 0),
       unanswered: peers.map(() => false),
@@ -1827,8 +1827,9 @@ export class OrderBook {
       Promise.resolve(through ? through(i, go) : go()).then((p) => { flights.delete(ac); S.inFlight[i]--; if (!ac.signal.aborted) heard(i, p, sent); reconsider(); });
     };
     const land = () => { for (const ac of flights) ac.abort(); };
-    takePending(S.own);
     peers.forEach((_, i) => askProposal(i));
+    S.own = this.proposal(roundIdBytes, k);
+    takePending(S.own);
     const round = () => Math.min(Math.floor(B / 10), S.thresholdAt === null ? Infinity : Math.max(Math.floor(B / 50), Math.ceil(1.5 * (S.thresholdAt - t0))));
     const settled = (pk) => { const d = S.deciding.get(pk)?.d; return !!d && d.state !== 'PENDING'; };
     const ready = (pk) => (i) => {
