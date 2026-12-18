@@ -240,6 +240,18 @@ export function loadPockets(storage, nowMs = Date.now()) {
   return out;
 }
 
+/** HOW A TAP PAIRS (kanban #5087): by what the browser can do, not by its vendor. A browser whose permissions API cannot report the
+ *  'storage-access' state (WebKit: Safari and every iOS browser) asks the player its own question for Storage Access, so the pairing popup
+ *  (which asks nothing) goes first there; so it does after a refusal, a denied state, or with no Storage Access API. Else the API is asked.
+ *  { popup: bool, why } */
+export function pairingPath({ permissionState = null, refused = false, hasStorageAccessApi = false } = {}) {
+  if (permissionState === null) return { popup: true, why: 'storage-access state unknown: the browser asks its own question' };
+  if (refused) return { popup: true, why: 'refused before' };
+  if (permissionState === 'denied') return { popup: true, why: 'denied' };
+  if (!hasStorageAccessApi) return { popup: true, why: 'no Storage Access API' };
+  return { popup: false, why: null };
+}
+
 /** THE PAIRING POPUP'S ADDRESS, BUILT IN ONE PLACE (kanban #5093): the login page with pair=1, the pocket flag and the node's origin. */
 export function pairPopupUrl(login, nodeOrigin) {
   const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1');
