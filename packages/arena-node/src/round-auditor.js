@@ -15,7 +15,7 @@
 import { auditAlpha, isAuditor, auditResultsHash, encodeAudit, auditId, AUDIT_LEAD_MS, auditTickHash } from '../../arena-protocol/src/auditor.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { auditsBlindOn } from './test-dissent.js';
-import { answersUpTo, textHead } from './peer-read.js';
+import { answersUpTo, textHead, PEER_WAIT_MS } from './peer-read.js';
 import { auditRunMaxBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes } from '../../arena-protocol/src/audit-answers.js';
 
 export class RoundAuditor {
@@ -120,8 +120,9 @@ export class RoundAuditor {
 
 // EVERY SEAT ANSWER READ UP TO THE LARGEST AN HONEST SEAT SENDS (kanban #5525, #4621's rule for this auditor): a seat streaming a padded
 // /audit-run, /canonical or refusal was held whole. Whatever fetcher is handed in is capped here, per round, at the protocol's derived
-// ceilings (audit-answers.js): /audit-run by the round's committee, the bundle's parts by its run length and committee. Past a ceiling the
-// read throws and the seat counts as no answer; refusals are read for their reason only (textHead).
+// ceilings (audit-answers.js): /audit-run by the round's committee, the bundle's parts by its run length and committee. A bundle read also
+// ends at PEER_WAIT_MS, as the replay path's reads do. Past a ceiling the read throws and the seat counts as no answer; refusals are read
+// for their reason only (textHead).
 /**
  * WHAT A DRAWN AUDITOR READS AND SENDS, OVER THE ROUND'S SEATS (§13A.1, kanban #725): the network half of RoundAuditor, kept apart so the
  * draw and the rule stay testable with no daemon. The auditor is no seat of the round and holds none of its entries: it asks a seat
@@ -147,7 +148,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
     return (url, init) => {
       const path = new URL(url).pathname, at = ceilings.find(([p]) => path.endsWith(p));
       if (!at) throw new Error(`the auditor reads no ${path} for a bundle`);
-      return answersUpTo(seatFetch, at[1])(url, init);
+      return answersUpTo(seatFetch, at[1])(url, { signal: AbortSignal.timeout(PEER_WAIT_MS), ...init });
     };
   };
   const kept = new Map();   // round hex -> { seat, entries: Map(entry hex -> { entry, runId, signed, replayed }) }

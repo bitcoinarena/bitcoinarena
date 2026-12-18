@@ -113,6 +113,8 @@ export const listedGames = (got) => {
 // is untouched, so a read that names its own bound (bytesUpTo / textUpTo / jsonUpTo with PEER_PACKAGE_BYTES, PEER_HEADERS_BYTES, ...) still
 // reads up to that. A stand-in answer with no body at all (a test's fetchFn) is handed on as it is. server.js reads every peer through it.
 export const PEER_ANSWER_BYTES = 8 * 1048576;
+/** How long a seat waits on a peer's answer, its body included, before it treats that peer as down for this pass. */
+export const PEER_WAIT_MS = 2500;
 export function capAnswer(r, maxBytes = PEER_ANSWER_BYTES) {
   if (!r || typeof r !== 'object' || r.body === undefined) return r;
   const own = (k, v) => { try { Object.defineProperty(r, k, { value: v, configurable: true, writable: true }); } catch { /* frozen: left as is */ } };

@@ -2,12 +2,13 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5525 round 3: the round auditor reads each seat answer up to the largest an honest seat can send (audit-answers.js), not a picked
 // cap. The widest honest GET /audit-run (85 MiB at committee 9) and /receipts of a 65,535-mark round (78 MiB) were cut at 8 and 16 MiB;
-// they are read whole now and one byte past any ceiling is cut. Every body is generated chunk by chunk
+// they are read whole now, one byte past any ceiling is cut, and a bundle read ends at PEER_WAIT_MS. Every body is generated chunk by chunk
 // as the auditor reads it, so the seat side never holds one whole.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { auditorNet } from '../src/round-auditor.js';
 import { buildObjectionBundle } from '../src/objection-bundle.js';
+import { PEER_WAIT_MS } from '../src/peer-read.js';
 import { auditRunMaxBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes } from '../../arena-protocol/src/audit-answers.js';
 import { encodeEntryContract, decodeEntryContract, entryId, ENTRY_ITEMS_MAX } from '../../arena-protocol/src/contracts.js';
 import { DONATION_SET_MAX_RECIPIENTS } from '../../arena-protocol/src/donation.js';
@@ -138,4 +139,23 @@ test('kanban #5525: each bundle part is read up to its ceiling for the round, an
       assert.equal(over(logs).length, past, `${path}: logged as over the largest honest size`);
     }
   }
+});
+
+test('kanban #5525: a seat that drips a bundle part is left at PEER_WAIT_MS and the next seat hands it', { timeout: 60000 }, async () => {
+  const { id } = small();
+  const seats = ['https://slow.example', 'https://quick.example'];
+  const { net } = netFor({ seats,
+    answer: (u, init) => {
+      if (u.pathname === '/audit-run') return streamed(oneEntry(), { n: 0 });
+      if (u.host !== 'slow.example') return new Response(new Uint8Array(8));
+      return new Response(new ReadableStream({
+        start(ctl) { ctl.enqueue(new Uint8Array(1)); init?.signal?.addEventListener('abort', () => ctl.error(init.signal.reason), { once: true }); } }));
+    },
+    buildBundle: async ({ base, fetcher }) => ({ bundle: new Uint8Array(await (await fetcher(`${base}/canonical?round=${toHex(roundId)}`)).arrayBuffer()) }) });
+  await net.entriesFor(roundId);
+  const t0 = Date.now(), watchdog = new Promise((resolve) => setTimeout(() => resolve('still waiting'), 10000).unref());
+  const replayed = await Promise.race([net.replay(roundId, id), watchdog]), took = Date.now() - t0;
+  console.log('  MEASURED:', JSON.stringify({ took, PEER_WAIT_MS }));
+  assert.ok(replayed && replayed !== 'still waiting', `replayed from the second seat (${replayed})`);
+  assert.ok(took >= PEER_WAIT_MS - 50 && took < PEER_WAIT_MS + 2000, `the slow seat was left after ${took} ms`);
 });
