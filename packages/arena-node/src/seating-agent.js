@@ -34,6 +34,7 @@ import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, sea
   SEATING_LEAD_MS, signSeatingBound, seatingSignedId, justificationHash, checkSeatingPresigs, seatingIdBelow, leadsSeating } from '../../arena-protocol/src/seating.js';
 import { transact } from './store.js';
 import { roundsFollower, ROUNDS_PAGE } from './rows-catch-up.js';
+import { TIMES_COLUMN, timesOf, contractAtRow } from './rounds-paged.js';
 import { signSlashPresig, slashPresigVerifies } from '../../arena-protocol/src/slash-presig.js';
 import { endpointsOf } from './roster.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
@@ -790,9 +791,15 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // INDEX_PAGE rows a statement now; the rows and their order are the same.
   // AND THE LOOP LET GO BETWEEN PAGES (kanban #4784, measured 2026-12-14 on seat 1 (the seat host)'s restart: the first tick read ~900,000 rows in one
   // turn, 20 s of a cold store's disk on the seat's thread while /identity and every peer's ask waited): one page a turn, the tick awaits them all
-  const indexPage = roundsFollower(db, { name: 'seating-index', columns: 'round_id, contract', onRows: (rows) => {
+  // kanban #5527: a round whose start is more than the longest late window past (TABLE_LATE_MS, LONG_STARTED_MS) and whose entry close has
+  // passed (no attempt is left, attemptsLeft) is skipped below in every branch - it is now skipped by its start and close bytes alone, without
+  // its contract read or decoded (each start decoded every stored contract here)
+  const LATE_MOST = TABLE_LATE_MS > LONG_STARTED_MS ? TABLE_LATE_MS : LONG_STARTED_MS;
+  const indexPage = roundsFollower(db, { name: 'seating-index', columns: `round_id, ${TIMES_COLUMN}`, onRows: (rows) => {
     for (const r of rows) {
-      let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
+      const t = timesOf(r.times_5527), nowAt = BigInt(nowMs());
+      if (t && t.startTimeMs + LATE_MOST < nowAt && t.entryCloseMs <= nowAt) continue;
+      let c; try { c = decodeRoundContract(contractAtRow(db, r.n)); } catch { continue; }
       if (typeof c.startTimeMs !== 'bigint') continue;
       // A TABLE IS SEATED ONCE, BY ITS FIRST ROUND (pick (c), known-game.js tableAnchorOf): its later rounds exchange no
       // PRESENT and sign no seating - the roster seats them with the first round's certificate
