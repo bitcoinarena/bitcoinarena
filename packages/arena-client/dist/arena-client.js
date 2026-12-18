@@ -9549,18 +9549,19 @@ function parseTransaction(raw) {
   }
   const bodyTo = at;
 
-  const witnesses = [];
+  // THE WITNESS CHECKED NOW, ITS ITEMS MADE WHEN READ (kanban #5527, live-object sampling of an isolated copy of a testnet4 seat: the kept parse
+  // of every transaction of every block a census reads - parseTransactionKept, shared by all readers since #4063 - was 485 of the 789 MB the
+  // seat held after 10 min; an inscription's witness alone is hundreds of item views). The witness is walked here exactly as before, so a
+  // transaction whose witness does not parse still throws here; the stacks of views are built on the first read of `witnesses` and kept.
+  const witnessAt = at;
   if (segwit) {
     for (let i = 0; i < inputs.length; i++) {
       const items = readVarint(raw, at);
       at = items.next;
-      const stack = [];
       for (let k = 0; k < items.value; k++) {
-        const item = readSlice(raw, at, 'witness item');
-        at = item.next;
-        stack.push(item.bytes);
+        const item = readVarint(raw, at);
+        at = need(raw, item.next, item.value, 'witness item');
       }
-      witnesses.push(stack);
     }
   }
 
@@ -9576,10 +9577,30 @@ function parseTransaction(raw) {
   stripped.set(raw.subarray(bodyFrom, bodyTo), 4);
   stripped.set(raw.subarray(at, at + 4), 4 + (bodyTo - bodyFrom));
 
-  return {
-    version, segwit, inputs, outputs, witnesses, locktime,
-    txid: hash256(stripped),
-  };
+  const tx = { version, segwit, inputs, outputs, witnesses: undefined, locktime, txid: hash256(stripped) };
+  Object.defineProperty(tx, 'witnesses', {
+    enumerable: true, configurable: true,
+    get() { const w = witnessesAt(raw, witnessAt, segwit ? inputs.length : 0); Object.defineProperty(tx, 'witnesses', { value: w, enumerable: true, writable: true, configurable: true }); return w; },
+    set(v) { Object.defineProperty(tx, 'witnesses', { value: v, enumerable: true, writable: true, configurable: true }); },
+  });
+  return tx;
+}
+
+/** The witness stacks of `count` inputs from `at` (already checked by parseTransaction): views of the raw bytes. */
+function witnessesAt(raw, at, count) {
+  const witnesses = [];
+  for (let i = 0; i < count; i++) {
+    const items = readVarint(raw, at);
+    at = items.next;
+    const stack = [];
+    for (let k = 0; k < items.value; k++) {
+      const item = readSlice(raw, at, 'witness item');
+      at = item.next;
+      stack.push(item.bytes);
+    }
+    witnesses.push(stack);
+  }
+  return witnesses;
 }
 
 /**
@@ -10936,13 +10957,30 @@ const merkleRootOf = (h) => header(h).slice(36, 68);
 // of an RPS page went to SHA-256 in JS - every chain read checked the same headers again, two double hashes each): kept by the header's 80 bytes, the
 // oldest let go past HASHED_MAX; the hash handed out as a copy, since a caller may reverse it in place
 const HASHED = new Map(), HASHED_MAX = 50000;
+// FIRST BY THE HEADER OBJECT ITSELF (kanban #5527, every allocation sampled on an isolated copy of a testnet4 seat around its start-up heap
+// peak: the link checks of every view read - viewLinks over ~11,000 blocks per series pull, chainWork - made an 80-char key string, a
+// subarray and a hash copy per block per read, ~1.9 GB of garbage in 5 min). The kept entry remembers the bytes it was made of, so a header
+// object changed in place is hashed again; a link check compares the kept hash in place (follows), no copy.
+const HASHED_BY_HEADER = new WeakMap();
+const sameHeader = (a, b) => { for (let i = 0; i < 80; i++) if (a[i] !== b[i]) return false; return true; };
 const hashedOf = (b) => {
+  let e = HASHED_BY_HEADER.get(b);
+  if (e && sameHeader(e.bytes, b)) return e;
   const k = String.fromCharCode.apply(null, b);
-  let e = HASHED.get(k);
-  if (!e) { e = { hash: hash256(b), meets: undefined }; if (HASHED.size >= HASHED_MAX) HASHED.delete(HASHED.keys().next().value); HASHED.set(k, e); }
+  e = HASHED.get(k);
+  if (!e) { e = { hash: hash256(b), meets: undefined, bytes: b.slice() }; if (HASHED.size >= HASHED_MAX) HASHED.delete(HASHED.keys().next().value); HASHED.set(k, e); }
+  HASHED_BY_HEADER.set(b, e);
   return e;
 };
 const blockHashOf = (h) => hashedOf(header(h)).hash.slice();
+
+/** Does header `h` name header `prev` as the block before it (bytes 4..36 equal to prev's hash)? No copies. */
+function follows(prev, h) {
+  const p = hashedOf(header(prev)).hash, b = h;
+  if (!(b instanceof Uint8Array) || b.length < 36) return false;
+  for (let k = 0; k < 32; k++) if (p[k] !== b[4 + k]) return false;
+  return true;
+}
 
 /**
  * The time a header claims, from bytes 68..72, LITTLE-ENDIAN and in SECONDS.
@@ -11031,7 +11069,7 @@ function chainWork(headers) {
   let work = 0n;
   for (let i = 0; i < headers.length; i++) {
     try { header(headers[i]); } catch (e) { return { ok: false, at: i, why: e.message, work: 0n }; }
-    if (i > 0 && !sameBytes(previousHashOf(headers[i]), blockHashOf(headers[i - 1])))
+    if (i > 0 && !follows(headers[i - 1], headers[i]))
       return { ok: false, at: i, why: 'this header does not follow the one before it', work: 0n };
     // Before its work is added, not after: a header nobody mined contributes
     // whatever difficulty its author felt like writing down.
@@ -11580,7 +11618,8 @@ function updatesInBlock(transactions, network) {
   const out = [];
   transactions.forEach((raw, position) => {
     let tx;
-    try { tx = parseTransactionKept(raw); } catch { return; }
+    // kanban #5527: what is read here is kept per block (keptForBlock 'updates:'), so the parse of every transaction of the block is let go
+    try { tx = raw instanceof Uint8Array ? parseTransaction(raw) : parseTransactionKept(raw); } catch { return; }
     const commitments = commitmentsOf(tx);
     if (!commitments.some((c) => readAdvertUpdatePayload(c))) {
       if (!paysBondMarker(tx, network)) return;
@@ -16735,6 +16774,11 @@ function arbitrationTransaction(built, witness) {
 const txidHexKept = new WeakMap();
 const advertKept = new WeakMap();
 const parsedTx = parseTransactionKept;
+// A PARSE NOT KEPT, FOR THE READINGS THAT ARE KEPT PER BLOCK THEMSELVES (kanban #5527, live-object sampling of an isolated copy of a testnet4
+// seat: the census warm-up's merkle roots kept a parse of every transaction of the ~11,000-block window through parseTransactionKept -
+// 405 of the 711 MB the seat held after 12 min). The merkle root, the bond candidates and the chain facts of a block are kept by block
+// (keptForBlock, factsKept), so the parses they are read from are let go; a reader asking one transaction again parses it kept as before.
+const parsedOnce = (raw) => (raw instanceof Uint8Array ? parseTransaction(raw) : parsedTx(raw));
 function txidHexOf(tx) {
   let h = txidHexKept.get(tx);
   if (h === undefined) { h = toHex(tx.txid); txidHexKept.set(tx, h); }
@@ -17227,7 +17271,7 @@ const stampOf = (v) => `${v.firstHeight}:${v.blocks.length}:${v.tipHeight}`;
  */
 function merkleKept(txs) {
   return keptForBlock(txs, 'merkle', () => {
-    const ids = txs.map((raw) => parsedTx(raw).txid);
+    const ids = txs.map((raw) => parsedOnce(raw).txid);
     return { count: ids.length, root: ids.length ? blockMerkleRoot(ids) : null };
   });
 }
@@ -17487,15 +17531,15 @@ function chainFactsKept(blocks, censusHeight) {
       const block = blocks[i];
       const height = block.height;
       for (const raw of block.transactions) {
-        const tx = parsedTx(raw);
+        const tx = parsedOnce(raw);
         const txid = txidHexOf(tx);
         if (!state.created.has(txid)) state.created.set(txid, { height, outputs: tx.outputs });
         for (const input of tx.inputs) {
           const key = `${toHex(input.previousTxid)}:${input.previousVout}`;
           const had = state.spent.get(key);
-          if (had === undefined) { state.spent.set(key, height); state.spentIn.set(key, tx); }
-          else if (Array.isArray(had)) { had.push(height); state.spentIn.get(key).push(tx); }
-          else { state.spent.set(key, [had, height]); state.spentIn.set(key, [state.spentIn.get(key), tx]); }
+          if (had === undefined) { state.spent.set(key, height); state.spentIn.set(key, raw); }
+          else if (Array.isArray(had)) { had.push(height); state.spentIn.get(key).push(raw); }
+          else { state.spent.set(key, [had, height]); state.spentIn.set(key, [state.spentIn.get(key), raw]); }
         }
       }
       state.txs.push(block.transactions);
@@ -17524,8 +17568,8 @@ function chainFactsIndexedAt(state, top) {
   const spendOf = (key) => {
     const had = state.spent.get(key);
     if (had === undefined) return null;
-    if (!Array.isArray(had)) return had <= top ? { height: had, tx: state.spentIn.get(key) } : null;
-    for (let i = had.length - 1; i >= 0; i--) if (had[i] <= top) return { height: had[i], tx: state.spentIn.get(key)[i] };
+    if (!Array.isArray(had)) return had <= top ? { height: had, tx: parsedTx(state.spentIn.get(key)) } : null;
+    for (let i = had.length - 1; i >= 0; i--) if (had[i] <= top) return { height: had[i], tx: parsedTx(state.spentIn.get(key)[i]) };
     return null;
   };
   const spentOf = (key) => { const s = spendOf(key); return s ? s.height : undefined; };
@@ -17662,6 +17706,17 @@ function bondEndOf(facts, key, nodeKey) {
  * Returns the next block to read (`view.blocks.length` when done).
  */
 const WARM_WRAPPED = new WeakMap();
+// ONE { height, transactions } PER BLOCK OBJECT, NOT ONE PER BLOCK PER VIEW (kanban #5527, heap snapshots of an isolated copy of a testnet4
+// seat: every kept view - one per census height and committee time, up to 512 of them - wrapped each of its ~10,700 blocks in an object of
+// its own, ~200 MB of identical wrappers). A block object sits at one height (the block cache keys it by its hash), so its wrapper is the
+// same for every view that holds it; a view keeps only its array of them.
+const WARM_BLOCK = new WeakMap();
+const warmWrapOf = (b, height) => {
+  if (!b || typeof b !== 'object') return { height, transactions: b && b.transactions };
+  let w = WARM_BLOCK.get(b);
+  if (!w || w.height !== height || w.transactions !== b.transactions) { w = { height, transactions: b.transactions }; WARM_BLOCK.set(b, w); }
+  return w;
+};
 function censusReadsStep(view, network, at = 0, budgetMs = 15, now = () => Date.now()) {
   if (!view || !Array.isArray(view.blocks) || !Number.isInteger(view.firstHeight)) return 0;
   const blocks = view.blocks;
@@ -17679,7 +17734,7 @@ function censusReadsStep(view, network, at = 0, budgetMs = 15, now = () => Date.
     }
     let wrapped = WARM_WRAPPED.get(view);
     if (!wrapped || wrapped.length !== blocks.length) {
-      wrapped = blocks.map((b, k) => ({ height: view.firstHeight + k, transactions: b.transactions }));
+      wrapped = blocks.map((b, k) => warmWrapOf(b, view.firstHeight + k));
       WARM_WRAPPED.set(view, wrapped);
     }
     if (i > 0) chainFactsKept(wrapped, view.firstHeight + i - 1);
@@ -17761,7 +17816,7 @@ function candidatesInBlock(block, network) {
   const found = [];
   for (const raw of block.transactions) {
     let tx;
-    try { tx = parsedTx(raw); } catch { continue; }
+    try { tx = parsedOnce(raw); } catch { continue; }
     const bond = bondCandidateOf(tx, network);
     if (bond) found.push(bond);
   }
@@ -58260,6 +58315,11 @@ const pairedMessage = (p, nonce = null) => ({ proto: WALLET_FRAME_PROTO, t: WALL
   ...(/^[0-9a-f]{64}$/.test(String(p.walletKey || '')) ? { walletKey: p.walletKey } : {}) });
 /** How long the lobby waits for one answer of the frame (a pocket's tickets ask every seat). */
 const WALLET_CALL_MS = 20000;
+/** THE ASKS THAT TALK TO THE FEDERATION OR EVERY SEAT (kanban #5540): funding a pocket (federation spend + a ticket from every seat), its key,
+ *  a payment, a give-back and a collect took longer than WALLET_CALL_MS on a loaded testnet (devnet RPS pocket round 0a7c0b52, 12-18: player B
+ *  refused with "the wallet did not answer" while the frame was still funding). They wait this long; the plain reads keep WALLET_CALL_MS. */
+const WALLET_LONG_CALL_MS = 90000;
+const WALLET_LONG_ASKS = Object.freeze(['pocket.fund', 'pocket.key', 'pocket.return', 'pocket.dayconsent', 'pay', 'collect', 'deposit', 'receive']);
 /** Each seat is asked for its ticket signature at most this long; a threshold answering is enough. */
 const POCKET_TICKET_ASK_MS = 6000;
 
@@ -58697,7 +58757,7 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
  * THE LOBBY'S SIDE: `frame` the frame's window (iframe.contentWindow), `trustedOrigin` the login page's origin handed over. Every ask is posted
  * with that origin as target; a reply is taken only from that window and that origin.
  */
-function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.addEventListener('message', f), ms = WALLET_CALL_MS } = {}) {
+function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.addEventListener('message', f), ms = WALLET_CALL_MS, longMs = WALLET_LONG_CALL_MS } = {}) {
   const origin = walletOriginOf(trustedOrigin);
   if (!origin) throw new Error('the wallet frame\'s origin is the login page\'s own, and none was handed over');
   const waiting = new Map(); let n = 0;
@@ -58708,7 +58768,7 @@ function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.ad
   });
   const ask = (name, args = {}) => new Promise((resolve) => {
     const id = `${Date.now().toString(36)}-${++n}`;
-    const t = setTimeout(() => { waiting.delete(id); resolve({ ok: false, why: 'the wallet did not answer' }); }, ms);
+    const t = setTimeout(() => { waiting.delete(id); resolve({ ok: false, why: 'the wallet did not answer' }); }, WALLET_LONG_ASKS.includes(name) ? Math.max(ms, longMs) : ms);
     waiting.set(id, { resolve, t });
     frame.postMessage({ proto: WALLET_FRAME_PROTO, id, ask: name, args }, origin);
   });
