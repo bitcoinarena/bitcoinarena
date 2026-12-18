@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { slashMark, readSlashMark, SLASH_OFFENCE_CODE, SLASH_MARK_DEPTH, SLASH_PAYOUT_RULE, slashPayoutDue, slashPayoutDigest, slashClaimDigest, SLASH_CLAIM_WINDOW_MS } from '../src/served-file.js';
+import * as servedFile from '../src/served-file.js';
 import { barredByMarks } from '../src/census.js';
 import { arbitrationCommitment } from '../src/arbitration-tx.js';
 import { slashStartLeaf } from '../src/bond-script.js';
@@ -50,7 +51,7 @@ test('#4894 the census bar is read off the chain: a marked start by that node\'s
   assert.equal(barredByMarks(blocks(100, [startTx({ hint: new TextEncoder().encode('arena') })]), 200).size, 0);
 });
 
-test('#4894 #5239 the rule point: in order at once for 42 (spec ruling #5239 R3); \'as-claimed\' pays first come while the escrow lasts; \'window-end\' pro rata at the end', () => {
+test('#4894 #5239 #5080 the rule point: in order at once for 42 (spec ruling #5239 R3), the only rule; the overshoot pro rata at the end', () => {
   assert.equal(SLASH_PAYOUT_RULE, 'in-order', 'spec ruling #5239 R3: pocket claims are paid at once in claim order, an overshoot pro rata at the end');
   const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 60 + i));
   const T0 = 1_900_000_000_000;
@@ -58,15 +59,15 @@ test('#4894 #5239 the rule point: in order at once for 42 (spec ruling #5239 R3)
   const claim = (i, amount, atMs) => { const payTo = '5120' + hex(Buffer.alloc(32, i)); return { ticket: { id: `t${i}`, hoster: hex(NODE), round: 'cd'.repeat(32), amountMsat: amount, issuedMs: T0 - 7200e3, expiryMs: T0 + 3600e3, player: hex(schnorr.getPublicKey(keyOf(i))) }, payTo, atMs,
     sig: hex(schnorr.sign(slashClaimDigest({ slashId: slash.id, payTo }), keyOf(i))) }; };
   const claims = [claim(1, 2_000_000n, T0 + 10), claim(2, 3_000_000n, T0 + 20), claim(3, 4_000_000n, T0 + 30)];
-  const now = slashPayoutDue({ rule: 'as-claimed', slash, claims, escrowMsat: 6_000_000n, nowMs: T0 + 60000, verify });
-  assert.deepEqual(now.due.map((d) => [d.ticket, d.msat]), [['t1', 2_000_000n], ['t2', 3_000_000n], ['t3', 1_000_000n]], 'paid at once, in claim order, while the escrow lasts');
+  const now = slashPayoutDue({ slash, claims, escrowMsat: 6_000_000n, nowMs: T0 + 60000, verify });
+  assert.deepEqual(now.due.map((d) => [d.ticket, d.msat]), [['t1', 2_000_000n], ['t2', 3_000_000n]], 'paid at once, in claim order, each in full; t3 waits');
   assert.equal(now.reservesMsat, null, 'the reserves wait for the window\'s end');
-  const later = slashPayoutDue({ rule: 'as-claimed', slash, claims, escrowMsat: 1_000_000n, paid: ['t1', 't2', 't3'], nowMs: T0 + SLASH_CLAIM_WINDOW_MS + 1, verify });
-  assert.deepEqual(later.due, []); assert.equal(later.reservesMsat, 1_000_000n);
-  // 'window-end' (ruling #5226, replaced by #5239 for 42): nothing before the window's end, then each claim in full or pro rata
-  assert.deepEqual(slashPayoutDue({ rule: 'window-end', slash, claims, escrowMsat: 9_000_000n, nowMs: T0 + 60000, verify }).due, []);
-  const end = slashPayoutDue({ rule: 'window-end', slash, claims, escrowMsat: 6_000_000n, nowMs: T0 + SLASH_CLAIM_WINDOW_MS + 1, verify });
-  assert.deepEqual(end.due.map((d) => [d.ticket, d.msat]), [['t1', 1_333_333n], ['t2', 2_000_000n], ['t3', 2_666_666n]], 'pro rata: 6 of 9 million msat owed');
+  const end = slashPayoutDue({ slash, claims, escrowMsat: 1_000_000n, paid: ['t1', 't2'], nowMs: T0 + SLASH_CLAIM_WINDOW_MS + 1, verify });
+  assert.deepEqual(end.due.map((d) => [d.ticket, d.msat]), [['t3', 1_000_000n]], 'at the window\'s end the waiting claim takes what is left');
+  assert.equal(end.proRata, true); assert.equal(end.reservesMsat, 0n);
+  // kanban #5080: the options not taken are gone - no other rule is computed, and the pro-rata list of the whole window is no export
+  for (const rule of ['as-claimed', 'window-end']) assert.throws(() => slashPayoutDue({ rule, slash, claims, escrowMsat: 6_000_000n, nowMs: T0 + 60000, verify }), /no payout rule/);
+  assert.equal(servedFile.servedFileClaims, undefined, 'servedFileClaims (the window-end pro-rata list) is gone');
   // the payout list's digest binds every line
   const d1 = slashPayoutDigest({ slashId: slash.id, due: now.due, reservesMsat: 0n });
   const d2 = slashPayoutDigest({ slashId: slash.id, due: [{ ...now.due[0], payTo: '5120' + 'ff'.repeat(32) }, ...now.due.slice(1)], reservesMsat: 0n });

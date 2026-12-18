@@ -10,7 +10,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
 import {
   servedFileHeader, servedFileStands, servedFileProofOf, decodeServedFileProof, encodeServedFileProof, isServedFileProof, releaseOfTuple, servedFileOffence,
-  servedFileInWindow, servedFileSlashes, validClaims, servedFileClaims, slashClaimDigest, SLASH_CLAIM_WINDOW_MS, listPathOf, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, NO_RELEASE,
+  servedFileInWindow, servedFileSlashes, validClaims, slashClaimDigest, SLASH_CLAIM_WINDOW_MS, listPathOf, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, NO_RELEASE,
 } from '../src/served-file.js';
 import { TYPE_SERVED_FILE_PROOF } from '../src/constants.js';
 
@@ -163,9 +163,9 @@ test('#4894 another hoster, expired, a foreign key, late or a second claim are r
 test('#4895 ruling 16257/16263 (#5092): the claim key is the ticket\'s player key; a key named in the ticket\'s claimKey field does not claim', () => {
   const otherSk = Uint8Array.from(Buffer.alloc(32, 77));
   const t = ticket(8, { claimKey: hex(schnorr.getPublicKey(otherSk)) });
-  const byOther = servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [claim(8, t, { secret: otherSk })] });
-  assert.equal(byOther.paid.length, 0, 'a claimKey field beside the player key decides nothing'); assert.match(byOther.refused[0].why, /not signed by that ticket/);
+  const byOther = validClaims({ slash: SLASH, verify, claims: [claim(8, t, { secret: otherSk })] });
+  assert.equal(byOther.ok.length, 0, 'a claimKey field beside the player key decides nothing'); assert.match(byOther.refused[0].why, /not signed by that ticket/);
   const noPlayer = { ...t }; delete noPlayer.player;
-  assert.match(servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [claim(8, noPlayer)] }).refused[0].why, /names no player key/);
-  assert.equal(servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [claim(8, t)] }).paid.length, 1, 'signed by the player key: stands');
+  assert.match(validClaims({ slash: SLASH, verify, claims: [claim(8, noPlayer)] }).refused[0].why, /names no player key/);
+  assert.equal(validClaims({ slash: SLASH, verify, claims: [claim(8, t)] }).ok.length, 1, 'signed by the player key: stands');
 });

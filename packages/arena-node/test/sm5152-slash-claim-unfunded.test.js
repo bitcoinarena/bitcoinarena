@@ -17,7 +17,7 @@ import { pocketTicketAsk } from '../src/pocket-door.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { pocketCapMsat, pocketTicketId, pocketTicketToJson } from '../../arena-protocol/src/pocket.js';
-import { slashClaimDigest, slashPayoutDue, servedFileClaims, SLASH_PAYOUT_RULE, SLASH_CLAIM_WINDOW_MS } from '../../arena-protocol/src/served-file.js';
+import { slashClaimDigest, slashPayoutDue, validClaims, SLASH_PAYOUT_RULE, SLASH_CLAIM_WINDOW_MS } from '../../arena-protocol/src/served-file.js';
 import { contractFor } from './window-fixture.js';
 
 const key = (n) => { const sk = new Uint8Array(32).fill(n); return { sk, pk: schnorr.getPublicKey(sk) }; };
@@ -80,15 +80,15 @@ test('#5226 one claim per claim key and per round key on a slash; a ticket not l
   const [a, b] = got;
   // the claim key is the round (player) key (ruling 16257/16263): a second ticket of the same key, signed by it, is refused on the slash
   const same = { ...posted(b.t, a.claim, 1), ticket: { ...posted(b.t, a.claim, 1).ticket, player: toHex(a.t.player) } };
-  const r = servedFileClaims({ slash: SLASH, escrowMsat: SLASH.escrowMsat, verify, claims: [posted(a.t, a.claim, 0), same] });
-  assert.equal(r.paid.length, 1); assert.match(r.refused[0].why, /one claim per (claim|round) key/);
+  const r = validClaims({ slash: SLASH, verify, claims: [posted(a.t, a.claim, 0), same] });
+  assert.equal(r.ok.length, 1); assert.match(r.refused[0].why, /one claim per (claim|round) key/);
   // a claim key named only in the ticket's claimKey field claims nothing
   const byField = { ...posted(b.t, a.claim, 1), ticket: { ...posted(b.t, a.claim, 1).ticket, claimKey: toHex(a.t.player) } };
-  const r2 = servedFileClaims({ slash: SLASH, escrowMsat: SLASH.escrowMsat, verify, claims: [byField] });
-  assert.equal(r2.paid.length, 0); assert.match(r2.refused[0].why, /not signed by that ticket/);
-  const before = servedFileClaims({ slash: { ...SLASH, offenceMs: Number(contract.entryCloseMs) + 1 }, escrowMsat: SLASH.escrowMsat, verify, claims: [posted(a.t, a.claim, 0)] });
-  assert.equal(before.paid.length, 0); assert.match(before.refused[0].why, /not live at the offence/);
+  const r2 = validClaims({ slash: SLASH, verify, claims: [byField] });
+  assert.equal(r2.ok.length, 0); assert.match(r2.refused[0].why, /not signed by that ticket/);
+  const before = validClaims({ slash: { ...SLASH, offenceMs: Number(contract.entryCloseMs) + 1 }, verify, claims: [posted(a.t, a.claim, 0)] });
+  assert.equal(before.ok.length, 0); assert.match(before.refused[0].why, /not live at the offence/);
   // the ticket's signed issue time (spec ruling #5226 comment 15743, kanban #5247)
-  const after = servedFileClaims({ slash: SLASH, escrowMsat: SLASH.escrowMsat, verify, claims: [posted(a.t, a.claim, 0, { issuedMs: SLASH.offenceMs + 1 })] });
-  assert.equal(after.paid.length, 0, 'a ticket issued after the offence');
+  const after = validClaims({ slash: SLASH, verify, claims: [posted(a.t, a.claim, 0, { issuedMs: SLASH.offenceMs + 1 })] });
+  assert.equal(after.ok.length, 0, 'a ticket issued after the offence');
 });

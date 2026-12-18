@@ -43,7 +43,7 @@ test('r41-settle-1a: a claim filed after the 30-day claims window is refused, wh
   } finally { await h.s.d.close(); }
 });
 
-test('r41-settle-1b: as-claimed pays in the order claims reached the seat - a later claim cannot jump the queue by naming an early atMs', async () => {
+test('r41-settle-1b: in-order pays in the order claims reached the seat - a later claim cannot jump the queue by naming an early atMs', async () => {
   const h = await harness({ confirmedMs: Date.now() - 60000, escrowMsat: 3_000_000n });
   try {
     assert.equal((await h.claim(1, 2_000_000n)).status, 201, 'the honest claim, filed first');
@@ -73,10 +73,7 @@ test('5391-d: slashPayoutDue orders equal claim times by ticket id, the same on 
   const slash = { id: 'ab'.repeat(32), node: BAD, offenceMs: 1000, slashMs: 2000, confirmedMs: 2000, escrowMsat: 3_000_000n };
   const mk = (id) => ({ ticket: { id, hoster: BAD, player: id.repeat(32), amountMsat: 2_000_000n, issuedMs: 900, expiryMs: 1500 }, payTo: '5120' + '11'.repeat(32), sig: '00'.repeat(64), atMs: 5000 });
   const run = (claims, rule) => slashPayoutDue({ rule, slash, claims, escrowMsat: 3_000_000n, nowMs: 6000, verify: () => true }).due.map((d) => [d.ticket, String(d.msat)]);
-  const a = run([mk('bb'), mk('aa')], 'as-claimed'), b = run([mk('aa'), mk('bb')], 'as-claimed');
-  assert.deepEqual(a, b, 'two holders with the claims in another row order build the same list');
-  assert.deepEqual(a, [['aa', '2000000'], ['bb', '1000000']]);
-  // the rule in force in protocol 42 ('in-order', ruling #5239): the same order; a claim the escrow cannot cover in full waits
+  // the one rule ('in-order', ruling #5239; kanban #5080): the same order on every holder; a claim the escrow cannot cover in full waits
   const c = run([mk('bb'), mk('aa')]), d = run([mk('aa'), mk('bb')]);
-  assert.deepEqual(c, d); assert.deepEqual(c, [['aa', '2000000']]);
+  assert.deepEqual(c, d, 'two holders with the claims in another row order build the same list'); assert.deepEqual(c, [['aa', '2000000']]);
 });
