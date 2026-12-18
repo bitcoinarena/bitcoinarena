@@ -4,7 +4,7 @@
 // holds the body (census-key.js censusKeyEnvelope), and spending it reveals the leaf beside OP_RETURN "ARN" 'K' H(record) or "ARN" 'R' H(list). The output commits to the leaf, so no relay can
 // take the body off. The same duty_post settings and fee rates as a day's posting, and a node that cannot pay says so and falls to the next. The carrier's key is thrown away: it holds what the
 // reveal pays in fees and no more.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { TAPLEAF_VERSION, tapLeafHash, tapTweak } from '../../arena-protocol/src/bond-script.js';
 import { tapSighash, scriptPathWitness, serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { censusKeyEnvelope } from '../../arena-protocol/src/census-key.js';

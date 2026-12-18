@@ -6,7 +6,10 @@
 // past H every pass writes at >= H and the guard no longer holds. Chain: one honest member that missed the DKG (restart) signs a FAILED
 // STALLED word; two colluding members release their own STALLED words only after block H is mined (or an honest seat restarts after H):
 // the healthy, attested table is reseated at every seat, and the members the three words name absent (the honest holders) are left out.
-// SAFE: a seat that saw the key at threshold attestations before H (and every pass since) does not reseat.
+// SAFE (until 2026-12-17): a seat that saw the key at threshold attestations before H (and every pass since) did not reseat.
+// kanban #5371, spec ruling #5370 comment 16021 (correcting #4470 13636 (1)(ii) and this card): that stop was each seat's own view and split
+// honest seats holding the same words (2026-12-17: 9 of 14 took reseat A, 5 did not). Dropped: f+1 valid STALLED words always reseat at H,
+// whatever a seat saw of the old key since; a rare unneeded reseat is the accepted cost (ruling (3)). The cases below now assert the reseat.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -35,7 +38,7 @@ const CONTRACT = {
   timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes: [], roundIndex: 12,
 };
 
-test('a seat that saw the table key attested before H (and on every pass since) does not reseat on words completed after H', async () => {
+test('kanban #5371 (ruling 16021): a seat that saw the table key attested before H (and on every pass since) still reseats on f+1 words at H', async () => {
   const secrets = Array.from({ length: 20 }, () => new Uint8Array(randomBytes(32)));
   const keys = secrets.map((s) => schnorr.getPublicKey(s));
   const hex = keys.map(toHex);
@@ -66,9 +69,8 @@ test('a seat that saw the table key attested before H (and on every pass since) 
   assert.equal(er.attestStep({ anchorHex: ANCHOR, nodes: S, keyEpoch: 0, claimPkHex, holders, attestedBy: [], attested: true, nowMs: 102, tip: 102 }).attested, true);
   er.takeWords(words, ctx);
   const e = await er.evaluate(ctx, CONTRACT);
-  assert.equal(e.reseated, undefined,
-    `the table key was attested here at tips 100-102, before H; yet the seat reseated at H ${e.reseated && e.reseated.H}, leaving out ${e.reseated && e.reseated.excluded.length} member(s) `
-    + `(this seat among them: ${!!(e.reseated && e.reseated.excluded.includes(hex[0]))}), seated ${e.reseated && JSON.stringify(e.reseated.seated.settlement.map((k) => hex.indexOf(k)))}`);
+  assert.ok(e.reseated, `f+1 words held, block H mined: no reseat (${JSON.stringify(e)})`);
+  assert.equal(e.reseated.H, 102);
 });
 
 // shared set-up of the variants below
@@ -93,7 +95,7 @@ function setup() {
   return { keys, hex, tip, make, words, claimPkHex: toHex(b32(0x55)) };
 }
 
-test('kanban #4821: the attestation before H is kept on disk - a seat restarted after H does not reseat the attested table', async () => {
+test('kanban #5371 (ruling 16021): a seat restarted after H takes the reseat as every other seat does, whatever it saw of the key before', async () => {
   const { keys, tip, make, words, claimPkHex } = setup();
   const S = keys.slice(0, 7);
   const Shex = S.map(toHex).sort();
@@ -105,10 +107,11 @@ test('kanban #4821: the attestation before H is kept on disk - a seat restarted 
   er.attestStep({ anchorHex: ANCHOR, nodes: S, keyEpoch: 0, claimPkHex, holders: Shex, attestedBy: [], attested: true, nowMs: 102, tip: 102 });
   er.takeWords(words(S), ctx);
   const e = await er.evaluate(ctx, CONTRACT);
-  assert.equal(e.reseated, undefined, `reseated at H ${e.reseated && e.reseated.H} after a restart`);
+  assert.ok(e.reseated, `no reseat after a restart: ${JSON.stringify(e)}`);
+  assert.equal(e.reseated.H, 102);
 });
 
-test('kanban #4821: words of a superseded seating do not reseat the current seating whose key is attested', async () => {
+test('kanban #5371 (ruling 16021): words of a superseded seating taken while it was the table\'s reseat at H, whatever this seat saw of the current key', async () => {
   const { keys, tip, make, words, claimPkHex } = setup();
   const Sold = keys.slice(0, 7);
   const Snew = [0, 2, 3, 4, 7, 8, 9].map((i) => keys[i]);
@@ -118,7 +121,8 @@ test('kanban #4821: words of a superseded seating do not reseat the current seat
   // the table now runs on the new seating, whose key is at threshold attestations here from tip 100 on
   for (const h of [100, 101, 102]) { tip.h = h; er.attestStep({ anchorHex: ANCHOR, nodes: Snew, keyEpoch: 0, claimPkHex, holders: Snew.map(toHex).sort(), attestedBy: [], attested: true, nowMs: h, tip: h }); }
   const e = await er.evaluate({ anchorHex: ANCHOR, seriesId: b32(3), roundIndex: 12, ownNodes: Snew.map(toHex).sort(), drawn: Snew, slots: 7 }, CONTRACT);
-  assert.equal(e.reseated, undefined, `reseated at H ${e.reseated && e.reseated.H} on the superseded seating's words`);
+  assert.ok(e.reseated, `no reseat on the words held: ${JSON.stringify(e)}`);
+  assert.equal(e.reseated.H, 102);
 });
 
 test('kanban #4821: a key attested only before the words were signed (and not since) still lets the reseat run', async () => {

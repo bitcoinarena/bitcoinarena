@@ -32,6 +32,9 @@ export function compiledSwitches(root = ROOT) {
 // RULED #4454 (comment 13606), the same kind: dkg-attempts.js MARKET_KEY_WINDOW_FROM_MS (#4427) and CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS (#4095,
 // ruling #4440) are the 1.9 line's cut-overs, read only for rounds below 40 - a round of 40+ runs the new rules with no date read (held below).
 // RULED #4456 (comment 13617), the same: early-reseat-seat.js EARLY_RESEAT_FROM_MS (#4455) guards only tables of protocol below 40.
+// RULED #5109 (comment 14897), the same kind: 1.9's gates of the three fixes 2.0 runs at protocol 42 - its protocol 39 (#3864, the certified
+// price sample), its protocol 34 (#3801, federation-record.js SIGNED_GUARDIAN_HEIGHT) and GATEWAY_LN_PROOF_FROM (#3739) - are 1.9 history:
+// carried as 1.9 ships them, read only for rounds below 40 (a round of 39 certifies its prices as on 1.9), never for a 2.0 seating or body.
 // Should 1.9 move any of these dates, 2.0 moves with it in the same turn.
 const HISTORY = Object.freeze(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'compiled-switches-3929.json'), 'utf8')));
 
@@ -83,4 +86,24 @@ test('#4456 the early reseat date is read only for tables below protocol 40', as
   assert.equal(r.tableRunsTwoZero({ protocolVersion: 39 }), false); assert.equal(r.tableRunsTwoZero(null), false);
   const src = readFileSync(join(ROOT, 'arena-node/src/early-reseat-seat.js'), 'utf8');
   assert.match(src, /if \(typeof blockTimeAt === 'function' && !tableRunsTwoZero\(contract\)\) \{/, 'the date is read only for a table below 40');
+});
+
+test('#5109 the 1.9 gates of the three held fixes are history: 39 only for a 1.9 round, GATEWAY_LN_PROOF_FROM and SIGNED_GUARDIAN_HEIGHT read by no 2.0 rule', async () => {
+  const c = await import('../src/constants.js');
+  // #3864: 1.9's 39 as on 1.9; 40 and 41 (live on 2.0 before it) unchanged; 2.0's 42 and on
+  assert.equal(c.CERTIFIED_SAMPLE_VERSION, 39); assert.equal(c.HELD_FIXES_VERSION, 42);
+  assert.deepEqual([38, 39, 40, 41, 42, 43].map((v) => c.certifiesPrices(v)), [false, true, false, false, true, true]);
+  // #3739: 1.9's cut-over table, carried byte for byte, and the 2.0 gateway watch reads the version in force instead
+  const g = await import('../src/gateway-claim.js');
+  assert.deepEqual({ ...g.GATEWAY_LN_PROOF_FROM }, { mainnet: 0, testnet4: 169488, regtest: 0 });
+  const watch = readFileSync(join(ROOT, 'arena-node/src/gateway-watch.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  assert.doesNotMatch(watch, /GATEWAY_LN_PROOF_FROM|gatewayLnProofRequired\b/, 'the 2.0 gateway seating reads 1.9\'s cut-over');
+  assert.match(watch, /lnProofRequiredAt/);
+  // #3801: 1.9's height table (all null) is in the history above, and the 2.0 body reads the version in force instead
+  const f = await import('../src/federation-record.js');
+  assert.deepEqual({ ...f.SIGNED_GUARDIAN_HEIGHT }, { mainnet: null, testnet4: null, regtest: null });
+  assert.equal(HISTORY['arena-protocol/src/federation-record.js:SIGNED_GUARDIAN_HEIGHT'], 'Object.freeze({ mainnet: null, testnet4: null, regtest: null })');
+  const records = readFileSync(join(ROOT, 'arena-node/src/federation-records.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  assert.doesNotMatch(records, /listsSignedGuardians\(|SIGNED_GUARDIAN_HEIGHT/, 'the 2.0 federation record body reads 1.9\'s height');
+  assert.match(records, /listsSignedGuardiansAt\(/);
 });

@@ -57,6 +57,15 @@ export const ASK_MS = 2000;
  *  (A cap on the total share was tried and refused an honest catch-up burst - a viewer arriving late - so many short asks are not
  *  bounded here; each is bounded by KEPT_FREE_MS.) */
 export const KEPT_FREE_MS = 100;
+/** kanban #5377: AN HONEST CATCH-UP ON A SLOW MACHINE IS NOT THE #3883 GHOST. A stepTo that steps many ticks at once (a late viewer:
+ *  ghosts.js steps at most STEP_BUDGET 150 a picture) is free for KEPT_TICK_FREE_MS per tick it steps, when that is more than
+ *  KEPT_FREE_MS. On a slow CI runner or a loaded seat the truck's 150-tick step took >100 ms, every step of a 6000-tick catch-up was
+ *  charged, a later step's deadline was cut to ~227 ms and missed, and the warm ghost ended. Per published tick this is far less than
+ *  the KEPT_FREE_MS a live picture of ONE tick is already free for (3 ms against 100 ms), and the ticks a ghost can step are the ones
+ *  its driver published, so a core gains nothing over the live case; the picture-only asks (pose, open, drop) and a one-tick stepTo keep
+ *  KEPT_FREE_MS. Counted up to KEPT_TICKS_MAX ticks an ask (STEP_BUDGET), so no caller's larger step buys more. */
+export const KEPT_TICK_FREE_MS = 3;
+export const KEPT_TICKS_MAX = 150;
 export const KEPT_SLOW_MS = ASK_MS;
 export const KEPT_WINDOW_MS = 60000;
 /** Loading a core: its thread started and its modules' top level evaluated. */
@@ -106,7 +115,9 @@ export function lingeringCores(name = null) {
   }
   return n;
 }
-const DEADLINE = { replay: 'callMs', stepTo: 'stepMs' };
+// kanban #5381: a day game's levelSeed is asked once per round and kept; under seat load an honest search passed ASK_MS (2 s) and the
+// timeout ended the core's thread for every later call of that game on the seat (OPR entries unanswered all day) - it gets LOAD_MS
+const DEADLINE = { replay: 'callMs', stepTo: 'stepMs', levelSeed: 'loadMs' };
 
 /** A core's files as core-hash.js hashes a tree (the rule an app takes from arena-sdk/core-hash, kanban #691): the hash, and each file's text by path. */
 function treeOf(root) {
@@ -163,7 +174,11 @@ export const RUN_LENGTH_ANSWER_MAX = 64;
  *  characters. A day game's levelSeed padded with ~2 M values inside ANSWER_MAX was revived on the seat's thread at every pluginForRound of a
  *  day round and every stranger's GET /day-board, ~1.1 s each, again every 5 s. A longer answer is refused before it is parsed. */
 export const LEVEL_SEED_ANSWER_MAX = 256;
-const ANSWER_MAX_OF = { decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX };
+/** THE LONGEST META ANSWER, in characters (kanban #5398, audit r41-hosting-2): a short name, a few flags and integers - under 512 characters.
+ *  meta is asked at every load of a core (registration, start, after each idle sweep, the day board), and a core whose name was a 1.5 M-value
+ *  array was revived on the seat's thread each time (~0.9 s). The driver now hands a short string name; a longer answer is refused unparsed. */
+export const META_ANSWER_MAX = 4 * 1024;
+const ANSWER_MAX_OF = { meta: META_ANSWER_MAX, decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX };
 const reviveFor = (op, s) => {
   const max = ANSWER_MAX_OF[op];
   if (max !== undefined && typeof s === 'string' && s.length > max) throw new Error(`the core answered ${op} with ${s.length} characters, and a ${op} answer has at most ${max}`);
@@ -368,7 +383,7 @@ function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, ar
     // kanban #1813: unknown until the core thread writes its own memory as it takes this call (before the post: never stale)
     Atomics.store(ctrl, C.FROM_MB, -1);
     port1.postMessage({ op: String(op), json: plain(input) });
-    const ms = Number.isFinite(within) ? Math.max(1, Math.min(within, { callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'])) : { callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'];
+    const ms = Number.isFinite(within) ? Math.max(1, Math.min(within, { callMs, stepMs, askMs, loadMs }[DEADLINE[op] || 'askMs'])) : { callMs, stepMs, askMs, loadMs }[DEADLINE[op] || 'askMs'];
     const a = yield* waitG(ms, op);
     // kanban #2165, #2232, #2304: a failure text past WHY_MAX (or not a string) is never thrown into the node - a bounded one is
     if (!a.ok && !whyBounded(a.why)) throw new Error(`the core failed in ${op} with a message longer than ${WHY_MAX} characters`);
@@ -407,7 +422,12 @@ const PURE_MAX = 4096;
  *
  * EVERY CALL THE NODE SIGNS ON IS ANSWERED BY A THREAD STARTED FOR IT (kanban #1721, #1792, #1831): meta, runTicks,
  * runTicksFits, replay and decide each run on a core thread loaded from the core's files for that one call and ended after
- * it (about 16 ms for the truck's 450 KB, measured), so the answer is a function of the files and the input alone. Before,
+ * it, so the answer is a function of the files and the input alone. kanban #5154, measured 2026-12-18 on a loaded test machine (load
+ * 8-12, node 24, medians of 8-10, the truck's 450 KB, no bubblewrap): starting and loading one such thread is about 25 ms (18 to the
+ * thread's first line - the core process starts a worker, ~9 ms bare - then lockdown 1, compile + link 3.5, top level 1.3), its first
+ * call pays V8's lazy compile of what it runs (a one-tick replay 9-12 ms), the end 3.5 ms: a signed call 34 ms, 39 ms under the
+ * version-40 count. A core's first load in a process (instrument 25-36 ms, compile apart 28 ms, its core process) is 80-140 ms.
+ * The ~470 ms of #5138 was not seen again; core-start-5154.test.js bounds it. Before,
  * one thread served a core's whole life: a core that counted its calls in a module variable answered the same call 10 on
  * a fresh thread and 9 after one call (measured), and the arrays an earlier call dropped decided whether a later one was
  * ended - a seat's answer to a round depended on which rounds it had replayed before, and when. The long-lived thread
@@ -453,7 +473,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   const heldNow = (now) => {
     while (keptHeld.length && keptHeld[0][0] <= now - KEPT_WINDOW_MS) keptHeld.shift();
     let slow = 0;
-    for (const [, ms] of keptHeld) slow += Math.max(0, ms - KEPT_FREE_MS);
+    for (const [, ms, free] of keptHeld) slow += Math.max(0, ms - free);
     return slow;
   };
   const end = (why) => { ended = why; kept.end(why); };
@@ -474,12 +494,15 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
       // seats need not agree on them.
       const t0 = oneThread ? 0 : performance.now();
       let cut = false;
+      // kanban #5377: what this ask may hold the thread without being charged (KEPT_TICK_FREE_MS above)
+      const ticks = op === 'stepTo' && input && Array.isArray(input.words) ? Math.min(input.words.length, KEPT_TICKS_MAX) : 0;
+      const free = Math.max(KEPT_FREE_MS, ticks * KEPT_TICK_FREE_MS);
       if (!oneThread) {
         const slow = heldNow(t0);
         if (slow >= KEPT_SLOW_MS)
           throw new Error(`this core's warm ghost held this seat's thread ${Math.round(slow)} ms past ${KEPT_FREE_MS} ms an ask in the last ${KEPT_WINDOW_MS / 1000} s: it is not asked again here for now`);
-        const left = Math.floor(KEPT_SLOW_MS - slow + KEPT_FREE_MS);
-        const own = Math.min({ callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'], Number.isFinite(within) ? within : Infinity);
+        const left = Math.floor(KEPT_SLOW_MS - slow + free);
+        const own = Math.min({ callMs, stepMs, askMs, loadMs }[DEADLINE[op] || 'askMs'], Number.isFinite(within) ? within : Infinity);
         if (left < own) { within = left; cut = true; }
       }
       try {
@@ -495,7 +518,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
       catch (e) { if (!oneThread && !cut && /did not stop within \d+ ms/.test(String(e && e.message))) keptMisses++; throw e; }
       finally {
         if (oneThread && kept.ended()) ended = kept.ended();
-        if (!oneThread) { const now = performance.now(); if (now - t0 > KEPT_FREE_MS) keptHeld.push([now, now - t0]); }
+        if (!oneThread) { const now = performance.now(); if (now - t0 > free) keptHeld.push([now, now - t0, free]); }
       }
     }
     const key = PURE.has(op) ? `${op}\0${plain(input)}` : null;
@@ -537,7 +560,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   // the core's meta from the thread just loaded, before it was asked anything: what a thread of its own would answer
   let meta;
   // the meta ask inside the trial's one deadline when one is given (kanban #1719)
-  try { meta = revive(kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
+  try { meta = reviveFor('meta', kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
   memo.set(`meta\0${plain({})}`, JSON.stringify(meta));
   return Object.freeze({ call, callAsync, meta, end: () => end('ended by the node'), lastEnd: () => last.lastEnd(), endedWhy: () => ended, highWaterMb: () => last.highWaterMb() });
 }

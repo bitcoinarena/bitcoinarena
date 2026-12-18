@@ -4,27 +4,37 @@
 // Each pass, for each slash with no round whose proof is SERVED_FOREIGN_FILE and whose fallback is confirmed: the escrow it stands at now (the
 // fallback's escrow output, then each payout's change), the list due under SLASH_PAYOUT_RULE from this seat's own claims, and - for a holder of
 // the census key, on its turn - the spend, signed by a threshold of holders who each rebuild it from their own claims (kind 'served-file-payout').
-// The first escrow waits its leaf's CSV (slash_fallback_blocks); every payout escrow after it pays at once.
-import { schnorr } from '@noble/curves/secp256k1.js';
+// The first escrow waits its leaf's CSV (slash_fallback_blocks); every payout escrow after it pays SLASH_PAYOUT_BATCH_BLOCKS (6) blocks after it
+// confirmed - a batch every 6 blocks for the claims come in since the last one (spec 14814 4', kept by ruling #5239 R3).
+import { schnorr } from './schnorr.js';
 import { slashEscrowOutput, escrowWitness } from '../../arena-protocol/src/slash-release.js';
 import { payoutEscrowOutput, reservesOutput, servedFilePayoutSpend } from '../../arena-protocol/src/served-file-payout.js';
 import { scriptPathWitness, serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
+import { SLASH_PAYOUT_BATCH_BLOCKS } from '../../arena-protocol/src/served-file.js';   // spec ruling #5239 R3
 import { gatherCensusSignature } from './census-sign.js';
 
 const display = (internal) => toHex(Uint8Array.from(fromHex(internal)).reverse());
+/**
+ * WHEN AN ESCROW LEG MAY BE SPENT (spec ruling #5239 R3): the fallback's escrow at its leaf's CSV, each payout's change escrow once it is
+ * SLASH_PAYOUT_BATCH_BLOCKS deep - so the payouts come in batches every 6 blocks. `confHeight` the height it confirmed at, `tip` the tip now.
+ */
+export const payoutLegOpens = ({ firstLeg, confHeight, tip, fallbackBlocks }) => tip >= confHeight + (firstLeg ? fallbackBlocks : SLASH_PAYOUT_BATCH_BLOCKS) - 1;
 const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|block ?chain)|txn-already-known|txn-already-in-mempool|already known/i;
 
 /**
- * `payoutOf(proofHex, escrowMsat)` -> { due: [{ ticket, payTo, msat }], reservesMsat|null } or null: the server's list under the rule, `paid` the
- * ticket ids earlier spends carried here. Everything else as slash-release-run hands its runs.
+ * `payoutOf(proofHex, escrowMsat, paid, { nowMs })` -> { due: [{ ticket, payTo, msat, claimKey, player }], reservesMsat|null, deferred? } or null:
+ * the server's list under the rule, `paid` what earlier spends carried here ([{ ticket, claimKey, player }]; a row from before keeps bare ticket
+ * ids), `nowMs` the cut-off (chain time). `chainTimeAt(height)` the median time of a block in ms (kanban #5247). Everything else as slash-release-run
+ * hands its runs.
  */
 export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf,
-  fetchFn = fetch, send, confirmedOf, payoutOf, now = Date.now, log = () => {}, feeSats = 1000n }) {
+  fetchFn = fetch, send, confirmedOf, payoutOf, now = Date.now, log = () => {}, feeSats = 1000n, chainTimeAt = null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS sf_payouts (start TEXT NOT NULL, seq INTEGER NOT NULL, escrow_in TEXT NOT NULL, txid TEXT NOT NULL, paid TEXT NOT NULL, change_vout INTEGER, change_value INTEGER, closing INTEGER NOT NULL,
     sent TEXT, PRIMARY KEY (start, seq))`);
   const contexts = new Map();
+  const CUT_OFF_LAG = 6;
   async function contextOf(start) {
     if (contexts.has(start)) return contexts.get(start);
     const h = db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
@@ -38,7 +48,8 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     if (at < 0) { contexts.set(start, null); return null; }
     const censusKey = fromHex(h.census_key);
     const first = slashEscrowOutput({ censusKey, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
-    const ctx = { start, h, proofHex: h.proof_id, censusKey, first, paidByFallback: (conf.table.entries || []).map((x) => toHex(x.entryId)), firstAt: { txid: conf.txid, vout: at + 1, value: BigInt(conf.table.outputs[at].value) },
+    // the claims the fallback paid, with the round key its table names (the claim key comes from the claim body held here, served-file.js slashPaidKeys)
+    const ctx = { start, h, proofHex: h.proof_id, censusKey, first, paidByFallback: (conf.table.entries || []).map((x) => ({ ticket: toHex(x.entryId), player: x.playerPubkey ? toHex(x.playerPubkey) : null })), firstAt: { txid: conf.txid, vout: at + 1, value: BigInt(conf.table.outputs[at].value) },
       change: payoutEscrowOutput({ censusKey }, { tweakPoint }), reserves: reservesOutput({ censusKey }, { tweakPoint }) };
     contexts.set(start, ctx);
     return ctx;
@@ -70,20 +81,35 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     const tip = await tipHeight();
     return { cur: { ...cur, confHeight: tip - got.confirmations + 1 }, paid };
   }
-  function build(ctx, w) {
-    const got = payoutOf(ctx.proofHex, w.cur.value * 1000n, w.paid);
-    if (!got) return { ok: false, why: 'no standing slash of that proof here' };
-    const out = w.cur.firstLeg ? ctx.first : ctx.change;
-    return servedFilePayoutSpend({ escrow: { txid: fromHex(w.cur.txid).reverse(), vout: w.cur.vout, value: w.cur.value, leafHash: w.cur.firstLeg ? out.leaves.fallback : out.leafHash,
-      sequence: w.cur.firstLeg ? clocks.fallbackBlocks : 0xfffffffd, script: out.script }, proofId: fromHex(ctx.proofHex), due: got.due, reservesMsat: got.reservesMsat, change: ctx.change, reserves: ctx.reserves, feeSats });
+  /**
+   * THE EVALUATION CUT-OFF FROM THE CHAIN (cross-family review finding 3, kanban #5247): the median time of the block at `height` - the asker's tip,
+   * named in its request, so every holder judges the window's end at the same moment. A run with no chain time reader (tests) takes its clock.
+   */
+  async function cutOffAt(height) {
+    if (typeof chainTimeAt !== 'function') return { ok: true, atMs: now() };
+    let ms = null; try { ms = Number(await chainTimeAt(height)); } catch { ms = null; }
+    return Number.isFinite(ms) && ms > 0 ? { ok: true, atMs: ms } : { ok: false, why: `the median time of block ${height} cannot be read here` };
   }
-  const opens = (w, tip) => !w.cur.firstLeg || tip >= w.cur.confHeight + clocks.fallbackBlocks - 1;
+  function build(ctx, w, atMs) {
+    const got = payoutOf(ctx.proofHex, w.cur.value * 1000n, w.paid, { nowMs: atMs });
+    if (!got) return { ok: false, why: 'no standing slash of that proof here' };
+    if (got.deferred) return { ok: false, why: got.deferred };
+    const out = w.cur.firstLeg ? ctx.first : ctx.change;
+    const spend = servedFilePayoutSpend({ escrow: { txid: fromHex(w.cur.txid).reverse(), vout: w.cur.vout, value: w.cur.value, leafHash: w.cur.firstLeg ? out.leaves.fallback : out.leafHash,
+      sequence: w.cur.firstLeg ? clocks.fallbackBlocks : 0xfffffffd, script: out.script }, proofId: fromHex(ctx.proofHex), due: got.due, reservesMsat: got.reservesMsat, change: ctx.change, reserves: ctx.reserves, feeSats });
+    if (!spend.ok) return spend;
+    // EACH PAYMENT IS KEPT WITH ITS CLAIM KEY AND ROUND KEY (cross-family review finding 1, kanban #5247): the next batch takes them as paid even
+    // when this seat no longer holds that claim's body
+    const byTicket = new Map(got.due.map((d) => [String(d.ticket), d]));
+    return { ...spend, paidKeys: spend.paid.map((t) => { const d = byTicket.get(String(t)) || {}; return { ticket: String(t), claimKey: d.claimKey || null, player: d.player || null }; }) };
+  }
+  const opens = (w, tip) => payoutLegOpens({ firstLeg: w.cur.firstLeg, confHeight: w.cur.confHeight, tip, fallbackBlocks: clocks.fallbackBlocks });
   function keep(ctx, w, b) {
     const txid = display(toHex(parseTransaction(serializeSpend({ ...b.tx, witnesses: [[new Uint8Array(64)]] })).txid));
     const back = b.tx.outputs.findIndex((o, i) => i > 0 && toHex(o.script) === toHex(ctx.change.script));
     if (db.prepare('SELECT 1 FROM sf_payouts WHERE start = ? AND txid = ?').get(ctx.start, txid)) return txid;
     db.prepare('INSERT OR IGNORE INTO sf_payouts (start, seq, escrow_in, txid, paid, change_vout, change_value, closing, sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)')
-      .run(ctx.start, rowsOf(ctx.start).length, w.cur.name, txid, JSON.stringify(b.paid), back >= 0 ? back : null, back >= 0 ? Number(b.tx.outputs[back].value) : null, b.closing ? 1 : 0);
+      .run(ctx.start, rowsOf(ctx.start).length, w.cur.name, txid, JSON.stringify(b.paidKeys || b.paid), back >= 0 ? back : null, back >= 0 ? Number(b.tx.outputs[back].value) : null, b.closing ? 1 : 0);
     return txid;
   }
   async function pass() {
@@ -94,12 +120,14 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
       if (!ctx || !heldKey(ctx.censusKey)) continue;
       const w = await walk(ctx);
       if (!w.cur || !opens(w, tip)) continue;
-      const b = build(ctx, w);
+      const cut = await cutOffAt(tip);
+      if (!cut.ok) { log(`[served-file] the payout of ${ctx.start.slice(0, 16)} waits: ${cut.why}`); continue; }
+      const b = build(ctx, w, cut.atMs);
       if (!b.ok) { if (b.due !== false) log(`[served-file] the payout of ${ctx.start.slice(0, 16)} waits: ${b.why}`); continue; }
       const holders = (await holdersOf(toHex(ctx.censusKey), ctx.h.height)).map((x) => x.key);
       const threshold = thresholdOf(toHex(ctx.censusKey));
       if (!threshold) continue;
-      const request = { kind: 'served-file-payout', start: ctx.start, escrow: w.cur.name, outputsId: b.outputsId };
+      const request = { kind: 'served-file-payout', start: ctx.start, escrow: w.cur.name, outputsId: b.outputsId, atHeight: tip };
       const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: ctx.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own: heldKey(ctx.censusKey) ? signer() : null, fetchFn });
       if (!got.ok) { log(`[served-file] the payout of ${ctx.start.slice(0, 16)} was not signed: ${got.why}`); done.push({ start: ctx.start, ok: false, why: got.why }); continue; }
       const witness = w.cur.firstLeg ? escrowWitness({ escrow: ctx.first, path: 'fallback', signature: got.signature }) : scriptPathWitness({ stack: [got.signature], script: ctx.change.leaf, controlBlock: ctx.change.controlBlock });
@@ -119,8 +147,18 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     const w = await walk(ctx);
     if (!w.cur) return { ok: false, why: w.wait || 'that escrow is spent to the end' };
     if (w.cur.name !== String(request.escrow)) return { ok: false, why: `this seat's escrow is ${w.cur.name.slice(0, 16)}, not that one` };
-    if (!opens(w, await tipHeight())) return { ok: false, why: 'that escrow\'s leaf has not opened yet' };
-    const b = build(ctx, w);
+    const tip = await tipHeight();
+    if (!opens(w, tip)) return { ok: false, why: 'that escrow\'s leaf has not opened yet' };
+    // the asker's cut-off block: one this seat holds, at most CUT_OFF_LAG blocks below its tip (a stale ask is refused, the asker asks again)
+    let at = tip;
+    if (typeof chainTimeAt === 'function') {
+      at = Number(request.atHeight);
+      if (!Number.isSafeInteger(at) || at > tip) return { ok: false, why: `the cut-off block ${request.atHeight} is not on this seat's chain yet` };
+      if (at < tip - CUT_OFF_LAG) return { ok: false, why: `the cut-off block ${at} is more than ${CUT_OFF_LAG} blocks below this seat's tip ${tip}` };
+    }
+    const cut = await cutOffAt(at);
+    if (!cut.ok) return cut;
+    const b = build(ctx, w, cut.atMs);
     if (!b.ok) return b;
     if (b.outputsId !== String(request.outputsId)) return { ok: false, why: 'this seat\'s own list builds other outputs' };
     keep(ctx, w, b);

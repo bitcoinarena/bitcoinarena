@@ -114,9 +114,19 @@ export function combine(words, { attestors = [], threshold, manifest = null, ver
   const ridOf = (x) => { try { return x === null || x === undefined ? null : (typeof x === 'string' ? x.toLowerCase() : toHex(x)); } catch { return null; } };
   const rid = roundId !== null ? ridOf(roundId) : (words && words[0] && words[0].body ? ridOf(words[0].body.roundId) : null);
   if (manifest && Array.isArray(manifest.attestors) && manifest.attestors.length && Number.isInteger(manifest.attestThreshold) && manifest.attestThreshold > 0) {
-    attestors = manifest.attestors;
-    threshold = manifest.attestThreshold;
+    // THE BACKUP SET COMBINES TOO, NEVER MIXED WITH THE FIRST (kanban #5384, #1328): the manifest's first set first; when it holds no
+    // threshold and the manifest names a backup set, that set alone by its own threshold (attested.js attestationStands takes either set,
+    // the backup one once it is open) - else a withholding first-set attestor left the backup set's signed round VOID at its deadline
+    const first = combineBy(words, manifest.attestors, manifest.attestThreshold, verify, rid);
+    if (first) return first;
+    const b = manifest.backupAttestors;
+    if (b && Array.isArray(b.attestors) && b.attestors.length && Number.isInteger(b.threshold) && b.threshold > 0) return combineBy(words, b.attestors, b.threshold, verify, rid);
+    return null;
   }
+  return combineBy(words, attestors, threshold, verify, rid);
+}
+function combineBy(words, attestors, threshold, verify, rid) {
+  const ridOf = (x) => { try { return x === null || x === undefined ? null : (typeof x === 'string' ? x.toLowerCase() : toHex(x)); } catch { return null; } };
   const named = new Set(attestors.map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k))));
   const byBody = new Map();
   for (const w of words) {
@@ -201,7 +211,9 @@ export function marketVersions({ games = [], name, key, mode = 'outcome', ids = 
   for (const [id, m] of all) {
     if (m.resultType !== RESULT_TYPE.ATTESTED || m.gameName !== name) continue;
     if (isScalar(m) !== (mode === 'value')) continue;
-    if (!m.attestors.some((a) => toHex(a) === keyHex)) continue;
+    // a backup attestor (kanban #5384) signs for the market as its first set does
+    const backupKeys = (m.backupAttestors && Array.isArray(m.backupAttestors.attestors)) ? m.backupAttestors.attestors : [];
+    if (![...m.attestors, ...backupKeys].some((a) => toHex(a) === keyHex)) continue;
     if (!named.has(id)) {
       const signed = developerSigned(m, verify).ok;   // one key's signature, or a key set's threshold (kanban #3989)
       if (!signed) continue;

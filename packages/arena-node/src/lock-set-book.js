@@ -15,7 +15,7 @@
 import { textUpTo } from './peer-read.js';
 /** The most of a peer's GET /lock-set answer read (kanban #2706). */
 const LOCK_SET_ANSWER_MOST = 262144;
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';

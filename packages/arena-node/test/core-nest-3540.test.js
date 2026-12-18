@@ -13,8 +13,8 @@ const N = DEPTH_MAX;
 const load = (src) => loadCore({ files: new Map([['core.mjs', src]]), entry: 'core.mjs' }, { name: 'nest-3540' });
 /** The core's top level sets SAID (a string); answers it, or throws why the core was refused. */
 const said = (body) => {
-  const box = load(`${body}\nexport const DECIDE = { name: SAID, decide(moves) { const out = {}; for (const m of moves) out[m.key] = 'WIN'; return out; } };`);
-  try { return box.meta.name; } finally { box.end(); }
+  const box = load(`${body}\nexport const DECIDE = { name: 'nest', decide() { return SAID; } };`);
+  try { return box.call('decide', { moves: [], config: {} }); } finally { box.end(); }
 };
 const refusal = (body) => { try { said(`${body}\nconst SAID = 'loaded';`); return 'loaded'; } catch (e) { return e.message; } };
 

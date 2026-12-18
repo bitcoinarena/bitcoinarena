@@ -62,7 +62,10 @@ test('#5126 framed: the way back is a message to the lobby, the frame does not l
   p.A.ready.catch(() => {});
   p.A.back('the player');
   assert.deepEqual(p.assigned, []);
-  assert.deepEqual(JSON.parse(JSON.stringify(p.posted)), [{ m: { type: 'arena-hosted-back', v: 1, round: RID, url: `${BACK}?returned=${RID}` }, o: ORIGIN }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(p.posted)), [{ m: { type: 'arena-hosted-back', v: 1, round: RID, url: `${BACK}?returned=${RID}`, why: 'the player' }, o: ORIGIN }]);
+  // v32: a market's window over says so, so the lobby can frame the next window
+  p.A.back('window over');
+  assert.equal(JSON.parse(JSON.stringify(p.posted))[1].m.why, 'window over');
 });
 
 test('#5126 not framed (a hoster\'s address opened on its own): the confirmation window as before, and the way back by the address', () => {
@@ -148,8 +151,29 @@ test('#5126 Up or Down v30\'s prices: the round\'s seats\' samples, each as two 
   const P = W.ARENA_UPDOWN_V30.pricesOf;
   const a = { samples: [{ tick: 0, priceCents: 8650000 }, { tick: 3, priceCents: 8661234 }] };
   const liar = { samples: [{ tick: 0, priceCents: 1 }, { tick: 4, priceCents: 99999999 }] };
-  assert.deepEqual({ ...P([a, a, liar], 3) }, { beat: 8650000, now: 8661234, tick: 3 });
-  assert.deepEqual({ ...P([a, liar], 2) }, { beat: null, now: null, tick: null }, 'no two seats agree: not known');
-  assert.deepEqual({ ...P([{ samples: [] }, null, { nope: 1 }], 3) }, { beat: null, now: null, tick: null }, 'seats that serve none');
-  assert.deepEqual({ ...P([a], 1) }, { beat: 8650000, now: 8661234, tick: 3 }, 'a one-seat committee');
+  assert.deepEqual({ ...P([a, a, liar], 3) }, { beat: 8650000, beatTick: 0, now: 8661234, tick: 3 });
+  assert.deepEqual({ ...P([a, liar], 2) }, { beat: null, beatTick: null, now: null, tick: null }, 'no two seats agree: not known');
+  assert.deepEqual({ ...P([{ samples: [] }, null, { nope: 1 }], 3) }, { beat: null, beatTick: null, now: null, tick: null }, 'seats that serve none');
+  assert.deepEqual({ ...P([a], 1) }, { beat: 8650000, beatTick: 0, now: 8661234, tick: 3 }, 'a one-seat committee');
+});
+
+test('#5126 v32: sample 0 not standing - the earliest agreed sample of the first 30 s stands in, named by its tick; none in 30 s, not known', () => {
+  const W = {};
+  runInNewContext(readFileSync(join(ROOT, 'tools/hosted-games/updown-v30.js'), 'utf8'), { window: W, Math, Number, Object, JSON, Array, String });
+  const P = W.ARENA_UPDOWN_V30.pricesOf;
+  // live 2026-12-16 10:30: k 0 had 3 of 5 readings (no sample), k 1 (tick 300) stood
+  const late = { samples: [{ tick: 300, priceCents: 4371454 }, { tick: 600, priceCents: 4371500 }] };
+  assert.deepEqual({ ...P([late, late], 2) }, { beat: 4371454, beatTick: 300, now: 4371500, tick: 600 });
+  const tooLate = { samples: [{ tick: 2100, priceCents: 4371454 }] };
+  assert.deepEqual({ ...P([tooLate, tooLate], 2) }, { beat: null, beatTick: null, now: 4371454, tick: 2100 }, 'past 30 s: no price to beat');
+});
+
+test('#5126 v32: an order\'s expiry is the life it asked counted from the answer (the page counts it from the lock, #4901)', () => {
+  const W = {};
+  runInNewContext(readFileSync(join(ROOT, 'tools/hosted-games/updown-v30.js'), 'utf8'), { window: W, Math, Number, Object, JSON, Array, String });
+  const E = W.ARENA_UPDOWN_V30.expiryAfterAnswer;
+  // live: asked 10:42:20 with 60 s, answered 10:44:45 - the order lives to 10:45:45, not 10:43:20
+  const asked = Date.UTC(2026, 11, 16, 10, 42, 20), answered = Date.UTC(2026, 11, 16, 10, 44, 45);
+  assert.equal(E(asked + 60000, asked, answered), answered + 60000);
+  assert.equal(E(0, asked, answered), 0, 'no expiry asked: none');
 });

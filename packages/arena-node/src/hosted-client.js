@@ -54,11 +54,19 @@ export function httpOriginOf(address, scheme = 'https') {
  */
 export function inlineHashes(bytes, tag) {
   const html = Buffer.from(bytes).toString('utf8');
-  const re = tag === 'script' ? /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi : /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi;
+  // ONE PASS, LINEAR (kanban #5400): a lazy whole-block regex re-scanned to the end from every opener with no closer - quadratic, 512 KiB of
+  // '<script>' openers took ~5 s of the seat thread per GET /play. Same blocks as /<tag\b([^>]*)>([\s\S]*?)<\/tag\s*>/gi: the first '>' after
+  // the opener ends it, the first closer after that ends the block; an opener with no '>' or no closer after it means none later has one either
+  const open = tag === 'script' ? /<script\b/gi : /<style\b/gi;
+  const close = tag === 'script' ? /<\/script\s*>/gi : /<\/style\s*>/gi;
   const out = [];
-  for (const m of html.matchAll(re)) {
-    if (tag === 'script' && /(^|\s)src\s*=/i.test(m[1])) continue;
-    out.push(`'sha256-${createHash('sha256').update(m[2], 'utf8').digest('base64')}'`);
+  for (let pos = 0; ;) {
+    open.lastIndex = pos; const o = open.exec(html); if (!o) break;
+    const gt = html.indexOf('>', o.index + o[0].length); if (gt < 0) break;
+    close.lastIndex = gt + 1; const c = close.exec(html); if (!c) break;
+    pos = c.index + c[0].length;
+    if (tag === 'script' && /(^|\s)src\s*=/i.test(html.slice(o.index + o[0].length, gt))) continue;
+    out.push(`'sha256-${createHash('sha256').update(html.slice(gt + 1, c.index), 'utf8').digest('base64')}'`);
   }
   return out;
 }
@@ -122,7 +130,7 @@ export function clientOf(g) {
 export function assetIndex(gamesOf) {
   const checked = new Map();   // abs path -> { stamp, ok }
   return {
-    file(hash) {
+    file(hash, dest) {
       let a = null; const claims = new Set();   // kanban #4633: every hosted game's type for these bytes, not the first game's
       for (const g of gamesOf()) { const x = g && g.assets instanceof Map ? g.assets.get(hash) : null; if (x) { if (!a) a = x; claims.add(x.type); } }
       if (!a) return { ok: false, status: 404, why: 'no game this node hosts carries that asset' };
@@ -136,7 +144,7 @@ export function assetIndex(gamesOf) {
         if (checked.size > 8192) checked.delete(checked.keys().next().value);
       }
       if (!c.ok) return { ok: false, status: 503, why: 'that asset changed on this node\'s disk: not served' };
-      return { ok: true, abs, size: st.size, type: contentTypeOf(`a.${assetTypeOf(claims, c.head) || a.type}`) };
+      return { ok: true, abs, size: st.size, type: contentTypeOf(`a.${assetTypeOf(claims, c.head, dest) || a.type}`) };
     },
   };
 }
@@ -156,19 +164,28 @@ const MAGIC = Object.freeze({
   ico: (b) => b.length >= 4 && b[0] === 0 && b[1] === 0 && b[2] === 1 && b[3] === 0,
 });
 // the most specific first: a type whose bytes prove it, then the types a browser loads only under their own content type (nosniff), then the
-// rest, and last the generic ones any game can read with fetch whatever the content type
-const TYPE_RANK = ['wasm', 'png', 'gif', 'jpg', 'jpeg', 'webp', 'wav', 'ogg', 'woff', 'woff2', 'ico', 'js', 'mjs', 'css', 'json',
+// rest, and last the generic ones any game can read with fetch whatever the content type. kanban #5399: css and json rank above js/mjs, so a
+// claim never upgrades a stylesheet or JSON file to a script; a script asked as a script still comes as one (DEST_TYPES).
+const TYPE_RANK = ['wasm', 'png', 'gif', 'jpg', 'jpeg', 'webp', 'wav', 'ogg', 'woff', 'woff2', 'ico', 'css', 'json', 'js', 'mjs',
   'ttf', 'mp3', 'mp4', 'webm', 'unityweb', 'bin', 'data', 'txt'];
+// kanban #5399: what a browser asks for (its Sec-Fetch-Dest) picks among the claims the types that load there - an honest game's
+// <link rel=stylesheet> gets css, its <script> or worker gets js, its JSON module import gets json, whatever another hosted game claims
+const SCRIPT_TYPES = ['js', 'mjs'];
+const DEST_TYPES = Object.freeze({ style: ['css'], json: ['json'], script: SCRIPT_TYPES, worker: SCRIPT_TYPES, sharedworker: SCRIPT_TYPES,
+  serviceworker: SCRIPT_TYPES, audioworklet: SCRIPT_TYPES, paintworklet: SCRIPT_TYPES });
 
 /**
  * The type an asset is served as when the hosted games list it under `claims` (a Set of ASSET_TYPES), its bytes beginning with `head`
  * (kanban #4633): a binary type counts only when the bytes carry its signature, and of the rest the most specific (TYPE_RANK) wins - the
- * same answer whatever order the games are hosted in. null when no claim stands (the caller then serves the first game's, as before).
+ * same answer whatever order the games are hosted in; `dest` (the request's Sec-Fetch-Dest, kanban #5399) narrows the claims to the types
+ * that load there when one of them stands. null when no claim stands (the caller then serves the first game's, as before).
  */
-export function assetTypeOf(claims, head) {
+export function assetTypeOf(claims, head, dest) {
   const b = Buffer.isBuffer(head) ? head : Buffer.alloc(0);
-  const standing = [...(claims || [])].filter((t) => TYPE_RANK.includes(t) && (!MAGIC[t] || MAGIC[t](b)));
+  let standing = [...(claims || [])].filter((t) => TYPE_RANK.includes(t) && (!MAGIC[t] || MAGIC[t](b)));
   if (!standing.length) return null;
+  const want = Object.hasOwn(DEST_TYPES, dest) ? standing.filter((t) => DEST_TYPES[dest].includes(t)) : [];
+  if (want.length) standing = want;   // kanban #5399
   return standing.sort((x, y) => TYPE_RANK.indexOf(x) - TYPE_RANK.indexOf(y))[0];
 }
 

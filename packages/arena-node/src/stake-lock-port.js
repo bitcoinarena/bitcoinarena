@@ -48,7 +48,8 @@ export const liveToolCount = () => liveTools.size;
 
 // (`onGone` is called once the tool has exited - after its answer, and after a timeout's kill too)
 // (`stdin` text is written to the tool's standard input - arena-claim-read takes its sessions there)
-const run = (bin, args, timeoutMs, { spawnFn = spawn, graceMs = KILL_GRACE_MS, onGone = () => {}, stdin = null } = {}) => new Promise((done, fail) => {
+// (`statedMs` is the timeout its message names: the caller's, when a wait in the lane left the timer less)
+const run = (bin, args, timeoutMs, { spawnFn = spawn, graceMs = KILL_GRACE_MS, onGone = () => {}, stdin = null, statedMs = timeoutMs } = {}) => new Promise((done, fail) => {
   let stdout = '', stderr = '', settled = false, timer = null, wentAway = false;
   const away = () => { if (!wentAway) { wentAway = true; onGone(); } };
   const answer = (timedOut, err) => {
@@ -60,7 +61,7 @@ const run = (bin, args, timeoutMs, { spawnFn = spawn, graceMs = KILL_GRACE_MS, o
     // whole command>", which hid why a round never settled)
     if (timedOut && !line) {
       const last = stderr.trim().split('\n').filter(Boolean).pop();
-      return fail(new Error(`arena-stake-lock ${args[1] || ''} timed out after ${timeoutMs} ms${last ? ` (its last word: ${last.slice(0, 300)})` : ''}`));
+      return fail(new Error(`arena-stake-lock ${args[1] || ''} timed out after ${statedMs} ms${last ? ` (its last word: ${last.slice(0, 300)})` : ''}`));
     }
     if (err && !line) return fail(new Error(`arena-stake-lock: ${String(stderr || err.message).trim().split('\n').pop()}`));
     try { done(JSON.parse(line)); } catch { fail(new Error(`arena-stake-lock answered no JSON: ${stdout.slice(0, 200)}`)); }
@@ -100,7 +101,7 @@ const runInLane = (dir, bin, flags, timeoutMs) => {
     // the turn ends when the tool has EXITED, not when it answered: a run killed at its timeout holds the lock until it is gone
     const w = { key, start: () => new Promise((free) => { clearTimeout(w.timer); const left = timeoutMs - (Date.now() - t0);
       if (left <= 0) { fail(new Error(`arena-stake-lock ${flags[1] || ''} timed out after ${timeoutMs} ms`)); free(); return; }
-      run(bin, flags, left, { onGone: free }).then(done, fail); }) };
+      run(bin, flags, left, { onGone: free, statedMs: timeoutMs }).then(done, fail); }) };
     w.timer = setTimeout(() => { const i = l.queue.indexOf(w); if (i < 0) return; l.queue.splice(i, 1);
       fail(new Error(`arena-stake-lock ${flags[1] || ''} timed out after ${timeoutMs} ms (waiting its turn on the read directory)`)); }, timeoutMs);
     w.timer.unref?.();

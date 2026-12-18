@@ -74,7 +74,7 @@ export function findSeriesPublication(view, seriesIdBytes, { signed = null } = {
 }
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_CENSUS_FROM } from '../../arena-protocol/src/old-series.js';
 import { bondSetFor } from './curve.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 
 /**
  * WHERE THE BLOCKS COME FROM, AND THEY ARE NOT INVENTED HERE.
@@ -145,20 +145,25 @@ export const NO_CHAIN_VIEW_WHY = 'this node has no chain view for that round, so
 
 // THE TXID INDEX PER BLOCK, NOT PER VIEW (kanban #3236, a seat's heap snapshot: one full index per view held every txid of every view at once):
 // a block's own index is built once and shared by every view that holds the block; a view keeps only the answers asked of it
-const WHERE_OF_BLOCK = new WeakMap();          // block -> { txids, at: txid hex -> position } | null (a transaction that does not parse)
+// ONE TXID BUFFER PER BLOCK (kanban #3238): a 32-byte buffer per txid was one malloc'd backing store per transaction of every kept block
+// (measured at 1.7 M txs: 220 B/tx of glibc heap, now 43, and the index's RSS 911 MB, now 287); `ids` holds them all, 32 bytes each in block order
+const WHERE_OF_BLOCK = new WeakMap();          // block -> { ids, at: txid hex -> position } | null (a transaction that does not parse)
 function whereInBlock(block) {
   let w = WHERE_OF_BLOCK.get(block);
   if (w === undefined) {
     try {
-      const txids = (block.transactions || []).map((raw) => parseTransaction(raw).txid);
+      const txs = block.transactions || [];
+      const ids = new Uint8Array(txs.length * 32);
       const at = new Map();
-      txids.forEach((t, position) => at.set(toHex(t), position));
-      w = { txids, at };
+      txs.forEach((raw, position) => { const t = parseTransaction(raw).txid; ids.set(t, position * 32); at.set(toHex(t), position); });
+      w = { ids, at };
     } catch { w = null; }
     WHERE_OF_BLOCK.set(block, w);
   }
   return w;
 }
+// a block's txids as one array of views into its buffer, made when a proof first asks for them and kept with the index (TREE_OF is keyed by it)
+const txidsOf = (w) => w.txids || (w.txids = Array.from({ length: w.ids.length / 32 }, (_, i) => w.ids.subarray(i * 32, i * 32 + 32)));
 const whereOf = new WeakMap();                 // chain view -> txid hex -> { block, txids, position } | null, the answers asked for
 export function whereInView(view, hex) {
   const kept = view && typeof view === 'object' ? (whereOf.get(view) || whereOf.set(view, new Map()).get(view)) : null;
@@ -168,7 +173,7 @@ export function whereInView(view, hex) {
   for (let i = blocks.length - 1; i >= 0 && !found; i--) {
     const w = blocks[i] && typeof blocks[i] === 'object' ? whereInBlock(blocks[i]) : null;
     const position = w ? w.at.get(hex) : undefined;
-    if (position !== undefined) found = { block: blocks[i], txids: w.txids, position };
+    if (position !== undefined) found = { block: blocks[i], txids: txidsOf(w), position };
   }
   if (kept) kept.set(hex, found);
   return found || undefined;
@@ -439,7 +444,7 @@ export class Roster {
     // answer that cannot change. A census is fixed at the round's own `censusHeight` - blocks mined above it are not
     // in it - so it is kept per round and per view start, and only when it matched the root the round names.
     this.censuses = new Map();
-    this.chainChecks = new Map();                // series or round : beacon : view extent -> the chain check's answer
+    this.chainChecks = new Map();                // series or round : beacon : view extent -> { tip: the view tip block hash, answer } (kanban #5243)
     this.publishedChecks = new Map();            // kanban #4315: series or round : beacon : view extent -> published below its beacon
     // AND THE SEED AND THE COMMITTEE THE SAME WAY, per round and per view.
     this.seeds = new Map();
@@ -586,9 +591,20 @@ export class Roster {
     const chainKey = view && Array.isArray(view.blocks) && view.blocks.length
       ? `${contract.seriesId instanceof Uint8Array ? `series:${toHex(contract.seriesId)}` : toHex(roundIdBytes)}:${contract.committeeTimeMs}:`
         + `${contract.censusConfirmations}:${toHex(randomness)}:${view.firstHeight}:${view.blocks.length}` : null;
+    // HELD TO THE VIEW'S TIP AND KEPT FOR EVERY ROUND ASKED ABOUT (kanban #5243): the answer stands only for the tip it was computed on
+    // (a chain on another branch of the same extent asks again; the entry is replaced, not kept beside it), and the answers are kept
+    // as the per-round ones are - a seat lists hundreds of rounds ahead of their beacon, each under its own committee time, and 64
+    // answers in insertion order were all pushed out before the next listing asked again (the same round checked up to 22 times)
+    const tipHash = chainKey ? hashOfBlock(view.blocks[view.blocks.length - 1]) : null;
     if (chainKey && this.chainChecks.has(chainKey)) {
-      const had = this.chainChecks.get(chainKey);
-      return had.ok ? { ...seeded, checkedAgainstChain: true } : had;
+      const kept = this.chainChecks.get(chainKey);
+      if (kept.tip === tipHash) {
+        this.chainChecks.delete(chainKey);
+        this.chainChecks.set(chainKey, kept);
+        const had = kept.answer;
+        return had.ok ? { ...seeded, checkedAgainstChain: true } : had;
+      }
+      this.chainChecks.delete(chainKey);
     }
     // kanban #4374 (gap in #3863): the chain check of a round this seat does not hold (findPublication reads every transaction of the
     // view, keyed per round id for a round of no series) is charged to the same budget as a foreign census derivation; past it, pending
@@ -596,8 +612,9 @@ export class Roster {
       return { ok: false, pending: true, why: `this node is still checking rounds it does not hold against its chain (at most ${Roster.FOREIGN_DERIVE_MAX} a minute)` };
     const checked = this.#chainCheck(roundIdBytes, contract, view, randomness, given);
     if (chainKey) {
-      this.chainChecks.set(chainKey, checked);
-      if (this.chainChecks.size > Roster.CENSUS_KEPT) this.chainChecks.delete(this.chainChecks.keys().next().value);
+      this.chainChecks.set(chainKey, { tip: tipHash, answer: checked });
+      const bound = this.#perRoundKept();
+      while (this.chainChecks.size > bound) this.chainChecks.delete(this.chainChecks.keys().next().value);
     }
     if (!checked.ok) return checked;
     checkedAgainstChain = checked.checked;
@@ -833,7 +850,11 @@ export class Roster {
       && c.root.length === 32 && contract.censusRoot.length === 32 && c.root.every((b, i) => b === contract.censusRoot[i]);
     const stored = asRoundsOwn && storeKey ? readKeptCensus(this.round, storeKey) : null;
     if (rootIsOwn(stored)) {
+      // BOUNDED AS EVERY OTHER CENSUS KEPT HERE (kanban #5527, measured on the testnet4 seats 2026-12-18: a restarted seat's JS heap went
+      // from ~1.0 to ~1.75 GB in the 15 min of its catch-up and draws): a census read back from the store was kept in memory with no
+      // bound - each series, census height and view start of the held rounds one more parsed census, never let go
       if (memKey) this.censuses.set(memKey, stored);
+      if (this.censuses.size > Roster.CENSUS_KEPT) this.censuses.delete(this.censuses.keys().next().value);
       return stored;
     }
     // AND A SERIES ROUND'S CENSUS KEPT UNDER THE KEY BEFORE #3964 (kanban #4046, measured on the 2026-11-30 roll to 5b6104980): every
@@ -1112,9 +1133,11 @@ export class Roster {
     if (!named.ok) answer = named;
     else if (series) {
       const found = findSeriesPublication(view, contract.seriesId, { signed: this.#seriesRule(contract) });
-      answer = !found ? { ok: false, why: `this node's chain view holds no publication of series ${toHex(contract.seriesId).slice(0, 16)}` }
+      // kanban #5223: `missing` - its beacon named and no publication below it in this view, so no round of it is ever drawn here
+      answer = !found ? { ok: false, missing: true, why: `this node's chain view holds no publication of series ${toHex(contract.seriesId).slice(0, 16)}` }
         : found.height < named.height ? { ok: true }
-          : { ok: false, why: `series ${toHex(contract.seriesId).slice(0, 16)} was published at ${found.height}, not below its beacon block ${named.height}` };
+          // kanban #5222: `late` - published at or after its beacon, so no round of it is ever drawn (dup-ask.js dayPostingsKept)
+          : { ok: false, late: true, why: `series ${toHex(contract.seriesId).slice(0, 16)} was published at ${found.height}, not below its beacon block ${named.height}` };
     } else {
       const published = findPublication(view, roundIdBytes);
       answer = publicationIsBeforeBeacon({ roundId: roundIdBytes, tx: published && published.tx, txHeight: published ? published.height : undefined, beaconHeight: named.height });

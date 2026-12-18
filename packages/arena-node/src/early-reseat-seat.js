@@ -106,6 +106,7 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       PRIMARY KEY (anchor, h));
     CREATE TABLE IF NOT EXISTS early_reseats_set_aside (anchor TEXT NOT NULL, h INTEGER NOT NULL, block_hash TEXT NOT NULL, chain_hash TEXT NOT NULL,
       body TEXT NOT NULL, PRIMARY KEY (anchor, h, block_hash));
+    -- kanban #4821's attested runs: no longer written or read (kanban #5371, ruling #5370 comment 16021); the table stays as it is in old dbs
     CREATE TABLE IF NOT EXISTS claim_key_attested_runs (anchor TEXT NOT NULL, base TEXT NOT NULL, key_epoch INTEGER NOT NULL,
       from_tip INTEGER NOT NULL, to_tip INTEGER NOT NULL, PRIMARY KEY (anchor, base, key_epoch, from_tip));
   `);
@@ -140,19 +141,31 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
     for (const r of [...reseatsOf(anchorHex)]) {
       let h = null; try { h = await blockHashAt(Number(r.drawAt ?? r.H)); } catch { h = null; }
       if (!h || !/^[0-9a-f]{64}$/.test(String(h)) || String(h) === r.blockHash) continue;
-      try {
-        db.prepare('INSERT OR IGNORE INTO early_reseats_set_aside (anchor, h, block_hash, chain_hash, body) VALUES (?, ?, ?, ?, ?)')
-          .run(anchorHex, r.H, r.blockHash, String(h), JSON.stringify(r));
-        db.prepare('DELETE FROM early_reseats WHERE anchor = ? AND h = ?').run(anchorHex, r.H);
-      } catch { continue; }
-      records.set(anchorHex, reseatsOf(anchorHex).filter((x) => x !== r));
-      const key = sortedHex(r.seated.settlement).join();
-      const s = scopes.get(key);
-      if (s && s.anchor === anchorHex && s.H === r.H) { scopes.delete(key); bases.delete(key); }
-      for (const k of [...noop.keys()]) if (k.startsWith(`${anchorHex}:`)) noop.delete(k);
+      if (!setAside(anchorHex, r, String(h))) continue;
       log(`[reseat] table ${anchorHex.slice(0, 16)}: the early reseat at ${r.H} was drawn on block ${r.blockHash.slice(0, 16)}, and this chain holds ${String(h).slice(0, 16)} at ${r.drawAt ?? r.H} now - set aside, drawn again (kanban #4464)`);
     }
   }
+  /** A kept reseat moved to early_reseats_set_aside (never served, never deleted): out of the records, its scope and the table's noop notes dropped. */
+  function setAside(anchorHex, r, chainHash) {
+    try {
+      db.prepare('INSERT OR IGNORE INTO early_reseats_set_aside (anchor, h, block_hash, chain_hash, body) VALUES (?, ?, ?, ?, ?)')
+        .run(anchorHex, r.H, r.blockHash, chainHash, JSON.stringify(r));
+      db.prepare('DELETE FROM early_reseats WHERE anchor = ? AND h = ?').run(anchorHex, r.H);
+    } catch { return false; }
+    records.set(anchorHex, reseatsOf(anchorHex).filter((x) => x !== r));
+    const key = sortedHex(r.seated.settlement).join();
+    const s = scopes.get(key);
+    if (s && s.anchor === anchorHex && s.H === r.H) { scopes.delete(key); bases.delete(key); }
+    for (const k of [...noop.keys()]) if (k.startsWith(`${anchorHex}:`)) noop.delete(k);
+    return true;
+  }
+  /**
+   * TWO TRIGGERS AT ONE H (kanban #5367): the order of the reseats a table's words can make at the same H, the same at every seat - the
+   * reseat of the table's own seating (scope 0) before a link on an earlier reseat, then the lower base. Before, a seat drew the group it
+   * met first (its own words first) and kept it under (table, H) for good: live 2026-12-17 the 3 seats that had signed a link's words kept
+   * the link, 11 seats and the page the scope-0 reseat.
+   */
+  const ranksBefore = (a, b) => (a.scope !== b.scope ? a.scope < b.scope : String(a.base) < String(b.base));
 
   /** THE DKG BASE ID OF A COMMITTEE (Dkg epochOf): an early reseat's seating is epoch 0 of its own scope, every other its plain epoch id. */
   function epochOf(nodes) {
@@ -231,51 +244,19 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
   /**
    * kanban #4470 (ruling 13636 (ii)): ONE PASS OF A SEATED MEMBER'S WATCH OVER THE KEY IT HOLDS. `attestedBy` the holders whose valid
    * attestation came this pass (gatherAttests, this seat included), `attested` whether the page's count (claimKeyIsAttested) stands now.
-   * Attested: the watch of that key ends, and the tip is noted (a reseat whose H is later than it does not run here - "a key that reaches
-   * threshold attests before the reseat's H is mined stops the reseat at that seat"). Short: counted from the first short pass, the
+   * Attested: the watch of that key ends and no word is signed - the only place "the key is fine" counts (kanban #5371, ruling #5370
+   * comment 16021 (4): never after the words exist; `tip` is no longer read). Short: counted from the first short pass, the
    * attesters of every pass gathered; UNATTESTED_MS short on end -> { stall: { keyEpoch, absent, kind: 'unattested' } } (absent = the
    * holders, not this seat, that never attested in those minutes), which the caller signs with signWord. Else { short: since } / { attested }.
    */
   const unattested = new Map();   // `${anchor}|${claimPk}` -> { since, by: Set }
-  /**
-   * kanban #4821: THE TIPS AT WHICH THIS SEAT SAW THE KEY AT THRESHOLD ATTESTATIONS, KEPT ON DISK AS RUNS. Before, only the LAST such tip was
-   * kept, in memory: the watch runs right before evaluate on every pass, so once block H was mined it wrote a tip >= H and the guard below
-   * never held - two colluders releasing their STALLED words after H (or an honest seat restarting after H) reseated a healthy, attested
-   * table and left its honest holders out. Now each unbroken stretch of attested passes is a run [from_tip, to_tip] in
-   * claim_key_attested_runs (a pass short of threshold, or a restart, ends it; a new run starts at the next attested pass), never
-   * overwritten, and the guard asks whether any run meets [lowest canonical word tip, H). At most ATTESTED_RUNS_KEPT runs per key, the newest.
-   */
-  const ATTESTED_RUNS_KEPT = 64;
-  const openRun = new Map();      // `${anchor}|${base}|${keyEpoch}` -> from_tip of the run the last pass extended (memory: a restart ends it)
-  function noteAttested(anchorHex, base, keyEpoch, tip) {
-    const k = `${anchorHex}|${base}|${keyEpoch}`;
-    const from = openRun.get(k);
-    if (Number.isInteger(from) && from <= tip) {
-      db.prepare('UPDATE claim_key_attested_runs SET to_tip = max(to_tip, ?) WHERE anchor = ? AND base = ? AND key_epoch = ? AND from_tip = ?').run(tip, anchorHex, base, keyEpoch, from);
-      return;
-    }
-    db.prepare('INSERT INTO claim_key_attested_runs (anchor, base, key_epoch, from_tip, to_tip) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET to_tip = max(to_tip, excluded.to_tip)')
-      .run(anchorHex, base, keyEpoch, tip, tip);
-    openRun.set(k, tip);
-    if (openRun.size > 4096) openRun.delete(openRun.keys().next().value);
-    db.prepare(`DELETE FROM claim_key_attested_runs WHERE anchor = ? AND base = ? AND key_epoch = ? AND from_tip NOT IN
-      (SELECT from_tip FROM claim_key_attested_runs WHERE anchor = ? AND base = ? AND key_epoch = ? ORDER BY from_tip DESC LIMIT ?)`)
-      .run(anchorHex, base, keyEpoch, anchorHex, base, keyEpoch, ATTESTED_RUNS_KEPT);
-  }
-  /** kanban #4821: did this seat see a key of this seating (one key epoch, or any with keyEpoch null) at threshold attestations at a tip in [lo, hi)? */
-  const attestedWithin = (anchorHex, base, keyEpoch, lo, hi) => !!db.prepare(
-    `SELECT 1 FROM claim_key_attested_runs WHERE anchor = ? AND base = ? ${keyEpoch === null ? '' : 'AND key_epoch = ?'} AND from_tip < ? AND to_tip >= ? LIMIT 1`)
-    .get(...(keyEpoch === null ? [anchorHex, base, hi, lo] : [anchorHex, base, keyEpoch, hi, lo]));
   function attestStep({ anchorHex, nodes, keyEpoch, claimPkHex, holders, attestedBy, attested, nowMs, tip = null }) {
     const k = `${anchorHex}|${claimPkHex}`;
     const nodesHex = sortedHex(nodes);
-    const runBase = () => toHex(reseatScopeBase(nodesHex, anchorHex, scopeOf(anchorHex, nodesHex)));
     if (attested) {
       unattested.delete(k);
-      if (Number.isInteger(tip) && tip >= 0) noteAttested(anchorHex, runBase(), keyEpoch, tip);   // kanban #4821: kept on disk, never overwritten
       return { attested: true };
     }
-    openRun.delete(`${anchorHex}|${runBase()}|${keyEpoch}`);   // kanban #4821: a pass short of threshold ends the run
     let s = unattested.get(k);
     if (!s) { s = { since: nowMs, by: new Set() }; unattested.set(k, s); if (unattested.size > 4096) unattested.delete(unattested.keys().next().value); }
     for (const h of (attestedBy instanceof Map ? attestedBy.keys() : attestedBy) || []) s.by.add(typeof h === 'string' ? h : toHex(h));
@@ -331,11 +312,17 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       const j = JSON.parse(text);
       return Array.isArray(j.words) ? j.words : [];
     }));
-    return got.flatMap((a) => (a.status === 'fulfilled' ? a.value : []));
+    // ONE SEAT CANNOT CROWD OUT THE OTHERS (kanban #5401): takeWords reads the first WORDS_PER_TABLE words; joined seat after seat, one seat's
+    // 256 junk words filled that slice and the honest seats' STALLED words after it were never read. Taken in turns - each seat's first word,
+    // then each seat's second, ... - so every answering seat's words are read before any seat's 2nd page
+    const lists = got.map((a) => (a.status === 'fulfilled' && Array.isArray(a.value) ? a.value.slice(0, WORDS_PER_TABLE) : []));
+    const out = [];
+    for (let i = 0; out.length < WORDS_PER_TABLE && lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length && out.length < WORDS_PER_TABLE) out.push(l[i]);
+    return out;
   }
 
   /**
-   * EVALUATE a table (ruling 3-5): of the seatings this seat holds words of - its own committee first - the first whose words trigger. With
+   * EVALUATE a table (ruling 3-5): of the seatings this seat holds words of - in ranksBefore order (scope 0 first, then the lower base; kanban #5367) - the first whose words trigger. With
    * the block at H on this seat's chain (its time at or past the roll guard), the draw is made once and kept. `contract` a round of the table
    * (its slots, floors, eligibility and network). Answers { reseated: record } when a new reseat is kept now, else { waiting / why }.
    */
@@ -352,12 +339,17 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
     let waiting = null;   // kanban #4578: a group waiting for its block does not keep the seat from trying the next
     const groups = new Map();
     for (const w of words) { const k = `${w.scope}|${w.nodes.join()}`; if (!groups.has(k)) groups.set(k, { scope: w.scope, nodes: w.nodes }); }
-    const own = sortedHex(ctx.ownNodes).join();
-    const order = [...groups.values()].sort((a, b) => (a.nodes.join() === own ? -1 : 0) - (b.nodes.join() === own ? -1 : 0));
-    for (const g of order) {
-      const t = reseatTrigger(words, { anchor: ctx.anchorHex, scope: g.scope, nodes: g.nodes, verify });
-      if (!t.ok) continue;
+    // kanban #5367: the groups in ranksBefore order (scope, then base) - the same at every seat, whatever words it signed itself
+    const order = [...groups.values()].map((g) => ({ g, t: reseatTrigger(words, { anchor: ctx.anchorHex, scope: g.scope, nodes: g.nodes, verify }) }))
+      .filter((x) => x.t.ok).sort((x, y) => (ranksBefore({ scope: x.g.scope, base: x.t.base }, { scope: y.g.scope, base: y.t.base }) ? -1 : 1));
+    for (const { g, t } of order) {
       if (reseatsOf(ctx.anchorHex).some((r) => r.scope === g.scope && r.base === t.base && r.keyEpoch === t.keyEpoch)) continue;
+      // kanban #5367: words of a link (scope > 0) count only while the reseat they link on is held (as takeWords takes them) - a link on a
+      // reseat set aside is no seating of the table's
+      if (g.scope > 0 && !reseatsOf(ctx.anchorHex).some((r) => r.H === g.scope && sortedHex(r.seated.settlement).join() === g.nodes.join())) continue;
+      // kanban #5367: a reseat kept at this H that ranks before this trigger stands; one that ranks after is set aside when this one is kept
+      const atH = reseatsOf(ctx.anchorHex).find((r) => r.H === t.H) || null;
+      if (atH && !ranksBefore({ scope: g.scope, base: t.base }, atH)) continue;
       const nk = `${ctx.anchorHex}:${g.scope}:${t.base}:${t.keyEpoch}`;
       // kanban #4713: a "no reseat" of a DRAW (a failed draw, or one seating the members it would replace) was made at 0 confirmations on
       // block D - a reorg of D left this seat on the stalled seating for good (only kept records were read again, #4464) while every seat
@@ -371,20 +363,11 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
         noop.delete(nk);
         log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: the "no early reseat" at ${t.H} was drawn on block ${held.hash.slice(0, 16)}, and this chain holds ${String(h).slice(0, 16)} at ${held.D} now - drawn again (kanban #4713)`);
       }
-      // kanban #4470 (ruling 13636 (1)): the key reached threshold attestations here after the words were signed and before block H - no
-      // reseat at this seat
-      // kanban #4821: read from the runs kept on disk (any attested tip in [lowest word tip, H), not only the last one seen); and words of a
-      // seating that is no longer the table's (ctx.ownNodes, a superseded scope-0 seating proved by an older certificate) are stopped as well
-      // when this seat saw the CURRENT seating's key at threshold attestations in that span - those words say nothing of the key in use.
-      { const lo = Math.min(...t.canonical.map((w) => w.tip));
-        const ownHex = sortedHex(ctx.ownNodes);
-        const ownBase = ownHex.length ? toHex(reseatScopeBase(ownHex, ctx.anchorHex, scopeOf(ctx.anchorHex, ownHex))) : null;
-        const stale = g.nodes.join() !== ownHex.join() && ownBase && attestedWithin(ctx.anchorHex, ownBase, null, lo, t.H);
-        if (attestedWithin(ctx.anchorHex, t.base, t.keyEpoch, lo, t.H) || stale) {
-          noop.set(nk, 'its key reached threshold attestations before H');
-          log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: key epoch ${t.keyEpoch}${stale ? ' (of a superseded seating; the current seating\'s key)' : ''} reached threshold attestations here between tip ${lo} and H ${t.H} - no early reseat (kanban #4470, #4821)`);
-          continue;
-        } }
+      // kanban #5371 (spec ruling #5370 comment 16021, correcting #4470 13636 (1)(ii) and #4821): NO PER-SEAT "ATTESTED BEFORE H" STOP. A seat
+      // that holds f+1 valid STALLED words takes the reseat at their H whatever it saw of the old key's attestations since - that view was
+      // each seat's own (its GET /claim-key polling), and on 2026-12-17 nine seats took a reseat that five did not, every later reseat of
+      // the table forking from there. A key attested after the words is superseded by the new seating's key (scope = table + H); "the key
+      // is fine" is decided only when a member would sign its word (attestStep: an attested key signs none).
       if (typeof tipHeight !== 'function' || typeof blockHashAt !== 'function' || typeof censusEntriesAt !== 'function') return { why: 'this seat reads no chain to draw on' };
       let tip; try { tip = Number(await tipHeight()); } catch { return { why: 'the tip did not answer' }; }
       if (!(tip >= t.H)) { waiting = waiting || { waiting: true, H: t.H, why: `the trigger stands (key epoch ${t.keyEpoch}); waiting for block ${t.H} (tip ${tip})` }; continue; }
@@ -415,6 +398,13 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       }
       const record = { anchor: ctx.anchorHex, scope: g.scope, base: t.base, keyEpoch: t.keyEpoch, H: t.H, drawAt: D, blockHash: String(hash),
         words: t.canonical, excluded: t.excluded, seated: drawn.seated, replaced: g.nodes };
+      if (atH) {
+        // the reseat it replaces goes aside, and every link kept on it (their words no longer name a seating of the table's)
+        const gone = [atH];
+        for (let i = 0; i < gone.length; i++) for (const r of reseatsOf(ctx.anchorHex)) if (r.scope === gone[i].H && !gone.includes(r)) gone.push(r);
+        for (const r of gone) setAside(ctx.anchorHex, r, `superseded:${t.base}`);
+        log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: two early reseats at ${t.H} - the one of scope ${g.scope} ranks before the one kept (scope ${atH.scope}); set aside ${gone.map((r) => `${r.H}/${r.scope}`).join(', ')} (kanban #5367)`);
+      }
       const kept = db.prepare('INSERT OR IGNORE INTO early_reseats (anchor, h, scope, body) VALUES (?, ?, ?, ?)').run(ctx.anchorHex, t.H, g.scope, JSON.stringify(record)).changes > 0;
       if (!kept) continue;
       remember(record);

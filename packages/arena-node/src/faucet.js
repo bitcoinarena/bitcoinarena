@@ -5,7 +5,7 @@
 // faucet pays an address once, an IP a few times a day, and no more than a daily cap in all; when it says no, the installer shows the
 // guided way (public faucets) instead. These are the rules alone - the server (tools/faucet.mjs) pays through its bitcoind wallet.
 
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { presenceId } from '../../arena-protocol/src/match.js';
 import { fromHex } from '../../arena-protocol/src/hash.js';
 

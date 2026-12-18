@@ -7,7 +7,7 @@
 // address the owner names, signed by the node's key on the recovery leaf, at a named fee rate.
 //
 // A withdrawn bond takes the node out of the census from the next census height on: the owner page says so before it is sent.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
 import { bondOutputKey, bond3OutputKey, bondInternalKey, recoveryLeaf, tapLeafHash, controlBlockFor, BOND_TEMPLATE_V2, BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
 import { tapSighash, scriptPathWitness, serializeSpend } from '../../arena-protocol/src/bond-spend.js';

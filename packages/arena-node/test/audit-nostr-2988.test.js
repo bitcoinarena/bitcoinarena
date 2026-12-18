@@ -41,7 +41,12 @@ test('audit nostr-r1 #2: keys registered through the seed pool flood the full st
     const seeds = await publish(r.port, keys.map((k, i) => ev(k, { kind: 30078, at: t0 + 30 + i, tags: [['d', 'x']], content: 'junk' })), socks);
     assert.ok(seeds.every((m) => m[2] === true));
     // ... then each writes an UNMINED profile into the full state pool
-    const flood = await publish(r.port, keys.map((k, i) => ev(k, { kind: 0, at: t0 + 60 + i, content: '{}' })), socks);
+    // #5159: an unmined id meets 10 work bits by chance (1/1024); step the content until it does not, so the flood pays no work for sure
+    const unmined = (k, at) => { for (let n = 0; ; n++) { const e = ev(k, { kind: 0, at, content: n ? `{"n":${n}}` : '{}' }); if (leadingZeroBits(e.id) < 10) return e; } };
+    const floodEvents = keys.map((k, i) => unmined(k, t0 + 60 + i));
+    console.log(`  MEASURED #5159: leading zero bits of the unmined ids: ${floodEvents.map((e) => leadingZeroBits(e.id)).join(',')}`);
+    assert.ok(floodEvents.every((e) => leadingZeroBits(e.id) < 10), 'every unmined profile is below the asked work');
+    const flood = await publish(r.port, floodEvents, socks);
     const ws = await open(r.port); socks.push(ws);
     const kept = (await ask(ws, ['REQ', 'q', { kinds: [0], authors: [player.pub] }], (m) => m[0] === 'EOSE')).filter((m) => m[0] === 'EVENT').length;
     const unpaid = flood.filter((m) => m[2] === true).length;

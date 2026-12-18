@@ -14,7 +14,7 @@
 //   POST /census-sign/commit   a request -> { ok, session, node, xs, hiding, binding, bind } or { ok: false, why }
 //   POST /census-sign/share    { session, signers: [{ id, node, xs, hiding, binding }] } -> { ok, z }
 import { randomBytes } from 'node:crypto';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { aggregate340, nonceGenerate340, verifyNodeShare340 } from '../../arena-protocol/src/frost-bip340.js';
 import { lagrangeOf } from '../../arena-protocol/src/census-dkg.js';
 import { fromHex, toHex, taggedHash } from '../../arena-protocol/src/hash.js';

@@ -81,7 +81,7 @@ import { pluginForRound, hostedPlugins, itemUnlocksOf } from './plugins.js';
 /** Why an attested round's entry is not closed, gathered or signed as a run (§0A.7a). */
 const ATTESTED_NO_RUN = 'that round\'s game is attested: its result is its attestors\' outcome (GET /outcome), not a run - nothing of it is replayed';
 import { committeeSeedFromBeacon, beaconFromChain, beaconIsTheChains } from '../../arena-protocol/src/beacon.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { INPUTS_READ_HEADER, inputsReadDigest } from '../../arena-protocol/src/inputs-read.js';   // kanban #4093
 import { postTranscript, relayTargets, RELAY_TIMEOUT_MS } from './relay.js';
 

@@ -122,6 +122,11 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   // counted as "seen" there and refused, for good, a census root the others served. Only one this seat held before its seating's close counts as seen.
   for (const t of ['presence_proofs', 'seat_presents'])
     if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'received_ms')) db.exec(`ALTER TABLE ${t} ADD COLUMN received_ms INTEGER`);
+  // THE WINDOW READS GO BY close_ms (kanban #5165, from #5163): presentsIn and proofsOf ask both tables for a window of seating closes, and
+  // with no index on close_ms each pass scanned them whole (~32 % of a seat's sqlite time). The index carries the columns presentsIn reads,
+  // so its hot pass is answered from the index alone; proofsOf finds its rows by it. Made at start, also on a store from before it.
+  db.exec('CREATE INDEX IF NOT EXISTS presence_proofs_by_close ON presence_proofs (close_ms, received_ms, node, role, round_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS hb_beats_by_close ON hb_beats (close_ms, node)');
   const nowMs = () => (typeof round.now === 'function' ? Number(round.now()) : Date.now());
 
   // EACH STORED ROUND'S SEATING CLOSE, read once: null for a round that seats nothing of its own (a table's later rounds)
@@ -129,6 +134,10 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   let pinned = new Set();   // kanban #4890: the hex ids the last roundsIn walked - kept when the remembered answers are trimmed
   const roots = new Map();
   const contracts = new Map();
+  // ONE OBJECT PER EQUAL VALUE, AS THE ROUND'S OWN KEPT CONTRACTS (kanban #5527, #927): the window walk keeps the decoded contracts of
+  // every round of the last four days (~18,000+ pinned, #4890), each with its own copies of the network id, config hash, census root and
+  // node keys - the store's interner shares them, as Round.contractOf does for the open rounds
+  const shared = (c) => (c && round.interner && typeof round.interner.share === 'function' ? round.interner.share(c) : c);
   const closeOf = (rid) => {
     const h = toHex(rid);
     if (closes.has(h)) return closes.get(h);
@@ -142,7 +151,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     const row = round.get(rid);
     if (row) {
       try {
-        const c = decodeRoundContract(new Uint8Array(row.contract));
+        const c = shared(decodeRoundContract(new Uint8Array(row.contract)));
         contracts.set(h, c);
         const anchor = tableAnchorOf(c);
         if (typeof c.startTimeMs === 'bigint' && !(anchor && !anchor.first)) got = seatingCloseMs(c);
@@ -220,7 +229,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     if (contracts.has(h)) return contracts.get(h);
     let c = null;
     const row = round.get(rid);
-    if (row) { try { c = decodeRoundContract(new Uint8Array(row.contract)); } catch { c = null; } }
+    if (row) { try { c = shared(decodeRoundContract(new Uint8Array(row.contract))); } catch { c = null; } }
     if (contracts.size >= CLOSES_KEPT + pinned.size) for (const k of contracts.keys()) if (!pinned.has(k)) contracts.delete(k);   // kanban #4890: bounded too
     contracts.set(h, c);
     return c;
@@ -488,7 +497,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       for (const r of db.prepare('SELECT node, role, received_ms FROM seat_presents WHERE round_id = ?').all(rid))
         if ((r.received_ms === null || close === null || Number(r.received_ms) <= Number(close)) && !wasDrawn(ridHex, r.role, r.node)) seen.add(r.node); }
     for (const r of db.prepare('SELECT node, round_id, role FROM presence_proofs WHERE close_ms > ? AND close_ms <= ? AND (received_ms IS NULL OR received_ms <= close_ms)').all(Number(w.fromMs), Number(w.toMs)))
-      if (!wasDrawn(toHex(new Uint8Array(r.round_id)), r.role, r.node)) seen.add(r.node);
+      if (!wasDrawn(toHex(r.round_id instanceof Uint8Array ? r.round_id : new Uint8Array(r.round_id)), r.role, r.node)) seen.add(r.node);   // kanban #5169: no copy per row
     // a HEARTBEAT this seat held as a member, in time for its slot (heartbeat-agent.js takes none after the close)
     for (const r of db.prepare('SELECT node FROM hb_beats WHERE close_ms > ? AND close_ms <= ?').all(Number(w.fromMs), Number(w.toMs))) seen.add(r.node);
     return seen;
@@ -666,6 +675,23 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   // kanban #4576: one offer at most CLAIM_BYTES_MOST of JSON; all offers together at most OFFERS_MOST rows and OFFERS_BYTES_MOST bytes,
   // the newest kept. An offer pushed out is asked of the seats again (server.js askClaims, once a minute while no claim stood for its root)
   const CLAIM_BYTES_MOST = 4 * 1024 * 1024, OFFERS_MOST = 1024, OFFERS_BYTES_MOST = 64 * 1024 * 1024;
+  // THE ROOTS OF THE ROUNDS THIS SEAT HOLDS (kanban #5388): read off the stored rounds (as roundsIn does), at most every HELD_ROOTS_MS
+  // (sooner when an offer names a root not among them, at most every HELD_ROOTS_MISS_MS), so a flood of invented roots costs no extra walk
+  const HELD_ROOTS_MS = 30000, HELD_ROOTS_MISS_MS = 5000;
+  let heldRootsSet = new Set(), heldRootsAt = -Infinity;
+  const heldRoots = (want = null) => {
+    const now = nowMs();
+    const age = now - heldRootsAt;
+    if (age >= HELD_ROOTS_MS || (want && !heldRootsSet.has(want) && age >= HELD_ROOTS_MISS_MS)) {
+      const next = new Set();
+      for (const r of db.prepare('SELECT round_id FROM rounds WHERE opened_ms > ?').all(now - STORED_LEAD_MS)) {
+        const root = rootOf(new Uint8Array(r.round_id));
+        if (root) next.add(String(root).toLowerCase());
+      }
+      heldRootsSet = next; heldRootsAt = now;
+    }
+    return heldRootsSet;
+  };
   /** Keep a claim for a root: well formed (the root decides whether it is the census's; the check decides whether it stands). */
   function keepClaim(rootHex, claim) {
     const root = String(rootHex || '').toLowerCase();
@@ -724,8 +750,13 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       return { ok: false, full: true, root, kept, why: `${OFFERS_PER_ROOT} offers are held for that root; a later one does not replace them` };
     db.prepare('INSERT OR IGNORE INTO absent_offers (root, digest, claim, kept_ms, size) VALUES (?, ?, ?, ?, ?)').run(root, digest, text, Date.now(), text.length);
     // kanban #4576: the bound across roots - past OFFERS_MOST rows or OFFERS_BYTES_MOST bytes the oldest go
+    // ONLY OFFERS FOR ROOTS NO HELD ROUND NAMES ARE PUSHED OUT (kanban #5388, audit wf1489 r41 census 1): the bound counted every root, so a
+    // stranger posting 1024+ junk offers under invented roots pushed out the posting node's real claim for a live round's census root (the
+    // #4791 per-root cap does not help across roots) and absentCensus kept answering "not yet". Offers for a held round's root are bounded
+    // by the rounds held (OFFERS_PER_ROOT each) and stay; the bound applies to the rest
+    const heldList = JSON.stringify([...heldRoots(root)]);
     db.prepare(`DELETE FROM absent_offers WHERE rowid IN (SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER w AS n, SUM(COALESCE(size, 0)) OVER w AS total
-      FROM absent_offers WINDOW w AS (ORDER BY kept_ms DESC, rowid DESC)) WHERE n > ${OFFERS_MOST} OR total > ${OFFERS_BYTES_MOST})`).run();
+      FROM absent_offers WHERE root NOT IN (SELECT value FROM json_each(?)) WINDOW w AS (ORDER BY kept_ms DESC, rowid DESC)) WHERE n > ${OFFERS_MOST} OR total > ${OFFERS_BYTES_MOST})`).run(heldList);
     return { ok: true, root, digest, kept, nodes: clean.length, certs: Object.keys(certs).length, ...(stalled.length ? { stalled: stalled.length } : {}) };
   }
 

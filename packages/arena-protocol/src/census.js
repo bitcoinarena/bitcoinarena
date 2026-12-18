@@ -12,7 +12,7 @@ import { Writer } from './encode.js';
 import { taggedHash, fromHex, toHex } from './hash.js';
 import { TAG, ROLES, PROTOCOL_VERSION, TYPE_CENSUS_LEAF, BOND_SUM_VERSION, networkOf, chainCensusSumPoint, namesNoDraw } from './constants.js';
 import { roleFloorSats } from './rules.js';
-import { parseTransactionKept, keptForBlock, commitmentsOf, witnessRunsOf, blockMerkleRoot } from './tx.js';
+import { parseTransaction, parseTransactionKept, keptForBlock, commitmentsOf, witnessRunsOf, blockMerkleRoot } from './tx.js';
 
 // ONE PARSE PER TRANSACTION (kanban #586/#587, measured 2026-10-23 17:11Z on a test host seat after a restart: 10 min at 100 % CPU,
 // decodeAdvert 23 %, sha256 13 %, parseTransaction 7 %, readSlice 6 % - every census height parsed every transaction of its 2,017
@@ -23,6 +23,11 @@ import { parseTransactionKept, keptForBlock, commitmentsOf, witnessRunsOf, block
 const txidHexKept = new WeakMap();
 const advertKept = new WeakMap();
 const parsedTx = parseTransactionKept;
+// A PARSE NOT KEPT, FOR THE READINGS THAT ARE KEPT PER BLOCK THEMSELVES (kanban #5527, live-object sampling of an isolated copy of a testnet4
+// seat: the census warm-up's merkle roots kept a parse of every transaction of the ~11,000-block window through parseTransactionKept -
+// 405 of the 711 MB the seat held after 12 min). The merkle root, the bond candidates and the chain facts of a block are kept by block
+// (keptForBlock, factsKept), so the parses they are read from are let go; a reader asking one transaction again parses it kept as before.
+const parsedOnce = (raw) => (raw instanceof Uint8Array ? parseTransaction(raw) : parsedTx(raw));
 function txidHexOf(tx) {
   let h = txidHexKept.get(tx);
   if (h === undefined) { h = toHex(tx.txid); txidHexKept.set(tx, h); }
@@ -42,7 +47,8 @@ import { genesisFor } from './genesis.js';
 import { dropsAbsent, withoutAbsent, absenceWithinCap, ABSENT_WHY } from './presence.js';
 import { isPartialBlock, markPartial } from './partial-view.js';
 import { readSlashMark, SLASH_OFFENCE_CODE, SLASH_MARK_DEPTH } from './served-file.js';
-import { TWO_ZERO_VERSION } from './constants.js';
+import { arbitrationCommitmentsIn } from './arbitration-tx.js';
+import { runsPocketRule } from './constants.js';
 export { isPartialBlock, positionIn, txCountOf, branchIn, partialViewOf } from './partial-view.js';
 
 /**
@@ -519,7 +525,7 @@ const stampOf = (v) => `${v.firstHeight}:${v.blocks.length}:${v.tipHeight}`;
  */
 function merkleKept(txs) {
   return keptForBlock(txs, 'merkle', () => {
-    const ids = txs.map((raw) => parsedTx(raw).txid);
+    const ids = txs.map((raw) => parsedOnce(raw).txid);
     return { count: ids.length, root: ids.length ? blockMerkleRoot(ids) : null };
   });
 }
@@ -779,15 +785,15 @@ function chainFactsKept(blocks, censusHeight) {
       const block = blocks[i];
       const height = block.height;
       for (const raw of block.transactions) {
-        const tx = parsedTx(raw);
+        const tx = parsedOnce(raw);
         const txid = txidHexOf(tx);
         if (!state.created.has(txid)) state.created.set(txid, { height, outputs: tx.outputs });
         for (const input of tx.inputs) {
           const key = `${toHex(input.previousTxid)}:${input.previousVout}`;
           const had = state.spent.get(key);
-          if (had === undefined) { state.spent.set(key, height); state.spentIn.set(key, tx); }
-          else if (Array.isArray(had)) { had.push(height); state.spentIn.get(key).push(tx); }
-          else { state.spent.set(key, [had, height]); state.spentIn.set(key, [state.spentIn.get(key), tx]); }
+          if (had === undefined) { state.spent.set(key, height); state.spentIn.set(key, raw); }
+          else if (Array.isArray(had)) { had.push(height); state.spentIn.get(key).push(raw); }
+          else { state.spent.set(key, [had, height]); state.spentIn.set(key, [state.spentIn.get(key), raw]); }
         }
       }
       state.txs.push(block.transactions);
@@ -816,8 +822,8 @@ function chainFactsIndexedAt(state, top) {
   const spendOf = (key) => {
     const had = state.spent.get(key);
     if (had === undefined) return null;
-    if (!Array.isArray(had)) return had <= top ? { height: had, tx: state.spentIn.get(key) } : null;
-    for (let i = had.length - 1; i >= 0; i--) if (had[i] <= top) return { height: had[i], tx: state.spentIn.get(key)[i] };
+    if (!Array.isArray(had)) return had <= top ? { height: had, tx: parsedTx(state.spentIn.get(key)) } : null;
+    for (let i = had.length - 1; i >= 0; i--) if (had[i] <= top) return { height: had[i], tx: parsedTx(state.spentIn.get(key)[i]) };
     return null;
   };
   const spentOf = (key) => { const s = spendOf(key); return s ? s.height : undefined; };
@@ -895,6 +901,15 @@ function startOf(facts, key, nodeKey) {
 }
 
 /**
+ * THE SLASH MARK A TRANSACTION'S OUTPUTS CARRY (kanban #5084): the first arbitration commitment whose hint reads as a slash mark, or null.
+ * CONSENSUS: it looks past commitments that are no mark (unlike arbitrationCommitmentIn, which takes only the first) - keep it so.
+ */
+export function slashMarkOf(outputs) {
+  for (const c of arbitrationCommitmentsIn(outputs)) { const mark = readSlashMark(c.hint); if (mark) return mark; }
+  return null;
+}
+
+/**
  * THE KEYS A SLASH MARK BARS (kanban #4894, spec 14807 point 1): every transaction confirmed SLASH_MARK_DEPTH deep at `censusHeight` whose
  * OP_RETURN hint is a SERVED_FOREIGN_FILE slash mark and whose input 0 is a path-B spend (the slash-start leaf) by the very node key it names -
  * Bitcoin took that spend only with the census key's signature, so nobody else can bar a key. -> Set of node key hex.
@@ -905,13 +920,7 @@ export function barredByMarks(blocks, censusHeight) {
     if (!(block.height <= censusHeight - SLASH_MARK_DEPTH + 1)) continue;
     for (const raw of block.transactions) {
       const tx = parsedTx(raw);
-      let mark = null;
-      for (const o of tx.outputs) {
-        const sc = o.script;
-        if (!sc || sc[0] !== 0x6a || sc.length !== 2 + sc[1] || sc[1] < 36) continue;
-        mark = readSlashMark(sc.subarray(2 + 36));
-        if (mark) break;
-      }
+      const mark = slashMarkOf(tx.outputs);
       if (!mark || mark.offence !== SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE) continue;
       const stack = tx.witnesses && tx.witnesses[0];
       if (!stack) continue;
@@ -951,6 +960,17 @@ function bondEndOf(facts, key, nodeKey) {
  * Returns the next block to read (`view.blocks.length` when done).
  */
 const WARM_WRAPPED = new WeakMap();
+// ONE { height, transactions } PER BLOCK OBJECT, NOT ONE PER BLOCK PER VIEW (kanban #5527, heap snapshots of an isolated copy of a testnet4
+// seat: every kept view - one per census height and committee time, up to 512 of them - wrapped each of its ~10,700 blocks in an object of
+// its own, ~200 MB of identical wrappers). A block object sits at one height (the block cache keys it by its hash), so its wrapper is the
+// same for every view that holds it; a view keeps only its array of them.
+const WARM_BLOCK = new WeakMap();
+export const warmWrapOf = (b, height) => {
+  if (!b || typeof b !== 'object') return { height, transactions: b && b.transactions };
+  let w = WARM_BLOCK.get(b);
+  if (!w || w.height !== height || w.transactions !== b.transactions) { w = { height, transactions: b.transactions }; WARM_BLOCK.set(b, w); }
+  return w;
+};
 export function censusReadsStep(view, network, at = 0, budgetMs = 15, now = () => Date.now()) {
   if (!view || !Array.isArray(view.blocks) || !Number.isInteger(view.firstHeight)) return 0;
   const blocks = view.blocks;
@@ -968,7 +988,7 @@ export function censusReadsStep(view, network, at = 0, budgetMs = 15, now = () =
     }
     let wrapped = WARM_WRAPPED.get(view);
     if (!wrapped || wrapped.length !== blocks.length) {
-      wrapped = blocks.map((b, k) => ({ height: view.firstHeight + k, transactions: b.transactions }));
+      wrapped = blocks.map((b, k) => warmWrapOf(b, view.firstHeight + k));
       WARM_WRAPPED.set(view, wrapped);
     }
     if (i > 0) chainFactsKept(wrapped, view.firstHeight + i - 1);
@@ -1050,7 +1070,7 @@ function candidatesInBlock(block, network) {
   const found = [];
   for (const raw of block.transactions) {
     let tx;
-    try { tx = parsedTx(raw); } catch { continue; }
+    try { tx = parsedOnce(raw); } catch { continue; }
     const bond = bondCandidateOf(tx, network);
     if (bond) found.push(bond);
   }
@@ -1906,10 +1926,12 @@ export function deriveCensus(views, { contract, candidates, resolve, verifyAdver
     eligible = eligible.filter((e) => !wantsPresig(e));
   }
 
-  // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1, version 40): a SERVED_FOREIGN_FILE slash start 6 deep at the census height takes
+  // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1): a SERVED_FOREIGN_FILE slash start 6 deep at the census height takes
   // its node out of every census for good - the slashed bond and every later bond of that key. Read off the chain, so every seat draws alike.
+  // VERSION 42 (kanban #4895, owner 2026-12-16: the pocket ships in protocol 42 with #5109): a census of a round of 42+ only; 40 and
+  // 41 draw as they always did, so a seat of this build and one of the release before draw one committee for every round below 42.
   const barredOut = [];
-  if (Number(contract.protocolVersion) >= TWO_ZERO_VERSION) {
+  if (runsPocketRule(contract.protocolVersion)) {
     const barred = barredByMarks(chain.blocks, contract.censusHeight);
     if (barred.size) {
       for (const e of eligible) if (barred.has(toHex(e.pubkey))) barredOut.push({ ...e, why: 'its node key is barred by a SERVED_FOREIGN_FILE slash mark' });

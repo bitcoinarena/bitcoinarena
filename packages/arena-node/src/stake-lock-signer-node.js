@@ -38,6 +38,7 @@ import { toHex as hexOf } from '../../arena-protocol/src/hash.js';
 import { claimReadInput } from '../../arena-protocol/src/named-claim-proof.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
 import { pluginForRound } from './plugins.js';
+import { transact } from './store.js';
 
 /**
  * WHETHER THIS ROUND'S GATE MINTS FEE LOCKS (Pick b), by the federation's own fee rule
@@ -729,12 +730,16 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
     if (otherStakedUnderKey(round, entry, entryIdBytes, 'stake', { yieldNow: true, peerStakedLower: stakedAtPeer(stakeNamers, entryIdBytes), except: backNow }))   // last: it may let another entry's rows go (kanban #2477)
       return { ok: false, why: 'another entry of that player key is already staked in this round: one player key stakes one entry' }; }
   if (donated.rows.length && round.putDonationOutputs) round.putDonationOutputs(donated.rows);
-  round.putStakeLock({ entryId: entryIdBytes, roundId: entry.roundId, outpoint, fields: lockFieldsToJson(fields), contractId: String(id), atMs });
   // IN A ROUND WHOSE GATE MINTS, THE STAKE COUNTS ONLY WITH ITS FEE LOCK (pick a): kept,
   // verified, and not seen - no play, no place in the settlement - until the fee lock is. (The gate was read above, before the re-checks.)
-  if (gate.mints && !(round.feeLock && round.feeLock(entryIdBytes)))
-    return { ok: true, contractId: String(id), paidMsat: fields.amountMsat, height: st.blockCount, waitsForFeeLock: true, doorTimeDropped };
-  round.putStakeSeen({ entryId: entryIdBytes, paidMsat: fields.amountMsat, atMs });
+  const waits = gate.mints && !(round.feeLock && round.feeLock(entryIdBytes));
+  // THE LOCK AND ITS COUNTED ROW IN ONE COMMIT (kanban #5179): a stop between them, in a round that mints no fee lock, left a lock every
+  // repeat POST /lock answered "already verified here" and nothing ever counted
+  transact(round.db, () => {
+    round.putStakeLock({ entryId: entryIdBytes, roundId: entry.roundId, outpoint, fields: lockFieldsToJson(fields), contractId: String(id), atMs });
+    if (!waits) round.putStakeSeen({ entryId: entryIdBytes, paidMsat: fields.amountMsat, atMs });
+  });
+  if (waits) return { ok: true, contractId: String(id), paidMsat: fields.amountMsat, height: st.blockCount, waitsForFeeLock: true, doorTimeDropped };
   return { ok: true, contractId: String(id), paidMsat: fields.amountMsat, height: st.blockCount, doorTimeDropped };
 }
 
@@ -817,11 +822,15 @@ export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk
     return { ok: false, why: 'that fee lock already pays the fee of another entry in this round: one lock is one entry' };
   if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { yieldNow: true, peerStakedLower: stakedAtPeer(feeNamers, entryIdBytes), except: feeBackNow }))   // last: it may let another entry's rows go (kanban #2477)
     return { ok: false, why: 'another entry of that player key already has a fee lock in this round: one player key, one fee lock (kanban #1215)' };
-  round.putFeeLock({ entryId: entryIdBytes, roundId: entry.roundId, outpoint, fields: lockFieldsToJson(fields), contractId: String(id), atMs });
-  // AND A STAKE LOCK ALREADY VERIFIED AND WAITING FOR THIS ONE IS COUNTED NOW (pick a).
-  const staked = round.stakeLock ? round.stakeLock(entryIdBytes) : null;
-  // seen when both locks are held: the later of the two door times (kanban #1805)
-  if (staked && !round.stakeSeen(entryIdBytes)) round.putStakeSeen({ entryId: entryIdBytes, paidMsat: lockFieldsFromJson(staked.fields).amountMsat,
-    atMs: atMs === undefined || atMs === null ? undefined : Math.max(Number(atMs), Number(staked.verifiedMs) || 0) });
+  // THE FEE LOCK AND THE WAITING STAKE'S COUNTED ROW IN ONE COMMIT (kanban #5386, as #5179 on the stake path): a stop between them left
+  // both locks held, every repeat POST /fee-lock and /lock answered "already verified here", and the stake never counted
+  transact(round.db, () => {
+    round.putFeeLock({ entryId: entryIdBytes, roundId: entry.roundId, outpoint, fields: lockFieldsToJson(fields), contractId: String(id), atMs });
+    // AND A STAKE LOCK ALREADY VERIFIED AND WAITING FOR THIS ONE IS COUNTED NOW (pick a).
+    const staked = round.stakeLock ? round.stakeLock(entryIdBytes) : null;
+    // seen when both locks are held: the later of the two door times (kanban #1805)
+    if (staked && !round.stakeSeen(entryIdBytes)) round.putStakeSeen({ entryId: entryIdBytes, paidMsat: lockFieldsFromJson(staked.fields).amountMsat,
+      atMs: atMs === undefined || atMs === null ? undefined : Math.max(Number(atMs), Number(staked.verifiedMs) || 0) });
+  });
   return { ok: true, contractId: String(id), feeMsat: fields.amountMsat, height: st.blockCount, doorTimeDropped };
 }

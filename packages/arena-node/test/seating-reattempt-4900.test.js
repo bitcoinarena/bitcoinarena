@@ -51,7 +51,7 @@ function fixture({ me = 0, split, fresh = [1, 2, 3, 4, 5, 6], joined = 0, entryC
     verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } } });
   const tick = async (at) => { now = at; await agent.tick(); if (agent.settled) await agent.settled(); };
   const mine = (role = 'game') => { const m = agent.mySignature(rid, role); return m ? m.seated : null; };
-  const sigsOn = (list, role = 'game') => db.prepare('SELECT node FROM seat_sigs WHERE round_id = ? AND role = ? AND seated = ?').all(rid, role, JSON.stringify(hx(list))).length;
+  const sigsOn = (list, role = 'game') => agent.sigsOf(rid, role).filter((x) => JSON.stringify(x.seated) === JSON.stringify(hx(list))).length;   // kanban #5107
   return { agent, rid, tick, mine, logs, db, sigsOn };
 }
 const run = async (f, ds) => { for (const d of ds) await f.tick(d); };
@@ -85,8 +85,10 @@ test('#4900 a peer still answering the earlier attempt is not counted: two fresh
   assert.equal(f.sigsOn(ALL), 3);
 });
 
-test('#4900 no new attempt while an entry is held, or when the entry close is less than 15 min ahead', async () => {
-  for (const o of [{ joined: 1 }, { entryCloseMs: BigInt(A1) + 600000n }]) {
+// #5182 c15295: an attempt starts only if it ends (SEATING_ATTEMPT_MS) and leaves the start lead before entry close - 10 min ahead still gets
+// one (first-seating-checkin-5108.test.js), 1 min ahead does not
+test('#4900 no new attempt while an entry is held, or when the entry close is too near for an attempt and the start lead', async () => {
+  for (const o of [{ joined: 1 }, { entryCloseMs: BigInt(A1) + 60000n }]) {
     const f = fixture({ split: SPLIT, ...o });
     await run(f, before);
     const old = f.mine();

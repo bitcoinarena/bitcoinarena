@@ -12,6 +12,7 @@
 //   ARENA_FETCH_TIMEOUT_MS       a request that brings no signal of its own is aborted after this (default 30 000); a host that
 //                                did not resolve (ENOTFOUND) is not dialed again for as long
 //   ARENA_FETCH_KEEPALIVE_MS     how long an idle connection to a peer is kept for its next request (default 30 000; 0 = Node's own 4 s)
+//   ARENA_CHAIN_MAX_IN_FLIGHT    requests in flight to each chain source of ARENA_BITCOIND_URL (default 8), instead of the per-origin cap
 // kanban #3133: every connection this process opens checks where a name resolves
 import { dialConnect, nativeGlobalAgent } from './dial-guard.js';
 import { windowCounts } from './peer-dial.js';   // kanban #4064
@@ -51,7 +52,22 @@ export const LANE_REPORT_FROM = 300;
 
 export const UNRESOLVED_KEPT_MOST = 4096;   // kanban #4603: hosts kept as unresolved at most (as peer-dial.js HOSTS_KEPT_MOST)
 
+// ONE LANE PER SEAT, NOT PER HOST (measured 2026-10-13 ~20:45Z: the 7 test host seats answer behind one host,
+// tn4.bitcoin-arena.io/guardian-N, so a second-host seat had 8 requests in flight to all seven together; over the ship's link the queue
+// grew and its seating agent stopped signing PRESENTs - 4 present of 9 drawn, no certificate): the host and the first path segment
+// - read off the address as CALLED (before routing), and only for a public https host, where seats sit behind one host by path
+// prefix (/guardian-N, /fed2-N); a seat's direct address (http://ip:port) is one lane, as before
+export const laneOf = (u) => { const x = new URL(u); if (x.protocol !== 'https:') return x.origin; const seg = x.pathname.split('/').filter(Boolean)[0] || ''; return `${x.origin}/${seg}`; };
+
+// THE SEAT'S OWN CHAIN SOURCE HAS A LANE CAP OF ITS OWN (kanban #5530, measured 2026-12-18 on the seat host: a restarted seat held 285 chain
+// view keys, and every bitcoind call - getblockcount, the beacon's headers, 500-call hash batches, 16 MB block batches - went through the one
+// lane ARENA_FETCH_MAX_PER_ORIGIN=2 set for the peers. The 30 s timeout counts the wait in the queue: at 14:58:56Z 280 view reads failed at
+// once on "did not answer getblockcount: aborted due to timeout", each rested a minute, and the seat drew its committees 25-35 min after its
+// start; the other host's seats, 8 lanes, drew in ~9 min). ARENA_CHAIN_MAX_IN_FLIGHT, 8 by default; Bitcoin Core serves 16 RPC threads.
+export const CHAIN_MAX_IN_FLIGHT = 8;
+
 export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 30000, dispatcher = null, reportMs = LANE_REPORT_MS, reportFrom = LANE_REPORT_FROM, log = (l) => console.log(l) } = {}) {
+  const laneMax = new Map();   // lane -> its own cap (kanban #5530: the chain source's), over maxPerOrigin
   const report = windowCounts();
   let reportTimer = null;
   const startReport = () => {
@@ -65,17 +81,11 @@ export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 
     if (reportTimer.unref) reportTimer.unref();
   };
   const lanes = new Map();   // lane -> { busy, waiting: [{ go, abort }] }
-  // ONE LANE PER SEAT, NOT PER HOST (measured 2026-10-13 ~20:45Z: the 7 test host seats answer behind one host,
-  // tn4.bitcoin-arena.io/guardian-N, so a second-host seat had 8 requests in flight to all seven together; over the ship's link the queue
-  // grew and its seating agent stopped signing PRESENTs - 4 present of 9 drawn, no certificate): the host and the first path segment
-  // - read off the address as CALLED (before routing), and only for a public https host, where seats sit behind one host by path
-  // prefix (/guardian-N, /fed2-N); a seat's direct address (http://ip:port) is one lane, as before
-  const laneOf = (u) => { const x = new URL(u); if (x.protocol !== 'https:') return x.origin; const seg = x.pathname.split('/').filter(Boolean)[0] || ''; return `${x.origin}/${seg}`; };
   // AND A WAITING CALL KEEPS ITS OWN DEADLINE: its signal aborts it in the queue too, not only once it is sent (a 5 s call waited
   // behind 30 s ones without bound)
   const take = async (lane, signal) => {
     let l = lanes.get(lane); if (!l) { l = { busy: 0, waiting: [] }; lanes.set(lane, l); }
-    if (l.busy >= maxPerOrigin) {
+    if (l.busy >= (laneMax.get(lane) ?? maxPerOrigin)) {
       await new Promise((go, no) => {
         const w = { go, abort: null };
         if (signal) {
@@ -134,6 +144,11 @@ export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 
     } finally { done(); }
   };
   f.unresolved = () => Object.fromEntries([...unresolved].map(([h, x]) => [h, { untilMs: x.untilMs, code: x.code }]));
+  // kanban #5530: the lane of `url` (as called) gets its own cap `n`; a cap that is not a positive whole number is refused
+  f.capLane = (url, n) => {
+    if (!(Number.isInteger(n) && n > 0)) throw new Error(`a lane cap is a positive whole number, not ${n}`);
+    const lane = laneOf(url); laneMax.set(lane, n); return lane;
+  };
   f.inFlight = () => Object.fromEntries([...lanes].map(([o, l]) => [o, { busy: l.busy, waiting: l.waiting.length }]));
   return f;
 }
@@ -157,6 +172,12 @@ export function keepAliveDispatcher(native, keepAliveMs) {
   })());
 }
 
+/** ARENA_CHAIN_MAX_IN_FLIGHT, or CHAIN_MAX_IN_FLIGHT when it is unset or not a positive whole number (kanban #5530). */
+export function chainLaneCap(env = process.env) {
+  const n = Number(env.ARENA_CHAIN_MAX_IN_FLIGHT);
+  return Number.isInteger(n) && n > 0 ? n : CHAIN_MAX_IN_FLIGHT;
+}
+
 /** Installs the routed, capped fetch as the process's own (main.js), from the environment. */
 export function installFetchRoutes(env = process.env) {
   const routes = parseRoutes(env.ARENA_ROUTE_MAP);
@@ -164,6 +185,13 @@ export function installFetchRoutes(env = process.env) {
   const timeoutMs = Number(env.ARENA_FETCH_TIMEOUT_MS || 30000);
   const keepAliveMs = Number(env.ARENA_FETCH_KEEPALIVE_MS ?? 30000);
   const native = globalThis.fetch.bind(globalThis);
-  globalThis.fetch = cappedFetch(native, { routes, maxPerOrigin, timeoutMs, dispatcher: keepAliveDispatcher(native, keepAliveMs) });
-  return { routes: routes.length, maxPerOrigin, timeoutMs, keepAliveMs };
+  const f = cappedFetch(native, { routes, maxPerOrigin, timeoutMs, dispatcher: keepAliveDispatcher(native, keepAliveMs) });
+  // kanban #5530: each chain source of ARENA_BITCOIND_URL (comma-separated, chain-rpc.js chainSources) its own cap, not the peers'
+  const chainMax = chainLaneCap(env);
+  const chainLanes = [];
+  for (const u of String(env.ARENA_BITCOIND_URL || '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    try { chainLanes.push(f.capLane(u, chainMax)); } catch { /* not a URL: its calls fail as before */ }
+  }
+  globalThis.fetch = f;
+  return { routes: routes.length, maxPerOrigin, timeoutMs, keepAliveMs, chainMax, chainLanes: chainLanes.length };
 }

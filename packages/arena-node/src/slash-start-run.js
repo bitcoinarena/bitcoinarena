@@ -3,7 +3,7 @@
 // A SEAT FILES A SLASH START (spec 5A.3B, kanban #972). It holds a proof, the accused's bond is template 3 and unstarted, so it takes the presig (the round's, else the one at bonding), a fee coin of its own and the proof's OP_RETURN,
 // and asks the key's holders. Each holder replays the proof itself (`judge`) and holds the request to its own census and its own hold outputs before it commits a nonce, so a filer can claim nothing. Bitcoin takes the result
 // or refuses it. A filer earns nothing here and the release pays its fee back, so seats that hold one proof wait their turn by a hash, and what one files the others see on the chain.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { BOND_TEMPLATE_V3, HOLD_INTERNAL_KEY, TAPLEAF_VERSION, controlBlockFor, tapLeafHash, tapTweak } from '../../arena-protocol/src/bond-script.js';
 import { scriptPathWitness, serializeSpend, tapSighash } from '../../arena-protocol/src/bond-spend.js';
 import { P2TR_DUST_SATS } from '../../arena-protocol/src/arbitration-tx.js';

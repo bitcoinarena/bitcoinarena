@@ -15,14 +15,15 @@
 // A GUARDIAN WHO SPENT HIS BOND WHILE SEATED is ABANDONED from that spend (spentGuardians, §23A.5, kanban #1054), read off the census, so no one has to attest it.
 // WHAT AN ABANDONED ROW LEFT is listed for the arbitration set (abandonedSlashes, §23A.5, kanban #1059, #1062): the record is the filing, and an output left is slashed on an AbandonedProof, kept
 // here by its hash for anyone to fetch and check, the slash long landed or not.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { nodeBonds } from '../../arena-protocol/src/census.js';
 import { abandonmentProof, bondSpentProof } from '../../arena-protocol/src/absence.js';
 import { guardianSlashStands, scheduledDeparture } from '../../arena-protocol/src/federation-slash.js';
 import { judgeAbandoned } from './arbiter.js';
 import { abandonedRows, outputsLeft, encodeAbandonedProof, decodeAbandonedProof, abandonedProofId, startsByCensusKey } from '../../arena-protocol/src/abandoned-slash.js';
-import { abandonedSlashPoint, networkOf } from '../../arena-protocol/src/constants.js';
+import { abandonedSlashPoint, networkOf, SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
+import { versionInForce } from '../../arena-protocol/src/version-in-force.js';   // kanban #5109
 import { decodeBoundProof, encodeBoundProof, boundProofId, boundSlashStands } from '../../arena-protocol/src/bound-slash.js';
 import { haltProof } from '../../arena-protocol/src/halt-proof.js';
 import { decodeHaltAbandonedProof, encodeHaltAbandonedProof, haltAbandonedProofId, haltAbandonedSlashStands, haltSlashDue } from '../../arena-protocol/src/halt-abandoned-slash.js';
@@ -38,7 +39,8 @@ import { answersUpTo } from './peer-read.js';   // kanban #2650
 import { peerEndpointRefusal } from './address-book.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { buildFederationRecord, encodeFederationRecord, federationRecordId, joinSignedRecord, verifyFederationRecord, verifyFederationRecords,
-  FEDERATION_STATUS, GONE, decodeFederationRecord, splitSignedRecord, guardianKeySet, highestVerified, recordStatusName, thresholdOf, loadReserveOf, statusFor, paysDrainShares, playerReserveOf, GATEWAY_FEE_MAX_REFERENCE, RESTRICTION_RANK, selfConsistentRestrictive } from '../../arena-protocol/src/federation-record.js';
+  FEDERATION_STATUS, GONE, decodeFederationRecord, splitSignedRecord, guardianKeySet, highestVerified, recordStatusName, thresholdOf, loadReserveOf, statusFor, paysDrainShares, playerReserveOf, GATEWAY_FEE_MAX_REFERENCE, RESTRICTION_RANK, selfConsistentRestrictive,
+  listsSignedGuardiansAt } from '../../arena-protocol/src/federation-record.js';
 import { recordBand, bandOfRecord } from '../../arena-protocol/src/capacity.js';
 import { roundsAfter } from './rounds-paged.js';
 
@@ -52,7 +54,11 @@ import { roundsAfter } from './rounds-paged.js';
 // (entry -> URL | null), when given, resolves `advertEndpoint` - a refused endpoint (a loopback/private host, a path, a query that swallows
 // the door) becomes '' and is not dialed by gather, mirror or closedAtGuardians. Without it the advert is taken as it is (the body rows
 // do not use advertEndpoint).
-export function guardiansOf(census, federationId, keys = null, dialOf = null) {
+// ONLY THE GUARDIAN'S OWN SIGNED ENTRY (kanban #3801; on 2.0 protocol 42, #5109): `signedOnly` (listsSignedGuardiansAt the version in force
+// at the body's census) leaves out every entry whose body its node did not sign (census.js `nodeSigned` false - a stranger's own bond to the guardian's
+// key under another operator id), so neither its claim nor its bondTxid/vout, operatorId or guardianEndpoint reaches the body. Off, the
+// rows are today's, byte for byte.
+export function guardiansOf(census, federationId, keys = null, dialOf = null, signedOnly = false) {
   const fid = toHex(federationId);
   const wanted = keys ? guardianKeySet(keys) : null;
   const keysTaken = new Set();
@@ -60,7 +66,7 @@ export function guardiansOf(census, federationId, keys = null, dialOf = null) {
   const claims = (e) => ((e.advert && e.advert.guardianOf) || []).filter((x) => toHex(x.federationId) === fid && (!wanted || wanted.has(toHex(x.guardianKey))));
   // ONE ROW PER NODE, ITS BOND THE SUM OF ITS OUTPUTS (kanban #544): an added second output names the same guardian, not a second one;
   // the row's bond outpoint is the node's lowest
-  for (const n of nodeBonds((census.entries || []).filter((e) => claims(e).length))) {
+  for (const n of nodeBonds((census.entries || []).filter((e) => claims(e).length && !(signedOnly && e.nodeSigned === false)))) {
     const e = n.entry, g = wanted ? claims(e).find((x) => !keysTaken.has(toHex(x.guardianKey))) : e.advert.guardianOf.find((x) => toHex(x.federationId) === fid);
     if (!g) continue;
     if (wanted) keysTaken.add(toHex(g.guardianKey));
@@ -563,6 +569,21 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const cb = chainBasis(atHeight);
     return namesFed(cb, fidHex) ? cb : b;
   }
+  // THE GUARDIANS OF A BASIS (kanban #3801; on 2.0 protocol 42, kanban #5109 ruling 14897): the body, the mirror, closedAtGuardians and
+  // censusGuardians read one list, so where the basis's census has 42 in force (version-in-force.js over its entries, the same census every
+  // guardian builds the body from) every one of them leaves a stranger's unsigned entry out together; at 40/41 the rows are today's
+  const signedOnlySaid = new WeakMap();
+  const signedOnlyAt = (b) => {
+    const c = b && b.census;
+    if (!c || typeof c !== 'object') return false;
+    if (!signedOnlySaid.has(c)) {
+      let v = null;
+      try { v = versionInForce(c.entries || [], { network: networkOf(b.networkId || networkId), versions: SUPPORTED_PROTOCOL_VERSIONS }).version; } catch { v = null; }
+      signedOnlySaid.set(c, listsSignedGuardiansAt(v));
+    }
+    return signedOnlySaid.get(c);
+  };
+  const guardiansAt = (b, federationId, keys, dial = dialOf) => guardiansOf(b.census, federationId, keys, dial, signedOnlyAt(b));
   function roundBasis(atHeight = null) {
     if (newest) {
       const best = newest();
@@ -621,7 +642,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
   async function askPrevious(fidHex, b) {
     const k = `${fidHex}:${b.height}`, had = prevAsked.get(k);
     if (had && nowMs() - had.atMs < 60000) return had;
-    const me = toHex(round.pubkey), guardians = guardiansOf(b.census, fromHex(fidHex));
+    const me = toHex(round.pubkey), guardians = guardiansAt(b, fromHex(fidHex), null, null);   // kanban #5109: the body's own list
     const others = guardians.filter((g) => toHex(g.nodePubkey) !== me).map((g) => String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '')).filter(Boolean);
     // ONE GUARDIAN'S ANSWER IS AT MOST MIRROR_ROWS_PER_ANSWER RECORDS (kanban #4648, as the /federations mirror #1818): the answer is the
     // record in force below one height, and `from` remembers which guardian sent each, so wasFor bounds the chain reads one guardian causes
@@ -741,7 +762,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const fid = toHex(federationId);
     const held = recordAt(fid, b.height - 1);
     if (!held || recordStatusName(held) === 'CLOSED') return [];
-    const here = new Set(guardiansOf(b.census, federationId).map((g) => toHex(g.nodePubkey)));
+    const here = new Set(guardiansAt(b, federationId, null, null).map((g) => toHex(g.nodePubkey)));   // kanban #5109: the body's own list
     const spends = b.census.spends || (b.census.excluded || []).filter((x) => x.spentBy);
     const out = [];
     for (const g of held.guardians) {
@@ -1088,7 +1109,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const fid = toHex(federationId);
     const invite = inviteFor(fid);
     if (!invite) return { ok: false, why: 'this seat names no invite for that federation' };
-    const guardians = withConfigEndpoints(guardiansOf(b.census, federationId, keys, dialOf), eps, toHex);
+    const guardians = withConfigEndpoints(guardiansAt(b, federationId, keys), eps, toHex);
     if (!guardians.length) return { ok: false, why: 'no census node guards that federation' };
     const succ = successorOf(fid);
     const spent = spentGuardians(b, federationId);
@@ -1354,7 +1375,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const fid = toHex(federationId);
     const censusKept = pass.kept;
     let keys = await keysFor(fid);
-    const guardians = guardiansOf(b.census, federationId, keys, dialOf);
+    const guardians = guardiansAt(b, federationId, keys);
     if (!guardians.length) return { ok: false, why: 'no census node guards that federation' };
     const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
     let best = null; let why = 'none of its guardians holds a record';
@@ -1667,7 +1688,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
       const fid = String(fidHex).toLowerCase();
       const b = basisFor(fid);
       if (!b || !b.ok) return { closed: 0, of: 0, why: (b && b.why) || 'no census' };
-      const guardians = guardiansOf(b.census, fromHex(fid), await keysFor(fid), dialOf);
+      const guardians = guardiansAt(b, fromHex(fid), await keysFor(fid));
       const answers = await Promise.all(guardians.map(async (g) => {
         const base = String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/(?<!\/)\/+$/, '');
         if (toHex(g.nodePubkey) === toHex(round.pubkey)) { const k = kept.get(fid); return !!k && k.status === 'CLOSED'; }
@@ -1697,7 +1718,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     // THE FEDERATION'S GUARDIANS BY THE CENSUS (kanban #552): node keys hex of the census that names it (the held round's, else the chain's) -
     // what stands before this seat holds its record (seatedGuardians is null then; "the census rule then stands")
     censusGuardians(fidHex) {
-      try { const b = basisFor(String(fidHex).toLowerCase()); return b && b.ok ? guardiansOf(b.census, fromHex(String(fidHex)), keysKnown.get(String(fidHex).toLowerCase()) || null).map((g) => toHex(g.nodePubkey)) : []; } catch { return []; }
+      try { const b = basisFor(String(fidHex).toLowerCase()); return b && b.ok ? guardiansAt(b, fromHex(String(fidHex)), keysKnown.get(String(fidHex).toLowerCase()) || null, null).map((g) => toHex(g.nodePubkey)) : []; } catch { return []; }
     },
     seatedGuardians(fidHex) {
       const k = kept.get(String(fidHex).toLowerCase());

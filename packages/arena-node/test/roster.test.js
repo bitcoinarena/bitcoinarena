@@ -23,6 +23,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Roster } from '../src/roster.js';
+import { presenceBook } from '../src/presence-book.js';
 import { serve } from '../src/server.js';
 import { chainOf, FIRST_TIME, SPACING, publicationOf } from '../../arena-protocol/tools/chainview.js';
 import { bondTransaction } from '../../arena-protocol/tools/bond.js';
@@ -922,4 +923,33 @@ test('#1373 after a reorg below the census height the memory serves the new bran
   assert.equal(toHex(b.root), toHex(rootFor(B)));
   const stale = roster.censusFor(onA);
   assert.equal(stale.ok, false, 'the old branch\'s census was served from memory after the reorg');
+});
+
+// kanban #5527 (seat memory, 2026-12-18: a restarted testnet4 seat's JS heap grew from ~1.0 to ~1.75 GB in the 15 min of its catch-up): a census
+// read back from the store was kept in memory with no bound - every other path that keeps a census drops the oldest past CENSUS_KEPT
+test('a census read back from the store is kept within CENSUS_KEPT like every other kept census (kanban #5527)', () => {
+  const { round, rid, roster } = daemon([bondOf(0x11), bondOf(0x12)]);
+  assert.equal(roster.censusFor(rid).ok, true);
+  const was = Roster.CENSUS_KEPT;
+  Roster.CENSUS_KEPT = 0;
+  try {
+    const restarted = new Roster(round, { chainFor: ({ contract } = {}) => chainWith([bondOf(0x11), bondOf(0x12)], contract),
+      randomnessFor: ({ contract }) => beaconOf(chainWith([bondOf(0x11), bondOf(0x12)], contract), contract) });
+    const again = restarted.censusFor(rid);
+    assert.equal(again.ok, true, again.why);
+    assert.equal(restarted.censuses.size, 0, 'the census read back from the store stayed in memory past the bound');
+  } finally { Roster.CENSUS_KEPT = was; }
+});
+
+// kanban #5527 (#927 again): the presence book decoded the contract of every round of its four-day window with copies of its own, beside
+// the round's interned ones - it now shares equal values through the store's interner
+test('the presence book shares the equal values of the contracts it decodes through the round\'s interner (kanban #5527)', () => {
+  const { round, rid } = daemon([bondOf(0x11), bondOf(0x12)]);
+  round.get(rid);   // the round's own kept contract decoded and shared first: only the presence book's own decode is counted below
+  let shared = 0;
+  const share = round.interner.share;
+  round.interner = { ...round.interner, share: (v) => { shared++; return share(v); } };
+  const presence = presenceBook({ round, roster: { committeeFor: () => null }, verify: () => false });
+  presence.drawOf(toHex(rid), 'game');
+  assert.ok(shared >= 1, 'the presence book kept a decoded contract without the interner');
 });

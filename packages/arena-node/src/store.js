@@ -16,7 +16,7 @@
 // Verification arrives with the checkpoints and is measured on its own.
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync } from 'node:fs';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 
 export const OPEN = 0, CLOSED = 1;
 // WHAT ONE ROW OF `relayed` COSTS BEYOND ITS BYTES (kanban #2055, #2073, refute 3 of #1532): its hash, entry_id, round_id, seen_ms,
@@ -57,6 +57,23 @@ export function renameToSignerNodes(db) {
     if (have.includes(from) && !have.includes(to)) { db.exec(`ALTER TABLE ${t} RENAME COLUMN ${from} TO ${to}`); done.push(`${t}.${from}`); }
   }
   return done;
+}
+
+/**
+ * THE VERSION-40 POCKET TABLE IS SET ASIDE (state machine audit #5152 F1): the first pocket build keyed pocket_tickets by (hoster, round_id,
+ * player) without claim_key; protocol 42 keys it by (hoster, id) with claim_key and indexes claim_key. CREATE TABLE IF NOT EXISTS leaves an old
+ * table as it is, so the index on claim_key threw and a seat rolled to 42 did not start. The old table is renamed to pocket_tickets_v40 (its
+ * rows kept, never deleted; 42 never counts them - they are tickets of rounds below 42) and the schema then makes the new one. Its old index
+ * moves with it, so the new table's hoster index has a name of its own (pocket_tickets_open).
+ */
+export function setAsideOldPocketTickets(db) {
+  const table = (t) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
+  if (!table('pocket_tickets')) return false;
+  const cols = db.prepare('PRAGMA table_info(pocket_tickets)').all().map((c) => c.name);
+  if (cols.includes('claim_key')) return false;
+  const aside = table('pocket_tickets_v40') ? `pocket_tickets_v40_${Date.now()}` : 'pocket_tickets_v40';
+  db.exec(`ALTER TABLE pocket_tickets RENAME TO ${aside}`);
+  return aside;
 }
 
 /**
@@ -131,6 +148,7 @@ export function openStore(path = ':memory:') {
   const compiled = new Map();
   db.prepare = (sql) => { let st = compiled.get(sql); if (!st) { st = compile(sql); compiled.set(sql, st); } return st; };
   renameToSignerNodes(db);
+  setAsideOldPocketTickets(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     -- A COMMIT WITHOUT A DISK SYNC (NODE-OPT-1648): in WAL mode NORMAL keeps every commit across a crash of this process
@@ -1296,19 +1314,39 @@ export function openStore(path = ':memory:') {
       seen_ms     INTEGER NOT NULL
     );
 
-    -- POCKET TICKETS THIS SEAT SIGNED (kanban #4895, ruling 14792 point 2): one per hoster, round and player (asked again: replaced); the sum of the
-    -- unexpired ones per hoster is held to the hoster's bond
+    -- POCKET TICKETS THIS SEAT SIGNED (kanban #4895, ruling 14792 point 2, protocol 42): one row per ticket id (the same ticket asked again is the
+    -- same row); the sum of the unexpired ones per hoster is held to the hoster's bond. A ticket once signed is never replaced by another: it can
+    -- be funded, so it counts until it expires (a retry with another amount is a second ticket and counts too).
     CREATE TABLE IF NOT EXISTS pocket_tickets (
       hoster      BLOB NOT NULL,
       round_id    BLOB NOT NULL,
       player      BLOB NOT NULL,
+      claim_key   BLOB NOT NULL,
       id          BLOB NOT NULL,
       amount_msat TEXT NOT NULL,
       expiry_ms   INTEGER NOT NULL,
       signed_ms   INTEGER NOT NULL,
-      PRIMARY KEY (hoster, round_id, player)
+      issued_ms   INTEGER NOT NULL DEFAULT 0,   -- the ticket's signed issue time (spec ruling #5226 comment 15743, kanban #5247)
+      PRIMARY KEY (hoster, id)
     );
-    CREATE INDEX IF NOT EXISTS pocket_tickets_by_hoster ON pocket_tickets (hoster, expiry_ms);
+    CREATE INDEX IF NOT EXISTS pocket_tickets_open ON pocket_tickets (hoster, expiry_ms);   -- named apart from the v40 table's index (#5152 F1)
+    CREATE INDEX IF NOT EXISTS pocket_tickets_by_claim ON pocket_tickets (claim_key);
+
+    -- POCKET TICKETS OTHER CENSUS SEATS SIGNED (spec ruling #5239 B, protocol 42): what this seat heard by gossip, one row per (hoster, ticket id),
+    -- seats: the JSON list of the census seats (hex) whose signature over the id it checked; counted against the hoster's bond once enough did
+    CREATE TABLE IF NOT EXISTS pocket_tickets_heard (
+      hoster      BLOB NOT NULL,
+      id          BLOB NOT NULL,
+      round_id    BLOB NOT NULL,
+      player      BLOB NOT NULL,
+      amount_msat TEXT NOT NULL,
+      expiry_ms   INTEGER NOT NULL,
+      seats       TEXT NOT NULL,
+      heard_ms    INTEGER NOT NULL,
+      first_seat  TEXT,                         -- the seat whose gossip opened the row (its running rows are capped, kanban #5247)
+      PRIMARY KEY (hoster, id)
+    );
+    CREATE INDEX IF NOT EXISTS pocket_tickets_heard_open ON pocket_tickets_heard (hoster, expiry_ms);
 
     -- THE LAST PAGE FILE THIS NODE SIGNED (kanban #4894, ruling 14786 point 4): a bond withdrawal waits out 30 days after it; one row, written at most once a minute
     CREATE TABLE IF NOT EXISTS served_file_last (
@@ -1333,7 +1371,7 @@ export function openStore(path = ':memory:') {
       body      TEXT NOT NULL,
       at_ms     INTEGER NOT NULL
     );
-    -- ONE PROOF PER SIGNED TUPLE (kanban #4894): the one kept (paid stays 0: a report earns nothing)
+    -- ONE PROOF PER SIGNED TUPLE (kanban #4894): the one kept (paid is always 0 and read by nothing: a report earns nothing, kanban #5080)
     CREATE TABLE IF NOT EXISTS served_file_tuples (
       tuple_sig TEXT PRIMARY KEY,
       proof_id  BLOB NOT NULL,
@@ -1808,6 +1846,11 @@ export function openStore(path = ':memory:') {
     db.exec('ALTER TABLE lag_refused_marks ADD COLUMN tick INTEGER');
   }
   db.exec('CREATE INDEX IF NOT EXISTS lag_refused_marks_entry ON lag_refused_marks (round_id, entry_id)');
+  // THE POCKET TICKET SIGNS ITS ISSUE TIME, AND A HEARD ROW NAMES THE SEAT THAT OPENED IT (kanban #5247; spec ruling #5226 comment 15743, review of
+  // #5227 finding 4): a store from before 42 went live (a devnet of the candidate) gets the two columns; old rows keep 0 / NULL
+  if (!db.prepare('PRAGMA table_info(pocket_tickets)').all().some((c) => c.name === 'issued_ms')) db.exec('ALTER TABLE pocket_tickets ADD COLUMN issued_ms INTEGER NOT NULL DEFAULT 0');
+  if (!db.prepare('PRAGMA table_info(pocket_tickets_heard)').all().some((c) => c.name === 'first_seat')) db.exec('ALTER TABLE pocket_tickets_heard ADD COLUMN first_seat TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS pocket_tickets_heard_by_seat ON pocket_tickets_heard (first_seat, expiry_ms)');
   // A RELAYED COPY NAMES ITS ROUND AND ENTRY (kanban #1725, #1795, refute of #1532): the relay door bounds what one entry and one round
   // may park there, and keeps a reserve for transcripts a held result names and for slash proofs, so it needs them without reading
   // every blob. `named` is 1 when a held result or posting of that entry names the transcript's hash. A row from before gets them
@@ -1855,7 +1898,14 @@ export function openStore(path = ':memory:') {
     'CREATE INDEX IF NOT EXISTS batches_by_entry_seq ON batches (entry_id, seq)',
     'CREATE INDEX IF NOT EXISTS rounds_by_opened ON rounds (opened_ms)',
     'CREATE INDEX IF NOT EXISTS entries_by_joined ON entries (joined_ms)',
+    // kanban #5500: an entry's player key (bytes 36..67 of its stored contract, round.js entriesOfKey) and the handout it names (its vss_shares_ref,
+    // bytes 192..223, round.js looseHandouts) by index - each POST /entry, /lock and /handout read every entry of its round without them
+    'CREATE INDEX IF NOT EXISTS entries_by_round_player ON entries (round_id, substr(contract, 36, 32))',
+    'CREATE INDEX IF NOT EXISTS entries_by_round_shares ON entries (round_id, substr(contract, 192, 32))',
     'CREATE INDEX IF NOT EXISTS final_sigs_by_seen ON final_sigs (seen_ms)',
+    // the stall tick's sources by time, the round id in the index (kanban #5166): the pass reads the index alone, not the whole table
+    "CREATE INDEX IF NOT EXISTS no_quorum_void_by_decided ON no_quorum (decided_ms, round_id) WHERE outcome = 'VOID'",
+    'CREATE INDEX IF NOT EXISTS settle_passes_by_made ON settle_passes (made_ms, round_id)',
     'CREATE INDEX IF NOT EXISTS market_orders_by_received ON market_orders (received_ms)',
     'CREATE INDEX IF NOT EXISTS tx_steps_by_at ON tx_steps (at_ms)',
     'CREATE INDEX IF NOT EXISTS tx_round_events_by_at ON tx_round_events (at_ms)',

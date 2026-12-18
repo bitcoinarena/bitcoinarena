@@ -17,7 +17,7 @@
 // round settled (GET /audit-run, every signature checked); the carriers for their peg-ins, each signed by its node key over the start, federation and use, and handed on from
 // seat to seat; its own federation records for the reserves' load, with a reserve key not read yet waited for until the start's confirmation + slash_fallback_blocks / 4 (#1340), and
 // from then on the whole reserves' part in the escrow (#1130). Two signers that read the same build the same bytes; where they do not, the fallback is the way out.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { BOND_TEMPLATE_V3, holdOutputKey, panelThreshold } from '../../arena-protocol/src/bond-script.js';
 import { arbitrationCommitmentIn, holdSlashSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { CARRIER_PEG_IN_USES, carrierPegInId, fallbackCarriers } from '../../arena-protocol/src/census-key.js';
@@ -80,7 +80,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   federations = async () => [], retired = [], portFor = async () => null, scriptOf, reserveKeyOf = () => null, keepReserveRow = () => {}, urlOf = () => null, heldKey = () => null,
   thresholdOf = () => null, holdersOf = async () => [], signer = () => null, send, claimsOf = async () => null, stepMs = 600000, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = async (txid, vout) => ((await unspent(txid, vout)) ? { confirmations: 1 } : null), federationsAt = async () => federations(), carrierMarginMsat = carrierMarginOf(networkId),
-  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId) }) {
+  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null }) {
   // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
   // fetch the caller handed in (server.js hands none: the default fetch caps no body)
   fetchFn = answersUpTo(fetchFn);
@@ -742,7 +742,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, payOn });
   // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
   const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
-    payoutOf: servedFilePayoutOf, now, log });
+    payoutOf: servedFilePayoutOf, now, log, chainTimeAt });
   const unhandled = new Set();                    // starts whose offence no loss rule reads: dropped once (pass)
   async function pass() {
     if (passing) return [];

@@ -9,7 +9,8 @@
 // ROUTED VOLUME (gateway-volume.js): `incoming(from)` streams the federation's LNv2 incoming contracts after a stream index; each one is
 // credited to the gateway whose module key (its routing_info's module_public_key) funded it, in the epoch of the probe that first
 // saw it. The first probe only takes the index (history before the watch is not credited to any epoch). Outgoing is not counted.
-import { checkGatewayClaim, pegInOutpointsOf, pegInItem, pegInAgeStands } from '../../arena-protocol/src/gateway-claim.js';
+import { checkGatewayClaim, pegInOutpointsOf, pegInItem, pegInAgeStands, checkGatewayLnProof } from '../../arena-protocol/src/gateway-claim.js';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { seatingRulesActive } from '../../arena-protocol/src/gateway-seating.js';
 import { seatingRulesEpochOf, pegInMaxAgeOf } from '../../arena-protocol/src/constants.js';
 import { seatGateways, feesOfRoutingInfo, GATEWAY_EPOCH_BLOCKS, GATEWAY_SEATS, GATEWAY_MINIMUMS } from '../../arena-protocol/src/gateway-seats.js';
@@ -20,6 +21,9 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { nodeBondOf } from '../../arena-protocol/src/census.js';
 import { heldLockCounted } from '../../arena-protocol/src/held-proof.js';
 import { answersUpTo } from './peer-read.js';   // kanban #2650
+
+// the Lightning key behind a compact signature (LND signmessage): 64 bytes r||s, its recovery bit, the 32-byte digest -> 33-byte key
+const recoverLn = (sig64, bit, digest) => secp256k1.recoverPublicKey(Uint8Array.from([bit, ...sig64]), digest, { prehash: false });
 
 // `endpointOf(entry)`: where that node answers now - its newest signed address announcement before its advert's endpoint (kanban
 // #577, measured 2026-10-22: the three installer guardians of 89ce310e restarted on an update, their quick tunnels took new names,
@@ -48,7 +52,11 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
   pressureFor = async () => null,
   // A PEG-IN PAST THE CAP (kanban #1093 part 6): async (fid, height) -> true when a peg-in confirmed at that height went into the federation at
   // load >= 1 (gateway-seats.js pegInPastCap over the record in force before it); a candidate with one is not seated
-  pastCapAt = async () => false }) {
+  pastCapAt = async () => false,
+  // THE LIGHTNING-KEY PROOF (kanban #3739; on 2.0 protocol 42, kanban #5109 ruling 14897): `recover` for its check; `lnProofRequiredAt(height)`
+  // -> true when 42 is the version in force at that census height (gateway-claim.js gatewayLnProofRequiredAt over version-in-force.js), read
+  // at an epoch's first block, once per epoch. Not given, or not answered: not required - the seating is today's
+  recover = recoverLn, lnProofRequiredAt = async () => false }) {
   const epochs = new Map();          // epoch -> Map(node hex -> { probes, up, claim, modulePk })
   const volumes = new Map();         // epoch -> Map(gateway module key -> msat)
   let cursor = null;
@@ -57,7 +65,26 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
   // its availability and routed volume, and take the second seat with it (both seats one gateway). Like a peg-in outpoint (#559/#543), a
   // gateway (its normalized URL, its module key) is held by the first node this guardian saw name it, for as long as that node still names
   // it; a later claim naming it is probed as down and credited no volume. Kept with the rest of the state, so a restart keeps the holder
+  // THE GATEWAY GOES TO THE CLAIM THAT PROVES IT (kanban #3739, owner ruling 2026-11-25; on 2.0 from the census height at which protocol 42
+  // is in force, kanban #5109 ruling 14897): first-come left the gateway to whichever claim this guardian read first - the federation
+  // record's guardian order - so a guardian listed before the operator took its seat. Under 42 a claim counts only with a good
+  // Lightning-key proof (gateway-claim.js: the gateway's Lightning key signed this node, this federation, this URL - and the gateway's
+  // routing_info answers that Lightning key). Before 42 the seating is today's: first-come, a proof carried is accepted and not required
+  // UNDER 42 THE PROBE ROUND DECIDES, NOT WHO CAME FIRST (kanban #3739, ruling 16034 case A): see `round` in probeOnce; `owners` is the
+  // rule before 42 only
   const owners = new Map();          // 'url:<normalized>' | 'pk:<module key>' -> node hex
+  const provedCache = new WeakMap();
+  const lnProved = (c) => { if (!c || typeof c !== 'object') return false; if (!provedCache.has(c)) provedCache.set(c, checkGatewayLnProof(c, recover).ok); return provedCache.get(c); };
+  // whether the seating of epoch `e` runs 42's rule: the version in force at its first block, asked once an epoch (a failed read is asked again)
+  const proofSaid = new Map();
+  const proofRequired = async (e) => {
+    if (proofSaid.has(e)) return proofSaid.get(e);
+    let r = null; try { r = await lnProofRequiredAt(e * epochBlocks); } catch { r = null; }
+    if (typeof r !== 'boolean') return false;
+    if (proofSaid.size >= 16) proofSaid.clear();
+    proofSaid.set(e, r);
+    return r;
+  };
   const seatedBy = new Map();        // epoch -> [node hex] this guardian ranked into the seats
   // a seat's advert names its endpoint as wss://... (the guardian socket's address); its HTTP doors are the same address over https
   // (measured 2026-10-19 21:1xZ: fetch refused every wss:// claim URL - "unknown scheme" - so no claim stood and no gateway was seated)
@@ -126,7 +153,7 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
     } catch { /* none kept */ }
   }
   const gatewayKeyOf = (u) => { try { const x = new URL(String(u)); return `url:${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/(?<!\/)\/+$/, '').toLowerCase()}`; } catch { return `url:${String(u).toLowerCase()}`; } };
-  // whether `key` is held by another node that still names it (its newest row, this epoch's or the one before)
+  // before 42: whether `key` is held by another node that still names it (its newest row, this epoch's or the one before)
   const heldByOther = (key, node, epoch) => {
     const o = owners.get(key);
     if (!o || o === node) return false;
@@ -149,6 +176,9 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
     const all = (await entries()) || [];
     const seatedList = (await seated(fid)) || [];
     const said = { atMs: Date.now(), epoch, seated: seatedList.length, census: all.length, withEndpoint: 0, claims: 0 };
+    const required = await proofRequired(epoch);
+    // every claim read first, then judged in the record's guardian order
+    const read = [];
     for (const node of seatedList) {
       const e = all.find((x) => toHex(x.pubkey) === node);
       const ep = e ? endpointOf(e) : null;
@@ -161,23 +191,55 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
         if (r.status === 200) { const c = await r.json(); if (checkGatewayClaim(c, verify).ok && c.node === node && c.federationId === fid) claim = c; }
       } catch { claim = null; }
       if (!claim) continue;                 // no claim: this node does not stand
+      // UNDER 42, A CLAIM THAT DOES NOT PROVE ITS GATEWAY COUNTS FOR NOTHING (kanban #3739, #5109)
+      if (required && !lnProved(claim)) { rows.delete(node); continue; }
+      read.push({ node, claim });
+    }
+    // UNDER 42, THIS ROUND'S HOLDERS (kanban #3739, ruling 16034 case A): 'url:<normalized>' | 'pk:<module key>' -> node hex. A URL is held
+    // by the first claim in record order whose Lightning key that URL's routing_info answers in this probe, and its module key with it;
+    // the others naming it are down, no module key. A claim that does not match holds nothing, so a withdrawn claim, a claim that moved
+    // to another URL or Lightning key, or one whose URL answers another key keeps no one out - one LND proving for two guardians (a
+    // handover) seats one of them, and the successor takes the URL once the first stops matching
+    const round = new Map();
+    for (const { node, claim } of read) {
       said.claims++;
-      const row = rows.get(node) || { probes: 0, up: 0, claim };
+      const urlKey = gatewayKeyOf(claim.gatewayUrl);
+      const kept = rows.get(node);
+      // UNDER 42 A ROW'S COUNTS BELONG TO THE URL THEY WERE EARNED AT: a claim naming another URL starts again, its old successes never
+      // credited to the new one (kanban #3739 review: a guardian at its own gateway for 30 probes that named another's URL was seated there)
+      const row = kept && !(required && gatewayKeyOf(kept.claim.gatewayUrl) !== urlKey) ? kept : { probes: 0, up: 0, claim };
       row.probes++; row.claim = claim;
       // ANOTHER NODE'S GATEWAY (kanban #2422): counted as down, no module key - no availability, no volume
-      const urlKey = gatewayKeyOf(claim.gatewayUrl);
-      if (heldByOther(urlKey, node, epoch)) { delete row.modulePk; rows.set(node, row); continue; }
-      owners.set(urlKey, node);
+      if (!required) {
+        if (heldByOther(urlKey, node, epoch)) { delete row.modulePk; rows.set(node, row); continue; }
+        owners.set(urlKey, node);
+      }
       try {
         const r = await fetcher(`${claim.gatewayUrl}routing_info`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fid), signal: AbortSignal.timeout(timeoutMs) });
         const body = r.status === 200 ? (await r.text()).trim() : 'null';
-        if (body && body !== 'null') { row.up++; try { const ri = JSON.parse(body), k = ri.module_public_key; if (/^0[23][0-9a-f]{64}$/.test(k || '')) {
+        let ri = null; try { ri = JSON.parse(body); } catch { ri = null; }
+        // UNDER 42, THE GATEWAY ANSWERS THE CLAIM'S LIGHTNING KEY (kanban #3739, #5109): a gateway whose routing_info names another Lightning
+        // key, or none, is not the claim's - down this probe. Before 42 not asked, as today
+        const ln = ri && typeof ri === 'object' && /^0[23][0-9a-f]{64}$/.test(String(ri.lightning_public_key || '').toLowerCase()) ? String(ri.lightning_public_key).toLowerCase() : null;
+        const sameLn = !required || (ln !== null && ln === claim.lightningPubkey);
+        // under 42 a claim that matches holds the URL unless one before it in record order matched it this round
+        if (required && sameLn) { if (round.has(urlKey)) { delete row.modulePk; rows.set(node, row); continue; } round.set(urlKey, node); }
+        if (body && body !== 'null' && sameLn) { row.up++; try { const k = ri.module_public_key; if (/^0[23][0-9a-f]{64}$/.test(k || '')) {
           // another node's module key (kanban #2422): not up, no key
-          if (heldByOther(`pk:${k}`, node, epoch)) { row.up--; delete row.modulePk; } else { row.modulePk = k; owners.set(`pk:${k}`, node); } }
+          if (required ? round.has(`pk:${k}`) : heldByOther(`pk:${k}`, node, epoch)) { row.up--; delete row.modulePk; } else { row.modulePk = k; (required ? round : owners).set(`pk:${k}`, node); } }
           // ITS PUBLISHED FEES, the newest probe's (kanban #1324, §23A.9): ranked against the federation's gateway fee cap
-          const f = feesOfRoutingInfo(ri); if (f) row.fees = f; } catch { /* no key */ } }
+          const f = feesOfRoutingInfo(ri); if (f) row.fees = f; } catch { /* no key */ } } else if (body && body !== 'null') delete row.modulePk;
       } catch { /* down this probe */ }
       rows.set(node, row);
+    }
+    // UNDER 42, ONE UP ROW FOR A URL, ONE ROW CREDITED A MODULE KEY: another row of the epoch naming a URL held this round loses its
+    // counts there (they were the holder's gateway's), and one with a module key held this round loses that key - so a withdrawn claim
+    // (no row read this round) or one that stopped matching is neither seated beside its successor nor credited its volume
+    if (required) for (const [node, r] of rows) {
+      const u = round.get(gatewayKeyOf(r.claim.gatewayUrl));
+      if (u && u !== node) { r.up = 0; delete r.modulePk; }
+      const k = r.modulePk && round.get(`pk:${r.modulePk}`);
+      if (k && k !== node) delete r.modulePk;
     }
     let credited = 0;
     if (incoming) {
@@ -215,12 +277,17 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
     // WHERE A GATEWAY ANSWERS NOW, not where it answered in the epoch being ranked (2026-10-30, after a test host reboot: "no gateway made a
     // deposit invoice: https://viewers-propose-businesses-..." - the seats ranked the last whole epoch and said the address of its last probe, a
     // quick tunnel gone with the reboot, while the running epoch's probes already held the gateway's signed new claim). The ranking is the
-    // measured epoch's; the address is the newest signed one
-    const newestUrlOf = (node, url) => { const r = (epochs.get(epoch) || new Map()).get(node); return (r && r.claim && r.claim.gatewayUrl) || url; };
+    // measured epoch's; the address is the newest signed one. UNDER 42 ONLY WHILE IT IS THE RANKED LIGHTNING NODE'S (kanban #3739, ruling
+    // 16034 case A): a seated guardian whose newer claim names another operator's gateway was shown there, two seated routes at one
+    // Lightning node; `ln` the ranked claim's key under 42, null before it
+    const newestUrlOf = (node, url, ln) => { const c = ((epochs.get(epoch) || new Map()).get(node) || {}).claim;
+      return (c && c.gatewayUrl && (!ln || c.lightningPubkey === ln)) ? c.gatewayUrl : url; };
     // ONE EPOCH RANKED: its probes' candidates, by gateway-seats.js, the epoch before's holders (`inc`) stepping back
     const rank = async (e, inc) => {
-      // only claims for the federation ranked (kanban #2290)
-      const rows = new Map([...(epochs.get(e) || new Map())].filter(([, r]) => r && r.claim && r.claim.federationId === fid));
+      // only claims for the federation ranked (kanban #2290); under 42 only claims that prove their gateway (kanban #3739, #5109) - a row
+      // probed before 42 came into force, kept from a probe of the epoch, is judged by the epoch's rule too
+      const lnReq = await proofRequired(e);
+      const rows = new Map([...(epochs.get(e) || new Map())].filter(([, r]) => r && r.claim && r.claim.federationId === fid && (!lnReq || lnProved(r.claim))));
       const candidates = [...rows].map(([node, r]) => {
         const x = all.find((y) => toHex(y.pubkey) === node);
         return { node: Uint8Array.from(Buffer.from(node, 'hex')), operatorId: x ? operatorOf(x) : node, /* kanban #3385: bound operator only */ seatedGuardian: seatedNow.has(node),
@@ -275,7 +342,7 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
       let feeCap = null;
       if (aged) { let rec = null; try { rec = await pressureFor(fid); } catch { rec = null; } feeCap = (rec && rec.gatewayFeeMax) || GATEWAY_FEE_MAX_REFERENCE; }
       const s = seatGateways({ candidates, beacon, epoch: e, incumbents: inc, network, bondMinGuardian, seats, pegInStarSats, feeCap });
-      return { ok: true, s: { ...s, ...(pegInStarSats !== null ? { pegInPressure: { targetPegInSats: String(pegInStarSats) } } : {}) }, gateways: Object.fromEntries(candidates.map((c) => [toHex(c.node), { url: newestUrlOf(toHex(c.node), c.gatewayUrl), availabilityPct: Math.round(c.availabilityPct), probes: rows.get(toHex(c.node)).probes, volumeSats: String(c.volumeSats),
+      return { ok: true, s: { ...s, ...(pegInStarSats !== null ? { pegInPressure: { targetPegInSats: String(pegInStarSats) } } : {}) }, gateways: Object.fromEntries(candidates.map((c) => [toHex(c.node), { url: newestUrlOf(toHex(c.node), c.gatewayUrl, lnReq ? rows.get(toHex(c.node)).claim.lightningPubkey : null), availabilityPct: Math.round(c.availabilityPct), probes: rows.get(toHex(c.node)).probes, volumeSats: String(c.volumeSats),
         inboundSats: String(c.inboundSats), outboundSats: String(c.outboundSats), outsideInboundSats: String(c.outsideInboundSats), pegInSats: String(rows.get(toHex(c.node)).claim.pegInSats || 0), lightningPubkey: rows.get(toHex(c.node)).claim.lightningPubkey, lightningAddr: rows.get(toHex(c.node)).claim.lightningAddr || '',
         // what the operator states is still on its way (peg-ins confirming, kanban #552): beside the signed claim, shown as stated
         pending: rows.get(toHex(c.node)).claim.pending || null,

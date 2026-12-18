@@ -15,7 +15,7 @@
 //
 // What is left: a record that reaches some seats late gives them another B*_net. The founding's id covers it, so they name another founding
 // and it goes void. It cannot seat anyone wrongly.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { foundingPressureBond } from '../../arena-protocol/src/capacity.js';
 import { foundingRecordHeight } from '../../arena-protocol/src/guardian-founding.js';

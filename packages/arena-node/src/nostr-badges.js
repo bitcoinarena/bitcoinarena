@@ -48,7 +48,7 @@
 // PUBLISHING reuses the results' path (nostr-results.js publishPass): to the relays in ARENA_NOSTR_PUBLISH, the definitions
 // first, retried with backoff, at most `perMinute` events a minute, given up after `maxAttempts`. Kept events are served at
 // GET /badges and GET /badge-definitions, published or not, so a client checks their ids and signatures itself.
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { eventId } from './nostr-relay.js';
 import { acceptedNotInWalk, publishPass } from './nostr-results.js';
 import { BADGES, BADGES_VERSION, badgesEarned, checkCatalogue, lastClosedWeek } from '../../arena-protocol/src/badges.js';

@@ -32,7 +32,7 @@ import { bytesUpTo } from "../../../arena-client/src/reread.js";
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
 import { decodeEntryContract, entryId, runTicksForEntry } from "../../../arena-protocol/src/contracts.js";
 import { roundEndMs } from "../../../arena-protocol/src/first-mark.js";
-import { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, agreedBoard, coreCandles, entryRefusal,
+import { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, readAgreedLevel, agreedBoard, coreCandles, entryRefusal,
   boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf } from "./hosted-plan.js";
 
 const W0 = window;
@@ -122,8 +122,9 @@ else A.ready.then(async () => {
   const needed = receiptsNeeded(round.gameVerifySlots);
   // THE DAY AND ITS LEVEL, as the seats name it
   say("Reading today's level from the round's nodes …");
-  let bs = [], lv = { ok: false, why: "not read" };
-  for (let n = 0; n < 24; n++) { bs = await boards(seats, rid); lv = agreedLevel(bs, needed); if (lv.ok) break; say(lv.why + " - asking again …"); await wait(5000); }
+  // ANSWERS KEPT ACROSS PASSES (kanban #5528): a seat's level counts from whichever pass it came in; only the seats short of it are asked again
+  const lv = await readAgreedLevel({ seats, ask: (some) => boards(some, rid), needed, passes: 24, pauseMs: 5000, wait, onShort: (why) => say(why + " - asking again …") });
+  const bs = lv.boards;
   if (!lv.ok) return stop(lv.why);
   // THE RUN'S LENGTH AND THE DAY'S END ARE THE SIGNED ROUND'S, NOT ONE SEAT'S (kanban #4546): they were read from the first /day-board that
   // carried a `day` - one seat of rank 0 answering the agreed level with runTicks: 1 ended every player's run after one tick (FAILED, an

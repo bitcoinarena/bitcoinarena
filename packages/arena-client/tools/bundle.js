@@ -129,6 +129,7 @@ walk(ROOT + 'arena-protocol/src/hosting-origin.js');
 walk(SRC + 'handoff.js');
 // AND A DAY ROUND'S ENTRY (kanban #3991): its attempt index and its join tick, from the seats' /day-board
 walk(SRC + 'day-entry.js');
+walk(SRC + 'pocket-lobby.js');   // kanban #4895: the lobby's pocket, the wallet frame mounted (wallet-frame.js)
 
 // One scope, so a name declared twice would collide. EVERY top-level name is
 // checked, not only the exported ones: two files with a private helper of the
@@ -196,7 +197,8 @@ for (const file of order) {
     // that re-export, which is the only reason anybody had a working one.
     .replace(/^export\s*\{[^{}]*\}\s*from\s+[^;]*;\s*$/gm, '')
     .replace(/^export\s*\{[^{}]*\}\s*;\s*$/gm, '')
-    .replace(/^export\s+(async\s+)?(const|function|class|let|var)\s/gm, '$1$2 ');
+    // `export function* name` too (arena-protocol arbitration-tx.js arbitrationCommitmentsIn, reached through census.js since kanban #5084)
+    .replace(/^export\s+(async\s+)?(const|function\*?|class|let|var)\s/gm, '$1$2 ');
   out += '\n// ---- ' + relative(ROOT, file) + '\n' + body;
 }
 out += '\nreturn { Client: Client, markState: markState, catchUpCore: catchUpCore,\n';
@@ -310,7 +312,7 @@ out += '         HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HAN
 out += '         handoffEntersInGame: handoffEntersInGame,\n';   // kanban #3981
 out += '         hostedKinds: hostedKinds, hostedPick: hostedPick, hostedAutoJoin: hostedAutoJoin, hostedPlayLabel: hostedPlayLabel, confirmStakeStarted: confirmStakeStarted, dayRunOf: dayRunOf, hostedResult: hostedResult,\n';
 out += '         FRAME_BACK: FRAME_BACK, FRAME_FROM: FRAME_FROM, frameSpeaks: frameSpeaks, frameBackOf: frameBackOf, FRAME_NEXT: FRAME_NEXT, confirmWorkingWords: confirmWorkingWords, FRAME_SIZE: FRAME_SIZE, frameSizeOf: frameSizeOf,\n';
-out += '         dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS, readDayBoards: readDayBoards, DAY_BOARD_WAIT_MS: DAY_BOARD_WAIT_MS,\n';   // kanban #3991
+out += '         dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS, readDayBoards: readDayBoards, DAY_BOARD_WAIT_MS: DAY_BOARD_WAIT_MS, freshJoinTick: freshJoinTick, dayClockRefusal: dayClockRefusal,\n';   // kanban #3991, #5539
 out += '         ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,\n';
 out += '         sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,\n';
 out += '         ECASH_PENDING_PREFIX: ECASH_PENDING_PREFIX, ECASH_EXCHANGE_PREFIX: ECASH_EXCHANGE_PREFIX, ECASH_TRANSFER_STATES: ECASH_TRANSFER_STATES,\n';
@@ -372,7 +374,9 @@ out += '         shopOf: shopOf, buyItem: buyItem, resendPaidRecords: resendPaid
 out += '         entryUnlocks: entryUnlocks, itemUnlocksOf: itemUnlocksOf,\n';
 // WHAT AN ENTRY'S STAKE IS MADE OF: the deposit request says it
 out += '         entryBreakdown: entryBreakdown, pendingWindowLine: pendingWindowLine, savedLockExpiration: savedLockExpiration,\n';
-out += '         localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,\n';   // kanban #3216: the page uses them (#3124, #3123, #3107)
+out += '         localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,\n';
+out += '         pocketMode: pocketMode, pocketLobby: pocketLobby, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer,\n';   // kanban #4895
+out += '         locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,\n';   // kanban #4895: the pocket's need, the main wallet's federation   // kanban #3216: the page uses them (#3124, #3123, #3107)
 out += '         toHex: toHex, fromHex: fromHex };\n})();\n';
 out += 'if (typeof module !== "undefined") module.exports = ARENACLIENT;\n';
 

@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { dayEntryOf, dayGameOf, DAY_JOIN_LEAD_MS, readDayBoards } from '../src/day-entry.js';
+import { dayEntryOf, dayGameOf, DAY_JOIN_LEAD_MS, readDayBoards, freshJoinTick, dayClockRefusal } from '../src/day-entry.js';
 import { dayEntryFits, ticksGone } from '../../arena-protocol/src/day-round.js';
 import { ticksForMs } from '../../arena-protocol/src/tick.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -49,7 +49,7 @@ test('#4678 (audit c1-page-entry-1): one seat\'s /day-board row pushes the hones
     ARENA_HOSTED_SESSION_KEY: async () => ({ priv: {}, pub: new Uint8Array(32).fill(3), pkcs8Hex: '00' }),
     ARENA_HOSTED_COMMITTEE: async () => nodes,
     ARENA_HANDOFF: async (x) => ({ ok: true, x }),
-    ARENACLIENT: { toHex, fromHex, dayGameOf, dayEntryOf, readDayBoards, entryId: () => new Uint8Array(32).fill(5),
+    ARENACLIENT: { toHex, fromHex, dayGameOf, dayEntryOf, readDayBoards, freshJoinTick, dayClockRefusal, entryId: () => new Uint8Array(32).fill(5),
       Client: { at: async () => ({ openRound: async () => {}, join: async (e) => { joined = e; } }) } },
   });
   vm.createContext(w);

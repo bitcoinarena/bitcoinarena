@@ -42,11 +42,11 @@ import {
   joinSignedReceipt, splitSignedReceipt, SIGNED_RECEIPT_BYTES,
 } from '../../arena-protocol/src/receipt.js';
 import { verifyEd25519Strict } from './ed25519.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
-import { namesNoDraw, mediansPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { namesNoDraw, mediansPrices, certifiesPrices, runsHeldFixes, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -70,6 +70,8 @@ import { H2H_REVEAL_MIN_MS, marketOfRound } from '../../arena-protocol/src/manif
 import { marketWindowOf, decodeAttestation, encodeAttestation, attestationBodyId } from '../../arena-protocol/src/attested.js';
 import { isValueAttestationBytes, decodeValueAttestation, encodeValueAttestation, valueAttestationBodyId } from '../../arena-protocol/src/scalar.js';
 import { pluginForRound, hostedPlugins, runLengthFits, takeRunLength } from './plugins.js';
+import { LOCK_SET_MAX_ENTRIES } from '../../arena-protocol/src/lock-set.js';   // spec ruling #5227 point 3: what a round can seat
+import { POCKET_HEARD_SEATS, POCKET_HEARD_PER_SEAT } from '../../arena-protocol/src/pocket.js';   // spec ruling #5239 B; #5247
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4912
 import { dayRoundOf, dayEntryFits } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { chainIndex } from './finality.js';
@@ -250,6 +252,7 @@ export const FINAL_SIG_EVIDENCE_PER_SIGNER = 4;
  */
 // kanban #3868: bounds of the seat-local price-check memos (Round.refusedPriceBatches, Round.priceSigsStood)
 const PRICE_MEMO_REFUSED = 1024;
+const CERTIFIED_SIZES_MAX = 100000;   // round:tick entries of the largest certified sample sizes seen in batches (kanban #5246)
 const PRICE_MEMO_SIGS = 32768;
 export const PLAYER_CAUSED_REFUSAL = /send the batches first|names inputs this node has not seen|does not follow the chain head|expected a tick after|behind this seat's clock for the run|behind the round's clock/;   // kanban #2826: a run played behind the clock
 // kanban #4160 (audit #4138 q90-longrun-play-1): from 2026.0.39 the lag bound reads the ROUND's clock (#3704) - "... behind the round's clock
@@ -335,6 +338,9 @@ export class Round {
     // checkBatchPrices is a pure function of the batch, the round's contract and the seat's feed setting, so the answer is the same.
     this.refusedPriceBatches = new Map();   // batch id hex + feed flag -> why, at most PRICE_MEMO_REFUSED
     this.priceSigsStood = new Set();        // key|msg|sig hex of a schnorr check that held, at most PRICE_MEMO_SIGS
+    // round hex:tick -> readings of the largest certified sample that stood in a batch here (kanban #5246, #5228 point 3), at most CERTIFIED_SIZES_MAX
+    this.certifiedSampleSizes = new Map();
+    this.heldCertifiedSize = null;          // (round hex, tick) => readings of the price feed's held certified sample; server.js wires it
     // the moves of rows made ACCEPTED on a history txid before #1249, put right once at open (kanban #1275)
     try { const fixed = this.repairAcceptedMoves(); if (fixed) console.log(`#1275 [settlement] ${fixed} ACCEPTED row(s) had another txid's moves: rewritten from the history`); } catch { /* a store without those tables */ }
   }
@@ -1364,6 +1370,7 @@ export class Round {
       return { ok: true, taken: 0, held: true };
     let prev = GENESIS;
     const bodies = [];
+    const decoded = [];
     let leading = 0, ticked = false;
     for (const raw of batchBytes) {
       let b;
@@ -1376,6 +1383,7 @@ export class Round {
       if (!same(b.previousHash, prev)) return { ok: false, why: 'the batches handed on with the mark are not one chain from its start' };
       prev = batchId(b);
       bodies.push(raw);
+      decoded.push({ b, id: prev });   // kanban #5197: batch() takes them as decoded and hashed here, not a second time
     }
     if (!same(prev, c.inputChainHash)) return { ok: false, why: 'the batches handed on with the mark do not end at its input chain hash' };
     // EACH BATCH'S OWN SIGNATURE, WHEN THE HANDING SEAT HELD ONE (kanban #1567): kept only when it verifies under the same
@@ -1384,14 +1392,29 @@ export class Round {
       let sig = null;
       try { sig = signatures && signatures[i] ? new Uint8Array(signatures[i]) : null; } catch { sig = null; }
       if (!sig || sig.length !== 64) return null;
-      try { return verifyEd25519Strict(sig, batchId(decodeInputBatch(bodies[i])), e.sessionPubkey) ? sig : null; } catch { return null; }
+      try { return verifyEd25519Strict(sig, decoded[i].id, e.sessionPubkey) ? sig : null; } catch { return null; }
     };
     // kanban #4688 (audit c0-outsider-play-1, gap in #4177): each batch() read the run's batch count and byte total afresh (COUNT(*), SUM over
     // every held batch), so one POST /first-mark endorsing 10,800 one-tick batches held the seat's thread 9.4 s (O(n^2)). They are read once
     // here and carried along the chain: every row stored below is counted into them, and nothing else writes this entry's batches meanwhile.
-    const run = this.runBatchTotals(c.roundId, c.entryId);
+    // kanban #5197: with them the chain's head, the run's next tick and whether it has ticks yet - three reads per batch before, two of them
+    // twice - read once and carried the same way (every batch stored below moves them as its row would)
+    const last = this.db.prepare('SELECT MAX(seq) m FROM batches WHERE round_id = ? AND entry_id = ?').get(c.roundId, c.entryId).m;
+    const run = { ...this.runBatchTotals(c.roundId, c.entryId), head: this.head(c.roundId, c.entryId), next: this.nextTick(c.roundId, c.entryId),
+      ticked: !!this.db.prepare('SELECT 1 FROM ticks WHERE round_id = ? AND entry_id = ? LIMIT 1').get(c.roundId, c.entryId),
+      seq: last === null ? -1 : Number(last) };
+    // ONE COMMIT FOR THE CHAIN, NOT ONE PER BATCH (kanban #5197): each batch() was its own transaction - 10,800 commits for one POST. Each
+    // batch still lands whole or not at all (its own savepoint), and one refused keeps the ones before it, as before.
     let taken = 0;
-    for (let i = 0; i < bodies.length; i++) { try { this.batch(bodies[i], sigOf(i), run); taken++; } catch { /* held already, or refused: the mark says which */ } }
+    try {
+      transact(this.db, () => {
+        for (let i = 0; i < bodies.length; i++) {
+          this.db.exec('SAVEPOINT endorsed_batch');
+          try { this.batch(bodies[i], sigOf(i), run, decoded[i]); this.db.exec('RELEASE endorsed_batch'); taken++; }
+          catch { this.db.exec('ROLLBACK TO endorsed_batch'); this.db.exec('RELEASE endorsed_batch'); /* held already, or refused: the mark says which */ }
+        }
+      });
+    } catch (x) { return { ok: false, why: `the batches handed on with the mark could not be stored: ${x.message}` }; }
     return { ok: true, taken };
   }
 
@@ -1413,12 +1436,13 @@ export class Round {
    * batchesEndorsedBy) - kept beside the row for GET /batch-signatures (kanban #1567), and added to a row taken bare
    * before. The stored bytes, id and chain are the same either way.
    */
-  batch(bytes, signature = null, run = null) {
+  batch(bytes, signature = null, run = null, known = null) {
     // NO BATCH A TRANSCRIPT CANNOT FRAME (measured live 2026-10-11 on round 6843f9fb: a 97,309-byte batch
     // was taken by all seven seats and every close then failed "u16 out of range" - the run could never be replayed)
     if (bytes.length > TRANSCRIPT_BATCH_MAX_BYTES)
       throw new Error(`a batch is at most ${TRANSCRIPT_BATCH_MAX_BYTES} bytes - a transcript frames each with a u16 length - and that one is ${bytes.length}: send its ticks as several batches`);
-    const b = decodeInputBatch(bytes);
+    // kanban #5197: `known` - this batch decoded and its id, by a caller that decoded these very bytes already (batchesEndorsedBy)
+    const b = known ? known.b : decodeInputBatch(bytes);
     const round = this.get(b.roundId);
     if (!round) throw new Error('no such round');
     // AFTER THE CLOSE ONLY FOR A HELD-BACK FINAL MARK (ruled 2026-09-23): the batches that mark commits to - ticks
@@ -1448,11 +1472,13 @@ export class Round {
     // a different history, and storing it would make the transcript a bag
     // again. A repeat of the CURRENT head is still a no-op, because that is
     // the message a client re-sends when it never learned the first landed.
-    const id = batchId(b);
+    const id = known ? known.id : batchId(b);
     const seen = this.db.prepare(
       'SELECT seq FROM batches WHERE round_id = ? AND entry_id = ? AND batch_id = ?')
       .get(b.roundId, b.entryId, id);
-    const head = this.head(b.roundId, b.entryId);
+    const head = run && run.head ? run.head : this.head(b.roundId, b.entryId);
+    // kanban #5197: the run's next tick, carried along an endorsed chain (batchesEndorsedBy) or read here
+    const nextTick = () => (run && run.next !== undefined ? run.next : this.nextTick(b.roundId, b.entryId));
     if (!seen && !same(b.previousHash, head))
       throw new Error('the batch does not follow the chain head');
 
@@ -1489,13 +1515,31 @@ export class Round {
         if (ok) { stood.add(k); if (stood.size > PRICE_MEMO_SIGS) stood.delete(stood.values().next().value); }
         return ok;
       };
-      // the ROUND's version picks the scheme: from protocol 5 the median of the seats' own signed readings
+      // the ROUND's version picks the scheme: protocol 39+ requires committee-certified samples, protocol 5..38 plays medians of readings
+      // THE LARGEST CERTIFIED SET STANDS AT THE BATCH DOOR TOO (spec ruling #5228 point 3, kanban #5246 - review of F6 finding 3; 42 and on): the
+      // largest set this seat knows for the tick - from a batch that stood here, or the price feed's held certified sample (heldCertifiedSize,
+      // wired by server.js) - and a kind 4 sample with fewer readings is refused. A round of 39 keeps its one set per tick.
+      const grows = runsHeldFixes(c.protocolVersion);
+      const rhOfBatch = toHex(b.roundId);
+      const heldSize = (tick) => {
+        let fed = 0; try { fed = typeof this.heldCertifiedSize === 'function' ? Number(this.heldCertifiedSize(rhOfBatch, tick)) || 0 : 0; } catch { fed = 0; }
+        return Math.max(fed, this.certifiedSampleSizes.get(`${rhOfBatch}:${tick}`) || 0);
+      };
       const prices = checkBatchPrices({ batch: b, roundId: b.roundId, committee: c.nodes, threshold: (() => { try { return receiptsNeeded(c.gameVerifySlots); } catch { return c.nodes.length; } })(),
-        verify, require: requirePrices, median: mediansPrices(c) });
+        verify, require: requirePrices, median: mediansPrices(c), certified: certifiesPrices(c), heldSize: grows ? heldSize : null });
       if (!prices.ok) {
         this.refusedPriceBatches.set(memoKey, prices.why);
         if (this.refusedPriceBatches.size > PRICE_MEMO_REFUSED) this.refusedPriceBatches.delete(this.refusedPriceBatches.keys().next().value);
         throw new Error(prices.why);
+      }
+      // the certified sets that stood are known from now on: a later batch with a smaller set for the tick is refused (#5228 point 3)
+      if (grows) for (const [tick, kind, , readings] of b.attests || []) {
+        if (kind !== 4) continue;
+        const key = `${rhOfBatch}:${tick}`, size = (readings || []).length;
+        if (!(size > (this.certifiedSampleSizes.get(key) || 0))) continue;
+        this.certifiedSampleSizes.delete(key);
+        this.certifiedSampleSizes.set(key, size);
+        if (this.certifiedSampleSizes.size > CERTIFIED_SIZES_MAX) this.certifiedSampleSizes.delete(this.certifiedSampleSizes.keys().next().value);
       }
     }
 
@@ -1550,7 +1594,7 @@ export class Round {
     // fix it, and names the tick it is waiting for.
     const at = batchTicks(b);
     if (!seen && at.length) {
-      const next = this.nextTick(b.roundId, b.entryId);
+      const next = nextTick();
       if (at[0] !== next)
         throw new Error(`expected tick ${next}, got ${at[0]}`);
     }
@@ -1559,8 +1603,8 @@ export class Round {
     // after the first stored a link no seat could build a transcript over - no seat could replay or sign the run, a player's way to block
     // the result of a losing run. And a transcript's batch list is a u16: past 65,535 batches it cannot be encoded at all.
     if (!seen) {
-      if (!at.length && this.db.prepare('SELECT 1 FROM ticks WHERE round_id = ? AND entry_id = ? LIMIT 1').get(b.roundId, b.entryId))
-        throw new Error(`a batch of no ticks after the run's first ticks cannot be carried in its transcript: send it with the batch that reaches tick ${this.nextTick(b.roundId, b.entryId)}`);
+      if (!at.length && (run && run.ticked !== undefined ? run.ticked : this.db.prepare('SELECT 1 FROM ticks WHERE round_id = ? AND entry_id = ? LIMIT 1').get(b.roundId, b.entryId)))
+        throw new Error(`a batch of no ticks after the run's first ticks cannot be carried in its transcript: send it with the batch that reaches tick ${nextTick()}`);
       // kanban #4688: `run` - the run's count and byte total carried along an endorsed chain (batchesEndorsedBy) - read once, not per batch
       const held = run ? { n: run.n } : this.db.prepare('SELECT COUNT(*) n FROM batches WHERE round_id = ? AND entry_id = ?').get(b.roundId, b.entryId);
       // a batch of no ticks comes only before the run's first ticks (above): every batch held is one then
@@ -1583,7 +1627,7 @@ export class Round {
       // the next tick too (kanban #1740, #1800): a batch of no ticks carries its loads only at the next one
       const why = loadsRefusal(b, at, () => !!this.db.prepare(
         'SELECT 1 FROM ticks WHERE round_id = ? AND entry_id = ? AND substr(words, 1, 16) != zeroblob(16) LIMIT 1')
-        .get(b.roundId, b.entryId), this.nextTick(b.roundId, b.entryId));
+        .get(b.roundId, b.entryId), nextTick());
       if (why) throw new Error(why);
     }
 
@@ -1593,7 +1637,7 @@ export class Round {
     // canonical transcript did not hold it at all (the #1568 split). The honest client sends each with the batch that reaches its tick
     // (client.js publish: `at < through`, and its one tape at tick 0). A batch of no ticks carries them only at the next tick.
     if (!seen) {
-      const next = this.nextTick(b.roundId, b.entryId);
+      const next = nextTick();
       const first = b.firstTick, last = at.length ? at[at.length - 1] : b.firstTick;
       for (const [name, events] of [['liquidation', b.liquidations || []], ['sample', b.samples || []], ['tape', b.tapes || []], ['attestation', b.attests || []]]) {
         for (const ev of events) {
@@ -1646,6 +1690,7 @@ export class Round {
     // and the frames around it made stalls of 263-280 ms. The rows are the same rows and the checks above are
     // unchanged; what changes is that they land together, which is also what a batch means.
     // NOTHING HALF-STORED: a batch that threw leaves the store as it was, and the client is told, as before.
+    let seqStored = null;
     const fresh = transact(this.db, () => {
       let stored = 0;
       for (let i = 0; i < b.ticks.length; i++) {
@@ -1668,9 +1713,11 @@ export class Round {
         // THE NEXT SEQUENCE OFF THE LAST ONE, not off a count of them all: a count walks every batch this entry has
         // published, which by the end of a run is fifteen hundred rows, on the thread that also pushes other players'
         // trucks. The rows are only ever appended, so the last one's number plus one is the same number.
-        const last = this.db.prepare(
+        // kanban #5197: or off the one carried along an endorsed chain (batchesEndorsedBy)
+        const last = run && run.seq !== undefined ? run.seq : this.db.prepare(
           'SELECT MAX(seq) m FROM batches WHERE round_id = ? AND entry_id = ?').get(b.roundId, b.entryId).m;
-        const n = last === null ? 0 : last + 1;
+        const n = last === null || last < 0 ? 0 : last + 1;
+        seqStored = n;
         this.db.prepare(
           'INSERT INTO batches (round_id, entry_id, seq, batch_id, bytes, signature) VALUES (?, ?, ?, ?, ?, ?)')
           .run(b.roundId, b.entryId, n, id, bytes, signature);
@@ -1680,7 +1727,10 @@ export class Round {
       }
       return stored;
     });
-    if (!seen && run) { run.n += 1; run.bytes += bytes.length; }   // kanban #4688: the carried totals follow the row just stored
+    if (!seen && run) {   // kanban #4688, #5197: the carried totals, head and next tick follow the row just stored
+      run.n += 1; run.bytes += bytes.length; run.head = id; run.seq = seqStored;
+      if (at.length) { run.next = at[at.length - 1] + 1; run.ticked = true; }
+    }
     return fresh;
   }
 
@@ -3720,19 +3770,129 @@ export class Round {
       .map((r) => ({ roundId: new Uint8Array(r.round_id), nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), seenMs: Number(r.seen_ms) }));
   }
 
-  /** POCKET TICKETS (kanban #4895): the unexpired ones this seat signed for `hoster` (every round), { id hex, amountMsat, round hex, player hex }. */
+  /**
+   * POCKET TICKETS (kanban #4895): the unexpired ones this seat knows for `hoster` (every round), { id hex, amountMsat, round hex, player hex } -
+   * the ones it signed and (spec ruling #5239 B, one global cap) the ones POCKET_HEARD_SEATS census seats told it they signed; each id once.
+   */
   openPocketTickets(hoster, nowMs) {
-    return this.db.prepare('SELECT id, amount_msat, round_id, player FROM pocket_tickets WHERE hoster = ? AND expiry_ms > ?').all(hoster, nowMs)
-      .map((r) => ({ id: Buffer.from(r.id).toString('hex'), amountMsat: BigInt(r.amount_msat), round: Buffer.from(r.round_id).toString('hex'), player: Buffer.from(r.player).toString('hex') }));
+    const row = (r) => ({ id: Buffer.from(r.id).toString('hex'), amountMsat: BigInt(r.amount_msat), round: Buffer.from(r.round_id).toString('hex'), player: Buffer.from(r.player).toString('hex') });
+    // A ROW FROM BEFORE TICKETS SIGNED THEIR ISSUE TIME (issued_ms 0, a store that ran an earlier 42 candidate; cross-family review finding 4,
+    // kanban #5247) can back no claim, so it holds no room either; nor does a heard row kept before gossip was checked against its round
+    // (first_seat NULL)
+    const out = this.db.prepare('SELECT id, amount_msat, round_id, player FROM pocket_tickets WHERE hoster = ? AND expiry_ms > ? AND issued_ms > 0').all(hoster, nowMs).map(row);
+    const have = new Set(out.map((o) => o.id));
+    for (const r of this.db.prepare('SELECT id, amount_msat, round_id, player, seats FROM pocket_tickets_heard WHERE hoster = ? AND expiry_ms > ? AND first_seat IS NOT NULL').all(hoster, nowMs)) {
+      let n = 0; try { n = JSON.parse(r.seats).length; } catch { n = 0; }
+      const o = row(r);
+      if (n >= POCKET_HEARD_SEATS && !have.has(o.id)) { have.add(o.id); out.push(o); }
+    }
+    return out;
+  }
+
+  /**
+   * A TICKET ANOTHER CENSUS SEAT SIGNED (spec ruling #5239 B), judged by pocket-door.js: kept once per (hoster, id), the seat added to the ones
+   * heard (at most 16 kept). { seats: how many distinct seats this seat heard, fresh: this seat was new for it }.
+   */
+  hearPocketTicket({ hoster, roundId, player, id, amountMsat, expiryMs, seat }) {
+    const nowMs = this.now();
+    // synchronous (node:sqlite): no other ask runs between the read and the write
+    return (() => {
+      // HEARD ROWS STAY BOUNDED (review of #5227 finding 4, kanban #5247): expired rows go (at most once a minute), and one seat opens at most
+      // POCKET_HEARD_PER_SEAT running rows - a census key alone cannot grow the table without end
+      if (!(nowMs - (this.pocketHeardPrunedMs || 0) < 60000)) {
+        this.pocketHeardPrunedMs = nowMs;
+        try { this.db.prepare('DELETE FROM pocket_tickets_heard WHERE expiry_ms <= ?').run(nowMs); } catch { /* next time */ }
+      }
+      const got = this.db.prepare('SELECT seats FROM pocket_tickets_heard WHERE hoster = ? AND id = ?').get(hoster, id);
+      let seats = []; try { seats = got ? JSON.parse(got.seats) : []; } catch { seats = []; }
+      if (seats.includes(seat)) return { seats: seats.length, fresh: false };
+      if (!got) {
+        const n = Number(this.db.prepare('SELECT COUNT(*) AS n FROM pocket_tickets_heard WHERE first_seat = ? AND expiry_ms > ?').get(seat, nowMs).n);
+        if (n >= POCKET_HEARD_PER_SEAT) return { seats: 0, fresh: false, full: true };
+      }
+      if (seats.length < 16) seats.push(seat);
+      if (got) this.db.prepare('UPDATE pocket_tickets_heard SET seats = ? WHERE hoster = ? AND id = ?').run(JSON.stringify(seats), hoster, id);
+      else this.db.prepare('INSERT INTO pocket_tickets_heard (hoster, id, round_id, player, amount_msat, expiry_ms, seats, heard_ms, first_seat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(hoster, id, roundId, player, String(amountMsat), Number(expiryMs), JSON.stringify(seats), nowMs, seat);
+      return { seats: seats.length, fresh: true };
+    })();
+  }
+
+  /**
+   * THE TICKETS THIS SEAT SIGNED THAT STILL RUN (spec ruling #5239: what it gossips again and the hosters its probe looks at, R2), longest
+   * running first: [{ hoster, round, player, claimKey, id, amountMsat, expiryMs, issuedMs }] (bytes), every one (the re-gossip tells each until it
+   * expires - review of #5227 finding 7, kanban #5247), or at most `limit`. A row from before issue times (issuedMs 0n) is listed as it is; the
+   * re-gossip and the probe pass it over (cross-family review finding 4, kanban #5247).
+   */
+  ownOpenPocketTickets(nowMs, { limit = -1 } = {}) {
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms FROM pocket_tickets WHERE expiry_ms > ? ORDER BY expiry_ms DESC LIMIT ?').all(nowMs, limit)
+      .map((r) => ({ hoster: new Uint8Array(r.hoster), round: new Uint8Array(r.round_id), player: new Uint8Array(r.player), claimKey: new Uint8Array(r.claim_key), id: new Uint8Array(r.id),
+        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), issuedMs: BigInt(r.issued_ms || 0) }));
+  }
+
+  /**
+   * THE HOSTERS OF THE TICKETS THIS SEAT SIGNED THAT STILL RUN (spec ruling #5239 R2; review of #5227 finding 7, kanban #5247): one row per hoster,
+   * with the round of its longest running ticket - [{ hoster hex, round hex, expiryMs }], longest running first. No row cap: a hoster with short
+   * tickets is never pushed out by 500 longer ones of other hosters.
+   */
+  ownOpenPocketHosters(nowMs) {
+    return this.db.prepare('SELECT hoster, round_id, MAX(expiry_ms) AS expiry_ms FROM pocket_tickets WHERE expiry_ms > ? AND issued_ms > 0 GROUP BY hoster ORDER BY expiry_ms DESC').all(nowMs)
+      .map((r) => ({ hoster: Buffer.from(r.hoster).toString('hex'), round: Buffer.from(r.round_id).toString('hex'), expiryMs: Number(r.expiry_ms) }));
+  }
+
+  /** The tickets this seat signed for one (round, player round key) (spec ruling #5227 point 2: one per entry), each with its ticket as JSON. */
+  pocketTicketsOfRoundPlayer(roundId, player) {
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms FROM pocket_tickets WHERE round_id = ? AND player = ? AND issued_ms > 0').all(roundId, player)
+      .map((r) => ({ id: Buffer.from(r.id).toString('hex'), ticket: { hoster: Buffer.from(r.hoster).toString('hex'), round: Buffer.from(r.round_id).toString('hex'),
+        player: Buffer.from(r.player).toString('hex'), claimKey: Buffer.from(r.claim_key).toString('hex'), amountMsat: String(r.amount_msat), expiryMs: String(r.expiry_ms),
+        issuedMs: String(r.issued_ms || 0) } }));
+  }
+
+  /**
+   * THE ENTRIES A ROUND CAN STILL TAKE (spec ruling #5227 point 3): a head-to-head table its players minus the entries seated; any other round
+   * what one lock set holds (LOCK_SET_MAX_ENTRIES) minus the entries it holds. Never below 0.
+   */
+  pocketRoomOf(roundIdBytes) {
+    const row = this.get(roundIdBytes);
+    if (!row) return 0;
+    let c = null, g = null;
+    try { c = decodeRoundContract(new Uint8Array(row.contract)); g = pluginForRound(c, this.plugins); } catch { g = null; }
+    if (g && g.ok && g.headToHead && g.plugin && g.plugin.manifest && Number(g.plugin.manifest.players) > 0) {
+      let seated = 0; try { seated = this.seatedEntriesOf(roundIdBytes, BigInt(c.stakeMsat || 0n)).length; } catch { seated = 0; }
+      return Math.max(0, Number(g.plugin.manifest.players) - seated);
+    }
+    let held = 0; try { held = this.entriesOf(roundIdBytes).length; } catch { held = 0; }
+    return Math.max(0, LOCK_SET_MAX_ENTRIES - held);
+  }
+
+  /**
+   * THE ROUND'S WHOLE ENTRY CAPACITY (spec comment 15744 on #5227, kanban #5247): what bounds a hoster's open tickets of one round - a head-to-head
+   * table its players, any other round what one lock set holds (LOCK_SET_MAX_ENTRIES). Fixed by the round contract, the same at every seat.
+   */
+  pocketCapacityOf(roundIdBytes) {
+    const row = this.get(roundIdBytes);
+    if (!row) return 0;
+    let c = null, g = null;
+    try { c = decodeRoundContract(new Uint8Array(row.contract)); g = pluginForRound(c, this.plugins); } catch { g = null; }
+    if (g && g.ok && g.headToHead && g.plugin && g.plugin.manifest && Number(g.plugin.manifest.players) > 0) return Number(g.plugin.manifest.players);
+    return LOCK_SET_MAX_ENTRIES;
+  }
+
+  /** THE TICKETS THIS SEAT SIGNED THAT NAME `claimKey` (kanban #4895, #4894): every one, expired too - a claim on a slash reaches 30 days back. */
+  pocketTicketsByClaim(claimKey, { limit = 500 } = {}) {
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms FROM pocket_tickets WHERE claim_key = ? AND issued_ms > 0 ORDER BY signed_ms DESC LIMIT ?').all(claimKey, limit)
+      .map((r) => ({ hoster: new Uint8Array(r.hoster), round: new Uint8Array(r.round_id), player: new Uint8Array(r.player), claimKey: new Uint8Array(r.claim_key), id: new Uint8Array(r.id),
+        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), issuedMs: BigInt(r.issued_ms || 0), signedMs: Number(r.signed_ms) }));
   }
 
   /** Decide and keep in one step - synchronous, so no other ask runs between the sum and the row: `decide(open)` answers { ok, ... }; kept only when ok. */
-  takePocketTicket({ hoster, roundId, player, id, amountMsat, expiryMs }, decide) {
+  takePocketTicket({ hoster, roundId, player, claimKey, id, amountMsat, expiryMs, issuedMs = 0n }, decide) {
     const nowMs = this.now();
-    const d = decide(this.openPocketTickets(hoster, nowMs));
-    if (d.ok) this.db.prepare('INSERT INTO pocket_tickets (hoster, round_id, player, id, amount_msat, expiry_ms, signed_ms) VALUES (?, ?, ?, ?, ?, ?, ?) '
-      + 'ON CONFLICT(hoster, round_id, player) DO UPDATE SET id = excluded.id, amount_msat = excluded.amount_msat, expiry_ms = excluded.expiry_ms, signed_ms = excluded.signed_ms')
-      .run(hoster, roundId, player, id, String(amountMsat), Number(expiryMs), nowMs);
+    const d = decide(this.openPocketTickets(hoster, nowMs), { samePlayer: this.pocketTicketsOfRoundPlayer(roundId, player), capacityEntries: this.pocketCapacityOf(roundId) });
+    // the same ticket asked again (a retry, a reload, another tab) is the row already there: kept once, its first signing time kept
+    // `fresh` (spec ruling #5239 B): a row new here is gossiped to the census seats once
+    if (d.ok) d.fresh = Number(this.db.prepare('INSERT OR IGNORE INTO pocket_tickets (hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(hoster, roundId, player, claimKey, id, String(amountMsat), Number(expiryMs), nowMs, Number(issuedMs)).changes) > 0;
     return d;
   }
 
@@ -3744,15 +3904,22 @@ export class Round {
 
   /**
    * ONE PROOF PER SIGNED TUPLE (kanban #4894): the first kept stands (a report carries no payout, so two reports of a tuple differ only in
-   * the release files that travel with them). -> { fresh, proofId }
+   * the release files that travel with them). -> { fresh, proofId }. The tuple row's `paid` column stays in the schema and is always 0
+   * (kanban #5080: the abandoned reward design; nothing reads it).
    */
-  keepServedFileProof({ tupleSig, nodePubkey, proofId, bytes, signedMs, slashable, paid }) {
-    // ONE COMMIT (kanban #4932): the tuple never names a proof row that is not there
+  keepServedFileProof({ tupleSig, nodePubkey, proofId, bytes, signedMs, slashable }) {
+    // ONE COMMIT (kanban #4932, #5082): the relay copy, the tuple and the proof row are written together - the tuple never names a proof
+    // row (or a proof whose bytes the slash starter cannot read) that is not there
     return transact(this.db, () => {
-      const had = this.db.prepare('SELECT proof_id, paid FROM served_file_tuples WHERE tuple_sig = ?').get(tupleSig);
-      if (had && (had.paid === 1 || !paid)) return { fresh: false, proofId: new Uint8Array(had.proof_id) };
-      if (had) this.db.prepare('UPDATE served_file_proofs SET slashable = 0 WHERE proof_id = ?').run(had.proof_id);
-      this.db.prepare('INSERT INTO served_file_tuples (tuple_sig, proof_id, paid) VALUES (?, ?, ?) ON CONFLICT(tuple_sig) DO UPDATE SET proof_id = excluded.proof_id, paid = excluded.paid').run(tupleSig, proofId, paid ? 1 : 0);
+      this.relayPut(proofId, bytes);
+      const had = this.db.prepare('SELECT proof_id FROM served_file_tuples WHERE tuple_sig = ?').get(tupleSig);
+      if (had) {
+        // SLASHABLE IS JUDGED NOW (kanban #5082): a tuple first kept while it was only recorded (version 40 not yet in force) stands for the
+        // slash once a later judgement finds it slashable - as on a seat that first saw it then; never lowered here (the starter re-judges)
+        if (slashable) this.db.prepare('UPDATE served_file_proofs SET slashable = 1 WHERE proof_id = ? AND slashable = 0').run(had.proof_id);
+        return { fresh: false, proofId: new Uint8Array(had.proof_id) };
+      }
+      this.db.prepare('INSERT INTO served_file_tuples (tuple_sig, proof_id, paid) VALUES (?, ?, 0)').run(tupleSig, proofId);
       this.fileServedFileProof(nodePubkey, proofId, bytes, signedMs, slashable);
       return { fresh: true, proofId };
     });
@@ -3764,9 +3931,10 @@ export class Round {
       .map((r) => ({ nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), signedMs: Number(r.signed_ms), slashable: r.slashable === 1, seenMs: Number(r.seen_ms) }));
   }
 
-  /** The node keys a SERVED_FOREIGN_FILE proof convicted (kanban #4894: barred from the census for good), hex. */
-  servedFileConvicted() {
-    return new Set(this.db.prepare('SELECT DISTINCT node_pubkey FROM served_file_proofs').all().map((r) => Buffer.from(r.node_pubkey).toString('hex')));
+  /** One SERVED_FOREIGN_FILE proof by its id (kanban #5081: read by its key, never found among the newest N), or null. */
+  servedFileProofById(proofId) {
+    const r = this.db.prepare('SELECT node_pubkey, proof_id, bytes, signed_ms, slashable, seen_ms FROM served_file_proofs WHERE proof_id = ?').get(Buffer.from(proofId));
+    return r ? { nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), signedMs: Number(r.signed_ms), slashable: r.slashable === 1, seenMs: Number(r.seen_ms) } : null;
   }
 
   /** When this node last signed a page file (ms), or null. */
@@ -3832,20 +4000,18 @@ export class Round {
    * A LOOSE HANDOUT YOUNGER THAN `graceMs` IS THE PLAYER'S OWN, ON ITS WAY TO ITS ENTRY (kanban #2415, #2481: the page posts the handout,
    * locks its stake - 2-20 s, measured - and only then posts the entry; #2136's oldest-first had a stranger's 256 junk posts in that gap push
    * it out, and the entry was refused with the stake already locked): `oldest` skips it.
+   * NAMED BY INDEX (kanban #5500): an entry names its handout in its stored contract's vss_shares_ref (bytes 192..223, store.js
+   * entries_by_round_shares), so each POST /handout - a relayed copy included - no longer decodes every entry of the round.
    */
   looseHandouts(roundIdBytes, { graceMs = 0 } = {}) {
     const rid = Buffer.from(roundIdBytes);
-    const named = new Set();
-    for (const r of this.db.prepare('SELECT contract FROM entries WHERE round_id = ?').all(rid)) {
-      try { const ref = decodeEntryContract(new Uint8Array(r.contract)).vssSharesRef; if (ref) named.add(Buffer.from(ref).toString('hex')); } catch { /* not ours to judge here */ }
-    }
-    const pinned = new Set([...this.db.prepare('SELECT handout_id FROM refused_locks WHERE round_id = ?').all(rid),
-      ...this.db.prepare('SELECT handout_id FROM handout_locks WHERE round_id = ?').all(rid)].map((r) => Buffer.from(r.handout_id).toString('hex')));
     const before = this.now() - Number(graceMs);
     let loose = 0, oldest = null, oldestYoung = null;
-    for (const r of this.db.prepare('SELECT handout_id, accepted_ms FROM handouts WHERE round_id = ? ORDER BY accepted_ms, rowid').all(rid)) {
-      const hex = Buffer.from(r.handout_id).toString('hex');
-      if (named.has(hex) || pinned.has(hex)) continue;
+    for (const r of this.db.prepare(`SELECT h.handout_id, h.accepted_ms FROM handouts h WHERE h.round_id = ?
+        AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.round_id = h.round_id AND substr(e.contract, 192, 32) = h.handout_id)
+        AND NOT EXISTS (SELECT 1 FROM refused_locks p WHERE p.handout_id = h.handout_id AND p.round_id = h.round_id)
+        AND NOT EXISTS (SELECT 1 FROM handout_locks p WHERE p.handout_id = h.handout_id AND p.round_id = h.round_id)
+        ORDER BY h.accepted_ms, h.rowid`).all(rid)) {
       loose++;
       if (oldestYoung === null) oldestYoung = new Uint8Array(r.handout_id);
       if (oldest === null && Number(r.accepted_ms) <= before) oldest = new Uint8Array(r.handout_id);
@@ -3871,6 +4037,17 @@ export class Round {
       this.db.prepare('INSERT OR IGNORE INTO handout_locks (handout_id, round_id, pinned_ms) VALUES (?, ?, ?)').run(id, rid, this.now());
       return true;
     });
+  }
+
+  /**
+   * THE HANDOUT A STAKE LOCK PINNED (kanban #5385): the id (hex) of the handout `outpoint` ("txid:index") pinned in this round (pinHandout: the
+   * door read that lock in the federation, at the handout's A0, the player's refund key, the round's claim key), or null.
+   */
+  handoutPinnedBy(roundIdBytes, outpoint) {
+    if (typeof outpoint !== 'string' || !outpoint) return null;
+    const r = this.db.prepare('SELECT o.handout_id FROM handout_lock_outpoints o JOIN handout_locks l ON l.handout_id = o.handout_id AND l.round_id = o.round_id WHERE o.round_id = ? AND o.outpoint = ?')
+      .get(Buffer.from(roundIdBytes), outpoint);
+    return r ? Buffer.from(r.handout_id).toString('hex') : null;
   }
 
   /**
@@ -4401,6 +4578,21 @@ export class Round {
     return r && r.signature && r.signature.length === 64 ? new Uint8Array(r.signature) : null;
   }
 
+  /**
+   * An entry's batches in chain order through the one a mark names, each with the signature kept beside it (kanban #1567) or null - one
+   * read, where a lookup per batch (decode, batchId, SELECT) held the seat's thread on a long chain (kanban #5197).
+   */
+  batchesThroughSigned(roundIdBytes, entryIdBytes, inputChainHash) {
+    const batches = [], signatures = [];
+    for (const r of this.db.prepare('SELECT batch_id, bytes, signature FROM batches WHERE round_id = ? AND entry_id = ? ORDER BY seq')
+      .all(roundIdBytes, entryIdBytes)) {
+      batches.push(new Uint8Array(r.bytes));
+      signatures.push(r.signature && r.signature.length === 64 ? new Uint8Array(r.signature) : null);
+      if (same(new Uint8Array(r.batch_id), inputChainHash)) return { batches, signatures };
+    }
+    return same(inputChainHash, GENESIS) ? { batches: [], signatures: [] } : { batches, signatures };
+  }
+
   /** An entry's batches in chain order, through the one a mark names. */
   batchesThrough(roundIdBytes, entryIdBytes, inputChainHash) {
     const out = [];
@@ -4820,16 +5012,25 @@ export class Round {
    * after, but glibc keeps the high-water of its heap (a test-host seat's [heap] was 931 MB two minutes after start, and stays). Read
    * CLOSED_PAGE rows at a time, in the order they opened, each page a new statement run (no read held open between pages).
    */
-  *eachClosedRound({ page = CLOSED_PAGE } = {}) {
+  *eachClosedRound({ page = CLOSED_PAGE } = {}) { yield* this.#closedBy('opened_ms', null, page); }
+
+  /**
+   * ONE PAGED WALK FOR BOTH (kanban #5103): the closed rounds in `column` order (opened_ms or closed_ms, then round_id), CLOSED_PAGE rows a
+   * statement; with `fromMs` only those at or after it. The column is one of the two fixed names, never caller text.
+   */
+  *#closedBy(column, fromMs, page) {
+    if (column !== 'opened_ms' && column !== 'closed_ms') throw new Error(`closedBy: bad column ${column}`);
+    const from = fromMs === null ? '' : ` AND ${column} >= ?`;
     let at = null;
     for (;;) {
       const rows = at === null
-        ? this.db.prepare('SELECT round_id, contract, opened_ms FROM rounds WHERE state = ? ORDER BY opened_ms, round_id LIMIT ?').all(CLOSED, page)
-        : this.db.prepare('SELECT round_id, contract, opened_ms FROM rounds WHERE state = ? AND (opened_ms > ? OR (opened_ms = ? AND round_id > ?)) '
-          + 'ORDER BY opened_ms, round_id LIMIT ?').all(CLOSED, at.openedMs, at.openedMs, at.roundId, page);
+        ? this.db.prepare(`SELECT round_id, contract, ${column} FROM rounds WHERE state = ?${from} ORDER BY ${column}, round_id LIMIT ?`)
+          .all(...(fromMs === null ? [CLOSED, page] : [CLOSED, fromMs, page]))
+        : this.db.prepare(`SELECT round_id, contract, ${column} FROM rounds WHERE state = ? AND (${column} > ? OR (${column} = ? AND round_id > ?)) `
+          + `ORDER BY ${column}, round_id LIMIT ?`).all(CLOSED, at.ms, at.ms, at.roundId, page);
       if (!rows.length) return;
       const last = rows[rows.length - 1];
-      at = { openedMs: last.opened_ms, roundId: last.round_id };
+      at = { ms: last[column], roundId: last.round_id };
       const full = rows.length === page;
       const ids = rows.filter((r) => parses(r.contract)).map((r) => new Uint8Array(r.round_id));
       rows.length = 0;
@@ -4842,23 +5043,7 @@ export class Round {
    * THE CLOSED ROUNDS THAT CLOSED AT OR AFTER `closedMs` (kanban #4784), in the order they closed (the rounds_by_state_closed index), page by
    * page as eachClosedRound: a start that kept how far its last walk got reads only the rounds closed since.
    */
-  *eachClosedRoundSince(closedMs, { page = CLOSED_PAGE } = {}) {
-    let at = null;
-    for (;;) {
-      const rows = at === null
-        ? this.db.prepare('SELECT round_id, contract, closed_ms FROM rounds WHERE state = ? AND closed_ms >= ? ORDER BY closed_ms, round_id LIMIT ?').all(CLOSED, closedMs, page)
-        : this.db.prepare('SELECT round_id, contract, closed_ms FROM rounds WHERE state = ? AND (closed_ms > ? OR (closed_ms = ? AND round_id > ?)) '
-          + 'ORDER BY closed_ms, round_id LIMIT ?').all(CLOSED, at.closedMs, at.closedMs, at.roundId, page);
-      if (!rows.length) return;
-      const last = rows[rows.length - 1];
-      at = { closedMs: last.closed_ms, roundId: last.round_id };
-      const full = rows.length === page;
-      const ids = rows.filter((r) => parses(r.contract)).map((r) => new Uint8Array(r.round_id));
-      rows.length = 0;
-      yield* ids;
-      if (!full) return;
-    }
-  }
+  *eachClosedRoundSince(closedMs, { page = CLOSED_PAGE } = {}) { yield* this.#closedBy('closed_ms', closedMs, page); }
 
   /**
    * WHAT A START WALKS AGAIN, GIVEN THE LAST WALK'S MARK (kanban #4784): the rounds that walk picked, still closed here, then every round closed

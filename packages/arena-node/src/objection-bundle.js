@@ -7,7 +7,7 @@
 //
 //   import { buildObjectionBundle } from './objection-bundle.js';
 // tools/objection-bundle.mjs is its command line; an auditor builds its objections with it too (round-auditor.js, §13A.1, kanban #725).
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { encodeObjection, objectionId, encodeObjectionBundle } from '../../arena-protocol/src/objection.js';
 import { decodeTranscript, transcriptHash, transcriptHashFor } from '../../arena-protocol/src/transcript.js';
 

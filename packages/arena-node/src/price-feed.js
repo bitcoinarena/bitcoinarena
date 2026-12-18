@@ -48,13 +48,18 @@
 //         that holds fewer than the whole committee's asks the others (GET /price-samples?ks=) and takes every reading that
 //         verifies, so the seats sign the result over the same readings (round-result.js roundResultFromReadings).
 import { durably } from './store.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
+import { schnorr } from './schnorr.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
-import { priceSampleId, priceTapeId, priceAttestationStands, sampleTick, PRICE_SAMPLE_EVERY_MS, PRICE_TAPE_LENGTH,
-  priceReadingId, priceTapeReadingId, medianOf } from '../../arena-protocol/src/price-sample.js';
+import {
+  priceSampleId, priceTapeId, priceAttestationStands, sampleTick, sampleLeaderIndex,
+  PRICE_SAMPLE_EVERY_MS, PRICE_TAPE_LENGTH, priceReadingId, priceTapeReadingId, medianOf,
+  priceSampleStands5, priceTapeStands5, certifiedPriceSampleId, certifiedPriceTapeId,
+  certifiedPriceSampleStands, certifiedPriceTapeStands, sampleIndexForTick,
+} from '../../arena-protocol/src/price-sample.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { roundResultFrom, roundResultFromReadings, roundResultId, frontName } from '../../arena-protocol/src/round-result.js';
-import { mediansPrices } from '../../arena-protocol/src/constants.js';
+import { mediansPrices, certifiesPrices, runsHeldFixes } from '../../arena-protocol/src/constants.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
@@ -70,6 +75,8 @@ export const READ_AFTER_MARK_MS = 100;
 export const BEAT_AFTER_MARK_MS = 300;
 /** Protocol 5: a standing sample is served once every committee reading is in, or this long after its moment (all were posted). */
 export const SERVE_AFTER_MS = 2500;
+/** Protocol 39 and 42+ (kanban #3864, #5109): how long a silent sample leader is waited on before the next committee rank passes it over (matches order-batch.js BATCH_FETCH_MS). */
+export const CERT_LEADER_WAIT_MS = 1000;
 /** Protocol 5: a seat short of an end's readings asks the committee again at most this often. */
 export const ASK_ENDS_EVERY_MS = 30000;
 // the most of one peer's GET /price-samples?ks= answer that is read (kanban #1729): two samples of a committee's readings are a few kB
@@ -87,6 +94,12 @@ export const HELD_LOG_EVERY_MS = 600000;
 export const DEFAULT_TOLERANCE = 0.0005;
 const verify = (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } };
 const refuse = (why, status = 409) => ({ ok: false, status, why });
+/**
+ * HOW A SEAT ANSWERS A REFUSED POST /price-cert-sign (kanban #5246, review of #5228 F6 finding 1): as JSON when the refusal carries something the
+ * leader acts on - the certified sample this seat holds (`certified`), or the signed readings the asked set lacks (`missing`, spec ruling #5228
+ * point 1) - and as plain text otherwise. server.js answers by this, so the leader reads `missing` over HTTP and rebuilds the set.
+ */
+export const priceRefusalAsJson = (door, got) => door === 'price-cert-sign' && !!got && got.ok === false && (!!got.certified || Array.isArray(got.missing));
 // a peer's JSON answer read to at most `cap` bytes (kanban #1729): a streamed body is cut off past it and refused; an answer without a body
 // stream (a test's stub) is read as it is
 async function cappedJson(r, cap) {
@@ -214,8 +227,8 @@ export class PriceFeed {
    * the feed. `readPrice()`: cents, the seat's own read. `peersFor(roundIdBytes)`: the other seats' base URLs.
    */
   constructor(round, { priceRound = () => false, readPrice = () => coinbaseReading(), peersFor = () => [], fetcher = (u, o) => fetch(u, o),
-    now = () => Date.now(), tolerance = DEFAULT_TOLERANCE, log = (line) => console.log(line), marketWindow = () => null } = {}) {
-    Object.assign(this, { round, priceRound, readPrice, peersFor, fetcher, now, tolerance, log, marketWindow });
+    now = () => Date.now(), tolerance = DEFAULT_TOLERANCE, certLeaderWaitMs = CERT_LEADER_WAIT_MS, log = (line) => console.log(line), marketWindow = () => null } = {}) {
+    Object.assign(this, { round, priceRound, readPrice, peersFor, fetcher, now, tolerance, certLeaderWaitMs, log, marketWindow });
     this.readings = new Map();   // grid ms -> cents, this seat's own
     this.samples = new Map();    // round hex -> Map(k -> { tick, priceCents, sigs })
     this.tapes = new Map();      // round hex -> { tick, prices, sigs }
@@ -225,6 +238,9 @@ export class PriceFeed {
     this.heardTapes = new Map(); // round hex -> Map(key hex -> [{ prices, signature }])
     this.mine = new Map();       // `${round}:${k}` / `${round}:tape` -> the reading this seat signed (one each)
     this.built = new Map();      // `${round}:${k}` -> the sample made of the readings held (dropped when one more comes)
+    // PROTOCOL 39 AND 42+ (certifiesPrices, kanban #3864, #5109): the committee-certified sample per tick (and certified pre-start tape)
+    this.certified = new Map();      // round hex -> Map(k -> { k, tick, priceCents, id, readings, sigs })
+    this.certifiedTapes = new Map(); // round hex -> { tick: 0, prices, id, readings, sigs }
     this.endsAsked = new Map();  // round hex -> when this seat last asked the committee for the ends' readings
     this.endsInFlight = new Map(); // round hex -> the pre-protocol-5 ask of the ends now running (kanban #2395): callers share it
     // every map above but `readings` is let go of a round once it is finished (tidy, kanban #742)
@@ -232,11 +248,14 @@ export class PriceFeed {
     this.heldLoggedAt = null;
     // the rounds' ENDS (sample 0 and the closing sample), kept across restarts in the seat's database
     this.ends = null;
+    this.certEnds = null;
     try {
       round.db.exec('CREATE TABLE IF NOT EXISTS price_ends (round TEXT NOT NULL, k INTEGER NOT NULL, tick INTEGER NOT NULL, cents INTEGER NOT NULL, sigs TEXT NOT NULL, PRIMARY KEY (round, k))');
       // WHAT THIS SEAT SIGNED, per (round, k) or (round, 'tape') - written before the signature leaves it (kanban #1181); made before the
       // ends' statements, whose sweep reads it too (kanban #4833)
       round.db.exec('CREATE TABLE IF NOT EXISTS price_signed (round TEXT NOT NULL, slot TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (round, slot))');
+      // THE CERTIFIED ENDS (kanban #3864; on 2.0 #5109): made before the ends' statements, whose sweep reads it too
+      round.db.exec('CREATE TABLE IF NOT EXISTS price_cert_ends (round TEXT NOT NULL, k INTEGER NOT NULL, tick INTEGER NOT NULL, cents INTEGER NOT NULL, id TEXT NOT NULL, readings TEXT NOT NULL, sigs TEXT NOT NULL, PRIMARY KEY (round, k))');
       this.ends = {
         put: round.db.prepare('INSERT OR REPLACE INTO price_ends (round, k, tick, cents, sigs) VALUES (?, ?, ?, ?, ?)'),
         get: round.db.prepare('SELECT k, tick, cents, sigs FROM price_ends WHERE round = ? AND k = ?'),
@@ -246,7 +265,13 @@ export class PriceFeed {
         // kanban #4816 (gap in #4290): the sweep pages through the rounds in key order from a cursor - a cap with no cursor read the same
         // first 4096 (held) rounds every hour and never reached the ends of a pruned round sorting after them
         // kanban #4833: price_signed's rounds too - a kept result (slot 'result5') of a pruned round is swept with its ends
-        rounds: round.db.prepare('SELECT round FROM (SELECT round FROM price_ends UNION SELECT round FROM price_signed) WHERE round > ? ORDER BY round LIMIT 4096'),
+        rounds: round.db.prepare('SELECT round FROM (SELECT round FROM price_ends UNION SELECT round FROM price_signed UNION SELECT round FROM price_cert_ends) WHERE round > ? ORDER BY round LIMIT 4096'),
+      };
+      this.certEnds = {
+        putFirst: round.db.prepare('INSERT OR IGNORE INTO price_cert_ends (round, k, tick, cents, id, readings, sigs) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+        put: round.db.prepare('INSERT OR REPLACE INTO price_cert_ends (round, k, tick, cents, id, readings, sigs) VALUES (?, ?, ?, ?, ?, ?, ?)'),   // #5228: a larger set
+        get: round.db.prepare('SELECT k, tick, cents, id, readings, sigs FROM price_cert_ends WHERE round = ? AND k = ?'),
+        drop: round.db.prepare('DELETE FROM price_cert_ends WHERE round = ?'),   // let go of with the round's ends (kanban #4290 on 2.0)
       };
       this.signedDb = {
         get: round.db.prepare('SELECT value FROM price_signed WHERE round = ? AND slot = ?'),
@@ -260,7 +285,7 @@ export class PriceFeed {
         // answered nothing, so it can never be asked for a second result (#4363 still holds)
         dropAll: round.db.prepare('DELETE FROM price_signed WHERE round = ?'),
       };
-    } catch { this.ends = null; this.signedDb = null; }   // a stand-in store without SQL: the ends live in memory only
+    } catch { this.ends = null; this.certEnds = null; this.signedDb = null; }   // a stand-in store without SQL: the ends live in memory only
   }
 
   /** Sample k of a round as held: in memory, else from the database. */
@@ -283,6 +308,7 @@ export class PriceFeed {
    * without one signs nothing for that moment.
    */
   ownAt(ms) {
+    this.#drain();
     const g = grid(ms);
     let best = null;
     for (const at of [g, g - EVERY, g + EVERY]) {
@@ -299,10 +325,14 @@ export class PriceFeed {
    * read already running for the same moment is shared, never sent twice to the venue.
    */
   read() {
+    this.#drain();
     const at = grid(this.now());
     if (this.readings.has(at)) return Promise.resolve(this.readings.get(at).cents);
     if (this.readingNow && this.readingNow.at === at) return this.readingNow.p;
-    const p = this.#readNow().finally(() => { if (this.readingNow && this.readingNow.p === p) this.readingNow = null; });
+    // kanban #5170: with the reader thread up, its reading of this moment is waited for (never a second read of the venue)
+    // a moment the thread already brought (kept or refused) is not waited for again: its period's end would hold the beat past the next mark
+    if (this.thread && this.thread.seen.has(at)) return Promise.resolve(null);
+    const p = (this.thread ? this.#threadReading(at) : this.#readNow()).finally(() => { if (this.readingNow && this.readingNow.p === p) this.readingNow = null; });
     this.readingNow = { at, p };
     return p;
   }
@@ -319,6 +349,15 @@ export class PriceFeed {
     if (failed && this.now() < at + EVERY - READ_RETRY_ROOM_MS) {
       try { got = await this.readPrice(); failed = null; } catch (e) { got = null; failed = `the read failed: ${e && e.message ? e.message : e}`; }
     }
+    return this.#take(at, now, got, failed);
+  }
+
+  /**
+   * One read of the venue for the moment `at`, begun at `now` (this seat's clock): kept as the moment's reading, or counted and said why
+   * not. The read itself is made here (#readNow) or on the reader thread (kanban #5170), which hands over the same three facts.
+   */
+  #take(at, now, got, failed) {
+    if (this.readings.has(at)) return this.readings.get(at).cents;
     // a reader may answer cents (read now) or { cents, atMs } (the price's own time, the exchange ticker's last trade) - and, from the
     // exchange ticker, answerMs (the answer's own time) and the best bid and ask of the same answer
     const r = Number.isInteger(got) ? { cents: got, atMs: now } : got && Number.isInteger(got.cents) ? { cents: got.cents, atMs: Number(got.atMs),
@@ -342,16 +381,93 @@ export class PriceFeed {
     // at most once a minute: the reason, how many moments since the last line, and the trade's age when the ticker was stale.
     else {
       const s1 = (ms) => `${Math.round(ms / 100) / 10} s`;
-      const why = failed || (!r ? 'the reader answered no price' : !(r.cents > 0) ? `the reader answered ${r.cents} cents`
+      this.#miss(at, now, failed || (!r ? 'the reader answered no price' : !(r.cents > 0) ? `the reader answered ${r.cents} cents`
         : !fresh ? `the venue's answer is ${s1(behind)} behind this seat's clock (a fresh answer is at most ${EVERY / 1000} s behind)`
         : !Number.isFinite(r.atMs) ? 'the reader answered no trade time'
-        : `the last trade was ${s1(now - r.atMs)} old and the answer carried no bid and ask to read the mid of (a trade is at most ${EVERY / 1000} s old)`);
-      const m = this.readMisses || (this.readMisses = { n: 0, at: 0, why: null });
-      m.n += 1; m.why = why;
-      if (now - m.at >= 60000) { this.log(`[prices] no reading at ${new Date(at).toISOString()}: ${why} (${m.n} moment(s) without one since the last line)`); m.n = 0; m.at = now; }
+        : `the last trade was ${s1(now - r.atMs)} old and the answer carried no bid and ask to read the mid of (a trade is at most ${EVERY / 1000} s old)`));
     }
     for (const k of [...this.readings.keys()].sort((a, b) => a - b).slice(0, Math.max(0, this.readings.size - 128))) this.readings.delete(k);
     return c;
+  }
+
+  /** `n` moments up to `at` without a reading, counted under `why` and logged at most once a minute (kanban #2780). */
+  #miss(at, now, why, n = 1) {
+    const m = this.readMisses || (this.readMisses = { n: 0, at: 0, why: null });
+    m.n += n; m.why = why;
+    if (now - m.at >= 60000) { this.log(`[prices] no reading at ${new Date(at).toISOString()}: ${why} (${m.n} moment(s) without one since the last line)`); m.n = 0; m.at = now; }
+  }
+
+  /**
+   * THE READER THREAD (kanban #5170). Measured 12-18 on the live seats: 400-1300 "did not read every moment" lines an hour on every seat,
+   * while the read itself failed for only 1-3 moments an hour. The reads had their own timer (#5155) but on the seat's one thread: a
+   * tick that held the thread past the next 5 s mark (a seating tick "took 5027 ms") fired the reading timer only after it, at the next
+   * moment, and the moment in between was never read and never counted. One missing moment refuses the tape of every round that starts in
+   * the 64 moments after it. The venue is now read on a thread of its own, at every mark, whatever the seat's thread is doing; each read
+   * comes back as (moment, when it was read, the venue's answer, why it failed) and is kept exactly as a read made here would have been.
+   * The seat takes the readings off the channel synchronously (receiveMessageOnPort) whenever it needs one, so a busy loop delays nothing.
+   */
+  startThread({ makeWorker = null, readerUrl = null } = {}) {
+    if (this.thread) return true;
+    try {
+      const { port1, port2 } = new MessageChannel();
+      const workerData = { blwpPriceReader: true, port: port2, offsetMs: this.now() - Date.now(), ...(readerUrl ? { readerUrl: String(readerUrl) } : {}) };
+      const w = makeWorker ? makeWorker(workerData, [port2]) : new Worker(new URL('./price-reader-thread.js', import.meta.url), { workerData, transferList: [port2] });
+      const t = { w, port: port1, waiters: new Map(), last: null, seen: new Set() };
+      port1.on('message', (msg) => this.#fromThread(msg));
+      if (typeof port1.unref === 'function') port1.unref();
+      if (w && typeof w.unref === 'function') w.unref();
+      const down = (why) => {
+        if (this.thread !== t) return;
+        this.thread = null;
+        this.log(`[prices] the reader thread stopped (${why}): reading on the seat's thread again`);
+        for (const [, list] of t.waiters) for (const f of list) f(null);
+        try { port1.close(); } catch { /* closed */ }
+      };
+      if (w && typeof w.on === 'function') { w.on('error', (e) => down(e && e.message ? e.message : String(e))); w.on('exit', (c) => down(`exit ${c}`)); }
+      this.thread = t;
+      return true;
+    } catch (e) { this.log(`[prices] no reader thread (${e && e.message ? e.message : e}): reading on the seat's thread`); this.thread = null; return false; }
+  }
+
+  stopThread() {
+    const t = this.thread; if (!t) return;
+    this.thread = null;
+    for (const [, list] of t.waiters) for (const f of list) f(null);
+    try { t.port.close(); } catch { /* closed */ }
+    try { if (t.w && typeof t.w.terminate === 'function') t.w.terminate(); } catch { /* gone */ }
+  }
+
+  /** Every reading the thread has handed over, taken now (synchronously). */
+  #drain() {
+    const t = this.thread; if (!t) return;
+    for (let i = 0; i < 64; i++) { const m = receiveMessageOnPort(t.port); if (!m) break; this.#fromThread(m.message); }
+  }
+
+  #fromThread(msg) {
+    const t = this.thread;
+    if (!t || !msg || !Number.isFinite(msg.at) || !Number.isFinite(msg.now)) return;
+    const at = msg.at;
+    // a moment the thread itself skipped (it never should: its loop does nothing else) is counted, not lost silently
+    if (t.last !== null && at > t.last + EVERY) this.#miss(at, msg.now, 'the reader thread read no venue at the moment(s) before it', (at - t.last) / EVERY - 1);
+    if (t.last === null || at > t.last) t.last = at;
+    const c = this.#take(at, msg.now, msg.got ?? null, msg.failed ? `the read failed: ${msg.failed}` : null);
+    t.seen.add(at);
+    if (t.seen.size > 128) for (const k of [...t.seen].sort((x, y) => x - y).slice(0, t.seen.size - 128)) t.seen.delete(k);
+    const list = t.waiters.get(at);
+    if (list) { t.waiters.delete(at); for (const f of list) f(c); }
+  }
+
+  /** The thread's reading of the moment `at`, waited for until its period is over (null when it brought none). */
+  #threadReading(at) {
+    const t = this.thread;
+    return new Promise((resolve) => {
+      let done = false;
+      const f = (c) => { if (done) return; done = true; clearTimeout(timer); resolve(c); };
+      const timer = setTimeout(() => { const l = t.waiters.get(at); if (l) { const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); if (!l.length) t.waiters.delete(at); } this.#drain(); f(this.readings.has(at) ? this.readings.get(at).cents : null); }, Math.max(0, at + EVERY - this.now()));
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      if (!t.waiters.has(at)) t.waiters.set(at, []);
+      t.waiters.get(at).push(f);
+    });
   }
 
   #within(price, own) { return Number.isInteger(price) && Number.isInteger(own) && own > 0 && Math.abs(price - own) <= own * this.tolerance; }
@@ -375,7 +491,10 @@ export class PriceFeed {
     if (!this.priceRound(contract)) return refuse('that round does not play against the price feed');
     // a committee too small for the network's rule (a one-seat test round) needs every seat
     let needed; try { needed = receiptsNeeded(contract.gameVerifySlots); } catch { needed = contract.nodes.length; }
-    return { ok: true, contract, needed, committee: contract.nodes, median: mediansPrices(contract) };
+    // `grows`: the round runs spec ruling #5228 (missing readings sent back, a strictly growing set countersigned, the largest set stands) -
+    // 42 and on only; a round of 39 keeps ONE signed set per tick, exactly as a 1.9 seat (kanban #5246, review of F6 finding 2)
+    return { ok: true, contract, needed, committee: contract.nodes, median: mediansPrices(contract), certified: certifiesPrices(contract),
+      grows: runsHeldFixes(contract.protocolVersion) };
   }
   #sign(id) { return { key: toHex(this.round.identity.pubkey || this.round.pubkey), signature: toHex(schnorr.sign(id, this.round.identity.secret)) }; }
 
@@ -393,7 +512,7 @@ export class PriceFeed {
     if (!this.signedDb) return null;
     let r = null; try { r = this.signedDb.get.get(roundHex, String(slot)); } catch { r = null; }
     if (!r) return null;
-    const v = slot === 'tape' || slot === 'result5' ? r.value : Number(r.value);   // the round's one result is kept as JSON (kanban #1375)
+    const v = slot === 'tape' || slot === 'result5' || String(slot).startsWith('cert:') ? r.value : Number(r.value);   // the round's one result and certified sample ids are kept as strings (kanban #1375, #3864)
     this.signed.set(key, v);
     return v;
   }
@@ -408,6 +527,44 @@ export class PriceFeed {
     }
     this.signed.set(`${roundHex}:${slot}`, value);
     return s;
+  }
+  /**
+   * THE CERTIFIED SAMPLES THIS SEAT SIGNED FOR (round, k), A CHAIN OF STRICTLY GROWING SETS (spec ruling #5228, audit #5152 F6): slot cert:k keeps
+   * the first id (as before); slot cert:k:set<size> keeps { id, set: ["key:cents", ...] } per size - sizes differ along a growing chain. The
+   * largest is answered: { id, set (a Set, or null for a first id signed before the chain was kept), size }, or null.
+   */
+  #certChain(rh, k, n) {
+    for (let size = n; size >= 1; size--) {
+      const v = this.#signedOf(rh, `cert:${k}:set${size}`);
+      if (v) { try { const j = JSON.parse(v); return { id: j.id, set: new Set(j.set), size }; } catch { /* a row not ours */ } }
+    }
+    const first = this.#signedOf(rh, `cert:${k}`);
+    return first ? { id: String(first), set: null, size: null } : null;
+  }
+  /**
+   * ONE SIGNED SET PER TICK, OR A CHAIN OF STRICTLY GROWING SETS (spec ruling #5228 point 2): this seat signs `idHex` (the set `readings`) for
+   * (round, k) when it signed nothing for it, the same set again, or a STRICT SUPERSET of the largest set it signed (every reading of that set in
+   * this one, at least one more). Written before the signature leaves (kanban #1181). { ok, why }.
+   */
+  #stepSignCert(rh, k, idHex, readings, n, grows = true) {
+    // a round below 42 (39): one signed set per tick, the slot cert:k alone, as before #5228 (kanban #5246)
+    if (!grows) {
+      const st = this.#stepSign(rh, `cert:${k}`, idHex);
+      return st.ok ? st : { ok: false, why: 'this seat already signed another certified sample for that tick' };
+    }
+    const mine = readings.map((r) => `${r.key}:${r.priceCents}`);
+    const top = this.#certChain(rh, k, n);
+    const keep = () => {
+      const st = this.#stepSign(rh, `cert:${k}:set${mine.length}`, JSON.stringify({ id: idHex, set: [...mine].sort() }));
+      if (!st.ok) return st;
+      return top ? { ok: true } : this.#stepSign(rh, `cert:${k}`, idHex);
+    };
+    if (!top) return keep();
+    if (top.id === idHex) return { ok: true, again: true };
+    if (!top.set) return { ok: false, why: 'this seat already signed another certified sample for that tick' };
+    const sup = mine.length > top.set.size && [...top.set].every((x) => mine.includes(x));
+    if (!sup) return { ok: false, why: 'this seat already signed another certified sample for that tick, and this one does not hold all of its readings and more' };
+    return keep();
   }
   #signAsk(body, { leading }) {
     const rid = typeof body.round === 'string' && /^[0-9a-f]{64}$/.test(body.round) ? fromHex(body.round) : null;
@@ -736,12 +893,13 @@ export class PriceFeed {
     const inner = (m) => { let n = 0; for (const x of m.values()) n += x.size; return n; };
     return { samples: this.samples.size, sampleEntries: inner(this.samples), tapes: this.tapes.size, signed: this.signed.size,
       heard: this.heard.size, heardSamples: inner(this.heard), heardTapes: this.heardTapes.size, mine: this.mine.size,
-      built: this.built.size, endsAsked: this.endsAsked.size };
+      built: this.built.size, certified: this.certified.size, certifiedSamples: inner(this.certified), certifiedTapes: this.certifiedTapes.size,
+      endsAsked: this.endsAsked.size };
   }
 
   /**
    * LET GO OF THE FINISHED ROUNDS (kanban #742): every entry of a round past #finished leaves every per-round map - samples,
-   * tapes, signed, heard, heardTapes, mine, built, endsAsked. Without a database the ends live in memory only, so nothing is let
+   * tapes, signed, heard, heardTapes, mine, built, certified, certifiedTapes, endsAsked. Without a database the ends live in memory only, so nothing is let
    * go of. A read after that (an end asked again) is answered from the database and held again until the next tidy. Logs the
    * sizes at most every HELD_LOG_EVERY_MS. Answers the rounds let go of.
    */
@@ -752,10 +910,10 @@ export class PriceFeed {
     const gone = new Set();
     if (this.ends) {
       const rounds = new Set();
-      for (const m of [this.samples, this.tapes, this.heard, this.heardTapes, this.endsAsked, ...this.#resultMaps()]) for (const rh of m.keys()) rounds.add(rh);
+      for (const m of [this.samples, this.tapes, this.heard, this.heardTapes, this.certified, this.certifiedTapes, this.endsAsked, ...this.#resultMaps()]) for (const rh of m.keys()) rounds.add(rh);
       for (const m of [this.signed, this.mine, this.built]) for (const key of m.keys()) rounds.add(key.slice(0, 64));
       for (const rh of rounds) if (this.#finished(rh, now)) gone.add(rh);
-      for (const m of [this.samples, this.tapes, this.heard, this.heardTapes, this.endsAsked, ...this.#resultMaps()]) for (const rh of gone) m.delete(rh);
+      for (const m of [this.samples, this.tapes, this.heard, this.heardTapes, this.certified, this.certifiedTapes, this.endsAsked, ...this.#resultMaps()]) for (const rh of gone) m.delete(rh);
       if (gone.size) for (const m of [this.signed, this.mine, this.built]) for (const key of m.keys()) if (gone.has(key.slice(0, 64))) m.delete(key);
       // a finished round signs nothing more: its signed rows go too (kanban #1181)
       if (gone.size && this.signedDb) for (const rh of gone) { try { this.signedDb.drop.run(rh); } catch { /* kept */ } }
@@ -763,7 +921,7 @@ export class PriceFeed {
       // price round for the seat's whole life, after the unused-round prune had dropped the round itself. A round the store no longer answers
       // loses its ends; once an hour the rows of every round no longer held are swept (a round let go of from memory while still held, pruned later)
       const notHeld = (rh) => { try { return !this.round.get(fromHex(rh)); } catch { return false; } };
-      const dropRound = (rh) => { this.ends.drop.run(rh); if (this.signedDb) this.signedDb.dropAll.run(rh); };   // kanban #4833
+      const dropRound = (rh) => { this.ends.drop.run(rh); if (this.signedDb) this.signedDb.dropAll.run(rh); if (this.certEnds) this.certEnds.drop.run(rh); };   // kanban #4833; certified ends #5109
       for (const rh of gone) if (notHeld(rh)) { try { dropRound(rh); } catch { /* kept */ } }
       if (this.endsSweptAt === undefined || now - this.endsSweptAt >= 3600000) {
         this.endsSweptAt = now;
@@ -935,11 +1093,26 @@ export class PriceFeed {
       // without bound and every honest read after sorted and built them all. Such a k is answered with nothing and creates nothing.
       const kMax = this.#clock(c.contract).closeK;
       return { round: rh, samples: ks.filter((k) => Number.isInteger(k) && k >= 0 && k <= kMax).map((k) => {
+        if (c.certified) {
+          const cert = this.#heldCertified(rh, k);
+          if (cert) return { k, tick: cert.tick, priceCents: cert.priceCents, readings: cert.readings, certSigs: cert.sigs };
+        }
         const all = this.#allReadings(rh, k);
         if (!all.length) return null;
         const s = this.#sample5(rh, rid, k, c);
         return { k, tick: sampleTick(k), priceCents: s ? s.priceCents : null, readings: all };
       }).filter(Boolean), tape: null, ...this.#keptResultServed(rh) };
+    }
+    // PROTOCOL 39 AND 42+ (certifiesPrices, kanban #3864, #5109): serve ONLY committee-certified samples and certified tape (never uncertified subsets)
+    if (c.certified) {
+      const m = this.certified.get(rh);
+      const samples = m
+        ? [...m.values()].filter((x) => x.tick >= sinceTick).sort((a, b) => a.tick - b.tick)
+            .map((x) => ({ k: x.k, tick: x.tick, priceCents: x.priceCents, readings: x.readings, certSigs: x.sigs }))
+        : [];
+      const ct = this.certifiedTapes.get(rh);
+      const tape = ct ? { tick: ct.tick, prices: ct.prices, readings: ct.readings, certSigs: ct.sigs } : null;
+      return { round: rh, samples, tape };
     }
     // a standing sample is served once the whole committee's readings are in, or SERVE_AFTER_MS after its moment
     const start = this.#clock(c.contract).startMs, n = c.committee.length, now = this.now();
@@ -1223,6 +1396,403 @@ export class PriceFeed {
       if (j === k || got.ok) out.push([j, got]);   // a caught-up one that is no longer signable says nothing
     }
     await Promise.all(posts);
+    if (certifiesPrices(contract)) {
+      const certOut = await this.#certifyDue(rid, contract, now, me);
+      out.push(...certOut);
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------------
+  // PROTOCOL 39 AND 42+ (certifiesPrices, kanban #3864, #5109, RULED 2026-11-28 comment 11911): ONE COMMITTEE-CERTIFIED PRICE SAMPLE PER TICK
+
+  /** Certified sample k as held: in memory, else (for ends) from the database. */
+  #heldCertified(roundHex, k) {
+    const m = this.certified.get(roundHex);
+    if (m && m.has(k)) return m.get(k);
+    if (!this.certEnds) return null;
+    let r = null; try { r = this.certEnds.get.get(roundHex, k); } catch { r = null; }
+    if (!r) return null;
+    let readings = [], sigs = [];
+    try { readings = JSON.parse(r.readings); sigs = wellFormedSigs(JSON.parse(r.sigs)); } catch { return null; }
+    const x = { k: Number(r.k), tick: Number(r.tick), priceCents: Number(r.cents), id: String(r.id), readings, sigs };
+    if (!this.certified.has(roundHex)) this.certified.set(roundHex, new Map());
+    this.certified.get(roundHex).set(k, x);
+    return x;
+  }
+  /**
+   * HOW MANY READINGS THE CERTIFIED SAMPLE THIS SEAT HOLDS FOR (round, tick) CARRIES, or 0 (kanban #5246, review of #5228 F6 finding 3): the Round
+   * refuses a batch whose certified set for that tick is smaller - the largest set stands (spec ruling #5228 point 3).
+   */
+  heldCertifiedSize(roundHex, tick) {
+    const rh = String(roundHex || '').toLowerCase();
+    const m = this.certified.get(rh);
+    if (m) for (const x of m.values()) if (x && x.tick === tick) return (x.readings || []).length;
+    let k = null; try { k = sampleIndexForTick(tick); } catch { return 0; }
+    const x = this.#heldCertified(rh, k);
+    return x && x.tick === tick ? (x.readings || []).length : 0;
+  }
+
+  #normalizeSampleReadings(list) {
+    if (!Array.isArray(list)) return null;
+    const out = [];
+    for (const x of list) {
+      if (!x || typeof x !== 'object') return null;
+      const key = typeof x.key === 'string' ? x.key.toLowerCase() : x.key instanceof Uint8Array && x.key.length === 32 ? toHex(x.key) : '';
+      const signature = typeof x.signature === 'string' ? x.signature.toLowerCase() : x.signature instanceof Uint8Array && x.signature.length === 64 ? toHex(x.signature) : '';
+      if (!HEX64.test(key) || !HEX128.test(signature) || !Number.isInteger(x.priceCents) || x.priceCents <= 0) return null;
+      out.push({ key, priceCents: x.priceCents, signature });
+    }
+    return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  }
+
+  #normalizeTapeReadings(list) {
+    if (!Array.isArray(list)) return null;
+    const out = [];
+    for (const x of list) {
+      if (!x || typeof x !== 'object') return null;
+      const key = typeof x.key === 'string' ? x.key.toLowerCase() : x.key instanceof Uint8Array && x.key.length === 32 ? toHex(x.key) : '';
+      const signature = typeof x.signature === 'string' ? x.signature.toLowerCase() : x.signature instanceof Uint8Array && x.signature.length === 64 ? toHex(x.signature) : '';
+      if (!HEX64.test(key) || !HEX128.test(signature) || !Array.isArray(x.prices) || x.prices.length !== PRICE_TAPE_LENGTH || !x.prices.every((p) => Number.isInteger(p) && p > 0)) return null;
+      out.push({ key, prices: x.prices.slice(), signature });
+    }
+    return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  }
+
+  /**
+   * POST /price-cert-sign (protocol 39 and 42+, kanban #3864, #5109): countersign a leader's certified sample or certified tape ONLY if:
+   *   (1) every reading verifies under a distinct committee key and count >= threshold,
+   *   (2) the set contains every reading of that tick (or tape) this seat itself holds,
+   *   (3) this seat has signed no other certified sample (or tape) for that tick,
+   *   and the ask carries the valid signature of the active leader for `(k, attempt)` (pass-over only after wait).
+   */
+  countersign(body) {
+    const rid = roundOf(body);
+    if (!rid) return refuse('a cert-sign ask names its round (64 hex)', 400);
+    const c = this.#contract(rid); if (!c.ok) return c;
+    if (!c.certified) return refuse('that round does not use certified price samples');
+    const rh = body.round;
+    const n = c.committee.length;
+    const start = this.#clock(c.contract).startMs;   // the round's sample clock (a market's window, kanban #5126)
+    const attempt = body.attempt === undefined ? 0 : Number(body.attempt);
+    if (!Number.isInteger(attempt) || attempt < 0 || attempt >= n) return refuse(`attempt must be 0..${n - 1}`, 400);
+    const leaderSig = typeof body.leaderSig === 'string' && HEX128.test(body.leaderSig) ? fromHex(body.leaderSig.toLowerCase()) : null;
+    if (!leaderSig) return refuse('a cert-sign ask carries its leader\'s signature (leaderSig, 128 hex)', 400);
+
+    if (body.kind === 'tape') {
+      if (!this.#clock(c.contract).tape) return refuse('a market on a period takes no tape');
+      const moment = start - EVERY;
+      if (attempt > 0 && this.now() < moment + SERVE_AFTER_MS + attempt * this.certLeaderWaitMs) {
+        return refuse(`pass-over attempt ${attempt} for the tape is not due yet`);
+      }
+      const readings = this.#normalizeTapeReadings(body.readings);
+      if (!readings || readings.length < c.needed || readings.length > n) return refuse('invalid certified tape readings', 400);
+      // (1) every tape reading verifies under a distinct committee key, count >= threshold
+      const stood = priceTapeStands5({ roundId: rid, tick: 0, tapes: readings, committee: c.committee, threshold: c.needed, verify });
+      if (!stood.ok) return refuse(`that certified tape does not stand: ${stood.why}`);
+      let id; try { id = certifiedPriceTapeId({ roundId: rid, tick: 0, tapes: readings }); } catch (e) { return refuse(e.message, 400); }
+      const leader = c.committee[sampleLeaderIndex(0, n, attempt)];
+      if (!verify(leaderSig, id, leader)) return refuse('that cert-sign ask is not signed by the active leader', 403);
+      // (2) contains every tape reading this seat itself holds (keys that read once)
+      const byKey = new Map(readings.map((r) => [r.key, r.prices]));
+      for (const [key, list] of this.#tapeHeard(rh)) {
+        if (list.length !== 1) continue;
+        const ps = byKey.get(key);
+        if (!ps) return refuse(`that tape is missing the reading of ${key.slice(0, 16)} that this seat holds`);
+        if (ps.some((p, i) => p !== list[0].prices[i])) return refuse(`that tape carries different prices for ${key.slice(0, 16)} than this seat holds`);
+      }
+      // (3) this seat has signed no other certified tape for this round (persisted before signing)
+      const idHex = toHex(id);
+      const st = this.#stepSign(rh, 'cert:tape', idHex);
+      if (!st.ok) {
+        const held = this.certifiedTapes.get(rh);
+        return { ...refuse('this seat already signed another certified tape for that round'), ...(held ? { certified: { kind: 'tape', readings: held.readings, sigs: held.sigs } } : {}) };
+      }
+      for (const r of readings) this.reading({ round: rh, kind: 'tape', prices: r.prices, key: r.key, signature: r.signature });
+      return { ok: true, id: idHex, ...this.#sign(id) };
+    }
+
+    const k = Number(body.k);
+    const kMax = this.#clock(c.contract).closeK;
+    if (!Number.isInteger(k) || k < 0 || k > kMax) return refuse(`a certified sample names its k (0..${kMax})`, 400);
+    const tick = sampleTick(k);
+    const moment = readingMoment(start, k);
+    if (attempt > 0 && this.now() < moment + SERVE_AFTER_MS + attempt * this.certLeaderWaitMs) {
+      return refuse(`pass-over attempt ${attempt} for sample ${k} is not due yet`);
+    }
+    const readings = this.#normalizeSampleReadings(body.readings);
+    if (!readings || readings.length < c.needed || readings.length > n) return refuse('invalid certified sample readings', 400);
+    // (1) every reading verifies under a distinct committee key, count >= threshold
+    const stood = priceSampleStands5({ roundId: rid, tick, readings, committee: c.committee, threshold: c.needed, verify });
+    if (!stood.ok) return refuse(`that certified sample does not stand: ${stood.why}`);
+    let id; try { id = certifiedPriceSampleId({ roundId: rid, tick, readings }); } catch (e) { return refuse(e.message, 400); }
+    const leader = c.committee[sampleLeaderIndex(k, n, attempt)];
+    if (!verify(leaderSig, id, leader)) return refuse('that cert-sign ask is not signed by the active leader', 403);
+    // (2) contains every reading of tick t this seat itself holds (keys that read once)
+    const byKey = new Map(readings.map((r) => [r.key, r.priceCents]));
+    for (const [key, list] of this.#heardAt(rh, k)) {
+      if (list.length !== 1) continue;
+      const p = byKey.get(key);
+      // REFUSE WITH THE MISSING READINGS (spec ruling #5228 point 1): the leader rebuilds the set before it signs
+      // (42 and on; a round of 39 refuses without them, kanban #5246)
+      if (p === undefined) {
+        const why = refuse(`that sample is missing the reading of ${key.slice(0, 16)} that this seat holds for tick ${tick}`);
+        return c.grows ? { ...why, missing: this.#counted(this.#heardAt(rh, k), (x) => ({ priceCents: x.priceCents })).filter((r) => !byKey.has(r.key)) } : why;
+      }
+      if (p !== list[0].priceCents) return refuse(`that sample carries ${p} cents for ${key.slice(0, 16)}, not the ${list[0].priceCents} cents this seat holds`);
+    }
+    // (3) this seat has signed no other certified sample for tick t, or this one is a strict superset of the largest it signed (spec ruling
+    // #5228 point 2; persisted before signing)
+    const idHex = toHex(id);
+    const st = this.#stepSignCert(rh, k, idHex, readings, n, c.grows);
+    if (!st.ok) {
+      const held = this.#heldCertified(rh, k);
+      return { ...refuse(st.why || 'this seat already signed another certified sample for that tick'), ...(held ? { certified: { kind: 'sample', k, readings: held.readings, sigs: held.sigs } } : {}) };
+    }
+    for (const r of readings) this.reading({ round: rh, kind: 'sample', k, priceCents: r.priceCents, key: r.key, signature: r.signature });
+    return { ok: true, id: idHex, ...this.#sign(id) };
+  }
+
+  /** POST /price-cert (protocol 39 and 42+, kanban #3864, #5109): store a threshold-certified sample or tape once it stands. */
+  holdCertified(body) {
+    const rid = roundOf(body);
+    if (!rid) return refuse('a certified price names its round (64 hex)', 400);
+    const c = this.#contract(rid); if (!c.ok) return c;
+    if (!c.certified) return refuse('that round does not use certified price samples');
+    const rh = body.round;
+    const n = c.committee.length;
+    const shapedSigs = (Array.isArray(body.sigs) ? body.sigs : []).map(sigShape).filter(Boolean);
+
+    if (body.kind === 'tape') {
+      if (!this.#clock(c.contract).tape) return refuse('a market on a period takes no tape');
+      const readings = this.#normalizeTapeReadings(body.readings);
+      if (!readings || readings.length < c.needed || readings.length > n) return refuse('invalid certified tape readings', 400);
+      let id; try { id = certifiedPriceTapeId({ roundId: rid, tick: 0, tapes: readings }); } catch (e) { return refuse(e.message, 400); }
+      const idHex = toHex(id);
+      const had = this.certifiedTapes.get(rh);
+      if (had && had.id === idHex) return { ok: true, id: idHex, prices: had.prices };
+      const { s: certCheck, kept } = standsCounted({ id, sigs: shapedSigs, committee: c.committee, threshold: c.needed });
+      if (!certCheck.ok || kept.length < c.needed) return refuse(`that certified tape does not stand: ${certCheck.why || 'insufficient signatures'}`);
+      const full = certifiedPriceTapeStands({ roundId: rid, tick: 0, tapes: readings, sigs: kept, committee: c.committee, threshold: c.needed, verify });
+      if (!full.ok) return refuse(`that certified tape does not stand: ${full.why}`);
+      if (had && had.id !== idHex) return refuse('another certified tape for that round is held here');
+      kept.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      this.certifiedTapes.set(rh, { tick: 0, prices: full.prices, id: idHex, readings, sigs: kept });
+      for (const r of readings) this.reading({ round: rh, kind: 'tape', prices: r.prices, key: r.key, signature: r.signature });
+      return { ok: true, id: idHex, prices: full.prices };
+    }
+
+    const k = Number(body.k);
+    const kMax = this.#clock(c.contract).closeK;
+    if (!Number.isInteger(k) || k < 0 || k > kMax) return refuse(`a certified sample names its k (0..${kMax})`, 400);
+    const tick = sampleTick(k);
+    const readings = this.#normalizeSampleReadings(body.readings);
+    if (!readings || readings.length < c.needed || readings.length > n) return refuse('invalid certified sample readings', 400);
+    let id; try { id = certifiedPriceSampleId({ roundId: rid, tick, readings }); } catch (e) { return refuse(e.message, 400); }
+    const idHex = toHex(id);
+    const had = this.#heldCertified(rh, k);
+    if (had && had.id === idHex) return { ok: true, id: idHex, priceCents: had.priceCents };
+    // THE SET WITH THE MOST READINGS STANDS (spec ruling #5228 point 3): a smaller or equal one is refused once one is held
+    // (42 and on; a round of 39 keeps the first set it holds, kanban #5246)
+    if (had && (!c.grows || !(readings.length > (had.readings || []).length))) return refuse('another certified sample for that tick is held here');
+    const { s: certCheck, kept } = standsCounted({ id, sigs: shapedSigs, committee: c.committee, threshold: c.needed });
+    if (!certCheck.ok || kept.length < c.needed) return refuse(`that certified sample does not stand: ${certCheck.why || 'insufficient signatures'}`);
+    const full = certifiedPriceSampleStands({ roundId: rid, tick, readings, sigs: kept, committee: c.committee, threshold: c.needed, verify });
+    if (!full.ok) return refuse(`that certified sample does not stand: ${full.why}`);
+    kept.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const entry = { k, tick, priceCents: full.priceCents, id: idHex, readings, sigs: kept };
+    if (this.certEnds && (k === 0 || k === kMax)) {
+      let ch = 1;
+      // a larger set replaces the end kept (#5228 point 3); a first one is kept first-wins as before
+      try { ch = (had && c.grows ? this.certEnds.put : this.certEnds.putFirst).run(rh, k, tick, full.priceCents, idHex, JSON.stringify(readings), JSON.stringify(kept)).changes; } catch { ch = 1; }
+      if (ch !== 1) return refuse('another certified sample for that tick is held here');
+    }
+    if (!this.certified.has(rh)) this.certified.set(rh, new Map());
+    this.certified.get(rh).set(k, entry);
+    for (const r of readings) this.reading({ round: rh, kind: 'sample', k, priceCents: r.priceCents, key: r.key, signature: r.signature });
+    return { ok: true, id: idHex, priceCents: full.priceCents };
+  }
+
+  async #askCertSign(roundIdBytes, body) {
+    const sigs = [];
+    const learned = [];
+    const missing = [];
+    const timeoutMs = Math.max(2000, this.certLeaderWaitMs);
+    await Promise.all(this.peersFor(roundIdBytes).map(async (base) => {
+      try {
+        const r = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-cert-sign`, {
+          method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
+        });
+        const j = await cappedJson(r, FETCH_READINGS_MAX_BYTES).catch(() => null);
+        if (r.ok && j) {
+          const x = sigShape(j);
+          if (x) sigs.push(x);
+        } else if (j && j.certified && typeof j.certified === 'object') {
+          learned.push(j.certified);
+        } else if (j && Array.isArray(j.missing)) {
+          missing.push(...j.missing.slice(0, 64));   // #5228 point 1: the readings a seat holds that the set lacks
+        }
+      } catch { /* that seat counts nothing */ }
+    }));
+    return { sigs, learned, missing };
+  }
+
+  async #handOutCertified(roundIdBytes, body) {
+    const timeoutMs = Math.max(2000, this.certLeaderWaitMs);
+    await Promise.all(this.peersFor(roundIdBytes).map((base) => this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-cert`, {
+      method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
+    }).catch(() => null)));
+  }
+
+  /** Lead certification of sample k (protocol 39 and 42+): build from ALL held readings, countersign, broadcast certificate. */
+  async leadCertifiedSample(roundIdBytes, k, { attempt = 0 } = {}) {
+    const rh = toHex(roundIdBytes);
+    const c = this.#contract(roundIdBytes); if (!c.ok) return c;
+    if (!c.certified) return refuse('that round does not use certified price samples');
+    const existing = this.#heldCertified(rh, k);
+    if (existing) return { ok: true, ...existing };
+    const n = c.committee.length;
+    const me = toHex(this.round.identity.pubkey || this.round.pubkey);
+    const expectedLeader = toHex(c.committee[sampleLeaderIndex(k, n, attempt)]);
+    if (me !== expectedLeader) return refuse(`this seat does not lead sample ${k} at attempt ${attempt}`);
+    const readings = this.#counted(this.#heardAt(rh, k), (x) => ({ priceCents: x.priceCents }));
+    if (readings.length < c.needed) return refuse(`only ${readings.length} readings held for sample ${k}, ${c.needed} needed`);
+    const tick = sampleTick(k);
+    const moment = readingMoment(this.#clock(c.contract).startMs, k);
+    if (attempt === 0 && readings.length < n && this.now() < moment + SERVE_AFTER_MS) {
+      return refuse(`sample ${k} waits until SERVE_AFTER_MS (${SERVE_AFTER_MS} ms) when fewer than ${n} readings are held`);
+    }
+    if (attempt > 0 && this.now() < moment + SERVE_AFTER_MS + attempt * this.certLeaderWaitMs) {
+      return refuse(`pass-over attempt ${attempt} for sample ${k} is not due yet`);
+    }
+    // ONE REBUILD (spec ruling #5228 point 1): a seat that refuses for readings the set lacks answers them; they are taken (each verified as
+    // any reading) and the set is built again - a strict superset, which this seat and the seats that signed the first may sign (point 2)
+    let set = readings, held = null;
+    for (let pass = 0; pass < 2; pass++) {
+      const id = certifiedPriceSampleId({ roundId: roundIdBytes, tick, readings: set });
+      const idHex = toHex(id);
+      // Persist own commitment BEFORE signing so this seat never equivocates (a strict superset of what it signed is no equivocation)
+      const st = this.#stepSignCert(rh, k, idHex, set, n, c.grows);
+      if (!st.ok) return refuse(st.why || 'this seat already signed another certified sample for that tick');
+      const own = this.#sign(id);
+      const { sigs: peerSigs, learned, missing } = await this.#askCertSign(roundIdBytes, {
+        round: rh, kind: 'sample', k, attempt, readings: set, leaderSig: own.signature,
+      });
+      for (const l of learned) {
+        this.holdCertified({ round: rh, kind: 'sample', k, readings: l.readings, sigs: l.sigs });
+      }
+      held = this.holdCertified({ round: rh, kind: 'sample', k, readings: set, sigs: [own, ...peerSigs] });
+      if (held.ok) break;
+      const nowHeld = this.#heldCertified(rh, k);
+      if (nowHeld) return { ok: true, ...nowHeld };
+      if (!c.grows) break;   // a round of 39 builds once (kanban #5246)
+      let added = 0;
+      for (const m of missing) {
+        if (!m || typeof m.key !== 'string' || set.some((r) => r.key === m.key)) continue;
+        const r = this.reading({ round: rh, kind: 'sample', k, priceCents: m.priceCents, key: m.key, signature: m.signature });
+        if (r && r.ok !== false) added++;
+      }
+      if (!added) break;
+      const rebuilt = this.#counted(this.#heardAt(rh, k), (x) => ({ priceCents: x.priceCents }));
+      if (!(rebuilt.length > set.length)) break;
+      set = rebuilt;
+    }
+    if (!held || !held.ok) return held || refuse(`sample ${k} was not certified`);
+    const kept = this.#heldCertified(rh, k);
+    await this.#handOutCertified(roundIdBytes, { round: rh, kind: 'sample', k, readings: kept.readings, sigs: kept.sigs });
+    return { ok: true, k, tick, priceCents: kept.priceCents, id: kept.id, readings: kept.readings, sigs: kept.sigs };
+  }
+
+  /** Lead certification of the pre-start 64-price tape (protocol 39 and 42+): rank 0 + pass-over. */
+  async leadCertifiedTape(roundIdBytes, { attempt = 0 } = {}) {
+    const rh = toHex(roundIdBytes);
+    const c = this.#contract(roundIdBytes); if (!c.ok) return c;
+    if (!c.certified) return refuse('that round does not use certified price samples');
+    if (!this.#clock(c.contract).tape) return refuse('a market on a period takes no tape');
+    const existing = this.certifiedTapes.get(rh);
+    if (existing) return { ok: true, ...existing };
+    const n = c.committee.length;
+    const me = toHex(this.round.identity.pubkey || this.round.pubkey);
+    const expectedLeader = toHex(c.committee[sampleLeaderIndex(0, n, attempt)]);
+    if (me !== expectedLeader) return refuse(`this seat does not lead the tape at attempt ${attempt}`);
+    const readings = this.#counted(this.#tapeHeard(rh), (x) => ({ prices: x.prices }));
+    if (readings.length < c.needed) return refuse(`only ${readings.length} tape readings held, ${c.needed} needed`);
+    const moment = this.#clock(c.contract).startMs - EVERY;
+    if (attempt === 0 && readings.length < n && this.now() < moment + SERVE_AFTER_MS) {
+      return refuse(`the tape waits until SERVE_AFTER_MS (${SERVE_AFTER_MS} ms) when fewer than ${n} readings are held`);
+    }
+    if (attempt > 0 && this.now() < moment + SERVE_AFTER_MS + attempt * this.certLeaderWaitMs) {
+      return refuse(`pass-over attempt ${attempt} for the tape is not due yet`);
+    }
+    const id = certifiedPriceTapeId({ roundId: roundIdBytes, tick: 0, tapes: readings });
+    const idHex = toHex(id);
+    const st = this.#stepSign(rh, 'cert:tape', idHex);
+    if (!st.ok) return refuse('this seat already signed another certified tape for that round');
+    const own = this.#sign(id);
+    const { sigs: peerSigs, learned } = await this.#askCertSign(roundIdBytes, {
+      round: rh, kind: 'tape', attempt, readings, leaderSig: own.signature,
+    });
+    for (const l of learned) {
+      this.holdCertified({ round: rh, kind: 'tape', readings: l.readings, sigs: l.sigs });
+    }
+    const nowHeld = this.certifiedTapes.get(rh);
+    if (nowHeld) return { ok: true, ...nowHeld };
+    const held = this.holdCertified({ round: rh, kind: 'tape', readings, sigs: [own, ...peerSigs] });
+    if (!held.ok) return held;
+    const kept = this.certifiedTapes.get(rh);
+    await this.#handOutCertified(roundIdBytes, { round: rh, kind: 'tape', readings: kept.readings, sigs: kept.sigs });
+    return { ok: true, tick: 0, prices: kept.prices, id: kept.id, readings: kept.readings, sigs: kept.sigs };
+  }
+
+  /** Lightweight certification sweep (protocol 39 and 42+): certify any due sample/tape on open certified price rounds (safe to call every 1 s). */
+  async certify() {
+    const now = this.now();
+    const me = toHex(this.round.identity.pubkey || this.round.pubkey);
+    const jobs = [];
+    for (const r of this.#openPriceRounds()) {
+      if (!certifiesPrices(r.contract)) continue;
+      if (now < this.#clock(r.contract).startMs - EVERY) continue;
+      jobs.push(this.#certifyDue(r.roundId, r.contract, now, me).catch((e) => [['error', refuse(e.message)]]));
+    }
+    if (!jobs.length) return [];
+    const out = [];
+    for (const got of await Promise.all(jobs)) out.push(...got);
+    return out;
+  }
+
+  /** Protocol 39 and 42+: check any uncertified tape or sample due at `now` that this seat leads (primary or pass-over). */
+  async #certifyDue(rid, contract, now, me) {
+    const rh = toHex(rid);
+    const c = this.#contract(rid); if (!c.ok || !c.certified) return [];
+    const n = contract.nodes.length;
+    const myRank = contract.nodes.findIndex((k) => toHex(k) === me);
+    if (myRank < 0) return [];
+    const clock = this.#clock(contract), start = clock.startMs;
+    const activeAttempt = (moment, count, k) => {
+      if (myRank === sampleLeaderIndex(k, n, 0) && (count >= n || now >= moment + SERVE_AFTER_MS)) return 0;
+      if (now >= moment + SERVE_AFTER_MS + this.certLeaderWaitMs) {
+        const maxAttempt = Math.min(n - 1, Math.floor((now - (moment + SERVE_AFTER_MS)) / this.certLeaderWaitMs));
+        for (let a = 1; a <= maxAttempt; a++) {
+          if (sampleLeaderIndex(k, n, a) === myRank) return a;
+        }
+      }
+      return -1;
+    };
+    const out = [];
+    if (clock.tape && !this.certifiedTapes.has(rh)) {   // a market on a period takes no tape (kanban #5126)
+      const t = this.#tape5(rh, c);
+      if (t) {
+        const att = activeAttempt(start - EVERY, t.readings.length, 0);
+        if (att >= 0) out.push(['cert-tape', await this.leadCertifiedTape(rid, { attempt: att }).catch((e) => refuse(e.message))]);
+      }
+    }
+    for (const k of [...(this.heard.get(rh) || new Map()).keys()].sort((a, b) => a - b)) {
+      if (this.#heldCertified(rh, k)) continue;
+      const s = this.#sample5(rh, rid, k, c);
+      if (!s) continue;
+      const att = activeAttempt(readingMoment(start, k), s.readings.length, k);
+      if (att >= 0) out.push([`cert-${k}`, await this.leadCertifiedSample(rid, k, { attempt: att }).catch((e) => refuse(e.message))]);
+    }
     return out;
   }
 
@@ -1234,11 +1804,25 @@ export class PriceFeed {
    * of those moments could not be signed by this seat. The reads now have their own timer, one each 5 s mark whatever the beat is doing;
    * the beat follows a little after the mark and takes the reading already made. Returns stop().
    */
-  run({ setTimer = setTimeout, clearTimer = clearTimeout, clock = () => Date.now(), report = () => {} } = {}) {
-    let stopped = false, readT = null, beatT = null;
+  run({ setTimer = setTimeout, clearTimer = clearTimeout, clock = () => Date.now(), report = () => {}, thread = false } = {}) {
+    let stopped = false, readT = null, beatT = null, lastRead = null;
     const next = (lead) => EVERY - (clock() % EVERY) + lead;
     const unref = (t) => { if (t && typeof t.unref === 'function') t.unref(); return t; };
-    const reads = () => { readT = unref(setTimer(() => { if (stopped) return; reads(); this.read().catch(() => null); }, next(READ_AFTER_MARK_MS))); };
+    // kanban #5170: the venue is read on a thread of its own (startThread) when the seat asks for it; here the timer only takes its readings
+    if (thread) this.startThread(typeof thread === 'object' ? thread : {});
+    const reads = () => {
+      readT = unref(setTimer(() => {
+        if (stopped) return;
+        reads();
+        if (this.thread) { this.#drain(); return; }
+        // A LATE TIMER, COUNTED (kanban #5170): a seat's thread held past a mark fires this timer only at the next one, and the moment
+        // between had no read and no line - now it is counted and said with the reads that failed
+        const now = this.now(), at = grid(now);
+        if (lastRead !== null && at > lastRead + EVERY) this.#miss(at, now, 'the reading timer fired late: the seat\'s thread was busy past the mark', (at - lastRead) / EVERY - 1);
+        if (lastRead === null || at > lastRead) lastRead = at;
+        this.read().catch(() => null);
+      }, next(READ_AFTER_MARK_MS)));
+    };
     const beats = () => {
       beatT = unref(setTimer(async () => {
         if (stopped) return;
@@ -1248,6 +1832,6 @@ export class PriceFeed {
       }, next(BEAT_AFTER_MARK_MS)));
     };
     reads(); beats();
-    return () => { stopped = true; clearTimer(readT); clearTimer(beatT); };
+    return () => { stopped = true; clearTimer(readT); clearTimer(beatT); this.stopThread(); };
   }
 }

@@ -44,7 +44,7 @@ test('#5113 a bump that leaves the newest version without a readable version fai
   assert.equal(gate([reg('g', 2, TO40)], { network: 41 }).rows[0].creation, 40, 'min(network, client most): 40, readable');
 });
 
-test('#5113 an apps.lock pin that says another most than the pinned client reads fails (the hand-kept text drifted)', () => {
+test('#5113 an apps.lock pin ABOVE what the pinned client reads fails (the hand-kept text drifted)', () => {
   // apps.lock.json pins btc-updown-15m@28 at 41; a client of that name and version that reads only to 40 is a drift
   const r = gate([reg('btc-updown-15m', 28, TO40, { dev: DEV })], { network: 41 });
   assert.equal(r.ok, false);
@@ -58,4 +58,13 @@ test('#5113 the gate is in the release checklist: CI\'s release test job and too
   const doc = readFileSync(new URL('../../../tools/release/README.md', import.meta.url), 'utf8');
   assert.match(doc, /client-reads-gate\.mjs/);
   assert.match(doc, /before every seat roll/i);
+});
+
+test('#5254 an apps.lock pin BELOW what the pinned client reads is an intended cap (ruling #5234 (a)): it passes and caps the creation version', () => {
+  // apps.lock.json pins btc-updown-15m@28 at 41; a client of that name and version reading up to 42 is capped at 41, not a drift
+  const r = gate([reg('btc-updown-15m', 28, [...TO41, 42], { dev: DEV })], { network: 42 });
+  assert.equal(r.ok, true, r.rows.map((x) => x.why).join('; '));
+  assert.equal(r.rows[0].creation, 41, 'created at the pin, not at the client most');
+  // the other side stays: a pin of 41 over a client that reads only to 40 still fails
+  assert.equal(gate([reg('btc-updown-15m', 28, TO40, { dev: DEV })], { network: 41 }).ok, false);
 });

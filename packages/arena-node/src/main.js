@@ -70,7 +70,7 @@ import { chainHashReader } from './ballot-tally.js';
 import { keptViews } from './views-kept.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
 import { censusOfView, censusReplacer, censusReviver, censusEvidenceOf, warmCensusView } from './roster.js';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr } from './schnorr.js';
 import { createCensusKeyScan } from './census-key-chain.js';
 import { CensusKeyStore } from './census-key-store.js';
 import { createCensusKeyPoster, createFeeCoin } from './census-key-anchor.js';
@@ -86,11 +86,12 @@ import { readSeriesLines } from './series-line.js';
 import { TEST_DONATION_SET_REGTEST, TEST_DONATION_SET_TESTNET4, TEST_DONATION_SET_TESTNET4_BEFORE_SERIES_GENESIS } from '../../arena-protocol/src/test-donation-sets.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
 import { installFetchRoutes } from './fetch-routes.js';
+import { viewReadQueue, viewReadsAtOnce } from './view-read-queue.js';
 import { readDurableJson, writeDurableJson } from './durable-json.js';
 import { serviceLog } from './log-level.js';
 import { defaultDbPath } from './db-path.js';
 // THE SEAT'S OWN FETCHES ROUTED AND CAPPED, before anything is asked of a peer (fetch-routes.js)
-{ const f = installFetchRoutes(process.env); console.log(`[fetch] ${f.routes} route(s), at most ${f.maxPerOrigin} request(s) in flight per origin, ${f.timeoutMs} ms timeout, idle connections kept ${f.keepAliveMs} ms`); }
+{ const f = installFetchRoutes(process.env); console.log(`[fetch] ${f.routes} route(s), at most ${f.maxPerOrigin} request(s) in flight per origin (${f.chainMax} to each of ${f.chainLanes} chain source(s)), ${f.timeoutMs} ms timeout, idle connections kept ${f.keepAliveMs} ms`); }
 // HOW MUCH THE SEAT LOGS (kanban #693, 2026-10-26: "add a --debug and --verbose flag that shows more info on what its doing, what is going
 // wrong etc"): ARENA_LOG_LEVEL - arena.conf log_level becomes it (run.js) - read once, here. info: as always. verbose: its failed requests
 // and the settings that shaped its start; debug: every request it makes and answers, and every program it runs with its exit code
@@ -529,6 +530,8 @@ if (url) {
     return chainCensusKept(contract.sumsBonds ? 'sum' : 'ballot', networkIdHex, height, contract, opts);
   };
   const reading = new Map();                   // view key -> its one read in flight
+  // A VIEW NOT HELD YET IS READ THROUGH THIS QUEUE (kanban #5530, view-read-queue.js): ARENA_VIEW_READS_AT_ONCE (4) at a time, nearest now first
+  const viewReads = viewReadQueue({ max: viewReadsAtOnce(process.env) });
   // round id hex -> the view key it was asked under; bounded as the views (kanban #5215) - a key let go is read again from the round's stored contract
   const keyOfRound = keptViews({ max: 65536 });
   const viewFailed = new Map();                // view key -> { atMs, why } of its last failed read
@@ -798,8 +801,9 @@ if (url) {
       // "no chain view for that round".
       const failed = viewFailed.get(key);
       if (failed && Date.now() - failed.atMs < 60000) return undefined;
+      // kanban #5530: through the read queue - a few at a time, the round whose committee time is nearest now first
       if (contract && !reading.has(key))
-        reading.set(key, viewOf(contract).then((v) => { views.set(key, v); viewFailed.delete(key); })
+        reading.set(key, viewReads.run(() => viewOf(contract), Number(contract.committeeTimeMs)).then((v) => { views.set(key, v); viewFailed.delete(key); })
           .catch((e) => {
             const why = String((e && e.message) || e);
             if (!failed || failed.why !== why) console.error(`[chain] view ${key} did not read: ${why}`);
