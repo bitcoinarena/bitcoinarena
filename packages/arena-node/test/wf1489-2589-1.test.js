@@ -25,14 +25,18 @@ const signed = (k, kind, tags, content = '') => { const e = { pubkey: k.pubkey, 
   e.id = eventId(e); e.sig = hex(schnorr.sign(Buffer.from(e.id, 'hex'), k.secret)); return e; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('#2589 an in-flight reward payment whose route names a node aliased "not found" is not read as failed: the link is not opened for a second claim', { timeout: 60000 }, async () => {
+// THE PAYER'S NODE KEY KNOWN (kanban #5840): without a getinfo answer the faucet's payer id is 'no-key' and its settle pass is confirm-only (#2403):
+// 'failed' never reopens a link there, so the case without a key stays green even with the #2589 parse put back. The second case has the stand-in
+// lncli answer getinfo and seeds the row under that same payer id, so settle really reads trackpayment's status and the #2589 parse decides.
+const PAYER_NODE_KEY = '02' + 'b'.repeat(64);
+async function heldPaymentCase({ withKey }) {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-2589-1-'));
   const H1 = 'a'.repeat(64);
   const lncli = join(dir, 'lncli');
   // trackpayment of the held payment: lnd's table (the route ends at the attacker's node, alias "not found"), then the payment's own line; the
   // stream stays open while the HTLC is held, so lncli is killed by the faucet's 10 s timeout (exec sleep: the kill ends the stream)
   writeFileSync(lncli, `#!/bin/bash
-cmd=""; for a in "$@"; do case "$a" in decodepayreq|payinvoice|listpayments|state|trackpayment) cmd="$a";; esac; done
+cmd=""; for a in "$@"; do case "$a" in decodepayreq|payinvoice|listpayments|state|trackpayment|getinfo) cmd="$a";; esac; done
 echo "$*" >> "${join(dir, 'args.log')}"
 inv="\${@: -1}"
 case "$cmd" in
@@ -46,6 +50,7 @@ case "$cmd" in
     echo "+------------+--------------+--------------+--------------+-----+----------+--------------------+------------------+"
     echo "Amount + fee:   0 + 0 sat"; echo "Payment hash:   ${H1}"; echo "Payment status: IN_FLIGHT"; exec sleep 30;;
   listpayments) echo '{"payments":[]}';;
+  getinfo) ${withKey ? `echo '{"identity_pubkey":"${PAYER_NODE_KEY}"}'` : 'exit 1'};;
 esac
 `);
   chmodSync(lncli, 0o755);
@@ -58,7 +63,9 @@ esac
   assert.equal(seed.approve(ev.id, 2500, { played: () => true, by: 'admin' }).ok, true);
   const k1 = seed.createReward(ev.id, { network: 'mainnet' }).reward.k1;
   const first = await seed.claim(k1, 'lnbc2500x1hold1', { decode: async () => ({ ok: true, amountSats: 2500, paymentHash: H1 }),
-    pay: async () => ({ ok: false, why: 'the payment timed out' }), network: 'mainnet', nowMs: Date.now() - 240000 });
+    pay: async () => ({ ok: false, why: 'the payment timed out' }), network: 'mainnet', nowMs: Date.now() - 240000,
+    // with the key: the row carries the faucet's own payer id (network, node key, lnddir, rpcserver), so settle treats it as its own payment
+    ...(withKey ? { payer: `mainnet ${PAYER_NODE_KEY} ${dir} 127.0.0.1:1` } : {}) });
   assert.match(first.reason, /not settled yet/);
   assert.equal(seed.reward(k1).state, 'paying');
   seed.close();
@@ -83,11 +90,20 @@ esac
     const afterSettle = stateOf();
     const second = await fetch(`${base}/lnurlw/${k1}/callback?k1=${k1}&pr=lnbc2500x1hold2`).then((r) => r.json());
     let paid = []; try { paid = readFileSync(join(dir, 'paid.log'), 'utf8').trim().split('\n').filter(Boolean); } catch { paid = []; }
-    const facts = { tracked: /trackpayment/.test(log()), afterSettle, second, secondPayInvoice: paid, stateAfter: stateOf() };
+    const facts = { withKey, askedKey: /getinfo/.test(log()), tracked: /trackpayment/.test(log()), afterSettle, second, secondPayInvoice: paid, stateAfter: stateOf() };
     console.log('  FACTS #2589-1:', JSON.stringify(facts));
     assert.equal(facts.tracked, true, 'settle asked lnd about the paying reward');
+    if (withKey) assert.equal(facts.askedKey, true, 'the faucet read its payer node key (settle is not confirm-only)');
     assert.equal(afterSettle, 'paying', 'a payment lnd still has in flight is not failed: the link stays closed');
     assert.equal(second.status, 'ERROR', 'no second claim while the first payment is in flight');
     assert.deepEqual(paid, [], 'no second payment was sent');
   } finally { faucet.kill(); chatServer.close(); }
+}
+
+test('#2589 an in-flight reward payment whose route names a node aliased "not found" is not read as failed: the link is not opened for a second claim', { timeout: 60000 }, async () => {
+  await heldPaymentCase({ withKey: false });
+});
+
+test('#2589 #5840 the same with the payer node key known: settle is not confirm-only, the status parse decides, and the alias "not found" does not reopen the link', { timeout: 60000 }, async () => {
+  await heldPaymentCase({ withKey: true });
 });
