@@ -57,3 +57,35 @@ test('#4419 the day\'s primary is kept beside an emergency grid; a second emerge
   assert.ok(k.keep.has('08c42e06'), 'the healthy primary was dropped beside the emergency grid');
   assert.deepEqual([...k.keep].sort(), ['08c42e06', 'd762a733']);
 });
+
+// KANBAN #5222 (2026-12-17): Up/Down v31's emergency grid 6cc796d0 confirmed at 166720, after its beacon block 166718 - no round of it can be
+// drawn - was held as the day's lead, and every seat dropped the drawable emergency grid ffa76b01 (abdfee9d at 166732, beacon 166741) beside it.
+// The v30 primary ddece5d0 stayed (kanban #4419). A late posting does not lead and is dropped; the next emergency leads.
+test('#5222 a posting published at or after its beacon does not take the lead: the drawable later emergency grid is kept', async () => {
+  const { dayPostingsKept, dayDropWaits } = await import('../src/dup-ask.js');
+  const rows = [{ txid: 'bd25c7b6', role: 'emergency', height: 166720, late: true }, { txid: 'abdfee9d', role: 'emergency', height: 166732, late: false },
+    { txid: '065a4425', role: 'primary', height: 166690, late: false }];
+  assert.equal(dayDropWaits(rows), false);
+  const k = dayPostingsKept(rows);
+  console.log('  MEASURED #5222 dup:', JSON.stringify({ lead: k.lead.txid, keep: [...k.keep].sort() }));
+  assert.equal(k.lead.txid, 'abdfee9d', 'the late emergency took the lead');
+  assert.deepEqual([...k.keep].sort(), ['065a4425', 'abdfee9d'], 'the late posting is not kept (dropped), the drawable one and the primary are');
+  // before the fix (lateness not known): the earliest emergency led and the drawable one was dropped
+  const before = dayPostingsKept(rows.map(({ late, ...r }) => r));
+  assert.equal(before.lead.txid, 'bd25c7b6');
+  assert.ok(!before.keep.has('abdfee9d'));
+});
+
+test('#5222 while a lead candidate\'s beacon is not named yet, nothing of its day is dropped', async () => {
+  const { dayDropWaits } = await import('../src/dup-ask.js');
+  assert.equal(dayDropWaits([{ txid: 'a', role: 'emergency', height: 1, late: undefined }, { txid: 'b', role: 'emergency', height: 2, late: false }]), true);
+  assert.equal(dayDropWaits([{ txid: 'a', role: 'emergency', height: 1, late: true }, { txid: 'c', role: 'backup', height: 2 }]), false, 'a backup never leads');
+  assert.equal(dayDropWaits([{ txid: 'a', role: 'primary', height: 1, refused: true }, { txid: 'b', role: 'primary', height: 2, late: false }]), false, 'a refused row is no posting of the day');
+});
+
+test('#5222 a late posting with a seated round is still kept', async () => {
+  const { dayPostingsKept } = await import('../src/dup-ask.js');
+  const k = dayPostingsKept([{ txid: 'a', role: 'emergency', height: 10, late: true }, { txid: 'b', role: 'emergency', height: 12, late: false }], new Set(['a']));
+  assert.equal(k.lead.txid, 'b');
+  assert.deepEqual([...k.keep].sort(), ['a', 'b']);
+});
