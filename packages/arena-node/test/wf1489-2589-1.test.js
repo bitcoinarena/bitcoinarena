@@ -25,7 +25,7 @@ const signed = (k, kind, tags, content = '') => { const e = { pubkey: k.pubkey, 
   e.id = eventId(e); e.sig = hex(schnorr.sign(Buffer.from(e.id, 'hex'), k.secret)); return e; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('#2589 an in-flight reward payment whose route names a node aliased "not found" is not read as failed: the link is not opened for a second claim', { timeout: 115000 }, async () => {
+test('#2589 an in-flight reward payment whose route names a node aliased "not found" is not read as failed: the link is not opened for a second claim', { timeout: 60000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-2589-1-'));
   const H1 = 'a'.repeat(64);
   const lncli = join(dir, 'lncli');
@@ -69,15 +69,16 @@ esac
   const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, FAUCET_PORT: String(port), FAUCET_CHAT_URL: `http://127.0.0.1:${chatServer.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
       FAUCET_FEEDBACK_DB: db, FAUCET_FEEDBACK_MINE_URLS: 'https://testnet.example/api/faucet/feedback/mine', FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json'),
-      FAUCET_LNCLI: lncli, FAUCET_BOUNTY_PAYER: `${dir}|127.0.0.1:1`, FAUCET_PUBLIC_BASE: 'https://testnet.example/api/faucet', FAUCET_BOUNTY_ORIGINS: 'https://arena-fb-private.example', FAUCET_BOUNTY_NETWORK: 'mainnet' } });
+      FAUCET_LNCLI: lncli, FAUCET_BOUNTY_PAYER: `${dir}|127.0.0.1:1`, FAUCET_PUBLIC_BASE: 'https://testnet.example/api/faucet', FAUCET_BOUNTY_ORIGINS: 'https://arena-fb-private.example', FAUCET_BOUNTY_NETWORK: 'mainnet', FAUCET_BOUNTY_SETTLE_MS: '3000' } });
   const base = `http://127.0.0.1:${port}`;
   const log = () => { try { return readFileSync(join(dir, 'args.log'), 'utf8'); } catch { return ''; } };
   const stateOf = () => { const s = openFeedbackStore(db); try { return s.reward(k1).state; } finally { s.close(); } };
   try {
     for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/mine`); break; } catch { await sleep(100); } }
-    // the faucet's settle pass runs once a minute: wait for its trackpayment, then for lncli's 10 s timeout and the decision
+    // the faucet's settle pass (once a minute on the faucet; every 3 s here, kanban #5405): wait for its trackpayment, then for lncli's 10 s
+    // timeout and the decision
     const t0 = Date.now();
-    while (!/trackpayment/.test(log()) && Date.now() - t0 < 80000) await sleep(500);
+    while (!/trackpayment/.test(log()) && Date.now() - t0 < 30000) await sleep(500);
     await sleep(12000);
     const afterSettle = stateOf();
     const second = await fetch(`${base}/lnurlw/${k1}/callback?k1=${k1}&pr=lnbc2500x1hold2`).then((r) => r.json());
