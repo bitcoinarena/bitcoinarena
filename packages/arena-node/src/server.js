@@ -17754,7 +17754,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got, (key, v) => (typeof v === 'bigint' ? String(v) : v)));
       }
-      if (req.method === 'POST' && ['/batch', '/batch-certificate', '/batch-void-ask', '/batch-void', '/sell'].includes(url.pathname)) {
+      if (req.method === 'POST' && ['/batch', '/batch-certificate', '/batch-signature', '/batch-void-ask', '/batch-void', '/sell'].includes(url.pathname)) {
         const id = Buffer.from(url.searchParams.get('round') || '', 'hex');
         if (id.length !== 32) return text(res, 400, `POST ${url.pathname}?round=<id>`);
         const rid = new Uint8Array(id);
@@ -17763,6 +17763,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let got;
         if (url.pathname === '/batch') got = await orderBook.acceptSynced(rid, body);
         else if (url.pathname === '/batch-certificate') got = orderBook.certify(rid, body);
+        else if (url.pathname === '/batch-signature') got = orderBook.takeSignature(rid, body);   // RULED 16238 point 3 (kanban #5395)
         else if (url.pathname === '/batch-void') got = orderBook.applyVoid(rid, body);
         else if (url.pathname === '/sell') {
           got = orderBook.ask(rid, 'sell', body);
