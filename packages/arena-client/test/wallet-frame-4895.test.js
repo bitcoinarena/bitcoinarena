@@ -52,7 +52,9 @@ const player = key(40);
 const frameAt = (parentOrigin, { wallet = mainWallet(3_000_000n), s = seats(), committeeOf = null, nwc = null, playerMostMsat = null } = {}) => ({ wallet, s,
   f: walletFrameServer({ nodes: NODES, parentOrigin, wallet, identity: { pubkey: player.pk, sign: (d) => schnorr.sign(d, player.sk) }, verify, nwc, playerMostMsat,
     committeeOf: committeeOf || (async () => ({ ok: true, seats: s.list })), fetcher: s.fetcher, now: () => NOW }) });
-const ask = (f, name, args = {}, origin = SEAT1) => f.handle({ proto: WALLET_FRAME_PROTO, id: 'x', ask: name, args }, origin);
+// kanban #5086: each ask its own id (a repeated id gets the first answer)
+let askSeq = 0;
+const ask = (f, name, args = {}, origin = SEAT1) => f.handle({ proto: WALLET_FRAME_PROTO, id: `a${++askSeq}`, ask: name, args }, origin);
 
 test('#4895 the frame answers only its parent, and only when the parent is a node the login page verified', async () => {
   const { f } = frameAt(SEAT1);
@@ -78,7 +80,7 @@ test('#4895 one entry funds a pocket of stake + fees only, for the parent\'s nod
   assert.deepEqual([got.balance.totalMsat, got.balance.pocketMsat, got.balance.line], ['3000000', '101000', '101 sat in play this round'], 'the whole balance');
   assert.match((await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '1000', session: 'ab'.repeat(32) })).why, /already funded/);
   // what is left after the lock comes back at once
-  const back = await ask(f, 'pocket.return', { round: ridHex, ecash: 'notes:1000:9' });
+  const back = await ask(f, 'pocket.return', { round: ridHex, ecash: 'notes:1000:9', session: 'ab'.repeat(32) });
   assert.equal(back.ok, true);
   assert.equal(back.balance.totalMsat, String(3_000_000n - need + 1000n)); assert.equal(back.balance.line, null);
   // more than stake and fees, more than the player's own limit
@@ -109,8 +111,8 @@ test('#4895 NWC stays in the frame: paid only within a live pocket\'s amount', a
   const BIG = 'lntb20m1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygshp58yjmdan79s6qqdhdzgynm4zwqd5d7xmw5fk98klysy043l2ahrqspp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqfpp3x9et2e20v6pu37c5d9vax37wxq72un989qrsgqdj545axuxtnfemtpwkc45hx9d2ft7x04mt8q7y6t0k2dge9e7h8kpy9p34ytyslj3yu569aalz2xdk8xkd7ltxqld94u8h2esmsmacgpghe9k8';   // 2 mBTC (BOLT 11's own testnet vector)
   assert.match((await ask(f, 'pay', { round: ridHex, bolt11: BIG })).why, /no live pocket/);
   await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '101000', session: 'ab'.repeat(32) });
-  assert.match((await ask(f, 'pay', { round: ridHex, bolt11: BIG })).why, /more than the pocket's ticket/);
-  assert.match((await ask(f, 'pay', { round: ridHex, bolt11: 'lntb1x' })).why, /without an amount/);
+  assert.match((await ask(f, 'pay', { round: ridHex, bolt11: BIG, session: 'ab'.repeat(32) })).why, /more than the pocket's ticket/);
+  assert.match((await ask(f, 'pay', { round: ridHex, bolt11: 'lntb1x', session: 'ab'.repeat(32) })).why, /without an amount/);
   assert.equal(paid.length, 0);
 });
 

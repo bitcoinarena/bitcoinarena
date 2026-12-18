@@ -422,7 +422,12 @@ const PURE_MAX = 4096;
  *
  * EVERY CALL THE NODE SIGNS ON IS ANSWERED BY A THREAD STARTED FOR IT (kanban #1721, #1792, #1831): meta, runTicks,
  * runTicksFits, replay and decide each run on a core thread loaded from the core's files for that one call and ended after
- * it (about 16 ms for the truck's 450 KB, measured), so the answer is a function of the files and the input alone. Before,
+ * it, so the answer is a function of the files and the input alone. kanban #5154, measured 2026-12-18 on a loaded test machine (load
+ * 8-12, node 24, medians of 8-10, the truck's 450 KB, no bubblewrap): starting and loading one such thread is about 25 ms (18 to the
+ * thread's first line - the core process starts a worker, ~9 ms bare - then lockdown 1, compile + link 3.5, top level 1.3), its first
+ * call pays V8's lazy compile of what it runs (a one-tick replay 9-12 ms), the end 3.5 ms: a signed call 34 ms, 39 ms under the
+ * version-40 count. A core's first load in a process (instrument 25-36 ms, compile apart 28 ms, its core process) is 80-140 ms.
+ * The ~470 ms of #5138 was not seen again; core-start-5154.test.js bounds it. Before,
  * one thread served a core's whole life: a core that counted its calls in a module variable answered the same call 10 on
  * a fresh thread and 9 after one call (measured), and the arrays an earlier call dropped decided whether a later one was
  * ended - a seat's answer to a round depended on which rounds it had replayed before, and when. The long-lived thread

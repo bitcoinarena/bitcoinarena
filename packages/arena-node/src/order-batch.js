@@ -1902,6 +1902,39 @@ export class OrderBook {
     } }
     // and a sell of an entry cancelled in the book or in this set is left out for good (kanban #2283: the seats refuse the set over it)
     if (record.sells.length) { const L = this.ledger(roundIdBytes, record); if (L.ok) record.sells = record.sells.filter((s) => !L.positions.get(String(s.entry))?.cancelled); }
+    // BELOW VERSION 40 THE SET'S CANCELS AND SELLS ARE HELD WHOLE BY THE THRESHOLD OF SEATS (kanban #5365): a seat signs only the events it
+    // took itself (#4261), and each event was counted on its own - sell A held by five seats, sell B by five others overlapping in three, and
+    // only those three could sign the set: never certified, the book waiting on it. As an order does (#2103), an event joins only while at
+    // least `needed` seats - among those listing every order taken - still name every event taken so far (most-named first, then by id);
+    // the rest wait for a later batch. From 40 the carried proposals are the evidence (#4432 (c)) and nothing changes here.
+    if (!eventsByProposals && (record.cancels.length || record.sells.length)) {
+      const cid = (c) => { try { return toHex(cancelId({ roundId: roundIdBytes, entryId: fromHex(String(c.entry)) })); } catch { return null; } };
+      const sid = (x) => { try { return toHex(sellId({ roundId: roundIdBytes, entryId: fromHex(String(x.entry)), outcome: x.outcome, price: BigInt(x.price), sharesMsat: BigInt(x.sharesMsat), nonce: BigInt(x.nonce) })); } catch { return null; } };
+      const want = new Map([...record.cancels.map((c) => [cid(c), c]), ...record.sells.map((x) => [sid(x), x])].filter(([id]) => id));
+      const entries = new Set([...want.values()].map((x) => String(x.entry)));
+      // the seats naming each wanted event, one count per seat; only bodies of a wanted entry are read (bounded as the proposal loop above)
+      const namedBy = new Map(), orderSet = new Set(orders);
+      let cover = new Set();
+      for (const p of proposals) {
+        const seat = p && typeof p.seat === 'string' ? p.seat.toLowerCase() : null;
+        if (!seat) continue;
+        const listed = new Set(Array.isArray(p.orders) ? p.orders : []);
+        if ([...orderSet].every((o) => listed.has(o))) cover.add(seat);
+        let read = 0;
+        for (const [list, idOf] of [[p.cancels, cid], [p.sells, sid]]) for (const x of Array.isArray(list) ? list : []) {
+          if (!x || !entries.has(String(x.entry)) || ++read > 2 * MAX_PROPOSAL_SELLS) continue;
+          const id = idOf(x);
+          if (id && want.has(id)) { if (!namedBy.has(id)) namedBy.set(id, new Set()); namedBy.get(id).add(seat); }
+        }
+      }
+      const kept = new Set();
+      for (const id of [...want.keys()].sort((a, b) => (namedBy.get(b)?.size || 0) - (namedBy.get(a)?.size || 0) || (a < b ? -1 : 1))) {
+        const h = new Set([...cover].filter((s) => namedBy.get(id)?.has(s)));
+        if (h.size >= m.needed) { kept.add(id); cover = h; }
+      }
+      record.cancels = record.cancels.filter((c) => kept.has(cid(c)));
+      record.sells = record.sells.filter((x) => kept.has(sid(x)));
+    }
     if (!record.orders.length && !record.cancels.length && !record.sells.length) return { ok: true, empty: true, decided };
     const idc = this.#recordId(roundIdBytes, record);
     if (!idc.ok) return idc;

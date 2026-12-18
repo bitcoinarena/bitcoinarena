@@ -2027,7 +2027,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
       onSubmitted(cur.submitted);
     }
     const made = { ...cur.lock, client, feeLock: cur.feeLock, feeGate, donations: cur.donations, walletBeforeMsat: before, walletAfterMsat: null,
-      ...(tries ? { relocked: tries } : {}) };
+      submitted: cur.submitted, ...(tries ? { relocked: tries } : {}) };
     const by = tries ? owner : client;
     made.accepted = acc.then(async () => ({ ok: true, walletAfterMsat: BigInt(await by.balanceMsat()) }));
     made.accepted.catch(() => { /* the caller is handed it; unobserved, it must not be an unhandled rejection */ });
@@ -2175,7 +2175,7 @@ export async function lockArenaStake({ round, roundId, invite, seed, stake, play
     return { ok: true, walletAfterMsat: BigInt(await client.balanceMsat()) };
   })();
   accepted.catch(() => { /* the caller is handed it; unobserved, it must not be an unhandled rejection */ });
-  return { ...lock, client, feeLock, feeGate, donations, accepted, walletBeforeMsat: before, walletAfterMsat: null };
+  return { ...lock, client, feeLock, feeGate, donations, accepted, submitted, walletBeforeMsat: before, walletAfterMsat: null };
 }
 
 const FEE_SECRET_TAG = new TextEncoder().encode('blwp fee preimage v1');
@@ -2682,6 +2682,8 @@ export function recordRefusedLock(storage, federationId, { roundId, playerPubkey
   return ledgerAppend(storage, federationId, { kind: 'returned', msat: String(BigInt(msat)), round, player, refusedTx: tx }, `refused-${tx}`);
 }
 
+const lockSubmissionOf = (s) => { const o = { ...s }; delete o.timing; return o; };   // the lock client's timings are not kept
+
 export function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = null, state = 'accepted' }) {
   const lockMsat = BigInt(lock.fields && lock.fields.amountMsat ? lock.fields.amountMsat : 0n)
     + BigInt(lock.feeLock && lock.feeLock.fields && lock.feeLock.fields.amountMsat ? lock.feeLock.fields.amountMsat : 0n);
@@ -2702,6 +2704,9 @@ export function saveLock(storage, { roundId, playerPubkey, stake, lock, federati
       fields: lockFieldsToJson(lock.feeLock.fields) } : null,
     // AND ITS DONATION OUTPUTS (2026-10-03): the entry names them, so a reload names the same
     donations: (lock.donations || []).map((d) => ({ txid: toHex(d.txid), outIdx: String(d.outIdx), recipientPk: toHex(d.recipientPk), amountMsat: String(d.amountMsat) })),
+    // AND ITS SUBMISSION (kanban #5134): the lock client's answer to lockSubmit (its operation, txid, outputs), so a later load asks that client
+    // for the guardians' result (keptLockRefusal) - without it a rejection seen only after a reload wrote no history row
+    ...(lock.submitted && lock.submitted.operation && lock.submitted.txid ? { submitted: lockSubmissionOf(lock.submitted) } : {}),
   }));
   if (federationId) ledgerAppend(storage, federationId, { kind: 'stake', round: toHex(roundId), player: toHex(playerPubkey).slice(0, 16),
     entry: null, msat: String(lockMsat) });
@@ -2742,6 +2747,8 @@ export async function reconcileKeptLock(storage, { roundId, playerPubkey, client
   const who = { roundId, playerPubkey };
   const kept = savedLock(storage, who);
   if (!kept || kept.state !== 'submitted') return kept;
+  // kanban #5134: the guardians' own result asked beside the reads below; it may come after them (behind, never awaited here)
+  keptLockRefusal(storage, { roundId, playerPubkey, client }).catch(() => { /* no row; the money is not touched */ });
   const txid = toHex(kept.lock.outpoint.txid), outIdx = Number(kept.lock.outpoint.outIdx);
   for (let i = 0; i < tries; i++) {
     if (i) await sleep(waitMs);
@@ -2753,6 +2760,30 @@ export async function reconcileKeptLock(storage, { roundId, playerPubkey, client
   }
   stepLockRecord(storage, who, 'refused', { refusedMs: Date.now(), readFrom: 'lockStatus' }, { expect: ['submitted'] });
   return savedLock(storage, who);
+}
+
+/**
+ * A KEPT LOCK'S REJECTION, BOOKED BACK ON A LATER LOAD (kanban #5134, remainder of #3782): the submit path books a lock the guardians rejected
+ * (recordRefusedLock) only when that tab sees the answer; a tab closed or reloaded before it wrote no row, and the balance grew back by the
+ * inputs while the history kept the stake taken off. The kept record names its submission (saveLock: `submitted`), and the lock client that
+ * holds the wallet's operation log is asked for its result (lockAccepted / arenaLockAccepted, as item-buy.js does for a payment). Only the
+ * federation's final "did not accept the lock transaction" books the row - not reconcileKeptLock's "stored nowhere in 3 reads" (#1584): a
+ * slow lock accepted after them holds the stake, nothing came back. recordRefusedLock is keyed by the transaction (refused-<txid>), so the
+ * submit path, two tabs and every reload write it once. Answers whether a row was written; a record without its submission: false.
+ */
+export async function keptLockRefusal(storage, { roundId, playerPubkey, client } = {}) {
+  let j = null;
+  try { j = JSON.parse(storage.getItem(savedLockKey(roundId, playerPubkey)) || 'null'); } catch { return false; }
+  const sub = j && j.submitted;
+  if (!sub || !sub.operation || !sub.txid || !j.federationId || !client) return false;
+  const ask = sub.arena === true ? client.arenaLockAccepted : client.lockAccepted;
+  if (typeof ask !== 'function') return false;
+  try { await ask.call(client, JSON.stringify(sub)); return false; } catch (e) {
+    if (!lockRefusedByFederation(e)) return false;
+    const kept = savedLock(storage, { roundId, playerPubkey });
+    if (!kept || toHex(kept.lock.outpoint.txid) !== String(sub.txid).toLowerCase()) return false;
+    return recordRefusedLock(storage, j.federationId, { roundId, playerPubkey, txid: String(sub.txid), msat: lockRowMsat(kept.lock) });
+  }
 }
 
 /**
