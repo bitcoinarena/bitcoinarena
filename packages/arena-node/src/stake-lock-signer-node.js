@@ -822,11 +822,15 @@ export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk
     return { ok: false, why: 'that fee lock already pays the fee of another entry in this round: one lock is one entry' };
   if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { yieldNow: true, peerStakedLower: stakedAtPeer(feeNamers, entryIdBytes), except: feeBackNow }))   // last: it may let another entry's rows go (kanban #2477)
     return { ok: false, why: 'another entry of that player key already has a fee lock in this round: one player key, one fee lock (kanban #1215)' };
-  round.putFeeLock({ entryId: entryIdBytes, roundId: entry.roundId, outpoint, fields: lockFieldsToJson(fields), contractId: String(id), atMs });
-  // AND A STAKE LOCK ALREADY VERIFIED AND WAITING FOR THIS ONE IS COUNTED NOW (pick a).
-  const staked = round.stakeLock ? round.stakeLock(entryIdBytes) : null;
-  // seen when both locks are held: the later of the two door times (kanban #1805)
-  if (staked && !round.stakeSeen(entryIdBytes)) round.putStakeSeen({ entryId: entryIdBytes, paidMsat: lockFieldsFromJson(staked.fields).amountMsat,
-    atMs: atMs === undefined || atMs === null ? undefined : Math.max(Number(atMs), Number(staked.verifiedMs) || 0) });
+  // THE FEE LOCK AND THE WAITING STAKE'S COUNTED ROW IN ONE COMMIT (kanban #5386, as #5179 on the stake path): a stop between them left
+  // both locks held, every repeat POST /fee-lock and /lock answered "already verified here", and the stake never counted
+  transact(round.db, () => {
+    round.putFeeLock({ entryId: entryIdBytes, roundId: entry.roundId, outpoint, fields: lockFieldsToJson(fields), contractId: String(id), atMs });
+    // AND A STAKE LOCK ALREADY VERIFIED AND WAITING FOR THIS ONE IS COUNTED NOW (pick a).
+    const staked = round.stakeLock ? round.stakeLock(entryIdBytes) : null;
+    // seen when both locks are held: the later of the two door times (kanban #1805)
+    if (staked && !round.stakeSeen(entryIdBytes)) round.putStakeSeen({ entryId: entryIdBytes, paidMsat: lockFieldsFromJson(staked.fields).amountMsat,
+      atMs: atMs === undefined || atMs === null ? undefined : Math.max(Number(atMs), Number(staked.verifiedMs) || 0) });
+  });
   return { ok: true, contractId: String(id), feeMsat: fields.amountMsat, height: st.blockCount, doorTimeDropped };
 }
