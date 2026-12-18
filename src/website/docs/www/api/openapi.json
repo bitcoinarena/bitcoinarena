@@ -2,7 +2,7 @@
  "openapi": "3.0.3",
  "info": {
   "title": "Bitcoin Arena node API",
-  "version": "2026-12-17",
+  "version": "2026-12-18",
   "description": "Every request a Bitcoin Arena node (`arena-node`) answers, generated from `packages/arena-node/src/server.js` by `src/website/docs/gen-docs.py`. Concepts and guides: https://docs.bitcoinarena.io/"
  },
  "servers": [
@@ -7626,15 +7626,16 @@
       }
      },
      "403": {
-      "description": "No key of this app's developer is installed on this node.",
+      "description": "No key of this app's developer is installed on this node.\n\nKey is not the claimed owner.",
       "content": {
        "application/json": {}
       }
      },
      "404": {
-      "description": "This node hosts no such app.",
+      "description": "This node hosts no such app.\n\nNode runs without an owner area.",
       "content": {
-       "application/json": {}
+       "application/json": {},
+       "text/plain": {}
       }
      },
      "409": {
@@ -8036,9 +8037,10 @@
       }
      },
      "404": {
-      "description": "This node runs no dev clients, or no client has that slug.",
+      "description": "This node runs no dev clients, or no client has that slug.\n\nNode runs without an owner area.",
       "content": {
-       "application/json": {}
+       "application/json": {},
+       "text/plain": {}
       }
      },
      "401": {
@@ -8167,9 +8169,10 @@
       }
      },
      "404": {
-      "description": "No such dev client.",
+      "description": "No such dev client.\n\nNode runs without an owner area.",
       "content": {
-       "application/json": {}
+       "application/json": {},
+       "text/plain": {}
       }
      },
      "400": {
@@ -8231,13 +8234,13 @@
       }
      },
      "400": {
-      "description": "Bad label or key.",
+      "description": "Bad label or key.\n\nBody is not JSON.",
       "content": {
        "application/json": {}
       }
      },
      "409": {
-      "description": "A client of that label or key exists.",
+      "description": "A client of that label or key exists.\n\nNode has no owner yet.",
       "content": {
        "application/json": {}
       }
@@ -8341,19 +8344,20 @@
       }
      },
      "400": {
-      "description": "Bad invoice, address or amount.",
+      "description": "Bad invoice, address or amount.\n\nBody is not JSON.",
       "content": {
        "application/json": {}
       }
      },
      "404": {
-      "description": "No such dev client.",
+      "description": "No such dev client.\n\nNode runs without an owner area.",
       "content": {
-       "application/json": {}
+       "application/json": {},
+       "text/plain": {}
       }
      },
      "409": {
-      "description": "A withdrawal is still waiting.",
+      "description": "A withdrawal is still waiting.\n\nNode has no owner yet.",
       "content": {
        "application/json": {}
       }
@@ -9174,13 +9178,13 @@
       }
      },
      "400": {
-      "description": "Missing session id, tweak or message.",
+      "description": "Missing session id, tweak or message.\n\nBody is not JSON.",
       "content": {
        "application/json": {}
       }
      },
      "409": {
-      "description": "Session already open.",
+      "description": "Session already open.\n\nNode has no owner yet.",
       "content": {
        "application/json": {}
       }
@@ -9232,13 +9236,14 @@
       }
      },
      "404": {
-      "description": "No such session.",
+      "description": "No such session.\n\nNode runs without an owner area.",
       "content": {
-       "application/json": {}
+       "application/json": {},
+       "text/plain": {}
       }
      },
      "409": {
-      "description": "Node names no chain (regtest/testnet4 only).",
+      "description": "Node names no chain (regtest/testnet4 only).\n\nNode has no owner yet.",
       "content": {
        "application/json": {}
       }
@@ -9512,9 +9517,10 @@
       }
      },
      "404": {
-      "description": "No old bond of this node with that txid and vout.",
+      "description": "No old bond of this node with that txid and vout.\n\nNode runs without an owner area.",
       "content": {
-       "application/json": {}
+       "application/json": {},
+       "text/plain": {}
       }
      },
      "409": {
@@ -9703,9 +9709,10 @@
       }
      },
      "404": {
-      "description": "Node runs without an owner area.",
+      "description": "Node runs without an owner area.\n\nNo such token.",
       "content": {
-       "text/plain": {}
+       "text/plain": {},
+       "application/json": {}
       }
      },
      "409": {
@@ -10151,9 +10158,10 @@
       }
      },
      "404": {
-      "description": "No such referral program on this node.",
+      "description": "No such referral program on this node.\n\nNode runs without an owner area.",
       "content": {
-       "application/json": {}
+       "application/json": {},
+       "text/plain": {}
       }
      },
      "501": {
@@ -13767,9 +13775,10 @@
     ],
     "responses": {
      "200": {
-      "description": "{node, nowMs, rounds[] (each signed; event for a template round), games}.",
+      "description": "{node, nowMs, rounds[] (each signed; event for a template round), games}.\n\nWhen Accept asks for text/html: the rounds page instead.",
       "content": {
-       "application/json": {}
+       "application/json": {},
+       "text/html": {}
       }
      }
     }
@@ -15570,7 +15579,7 @@
      "Players"
     ],
     "summary": "[signed] Claim stakes back from a slashed node",
-    "description": "A player's claim on a SERVED_FOREIGN_FILE slash (protocol 42, kanban #4894, #4895). The claim is one pocket ticket of a 42+ round at the slashed node, live from 30 days before the offence to the slash, signed by the ticket's claim key (never the player key), sent within 30 days of the slash's confirmation. It is worth the ticket's amount less what that player's lock in the round holds. One claim per ticket; a new claim is passed to the other census seats. Claims are paid at once in the order they came, each in full, while the bond covers them (a payout every 6 blocks); a claim the bond cannot cover waits, with every later one, and at the window's end the waiting claims share what is left pro rata; the rest goes to the reserves (spec ruling #5239, rule 'in-order'). No one is rewarded for the proof. payTo is an output script in hex.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the ticket's claim key's BIP-340 signature over (slash id, payTo); the ticket stands under a threshold of its round's seats\n\nReturns: 201 JSON {ok, ticket, stakeMsat, rule} when new, 200 when held already; 400; 409 with why\n\nSource: `packages/arena-node/src/server.js` line 19303.",
+    "description": "A player's claim on a SERVED_FOREIGN_FILE slash (protocol 42, kanban #4894, #4895). The claim is one pocket ticket of a 42+ round at the slashed node, live at the offence time (issued by it, expiring after it), signed by the ticket's player key - the claim key, made and kept in the login page's wallet frame and never handed to the node page - sent within 30 days of the slash's confirmation (the median time of the slash marker's block). The claim's time is this seat's own clock or a census seat's signed stamp, never the claimant's number. payTo must be a standard output script (P2PKH, P2SH, P2WPKH, P2WSH, P2TR). It is worth the ticket's amount less what that player's lock in the round holds. One claim per ticket; a new claim is passed to the other census seats. Claims are paid at once in the order they came, each in full, while the bond covers them (a payout every 6 blocks); a claim the bond cannot cover waits, with every later one, and at the window's end the waiting claims share what is left pro rata; the rest goes to the reserves (spec ruling #5239, rule 'in-order'). No one is rewarded for the proof. payTo is an output script in hex.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the ticket's player key's BIP-340 signature over (slash id, payTo) - the player key is the claim key (ruling on kanban #5092); the ticket stands under a threshold of its round's seats\n\nReturns: 201 JSON {ok, ticket, stakeMsat, rule} when new, 200 when held already; 400; 409 with why\n\nSource: `packages/arena-node/src/server.js` line 19303.",
     "operationId": "post_slash_claim",
     "requestBody": {
      "required": true,
