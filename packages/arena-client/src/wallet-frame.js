@@ -85,18 +85,7 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
     return { mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line };
   };
   const refuse = (why, extra = {}) => ({ ok: false, why, ...extra });
-  const asks = {
-    hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
-    balance: async () => ({ ok: true, ...(await balance()) }),
-    // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key) }
-    'pocket.fund': async ({ contract: hexContract, needMsat, session }) => {
-      let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
-      const rid = roundId(c), ridHex = toHex(rid);
-      const amount = pocketAmountFor(c, { needMsat: BigInt(String(needMsat || 0)), playerMostMsat });
-      if (!amount.ok) return refuse(amount.why);
-      if (!(BigInt(now()) < BigInt(c.entryCloseMs))) return refuse('that round\'s entry is closed');
-      const was = pockets.get(ridHex);
-      if (was && was.state === 'funded') return refuse('this round\'s pocket is already funded');
+  async function fundPocket(c, rid, ridHex, amount, session) {   // kanban #5382: the body of pocket.fund once its place is taken
       const cm = await committeeOf(c, ridHex);
       if (!cm || !cm.ok) return refuse(`the round's seats could not be checked: ${(cm && cm.why) || 'no answer'}`);
       const ticket = { hoster: fromHex(hoster), round: rid, player: identity.pubkey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs) };
@@ -112,6 +101,27 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs) });
       return { ok: true, round: ridHex, amountMsat: String(amount.amountMsat), ecash: sent.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig },
         balance: await balance() };
+  }
+  const asks = {
+    hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
+    balance: async () => ({ ok: true, ...(await balance()) }),
+    // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key) }
+    'pocket.fund': async ({ contract: hexContract, needMsat, session }) => {
+      let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
+      const rid = roundId(c), ridHex = toHex(rid);
+      const amount = pocketAmountFor(c, { needMsat: BigInt(String(needMsat || 0)), playerMostMsat });
+      if (!amount.ok) return refuse(amount.why);
+      if (!(BigInt(now()) < BigInt(c.entryCloseMs))) return refuse('that round\'s entry is closed');
+      // ONE POCKET A ROUND FOR THE FRAME'S LIFE (kanban #5382): a round that has one in any state - being funded, funded, spent or given
+      // back - gets no second; the seats count one ticket per round and hoster against the bond, so a re-fund (after a spent/return without
+      // notes, or several asks in the same tick) took the player's money past the bond. The place is taken before the first await.
+      if (pockets.has(ridHex)) return refuse('this round\'s pocket is already funded');
+      pockets.set(ridHex, { round: ridHex, amountMsat: 0n, state: 'funding', paidMsat: 0n, closeMs: Number(c.entryCloseMs) });
+      let r;
+      try { r = await fundPocket(c, rid, ridHex, amount, session); }
+      finally { if (!(r && r.ok) && pockets.get(ridHex) && pockets.get(ridHex).state === 'funding') pockets.delete(ridHex); }
+      return r;
+
     },
     // WHAT THE POCKET STILL HOLDS, BACK AT ONCE (ruling point 1): the notes received into the main wallet
     'pocket.return': async ({ round, ecash }) => {
