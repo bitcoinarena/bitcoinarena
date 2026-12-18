@@ -41,27 +41,26 @@ const GAME_SOURCES = {
 const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
 
 const prior = existsSync(OUT) ? JSON.parse(readFileSync(OUT, 'utf8')) : { pinned: {} };
-// A REVOKED HASH (kanban #5017, owner 2026-12-18) leaves every list for good and is never added back, whatever an old copy of the file holds
+// A REVOKED HASH (kanban #5017, owner 2026-12-18) leaves every list, the engine's and each game's, and is never added back, whatever an
+// old copy of the file holds
 const revoked = prior.revoked || {};
-const pinned = {};
-for (const [name, path] of Object.entries(SOURCES)) {
+const unrevoked = (hs) => (hs || []).filter((h) => !revoked[h]);
+/** The hashes to list for one file: the prior ones not revoked, and the current build's (refused when revoked). */
+function listFor(label, was, path) {
   const now = sha(path);
-  if (revoked[now]) throw new Error(`${name}: this build's hash ${now} is revoked (${revoked[now]})`);
-  const was = ((prior.pinned && prior.pinned[name]) || []).filter((h) => !revoked[h]);
-  pinned[name] = was.includes(now) ? was : [...was, now];
-  console.log(`${name.padEnd(15)} ${now} ${was.includes(now) ? 'already listed' : 'added'}`);
+  if (revoked[now]) throw new Error(`${label}: this build's hash ${now} is revoked (${revoked[now]})`);
+  const kept = unrevoked(was);
+  console.log(`${label.padEnd(15)} ${now} ${kept.includes(now) ? 'already listed' : 'added'}`);
+  return kept.includes(now) ? kept : [...kept, now];
 }
+const pinned = Object.fromEntries(Object.entries(SOURCES).map(([name, path]) => [name, listFor(name, prior.pinned?.[name], path)]));
 const games = {};
 for (const [game, sources] of Object.entries(GAME_SOURCES)) {
-  // a game's other lists (Next Block's pinnedV5, kanban #523: the bundles manifest version 5 names) are kept as they were
-  const { pinned: _, ...rest } = (prior.games && prior.games[game]) || {};
-  games[game] = { pinned: {}, ...rest };
-  for (const [name, path] of Object.entries(sources)) {
-    const now = sha(path);
-    const was = (prior.games && prior.games[game] && prior.games[game].pinned[name]) || [];
-    games[game].pinned[name] = was.includes(now) ? was : [...was, now];
-    console.log(`${game}/${name.padEnd(15)} ${now} ${was.includes(now) ? 'already listed' : 'added'}`);
-  }
+  // a game's other lists (Next Block's pinnedV5, kanban #523: the bundles manifest version 5 names) are kept as they were, less revoked hashes
+  const { pinned: was = {}, ...rest } = prior.games?.[game] || {};
+  const others = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).map(([name, hs]) => [name, unrevoked(hs)])) : v]));
+  games[game] = { pinned: Object.fromEntries(Object.entries(sources).map(([name, path]) => [name, listFor(`${game}/${name}`, was[name], path)])), ...others };
 }
 writeFileSync(OUT, JSON.stringify({
   what: 'sha256 of each script a page serves that decides money, the engine\'s under `pinned` and each game\'s under '

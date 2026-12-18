@@ -30,6 +30,8 @@ test('#5017 the release page refuses a login bundle one byte off its build', () 
     bytes[bytes.length - 1] ^= 1;
     writeFileSync(join(stage, 'src/arena-ui/arena-nostr.js'), bytes);
     const nostr = freshness(stage).find((f) => f.name === 'arena-nostr.js');
+    // stale, not a build that failed (which reads false as well)
     assert.equal(nostr?.ok, false, JSON.stringify(nostr));
+    assert.match(nostr.why, /is not the build of the commit's source/);
   } finally { rmSync(stage, { recursive: true, force: true }); }
 });
