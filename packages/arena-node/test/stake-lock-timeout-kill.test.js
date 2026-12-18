@@ -52,6 +52,29 @@ test('a status run past its timeout is killed, though it ignores SIGTERM; the ca
   } finally { port.close(); reap(t); }
 });
 
+// kanban #5532: a run that waited its turn on the read directory starts with the time left, and its timeout message named that
+// (499 ms on a slow runner) instead of the caller's timeout
+test('a status run that waited its turn on the read directory names the caller\'s timeout when it is killed', async () => {
+  const t = deafTool();
+  const slow = join(t.dir, 'slow');
+  writeFileSync(slow, `#!${process.execPath}
+const fs = require('fs');
+const first = !fs.existsSync(${JSON.stringify(join(t.dir, 'pids'))});
+if (first) { fs.appendFileSync(${JSON.stringify(join(t.dir, 'pids'))}, '{"pid":' + process.pid + ',"mode":"status"}\\n'); setTimeout(() => console.log('{"block_count":1}'), 300); }
+else require(${JSON.stringify(t.bin)});
+`);
+  chmodSync(slow, 0o755);
+  const port = stakeLockPort({ bin: slow, dataDir: '/shared', timeoutMs: 1500, serve: false });
+  try {
+    const first = port.status({ txid: b(1), outIdx: 0 });
+    await assert.rejects(port.status({ txid: b(2), outIdx: 0 }), (e) => {
+      assert.match(e.message, /arena-stake-lock status timed out after 1500 ms$/);
+      return true;
+    });
+    await first;
+  } finally { port.close(); reap(t); }
+});
+
 test('the read server that does not answer, and the one run asked after it, are both killed', async () => {
   const t = deafTool();
   const port = stakeLockPort({ bin: t.bin, dataDir: join(t.dir, 'write'), readDataDir: join(t.dir, 'read'), timeoutMs: 500 });
