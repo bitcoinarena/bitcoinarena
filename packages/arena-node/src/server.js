@@ -13348,12 +13348,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/asset/')) {
         const m = /^\/asset\/([0-9a-f]{64})$/.exec(url.pathname);
         if (!m) return text(res, 404, 'an asset is GET /asset/<sha256, 64 lower-case hex>');
-        const f = hostedAssets.file(m[1]);
+        const f = hostedAssets.file(m[1], String(req.headers['sec-fetch-dest'] || ''));   // kanban #5399: the type the asking page loads
         if (!f.ok) return text(res, f.status, f.why);
         const signed = servedHeader({ kind: SERVED_KIND.ASSET, subject: fromHex(m[1]), bodyHash: fromHex(m[1]), time: Math.floor(Date.now() / 1000),
           nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
         res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': ASSET_CSP,
-          'cache-control': 'public, max-age=31536000, immutable, no-transform', etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
+          'cache-control': 'public, max-age=31536000, immutable, no-transform', vary: 'sec-fetch-dest', etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
           'cross-origin-resource-policy': 'cross-origin' });
         if (req.method === 'HEAD') return res.end();
         const st = createReadStream(f.abs);
