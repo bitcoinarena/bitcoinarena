@@ -13,6 +13,8 @@ export const FAUCET_MAX_SATS = 1500000;        // one request: a custody node's 
 export const FAUCET_DAY_CAP_SATS = 30000000;    // all requests of one UTC day
 export const FAUCET_PER_IP_PER_DAY = 30;   // kanban #1397 (the owner 2026-11-09: "Set the limits much higher"): was 3
 export const DAY_MS = 86400000;
+// kanban #5405: FAUCET_BOUNTY_SETTLE_MS, a whole number of ms a timer can hold; anything else keeps one pass a minute
+export const bountySettleMs = (raw) => (/^[1-9]\d{0,9}$/.test(String(raw ?? '')) && Number(raw) <= 2147483647 ? Number(raw) : 60000);
 export const FAUCET_ADDRESS_SHARE = 4, FAUCET_NET48_SHARE = 2;   // kanban #2539: one address (ipKey) takes at most a quarter of the day's sats, one IPv6 /48 (or IPv4 /24, #2815) half
 export const FAUCET_NEW_NET_RESERVE_SHARE = 5;   // kanban #4266: the day's last fifth (6M of 30M) only for a network with nothing today
 // kanban #4884 (audit wf20 e0-longrun-faucet-1): an ask below this is paid this much - 330-sat asks from fresh /64s booked ~45,000 rows a day per /48
