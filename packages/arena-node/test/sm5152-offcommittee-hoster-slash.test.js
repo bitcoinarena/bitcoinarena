@@ -49,7 +49,7 @@ test('#5152 an off-committee bonded hoster: the round\'s seats sign its ticket, 
   const slash = { id: 'cd'.repeat(32), node: LOBBY.hex, offenceMs: NOW + 1000, slashMs: NOW + 2000, confirmedMs: NOW + 3000, escrowMsat: 5_000_000n };
   const payTo = '5120' + 'ee'.repeat(32);
   const posted = { ticket: { id: toHex(st.id), hoster: LOBBY.hex, round: toHex(rid), player: player.hex, claimKey: claim.hex, amountMsat: cap, expiryMs: Number(t.expiryMs), issuedMs: Number(t.issuedMs) },
-    payTo, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: slash.id, payTo }), claim.sk)), atMs: NOW + 4000 };
+    payTo, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: slash.id, payTo }), player.sk)), atMs: NOW + 4000 };   // signed by the ticket's player key (rulings 16257/16263 on #5092)
   const stands = slashClaimStands({ claim: posted, slash, verify });
   assert.equal(stands.ok, true, stands.why);
   const due = slashPayoutDue({ slash, claims: [posted], escrowMsat: slash.escrowMsat, nowMs: slash.confirmedMs + SLASH_CLAIM_WINDOW_MS, verify });
