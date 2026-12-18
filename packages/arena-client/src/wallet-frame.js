@@ -74,11 +74,13 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher
  * `handle(data, origin)` answers one ask (a promise of the reply, or null for a message that is not ours).
  */
 export function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf, verify, nwc = null, playerMostMsat = null, fetcher = fetch, now = () => Date.now(),
-  askTicket = askPocketTicket }) {
+  askTicket = askPocketTicket, pockets: keptPockets = null }) {
   const parent = originOf(parentOrigin);
   const hosterOf = new Map((nodes || []).map((n) => [originOf(n.endpoint), String(n.node).toLowerCase()]).filter(([o, k]) => o && /^[0-9a-f]{64}$/.test(k)));
   const hoster = parent ? hosterOf.get(parent) || null : null;
-  const pockets = new Map();   // round hex -> { round, amountMsat, state, ticketId, scope, paidMsat }
+  // round hex -> { round, amountMsat, state, ticketId, scope, paidMsat }; kanban #5087: the caller's own map when given, so a server built
+  // again (a newer node list) keeps the pockets in play, their paid amounts and the one-pocket-a-round rule (#5382)
+  const pockets = keptPockets instanceof Map ? keptPockets : new Map();
   // A WALLET THAT CANNOT BE READ IS SAID SO (kanban #5095): it answered main 0 before, and the player saw a balance of 0 for a wallet that failed to open
   const balance = async () => {
     let main;
