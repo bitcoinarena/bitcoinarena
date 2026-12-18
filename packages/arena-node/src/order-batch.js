@@ -948,9 +948,13 @@ export class OrderBook {
       const m = this.market(roundIdBytes);
       const c = m.ok ? this.#check(roundIdBytes, m, record) : null;
       if (this.syncBeforeSign !== false && c && c.ok && this.#omitted(Buffer.from(roundIdBytes), Number(c.k), record).length) {
-        let timer = null;
         const synced = this.sync(roundIdBytes, { force: true });
-        try { await (Number.isFinite(by) ? Promise.race([synced, new Promise((r) => { timer = setTimeout(r, Math.max(0, by - this.now())); })]) : synced); } finally { clearTimeout(timer); }
+        if (!Number.isFinite(by)) await synced;
+        else {
+          let timer = null;
+          const byEnd = new Promise((r) => { timer = setTimeout(r, Math.max(0, by - this.now())); });
+          try { await Promise.race([synced, byEnd]); } finally { clearTimeout(timer); }
+        }
       }
     } catch { /* the read is best effort: accept decides on what this seat holds */ }
     if (over() || this.now() >= by) return refuse(`batch ${record.k}'s lead is over: its set is not signed`);
@@ -1823,11 +1827,11 @@ export class OrderBook {
     lanes.push(...peers.map(() => Promise.resolve()));
     const send = (i, f) => (lanes[i] = lanes[i].then(f));
     const B = this.intervalMs;
-    // k's limit (rulings 16093, 16094: its maxLag, and the same seat's next turn).
+    // k's limit, the rulings' D (16093, 16094: its maxLag, and the same seat's next turn).
     const leadEnd = this.cutoffOf(k) + Math.min(this.maxLagMs, m.contract.nodes.length * B);
     const deadlineGap = Math.floor(B / 20), backstopGap = Math.floor(B / 50), lastStartGap = Math.floor(B / 10);
-    const D = leadEnd - deadlineGap;
-    run.until = D;
+    const signBy = leadEnd - deadlineGap;
+    run.until = signBy;
     run.backstop = leadEnd - backstopGap;
     const expired = t0 >= leadEnd - lastStartGap;
     run.expired = expired;
@@ -1965,7 +1969,7 @@ export class OrderBook {
     };
     const lastSlot = BigInt(this.cutoffOf(Number(k) + 1)) > m.contract.entryCloseMs + BigInt(this.intervalMs);
     const plan = () => {
-      const now = this.now(), r = round(), by = (rounds) => D - rounds * r, due = [by(1), by(2), pollBy, prevLagEnd, S.prevAskedAt + Math.floor(B / 10)];
+      const now = this.now(), r = round(), by = (rounds) => signBy - rounds * r, due = [by(1), by(2), pollBy, prevLagEnd, S.prevAskedAt + Math.floor(B / 10)];
       const ks = [...S.pending.keys()].filter(stands).sort((a, b) => Number(a) - Number(b));
       const open = ks.filter((pk) => !S.gaveUp.has(pk) && !settled(pk));
       const ask = open.find((pk) => !S.deciding.has(pk));
@@ -2211,10 +2215,10 @@ export class OrderBook {
     if (!idc.ok) return idc;
     if (run.over) return refuse(`batch ${k}'s lead is over: its set is not signed`);
     record.leaderSig = toHex(schnorr.sign(fromHex(idc.id), this.round.identity.secret));
-    const own = await this.acceptSynced(roundIdBytes, record, { by: D, over: () => run.over });
+    const own = await this.acceptSynced(roundIdBytes, record, { by: signBy, over: () => run.over });
     if (!own.ok) return own;
     if (run.over) return refuse(`batch ${k}'s lead is over: its set is not posted`);
-    const toLimit = () => Math.min(this.fetchTimeoutMs, D - this.now());
+    const toLimit = () => Math.min(this.fetchTimeoutMs, signBy - this.now());
     const postByLimit = (b, path, body) => { const ms = toLimit(); return ms > 0 && !run.over ? this.#post(b, path, body, ms) : refuse(`batch ${k}'s limit has passed: nothing more is posted for it`); };
     const signers = [{ seat: own.seat, signature: own.signature }];
     let cert = null, failed = null;
@@ -2234,7 +2238,7 @@ export class OrderBook {
     await new Promise((resolve) => {
       let left = peers.length, open = true, stop = null;
       const done = () => { open = false; clearTimeout(stop); resolve(); };
-      stop = setTimeout(done, Math.max(0, D - this.now()));
+      stop = setTimeout(done, Math.max(0, signBy - this.now()));
       if (!left) done();
       peers.forEach((b, i) => send(i, () => postByLimit(b, `/batch?round=${rid}`, record)).then((a) => { if (!open) return; signedBy(i, a); if (--left === 0) done(); }));
     });
