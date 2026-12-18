@@ -15,6 +15,7 @@
 import { auditAlpha, isAuditor, auditResultsHash, encodeAudit, auditId, AUDIT_LEAD_MS, auditTickHash } from '../../arena-protocol/src/auditor.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { auditsBlindOn } from './test-dissent.js';
+import { answersUpTo } from './peer-read.js';
 
 export class RoundAuditor {
   /**
@@ -116,6 +117,12 @@ export class RoundAuditor {
   }
 }
 
+// EVERY SEAT ANSWER READ UP TO A CAP (kanban #5525, #4621's rule for this auditor): a seat streaming a padded /audit-run, /canonical or refusal
+// was held whole. Whatever fetcher is handed in is capped here: an answer at PEER_ANSWER_BYTES (8 MiB; the largest honest /audit-run, 256
+// entries with seven results, re-runs and FINAL signatures each, is about 2.6 MiB), a bundle's parts at the 16 MiB the replay path reads a
+// transcript up to (verify.js PEER_BODY_MAX_BYTES). Past it the read throws and the seat counts as no answer.
+export const AUDIT_BUNDLE_ANSWER_BYTES = 16 * 1048576;
+
 /**
  * WHAT A DRAWN AUDITOR READS AND SENDS, OVER THE ROUND'S SEATS (§13A.1, kanban #725): the network half of RoundAuditor, kept apart so the
  * draw and the rule stay testable with no daemon. The auditor is no seat of the round and holds none of its entries: it asks a seat
@@ -131,7 +138,8 @@ export class RoundAuditor {
  * `decodeResult(bytes)` { result, runId } of one signed result.
  */
 export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, buildBundle, decodeEntry, entryIdOf, agreedRunsOf, decodeResult,
-  fetcher = fetch, now = () => Date.now(), log = () => {} }) {
+  fetcher: seatFetch = fetch, now = () => Date.now(), log = () => {} }) {
+  const fetcher = answersUpTo(seatFetch), bundleFetcher = answersUpTo(seatFetch, AUDIT_BUNDLE_ANSWER_BYTES);
   const kept = new Map();   // round hex -> { seat, entries: Map(entry hex -> { entry, runId, signed, replayed }) }
   const fromHexStr = (s) => Uint8Array.from(Buffer.from(String(s), 'hex'));
   const seatList = (rid) => { try { return [...new Set(seatsFor(rid) || [])].map((u) => String(u).replace(/(?<!\/)\/+$/, '')); } catch { return []; } };
@@ -206,7 +214,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
     for (const base of k.seats) {
       try {
         return await buildBundle({ base, roundId, entryId, signedRunId: k.runId, playerPubkey: k.entry.playerPubkey, claimed, objectorSecret: secret,
-          atMs: BigInt(now()), fetcher, protocolVersion: kept.get(toHex(roundId)).protocolVersion });
+          atMs: BigInt(now()), fetcher: bundleFetcher, protocolVersion: kept.get(toHex(roundId)).protocolVersion });
       } catch (e) { last = e; }
     }
     throw last || new Error('no seat hands the entry');
