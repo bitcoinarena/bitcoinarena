@@ -40,9 +40,10 @@ test('a round that never hears a threshold is read with a doubling wait, then no
   // before: 60 reads, 240 asks; now a doubling wait up to 10 min
   assert.ok(reads <= 10, `${reads} reads of the round in an hour`);
   assert.ok(asked.length <= 40, `${asked.length} asks in an hour`);
-  // the two dead peers failed many reads in a row: they are skipped, the live ones still asked
+  // the two dead peers failed many reads in a row: never asked more than the live ones (kanban #5174: a skipped peer is asked again when the
+  // others cannot carry the threshold - as here, two of four - so the round's own doubling wait above is what bounds them)
   const deadAsks = asked.filter((u) => /^http:\/\/[cd]\//.test(u)).length, liveAsks = asked.filter((u) => /^http:\/\/[ab]\//.test(u)).length;
-  assert.ok(deadAsks < liveAsks, `dead ${deadAsks} vs live ${liveAsks}`);
+  assert.ok(deadAsks <= liveAsks, `dead ${deadAsks} vs live ${liveAsks}`);
   // the refusal still names why (the sweep logs it), with no ask
   { const n = asked.length; const r = await ob.sync(RID); assert.equal(r.ok, false); assert.match(r.why, /seats' certified batches heard here/); assert.equal(asked.length, n); }
   // a whole day failing: the round is given up, no more asks at all

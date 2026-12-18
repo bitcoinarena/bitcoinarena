@@ -2000,7 +2000,6 @@ export class OrderBook {
     let reached = () => {};
     const enough = new Promise((resolve) => { reached = resolve; });
     const ask = async (base) => {
-      if (this.#peerSkipped(base)) { state.unheard.push(`${base}: not asked (failed ${this.#peerFails.get(base).n} reads in a row)`); return; }
       const ac = typeof AbortController === 'function' ? new AbortController() : null;
       let timer = null;
       try {
@@ -2028,7 +2027,13 @@ export class OrderBook {
       state.answered += 1;
       if (1 + state.answered >= m.needed) reached();
     };
-    const all = Promise.all(peers.map(ask));
+    // A SKIPPED PEER IS STILL ASKED WHEN THE OTHERS DID NOT CARRY THE THRESHOLD (kanban #5174, measured 2026-12-18 07:0xZ: an Up/Down round's
+    // seats each had two peers skipped up to 30 min for timeouts of other rounds under load - both alive, both signing the winnings plan - and
+    // one more slow, so every read heard 4 of the 5 seats, no seat handed a loser's share ("a batch not decided yet") and the round stayed
+    // unsettled past its 07:30Z result). The skip saves asks only while the peers asked first carry the threshold; the round's own wait
+    // (#3914) still bounds how often a round whose seats are dead is read.
+    const skippedNow = peers.filter((b) => this.#peerSkipped(b)), askedFirst = peers.filter((b) => !skippedNow.includes(b));
+    const all = Promise.all(askedFirst.map(ask)).then(() => (1 + state.answered >= m.needed ? null : Promise.all(skippedNow.map(ask))));
     if (1 >= m.needed) reached();
     await Promise.race([enough, all]);
     const heard = 1 + state.answered;
