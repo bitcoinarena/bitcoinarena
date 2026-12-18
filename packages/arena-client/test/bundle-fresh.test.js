@@ -19,32 +19,24 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { PAGE_BUILDS, ESBUILD as REPO_ESBUILD } from '../tools/page-builds.mjs';
 
 const ROOT = new URL('../../../', import.meta.url).pathname;
 const TEMPLATE = ROOT + 'src/arena-ui/';
 // THE ESBUILD-BUILT ARTIFACTS (kanban #5075, #5098): packages/arena-client/node_modules is installed from package-lock.json (no longer
 // a tracked symlink since #739). If esbuild is missing, the test fails rather than silently skipping freshness checks - both in CI and
 // locally - so arena-curve.js, arena-nostr.js, verify.html and wallet.html are never left unchecked.
-const ESBUILD = process.env.ARENA_ESBUILD_BIN || (ROOT + 'packages/arena-client/node_modules/esbuild/bin/esbuild');
-const BUILDS = [
-  ['arena-client.js', 'packages/arena-client/tools/bundle.js', 'packages/arena-client/dist/arena-client.js', null],
-  ['arena-curve.js', 'packages/arena-client/tools/bundle-curve.js', 'packages/arena-client/dist/arena-curve.js', ESBUILD],
-  ['blwp-core.js', 'packages/nextblock/tools/bundle.js', 'packages/nextblock/dist/blwp-core.js', null],
-  // kanban #4141: the Nostr login (#3878's seed fix shipped without a rebuild on 1.9); esbuild-built like the curve
-  ['arena-nostr.js', 'packages/arena-client/tools/bundle-nostr.js', 'packages/arena-client/dist/arena-nostr.js', ESBUILD],
-  // kanban #5098: the self-contained login and wallet-frame pages, built by esbuild into src/arena-ui/ (no dist copy)
-  ['verify.html', 'packages/arena-client/tools/bundle-verify.js', null, ESBUILD],
-  ['wallet.html', 'packages/arena-client/tools/bundle-wallet.js', null, ESBUILD],
-];
+const ESBUILD = process.env.ARENA_ESBUILD_BIN || (ROOT + REPO_ESBUILD);
 
 // ONE TEST PER SCRIPT (kanban #1690, #1523): these were one loop in one test, so the curve tool's ENOENT on the
 // test laptop threw before arena-client.js was compared, and a stale client bundle - one seat of seven still blocking
 // every world seed in the page - went unseen behind it. Each script is now built and compared on its own; one tool
 // failing says so by name and hides no other script.
-for (const [name, tool, built, needs] of BUILDS) test(`${name} a page serves is the build of the source in this tree${built ? ' - in dist and in the WebGL template' : ''}`, () => {
+for (const { name, tool, dist: built, esbuild } of PAGE_BUILDS) test(`${name} a page serves is the build of the source in this tree${built ? ' - in dist and in the WebGL template' : ''}`, () => {
   const dir = mkdtempSync(join(tmpdir(), 'blwp-fresh-'));
   try {
     const stale = [];
+    const needs = esbuild ? ESBUILD : null;
     if (needs && !existsSync(needs)) {
       assert.fail(`${name}: ${needs.startsWith(ROOT) ? needs.slice(ROOT.length) : needs} is not installed here (run npm ci in packages/arena-client)`);
     }
