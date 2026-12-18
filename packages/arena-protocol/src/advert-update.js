@@ -118,7 +118,8 @@ export function updatesInBlock(transactions, network) {
   const out = [];
   transactions.forEach((raw, position) => {
     let tx;
-    try { tx = parseTransactionKept(raw); } catch { return; }
+    // kanban #5527: what is read here is kept per block (keptForBlock 'updates:'), so the parse of every transaction of the block is let go
+    try { tx = raw instanceof Uint8Array ? parseTransaction(raw) : parseTransactionKept(raw); } catch { return; }
     const commitments = commitmentsOf(tx);
     if (!commitments.some((c) => readAdvertUpdatePayload(c))) {
       if (!paysBondMarker(tx, network)) return;

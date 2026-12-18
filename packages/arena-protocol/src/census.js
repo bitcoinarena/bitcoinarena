@@ -12,7 +12,7 @@ import { Writer } from './encode.js';
 import { taggedHash, fromHex, toHex } from './hash.js';
 import { TAG, ROLES, PROTOCOL_VERSION, TYPE_CENSUS_LEAF, BOND_SUM_VERSION, networkOf, chainCensusSumPoint, namesNoDraw } from './constants.js';
 import { roleFloorSats } from './rules.js';
-import { parseTransactionKept, keptForBlock, commitmentsOf, witnessRunsOf, blockMerkleRoot } from './tx.js';
+import { parseTransaction, parseTransactionKept, keptForBlock, commitmentsOf, witnessRunsOf, blockMerkleRoot } from './tx.js';
 
 // ONE PARSE PER TRANSACTION (kanban #586/#587, measured 2026-10-23 17:11Z on a test host seat after a restart: 10 min at 100 % CPU,
 // decodeAdvert 23 %, sha256 13 %, parseTransaction 7 %, readSlice 6 % - every census height parsed every transaction of its 2,017
@@ -23,6 +23,11 @@ import { parseTransactionKept, keptForBlock, commitmentsOf, witnessRunsOf, block
 const txidHexKept = new WeakMap();
 const advertKept = new WeakMap();
 const parsedTx = parseTransactionKept;
+// A PARSE NOT KEPT, FOR THE READINGS THAT ARE KEPT PER BLOCK THEMSELVES (kanban #5527, live-object sampling of an isolated copy of a testnet4
+// seat: the census warm-up's merkle roots kept a parse of every transaction of the ~11,000-block window through parseTransactionKept -
+// 405 of the 711 MB the seat held after 12 min). The merkle root, the bond candidates and the chain facts of a block are kept by block
+// (keptForBlock, factsKept), so the parses they are read from are let go; a reader asking one transaction again parses it kept as before.
+const parsedOnce = (raw) => (raw instanceof Uint8Array ? parseTransaction(raw) : parsedTx(raw));
 function txidHexOf(tx) {
   let h = txidHexKept.get(tx);
   if (h === undefined) { h = toHex(tx.txid); txidHexKept.set(tx, h); }
@@ -520,7 +525,7 @@ const stampOf = (v) => `${v.firstHeight}:${v.blocks.length}:${v.tipHeight}`;
  */
 function merkleKept(txs) {
   return keptForBlock(txs, 'merkle', () => {
-    const ids = txs.map((raw) => parsedTx(raw).txid);
+    const ids = txs.map((raw) => parsedOnce(raw).txid);
     return { count: ids.length, root: ids.length ? blockMerkleRoot(ids) : null };
   });
 }
@@ -780,15 +785,15 @@ function chainFactsKept(blocks, censusHeight) {
       const block = blocks[i];
       const height = block.height;
       for (const raw of block.transactions) {
-        const tx = parsedTx(raw);
+        const tx = parsedOnce(raw);
         const txid = txidHexOf(tx);
         if (!state.created.has(txid)) state.created.set(txid, { height, outputs: tx.outputs });
         for (const input of tx.inputs) {
           const key = `${toHex(input.previousTxid)}:${input.previousVout}`;
           const had = state.spent.get(key);
-          if (had === undefined) { state.spent.set(key, height); state.spentIn.set(key, tx); }
-          else if (Array.isArray(had)) { had.push(height); state.spentIn.get(key).push(tx); }
-          else { state.spent.set(key, [had, height]); state.spentIn.set(key, [state.spentIn.get(key), tx]); }
+          if (had === undefined) { state.spent.set(key, height); state.spentIn.set(key, raw); }
+          else if (Array.isArray(had)) { had.push(height); state.spentIn.get(key).push(raw); }
+          else { state.spent.set(key, [had, height]); state.spentIn.set(key, [state.spentIn.get(key), raw]); }
         }
       }
       state.txs.push(block.transactions);
@@ -817,8 +822,8 @@ function chainFactsIndexedAt(state, top) {
   const spendOf = (key) => {
     const had = state.spent.get(key);
     if (had === undefined) return null;
-    if (!Array.isArray(had)) return had <= top ? { height: had, tx: state.spentIn.get(key) } : null;
-    for (let i = had.length - 1; i >= 0; i--) if (had[i] <= top) return { height: had[i], tx: state.spentIn.get(key)[i] };
+    if (!Array.isArray(had)) return had <= top ? { height: had, tx: parsedTx(state.spentIn.get(key)) } : null;
+    for (let i = had.length - 1; i >= 0; i--) if (had[i] <= top) return { height: had[i], tx: parsedTx(state.spentIn.get(key)[i]) };
     return null;
   };
   const spentOf = (key) => { const s = spendOf(key); return s ? s.height : undefined; };
@@ -1065,7 +1070,7 @@ function candidatesInBlock(block, network) {
   const found = [];
   for (const raw of block.transactions) {
     let tx;
-    try { tx = parsedTx(raw); } catch { continue; }
+    try { tx = parsedOnce(raw); } catch { continue; }
     const bond = bondCandidateOf(tx, network);
     if (bond) found.push(bond);
   }

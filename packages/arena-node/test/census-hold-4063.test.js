@@ -144,3 +144,13 @@ test('views holding the same block objects share one wrapper per block, and the 
   assert.equal(censusReadsStep(v2, 'regtest', 0, 1000), 2);
   assert.equal(warmWrapOf(blocks[1], 101), warmWrapOf(blocks[1], 101));
 });
+
+// kanban #5527: the census warm-up's per-block readings (merkle root, bond candidates, chain facts) are kept per block, so the transactions
+// they read are parsed without keeping each parse; a spend's transaction is parsed again (kept) only when a census asks for it
+test('the census per-block readings do not keep a parse of every transaction (kanban #5527)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../arena-protocol/src/census.js', import.meta.url), 'utf8');
+  assert.match(src, /const ids = txs\.map\(\(raw\) => parsedOnce\(raw\)\.txid\)/, 'the merkle root reads one-off parses');
+  assert.match(src, /state\.spentIn\.set\(key, raw\)/, 'the chain facts keep the raw of a spend, not its parse');
+  assert.match(src, /tx: parsedTx\(state\.spentIn\.get\(key\)\)/, 'a spend asked for is parsed (kept) when read');
+});
