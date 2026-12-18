@@ -666,6 +666,23 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   // kanban #4576: one offer at most CLAIM_BYTES_MOST of JSON; all offers together at most OFFERS_MOST rows and OFFERS_BYTES_MOST bytes,
   // the newest kept. An offer pushed out is asked of the seats again (server.js askClaims, once a minute while no claim stood for its root)
   const CLAIM_BYTES_MOST = 4 * 1024 * 1024, OFFERS_MOST = 1024, OFFERS_BYTES_MOST = 64 * 1024 * 1024;
+  // THE ROOTS OF THE ROUNDS THIS SEAT HOLDS (kanban #5388): read off the stored rounds (as roundsIn does), at most every HELD_ROOTS_MS
+  // (sooner when an offer names a root not among them, at most every HELD_ROOTS_MISS_MS), so a flood of invented roots costs no extra walk
+  const HELD_ROOTS_MS = 30000, HELD_ROOTS_MISS_MS = 5000;
+  let heldRootsSet = new Set(), heldRootsAt = -Infinity;
+  const heldRoots = (want = null) => {
+    const now = nowMs();
+    const age = now - heldRootsAt;
+    if (age >= HELD_ROOTS_MS || (want && !heldRootsSet.has(want) && age >= HELD_ROOTS_MISS_MS)) {
+      const next = new Set();
+      for (const r of db.prepare('SELECT round_id FROM rounds WHERE opened_ms > ?').all(now - STORED_LEAD_MS)) {
+        const root = rootOf(new Uint8Array(r.round_id));
+        if (root) next.add(String(root).toLowerCase());
+      }
+      heldRootsSet = next; heldRootsAt = now;
+    }
+    return heldRootsSet;
+  };
   /** Keep a claim for a root: well formed (the root decides whether it is the census's; the check decides whether it stands). */
   function keepClaim(rootHex, claim) {
     const root = String(rootHex || '').toLowerCase();
@@ -724,8 +741,13 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       return { ok: false, full: true, root, kept, why: `${OFFERS_PER_ROOT} offers are held for that root; a later one does not replace them` };
     db.prepare('INSERT OR IGNORE INTO absent_offers (root, digest, claim, kept_ms, size) VALUES (?, ?, ?, ?, ?)').run(root, digest, text, Date.now(), text.length);
     // kanban #4576: the bound across roots - past OFFERS_MOST rows or OFFERS_BYTES_MOST bytes the oldest go
+    // ONLY OFFERS FOR ROOTS NO HELD ROUND NAMES ARE PUSHED OUT (kanban #5388, audit wf1489 r41 census 1): the bound counted every root, so a
+    // stranger posting 1024+ junk offers under invented roots pushed out the posting node's real claim for a live round's census root (the
+    // #4791 per-root cap does not help across roots) and absentCensus kept answering "not yet". Offers for a held round's root are bounded
+    // by the rounds held (OFFERS_PER_ROOT each) and stay; the bound applies to the rest
+    const heldList = JSON.stringify([...heldRoots(root)]);
     db.prepare(`DELETE FROM absent_offers WHERE rowid IN (SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER w AS n, SUM(COALESCE(size, 0)) OVER w AS total
-      FROM absent_offers WINDOW w AS (ORDER BY kept_ms DESC, rowid DESC)) WHERE n > ${OFFERS_MOST} OR total > ${OFFERS_BYTES_MOST})`).run();
+      FROM absent_offers WHERE root NOT IN (SELECT value FROM json_each(?)) WINDOW w AS (ORDER BY kept_ms DESC, rowid DESC)) WHERE n > ${OFFERS_MOST} OR total > ${OFFERS_BYTES_MOST})`).run(heldList);
     return { ok: true, root, digest, kept, nodes: clean.length, certs: Object.keys(certs).length, ...(stalled.length ? { stalled: stalled.length } : {}) };
   }
 
