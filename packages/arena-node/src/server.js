@@ -9478,11 +9478,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return null;
   };
   // the entry held aside under this id (a 32-byte id), entered once the federation holds its stake lock; true when it is now stored here
-  const enterPendingLockless = async (eid) => {
+  // `handed`: the lock this hand-over brings ({ kind: 'stake' | 'fee', fields }), or null (POST /lock-claim)
+  const enterPendingLockless = async (eid, handed = null) => {
     const hex = toHex(new Uint8Array(eid));
     const found = [...pendingLockless.entries()].find(([k, p]) => k.endsWith(`|${hex}`) && pendingLive(p));
     if (!found) return false;
     const [key, { contract, proof }] = found;
+    // A JUNK HAND-OVER ASKS NOTHING (kanban #5385, audit r40 entry-1 of #4298): a stranger looped POST /lock with a made-up lock over 40 held-aside
+    // entries of his own each second, spent the seat-wide probe budget first, and the honest player's own hand-over found no entry (404) until the
+    // close. A lock that is not this entry's - its refund key not the entry player's, a stake lock's image not the entry's stake point - can never
+    // enter it: refused here before any federation read, without spending the budget
+    if (handed && handed.fields && !lockFitsHeldEntry(contract, handed.kind, handed.fields)) return false;
     if (!(await stakeLockHeldAtEntry(contract))) return false;
     if (round.entry(eid)) return true;   // a parallel hand-over entered it meanwhile
     try { round.enter(contract, { stakeLockHeld: true, proof }); } catch { return false; }
@@ -9504,6 +9510,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the stake-lock read queue every honest stake and fee check waits in. At most LOCKLESS_PROBES_PER_SEC held-aside reads a second per seat
   const LOCKLESS_PROBES_PER_SEC = 16;
   let locklessBudget = { secondMs: 0, n: 0 };
+  // the lock handed for a held-aside entry is that entry's own: the entry player's refund key, and for a stake lock the entry's stake point as its image
+  const lockFitsHeldEntry = (contract, kind, fields) => {
+    try {
+      if (toHex(fields.refundPk) !== toHex(refundKeyOf(contract.playerPubkey))) return false;
+      if (kind === 'stake') return fields.paymentImage.kind === 'point' && toHex(fields.paymentImage.bytes) === toHex(contract.stakePoint);
+      return true;
+    } catch { return false; }
+  };
+  // OUTSIDE THE SEAT-WIDE BUDGET: AN ENTRY WHOSE HANDOUT ITS OWN STAKE LOCK PINNED (kanban #5385): the door already read that lock in the federation
+  // when the handout came with it (#1596, stakeLockMadeFor, round.js pinHandout), and one lock outpoint pins one handout (#2644) - so a stranger
+  // without sats has none, and the well-formed hand-overs he can still loop over his own held entries never starve this one (still once per
+  // LOCKLESS_PROBE_MS per entry)
+  const pinnedByOwnLock = (contract) => {
+    try {
+      if (typeof round.handoutPinnedBy !== 'function') return false;
+      const op = contract.stakeLockOutpoint, ref = contract.vssSharesRef;
+      const pinned = round.handoutPinnedBy(contract.roundId, `${toHex(op.txid)}:${BigInt(op.outIdx)}`);
+      return !!pinned && ref instanceof Uint8Array && pinned === toHex(ref);
+    } catch { return false; }
+  };
   const stakeLockHeldAtEntry = async (contract) => {
     try {
       const op = contract.stakeLockOutpoint;
@@ -9516,10 +9542,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if ((locklessProbed.get(key) || 0) > nowMs) return false;
       if (locklessProbed.size > 4096) for (const [k, t] of locklessProbed) if (t <= nowMs) locklessProbed.delete(k);   // only the spent ones go
       if (locklessProbed.size > 4096) return false;
-      const second = Math.floor(nowMs / 1000);
-      if (locklessBudget.secondMs !== second) locklessBudget = { secondMs: second, n: 0 };
-      if (locklessBudget.n >= LOCKLESS_PROBES_PER_SEC) return false;
-      locklessBudget.n++;
+      if (!pinnedByOwnLock(contract)) {
+        const second = Math.floor(nowMs / 1000);
+        if (locklessBudget.secondMs !== second) locklessBudget = { secondMs: second, n: 0 };
+        if (locklessBudget.n >= LOCKLESS_PROBES_PER_SEC) return false;
+        locklessBudget.n++;
+      }
       locklessProbed.set(key, nowMs + LOCKLESS_PROBE_MS);
       const row = round.get(contract.roundId);
       if (!row) return false;
@@ -18016,7 +18044,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         try { fields = lockFieldsFromJson(JSON.parse(Buffer.from(await read(req)).toString('utf8'))); }
         catch (e) { refusedBody(e); return text(res, 400, `that is not a stake lock: ${e.message}`); }
         timing.bodyMs = Date.now() - lt0;
-        if (!round.entry(eid)) await enterPendingLockless(eid);   // an entry held aside past the lockless cap (kanban #2174)
+        if (!round.entry(eid)) await enterPendingLockless(eid, { kind: 'stake', fields });   // an entry held aside past the lockless cap (kanban #2174)
         const stored = round.entry(eid);
         if (!stored) return text(res, 404, 'this node holds no such entry');
         { const why = offerRefusalOfRound(decodeEntryContract(stored).roundId, { held: true }); if (why) return text(res, 409, `lock refused: ${why}`); }   // kanban #1848
@@ -18056,7 +18084,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let fields;
         try { fields = lockFieldsFromJson(JSON.parse(Buffer.from(await read(req)).toString('utf8'))); }
         catch (e) { refusedBody(e); return text(res, 400, `that is not a fee lock: ${e.message}`); }
-        if (!round.entry(eid)) await enterPendingLockless(eid);   // an entry held aside past the lockless cap (kanban #2174)
+        if (!round.entry(eid)) await enterPendingLockless(eid, { kind: 'fee', fields });   // an entry held aside past the lockless cap (kanban #2174)
         const stored = round.entry(eid);
         if (!stored) return text(res, 404, 'this node holds no such entry');
         // NAMED ONLY ONCE THE ENTRY IS HELD HERE (kanban #1688): a stranger's fee lock for a made-up id kept a tx_steps row under that id
