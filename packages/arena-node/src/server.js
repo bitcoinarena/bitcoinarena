@@ -124,6 +124,7 @@ import { createP2pTunnels, carryP2p, carryApi, P2P_TUNNEL_PATHS, GUARDIAN_NEXT_P
 import { siteEncodingOf, siteCompressed } from './site-compress.js';
 import { createAddressBook, announceOwn, pullAnnouncements, peerEndpointRefusal, announceAtStart } from './address-book.js';
 import { reserveKeyCache, payeeReserveKeysAt } from './reserve-key-cache.js';
+import { reserveRefusalGate } from './reserve-refusal-gate.js';
 import { ownServices } from './own-services.js';
 import { serviceSettings } from './service-settings.js';
 import { controlsOf, installerIdOf, INSIDE } from './service-control.js';
@@ -3462,7 +3463,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // a kept key whose federation's guardian seats are now others is let go (kanban #803), so no reader of the cache sees it
     const guards = reserveGuardians();
     // and a key whose federation has no guardian seats any more is let go too ('none' is no epoch's id)
-    for (const fed of reserveKeys.dropMoved((f) => (guards[f] ? reserveEpochOf(f, guards[f]) : 'none'))) console.log(`[reserves] ${fed.slice(0, 8)}: its guardian seats changed - the kept reserve key is read anew`);
+    // A CENSUS READ THAT NAMES NO FEDERATION AT ALL TELLS NO EPOCH (kanban #5524): every kept key stays (null keeps it), none is let go on it
+    const namesAny = Object.keys(guards).length > 0;
+    for (const fed of reserveKeys.dropMoved((f) => (guards[f] ? reserveEpochOf(f, guards[f]) : (namesAny ? 'none' : null)))) console.log(`[reserves] ${fed.slice(0, 8)}: its guardian seats changed - the kept reserve key is read anew`);
     for (const [fedHex, g] of Object.entries(guards)) {
       if (!g.members.some((k) => toHex(k) === toHex(round.pubkey)) || reserveNeeded(g.members.length) === null) continue;
       const nodes = sortedKeys(g.members);
@@ -9338,17 +9341,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // locks): a market that pays the protocol reserve is refused here - handout, entry, lock - while this seat has found no reserve key for
   // its federation, and opens again by itself once one stands. A federation not asked yet is not refused: it is asked now, in the background,
   // and again each minute.
-  const reserveMissing = new Set(), reserveAsked = new Map();   // federation hex; federation hex -> ms asked
+  // AN EMPTY CENSUS READ IS UNKNOWN, NOT MISSING (kanban #5524, reserve-refusal-gate.js, measured 2026-12-18: seats 1 and 2 refused 36 and 20 Up/Down
+  // handouts while censusNow() was momentarily not ok, "federations named: none"): a null key read while the census names no federation at all
+  // keeps the federation's state, a key kept for it is not refused, and it is asked again after 10 s instead of a minute
+  const reserveGate = reserveRefusalGate({ keyFor: (fed) => reserveKeyFor(fed), censusNamesAny: () => Object.keys(reserveGuardians()).length > 0,
+    keptKey: (fed) => reserveKeys.get(fed) || null });
   const reserveRefusal = (contract) => {
     if (takesAnyFederation(contract)) return null;
     const fee = feeOfKnownGame(contract.gameId);
     if (!fee || !(fee.reserveBps > 0)) return null;
-    const fed = toHex(contract.federationId), now = Date.now();
-    if (now - (reserveAsked.get(fed) || 0) > 60000) {
-      reserveAsked.set(fed, now);
-      reserveKeyFor(fed).then((k) => { if (k) reserveMissing.delete(fed); else reserveMissing.add(fed); }, () => {});
-    }
-    return reserveMissing.has(fed) ? `paused: this market pays the protocol reserve, and its federation ${fed.slice(0, 8)} has no reserve key yet - an order could not settle; orders open again once the key stands` : null;
+    const fed = toHex(contract.federationId);
+    return reserveGate.refusal(fed) ? `paused: this market pays the protocol reserve, and its federation ${fed.slice(0, 8)} has no reserve key yet - an order could not settle; orders open again once the key stands` : null;
   };
   // PROTOCOL 27'S GATE (kanban #1044 B1, ruling #1134 1): a round that locks to an Arena lock is opened, listed and entered here only in a federation a
   // threshold of whose guardians report LNv2 >= 1.100 - read through the federation's stake-lock port, a yes kept for good (named-claim-gate.js). A
