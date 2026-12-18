@@ -26,12 +26,19 @@ const keyKv = (() => { try { return idbKv({ db: 'arena-wallet-frame-key' }); } c
 const t0 = Date.now();
 const tell = (o) => { if (PARENT && window.parent !== window) window.parent.postMessage({ proto: WALLET_FRAME_PROTO, t: WALLET_MSG.state, ...o, ms: Date.now() - t0 }, PARENT); };
 
+// TEST HOOKS (kanban #5094): set only by the test-only entry tools/wallet-page-test-entry.js, never from a page global - the shipped wallet.html bundles
+// this file as an iife with no global name, so nothing on a real page can reach useFrameHooks
+let hooks = {};
+export function useFrameHooks({ openWallet, committeeOf } = {}) {
+  hooks = { openWallet: typeof openWallet === 'function' ? openWallet : null, committeeOf: typeof committeeOf === 'function' ? committeeOf : null };
+}
+
 // THE MAIN WALLET: opened lazily from the seed (the lock client from this same trusted directory); the frame's balance asks it
 function mainWalletOf(seed) {
   let opened = null;
   const open = () => {
     if (!opened) opened = (async () => {
-      if (typeof window.ARENA_FRAME_WALLET === 'function') return window.ARENA_FRAME_WALLET(seed);   // a test page's own wallet
+      if (hooks.openWallet) return hooks.openWallet(seed);   // a test page's own wallet (test entry only, kanban #5094)
       const lock = await import(new URL('blwp_lock_client.js', location.href).href);
       if (typeof lock.default === 'function') await lock.default();
       const invite = localStorage.getItem('arena.wallet.invite');
@@ -54,7 +61,7 @@ function start({ seedHex, nwc, nodes }, how) {
   const identity = { pubkey: pageCurve.pointX(secret), sign: (d) => pageCurve.signSchnorr(d, secret) };
   const endpoints = (nodes || []).map((n) => n.endpoint).filter(Boolean);
   const committeeOf = async (c, ridHex) => {
-    if (typeof window.ARENA_FRAME_COMMITTEE === 'function') return window.ARENA_FRAME_COMMITTEE(c, ridHex);   // a test page's own committee (no chain)
+    if (hooks.committeeOf) return hooks.committeeOf(c, ridHex);   // a test page's own committee, no chain (test entry only, kanban #5094)
     const got = await clientCommittee(ridHex, c, endpoints, { curve: pageCurve });
     if (!got || !got.ok) return { ok: false, why: (got && got.why) || 'no committee' };
     const drawn = new Set([...(got.drawn.game || []), ...(got.drawn.settlement || [])].map(toHex));
