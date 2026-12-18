@@ -283,26 +283,27 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    * THE STALLED, FOR A CENSUS THIS NODE POSTS. `entries` the census past its absent, `t` the census block's median time in ms, `ask(w)` an async answering { notes, certs } (hex)
    * from other seats, each taken first. Answers { stalled, certs }: the claims (stall.js stalledFrom) and, by `${seatRound}:settlement`, the certificates they rest on.
    */
-  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> { n, rows, heights }, the rounds' rowids and census
-  // heights in rowid order. kanban #5537: an object and a hex id a round kept 128 bytes of heap a round, 113 MB at a seat's 926k rounds; two typed
-  // arrays a root keep 12 to 24 bytes a round (they double as they fill). Rounds are never deleted, so a rowid names its round for good, and an id
-  // is read back only for a round a carried entry asks about.
+  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> { n, ids, heights }, the rounds' ids (32 bytes each)
+  // and census heights in rowid order. kanban #5537: an object and a hex id a round kept 128 bytes of heap a round, 113 MB at a seat's 926k rounds;
+  // packed, a round keeps 36 to 72 bytes (a root starts at 8 rounds and doubles as it fills). A round deleted since keeps its place and its id,
+  // and a later round that takes its rowid is not read, as before.
+  const ROOT_START = 8;
   const byRoot = new Map();
   let scannedTo = 0;
   function roundsNamingRoot(rootHex) {
-    for (const r of roundsAfter(db, 'rowid AS n, contract', scannedTo)   /* kanban #3904: a page at a time */) {
+    for (const r of roundsAfter(db, 'rowid AS n, round_id, contract', scannedTo)   /* kanban #3904: a page at a time */) {
       scannedTo = Number(r.n);
       let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
       if (!(c.censusRoot instanceof Uint8Array)) continue;
       const k = toHex(c.censusRoot);
       let x = byRoot.get(k);
-      if (!x) byRoot.set(k, x = { n: 0, rows: new Float64Array(256), heights: new Uint32Array(256) });
-      if (x.n === x.rows.length) {
-        const rows = new Float64Array(x.n * 2), heights = new Uint32Array(x.n * 2);
-        rows.set(x.rows); heights.set(x.heights);
-        x.rows = rows; x.heights = heights;
+      if (!x) byRoot.set(k, x = { n: 0, ids: Buffer.alloc(32 * ROOT_START), heights: new Uint32Array(ROOT_START) });
+      if (x.n === x.heights.length) {
+        const ids = Buffer.alloc(64 * x.n), heights = new Uint32Array(2 * x.n);
+        ids.set(x.ids); heights.set(x.heights);
+        x.ids = ids; x.heights = heights;
       }
-      x.rows[x.n] = scannedTo; x.heights[x.n] = c.censusHeight; x.n++;
+      x.ids.set(r.round_id, 32 * x.n); x.heights[x.n] = c.censusHeight; x.n++;
     }
     return byRoot.get(String(rootHex).toLowerCase()) || null;
   }
@@ -311,7 +312,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     const x = roundsNamingRoot(rootHex);
     for (let i = 0; x && i < x.n; i++) {
       if (!(x.heights[i] < height)) continue;
-      const rid = toHex(new Uint8Array(db.prepare('SELECT round_id FROM rounds WHERE rowid = ?').get(x.rows[i]).round_id));
+      const rid = x.ids.toString('hex', 32 * i, 32 * i + 32);
       const d = presence.dutyOf(rid);
       if (d && d.ok) return { rid, height: x.heights[i] };
     }
