@@ -329,3 +329,28 @@ export class DrawnAttestor {
     }
   }
 }
+
+/**
+ * THE DRAWN ATTESTOR'S TWO TIMERS (kanban #5112). The price read ran in the pass's 10 s tick and was skipped while a pass still ran
+ * (#4734: one pass at a time). Live 2026-12-18 under load the passes ran past 30 s: a seat kept 156-256 readings an hour of 360, with
+ * up to 47 gaps over READ_GAP_MS an hour, windowRead() failed, fewer than 5 of the 7 drawn seats signed and Up or Down rounds went
+ * VOID. The read now has its own timer: one read every `everyMs` whatever the pass does (one read in flight at a time), and the pass
+ * its own (one pass in flight at a time). The rule of #2461 (a window is signed only when it was read) is unchanged.
+ * Answers stop(), which clears both.
+ */
+export function drawnTimers(attestor, { everyMs = 10000, log = () => {}, setTimer = setInterval, clearTimer = clearInterval } = {}) {
+  let reading = false, passing = false;
+  const r = setTimer(async () => {
+    if (reading) return;
+    reading = true;
+    try { await attestor.read(); } catch (e) { log(`[attest] read: ${e && e.message}`); } finally { reading = false; }
+  }, everyMs);
+  const p = setTimer(async () => {
+    if (passing) return;
+    passing = true;
+    try { for (const d of await attestor.pass()) log(`[attest] ${d.round.slice(0, 16)}: outcome ${d.outcome} attested by ${d.signers} of 7 drawn seats, held and handed on`); }
+    catch (e) { log(`[attest] pass: ${e && e.message}`); } finally { passing = false; }
+  }, everyMs);
+  for (const t of [r, p]) if (t && t.unref) t.unref();
+  return { stop: () => { clearTimer(r); clearTimer(p); } };
+}
