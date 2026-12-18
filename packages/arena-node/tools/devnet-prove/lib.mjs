@@ -13,7 +13,9 @@ export const t0 = Date.now();
 export const log = (...a) => console.log(new Date().toISOString().slice(11, 19) + 'Z', ((Date.now() - t0) / 1000).toFixed(0) + 's', ...a);
 // DEVNET_SEATS (kanban #5411): the login link names only these seats (comma list of https fronts) - e.g. the one seat on another page bundle
 export const SEATS = process.env.DEVNET_SEATS ? process.env.DEVNET_SEATS.split(',').filter(Boolean) : PLAN.nodes.map((p) => `https://127.0.0.1:${p + TLS_OFFSET}`);
-export const LOGIN = `http://127.0.0.1:${process.env.DEVNET_LOGIN_PORT || PLAN.base + 290}/login.html?net=testnet${process.env.DEVNET_LOGIN_EXTRA || ''}` + SEATS.map((n) => '&node=' + encodeURIComponent(n)).join('');
+// DEVNET_LOGIN_ORIGIN (kanban #5411): the login page at another origin, e.g. https://127.0.0.1:<front> behind the devnet TLS front - its wallet
+// frame sits inside the https lobby, where an http login origin is mixed content
+export const LOGIN = `${process.env.DEVNET_LOGIN_ORIGIN || `http://127.0.0.1:${process.env.DEVNET_LOGIN_PORT || PLAN.base + 290}`}/login.html?net=testnet${process.env.DEVNET_LOGIN_EXTRA || ''}` + SEATS.map((n) => '&node=' + encodeURIComponent(n)).join('');
 export const text = (p) => p.evaluate(() => document.body.innerText.replace(/\s+/g, ' ')).catch(() => '');
 export const ctrls = (p) => p.evaluate(() => [...document.querySelectorAll('button,a,input,select,[role=button]')].filter((e) => e.offsetParent)
   .map((e) => `${e.tagName}#${e.id}.${String(e.className).slice(0, 30)}|${(e.innerText || e.value || e.placeholder || '').replace(/\s+/g, ' ').slice(0, 40)}`)).catch(() => []);

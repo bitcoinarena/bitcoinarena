@@ -1252,7 +1252,10 @@ async function advertCmd() {
     const versions = advertisedVersions(env.ARENA_ADVERTISE_UP_TO);
     const games = (await (await fetch(`${nodeUrl(k)}/games`, { signal: AbortSignal.timeout(20000) })).json()).games.map((g) => String(g.id).toLowerCase()).sort();
     if (!games.length) throw new Error(`node ${k + 1} serves no game (GET /games): nothing to advertise`);
-    const advert = { ...now, protocolVersions: versions, hostedGames: games.map((g) => fromHex(g)), timestamp: BigInt(Date.now()) };
+    // DEVNET_ADVERT_TLS=1 (kanban #5411): the seat bonded at its TLS front (wss://127.0.0.1:<port + DEVNET_TLS_OFFSET>), as live seats are bonded at
+    // their wss names - a page or wallet frame on https reads the census endpoints and refuses a plain ws:// or http:// one (mixed content)
+    const tlsAt = env.DEVNET_ADVERT_TLS === '1' ? { endpoint: `wss://127.0.0.1:${PLAN.nodes[k] + Number(env.DEVNET_TLS_OFFSET || 100)}` } : {};
+    const advert = { ...now, ...tlsAt, protocolVersions: versions, hostedGames: games.map((g) => fromHex(g)), timestamp: BigInt(Date.now()) };
     const sent = sendUpdateFromWallet({ cli, rt, secret, bond, advert, post: true });
     if (!sent.ok) throw new Error(`node ${k + 1}: the update was not sent: ${sent.why}`);
     const had = (now.hostedGames || []).map((g) => toHex(g));
