@@ -8660,11 +8660,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   /** The slash a proof id stands as here: { id, node, offenceMs, slashMs, confirmedMs, escrowMsat } or null (no start of it seen). */
   const servedFileSlashOf = (proofHex) => {
     if (servedFileGiven && servedFileGiven.slashOf) return servedFileGiven.slashOf(proofHex);
-    const p = round.servedFileProofs({ limit: 500 }).find((x) => toHex(x.proofId) === proofHex && x.slashable);
-    if (!p) return null;
+    // kanban #5081: the proof row by its key (a find() among the newest 500 lost an older slash once more were kept)
+    const p = round.servedFileProofById(fromHex(proofHex));
+    if (!p || !p.slashable) return null;
     let h = null; try { h = round.db.prepare('SELECT * FROM slash_holds WHERE proof_id = ?').get(proofHex); } catch { h = null; }
-    if (!h) return null;
-    return { id: proofHex, node: toHex(p.nodePubkey), offenceMs: p.signedMs, slashMs: Number(h.seen_ms), confirmedMs: Number(h.seen_ms), escrowMsat: BigInt(h.hold_value || 0) * 1000n };
+    // kanban #5081: a hold whose value is not read yet stands for no slash - never an escrow of 0 (a signed list that pays nobody)
+    if (!h || h.hold_value == null || !(Number(h.hold_value) > 0)) return null;
+    return { id: proofHex, node: toHex(p.nodePubkey), offenceMs: p.signedMs, slashMs: Number(h.seen_ms), confirmedMs: Number(h.seen_ms), escrowMsat: BigInt(h.hold_value) * 1000n };
   };
   /** A pocket ticket with its seat signatures, verified: the ticket object or null. */
   const servedFileTicket = async (json, sigs) => {
