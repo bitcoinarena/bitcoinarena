@@ -829,11 +829,11 @@ export class OrderBook {
    * THE GUARD OF -> SIGNED (kanban #1150), read inside the move's transaction: no batch held here above k (a seat signs upward only),
    * none below k undecided, and no order, cancel or sell of the set in another batch here (one signed sell executed twice).
    */
-  #signGuard(rid, k, c, record, justified = new Set(), { late = false } = {}) {
+  #signGuard(rid, k, c, record, justified = new Set(), { late = false, reported } = {}) {
     // A BATCH THAT LEAVES OUT AN ORDER THIS SEAT REPORTED BEFORE THE CUTOFF (kanban #1330): refused - a leader that then cannot reach the threshold
     // voids, and the next leader takes the union. NARROWED BY RULING #4361 (b): not an order fewer than the threshold of the carried
     // proposals name as tradable - the threshold cannot trade it in this batch; it stays in the book for the next
-    const left = this.#omitted(rid, k, record).filter((id) => !justified.has(id));
+    const left = this.#omitted(rid, k, record, reported).filter((id) => !justified.has(id));
     if (left.length) return refuse(`batch ${k} leaves out order ${left[0].slice(0, 16)} this seat reported before the cutoff: it signs no batch without it`);
     // A LATE SIGNATURE IS REFUSED ONLY BY A CERTIFIED BATCH ABOVE (kanban #4080, #1489 sm1-market-5): two overlapping leads (k's leader
     // still collecting proposals when k+1's started) split the seats - four signed k, three signed k+1 while k was ABSENT there and then
@@ -911,10 +911,9 @@ export class OrderBook {
       }
     }
     // every order this seat could have reported is justified unless the threshold of the carried proposals names it
-    let reported = [];
-    try { reported = this.db.prepare('SELECT order_id FROM market_reported WHERE round_id = ? AND k <= ?').all(Buffer.from(roundIdBytes), Number(k)).map((r) => r.order_id); } catch { reported = []; }
+    const reported = this.#reported(Buffer.from(roundIdBytes), Number(k));
     for (const id of reported) if ((named.get(String(id).toLowerCase()) || 0) < m.needed) justified.add(id);
-    return { ok: true, justified };
+    return { ok: true, justified, reported };
   }
 
   /** Why one signed proposal of batch k does not stand: not a seat of the round, unreadable, or its signature fails. Null when it stands. */
@@ -927,10 +926,13 @@ export class OrderBook {
     return null;
   }
 
+  /** The orders this seat reported up to batch k (kanban #1330). */
+  #reported(rid, k) {
+    try { return this.db.prepare('SELECT order_id FROM market_reported WHERE round_id = ? AND k <= ?').all(rid, k).map((r) => r.order_id); } catch { return []; }
+  }
+
   /** The orders this seat reported up to batch k that `record` leaves out and no earlier batch held here carries (kanban #1330). */
-  #omitted(rid, k, record) {
-    let reported = [];
-    try { reported = this.db.prepare('SELECT order_id FROM market_reported WHERE round_id = ? AND k <= ?').all(rid, k).map((r) => r.order_id); } catch { reported = []; }
+  #omitted(rid, k, record, reported = this.#reported(rid, k)) {
     if (!reported.length) return [];
     const inBatch = new Set(record.orders || []), placed = this.db.prepare('SELECT batch FROM market_orders WHERE order_id = ?');
     return reported.filter((id) => { if (inBatch.has(id)) return false; const r = placed.get(id); return !(r && r.batch !== null && Number(r.batch) < k); });
@@ -985,7 +987,8 @@ export class OrderBook {
     const storedAtMs = this.now();
     let signature = null;
     const moved = this.#move(rid, k, BATCH.SIGNED, {
-      guard: () => this.#signGuard(rid, k, c, record, shown.justified, { late }),
+      // the reported orders #reportsShown read: nothing writes them between it and the guard (one connection, no await)
+      guard: () => this.#signGuard(rid, k, c, record, shown.justified, { late, reported: shown.reported }),
       write: () => { signature = toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)); this.#store(rid, roundIdBytes, k, c.id, record, signature, null, storedAtMs, record.reports); },
     });
     if (!moved.ok) return moved;
