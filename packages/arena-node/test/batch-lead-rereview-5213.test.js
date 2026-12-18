@@ -11,12 +11,13 @@ import { skipTo, testNow } from './test-clock.js';
 import { bookBatchId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { world } from './batch-skip-fixture.js';
+import { proposalsFor } from './lock-round-fixture.js';
 
-// a set of batch k led and signed by seat L (no proposals carried: this round's version asks for none)
+// a set of batch k led and signed by seat L, carrying every seat's proposal of its orders as lead() does (RULED #5533 (a): a late signer needs them)
 const setOf = (w, k, L, orders) => {
   const ids = orders.map((o) => toHex(o.eid)).sort();
   const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
-  return { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
+  return { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, k, ids) };
 };
 const skipRow = (d, rid, k) => d.round.db.prepare('SELECT 1 FROM market_batch_skips WHERE round_id = ? AND k = ?').get(rid, k);
 
@@ -75,7 +76,8 @@ test('#5213 (re-review 2): lead(k) retried after k is void here, k-1\'s leader u
     const recK = setOf(w, k, L, [O]);
     { const a = L.orderBook.accept(w.rid, recK); assert.equal(a.ok, true, `setup: k's leader signs its set: ${a.why}`); }
     await at((k + 2) * B + 10);   // a seat declines k only from the next cutoff
-    const ask = { ...leaderOf(k + 1).orderBook.voidAskFor(w.rid, k, recK), record: recK, sigs: [] };
+    // the seats' own proposals of k, R in them: a late signer judges the set on the proposals it carries (RULED #5533 (a))
+    const ask = { ...leaderOf(k + 1).orderBook.voidAskFor(w.rid, k, recK), record: { ...recK, reports: w.nodes.map((d) => d.orderBook.proposal(w.rid, k)) }, sigs: [] };
     const declines = [];
     for (const d of decliners) {
       const a = await d.orderBook.voidAsk(w.rid, k, ask);

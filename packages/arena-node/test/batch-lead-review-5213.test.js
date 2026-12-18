@@ -16,12 +16,13 @@ import { skipBy, skipTo, testNow } from './test-clock.js';
 import { bookBatchId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { world } from './batch-skip-fixture.js';
+import { proposalsFor } from './lock-round-fixture.js';
 
-// a set of batch k led and signed by seat L (no proposals carried: this round's version asks for none)
+// a set of batch k led and signed by seat L, carrying every seat's proposal of its orders as lead() does (RULED #5533 (a): a late signer needs them)
 const setOf = (w, k, L, orders, extra = {}) => {
   const ids = orders.map((o) => toHex(o.eid)).sort();
   const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
-  return { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), ...extra };
+  return { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, k, ids), ...extra };
 };
 const skipRow = (d, rid, k) => d.round.db.prepare('SELECT 1 FROM market_batch_skips WHERE round_id = ? AND k = ?').get(rid, k);
 

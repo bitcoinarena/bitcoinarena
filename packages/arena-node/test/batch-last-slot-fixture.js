@@ -7,12 +7,13 @@ import { skipTo, testNow } from './test-clock.js';
 import { bookBatchId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { world } from './batch-skip-fixture.js';
+import { proposalsFor } from './lock-round-fixture.js';
 
-// a set of batch k led and signed by seat L (no proposals carried: this round's version asks for none)
+// a set of batch k led and signed by seat L, carrying every seat's proposal of its orders as lead() does (RULED #5533 (a): a late signer needs them)
 export const setOf = (w, k, L, orders) => {
   const ids = orders.map((o) => toHex(o.eid)).sort();
   const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
-  return { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
+  return { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, k, ids) };
 };
 
 // THE LAST SLOT k of a round with an interval of about 500 ms (maxLag ~2 s), whose close leaves k's fresh order O2 time. O2 is placed early (placing an

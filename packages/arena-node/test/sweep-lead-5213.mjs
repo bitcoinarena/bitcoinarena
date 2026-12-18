@@ -110,7 +110,7 @@ async function table(logs) {
 async function sweep(cases) {
   const assert = (await import('node:assert/strict')).default;
   const { schnorr } = await import('@noble/curves/secp256k1.js');
-  const { lockRound, lockAndPlay, openLockRound } = await import('./lock-round-fixture.js');
+  const { lockRound, lockAndPlay, openLockRound, proposalsFor } = await import('./lock-round-fixture.js');
   const { LOSER, wait } = await import('./window-fixture.js');
   const { skipTo, testNow } = await import('./test-clock.js');
   const { Simulation, network, CALIBRATED: SIM } = await import('./lead-sim-5213.js');
@@ -130,10 +130,10 @@ async function sweep(cases) {
   const ROUND = { gameId: UPDOWN.registration.gameId, simCoreHash: new Uint8Array(32), configHash: new Uint8Array(32), donationSetId: donationSetId(TEST_DONATION_SET_KEYS_REGTEST.recipients), entryCloseMs: 900000n };
   let players = 0, first = null;
   const player = () => { const n = ++players, key = new Uint8Array(32).fill(0x5a); key[0] = n >> 8; key[1] = n & 255; return { ...LOSER, name: `sw5213${n}`, key, worldSecret: new Uint8Array(32) }; };
-  const setOf = (rid, k, L, orders) => {
+  const setOf = (w, k, L, orders) => {
     const ids = orders.map((o) => toHex(o.eid)).sort();
-    const id = bookBatchId({ roundId: rid, k: BigInt(k), orderIds: ids });
-    return { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
+    const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
+    return { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, k, ids) };
   };
   const round = async () => {
     const seatTurnMs = 7 * B;
@@ -203,7 +203,7 @@ async function sweep(cases) {
     const [s1, s2, slow, s3] = w.nodes.filter((d) => ![Lk, Lp, L2].includes(d));
     const role = { Lp, L2, Lk, s1, s2, slow, s3 };
     skipTo(k * B + 30);
-    const prev = setOf(w.rid, k - 1, Lp, [O1]);
+    const prev = setOf(w, k - 1, Lp, [O1]);
     const sign = (d) => { const x = d.orderBook.accept(w.rid, prev); assert.ok(x.ok, x.why); return { seat: x.seat, signature: x.signature }; };
     if (mix.signers) for (const d of [Lp, s1, L2, Lk]) sign(d);
     if (mix.decided) {

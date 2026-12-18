@@ -112,7 +112,9 @@ test('#5213 (deadline 5): lead(j) of a j its own leader holds DECLINED, j-1\'s l
     assert.ok(L.orderBook.proposal(w.rid, j).orders.includes(toHex(O2.eid)), 'setup: j\'s leader reports O2 for j');
     skipTo((j + 2) * B + 10);
     const record = setOf(w, j, L, [O1]);
-    const x = await L.orderBook.voidAsk(w.rid, j, { ...leaderOf(j + 1).orderBook.voidAskFor(w.rid, j, record), record, sigs: [] });
+    // the seats' own proposals of j, O2 in them: a late signer judges the set on the proposals it carries (RULED #5533 (a))
+    const carried = { ...record, reports: w.nodes.map((d) => d.orderBook.proposal(w.rid, j)) };
+    const x = await L.orderBook.voidAsk(w.rid, j, { ...leaderOf(j + 1).orderBook.voidAskFor(w.rid, j, record), record: carried, sigs: [] });
     assert.ok(x.ok && x.declined, `setup: j's leader declines j: ${JSON.stringify(x).slice(0, 200)}`);
     assert.equal(L.orderBook.batchState(w.rid, j), 'DECLINED');
     const orig = L.orderBook.fetcher;
