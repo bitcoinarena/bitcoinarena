@@ -9,6 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { hostedNoDay } from '../src/handoff.js';
 import vm from 'node:vm';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
@@ -29,7 +30,7 @@ function lobbySandbox({ entersInGame = false, ready = () => ({ go: true, why: ''
   const p0 = b.indexOf('      const paint = () => {\n'), p1 = b.indexOf('        const open = openRows();', p0);
   assert.ok(p0 > 0 && p1 > p0, 'paint looks at the join first');
   const head = b.slice(p0 + '      const paint = () => {\n'.length, p1);
-  const box = { clock: 1797534720000, joined: [], rows, notes: new Map(), entersInGame, Number, String, Math, console: { log() {}, warn() {} } };
+  const box = { clock: 1797534720000, joined: [], rows, notes: new Map(), entersInGame, Number, String, Math, console: { log() {}, warn() {} }, ARENACLIENT: { hostedNoDay } };   // kanban #5381
   box.Date = { now: () => box.clock };
   box.window = {
     ARENA_JOIN: join, ARENA_HOSTED_TAPPED: join ? { round: '51051dee', stakeSats: 100 } : null,
