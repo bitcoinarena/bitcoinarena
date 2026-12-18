@@ -115,7 +115,9 @@ export function lingeringCores(name = null) {
   }
   return n;
 }
-const DEADLINE = { replay: 'callMs', stepTo: 'stepMs' };
+// kanban #5381: a day game's levelSeed is asked once per round and kept; under seat load an honest search passed ASK_MS (2 s) and the
+// timeout ended the core's thread for every later call of that game on the seat (OPR entries unanswered all day) - it gets LOAD_MS
+const DEADLINE = { replay: 'callMs', stepTo: 'stepMs', levelSeed: 'loadMs' };
 
 /** A core's files as core-hash.js hashes a tree (the rule an app takes from arena-sdk/core-hash, kanban #691): the hash, and each file's text by path. */
 function treeOf(root) {
@@ -377,7 +379,7 @@ function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, ar
     // kanban #1813: unknown until the core thread writes its own memory as it takes this call (before the post: never stale)
     Atomics.store(ctrl, C.FROM_MB, -1);
     port1.postMessage({ op: String(op), json: plain(input) });
-    const ms = Number.isFinite(within) ? Math.max(1, Math.min(within, { callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'])) : { callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'];
+    const ms = Number.isFinite(within) ? Math.max(1, Math.min(within, { callMs, stepMs, askMs, loadMs }[DEADLINE[op] || 'askMs'])) : { callMs, stepMs, askMs, loadMs }[DEADLINE[op] || 'askMs'];
     const a = yield* waitG(ms, op);
     // kanban #2165, #2232, #2304: a failure text past WHY_MAX (or not a string) is never thrown into the node - a bounded one is
     if (!a.ok && !whyBounded(a.why)) throw new Error(`the core failed in ${op} with a message longer than ${WHY_MAX} characters`);
@@ -491,7 +493,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
         if (slow >= KEPT_SLOW_MS)
           throw new Error(`this core's warm ghost held this seat's thread ${Math.round(slow)} ms past ${KEPT_FREE_MS} ms an ask in the last ${KEPT_WINDOW_MS / 1000} s: it is not asked again here for now`);
         const left = Math.floor(KEPT_SLOW_MS - slow + free);
-        const own = Math.min({ callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'], Number.isFinite(within) ? within : Infinity);
+        const own = Math.min({ callMs, stepMs, askMs, loadMs }[DEADLINE[op] || 'askMs'], Number.isFinite(within) ? within : Infinity);
         if (left < own) { within = left; cut = true; }
       }
       try {
