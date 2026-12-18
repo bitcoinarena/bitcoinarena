@@ -46,10 +46,12 @@ function meta() {
   if (META_ERROR) throw META_ERROR;
   return { ...META };
 }
+function nameOf(n) { return typeof n === 'string' && n ? n.slice(0, 80) : null; }
 function readMeta() {
   return {
     core: !!A, decide: !!(D && typeof D.decide === 'function'),
-    name: A ? A.name : D ? D.name : null,
+    // kanban #5398: a short string or null, never the core's own object (a padded name was revived on the seat's thread at every load)
+    name: nameOf(A ? A.name : D ? D.name : null),
     RUN_TICKS: A && Number.isInteger(A.RUN_TICKS) ? A.RUN_TICKS : null,
     INPUT_WORDS: A && Number.isInteger(A.INPUT_WORDS) ? A.INPUT_WORDS : null,
     runTicks: !!(A && typeof A.runTicks === 'function'),
