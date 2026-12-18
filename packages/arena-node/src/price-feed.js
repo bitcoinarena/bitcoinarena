@@ -1459,7 +1459,7 @@ export class PriceFeed {
     const timeoutMs = Math.max(2000, this.certLeaderWaitMs);
     await Promise.all(this.peersFor(roundIdBytes).map(async (base) => {
       try {
-        const r = await this.fetcher(`${String(base).replace(/\/+$/, '')}/price-cert-sign`, {
+        const r = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-cert-sign`, {
           method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
         });
         const j = await cappedJson(r, FETCH_READINGS_MAX_BYTES).catch(() => null);
@@ -1476,7 +1476,7 @@ export class PriceFeed {
 
   async #handOutCertified(roundIdBytes, body) {
     const timeoutMs = Math.max(2000, this.certLeaderWaitMs);
-    await Promise.all(this.peersFor(roundIdBytes).map((base) => this.fetcher(`${String(base).replace(/\/+$/, '')}/price-cert`, {
+    await Promise.all(this.peersFor(roundIdBytes).map((base) => this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-cert`, {
       method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
     }).catch(() => null)));
   }
