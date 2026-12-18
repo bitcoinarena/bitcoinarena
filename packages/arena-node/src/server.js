@@ -935,7 +935,7 @@ const ruleSwitches = [
   'ARENA_UNENTERED_GRACE_MS', 'ARENA_NO_ENTRY_SETTLE_WAIT_MS', 'ARENA_ENTRY_CLOSE_GRACE_MS',
   'ARENA_SILENT_AFTER_MS', 'ARENA_KEY_EPOCH_SHORT_MS', 'ARENA_ALARM_CONFIRM_SEATS',
   'ARENA_CONTRIBUTION_MAIN', 'ARENA_LNURL_LOCAL', 'ARENA_LNURL_LOCAL_HOSTS',
-  'ARENA_LOWEST_BOND_MIN_SATS', 'ARENA_LOCAL_SEATS',
+  'ARENA_LOWEST_BOND_MIN_SATS', 'ARENA_LOCAL_SEATS', 'ARENA_CALL_MS',
 ];
 // Settings a live proof uses on testnet4 too (spec 27A: ARENA_FUNDING_SCHEDULE=short is the live end-to-end proof's 1-block signal on the
 // throwaway T federation, which runs on testnet4), refused on mainnet and on an unnamed network
