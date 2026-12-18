@@ -79,7 +79,8 @@ window.ARENA_LOGOUT_HERE = () => {
   }), 5000, { t: 'arena-sw-refused', why: 'the guard did not answer within 5 s' });
   if (handover) {
     say('Opening your lobby…', false, 40);
-    if (!hex64(handover.seed) || !hex64(handover.selfHash) || typeof handover.list !== 'string') { stop('the login page handed nothing usable'); return; }
+    // kanban #5411: a pocket hand-over (#4895, #5086) carries no seed - the tab makes a session seed of its own below
+    if (!(handover.pocket === 1 || hex64(handover.seed)) || !hex64(handover.selfHash) || typeof handover.list !== 'string') { stop('the login page handed nothing usable'); return; }
     // A GUARD OF AN EARLIER RELEASE IN THIS BROWSER (kanban #4531): it keeps the configuration that named its own bytes, refuses a list
     // naming another guard and refuses to be replaced by bytes it did not name. The configuration is cleared before the register (above),
     // so this release's guard - whose sha256 the login page checked - installs; it is configured once it is the active one
