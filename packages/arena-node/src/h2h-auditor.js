@@ -177,23 +177,35 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   }
   // `from` the index of the first seat asked (kanban #4512: the auditor reads the next seats when one seat's reveals differ); the answer names
   // the seat it came from (`seat`)
+  // EVERY ENTRY OF THE ROUND (kanban #5390): a seat that left an entry out of /audit-run and /reveals gave a subset whose agreed hash matched the
+  // auditor's own check, so the #4512 loop never ran and every drawn auditor signed a hash the honest seats (auditEntries: every entry) refuse.
+  // Every seat is read; an entry counts when its row is bound (#4540) and the committee's results for it are agreed - a seat cannot add one the
+  // committee did not sign. Only a seat whose entries are all those entries gives the answer; while none does, no answer (the next pass).
   async function dataFor(roundId, from = 0) {
     const c = contractOf(roundId), committee = committeeFor(roundId), game = decideFor(roundId);
     if (!c || !committee || !game) return null;
     const all = seatsFor(roundId);
-    for (let i = Math.max(0, Number(from) || 0); i < all.length; i++) {
-      const seat = all[i];
-      const base = String(seat).replace(/(?<!\/)\/+$/, '');
+    const read = await Promise.all(all.map((seat, i) => answerOf(roundId, c, committee, game, seat, i)));
+    const every = new Set();
+    for (const a of read) if (a) for (const e of a.check.entries) every.add(toHex(e.entryId));
+    for (let i = Math.max(0, Number(from) || 0); i < read.length; i++) {
+      const a = read[i];
+      if (a && a.check.entries.length === every.size) return a;   // its ids are distinct (#5389) and all in `every`: all of them
+    }
+    return null;
+  }
+  async function answerOf(roundId, c, committee, game, seat, i) {
+    const base = String(seat).replace(/(?<!\/)\/+$/, '');
       try {
         const [run, rev] = await Promise.all([[`${base}/audit-run?round=${toHex(roundId)}`, H2H_AUDIT_RUN_MAX_BYTES], [`${base}/reveals?round=${toHex(roundId)}`, H2H_AUDIT_REVEALS_MAX_BYTES]]
           .map(([u, cap]) => fetcher(u, { signal: AbortSignal.timeout(timeoutMs) }).then((r) => seatJsonUpTo(r, cap))));   // capped (kanban #4621)
-        if (!run || !rev || !Array.isArray(run.entries) || !Array.isArray(rev.reveals)) continue;
+        if (!run || !rev || !Array.isArray(run.entries) || !Array.isArray(rev.reveals)) return null;
         const entries = run.entries.map((x) => boundEntry(roundId, x));   // kanban #4540: every row bound to this round and the entry it names
         // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
         // check, which threw 'two entries share an id' and ended the audit as 'no answer' for good, so one seat first in order stopped them all
-        if (entries.some((e) => !e) || new Set(entries.map((e) => toHex(e.entryId))).size !== entries.length) continue;
+        if (entries.some((e) => !e) || new Set(entries.map((e) => toHex(e.entryId))).size !== entries.length) return null;
         const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
-        if (!agreed.ok) continue;   // kanban #4513: one seat's short /audit-run does not stop the next seat being asked
+        if (!agreed.ok) return null;   // kanban #4513: one seat's short /audit-run does not stop the next seat being asked
         const revealOf = new Map(rev.reveals.map((x) => [x.entry, x]));
         const seated = await seatedOf({ base, roundId, c, committee, game, entries, agreed, revealOf });   // kanban #4563
         const check = { roundId, decide: game.decide, config: game.config, moveCount: game.moveCount, players: game.players, seated,
@@ -203,8 +215,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
             return { entryId: e.entryId, entryKey: e.entry.sessionPubkey, commit: e.entry.commit,
               reveal: x ? { move: Number(x.move), salt: fromHex(x.salt), atMs: Number.isFinite(Number(x.receivedMs)) ? BigInt(x.receivedMs) : c.entryCloseMs } : null }; }) };
         return { check, agreedHash: agreed.resultsHash, seat: i };
-      } catch { /* the next seat */ }
-    }
+      } catch { /* no answer from this seat */ }
     return null;
   }
   async function post(bytes, signature, roundId) {
