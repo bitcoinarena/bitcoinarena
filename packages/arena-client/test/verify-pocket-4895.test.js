@@ -134,7 +134,7 @@ test('#4895 a browser that cannot keep a key object (WebKit: "The object can not
   const kv = { put: async (id, v) => { if (v.key) { const e = new Error('The object can not be cloned.'); e.name = 'DataCloneError'; throw e; } m.set(id, v); },
     get: async (id) => m.get(id), del: async (id) => m.delete(id) };
   const seed = new Uint8Array(32).fill(7);
-  assert.equal(await rememberLogin(kv, { seed, nwc: null }), true);
+  assert.deepEqual(await rememberLogin(kv, { seed, nwc: null }), { kept: true, keyProtected: false });   // kanban #5091
   assert.ok([...m.values()][0].rawKey, 'kept with raw key bytes');
   assert.deepEqual((await recallLogin(kv)).seed, seed);
 });
