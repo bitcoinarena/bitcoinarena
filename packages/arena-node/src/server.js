@@ -8662,7 +8662,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const drawn = roster.committeeFor(rid, 'game', { posted: contract });
       const seats = [...(contract.nodes || []), ...(drawn.ok ? drawn.committee.map((e) => e.pubkey || e) : [])];
       if (!P.pocketTicketStands(t, sigs, { seats, need: P.pocketThreshold(contract), verify: verifyBip340 }).ok) return null;
-      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs), ...(t.claimKey ? { claimKey: toHex(t.claimKey) } : {}) };
+      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs) };   // kanban #5092: no claimKey - the ticket codec signs none, so one here would be unsigned
     } catch { return null; }
   };
   /** What a player's verified lock in the ticket's round holds (this seat's entries of that player). */
