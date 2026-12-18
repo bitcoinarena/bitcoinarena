@@ -10,6 +10,8 @@ import { openStore } from '../src/store.js';
 import { createFundingBook } from '../src/funding-book.js';
 import { encodeFundingProposal, fundingProposalId, encodeFundingComment, fundingCommentId, encodeFundingSignal, fundingSignalId } from '../../arena-protocol/src/funding.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+// #5133: break a signature by flipping the low bit of its last byte (a fixed '00' is already there in 1 of 256 random signatures)
+const flipLast = (h) => h.slice(0, -2) + (parseInt(h.slice(-2), 16) ^ 1).toString(16).padStart(2, '0');
 
 const sk = (n) => { const b = new Uint8Array(32); b[0] = 1; b[30] = n >> 8; b[31] = n & 255; return b; };
 const pk = (n) => schnorr.getPublicKey(sk(n));
@@ -34,7 +36,7 @@ test('kept: a proposal by anyone - a player as well as a node - then comments by
   const byPlayer = { ...P, author: pk(900), purpose: 'A player asks for a faucet' };
   const pl = await b.add('proposal', proposalHex(byPlayer, 900));
   assert.deepEqual([pl.ok, pl.fresh], [true, true], 'a proposal by a key that is no bonded node is kept (anyone may propose)');
-  assert.match((await b.add('proposal', proposalHex(byPlayer, 901).slice(0, -2) + '00')).why, /signature does not verify/, 'but only signed by its author');
+  assert.match((await b.add('proposal', flipLast(proposalHex(byPlayer, 901)))).why, /signature does not verify/, 'but only signed by its author');
   assert.match((await b.add('proposal', proposalHex({ ...P, publishedHeight: 156852 }))).why, /published at 156852, and this seat's chain is at 156850/);
   const a = await b.add('proposal', proposalHex());
   assert.deepEqual([a.ok, a.fresh], [true, true]);
@@ -44,7 +46,7 @@ test('kept: a proposal by anyone - a player as well as a node - then comments by
   assert.equal((await b.add('signal', signalHex(2))).ok, true);
   const s9 = { proposalId: fundingProposalId(P), node: pk(901), atHeight: 156850 };
   assert.match((await b.add('signal', hexOf(encodeFundingSignal(s9), fundingSignalId(s9), 901))).why, /given by a bonded node/);
-  assert.match((await b.add('signal', signalHex(2).slice(0, -2) + '00')).why, /signature does not verify/);
+  assert.match((await b.add('signal', flipLast(signalHex(2)))).why, /signature does not verify/);
   assert.match((await b.add('signal', signalHex(3, 156852))).why, /dated 156852, and this seat's chain is at 156850/);
   const listed = b.list(156850).find((x) => x.purpose === 'A second relay');
   assert.deepEqual([listed.amountSats, listed.lnurl, listed.signals.length, listed.comments[0].text, listed.signal.state, listed.signal.signalEnd],

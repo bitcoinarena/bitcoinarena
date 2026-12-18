@@ -7,24 +7,29 @@
 // the login page hands its own to the node page, and the node page frames wallet.html from that origin. Inside the node's page the frame:
 //
 //   - talks only to its parent, and only when the parent's origin is one of the nodes the login page verified (handed over at pairing);
-//   - answers the lobby's few asks over postMessage (each side names the other's origin as targetOrigin): hello, balance, pocket.fund,
+//   - answers the lobby's few asks over postMessage (each side names the other's origin as targetOrigin): hello, balance, pockets, pocket.fund,
 //     pocket.return, pocket.spent, pay;
 //   - funds a POCKET for one paid entry only: the round's seats (the committee the frame itself checked, never the node's word) sign a pocket
 //     ticket for this hoster - the node of the parent's origin, never a hoster the page names - and only a threshold of them is funded against;
 //     the amount is the entry's stake and fees, at most the player's own limit (arena-protocol pocket.js);
 //   - shows the WHOLE balance: main wallet + open pockets, "x sat in play this round" (owner 2026-12-14).
 //
-// PAIRING (storage partitioning: a frame's storage is kept apart per top site, so the frame at seat1 starts empty): the frame asks the login
-// page that opened this tab (top.opener, our own origin as target - a hostile node can cut the opener, never read the answer), else waits for
-// the pairing popup the lobby opens on the player's first tap; what it gets is kept in its own partitioned storage, which the node cannot read.
+// PAIRING, IN THE SAME TAB (storage partitioning: a frame's storage is kept apart per top site, so the frame at seat1 starts empty; the steps
+// live in wallet-page.js, kanban #5089): an earlier pairing kept in the frame's own partitioned storage; else the sealed wallet the hand-over
+// left at the node (ciphertext only), opened by the wallet key in the trusted origin's cookie (walletKeyOf / openSealedWallet), after the
+// Storage Access API where third-party cookies are blocked; refused, the player's tap opens the login page as the pairing popup (pairPopupUrl,
+// a 'paired' message to this frame, our own origin as target). A login tab that opened this one (top.opener) is still asked too - a hostile
+// node can cut the opener, never read the answer. What the frame gets stays in its partitioned storage, which the node cannot read.
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
 
 export const WALLET_FRAME_PROTO = 'arena-wallet/1';
-export const WALLET_FRAME_FILE = 'wallet.html';
-export const WALLET_PAIR_FILE = 'pair.html';
+// THE PAIRING MESSAGES BY NAME (kanban #5088): their kinds and the one builder of a 'paired' message, used by the login page and its popup alike
+export const WALLET_MSG = Object.freeze({ state: 'state', sealed: 'sealed', paired: 'paired' });
+export const pairedMessage = (p, nonce = null) => ({ proto: WALLET_FRAME_PROTO, t: WALLET_MSG.paired, ...(nonce === null ? {} : { nonce: String(nonce || '') }),
+  seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] });
 /** How long the lobby waits for one answer of the frame (a pocket's tickets ask every seat). */
 export const WALLET_CALL_MS = 20000;
 /** Each seat is asked for its ticket signature at most this long; a threshold answering is enough. */
@@ -74,29 +79,22 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher
  * `handle(data, origin)` answers one ask (a promise of the reply, or null for a message that is not ours).
  */
 export function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf, verify, nwc = null, playerMostMsat = null, fetcher = fetch, now = () => Date.now(),
-  askTicket = askPocketTicket }) {
+  askTicket = askPocketTicket, pockets: keptPockets = null }) {
   const parent = originOf(parentOrigin);
   const hosterOf = new Map((nodes || []).map((n) => [originOf(n.endpoint), String(n.node).toLowerCase()]).filter(([o, k]) => o && /^[0-9a-f]{64}$/.test(k)));
   const hoster = parent ? hosterOf.get(parent) || null : null;
-  const pockets = new Map();   // round hex -> { round, amountMsat, state, ticketId, scope, paidMsat }
+  // round hex -> { round, amountMsat, state, ticketId, scope, paidMsat }; kanban #5087: the caller's own map when given, so a server built
+  // again (a newer node list) keeps the pockets in play, their paid amounts and the one-pocket-a-round rule (#5382)
+  const pockets = keptPockets instanceof Map ? keptPockets : new Map();
+  // A WALLET THAT CANNOT BE READ IS SAID SO (kanban #5095): it answered main 0 before, and the player saw a balance of 0 for a wallet that failed to open
   const balance = async () => {
-    let main = 0n; try { main = BigInt(await wallet.balanceMsat()); } catch { main = 0n; }
+    let main;
+    try { main = BigInt(await wallet.balanceMsat()); } catch (e) { return { ok: false, why: `the wallet could not be read: ${(e && e.message) || e}` }; }
     const b = wholeBalance({ mainMsat: main, pockets: [...pockets.values()] });
-    return { mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line };
+    return { ok: true, mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line };
   };
   const refuse = (why, extra = {}) => ({ ok: false, why, ...extra });
-  const asks = {
-    hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
-    balance: async () => ({ ok: true, ...(await balance()) }),
-    // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key) }
-    'pocket.fund': async ({ contract: hexContract, needMsat, session }) => {
-      let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
-      const rid = roundId(c), ridHex = toHex(rid);
-      const amount = pocketAmountFor(c, { needMsat: BigInt(String(needMsat || 0)), playerMostMsat });
-      if (!amount.ok) return refuse(amount.why);
-      if (!(BigInt(now()) < BigInt(c.entryCloseMs))) return refuse('that round\'s entry is closed');
-      const was = pockets.get(ridHex);
-      if (was && was.state === 'funded') return refuse('this round\'s pocket is already funded');
+  async function fundPocket(c, rid, ridHex, amount, session) {   // kanban #5382: the body of pocket.fund once its place is taken
       const cm = await committeeOf(c, ridHex);
       if (!cm || !cm.ok) return refuse(`the round's seats could not be checked: ${(cm && cm.why) || 'no answer'}`);
       const ticket = { hoster: fromHex(hoster), round: rid, player: identity.pubkey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs) };
@@ -106,12 +104,38 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       if (!st.ok) return refuse(asked.full ? POCKET_HOST_FULL : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7) });
       let sent; try { sent = JSON.parse(await wallet.sendEcash(String(amount.amountMsat))); } catch (e) { return refuse(`the main wallet could not pay the pocket: ${(e && e.message) || e}`); }
       if (!sent || typeof sent.ecash !== 'string') return refuse('the main wallet answered no notes');
-      const scope = { session: String(session || ''), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
+      const scope = { session: String(session).toLowerCase(), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
       let scopeSig = null;
-      if (/^[0-9a-f]{64}$/.test(scope.session)) scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
+      scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
       pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs) });
       return { ok: true, round: ridHex, amountMsat: String(amount.amountMsat), ecash: sent.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig },
         balance: await balance() };
+  }
+  const asks = {
+    hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
+    balance: async () => balance(),
+    // THE POCKETS AS THE FRAME HOLDS THEM (kanban #5095): a pocket.fund reply that came after the node page stopped waiting is found here -
+    // the notes may have moved - so the page reconciles instead of funding blind. Round, amount, state, ticket; never notes or keys
+    pockets: async () => ({ ok: true, pockets: [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, ticketId: p.ticketId || null })) }),
+    // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key) }
+    'pocket.fund': async ({ contract: hexContract, needMsat, session }) => {
+      let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
+      const rid = roundId(c), ridHex = toHex(rid);
+      const amount = pocketAmountFor(c, { needMsat: BigInt(String(needMsat || 0)), playerMostMsat });
+      if (!amount.ok) return refuse(amount.why);
+      if (!(BigInt(now()) < BigInt(c.entryCloseMs))) return refuse('that round\'s entry is closed');
+      // kanban #5086: no pocket without the node page's session key - the scope the player signs names it; a missing or bad one was a null signature
+      if (!/^[0-9a-f]{64}$/.test(String(session || '').toLowerCase())) return refuse('a pocket needs the node page\'s session key, 32 bytes hex');
+      // ONE POCKET A ROUND FOR THE FRAME'S LIFE (kanban #5382): a round that has one in any state - being funded, funded, spent or given
+      // back - gets no second; the seats count one ticket per round and hoster against the bond, so a re-fund (after a spent/return without
+      // notes, or several asks in the same tick) took the player's money past the bond. The place is taken before the first await.
+      if (pockets.has(ridHex)) return refuse('this round\'s pocket is already funded');
+      pockets.set(ridHex, { round: ridHex, amountMsat: 0n, state: 'funding', paidMsat: 0n, closeMs: Number(c.entryCloseMs) });
+      let r;
+      try { r = await fundPocket(c, rid, ridHex, amount, session); }
+      finally { if (!(r && r.ok) && pockets.get(ridHex) && pockets.get(ridHex).state === 'funding') pockets.delete(ridHex); }
+      return r;
+
     },
     // WHAT THE POCKET STILL HOLDS, BACK AT ONCE (ruling point 1): the notes received into the main wallet
     'pocket.return': async ({ round, ecash }) => {
@@ -179,7 +203,7 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
     waiting.set(id, { resolve, t });
     frame.postMessage({ proto: WALLET_FRAME_PROTO, id, ask: name, args }, origin);
   });
-  return { origin, ask, balance: () => ask('balance'), hello: () => ask('hello'),
+  return { origin, ask, balance: () => ask('balance'), hello: () => ask('hello'), pockets: () => ask('pockets'),
     fund: (o) => ask('pocket.fund', o), giveBack: (round, ecash) => ask('pocket.return', { round, ecash }), spent: (round) => ask('pocket.spent', { round }), pay: (round, bolt11) => ask('pay', { round, bolt11 }) };
 }
 
@@ -191,7 +215,49 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
 export function pairingAnswer(ev, { selfOrigin, pairing }) {
   if (!ev || originOf(ev.origin) !== originOf(selfOrigin) || !ev.data || ev.data.proto !== WALLET_FRAME_PROTO || ev.data.ask !== 'pair') return null;
   const p = pairing(); if (!p || !p.seedHex) return null;
-  return { proto: WALLET_FRAME_PROTO, t: 'paired', nonce: String(ev.data.nonce || ''), seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] };
+  return pairedMessage(p, ev.data.nonce);
+}
+
+/** THE POCKETS KEPT OVER A RELOAD (kanban #5087): round, amount, state, ticket, paid and close in the frame's own storage - never notes or keys -
+ *  so a reloaded frame still shows a pocket in play, holds its paid cap and refuses a second pocket for the round (#5382). A day past its
+ *  round's entry close a pocket is dropped. */
+export const WALLET_POCKETS_KEY = 'arena.wallet.pockets';
+const POCKET_STATES = ['funding', 'funded', 'spent', 'returned'];
+export function savePockets(storage, pockets) {
+  const rows = [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, ticketId: p.ticketId || null,
+    paidMsat: String(p.paidMsat || 0n), closeMs: Number(p.closeMs) }));
+  try { storage.setItem(WALLET_POCKETS_KEY, JSON.stringify(rows)); return true; } catch { return false; }
+}
+export function loadPockets(storage, nowMs = Date.now()) {
+  const out = new Map();
+  let rows = []; try { rows = JSON.parse(storage.getItem(WALLET_POCKETS_KEY) || '[]'); } catch { rows = []; }
+  for (const r of Array.isArray(rows) ? rows.slice(0, 256) : []) {
+    if (!r || !/^[0-9a-f]{64}$/.test(String(r.round)) || !POCKET_STATES.includes(r.state) || !/^\d+$/.test(String(r.amountMsat)) || !/^\d+$/.test(String(r.paidMsat))) continue;
+    if (!(Number(r.closeMs) + 86400000 > nowMs)) continue;
+    // a funding the reload cut short is kept as funded: its notes may have moved, so the round gets no second pocket and the line shows it
+    out.set(r.round, { round: r.round, amountMsat: BigInt(r.amountMsat), state: r.state === 'funding' ? 'funded' : r.state, ticketId: r.ticketId || null,
+      paidMsat: BigInt(r.paidMsat), closeMs: Number(r.closeMs) });
+  }
+  return out;
+}
+
+/** HOW A TAP PAIRS (kanban #5087): by what the browser can do, not by its vendor. A browser whose permissions API cannot report the
+ *  'storage-access' state (WebKit: Safari and every iOS browser) asks the player its own question for Storage Access, so the pairing popup
+ *  (which asks nothing) goes first there; so it does after a refusal, a denied state, or with no Storage Access API. Else the API is asked.
+ *  { popup: bool, why } */
+export function pairingPath({ permissionState = null, refused = false, hasStorageAccessApi = false } = {}) {
+  if (permissionState === null) return { popup: true, why: 'storage-access state unknown: the browser asks its own question' };
+  if (refused) return { popup: true, why: 'refused before' };
+  if (permissionState === 'denied') return { popup: true, why: 'denied' };
+  if (!hasStorageAccessApi) return { popup: true, why: 'no Storage Access API' };
+  return { popup: false, why: null };
+}
+
+/** THE PAIRING POPUP'S ADDRESS, BUILT IN ONE PLACE (kanban #5093): the login page with pair=1, the pocket flag and the node's origin. */
+export function pairPopupUrl(login, nodeOrigin) {
+  const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1');
+  if (nodeOrigin) u.searchParams.append('node', nodeOrigin);
+  return u.href;
 }
 
 /** The keys the node's hand-over page keeps the trusted origin's two addresses and the sealed wallet under (verify-sw.html, kanban #4895). */
@@ -248,9 +314,9 @@ export function mountWalletFrame({ doc = globalThis.document, win = globalThis.w
   let tapped = null;
   win.addEventListener('message', (ev) => {
     if (ev.source !== frame.contentWindow || originOf(ev.origin) !== origin) return;
-    const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || d.t !== 'state') return;
+    const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || d.t !== WALLET_MSG.state) return;
     // the frame asks for the sealed wallet the hand-over left here (ciphertext: this page cannot open it)
-    if (d.wantsSealed) frame.contentWindow.postMessage({ proto: WALLET_FRAME_PROTO, t: 'sealed', sealed, login }, origin);
+    if (d.wantsSealed) frame.contentWindow.postMessage({ proto: WALLET_FRAME_PROTO, t: WALLET_MSG.sealed, sealed, login }, origin);
     Object.assign(state, { paired: !!d.paired, hoster: d.hoster || null, ms: d.ms, needsTap: !!d.needsTap, how: d.how || null });
     onState({ ...state });
     if (state.paired) { paired({ ...state }); if (tapped) { const t = tapped; tapped = null; unlay(); t({ ...state }); } }
@@ -265,8 +331,7 @@ export function mountWalletFrame({ doc = globalThis.document, win = globalThis.w
     tapped = resolve;
   });
   const pairPopup = () => {
-    const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1'); u.searchParams.append('node', win.location.origin);
-    return win.open(u.href, 'arena-pair', 'popup,width=420,height=640');
+    return win.open(pairPopupUrl(login, win.location.origin), 'arena-pair', 'popup,width=420,height=640');
   };
   return { client, frame, state, ready, pairPopup, overlay };
 }

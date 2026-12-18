@@ -110,10 +110,14 @@ export function heartbeatAgent({ round, roster, sign, verify, fetcher = fetch, n
    */
   function takeHeard(list) {
     if (!Array.isArray(list) || list.length > 1024) return { ok: false, why: 'HEARDs are a list' };
-    let taken = 0; const refused = [];
+    // JUNK STOPS EARLY (kanban #5402, as POST /heartbeats #4664): after BAD_VERIFIES_PER_BATCH HEARDs whose signature does not verify the rest
+    // is not read - before, 1024 items with fresh random signatures cost 1024 BIP-340 verifies on the seat thread per ask
+    let taken = 0, failed = 0; const refused = [];
     for (const x of list) {
       const r = takeOneHeard(x);
       if (r.ok) taken++; else refused.push(r.why);
+      if (r.refusedVerify && ++failed >= BAD_VERIFIES_PER_BATCH)
+        return { ok: false, status: 422, taken, why: `${failed} HEARDs of that list do not verify: the rest of it is not read`, refused: refused.slice(0, 8) };
     }
     return { ok: true, taken, refused: refused.slice(0, 8) };
   }
@@ -131,7 +135,7 @@ export function heartbeatAgent({ round, roster, sign, verify, fetcher = fetch, n
     if (!c.committee.some((e) => toHex(e.pubkey) === node)) return { ok: false, why: 'that node is not on the slot\'s heartbeat committee' };
     let good = false;
     try { good = verify(fromHex(String(x.signature)), heardId({ roundId: rid, slot, heard, leftOut }), fromHex(node)); } catch { good = false; }
-    if (!good) return { ok: false, why: 'that HEARD is not signed by the member it names' };
+    if (!good) return { ok: false, refusedVerify: true, why: 'that HEARD is not signed by the member it names' };
     db.prepare('INSERT OR IGNORE INTO hb_heard (round_id, slot, node, heard, left_out, signature) VALUES (?, ?, ?, ?, ?, ?)')
       .run(rid, slot, node, JSON.stringify(heard), JSON.stringify(leftOut), fromHex(String(x.signature)));
     return { ok: true };

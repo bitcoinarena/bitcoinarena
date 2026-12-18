@@ -42,6 +42,8 @@ import { marketOfRound } from '../../arena-protocol/src/manifest.js';
 import { verifySchnorrKept, verifyEd25519Kept } from './verified.js';
 import { jsonUpTo, BODY_MOST } from './body-read.js';
 import { textUpTo } from './peer-read.js';
+import { windowsOf } from '../../arena-protocol/src/window.js';
+import { GATHER_DEADLINE_MS } from './settlement.js';
 /** The most of a peer's refusal read as its reason (kanban #2705). */
 const REFUSAL_MOST = 4096;
 
@@ -109,7 +111,9 @@ export class ReplayGate {
 //              signs k (a certificate of k signed by others is still taken)
 //   SIGNED     this seat signed the set (its record and own signature held) and no certificate is held yet
 //   CERTIFIED  the threshold's certificate is held: in the book, for good
-//   VOID       enough seats declined that k can never be certified (POST /batch-void): its orders and events wait again, for good
+//   VOID       enough seats declined that k can never be certified (POST /batch-void): its orders and events wait again, for good -
+//              except a k voided by its leader's two-sets proof (version 40): its valid certificate still moves it VOID -> CERTIFIED until
+//              G = final_after + 30 min (RULED 16238, kanban #5395: a valid certificate of k wins everywhere), guarded in certify()
 // MONOTONIC: a seat signs k only above every batch it holds (signed or certified) and never while a batch below k is undecided here, so
 // once a seat holds K no k < K gets its signature - with every two thresholds of seats sharing one seat, no batch below a certified one
 // can be certified after it; the one below it that a seat takes later was certified before it (the seat had missed it, kanban #740).
@@ -119,7 +123,7 @@ export const BATCH_MOVES = Object.freeze({
   [BATCH.DECLINED]: Object.freeze([BATCH.CERTIFIED, BATCH.VOID]),
   [BATCH.SIGNED]: Object.freeze([BATCH.CERTIFIED, BATCH.VOID]),
   [BATCH.CERTIFIED]: Object.freeze([]),
-  [BATCH.VOID]: Object.freeze([]),
+  [BATCH.VOID]: Object.freeze([BATCH.CERTIFIED]),   // kanban #5395: only a proof-void, before G (certify's guard)
 });
 /**
  * A ROUND'S READ OF THE OTHER SEATS' CERTIFIED BATCHES, AS THIS SEAT KEEPS IT (kanban #1182): UNREAD -> KEPT once a read was complete;
@@ -950,7 +954,7 @@ export class OrderBook {
     const held = this.db.prepare('SELECT batch_id, own_sig, certificate, stored_ms FROM market_batches WHERE round_id = ? AND k = ?').get(rid, k);
     if (held && held.batch_id !== c.id) {
       const p = proposesEvents(m.contract) ? this.#proofAgainstHeld(roundIdBytes, k, record) : null;   // RULED #4426 (kanban #4184)
-      if (p && p.ok) return refuse(`batch ${c.k}'s leader signed two sets of it: void by that proof (kanban #4184)`);
+      if (p && p.ok && p.voided) return refuse(`batch ${c.k}'s leader signed two sets of it: void by that proof (kanban #4184)`);
       return refuse(`this seat already signed another set for batch ${c.k}: ${held.batch_id.slice(0, 16)}`);
     }
     if (held && held.own_sig) return { ok: true, seat, signature: held.own_sig, storedAtMs: Number(held.stored_ms), fresh: false };
@@ -976,6 +980,7 @@ export class OrderBook {
       write: () => { signature = toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)); this.#store(rid, roundIdBytes, k, c.id, record, signature, null, storedAtMs); },
     });
     if (!moved.ok) return moved;
+    if (proposesEvents(m.contract)) this.#gossipSignature(roundIdBytes, record, seat, signature);   // RULED 16238 point 3 (kanban #5395)
     return { ok: true, seat, signature, storedAtMs, fresh: true };
   }
 
@@ -1077,18 +1082,20 @@ export class OrderBook {
     // AT MOST ONE SIGNATURE PER SEAT (kanban #1686): a certificate carrying more signatures than the round has seats is refused before
     // any verify - a stranger's padded list held the seat's event loop for seconds, one BIP-340 verify per junk element.
     if (cert && Array.isArray(cert.sigs) && cert.sigs.length > m.seats.length) return refuse(`that certificate carries ${cert.sigs.length} signatures and the round has ${m.seats.length} seats`, 400);
-    // NO CERTIFICATE OVER THE LEADER'S PROOF (RULED #4426 point 3, kanban #4184; version 40): k's leader signed two sets of k - k is void here,
-    // whenever the certificate comes and whoever signed it; a certificate of a set other than the one held here is itself the second half
-    if (proposesEvents(m.contract) && cert && cert.record && /^[0-9]{1,15}$/.test(String(cert.record.k))) {
-      if (this.leaderEquivocated(roundIdBytes, cert.record.k)) return refuse(`batch ${cert.record.k}'s leader signed two sets of it: it is void by that proof, and no certificate of it is taken (kanban #4184)`);
-      const p = this.#proofAgainstHeld(roundIdBytes, cert.record.k, cert.record);
-      if (p && p.ok) return refuse(`batch ${cert.record.k}'s leader signed two sets of it: it is void by that proof, and no certificate of it is taken (kanban #4184)`);
-    }
+    // A CERTIFICATE WINS OVER THE LEADER'S PROOF (RULED 16238, kanban #5395; replaces points 3 and 4 of #4426; version 40): for one k there is
+    // only one certificate (an honest seat signs one set per k), while a proof was the leader's second switch - it voided a batch honest fills
+    // were in, after it knew the outcome. A seat holding the proof takes the valid certificate of k all the same; a certificate of a set
+    // other than the one held here is kept as the leader's equivocation proof (evidence), never as a reason to refuse.
+    const v40 = proposesEvents(m.contract);
     const c = this.#check(roundIdBytes, m, cert && cert.record, { importing: true });
     if (!c.ok) return c;
     const sigs = this.#counted(m, c.id, (cert && cert.sigs) || []);
     if (sigs.length < m.needed) return refuse(`that certificate carries ${sigs.length} seats' signatures and batch ${c.k} needs ${m.needed}`, 403);
     const rid = Buffer.from(roundIdBytes), k = Number(c.k);
+    if (v40) { const row = this.db.prepare('SELECT record FROM market_batches WHERE round_id = ? AND k = ?').get(rid, k); let held = null; try { held = row ? JSON.parse(row.record) : null; } catch { held = null; } if (held) this.#keepProof(roundIdBytes, m, k, held, cert.record); }
+    // A PROOF-VOID k AFTER G STAYS VOID (RULED 16238 point 1, #5162 rule 3): from G = final_after + 30 min the plan stands and nothing moves;
+    // the seat still answers the valid certificate with 200 (never 409), naming why it keeps k void
+    if (v40 && this.#state(rid, k) === BATCH.VOID && this.leaderEquivocated(roundIdBytes, k) && this.#pastG(m)) return { ok: true, fresh: false, void: true, why: `batch ${k} is void by its leader's proof and G has passed: nothing moves any more (kanban #5395)` };
     const heldQ = this.db.prepare('SELECT batch_id, own_sig, certificate FROM market_batches WHERE round_id = ? AND k = ?');
     // A SET ONLY SIGNED HERE GIVES WAY TO ANOTHER SET'S CERTIFICATE (kanban #3225, audit #1489 SM-1): k's leader signed two sets, the
     // threshold signed A and this seat signed B. It refused A's certificate ("this seat holds another set") and could never void B (A's
@@ -1101,10 +1108,17 @@ export class OrderBook {
     const another = () => { const h = heldQ.get(rid, k); return h && h.batch_id !== c.id && h.certificate ? refuse(`this seat holds another set for batch ${c.k}: two certified sets for one batch cannot be`) : null; };
     { const no = another(); if (no) return no; }
     let superseded = null;
-    // ABSENT, DECLINED or SIGNED -> CERTIFIED; a VOID batch is never certified
+    // ABSENT, DECLINED or SIGNED -> CERTIFIED; a VOID batch only where its leader's proof voided it, before G (RULED 16238, kanban #5395):
+    // it is booked again - its void and decline rows give way to the certificate. A k void by declines is never certified (#3384).
+    let rebooked = false;
     const moved = this.#move(rid, k, BATCH.CERTIFIED, {
-      guard: another,
-      write: () => {
+      guard: (from) => (from === BATCH.VOID && !(v40 && this.leaderEquivocated(roundIdBytes, k) && !this.#pastG(m)) ? refuse(`batch ${k} is VOID at this seat: it cannot become CERTIFIED`) : another()),
+      write: (from) => {
+        if (from === BATCH.VOID) {
+          rebooked = true;
+          this.db.prepare('DELETE FROM market_batch_voids WHERE round_id = ? AND k = ?').run(rid, k);
+          this.db.prepare('DELETE FROM market_batch_declines WHERE round_id = ? AND k = ?').run(rid, k);
+        }
         const h = heldQ.get(rid, k);
         if (h && h.batch_id !== c.id) {
           superseded = h.batch_id;
@@ -1115,6 +1129,8 @@ export class OrderBook {
         this.#store(rid, roundIdBytes, k, c.id, cert.record, h && h.batch_id === c.id ? h.own_sig : null, JSON.stringify(sigs), this.now());
       },
     });
+    if (moved.ok && rebooked) console.log(`[orders] ${toHex(roundIdBytes).slice(0, 16)} batch ${k}: void here by its leader's proof, its certificate ${c.id.slice(0, 16)} came - CERTIFIED and booked again (kanban #5395)`);
+    if (moved.ok) this.#sigPoolDrop(toHex(roundIdBytes), k);
     if (moved.ok && superseded) console.log(`[orders] ${toHex(roundIdBytes).slice(0, 16)} batch ${k}: the set ${superseded.slice(0, 16)} signed here is superseded by the certified set ${c.id.slice(0, 16)} (kanban #3225)`);
     if (!moved.ok) return moved.from === BATCH.CERTIFIED ? { ok: true, fresh: false } : moved;
     if (!reading) this.#syncStep(toHex(roundIdBytes), { kind: 'certified', k });
@@ -1185,7 +1201,7 @@ export class OrderBook {
     // k here by proof; every answer carries this seat's record of k (and the pair once held), so the asker assembles it too
     const v40 = proposesEvents(m.contract);
     if (v40 && ask && ask.record) this.#proofAgainstHeld(roundIdBytes, k, ask.record);
-    if (v40 && this.leaderEquivocated(roundIdBytes, k)) return { ok: true, seat, declined: toHex(signOnce(batchDeclineId({ roundId: roundIdBytes, k: BigInt(k) }), this.round.identity.secret)), proof: this.leaderEquivocationOf(roundIdBytes, k) };
+    if (v40 && this.leaderEquivocated(roundIdBytes, k) && this.#state(rid, k) !== BATCH.CERTIFIED) return { ok: true, seat, declined: toHex(signOnce(batchDeclineId({ roundId: roundIdBytes, k: BigInt(k) }), this.round.identity.secret)), proof: this.leaderEquivocationOf(roundIdBytes, k) };
     // NO BARE VOID ASK (kanban #4123, ruling #4356 part 1): a colluding seat's ask without the record moved the seats that missed a three-signed
     // set ABSENT -> DECLINED before the next leader's ask with the record arrived - 3 signed / 4 declined, neither certified nor void
     if (!ask.record || typeof ask.record !== 'object') return refuse('a void ask carries batch k\'s record and the signatures over it the asker holds: no bare void ask (kanban #4123)', 400);
@@ -1281,18 +1297,97 @@ export class OrderBook {
    * leader, prove the leader equivocated on k. A seat holding the pair keeps it (the leader listed as an equivocator on k) and treats k as VOID -
    * its orders wait again as a void batch's do and the book goes on - and takes no certificate of k from then on (the one exception to #4356's
    * "a certificate wins over a lapse"). The leader and one more seat had held k open as a free option and completed A's certificate after the
-   * market's close (audit q90-collusion-entry-2). A k already CERTIFIED here keeps its certificate and the conflict is logged (ruling point 4:
-   * the settlement waits for the seats to agree). Below version 40 nothing: answers null. Else { ok, voided } or why not.
+   * market's close (audit q90-collusion-entry-2). A k already CERTIFIED here keeps its certificate, and a valid certificate of k arriving
+   * later moves the proof-void k back to CERTIFIED until G (RULED 16238, kanban #5395 - replaces #4426 points 3 and 4: the certificate wins
+   * everywhere; the pair stays as evidence). Below version 40 nothing: answers null. Else { ok, voided } or why not.
    */
+  /**
+   * NO WITHHELD CERTIFICATE (RULED 16238 point 3, kanban #5395; version 40): a certificate that sits with k's leader alone let that leader
+   * split the honest seats - the certificate to some, its two-sets proof to the others. Every signer now sends its signature on k's set to
+   * every seat, not only to the leader (#gossipSignature, POST /batch-signature), and any seat that holds the threshold's signatures on one
+   * set - k's leader's own counted through the record's leaderSig - assembles the certificate itself, takes it (certify) and relays it.
+   * Only sets that carry something (an order, cancel or sell): an empty batch moves no ledger. `gossipSignatures` false turns it off (tests).
+   */
+  gossipSignatures = true;
+  #sigPool = new Map();   // `${round hex}:${k}:${batch id}` -> { record, sigs: Map(seat -> signature) }
+
+  #sigPoolDrop(ridHex, k) { for (const key of [...this.#sigPool.keys()]) if (key.startsWith(`${ridHex}:${k}:`)) this.#sigPool.delete(key); }
+
+  #gossipSignature(roundIdBytes, record, seat, signature) {
+    if (!this.gossipSignatures) return;
+    if (!(record.orders.length || (record.cancels || []).length || (record.sells || []).length)) return;
+    if (String(record.leader).toLowerCase() === String(seat).toLowerCase()) return;   // the leader's own signature is the record's leaderSig
+    const body = { record: OrderBook.canonicalRecord(record), sigs: [{ seat, signature }] };
+    const peers = this.peersFor(roundIdBytes) || [];
+    Promise.all(peers.map((b) => this.#post(b, `/batch-signature?round=${toHex(roundIdBytes)}`, body))).catch(() => {});
+  }
+
+  /** POST /batch-signature { record, sigs }: another seat's signature on k's set (RULED 16238 point 3) - held, and certified at the threshold. */
+  takeSignature(roundIdBytes, body) {
+    const m = this.market(roundIdBytes);
+    if (!m.ok) return m;
+    if (!proposesEvents(m.contract)) return refuse('signatures travel between seats from version 40 only', 400);
+    const record = body && body.record;
+    if (!record || typeof record !== 'object' || !/^[0-9]{1,15}$/.test(String(record.k)) || !Array.isArray(body.sigs) || body.sigs.length > m.seats.length) return refuse('a signature is { record, sigs: [{ seat, signature }] }', 400);
+    const k = Number(record.k);
+    const cutoff = BigInt(this.cutoffOf(k));
+    if (cutoff < m.contract.committeeTimeMs || cutoff > m.contract.entryCloseMs + BigInt(this.intervalMs)) return refuse(`batch ${k} is outside this round's book`);
+    { const big = this.#recordTooBig(m, record); if (big) return big; }
+    const id = this.#leaderSignedId(roundIdBytes, m, k, record);
+    if (!id) return refuse(`that set is not signed by batch ${k}'s leader`, 400);
+    const rid = Buffer.from(roundIdBytes), ridHex = toHex(roundIdBytes);
+    const held = this.db.prepare('SELECT batch_id, own_sig, certificate FROM market_batches WHERE round_id = ? AND k = ?').get(rid, k);
+    if (held && held.certificate) return { ok: true, fresh: false, certified: true };
+    const key = `${ridHex}:${k}:${id}`;
+    let p = this.#sigPool.get(key);
+    const theirs = this.#counted(m, id, body.sigs);
+    if (!theirs.length) return refuse(`no signature over batch ${k}'s set ${id.slice(0, 16)} by a seat of the round`, 403);
+    if (!p) {
+      p = { record: OrderBook.canonicalRecord(record), sigs: new Map([[toHex(this.leaderOf(m.contract, k)), String(record.leaderSig)]]) };
+      this.#sigPool.set(key, p);
+      while (this.#sigPool.size > 4096) this.#sigPool.delete(this.#sigPool.keys().next().value);
+    }
+    for (const s of theirs) p.sigs.set(s.seat, s.signature);
+    if (held && held.own_sig && held.batch_id === id) p.sigs.set(toHex(this.round.pubkey), held.own_sig);
+    if (p.sigs.size < m.needed) return { ok: true, fresh: true, held: p.sigs.size, needed: m.needed };
+    const cert = { record: p.record, sigs: [...p.sigs].map(([seat, signature]) => ({ seat, signature })) };
+    const c = this.certify(roundIdBytes, cert);
+    if (!c.ok) return { ok: true, fresh: true, held: p.sigs.size, needed: m.needed, why: c.why };
+    if (c.fresh) {
+      console.log(`[orders] ${ridHex.slice(0, 16)} batch ${k}: certificate assembled here from ${p.sigs.size} seats' signatures, relayed (kanban #5395)`);
+      Promise.all((this.peersFor(roundIdBytes) || []).map((b) => this.#post(b, `/batch-certificate?round=${ridHex}`, cert))).catch(() => {});
+    }
+    return { ok: true, fresh: !!c.fresh, certified: true };
+  }
+
+  /** Past the round's G = final_after + 30 min (ruling #4408, #5162 rule 3): from then a proof-void k is never certified (kanban #5395). */
+  #pastG(m) {
+    try { return BigInt(Math.floor(Number(this.now()))) >= windowsOf(m.contract).finalAfterMs + GATHER_DEADLINE_MS; } catch { return false; }
+  }
+
+  /** Two leader-signed sets of k kept as the leader's equivocation proof (evidence, RULED 16238 point 2): answers [idA, idB] or null. */
+  #keepProof(roundIdBytes, m, k, recA, recB) {
+    const a = this.#leaderSignedId(roundIdBytes, m, k, recA), b = this.#leaderSignedId(roundIdBytes, m, k, recB);
+    if (!a || !b || a === b) return null;
+    this.db.prepare('INSERT OR IGNORE INTO market_batch_leader_equivocations (round_id, k, leader, record_a, record_b, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(Buffer.from(roundIdBytes), Number(k), toHex(this.leaderOf(m.contract, k)), JSON.stringify(a < b ? recA : recB), JSON.stringify(a < b ? recB : recA), this.now());
+    return [a, b];
+  }
+
   voidByLeaderProof(roundIdBytes, k, recA, recB) {
     const m = this.market(roundIdBytes);
     if (!m.ok || !proposesEvents(m.contract)) return null;
     k = Number(k);
-    const a = this.#leaderSignedId(roundIdBytes, m, k, recA), b = this.#leaderSignedId(roundIdBytes, m, k, recB);
-    if (!a || !b || a === b) return null;
+    const pair = this.#keepProof(roundIdBytes, m, k, recA, recB);
+    if (!pair) return null;
+    const [a, b] = pair;
     const rid = Buffer.from(roundIdBytes);
-    this.db.prepare('INSERT OR IGNORE INTO market_batch_leader_equivocations (round_id, k, leader, record_a, record_b, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(rid, k, toHex(this.leaderOf(m.contract, k)), JSON.stringify(a < b ? recA : recB), JSON.stringify(a < b ? recB : recA), this.now());
+    // A CERTIFIED k STAYS CERTIFIED (RULED 16238 point 2, kanban #5395): the proof voids k only where no certificate of k is known; here it is
+    // kept as evidence of the leader's equivocation and the door answers ok - the batch is not void
+    if (this.#state(rid, k) === BATCH.CERTIFIED) {
+      console.log(`[orders] ${toHex(roundIdBytes).slice(0, 16)} batch ${k}: certified here, and its leader signed two sets - kept as evidence, k stays certified (kanban #5395)`);
+      return { ok: true, voided: false, certified: true, evidence: true, fresh: false };
+    }
     const moved = this.#move(rid, k, BATCH.VOID, {
       write: () => {
         this.db.prepare('DELETE FROM market_batches WHERE round_id = ? AND k = ?').run(rid, k);
@@ -1304,7 +1399,7 @@ export class OrderBook {
     });
     if (moved.ok) { console.log(`[orders] ${toHex(roundIdBytes).slice(0, 16)} batch ${k}: its leader signed two sets (${a.slice(0, 16)}, ${b.slice(0, 16)}) - void by proof (kanban #4184)`); return { ok: true, voided: true, fresh: true }; }
     if (moved.from === BATCH.VOID) return { ok: true, voided: true, fresh: false };
-    if (moved.from === BATCH.CERTIFIED) console.log(`[orders] ${toHex(roundIdBytes).slice(0, 16)} batch ${k}: certified here, and its leader signed two sets - a conflict kept as evidence (kanban #4184)`);
+    if (moved.from === BATCH.CERTIFIED) return { ok: true, voided: false, certified: true, evidence: true, fresh: false };   // certified meanwhile
     return moved;
   }
 
@@ -1479,20 +1574,6 @@ export class OrderBook {
       const ask = bare && { ...bare, record, sigs: counted };
       if (!ask) return { state: 'PENDING', why: `the set of batch ${k} does not read: no void ask for it` };
       const answers = await Promise.all(peers.map((b) => this.#post(b, `/batch-void-ask?round=${rid}&k=${k}`, ask)));
-      // RULED #4426 (kanban #4184; version 40): an answer's record of k that is another leader-signed set than this one, or the pair an answer
-      // carries, voids k here by proof; the proof goes to every peer, and the book goes on
-      if (proposesEvents(m.contract)) {
-        let pair = null;
-        for (const a of answers) {
-          if (!a || !a.ok) continue;
-          if (Array.isArray(a.proof) && a.proof.length === 2) { const v = this.voidByLeaderProof(roundIdBytes, k, a.proof[0], a.proof[1]); if (v && v.ok) { pair = a.proof; break; } }
-          if (a.record && a.batchId !== id) { const v = this.voidByLeaderProof(roundIdBytes, k, record, a.record); if (v && v.ok) { pair = [record, a.record]; break; } }
-        }
-        if (pair) {
-          await Promise.all(peers.map((b) => this.#post(b, `/batch-void?round=${rid}`, { k: String(k), proof: pair })));
-          return { state: 'VOID', why: `batch ${k}'s leader signed two sets of it (kanban #4184)` };
-        }
-      }
       const own = this.voidAsk(roundIdBytes, k, ask);
       // AN ANSWER'S CERTIFICATE NO LONGER THAN THE ROUND'S SEATS (kanban #2175): a longer one is ignored, never verified
       const all = [own, ...answers.filter((a) => a.ok && (a.certificate == null || (Array.isArray(a.certificate) && a.certificate.length <= m.seats.length)))];
@@ -1511,6 +1592,20 @@ export class OrderBook {
           // stored here if it can be (this seat may hold the other set signed: two sets for one batch are not stored, k is decided still)
           this.certify(roundIdBytes, { record: other.record, sigs: other.certificate });
           return { state: 'DECIDED', batchId: other.batchId, why: `batch ${k} is certified under ${String(other.batchId).slice(0, 16)}` };
+        }
+      }
+      if (counted.length < m.needed && proposesEvents(m.contract)) {
+        // RULED #4426 (kanban #4184; version 40), once no certificate of k is known (RULED 16238, kanban #5395): an answer's record of k that
+        // is another leader-signed set than this one, or the pair an answer carries, voids k here by proof; the proof goes to every peer
+        let pair = null;
+        for (const a of answers) {
+          if (!a || !a.ok) continue;
+          if (Array.isArray(a.proof) && a.proof.length === 2) { const v = this.voidByLeaderProof(roundIdBytes, k, a.proof[0], a.proof[1]); if (v && v.ok && v.voided) { pair = a.proof; break; } }
+          if (a.record && a.batchId !== id) { const v = this.voidByLeaderProof(roundIdBytes, k, record, a.record); if (v && v.ok && v.voided) { pair = [record, a.record]; break; } }
+        }
+        if (pair) {
+          await Promise.all(peers.map((b) => this.#post(b, `/batch-void?round=${rid}`, { k: String(k), proof: pair })));
+          return { state: 'VOID', why: `batch ${k}'s leader signed two sets of it (kanban #4184)` };
         }
       }
       if (counted.length < m.needed) {
@@ -2000,7 +2095,6 @@ export class OrderBook {
     let reached = () => {};
     const enough = new Promise((resolve) => { reached = resolve; });
     const ask = async (base) => {
-      if (this.#peerSkipped(base)) { state.unheard.push(`${base}: not asked (failed ${this.#peerFails.get(base).n} reads in a row)`); return; }
       const ac = typeof AbortController === 'function' ? new AbortController() : null;
       let timer = null;
       try {
@@ -2028,7 +2122,13 @@ export class OrderBook {
       state.answered += 1;
       if (1 + state.answered >= m.needed) reached();
     };
-    const all = Promise.all(peers.map(ask));
+    // A SKIPPED PEER IS STILL ASKED WHEN THE OTHERS DID NOT CARRY THE THRESHOLD (kanban #5174, measured 2026-12-18 07:0xZ: an Up/Down round's
+    // seats each had two peers skipped up to 30 min for timeouts of other rounds under load - both alive, both signing the winnings plan - and
+    // one more slow, so every read heard 4 of the 5 seats, no seat handed a loser's share ("a batch not decided yet") and the round stayed
+    // unsettled past its 07:30Z result). The skip saves asks only while the peers asked first carry the threshold; the round's own wait
+    // (#3914) still bounds how often a round whose seats are dead is read.
+    const skippedNow = peers.filter((b) => this.#peerSkipped(b)), askedFirst = peers.filter((b) => !skippedNow.includes(b));
+    const all = Promise.all(askedFirst.map(ask)).then(() => (1 + state.answered >= m.needed ? null : Promise.all(skippedNow.map(ask))));
     if (1 >= m.needed) reached();
     await Promise.race([enough, all]);
     const heard = 1 + state.answered;

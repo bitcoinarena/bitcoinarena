@@ -15,7 +15,24 @@ import { Writer } from './encode.js';
 export const PAYOUT_MARK = Object.freeze([0x41, 0x52, 0x4e, 0x02]);
 export const PAYOUT_DUST_SATS = 330n;
 export const RESERVES_TAG = 'ARENA/v1/SlashReserves';
-const is32 = (b) => b instanceof Uint8Array && b.length === 32;
+const is32Payout = (b) => b instanceof Uint8Array && b.length === 32;   // kanban #5392: its own name - the client bundle joins modules and contracts.js has an is32 at the top level
+/**
+ * Kanban #5392: a claim's payTo becomes an output of the escrow spend every census-key holder signs, so a script bitcoind does not relay (a bare
+ * script, an OP_RETURN beside the spend's own mark) would stop the spend for good - the same shape as #4580 (pegin-script.js). Only a standard
+ * template is paid, at its own dust floor (Bitcoin Core's relay policy at 3 sat/vB): P2PKH 546, P2SH 540, P2WPKH 294, P2WSH 330, P2TR 330.
+ * -> the floor in sats (BigInt), or null when the script (Uint8Array or hex) is no standard payout output.
+ */
+export function payoutDustSats(script) {
+  let s = script;
+  if (typeof s === 'string') { if (!/^([0-9a-f]{2})+$/i.test(s)) return null; s = fromHex(s.toLowerCase()); }
+  if (!(s instanceof Uint8Array)) return null;
+  if (s.length === 34 && s[0] === 0x51 && s[1] === 0x20) return 330n;                                             // P2TR 5120<32>
+  if (s.length === 34 && s[0] === 0x00 && s[1] === 0x20) return 330n;                                             // P2WSH 0020<32>
+  if (s.length === 22 && s[0] === 0x00 && s[1] === 0x14) return 294n;                                             // P2WPKH 0014<20>
+  if (s.length === 23 && s[0] === 0xa9 && s[1] === 0x14 && s[22] === 0x87) return 540n;                         // P2SH a914<20>87
+  if (s.length === 25 && s[0] === 0x76 && s[1] === 0xa9 && s[2] === 0x14 && s[23] === 0x88 && s[24] === 0xac) return 546n;   // P2PKH
+  return null;
+}
 
 function leafOutput(leaf, { tweakPoint }) {
   const leafHash = tapLeafHash(leaf);
@@ -24,41 +41,45 @@ function leafOutput(leaf, { tweakPoint }) {
 }
 /** The payout escrow: `<census key> CHECKSIG`, no wait. */
 export function payoutEscrowOutput({ censusKey }, curve) {
-  if (!is32(censusKey)) throw new Error('a payout escrow is under a 32-byte census key');
+  if (!is32Payout(censusKey)) throw new Error('a payout escrow is under a 32-byte census key');
   return leafOutput(Uint8Array.from([0x20, ...censusKey, 0xac]), curve);
 }
 /** The reserves output: `<tag> DROP <census key> CHECKSIG` - a script of its own, so a holder knows it signs a reserves spend. */
 export function reservesOutput({ censusKey }, curve) {
-  if (!is32(censusKey)) throw new Error('a reserves output is under a 32-byte census key');
+  if (!is32Payout(censusKey)) throw new Error('a reserves output is under a 32-byte census key');
   return leafOutput(Uint8Array.from([0x20, ...taggedHash(RESERVES_TAG, new Uint8Array(0)), 0x75, 0x20, ...censusKey, 0xac]), curve);
 }
 
 /**
  * THE SPEND, as every holder builds it. `escrow` { txid (internal order), vout, value (sats), leafHash, sequence (the CSV its leaf waits, 0 for
  * none), script }; `due` [{ ticket, payTo (hex), msat }]; `reservesMsat` null while the window is open; `change`/`reserves` outputs; `feeSats`.
- * A due claim under dust stays in the escrow (paid with the next). -> { ok, tx, prevouts, digest, paid: [ticket ids], outputsId } | { ok: false, why }
+ * A due claim under its script's dust floor stays in the escrow (paid with the next); one whose payTo is no standard output is never written
+ * (kanban #5392: a claim kept before the door's check cannot freeze the escrow) and is named in `skipped`.
+ * -> { ok, tx, prevouts, digest, paid: [ticket ids], skipped: [{ ticket, why }], outputsId } | { ok: false, why }
  */
 export function servedFilePayoutSpend({ escrow, proofId, due, reservesMsat, change, reserves, feeSats }) {
   if (typeof feeSats !== 'bigint' || feeSats < 0n) return { ok: false, why: 'the fee is BigInt satoshi' };
   const outputs = [{ value: 0n, script: Uint8Array.from([0x6a, 36, ...PAYOUT_MARK, ...(typeof proofId === 'string' ? fromHex(proofId) : proofId)]) }];
-  const paid = [];
+  const paid = [], skipped = [];
   let out = 0n;
   for (const d of due) {
     const sats = BigInt(d.msat) / 1000n;
-    if (sats < PAYOUT_DUST_SATS) continue;
+    const floor = payoutDustSats(String(d.payTo));
+    if (floor === null) { skipped.push({ ticket: String(d.ticket), why: 'its payTo is no standard output script' }); continue; }
+    if (sats < floor) continue;
     outputs.push({ value: sats, script: fromHex(String(d.payTo)) }); paid.push(String(d.ticket)); out += sats;
   }
   const rest = escrow.value - out - feeSats;
   if (rest < 0n) return { ok: false, why: `${out} sat and a ${feeSats} sat fee out of an escrow of ${escrow.value}` };
   const closing = reservesMsat !== null && reservesMsat !== undefined;
-  if (!paid.length && !closing) return { ok: false, due: false, why: 'no claim is due' };
+  if (!paid.length && !closing) return { ok: false, due: false, skipped, why: 'no claim is due' };
   if (rest >= PAYOUT_DUST_SATS) outputs.push({ value: rest, script: closing ? reserves.script : change.script });
   const tx = { version: 2, locktime: 0, inputs: [{ txid: escrow.txid, vout: escrow.vout, sequence: escrow.sequence || 0xfffffffd }], outputs };
   const prevouts = [{ value: escrow.value, script: escrow.script }];
   const digest = tapSighash({ ...tx, prevouts, inputIndex: 0, leafHash: escrow.leafHash });
   const w = new Writer();
   for (const o of outputs) { w.u64(o.value); w.u16(o.script.length); w.bytes(o.script, o.script.length); }
-  return { ok: true, tx, prevouts, digest, paid, closing, outputsId: toHex(taggedHash('ARENA/v1/SlashPayoutOutputs', w.finish())) };
+  return { ok: true, tx, prevouts, digest, paid, skipped, closing, outputsId: toHex(taggedHash('ARENA/v1/SlashPayoutOutputs', w.finish())) };
 }
 
 /**
@@ -83,7 +104,7 @@ export function reservesSpendStands({ outputs, proposals }) {
  * -> { carriers: [{ script, bondSats }], entriesFor(leftSats) -> [{ entryId, playerPubkey, lossMsat }] } for slashHoldSpend's table.
  */
 export function fallbackClaims(due) {
-  const paying = (due || []).filter((d) => /^[0-9a-f]{64}$/.test(String(d.ticket)) && BigInt(d.msat) / 1000n >= PAYOUT_DUST_SATS)
+  const paying = (due || []).filter((d) => /^[0-9a-f]{64}$/.test(String(d.ticket)) && payoutDustSats(String(d.payTo)) !== null && BigInt(d.msat) / 1000n >= payoutDustSats(String(d.payTo)))
     .map((d) => ({ sats: BigInt(d.msat) / 1000n, script: fromHex(String(d.payTo)), entryId: fromHex(String(d.ticket)), player: fromHex(String(d.player || d.ticket)) }));
   return {
     carriers: paying.map((p) => ({ script: p.script, bondSats: p.sats })),

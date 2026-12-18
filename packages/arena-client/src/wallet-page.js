@@ -12,7 +12,7 @@
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { pageCurve } from './page-curve.js';
-import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet } from './wallet-frame.js';
+import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet, pairPopupUrl, WALLET_MSG, pairingPath, loadPockets, savePockets } from './wallet-frame.js';
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
 import { openPlayerWallet } from './page-lock.js';
@@ -24,14 +24,21 @@ const kv = (() => { try { return idbKv({ db: 'arena-wallet-frame' }); } catch { 
 // THE WALLET KEY, KEPT HERE TOO (sealed like the seed): a later hand-over's sealed wallet - a newer list of verified nodes - opens without asking again
 const keyKv = (() => { try { return idbKv({ db: 'arena-wallet-frame-key' }); } catch { return null; } })();
 const t0 = Date.now();
-const tell = (o) => { if (PARENT && window.parent !== window) window.parent.postMessage({ proto: WALLET_FRAME_PROTO, t: 'state', ...o, ms: Date.now() - t0 }, PARENT); };
+const tell = (o) => { if (PARENT && window.parent !== window) window.parent.postMessage({ proto: WALLET_FRAME_PROTO, t: WALLET_MSG.state, ...o, ms: Date.now() - t0 }, PARENT); };
+
+// TEST HOOKS (kanban #5094): set only by the test-only entry tools/wallet-page-test-entry.js, never from a page global - the shipped wallet.html bundles
+// this file as an iife with no global name, so nothing on a real page can reach useFrameHooks
+let hooks = {};
+export function useFrameHooks({ openWallet, committeeOf } = {}) {
+  hooks = { openWallet: typeof openWallet === 'function' ? openWallet : null, committeeOf: typeof committeeOf === 'function' ? committeeOf : null };
+}
 
 // THE MAIN WALLET: opened lazily from the seed (the lock client from this same trusted directory); the frame's balance asks it
 function mainWalletOf(seed) {
   let opened = null;
   const open = () => {
     if (!opened) opened = (async () => {
-      if (typeof window.ARENA_FRAME_WALLET === 'function') return window.ARENA_FRAME_WALLET(seed);   // a test page's own wallet
+      if (hooks.openWallet) return hooks.openWallet(seed);   // a test page's own wallet (test entry only, kanban #5094)
       const lock = await import(new URL('blwp_lock_client.js', location.href).href);
       if (typeof lock.default === 'function') await lock.default();
       const invite = localStorage.getItem('arena.wallet.invite');
@@ -48,12 +55,13 @@ function mainWalletOf(seed) {
 }
 
 let server = null, keepWhy = null, sealed = null, login = null;
+const framePockets = (() => { try { return loadPockets(localStorage); } catch { return new Map(); } })();   // kanban #5087: outlives a refresh() and a reload
 function start({ seedHex, nwc, nodes }, how) {
   const seed = fromHex(seedHex), secret = identitySecretFor(seed);
   const identity = { pubkey: pageCurve.pointX(secret), sign: (d) => pageCurve.signSchnorr(d, secret) };
   const endpoints = (nodes || []).map((n) => n.endpoint).filter(Boolean);
   const committeeOf = async (c, ridHex) => {
-    if (typeof window.ARENA_FRAME_COMMITTEE === 'function') return window.ARENA_FRAME_COMMITTEE(c, ridHex);   // a test page's own committee (no chain)
+    if (hooks.committeeOf) return hooks.committeeOf(c, ridHex);   // a test page's own committee, no chain (test entry only, kanban #5094)
     const got = await clientCommittee(ridHex, c, endpoints, { curve: pageCurve });
     if (!got || !got.ok) return { ok: false, why: (got && got.why) || 'no committee' };
     const drawn = new Set([...(got.drawn.game || []), ...(got.drawn.settlement || [])].map(toHex));
@@ -61,8 +69,8 @@ function start({ seedHex, nwc, nodes }, how) {
     const seats = c.nodes.map(toHex).filter((k) => drawn.has(k) && advert.get(k)).map((k) => ({ pubkey: k, endpoint: String(advert.get(k)).replace(/^ws/, 'http') }));
     return seats.length ? { ok: true, seats } : { ok: false, why: 'the round names no seat this frame could check' };
   };
-  server = walletFrameServer({ nodes, parentOrigin: PARENT, wallet: mainWalletOf(seed), identity, committeeOf, verify: pageCurve.verify,
-    nwc: nwc ? { pay: async () => { throw new Error('NWC payments from the frame come with the lobby part'); } } : null });
+  server = walletFrameServer({ nodes, parentOrigin: PARENT, wallet: mainWalletOf(seed), identity, committeeOf, verify: pageCurve.verify, pockets: framePockets,
+    nwc: null });   // kanban #5086: NWC from the frame comes with the lobby wiring; until then no stub that answers pay with a throw
   server.nodes = nodes;
   tell({ paired: true, hoster: server.hoster, keepWhy, how, wantsSealed: true });
 }
@@ -100,8 +108,7 @@ async function refresh() {
 let refused = false;
 const popup = (granted, why) => {
   if (!login) return false;
-  const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1'); if (PARENT) u.searchParams.append('node', PARENT);
-  const opened = window.open(u.href, 'arena-pair', 'popup,width=420,height=640');
+  const opened = window.open(pairPopupUrl(login, PARENT), 'arena-pair', 'popup,width=420,height=640');
   tell({ paired: false, needsTap: !opened, popup: !!opened, storageAccess: granted, why });
   return !!opened;
 };
@@ -109,9 +116,9 @@ document.addEventListener('click', async () => {
   if (server) return;
   // refused before (this visit, or the browser says denied): the pairing popup on this tap, while the tap still counts
   let state = null; try { state = navigator.permissions ? (await navigator.permissions.query({ name: 'storage-access' })).state : null; } catch { state = null; }
-  // WEBKIT (Safari, every iOS browser): its Storage Access API is a browser question; the pairing popup asks nothing - it is used first there
-  const webkit = /Apple/.test(String(navigator.vendor || ''));
-  if (webkit || refused || state === 'denied' || typeof document.requestStorageAccess !== 'function') { popup(false, webkit ? 'webkit: no browser question' : refused ? 'refused before' : state === 'denied' ? 'denied' : 'no Storage Access API'); return; }
+  // kanban #5087: by capability, not by vendor (pairingPath) - where the state cannot be read (WebKit) the popup goes first
+  const path = pairingPath({ permissionState: state, refused, hasStorageAccessApi: typeof document.requestStorageAccess === 'function' });
+  if (path.popup) { popup(false, path.why); return; }
   tell({ paired: false, tapped: true, permission: state });
   let granted = false, why = null;
   try { await document.requestStorageAccess(); granted = true; } catch (e) { why = String((e && e.name) || e); }
@@ -124,12 +131,12 @@ document.addEventListener('click', async () => {
 window.addEventListener('message', async (ev) => {
   const d = ev.data;
   // the pairing: from our own origin only (the login page over the opener, or the pairing popup)
-  if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'paired' && originOf(ev.origin) === originOf(SELF) && /^[0-9a-f]{64}$/.test(String(d.seed || ''))) {
+  if (d && d.proto === WALLET_FRAME_PROTO && d.t === WALLET_MSG.paired && originOf(ev.origin) === originOf(SELF) && /^[0-9a-f]{64}$/.test(String(d.seed || ''))) {
     await paired({ seed: d.seed, nwc: d.nwc || null, nodes: d.nodes || [] }, ev.source === window.parent ? 'opener' : 'popup');
     return;
   }
   // the sealed wallet the hand-over left at the node (ciphertext), from the parent; opened by the wallet key in our own origin's cookie
-  if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'sealed' && ev.source === window.parent && originOf(ev.origin) === PARENT) {
+  if (d && d.proto === WALLET_FRAME_PROTO && d.t === WALLET_MSG.sealed && ev.source === window.parent && originOf(ev.origin) === PARENT) {
     if (typeof d.sealed === 'string') sealed = d.sealed;
     if (originOf(d.login) === originOf(SELF)) login = String(d.login);
     if (await refresh()) return;
@@ -142,6 +149,7 @@ window.addEventListener('message', async (ev) => {
   // the lobby's asks: the parent's origin only (wallet-frame.js checks it is a verified node)
   if (!server || ev.source !== window.parent) return;
   const reply = await server.handle(d, ev.origin);
+  try { savePockets(localStorage, framePockets); } catch { /* this visit only */ }   // kanban #5087
   if (reply) window.parent.postMessage(reply, PARENT);
 });
 

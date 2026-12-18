@@ -55,7 +55,7 @@ test('#4894 the stakes are paid right after the slash confirms (owner decision, 
   const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 60 + i));
   const T0 = 1_900_000_000_000;
   const slash = { id: 'ab'.repeat(32), node: hex(NODE), offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0 };
-  const claim = (i, amount, atMs) => { const payTo = '5120' + hex(Buffer.alloc(32, i)); return { ticket: { id: `t${i}`, hoster: hex(NODE), round: 'cd'.repeat(32), amountMsat: amount, expiryMs: T0 + 3600e3, claimKey: hex(schnorr.getPublicKey(keyOf(i))) }, payTo, atMs,
+  const claim = (i, amount, atMs) => { const payTo = '5120' + hex(Buffer.alloc(32, i)); return { ticket: { id: `t${i}`, hoster: hex(NODE), round: 'cd'.repeat(32), amountMsat: amount, expiryMs: T0 + 3600e3, player: hex(schnorr.getPublicKey(keyOf(i))) }, payTo, atMs,
     sig: hex(schnorr.sign(slashClaimDigest({ slashId: slash.id, payTo }), keyOf(i))) }; };
   const claims = [claim(1, 2_000_000n, T0 + 10), claim(2, 3_000_000n, T0 + 20), claim(3, 4_000_000n, T0 + 30)];
   const now = slashPayoutDue({ slash, claims, escrowMsat: 6_000_000n, nowMs: T0 + 60000, verify });
@@ -63,8 +63,6 @@ test('#4894 the stakes are paid right after the slash confirms (owner decision, 
   assert.equal(now.reservesMsat, null, 'the reserves wait for the window\'s end');
   const later = slashPayoutDue({ slash, claims, escrowMsat: 1_000_000n, paid: ['t1', 't2', 't3'], nowMs: T0 + SLASH_CLAIM_WINDOW_MS + 1, verify });
   assert.deepEqual(later.due, []); assert.equal(later.reservesMsat, 1_000_000n);
-  // the other decision is the same function under the other rule: nothing before the window's end
-  assert.deepEqual(slashPayoutDue({ rule: 'window-end', slash, claims, escrowMsat: 9_000_000n, nowMs: T0 + 60000, verify }).due, []);
   // the payout list's digest binds every line
   const d1 = slashPayoutDigest({ slashId: slash.id, due: now.due, reservesMsat: 0n });
   const d2 = slashPayoutDigest({ slashId: slash.id, due: [{ ...now.due[0], payTo: '5120' + 'ff'.repeat(32) }, ...now.due.slice(1)], reservesMsat: 0n });

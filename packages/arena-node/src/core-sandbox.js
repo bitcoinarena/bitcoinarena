@@ -115,7 +115,9 @@ export function lingeringCores(name = null) {
   }
   return n;
 }
-const DEADLINE = { replay: 'callMs', stepTo: 'stepMs' };
+// kanban #5381: a day game's levelSeed is asked once per round and kept; under seat load an honest search passed ASK_MS (2 s) and the
+// timeout ended the core's thread for every later call of that game on the seat (OPR entries unanswered all day) - it gets LOAD_MS
+const DEADLINE = { replay: 'callMs', stepTo: 'stepMs', levelSeed: 'loadMs' };
 
 /** A core's files as core-hash.js hashes a tree (the rule an app takes from arena-sdk/core-hash, kanban #691): the hash, and each file's text by path. */
 function treeOf(root) {
@@ -172,7 +174,11 @@ export const RUN_LENGTH_ANSWER_MAX = 64;
  *  characters. A day game's levelSeed padded with ~2 M values inside ANSWER_MAX was revived on the seat's thread at every pluginForRound of a
  *  day round and every stranger's GET /day-board, ~1.1 s each, again every 5 s. A longer answer is refused before it is parsed. */
 export const LEVEL_SEED_ANSWER_MAX = 256;
-const ANSWER_MAX_OF = { decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX };
+/** THE LONGEST META ANSWER, in characters (kanban #5398, audit r41-hosting-2): a short name, a few flags and integers - under 512 characters.
+ *  meta is asked at every load of a core (registration, start, after each idle sweep, the day board), and a core whose name was a 1.5 M-value
+ *  array was revived on the seat's thread each time (~0.9 s). The driver now hands a short string name; a longer answer is refused unparsed. */
+export const META_ANSWER_MAX = 4 * 1024;
+const ANSWER_MAX_OF = { meta: META_ANSWER_MAX, decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX };
 const reviveFor = (op, s) => {
   const max = ANSWER_MAX_OF[op];
   if (max !== undefined && typeof s === 'string' && s.length > max) throw new Error(`the core answered ${op} with ${s.length} characters, and a ${op} answer has at most ${max}`);
@@ -377,7 +383,7 @@ function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, ar
     // kanban #1813: unknown until the core thread writes its own memory as it takes this call (before the post: never stale)
     Atomics.store(ctrl, C.FROM_MB, -1);
     port1.postMessage({ op: String(op), json: plain(input) });
-    const ms = Number.isFinite(within) ? Math.max(1, Math.min(within, { callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'])) : { callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'];
+    const ms = Number.isFinite(within) ? Math.max(1, Math.min(within, { callMs, stepMs, askMs, loadMs }[DEADLINE[op] || 'askMs'])) : { callMs, stepMs, askMs, loadMs }[DEADLINE[op] || 'askMs'];
     const a = yield* waitG(ms, op);
     // kanban #2165, #2232, #2304: a failure text past WHY_MAX (or not a string) is never thrown into the node - a bounded one is
     if (!a.ok && !whyBounded(a.why)) throw new Error(`the core failed in ${op} with a message longer than ${WHY_MAX} characters`);
@@ -491,7 +497,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
         if (slow >= KEPT_SLOW_MS)
           throw new Error(`this core's warm ghost held this seat's thread ${Math.round(slow)} ms past ${KEPT_FREE_MS} ms an ask in the last ${KEPT_WINDOW_MS / 1000} s: it is not asked again here for now`);
         const left = Math.floor(KEPT_SLOW_MS - slow + free);
-        const own = Math.min({ callMs, stepMs, askMs }[DEADLINE[op] || 'askMs'], Number.isFinite(within) ? within : Infinity);
+        const own = Math.min({ callMs, stepMs, askMs, loadMs }[DEADLINE[op] || 'askMs'], Number.isFinite(within) ? within : Infinity);
         if (left < own) { within = left; cut = true; }
       }
       try {
@@ -549,7 +555,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   // the core's meta from the thread just loaded, before it was asked anything: what a thread of its own would answer
   let meta;
   // the meta ask inside the trial's one deadline when one is given (kanban #1719)
-  try { meta = revive(kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
+  try { meta = reviveFor('meta', kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
   memo.set(`meta\0${plain({})}`, JSON.stringify(meta));
   return Object.freeze({ call, callAsync, meta, end: () => end('ended by the node'), lastEnd: () => last.lastEnd(), endedWhy: () => ended, highWaterMb: () => last.highWaterMb() });
 }

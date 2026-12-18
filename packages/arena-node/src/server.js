@@ -205,6 +205,7 @@ import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/sr
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
   servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
+import { payoutDustSats } from '../../arena-protocol/src/served-file-payout.js';   // kanban #5392
 import { pocketTicketAsk } from './pocket-door.js';   // kanban #4895
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
@@ -4391,7 +4392,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!plugin) return { why: 'that round\'s game is not an attested game this node hosts' };
       const m = marketOfRound(plugin.manifest, c);
       if (isDrawnAttest(m)) return { why: 'that round\'s attestors are drawn from the census: they meet as census nodes, not through this door' };
-      const attestors = (m.attestors || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)));
+      // the backup set's keys are pinned too (kanban #5384, #1328): their words are carried so the backup daemons can combine
+      const backup = (m.backupAttestors && Array.isArray(m.backupAttestors.attestors)) ? m.backupAttestors.attestors : [];
+      const attestors = [...(m.attestors || []), ...backup].map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)));
       if (!attestors.length) return { why: 'that round\'s manifest pins no attestor' };
       let final = false;
       try { const st = marketFinalityOf(round, fromHex(ridHex), { contract: c, manifest: plugin.manifest, nowMs: round.now() }); final = st.market === 'FINAL' || st.market === 'VOID'; } catch { final = false; }
@@ -5263,7 +5266,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const ends = new Map((census.entries || []).filter((e) => e.advert && e.advert.endpoint).map((e) => [toHex(e.pubkey), baseOf(e.advert.endpoint)]));
     const ask = async (nodes) => {
       const urls = [...new Set([...networkSeats(), ...nodes.map((n) => ends.get(n)).filter(Boolean)])];
-      const presents = [], certs = [];
+      // each asked seat's rows kept apart (kanban #5387): one seat's junk or repeated rows filled the shared 4,096 first and pushed
+      // the PRESENTs of later seats and of the candidates' own doors out of the claim
+      const presents = urls.map(() => []), certs = urls.map(() => []);
       // 256 node keys a request (the door's limit)
       for (let i = 0; i < nodes.length; i += 256) {
         const part = nodes.slice(i, i + 256);
@@ -5271,9 +5276,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           try { const r = await fetch(`${u}/presence?nodes=${part.join(',')}&to=${w.toMs}`, { signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; }
           catch { return null; }
         }));
-        for (const j of all) { if (j && Array.isArray(j.presents)) presents.push(...j.presents); if (j && Array.isArray(j.certs)) certs.push(...j.certs); }
+        all.forEach((j, k) => { if (j && Array.isArray(j.presents)) presents[k].push(...j.presents); if (j && Array.isArray(j.certs)) certs[k].push(...j.certs); });
       }
-      return { presents: presents.slice(0, 4096), certs: [...new Set(certs)].slice(0, 8192) };
+      // taken in turn, one row of each seat a pass, each row once, up to the cap: a seat gets no more room than the others' rows leave it
+      const fair = (lists, cap) => {
+        const out = [], seen = new Set();
+        for (let i = 0, more = true; more && out.length < cap; i++) {
+          more = false;
+          for (const l of lists) {
+            if (i >= l.length) continue;
+            more = true;
+            const v = l[i];
+            if (typeof v === 'string' && !seen.has(v)) { seen.add(v); out.push(v); if (out.length >= cap) break; }
+          }
+        }
+        return out;
+      };
+      return { presents: fair(presents, 4096), certs: fair(certs, 8192) };
     };
     const claim = await presence.absentForPosting({ census: census.entries.map((e) => toHex(e.pubkey)), w, ask, entries: census.entries });
     // AND THE STALLED, PAST THE ABSENT (§5A.3 "Stalled in its rounds", protocol 26, kanban #1052): every seat's notes of the 72 h, the 10 % read on what absence left
@@ -8610,9 +8629,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const j = await servedFileJudge(bytes);
     if (j.verdict !== true) return { status: j.verdict === undefined ? 503 : 409, body: { ok: false, why: j.why } };
     const id = fraudProofHash(bytes);
-    round.relayPut(id, bytes);
-    const p = j.proof, node = toHex(p.nodePubkey);
-    const kept = round.keepServedFileProof({ tupleSig: toHex(p.signature), nodePubkey: Uint8Array.from(p.nodePubkey), proofId: id, bytes, signedMs: p.timeMs, slashable: j.slashable, paid: false });
+    const p = j.proof, node = toHex(p.nodePubkey);   // the relay copy is written in keepServedFileProof's commit (kanban #5082)
+    const kept = round.keepServedFileProof({ tupleSig: toHex(p.signature), nodePubkey: Uint8Array.from(p.nodePubkey), proofId: id, bytes, signedMs: p.timeMs, slashable: j.slashable });
     if (kept.fresh) {
       console.log(`#4894 [slash] ${SERVED_FOREIGN_FILE} ${node.slice(0, 16)} ${p.path}: proof ${toHex(id).slice(0, 16)} ${j.slashable ? 'filed for the slash' : 'recorded (not slashed)'}`);
       gossipServedFile(bytes, { accused: node }).catch(() => {});
@@ -8642,11 +8660,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   /** The slash a proof id stands as here: { id, node, offenceMs, slashMs, confirmedMs, escrowMsat } or null (no start of it seen). */
   const servedFileSlashOf = (proofHex) => {
     if (servedFileGiven && servedFileGiven.slashOf) return servedFileGiven.slashOf(proofHex);
-    const p = round.servedFileProofs({ limit: 500 }).find((x) => toHex(x.proofId) === proofHex && x.slashable);
-    if (!p) return null;
+    // kanban #5081: the proof row by its key (a find() among the newest 500 lost an older slash once more were kept)
+    const p = round.servedFileProofById(fromHex(proofHex));
+    if (!p || !p.slashable) return null;
     let h = null; try { h = round.db.prepare('SELECT * FROM slash_holds WHERE proof_id = ?').get(proofHex); } catch { h = null; }
-    if (!h) return null;
-    return { id: proofHex, node: toHex(p.nodePubkey), offenceMs: p.signedMs, slashMs: Number(h.seen_ms), confirmedMs: Number(h.seen_ms), escrowMsat: BigInt(h.hold_value || 0) * 1000n };
+    // kanban #5081: a hold whose value is not read yet stands for no slash - never an escrow of 0 (a signed list that pays nobody)
+    if (!h || h.hold_value == null || !(Number(h.hold_value) > 0)) return null;
+    return { id: proofHex, node: toHex(p.nodePubkey), offenceMs: p.signedMs, slashMs: Number(h.seen_ms), confirmedMs: Number(h.seen_ms), escrowMsat: BigInt(h.hold_value) * 1000n };
   };
   /** A pocket ticket with its seat signatures, verified: the ticket object or null. */
   const servedFileTicket = async (json, sigs) => {
@@ -8661,23 +8681,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const drawn = roster.committeeFor(rid, 'game', { posted: contract });
       const seats = [...(contract.nodes || []), ...(drawn.ok ? drawn.committee.map((e) => e.pubkey || e) : [])];
       if (!P.pocketTicketStands(t, sigs, { seats, need: P.pocketThreshold(contract), verify: verifyBip340 }).ok) return null;
-      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs), ...(t.claimKey ? { claimKey: toHex(t.claimKey) } : {}) };
+      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs) };   // kanban #5092: no claimKey - the ticket codec signs none, so one here would be unsigned
     } catch { return null; }
   };
   /** What a player's verified lock in the ticket's round holds (this seat's entries of that player). */
   const servedFileLockedMsat = (t) => {
     try { return round.entriesOf(fromHex(t.round)).filter((e) => toHex(e.entry.playerPubkey) === String(t.player)).reduce((a, e) => a + BigInt(e.entry.stakeMsat || 0n), 0n); } catch { return 0n; }
   };
-  const servedFileClaimsOf = (proofHex) => round.db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms').all(proofHex).map((r) => JSON.parse(r.body)).map((c) => ({ ...c, ticket: { ...c.ticket, amountMsat: BigInt(c.ticket.amountMsat) } }));
+  const servedFileClaimsOf = (proofHex) => round.db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms, ticket_id').all(proofHex).map((r) => JSON.parse(r.body)).map((c) => ({ ...c, ticket: { ...c.ticket, amountMsat: BigInt(c.ticket.amountMsat) } }));
+  const SLASH_CLAIM_RELAY_SLACK_MS = 60000;   // kanban #5391
   const takeSlashClaim = async (b, { gossip = true } = {}) => {
     const proofHex = String((b && b.slash) || '').toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(proofHex) || !b.ticket || !/^([0-9a-f]{2}){2,80}$/.test(String(b.payTo || '')) || !/^[0-9a-f]{128}$/.test(String(b.sig || '')))
       return { status: 400, body: { ok: false, why: 'JSON { slash: proof id, ticket, sigs, payTo (script hex), sig (the claim key over slash id and payTo) }' } };
+    // kanban #5392: payTo becomes an output of the escrow spend every census-key holder signs - only a standard template is taken
+    if (payoutDustSats(String(b.payTo).toLowerCase()) === null) return { status: 400, body: { ok: false, why: 'payTo is no standard output script (P2PKH, P2SH, P2WPKH, P2WSH, P2TR)' } };
     const slash = servedFileSlashOf(proofHex);
     if (!slash) return { status: 409, body: { ok: false, why: 'no SERVED_FOREIGN_FILE slash of that proof stands here (yet)' } };
     const t = await servedFileTicket(b.ticket, b.sigs || []);
     if (!t) return { status: 409, body: { ok: false, why: 'that pocket ticket does not stand under its round\'s seats here' } };
-    const claim = { ticket: t, payTo: String(b.payTo), sig: String(b.sig), atMs: Number.isSafeInteger(b.atMs) && b.atMs <= Date.now() ? b.atMs : Date.now() };
+    // kanban #5391: the claim's time is this seat's own clock when it first takes the claim, never a time the claimant wrote. A claim relayed
+    // by a peer may keep the relayer's time only within SLASH_CLAIM_RELAY_SLACK_MS of this seat's clock, so honest seats (who see a claim
+    // within seconds) keep the same time and build the same payout order, and a forged "relayed" body gains at most that slack
+    const nowMs = Date.now();
+    const relayedMs = b.relayed === true && Number.isSafeInteger(b.atMs) ? b.atMs : null;
+    const claim = { ticket: t, payTo: String(b.payTo), sig: String(b.sig), atMs: relayedMs === null ? nowMs : Math.min(nowMs, Math.max(nowMs - SLASH_CLAIM_RELAY_SLACK_MS, relayedMs)) };
     const st = slashClaimStands({ claim, slash, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
     if (!st.ok) return { status: 409, body: { ok: false, why: st.why } };
     const r = round.db.prepare('INSERT OR IGNORE INTO served_file_claims (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)')
@@ -9454,11 +9482,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return null;
   };
   // the entry held aside under this id (a 32-byte id), entered once the federation holds its stake lock; true when it is now stored here
-  const enterPendingLockless = async (eid) => {
+  // `handed`: the lock this hand-over brings ({ kind: 'stake' | 'fee', fields }), or null (POST /lock-claim)
+  const enterPendingLockless = async (eid, handed = null) => {
     const hex = toHex(new Uint8Array(eid));
     const found = [...pendingLockless.entries()].find(([k, p]) => k.endsWith(`|${hex}`) && pendingLive(p));
     if (!found) return false;
     const [key, { contract, proof }] = found;
+    // A JUNK HAND-OVER ASKS NOTHING (kanban #5385, audit r40 entry-1 of #4298): a stranger looped POST /lock with a made-up lock over 40 held-aside
+    // entries of his own each second, spent the seat-wide probe budget first, and the honest player's own hand-over found no entry (404) until the
+    // close. A lock that is not this entry's - its refund key not the entry player's, a stake lock's image not the entry's stake point - can never
+    // enter it: refused here before any federation read, without spending the budget
+    if (handed && handed.fields && !lockFitsHeldEntry(contract, handed.kind, handed.fields)) return false;
     if (!(await stakeLockHeldAtEntry(contract))) return false;
     if (round.entry(eid)) return true;   // a parallel hand-over entered it meanwhile
     try { round.enter(contract, { stakeLockHeld: true, proof }); } catch { return false; }
@@ -9480,6 +9514,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the stake-lock read queue every honest stake and fee check waits in. At most LOCKLESS_PROBES_PER_SEC held-aside reads a second per seat
   const LOCKLESS_PROBES_PER_SEC = 16;
   let locklessBudget = { secondMs: 0, n: 0 };
+  // the lock handed for a held-aside entry is that entry's own: the entry player's refund key, and for a stake lock the entry's stake point as its image
+  const lockFitsHeldEntry = (contract, kind, fields) => {
+    try {
+      if (toHex(fields.refundPk) !== toHex(refundKeyOf(contract.playerPubkey))) return false;
+      if (kind === 'stake') return fields.paymentImage.kind === 'point' && toHex(fields.paymentImage.bytes) === toHex(contract.stakePoint);
+      return true;
+    } catch { return false; }
+  };
+  // OUTSIDE THE SEAT-WIDE BUDGET: AN ENTRY WHOSE HANDOUT ITS OWN STAKE LOCK PINNED (kanban #5385): the door already read that lock in the federation
+  // when the handout came with it (#1596, stakeLockMadeFor, round.js pinHandout), and one lock outpoint pins one handout (#2644) - so a stranger
+  // without sats has none, and the well-formed hand-overs he can still loop over his own held entries never starve this one (still once per
+  // LOCKLESS_PROBE_MS per entry)
+  const pinnedByOwnLock = (contract) => {
+    try {
+      if (typeof round.handoutPinnedBy !== 'function') return false;
+      const op = contract.stakeLockOutpoint, ref = contract.vssSharesRef;
+      const pinned = round.handoutPinnedBy(contract.roundId, `${toHex(op.txid)}:${BigInt(op.outIdx)}`);
+      return !!pinned && ref instanceof Uint8Array && pinned === toHex(ref);
+    } catch { return false; }
+  };
   const stakeLockHeldAtEntry = async (contract) => {
     try {
       const op = contract.stakeLockOutpoint;
@@ -9492,10 +9546,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if ((locklessProbed.get(key) || 0) > nowMs) return false;
       if (locklessProbed.size > 4096) for (const [k, t] of locklessProbed) if (t <= nowMs) locklessProbed.delete(k);   // only the spent ones go
       if (locklessProbed.size > 4096) return false;
-      const second = Math.floor(nowMs / 1000);
-      if (locklessBudget.secondMs !== second) locklessBudget = { secondMs: second, n: 0 };
-      if (locklessBudget.n >= LOCKLESS_PROBES_PER_SEC) return false;
-      locklessBudget.n++;
+      if (!pinnedByOwnLock(contract)) {
+        const second = Math.floor(nowMs / 1000);
+        if (locklessBudget.secondMs !== second) locklessBudget = { secondMs: second, n: 0 };
+        if (locklessBudget.n >= LOCKLESS_PROBES_PER_SEC) return false;
+        locklessBudget.n++;
+      }
       locklessProbed.set(key, nowMs + LOCKLESS_PROBE_MS);
       const row = round.get(contract.roundId);
       if (!row) return false;
@@ -13339,12 +13395,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/asset/')) {
         const m = /^\/asset\/([0-9a-f]{64})$/.exec(url.pathname);
         if (!m) return text(res, 404, 'an asset is GET /asset/<sha256, 64 lower-case hex>');
-        const f = hostedAssets.file(m[1]);
+        const f = hostedAssets.file(m[1], String(req.headers['sec-fetch-dest'] || ''));   // kanban #5399: the type the asking page loads
         if (!f.ok) return text(res, f.status, f.why);
         const signed = servedHeader({ kind: SERVED_KIND.ASSET, subject: fromHex(m[1]), bodyHash: fromHex(m[1]), time: Math.floor(Date.now() / 1000),
           nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
         res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': ASSET_CSP,
-          'cache-control': 'public, max-age=31536000, immutable, no-transform', etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
+          'cache-control': 'public, max-age=31536000, immutable, no-transform', vary: 'sec-fetch-dest', etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
           'cross-origin-resource-policy': 'cross-origin' });
         if (req.method === 'HEAD') return res.end();
         const st = createReadStream(f.abs);
@@ -17751,7 +17807,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got, (key, v) => (typeof v === 'bigint' ? String(v) : v)));
       }
-      if (req.method === 'POST' && ['/batch', '/batch-certificate', '/batch-void-ask', '/batch-void', '/sell'].includes(url.pathname)) {
+      if (req.method === 'POST' && ['/batch', '/batch-certificate', '/batch-signature', '/batch-void-ask', '/batch-void', '/sell'].includes(url.pathname)) {
         const id = Buffer.from(url.searchParams.get('round') || '', 'hex');
         if (id.length !== 32) return text(res, 400, `POST ${url.pathname}?round=<id>`);
         const rid = new Uint8Array(id);
@@ -17760,6 +17816,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let got;
         if (url.pathname === '/batch') got = await orderBook.acceptSynced(rid, body);
         else if (url.pathname === '/batch-certificate') got = orderBook.certify(rid, body);
+        else if (url.pathname === '/batch-signature') got = orderBook.takeSignature(rid, body);   // RULED 16238 point 3 (kanban #5395)
         else if (url.pathname === '/batch-void') got = orderBook.applyVoid(rid, body);
         else if (url.pathname === '/sell') {
           got = orderBook.ask(rid, 'sell', body);
@@ -17991,7 +18048,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         try { fields = lockFieldsFromJson(JSON.parse(Buffer.from(await read(req)).toString('utf8'))); }
         catch (e) { refusedBody(e); return text(res, 400, `that is not a stake lock: ${e.message}`); }
         timing.bodyMs = Date.now() - lt0;
-        if (!round.entry(eid)) await enterPendingLockless(eid);   // an entry held aside past the lockless cap (kanban #2174)
+        if (!round.entry(eid)) await enterPendingLockless(eid, { kind: 'stake', fields });   // an entry held aside past the lockless cap (kanban #2174)
         const stored = round.entry(eid);
         if (!stored) return text(res, 404, 'this node holds no such entry');
         { const why = offerRefusalOfRound(decodeEntryContract(stored).roundId, { held: true }); if (why) return text(res, 409, `lock refused: ${why}`); }   // kanban #1848
@@ -18031,7 +18088,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let fields;
         try { fields = lockFieldsFromJson(JSON.parse(Buffer.from(await read(req)).toString('utf8'))); }
         catch (e) { refusedBody(e); return text(res, 400, `that is not a fee lock: ${e.message}`); }
-        if (!round.entry(eid)) await enterPendingLockless(eid);   // an entry held aside past the lockless cap (kanban #2174)
+        if (!round.entry(eid)) await enterPendingLockless(eid, { kind: 'fee', fields });   // an entry held aside past the lockless cap (kanban #2174)
         const stored = round.entry(eid);
         if (!stored) return text(res, 404, 'this node holds no such entry');
         // NAMED ONLY ONCE THE ENTRY IS HELD HERE (kanban #1688): a stranger's fee lock for a made-up id kept a tx_steps row under that id
@@ -19712,9 +19769,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return r.ok ? json(res, 201, r) : text(res, r.status || 400, r.why);
       }
       if (heartbeat && req.method === 'POST' && url.pathname === '/heard') {
-        let body; try { body = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a JSON list of HEARDs'); }
+        // read at most 1 MiB, not the 8 MiB default (kanban #5402): an honest list is one slot's committee HEARDs
+        let body; try { body = JSON.parse(Buffer.from(await read(req, 1 << 20)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, e && e.tooLarge ? 413 : 400, 'a JSON list of HEARDs'); }
         const r = heartbeat.takeHeard(body);
-        return r.ok ? json(res, 201, r) : text(res, 400, r.why);
+        return r.ok ? json(res, 201, r) : text(res, r.status || 400, r.why);
       }
       if (heartbeat && req.method === 'GET' && url.pathname === '/heartbeat-cert') {
         let rid; try { rid = fromHex(url.searchParams.get('round') || ''); } catch { rid = null; }
@@ -20475,13 +20533,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/checkpoints') {
         const rid = Buffer.from(url.searchParams.get('round') || '', 'hex');
         const eid = Buffer.from(url.searchParams.get('entry') || '', 'hex');
-        const c = round.checkpoints(rid, eid);
-        res.writeHead(200, {
-          'content-type': 'application/octet-stream',
-          'x-checkpoints': String(c.count),
-          ...CORS,
-        });
-        return res.end(Buffer.from(c.bytes));
+        // kanban #5394: kept until the run changes (runAnswer, #3943) - a 10,800-mark run's 2.5 MB was rebuilt on every stranger's ask
+        return sendRunAnswer(res, runAnswer('checkpoints', rid, eid, () => {
+          const c = round.checkpoints(rid, eid);
+          return { status: 200, body: Buffer.from(c.bytes), headers: { 'content-type': 'application/octet-stream', 'x-checkpoints': String(c.count), ...CORS } };
+        }));
       }
 
       // THE RECEIPTS, beside the marks and in the same shape.
@@ -20493,13 +20549,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/receipts') {
         const rid = Buffer.from(url.searchParams.get('round') || '', 'hex');
         const eid = Buffer.from(url.searchParams.get('entry') || '', 'hex');
-        const r = round.receipts(rid, eid);
-        res.writeHead(200, {
-          'content-type': 'application/octet-stream',
-          'x-receipts': String(r.count),
-          ...CORS,
-        });
-        return res.end(Buffer.from(r.bytes));
+        // kanban #5394: kept until the run changes (runAnswer, #3943) - ~10.5 MB of receipts was rebuilt on every stranger's ask
+        return sendRunAnswer(res, runAnswer('receipts', rid, eid, () => {
+          const r = round.receipts(rid, eid);
+          return { status: 200, body: Buffer.from(r.bytes), headers: { 'content-type': 'application/octet-stream', 'x-receipts': String(r.count), ...CORS } };
+        }));
       }
 
       // WHO IS ON THE COMMITTEE FOR THIS ROUND, answered off the chain: the

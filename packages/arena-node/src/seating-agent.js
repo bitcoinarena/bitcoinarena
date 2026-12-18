@@ -1415,7 +1415,20 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
             const sig = a.sig && a.sig[w.role];
             // the members' signatures it hands on (kanban #5204), at most `slots` of them, each checked as from its signer
             const relayed = a.relay && Array.isArray(a.relay[w.role]) ? a.relay[w.role].slice(0, w.slots) : [];
-            if (w.phase === PHASE.CLOSED) for (const x of relayed) if (x && typeof x === 'object') keepSig(w, x);
+            // A RELAYED SIGNATURE IS HELD TO #4018's BUDGET (kanban #5383, audit r40-gossip-1): only one over the seating this node signed, by a member of
+            // it, is read (relayOf hands on nothing else), and each that fails its check (justification included) counts into the peer's
+            // BAD_VERIFIES_PER_BATCH of this tick; past it the peer's relay is not read until the next tick. One seat listing `slots` junk relays under
+            // every open round cost R x 2 x 7 failed BIP-340 checks per tick (84 at 6 rounds) against a bound of 8.
+            if (w.phase === PHASE.CLOSED) {
+              for (const x of relayed) {
+                if ((badOf.get(b) || 0) >= BAD_VERIFIES_PER_BATCH) break;
+                if (!x || typeof x !== 'object' || !relayedOverMine(w, x)) continue;
+                if (keepSig(w, x) === 'bad') {
+                  const n = (badOf.get(b) || 0) + 1; badOf.set(b, n);
+                  if (n === BAD_VERIFIES_PER_BATCH) log(`[seating] ${BAD_VERIFIES_PER_BATCH} signatures from ${b} do not verify: the rest of its answers is not read this tick`);
+                }
+              }
+            }
             if (sig && typeof sig === 'object') {
               if (w.phase === PHASE.CLOSED) keepSig(w, sig);
               if (w.phase === PHASE.JOINING || (w.phase === PHASE.CLOSED && !mySignature(w.t.rid, w.role))) sigs.push(sig);
@@ -2012,7 +2025,16 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: joined late - signed the seating of ${best.list.length} that ${best.n} seated member(s) signed (table's first round, started without its certificate)`);
   }
 
-  /** Another seated node's signature, kept when it verifies: over the seating this node signed, or (kanban #738) over another one. */
+  /** A relayed signature worth a check (kanban #5383): over the seating this node signed, by another member of it. */
+  function relayedOverMine(w, got) {
+    const signed = mySignature(w.t.rid, w.role);
+    if (!signed || !Array.isArray(got.seated) || !got.node) return false;
+    const node = String(got.node).toLowerCase();
+    let list; try { list = got.seated.map((k) => String(k).toLowerCase()); } catch { return false; }
+    return node !== me && list.join(',') === signed.seated.join(',') && signed.seated.includes(node);
+  }
+  /** Another seated node's signature, kept when it verifies: over the seating this node signed, or (kanban #738) over another one.
+   *  Returns 'bad' when a signature check (or its justification's) failed (kanban #5383: the relay's budget). */
   function keepSig(w, got) {
     const signed = mySignature(w.t.rid, w.role);
     if (!signed || !got.signature || !Array.isArray(got.seated) || !got.node) return;
@@ -2034,7 +2056,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     let justification = null, leftIds = [];
     if (listsPresent && got.justification) {
       let j; try { j = decodeJustification(fromHex(String(got.justification))); } catch { return; }
-      if (!verifyJustification(j, { roundId: w.t.rid, role: w.role, drawn: w.drawnKeys, slots: w.slots, verify, signer: fromHex(node), onto: list.map(fromHex) }).ok) return;
+      if (!verifyJustification(j, { roundId: w.t.rid, role: w.role, drawn: w.drawnKeys, slots: w.slots, verify, signer: fromHex(node), onto: list.map(fromHex) }).ok) return 'bad';
       justification = fromHex(String(got.justification));
       leftIds = leftOf(w, j);
     }
@@ -2055,7 +2077,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     }
     const signedId = listsPresent ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(justification)) : fromHex(id);
     let good = false; try { good = verify(fromHex(got.signature), signedId, fromHex(node)); } catch { good = false; }
-    if (good) good = takePresigs(w.t.rid, w.t.contract, node, got.presigs);
+    if (!good) return 'bad';
+    good = takePresigs(w.t.rid, w.t.contract, node, got.presigs);
     if (good) db.prepare('INSERT OR IGNORE INTO seat_sigs (round_id, role, seating, node, signature, justification, seated) VALUES (?, ?, ?, ?, ?, ?, ?)').run(w.t.rid, w.role, id, node, fromHex(got.signature), justification, JSON.stringify(list));
   }
   /** The ids of the seatings a justification's chain leaves (kanban #744): its own, then the signer's steps before. */
