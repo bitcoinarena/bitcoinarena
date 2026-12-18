@@ -1476,39 +1476,10 @@ export class OrderBook {
   async #proposalOf(base, rid, k, timeoutMs = this.fetchTimeoutMs, over = null) { const a = await this.#ask(`${base}/batch-proposal?round=${rid}&k=${k}`, {}, timeoutMs, over); return a.ok ? a.body : null; }
 
   /**
-   * ONE ROUND OF ASKS THAT ENDS BY A DEADLINE (kanban #5213): `send(i, timeLeft, over)` asks seat i and answers what it got. timeLeft() is read when
-   * the request starts - in a seat's lane, after whatever is queued before it - and gives min(fetchTimeoutMs, deadline - now), or 0 once the round
-   * is over: such a request is not sent. An answer counts (answers[i], `take(i, a)`) only while the round is open. It closes at the deadline, once
-   * every seat answered, or by close() (the asker has its decision), and `over` then gives up what is still on its way. next() waits for the next
-   * answer or the close. waiting() lists the seats still to answer while it is open. endBy(t) brings the deadline forward to t, never back.
+   * A SEAT IS ASKED ONCE NOTHING BELOW k IS UNDECIDED THERE (`ready(i)`, go()): a seat that holds a lower batch undecided cannot sign k late
+   * (#signGuard), so it declines k for good. This seat's own answer waits the same way, for its own store.
    */
-  #asking(n, send, deadline, take = () => {}) {
-    const answers = Array(n).fill(null), done = Array(n).fill(false), ac = new AbortController();
-    let open = true, left = n, fresh = false, wake = null, timer = null;
-    const ping = () => { fresh = true; const w = wake; wake = null; if (w) w(); };
-    const close = () => { if (!open) return; open = false; clearTimeout(timer); ac.abort(); ping(); };
-    const endBy = (t) => { if (!open || !(t < deadline)) return; deadline = t; clearTimeout(timer); timer = setTimeout(close, Math.max(0, deadline - this.now())); };
-    if (Number.isFinite(deadline)) timer = setTimeout(close, Math.max(0, deadline - this.now()));
-    const timeLeft = () => (open ? Math.min(this.fetchTimeoutMs, deadline - this.now()) : 0);
-    for (let i = 0; i < n; i++) Promise.resolve(send(i, timeLeft, ac.signal)).then((a) => { if (!open) return; answers[i] = a ?? null; done[i] = true; take(i, a); left--; ping(); });
-    const over = () => !open || left <= 0;
-    return {
-      answers, over, close, endBy, waiting: () => (open ? done.flatMap((d, i) => (d ? [] : [i])) : []),
-      next: () => new Promise((r) => { const go = () => { fresh = false; r(); }; if (fresh || over()) go(); else wake = go; }),
-    };
-  }
-
-  /** A round of #asking to its end: every answer in, or the deadline. */
-  async #roundEnd(q) { while (!q.over()) await q.next(); q.close(); }
-
-  /**
-   * A pending batch decided, from the proposals and if need be the seats' answers: certified, void, or still pending. Every post goes through
-   * the lead's lane to its seat (`send(i, f)`, lead()); the decision, once stored here, is handed out without waiting for it (kanban #5213).
-   * THE VOID ASK ENDS BY k'S DEADLINE (kanban #5213, `deadline`, lead()): each seat's ask gets what is left when its lane reaches it, and k is decided
-   * on the answers in so far after each one - certified, void or decided under another set as soon as they prove it, else on what is in at the deadline.
-   * It waited for every seat: one slow seat's answer, or one behind a slow certificate in its lane, held k's own set past its limit.
-   */
-  async #decide(roundIdBytes, m, k, record, id, sigs, peers, known, send, deadline) {
+  #decide(roundIdBytes, m, k, record, id, peers, known, send, ready, then) {
     const rid = toHex(roundIdBytes);
     const toAll = (path, body) => Promise.all(peers.map((b, i) => send(i, () => this.#post(b, path, body))));
     const certified = (counted) => {
@@ -1518,8 +1489,11 @@ export class OrderBook {
       toAll(`/batch-certificate?round=${rid}`, cert);
       return { state: 'CERTIFIED', sigs: counted.length };
     };
-    const counted = this.#counted(m, id, sigs);
-    if (counted.length >= m.needed) return certified(counted);
+    const out = { d: null, look: () => {}, go: () => {} };
+    const take = (d) => { out.d = d; then(); };
+    const signed = () => known.sigs.filter((s) => s.batchId === id);
+    const counted = this.#counted(m, id, signed());
+    if (counted.length >= m.needed) { take(certified(counted)); return out; }
     // this seat's own signed ask, naming the set k's leader signed (kanban #1167: the seats answer nothing else)
     // with the record and the signatures counted so far (kanban #2103): a seat that never got the set signs it late (#lateSign)
     const bare = this.voidAskFor(roundIdBytes, k, record);
@@ -1528,10 +1502,11 @@ export class OrderBook {
     // NO BARE VOID ASK (kanban #4123, ruling #4356 part 1): the ask always carries the asker's view of k - its record and every signature
     // over it the asker holds; a seat that holds the record signs it (it was only absent) instead of declining
     const ask = bare && { ...bare, record, sigs: counted };
-    if (!ask) return { state: 'PENDING', why: `the set of batch ${k} does not read: no void ask for it` };
-    const q = this.#asking(peers.length, (i, timeLeft, over) => send(i, () => { const ms = timeLeft(); return ms > 0 ? this.#post(peers[i], `/batch-void-ask?round=${rid}&k=${k}`, ask, ms, over) : null; }), deadline);
-    let own = null;
-    const judge = (answers) => {
+    if (!ask) { take({ state: 'PENDING', why: `the set of batch ${k} does not read: no void ask for it` }); return out; }
+    const answers = peers.map(() => null), asked = peers.map(() => false), over = new AbortController();
+    let left = peers.length, own = null;
+    const ownReady = () => !this.pending(roundIdBytes, { lapsedOut: true }).some((j) => j < Number(k));
+    const judge = () => {
       // RULED #4426 (kanban #4184; version 40): an answer's record of k that is another leader-signed set than this one, or the pair an answer
       // carries, voids k here by proof; the proof goes to every peer, and the book goes on
       if (proposesEvents(m.contract)) {
@@ -1546,11 +1521,11 @@ export class OrderBook {
           return { state: 'VOID', why: `batch ${k}'s leader signed two sets of it (kanban #4184)` };
         }
       }
-      own = own || this.voidAsk(roundIdBytes, k, ask);
+      if (!own && ownReady()) own = this.voidAsk(roundIdBytes, k, ask);
       // AN ANSWER'S CERTIFICATE NO LONGER THAN THE ROUND'S SEATS (kanban #2175): a longer one is ignored, never verified
-      const all = [own, ...answers.filter((a) => a && a.ok && (a.certificate == null || (Array.isArray(a.certificate) && a.certificate.length <= m.seats.length)))];
+      const all = [...(own ? [own] : []), ...answers.filter((a) => a && a.ok && (a.certificate == null || (Array.isArray(a.certificate) && a.certificate.length <= m.seats.length)))];
       // a seat that holds the batch certified without having signed it answers the certificate (kanban #1150: it used to decline it)
-      const now = this.#counted(m, id, [...counted, ...all.filter((a) => a.signed && a.batchId === id).map((a) => ({ seat: a.seat, signature: a.signed })),
+      const now = this.#counted(m, id, [...signed(), ...all.filter((a) => a.signed && a.batchId === id).map((a) => ({ seat: a.seat, signature: a.signed })),
         ...all.filter((a) => Array.isArray(a.certificate) && a.batchId === id).flatMap((a) => a.certificate)]);
       if (now.length >= m.needed) return certified(now);
       // A CERTIFICATE FOR ANOTHER SET DECIDES k (kanban #1697, #1762): k's leader signed two sets and the threshold signed the other one -
@@ -1589,10 +1564,24 @@ export class OrderBook {
       toAll(`/batch-void?round=${rid}`, body);
       return { state: 'VOID', declined: declines.length, sets: body.sets ? body.sets.length : 0 };
     };
-    let d = judge([]);
-    while (d.state === 'PENDING' && !q.over()) { await q.next(); d = judge(q.answers); }
-    q.close();
-    return d;
+    out.look = () => {
+      if (out.d && out.d.state !== 'PENDING') return;
+      const d = judge();
+      if (d.state === 'PENDING' && left > 0) return;
+      const was = out.d;
+      out.d = d;
+      if (d.state !== 'PENDING') over.abort();
+      if (!was || d.state !== 'PENDING') then();
+    };
+    out.go = () => peers.forEach((b, i) => {
+      if (asked[i] || over.signal.aborted || !ready(i)) return;
+      asked[i] = true;
+      send(i, () => (over.signal.aborted ? null : this.#post(b, `/batch-void-ask?round=${rid}&k=${k}`, ask, this.fetchTimeoutMs, over.signal)))
+        .then((a) => { answers[i] = a; left--; out.look(); });
+    });
+    out.go();
+    out.look();
+    return out;
   }
 
   /**
@@ -1677,20 +1666,23 @@ export class OrderBook {
     // skip k and the other sign a set of it - and the first to end would clear the other's `leading`
     if (this.leadingNow.has(key)) return refuse(`this seat is leading batch ${k} already`);
     this.leadingNow.add(key);
-    // THE DECIDED BATCHES' DELIVERIES FINISH ON THEIR OWN (kanban #5213, review w3v3 finding 1): a certificate or void is posted once it is stored
-    // here, so k is no longer `leading` while they travel - one slow seat's replies held k's lead past k+1's budget. lead() still ends after them,
-    // AND NO LATER THAN k'S LIMIT (rulings 16093, 16094, `run.until`): a delivery to a seat that does not answer goes on without the lead.
-    // AN EXPIRED LEAD IS BACK AT ONCE (re-review of w3v7: begun at +1960, it asked for votes at +2290 and was back at +2330 against +2000): it signs
-    // nothing of k, and its decision of k-1 and k-2 goes on with each ask's own timeout - k stays `leading` here until that has ended.
-    const run = { lanes: [], until: Infinity, expired: false };
-    const once = this.#leadOnce(roundIdBytes, k, opts, run).finally(() => this.leadingNow.delete(key));
-    if (run.expired) { once.catch(() => {}); return refuse(`batch ${k}'s limit had passed when its lead began: only the batches before it are decided`); }
-    const out = await once;
-    let timer = null;
-    const limit = Number.isFinite(run.until) ? new Promise((r) => { timer = setTimeout(r, Math.max(0, run.until - this.now())); }) : null;
-    await (limit ? Promise.race([Promise.all(run.lanes), limit]) : Promise.all(run.lanes));
-    clearTimeout(timer);
-    return out;
+    const run = { lanes: [], until: Infinity, backstop: Infinity, expired: false, over: false };
+    const once = this.#leadOnce(roundIdBytes, k, opts, run);
+    once.catch(() => {});
+    const timers = [];
+    const at = (t, v) => (Number.isFinite(t) ? new Promise((r) => { timers.push(setTimeout(() => r(v), Math.max(0, t - this.now()))); }) : null);
+    try {
+      if (run.expired) return refuse(`batch ${k}'s limit had passed when its lead began: only the batches before it are decided`);
+      const backstop = at(run.backstop, refuse(`batch ${k}'s limit came before its lead ended: nothing of it is signed`));
+      const out = await (backstop ? Promise.race([once, backstop]) : once);
+      const until = at(run.until);
+      await (until ? Promise.race([Promise.all(run.lanes), until]) : Promise.all(run.lanes));
+      return out;
+    } finally {
+      for (const t of timers) clearTimeout(t);
+      run.over = true;
+      this.leadingNow.delete(key);
+    }
   }
 
   /** The skip of batch k this seat made as its leader (kanban #5213, ruling 15989 A (i)): { why, skippedMs }, or null. */
@@ -1720,43 +1712,47 @@ export class OrderBook {
     // or set, which the seat signs only above a decided k-1 - and a slow seat's lane holds up no other. lead() ends once every lane has.
     lanes.push(...peers.map(() => Promise.resolve()));
     const send = (i, f) => (lanes[i] = lanes[i].then(f));
-    // K'S TIMES (kanban #5213), set once. Each ask before k's set gets what is left of its time when the ask starts, and is not sent once nothing is
-    // (#asking). Four rounds gave each path its own timeout or reserve, and each time another path spent a whole second after most of k's time had
-    // gone; the next left the first proposals and a late start (another round's lead ran first here) without a limit.
-    // - leadEnd, k's limit (rulings 16093, 16094): its maxLag, and the same seat's next turn - a lead ends before k + n's cutoff.
-    // - run.until, a tenth of an interval before it, whatever the timers' slack: k's posts and the wait for their answers end by it.
-    // A lead begun at run.until or later can sign nothing of k: it only decides k-1 and k-2 (an expired batch's recovery), with each ask's own timeout,
-    // and lead() is back at once.
-    // EACH WAIT ENDS WHEN THE WORK STILL TO FOLLOW IT NO LONGER FITS BEFORE run.until (`before`), and only work still to come is reserved for (re-review
-    // of w3v7: a fixed split cut the first proposals at its gathering mark with nothing left to decide, and let the refresh spend the void ask's time).
-    // - `sign`: k's set built, signed and posted - a tenth of an interval (the posts took 45-60 ms on seven local seats). Every wait leaves it.
-    // - `voidAsk`: a void ask, while a batch below k is pending - an interval (340 ms void asks lost k-1 with a quarter of one left). The waits that
-    //   only spare a void ask leave it: the refresh, and the first proposals once one lists such a batch.
-    // A late start leaves each a share of what is left instead: signing half of it, the void ask half of the rest. The re-ask of k-1's leader keeps its
-    // end, half an interval before leadEnd (ruling 15989 1; not shortened, ruling 16094).
     const B = this.intervalMs;
+    // k's limit (rulings 16093, 16094: its maxLag, and the same seat's next turn).
     const leadEnd = this.cutoffOf(k) + Math.min(this.maxLagMs, m.contract.nodes.length * B);
-    run.until = leadEnd - Math.floor(B / 10);
-    const expired = t0 >= run.until;
+    const deadlineGap = Math.floor(B / 20), backstopGap = Math.floor(B / 50), lastStartGap = Math.floor(B / 10);
+    const D = leadEnd - deadlineGap;
+    run.until = D;
+    run.backstop = leadEnd - backstopGap;
+    const expired = t0 >= leadEnd - lastStartGap;
     run.expired = expired;
-    const sign = Math.min(Math.floor(B / 10), Math.floor((run.until - t0) / 2));
-    const voidAsk = Math.min(B, Math.floor((run.until - t0 - sign) / 2));
-    const before = (...work) => (expired ? Infinity : run.until - work.reduce((t, ms) => t + ms, 0));
-    const pollBy = Math.min(before(sign), leadEnd - Math.floor(B / 2));
-    const toLimit = () => Math.min(this.fetchTimeoutMs, run.until - this.now());
-    const postByLimit = (b, path, body) => { const ms = toLimit(); return ms > 0 ? this.#post(b, path, body, ms) : refuse(`batch ${k}'s limit has passed: nothing more is posted for it`); };
-    // a batch below k pending (listed by a proposal, or held here): a void ask may follow the first proposals (its items are checked once the round has
-    // ended, #pendingWorthTaking; one that does not stand costs this round at most the void ask's share)
-    const below = (p) => !!p && Array.isArray(p.pending) && p.pending.some((x) => x && typeof x === 'object' && /^[0-9]{1,15}$/.test(String(x.k)) && Number(x.k) < Number(k));
-    const first = this.#asking(peers.length, (i, timeLeft, over) => { const ms = timeLeft(); return ms > 0 ? this.#proposalOf(peers[i], rid, k, ms, over) : null; },
-      before(sign), (i, p) => { if (below(p)) first.endBy(before(sign, voidAsk)); });
-    if (this.pending(roundIdBytes).some((x) => x < Number(k))) first.endBy(before(sign, voidAsk));
-    await this.#roundEnd(first);
-    const asked = first.answers;
-    const proposals = [this.proposal(roundIdBytes, k), ...asked.filter(Boolean)];
-    const tProposals = this.now();
+    // the re-ask of k-1's leader keeps its end, half an interval before leadEnd (ruling 15989 1; not shortened, ruling 16094)
+    const pollBy = leadEnd - Math.floor(B / 2);
+    const prevK = Number(k) - 1;
+    const prevLagEnd = this.cutoffOf(prevK) + this.maxLagMs;
+    const ridBuf = Buffer.from(roundIdBytes);
+    const certifiedHere = (kn) => { const r = this.db.prepare('SELECT batch_id, certificate FROM market_batches WHERE round_id = ? AND k = ?').get(ridBuf, kn); return r && r.certificate ? String(r.batch_id) : null; };
+    const S = {
+      own: this.proposal(roundIdBytes, k),
+      latest: peers.map(() => null),
+      inFlight: peers.map(() => 0),
+      unanswered: peers.map(() => false),
+      thresholdAt: null,
+      pending: new Map(),
+      deciding: new Map(),
+      gaveUp: new Set(),
+      recorded: new Set(),
+      prevSaid: null,
+      prevAskedAt: t0,
+      silentReasked: false,
+      reaskedAfterVoid: false,
+      yielded: false,
+    };
+    const decided = [], heldOut = new Set();
+    // kanban #4466: the cancels and sells a lapsed batch's sets name (id -> its entry), held out as its orders are - see below
+    const lapsedEvents = new Map();
+    let holdBefore = null;
+    // an order the leader itself holds tradable, unbatched, from before the cutoff and the close (its own #check asks the same)
+    const limit = Math.min(this.cutoffOf(k), Number(m.contract.entryCloseMs));
+    const orderQ = this.db.prepare('SELECT batch, received_ms FROM market_orders WHERE order_id = ?');
+    const readyHere = (o) => { const r = orderQ.get(o);
+      return !!r && r.batch === null && Number(r.received_ms) < limit && !(holdBefore !== null && Number(r.received_ms) < holdBefore); };
     // 1. EVERY PENDING BATCH FIRST: certified, void, or the book waits
-    const pending = new Map();
     // A PENDING ITEM COUNTS ONLY IF ITS LEADER SIGNED IT (kanban #1519: one seat listing an invented batch - junk leaderSig, or no
     // record at all - made every leader's lead() refuse "still undecided" or throw, for every batch after: no seat signs it and none can
     // decline it, #askStands refusing an unsigned set). Checked as #askStands checks a void ask: k inside the round's book, the record
@@ -1766,36 +1762,137 @@ export class OrderBook {
     // refused "still undecided"; a past leader signed a second set for its own batch already certified - every seat answers the
     // certificate under the other id, nobody declines, and the book froze for good). A pending k' above the batch led here is skipped:
     // its own leader decides it in its turn (it is k there). A k this seat holds CERTIFIED under another id is decided: skipped too.
-    const ridBuf = Buffer.from(roundIdBytes);
-    const certifiedHere = (kn) => { const r = this.db.prepare('SELECT batch_id, certificate FROM market_batches WHERE round_id = ? AND k = ?').get(ridBuf, kn); return r && r.certificate ? String(r.batch_id) : null; };
-    // AND BOUNDED PER PROPOSAL BEFORE ANY SIGNATURE (kanban #1934, #1971, #2004): #pendingWorthTaking. `only`: the items of that k alone
-    const takePending = (p, only = null) => {
-      const list = only === null || !Array.isArray(p.pending) ? p.pending : p.pending.filter((x) => x && typeof x === 'object' && String(x.k) === only);
-      for (const x of this.#pendingWorthTaking(roundIdBytes, m, list)) {
-        if (Number(x.k) > Number(k) || (only !== null && String(x.k) !== only)) continue;
+    // AND BOUNDED PER PROPOSAL BEFORE ANY SIGNATURE (kanban #1934, #1971, #2004): #pendingWorthTaking
+    const takePending = (p) => {
+      for (const x of this.#pendingWorthTaking(roundIdBytes, m, p.pending)) {
+        if (Number(x.k) > Number(k) || (expired && Number(x.k) === Number(k))) continue;
         const held = certifiedHere(Number(x.k));
         if (held !== null && held !== String(x.batchId)) continue;
-        if (!pending.has(String(x.k))) pending.set(String(x.k), { ids: new Map(), sigs: [] });
-        const q = pending.get(String(x.k));
+        if (!S.pending.has(String(x.k))) S.pending.set(String(x.k), { ids: new Map(), sigs: [] });
+        const q = S.pending.get(String(x.k));
         if (x.ownSig) q.sigs.push({ seat: p.seat, signature: x.ownSig, batchId: x.batchId });
         q.sigs.push({ seat: x.record.leader, signature: x.record.leaderSig, batchId: x.batchId });
         q.ids.set(x.batchId, x.record);
       }
     };
-    for (const p of proposals) takePending(p);
     // A BATCH VOID HERE IS DECIDED AGAIN ONLY FOR A SEAT THAT STILL HOLDS IT SIGNED (kanban #3537, #2114 variant): VOID is for good, yet a k
     // void here went through #decide again - a void ask to every seat and a void posted to every seat, ~50 ms a k - each time a seat listed
     // it pending. One seat's proposal listing records of its own past k's (its own leaderSig, nothing more) made every lead() void again
     // every k it had voided before: 7 new and 7 old ones held one batch 860 ms against a 500 ms interval, and PENDING_PER_PROPOSAL lets it
     // list 64. Such a k is skipped unless a seat other than its leader proves, by its own signature over a set of k, that it holds k signed
     // (a seat the void never reached): for it the void is decided and handed out again, as before.
-    for (const [pk, q] of pending) {
-      if (this.#state(ridBuf, Number(pk)) !== BATCH.VOID) continue;
-      const leader = toHex(this.leaderOf(m.contract, BigInt(pk))).toLowerCase();
+    const stands = (pk) => {
+      if (this.#state(ridBuf, Number(pk)) !== BATCH.VOID) return true;
+      const q = S.pending.get(pk), leader = toHex(this.leaderOf(m.contract, BigInt(pk))).toLowerCase();
       const others = q.sigs.filter((s) => String(s.seat).toLowerCase() !== leader);
-      if (![...q.ids.keys()].some((bid) => this.#counted(m, bid, others.filter((s) => s.batchId === bid)).length)) pending.delete(pk);
-    }
-    const decided = [], heldOut = new Set();
+      return [...q.ids.keys()].some((bid) => this.#counted(m, bid, others.filter((s) => s.batchId === bid)).length);
+    };
+    const prevLeader = toHex(this.leaderOf(m.contract, prevK)).toLowerCase();
+    const isPrev = (p) => !!p && String(p.seat).toLowerCase() === prevLeader;
+    const leadsPrev = (p) => Array.isArray(p.leading) && p.leading.map(String).includes(String(prevK));
+    const listsPrev = (p) => Array.isArray(p.pending) && p.pending.some((x) => x && String(x.k) === String(prevK));
+    const said = () => [S.own, ...S.latest.filter(Boolean)];
+    // THE PREVIOUS BATCH'S SET IS HELD, OR NONE CAN STILL COME (kanban #4087, spec ruling #4357 1 - option D): two overlapping leads (k-1's
+    // leader still collecting its proposals, BATCH_FETCH_MS 1 s > the 500 ms interval) put the same orders into k-1 and k and split the seats
+    // 4/3 for good. This leader leads k only when it holds k-1's set (a record with its leader's signature: signed, certified or listed pending
+    // by a seat), k-1 is void here, k-1's leader answered that it leads nothing of k-1 (it led it, or it skipped it: ruling 15989 1), or k-1's
+    // maxLag has passed; else k is SKIPPED (ruling 15957, below) and its orders wait for k+1. A normal batch costs nothing.
+    const prevHeld = () => S.pending.has(String(prevK)) || [BATCH.SIGNED, BATCH.CERTIFIED, BATCH.VOID].includes(this.#state(ridBuf, prevK))
+      || said().some((p) => isPrev(p) && !leadsPrev(p) && !listsPrev(p));
+    let fresh = false, wake = null;
+    const ping = () => { fresh = true; if (wake) wake(); };
+    const next = (until) => new Promise((r) => {
+      let timer = null;
+      const go = () => { clearTimeout(timer); wake = null; fresh = false; r(); };
+      if (fresh) { go(); return; }
+      wake = go;
+      if (Number.isFinite(until)) timer = setTimeout(go, Math.max(0, until - this.now()));
+    });
+    const flights = new Set();
+    const heard = (i, p, sent) => {
+      S.unanswered[i] = !p;
+      if (!p) { if (isPrev(S.latest[i])) S.prevSaid = null; return; }
+      if (isPrev(p)) S.prevSaid = { p, sent };
+      S.latest[i] = p;
+      if (S.thresholdAt === null && said().length >= m.needed) S.thresholdAt = this.now();
+      takePending(p);
+    };
+    const reconsider = () => { for (const x of S.deciding.values()) { x.go(); x.look(); } ping(); };
+    const askProposal = (i, through = null) => {
+      const ac = new AbortController();
+      let sent = this.now();
+      flights.add(ac);
+      S.inFlight[i]++;
+      const go = () => { if (ac.signal.aborted) return null; sent = this.now(); return this.#proposalOf(peers[i], rid, k, this.fetchTimeoutMs, ac.signal); };
+      Promise.resolve(through ? through(i, go) : go()).then((p) => { flights.delete(ac); S.inFlight[i]--; if (!ac.signal.aborted) heard(i, p, sent); reconsider(); });
+    };
+    const land = () => { for (const ac of flights) ac.abort(); };
+    takePending(S.own);
+    peers.forEach((_, i) => askProposal(i));
+    const round = () => Math.min(Math.floor(B / 10), S.thresholdAt === null ? Infinity : Math.max(Math.floor(B / 50), Math.ceil(1.5 * (S.thresholdAt - t0))));
+    const settled = (pk) => { const d = S.deciding.get(pk)?.d; return !!d && d.state !== 'PENDING'; };
+    const ready = (pk) => (i) => {
+      const p = S.latest[i];
+      if (!p) return S.unanswered[i] && !S.inFlight[i];
+      return !(Array.isArray(p.pending) && p.pending.some((x) => {
+        const j = String(x && x.k);
+        return Number(j) < Number(pk) && S.pending.has(j) && stands(j) && !settled(j) && !this.lapsed(Number(j));
+      }));
+    };
+    const moreComing = () => {
+      const coming = peers.map((_, i) => i).filter((i) => S.inFlight[i] > 0);
+      if (!coming.length) return false;
+      const ps = said();
+      const lists = (p, key, x) => Array.isArray(p[key]) && p[key].some((y) => String(y) === x);
+      const short = (key, ok) => {
+        const n = new Map();
+        for (const p of ps) for (const x of Array.isArray(p[key]) ? p[key] : []) n.set(String(x), (n.get(String(x)) || 0) + 1);
+        return [...n].some(([x, c]) => c < m.needed && ok(x) && c + coming.filter((i) => !S.latest[i] || !lists(S.latest[i], key, x)).length >= m.needed);
+      };
+      return short('orders', (o) => readyHere(o) && !heldOut.has(o)) || (proposesEvents(m.contract) && short('events', (e) => lists(S.own, 'events', e)));
+    };
+    const lastSlot = BigInt(this.cutoffOf(Number(k) + 1)) > m.contract.entryCloseMs + BigInt(this.intervalMs);
+    const plan = () => {
+      const now = this.now(), r = round(), by = (rounds) => D - rounds * r, due = [by(1), by(2), pollBy, prevLagEnd, S.prevAskedAt + Math.floor(B / 10)];
+      const ks = [...S.pending.keys()].filter(stands).sort((a, b) => Number(a) - Number(b));
+      const open = ks.filter((pk) => !S.gaveUp.has(pk) && !settled(pk));
+      const ask = open.find((pk) => !S.deciding.has(pk));
+      if (ask !== undefined && open.every((pk) => Number(pk) >= Number(ask) || this.lapsed(Number(pk)))) return { act: 'decide', pk: ask };
+      for (const pk of open) {
+        const d = S.deciding.get(pk)?.d;
+        const end = expired ? Infinity : by(1 + open.filter((x) => Number(x) > Number(pk)).length);
+        due.push(end);
+        if (d || now >= end) return { act: 'giveUp', pk, why: d ? d.why : `no decision ${now - t0} ms into batch ${k}'s lead`, late: !d };
+      }
+      if (expired) return open.length || S.inFlight.some(Boolean) ? { act: 'wait', until: Infinity } : { act: 'stop' };
+      const voided = [...S.deciding.values()].some((x) => x.d && x.d.state === 'VOID');
+      if (!open.length && voided && !S.reaskedAfterVoid && now < by(2)) return { act: 'reaskAfterVoid' };
+      // K-1'S LEADER IS ASKED AGAIN BEFORE k IS SKIPPED FOR IT (spec ruling 15989 1, review finding 1)
+      const held = prevHeld();
+      const mayLead = !held && !!S.prevSaid && leadsPrev(S.prevSaid.p);
+      // k-1's set may still come: inside its maxLag, or past it while its leader answers an ask sent after the maxLag that it still leads k-1
+      const prevOpen = !held && (now < prevLagEnd || (mayLead && S.prevSaid.sent >= prevLagEnd));
+      let prevAskFlying = false;
+      if (!held && now < pollBy) {
+        const at = S.latest.findIndex(isPrev);
+        if (at >= 0 && mayLead) {
+          if (!S.inFlight[at] && now >= S.prevAskedAt + Math.floor(B / 10)) return { act: 'poll', seats: [at] };
+          prevAskFlying = true;
+        } else if (at < 0) {
+          const silent = peers.map((_, i) => i).filter((i) => !S.latest[i]);
+          if (silent.some((i) => S.inFlight[i])) prevAskFlying = true;
+          else if (prevOpen && !S.silentReasked && silent.length) return { act: 'poll', seats: silent, silent: true };
+        }
+      }
+      // BATCH k IS SKIPPED WHILE k-1'S SET MAY STILL COME and nobody is left to ask (spec ruling 15957): the one batch the ruling accepts
+      if (prevOpen && !prevAskFlying && !lastSlot) return { act: 'skip', why: `batch ${prevK}'s set may still come from its leader`, late: now >= pollBy };
+      const more = moreComing();
+      // A SEAT THAT ANSWERED REFUSES A SET WITHOUT ITS PROPOSAL (#reportsShown, RULED #4361 (b)): a first proposal on its way is waited for while k's
+      // set still fits twice after it
+      const unheard = peers.some((_, i) => S.inFlight[i] > 0 && !S.latest[i]);
+      if (open.length || prevAskFlying || (more && now < by(1)) || (unheard && now < by(2))) return { act: 'wait', until: Math.min(...due.filter((t) => t > now)) };
+      return { act: 'build', holdBack: prevOpen, late: more || unheard };
+    };
     // BATCH k IS SKIPPED WHILE k-1 IS PENDING (spec ruling 15957, kanban #5213): k-1 neither certified nor LAPSED here, k carries no order and
     // no set is made - not a set without the orders reported before cutoff(k) (the leader's own #signGuard refused it: ok:false) nor an empty
     // certified one. Like a lapse, SKIPPED is no batch state: every seat holds k ABSENT, its reported orders unbatched, and k+1 carries them
@@ -1816,135 +1913,70 @@ export class OrderBook {
         const rec = JSON.parse(held.record), sigs = held.certificate ? JSON.parse(held.certificate) : [], ms = this.now() - t0;
         return { ok: true, state: this.#state(ridBuf, Number(k)), batchId: String(held.batch_id), orderIds: rec.orders || [], cancels: (rec.cancels || []).length,
           sells: (rec.sells || []).length, heldBy: sigs.length, of: m.contract.nodes.length, certified: !!held.certificate, decided, already: true,
-          timings: { proposalsMs: tProposals - t0, signedMs: ms, certifiedMs: ms } };
+          timings: { proposalsMs: ms, signedMs: ms, certifiedMs: ms } };
       }
       this.db.prepare('INSERT OR IGNORE INTO market_batch_skips (round_id, k, why, skipped_ms) VALUES (?, ?, ?, ?)').run(ridBuf, Number(k), text, this.now());
       return { ok: false, state: 'SKIPPED', k: String(k), why: text, decided };
     };
+    // A LAPSED BATCH DOES NOT HOLD THE BOOK (kanban #4123, ruling #4356 part 2) - undecided BATCH_LAPSE_MS past its
+    // cutoff, it is passed over and every order its sets name is held out of this batch, never matched twice should its certificate appear later.
     // THE LAST SLOT OF THE ROUND DOES NOT SKIP (spec ruling 15989 B, review finding 3): no batch after it can be signed (its cutoff would be past the
     // entry close + one interval), so a skip would carry its orders nowhere. With k-1 pending it holds back what k-1 may carry - the orders of k-1's
     // sets, or (its set may still come) every order from before cutoff(k-1), rule D as before 15957 - and books its other orders.
-    const lastSlot = BigInt(this.cutoffOf(Number(k) + 1)) > m.contract.entryCloseMs + BigInt(this.intervalMs);
-    // kanban #4466: the cancels and sells a lapsed batch's sets name (id -> its entry), held out as its orders are - see below
-    const lapsedEvents = new Map();
-    const decideOne = async (pk, q) => {
-      // the set most seats signed (an honest seat signs one set per batch)
-      const tally = (bid) => q.sigs.filter((s) => s.batchId === bid).length;
-      const [id, record] = [...q.ids].sort((a, b) => tally(b[0]) - tally(a[0]))[0];
-      const d = await this.#decide(roundIdBytes, m, pk, record, id, q.sigs.filter((s) => s.batchId === id), peers, { sigs: q.sigs, records: q.ids }, send, before(sign));
-      // A LAPSED BATCH DOES NOT HOLD THE BOOK (kanban #4123, ruling #4356 part 2): undecided BATCH_LAPSE_MS past its cutoff, it is passed over
-      // and every order its sets name is held out of this batch - never matched twice, should its certificate appear later
-      if (d.state === 'PENDING' && this.lapsed(pk)) {
-        for (const rec of q.ids.values()) for (const o of (rec && Array.isArray(rec.orders) ? rec.orders : [])) heldOut.add(String(o));
+    const giveUp = (pk, why) => {
+      S.gaveUp.add(pk);
+      const q = S.pending.get(pk);
+      const orders = () => { for (const rec of q.ids.values()) for (const o of (rec && Array.isArray(rec.orders) ? rec.orders : [])) heldOut.add(String(o)); };
+      if (this.lapsed(Number(pk))) {
+        orders();
         for (const rec of q.ids.values()) {
           for (const c of (rec && Array.isArray(rec.cancels) ? rec.cancels : [])) { try { lapsedEvents.set(toHex(cancelId({ roundId: roundIdBytes, entryId: fromHex(String(c.entry)) })), String(c.entry)); } catch { /* unread */ } }
           for (const x of (rec && Array.isArray(rec.sells) ? rec.sells : [])) { try { lapsedEvents.set(toHex(sellId({ roundId: roundIdBytes, entryId: fromHex(String(x.entry)), outcome: x.outcome, price: BigInt(x.price), sharesMsat: BigInt(x.sharesMsat), nonce: BigInt(x.nonce) })), String(x.entry)); } catch { /* unread */ } }
         }
-        decided.push({ k: pk, state: 'LAPSED', why: d.why });
+        decided.push({ k: pk, state: 'LAPSED', why });
         return null;
       }
-      decided.push({ k: pk, ...d });
-      if (d.state === 'PENDING' && Number(pk) === Number(k) - 1) {
-        if (!lastSlot) return skipped(`batch ${pk} is still undecided (${d.why})`);
-        for (const rec of q.ids.values()) for (const o of (rec && Array.isArray(rec.orders) ? rec.orders : [])) heldOut.add(String(o));   // ruling 15989 B
-        return null;
-      }
-      if (d.state === 'PENDING') return refuse(`batch ${pk} is still undecided (${d.why}): the book does not move on before it is`);
+      decided.push({ k: pk, state: 'PENDING', why });
+      if (expired) return null;
+      if (Number(pk) !== prevK) return refuse(`batch ${pk} is still undecided (${why}): the book does not move on before it is`);
+      if (!lastSlot) return skipped(`batch ${pk} is still undecided (${why})`);
+      orders();   // ruling 15989 B
       return null;
     };
-    const prevK = Number(k) - 1;
-    const prevLeader = toHex(this.leaderOf(m.contract, prevK)).toLowerCase();
-    const isPrev = (p) => !!p && String(p.seat).toLowerCase() === prevLeader;
-    const leadsPrev = (p) => Array.isArray(p.leading) && p.leading.map(String).includes(String(prevK));
-    const listsPrev = (p) => Array.isArray(p.pending) && p.pending.some((x) => x && String(x.k) === String(prevK));
-    // K-1'S LEADER'S LATEST ANSWER (review w3v3 finding 2): { p, sent }, the ask it last answered and when that ask went out; null once an ask of it
-    // went unanswered. An unanswered re-ask left its old `leading` standing, and k-1 open past its maxLag: k+1 skipped though k had ended.
-    let prevSaid = (() => { const p = asked.find(isPrev); return p ? { p, sent: t0 } : null; })();
-    const swap = (i, p) => { const at = asked[i] ? proposals.indexOf(asked[i]) : -1; if (at >= 0) proposals[at] = p; else proposals.push(p); asked[i] = p; };
-    // one more proposal of seat i, inside its round's time (#asking's timeLeft): { p, sent }, p null when it gave none or was not asked
-    const askAgain = async (i, timeLeft, over) => { const ms = timeLeft(), sent = this.now(); return { p: ms > 0 ? await this.#proposalOf(peers[i], rid, k, ms, over) : null, sent }; };
-    const heard = (i, { p, sent }) => { if (p) { if (isPrev(p)) prevSaid = { p, sent }; swap(i, p); } else if (isPrev(asked[i])) prevSaid = null; };
-    // A PENDING BATCH'S SIGNATURES FROM THE SEATS THEMSELVES BEFORE A VOID ASK (ruling 15989 1, review finding 1): a seat that signed it after it
-    // answered here (or whose certificate is still on its way) lists it pending, with its signature, on its next answer. The seats that answered are
-    // asked once more - a GET, outside the lanes, that makes no seat sign or decline - and the batch is certified at once when the threshold signed it.
-    // Only for k-1 and k-2, whose leads may still be on their way: one seat listing many pending items of its own k's (#2114) costs at most two such
-    // rounds, and only the items of that k are read from them.
-    // IT ENDS ONCE IT HAS DECIDED OR CANNOT (kanban #5213): when the threshold signed a set of pk, or when the seats still to answer that have not
-    // signed that set are too few to bring it there - the void ask then decides pk with the late signatures (#lateSign) - and when the void ask after it
-    // would no longer fit. The admission estimate it had held back the refresh that would have certified k-2 at +550 ms (a 390 ms first
-    // answer reserved against a 30 ms second one). A seat still to answer that signed the set counts for nothing (re-review of w3v6: k-1's leader,
-    // 900 ms on every proposal, held a refresh at four signatures of five open to the deadline, and the void ask that would have found the fifth at
-    // any of three fast seats was never sent).
-    const retake = (pk) => { pending.delete(pk); for (const p of proposals) if (p) takePending(p, pk); };
-    // the seats that signed each set of pk, counted (null for a pk no seat lists pending any more: it is decided)
-    const signedSets = (pk) => { const q = pending.get(pk); return q ? [...q.ids.keys()].map((bid) => this.#counted(m, bid, q.sigs.filter((x) => x.batchId === bid))) : null; };
-    const signers = (pk) => { const sets = signedSets(pk); return sets ? Math.max(0, ...sets.map((c) => c.length)) : m.needed; };
-    // the seats still to answer (`waiting`, peer indices) can bring a set of pk to the threshold
-    const mayReach = (pk, waiting) => (signedSets(pk) || []).some((c) => {
-      const have = new Set(c.map((x) => String(x.seat).toLowerCase()));
-      return c.length + waiting.filter((i) => !asked[i] || !have.has(String(asked[i].seat).toLowerCase())).length >= m.needed;
-    });
-    const refresh = async (pk) => {
-      retake(pk);
-      const q = this.#asking(peers.length, (i, timeLeft, over) => (asked[i] ? askAgain(i, timeLeft, over) : null), before(sign, voidAsk), (i, a) => { if (a) heard(i, a); });
-      for (; !q.over() && signers(pk) < m.needed && mayReach(pk, q.waiting()); retake(pk)) await q.next();
-      q.close();
-    };
-    for (const [pk] of [...pending].sort((a, b) => Number(a[0]) - Number(b[0]))) {
-      if (Number(pk) >= prevK - 1 && signers(pk) < m.needed) await refresh(pk);
-      if (!pending.has(pk)) continue;   // no seat lists it pending any more: certified meanwhile
-      const out = await decideOne(pk, pending.get(pk));
-      if (out) return out;
+    const ended = (out, { keepAsking = false } = {}) => { if (!keepAsking) land(); return out; };
+    let built = false;
+    while (!built) {
+      for (const [pk, x] of S.deciding) if (settled(pk) && !S.recorded.has(pk)) { S.recorded.add(pk); decided.push({ k: pk, ...x.d }); }
+      if (run.over) return ended(refuse(`batch ${k}'s lead is over`), { keepAsking: true });
+      const a = plan();
+      // A STEP DUE BY THE TIME ALONE WAITS ONE MORE TURN (`late`): the loop wakes on the first of the answers that came in while it was busy, and the
+      // others, already in, are read before it gives up on a batch, cuts the proposals or skips
+      if (a.late && !S.yielded) { S.yielded = true; await new Promise((r) => setTimeout(r, 0)); continue; }
+      switch (a.act) {
+        case 'wait': S.yielded = false; await next(a.until); break;
+        case 'decide': {
+          const q = S.pending.get(a.pk);
+          // the set most seats signed (an honest seat signs one set per batch)
+          const tally = (bid) => q.sigs.filter((s) => s.batchId === bid).length;
+          const [id, record] = [...q.ids].sort((x, y) => tally(y[0]) - tally(x[0]))[0];
+          S.deciding.set(a.pk, this.#decide(roundIdBytes, m, a.pk, record, id, peers, { sigs: q.sigs, records: q.ids }, send, ready(a.pk), reconsider));
+          break;
+        }
+        case 'giveUp': { const out = giveUp(a.pk, a.why); if (out) return ended(out); break; }
+        case 'reaskAfterVoid': S.reaskedAfterVoid = true; S.own = this.proposal(roundIdBytes, k); peers.forEach((_, i) => askProposal(i, send)); break;
+        case 'poll': S.prevAskedAt = this.now(); if (a.silent) S.silentReasked = true; for (const i of a.seats) askProposal(i); break;
+        case 'skip': return ended(skipped(a.why));
+        case 'stop': return ended(refuse(`batch ${k}'s limit had passed when its lead began: only the batches before it were decided`));
+        case 'build': holdBefore = a.holdBack ? this.cutoffOf(prevK) : null; built = true; break;
+        default: throw new Error(`lead: no step ${a.act}`);
+      }
     }
-    // THE PREVIOUS BATCH'S SET IS HELD, OR NONE CAN STILL COME (kanban #4087, spec ruling #4357 1 - option D): two overlapping leads (k-1's
-    // leader still collecting its proposals, BATCH_FETCH_MS 1 s > the 500 ms interval) put the same orders into k-1 and k and split the seats
-    // 4/3 for good. This leader leads k only when it holds k-1's set (a record with its leader's signature: signed, certified or listed pending
-    // by a seat), k-1 is void here, k-1's leader answered that it leads nothing of k-1 (it led it, or it skipped it: ruling 15989 1), or k-1's
-    // maxLag has passed; else k is SKIPPED (ruling 15957, above) and its orders wait for k+1. A normal batch costs nothing.
-    const prevHeld = () => pending.has(String(prevK)) || [BATCH.SIGNED, BATCH.CERTIFIED, BATCH.VOID].includes(this.#state(ridBuf, prevK))
-      || proposals.some((p) => isPrev(p) && !leadsPrev(p) && !listsPrev(p));
-    // k-1's leader said `leading` on its latest answer
-    const prevMayLead = () => !prevHeld() && !!prevSaid && leadsPrev(prevSaid.p);
-    // k-1's set may still come: inside its maxLag, or past it while its leader answers an ask sent after the maxLag that it still leads k-1
-    const prevOpen = () => !prevHeld() && (this.now() - this.cutoffOf(prevK) < this.maxLagMs
-      || (prevMayLead() && prevSaid.sent - this.cutoffOf(prevK) >= this.maxLagMs));
-    // K-1'S LEADER IS ASKED AGAIN BEFORE k IS SKIPPED FOR IT (spec ruling 15989 1, review finding 1): its answer was read when this lead began. One
-    // slow seat holds every leader's asks ~700 ms against the 500 ms interval, so k-1's leader was still collecting then (`leading`) and had ended -
-    // skipped, or signed its set - by the decision; each next leader skipped on that stale answer, five in a row. Until pollBy k-1's leader is
-    // asked again (a seat that did not answer too: no answer is not taken for "leads nothing"), while its latest answer says it leads k-1. A set of
-    // k-1 it lists then goes the normal way (refresh, decideOne) in what is left of k's time; a k-1 it skipped or led is held. Else k is
-    // SKIPPED: the one batch ruling 15957 accepts.
-    for (let tries = 0; !expired && (prevOpen() || prevMayLead()) && this.now() < pollBy; tries++) {
-      const known = asked.findIndex(isPrev);
-      // the first time: k-1's leader, or every seat that did not answer when its leader is among them; after that only a leader still collecting
-      const targets = known >= 0 ? (prevMayLead() ? [known] : []) : (tries === 0 ? peers.map((_, i) => i).filter((i) => !asked[i]) : []);
-      if (!targets.length) break;
-      if (tries > 0) await new Promise((r) => setTimeout(r, Math.max(1, Math.min(Math.floor(this.intervalMs / 10), pollBy - this.now()))));
-      await this.#roundEnd(this.#asking(targets.length, (j, timeLeft, over) => askAgain(targets[j], timeLeft, over), pollBy, (j, a) => heard(targets[j], a)));
-      if (!prevSaid || !listsPrev(prevSaid.p)) continue;
-      // k-1's leader holds its set signed now: it is decided, with the other seats' signatures of it (refresh) first
-      await refresh(String(prevK));
-      if (pending.has(String(prevK))) { const out = await decideOne(String(prevK), pending.get(String(prevK))); if (out) return out; }
-      break;
-    }
-    let holdBefore = null;
-    if (prevOpen()) {
-      if (!lastSlot) return skipped(`batch ${prevK}'s set may still come from its leader`);
-      holdBefore = this.cutoffOf(prevK);   // ruling 15989 B: rule D in the last slot
-    }
-    // A VOID BATCH'S ORDERS ARE UNBATCHED AGAIN at every seat now: the proposals are asked once more, so they count - each behind the void in its
-    // seat's lane and before k's signing; a seat that gives none by then keeps the proposal it gave first (kanban #5213)
-    if (decided.some((d) => d.state === 'VOID')) {
-      await this.#roundEnd(this.#asking(peers.length, (i, timeLeft, over) => send(i, () => askAgain(i, timeLeft, over)), before(sign), (i, a) => { if (a.p) swap(i, a.p); }));
-      proposals[0] = this.proposal(roundIdBytes, k);
-    }
+    land();
+    const tProposals = this.now();
+    const proposals = said();
     // 2. THE NEW SET: orders tradable at at least the threshold of seats; every cancel and sell that stands
     const seen = new Map();
     for (const p of proposals) for (const o of p.orders || []) seen.set(o, (seen.get(o) || 0) + 1);
-    // an order the leader itself holds tradable, unbatched, from before the cutoff and the close (its own #check asks the same)
-    const limit = Math.min(this.cutoffOf(k), Number(m.contract.entryCloseMs));
-    const readyHere = (o) => { const r = this.db.prepare('SELECT batch, received_ms FROM market_orders WHERE order_id = ?').get(o);
-      return !!r && r.batch === null && Number(r.received_ms) < limit && !(holdBefore !== null && Number(r.received_ms) < holdBefore); };
     // ONE SET THE SAME THRESHOLD OF SEATS LISTED WHOLE (kanban #2103): R listed by one 5-seat subset and S by another went into one set,
     // and each seat missing one lock refused the whole set - 4 signatures with one seat down, a batch neither certified nor void. An
     // order joins only while at least the threshold of proposals list every order taken so far (most-listed first); the rest wait
@@ -2031,17 +2063,35 @@ export class OrderBook {
     if (!record.orders.length && !record.cancels.length && !record.sells.length) return { ok: true, empty: true, decided };
     const idc = this.#recordId(roundIdBytes, record);
     if (!idc.ok) return idc;
+    if (run.over) return refuse(`batch ${k}'s lead is over: its set is not signed`);
     record.leaderSig = toHex(schnorr.sign(fromHex(idc.id), this.round.identity.secret));
     const own = await this.acceptSynced(roundIdBytes, record);
     if (!own.ok) return own;
-    // K'S SIGNATURES ARE WAITED FOR UNTIL run.until, AND NO LONGER (kanban #5213, re-review of w3v6): k's set goes in each seat's lane after what is
-    // queued there - a decided k-1's certificate or void, which the seat needs first - and a seat whose lane has not answered by then counts as
-    // unanswered. k is certified from the signatures in; its certificate follows the set in each lane (a 965 ms certificate of k-1 ahead of k's set
-    // held lead() to +2128 ms against +2006: the posts checked the time only when their lane reached them, and lead() waited for the whole lane).
-    let stop = null;
-    const until = new Promise((r) => { stop = setTimeout(() => r(refuse(`no answer to batch ${k}'s set by its limit`)), Math.max(0, run.until - this.now())); });
-    const answers = await Promise.all(peers.map((b, i) => Promise.race([send(i, () => postByLimit(b, `/batch?round=${rid}`, record)), until])));
-    clearTimeout(stop);
+    if (run.over) return refuse(`batch ${k}'s lead is over: its set is not posted`);
+    const toLimit = () => Math.min(this.fetchTimeoutMs, D - this.now());
+    const postByLimit = (b, path, body) => { const ms = toLimit(); return ms > 0 && !run.over ? this.#post(b, path, body, ms) : refuse(`batch ${k}'s limit has passed: nothing more is posted for it`); };
+    const signers = [{ seat: own.seat, signature: own.signature }];
+    let cert = null, failed = null;
+    const certify = () => {
+      if (cert || failed || dropCertificate) return;
+      const sigs = this.#counted(m, idc.id, signers);
+      if (sigs.length < m.needed) return;
+      const c = { record, sigs };
+      const mine = this.certify(roundIdBytes, c);
+      if (!mine.ok) { failed = mine; return; }
+      cert = c;
+      peers.forEach((b, i) => send(i, () => this.#post(b, `/batch-certificate?round=${rid}`, c)));
+    };
+    const answers = peers.map(() => refuse(`no answer to batch ${k}'s set by its limit`));
+    const signedBy = (i, a) => { answers[i] = a; if (a.ok) { signers.push({ seat: a.seat, signature: a.signature }); certify(); } };
+    certify();
+    await new Promise((resolve) => {
+      let left = peers.length, open = true, stop = null;
+      const done = () => { open = false; clearTimeout(stop); resolve(); };
+      stop = setTimeout(done, Math.max(0, D - this.now()));
+      if (!left) done();
+      peers.forEach((b, i) => send(i, () => postByLimit(b, `/batch?round=${rid}`, record)).then((a) => { if (!open) return; signedBy(i, a); if (--left === 0) done(); }));
+    });
     // A SEAT THAT MISSED THE BATCH OF A CANCEL'S OR SELL'S ORDER (kanban #2000, skeptic 4 of #1489 fix:attest:2): an honest seat that was
     // unreachable while that batch was certified (n - needed may be) holds nothing of it, so its ledger refuses the cancel or sell and
     // it refuses the whole set - the book lost its fault margin over one cancel, and a k1 leader could cause it on purpose by handing
@@ -2061,23 +2111,15 @@ export class OrderBook {
       if (certs.length) {
         await Promise.all(peers.map(async (b, i) => {
           if (!behind(answers[i])) return;
-          await Promise.all(certs.map((cert) => postByLimit(b, `/batch-certificate?round=${rid}`, cert)));
-          answers[i] = await postByLimit(b, `/batch?round=${rid}`, record);
+          await Promise.all(certs.map((c) => postByLimit(b, `/batch-certificate?round=${rid}`, c)));
+          signedBy(i, await postByLimit(b, `/batch?round=${rid}`, record));
         }));
       }
     }
     const tSigned = this.now();
-    const sigs = this.#counted(m, idc.id, [{ seat: own.seat, signature: own.signature }, ...answers.filter((a) => a.ok).map((a) => ({ seat: a.seat, signature: a.signature }))]);
-    let certified = false;
-    if (sigs.length >= m.needed && !dropCertificate) {
-      const cert = { record, sigs };
-      const mine = this.certify(roundIdBytes, cert);
-      if (!mine.ok) return mine;
-      peers.forEach((b, i) => send(i, () => this.#post(b, `/batch-certificate?round=${rid}`, cert)));
-      certified = true;
-    }
-    return { ok: true, batchId: idc.id, orderIds: orders, cancels: record.cancels.length, sells: record.sells.length, heldBy: sigs.length, of: m.contract.nodes.length,
-      certified, decided, refused: answers.filter((a) => !a.ok).map((a) => a.why),
+    if (failed) return failed;
+    return { ok: true, batchId: idc.id, orderIds: orders, cancels: record.cancels.length, sells: record.sells.length, heldBy: this.#counted(m, idc.id, signers).length,
+      of: m.contract.nodes.length, certified: !!cert, decided, refused: answers.filter((a) => !a.ok).map((a) => a.why),
       timings: { proposalsMs: tProposals - t0, signedMs: tSigned - t0, certifiedMs: this.now() - t0 } };
   }
 
