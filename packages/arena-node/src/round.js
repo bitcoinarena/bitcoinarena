@@ -3797,6 +3797,12 @@ export class Round {
       .map((r) => ({ nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), signedMs: Number(r.signed_ms), slashable: r.slashable === 1, seenMs: Number(r.seen_ms) }));
   }
 
+  /** One SERVED_FOREIGN_FILE proof by its id (kanban #5081: read by its key, never found among the newest N), or null. */
+  servedFileProofById(proofId) {
+    const r = this.db.prepare('SELECT node_pubkey, proof_id, bytes, signed_ms, slashable, seen_ms FROM served_file_proofs WHERE proof_id = ?').get(Buffer.from(proofId));
+    return r ? { nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), signedMs: Number(r.signed_ms), slashable: r.slashable === 1, seenMs: Number(r.seen_ms) } : null;
+  }
+
   /** The node keys a SERVED_FOREIGN_FILE proof convicted (kanban #4894: barred from the census for good), hex. */
   servedFileConvicted() {
     return new Set(this.db.prepare('SELECT DISTINCT node_pubkey FROM served_file_proofs').all().map((r) => Buffer.from(r.node_pubkey).toString('hex')));
