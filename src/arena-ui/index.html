@@ -6308,7 +6308,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // seats, no lock at any, and no log kept: only a placed order kept one): the slow tx row and its Copy log, without waiting for the end
           { const id = x.entryId, from = window.ARENA_ORDER_PRESSED_AT || t0;
             setTimeout(() => { if (!placedIds.has(id) && window.ARENA_KEEP_SLOW_TX) window.ARENA_KEEP_SLOW_TX(id, performance.now() - from); }, 10000); }
-          window.ARENA_PICKED = { round: named.roundIdHex, entryIdHex: x.entryId, pick: chosen.pick, state: 'submitted' };
+          window.ARENA_PICKED = { round: named.roundIdHex, entryIdHex: x.entryId, pick: chosen.pick, state: 'submitted', orderIndex: Number(chosen.orderIndex) || 0 };
           rememberPick(recordOf(x.entryId, 'submitted'));
           console.log('[arena] pick ' + chosen.pick + ' in ' + named.roundIdHex.slice(0, 16) + ': submitted in ' + Math.round(performance.now() - t0) + ' ms');
           submittedAt = performance.now() - (window.ARENA_ORDER_PRESSED_AT || t0);   // from the press (market.order), else from here
@@ -6334,7 +6334,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           tookEnd();
           window.ARENA_JOIN_REFUSED = 'the seats refused the pick: ' + sent.why; return;
         }
-        window.ARENA_PICKED = { round: named.roundIdHex, entryIdHex: sent.entryId, pick: chosen.pick, state: sent.ok ? 'placed' : 'submitted' };
+        window.ARENA_PICKED = { round: named.roundIdHex, entryIdHex: sent.entryId, pick: chosen.pick, state: sent.ok ? 'placed' : 'submitted', orderIndex: Number(chosen.orderIndex) || 0 };
         { const from = window.ARENA_ORDER_PRESSED_AT || t0;
           tookNote((submittedAt !== null ? 'Order submitted in ' + secs(submittedAt) + ' · ' : '') + (sent.ok ? 'placed in ' + secs(performance.now() - from) : 'placing on the other seats …'), true); }
         // THE TRANSACTION'S ID IN THE PAGE'S LOG, AND ITS TIMING TO THE SEATS (kanban #624: "In the logs we need the txid too so tracing delays is
@@ -8037,16 +8037,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // kanban #5118: a stake that must be moved across federations and cannot arrive before this round's entry closes is refused here, in words
           const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(req.round, { leadMs: 0 }) : null;
           return fit && fit.id !== req.round && !fit.fallback ? fit.said + ' Nothing was moved or locked - ' + (fit.id ? 'join round ' + String(fit.id).slice(0, 8) + ' from the lobby instead.' : 'no round of this stake closes late enough yet; try again in a minute.') : null; }),
-      order: (req, rec) => confirmJoin(req.round, () => {
+      order: (req, rec) => { let mine = 0; return confirmJoin(req.round, () => {
         let orderIndex = 0;
         try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
-        window.ARENA_PICKED = null;
+        window.ARENA_PICKED = null; mine = orderIndex;
         const lifeMs = Number(req.expiry) > 0 ? Number(req.expiry) - Date.now() : 0;   // kanban #4901
         window.ARENA_PICK_CHOSEN = { round: req.round, pick: req.side, label: String(req.side), gameId: rec.game, confirmed: true, limitPrice: req.price, orderExpiryMs: req.expiry, orderIndex,
           orderLifeMs: lifeMs > 0 ? lifeMs : 0, stakeMsat: String((req.costSats || ARENACLIENT.confirmOrderMost({ size: req.size, price: req.price })) * 1000) };
-      }, () => { const p = window.ARENA_PICKED; return p && p.round === req.round && p.entryIdHex ? { ok: true, result: { entry: p.entryIdHex } } : null; }, 180000, rec && rec.game,   // kanban #4901: a lock across federations took 77 s
+      // kanban #5410: the entry of THIS order's number - an earlier order's join of the same round that finished late (its lock retried) set
+      // ARENA_PICKED for the round too, and the order placed again after a cancel was reported under that cancelled entry, never on the book
+      }, () => { const p = window.ARENA_PICKED;
+        return p && p.round === req.round && p.entryIdHex && (p.orderIndex === undefined || Number(p.orderIndex) === mine) ? { ok: true, result: { entry: p.entryIdHex } } : null; }, 180000, rec && rec.game,   // kanban #4901: a lock across federations took 77 s
         // kanban #4901: confirmed after its expiry - said here, before anything is locked, instead of by every seat after the lock
-        () => (Number(req.expiry) > 0 && Number(req.expiry) <= Date.now() ? 'that order\'s expiry passed before it was confirmed - nothing was locked; tap again for a new order' : null)),
+        () => (Number(req.expiry) > 0 && Number(req.expiry) <= Date.now() ? 'that order\'s expiry passed before it was confirmed - nothing was locked; tap again for a new order' : null)); },
       // kanban #5121b, #5126: a cancel or a sell of an order this tab placed in that round, signed with the order's key
       cancel: async (req) => { const x = readPicks().find((p) => p.entryIdHex === req.entry && p.order);
         if (!x || x.roundIdHex !== req.round) return { ok: false, why: 'this page placed no such order in that round' };
