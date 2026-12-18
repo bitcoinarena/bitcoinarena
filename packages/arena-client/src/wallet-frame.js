@@ -194,6 +194,13 @@ export function pairingAnswer(ev, { selfOrigin, pairing }) {
   return { proto: WALLET_FRAME_PROTO, t: 'paired', nonce: String(ev.data.nonce || ''), seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] };
 }
 
+/** THE PAIRING POPUP'S ADDRESS, BUILT IN ONE PLACE (kanban #5093): the login page with pair=1, the pocket flag and the node's origin. */
+export function pairPopupUrl(login, nodeOrigin) {
+  const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1');
+  if (nodeOrigin) u.searchParams.append('node', nodeOrigin);
+  return u.href;
+}
+
 /** The keys the node's hand-over page keeps the trusted origin's two addresses and the sealed wallet under (verify-sw.html, kanban #4895). */
 export const WALLET_FRAME_KEY = 'arena.wallet.frame', WALLET_LOGIN_KEY = 'arena.wallet.login', WALLET_SEALED_KEY = 'arena.wallet.sealed';
 /** The login origin's cookie that holds the wallet key (64 hex). */
@@ -265,8 +272,7 @@ export function mountWalletFrame({ doc = globalThis.document, win = globalThis.w
     tapped = resolve;
   });
   const pairPopup = () => {
-    const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1'); u.searchParams.append('node', win.location.origin);
-    return win.open(u.href, 'arena-pair', 'popup,width=420,height=640');
+    return win.open(pairPopupUrl(login, win.location.origin), 'arena-pair', 'popup,width=420,height=640');
   };
   return { client, frame, state, ready, pairPopup, overlay };
 }
