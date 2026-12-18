@@ -87,8 +87,9 @@ async function main(argv) {
   };
   const self = await api(`actions/runs/${runId}`);
   const { workflow_runs: runs } = await api(`actions/workflows/${self.workflow_id}/runs?branch=${encodeURIComponent(base)}&event=push&status=completed&per_page=50`);
-  // only runs that started before this one: a base run after the PR's merge carries the PR's own reds
-  const bases = runs.filter((r) => (r.conclusion === 'success' || r.conclusion === 'failure') && r.created_at < self.created_at).slice(0, depth);
+  // only runs that started before this one (a base run after the PR's merge carries the PR's own reds); a cancelled run counts with the
+  // jobs it finished, since merges in a row cancel most base runs before their test jobs end
+  const bases = runs.filter((r) => ['success', 'failure', 'cancelled'].includes(r.conclusion) && r.created_at < self.created_at).slice(0, depth);
   const summary = (s) => { console.log(s); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${s}\n`); };
   if (!bases.length) { console.log(`::warning::no completed push run of ${base} to compare with`); return 0; }
   const run = { jobs: (await jobsOf(runId)).filter((j) => j.name !== 'new-reds') };
