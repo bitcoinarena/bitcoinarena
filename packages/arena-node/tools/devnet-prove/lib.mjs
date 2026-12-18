@@ -39,6 +39,18 @@ export async function player(b, tag, OUT, { seatIdx = 0 } = {}) {
   p.on('console', (m) => { const t = m.text(); if (/Content Security Policy/.test(t)) out.csp.push(t.slice(0, 160));
     if (/census checked/.test(t)) out.census = t;
     if (/\[hosted\]|\[faucet\]|refus|forfeit|void|#5126|#4531 .*census|order|cancel|error|gateway|tried|deposit|invoice|lightning/i.test(t) && !/Content Security|Password field|favicon/.test(t)) log(tag, 'console', t.slice(0, 220)); });
+  // THE HAND-OVER (kanban #5411, #5086): the login page's hand-over to the seat's /site/verify-sw.html#arena-handover=..., caught as the tab goes
+  // there - with the pocket on it must carry no seed and no wallet connection (spec 16263 cond. 1). Only its shape is logged, never a value.
+  p.on('framenavigated', (f) => {
+    if (f !== p.mainFrame() || out.handover) return;
+    const m = /#arena-handover=([^]*)$/.exec(f.url()); if (!m) return;
+    try {
+      const h = JSON.parse(decodeURIComponent(m[1])), s = JSON.stringify(h);
+      out.handover = { keys: Object.keys(h).sort(), seed: 'seed' in h || 'seedHex' in h, nwc: 'nwc' in h || /nostr\+walletconnect/i.test(s), pocket: Object.keys(h).filter((k) => /pocket|sealed|frame/i.test(k)),
+        wallet: h.wallet === undefined ? null : (typeof h.wallet === 'object' ? Object.keys(h.wallet) : typeof h.wallet), hex64: (s.match(/\b[0-9a-f]{64}\b/g) || []).length, bytes: s.length };
+      log(tag, 'HANDOVER', JSON.stringify(out.handover));
+    } catch (e) { out.handover = { error: e.message }; log(tag, 'HANDOVER unreadable', e.message); }
+  });
   await p.goto(LOGIN);
   await p.locator('#trust-yes').click({ timeout: 60000 });
   await p.locator('button.use').first().waitFor({ timeout: 120000 });

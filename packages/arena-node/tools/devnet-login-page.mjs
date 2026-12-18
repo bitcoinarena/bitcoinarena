@@ -34,10 +34,12 @@ const SEATS = String(seatsArg || '').split(',').filter(Boolean);
 
 /** The live page's login.html with its network constant set to regtest's id - exactly one place, else nothing is served. */
 export function devnetLogin(html, devKey = null) {
-  const from = 'network:Array.from(He,e=>e.toString(16).padStart(2,"0")).join("")';
+  // the minifier's names change from build to build (He/Bt/Bn on the 12-16 page, Ye/Ht/Kn on the protocol 42 bundle, kanban #5411): each form
+  // is found by its shape, once, then changed as a fixed string
+  const once = (re, what) => { const m = [...html.matchAll(re)]; if (m.length !== 1) throw new Error(`login.html names its ${what} ${m.length} times in the form this build changes (want 1): the test build needs updating`); return m[0][0]; };
+  const from = once(/network:Array\.from\([\w$]+,e=>e\.toString\(16\)\.padStart\(2,"0"\)\)\.join\(""\)/g, 'network');
   // AND, NAMED (devnet-page-build.mjs): the devnet's page key instead of release key 2 as the test build's one signer
-  const keysFrom = 'Bt=Object.freeze({keys:Object.freeze([Bn.genesis.keys[1]])';
-  if (devKey && html.split(keysFrom).length - 1 !== 1) throw new Error('login.html names its test-build key in another form: the test build needs updating');
+  const keysFrom = devKey ? once(/[\w$]+=Object\.freeze\(\{keys:Object\.freeze\(\[[\w$]+\.genesis\.keys\[1\]\]\)/g, 'test-build key') : null;
   const n = html.split(from).length - 1;
   if (n !== 1) throw new Error(`login.html names its network ${n} times in the form this build changes (want 1): the test build needs updating`);
   // the inline script that holds it is allowed by its hash (the page's own CSP): the changed script's hash takes the old one's place
@@ -46,7 +48,7 @@ export function devnetLogin(html, devKey = null) {
   const b64 = (t) => createHash('sha256').update(t, 'utf8').digest('base64');
   const before = scripts[0][1];
   let after = before.replace(from, `network:"${toHex(NETWORK_ID_REGTEST)}"`);
-  if (devKey) { if (!before.includes(keysFrom)) throw new Error('the test-build key is not in the script that names the network'); after = after.replace(keysFrom, `Bt=Object.freeze({keys:Object.freeze(["${devKey}"])`); }
+  if (devKey) { if (!before.includes(keysFrom)) throw new Error('the test-build key is not in the script that names the network'); after = after.replace(keysFrom, `${keysFrom.split('=')[0]}=Object.freeze({keys:Object.freeze(["${devKey}"])`); }
   const oldHash = `'sha256-${b64(before)}'`;
   if (html.split(oldHash).length - 1 !== 1) throw new Error('the page\'s policy does not name that script\'s hash once: the test build needs updating');
   return html.replace(before, () => after).replace(oldHash, `'sha256-${b64(after)}'`);
