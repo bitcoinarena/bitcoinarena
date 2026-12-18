@@ -283,7 +283,12 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    * THE STALLED, FOR A CENSUS THIS NODE POSTS. `entries` the census past its absent, `t` the census block's median time in ms, `ask(w)` an async answering { notes, certs } (hex)
    * from other seats, each taken first. Answers { stalled, certs }: the claims (stall.js stalledFrom) and, by `${seatRound}:settlement`, the certificates they rest on.
    */
-  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> [{ rid hex, height }]
+  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> { n, ids, heights }, the rounds' ids (32 bytes each)
+  // and census heights in rowid order. kanban #5537: an object and a hex id kept 128 bytes of heap a round, 113 MB at a seat's 926k rounds;
+  // packed, a round takes 36 bytes, and a root reserves room for 8 rounds (288 bytes) at first and doubles it when full, so a root with few
+  // rounds holds more than 36 bytes for each. A round deleted since keeps its place and its id,
+  // and a later round that takes its rowid is not read, as before.
+  const ROOT_START = 8;
   const byRoot = new Map();
   let scannedTo = 0;
   function roundsNamingRoot(rootHex) {
@@ -292,10 +297,27 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
       let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
       if (!(c.censusRoot instanceof Uint8Array)) continue;
       const k = toHex(c.censusRoot);
-      if (!byRoot.has(k)) byRoot.set(k, []);
-      byRoot.get(k).push({ rid: toHex(new Uint8Array(r.round_id)), height: Number(c.censusHeight) });
+      let x = byRoot.get(k);
+      if (!x) byRoot.set(k, x = { n: 0, ids: Buffer.alloc(32 * ROOT_START), heights: new Uint32Array(ROOT_START) });
+      if (x.n === x.heights.length) {
+        const ids = Buffer.alloc(64 * x.n), heights = new Uint32Array(2 * x.n);
+        ids.set(x.ids); heights.set(x.heights);
+        x.ids = ids; x.heights = heights;
+      }
+      x.ids.set(r.round_id, 32 * x.n); x.heights[x.n] = c.censusHeight; x.n++;
     }
-    return byRoot.get(String(rootHex).toLowerCase()) || [];
+    return byRoot.get(String(rootHex).toLowerCase()) || null;
+  }
+  /** The first round naming the census root below `height` that is a duty posting's, in rowid order: { rid hex, height }, or null. */
+  function dutyRoundOf(rootHex, height) {
+    const x = roundsNamingRoot(rootHex);
+    for (let i = 0; x && i < x.n; i++) {
+      if (!(x.heights[i] < height)) continue;
+      const rid = x.ids.toString('hex', 32 * i, 32 * i + 32);
+      const d = presence.dutyOf(rid);
+      if (d && d.ok) return { rid, height: x.heights[i] };
+    }
+    return null;
   }
   /**
    * THE STALLED TO CARRY FORWARD into a census at `censusHeight` (kanban #1350): from the claims this seat holds, newest first, each node an earlier
@@ -306,7 +328,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     const heightOf = (rid) => { try { const c = contractOfStall(fromHex(rid)); return c ? Number(c.censusHeight) : null; } catch { return null; } };
     for (const { root, claim } of presence.claimsHeld ? presence.claimsHeld() : []) {
       if (!Array.isArray(claim.stalled) || !claim.stalled.length) continue;
-      const named = roundsNamingRoot(root).filter((x) => x.height < Number(censusHeight)).find((x) => { const d = presence.dutyOf(x.rid); return d && d.ok; });
+      const named = dutyRoundOf(root, Number(censusHeight));
       if (!named) continue;
       for (const e of claim.stalled) {
         const node = String(e.node).toLowerCase();
