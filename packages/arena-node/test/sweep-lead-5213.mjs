@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// Run from packages/arena-node/test: [SWEEP_BUILD=<name> SWEEP_REV=<git rev>] ARENA_TEST_APPS=0 node sweep-lead-5213.mjs [--wall] [mix,...|all] [start,...]
+// Run from packages/arena-node/test: [SWEEP_BUILD=<name> SWEEP_REV=<git rev>] ARENA_TEST_APPS=0 node sweep-lead-5213.mjs [--wall] [mix,...|all|reserve] [start,...]
 // > <name>.log, then node sweep-lead-5213.mjs --table <name>.log... (a build named parent is the one the others are compared with). Not a test
 // file: the simulated grid takes a few minutes, --wall (the real clock) about 20.
 //
@@ -49,6 +49,10 @@ const MIXES = {
   refresh550: { signers: true, get: { slow: 700 }, void: { slow: 550, s2: 550, s3: 550 } },
   refresh650: { signers: true, get: { slow: 700 }, void: { slow: 650, s2: 650, s3: 650 } },
 };
+// THE 50 ms RESERVE (re-review w3v9, High 1): cells where the parent certifies O1 and O2 in time and the reserve before k's set certifies neither.
+// Recorded, not judged: the reserve waits for the spec ruling (#spec 103906). `reserve` runs them; --table lists them apart from the grid.
+const RESERVE_MIXES = { g600x3: { get: { slow: 600, s2: 600, s3: 600 } } };
+const RESERVE = { g62x3: [1865, 1870, 1875, 1880], g600x3: [1325, 1330, 1335, 1340] };
 const STARTS = [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1750, 1780, 1800, 1850, 1900, 1950, 1960, 1980];
 const CONTROLS = [['gather', 'g480x3', 1100], ['late', 'g62x3', 1780], ['refresh', 'refresh', 100], ['expiry', 'expiry', 1960], ['held3', 'held3', 1000],
   ['held3', 'held3', 1100], ['r550', 'refresh550', 0], ['r550', 'refresh550', 100], ['r650', 'refresh650', 0], ['r650', 'refresh650', 100],
@@ -58,19 +62,23 @@ const args = process.argv.slice(2);
 const wall = args[0] === '--wall';
 if (wall) args.shift();
 if (args[0] === '--table') table(args.slice(1));
-else await sweep(args[0] && args[0] !== 'all' ? args[0].split(',') : Object.keys(MIXES), args[1] ? args[1].split(',').map(Number) : STARTS);
+else if (args[0] === 'reserve') await sweep(Object.entries(RESERVE).flatMap(([m, starts]) => starts.map((s) => [m, s])));
+else {
+  const mixes = args[0] && args[0] !== 'all' ? args[0].split(',') : Object.keys(MIXES), starts = args[1] ? args[1].split(',').map(Number) : STARTS;
+  await sweep(mixes.flatMap((m) => starts.map((s) => [m, s])));
+}
 
 function table(logs) {
-  const builds = new Map();
+  const builds = new Map(), reserved = new Map();
   for (const f of logs) for (const l of readFileSync(f, 'utf8').split('\n')) {
     if (!l.startsWith('SWEEP {')) continue;
-    const d = JSON.parse(l.slice(6));
-    if (!builds.has(d.build)) builds.set(d.build, new Map());
-    builds.get(d.build).set(`${d.mix}@${d.start}`, d);
+    const d = JSON.parse(l.slice(6)), into = RESERVE[d.mix]?.includes(d.start) ? reserved : builds;
+    if (!into.has(d.build)) into.set(d.build, new Map());
+    into.get(d.build).set(`${d.mix}@${d.start}`, d);
   }
   const kept = (d, o) => d[o] >= (MIXES[d.mix]?.reach ?? 7);
   const late = (d) => d.end >= d.limit;
-  const stray = (d) => !d.ok && /[^A]/.test(d.kAfter);
+  const stray = (d) => !d.ok && /[^A]/.test(d.kAt + d.kAfter);
   const cell = (d) => (!d ? ' ' : d.error ? '?' : `${kept(d, 'O1') && kept(d, 'O2') ? '+' : kept(d, 'O2') ? 'o' : '-'}${late(d) ? '!' : ''}${stray(d) ? '#' : ''}`);
   const mixes = [...new Set([...builds.values()].flatMap((b) => [...b.values()].map((d) => d.mix)))];
   const starts = [...new Set([...builds.values()].flatMap((b) => [...b.values()].map((d) => d.start)))].sort((a, b) => a - b);
@@ -81,6 +89,8 @@ function table(logs) {
     for (const m of mixes) console.log(m.padEnd(12) + starts.map((s) => cell(b.get(`${m}@${s}`)).padStart(5)).join(''));
     console.log(`  cases ${all.length}, inconclusive ${all.length - ran.length}, late ${ran.filter(late).length}, k held after a refusal ${ran.filter(stray).length}, `
       + `O2 lost ${ran.filter((d) => !kept(d, 'O2')).length}, O1 lost ${ran.filter((d) => !kept(d, 'O1')).length}`);
+    const r = [...(reserved.get(name) || new Map()).values()];
+    if (r.length) console.log(`  the 50 ms reserve, waiting for the spec ruling (#spec 103906), not judged: ${r.map((d) => `${d.mix}@${d.start} ${cell(d)} (back +${d.end ?? '?'}, O1 ${d.O1}, O2 ${d.O2})`).join('; ')}`);
     console.log('  controls: ' + CONTROLS.map(([c, m, s]) => { const d = b.get(`${m}@${s}`); return `${c} ${s} ${d ? `${cell(d)} (back +${d.end ?? '?'}, O1 ${d.O1}, O2 ${d.O2})` : 'not run'}`; }).join('; '));
   }
   const parent = builds.get('parent');
@@ -97,7 +107,7 @@ function table(logs) {
   }
 }
 
-async function sweep(mixes, starts) {
+async function sweep(cases) {
   const assert = (await import('node:assert/strict')).default;
   const { schnorr } = await import('@noble/curves/secp256k1.js');
   const { lockRound, lockAndPlay, openLockRound } = await import('./lock-round-fixture.js');
@@ -176,7 +186,7 @@ async function sweep(mixes, starts) {
     };
   };
   const oneCase = async (mixName, start) => {
-    const mix = MIXES[mixName];
+    const mix = MIXES[mixName] || RESERVE_MIXES[mixName];
     const w = await round();
     const close = Number(w.c.entryCloseMs);
     assert.equal(close % (7 * B), 3.5 * B, 'setup: the close is on its grid');
@@ -220,7 +230,7 @@ async function sweep(mixes, starts) {
       return path === '/batch-proposal' ? pick(mix.get, to, path) : path === '/batch-void-ask' ? pick(mix.void, to, path) : prevCert ? pick(mix.cert, to, path) : 0;
     };
     const downOf = (to) => pick(mix.down, to, 'down');
-    let got, end, atReturn, sim = null, net = null, cost = null;
+    let got, end, atReturn, sim = null, net = null, cost = null, threw = null;
     if (wall) {
       const orig = Lk.orderBook.fetcher;
       Lk.orderBook.fetcher = async (u, o) => {
@@ -232,7 +242,7 @@ async function sweep(mixes, starts) {
         return orig(u, o);
       };
       skipTo(cutoff + start);
-      try { got = await Lk.orderBook.lead(w.rid, k); } catch (e) { got = { ok: false, why: `threw: ${e.message}` }; }
+      try { got = await Lk.orderBook.lead(w.rid, k); } catch (e) { threw = e; got = {}; }
       end = testNow() - cutoff;
       atReturn = states(k);
       await wait(500);
@@ -248,13 +258,14 @@ async function sweep(mixes, starts) {
         d.orderBook[m] = (...a) => { const t = performance.now(), r = f(...a); const add = () => { const l = calibrate.get(m) || []; l.push(performance.now() - t); calibrate.set(m, l); }; if (r && typeof r.then === 'function') r.then(add); else add(); return r; };
       }
       const metered = process.env.SWEEP_COST ? meter(Lk, w.nodes.filter((d) => d !== Lk)) : null;
-      try { got = await sim.until(Lk.orderBook.lead(w.rid, k)); } catch (e) { got = { ok: false, why: `threw: ${e.message}` }; }
+      try { got = await sim.until(Lk.orderBook.lead(w.rid, k)); } catch (e) { threw = e; got = {}; }
       if (metered) cost = metered();
       end = sim.t - cutoff;
       atReturn = states(k);
       await sim.advance(500);
     }
-    const line = { build, mode: wall ? 'wall' : 'sim', mix: mixName, start, B, end, limit: Math.min(Lk.orderBook.maxLagMs, 7 * B), ok: got.ok, state: got.state, empty: got.empty,
+    // a lead that threw ran no case: its row is inconclusive (?), whatever the seats hold after it
+    const line = threw ? { build, mode: wall ? 'wall' : 'sim', mix: mixName, start, error: `threw: ${String(threw.message).slice(0, 200)}` } : { build, mode: wall ? 'wall' : 'sim', mix: mixName, start, B, end, limit: Math.min(Lk.orderBook.maxLagMs, 7 * B), ok: got.ok, state: got.state, empty: got.empty,
       certified: got.certified, heldBy: got.heldBy, why: got.why && String(got.why).slice(0, 90),
       kAt: atReturn.map((x) => x[0]).join(''), kAfter: states(k).map((x) => x[0]).join(''), prevAfter: states(k - 1).map((x) => x[0]).join(''),
       O1: keptAt(O1), O2: keptAt(O2), ask: trace.find((t) => t[0] === 'ask')?.[1] ?? null, post: trace.find((t) => t[0] === 'post')?.[1] ?? null, ...(cost ? { cost } : {}) };
@@ -269,12 +280,12 @@ async function sweep(mixes, starts) {
   };
   const t = Date.now();
   try {
-    for (const mix of mixes) for (const s of starts) {
+    for (const [mix, s] of cases) {
       try { await oneCase(mix, s); } catch (e) { console.log('SWEEP ' + JSON.stringify({ build, mode: wall ? 'wall' : 'sim', mix, start: s, error: String(e.message).slice(0, 200) })); }
     }
   } finally {
     if (calibrate) for (const [m, l] of calibrate) { l.sort((a, b) => a - b); console.log(`CALIBRATE ${m} n ${l.length} median ${l[l.length >> 1].toFixed(2)} ms p90 ${l[Math.floor(l.length * 0.9)].toFixed(2)} ms`); }
-    console.log(`SWEEPDONE ${build} ${wall ? 'wall' : 'sim'} ${mixes.length}x${starts.length} in ${Math.round((Date.now() - t) / 1000)} s`);
+    console.log(`SWEEPDONE ${build} ${wall ? 'wall' : 'sim'} ${cases.length} cases in ${Math.round((Date.now() - t) / 1000)} s`);
     if (first) await first.close();
     process.exit(0);
   }
