@@ -10,6 +10,7 @@
 import { schnorr } from './schnorr.js';
 import { encodeObjection, objectionId, encodeObjectionBundle } from '../../arena-protocol/src/objection.js';
 import { decodeTranscript, transcriptHash, transcriptHashFor } from '../../arena-protocol/src/transcript.js';
+import { textHead } from './peer-read.js';
 
 const bytesOf = (h) => (h instanceof Uint8Array ? h : new Uint8Array(Buffer.from(String(h), 'hex')));
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -24,12 +25,12 @@ export async function buildObjectionBundle({ base, roundId, entryId, signedRunId
   const q = `round=${hex(bytesOf(roundId))}&entry=${hex(bytesOf(entryId))}`;
   if (!transcript) {
     const r = await fetcher(`${base}/canonical?${q}`);
-    if (r.status !== 200) throw new Error(`GET /canonical ${r.status}: ${await r.text()}`);
+    if (r.status !== 200) throw new Error(`GET /canonical ${r.status}: ${await textHead(r)}`);
     transcript = new Uint8Array(await r.arrayBuffer());
   }
   if (!receipts) {
     const r = await fetcher(`${base}/receipts?${q}`);
-    if (r.status !== 200) throw new Error(`GET /receipts ${r.status}: ${await r.text()}`);
+    if (r.status !== 200) throw new Error(`GET /receipts ${r.status}: ${await textHead(r)}`);
     receipts = new Uint8Array(await r.arrayBuffer());
   }
   let th, decoded = null;
@@ -38,7 +39,7 @@ export async function buildObjectionBundle({ base, roundId, entryId, signedRunId
   // bundle's fifth part, as GET /replay/transcript hands them out
   if (inputs === null && decoded && !decoded.batches.length) {
     const r = await fetcher(`${base}/replay/transcript?${q}`);
-    if (r.status !== 200) throw new Error(`GET /replay/transcript ${r.status}: ${await r.text()}`);
+    if (r.status !== 200) throw new Error(`GET /replay/transcript ${r.status}: ${await textHead(r)}`);
     const j = await r.json();
     delete j.clock;                                                   // when the node saw it, not part of the run
     inputs = new TextEncoder().encode(JSON.stringify(j));

@@ -15,7 +15,7 @@
 import { auditAlpha, isAuditor, auditResultsHash, encodeAudit, auditId, AUDIT_LEAD_MS, auditTickHash } from '../../arena-protocol/src/auditor.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { auditsBlindOn } from './test-dissent.js';
-import { answersUpTo } from './peer-read.js';
+import { answersUpTo, textHead } from './peer-read.js';
 
 export class RoundAuditor {
   /**
@@ -248,7 +248,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
       try {
         const r = await fetcher(`${seat}/objection?round=${toHex(roundId)}&entry=${toHex(entryId)}`, { method: 'POST', body: b.bundle, signal: AbortSignal.timeout(60000) });
         if (r.status === 201 || r.status === 200) took = true;
-        log(`[audit] ${toHex(entryId).slice(0, 16)}: objection at ${seat}: ${r.status} ${(await r.text()).slice(0, 120)}`);
+        log(`[audit] ${toHex(entryId).slice(0, 16)}: objection at ${seat}: ${r.status} ${await textHead(r, 120)}`);
       } catch (e) { log(`[audit] ${toHex(entryId).slice(0, 16)}: objection at ${seat}: ${e.message}`); }
     }
     return took;
@@ -262,7 +262,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
       try {
         const r = await fetcher(`${seat}/audit`, { method: 'POST', body, signal: AbortSignal.timeout(8000) });
         if (r.status === 201 || r.status === 200) n++;
-        else log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} refused the AUDIT: ${r.status} ${(await r.text()).slice(0, 160)}`);
+        else log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} refused the AUDIT: ${r.status} ${await textHead(r, 160)}`);
       } catch (e) { log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat}: ${e.message}`); }
     }
     return n;
