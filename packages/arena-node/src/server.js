@@ -20480,13 +20480,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/checkpoints') {
         const rid = Buffer.from(url.searchParams.get('round') || '', 'hex');
         const eid = Buffer.from(url.searchParams.get('entry') || '', 'hex');
-        const c = round.checkpoints(rid, eid);
-        res.writeHead(200, {
-          'content-type': 'application/octet-stream',
-          'x-checkpoints': String(c.count),
-          ...CORS,
-        });
-        return res.end(Buffer.from(c.bytes));
+        // kanban #5394: kept until the run changes (runAnswer, #3943) - a 10,800-mark run's 2.5 MB was rebuilt on every stranger's ask
+        return sendRunAnswer(res, runAnswer('checkpoints', rid, eid, () => {
+          const c = round.checkpoints(rid, eid);
+          return { status: 200, body: Buffer.from(c.bytes), headers: { 'content-type': 'application/octet-stream', 'x-checkpoints': String(c.count), ...CORS } };
+        }));
       }
 
       // THE RECEIPTS, beside the marks and in the same shape.
@@ -20498,13 +20496,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/receipts') {
         const rid = Buffer.from(url.searchParams.get('round') || '', 'hex');
         const eid = Buffer.from(url.searchParams.get('entry') || '', 'hex');
-        const r = round.receipts(rid, eid);
-        res.writeHead(200, {
-          'content-type': 'application/octet-stream',
-          'x-receipts': String(r.count),
-          ...CORS,
-        });
-        return res.end(Buffer.from(r.bytes));
+        // kanban #5394: kept until the run changes (runAnswer, #3943) - ~10.5 MB of receipts was rebuilt on every stranger's ask
+        return sendRunAnswer(res, runAnswer('receipts', rid, eid, () => {
+          const r = round.receipts(rid, eid);
+          return { status: 200, body: Buffer.from(r.bytes), headers: { 'content-type': 'application/octet-stream', 'x-receipts': String(r.count), ...CORS } };
+        }));
       }
 
       // WHO IS ON THE COMMITTEE FOR THIS ROUND, answered off the chain: the
