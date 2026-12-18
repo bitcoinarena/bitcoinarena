@@ -83,15 +83,18 @@ export function runnersOf(names, sha) {
   return { runners, importers };
 }
 
+const show = (sha, path) => execFileSync('git', ['show', `${sha}:${path}`], { cwd: REPO_DIR, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+/** The SHARDS of ci.yml at commit sha. */
+const shardsAt = (sha) => Number(/SHARDS:\s*(\d+)/.exec(show(sha, '.github/workflows/ci.yml'))[1]);
+
 /**
  * The old cut's shard k at commit sha: the test files sorted, the speed guards of that commit left out (none before #5149), those at
  * position k modulo SHARDS.
  */
 export function oldShard(sha, k) {
-  const show = (path) => execFileSync('git', ['show', `${sha}:${path}`], { cwd: REPO_DIR, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  const shards = Number(/SHARDS:\s*(\d+)/.exec(show('.github/workflows/ci.yml'))[1]);
+  const shards = shardsAt(sha);
   let pg = '';
-  try { pg = show(`${TEST_DIR}/perf-guards.mjs`); } catch {}
+  try { pg = show(sha, `${TEST_DIR}/perf-guards.mjs`); } catch {}
   const guards = new Set(pg.slice(pg.indexOf('PERF_GUARDS'), pg.indexOf('];')).match(/[\w.-]+\.test\.js/g));
   return execFileSync('git', ['ls-tree', '--name-only', `${sha}:${TEST_DIR}`], { cwd: REPO_DIR, encoding: 'utf8' }).split('\n')
     .filter((f) => f.endsWith('.test.js') && !guards.has(f)).sort().filter((_, i) => i % shards === k);
@@ -170,6 +173,9 @@ async function main(argv) {
     if (!node.length || !node.every((j) => ['success', 'failure'].includes(j.conclusion))) continue;
     try { execFileSync('git', ['cat-file', '-e', `${run.head_sha}^{commit}`], { cwd: REPO_DIR, stdio: 'ignore' }); }
     catch { execFileSync('git', ['fetch', '-q', 'origin', run.head_sha], { cwd: REPO_DIR, stdio: 'ignore' }); }
+    // every shard once: a jobs list that lacks some (a partial answer) would weigh only the files of the shards it has
+    const ks = node.map((j) => Number(/\d+/.exec(j.name)[0])).sort((a, b) => a - b);
+    if (ks.join() !== [...Array(shardsAt(run.head_sha)).keys()].join()) continue;
     let tests = 0, failures = 0;
     for (const job of node) {
       const t = fileTimes(await logOf(job), run.head_sha, Number(/\d+/.exec(job.name)[0]));
