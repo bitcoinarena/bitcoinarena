@@ -41,6 +41,8 @@ const BONDS_KEPT = new WeakMap();   // proof headers -> (bond providers -> a bon
 import { advertId } from '../../arena-protocol/src/advert.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { acceptAncestorEndpoint } from '../../arena-protocol/src/ancestor-endpoint.js';
+import { readAdvertUpdate } from '../../arena-protocol/src/advert-update.js';
+import { provesTransaction } from '../../arena-protocol/src/chain.js';
 // kanban #3124
 import { localHostName } from './node-discovery.js';
 
@@ -158,20 +160,31 @@ export function reach({
           + "which is not on this round's committee",
       };
     }
-    if (!isSocketAddress(seen.endpoint, { localOk })) {
+    // THE NEWEST ADVERTISEMENT DECIDES (spec 5A.2, kanban #5538): "the census reads, for each unspent bond, the newest valid update
+    // confirmed at or below census_height, else the advertisement the bond committed to at creation". The door read an update only
+    // for a carried ancestor bond, so a native bond's seat that moved by update was dialled at its first endpoint (devnet 2026-12-18:
+    // seats moved from ws:// to their wss fronts; every Next Block session refused "an http:// node from an https:// page"). The update
+    // the seat hands beside its bond counts when it is proved into this chain no earlier than the bond, for this bond's outpoint, by
+    // this bond's key; its signature and advertisement id go on to Client.at, which verifies them before anything is sent.
+    let now = { endpoint: seen.endpoint, signature: seen.signature, advertId: advertId(seen.advert) };
+    if (update && update.transaction) {
+      const u = updateOfNativeBond({ headers, bondHeader: header, update, txid: seen.txid, vout: seen.advert.bondVout, nodePubkey: seen.nodePubkey, network });
+      if (u) now = { endpoint: u.advert.endpoint, signature: u.signature, advertId: u.advertId };
+    }
+    if (!isSocketAddress(now.endpoint, { localOk })) {
       return {
         ok: false,
-        why: `the advertisement's endpoint ${JSON.stringify(seen.endpoint)} `
+        why: `the advertisement's endpoint ${JSON.stringify(now.endpoint)} `
           + 'is not a secure socket address',
       };
     }
 
     return {
       ok: true,
-      endpoint: seen.endpoint,
+      endpoint: now.endpoint,
       nodePubkey: seen.nodePubkey,
-      signature: seen.signature,
-      advertId: advertId(seen.advert),
+      signature: now.signature,
+      advertId: now.advertId,
       txid: seen.txid,
       blockHash: blockHashOf(header),
       work,
@@ -179,6 +192,18 @@ export function reach({
     };
   }
   return { ok: false, why: refusal };
+}
+
+// kanban #5538: a native bond's advertisement update, or null - read, proved into `headers` at or after the bond's block, naming the
+// bond's outpoint and signed (by its body) with the bond's key; the signature itself is verified by Client.at
+function updateOfNativeBond({ headers, bondHeader, update, txid, vout, nodePubkey, network }) {
+  const read = readAdvertUpdate(update.transaction, network ? { network } : {});
+  if (!read.ok) return null;
+  const at = headers.findIndex((h) => provesTransaction(h, read.txid, update.branch || [], update.position | 0));
+  if (at < 0 || at < headers.indexOf(bondHeader)) return null;
+  if (toHex(read.bondTxid) !== toHex(txid) || read.bondVout !== vout) return null;
+  if (toHex(read.nodePubkey) !== toHex(nodePubkey)) return null;
+  return read;
 }
 
 /**
