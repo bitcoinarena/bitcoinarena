@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5095: a main wallet that cannot be read is said so, never shown as a balance of 0
 import test from 'node:test';
 import assert from 'node:assert/strict';

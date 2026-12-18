@@ -4137,7 +4137,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       } else if (b) b.remove();
     };
     try {
-      if (ARENACLIENT.pocketMode && ARENACLIENT.pocketMode({ session: sessionStorage, local: localStorage })) {
+      if (ARENACLIENT.pocketMode && ARENACLIENT.pocketMode({ session: sessionStorage, local: window.ARENA_BROWSER_STORE() })) {
         window.ARENA_POCKET = ARENACLIENT.startPocketLobby({
           onBalance: (b) => { window.ARENA_POCKET_BALANCE = b; if (window.ARENA_SUM_BALANCES) window.ARENA_SUM_BALANCES(); },
           onState: (st) => { window.ARENA_POCKET_STATE = st; window.ARENA_POCKET_CONNECT_PAINT(st); } });
@@ -4155,7 +4155,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     window.ARENA_POCKET_SWEEP = async (why) => {
       const P = window.ARENA_POCKET; if (!P || !P.state.paired) return null;
       if (window.ARENA_ORDER_BUSY_UNTIL && Date.now() < window.ARENA_ORDER_BUSY_UNTIL) return null;
-      let fid = null; try { fid = ARENACLIENT.inviteFederationId(localStorage.getItem('arena.wallet.invite') || ''); } catch { fid = null; }
+      let fid = null; try { fid = ARENACLIENT.inviteFederationId((window.ARENA_BROWSER_STORE() || { getItem: () => '' }).getItem('arena.wallet.invite') || ''); } catch { fid = null; }
       const c = fid && window.ARENA_WALLETS ? window.ARENA_WALLETS.get(ARENACLIENT.toHex(fid)) : null;
       if (!c) return null;
       let have = 0n; try { have = BigInt(await c.balanceMsat()); } catch { return null; }

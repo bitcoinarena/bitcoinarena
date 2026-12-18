@@ -136,7 +136,7 @@ test('kanban #5170 review: stopping the feed (seat shutdown) ends the reader thr
   assert.notEqual(code, 'still running', 'the worker exited');
 });
 
-test('kanban #5170 review: BLWP_PRICE_READER_THREAD off (run without thread) starts no worker and reads on the seat thread', async () => {
+test('kanban #5170 review: ARENA_PRICE_READER_THREAD off (run without thread) starts no worker and reads on the seat thread', async () => {
   let n = 0;
   const f = new PriceFeed(stubRound(), { readPrice: async () => { n++; return { cents: 8297193, atMs: Date.now() }; }, log: () => {} });
   const stop = f.run({ report: () => {} });

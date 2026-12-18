@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A transaction over the seating agent's write-stamped handle (port of wave-3 #314 onto #5233, kanban #4784).
 // Wave-3 #314 runs the agent's attempt, certificate and reseat writes in transact(db, ...) (kanban #4932, #4963, #5099); on this line
 // that db is writeStamped's wrapper (kanban #5233), which had no isTransaction. A throw inside then left the BEGIN open (no ROLLBACK)

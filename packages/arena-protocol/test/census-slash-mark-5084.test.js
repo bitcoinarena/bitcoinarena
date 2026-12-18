@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5084: census.js read the SLASH mark's OP_RETURN with its own hand-written shape check. It now reads it through the one
 // arbitration-commitment parser (arbitrationCommitmentsIn) - and must judge EVERY input exactly as before (no consensus change).
 // The reference below is the old inline loop, kept verbatim; the new reader is compared with it over valid and malformed outputs.
