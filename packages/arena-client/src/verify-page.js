@@ -1399,8 +1399,8 @@ function startLogin() {
     seed = s; say('signin-state', how);
     // kanban #4887: kept on this device (the box is ticked by default), sealed under a key this browser cannot hand out
     if (rememberKv && (!$('remember') || $('remember').checked)) { try { await rememberLogin(rememberKv, { seed: s, nwc }); } catch (e) { console.log(`[arena] #4887 login not remembered: ${e.message}`); } }
-    if (pocket && pocket.pairOnly) { pocket.pairOpener(); return; }
-    if (pocket && pocket.on) { const pr = await pocket.prepare(); if (!pr || !pr.ok) console.log(`[arena] #5095 ${(pr && pr.why) || 'the wallet was not sealed for the node'}`); }   // kanban #4895: the wallet sealed for the hand-over, its key in this origin's cookie   // kanban #4895: the pairing popup hands the seed to its opener's wallet frame and closes
+    if (pocket && pocket.pairOnly) { pocket.pairOpener(); return; }   // kanban #4895: the pairing popup hands the seed to its opener's wallet frame and closes
+    if (pocket && pocket.on) { const pr = await pocket.prepare(); if (!pr || !pr.ok) console.log(`[arena] #5095 ${(pr && pr.why) || 'the wallet was not sealed for the node'}`); }   // kanban #4895: the wallet sealed for the hand-over, its key in this origin's cookie
     if (redirectMode && checked && checked.listText) goNodeSite(); else runApp();
   };
   // EVERY STEP OF A SIGN-IN OR A NEW ACCOUNT SHOWN, AN ERROR AS A RED CARD (kanban #4708, the owner 2026-12-12 on his phone: "Signing in..."

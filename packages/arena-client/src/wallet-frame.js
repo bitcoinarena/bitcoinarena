@@ -14,9 +14,12 @@
 //     the amount is the entry's stake and fees, at most the player's own limit (arena-protocol pocket.js);
 //   - shows the WHOLE balance: main wallet + open pockets, "x sat in play this round" (owner 2026-12-14).
 //
-// PAIRING (storage partitioning: a frame's storage is kept apart per top site, so the frame at seat1 starts empty): the frame asks the login
-// page that opened this tab (top.opener, our own origin as target - a hostile node can cut the opener, never read the answer), else waits for
-// the pairing popup the lobby opens on the player's first tap; what it gets is kept in its own partitioned storage, which the node cannot read.
+// PAIRING, IN THE SAME TAB (storage partitioning: a frame's storage is kept apart per top site, so the frame at seat1 starts empty; the steps
+// live in wallet-page.js, kanban #5089): an earlier pairing kept in the frame's own partitioned storage; else the sealed wallet the hand-over
+// left at the node (ciphertext only), opened by the wallet key in the trusted origin's cookie (walletKeyOf / openSealedWallet), after the
+// Storage Access API where third-party cookies are blocked; refused, the player's tap opens the login page as the pairing popup (pairPopupUrl,
+// a 'paired' message to this frame, our own origin as target). A login tab that opened this one (top.opener) is still asked too - a hostile
+// node can cut the opener, never read the answer. What the frame gets stays in its partitioned storage, which the node cannot read.
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
@@ -27,8 +30,6 @@ export const WALLET_FRAME_PROTO = 'arena-wallet/1';
 export const WALLET_MSG = Object.freeze({ state: 'state', sealed: 'sealed', paired: 'paired' });
 export const pairedMessage = (p, nonce = null) => ({ proto: WALLET_FRAME_PROTO, t: WALLET_MSG.paired, ...(nonce === null ? {} : { nonce: String(nonce || '') }),
   seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] });
-export const WALLET_FRAME_FILE = 'wallet.html';
-export const WALLET_PAIR_FILE = 'pair.html';
 /** How long the lobby waits for one answer of the frame (a pocket's tickets ask every seat). */
 export const WALLET_CALL_MS = 20000;
 /** Each seat is asked for its ticket signature at most this long; a threshold answering is enough. */
