@@ -12,7 +12,7 @@
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { pageCurve } from './page-curve.js';
-import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet, pairPopupUrl, loadPockets, savePockets } from './wallet-frame.js';
+import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet, pairPopupUrl, WALLET_MSG, loadPockets, savePockets } from './wallet-frame.js';
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
 import { openPlayerWallet } from './page-lock.js';
@@ -24,7 +24,7 @@ const kv = (() => { try { return idbKv({ db: 'arena-wallet-frame' }); } catch { 
 // THE WALLET KEY, KEPT HERE TOO (sealed like the seed): a later hand-over's sealed wallet - a newer list of verified nodes - opens without asking again
 const keyKv = (() => { try { return idbKv({ db: 'arena-wallet-frame-key' }); } catch { return null; } })();
 const t0 = Date.now();
-const tell = (o) => { if (PARENT && window.parent !== window) window.parent.postMessage({ proto: WALLET_FRAME_PROTO, t: 'state', ...o, ms: Date.now() - t0 }, PARENT); };
+const tell = (o) => { if (PARENT && window.parent !== window) window.parent.postMessage({ proto: WALLET_FRAME_PROTO, t: WALLET_MSG.state, ...o, ms: Date.now() - t0 }, PARENT); };
 
 // THE MAIN WALLET: opened lazily from the seed (the lock client from this same trusted directory); the frame's balance asks it
 function mainWalletOf(seed) {
@@ -124,12 +124,12 @@ document.addEventListener('click', async () => {
 window.addEventListener('message', async (ev) => {
   const d = ev.data;
   // the pairing: from our own origin only (the login page over the opener, or the pairing popup)
-  if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'paired' && originOf(ev.origin) === originOf(SELF) && /^[0-9a-f]{64}$/.test(String(d.seed || ''))) {
+  if (d && d.proto === WALLET_FRAME_PROTO && d.t === WALLET_MSG.paired && originOf(ev.origin) === originOf(SELF) && /^[0-9a-f]{64}$/.test(String(d.seed || ''))) {
     await paired({ seed: d.seed, nwc: d.nwc || null, nodes: d.nodes || [] }, ev.source === window.parent ? 'opener' : 'popup');
     return;
   }
   // the sealed wallet the hand-over left at the node (ciphertext), from the parent; opened by the wallet key in our own origin's cookie
-  if (d && d.proto === WALLET_FRAME_PROTO && d.t === 'sealed' && ev.source === window.parent && originOf(ev.origin) === PARENT) {
+  if (d && d.proto === WALLET_FRAME_PROTO && d.t === WALLET_MSG.sealed && ev.source === window.parent && originOf(ev.origin) === PARENT) {
     if (typeof d.sealed === 'string') sealed = d.sealed;
     if (originOf(d.login) === originOf(SELF)) login = String(d.login);
     if (await refresh()) return;
