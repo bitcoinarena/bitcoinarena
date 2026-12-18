@@ -3773,10 +3773,17 @@ export class Round {
    * the release files that travel with them). -> { fresh, proofId }
    */
   keepServedFileProof({ tupleSig, nodePubkey, proofId, bytes, signedMs, slashable, paid }) {
-    // ONE COMMIT (kanban #4932): the tuple never names a proof row that is not there
+    // ONE COMMIT (kanban #4932, #5082): the relay copy, the tuple and the proof row are written together - the tuple never names a proof
+    // row (or a proof whose bytes the slash starter cannot read) that is not there
     return transact(this.db, () => {
+      this.relayPut(proofId, bytes);
       const had = this.db.prepare('SELECT proof_id, paid FROM served_file_tuples WHERE tuple_sig = ?').get(tupleSig);
-      if (had && (had.paid === 1 || !paid)) return { fresh: false, proofId: new Uint8Array(had.proof_id) };
+      if (had && (had.paid === 1 || !paid)) {
+        // SLASHABLE IS JUDGED NOW (kanban #5082): a tuple first kept while it was only recorded (version 40 not yet in force) stands for the
+        // slash once a later judgement finds it slashable - as on a seat that first saw it then; never lowered here (the starter re-judges)
+        if (slashable) this.db.prepare('UPDATE served_file_proofs SET slashable = 1 WHERE proof_id = ? AND slashable = 0').run(had.proof_id);
+        return { fresh: false, proofId: new Uint8Array(had.proof_id) };
+      }
       if (had) this.db.prepare('UPDATE served_file_proofs SET slashable = 0 WHERE proof_id = ?').run(had.proof_id);
       this.db.prepare('INSERT INTO served_file_tuples (tuple_sig, proof_id, paid) VALUES (?, ?, ?) ON CONFLICT(tuple_sig) DO UPDATE SET proof_id = excluded.proof_id, paid = excluded.paid').run(tupleSig, proofId, paid ? 1 : 0);
       this.fileServedFileProof(nodePubkey, proofId, bytes, signedMs, slashable);

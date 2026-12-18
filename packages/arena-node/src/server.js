@@ -8611,8 +8611,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const j = await servedFileJudge(bytes);
     if (j.verdict !== true) return { status: j.verdict === undefined ? 503 : 409, body: { ok: false, why: j.why } };
     const id = fraudProofHash(bytes);
-    round.relayPut(id, bytes);
-    const p = j.proof, node = toHex(p.nodePubkey);
+    const p = j.proof, node = toHex(p.nodePubkey);   // the relay copy is written in keepServedFileProof's commit (kanban #5082)
     const kept = round.keepServedFileProof({ tupleSig: toHex(p.signature), nodePubkey: Uint8Array.from(p.nodePubkey), proofId: id, bytes, signedMs: p.timeMs, slashable: j.slashable, paid: false });
     if (kept.fresh) {
       console.log(`#4894 [slash] ${SERVED_FOREIGN_FILE} ${node.slice(0, 16)} ${p.path}: proof ${toHex(id).slice(0, 16)} ${j.slashable ? 'filed for the slash' : 'recorded (not slashed)'}`);
