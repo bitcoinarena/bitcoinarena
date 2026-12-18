@@ -335,7 +335,8 @@ test('a file run alone gives its tests with the reasons as printed; one that doe
     const a = run('head', 'test/a.test.js');
     assert.deepEqual([a.failed, [...a.passed]], [[{ key: 'test/a.test.js > red', reason: `Error: no ${t('head')}/x` }], ['ok']]);
     assert.equal(run('head', 'test/hang.test.js', 2000), 'did not run to its counts');
-    const pid = Number(readFileSync(join(root, 'pid'), 'utf8')), alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const pid = Number(readFileSync(join(root, 'pid'), 'utf8'));
+    const alive = () => { try { const st = readFileSync(`/proc/${pid}/stat`, 'utf8'); return st[st.lastIndexOf(')') + 2] !== 'Z'; } catch { return false; } };
     for (let i = 0; i < 50 && alive(); i++) await new Promise((ok) => setTimeout(ok, 20));
     assert.ok(!alive(), 'the test file\'s own process is gone too');
   } finally {

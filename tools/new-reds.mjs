@@ -265,9 +265,11 @@ export function planFor(job, file, root = HEAD_DIR) {
 /** Runs one file alone in the tree dir: its tests as testsOf gives them, or 'did not run to its counts'. */
 export function runAlone(dir, plan, timeout) {
   const { NODE_TEST_CONTEXT: _, ...env } = process.env;   // set, a nested node --test reports to its parent runner instead of printing
-  // timeout(1) kills the run's whole process group: a SIGKILL to node --test alone leaves its test file's process running
-  const out = spawnSync('timeout', ['-s', 'KILL', `${timeout / 1000}s`, ...plan.argv], { cwd: join(dir, 'packages', plan.pkg), env, encoding: 'utf8', maxBuffer: 1 << 28 })
-    .stdout ?? '';
+  // setsid(1) makes the run a process group of its own, killed whole once the run returns: a SIGKILL to node --test alone leaves its test
+  // file's process running (uutils timeout, Ubuntu 26.04's, sends -s KILL to its child only)
+  const r = spawnSync('setsid', plan.argv, { cwd: join(dir, 'packages', plan.pkg), env, encoding: 'utf8', maxBuffer: 1 << 28, timeout, killSignal: 'SIGKILL' });
+  if (r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch { /* every process of the run has ended */ }
+  const out = r.stdout ?? '';
   return /ℹ fail \d+/.test(out.replace(ESC, '')) ? testsOf(out) : 'did not run to its counts';
 }
 
