@@ -32,7 +32,7 @@ test('a log names the failing tests of its "failing tests:" list with their reas
 const MB = 'mergebase';
 const job = (name, conclusion, steps, ...tests) => ({ name, completed: conclusion !== 'cancelled', failed: conclusion === 'failure',
   steps, tests: new Map(tests.map((t) => (Array.isArray(t) ? t : [t, 'x']))) });
-const plan = (job, file) => ({ pkg: job === 'checks' ? 'arena-client' : 'arena-node', pre: job.startsWith('suite') ? ['build'] : [], argv: [file] });
+const plan = (job, file) => ({ pkg: /checks|arena-client/.test(job) ? 'arena-client' : 'arena-node', pre: job.startsWith('suite') ? ['build'] : [], argv: [file] });
 /** check() with each file's runs alone given per side: per file a list of results (one per run, the last repeating), each the failing
  * keys (or [key, reason] pairs), or null for a run that did not finish. */
 const judge = (jobs, baseRuns, alone, opts = {}) => {
@@ -139,6 +139,31 @@ test('files with no build step run first, a build runs once per side and package
   let t = 0;
   const { verdicts } = judge(run, [], alone, { now: () => (t += 10), deadline: 25 });
   assert.deepEqual(verdicts, { [Z]: 'base', [F]: 'not checked', [G]: 'not checked' });
+});
+
+test('the job\'s cost: past 5 confirmed new reds the rest run once; reruns of a test that passed alone come last and never fail the job', () => {
+  const keys = 'pqrstuv'.split('').map((x) => `test/${x}.test.js > ${x}`), file = (k) => k.split(' > ')[0];
+  const { verdicts, ran, out } = judge([job('node (3)', 'failure', '"npm test"', ...keys)], [],
+    { head: Object.fromEntries(keys.map((k) => [file(k), [[k]]])), base: {} });
+  assert.deepEqual(Object.values(verdicts), keys.map(() => 'new'));
+  assert.deepEqual(keys.map((k) => ran.filter((r) => r === `head ${file(k)}`).length), [3, 3, 3, 3, 3, 1, 1]);
+  assert.match(out.find((r) => r.key === keys[6]).how, /failed 1 of 1 runs alone at the head, passed at the base; not run again: 5 new reds confirmed/);
+
+  const P = 'test/p.test.js > passes', N = 'test/n.test.js > new';
+  let t = 0;
+  const late = judge([job('node (3)', 'failure', '"npm test"', P, N)], [], { head: { 'test/p.test.js': [[]], 'test/n.test.js': [[N]] }, base: {} },
+    { now: () => (t += 10), deadline: 55 });
+  assert.deepEqual(late.ran, ['head test/n.test.js', 'base test/n.test.js', 'head test/p.test.js', 'head test/n.test.js', 'head test/n.test.js']);
+  assert.deepEqual(late.verdicts, { [P]: 'passes alone', [N]: 'new' }, 'past the budget a test that passed alone keeps its one run');
+  assert.match(late.out.find((r) => r.key === P).how, /^passed 1 of 1 runs alone; not run again: over the time budget/);
+});
+
+test('a checks test that passed alone is not run again once its package was built at the head', () => {
+  const Z = 'test/z.test.js > z', F = 'test/f.test.js > f';
+  const { verdicts, ran } = judge([job('checks', 'failure', '"client bundle fresh"', Z), job('suite (arena-client)', 'failure', '"npm test"', F)], [],
+    { head: { 'test/z.test.js': [[]], 'test/f.test.js': [[F]] }, base: { 'test/f.test.js': [[F]] } });
+  assert.deepEqual(verdicts, { [Z]: 'passes alone', [F]: 'base' });
+  assert.deepEqual(ran.filter((r) => r === 'head test/z.test.js').length, 1);
 });
 
 test('a file runs as its job runs it: arena-node\'s command for the shards, a suite\'s build first, checks in the package that holds it', () => {

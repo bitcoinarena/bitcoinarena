@@ -26,6 +26,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HEAD_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ALONE_TRIES = 3;   // runs alone at the head before a test is named new, flaky or passing alone
+const CONFIRM_CAP = 5;   // new reds confirmed by ALONE_TRIES runs; past it the job fails anyway, so the rest are named after one run
 
 const STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z /;
 const ESC = /\x1b\[[0-9;]*m/g;
@@ -123,11 +124,13 @@ export function build(dir, plan, timeout) {
 }
 
 /** Each failure with its verdict and how it was reached. history: baseHistory of the runs at the merge base. runFile(side, plan) runs one
- * file alone at 'head' or 'base' and prepare(side, plan) a plan's build steps (null, or what failed), once per side and package. The
- * base runs a file only for a test that failed its first run at the head; a test that is not a base red then runs ALONE_TRIES times at
- * the head. Plans
- * with no build step run first: a suite job's build rewrites the dist that the checks job's freshness tests read. Past the deadline a
- * failure is 'not checked'. */
+ * file alone at 'head' or 'base' and prepare(side, plan) a plan's build steps (null, or what failed), once per side and package.
+ * 1. Each file runs once at the head; the base runs it only for a test that failed there. Fails at both for the same reason: a base red.
+ * 2. A test that failed at the head and is no base red runs ALONE_TRIES times at the head (up to CONFIRM_CAP new reds confirmed).
+ * Both run the plans with no build step first: a suite job's build rewrites the dist that the checks job's freshness tests read.
+ * 3. Last, while the budget lasts, a test that passed its first run alone runs ALONE_TRIES times: flaky or order-dependent, neither
+ * fails the job. A plan with no build step is not run again once its package was built at the head.
+ * Past the deadline, steps 1 and 2 leave a failure 'not checked'. */
 export function check(failures, history, { plan, runFile, prepare, now = Date.now, deadline = Infinity }) {
   const out = failures.map((f) => {
     const h = history.get(f.job);
@@ -137,41 +140,54 @@ export function check(failures, history, { plan, runFile, prepare, now = Date.no
     }
     if (h?.tests.get(f.key) === f.reason) return { ...f, verdict: 'base', how: 'the same failure in CI at the merge base' };
     const p = plan(f.job, f.key.split(' > ')[0]);
-    return p ? { ...f, plan: p } : { ...f, verdict: 'unknown', how: 'no package runs it' };
+    return p ? { ...f, plan: p, heads: [] } : { ...f, verdict: 'unknown', how: 'no package runs it' };
   });
   const ran = new Map(), built = new Map();
-  const alone = (side, p, n = 0) => {
-    const id = `${side} ${p.pkg} ${p.pre.length} ${p.argv.at(-1)} ${n}`, buildId = `${side} ${p.pkg}`;
+  const step = (f, side, n) => {
+    if (now() > deadline) return { verdict: 'not checked', how: `over the time budget before run ${n + 1} at the ${side}` };
+    const p = f.plan, id = `${side} ${p.pkg} ${p.pre.length} ${p.argv.at(-1)} ${n}`, buildId = `${side} ${p.pkg}`;
     if (p.pre.length && !built.has(buildId)) built.set(buildId, prepare(side, p));
-    if (built.get(buildId)) return { failed: `the build at the ${side} failed: ${built.get(buildId)}` };
+    if (built.get(buildId)) return { verdict: 'unknown', how: `the build at the ${side} failed: ${built.get(buildId)}` };
     if (!ran.has(id)) ran.set(id, runFile(side, p));
-    return { result: ran.get(id) };
+    const result = ran.get(id);
+    if (!result) return { verdict: 'unknown', how: `did not finish run ${n + 1} at the ${side}` };
+    if (side === 'head') f.heads.push(result); else f.base = result;
+    return null;
   };
-  for (const f of out.filter((f) => f.plan).sort((a, b) => a.plan.pre.length - b.plan.pre.length)) {
-    const late = () => now() > deadline;
-    const step = (side, n) => {
-      if (late()) return { stop: { verdict: 'not checked', how: `over the time budget before the ${side}` } };
-      const r = alone(side, f.plan, n);
-      if (r.failed) return { stop: { verdict: 'unknown', how: r.failed } };
-      if (!r.result) return { stop: { verdict: 'unknown', how: `did not finish at the ${side}` } };
-      return r;
-    };
-    const heads = [];
-    const more = () => { while (heads.length < ALONE_TRIES) { const r = step('head', heads.length); if (r.stop) return r.stop; heads.push(r.result); } };
-    const first = step('head', 0);
-    let stop = first.stop, base;
-    if (!stop) heads.push(first.result);
-    if (!stop && heads[0].has(f.key)) ({ stop, result: base } = step('base', 0));
-    if (!stop && verdict(f.key, heads, base) !== 'base') stop = more();
-    if (stop) { Object.assign(f, stop); continue; }
-    const fails = heads.filter((h) => h.has(f.key)).length;
-    f.verdict = verdict(f.key, heads, base);
-    f.reason = heads.find((h) => h.has(f.key))?.get(f.key);
-    f.how = { 'passes alone': `passed ${heads.length} of ${heads.length} runs alone`, flaky: `failed ${fails} of ${heads.length} runs alone at the head`,
-      changed: `at the head: ${f.reason} | at the base: ${base?.get(f.key)}`, new: `failed ${fails} of ${heads.length} runs alone at the head, passed at the base`,
-      base: 'alone' }[f.verdict];
+  const more = (f) => { while (f.heads.length < ALONE_TRIES) { const stop = step(f, 'head', f.heads.length); if (stop) return stop; } return null; };
+  const settle = (f, note = '') => {
+    const fails = f.heads.filter((h) => h.has(f.key)).length, runs = f.heads.length;
+    f.verdict = verdict(f.key, f.heads, f.base);
+    f.reason = f.heads.find((h) => h.has(f.key))?.get(f.key) ?? f.reason;
+    const flat = (r) => (r ?? '').replace(/\n/g, ' / ').slice(0, 200);
+    f.how = { 'passes alone': `passed ${runs} of ${runs} runs alone`, flaky: `failed ${fails} of ${runs} runs alone at the head`, base: 'alone',
+      changed: `failed ${fails} of ${runs} runs alone at the head; at the head: ${flat(f.reason)} | at the base: ${flat(f.base?.get(f.key))}`,
+      new: `failed ${fails} of ${runs} runs alone at the head, passed at the base` }[f.verdict] + note;
+  };
+  const todo = out.filter((f) => f.plan), passers = [];
+  let confirmed = 0;
+  for (const group of [todo.filter((f) => !f.plan.pre.length), todo.filter((f) => f.plan.pre.length)]) {
+    const candidates = [];
+    for (const f of group) {
+      const stop = step(f, 'head', 0) ?? (f.heads[0].has(f.key) ? step(f, 'base', 0) : null);
+      if (stop) Object.assign(f, stop);
+      else if (!f.heads[0].has(f.key)) passers.push(f);
+      else if (verdict(f.key, f.heads, f.base) === 'base') settle(f);
+      else candidates.push(f);
+    }
+    for (const f of candidates) {
+      if (confirmed >= CONFIRM_CAP) { settle(f, `; not run again: ${CONFIRM_CAP} new reds confirmed already`); continue; }
+      const stop = more(f);
+      if (stop) { Object.assign(f, stop); continue; }
+      settle(f);
+      if (COUNTS_AS_NEW.has(f.verdict)) confirmed++;
+    }
   }
-  return out.map(({ plan: _, ...f }) => f);
+  for (const f of passers) {
+    const stop = !f.plan.pre.length && built.has(`head ${f.plan.pkg}`) ? { how: 'its package was built at the head since' } : more(f);
+    settle(f, stop ? `; not run again: ${stop.how}` : '');
+  }
+  return out.map(({ plan: _, heads: __, base: ___, ...f }) => f);
 }
 
 export const COUNTS_AS_NEW = new Set(['new', 'changed', 'unknown', 'not checked']);
