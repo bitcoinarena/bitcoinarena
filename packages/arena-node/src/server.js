@@ -4595,7 +4595,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const feedFor = (contractBytes) => { if (!priceFeed) return false; try { return priceRound(decodeRoundContract(new Uint8Array(contractBytes))); } catch { return false; } };
   round.pricesRequired = feedFor;
   if (priceFeed) {
-    priceTimeout = prices.run({ report: (out) => { for (const [what, got] of out) if (!got.ok) console.log(`[prices] ${what}: ${got.why}`); } });
+    // kanban #5170: the venue's reads on a thread of their own (a busy seat thread lost moments); a seat given its own reader reads here
+    const ownReader = priceFeed && typeof priceFeed === 'object' && priceFeed.readPrice;
+    priceTimeout = prices.run({ thread: !ownReader && process.env.BLWP_PRICE_READER_THREAD !== '0',
+      report: (out) => { for (const [what, got] of out) if (!got.ok) console.log(`[prices] ${what}: ${got.why}`); } });
     // Protocol 39 (kanban #3864): run certification / pass-over between 5 s beats so SERVE_AFTER_MS and CERT_LEADER_WAIT_MS land before the tick
     priceCertTimer = setInterval(() => { prices.certify().catch(() => {}); }, 1000);
     if (priceCertTimer.unref) priceCertTimer.unref();
