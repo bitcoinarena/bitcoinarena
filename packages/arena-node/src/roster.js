@@ -145,20 +145,25 @@ export const NO_CHAIN_VIEW_WHY = 'this node has no chain view for that round, so
 
 // THE TXID INDEX PER BLOCK, NOT PER VIEW (kanban #3236, a seat's heap snapshot: one full index per view held every txid of every view at once):
 // a block's own index is built once and shared by every view that holds the block; a view keeps only the answers asked of it
-const WHERE_OF_BLOCK = new WeakMap();          // block -> { txids, at: txid hex -> position } | null (a transaction that does not parse)
+// ONE TXID BUFFER PER BLOCK (kanban #3238): a 32-byte buffer per txid was one malloc'd backing store per transaction of every kept block
+// (measured at 1.7 M txs: 220 B/tx of glibc heap, now 43, and the index's RSS 911 MB, now 287); `ids` holds them all, 32 bytes each in block order
+const WHERE_OF_BLOCK = new WeakMap();          // block -> { ids, at: txid hex -> position } | null (a transaction that does not parse)
 function whereInBlock(block) {
   let w = WHERE_OF_BLOCK.get(block);
   if (w === undefined) {
     try {
-      const txids = (block.transactions || []).map((raw) => parseTransaction(raw).txid);
+      const txs = block.transactions || [];
+      const ids = new Uint8Array(txs.length * 32);
       const at = new Map();
-      txids.forEach((t, position) => at.set(toHex(t), position));
-      w = { txids, at };
+      txs.forEach((raw, position) => { const t = parseTransaction(raw).txid; ids.set(t, position * 32); at.set(toHex(t), position); });
+      w = { ids, at };
     } catch { w = null; }
     WHERE_OF_BLOCK.set(block, w);
   }
   return w;
 }
+// a block's txids as one array of views into its buffer, made when a proof first asks for them and kept with the index (TREE_OF is keyed by it)
+const txidsOf = (w) => w.txids || (w.txids = Array.from({ length: w.ids.length / 32 }, (_, i) => w.ids.subarray(i * 32, i * 32 + 32)));
 const whereOf = new WeakMap();                 // chain view -> txid hex -> { block, txids, position } | null, the answers asked for
 export function whereInView(view, hex) {
   const kept = view && typeof view === 'object' ? (whereOf.get(view) || whereOf.set(view, new Map()).get(view)) : null;
@@ -168,7 +173,7 @@ export function whereInView(view, hex) {
   for (let i = blocks.length - 1; i >= 0 && !found; i--) {
     const w = blocks[i] && typeof blocks[i] === 'object' ? whereInBlock(blocks[i]) : null;
     const position = w ? w.at.get(hex) : undefined;
-    if (position !== undefined) found = { block: blocks[i], txids: w.txids, position };
+    if (position !== undefined) found = { block: blocks[i], txids: txidsOf(w), position };
   }
   if (kept) kept.set(hex, found);
   return found || undefined;
