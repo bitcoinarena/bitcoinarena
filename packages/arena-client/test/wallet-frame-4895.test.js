@@ -145,3 +145,8 @@ test('#4895 askPocketTicket stops once a threshold signed', async () => {
   const got = await askPocketTicket({ ticket: t, seats: s.list.slice(1), need: 5, signTicket: async (id) => toHex(schnorr.sign(id, player.sk)), fetcher: s.fetcher });
   assert.ok(got.sigs.length >= 5, got.refusals.join('; '));
 });
+
+test('#5089 the wallet frame\'s leftovers stay gone: no WALLET_PAIR_FILE (there is no pair.html), no WALLET_FRAME_FILE (callers name wallet.html)', async () => {
+  const wf = await import('../src/wallet-frame.js');
+  assert.equal('WALLET_PAIR_FILE' in wf, false); assert.equal('WALLET_FRAME_FILE' in wf, false);
+});
