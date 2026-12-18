@@ -4392,7 +4392,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!plugin) return { why: 'that round\'s game is not an attested game this node hosts' };
       const m = marketOfRound(plugin.manifest, c);
       if (isDrawnAttest(m)) return { why: 'that round\'s attestors are drawn from the census: they meet as census nodes, not through this door' };
-      const attestors = (m.attestors || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)));
+      // the backup set's keys are pinned too (kanban #5384, #1328): their words are carried so the backup daemons can combine
+      const backup = (m.backupAttestors && Array.isArray(m.backupAttestors.attestors)) ? m.backupAttestors.attestors : [];
+      const attestors = [...(m.attestors || []), ...backup].map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)));
       if (!attestors.length) return { why: 'that round\'s manifest pins no attestor' };
       let final = false;
       try { const st = marketFinalityOf(round, fromHex(ridHex), { contract: c, manifest: plugin.manifest, nowMs: round.now() }); final = st.market === 'FINAL' || st.market === 'VOID'; } catch { final = false; }
