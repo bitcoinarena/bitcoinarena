@@ -52,7 +52,9 @@ const player = key(40);
 const frameAt = (parentOrigin, { wallet = mainWallet(3_000_000n), s = seats(), committeeOf = null, nwc = null, playerMostMsat = null } = {}) => ({ wallet, s,
   f: walletFrameServer({ nodes: NODES, parentOrigin, wallet, identity: { pubkey: player.pk, sign: (d) => schnorr.sign(d, player.sk) }, verify, nwc, playerMostMsat,
     committeeOf: committeeOf || (async () => ({ ok: true, seats: s.list })), fetcher: s.fetcher, now: () => NOW }) });
-const ask = (f, name, args = {}, origin = SEAT1) => f.handle({ proto: WALLET_FRAME_PROTO, id: 'x', ask: name, args }, origin);
+// kanban #5086: each ask its own id (a repeated id gets the first answer)
+let askSeq = 0;
+const ask = (f, name, args = {}, origin = SEAT1) => f.handle({ proto: WALLET_FRAME_PROTO, id: `a${++askSeq}`, ask: name, args }, origin);
 
 test('#4895 the frame answers only its parent, and only when the parent is a node the login page verified', async () => {
   const { f } = frameAt(SEAT1);

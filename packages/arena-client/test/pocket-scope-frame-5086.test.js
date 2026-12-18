@@ -56,7 +56,9 @@ async function funded({ needMsat = 101_000n } = {}) {
   assert.equal(got.ok, true, got.why);
   return { f, paid, clock, got };
 }
-const ask = (f, name, args = {}) => f.handle({ proto: WALLET_FRAME_PROTO, id: 'x', ask: name, args }, SEAT1);
+// kanban #5086: each ask its own id (a repeated id gets the first answer)
+let askSeq = 0;
+const ask = (f, name, args = {}) => f.handle({ proto: WALLET_FRAME_PROTO, id: `a${++askSeq}`, ask: name, args }, SEAT1);
 // the "scope passed" signal: a 20 mBTC invoice reaches the amount check (more than the pocket's ticket) only once the scope stood
 const payAsk = (f, session) => ask(f, 'pay', { round: ridHex, bolt11: INV_2MBTC, session });
 const scopeSigned = (sc, signer) => toHex(schnorr.sign(pocketScopeDigest({ ...sc, session: fromHex(sc.session), ticketId: fromHex(sc.ticketId) }), signer.sk));
@@ -126,11 +128,5 @@ test('#5086 the scope is kept over a reload, so a reloaded frame still checks it
   assert.deepEqual(back.scope, f.pockets.get(ridHex).scope);
 });
 
-// THE GAP (analysis 16328): an ask carries no session-key signature, so any script of the node page's origin that knows the session key (it is
-// public: the page sends it in pocket.fund) can name it and ask the frame to pay. Closing it needs a design choice (a session-key signature over
-// each ask), proposed on #5086 for spec; until then this test is a todo and reports, not fails, the suite.
-test('#5086 GAP: a pay ask that names the session key but carries no session-key signature is refused', { todo: 'needs the spec ruling on #5086 (session-key signature over each frame ask)' }, async () => {
-  const { f } = await funded();
-  const r = await payAsk(f, SESSION);   // no signature at all - any script of the origin can send this
-  assert.match(r.why, /session key's signature/, `the frame went on to the amount checks: ${r.why}`);
-});
+// THE GAP (analysis 16328) IS RULED (spec 2026-12-18, #5086): no per-ask session-key signature - a key in the node page's origin proves
+// nothing against a script of that same origin. What bounds that origin is the scope; pocket-frame-rules-5086.test.js holds those rules.
