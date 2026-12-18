@@ -134,6 +134,10 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   let pinned = new Set();   // kanban #4890: the hex ids the last roundsIn walked - kept when the remembered answers are trimmed
   const roots = new Map();
   const contracts = new Map();
+  // ONE OBJECT PER EQUAL VALUE, AS THE ROUND'S OWN KEPT CONTRACTS (kanban #5527, #927): the window walk keeps the decoded contracts of
+  // every round of the last four days (~18,000+ pinned, #4890), each with its own copies of the network id, config hash, census root and
+  // node keys - the store's interner shares them, as Round.contractOf does for the open rounds
+  const shared = (c) => (c && round.interner && typeof round.interner.share === 'function' ? round.interner.share(c) : c);
   const closeOf = (rid) => {
     const h = toHex(rid);
     if (closes.has(h)) return closes.get(h);
@@ -147,7 +151,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     const row = round.get(rid);
     if (row) {
       try {
-        const c = decodeRoundContract(new Uint8Array(row.contract));
+        const c = shared(decodeRoundContract(new Uint8Array(row.contract)));
         contracts.set(h, c);
         const anchor = tableAnchorOf(c);
         if (typeof c.startTimeMs === 'bigint' && !(anchor && !anchor.first)) got = seatingCloseMs(c);
@@ -225,7 +229,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     if (contracts.has(h)) return contracts.get(h);
     let c = null;
     const row = round.get(rid);
-    if (row) { try { c = decodeRoundContract(new Uint8Array(row.contract)); } catch { c = null; } }
+    if (row) { try { c = shared(decodeRoundContract(new Uint8Array(row.contract))); } catch { c = null; } }
     if (contracts.size >= CLOSES_KEPT + pinned.size) for (const k of contracts.keys()) if (!pinned.has(k)) contracts.delete(k);   // kanban #4890: bounded too
     contracts.set(h, c);
     return c;

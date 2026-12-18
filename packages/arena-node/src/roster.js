@@ -845,7 +845,11 @@ export class Roster {
       && c.root.length === 32 && contract.censusRoot.length === 32 && c.root.every((b, i) => b === contract.censusRoot[i]);
     const stored = asRoundsOwn && storeKey ? readKeptCensus(this.round, storeKey) : null;
     if (rootIsOwn(stored)) {
+      // BOUNDED AS EVERY OTHER CENSUS KEPT HERE (kanban #5527, measured on the testnet4 seats 2026-12-18: a restarted seat's JS heap went
+      // from ~1.0 to ~1.75 GB in the 15 min of its catch-up and draws): a census read back from the store was kept in memory with no
+      // bound - each series, census height and view start of the held rounds one more parsed census, never let go
       if (memKey) this.censuses.set(memKey, stored);
+      if (this.censuses.size > Roster.CENSUS_KEPT) this.censuses.delete(this.censuses.keys().next().value);
       return stored;
     }
     // AND A SERIES ROUND'S CENSUS KEPT UNDER THE KEY BEFORE #3964 (kanban #4046, measured on the 2026-11-30 roll to 5b6104980): every
