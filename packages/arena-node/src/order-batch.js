@@ -142,6 +142,8 @@ export const MAX_UNBATCHED_SELLS = 16;
 export const MAX_PROPOSAL_SELLS = 256;
 /** How long a seat waits for one other seat's answer while it leads a batch (proposals, void asks, sets, certificates). */
 export const BATCH_FETCH_MS = 1000;
+/** A leader's answer is in time only this long before its limit D (spec ruling 16690): a round of requests it starts must end by then. */
+export const LEAD_MARGIN_MS = 50;
 
 /**
  * WHAT IS LEFT OF A SOURCE ROUND'S POOL FOR ONE MARKET ON IT (§0A.7d RULED #1293, kanban #1329): `poolSats` the source round's max_round_pool,
@@ -1030,7 +1032,7 @@ export class OrderBook {
   #store(rid, roundIdBytes, k, id, record, ownSig, certificate, at, reports = null) {
     record = OrderBook.canonicalRecord(record);
     const kept = Array.isArray(reports) ? JSON.stringify(reports.map((p) => ({ seat: p.seat, orders: p.orders, ...(Array.isArray(p.events) ? { events: p.events } : {}), signature: p.signature }))) : null;
-    this.db.prepare('INSERT INTO market_batches (round_id, k, batch_id, record, own_sig, certificate, stored_ms, reports) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (round_id, k) DO UPDATE SET certificate = COALESCE(excluded.certificate, certificate)')
+    this.db.prepare('INSERT INTO market_batches (round_id, k, batch_id, record, own_sig, certificate, stored_ms, reports) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (round_id, k) DO UPDATE SET certificate = COALESCE(excluded.certificate, certificate), reports = COALESCE(reports, excluded.reports)')
       .run(rid, k, id, JSON.stringify(record), ownSig, certificate, at, kept);
     const claim = (what, row, x) => {
       if (!row || row.batch === null || Number(row.batch) === k) return;
@@ -1120,7 +1122,7 @@ export class OrderBook {
     // A PROOF-VOID k AFTER G STAYS VOID (RULED 16238 point 1, #5162 rule 3): from G = final_after + 30 min the plan stands and nothing moves;
     // the seat still answers the valid certificate with 200 (never 409), naming why it keeps k void
     if (v40 && this.#state(rid, k) === BATCH.VOID && this.leaderEquivocated(roundIdBytes, k) && this.#pastG(m)) return { ok: true, fresh: false, void: true, why: `batch ${k} is void by its leader's proof and G has passed: nothing moves any more (kanban #5395)` };
-    const heldQ = this.db.prepare('SELECT batch_id, own_sig, certificate FROM market_batches WHERE round_id = ? AND k = ?');
+    const heldQ = this.db.prepare('SELECT batch_id, own_sig, certificate, reports FROM market_batches WHERE round_id = ? AND k = ?');
     // A SET ONLY SIGNED HERE GIVES WAY TO ANOTHER SET'S CERTIFICATE (kanban #3225, audit #1489 SM-1): k's leader signed two sets, the
     // threshold signed A and this seat signed B. It refused A's certificate ("this seat holds another set") and could never void B (A's
     // signers are too many for B's blockers), so k stayed SIGNED here for good: no later batch signed (#signGuard), the settlement and
@@ -1135,6 +1137,9 @@ export class OrderBook {
     // ABSENT, DECLINED or SIGNED -> CERTIFIED; a VOID batch only where its leader's proof voided it, before G (RULED 16238, kanban #5395):
     // it is booked again - its void and decline rows give way to the certificate. A k void by declines is never certified (#3384).
     let rebooked = false;
+    // RULED #5533 (a): a seat that holds k only by its certificate keeps and serves the proposals it carries that stand, as a signer does
+    const h0 = heldQ.get(rid, k);
+    const carried = h0 && h0.batch_id === c.id && h0.reports ? [] : [...this.#standing(roundIdBytes, m, k, cert.record.reports).values()];
     const moved = this.#move(rid, k, BATCH.CERTIFIED, {
       guard: (from) => (from === BATCH.VOID && !(v40 && this.leaderEquivocated(roundIdBytes, k) && !this.#pastG(m)) ? refuse(`batch ${k} is VOID at this seat: it cannot become CERTIFIED`) : another()),
       write: (from) => {
@@ -1148,9 +1153,9 @@ export class OrderBook {
           superseded = h.batch_id;
           this.db.prepare('UPDATE market_orders SET batch = NULL WHERE round_id = ? AND batch = ?').run(rid, k);
           this.db.prepare('UPDATE market_book_events SET batch = NULL WHERE round_id = ? AND batch = ?').run(rid, k);
-          this.db.prepare('UPDATE market_batches SET batch_id = ?, record = ?, own_sig = NULL, certificate = NULL WHERE round_id = ? AND k = ?').run(c.id, JSON.stringify(OrderBook.canonicalRecord(cert.record)), rid, k);   // kanban #4245
+          this.db.prepare('UPDATE market_batches SET batch_id = ?, record = ?, own_sig = NULL, certificate = NULL, reports = NULL WHERE round_id = ? AND k = ?').run(c.id, JSON.stringify(OrderBook.canonicalRecord(cert.record)), rid, k);   // kanban #4245
         }
-        this.#store(rid, roundIdBytes, k, c.id, cert.record, h && h.batch_id === c.id ? h.own_sig : null, JSON.stringify(sigs), this.now());
+        this.#store(rid, roundIdBytes, k, c.id, cert.record, h && h.batch_id === c.id ? h.own_sig : null, JSON.stringify(sigs), this.now(), carried.length ? carried : null);
       },
     });
     if (moved.ok && rebooked) console.log(`[orders] ${toHex(roundIdBytes).slice(0, 16)} batch ${k}: void here by its leader's proof, its certificate ${c.id.slice(0, 16)} came - CERTIFIED and booked again (kanban #5395)`);
@@ -1305,22 +1310,25 @@ export class OrderBook {
 
   /**
    * Batch k's signed proposals that stand, one per seat: those carried first, then those the other seats keep (GET /batch-reports) - asked
-   * only when that round can end by `by` (a leader's limit, rulings 16093/16094: its own answer adds no round past it).
+   * only when that round ends LEAD_MARGIN_MS before `by` (a leader's limit D, rulings 16093/16094/16690: its answer comes back before D).
    */
   async #proposalsOf(roundIdBytes, m, k, carried, by) {
-    const seats = new Set(m.seats.map((x) => String(x).toLowerCase())), withEvents = proposesEvents(m.contract), valid = new Map();
-    const take = (rs) => {
-      for (const r of Array.isArray(rs) ? rs.slice(0, 2 * m.seats.length) : []) {
-        const seat = String(r && r.seat).toLowerCase();
-        if (!valid.has(seat) && !this.#proposalWhy(roundIdBytes, k, r, seats, withEvents)) valid.set(seat, r);
-      }
-    };
-    take(carried);
-    if (valid.size < m.needed && this.now() + this.fetchTimeoutMs <= by) {
+    const valid = this.#standing(roundIdBytes, m, k, carried);
+    if (valid.size < m.needed && this.now() + this.fetchTimeoutMs <= by - LEAD_MARGIN_MS) {
       const rid = toHex(roundIdBytes);
-      for (const a of await Promise.all((this.peersFor(roundIdBytes) || []).map((b) => this.#ask(`${b}/batch-reports?round=${rid}&k=${k}`)))) if (a.ok && a.body) take(a.body.reports);
+      for (const a of await Promise.all((this.peersFor(roundIdBytes) || []).map((b) => this.#ask(`${b}/batch-reports?round=${rid}&k=${k}`)))) if (a.ok && a.body) this.#standing(roundIdBytes, m, k, a.body.reports, valid);
     }
     return [...valid.values()];
+  }
+
+  /** The signed proposals of batch k in `rs` that stand, added to `valid` (seat -> proposal): one per seat, at most 2n of `rs` looked at. */
+  #standing(roundIdBytes, m, k, rs, valid = new Map()) {
+    const seats = new Set(m.seats.map((x) => String(x).toLowerCase())), withEvents = proposesEvents(m.contract);
+    for (const r of Array.isArray(rs) ? rs.slice(0, 2 * m.seats.length) : []) {
+      const seat = String(r && r.seat).toLowerCase();
+      if (!valid.has(seat) && !this.#proposalWhy(roundIdBytes, k, r, seats, withEvents)) valid.set(seat, r);
+    }
+    return valid;
   }
 
   /** GET /batch-reports: the signed proposals this seat keeps beside its record of batch k ([] when none). */
@@ -2049,15 +2057,15 @@ export class OrderBook {
   /** One page of them (kanban #3960): from after `after`, until the stored rows pass `mostBytes` (at least one); `more` when some are left. */
   certificatesPage(roundIdBytes, after = null, mostBytes = BOOK_PAGE_BYTES) {
     const q = after === null
-      ? this.db.prepare('SELECT k, record, certificate FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL ORDER BY k').iterate(Buffer.from(roundIdBytes))
-      : this.db.prepare('SELECT k, record, certificate FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL AND k > ? ORDER BY k').iterate(Buffer.from(roundIdBytes), Number(after));
+      ? this.db.prepare('SELECT k, record, certificate, reports FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL ORDER BY k').iterate(Buffer.from(roundIdBytes))
+      : this.db.prepare('SELECT k, record, certificate, reports FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL AND k > ? ORDER BY k').iterate(Buffer.from(roundIdBytes), Number(after));
     const certificates = [];
     let bytes = 0, more = false;
     for (const r of q) {
-      const size = String(r.record).length + String(r.certificate).length + 32;
+      const size = String(r.record).length + String(r.certificate).length + String(r.reports || '').length + 32;
       if (certificates.length && bytes + size > mostBytes) { more = true; break; }
       bytes += size;
-      certificates.push({ k: String(r.k), record: JSON.parse(r.record), sigs: JSON.parse(r.certificate) });
+      certificates.push({ k: String(r.k), record: OrderBook.served(r), sigs: JSON.parse(r.certificate) });
     }
     if (typeof q.return === 'function') q.return();
     return { certificates, more };
@@ -2065,10 +2073,10 @@ export class OrderBook {
 
   certificates(roundIdBytes, after = null) {
     const rows = after === null
-      ? this.db.prepare('SELECT k, record, certificate FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL ORDER BY k').all(Buffer.from(roundIdBytes))
-      : this.db.prepare('SELECT k, record, certificate FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL AND k > ? ORDER BY k').all(Buffer.from(roundIdBytes), Number(after));
+      ? this.db.prepare('SELECT k, record, certificate, reports FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL ORDER BY k').all(Buffer.from(roundIdBytes))
+      : this.db.prepare('SELECT k, record, certificate, reports FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL AND k > ? ORDER BY k').all(Buffer.from(roundIdBytes), Number(after));
     return rows
-      .map((r) => ({ k: String(r.k), record: JSON.parse(r.record), sigs: JSON.parse(r.certificate) }));
+      .map((r) => ({ k: String(r.k), record: OrderBook.served(r), sigs: JSON.parse(r.certificate) }));
   }
 
   /** An order whole at this seat: its entry, its stake lock, and the handout its entry names (kanban #620). */

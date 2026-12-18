@@ -17,12 +17,20 @@ import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { bookBatchId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { backup } from 'node:sqlite';
+import { openStore } from '../src/store.js';
+import { Round } from '../src/round.js';
+import { OrderBook, BATCH_FETCH_MS } from '../src/order-batch.js';
 
 const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-5533', outcomes: [...UP_DOWN_OUTCOMES] });
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
 const ROUND = { gameId: UPDOWN.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(NETWORK), entryCloseMs: 900000n };
 const B = 500;
 const player = (n) => ({ ...LOSER, name: `o${n}`, key: b32(0xc0 + n), worldSecret: b32(0) });
+const LEAD_MARGIN_MS = 50;   // ruling 16690
 const flip = (hex) => hex.slice(0, -1) + (hex.at(-1) === '0' ? '1' : '0');
 
 /** Seven seats on one book round, every batch decided by hand: the doors the late signer is asked through, as helpers. */
@@ -172,29 +180,125 @@ test('#5533 version 40: the void-ask reply and GET /batch-reports carry the prop
   } finally { await w.close(); }
 });
 
-test('#5533 the leader\'s own late signature does not take lead() past its limit: no peer round that cannot end before cutoff + min(maxLag, n x interval)', { timeout: 170000 }, async () => {
+/**
+ * L leads k while pk, signed by fewer than the threshold and never by L, is pending. Below version 40 a set may come without proposals, so no
+ * seat holds pk's, and L's own late signature of pk would ask the peers for them; L's GET /batch-reports gets no answer, so that round takes
+ * the whole fetch timeout. `leftAtOwnAsk`: L's clock is set that many ms before its limit D when its own void ask of pk begins.
+ */
+async function leadPastPending({ startAfterCutoff = 20, leftAtOwnAsk = null }) {
   const { w, signed, postBatch, leaderOf, pastCutoff } = await sevenSeats();
   try {
     const k = Math.floor(testNow() / B) + 30, pk = k - 1;
     const L = leaderOf(k), P = leaderOf(pk);
     const { needed } = L.orderBook.market(w.rid);
-    // pk signed by fewer than the threshold, P among them; L never got it. Below version 40 a set may come without proposals, so no seat
-    // holds pk's and L's own late signature would ask the peers for them
     const signers = [P, ...w.nodes.filter((d) => d !== P && d !== L)].slice(0, needed - 2);
     await pastCutoff(pk, 20);
     const record = signed(pk, [], null);
     const answers = await Promise.all(signers.map((d) => postBatch(d, record)));
     assert.ok(answers.every((a) => a.ok), JSON.stringify(answers));
-    // L's GET /batch-reports gets no answer: each would hold it the whole fetch timeout
-    const fetcher = L.orderBook.fetcher;
-    L.orderBook.fetcher = (url, opts) => (String(url).includes('/batch-reports?')
-      ? new Promise((_, reject) => opts?.signal?.addEventListener('abort', () => reject(new Error('aborted'))))
-      : fetcher(url, opts));
-    const limit = L.orderBook.cutoffOf(k) + Math.min(L.orderBook.maxLagMs, w.nodes.length * B);
-    await pastCutoff(k, 1460);
+    const cutoff = L.orderBook.cutoffOf(k), limit = cutoff + Math.min(L.orderBook.maxLagMs, w.nodes.length * B);
+    const fetcher = L.orderBook.fetcher, now = L.orderBook.now, voidAsk = L.orderBook.voidAsk.bind(L.orderBook);
+    let asked = false, frozen = null, by = null, late = false;
+    L.orderBook.fetcher = (url, opts) => {
+      if (!String(url).includes('/batch-reports?')) return fetcher(url, opts);
+      asked = true; frozen = null;
+      return new Promise((_, reject) => opts?.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    };
+    if (leftAtOwnAsk !== null) {
+      L.orderBook.now = () => frozen ?? now();
+      L.orderBook.voidAsk = async (rid, at, ask, opts) => {
+        if (opts && Number.isFinite(opts.by)) { by = opts.by; late = testNow() > by - leftAtOwnAsk; skipTo(by - leftAtOwnAsk); frozen = by - leftAtOwnAsk; }
+        try { return await voidAsk(rid, at, ask, opts); } finally { frozen = null; }
+      };
+    }
+    await pastCutoff(k, startAfterCutoff);
     const led = await L.orderBook.lead(w.rid, k);
     const ended = testNow();
-    console.log('  MEASURED #5533 lead:', JSON.stringify({ startedAfterCutoff: 1460, endedAfterCutoff: ended - L.orderBook.cutoffOf(k), limitAfterCutoff: limit - L.orderBook.cutoffOf(k), led: led.ok ? 'ok' : led.why.slice(0, 100) }));
+    const got = { startAfterCutoff, leftAtOwnAsk, asked, endedAfterCutoff: ended - cutoff, limitAfterCutoff: limit - cutoff, led: led.ok ? 'ok' : led.why.slice(0, 100) };
+    console.log('  MEASURED #5533 lead:', JSON.stringify(got));
+    if (leftAtOwnAsk !== null) {
+      assert.equal(by, limit, 'L\'s own void ask did not carry its limit');
+      assert.ok(!late, `L reached its own void ask less than ${leftAtOwnAsk} ms before its limit`);
+    }
     assert.ok(ended < limit, `lead(${k}) ended ${ended - limit} ms past its limit`);
+    return got;
   } finally { await w.close(); }
+}
+
+test('#5533 the leader\'s own late signature does not take lead() past its limit: no peer round that cannot end before cutoff + min(maxLag, n x interval)', { timeout: 170000 }, async () => {
+  await leadPastPending({ startAfterCutoff: 1460 });
+});
+
+// RULED 16690: in time is LEAD_MARGIN_MS = 50 ms before D. The peer round (fetch timeout 1000 ms) runs only when it ends by D - 50: at 1050 ms
+// left and more, not at 1000 ms, where it would end at D itself and lead() would come back past D
+for (const left of [1000, 1050, 1051]) {
+  test(`#5533 lead() ends before its limit when its own void ask begins ${left} ms before it`, { timeout: 170000 }, async () => {
+    const got = await leadPastPending({ leftAtOwnAsk: left });
+    assert.equal(got.asked, left - BATCH_FETCH_MS >= LEAD_MARGIN_MS, JSON.stringify(got));
+  });
+}
+
+test('#5533 a seat that holds k only by its certificate keeps the proposals it carries and serves them at every door, after a reopen too', { timeout: 170000 }, async () => {
+  const { w, rid, base, leaderOf, proposalsAt, signed, postBatch, askLate, pastCutoff } = await sevenSeats();
+  const dir = mkdtempSync(join(tmpdir(), 'b5533-'));
+  try {
+    const k = Math.floor(testNow() / B) + 30;
+    const L = leaderOf(k);
+    await pastCutoff(k, 20);
+    const record = signed(k, [], await proposalsAt(k));
+    const U = w.nodes.find((d) => d !== L);
+    const signers = w.nodes.filter((d) => d !== U);
+    const answers = await Promise.all(signers.map((d) => postBatch(d, record)));
+    assert.ok(answers.every((a) => a.ok), JSON.stringify(answers));
+    const sigs = answers.map((a) => ({ seat: a.seat, signature: a.signature }));
+    const cert = { record, sigs };
+    const taken = await Promise.all(w.nodes.map((d) => fetch(`${base(d)}/batch-certificate?round=${rid}`, { method: 'POST', body: JSON.stringify(cert) }).then((r) => r.ok)));
+    assert.ok(taken.every(Boolean), 'k\'s certificate was refused at a seat');
+    const asker = signers.find((d) => d !== L);
+    const ofK = (list) => (list.find((c) => c.k === String(k))?.record.reports || []).length;
+    const exported = async (d) => {
+      const all = await (await fetch(`${base(d)}/book-certificates?round=${rid}`)).json();
+      const page = await (await fetch(`${base(d)}/book-certificates?round=${rid}&page=1`)).json();
+      return [ofK(all.certificates), ofK(page.certificates)];
+    };
+    const served = {
+      voidAsk: ((await askLate(asker, U, k, record, sigs)).record?.reports || []).length,
+      kept: (await (await fetch(`${base(U)}/batch-reports?round=${rid}&k=${k}`)).json()).reports.length,
+      exported: await exported(U),
+      signerExported: await exported(asker),
+    };
+
+    // A CERTIFICATE'S PROPOSALS ARE KEPT ONLY WHERE THEY STAND: a stranger's and a forged one are dropped
+    const k2 = Math.floor(testNow() / B) + 6;
+    const U2 = w.nodes.find((d) => d !== leaderOf(k2) && d !== U);
+    await pastCutoff(k2, 20);
+    const record2 = signed(k2, [], await proposalsAt(k2));
+    const answers2 = await Promise.all(w.nodes.filter((d) => d !== U2).map((d) => postBatch(d, record2)));
+    assert.ok(answers2.every((a) => a.ok), JSON.stringify(answers2));
+    const stranger = schnorr.utils.randomSecretKey();
+    const junk = [{ seat: toHex(schnorr.getPublicKey(stranger)), orders: [], signature: toHex(schnorr.sign(new Uint8Array(32), stranger)) },
+      { ...record2.reports[0], signature: flip(record2.reports[0].signature) }, ...record2.reports.slice(1)];
+    const posted = await fetch(`${base(U2)}/batch-certificate?round=${rid}`, { method: 'POST', body: JSON.stringify({ record: { ...record2, reports: junk }, sigs: answers2.map((a) => ({ seat: a.seat, signature: a.signature })) }) });
+    assert.ok(posted.ok, await posted.text());
+    const keptJunk = (await (await fetch(`${base(U2)}/batch-reports?round=${rid}&k=${k2}`)).json()).reports.map((p) => p.seat);
+
+    // REOPENED FROM ITS FILE: a fresh Round and OrderBook on U's stored rows serve the same proposals
+    const file = join(dir, 'seat.db');
+    await backup(U.round.db, file);
+    const db = openStore(file);
+    const round = new Round(db, () => testNow(), { plugins: U.orderBook.plugins });
+    round.identity = U.round.identity;
+    const book = new OrderBook(round, { plugins: U.orderBook.plugins, now: () => testNow(), intervalMs: B });
+    const answer = await book.voidAsk(w.rid, k, { ...asker.orderBook.voidAskFor(w.rid, k, record), record, sigs });
+    const reopened = {
+      kept: book.reportsOf(w.rid, k).length,
+      exported: [ofK(book.certificates(w.rid)), ofK(book.certificatesPage(w.rid).certificates)],
+      voidAsk: answer.ok ? (answer.record?.reports || []).length : answer.why,
+    };
+    db.close();
+    console.log('  MEASURED #5533 certificate only:', JSON.stringify({ served, keptJunk: keptJunk.length, reopened }));
+    assert.deepEqual(served, { voidAsk: 7, kept: 7, exported: [7, 7], signerExported: [7, 7] });
+    assert.deepEqual(keptJunk.sort(), record2.reports.slice(1).map((p) => p.seat).sort());
+    assert.deepEqual(reopened, { kept: 7, exported: [7, 7], voidAsk: 7 });
+  } finally { rmSync(dir, { recursive: true, force: true }); await w.close(); }
 });
