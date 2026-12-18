@@ -568,6 +568,7 @@ async function readMetrics(env) {
   await statePut(env, 'metrics', JSON.stringify(m));
   return m;
 }
+const CONTRIB_ROWS_MOST = 64;   // kanban #5397
 async function readContributions() {
   const got = await Promise.all(SEATS.map(async (seat) => {
     const a = await ask(`${seat}/contribution-shares?height=tip`, READ_MS);
@@ -575,7 +576,12 @@ async function readContributions() {
   }));
   const answered = got.filter(Boolean);
   const by = new Map();
-  for (const a of answered) for (const x of a.shares) {
+  // ONE SEAT'S ROWS ARE BOUNDED (kanban #5397, as #4097 for orders): a well-formed recipient key and share, at most CONTRIB_ROWS_MOST rows a seat,
+  // each at most SEAT_FIELD_MOST bytes of JSON - one seat's 2 MB row made the 'metrics' state row too big for the store, frozen for every seat
+  for (const a of answered) for (const x of a.shares.slice(0, CONTRIB_ROWS_MOST)) {
+    if (!x || typeof x !== 'object' || !/^[0-9a-f]{64}$/.test(String(x.recipient)) || !Number.isSafeInteger(x.shareBps) || x.shareBps < 0 || x.shareBps > 10000) continue;
+    let size = Infinity; try { size = JSON.stringify(x).length; } catch { /* not kept */ }
+    if (size > SEAT_FIELD_MOST) continue;
     const per = by.get(x.recipient) || new Map();
     const k = String(x.shareBps);
     per.set(k, [...(per.get(k) || []), { ...x, height: a.height }]);
