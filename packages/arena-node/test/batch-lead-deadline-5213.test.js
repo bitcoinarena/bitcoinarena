@@ -60,8 +60,8 @@ const is = (d, url, path) => url.includes(`:${d.port}/batch-${path}?`);
 // lead k at +100 ms and check what the brief asks of it: k-1 and k-2 (`decided`) certified at every seat; k certified at every seat with exactly O2;
 // every order in one batch at most at every seat; lead() back before k's limit (rulings 16093, 16094: maxLag, and the same seat's next turn).
 // `start`: lead k that long after its cutoff. `settle`: k's certificate may still be on its way when lead() is back (it goes on without the lead):
-// every seat holds k signed or certified then, and certified soon after.
-async function leadAndCheck(s, name, decided, { start = 100, settle = false } = {}) {
+// every seat holds k signed or certified then, and certified soon after. `want`: the orders k carries (O2 alone by default).
+async function leadAndCheck(s, name, decided, { start = 100, settle = false, want = [s.O2] } = {}) {
   const { w, k, Lk, at, B, states, certifiedWith, since } = s;
   const limitMs = Math.min(Lk.orderBook.maxLagMs, w.nodes.length * B);
   await at((k + 1) * B + start);
@@ -75,7 +75,7 @@ async function leadAndCheck(s, name, decided, { start = 100, settle = false } = 
     for (let t = 0; t < 300 && ![k, ...decided].every((j) => states(j).every((x) => x === 'CERTIFIED')); t++) await wait(10);
   }
   for (const j of decided) assert.deepEqual(states(j), Array(7).fill('CERTIFIED'), `batch ${j} is not certified at every seat: ${states(j).join(',')}`);
-  certifiedWith(got, k, [toHex(s.O2.eid)]);
+  certifiedWith(got, k, want.map((o) => toHex(o.eid)));
   assert.deepEqual(states(k), Array(7).fill('CERTIFIED'), `batch ${k} is not certified at every seat: ${states(k).join(',')}`);
   onceEach(w);
   assert.ok(endedMs < limitMs, `lead(k) ended ${endedMs} ms after k's cutoff, past its limit ${limitMs} ms`);
@@ -286,6 +286,67 @@ test('#5213 (deadline 8, three slow certificates): lead() is back before k\'s li
     assert.equal(got.certified, false);
     assert.equal(got.heldBy, 4);
     held.forEach((st, i) => { if (!late[i]) assert.equal(st, 'SIGNED', `seat ${i} holds k ${st} at k's return`); });
+    onceEach(w);
+  } finally { await w.close(); }
+});
+
+// THE RE-REVIEW OF w3v7 (kanban #5213): a fixed split of k's window cut a wait short that nothing after it needed the time of, or let an optional wait
+// spend the time of a needed one. k-1 led by nobody: its leader answers at once that it leads nothing of it, so k carries O1 and O2.
+const slowGets = (s, ms) => { skipTo(s.k * s.B + 30); slowed(s, async (url) => { if ([s.slow, s.s2, s.s3].some((d) => is(d, url, 'proposal'))) await wait(ms); }); };
+
+// 9: GATHER. Three seats answer k's first ask in 480 ms, so the threshold of proposals is in only with one of them. Nothing is pending below k, yet the
+// first round ended at its gathering mark (+1500) with four proposals: k was empty at +1507, O1 and O2 in no batch. The parent certified at +1681.
+test('#5213 (deadline 9, gather): three seats 480 ms on the first proposal, nothing pending: k waits for them and certifies O1 and O2', { timeout: 170000 }, async () => {
+  const s = await lastSlot();
+  try {
+    slowGets(s, 480);
+    await leadAndCheck(s, 'gather', [], { start: 1100, want: [s.O1, s.O2] });
+  } finally { await s.w.close(); }
+});
+
+// 10: LATE, NOTHING PENDING. Begun at +1780 with the same three seats 62 ms on the first proposal: the round ended at +1828 and k was empty.
+test('#5213 (deadline 10, late gather): begun at +1780, three seats 62 ms on the first proposal: k certifies O1 and O2 before its limit', { timeout: 170000 }, async () => {
+  const s = await lastSlot();
+  try {
+    slowGets(s, 62);
+    await leadAndCheck(s, 'late gather', [], { start: 1780, settle: true, want: [s.O1, s.O2] });
+  } finally { await s.w.close(); }
+});
+
+// 11: REFRESH. k-1 signed by four seats; one of the three others answers each proposal in 900 ms and could still add the fifth signature, so the
+// refresh waited for it until +1500, and the void asks (340 ms at the three others) had until +1750: k refused at +1765, k-1 undecided.
+test('#5213 (deadline 11, refresh): a slow seat that could sign k-1 and 340 ms void asks: the refresh leaves the void ask its time, k-1 and O2 certify', { timeout: 170000 }, async () => {
+  const s = await lastSlot();
+  try {
+    fourSigned(s);
+    slowed(s, async (url) => {
+      if (is(s.slow, url, 'proposal')) await wait(900);
+      if ([s.slow, s.s2, s.s3].some((d) => is(d, url, 'void-ask'))) await wait(340);
+    });
+    await leadAndCheck(s, 'refresh', [s.k - 1]);
+  } finally { await s.w.close(); }
+});
+
+// 12: EXPIRED. Begun at +1960, past k's last instant for its own posts (+1950 at a 500 ms interval), with four signers of k-1 and k-1's leader 300 ms
+// on its proposals: it asked for votes at +2283 and returned at +2305 against +2000. No schedule signs k here: the seats sign nothing of k after
+// +2000, and the fastest lead the sweep (sweep-lead-5213.mjs) saw on these seats took 117 ms with k-1 to decide (85 ms with nothing to decide).
+// lead() is back before k's limit, and k-1's decision goes on without it.
+test('#5213 (deadline 12, expired): begun at +1960, lead() is back before k\'s limit and k-1 is still decided after it', { timeout: 170000 }, async () => {
+  const s = await lastSlot();
+  const { w, k, B, Lk, states, since, at } = s;
+  try {
+    fourSigned(s);
+    slowProposals(s, () => 300);
+    const limitMs = Math.min(Lk.orderBook.maxLagMs, w.nodes.length * B);
+    await at((k + 1) * B + 1960);
+    const got = await Lk.orderBook.lead(w.rid, k);
+    const endedMs = since();
+    console.log('  MEASURED #5213 deadline expired:', JSON.stringify({ B, ok: got.ok, why: got.why, endedMs, limitMs, k: states(k).join(',') }));
+    assert.ok(endedMs < limitMs, `lead(k) ended ${endedMs} ms after k's cutoff, past its limit ${limitMs} ms`);
+    assert.equal(got.ok, false);
+    assert.deepEqual(states(k), Array(7).fill('ABSENT'), 'a seat holds something of k, begun past its limit');
+    for (let t = 0; t < 300 && !states(k - 1).every((x) => x === 'CERTIFIED'); t++) await wait(10);
+    assert.deepEqual(states(k - 1), Array(7).fill('CERTIFIED'), `batch ${k - 1} is not certified at every seat after the lead: ${states(k - 1).join(',')}`);
     onceEach(w);
   } finally { await w.close(); }
 });
