@@ -51,18 +51,19 @@ export function installPocket({ win = globalThis.window, pairing, on }) {
   const self = originOf(win.location.href);
   const q = new URLSearchParams(win.location.search);
   const pairOnly = !!(on && q.get('pair') === '1' && win.opener);
-  if (!on) return { on: false, pairOnly: false, go: () => false, handover: () => ({}), prepare: async () => false, pairOpener: () => false };
+  if (!on) return { on: false, pairOnly: false, go: () => false, handover: () => ({}), prepare: async () => ({ ok: false, why: 'the wallet frame is off' }), pairOpener: () => false };
   // the frames of this origin inside a verified node's page ask over top.opener
   win.addEventListener('message', (ev) => {
     const a = pairingAnswer(ev, { selfOrigin: self, pairing });
     if (a && ev.source) { try { ev.source.postMessage(a, self); } catch { /* that frame is gone */ } }
   });
   let sealed = null;
+  // A SEALING THAT FAILED IS SAID SO (kanban #5095): { ok, why } - it was a bare false the sign-in ignored, and the node page then had no wallet
   const prepare = async () => {
-    const p = pairing(); if (!p || !p.seedHex) return false;
+    const p = pairing(); if (!p || !p.seedHex) return { ok: false, why: 'no signed-in wallet to seal' };
     try { sealed = await sealWallet(walletKeyCookie(win.document, { secure: win.location.protocol === 'https:' || win.location.hostname === 'localhost' || win.location.hostname.endsWith('.localhost') }),
-      { seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] }); } catch { sealed = null; }
-    return !!sealed;
+      { seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] }); } catch (e) { sealed = null; return { ok: false, why: `the wallet could not be sealed for the node: ${(e && e.message) || e}` }; }
+    return sealed ? { ok: true } : { ok: false, why: 'the wallet could not be sealed for the node' };
   };
   const go = () => false;
   const handover = () => ({ wallet: new URL('wallet.html', win.location.href).href, login: loginAddress(win.location), ...(sealed ? { walletSealed: sealed } : {}) });
