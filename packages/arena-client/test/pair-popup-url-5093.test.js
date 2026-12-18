@@ -16,5 +16,5 @@ test('#5093 pairPopupUrl: pair, pocket and the node origin, once each', () => {
 test('#5093 no second hand-built popup address; sealed only from the parent window at the parent origin', () => {
   const src = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
   for (const f of ['wallet-frame.js', 'wallet-page.js']) assert.equal((src(f).match(/searchParams\.set\('pocket'/g) || []).length, f === 'wallet-frame.js' ? 1 : 0, f);
-  assert.match(src('wallet-page.js'), /t === WALLET_MSG\.sealed && ev\.source === window\.parent && originOf\(ev\.origin\) === PARENT/);
+  assert.match(src('wallet-page.js'), /t === WALLET_MSG\.sealed && ev\.source === window\.parent && walletOriginOf\(ev\.origin\) === PARENT/);
 });

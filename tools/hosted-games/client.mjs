@@ -57,7 +57,14 @@ export const LIBS_BOOK = Object.freeze(LIBS.map((l) => (l[0] === 'client'
  * old ones. A new client, so new game versions; the older versions keep theirs.
  */
 export const LIB_KEY2 = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-da745bfc.js', 'da745bfcaab485471193df08bee99747a7dfa9643c59e9fef33eccf9a445af73']);
-const withKey2Lib = (libs) => libs.map((l) => (l[0] === 'client' ? LIB_KEY2 : l));
+/**
+ * THE LIBRARY OF THE PROTOCOL 42 VERSIONS (kanban #5152): Rock Paper Scissors and Up or Down read rounds of protocol 42 (the pocket) only with a
+ * library whose decoder lists 42; their next versions (RPS v20, Up or Down v34) take the page bundle as built from the protocol 42 candidate
+ * (arena-client.js 03464721, protocol up to 42, the key-2 rule of #5124 in it), frozen beside the older ones. A new client, so new game
+ * versions; the older versions keep their built packages on disk.
+ */
+export const LIB_P42 = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-03464721.js', '03464721943ac38b08518cf9f07cbb739c6d8e076ba32c2b812c32fc423a11f5']);
+const withKey2Lib = (libs) => libs.map((l) => (l[0] === 'client' ? LIB_P42 : l));
 export const LIBS_RPS = Object.freeze(withKey2Lib([...LIBS,
   ['three', 'tools/hosted-games/lib/three-0.160.0.js', 'a1d40c0e797f879de6b030b8b3146799399dd25bc1f48f598291538796a513f1'],
   ['stage', 'tools/hosted-games/rps-stage.js', null]]));
@@ -66,9 +73,15 @@ export const LIBS_RPS = Object.freeze(withKey2Lib([...LIBS,
  * UP OR DOWN v30's SCRIPTS (kanban #5126): Up or Down's frozen libraries (LIBS_BOOK), then version 26's React view as 1.9 signed it inline
  * (lib/updown-view-v26.js, the bytes of index-v26.html's first script) and its market screen (updown-v30-market.js), then the game script.
  */
-export const LIBS_UPDOWN_V30 = Object.freeze(withKey2Lib([...LIBS_BOOK,
+/**
+ * UP OR DOWN v33's CLIENT LIBRARY (kanban #3666, owner 2026-12-16 20:55Z): the same source as da745bfc built again after its comments were made
+ * neutral (b675455b52: no machine names in the shipped bytes; a comment-only change, the code is the same). Up or Down's newest client takes it;
+ * Rock Paper Scissors keeps LIB_KEY2 (its signed versions name their clients), and Up or Down v31/v32 keep their built packages on disk.
+ */
+export const LIB_UPDOWN = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-89b93f40.js', '89b93f4015eb1bc08b135a086c48cbe9a5b13e9f32e54dd9f1f5ce65b411b8a0']);
+export const LIBS_UPDOWN_V30 = Object.freeze([...LIBS_BOOK.map((l) => (l[0] === 'client' ? LIB_P42 : l)),   // v34 (kanban #5152); v33 keeps LIB_UPDOWN on disk
   ['view', 'tools/hosted-games/lib/updown-view-v26.js', '228e87327049089a94d3e30636631743fdd2abaaa605efc1c5c2a657f823895e'],
-  ['market', 'tools/hosted-games/updown-v30-market.js', null]]));
+  ['market', 'tools/hosted-games/updown-v30-market.js', null]]);
 /** Up or Down v30's look: version 26's own <style> as 1.9 signed it, and what the hosted page adds (no inline style attributes under the play policy). */
 export function updownStyle(root = ROOT) {
   return `${readFileSync(join(root, 'tools/hosted-games/lib/updown-v26.css'), 'utf8')}
@@ -139,7 +152,7 @@ export const GAMES = Object.freeze({
   // markup and look (arena-app-up-or-down client/index-v26.html, its <style> as signed in 1.9, updown-v26.css), its React view (lib/updown-view-v26.js)
   // and its script (updown-v30-market.js) - over v28/v29's order and settlement (updown-v30.js). The exchange's look (chart, depth, book) as the
   // frozen library draws it, inline here so its hash is allowed (the play policy takes no injected style). v28/v29's updown.js stays as it was.
-  'btc-updown-15m': { title: 'Bitcoin Up or Down · 15 min', script: 'tools/hosted-games/updown-v30.js', libs: LIBS_UPDOWN_V30, style: updownStyle, card: 5132, body: `<button class="back" type="button" id="back" title="Back to Bitcoin Arena">&larr; Arena</button>
+  'btc-updown-15m': { title: 'Bitcoin Up or Down · 15 min', script: 'tools/hosted-games/updown-v30.js', libs: LIBS_UPDOWN_V30, style: updownStyle, card: 5126, body: `<button class="back" type="button" id="back" title="Back to Bitcoin Arena">&larr; Arena</button>
 <header><h1>Bitcoin Up or Down<span class="arrows" aria-hidden="true"><span class="up">&#9650;</span><span class="down">&#9660;</span></span></h1><span id="kind-host" class="v30-contents"></span></header>
 <div id="view" class="v30-contents"></div>
 <p id="say" class="v30-say">Reading the market from its nodes …</p>

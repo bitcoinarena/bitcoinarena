@@ -15,12 +15,12 @@
  *      (node-N.db.guardian, node-N.db.guardian-next, ...; archived copies such as .founded-<date> are never read). A dir is the guardian whose
  *      own endpoint (its invite-code's guardian with its local.json identity) is the record's, in the federation its invite names.
  *      A guardian we do not run is skipped: we cannot change its list.
- *   3. THE LIST: like #823/#2775 - each of our gateways (~/blwp-gw/gw-*.url) is listed where it serves that federation (its own /v1/info), taken
+ *   3. THE LIST: like #823/#2775 - each of our gateways ($GW_DIR/gw-*.url) is listed where it serves that federation (its own /v1/info), taken
  *      off where it does not, and a dead trycloudflare name leaves.
  * Admin passwords are read only for a matched dir that needs a change, and never printed.
  *
- *   SEATS=http://127.0.0.1:31221,... GUARDIAN_ROOTS=/home/worker/blwp-testnet4,worker@10.0.0.18:data/fed2 \
- *     [GUARDIAN_HOST=tn4.bitcoin-arena.io] [GW_DIR=~/blwp-gw] [GW_PORTS=a:31270,b:31280,c:31290] node tools/gateway-register.mjs [--dry]
+ *   SEATS=http://127.0.0.1:31221,... GUARDIAN_ROOTS=/srv/seats,worker@10.0.0.18:data/fed2 \
+ *     [GUARDIAN_HOST=tn4.bitcoin-arena.io] GW_DIR=<gateways dir> [GW_PORTS=a:31270,b:31280,c:31290] node tools/gateway-register.mjs [--dry]
  */
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -106,7 +106,8 @@ const passwordOf = (g) => g.host ? ssh(g.host, `cat ${shq(`${g.dir}/admin-passwo
 async function main(env = process.env, argv = process.argv) {
   const HOME = env.HOME, DRY = argv.includes('--dry') || env.DRY === '1';
   const seats = String(env.SEATS || 'http://127.0.0.1:31221').split(',').map((s) => s.trim()).filter(Boolean);
-  const GW_DIR = env.GW_DIR || `${HOME}/blwp-gw`;
+  const GW_DIR = env.GW_DIR;
+  if (!GW_DIR) { console.log('#3893c name the gateways directory: GW_DIR=<dir>'); process.exit(2); }
   const PORT = Object.fromEntries(String(env.GW_PORTS || 'a:31270,b:31280,c:31290').split(',').map((x) => x.split(':')).map(([n, p]) => [n, Number(p)]));
   const answers = [];
   for (const s of seats) {
@@ -114,7 +115,7 @@ async function main(env = process.env, argv = process.argv) {
   }
   const recordGuardians = guardiansOfRecords(answers);
   if (!recordGuardians.length) { console.log(`#3893c no federation record from ${answers.length} of ${seats.length} seats, nothing done`); process.exit(1); }
-  const dirs = parseRoots(env.GUARDIAN_ROOTS || `${HOME}/blwp-testnet4`).flatMap(dirsUnder);
+  const dirs = parseRoots(env.GUARDIAN_ROOTS || (console.log('#3893c name the guardian roots: GUARDIAN_ROOTS=<dir>[,user@host:dir]'), process.exit(2))).flatMap(dirsUnder);
   const byDir = new Map(dirs.map((d) => [d.dir, d]));
   const guardians = matchGuardians(recordGuardians, dirs).map((g) => ({ ...g, host: g.dir ? byDir.get(g.dir).host : null }));
   const feds = [...new Set(guardians.map((g) => g.fed))];

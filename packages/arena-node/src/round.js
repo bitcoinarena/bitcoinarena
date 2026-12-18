@@ -46,7 +46,7 @@ import { schnorr } from './schnorr.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
-import { namesNoDraw, mediansPrices, certifiesPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { namesNoDraw, mediansPrices, certifiesPrices, runsHeldFixes, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -70,6 +70,8 @@ import { H2H_REVEAL_MIN_MS, marketOfRound } from '../../arena-protocol/src/manif
 import { marketWindowOf, decodeAttestation, encodeAttestation, attestationBodyId } from '../../arena-protocol/src/attested.js';
 import { isValueAttestationBytes, decodeValueAttestation, encodeValueAttestation, valueAttestationBodyId } from '../../arena-protocol/src/scalar.js';
 import { pluginForRound, hostedPlugins, runLengthFits, takeRunLength } from './plugins.js';
+import { LOCK_SET_MAX_ENTRIES } from '../../arena-protocol/src/lock-set.js';   // spec ruling #5227 point 3: what a round can seat
+import { POCKET_HEARD_SEATS, POCKET_HEARD_PER_SEAT } from '../../arena-protocol/src/pocket.js';   // spec ruling #5239 B; #5247
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4912
 import { dayRoundOf, dayEntryFits } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { chainIndex } from './finality.js';
@@ -250,6 +252,7 @@ export const FINAL_SIG_EVIDENCE_PER_SIGNER = 4;
  */
 // kanban #3868: bounds of the seat-local price-check memos (Round.refusedPriceBatches, Round.priceSigsStood)
 const PRICE_MEMO_REFUSED = 1024;
+const CERTIFIED_SIZES_MAX = 100000;   // round:tick entries of the largest certified sample sizes seen in batches (kanban #5246)
 const PRICE_MEMO_SIGS = 32768;
 export const PLAYER_CAUSED_REFUSAL = /send the batches first|names inputs this node has not seen|does not follow the chain head|expected a tick after|behind this seat's clock for the run|behind the round's clock/;   // kanban #2826: a run played behind the clock
 // kanban #4160 (audit #4138 q90-longrun-play-1): from 2026.0.39 the lag bound reads the ROUND's clock (#3704) - "... behind the round's clock
@@ -335,6 +338,9 @@ export class Round {
     // checkBatchPrices is a pure function of the batch, the round's contract and the seat's feed setting, so the answer is the same.
     this.refusedPriceBatches = new Map();   // batch id hex + feed flag -> why, at most PRICE_MEMO_REFUSED
     this.priceSigsStood = new Set();        // key|msg|sig hex of a schnorr check that held, at most PRICE_MEMO_SIGS
+    // round hex:tick -> readings of the largest certified sample that stood in a batch here (kanban #5246, #5228 point 3), at most CERTIFIED_SIZES_MAX
+    this.certifiedSampleSizes = new Map();
+    this.heldCertifiedSize = null;          // (round hex, tick) => readings of the price feed's held certified sample; server.js wires it
     // the moves of rows made ACCEPTED on a history txid before #1249, put right once at open (kanban #1275)
     try { const fixed = this.repairAcceptedMoves(); if (fixed) console.log(`#1275 [settlement] ${fixed} ACCEPTED row(s) had another txid's moves: rewritten from the history`); } catch { /* a store without those tables */ }
   }
@@ -1510,12 +1516,30 @@ export class Round {
         return ok;
       };
       // the ROUND's version picks the scheme: protocol 39+ requires committee-certified samples, protocol 5..38 plays medians of readings
+      // THE LARGEST CERTIFIED SET STANDS AT THE BATCH DOOR TOO (spec ruling #5228 point 3, kanban #5246 - review of F6 finding 3; 42 and on): the
+      // largest set this seat knows for the tick - from a batch that stood here, or the price feed's held certified sample (heldCertifiedSize,
+      // wired by server.js) - and a kind 4 sample with fewer readings is refused. A round of 39 keeps its one set per tick.
+      const grows = runsHeldFixes(c.protocolVersion);
+      const rhOfBatch = toHex(b.roundId);
+      const heldSize = (tick) => {
+        let fed = 0; try { fed = typeof this.heldCertifiedSize === 'function' ? Number(this.heldCertifiedSize(rhOfBatch, tick)) || 0 : 0; } catch { fed = 0; }
+        return Math.max(fed, this.certifiedSampleSizes.get(`${rhOfBatch}:${tick}`) || 0);
+      };
       const prices = checkBatchPrices({ batch: b, roundId: b.roundId, committee: c.nodes, threshold: (() => { try { return receiptsNeeded(c.gameVerifySlots); } catch { return c.nodes.length; } })(),
-        verify, require: requirePrices, median: mediansPrices(c), certified: certifiesPrices(c) });
+        verify, require: requirePrices, median: mediansPrices(c), certified: certifiesPrices(c), heldSize: grows ? heldSize : null });
       if (!prices.ok) {
         this.refusedPriceBatches.set(memoKey, prices.why);
         if (this.refusedPriceBatches.size > PRICE_MEMO_REFUSED) this.refusedPriceBatches.delete(this.refusedPriceBatches.keys().next().value);
         throw new Error(prices.why);
+      }
+      // the certified sets that stood are known from now on: a later batch with a smaller set for the tick is refused (#5228 point 3)
+      if (grows) for (const [tick, kind, , readings] of b.attests || []) {
+        if (kind !== 4) continue;
+        const key = `${rhOfBatch}:${tick}`, size = (readings || []).length;
+        if (!(size > (this.certifiedSampleSizes.get(key) || 0))) continue;
+        this.certifiedSampleSizes.delete(key);
+        this.certifiedSampleSizes.set(key, size);
+        if (this.certifiedSampleSizes.size > CERTIFIED_SIZES_MAX) this.certifiedSampleSizes.delete(this.certifiedSampleSizes.keys().next().value);
       }
     }
 
@@ -3746,19 +3770,129 @@ export class Round {
       .map((r) => ({ roundId: new Uint8Array(r.round_id), nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), seenMs: Number(r.seen_ms) }));
   }
 
-  /** POCKET TICKETS (kanban #4895): the unexpired ones this seat signed for `hoster` (every round), { id hex, amountMsat, round hex, player hex }. */
+  /**
+   * POCKET TICKETS (kanban #4895): the unexpired ones this seat knows for `hoster` (every round), { id hex, amountMsat, round hex, player hex } -
+   * the ones it signed and (spec ruling #5239 B, one global cap) the ones POCKET_HEARD_SEATS census seats told it they signed; each id once.
+   */
   openPocketTickets(hoster, nowMs) {
-    return this.db.prepare('SELECT id, amount_msat, round_id, player FROM pocket_tickets WHERE hoster = ? AND expiry_ms > ?').all(hoster, nowMs)
-      .map((r) => ({ id: Buffer.from(r.id).toString('hex'), amountMsat: BigInt(r.amount_msat), round: Buffer.from(r.round_id).toString('hex'), player: Buffer.from(r.player).toString('hex') }));
+    const row = (r) => ({ id: Buffer.from(r.id).toString('hex'), amountMsat: BigInt(r.amount_msat), round: Buffer.from(r.round_id).toString('hex'), player: Buffer.from(r.player).toString('hex') });
+    // A ROW FROM BEFORE TICKETS SIGNED THEIR ISSUE TIME (issued_ms 0, a store that ran an earlier 42 candidate; cross-family review finding 4,
+    // kanban #5247) can back no claim, so it holds no room either; nor does a heard row kept before gossip was checked against its round
+    // (first_seat NULL)
+    const out = this.db.prepare('SELECT id, amount_msat, round_id, player FROM pocket_tickets WHERE hoster = ? AND expiry_ms > ? AND issued_ms > 0').all(hoster, nowMs).map(row);
+    const have = new Set(out.map((o) => o.id));
+    for (const r of this.db.prepare('SELECT id, amount_msat, round_id, player, seats FROM pocket_tickets_heard WHERE hoster = ? AND expiry_ms > ? AND first_seat IS NOT NULL').all(hoster, nowMs)) {
+      let n = 0; try { n = JSON.parse(r.seats).length; } catch { n = 0; }
+      const o = row(r);
+      if (n >= POCKET_HEARD_SEATS && !have.has(o.id)) { have.add(o.id); out.push(o); }
+    }
+    return out;
+  }
+
+  /**
+   * A TICKET ANOTHER CENSUS SEAT SIGNED (spec ruling #5239 B), judged by pocket-door.js: kept once per (hoster, id), the seat added to the ones
+   * heard (at most 16 kept). { seats: how many distinct seats this seat heard, fresh: this seat was new for it }.
+   */
+  hearPocketTicket({ hoster, roundId, player, id, amountMsat, expiryMs, seat }) {
+    const nowMs = this.now();
+    // synchronous (node:sqlite): no other ask runs between the read and the write
+    return (() => {
+      // HEARD ROWS STAY BOUNDED (review of #5227 finding 4, kanban #5247): expired rows go (at most once a minute), and one seat opens at most
+      // POCKET_HEARD_PER_SEAT running rows - a census key alone cannot grow the table without end
+      if (!(nowMs - (this.pocketHeardPrunedMs || 0) < 60000)) {
+        this.pocketHeardPrunedMs = nowMs;
+        try { this.db.prepare('DELETE FROM pocket_tickets_heard WHERE expiry_ms <= ?').run(nowMs); } catch { /* next time */ }
+      }
+      const got = this.db.prepare('SELECT seats FROM pocket_tickets_heard WHERE hoster = ? AND id = ?').get(hoster, id);
+      let seats = []; try { seats = got ? JSON.parse(got.seats) : []; } catch { seats = []; }
+      if (seats.includes(seat)) return { seats: seats.length, fresh: false };
+      if (!got) {
+        const n = Number(this.db.prepare('SELECT COUNT(*) AS n FROM pocket_tickets_heard WHERE first_seat = ? AND expiry_ms > ?').get(seat, nowMs).n);
+        if (n >= POCKET_HEARD_PER_SEAT) return { seats: 0, fresh: false, full: true };
+      }
+      if (seats.length < 16) seats.push(seat);
+      if (got) this.db.prepare('UPDATE pocket_tickets_heard SET seats = ? WHERE hoster = ? AND id = ?').run(JSON.stringify(seats), hoster, id);
+      else this.db.prepare('INSERT INTO pocket_tickets_heard (hoster, id, round_id, player, amount_msat, expiry_ms, seats, heard_ms, first_seat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(hoster, id, roundId, player, String(amountMsat), Number(expiryMs), JSON.stringify(seats), nowMs, seat);
+      return { seats: seats.length, fresh: true };
+    })();
+  }
+
+  /**
+   * THE TICKETS THIS SEAT SIGNED THAT STILL RUN (spec ruling #5239: what it gossips again and the hosters its probe looks at, R2), longest
+   * running first: [{ hoster, round, player, claimKey, id, amountMsat, expiryMs, issuedMs }] (bytes), every one (the re-gossip tells each until it
+   * expires - review of #5227 finding 7, kanban #5247), or at most `limit`. A row from before issue times (issuedMs 0n) is listed as it is; the
+   * re-gossip and the probe pass it over (cross-family review finding 4, kanban #5247).
+   */
+  ownOpenPocketTickets(nowMs, { limit = -1 } = {}) {
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms FROM pocket_tickets WHERE expiry_ms > ? ORDER BY expiry_ms DESC LIMIT ?').all(nowMs, limit)
+      .map((r) => ({ hoster: new Uint8Array(r.hoster), round: new Uint8Array(r.round_id), player: new Uint8Array(r.player), claimKey: new Uint8Array(r.claim_key), id: new Uint8Array(r.id),
+        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), issuedMs: BigInt(r.issued_ms || 0) }));
+  }
+
+  /**
+   * THE HOSTERS OF THE TICKETS THIS SEAT SIGNED THAT STILL RUN (spec ruling #5239 R2; review of #5227 finding 7, kanban #5247): one row per hoster,
+   * with the round of its longest running ticket - [{ hoster hex, round hex, expiryMs }], longest running first. No row cap: a hoster with short
+   * tickets is never pushed out by 500 longer ones of other hosters.
+   */
+  ownOpenPocketHosters(nowMs) {
+    return this.db.prepare('SELECT hoster, round_id, MAX(expiry_ms) AS expiry_ms FROM pocket_tickets WHERE expiry_ms > ? AND issued_ms > 0 GROUP BY hoster ORDER BY expiry_ms DESC').all(nowMs)
+      .map((r) => ({ hoster: Buffer.from(r.hoster).toString('hex'), round: Buffer.from(r.round_id).toString('hex'), expiryMs: Number(r.expiry_ms) }));
+  }
+
+  /** The tickets this seat signed for one (round, player round key) (spec ruling #5227 point 2: one per entry), each with its ticket as JSON. */
+  pocketTicketsOfRoundPlayer(roundId, player) {
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms FROM pocket_tickets WHERE round_id = ? AND player = ? AND issued_ms > 0').all(roundId, player)
+      .map((r) => ({ id: Buffer.from(r.id).toString('hex'), ticket: { hoster: Buffer.from(r.hoster).toString('hex'), round: Buffer.from(r.round_id).toString('hex'),
+        player: Buffer.from(r.player).toString('hex'), claimKey: Buffer.from(r.claim_key).toString('hex'), amountMsat: String(r.amount_msat), expiryMs: String(r.expiry_ms),
+        issuedMs: String(r.issued_ms || 0) } }));
+  }
+
+  /**
+   * THE ENTRIES A ROUND CAN STILL TAKE (spec ruling #5227 point 3): a head-to-head table its players minus the entries seated; any other round
+   * what one lock set holds (LOCK_SET_MAX_ENTRIES) minus the entries it holds. Never below 0.
+   */
+  pocketRoomOf(roundIdBytes) {
+    const row = this.get(roundIdBytes);
+    if (!row) return 0;
+    let c = null, g = null;
+    try { c = decodeRoundContract(new Uint8Array(row.contract)); g = pluginForRound(c, this.plugins); } catch { g = null; }
+    if (g && g.ok && g.headToHead && g.plugin && g.plugin.manifest && Number(g.plugin.manifest.players) > 0) {
+      let seated = 0; try { seated = this.seatedEntriesOf(roundIdBytes, BigInt(c.stakeMsat || 0n)).length; } catch { seated = 0; }
+      return Math.max(0, Number(g.plugin.manifest.players) - seated);
+    }
+    let held = 0; try { held = this.entriesOf(roundIdBytes).length; } catch { held = 0; }
+    return Math.max(0, LOCK_SET_MAX_ENTRIES - held);
+  }
+
+  /**
+   * THE ROUND'S WHOLE ENTRY CAPACITY (spec comment 15744 on #5227, kanban #5247): what bounds a hoster's open tickets of one round - a head-to-head
+   * table its players, any other round what one lock set holds (LOCK_SET_MAX_ENTRIES). Fixed by the round contract, the same at every seat.
+   */
+  pocketCapacityOf(roundIdBytes) {
+    const row = this.get(roundIdBytes);
+    if (!row) return 0;
+    let c = null, g = null;
+    try { c = decodeRoundContract(new Uint8Array(row.contract)); g = pluginForRound(c, this.plugins); } catch { g = null; }
+    if (g && g.ok && g.headToHead && g.plugin && g.plugin.manifest && Number(g.plugin.manifest.players) > 0) return Number(g.plugin.manifest.players);
+    return LOCK_SET_MAX_ENTRIES;
+  }
+
+  /** THE TICKETS THIS SEAT SIGNED THAT NAME `claimKey` (kanban #4895, #4894): every one, expired too - a claim on a slash reaches 30 days back. */
+  pocketTicketsByClaim(claimKey, { limit = 500 } = {}) {
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms FROM pocket_tickets WHERE claim_key = ? AND issued_ms > 0 ORDER BY signed_ms DESC LIMIT ?').all(claimKey, limit)
+      .map((r) => ({ hoster: new Uint8Array(r.hoster), round: new Uint8Array(r.round_id), player: new Uint8Array(r.player), claimKey: new Uint8Array(r.claim_key), id: new Uint8Array(r.id),
+        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), issuedMs: BigInt(r.issued_ms || 0), signedMs: Number(r.signed_ms) }));
   }
 
   /** Decide and keep in one step - synchronous, so no other ask runs between the sum and the row: `decide(open)` answers { ok, ... }; kept only when ok. */
-  takePocketTicket({ hoster, roundId, player, id, amountMsat, expiryMs }, decide) {
+  takePocketTicket({ hoster, roundId, player, claimKey, id, amountMsat, expiryMs, issuedMs = 0n }, decide) {
     const nowMs = this.now();
-    const d = decide(this.openPocketTickets(hoster, nowMs));
-    if (d.ok) this.db.prepare('INSERT INTO pocket_tickets (hoster, round_id, player, id, amount_msat, expiry_ms, signed_ms) VALUES (?, ?, ?, ?, ?, ?, ?) '
-      + 'ON CONFLICT(hoster, round_id, player) DO UPDATE SET id = excluded.id, amount_msat = excluded.amount_msat, expiry_ms = excluded.expiry_ms, signed_ms = excluded.signed_ms')
-      .run(hoster, roundId, player, id, String(amountMsat), Number(expiryMs), nowMs);
+    const d = decide(this.openPocketTickets(hoster, nowMs), { samePlayer: this.pocketTicketsOfRoundPlayer(roundId, player), capacityEntries: this.pocketCapacityOf(roundId) });
+    // the same ticket asked again (a retry, a reload, another tab) is the row already there: kept once, its first signing time kept
+    // `fresh` (spec ruling #5239 B): a row new here is gossiped to the census seats once
+    if (d.ok) d.fresh = Number(this.db.prepare('INSERT OR IGNORE INTO pocket_tickets (hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(hoster, roundId, player, claimKey, id, String(amountMsat), Number(expiryMs), nowMs, Number(issuedMs)).changes) > 0;
     return d;
   }
 

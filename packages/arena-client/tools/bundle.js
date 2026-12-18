@@ -129,6 +129,7 @@ walk(ROOT + 'arena-protocol/src/hosting-origin.js');
 walk(SRC + 'handoff.js');
 // AND A DAY ROUND'S ENTRY (kanban #3991): its attempt index and its join tick, from the seats' /day-board
 walk(SRC + 'day-entry.js');
+walk(SRC + 'pocket-lobby.js');   // kanban #4895: the lobby's pocket, the wallet frame mounted (wallet-frame.js)
 
 // One scope, so a name declared twice would collide. EVERY top-level name is
 // checked, not only the exported ones: two files with a private helper of the
@@ -196,7 +197,8 @@ for (const file of order) {
     // that re-export, which is the only reason anybody had a working one.
     .replace(/^export\s*\{[^{}]*\}\s*from\s+[^;]*;\s*$/gm, '')
     .replace(/^export\s*\{[^{}]*\}\s*;\s*$/gm, '')
-    .replace(/^export\s+(async\s+)?(const|function|class|let|var)\s/gm, '$1$2 ');
+    // `export function* name` too (arena-protocol arbitration-tx.js arbitrationCommitmentsIn, reached through census.js since kanban #5084)
+    .replace(/^export\s+(async\s+)?(const|function\*?|class|let|var)\s/gm, '$1$2 ');
   out += '\n// ---- ' + relative(ROOT, file) + '\n' + body;
 }
 out += '\nreturn { Client: Client, markState: markState, catchUpCore: catchUpCore,\n';
@@ -372,7 +374,9 @@ out += '         shopOf: shopOf, buyItem: buyItem, resendPaidRecords: resendPaid
 out += '         entryUnlocks: entryUnlocks, itemUnlocksOf: itemUnlocksOf,\n';
 // WHAT AN ENTRY'S STAKE IS MADE OF: the deposit request says it
 out += '         entryBreakdown: entryBreakdown, pendingWindowLine: pendingWindowLine, savedLockExpiration: savedLockExpiration,\n';
-out += '         localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,\n';   // kanban #3216: the page uses them (#3124, #3123, #3107)
+out += '         localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,\n';
+out += '         pocketMode: pocketMode, pocketLobby: pocketLobby, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer,\n';   // kanban #4895
+out += '         locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,\n';   // kanban #4895: the pocket's need, the main wallet's federation   // kanban #3216: the page uses them (#3124, #3123, #3107)
 out += '         toHex: toHex, fromHex: fromHex };\n})();\n';
 out += 'if (typeof module !== "undefined") module.exports = ARENACLIENT;\n';
 

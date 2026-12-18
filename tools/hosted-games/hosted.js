@@ -154,7 +154,8 @@
   function framedBy(win) { try { return win && win.parent && win.parent !== win ? win.parent : null; } catch (e) { return null; } }
   /** The message a framed client sends its lobby to go back (kanban #5126). */
   var HOSTED_BACK = 'arena-hosted-back';
-  function backMessage(h, url) { return { type: HOSTED_BACK, v: 1, round: h.round, url: String(url) }; }
+  // `why` (kanban #5126 v32): 'window over' when a market's window ended - the lobby can frame the next window at once; 'the player' on a tap
+  function backMessage(h, url, why) { var m = { type: HOSTED_BACK, v: 1, round: h.round, url: String(url) }; if (why) m.why = String(why); return m; }
   /** The stake of a round in whole sat (its contract's stakeMsat; a free round 0). */
   function stakeSatsOf(round) { return Math.ceil(Number(round && round.stakeMsat || 0) / 1000); }
   /** m:ss to a time, never below 0. */
@@ -276,7 +277,7 @@
     var url = C.handoffReturnUrl(h, { via: A.via });
     // kanban #5126: framed, the lobby goes back in its own tab (it takes the url); this frame does not load the login page inside itself
     var lobby = framedBy(W), origin = backOrigin(h);
-    if (lobby && origin) { try { lobby.postMessage(backMessage(h, url), origin); return; } catch (e) { /* the lobby is gone: as top-level */ } }
+    if (lobby && origin) { try { lobby.postMessage(backMessage(h, url, why || 'the player'), origin); return; } catch (e) { /* the lobby is gone: as top-level */ } }
     location.assign(url);
   };
 })();

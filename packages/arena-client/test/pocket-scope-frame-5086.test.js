@@ -21,7 +21,7 @@ const SEATS = [1, 2, 3, 4, 5, 6, 7].map(key);
 const NOW = 1_800_000_000_000, CLOSE = NOW + 600000;
 const SEAT1 = 'https://seat1.testnet.example';
 const NODES = [{ node: SEATS[0].hex, endpoint: SEAT1 }];
-const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 40, stakeMsat: 100_000n, entryCloseMs: BigInt(CLOSE) };
+const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 42, stakeMsat: 100_000n, entryCloseMs: BigInt(CLOSE) };
 const rid = roundId(contract), ridHex = toHex(rid), hexContract = toHex(encodeRoundContract(contract));
 const SESSION = 'ab'.repeat(32), STRANGER = 'cd'.repeat(32);
 const player = key(40), other = key(41);
@@ -67,7 +67,9 @@ test('#5086 a proper scope passes: the right session key gets past the scope to 
   const { f } = await funded();
   const r = await payAsk(f, SESSION);
   assert.match(r.why, /more than the pocket's ticket/, 'the scope stood; only the amount stopped it');
-  assert.equal((await ask(f, 'pocket.spent', { round: ridHex, session: SESSION })).ok, true);
+  // past the scope, spent is a report only (spec ruling on #5086, 2026-12-18): with no lock the round's seats verified it marks nothing
+  const sp = await ask(f, 'pocket.spent', { round: ridHex, session: SESSION });
+  assert.equal(sp.ok, false); assert.match(sp.why, /no lock of this pocket verified/, 'the scope stood; only the missing lock stopped it');
 });
 
 test('#5086 no scope: a pocket without the scope the player signed is refused for pay, return and spent', async () => {

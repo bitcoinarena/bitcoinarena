@@ -36,7 +36,7 @@ import { clientCommittee, checkedCensusFor } from './committee.js';
 import { federationStatuses, pickFederation } from './federations.js';   // kanban #4531
 import { pageCurve } from './page-curve.js';
 import { provenKeyAt } from './seat-identity.js';   // kanban #4618
-import { installPocket, pocketFlag, handoverSecrets } from './verify-pocket.js';   // kanban #4895
+import { installPocket, pocketFlag, handoverWallet } from './verify-pocket.js';   // kanban #4895, #5086
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { servedFileStands, SERVED_FILE_HEADER, SERVED_FILE_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
@@ -819,7 +819,7 @@ function startLogin() {
   // kanban #4530; #4813: the same page hosted elsewhere (arena-verify.github.io) is told it is the testnet page by ?net=testnet - still only a
   // census checked against the chain as testnet4's lets a testnet test build pass
   let auto = (/(^|[.-])testnet[.-]/.test(location.hostname) || new URLSearchParams(location.search).get('net') === 'testnet') && !confirmRound;
-  // THE WALLET FRAME (kanban #4895, verify-pocket.js; testnet, ?pocket=1): the wallet sealed into the hand-over under a key in this origin's
+  // THE WALLET FRAME (kanban #4895, verify-pocket.js; on by default on testnet since 42, ?pocket=0 opts out - #5152): the wallet sealed into the hand-over under a key in this origin's
   // cookie, so the frame inside the node's page opens it in the same tab; ?pair=1 is the pairing popup where the browser refuses storage access
   const pocket = installPocket(   // kanban #5090: imported, always a function; `pocket` is startLogin's own const
     { win: window, on: pocketFlag({ search: location.search, store, testnet: auto }),
@@ -1387,7 +1387,13 @@ function startLogin() {
     // app reads the records again and checks the invite names that federation). At most FED_PICK_MS; none found, none handed
     progress(80, 'Getting your wallet ready…');
     const federation = await federationForHandover([...verifiedAt.values()]);
-    const handover = { alt, ...(federation ? { federation } : {}), ...handoverSecrets({ pocketOn: !!(pocket && pocket.on), seedHex: hex(seed), nwc }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
+    // kanban #4895: with the pocket flag the node gets NO seed and NO wallet connection (handoverWallet; kanban #5086 / ruling 16263: the ticket's
+    // player key - the claim key - never reaches the hoster) - the wallet goes sealed, now with its federation, for the wallet frame of this origin.
+    // The faucet welcome still comes (kanban #4895 part 4): the lobby receives it into the tab's pocket wallet and hands it at once to the main
+    // wallet (ARENA_POCKET_SWEEP), so it lands at the login page's origin
+    const pocketOn = !!(pocket && pocket.on);
+    if (pocketOn) { const pr = await pocket.prepare({ federation }); if (!pr || !pr.ok) T(`#4895 the wallet was not sealed for the frame: ${(pr && pr.why) || 'no answer'}`); }
+    const handover = { alt, ...(federation ? { federation } : {}), ...handoverWallet({ on: pocketOn, seedHex: hex(seed), nwc }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
       node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, ...(c.trust ? { trust: c.trust } : {}),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(pocket ? pocket.handover() : {}) };
@@ -1399,8 +1405,10 @@ function startLogin() {
     seed = s; say('signin-state', how);
     // kanban #4887: kept on this device (the box is ticked by default), sealed under a key this browser cannot hand out
     if (rememberKv && (!$('remember') || $('remember').checked)) { try { await rememberLogin(rememberKv, { seed: s, nwc }); } catch (e) { console.log(`[arena] #4887 login not remembered: ${e.message}`); } }
-    if (pocket && pocket.pairOnly) { pocket.pairOpener(); return; }   // kanban #4895: the pairing popup hands the seed to its opener's wallet frame and closes
-    if (pocket && pocket.on) { const pr = await pocket.prepare(); if (!pr || !pr.ok) console.log(`[arena] #5095 ${(pr && pr.why) || 'the wallet was not sealed for the node'}`); }   // kanban #4895: the wallet sealed for the hand-over, its key in this origin's cookie
+    // kanban #4895: the pairing popup hands the wallet to its opener's wallet frame and closes
+    if (pocket && pocket.pairOnly) { pocket.pairOpener(); return; }
+    // kanban #4895: the wallet sealed for the hand-over, its key in this origin's cookie (sealed again with the federation before the move)
+    if (pocket && pocket.on) { const pr = await pocket.prepare(); if (!pr || !pr.ok) console.log(`[arena] #5095 ${(pr && pr.why) || 'the wallet was not sealed for the node'}`); }
     if (redirectMode && checked && checked.listText) goNodeSite(); else runApp();
   };
   // EVERY STEP OF A SIGN-IN OR A NEW ACCOUNT SHOWN, AN ERROR AS A RED CARD (kanban #4708, the owner 2026-12-12 on his phone: "Signing in..."
@@ -1614,7 +1622,7 @@ function startLogin() {
   const fromFrame = async (m, l) => {
     if (l !== link || !frame) return;
     const reply = (o) => l.send(o);
-    if (m.t === 'ready' && seed) l.boot({ t: 'boot', config: picked.config || {}, wallet: { seed: hex(seed) }, ...(confirmRound && window.opener ? { confirm: confirmRound } : {}), ...(back ? { returned: back.returned, via: back.via } : {}) }, m);   // ruling 12713 Q1: config and wallet only; #4501: the confirmation's round
+    if (m.t === 'ready' && seed) l.boot({ t: 'boot', config: picked.config || {}, wallet: pocket.on ? { pocket: 1 } : { seed: hex(seed) }, ...(confirmRound && window.opener ? { confirm: confirmRound } : {}), ...(back ? { returned: back.returned, via: back.via } : {}) }, m);   // ruling 12713 Q1: config and wallet only; #4501: the confirmation's round
     else if (m.t === 'confirm-out') { const o = confirmRelayOut({ message: m, opener: window.opener, askers }); if (o) { try { window.opener.postMessage(o.data, o.origin); } catch { /* that window is gone */ } } }   // kanban #4501
     else if (m.t === 'store-get') reply({ t: 'store-value', key: m.key, value: await fstore.get(m.key), id: m.id ?? null });
     else if (m.t === 'store-put') reply({ t: 'store-done', key: m.key, ok: await fstore.put(m.key, m.value), id: m.id ?? null });
