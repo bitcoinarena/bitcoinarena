@@ -69,6 +69,20 @@ export function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = D
   return { ok: true, attempt, joinTick, attempts, runTicks };
 }
 
+/**
+ * THE JOIN TICK AS THE ENTRY GOES OUT (kanban #5539, daily play test 2026-12-18: "that entry joins at tick 2565970, and the round's clock is at
+ * 2566536"): dayEntryOf plans it at the /day-board read, and the client, the round, the session key and the round key's consent come before the
+ * post - 40 s measured, past the lead and a seat's slack. Taken again from the round's clock at `nowMs` plus the lead, never before the plan's
+ * (the end of the player's last run). -> the join tick
+ */
+export function freshJoinTick({ joinTick, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
+  const since = BigInt(nowMs) + BigInt(leadMs) - BigInt(startMs);
+  const t = since > 0n ? Number(ticksForMs(since).ticks) : 0;
+  return Math.max(Number(joinTick) || 0, t);
+}
+/** A seat's refusal of a day entry for its join tick behind the round's clock (arena-protocol day-round.js dayEntryFits): asked again with a fresh one. */
+export const dayClockRefusal = (why) => /the round's clock is at \d+/.test(String(why || ''));
+
 /** How long the page waits for the round's seats' GET /day-board (kanban #5121: 10 s missed seats answering in 14.7 s under load). */
 export const DAY_BOARD_WAIT_MS = 30000;
 /**

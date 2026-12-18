@@ -22,7 +22,7 @@
 //   3ba39b03f462208b packages/arena-protocol/src/encode.js
 //   d37961d4c145447b packages/arena-protocol/src/sha256.js
 //   3d9727361acb2f35 packages/arena-protocol/src/bytes.js
-//   16973fcc579507f6 packages/arena-protocol/src/hash.js
+//   8a9328c96a68a59d packages/arena-protocol/src/hash.js
 //   43a6acec9cbbb306 packages/arena-protocol/src/old-series.js
 //   6f4c793364d64821 packages/arena-protocol/src/genesis-ids.js
 //   5aa82736f16a7e30 packages/arena-protocol/src/constants.js
@@ -31,13 +31,13 @@
 //   a8eaddde8fbcfe27 packages/arena-client/src/reread.js
 //   65c74bcb88576f02 packages/arena-protocol/src/lock-expiry.js
 //   17797ad58199b0ff packages/arena-protocol/src/point.js
-//   6bd8bf1129ee7c74 packages/arena-protocol/src/contracts.js
+//   868867357b940784 packages/arena-protocol/src/contracts.js
 //   85b2337cb70e172e packages/arena-protocol/src/payout.js
 //   569208b5a74074fc packages/arena-protocol/src/tick.js
 //   d8359b5128f28b1f packages/arena-protocol/src/first-mark.js
 //   fe9e208208601567 packages/arena-protocol/src/batch.js
-//   8db3ec83709c8528 packages/orange-pill-run/client/src/hosted-plan.js
-//   c1ca99ba87c02e8f packages/orange-pill-run/client/src/hosted-run.js
+//   9b048db6fc8ffd25 packages/orange-pill-run/client/src/hosted-plan.js
+//   822fa97531099a7f packages/orange-pill-run/client/src/hosted-run.js
 (() => {
 "use strict";
 const __m = Object.create(null);
@@ -2568,6 +2568,15 @@ const { toHex, fromHex } = __m["packages/arena-protocol/src/bytes.js"];
 
 /** Big-endian bytes to BigInt. Used for sortition tickets. */
 function bytesToBigInt(bytes) {
+  // EIGHT BYTES A STEP (kanban #5169, GC 21 % of a seat): a byte a step made 64 BigInts for a 32-byte ticket, every entry of every draw;
+  // four big-endian 64-bit words make the same number. Any other length (or a plain array) is read a byte at a time, as before.
+  const n = bytes.length;
+  if (bytes instanceof Uint8Array && n > 0 && n % 8 === 0) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, n);
+    let w = 0n;
+    for (let i = 0; i < n; i += 8) w = (w << 64n) | dv.getBigUint64(i, false);
+    return w;
+  }
   let v = 0n;
   for (let i = 0; i < bytes.length; i++) v = (v << 8n) | BigInt(bytes[i]);
   return v;
@@ -4780,8 +4789,17 @@ const { TAG, PROTOCOL_VERSION, speaksVersion, SUPPORTED_PROTOCOL_VERSIONS, names
  * The balance constants live in the contract because 18A.7 says they must:
  * a contract that leaves the rank curve flat or exposure additive is one whose
  * safe route is +EV, and a client has to be able to see that before entering.
+ *
+ * ONLY BYTES THAT READ BACK AS THE ROUND THEY NAME (kanban #5006, ruling #5242 Q2, until protocol 43): the optional tail is
+ * found from its end, by lengths and end markers, so free bytes at the end of one field (a creator key, a start deadline, a
+ * series index, a rule's bond floor) can look like another field's marker. Such a contract is refused here, naming the field to
+ * change; it was never a round any node could read, so nothing valid is lost. The decoder is unchanged.
  */
 function encodeRoundContract(c) {
+  return tailReadsBack(writeRoundContract(c), c);
+}
+
+function writeRoundContract(c) {
   // A CUSTODY THIS NETWORK HAS FIRST (§23.6): anything but FEDERATION throws that it is not one - before any
   // question that only a FEDERATION round is asked.
   custodyByte(c.custody);
@@ -5053,13 +5071,8 @@ function encodeRoundContract(c) {
     }
     w.u16(w.len - start + 3);
     w.u8(EVENT_MARKER);
-    return kindReadsBack(w.finish(), c);
   }
-  // A CONTRACT THAT ASKS NO QUESTION NEVER READS AS ONE: its last bytes (a creator key is any 32) could end like a question's
-  // tail by chance, and its decoding would then be another round than the one written - refused here, never misread there
-  const out = w.finish();
-  if (out[out.length - 1] === EVENT_MARKER && contractEventTail(out, out.length - contractTailStart(out))) throw new Error('these contract bytes would read back as a round that asks its own question: name another creator key');
-  return kindReadsBack(out, c);
+  return w.finish();
 }
 
 /** The byte around a market round's kind (kanban #1425), and the kind's byte. */
@@ -5070,19 +5083,69 @@ const MARKET_KIND_OF = Object.freeze({ 1: 'book', 2: 'pool' });
 function marketKindAt(b, tailEnd, left, version) {
   return version >= TWO_ZERO_VERSION && left >= 3 && b[tailEnd - 1] === MARKET_KIND_MARKER && b[tailEnd - 3] === MARKET_KIND_MARKER && MARKET_KIND_OF[b[tailEnd - 2]] ? tailEnd - 3 : -1;
 }
-/** A contract whose bytes would read back with another kind than it names (a key ending like the kind's 3 bytes) is refused, never misread. */
-function kindReadsBack(out, c) {
-  const v = Number(c.protocolVersion === undefined || c.protocolVersion === null ? PROTOCOL_VERSION : c.protocolVersion);
-  if (!(v >= TWO_ZERO_VERSION)) return out;
+// THE FIELDS THE BACKWARD READ FINDS BY LENGTH AND END MARKERS (kanban #5006), as a reader names them; a question is found by
+// its own closing marker and length, so only the fields before it carry free bytes that can be misread.
+const TAIL_FIELDS = Object.freeze({ startDeadlineTicks: 'start deadline', seriesId: 'series', roundIndex: 'series', rules: 'rules',
+  creatorPubkey: 'creator key', sourceRoundId: 'source round', marketKind: 'market kind', event: 'question' });
+const tailShow = (x) => JSON.stringify(x === undefined ? null : x, (k, v) => (v instanceof Uint8Array ? Array.from(v).join(',') : typeof v === 'bigint' ? String(v) : v));
+function tailValue(c, f) {
+  const x = c[f];
+  if (f === 'startDeadlineTicks' && x === START_DEADLINE_TICKS) return 'null';                 // the default is written by omitting it
+  if (f === 'event' && x) return tailShow({ q: x.question, o: x.outcomes, t: x.resolveAtMs, s: x.scalar ?? null, a: x.allBonded === true });
+  if (f === 'rules' && x) return tailShow(['equivocation', 'noQuorum', 'finality', 'slashing', 'disconnect', 'claimWindowDays', 'bondMinGameVerifySats', 'bondMinSettlementSats'].map((k) => x[k]));
+  return tailShow(x ?? null);
+}
+/** The tail fields `bytes` read back with other than `c` names, [] when it reads back whole, or null when no node reads them. */
+function tailMisread(bytes, c) {
   let back;
-  try { back = decodeRoundContract(out).marketKind; } catch (e) {
-    // bytes naming no kind that end like one would be read as one and then fail: refused here, by name
-    if ((c.marketKind || null) === null && out.length >= 3 && out[out.length - 1] === MARKET_KIND_MARKER && out[out.length - 3] === MARKET_KIND_MARKER && MARKET_KIND_OF[out[out.length - 2]])
-      throw new Error('these contract bytes would read back with another market kind than they name: name another creator key or source');
-    return out;                                                // what else it is, its own checks say
+  try { back = decodeRoundContract(bytes); } catch { return null; }
+  return Object.keys(TAIL_FIELDS).filter((f) => tailValue(back, f) !== tailValue(c, f));
+}
+// a value of each free field that holds no marker byte (0x11 is none of 0xc1..0xc5, nor a kind byte)
+const NEUTRAL = Object.freeze({
+  creatorPubkey: () => new Uint8Array(32).fill(0x11),
+  sourceRoundId: () => new Uint8Array(32).fill(0x11),
+  startDeadlineTicks: (c) => (START_DEADLINE_TICKS === 1 ? 2 : 1),
+  seriesId: () => new Uint8Array(32).fill(0x11),
+  roundIndex: () => 0,
+  rules: (c) => ({ ...c.rules, equivocation: new Uint8Array(32).fill(0x11), noQuorum: new Uint8Array(32).fill(0x11), finality: new Uint8Array(32).fill(0x11),
+    slashing: new Uint8Array(32).fill(0x11), disconnect: 0, claimWindowDays: 0, bondMinGameVerifySats: 0x1111n, bondMinSettlementSats: 0x1111n }),
+});
+// bytes naming no kind whose part before the question ends like one: read as a kind, and then as no round
+function endsLikeKind(out, c) {
+  if ((c.marketKind ?? null) !== null || !(Number(c.protocolVersion ?? PROTOCOL_VERSION) >= TWO_ZERO_VERSION)) return false;
+  let end = out.length;
+  if (c.event) { try { end = writeRoundContract({ ...c, event: undefined }).length; } catch { return false; } }
+  return marketKindAt(out, end, 3, TWO_ZERO_VERSION) >= 0;
+}
+function tailReadsBack(out, c) {
+  const off = tailMisread(out, c);
+  if (off && off.length === 0) return out;
+  if (off === null) {
+    // bytes no node reads: the tail's doing only if the same contract with no tail reads; anything else its own checks say
+    const bare = { ...c };
+    for (const f of Object.keys(TAIL_FIELDS)) delete bare[f];
+    try { decodeRoundContract(writeRoundContract(bare)); } catch { return out; }
   }
-  if ((back || null) !== (c.marketKind || null)) throw new Error('these contract bytes would read back with another market kind than they name: name another creator key or source');
-  return out;
+  // which named field's free bytes did it: each one in turn given bytes that hold no marker
+  const blame = [];
+  for (const f of ['creatorPubkey', 'startDeadlineTicks', 'seriesId', 'roundIndex', 'rules', 'sourceRoundId']) {
+    if (c[f] === undefined || c[f] === null) continue;
+    const name = TAIL_FIELDS[f];
+    if (blame.includes(name)) continue;
+    const fixed = { ...c, [f]: NEUTRAL[f](c) };
+    let bytes;
+    try { bytes = writeRoundContract(fixed); } catch { continue; }
+    const left = tailMisread(bytes, fixed);
+    if (left && left.length === 0) blame.push(name);
+  }
+  const what = off === null ? (endsLikeKind(out, c) ? 'another market kind' : 'bytes no node reads')
+    : off.includes('marketKind') ? 'another market kind' : off.includes('event') ? 'a round that asks its own question'
+      : 'another ' + [...new Set(off.map((f) => TAIL_FIELDS[f]))].join(' and ');
+  const names = blame.length ? blame : ['creator key'];
+  throw new Error(`these contract bytes would read back as another round than they name (${what}): `
+    + `the round contract's optional tail is read from its end, and the ${names.join(' or the ')} ends in bytes it takes for another field - `
+    + `choose another ${names.join(' or another ')} (kanban #5006)`);
 }
 
 /**
@@ -7198,6 +7261,39 @@ function agreedLevel(boards, needed) {
   return { ok: true, level: best.level, seats: best.seats };
 }
 /**
+ * THE LEVEL READ OVER PASSES, ANSWERS KEPT (kanban #5528, owner playtest 2026-12-18 ~14:45Z: "only 4 of the round's nodes name the same level, 5 are
+ * needed - asking again" while 3 of 7 committee seats stalled 4-16 s under load): each pass asked every seat with a 6 s limit and counted only
+ * that pass's answers, so a slow seat that answered in one pass and missed the next never added up with the others. Now each seat's last answer
+ * with a level is kept across passes (a node - its board's `node` - counted once, whatever address it answered at), and a pass asks only the
+ * seats that do not yet name the leading level. `ask(seats)` -> their answers in order (null: no answer); `wait(ms)`; `onShort(why)` per short
+ * pass. -> agreedLevel's answer, with `boards` (one per seat, as kept)
+ */
+async function readAgreedLevel({ seats, ask, needed, passes = 24, pauseMs = 5000, wait = (ms) => new Promise((r) => setTimeout(r, ms)), onShort = () => {} }) {
+  const kept = new Map();
+  const levelKey = (b) => (b && b.level && Array.isArray(b.level.candles) && Number.isSafeInteger(b.level.seed) ? JSON.stringify([b.level.seed, String(b.level.levelHash || ""), b.level.candles]) : null);
+  const union = () => {
+    const nodes = new Set(), out = [];
+    for (const s of seats) {
+      const b = kept.get(s) || null, n = b && typeof b.node === "string" ? b.node.toLowerCase() : null;
+      if (b && n) { if (nodes.has(n)) { out.push(null); continue; } nodes.add(n); }
+      out.push(b);
+    }
+    return out;
+  };
+  let lv = { ok: false, why: "not read" }, bs = seats.map(() => null);
+  for (let n = 0; n < passes; n++) {
+    const leader = (() => { const c = new Map(); for (const b of union()) { const k = levelKey(b); if (k) c.set(k, (c.get(k) || 0) + 1); } return [...c].sort((a, b) => b[1] - a[1])[0]; })();
+    const left = seats.filter((s) => !leader || levelKey(kept.get(s)) !== leader[0]);
+    const got = left.length ? await ask(left) : [];
+    left.forEach((s, i) => { const b = got[i]; if (b && (levelKey(b) || !kept.has(s))) kept.set(s, b); });
+    bs = union();
+    lv = agreedLevel(bs, needed);
+    if (lv.ok) break;
+    if (n + 1 < passes) { onShort(lv.why); await wait(pauseMs); }
+  }
+  return { ...lv, boards: bs };
+}
+/**
  * THE DAY'S BOARD THE SEATS AGREE ON (kanban #4597): the client painted the board, its `final` flag and the player's rank from the FIRST seat
  * whose unsigned GET /day-board carried `boards` (at the day's end the first that said `final`) - one seat of 7 answering the agreed level and
  * run with 98 invented rows ahead of the player and final: true showed every player a forged final board and rank 99. Now a board is shown
@@ -7283,7 +7379,7 @@ function readKept(k) {
     pending: pending.map((p) => ({ from: p.from, to: p.to, mark: !!p.mark, msgs: p.msgs.map(hexBytes) })) };
 }
 
-return { BATCH_TICKS, FIRST_MARK, FIRST_PREVIOUS_MARK, LAG_MS, agreedBoard, agreedLevel, batchEnd, batchMessages, boardRows, clock, coreCandles, cutsOf, dueMs, entryRefusal, heldAt, keptRun, marksAt, readKept, runOf, ticksDue };
+return { BATCH_TICKS, FIRST_MARK, FIRST_PREVIOUS_MARK, LAG_MS, agreedBoard, agreedLevel, batchEnd, batchMessages, boardRows, clock, coreCandles, cutsOf, dueMs, entryRefusal, heldAt, keptRun, marksAt, readAgreedLevel, readKept, runOf, ticksDue };
 })();
 __m["packages/orange-pill-run/client/src/hosted-run.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -7320,7 +7416,7 @@ const { bytesUpTo } = __m["packages/arena-client/src/reread.js"];
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
 const { decodeEntryContract, entryId, runTicksForEntry } = __m["packages/arena-protocol/src/contracts.js"];
 const { roundEndMs } = __m["packages/arena-protocol/src/first-mark.js"];
-const { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, agreedBoard, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf } = __m["packages/orange-pill-run/client/src/hosted-plan.js"];
+const { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, readAgreedLevel, agreedBoard, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf } = __m["packages/orange-pill-run/client/src/hosted-plan.js"];
 
 const W0 = window;
 W0.ARENA_OPR_HOSTED = { cutsOf, batchEnd, marksAt, dueMs, ticksDue, agreedLevel, agreedBoard, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, FIRST_MARK, LAG_MS };
@@ -7409,8 +7505,9 @@ else A.ready.then(async () => {
   const needed = receiptsNeeded(round.gameVerifySlots);
   // THE DAY AND ITS LEVEL, as the seats name it
   say("Reading today's level from the round's nodes …");
-  let bs = [], lv = { ok: false, why: "not read" };
-  for (let n = 0; n < 24; n++) { bs = await boards(seats, rid); lv = agreedLevel(bs, needed); if (lv.ok) break; say(lv.why + " - asking again …"); await wait(5000); }
+  // ANSWERS KEPT ACROSS PASSES (kanban #5528): a seat's level counts from whichever pass it came in; only the seats short of it are asked again
+  const lv = await readAgreedLevel({ seats, ask: (some) => boards(some, rid), needed, passes: 24, pauseMs: 5000, wait, onShort: (why) => say(why + " - asking again …") });
+  const bs = lv.boards;
   if (!lv.ok) return stop(lv.why);
   // THE RUN'S LENGTH AND THE DAY'S END ARE THE SIGNED ROUND'S, NOT ONE SEAT'S (kanban #4546): they were read from the first /day-board that
   // carried a `day` - one seat of rank 0 answering the agreed level with runTicks: 1 ended every player's run after one tick (FAILED, an
