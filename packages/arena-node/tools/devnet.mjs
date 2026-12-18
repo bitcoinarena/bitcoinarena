@@ -675,7 +675,9 @@ async function runner() {
     const fieldsOf = (name) => {
       const g = newestReg(name);
       if (!g) throw new Error(`this devnet hosts no game ${name}: ${regs.map((x) => x.name).join(', ')}`);
-      if (g.name === 'nextblock') return {};
+      // DEVNET_NB_NEWEST=1 (kanban #5410): a Next Block round of its newest hosted version (its game, core and config), as for any other game - the
+      // default stays the runner's own nextblock round
+      if (g.name === 'nextblock' && env.DEVNET_NB_NEWEST !== '1') return {};
       // A MARKET (kanban #3898, #3981): an attested game runs no game code - its game id, no core, no config, no run (tools/games-regtest.mjs MARKET_FIELDS)
       if (!g.cores || !g.cores.size) return { gameId: g.gameId, simCoreHash: new Uint8Array(32), configHash: new Uint8Array(32), blockTicks: 0 };
       const [coreHash, core] = [...g.cores.entries()][0];

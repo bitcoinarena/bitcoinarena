@@ -11,7 +11,8 @@ export const PLAN = devnetPorts(Number(process.env.DEVNET_BASE_PORT || 24000));
 const TLS_OFFSET = Number(process.env.DEVNET_TLS_OFFSET || 100);
 export const t0 = Date.now();
 export const log = (...a) => console.log(new Date().toISOString().slice(11, 19) + 'Z', ((Date.now() - t0) / 1000).toFixed(0) + 's', ...a);
-export const SEATS = PLAN.nodes.map((p) => `https://127.0.0.1:${p + TLS_OFFSET}`);
+// DEVNET_SEATS (kanban #5411): the login link names only these seats (comma list of https fronts) - e.g. the one seat on another page bundle
+export const SEATS = process.env.DEVNET_SEATS ? process.env.DEVNET_SEATS.split(',').filter(Boolean) : PLAN.nodes.map((p) => `https://127.0.0.1:${p + TLS_OFFSET}`);
 export const LOGIN = `http://127.0.0.1:${process.env.DEVNET_LOGIN_PORT || PLAN.base + 290}/login.html?net=testnet${process.env.DEVNET_LOGIN_EXTRA || ''}` + SEATS.map((n) => '&node=' + encodeURIComponent(n)).join('');
 export const text = (p) => p.evaluate(() => document.body.innerText.replace(/\s+/g, ' ')).catch(() => '');
 export const ctrls = (p) => p.evaluate(() => [...document.querySelectorAll('button,a,input,select,[role=button]')].filter((e) => e.offsetParent)
@@ -59,8 +60,10 @@ export async function player(b, tag, OUT, { seatIdx = 0 } = {}) {
   // a row whose check is done (✓), the seatIdx-th of them - a row still checking ("…") stops at "no publisher in your list"
   let idx = -1;
   for (let i = 0; i < 40 && idx < 0; i++) {
-    const rows = await p.evaluate(() => [...document.querySelectorAll('button.use')].map((b) => { let e = b; for (let k = 0; k < 4 && e.parentElement && !/✓|…/.test(e.innerText.slice(0, 3)); k++) e = e.parentElement; return e.innerText.replace(/\s+/g, ' ').slice(0, 40); }));
+    const rows = await p.evaluate(() => [...document.querySelectorAll('button.use')].map((b) => { let e = b; for (let k = 0; k < 4 && e.parentElement && !/✓|…/.test(e.innerText.slice(0, 3)); k++) e = e.parentElement; return e.innerText.replace(/\s+/g, ' ').slice(0, 80); }));
     const ok = rows.map((t, k) => (/^✓/.test(t) ? k : -1)).filter((k) => k >= 0);
+    // DEVNET_HOME (kanban #5411): the ready row whose text names this (e.g. a seat's port) - the home base on another page bundle
+    if (process.env.DEVNET_HOME) { const k = ok.find((j) => rows[j].includes(process.env.DEVNET_HOME)); if (k !== undefined) idx = k; else { if (i === 39) log(tag, 'rows', JSON.stringify(rows)); await p.waitForTimeout(1500); } continue; }
     if (ok.length > seatIdx) idx = ok[seatIdx]; else await p.waitForTimeout(1500);
   }
   if (idx < 0) idx = seatIdx;
