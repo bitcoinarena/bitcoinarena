@@ -11,6 +11,9 @@
 // The cookie goes nowhere but the trusted origin's own server - which serves the wallet code anyway, so no new party is trusted.
 // Where the browser refuses storage access, the opener/popup path stays: the frame opens this page as a popup (?pair=1) on that same tap.
 import { pairingAnswer, pairedMessage, walletOriginOf, WALLET_KEY_COOKIE, walletKeyOf, sealWallet } from './wallet-frame.js';
+import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
+import { runsPocketRule } from '../../arena-protocol/src/constants.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
 
 export const POCKET_FLAG_KEY = 'arena.pocket';
 
@@ -21,6 +24,33 @@ export const POCKET_FLAG_KEY = 'arena.pocket';
 export function handoverWallet({ on, seedHex, nwc = null }) {
   if (on) return { pocket: 1 };
   return { seed: String(seedHex), ...(nwc ? { nwc } : {}) };
+}
+
+/** How far ahead, and how many of the chosen node's rounds, the login page reads to decide the pocket (kanban #5412). */
+export const POCKET_LOOK_AHEAD_MS = 36 * 3600 * 1000;
+export const POCKET_ROUNDS_READ = 8;
+
+/**
+ * THE POCKET ONLY WHERE ITS ROUNDS ARE (kanban #5412, decision (a1) 2026-12-18): the seats sign a pocket ticket only on rounds of protocol 42
+ * or later, and a day's rounds keep the protocol of their grid - so during a roll, and on the day after it, a node offers 41 rounds only. With
+ * the pocket on, such a node's tab holds no seed and no money of its own, and no paid entry could be made there. So the flag alone does not
+ * decide: the pocket goes to the node only when one of its listed rounds (up to POCKET_ROUNDS_READ, within POCKET_LOOK_AHEAD_MS) runs
+ * the pocket rule; else the seed is handed over as before the pocket. A round counts only by its contract read from the node, whose bytes
+ * must hash to the id it is listed under. `readJson(url)`, `readBytes(url)` the page's bounded readers. -> { on, why, round?, protocol? }
+ */
+export async function pocketForNode({ base, readJson, readBytes, decode = decodeRoundContract, idOf = roundIdOf, most = POCKET_ROUNDS_READ }) {
+  let listed = null; try { listed = await readJson(`${base}/rounds?next=1&ahead=${POCKET_LOOK_AHEAD_MS}`); } catch { listed = null; }
+  const rows = ((listed && Array.isArray(listed.rounds)) ? listed.rounds : []).filter((r) => r && /^[0-9a-f]{64}$/.test(String(r.id))).slice(0, most);
+  if (!rows.length) return { on: false, why: 'the node lists no round' };
+  const read = await Promise.all(rows.map(async (r) => {
+    let b = null; try { b = await readBytes(`${base}/round?id=${r.id}`); } catch { b = null; }
+    let c = null; try { c = b ? decode(b) : null; } catch { c = null; }
+    return c && toHex(idOf(c)) === r.id ? { id: r.id, protocol: Number(c.protocolVersion) } : null;
+  }));
+  const hit = read.find((x) => x && runsPocketRule(x.protocol));
+  if (hit) return { on: true, why: null, round: hit.id, protocol: hit.protocol };
+  const seen = read.filter(Boolean).map((x) => x.protocol);
+  return { on: false, why: seen.length ? `the node's rounds run protocol ${[...new Set(seen)].join(', ')}` : 'no round of the node read' };
 }
 
 /**
