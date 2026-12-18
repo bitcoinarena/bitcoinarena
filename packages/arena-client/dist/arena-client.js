@@ -548,6 +548,15 @@ function taggedHash(tag, bytes) {
 
 /** Big-endian bytes to BigInt. Used for sortition tickets. */
 function bytesToBigInt(bytes) {
+  // EIGHT BYTES A STEP (kanban #5169, GC 21 % of a seat): a byte a step made 64 BigInts for a 32-byte ticket, every entry of every draw;
+  // four big-endian 64-bit words make the same number. Any other length (or a plain array) is read a byte at a time, as before.
+  const n = bytes.length;
+  if (bytes instanceof Uint8Array && n > 0 && n % 8 === 0) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, n);
+    let w = 0n;
+    for (let i = 0; i < n; i += 8) w = (w << 64n) | dv.getBigUint64(i, false);
+    return w;
+  }
   let v = 0n;
   for (let i = 0; i < bytes.length; i++) v = (v << 8n) | BigInt(bytes[i]);
   return v;
@@ -15040,7 +15049,9 @@ function selectCommittee({ entries, contract, role, exclude, committeeSeed, coun
   const enough = meetsCensusMinimum(entries, contract, role);
   if (!enough.ok) throw new Error(enough.why);
 
-  const excluded = new Set((exclude || []).map((e) => outpointKey(e)));
+  // NO OUTPOINT KEY BUILT WHEN NOTHING IS EXCLUDED (kanban #5169, GC 21 % of a seat, #5163 profile A: toHex under selectCommittee 14 % self): every
+  // draw hexed every entry's txid only to test it against an empty set. A re-draw with exclusions reads as before.
+  const excluded = exclude && exclude.length ? new Set(exclude.map((e) => outpointKey(e))) : null;
 
   // ONE NODE KEY, ONE SEAT (RULED 2026-09-30, after testnet4 round 5eaa0966: a census still holding extra bond
   // rows under two node keys seated node 7 and node 4 twice in the game pool and node 2 twice in settlement, and the
@@ -15049,19 +15060,23 @@ function selectCommittee({ entries, contract, role, exclude, committeeSeed, coun
   // lowest outpoint - so extra bond rows under one key never fill two seats. An outpoint excluded for a re-draw
   // excludes its key.
   const keyOf = (e) => toHex(e.pubkey);
-  const out = new Set(entries.filter((e) => excluded.has(outpointKey(e))).map(keyOf));
+  const out = excluded ? new Set(entries.filter((e) => excluded.has(outpointKey(e))).map(keyOf)) : null;
+  const signedOnly = drawsSignedOnly(contract);
   const byKey = new Map();
   for (const e of entries) {
     // the role, and for game/verify the round's game hosted (census.js eligibleFor)
     // ONE DRAW FOR BOTH ROLES (2026.0.2): a v2 round's node serves both, so it is eligible for both
-    if (!drawEligible(e, contract, role) || out.has(keyOf(e))) continue;
+    if (!drawEligible(e, contract, role)) continue;
+    // ONE HEX KEY PER ENTRY (kanban #5169): it was built up to four times (out, get, set) - the same string each time
+    const key = keyOf(e);
+    if (out && out.has(key)) continue;
     // ONLY THE NODE'S OWN BONDS DRAW IT (kanban #3743, RULED 2026-11-26 on the PR #95 question, protocol 34): a stranger's bond to a node's
     // key (census nodeSigned false) set the key's ticket from the stranger's outpoint and added its sats to the key's weight, so a stranger
     // could grind whether a node is drawn. From 34 an entry its node did not sign is no part of the draw; below 34 the draw is as before
-    if (drawsSignedOnly(contract) && e.nodeSigned === false) continue;
-    const had = byKey.get(keyOf(e));
+    if (signedOnly && e.nodeSigned === false) continue;
+    const had = byKey.get(key);
     const signed = e.nodeSigned !== false ? e : null;
-    if (!had) { byKey.set(keyOf(e), { entry: e, bondSats: e.bondSats, signed }); continue; }
+    if (!had) { byKey.set(key, { entry: e, bondSats: e.bondSats, signed }); continue; }
     had.bondSats += e.bondSats;
     if (compareEntries(e, had.entry) < 0) had.entry = e;
     if (signed && (!had.signed || compareEntries(signed, had.signed) < 0)) had.signed = signed;
@@ -16170,7 +16185,7 @@ function servedFileStands(value, { origin, path, bodyHash, node = null, nowMs = 
 // THE EVIDENCE WINDOW (point 4): submittable while the node's bond is held, and in any case for 30 days after the signed time.
 // PENALTY (owner decision 2026-12-14, spec 14810, replacing 14786's split): the WHOLE bond; it first pays back every affected player their
 // stake - their live pocket tickets at that node (#4895) less what reached their round's lock - and NO ONE is rewarded, the reporter
-// included; the rest goes to the reserves, spent only by a passed §27A.7 ballot proposal (servedFileClaims below). The node key is barred
+// included; the rest goes to the reserves, spent only by a passed §27A.7 ballot proposal (slashPayoutDue below). The node key is barred
 // from the census. VERSION: the slash is a rule of protocol 42 (POCKET_VERSION, kanban #4895, owner 2026-12-16: the pocket and its slash ship
 // in protocol 42 with #5109, never on 40/41 rounds already made); before 42 in force an offence is recorded and named, as today.
 // Reporting is automatic and carries no payout target.
@@ -16404,18 +16419,6 @@ function validClaims({ slash, claims, lockedMsat = () => 0n, verify, taken = nul
   }
   return { ok, refused };
 }
-/**
- * THE PAYOUT LIST at the window's end (point 5): every valid claim in full if the escrow covers them, else pro rata (rounded down to the msat);
- * the rest to the reserves. No reward to anyone. -> { paid: [{ ticket id, payTo, msat }], reservesMsat, refused: [{ ticket id, why }], proRata }
- */
-function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () => 0n, verify, taken = null }) {
-  if (typeof escrowMsat !== 'bigint' || escrowMsat < 0n) throw new Error('the escrow is BigInt msat');
-  const { ok, refused } = validClaims({ slash, claims, lockedMsat, verify, taken });
-  const owed = ok.reduce((a, c) => a + c.owed, 0n);
-  const proRata = owed > escrowMsat;
-  const paid = ok.map((c) => ({ ticket: c.ticket, payTo: c.payTo, player: c.player, claimKey: c.claimKey, msat: proRata ? (c.owed * escrowMsat) / owed : c.owed }));
-  return { paid, reservesMsat: escrowMsat - paid.reduce((a, p) => a + p.msat, 0n), refused, proRata };
-}
 
 // THE SLASH MARK (spec 14807 point 1, kept by 14810): the slash start that spends the bond carries in its OP_RETURN hint
 //   'ARN' || 0x01 (SLASH) || offence code (1 byte; SERVED_FOREIGN_FILE = 0x01) || the barred node key (32, x-only)  = 37 bytes
@@ -16440,18 +16443,12 @@ function readSlashMark(hint) {
 
 
 
-// ---- WHEN THE STAKES ARE PAID (owner to decide, coordinator 2026-12-14): ONE RULE POINT ----
-// 'in-order'    (spec ruling #5239 R3, protocol 42): claims are paid IN CLAIM ORDER, EACH IN FULL, at once while the escrow covers them - a
-//               payout batch every SLASH_PAYOUT_BATCH_BLOCKS blocks (spec 14814 4'); a claim the escrow cannot cover in full waits, and so
-//               does every later one (no claim jumps the queue). At the window's end the claims still waiting share what is left PRO RATA
-//               (rounded down to the msat) - the overshoot, the one case of claims beyond the escrow left by the global ticket cap
-//               (pocket.js POCKET_HEARD_SEATS, ruling #5239 B: tickets two committees signed in the same moment) - and the rest goes to the
-//               reserves.
-// 'window-end'  (spec 14810 point 5, ruling #5226): one payout list when the 30-day claims window has ended - in full, or pro rata when short.
-// 'as-claimed'  (the owner's first option, 2026-12-14): first come first paid, the last claim in part, while the escrow lasts.
-// History: the owner decided 2026-12-14 "paid right after the slash confirms"; ruling #5226 (the owner: "Anteilig") moved 42 to 'window-end'
-// against the cross-committee dilution; ruling #5239 closes that dilution with one global ticket cap and brings the immediate payout back.
-// Changing the decision is this one line.
+// ---- WHEN THE STAKES ARE PAID: 'in-order' (spec ruling #5239 R3, protocol 42) ----
+// Claims are paid IN CLAIM ORDER, EACH IN FULL, at once while the escrow covers them - a payout batch every SLASH_PAYOUT_BATCH_BLOCKS blocks
+// (spec 14814 4'); a claim the escrow cannot cover in full waits, and so does every later one (no claim jumps the queue). At the window's end
+// the claims still waiting share what is left PRO RATA (rounded down to the msat) - the overshoot, the one case of claims beyond the escrow left
+// by the global ticket cap (pocket.js POCKET_HEARD_SEATS, ruling #5239 B: tickets two committees signed in the same moment) - and the rest goes
+// to the reserves. The earlier options ('as-claimed', the owner's first; 'window-end', ruling #5226) are not taken and are gone (kanban #5080).
 const SLASH_PAYOUT_RULE = 'in-order';
 /** A payout batch every this many blocks (spec 14814 4'): a payout's change escrow is spent once it is this deep (served-file-payout-run.js). */
 const SLASH_PAYOUT_BATCH_BLOCKS = 6;
@@ -16490,11 +16487,7 @@ function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, n
   const from = slashWindowFromMs(slash);
   if (from === null) return { due: [], reservesMsat: null, refused: [], proRata: false, waitUntilMs: null, rule, deferred: 'the slash names no confirmation time' };
   const end = from + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
-  if (rule === 'window-end') {
-    if (!over) return { due: [], reservesMsat: null, waitUntilMs: end, rule, proRata: false };
-    const r = servedFileClaims({ slash, claims, escrowMsat, lockedMsat, verify });
-    return { due: r.paid, reservesMsat: r.reservesMsat, refused: r.refused, proRata: r.proRata, waitUntilMs: null, rule };
-  }
+  if (rule !== 'in-order') throw new Error(`no payout rule ${rule}`);
   // THE KEYS ALREADY PAID ARE TAKEN FIRST (review of #5226 findings 1 and 6; cross-family review finding 1, kanban #5247): from the payments
   // themselves, not from whichever claim bodies this seat holds - a seat holding a paid ticket's id but another claim's body of the same claim key
   // never proposes that other claim. A paid id whose keys cannot be read defers the whole list.
@@ -16505,25 +16498,18 @@ function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, n
   // CLAIM ORDER, THE SAME AT EVERY SEAT: by the agreed claim time, ties by ticket id
   const order = (a, b) => (Number(a.atMs) - Number(b.atMs)) || (String(a.ticket.id) < String(b.ticket.id) ? -1 : String(a.ticket.id) > String(b.ticket.id) ? 1 : 0);
   const byTime = (claims || []).filter((c) => c && c.ticket && !done.has(String(c.ticket.id).toLowerCase())).sort(order);
-  if (rule === 'in-order') {
-    // every claim not paid yet judged in claim order (one per ticket, claim key and round key across all batches, the paid ones' keys taken)
-    const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify, taken });
-    const open = r.paid;
-    let left = escrowMsat; const due = [];
-    if (!over) {
-      for (const p of open) { if (p.msat > left) break; due.push(p); left -= p.msat; }
-      return { due, reservesMsat: null, refused: r.refused, proRata: false, waitUntilMs: end, rule };
-    }
-    const owed = open.reduce((a, p) => a + p.msat, 0n);
-    const proRata = owed > left;
-    for (const p of open) { const msat = proRata ? (p.msat * left) / owed : p.msat; if (msat > 0n) due.push({ ...p, msat }); }
-    return { due, reservesMsat: left - due.reduce((a, p) => a + p.msat, 0n), refused: r.refused, proRata, waitUntilMs: null, rule };
-  }
-  if (rule !== 'as-claimed') throw new Error(`no payout rule ${rule}`);
-  const r = servedFileClaims({ slash, claims: byTime, escrowMsat: 1n << 62n, lockedMsat, verify, taken });
+  // every claim not paid yet judged in claim order (one per ticket, claim key and round key across all batches, the paid ones' keys taken)
+  const r = validClaims({ slash, claims: byTime, lockedMsat, verify, taken });
+  const open = r.ok.map((c) => ({ ticket: c.ticket, payTo: c.payTo, player: c.player, claimKey: c.claimKey, msat: c.owed }));
   let left = escrowMsat; const due = [];
-  for (const p of r.paid) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
-  return { due, reservesMsat: over ? left : null, refused: r.refused, proRata: false, waitUntilMs: over ? null : end, rule };
+  if (!over) {
+    for (const p of open) { if (p.msat > left) break; due.push(p); left -= p.msat; }
+    return { due, reservesMsat: null, refused: r.refused, proRata: false, waitUntilMs: end, rule };
+  }
+  const owed = open.reduce((a, p) => a + p.msat, 0n);
+  const proRata = owed > left;
+  for (const p of open) { const msat = proRata ? (p.msat * left) / owed : p.msat; if (msat > 0n) due.push({ ...p, msat }); }
+  return { due, reservesMsat: left - due.reduce((a, p) => a + p.msat, 0n), refused: r.refused, proRata, waitUntilMs: null, rule };
 }
 
 /** THE PAYOUT LIST, SIGNED (the set's word on what an escrow pays): digest over slash id, each (ticket id, pay_to, msat) in order, reserves msat. */
@@ -58866,6 +58852,20 @@ function mountWalletFrame({ doc = globalThis.document, win = globalThis.window, 
 
 
 
+
+
+/**
+ * "SPENT" ASKED AGAIN UNTIL THE SEATS NAME THE LOCK (kanban #5086, spec 16364): the frame marks a pocket spent only once a threshold of the
+ * round's seats name the player's lock - and right after the lock is made they have not verified it yet, so the first ask is refused. A refusal
+ * is "not yet": the lobby asks again with a growing pause (SPENT_FIRST_WAIT_MS doubling up to SPENT_MOST_WAIT_MS) until the frame takes it, the
+ * pocket is no longer funded (returned, or spent already - the frame answers its state), the frame holds no pocket of that round, or the round
+ * has ended (its contract's end, else SPENT_FALLBACK_MS from the first ask). At most SPENT_MOST_ASKS asks.
+ */
+const SPENT_FIRST_WAIT_MS = 2000;
+const SPENT_MOST_WAIT_MS = 60000;
+const SPENT_FALLBACK_MS = 2 * 3600 * 1000;
+const SPENT_MOST_ASKS = 120;
+
 /** How the tab's seed is marked when it is a pocket's session seed (sessionStorage arena.player.seed.from). */
 const POCKET_SEED_FROM = 'pocket';
 const SEED_KEY = 'arena.player.seed', FROM_KEY = 'arena.player.seed.from';
@@ -58928,6 +58928,8 @@ function pocketStands(reply, { player, session, verify, nowMs }) {
 function pocketLobby({ client, sessionSeedHex, curve, verify, now = () => Date.now() }) {
   const session = sessionKeyOf(sessionSeedHex, curve);
   let hello = null;
+  const endOf = new Map();   // round hex -> the round's end (ms), from the contract its pocket was funded for
+  const asking = new Map();  // round hex -> the running spent loop (one per round)
   const who = async () => {
     if (hello && hello.ok) return hello;
     hello = await client.hello();
@@ -58951,10 +58953,33 @@ function pocketLobby({ client, sessionSeedHex, curve, verify, now = () => Date.n
         let back = null; try { back = await client.giveBack(r.round, r.ecash, session); } catch { back = null; }
         return { ok: false, why: `the pocket's notes were not taken here: ${(e && e.message) || e}`, returned: !!(back && back.ok) };
       }
+      try { endOf.set(String(r.round).toLowerCase(), Number(roundEndMs(decodeRoundContract(fromHex(String(contractHex)))))); } catch { /* no end read: the fallback bound */ }
       return { ok: true, round: r.round, amountMsat: BigInt(String(r.amountMsat)), received: got, balance: r.balance || null, player: r.player || null, order: r.order ?? order };
     },
-    /** The entry's lock took the pocket: the frame no longer shows it in play. */
-    spent: (round) => client.spent(String(round), session),   // kanban #5086: an ask that moves a pocket names its session key
+    /**
+     * The entry's lock took the pocket: the frame no longer shows it in play once the round's seats have verified the lock - asked again
+     * until then (kanban #5086, bounded; see SPENT_FIRST_WAIT_MS). -> the frame's last answer, with `asks` and, when it gave up, `gaveUp`.
+     */
+    spent(round, { sleep = (ms) => new Promise((res) => setTimeout(res, ms)), untilMs = null } = {}) {
+      const rh = String(round).toLowerCase();
+      if (asking.has(rh)) return asking.get(rh);
+      const until = Number.isFinite(untilMs) ? untilMs : endOf.has(rh) ? endOf.get(rh) : now() + SPENT_FALLBACK_MS;
+      const run = (async () => {
+        let wait = SPENT_FIRST_WAIT_MS, last = null;
+        for (let asks = 1; ; asks++) {
+          try { last = await client.spent(String(round), session); } catch (e) { last = { ok: false, why: `the wallet did not answer: ${(e && e.message) || e}` }; }   // kanban #5086: an ask that moves a pocket names its session key
+          if (last && last.ok) return { ...last, asks };
+          // a pocket the frame does not hold (never, or gone) is no "not yet"
+          if (last && /no pocket of that round/.test(String(last.why || ''))) return { ...last, asks, gaveUp: 'the frame holds no pocket of that round' };
+          if (asks >= SPENT_MOST_ASKS) return { ...(last || { ok: false }), asks, gaveUp: `${asks} asks` };
+          if (now() + wait >= until) return { ...(last || { ok: false }), asks, gaveUp: 'the round has ended' };
+          await sleep(wait);
+          wait = Math.min(wait * 2, SPENT_MOST_WAIT_MS);
+        }
+      })().finally(() => { asking.delete(rh); });
+      asking.set(rh, run);
+      return run;
+    },
     /** WHAT THE SESSION WALLET HOLDS, BACK TO THE MAIN WALLET (the rest of a pocket, a payout, a refund). */
     async sweep({ haveMsat, send, round = null }) {
       const have = BigInt(haveMsat || 0n);
