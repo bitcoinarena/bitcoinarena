@@ -4880,16 +4880,25 @@ export class Round {
    * after, but glibc keeps the high-water of its heap (a test-host seat's [heap] was 931 MB two minutes after start, and stays). Read
    * CLOSED_PAGE rows at a time, in the order they opened, each page a new statement run (no read held open between pages).
    */
-  *eachClosedRound({ page = CLOSED_PAGE } = {}) {
+  *eachClosedRound({ page = CLOSED_PAGE } = {}) { yield* this.#closedBy('opened_ms', null, page); }
+
+  /**
+   * ONE PAGED WALK FOR BOTH (kanban #5103): the closed rounds in `column` order (opened_ms or closed_ms, then round_id), CLOSED_PAGE rows a
+   * statement; with `fromMs` only those at or after it. The column is one of the two fixed names, never caller text.
+   */
+  *#closedBy(column, fromMs, page) {
+    if (column !== 'opened_ms' && column !== 'closed_ms') throw new Error(`closedBy: bad column ${column}`);
+    const from = fromMs === null ? '' : ` AND ${column} >= ?`;
     let at = null;
     for (;;) {
       const rows = at === null
-        ? this.db.prepare('SELECT round_id, contract, opened_ms FROM rounds WHERE state = ? ORDER BY opened_ms, round_id LIMIT ?').all(CLOSED, page)
-        : this.db.prepare('SELECT round_id, contract, opened_ms FROM rounds WHERE state = ? AND (opened_ms > ? OR (opened_ms = ? AND round_id > ?)) '
-          + 'ORDER BY opened_ms, round_id LIMIT ?').all(CLOSED, at.openedMs, at.openedMs, at.roundId, page);
+        ? this.db.prepare(`SELECT round_id, contract, ${column} FROM rounds WHERE state = ?${from} ORDER BY ${column}, round_id LIMIT ?`)
+          .all(...(fromMs === null ? [CLOSED, page] : [CLOSED, fromMs, page]))
+        : this.db.prepare(`SELECT round_id, contract, ${column} FROM rounds WHERE state = ? AND (${column} > ? OR (${column} = ? AND round_id > ?)) `
+          + `ORDER BY ${column}, round_id LIMIT ?`).all(CLOSED, at.ms, at.ms, at.roundId, page);
       if (!rows.length) return;
       const last = rows[rows.length - 1];
-      at = { openedMs: last.opened_ms, roundId: last.round_id };
+      at = { ms: last[column], roundId: last.round_id };
       const full = rows.length === page;
       const ids = rows.filter((r) => parses(r.contract)).map((r) => new Uint8Array(r.round_id));
       rows.length = 0;
@@ -4902,23 +4911,7 @@ export class Round {
    * THE CLOSED ROUNDS THAT CLOSED AT OR AFTER `closedMs` (kanban #4784), in the order they closed (the rounds_by_state_closed index), page by
    * page as eachClosedRound: a start that kept how far its last walk got reads only the rounds closed since.
    */
-  *eachClosedRoundSince(closedMs, { page = CLOSED_PAGE } = {}) {
-    let at = null;
-    for (;;) {
-      const rows = at === null
-        ? this.db.prepare('SELECT round_id, contract, closed_ms FROM rounds WHERE state = ? AND closed_ms >= ? ORDER BY closed_ms, round_id LIMIT ?').all(CLOSED, closedMs, page)
-        : this.db.prepare('SELECT round_id, contract, closed_ms FROM rounds WHERE state = ? AND (closed_ms > ? OR (closed_ms = ? AND round_id > ?)) '
-          + 'ORDER BY closed_ms, round_id LIMIT ?').all(CLOSED, at.closedMs, at.closedMs, at.roundId, page);
-      if (!rows.length) return;
-      const last = rows[rows.length - 1];
-      at = { closedMs: last.closed_ms, roundId: last.round_id };
-      const full = rows.length === page;
-      const ids = rows.filter((r) => parses(r.contract)).map((r) => new Uint8Array(r.round_id));
-      rows.length = 0;
-      yield* ids;
-      if (!full) return;
-    }
-  }
+  *eachClosedRoundSince(closedMs, { page = CLOSED_PAGE } = {}) { yield* this.#closedBy('closed_ms', closedMs, page); }
 
   /**
    * WHAT A START WALKS AGAIN, GIVEN THE LAST WALK'S MARK (kanban #4784): the rounds that walk picked, still closed here, then every round closed
