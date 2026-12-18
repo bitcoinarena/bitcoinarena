@@ -197,7 +197,7 @@ test('a file run alone gives its failing tests with reasons, the tree\'s path ma
     writeFileSync(files[1], 'setInterval(() => {}, 1000);\n');
     const run = (file, timeout = 60_000) => runAlone(dir, { pkg: 'p', pre: [], argv: [process.execPath, '--test', file] }, timeout);
     assert.deepEqual([...run('test/a.test.js')], [['test/a.test.js > red', 'Error: no <tree>/packages/p/test/x']]);
-    assert.equal(run('test/hang.test.js', 2000), null);
+    assert.equal(run('test/hang.test.js', 500), null);
     assert.deepEqual([...run('test/gone.test.js')], []);
   } finally {
     for (const f of files) unlinkSync(f);

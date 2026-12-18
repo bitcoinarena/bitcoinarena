@@ -167,7 +167,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
-          fetch-depth: 0   # the base branch, for the merge base
+          fetch-depth: 2   # the merge commit and its parents: the first parent is the merge base
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24.24.0
@@ -178,12 +178,11 @@ jobs:
           ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
       - name: apps at their pins
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
-      # a package whose lock file is the head's shares the head's node_modules
+      # a pull_request run checks out the PR merged into its base branch, so the merge commit's first parent is the merge base; a package
+      # whose lock file is the head's shares the head's node_modules
       - name: the merge base
-        env:
-          BASE_REF: ${{ github.base_ref }}
         run: |
-          git worktree add --detach "$RUNNER_TEMP/base" "$(git merge-base HEAD "origin/$BASE_REF")"
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
           cd "$RUNNER_TEMP/base"
           rm -f packages/arena-node/node_modules
           for p in arena-node arena-protocol arena-client arena-web; do
