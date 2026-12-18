@@ -189,6 +189,9 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
           .map(([u, cap]) => fetcher(u, { signal: AbortSignal.timeout(timeoutMs) }).then((r) => seatJsonUpTo(r, cap))));   // capped (kanban #4621)
         if (!run || !rev || !Array.isArray(run.entries) || !Array.isArray(rev.reveals)) continue;
         const entries = run.entries.map((x) => boundEntry(roundId, x));   // kanban #4540: every row bound to this round and the entry it names
+        // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
+        // check, which threw 'two entries share an id' and ended the audit as 'no answer' for good, so one seat first in order stopped them all
+        if (entries.some((e) => !e) || new Set(entries.map((e) => toHex(e.entryId))).size !== entries.length) continue;
         const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
         if (!agreed.ok) continue;   // kanban #4513: one seat's short /audit-run does not stop the next seat being asked
         const revealOf = new Map(rev.reveals.map((x) => [x.entry, x]));
