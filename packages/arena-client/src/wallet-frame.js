@@ -483,18 +483,27 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
  * THE LOBBY'S SIDE: `frame` the frame's window (iframe.contentWindow), `trustedOrigin` the login page's origin handed over. Every ask is posted
  * with that origin as target; a reply is taken only from that window and that origin.
  */
-export function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.addEventListener('message', f), ms = WALLET_CALL_MS, longMs = WALLET_LONG_CALL_MS } = {}) {
+export function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.addEventListener('message', f), ms = WALLET_CALL_MS, longMs = WALLET_LONG_CALL_MS, onLateReturn = () => {} } = {}) {
   const origin = walletOriginOf(trustedOrigin);
   if (!origin) throw new Error('the wallet frame\'s origin is the login page\'s own, and none was handed over');
   const waiting = new Map(); let n = 0;
+  // A POCKET FUNDED AFTER THE LOBBY GAVE UP (kanban #5841): the lobby had already told the player the join failed, so a late pocket.fund
+  // answer with notes is handed straight back (pocket.return with the very notes) - never left in a pocket nobody plays (devnet 12-18: 1,020 sat)
+  const late = new Map();   // ask id -> the session key of a pocket.fund that timed out
   listen((ev) => {
     if (!ev || ev.source !== frame || walletOriginOf(ev.origin) !== origin) return;
-    const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || !waiting.has(d.id)) return;
+    const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO) return;
+    if (late.has(d.id)) {
+      const session = late.get(d.id); late.delete(d.id);
+      if (d.ok && d.round && typeof d.ecash === 'string' && d.ecash) ask('pocket.return', { round: d.round, ecash: d.ecash, session }).then((r) => onLateReturn(d.round, r), (e) => onLateReturn(d.round, { ok: false, why: String(e) }));
+      return;
+    }
+    if (!waiting.has(d.id)) return;
     const w = waiting.get(d.id); waiting.delete(d.id); clearTimeout(w.t); w.resolve(d);
   });
   const ask = (name, args = {}) => new Promise((resolve) => {
     const id = `${Date.now().toString(36)}-${++n}`;
-    const t = setTimeout(() => { waiting.delete(id); resolve({ ok: false, why: 'the wallet did not answer' }); }, WALLET_LONG_ASKS.includes(name) ? Math.max(ms, longMs) : ms);
+    const t = setTimeout(() => { waiting.delete(id); if (name === 'pocket.fund') late.set(id, args && args.session); resolve({ ok: false, why: 'the wallet did not answer' }); }, WALLET_LONG_ASKS.includes(name) ? Math.max(ms, longMs) : ms);
     waiting.set(id, { resolve, t });
     frame.postMessage({ proto: WALLET_FRAME_PROTO, id, ask: name, args }, origin);
   });
