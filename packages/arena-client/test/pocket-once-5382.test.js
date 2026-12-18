@@ -73,10 +73,10 @@ test('#1489 r40-client-1 a pocket the hoster marks spent is not funded a second 
 test('#1489 r40-client-1 a "return" that carries no notes does not free the round for another funding', async () => {
   const { f, wallet } = frameAt(SEAT1);
   const need = pocketCapMsat(contract);
-  const first = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: String(need) });
+  const first = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: String(need), session: 'ab'.repeat(32) });
   assert.equal(first.ok, true, first.why);
   const back = await ask(f, 'pocket.return', { round: ridHex });   // nothing given back
-  const second = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: String(need) });
+  const second = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: String(need), session: 'ab'.repeat(32) });
   assert.ok(!(back.ok && second.ok) && notesOut(wallet) <= need,
     `a return with no notes said ${back.ok}, and the second funding said ${second.ok}: ${notesOut(wallet)} msat of notes handed out against one ticket of ${need} msat (main wallet now ${wallet.msat})`);
 });
@@ -84,7 +84,7 @@ test('#1489 r40-client-1 a "return" that carries no notes does not free the roun
 test('#1489 r40-client-1 two pocket.fund asks for one round sent at once fund it once', async () => {
   const { f, wallet } = frameAt(SEAT1);
   const need = pocketCapMsat(contract);
-  const got = await Promise.all([1, 2, 3].map(() => ask(f, 'pocket.fund', { contract: hexContract, needMsat: String(need) })));
+  const got = await Promise.all([1, 2, 3].map(() => ask(f, 'pocket.fund', { contract: hexContract, needMsat: String(need), session: 'ab'.repeat(32) })));
   assert.ok(notesOut(wallet) <= need,
     `three asks in one tick: ${got.filter((g) => g.ok).length} funded, ${notesOut(wallet)} msat of notes handed to the hoster for one pocket of ${need} msat`);
 });

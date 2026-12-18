@@ -45,3 +45,15 @@ test('#5087 a server built again over the same map keeps the pockets and the one
   assert.equal(r.pocketMsat, '120000');
   assert.equal((await ask(b, 'pockets')).pockets.length, 1);
 });
+
+test('#5086 pocket.fund without the node page session key is refused before anything is asked', async () => {
+  let asked = 0;
+  const { walletFrameServer: wfs } = await import('../src/wallet-frame.js');
+  const f = wfs({ nodes: [{ node: NODE, endpoint: SEAT }], parentOrigin: SEAT, wallet: { balanceMsat: async () => '1000000' },
+    identity: { pubkey: new Uint8Array(32), sign: async () => new Uint8Array(64) }, committeeOf: async () => { asked++; return null; }, verify: () => false });
+  for (const session of [undefined, '', 'zz'.repeat(32), 'ab'.repeat(31)]) {
+    const r = await f.handle({ proto: WALLET_FRAME_PROTO, id: 'x', ask: 'pocket.fund', args: { contract: '00', needMsat: '1', session } }, SEAT);
+    assert.equal(r.ok, false);
+  }
+  assert.equal(asked, 0);
+});
