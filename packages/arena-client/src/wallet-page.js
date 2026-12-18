@@ -12,7 +12,7 @@
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { pageCurve } from './page-curve.js';
-import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet } from './wallet-frame.js';
+import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet, pairPopupUrl } from './wallet-frame.js';
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
 import { openPlayerWallet } from './page-lock.js';
@@ -100,8 +100,7 @@ async function refresh() {
 let refused = false;
 const popup = (granted, why) => {
   if (!login) return false;
-  const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1'); if (PARENT) u.searchParams.append('node', PARENT);
-  const opened = window.open(u.href, 'arena-pair', 'popup,width=420,height=640');
+  const opened = window.open(pairPopupUrl(login, PARENT), 'arena-pair', 'popup,width=420,height=640');
   tell({ paired: false, needsTap: !opened, popup: !!opened, storageAccess: granted, why });
   return !!opened;
 };
