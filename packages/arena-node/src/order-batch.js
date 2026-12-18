@@ -938,12 +938,18 @@ export class OrderBook {
    * checked again after this seat read the round's certificates from the other seats, so an order an earlier certified batch carries is not
    * taken for one left out.
    */
-  async acceptSynced(roundIdBytes, record) {
+  async acceptSynced(roundIdBytes, record, { by = Infinity, over = () => false } = {}) {
     try {
       const m = this.market(roundIdBytes);
       const c = m.ok ? this.#check(roundIdBytes, m, record) : null;
-      if (this.syncBeforeSign !== false && c && c.ok && this.#omitted(Buffer.from(roundIdBytes), Number(c.k), record).length) await this.sync(roundIdBytes, { force: true });
+      if (this.syncBeforeSign !== false && c && c.ok && this.#omitted(Buffer.from(roundIdBytes), Number(c.k), record).length) {
+        let timer = null;
+        const synced = this.sync(roundIdBytes, { force: true });
+        try { await (Number.isFinite(by) ? Promise.race([synced, new Promise((r) => { timer = setTimeout(r, Math.max(0, by - this.now())); })]) : synced); } finally { clearTimeout(timer); }
+      }
     } catch { /* the read is best effort: accept decides on what this seat holds */ }
+    // A LEAD THAT ENDED SIGNS NOTHING (kanban #5213, re-review w3v9 High 2): its own set, signed after the read, would stay held here alone
+    if (over() || this.now() >= by) return refuse(`batch ${record.k}'s lead is over: its set is not signed`);
     return this.accept(roundIdBytes, record);
   }
 
@@ -1673,8 +1679,10 @@ export class OrderBook {
     const at = (t, v) => (Number.isFinite(t) ? new Promise((r) => { timers.push(setTimeout(() => r(v), Math.max(0, t - this.now()))); }) : null);
     try {
       if (run.expired) return refuse(`batch ${k}'s limit had passed when its lead began: only the batches before it are decided`);
-      const backstop = at(run.backstop, refuse(`batch ${k}'s limit came before its lead ended: nothing of it is signed`));
+      const late = refuse(`batch ${k}'s limit came before its lead ended: nothing of it is signed`);
+      const backstop = at(run.backstop, late);
       const out = await (backstop ? Promise.race([once, backstop]) : once);
+      if (out === late) return out;
       const until = at(run.until);
       await (until ? Promise.race([Promise.all(run.lanes), until]) : Promise.all(run.lanes));
       return out;
@@ -2066,7 +2074,7 @@ export class OrderBook {
     if (!idc.ok) return idc;
     if (run.over) return refuse(`batch ${k}'s lead is over: its set is not signed`);
     record.leaderSig = toHex(schnorr.sign(fromHex(idc.id), this.round.identity.secret));
-    const own = await this.acceptSynced(roundIdBytes, record);
+    const own = await this.acceptSynced(roundIdBytes, record, { by: D, over: () => run.over });
     if (!own.ok) return own;
     if (run.over) return refuse(`batch ${k}'s lead is over: its set is not posted`);
     const toLimit = () => Math.min(this.fetchTimeoutMs, D - this.now());
