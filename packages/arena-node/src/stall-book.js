@@ -50,6 +50,18 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     CREATE TABLE IF NOT EXISTS hosting_probes (round_id BLOB NOT NULL, node TEXT NOT NULL, tries INTEGER NOT NULL, misses INTEGER NOT NULL, last_ms INTEGER NOT NULL,
       PRIMARY KEY (round_id, node));
   `);
+  // THE TICK'S READS BY INDEX (kanban #5166): its four sources read by time; each index holds the round id too, so the pass reads the index alone
+  // (no_quorum's and settle_passes' are in store.js beside the other per-round lookups; hosting_probes is this book's own table)
+  db.exec('CREATE INDEX IF NOT EXISTS hosting_probes_by_last ON hosting_probes (last_ms, round_id)');
+  // WHAT CAN WAKE A QUIET ROUND (kanban #5166): a round whose only open stage is SETTLEMENT, with nothing to list, is asked again only once its
+  // settlement passes or its settlement rows change. A trigger on each writer marks the round here, whatever the clock said; the tick reads and
+  // empties the list each pass.
+  db.exec('CREATE TABLE IF NOT EXISTS stall_touched (round_id BLOB PRIMARY KEY)');
+  for (const t of ['settle_passes', 'lock_settlements', 'fed_lock_settlements']) {
+    for (const [ev, row] of [['INSERT', 'NEW'], ['UPDATE', 'NEW'], ['DELETE', 'OLD']]) {
+      try { db.exec(`CREATE TRIGGER IF NOT EXISTS stall_touched_${t}_${ev.toLowerCase()} AFTER ${ev} ON ${t} BEGIN INSERT OR IGNORE INTO stall_touched (round_id) VALUES (${row}.round_id); END`); } catch { /* not in this store */ }
+    }
+  }
   // THE HOSTING PROBES (§25B.6 last bullet, kanban #4407): what this seat saw when it probed its round's hoster ranks 1-3 in the entry window
   // (server.js lookAtHosters). A rank that missed at least HOSTING_MISS_OF of at least HOSTING_MISS_OF probes is listed in this seat's HOSTING note
   const HOSTING_MISS_OF = 2;
@@ -163,23 +175,70 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     return out;
   }
 
+  /**
+   * QUIET ROUNDS (kanban #5166, the #5163 profile: the tick 9 % of a seat, every 60 s over every round of 7 days, each contract decoded again): a
+   * round no later pass can sign anything for is kept here and not read again while it stays in the tick's sources. A later pass can act on a
+   * round only through a stage that is not noted yet and
+   *  - RESULT / FINAL: whose moment is still ahead - a pass signs these only in the pass that crosses the moment (upSinceMs is the pass before);
+   *  - HOSTING: of a round of 41 - noted once, at the first pass after its moment;
+   *  - SETTLEMENT: of a round where it counts - asked every pass until something is listed.
+   * 'closed': no such stage, nothing can wake it (the contract, the stall rule and a noted stage do not change; a round not under the rule is here
+   * on its first pass). 'settlement': only SETTLEMENT is open, this seat sits in the round, its moment passed and this pass listed nobody - its
+   * settlement passes or settlement rows changing (stall_touched) wake it. A round this seat does not sit in is quiet only as 'closed'.
+   */
+  const quiet = new Map();
+  const QUIET_CLOSED = 'closed', QUIET_SETTLEMENT = 'settlement';
+  let quietReads = 0;   // contracts read by the tick, for the tests (kanban #5166)
+  function quietOf(rid, c, now) {
+    if (!c) return null;                                                   // no such round (yet): one read a pass, as before
+    if (!stallsOut(c)) return QUIET_CLOSED;
+    const noted = new Set(db.prepare('SELECT stage FROM stall_noted WHERE round_id = ?').all(rid).map((r) => Number(r.stage)));
+    const win = windowsOf(c);
+    if (!noted.has(STALL_STAGE.RESULT) && !(win.ownFinalAfterMs < now)) return null;
+    if (!noted.has(STALL_STAGE.FINAL) && !(win.ownFinalAfterMs + NO_QUORUM_FINAL_GRACE_MS < now)) return null;
+    if (!noted.has(STALL_STAGE.HOSTING) && Number(c.protocolVersion) >= 41) return null;
+    if (noted.has(STALL_STAGE.SETTLEMENT) || !settlementNotesCount(c, settlementPointOf)) return QUIET_CLOSED;
+    if (now < win.finalAfterMs + STALL_SETTLEMENT_WAIT_MS) return null;
+    if (!round.signerNodes(rid).some((k) => toHex(k) === me())) return null;
+    return QUIET_SETTLEMENT;
+  }
+
   /** Every round due, a pass. A round's seats get its notes, then every seat, so the duty node holds them whoever it is. */
   async function tick(nowMs = round.now()) {
     const now = BigInt(nowMs);
+    // A CLOCK THAT WENT BACK (a test's, or a stepped one): what was quiet was judged at a later moment - judge again
+    if (lastTick !== null && now < lastTick) quiet.clear();
     // UP SINCE THE LAST PASS, if that was recent: a pass after a restart, or after this process stood still for 5 minutes, starts the clock again
     const upSinceMs = lastTick !== null && now - lastTick <= STALL_TICK_GAP_MS ? lastTick : now;
     lastTick = now;
+    const touched = db.prepare('SELECT round_id FROM stall_touched').all();
+    if (touched.length) {
+      for (const r of touched) { const k = toHex(new Uint8Array(r.round_id)); if (quiet.get(k) === QUIET_SETTLEMENT) quiet.delete(k); }
+      db.prepare('DELETE FROM stall_touched').run();
+    }
     const since = Number(now - STALL_KEEP_MS);
     const made = [];
-    const rows = db.prepare(`SELECT DISTINCT round_id FROM no_quorum WHERE outcome = 'VOID' AND decided_ms > ?
-      UNION SELECT DISTINCT round_id FROM settle_passes WHERE made_ms > ?
-      UNION SELECT DISTINCT round_id FROM final_sigs WHERE seen_ms > ?
-      UNION SELECT DISTINCT round_id FROM hosting_probes WHERE last_ms > ?`).all(since, since, Number(now - STALL_FINAL_LOOK_MS), since);
-    for (const r of rows) {
-      const rid = new Uint8Array(r.round_id), c = contractOfStall(rid);
-      if (!c || !stallsOut(c)) continue;
-      made.push(...noteRound(rid, c, nowMs, { upSinceMs }));
+    // EACH SOURCE ALONE, BY ITS TIME INDEX (kanban #5166): as one UNION, SQLite merged the four arms in round-id order and so walked three of the
+    // tables whole by their primary keys every pass; read apart, each is a range of its time index (the round id inside it). A round once.
+    const rows = [];
+    const seen = new Set();
+    for (const [sql, from] of [["SELECT round_id FROM no_quorum WHERE outcome = 'VOID' AND decided_ms > ?", since],
+      ['SELECT round_id FROM settle_passes WHERE made_ms > ?', since],
+      ['SELECT round_id FROM final_sigs WHERE seen_ms > ?', Number(now - STALL_FINAL_LOOK_MS)],
+      ['SELECT round_id FROM hosting_probes WHERE last_ms > ?', since]]) {
+      for (const r of db.prepare(sql).all(from)) {
+        const rid = new Uint8Array(r.round_id), k = toHex(rid);
+        if (!seen.has(k)) { seen.add(k); rows.push([rid, k]); }
+      }
     }
+    for (const [rid, k] of rows) {
+      if (quiet.has(k)) continue;
+      const c = contractOfStall(rid); quietReads++;
+      if (c && stallsOut(c)) made.push(...noteRound(rid, c, nowMs, { upSinceMs }));
+      const q = quietOf(rid, c, now);
+      if (q) quiet.set(k, q);
+    }
+    for (const k of quiet.keys()) if (!seen.has(k)) quiet.delete(k);   // out of the sources: no longer walked, nothing kept of it
     db.prepare('DELETE FROM stall_notes WHERE close_ms < ?').run(since);
     if (made.length) await hand(made.map((b) => toHex(b)));
     return made;
@@ -317,5 +376,5 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     }
     return out;
   }
-  return { take, tick, noteRound, answer, roundsIn, forPosting, check, resultSilent, settlementSilent, notesIn, probed, probesOf, hostingSilent, missRoundOf, missesOfDay };
+  return { take, tick, quietCount: () => quiet.size, quietReads: () => quietReads, noteRound, answer, roundsIn, forPosting, check, resultSilent, settlementSilent, notesIn, probed, probesOf, hostingSilent, missRoundOf, missesOfDay };
 }

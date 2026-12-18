@@ -1847,6 +1847,9 @@ export function openStore(path = ':memory:') {
     'CREATE INDEX IF NOT EXISTS rounds_by_opened ON rounds (opened_ms)',
     'CREATE INDEX IF NOT EXISTS entries_by_joined ON entries (joined_ms)',
     'CREATE INDEX IF NOT EXISTS final_sigs_by_seen ON final_sigs (seen_ms)',
+    // the stall tick's sources by time, the round id in the index (kanban #5166): the pass reads the index alone, not the whole table
+    "CREATE INDEX IF NOT EXISTS no_quorum_void_by_decided ON no_quorum (decided_ms, round_id) WHERE outcome = 'VOID'",
+    'CREATE INDEX IF NOT EXISTS settle_passes_by_made ON settle_passes (made_ms, round_id)',
     'CREATE INDEX IF NOT EXISTS market_orders_by_received ON market_orders (received_ms)',
     'CREATE INDEX IF NOT EXISTS tx_steps_by_at ON tx_steps (at_ms)',
     'CREATE INDEX IF NOT EXISTS tx_round_events_by_at ON tx_round_events (at_ms)',
