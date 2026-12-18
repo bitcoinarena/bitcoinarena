@@ -23,9 +23,11 @@ export const PEER_ROUNDS_BYTES = 8 * 1048576, PEER_ROUNDS_ROWS = 8192, PEER_HEAD
 // THE BODY AS BYTES, READ UP TO A BOUND (kanban #2018, #2052): the same chunk loop for an answer that is not text - a seat's GET /headers,
 // which the duty poster read with r.arrayBuffer() and no bound (measured: one census seat sending 256 MB was held whole and
 // 3,355,443 headers hashed in the seat's own process)
+// A read cut at its bound throws an error whose code is ANSWER_TOO_LARGE, so a reader can tell the cut from a failed connection
+const tooLarge = (message) => Object.assign(new Error(message), { code: 'ANSWER_TOO_LARGE' });
 export async function bytesUpTo(r, maxBytes) {
   const said = Number(r.headers?.get?.('content-length'));
-  if (said > maxBytes) { try { await r.body?.cancel(); } catch { /* dropped */ } throw new Error(`its answer is ${said} bytes, more than ${maxBytes}`); }
+  if (said > maxBytes) { try { await r.body?.cancel(); } catch { /* dropped */ } throw tooLarge(`its answer is ${said} bytes, more than ${maxBytes}`); }
   if (!r.body) return Buffer.alloc(0);
   const reader = r.body.getReader();
   const chunks = []; let n = 0;
@@ -33,7 +35,7 @@ export async function bytesUpTo(r, maxBytes) {
     const { done, value } = await reader.read();
     if (done) break;
     n += value.length;
-    if (n > maxBytes) { reader.cancel().catch(() => {}); throw new Error(`its answer passed ${maxBytes} bytes`); }
+    if (n > maxBytes) { reader.cancel().catch(() => {}); throw tooLarge(`its answer passed ${maxBytes} bytes`); }
     chunks.push(value);
   }
   return Buffer.concat(chunks.map((x) => Buffer.from(x.buffer, x.byteOffset, x.byteLength)));

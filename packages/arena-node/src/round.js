@@ -33,7 +33,7 @@ import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
 import { worldSecretFits } from '../../arena-protocol/src/seed.js';
 import { copiedRunApplies, COPIED_RUN_RULE_HASH, copiedRunRuleHashFor, copiedRunOf, copiedRunByReceipt, runInputs } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612, #4093
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #4093: the one 1.9.31 cut-over height (ruling #4355 VERSIONS)
-import { encodeTranscript, decodeTranscript, transcriptHash, transcriptHashFor, checkTranscript, GENESIS, flatten } from '../../arena-protocol/src/transcript.js';
+import { encodeTranscript, decodeTranscript, transcriptHash, transcriptHashFor, checkTranscript, GENESIS, flatten, RUN_MAX_BATCH_BYTES } from '../../arena-protocol/src/transcript.js';
 import {
   decodeCheckpoint, checkpointId, NO_PREVIOUS, splitSigned, encodeCheckpoint, joinSigned,
 } from '../../arena-protocol/src/checkpoint.js';
@@ -287,10 +287,6 @@ const MAX_TRANSCRIPT_BATCHES = 65535;
 // (transcriptBelongsToEntry), so an honest run sends none; the seat took up to 65,535, and one POST /first-mark handing thousands held its thread
 // for seconds (each batch() reads the run's count and byte total: O(n^2)). A few are taken still; past these the chain is refused.
 export const MAX_LEADING_TICKLESS_BATCHES = 64;
-
-/** A run's stored batch bytes (kanban #3291): an honest 10,800-tick run is about 200 KB; peers and a resuming page read a
- *  transcript of at most 16 MiB (verify.js PEER_BODY_MAX_BYTES, client.js TRANSCRIPT_MAX_BYTES). */
-export const RUN_MAX_BATCH_BYTES = 8 * 1024 * 1024;
 
 export class Round {
   /** How long openHeld trusts its last count of the open rows when this store wrote none (kanban #786). */

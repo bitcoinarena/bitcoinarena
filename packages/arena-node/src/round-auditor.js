@@ -16,6 +16,7 @@ import { auditAlpha, isAuditor, auditResultsHash, encodeAudit, auditId, AUDIT_LE
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { auditsBlindOn } from './test-dissent.js';
 import { answersUpTo, textHead } from './peer-read.js';
+import { auditRunMaxBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes } from '../../arena-protocol/src/audit-answers.js';
 
 export class RoundAuditor {
   /**
@@ -117,12 +118,10 @@ export class RoundAuditor {
   }
 }
 
-// EVERY SEAT ANSWER READ UP TO A CAP (kanban #5525, #4621's rule for this auditor): a seat streaming a padded /audit-run, /canonical or refusal
-// was held whole. Whatever fetcher is handed in is capped here: an answer at PEER_ANSWER_BYTES (8 MiB; the largest honest /audit-run, 256
-// entries with seven results, re-runs and FINAL signatures each, is about 2.6 MiB), a bundle's parts at the 16 MiB the replay path reads a
-// transcript up to (verify.js PEER_BODY_MAX_BYTES). Past it the read throws and the seat counts as no answer.
-export const AUDIT_BUNDLE_ANSWER_BYTES = 16 * 1048576;
-
+// EVERY SEAT ANSWER READ UP TO THE LARGEST AN HONEST SEAT SENDS (kanban #5525, #4621's rule for this auditor): a seat streaming a padded
+// /audit-run, /canonical or refusal was held whole. Whatever fetcher is handed in is capped here, per round, at the protocol's derived
+// ceilings (audit-answers.js): /audit-run by the round's committee, the bundle's parts by its run length and committee. Past a ceiling the
+// read throws and the seat counts as no answer; refusals are read for their reason only (textHead).
 /**
  * WHAT A DRAWN AUDITOR READS AND SENDS, OVER THE ROUND'S SEATS (§13A.1, kanban #725): the network half of RoundAuditor, kept apart so the
  * draw and the rule stay testable with no daemon. The auditor is no seat of the round and holds none of its entries: it asks a seat
@@ -139,7 +138,18 @@ export const AUDIT_BUNDLE_ANSWER_BYTES = 16 * 1048576;
  */
 export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, buildBundle, decodeEntry, entryIdOf, agreedRunsOf, decodeResult,
   fetcher: seatFetch = fetch, now = () => Date.now(), log = () => {} }) {
-  const fetcher = answersUpTo(seatFetch), bundleFetcher = answersUpTo(seatFetch, AUDIT_BUNDLE_ANSWER_BYTES);
+  const fetcher = answersUpTo(seatFetch);
+  const overCeiling = (e) => e && e.code === 'ANSWER_TOO_LARGE';
+  const bundleFetcherFor = (roundId) => {
+    const blockTicks = contractOf(roundId).blockTicks, committee = committeeFor(roundId).length;
+    const ceilings = [['/canonical', canonicalMaxBytes(blockTicks)], ['/receipts', receiptsMaxBytes(blockTicks, committee)],
+      ['/replay/transcript', replayTranscriptMaxBytes(blockTicks)]];
+    return (url, init) => {
+      const path = new URL(url).pathname, at = ceilings.find(([p]) => path.endsWith(p));
+      if (!at) throw new Error(`the auditor reads no ${path} for a bundle`);
+      return answersUpTo(seatFetch, at[1])(url, init);
+    };
+  };
   const kept = new Map();   // round hex -> { seat, entries: Map(entry hex -> { entry, runId, signed, replayed }) }
   const fromHexStr = (s) => Uint8Array.from(Buffer.from(String(s), 'hex'));
   const seatList = (rid) => { try { return [...new Set(seatsFor(rid) || [])].map((u) => String(u).replace(/(?<!\/)\/+$/, '')); } catch { return []; } };
@@ -154,14 +164,17 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
   async function entriesFor(roundId) {
     const contract = contractOf(roundId), committee = committeeFor(roundId);
     if (!contract || !committee || !committee.length) return null;
-    const seats = seatList(roundId);
+    const seats = seatList(roundId), runFetch = answersUpTo(seatFetch, auditRunMaxBytes(committee.length));
     const answers = await Promise.all(seats.map(async (seat) => {
       let j;
       try {
-        const r = await fetcher(`${seat}/audit-run?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(8000) });
+        const r = await runFetch(`${seat}/audit-run?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(8000) });
         if (r.status !== 200) return null;
         j = await r.json();
-      } catch { return null; }
+      } catch (e) {
+        if (overCeiling(e)) log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} /audit-run: answer over the protocol's largest honest size (${e.message}) - no answer`);
+        return null;
+      }
       const rows = [];
       try {
         for (const x of (j && Array.isArray(j.entries) ? j.entries : []).slice(0, MAX_ENTRIES)) {
@@ -210,11 +223,15 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
   // the bundle from the first of the entry's seats that hands it (kanban #4645: no longer one seat's answer for the whole round)
   const bundleOf = async (roundId, entryId, k, claimed) => {
     let last = null;
+    const bundleFetcher = bundleFetcherFor(roundId);
     for (const base of k.seats) {
       try {
         return await buildBundle({ base, roundId, entryId, signedRunId: k.runId, playerPubkey: k.entry.playerPubkey, claimed, objectorSecret: secret,
           atMs: BigInt(now()), fetcher: bundleFetcher, protocolVersion: kept.get(toHex(roundId)).protocolVersion });
-      } catch (e) { last = e; }
+      } catch (e) {
+        last = e;
+        if (overCeiling(e)) log(`[audit] ${toHex(entryId).slice(0, 16)}: ${base}: answer over the protocol's largest honest size (${e.message}) - no answer`);
+      }
     }
     throw last || new Error('no seat hands the entry');
   };

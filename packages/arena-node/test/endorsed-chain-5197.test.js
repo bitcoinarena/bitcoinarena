@@ -20,7 +20,7 @@ import { GENESIS } from '../../arena-protocol/src/transcript.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { assumeStakeSeen } from './assignment.js';
 // packages/nextblock is not in this tree: a replayed game of its own whose run is 10,800 ticks - Orange Pill Run's runTicksMax
-// (manifest-info.js), and "an honest 10,800-tick run" (round.js RUN_MAX_BATCH_BYTES). The counter core, one config of that length.
+// (manifest-info.js), and "an honest 10,800-tick run" (transcript.js RUN_MAX_BATCH_BYTES). The counter core, one config of that length.
 const BLOCK_TICKS = 10800;
 const LONG_CONFIG = { target: 1000, ticks: BLOCK_TICKS };
 const LONG_CONFIG_HASH = createHash('sha256').update(`counter-config:${LONG_CONFIG.target}:${LONG_CONFIG.ticks}`).digest();

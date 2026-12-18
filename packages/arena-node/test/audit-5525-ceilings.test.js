@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// kanban #5525 round 3: the round auditor reads each seat answer up to the largest an honest seat can send (audit-answers.js), not a picked
+// cap. The widest honest GET /audit-run (85 MiB at committee 9) and /receipts of a 65,535-mark round (78 MiB) were cut at 8 and 16 MiB;
+// they are read whole now and one byte past any ceiling is cut. Every body is generated chunk by chunk
+// as the auditor reads it, so the seat side never holds one whole.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { auditorNet } from '../src/round-auditor.js';
+import { buildObjectionBundle } from '../src/objection-bundle.js';
+import { auditRunMaxBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes } from '../../arena-protocol/src/audit-answers.js';
+import { encodeEntryContract, decodeEntryContract, entryId, ENTRY_ITEMS_MAX } from '../../arena-protocol/src/contracts.js';
+import { DONATION_SET_MAX_RECIPIENTS } from '../../arena-protocol/src/donation.js';
+import { LOCK_SET_MAX_ENTRIES, LOCK_SET_MAX_SIGS } from '../../arena-protocol/src/lock-set.js';
+import { RESULT_FRONT_BYTES, RESULT_SIGNATURE_BYTES } from '../../arena-protocol/src/result.js';
+import { RERUN_HEAD_BYTES, RERUN_SIGNATURE_BYTES } from '../../arena-protocol/src/rerun.js';
+import { SIGNED_FINAL_SIG_BYTES } from '../../arena-protocol/src/final-sig.js';
+import { encodeCheckpointReceipt, SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
+import { encodeTranscript } from '../../arena-protocol/src/transcript.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+
+const MiB = 1048576, U16_MAX = 0xffff;
+const roundId = new Uint8Array(32).fill(0x35);
+const committee = Array.from({ length: LOCK_SET_MAX_SIGS }, (_, i) => new Uint8Array(32).fill(0x60 + i));
+const enc = new TextEncoder();
+
+// THE WIDEST ENTRY (§0A.8): a donation outpoint for every key of both sets of DONATION_SET_MAX_RECIPIENTS, every optional tail
+const point = fromHex('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'), b32 = new Uint8Array(32).fill(3);
+const outpoints = Array.from({ length: 2 * DONATION_SET_MAX_RECIPIENTS }, (_, i) => ({ txid: new Uint8Array(32).fill(i % 251), outIdx: BigInt(i) }));
+const widest = (i) => ({
+  roundId, playerPubkey: new Uint8Array(32).fill(i), sessionPubkey: b32, stakeCommitment: b32, stakeMsat: 10n ** 12n, feeMsat: 1n, donationMsat: 10n ** 11n,
+  joinTick: 0, worldSecret: b32, vssSharesRef: b32, stakePoint: point, feePreimage: b32, stakeLockOutpoint: outpoints[0], feeLockOutpoint: outpoints[1],
+  claimKeyAttestationRef: b32, donationOutpoints: outpoints, commit: b32, federationId: b32, operatorId: b32, frontendPk: point,
+  items: Array.from({ length: ENTRY_ITEMS_MAX }, (_, k) => ({ itemId: String.fromCharCode(97 + k) + 'z'.repeat(31), purchaseId: b32, ownerSig: new Uint8Array(64) })),
+  reserveOutpoint: outpoints[2], attempt: 255, copiedRunRule: b32, identityPubkey: b32, identitySig: new Uint8Array(64), bot: true,
+});
+const record = (n, entry, signer) => { const r = new Uint8Array(n).fill(signer + 1); r[1] = entry; return toHex(r); };
+
+// GET /audit-run as server.js writes it: LOCK_SET_MAX_ENTRIES widest entries, a front result and a re-run of every signer, FINALs on two runs
+function* auditRun(entries = LOCK_SET_MAX_ENTRIES, past = 0) {
+  yield enc.encode(`{"round":"${toHex(roundId)}","entries":[`);
+  for (let i = 0; i < entries; i++) {
+    const e = widest(i);
+    yield enc.encode((i ? ',' : '') + JSON.stringify({ id: toHex(entryId(e)), entry: toHex(encodeEntryContract(e)),
+      results: committee.map((_, s) => record(RESULT_FRONT_BYTES + RESULT_SIGNATURE_BYTES, i, s)),
+      reruns: committee.map((_, s) => record(RERUN_HEAD_BYTES + RESULT_FRONT_BYTES + RERUN_SIGNATURE_BYTES, i, s)),
+      finals: [...committee, ...committee].map((_, s) => record(SIGNED_FINAL_SIG_BYTES, i, s)) }));
+  }
+  yield enc.encode(']}\n' + ' '.repeat(past));
+}
+function* bytes(n, unit = new Uint8Array(MiB)) {
+  for (let left = n; left > 0; left -= unit.length) yield left >= unit.length ? unit : unit.subarray(0, left);
+}
+
+// a seat answer whose body is generated as it is read; `sent` counts what the auditor pulled
+function streamed(pieces, sent) {
+  return new Response(new ReadableStream({
+    pull(ctl) { const { done, value } = pieces.next(); if (done) ctl.close(); else { sent.n += value.length; ctl.enqueue(value); } },
+  }));
+}
+
+function netFor({ blockTicks = U16_MAX, seats = ['https://seat.example'], answer, buildBundle = buildObjectionBundle, check }) {
+  const logs = [];
+  const net = auditorNet({
+    seatsFor: () => seats, committeeFor: () => committee, contractOf: () => ({ protocolVersion: 40, blockTicks }), secret: new Uint8Array(32).fill(1),
+    buildBundle, decodeEntry: decodeEntryContract, entryIdOf: entryId,
+    check: check ?? (async (_r, _e, _b, signedRunId) => ({ replayedRunId: toHex(signedRunId), replayed: {} })),
+    agreedRunsOf: ({ entries: rows }) => ({ ok: true, runs: rows.map((x) => ({ entryId: x.entryId, runId: x.results[0].subarray(0, 32) })) }),
+    decodeResult: (b) => ({ result: { outcome: 'DELIVERED', score: 1 }, runId: b.subarray(0, 32) }),
+    fetcher: async (url, init = {}) => answer(new URL(url), init) ?? new Response('not here', { status: 404 }), log: (m) => logs.push(m) });
+  return { net, logs };
+}
+const over = (logs) => logs.filter((m) => m.includes('answer over the protocol\'s largest honest size'));
+
+test('kanban #5525: the widest honest /audit-run (256 entries of 4,096 donation outpoints, committee 9) is read whole; one byte more is cut', { timeout: 300000 }, async () => {
+  const ceiling = auditRunMaxBytes(LOCK_SET_MAX_SIGS);
+  for (const past of [0, 1]) {
+    const sent = { n: 0 };
+    const { net, logs } = netFor({ answer: (u) => (u.pathname === '/audit-run' ? streamed(auditRun(LOCK_SET_MAX_ENTRIES, past), sent) : null) });
+    const runs = await net.entriesFor(roundId);
+    console.log('  MEASURED:', JSON.stringify({ past, ceiling, sentMiB: +(sent.n / MiB).toFixed(2), runs: runs ? runs.length : null }));
+    if (!past) {
+      assert.equal(sent.n, ceiling, 'the widest honest answer is exactly the derived ceiling');
+      assert.equal(runs && runs.length, LOCK_SET_MAX_ENTRIES, 'every entry of the widest honest answer read');
+      assert.deepEqual(over(logs), []);
+    } else {
+      assert.equal(runs, null, 'one byte past the ceiling: no answer');
+      assert.equal(over(logs).length, 1, 'logged as over the largest honest size');
+    }
+  }
+});
+
+// the bundle's reads for one entry, the /audit-run answer of one small entry first
+const small = (i = 1) => { const e = { ...widest(i), donationOutpoints: [] }; return { e, id: entryId(e) }; };
+function* oneEntry() {
+  const { e, id } = small();
+  yield enc.encode(JSON.stringify({ round: toHex(roundId), entries: [{ id: toHex(id), entry: toHex(encodeEntryContract(e)),
+    results: committee.map((_, s) => record(RESULT_FRONT_BYTES + RESULT_SIGNATURE_BYTES, 1, s)), reruns: [], finals: [] }] }));
+}
+
+test('kanban #5525: /receipts of a 65,535-mark round at committee 9 (78 MiB) is read whole into the objection bundle', { timeout: 300000 }, async () => {
+  const ceiling = receiptsMaxBytes(U16_MAX, LOCK_SET_MAX_SIGS), { id } = small();
+  const signed = new Uint8Array(SIGNED_RECEIPT_BYTES);
+  signed.set(encodeCheckpointReceipt({ checkpointId: b32, receivedAtMs: 1n, nodePubkey: committee[0] }));
+  const unit = new Uint8Array(7000 * SIGNED_RECEIPT_BYTES);
+  for (let at = 0; at < unit.length; at += SIGNED_RECEIPT_BYTES) unit.set(signed, at);
+  const sent = { n: 0 };
+  let bundleBytes = 0;
+  const { net, logs } = netFor({
+    answer: (u) => ({ '/audit-run': () => streamed(oneEntry(), { n: 0 }),
+      '/canonical': () => new Response(encodeTranscript({ roundId, entryId: id, batches: [], marks: [] })),
+      '/replay/transcript': () => Response.json({ ticks: [], liquidations: [], loads: [], samples: [], tapes: [] }),
+      '/receipts': () => streamed(bytes(ceiling, unit), sent) })[u.pathname]?.(),
+    check: async (_r, _e, bundle, signedRunId) => { bundleBytes = bundle.length; return { replayedRunId: toHex(signedRunId), replayed: {} }; } });
+  assert.ok(await net.entriesFor(roundId));
+  const replayed = await net.replay(roundId, id);
+  console.log('  MEASURED:', JSON.stringify({ ceiling, sentMiB: +(sent.n / MiB).toFixed(2), bundleMiB: +(bundleBytes / MiB).toFixed(2) }));
+  assert.equal(sent.n, ceiling);
+  assert.ok(replayed, 'the entry replayed from the whole bundle');
+  assert.ok(bundleBytes > ceiling, 'every receipt in the bundle');
+  assert.deepEqual(over(logs), []);
+});
+
+test('kanban #5525: each bundle part is read up to its ceiling for the round, and cut one byte past it', { timeout: 120000 }, async () => {
+  const blockTicks = 100, { id } = small();
+  const ceilings = { '/canonical': canonicalMaxBytes(blockTicks), '/receipts': receiptsMaxBytes(blockTicks, LOCK_SET_MAX_SIGS),
+    '/replay/transcript': replayTranscriptMaxBytes(blockTicks) };
+  for (const [path, ceiling] of Object.entries(ceilings)) {
+    for (const past of [0, 1]) {
+      const sent = { n: 0 };
+      const { net, logs } = netFor({ blockTicks,
+        answer: (u) => (u.pathname === '/audit-run' ? streamed(oneEntry(), { n: 0 }) : u.pathname === path ? streamed(bytes(ceiling + past), sent) : null),
+        buildBundle: async ({ base, fetcher }) => ({ bundle: new Uint8Array(await (await fetcher(`${base}${path}?round=${toHex(roundId)}`)).arrayBuffer()) }) });
+      await net.entriesFor(roundId);
+      const got = await net.replay(roundId, id).then(() => 'read', (e) => e.code);
+      console.log('  MEASURED:', JSON.stringify({ path, ceiling, past, got, sent: sent.n }));
+      assert.equal(got, past ? 'ANSWER_TOO_LARGE' : 'read', `${path} at its ceiling + ${past}`);
+      assert.equal(over(logs).length, past, `${path}: logged as over the largest honest size`);
+    }
+  }
+});
