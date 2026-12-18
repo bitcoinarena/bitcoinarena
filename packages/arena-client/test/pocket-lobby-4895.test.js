@@ -71,7 +71,8 @@ test('#4895 with the pocket flag the hand-over carries no seed and no wallet con
   assert.match(src, /handoverWallet\(\{ on: pocket(\.on|On)/, 'the login page builds the hand-over\'s wallet part by the flag');
   assert.doesNotMatch(src, /typeof (installPocket|pocket) !== /, 'no impossible guards (review F5)');
   // the framed app's boot hands no seed either with the flag on
-  assert.match(src, /wallet: pocket\.on \? \{ pocket: 1 \} : \{ seed: hex\(seed\) \}/);
+  // (kanban #5412: and only at a node that offers rounds of 42+ - pocket-node-rounds-5412.test.js)
+  assert.match(src, /wallet: \(pocket\.on && \(await pocketForNode\([^\n]*\)\)\.on\) \? \{ pocket: 1 \} : \{ seed: hex\(seed\) \}/);
   // the node's hand-over page: a pocket hand-over keeps a session seed of its own, never a seed it was given, and lists no phrase
   const sw = readFileSync(`${here}../../../src/arena-ui/verify-sw.html`, 'utf8');
   assert.match(sw, /handover\.pocket === 1/);

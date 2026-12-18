@@ -18,6 +18,7 @@ import { pocketScopeStands, pocketTicketFromJson, pocketTicketId } from '../../a
 import { walletOriginOf, mountWalletFrame, WALLET_FRAME_KEY, WALLET_LOGIN_KEY } from './wallet-frame.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
+import { runsPocketRule, POCKET_VERSION } from '../../arena-protocol/src/constants.js';
 
 /**
  * "SPENT" ASKED AGAIN UNTIL THE SEATS NAME THE LOCK (kanban #5086, spec 16364): the frame marks a pocket spent only once a threshold of the
@@ -87,6 +88,18 @@ export function pocketStands(reply, { player, session, verify, nowMs }) {
 }
 
 /**
+ * A POCKET PAYS ONLY ROUNDS THAT TAKE ONE (kanban #5412, decision (a1) 2026-12-18): the seats sign a pocket ticket only on a round of protocol
+ * POCKET_VERSION or later, and the join takes a frame-held round key only there (join.js runsPocketRule). On an older round the frame is not
+ * asked at all - the seats would refuse the ticket ("signed by 0 of the round's seats") - and the player is told why, with nothing paid.
+ * `contractHex` the round's contract. { ok, why }.
+ */
+export function pocketPaysRound(contractHex) {
+  let c; try { c = decodeRoundContract(fromHex(String(contractHex || ''))); } catch { return { ok: false, why: 'the round\'s contract does not read' }; }
+  if (runsPocketRule(c.protocolVersion)) return { ok: true, why: null };
+  return { ok: false, why: `this round runs protocol ${Number(c.protocolVersion)}, and a wallet that stays at your login page pays only rounds of protocol ${POCKET_VERSION} or later. Nothing was paid` };
+}
+
+/**
  * THE LOBBY'S POCKET: `client` a walletFrameClient (or the mount's), `sessionSeedHex` this tab's session seed, `curve` { pointX }, `verify`
  * BIP-340. fund({ contractHex, needMsat, receive(ecash) }), spent(round), sweep({ haveMsat, send(msat) -> ecash }), balance().
  */
@@ -104,6 +117,8 @@ export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () =>
     session,
     who,
     async fund({ contractHex, needMsat, receive, order = 0 }) {
+      const pays = pocketPaysRound(contractHex);   // kanban #5412: an older round is not asked of the frame
+      if (!pays.ok) return { ok: false, why: pays.why };
       const h = await who();
       if (!h || !h.ok || !HEX64P.test(String(h.player || ''))) return { ok: false, why: `the wallet is not ready: ${(h && h.why) || 'no answer'}` };
       const r = await client.fund({ contract: String(contractHex), needMsat: String(needMsat), session, order });
