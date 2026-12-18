@@ -48,6 +48,7 @@ function mainWalletOf(seed) {
 }
 
 let server = null, keepWhy = null, sealed = null, login = null;
+const framePockets = new Map();   // kanban #5087: outlives a refresh() that builds the server again for a newer node list
 function start({ seedHex, nwc, nodes }, how) {
   const seed = fromHex(seedHex), secret = identitySecretFor(seed);
   const identity = { pubkey: pageCurve.pointX(secret), sign: (d) => pageCurve.signSchnorr(d, secret) };
@@ -61,7 +62,7 @@ function start({ seedHex, nwc, nodes }, how) {
     const seats = c.nodes.map(toHex).filter((k) => drawn.has(k) && advert.get(k)).map((k) => ({ pubkey: k, endpoint: String(advert.get(k)).replace(/^ws/, 'http') }));
     return seats.length ? { ok: true, seats } : { ok: false, why: 'the round names no seat this frame could check' };
   };
-  server = walletFrameServer({ nodes, parentOrigin: PARENT, wallet: mainWalletOf(seed), identity, committeeOf, verify: pageCurve.verify,
+  server = walletFrameServer({ nodes, parentOrigin: PARENT, wallet: mainWalletOf(seed), identity, committeeOf, verify: pageCurve.verify, pockets: framePockets,
     nwc: nwc ? { pay: async () => { throw new Error('NWC payments from the frame come with the lobby part'); } } : null });
   server.nodes = nodes;
   tell({ paired: true, hoster: server.hoster, keepWhy, how, wantsSealed: true });

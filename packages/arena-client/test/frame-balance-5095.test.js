@@ -31,3 +31,17 @@ test('#5095 the pockets ask lists round, amount, state and ticket - never notes'
   assert.deepEqual(r.pockets, [{ round: 'aa'.repeat(32), amountMsat: '120000', state: 'funded', ticketId: 'bb'.repeat(32) }]);
   assert.doesNotMatch(JSON.stringify(r), /ecash|seed/);
 });
+
+test('#5087 a server built again over the same map keeps the pockets and the one-pocket-a-round rule', async () => {
+  const { walletFrameServer: wfs } = await import('../src/wallet-frame.js');
+  const kept = new Map();
+  const mk = () => wfs({ nodes: [{ node: NODE, endpoint: SEAT }], parentOrigin: SEAT, wallet: { balanceMsat: async () => '1000000' }, pockets: kept,
+    identity: { pubkey: new Uint8Array(32), sign: async () => new Uint8Array(64) }, committeeOf: async () => null, verify: () => false });
+  const a = mk();
+  a.pockets.set('aa'.repeat(32), { round: 'aa'.repeat(32), amountMsat: 120000n, state: 'funded', ticketId: 'bb'.repeat(32), paidMsat: 5000n, closeMs: 1 });
+  const b = mk();
+  assert.equal(b.pockets, kept);
+  const r = await ask(b, 'balance');
+  assert.equal(r.pocketMsat, '120000');
+  assert.equal((await ask(b, 'pockets')).pockets.length, 1);
+});
