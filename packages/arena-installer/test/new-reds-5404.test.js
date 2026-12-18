@@ -65,7 +65,7 @@ test('CI run 50311939350: a test that fails some of its three runs alone at the 
   const { verdicts, out } = judge(run, [], { head: { 'test/a.test.js': [[A], [], [A]], 'test/b.test.js': [[B]] }, base: { 'test/a.test.js': [[]], 'test/b.test.js': [[]] } });
   assert.deepEqual(verdicts, { [A]: 'flaky', [B]: 'new' });
   assert.equal(out.find((r) => r.key === A).how, 'failed 2 of 3 runs alone at the head');
-  assert.equal(out.find((r) => r.key === B).how, 'failed 3 of 3 runs alone at the head, passed at the base');
+  assert.equal(out.find((r) => r.key === B).how, 'failed 3 of 3 runs alone at the head, passed 3 of 3 at the base');
   assert.ok(!COUNTS_AS_NEW.has('flaky') && COUNTS_AS_NEW.has('new'));
 });
 
@@ -127,6 +127,14 @@ test('finding 3, lead r4: a test that passes its run alone at the head is not ru
   assert.ok(!COUNTS_AS_NEW.has('passes alone') && COUNTS_AS_NEW.has('changed') && COUNTS_AS_NEW.has('unknown') && COUNTS_AS_NEW.has('not checked'));
 });
 
+test('replay of 50311939350: a test that fails every run at the head is a base red when a later base run fails it the same way', () => {
+  const run = [job('node (7)', 'failure', ['npm test'], A, B)];
+  const { verdicts, ran } = judge(run, [], { head: { 'test/a.test.js': [[A]], 'test/b.test.js': [[B]] }, base: { 'test/a.test.js': [[], [A]], 'test/b.test.js': [[]] } });
+  assert.deepEqual(verdicts, { [A]: 'base', [B]: 'new' });
+  assert.deepEqual(['a', 'b'].map((x) => ['head', 'base'].map((side) => ran.filter((r) => r === `${side} test/${x}.test.js`).length)), [[3, 2], [3, 3]],
+    'the base runs until it fails the test the same way, at most three times');
+});
+
 test('finding 4: failing at both with another reason is a changed failure; the same reason with other numbers is a base red', () => {
   const run = [job('node (3)', 'failure', ['npm test'], A, B)];
   const { verdicts, out } = judge(run, [], {
@@ -174,7 +182,7 @@ test('the job\'s cost: past 5 confirmed new reds the rest run once', () => {
     { head: Object.fromEntries(keys.map((k) => [file(k), [[k]]])), base: {} });
   assert.deepEqual(Object.values(verdicts), keys.map(() => 'new'));
   assert.deepEqual(keys.map((k) => ran.filter((r) => r === `head ${file(k)}`).length), [3, 3, 3, 3, 3, 1, 1]);
-  assert.match(out.find((r) => r.key === keys[6]).how, /failed 1 of 1 runs alone at the head, passed at the base; not run again: 5 new reds confirmed/);
+  assert.match(out.find((r) => r.key === keys[6]).how, /failed 1 of 1 runs alone at the head, passed 1 of 1 at the base; not run again: 5 new reds confirmed/);
 
 });
 
