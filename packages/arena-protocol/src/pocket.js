@@ -125,11 +125,15 @@ export function pocketTicketStands(ticket, sigs, { seats, need, verify }) {
     : { ok: false, id, seats: [...good], why: `the pocket ticket is signed by ${good.size} of the round's seats, ${need} are needed` };
 }
 
-/** THE SESSION KEY'S SCOPE (ruling 14792 point 3), signed by the player's identity key. */
-export function pocketScopeDigest({ session, ticketId, mostMsat, expiryMs }) {
-  const m = new Uint8Array(64 + 16), v = new DataView(m.buffer);
+/** THE SESSION KEY'S SCOPE (ruling 14792 point 3), signed by the player's identity key. `origin` (kanban #5086 ruling: the hoster origin the
+ *  frame takes asks from, scheme://host[:port]) is signed too when the scope names one: a length byte and its UTF-8 after the four fields. */
+export function pocketScopeDigest({ session, ticketId, mostMsat, expiryMs, origin = null }) {
+  const o = origin == null ? null : new TextEncoder().encode(String(origin));
+  if (o && (o.length < 1 || o.length > 255)) throw new Error('a scope\'s origin is 1 to 255 bytes');
+  const m = new Uint8Array(64 + 16 + (o ? 1 + o.length : 0)), v = new DataView(m.buffer);
   m.set(b32(session, 'session key'), 0); m.set(b32(ticketId, 'ticket id'), 32);
   v.setBigUint64(64, u64(mostMsat, 'most')); v.setBigUint64(72, u64(expiryMs, 'expiry'));
+  if (o) { m[80] = o.length; m.set(o, 81); }
   return taggedHash(POCKET_SCOPE_TAG, m);
 }
 export function pocketScopeStands(scope, { player, verify, nowMs }) {

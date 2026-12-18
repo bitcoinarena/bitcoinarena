@@ -23,7 +23,7 @@
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
-import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
+import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
 
 export const WALLET_FRAME_PROTO = 'arena-wallet/1';
 // THE PAIRING MESSAGES BY NAME (kanban #5088): their kinds and the one builder of a 'paired' message, used by the login page and its popup alike
@@ -79,7 +79,7 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, fetcher
  * `handle(data, origin)` answers one ask (a promise of the reply, or null for a message that is not ours).
  */
 export function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf, verify, nwc = null, playerMostMsat = null, fetcher = fetch, now = () => Date.now(),
-  askTicket = askPocketTicket, pockets: keptPockets = null }) {
+  askTicket = askPocketTicket, pockets: keptPockets = null, parentWindow = null, persist = () => {} }) {
   const parent = originOf(parentOrigin);
   const hosterOf = new Map((nodes || []).map((n) => [originOf(n.endpoint), String(n.node).toLowerCase()]).filter(([o, k]) => o && /^[0-9a-f]{64}$/.test(k)));
   const hoster = parent ? hosterOf.get(parent) || null : null;
@@ -104,11 +104,13 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       if (!st.ok) return refuse(asked.full ? POCKET_HOST_FULL : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7) });
       let sent; try { sent = JSON.parse(await wallet.sendEcash(String(amount.amountMsat))); } catch (e) { return refuse(`the main wallet could not pay the pocket: ${(e && e.message) || e}`); }
       if (!sent || typeof sent.ecash !== 'string') return refuse('the main wallet answered no notes');
-      const scope = { session: String(session).toLowerCase(), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
+      // kanban #5086 ruling point 1: the scope names the hoster origin the asks may come from (the parent's), signed with the rest
+      const scope = { session: String(session).toLowerCase(), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs), origin: parent };
       let scopeSig = null;
       scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
+      // kanban #5086 ruling point 4: the threshold-signed ticket is held with the pocket (and kept over a reload), checked again at every ask
       pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs),
-        scope: { ...scope, sig: scopeSig } });
+        scope: { ...scope, sig: scopeSig }, ticket: { ticket: pocketTicketToJson(ticket), sigs: asked.sigs, seats: cm.seats.map((x) => String(x.pubkey).toLowerCase()), need } });
       return { ok: true, round: ridHex, amountMsat: String(amount.amountMsat), ecash: sent.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig },
         balance: await balance() };
   }
@@ -116,16 +118,31 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
   // session key the pocket was funded for, and the scope this frame signed must stand - signed by this player's identity key, naming this
   // pocket's ticket, unexpired where money goes out (pay). Taking notes back (return) and marking a lock (spent) move no money out of the
   // main wallet, so an expired scope does not stop them; a stranger session key or a scope that does not read does.
-  // NOTE: the session key is NAMED by the ask, not proven - any script of the parent's origin can name it (see the #5086 proposal).
+  // The session key is NAMED by the ask, not proven - any script of the parent's origin can name it. RULED (spec, #5086): the gap is accepted;
+  // the node page's origin is the untrusted party as a whole and what bounds it is the scope: asks from the scope's origin only, mostMsat summed
+  // over the ticket, each ask id answered once, nothing after expiry, and a threshold-signed ticket the frame holds - at most the one pocket.
+  const ticketHeld = (p) => {
+    const h = p && p.ticket; if (!h || typeof h !== 'object') return false;
+    try {
+      const t = pocketTicketFromJson(h.ticket);
+      if (toHex(t.player) !== toHex(identity.pubkey) || (hoster && toHex(t.hoster) !== hoster)) return false;
+      const st = pocketTicketStands(t, h.sigs, { seats: h.seats, need: Number(h.need), verify });
+      return st.ok && toHex(st.id) === String(p.ticketId).toLowerCase();
+    } catch { return false; }
+  };
   const scopeHolds = (p, session, { live }) => {
     const sc = p && p.scope;
     if (!sc || typeof sc !== 'object') return refuse('that pocket has no scope the player signed');
     if (!/^[0-9a-f]{64}$/.test(String(session || '').toLowerCase()) || String(session).toLowerCase() !== String(sc.session).toLowerCase()) return refuse('the ask is not from that pocket\'s session key');
     if (!p.ticketId || String(sc.ticketId).toLowerCase() !== String(p.ticketId).toLowerCase()) return refuse('the scope names another ticket');
+    if (!sc.origin || originOf(sc.origin) !== sc.origin || sc.origin !== parent) return refuse('the scope names no hoster origin, or another one');
     const st = pocketScopeStands(sc, { player: identity.pubkey, verify, nowMs: live ? now() : 0 });
     if (!st.ok) return refuse(`that pocket's scope does not stand: ${st.why}`);
+    if (!ticketHeld(p)) return refuse('the frame holds no threshold-signed ticket for that pocket');
     return null;
   };
+  // what has been paid under one ticket id, over every pocket that names it (kanban #5086 ruling point 2: the bound is cumulative per ticket)
+  const paidUnder = (ticketId) => { let n = 0n; for (const q of pockets.values()) if (q.ticketId && q.ticketId === ticketId) n += BigInt(q.paidMsat || 0n); return n; };
   const asks = {
     hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
     balance: async () => balance(),
@@ -182,23 +199,46 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const msat = inv && inv.amountMsat != null ? BigInt(inv.amountMsat) : null;
       if (msat === null || msat <= 0n) return refuse('an invoice without an amount is not paid');
       if (p.paidMsat + msat > p.amountMsat) return refuse(`that invoice asks more than the pocket's ticket (${p.amountMsat - p.paidMsat} msat left)`);
-      if (p.paidMsat + msat > BigInt(String(p.scope.mostMsat))) return refuse(`that invoice asks more than the scope allows (${BigInt(String(p.scope.mostMsat)) - p.paidMsat} msat left)`);
-      p.paidMsat += msat;
-      try { return { ok: true, paid: await nwc.pay(String(bolt11)) }; } catch (e) { p.paidMsat -= msat; return refuse(`not paid: ${(e && e.message) || e}`); }
+      const under = paidUnder(p.ticketId), most = BigInt(String(p.scope.mostMsat));
+      if (under + msat > most) return refuse(`that invoice asks more than the scope allows (${most - under} msat left of ${most} under this ticket)`);
+      // counted and kept BEFORE the wallet pays (a reload while NWC pays must not reopen the sum); a pay that fails stays counted - the frame
+      // cannot know that nothing went out, and the bound is what the player signed, not what NWC reported
+      p.paidMsat += msat; persist();
+      try { return { ok: true, paid: await nwc.pay(String(bolt11)) }; } catch (e) { return refuse(`not paid (counted against the pocket: the frame cannot tell nothing went out): ${(e && e.message) || e}`); }
     },
   };
+  // ASKS THAT MOVE A POCKET ARE ANSWERED ONCE PER ID (kanban #5086 ruling point 3): a repeated id gets the first answer and moves nothing again.
+  // In flight and answered ids are held here; the answers are also kept with their pocket (and over a reload, savePockets).
+  const MOVES = new Set(['pay', 'pocket.return', 'pocket.spent']);
+  const answered = new Map();
+  const keptAnswer = (aid) => { for (const q of pockets.values()) if (q.answers && Object.prototype.hasOwnProperty.call(q.answers, aid)) return q.answers[aid]; return null; };
+  const run = async (f, args) => { try { return await f(args); } catch (e) { return refuse(String((e && e.message) || e)); } };
   return {
     hoster,
     pockets,
-    /** One message: from the parent's origin only, which must be a verified node; null when it is not ours to answer. */
-    async handle(data, origin) {
+    /** One message: from the parent's origin only, which must be a verified node (and, given `parentWindow`, from that window); null when it is
+     *  not ours to answer. An ask that moves a pocket is dropped unless it comes from the hoster origin its signed scope names. */
+    async handle(data, origin, source) {
       if (!data || data.proto !== WALLET_FRAME_PROTO || typeof data.ask !== 'string') return null;
       if (!parent || originOf(origin) !== parent) return null;
+      if (parentWindow && source !== parentWindow) return null;
       const reply = (o) => ({ proto: WALLET_FRAME_PROTO, id: data.id, ...o });
       if (!hoster) return reply(refuse('this page is not at a node the login page verified'));
       const f = Object.prototype.hasOwnProperty.call(asks, data.ask) ? asks[data.ask] : null;
       if (!f) return reply(refuse(`no such ask: ${data.ask}`));
-      try { return reply(await f(data.args || {})); } catch (e) { return reply(refuse(String((e && e.message) || e))); }
+      const args = data.args && typeof data.args === 'object' ? data.args : {};
+      if (!MOVES.has(data.ask)) return reply(await run(f, args));
+      const p = pockets.get(String(args.round || '').toLowerCase());
+      if (p && p.scope && p.scope.origin && p.scope.origin !== originOf(origin)) return null;   // ruling point 1: another origin is dropped
+      const aid = typeof data.id === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(data.id) ? data.id : null;
+      if (!aid) return reply(refuse('an ask that moves a pocket carries its own id'));
+      if (answered.has(aid)) return reply(await answered.get(aid));
+      const kept = keptAnswer(aid); if (kept) return reply(kept);
+      const once = run(f, args); answered.set(aid, once);
+      if (answered.size > 1024) answered.delete(answered.keys().next().value);
+      const out = await once;
+      if (p) { const a = { ...(p.answers || {}), [aid]: out }; const ks = Object.keys(a); for (const k of ks.slice(0, Math.max(0, ks.length - 32))) delete a[k]; p.answers = a; persist(); }
+      return reply(out);
     },
   };
 }
@@ -247,10 +287,23 @@ const POCKET_STATES = ['funding', 'funded', 'spent', 'returned'];
 // frame still checks every ask against it; a row that does not read keeps no scope and its pocket is refused pay/return/spent
 const scopeRow = (sc) => (sc && /^[0-9a-f]{64}$/.test(String(sc.session)) && /^[0-9a-f]{64}$/.test(String(sc.ticketId)) && /^\d+$/.test(String(sc.mostMsat))
   && /^\d+$/.test(String(sc.expiryMs)) && /^[0-9a-f]{128}$/.test(String(sc.sig))
-  ? { session: String(sc.session), ticketId: String(sc.ticketId), mostMsat: String(sc.mostMsat), expiryMs: String(sc.expiryMs), sig: String(sc.sig) } : null);
+  ? { session: String(sc.session), ticketId: String(sc.ticketId), mostMsat: String(sc.mostMsat), expiryMs: String(sc.expiryMs),
+    ...(sc.origin != null && originOf(sc.origin) === String(sc.origin) ? { origin: String(sc.origin) } : {}), sig: String(sc.sig) } : null);
+// kanban #5086: the threshold-signed ticket held with a pocket (public: the ticket, the seats' signatures, the committee's keys, the threshold)
+const ticketRow = (h) => (h && h.ticket && typeof h.ticket === 'object' && Array.isArray(h.sigs) && h.sigs.length <= 64 && Array.isArray(h.seats) && h.seats.length <= 64
+  && h.seats.every((k) => /^[0-9a-f]{64}$/.test(String(k))) && Number.isInteger(Number(h.need)) && Number(h.need) > 0
+  ? { ticket: { hoster: String(h.ticket.hoster), round: String(h.ticket.round), player: String(h.ticket.player), amountMsat: String(h.ticket.amountMsat), expiryMs: String(h.ticket.expiryMs) },
+    sigs: h.sigs.map((x) => ({ seat: String(x && x.seat), sig: String(x && x.sig) })), seats: h.seats.map(String), need: Number(h.need) } : null);
+// kanban #5086: the answers to a pocket's asks by id (at most 32), so a repeated id after a reload still gets its first answer
+const answersRow = (a) => {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
+  const out = {}; for (const [k, v] of Object.entries(a).slice(-32)) if (/^[A-Za-z0-9._:-]{1,80}$/.test(k) && v && typeof v === 'object' && typeof v.ok === 'boolean') out[k] = v;
+  return Object.keys(out).length ? out : null;
+};
 export function savePockets(storage, pockets) {
   const rows = [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, ticketId: p.ticketId || null,
-    paidMsat: String(p.paidMsat || 0n), closeMs: Number(p.closeMs), ...(p.scope ? { scope: p.scope } : {}) }));
+    paidMsat: String(p.paidMsat || 0n), closeMs: Number(p.closeMs), ...(p.scope ? { scope: p.scope } : {}), ...(p.ticket ? { ticket: p.ticket } : {}),
+    ...(p.answers ? { answers: p.answers } : {}) }));
   try { storage.setItem(WALLET_POCKETS_KEY, JSON.stringify(rows)); return true; } catch { return false; }
 }
 export function loadPockets(storage, nowMs = Date.now()) {
@@ -261,7 +314,8 @@ export function loadPockets(storage, nowMs = Date.now()) {
     if (!(Number(r.closeMs) + 86400000 > nowMs)) continue;
     // a funding the reload cut short is kept as funded: its notes may have moved, so the round gets no second pocket and the line shows it
     out.set(r.round, { round: r.round, amountMsat: BigInt(r.amountMsat), state: r.state === 'funding' ? 'funded' : r.state, ticketId: r.ticketId || null,
-      paidMsat: BigInt(r.paidMsat), closeMs: Number(r.closeMs), ...(scopeRow(r.scope) ? { scope: scopeRow(r.scope) } : {}) });
+      paidMsat: BigInt(r.paidMsat), closeMs: Number(r.closeMs), ...(scopeRow(r.scope) ? { scope: scopeRow(r.scope) } : {}),
+      ...(ticketRow(r.ticket) ? { ticket: ticketRow(r.ticket) } : {}), ...(answersRow(r.answers) ? { answers: answersRow(r.answers) } : {}) });
   }
   return out;
 }
