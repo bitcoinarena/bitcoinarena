@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #5410 WHY A ROUND THE SEATS LIST OPEN IS NOT IN THE LOBBY'S ROWS: a funded wallet taps a tile; the lobby's diagnostics, its rows, the rounds
 // it held back and the refusal words for the named round are logged every 20 s. usage: probe-lobby.mjs <engine> <out> <tile text> <round id> [minutes]
 import { browser, player, shot, log } from './lib.mjs';
