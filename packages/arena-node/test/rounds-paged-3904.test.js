@@ -29,3 +29,32 @@ test('no src module reads every round contract after a rowid in one .all() (kanb
     .filter((f) => /contract FROM rounds WHERE rowid > \? ORDER BY rowid'\)\.all\(/.test(readFileSync(new URL(f, dir), 'utf8')));
   assert.deepEqual(bad, []);
 });
+
+// kanban #5527: the seating index and the heartbeat index read a round's start and entry close off its stored bytes (TIMES_COLUMN) and decode
+// only the rounds that can still matter - each start decoded all ~960,000 stored contracts twice before (~58 GB allocated in 10 min)
+import { TIMES_COLUMN, timesOf, contractAtRow } from '../src/rounds-paged.js';
+import { encodeRoundContract, decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { contractFor } from './window-fixture.js';
+
+test('TIMES_COLUMN reads the start and entry close a decode gives, for any value (kanban #5527)', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
+  const nodes = [new Uint8Array(32).fill(1), new Uint8Array(32).fill(2)];
+  for (const [start, close] of [[60500n, 60000n], [1797610991123n, 1797610000000n], [2n ** 63n + 5n, 2n ** 40n]]) {
+    const bytes = encodeRoundContract({ ...contractFor(nodes), startTimeMs: start, entryCloseMs: close });
+    const c = decodeRoundContract(bytes);
+    db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(new Uint8Array(32), bytes);
+    const row = db.prepare(`SELECT rowid AS n, ${TIMES_COLUMN} FROM rounds ORDER BY rowid DESC LIMIT 1`).get();
+    assert.deepEqual(timesOf(row.times_5527), { startTimeMs: c.startTimeMs, entryCloseMs: c.entryCloseMs });
+    assert.deepEqual(contractAtRow(db, row.n), new Uint8Array(bytes));
+  }
+  assert.equal(timesOf(new Uint8Array(3)), null, 'a short contract is decoded as before');
+});
+
+test('the seating and heartbeat indexes skip long-past rounds before decoding them (kanban #5527)', () => {
+  for (const f of ['seating-agent.js', 'heartbeat-agent.js']) {
+    const src = readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
+    assert.match(src, /TIMES_COLUMN/, `${f} reads whole contracts again`);
+    assert.doesNotMatch(src, /decodeRoundContract\(new Uint8Array\(r\.contract\)\)/, `${f} decodes every row's contract`);
+  }
+});
