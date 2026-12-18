@@ -12,7 +12,7 @@
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { pageCurve } from './page-curve.js';
-import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet, pairPopupUrl, WALLET_MSG, loadPockets, savePockets } from './wallet-frame.js';
+import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet, pairPopupUrl, WALLET_MSG, pairingPath, loadPockets, savePockets } from './wallet-frame.js';
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
 import { openPlayerWallet } from './page-lock.js';
@@ -109,9 +109,9 @@ document.addEventListener('click', async () => {
   if (server) return;
   // refused before (this visit, or the browser says denied): the pairing popup on this tap, while the tap still counts
   let state = null; try { state = navigator.permissions ? (await navigator.permissions.query({ name: 'storage-access' })).state : null; } catch { state = null; }
-  // WEBKIT (Safari, every iOS browser): its Storage Access API is a browser question; the pairing popup asks nothing - it is used first there
-  const webkit = /Apple/.test(String(navigator.vendor || ''));
-  if (webkit || refused || state === 'denied' || typeof document.requestStorageAccess !== 'function') { popup(false, webkit ? 'webkit: no browser question' : refused ? 'refused before' : state === 'denied' ? 'denied' : 'no Storage Access API'); return; }
+  // kanban #5087: by capability, not by vendor (pairingPath) - where the state cannot be read (WebKit) the popup goes first
+  const path = pairingPath({ permissionState: state, refused, hasStorageAccessApi: typeof document.requestStorageAccess === 'function' });
+  if (path.popup) { popup(false, path.why); return; }
   tell({ paired: false, tapped: true, permission: state });
   let granted = false, why = null;
   try { await document.requestStorageAccess(); granted = true; } catch (e) { why = String((e && e.name) || e); }
