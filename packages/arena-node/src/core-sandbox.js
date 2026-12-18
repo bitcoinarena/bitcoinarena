@@ -174,7 +174,11 @@ export const RUN_LENGTH_ANSWER_MAX = 64;
  *  characters. A day game's levelSeed padded with ~2 M values inside ANSWER_MAX was revived on the seat's thread at every pluginForRound of a
  *  day round and every stranger's GET /day-board, ~1.1 s each, again every 5 s. A longer answer is refused before it is parsed. */
 export const LEVEL_SEED_ANSWER_MAX = 256;
-const ANSWER_MAX_OF = { decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX };
+/** THE LONGEST META ANSWER, in characters (kanban #5398, audit r41-hosting-2): a short name, a few flags and integers - under 512 characters.
+ *  meta is asked at every load of a core (registration, start, after each idle sweep, the day board), and a core whose name was a 1.5 M-value
+ *  array was revived on the seat's thread each time (~0.9 s). The driver now hands a short string name; a longer answer is refused unparsed. */
+export const META_ANSWER_MAX = 4 * 1024;
+const ANSWER_MAX_OF = { meta: META_ANSWER_MAX, decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX };
 const reviveFor = (op, s) => {
   const max = ANSWER_MAX_OF[op];
   if (max !== undefined && typeof s === 'string' && s.length > max) throw new Error(`the core answered ${op} with ${s.length} characters, and a ${op} answer has at most ${max}`);
@@ -551,7 +555,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   // the core's meta from the thread just loaded, before it was asked anything: what a thread of its own would answer
   let meta;
   // the meta ask inside the trial's one deadline when one is given (kanban #1719)
-  try { meta = revive(kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
+  try { meta = reviveFor('meta', kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
   memo.set(`meta\0${plain({})}`, JSON.stringify(meta));
   return Object.freeze({ call, callAsync, meta, end: () => end('ended by the node'), lastEnd: () => last.lastEnd(), endedWhy: () => ended, highWaterMb: () => last.highWaterMb() });
 }
