@@ -11,9 +11,13 @@
 // simulation matches them.
 // SWEEP_REV loads src/order-batch.js as it is at that revision (a load hook: the module keeps its URL, so its own imports are this tree's);
 // SWEEP_PATCH, a JSON list of [from, to], replaces text in that source first.
+// SWEEP_COST=1 adds what each simulated lead cost the leader: main-thread CPU and bytes allocated (the other seats' handlers taken out, the
+// simulation's own work left in), the timers order-batch.js set and the ones that fired, its requests with their bytes, and the real ms from
+// the call of lead() to its first request.
 import { registerHooks } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { getHeapStatistics } from 'node:v8';
 
 const REV = process.env.SWEEP_REV || null;
 if (REV) {
@@ -137,6 +141,41 @@ async function sweep(mixes, starts) {
     return w;
   };
   const calibrate = process.env.SWEEP_CALIBRATE ? new Map() : null;
+  const meter = (L, seats) => {
+    const m = { timers: 0, fired: 0, requests: 0, outKB: 0, inKB: 0 };
+    let seatUs = 0, seatBytes = 0;
+    const allocated = () => getHeapStatistics().total_allocated_bytes;
+    const simSet = globalThis.setTimeout, fetcher = L.orderBook.fetcher, handlers = [];
+    globalThis.setTimeout = function setTimeout(fn, ms, ...a) {
+      if (!(new Error().stack.split('\n')[2] || '').includes('/src/order-batch.js')) return simSet(fn, ms, ...a);
+      m.timers++;
+      return simSet((...x) => { m.fired++; fn(...x); }, ms, ...a);
+    };
+    L.orderBook.fetcher = async (u, o) => {
+      if (m.firstAskMs === undefined) m.firstAskMs = +(performance.now() - t0).toFixed(2);
+      m.requests++;
+      m.outKB += (String(u).length + (o && o.body ? Buffer.byteLength(o.body) : 0)) / 1024;
+      const r = await fetcher(u, o);
+      m.inKB += (await r.clone().arrayBuffer()).byteLength / 1024;
+      return r;
+    };
+    for (const d of seats) for (const name of ['proposal', 'acceptSynced', 'certify', 'applyVoid', 'voidAsk']) {
+      const f = d.orderBook[name];
+      d.orderBook[name] = (...a) => {
+        const c = process.threadCpuUsage(), b = allocated();
+        try { return f.apply(d.orderBook, a); } finally { const e = process.threadCpuUsage(c); seatUs += e.user + e.system; seatBytes += allocated() - b; }
+      };
+      handlers.push([d, name]);
+    }
+    const c0 = process.threadCpuUsage(), b0 = allocated(), t0 = performance.now();
+    return () => {
+      const e = process.threadCpuUsage(c0), bytes = allocated() - b0;
+      globalThis.setTimeout = simSet;
+      L.orderBook.fetcher = fetcher;
+      for (const [d, name] of handlers) delete d.orderBook[name];
+      return { ...m, outKB: +m.outKB.toFixed(1), inKB: +m.inKB.toFixed(1), cpuMs: +((e.user + e.system - seatUs) / 1000).toFixed(2), allocKB: Math.round((bytes - seatBytes) / 1024) };
+    };
+  };
   const oneCase = async (mixName, start) => {
     const mix = MIXES[mixName];
     const w = await round();
@@ -182,7 +221,7 @@ async function sweep(mixes, starts) {
       return path === '/batch-proposal' ? pick(mix.get, to, path) : path === '/batch-void-ask' ? pick(mix.void, to, path) : prevCert ? pick(mix.cert, to, path) : 0;
     };
     const downOf = (to) => pick(mix.down, to, 'down');
-    let got, end, atReturn, sim = null, net = null;
+    let got, end, atReturn, sim = null, net = null, cost = null;
     if (wall) {
       const orig = Lk.orderBook.fetcher;
       Lk.orderBook.fetcher = async (u, o) => {
@@ -209,7 +248,9 @@ async function sweep(mixes, starts) {
         const f = d.orderBook[m].bind(d.orderBook);
         d.orderBook[m] = (...a) => { const t = performance.now(), r = f(...a); const add = () => { const l = calibrate.get(m) || []; l.push(performance.now() - t); calibrate.set(m, l); }; if (r && typeof r.then === 'function') r.then(add); else add(); return r; };
       }
+      const metered = process.env.SWEEP_COST ? meter(Lk, w.nodes.filter((d) => d !== Lk)) : null;
       try { got = await sim.until(Lk.orderBook.lead(w.rid, k)); } catch (e) { got = { ok: false, why: `threw: ${e.message}` }; }
+      if (metered) cost = metered();
       end = sim.t - cutoff;
       atReturn = states(k);
       await sim.advance(500);
@@ -217,7 +258,7 @@ async function sweep(mixes, starts) {
     const line = { build, mode: wall ? 'wall' : 'sim', mix: mixName, start, B, end, limit: Math.min(Lk.orderBook.maxLagMs, 7 * B), ok: got.ok, state: got.state, empty: got.empty,
       certified: got.certified, heldBy: got.heldBy, why: got.why && String(got.why).slice(0, 90),
       kAt: atReturn.map((x) => x[0]).join(''), kAfter: states(k).map((x) => x[0]).join(''), prevAfter: states(k - 1).map((x) => x[0]).join(''),
-      O1: keptAt(O1), O2: keptAt(O2), ask: trace.find((t) => t[0] === 'ask')?.[1] ?? null, post: trace.find((t) => t[0] === 'post')?.[1] ?? null };
+      O1: keptAt(O1), O2: keptAt(O2), ask: trace.find((t) => t[0] === 'ask')?.[1] ?? null, post: trace.find((t) => t[0] === 'post')?.[1] ?? null, ...(cost ? { cost } : {}) };
     if (sim) {
       await sim.stop();
       net.restore();
