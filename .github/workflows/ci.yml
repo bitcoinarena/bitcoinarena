@@ -152,8 +152,9 @@ jobs:
           node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=120000 $files
 
   # A PR'S NEW REDS (kanban #5404): the base line keeps red tests of its own, so this runs the file of each failure of the PR's run alone,
-  # here and in a tree of the merge base: one that fails at both is a base red, one that fails here only is a new red (this job fails), one
-  # that passes here is flaky. The list is in the job summary.
+  # here and in a tree of the merge base: one that fails at both for the same reason is a base red; one that fails all three runs here and
+  # passes there, or fails there for another reason, is a new red (this job fails); one that passes some runs here is listed as flaky or
+  # order-dependent. The list is in the job summary (tools/new-reds.mjs).
   new-reds:
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     needs: [checks, suite, node, perf]
