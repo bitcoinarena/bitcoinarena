@@ -493,7 +493,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       for (const r of db.prepare('SELECT node, role, received_ms FROM seat_presents WHERE round_id = ?').all(rid))
         if ((r.received_ms === null || close === null || Number(r.received_ms) <= Number(close)) && !wasDrawn(ridHex, r.role, r.node)) seen.add(r.node); }
     for (const r of db.prepare('SELECT node, round_id, role FROM presence_proofs WHERE close_ms > ? AND close_ms <= ? AND (received_ms IS NULL OR received_ms <= close_ms)').all(Number(w.fromMs), Number(w.toMs)))
-      if (!wasDrawn(toHex(new Uint8Array(r.round_id)), r.role, r.node)) seen.add(r.node);
+      if (!wasDrawn(toHex(r.round_id instanceof Uint8Array ? r.round_id : new Uint8Array(r.round_id)), r.role, r.node)) seen.add(r.node);   // kanban #5169: no copy per row
     // a HEARTBEAT this seat held as a member, in time for its slot (heartbeat-agent.js takes none after the close)
     for (const r of db.prepare('SELECT node FROM hb_beats WHERE close_ms > ? AND close_ms <= ?').all(Number(w.fromMs), Number(w.toMs))) seen.add(r.node);
     return seen;
