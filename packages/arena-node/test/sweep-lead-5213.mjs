@@ -49,8 +49,9 @@ const MIXES = {
   refresh550: { signers: true, get: { slow: 700 }, void: { slow: 550, s2: 550, s3: 550 } },
   refresh650: { signers: true, get: { slow: 700 }, void: { slow: 650, s2: 650, s3: 650 } },
 };
-// THE 50 ms RESERVE (re-review w3v9, High 1): cells where the parent certifies O1 and O2 in time and the reserve before k's set certifies neither.
-// Recorded, not judged: the reserve waits for the spec ruling (#spec 103906). `reserve` runs them; --table lists them apart from the grid.
+// THE 50 ms RESERVE (re-review w3v9, High 1; ruling 16690): the parent certifies O1 and O2 7-24 ms before the limit, this build neither.
+// LEAD_MARGIN_MS (ruling 16690): an order the parent certified is lost only if the parent was back at least this long before the limit.
+const LEAD_MARGIN_MS = 50;
 const RESERVE_MIXES = { g600x3: { get: { slow: 600, s2: 600, s3: 600 } } };
 const RESERVE = { g62x3: [1865, 1870, 1875, 1880], g600x3: [1325, 1330, 1335, 1340] };
 const STARTS = [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1750, 1780, 1800, 1850, 1900, 1950, 1960, 1980];
@@ -69,12 +70,12 @@ else {
 }
 
 function table(logs) {
-  const builds = new Map(), reserved = new Map();
+  const builds = new Map();
   for (const f of logs) for (const l of readFileSync(f, 'utf8').split('\n')) {
     if (!l.startsWith('SWEEP {')) continue;
-    const d = JSON.parse(l.slice(6)), into = RESERVE[d.mix]?.includes(d.start) ? reserved : builds;
-    if (!into.has(d.build)) into.set(d.build, new Map());
-    into.get(d.build).set(`${d.mix}@${d.start}`, d);
+    const d = JSON.parse(l.slice(6));
+    if (!builds.has(d.build)) builds.set(d.build, new Map());
+    builds.get(d.build).set(`${d.mix}@${d.start}`, d);
   }
   const kept = (d, o) => d[o] >= (MIXES[d.mix]?.reach ?? 7);
   const late = (d) => d.end >= d.limit;
@@ -84,13 +85,11 @@ function table(logs) {
   const starts = [...new Set([...builds.values()].flatMap((b) => [...b.values()].map((d) => d.start)))].sort((a, b) => a - b);
   for (const [name, b] of builds) {
     const all = [...b.values()], ran = all.filter((d) => !d.error);
-    console.log(`\n${name}: + O1 and O2 kept, o O2 kept, - O2 lost, ! back at or past the limit, # k held after a refusal, ? inconclusive`);
+    console.log(`\n${name}: + O1 and O2 kept, o O2 kept, - O2 not kept, ! back at or past the limit, # k held after a refusal, ? inconclusive`);
     console.log('start       ' + starts.map((s) => String(s).padStart(5)).join(''));
     for (const m of mixes) console.log(m.padEnd(12) + starts.map((s) => cell(b.get(`${m}@${s}`)).padStart(5)).join(''));
     console.log(`  cases ${all.length}, inconclusive ${all.length - ran.length}, late ${ran.filter(late).length}, k held after a refusal ${ran.filter(stray).length}, `
-      + `O2 lost ${ran.filter((d) => !kept(d, 'O2')).length}, O1 lost ${ran.filter((d) => !kept(d, 'O1')).length}`);
-    const r = [...(reserved.get(name) || new Map()).values()];
-    if (r.length) console.log(`  the 50 ms reserve, waiting for the spec ruling (#spec 103906), not judged: ${r.map((d) => `${d.mix}@${d.start} ${cell(d)} (back +${d.end ?? '?'}, O1 ${d.O1}, O2 ${d.O2})`).join('; ')}`);
+      + `O2 not kept ${ran.filter((d) => !kept(d, 'O2')).length}, O1 not kept ${ran.filter((d) => !kept(d, 'O1')).length}`);
     console.log('  controls: ' + CONTROLS.map(([c, m, s]) => { const d = b.get(`${m}@${s}`); return `${c} ${s} ${d ? `${cell(d)} (back +${d.end ?? '?'}, O1 ${d.O1}, O2 ${d.O2})` : 'not run'}`; }).join('; '));
   }
   const parent = builds.get('parent');
@@ -98,11 +97,11 @@ function table(logs) {
   for (const [name, b] of builds) {
     if (name === 'parent') continue;
     const worse = [...b].filter(([key, d]) => !d.error && parent.get(key) && !parent.get(key).error && ['O1', 'O2'].some((o) => kept(parent.get(key), o) && !kept(d, o)));
-    const inTime = worse.filter(([key]) => !late(parent.get(key)));
-    console.log(`\n${name} keeps less than the parent (an order the parent certified at every seat it can reach): ${worse.length}, ${inTime.length} of them with the parent back in time`);
+    const lost = worse.filter(([key]) => parent.get(key).limit - parent.get(key).end >= LEAD_MARGIN_MS);
+    console.log(`\n${name} keeps less than the parent (an order the parent certified at every seat it can reach): ${worse.length}; lost (the parent back at least ${LEAD_MARGIN_MS} ms before the limit): ${lost.length}`);
     for (const [key, d] of worse) {
       const p = parent.get(key);
-      console.log(`  ${key.padEnd(16)} ${name}: O1 ${d.O1} O2 ${d.O2} back +${d.end} ${d.why || (d.empty ? 'empty' : '')} | parent: O1 ${p.O1} O2 ${p.O2} back +${p.end}${late(p) ? ' (past its limit)' : ''}`);
+      console.log(`  ${key.padEnd(16)} ${name}: O1 ${d.O1} O2 ${d.O2} back +${d.end} ${d.why || (d.empty ? 'empty' : '')} | parent: O1 ${p.O1} O2 ${p.O2} back +${p.end}${late(p) ? ' (past its limit)' : p.limit - p.end < LEAD_MARGIN_MS ? ' (inside the margin)' : ' LOST'}`);
     }
   }
 }
