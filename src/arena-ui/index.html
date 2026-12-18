@@ -3293,6 +3293,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // IN THE LOGIN PAGE'S FRAME (kanban #4406, arena-frame/1): the frame cannot move the tab - the page shows its own notice and goes, the way back being itself
       // kanban #4902: the ranks [{ node, endpoint }], then one entry for each further http(s) origin the drawn committee's endpoints name (ws(s) as http(s)), at most `max` in all
       const handoffCommitteeWithDoors = (ranks, drawn, max) => { const orig = (u) => { try { const x = new URL(String(u).replace(/^ws(s?):/i, 'http$1:')); return /^https?:$/.test(x.protocol) ? x.origin : null; } catch { return null; } }; const out = (ranks || []).map((x) => ({ node: x.node, endpoint: x.endpoint || '' })); const have = new Set(out.map((x) => orig(x.endpoint)).filter(Boolean)); for (const c of drawn || []) { const o = c && orig(c.endpoint); if (!o || have.has(o) || out.length >= max) continue; have.add(o); out.push({ node: c.node, endpoint: String(c.endpoint).replace(/^ws(s?):/i, 'http$1:') }); } return out; };
+      // kanban #5827 (play test 2026-12-18 17:06Z: 252 CSP refusals of /book, /price-samples, /games, /bond at the bare origin of a public path front):
+      // the other hosted clients read each member at the ORIGIN of its endpoint, so an endpoint with a path (a tailnet path, or the front it maps
+      // to) lost its path. A member is handed at its public route when that is an origin of its own, else at its own endpoint when that is one,
+      // else it is left out (the hoster always has an origin of its own, so it stays)
+      const handoffCommitteeHosted = (ranks, publicOf) => { const own = (u) => { if (!u) return null; try { const x = new URL(String(u).replace(/^ws(s?):/i, 'http$1:')); return /^https?:$/.test(x.protocol) && (x.pathname === '/' || x.pathname === '') && !x.search && !x.hash ? String(u) : null; } catch { return null; } }; const out = []; for (const x of ranks || []) { const e = String((x && x.endpoint) || ''); let pub = null; try { pub = publicOf ? publicOf(e) : null; } catch { pub = null; } const at = own(pub) || own(e); if (at) out.push({ node: x.node, endpoint: at }); } return out; };
       // THE GAME IN THE LOBBY'S TAB (kanban #5121, owner ruling #5128 2026-12-15: "Spiel wird in die Lobby eingebettet"; "Keine neuen Tabs fuer
       // Einsaetze"; the client side #5126): the hoster's /play/<round> in a full-size frame of this tab, for a client that asks its parent
       // (handoff.js FRAME_FROM). Its stake and order requests are answered here, as an overlay over the game, by the confirmation page's own
@@ -3369,8 +3374,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // still picked from the ranks only; §25B.4 allows 16 entries), so the shell counts the door its session proves as inside the round.
         // Next Block only: the other hosted games' clients reach the seats at the ranks' addresses and are played as before.
         const isNextBlock = ((window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === String(o.gameId || '').toLowerCase()) || {}).name === 'nextblock';
-        // kanban #5121: each member handed at its public route where the lobby knows one (ARENA_PUBLIC_ENDPOINT) - a tailnet name is a local-network address on a tailnet member's machine
-        const handed = isNextBlock ? handoffCommitteeWithDoors(hosters, o.committee, 16) : hosters.map((x) => ({ node: x.node, endpoint: window.ARENA_PUBLIC_ENDPOINT ? window.ARENA_PUBLIC_ENDPOINT(x.endpoint || '') : (x.endpoint || '') }));
+        // kanban #5121: each member handed at its public route where the lobby knows one (ARENA_PUBLIC_ENDPOINT) - a tailnet name is a local-network address on a tailnet member's machine;
+        // kanban #5827: and only at an origin of its own (handoffCommitteeHosted), never with a path
+        const handed = isNextBlock ? handoffCommitteeWithDoors(hosters, o.committee, 16) : handoffCommitteeHosted(hosters, window.ARENA_PUBLIC_ENDPOINT || null);
         const h = C.handoffMake({ roundId: o.roundIdHex, entryId: o.entryIdHex || null, gameId: o.gameId, clientHash: pick.hoster.client || o.clientHash, sessionKeyPkcs8: o.sessionKeyPkcs8,
           committee: handed, name: o.name || '', hoster: pick.hoster, expiresMs: o.expiresMs, back: C.handoffBackOf(location) });
         const url = C.handoffPlayUrl(pick.hoster.origin, h);

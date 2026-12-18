@@ -79,5 +79,6 @@ test('#5121 a framed client is handed the same node\'s public route, never a pri
 });
 
 test('#5121 the handoff hands the committee through ARENA_PUBLIC_ENDPOINT (not Next Block\'s doors)', () => {
-  assert.match(PAGE, /: hosters\.map\(\(x\) => \(\{ node: x\.node, endpoint: window\.ARENA_PUBLIC_ENDPOINT \? window\.ARENA_PUBLIC_ENDPOINT\(x\.endpoint \|\| ''\) : \(x\.endpoint \|\| ''\) \}\)\);/);
+  // kanban #5827: through handoffCommitteeHosted, which keeps the public route only when it is an origin of its own
+  assert.match(PAGE, /: handoffCommitteeHosted\(hosters, window\.ARENA_PUBLIC_ENDPOINT \|\| null\);/);
 });
