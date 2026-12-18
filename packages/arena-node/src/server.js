@@ -4645,15 +4645,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   round.dayGate = (rid) => dayLevels.entryOpen(rid);
   const DAY_LEVEL_REFUSED_MS = 60000;   // kanban #4797: how long a core's refused level seed is kept before it is asked again
   const dayLevelKept = new Map();   // round hex -> { candles, seed, levelHash, gameLevelHash } | { none: until ms }
+  // kanban #5381: A SEED THE CORE'S OWN COUNT REFUSED IS REFUSED FOR GOOD - per round, core and held candles. Past an allocation or string
+  // bound (core-depth.js) the refusal is the same at every seat and every try (the count is fixed, not V8's GC or the machine's load), so
+  // asking again a minute later only held the seat's thread 6-15 s per minute (12-18 67066f0d, all 7 seats). A timeout, a thread or heap
+  // death or a busy load is NOT kept for good: those depend on the seat's load, and keep DAY_LEVEL_REFUSED_MS's retry.
+  const DAY_LEVEL_FIXED_REFUSAL = /the core allocated more than \d+ objects, arrays, functions and strings|the core grew its strings by more than \d+ bytes/;
+  const dayLevelRefused = new Map();   // round hex | core hash | candles hash -> the refusal's text
   const dayLevelFor = (contract, core, config) => {
     const rid = roundIdOf(contract), k = toHex(rid), kept = dayLevelKept.get(k);
     if (kept && !kept.none) return kept;
     if (kept && kept.none > Date.now()) return null;
     const held = dayLevels.levelHeld(rid);
     if (!held) { dayLevelKept.set(k, { none: Date.now() + 5000 }); return null; }
+    const refusedKey = `${k}|${core.sourceHash || core.hash}|${typeof held.levelHash === 'string' ? held.levelHash : toHex(held.levelHash)}`;
+    if (dayLevelRefused.has(refusedKey)) return null;
     const candles = coreCandles(held.candles);
     let got = null;
-    try { got = h2hSandboxFor(core).call('levelSeed', { candles, roundId: k, config: config || core.config || {} }); } catch (e) { console.log(`[day-round] ${k.slice(0, 16)}: no level seed from its core: ${e.message}`); }
+    try { got = h2hSandboxFor(core).call('levelSeed', { candles, roundId: k, config: config || core.config || {} }); } catch (e) {
+      console.log(`[day-round] ${k.slice(0, 16)}: no level seed from its core: ${e.message}`);
+      if (DAY_LEVEL_FIXED_REFUSAL.test(String(e && e.message))) {
+        dayLevelRefused.set(refusedKey, String(e.message).slice(0, 300));
+        if (dayLevelRefused.size > 64) dayLevelRefused.delete(dayLevelRefused.keys().next().value);
+        console.log(`[day-round] ${k.slice(0, 16)}: that refusal is the core's own count, the same at every try: not asked again for this round`);
+        return null;
+      }
+    }
     // kanban #4797: a core that refused, threw, timed out or answered no safe-integer seed is not asked again for a minute (it was 5 s, so a
     // hostile levelSeed - a 2 s spin, or an answer refused at its cap - cost the seat's thread again at every stranger's GET 5 s apart)
     if (!got || !Number.isSafeInteger(got.seed)) { dayLevelKept.set(k, { none: Date.now() + DAY_LEVEL_REFUSED_MS }); return null; }
