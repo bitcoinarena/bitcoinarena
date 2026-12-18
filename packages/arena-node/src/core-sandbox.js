@@ -40,7 +40,7 @@ import { instrumentCore, coreBudget } from './core-depth.js';
 import { compileApart } from './core-compile-apart.js';
 
 /** The longest a replay may run: a whole replay of the longest run (10800 ticks) is a few seconds; this is the ceiling. kanban #5405:
- *  ARENA_CALL_MS sets it for a test (a rule switch, refused off regtest), so a spinning core is ended in seconds, not two minutes. */
+ *  ARENA_CALL_MS sets it for a test (a rule switch: regtest and devnet only), so a spinning core is ended in seconds, not two minutes. */
 export const CALL_MS = /^\d{4,6}$/.test(String(process.env.ARENA_CALL_MS || '')) ? Number(process.env.ARENA_CALL_MS) : 120000;
 /** A warm ghost catching up (stepTo) in the node's own thread, which waits on it: less. kanban #3556 (RCE audit #3552): it was 30 s, and
  *  a core spinning on chosen inputs held the seat's thread that long per call; a step is at most ghosts.js STEP_BUDGET (150) ticks,
