@@ -25,7 +25,7 @@ import { seasonRoundStands } from './season-stands.js';
 import { gzipSync } from 'node:zlib';
 import { tableAnchorOf, feeOfKnownGame } from '../../arena-protocol/src/known-game.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
-import { seriesWriter, writeGuarded } from './series-writer.js';
+import { seriesWriter, writeGuarded, writeInOneCommit, eachSeriesApart } from './series-writer.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
@@ -10660,45 +10660,54 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       let more = false;
       // A LEAVING SEAT WRITES NO NEW SERIES ROUND: the rounds already written are served
       const leaving = owner && owner.leavingAtMs() !== null;
-      for (const w of writers) {
-        const added = leaving ? 0 : writeGuarded(w, round.now(), until);   // a series it cannot open stops only itself
-        // a table whose certificate this seat took before this start (kanban #604): its rounds seated as it says, once
-        if (seating && !tablesSeated.has(toHex(seriesRoundIdOf(w.id, 0)))) {
-          const anchor = seriesRoundIdOf(w.id, 0), seated = seating.seatedFor(anchor, 'settlement');
-          if (seated) seatTable(anchor, seated);
-        }
-        if (w.more) more = true;
-        if (added) console.log(`[series] ${toHex(w.id).slice(0, 16)}: ${added} round(s) written, ${w.summary(round.now()).ahead} ahead to +72 h`);
-        // AND ITS SIGNER NODES ASSIGNED, as POST /round assigns a posted round's (2026-09-30, measured on testnet4:
-        // the writer only opened series 3cfbe516's rounds, no node listed itself assigned, and the page offered none
-        // of them). The rounds starting in the next two hours, a few a pass so the loop is not held; a refusal (no view
-        // yet) is asked again next pass. The claim key is the committee's - made once, not per round.
-        // AND ALWAYS THE SOONEST ONE, however far ahead (2026-10-01 15:25, HARD: "The nodes always serve both at
-        // once. Testnet4 rounds and free rounds ... A player opening the page sees a free row and a paid testnet4 row
-        // together"): measured that afternoon, series 8172fffd's first round starts 00:00Z, ~8 h out, so no node listed
-        // itself assigned and the page showed the free row alone. Its entry is open from its committee time; assigned,
-        // it is a joinable row at once.
-        if (chainFor) {
-          let done = 0;
-          const next = w.soonest(round.now());
-          const upcoming = w.startingWithin(round.now(), 2 * 3600 * 1000);
-          for (const hex of next && !upcoming.includes(next) ? [next, ...upcoming] : upcoming) {
-            if (done >= 20) break;
-            if (assignedSeen.has(hex)) continue;
-            if (Date.now() - (refusedAt.get(hex) || 0) < REFUSED_RETRY_MS) continue;
-            // THE ASSIGNING IS SLICED TOO: measured offline, opening a restarted seat's 2,123 rounds took 121 ms - the
-            // 15-28 s holds were these assignments, each reading a census from the chain (cold after a restart)
-            if (Date.now() >= until) { more = true; break; }
-            const rid = new Uint8Array(Buffer.from(hex, 'hex'));
-            if (round.signerNodes(rid).length) { assignedSeen.add(hex); continue; }
-            const assigned = roster.assignSignerNodes(rid);
-            done++;
-            if (assigned.ok) { makeClaimKey(rid); refusedAt.delete(hex); }
-            // a view still being read (or none yet) is asked again next pass, as before - it costs no census
-            else if (assigned.why !== NO_CHAIN_VIEW_WHY && !/still reading its chain view/.test(String(assigned.why))) refusedAt.set(hex, Date.now());
+      // ONE COMMIT FOR THE PASS (kanban #5167): every series' new rounds and their assignments land in one transaction, not two to
+      // three commits a round; a pass that does not land is asked again next pass (series-writer.js writeInOneCommit)
+      const kept = writeInOneCommit(round.db, writers, () => {
+        // a throw in one series' work undoes that series' rows of this pass (its own savepoint), not the pass's commit for the others
+        eachSeriesApart(round.db, writers, (w) => {
+          const added = leaving ? 0 : writeGuarded(w, round.now(), until);   // a series it cannot open stops only itself
+          // a table whose certificate this seat took before this start (kanban #604): its rounds seated as it says, once
+          if (seating && !tablesSeated.has(toHex(seriesRoundIdOf(w.id, 0)))) {
+            const anchor = seriesRoundIdOf(w.id, 0), seated = seating.seatedFor(anchor, 'settlement');
+            if (seated) seatTable(anchor, seated);
           }
-        }
-      }
+          if (w.more) more = true;
+          // its own horizon, not "+72 h" (kanban #5167: a grid's is 3 h, and every line said 72)
+          if (added) { const sm = w.summary(round.now()); console.log(`[series] ${toHex(w.id).slice(0, 16)}: ${added} round(s) written, ${sm.ahead} ahead to +${Number(sm.horizonMs) / 3600000} h`); }
+          // AND ITS SIGNER NODES ASSIGNED, as POST /round assigns a posted round's (2026-09-30, measured on testnet4:
+          // the writer only opened series 3cfbe516's rounds, no node listed itself assigned, and the page offered none
+          // of them). The rounds starting in the next two hours, a few a pass so the loop is not held; a refusal (no view
+          // yet) is asked again next pass. The claim key is the committee's - made once, not per round.
+          // AND ALWAYS THE SOONEST ONE, however far ahead (2026-10-01 15:25, HARD: "The nodes always serve both at
+          // once. Testnet4 rounds and free rounds ... A player opening the page sees a free row and a paid testnet4 row
+          // together"): measured that afternoon, series 8172fffd's first round starts 00:00Z, ~8 h out, so no node listed
+          // itself assigned and the page showed the free row alone. Its entry is open from its committee time; assigned,
+          // it is a joinable row at once.
+          if (chainFor) {
+            let done = 0;
+            const next = w.soonest(round.now());
+            const upcoming = w.startingWithin(round.now(), 2 * 3600 * 1000);
+            for (const hex of next && !upcoming.includes(next) ? [next, ...upcoming] : upcoming) {
+              if (done >= 20) break;
+              if (assignedSeen.has(hex)) continue;
+              if (Date.now() - (refusedAt.get(hex) || 0) < REFUSED_RETRY_MS) continue;
+              // THE ASSIGNING IS SLICED TOO: measured offline, opening a restarted seat's 2,123 rounds took 121 ms - the
+              // 15-28 s holds were these assignments, each reading a census from the chain (cold after a restart)
+              if (Date.now() >= until) { more = true; break; }
+              const rid = new Uint8Array(Buffer.from(hex, 'hex'));
+              if (round.signerNodes(rid).length) { assignedSeen.add(hex); continue; }
+              const assigned = roster.assignSignerNodes(rid);
+              done++;
+              if (assigned.ok) { makeClaimKey(rid); refusedAt.delete(hex); }
+              // a view still being read (or none yet) is asked again next pass, as before - it costs no census
+              else if (assigned.why !== NO_CHAIN_VIEW_WHY && !/still reading its chain view/.test(String(assigned.why))) refusedAt.set(hex, Date.now());
+            }
+          }
+        }, undefined, () => round.contracts.clear());   // a contract decoded from an undone write-in is not kept
+        return true;
+      });
+      // nothing landed: asked from the store again on the next pass, and no contract decoded inside the rolled-back pass is kept
+      if (kept === null) { assignedSeen.clear(); round.contracts.clear(); more = false; }
       if (assignedSeen.size > 200000) assignedSeen.clear();     // bounded: asked once more, then remembered again
       if (refusedAt.size > 20000) refusedAt.clear();
       if (more && !sliceQueued) { sliceQueued = true; setImmediate(() => { sliceQueued = false; writeAll(); }); }
