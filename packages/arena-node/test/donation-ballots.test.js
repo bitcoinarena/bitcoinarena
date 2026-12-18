@@ -10,6 +10,8 @@ import { createDonationBallots } from '../src/donation-ballots.js';
 import { encodeDonationProposal, donationProposalId, encodeDonationApproval, donationApprovalDigest } from '../../arena-protocol/src/donation-vote.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+// #5133: break a signature by flipping the low bit of its last byte (a fixed '00' is already there in 1 of 256 random signatures)
+const flipLast = (h) => h.slice(0, -2) + (parseInt(h.slice(-2), 16) ^ 1).toString(16).padStart(2, '0');
 
 const sk = (n) => { const b = new Uint8Array(32); b[31] = n; b[0] = 2; return b; };
 const pk = (n) => secp256k1.getPublicKey(sk(n), true);
@@ -34,7 +36,7 @@ test('kept, tallied, approved at more than half, and the chain back to the admin
   const r = await b.add('proposal', hex);
   assert.equal(r.ok, true); assert.equal(r.fresh, true);
   assert.equal((await b.add('proposal', hex)).fresh, false, 'the same proposal twice is kept once');
-  assert.equal((await b.add('proposal', hex.slice(0, -2) + '00')).ok, false, 'a broken signature is refused');
+  assert.equal((await b.add('proposal', flipLast(hex))).ok, false, 'a broken signature is refused');
   await b.add('approval', appr(p, 2, 200));
   assert.equal(b.list()[0].state, 'open'); assert.equal(b.approved().length, 0);
   await b.add('approval', appr(p, 1, 201));
