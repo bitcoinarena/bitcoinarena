@@ -51,12 +51,13 @@ test('#1489-v1-refute-46-s3-2: a version the trial passes but the install refuse
   const v2 = game({ version: 2, parent: v1.gameId, src: spinning, tag: 's2' });
   const id2 = toHex(v2.gameId), pkg2 = JSON.stringify(packageOf(v2));
   const LINES = 6;
-  let gamesHits = 0, pluginHits = 0;
+  // kanban #5405: the trials of each sweep - a GET /games starts one, and sweeps never overlap (server.js autoUpdating)
+  let gamesHits = 0, pluginHits = 0; const perSweep = [];
   // THE PEER SEAT: lists the one signed, refused v2 LINES times; hands its package over each time it is asked
   const peer = createServer((req, res) => {
-    if (req.url.startsWith('/games')) { gamesHits++; res.setHeader('content-type', 'application/json');
+    if (req.url.startsWith('/games')) { gamesHits++; perSweep.push(0); res.setHeader('content-type', 'application/json');
       return res.end(JSON.stringify({ games: Array.from({ length: LINES }, () => ({ id: id2, manifest: toHex(encodeManifest(v2.manifest)) })) })); }
-    if (req.url.startsWith('/plugin')) { pluginHits++; res.setHeader('content-type', 'application/json'); return res.end(pkg2); }
+    if (req.url.startsWith('/plugin')) { pluginHits++; perSweep[perSweep.length - 1]++; res.setHeader('content-type', 'application/json'); return res.end(pkg2); }
     res.statusCode = 404; res.end('{}');
   });
   await new Promise((r) => peer.listen(0, '127.0.0.1', r));
@@ -64,7 +65,8 @@ test('#1489-v1-refute-46-s3-2: a version the trial passes but the install refuse
   const dir = mkdtempSync(join(tmpdir(), 'arena-plugins-'));
   const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
   const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1, settings: { autoUpdate: true, sources: [P] } };
-  process.env.ARENA_AUTO_UPDATE_MS = '60000';
+  const SWEEP_MS = 3000;   // kanban #5405: a sweep every 3 s, not 60 s; the second one starting shows the first one is over
+  process.env.ARENA_AUTO_UPDATE_MS = String(SWEEP_MS);
   const b = await serve(openStore(), { plugins: [v1], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
   delete process.env.ARENA_AUTO_UPDATE_MS;
   // the seat's own thread (this process): the longest stretch it could not run a timer
@@ -73,10 +75,10 @@ test('#1489-v1-refute-46-s3-2: a version the trial passes but the install refuse
   try {
     // one sweep, as the timer would run it (10 minutes on a seat); exposed for the test through the interval it is on
     const t0 = Date.now();
-    await new Promise((r) => setTimeout(r, 62000 + LINES * 1600));
+    for (const stop = t0 + 2 * SWEEP_MS + LINES * 1600 + 30000; gamesHits < 2 && Date.now() < stop;) await new Promise((r) => setTimeout(r, 100));
     clearInterval(tick);
     console.log(`sweeps (GET /games) ${gamesHits}, trials (GET /plugin) ${pluginHits}, the seat's thread blocked ${blocked} ms in ${Date.now() - t0} ms, worst stretch ${worstLag} ms`);
-    assert.ok(gamesHits >= 1, 'the sweep ran');
-    assert.ok(pluginHits <= gamesHits, `one version (trial passed, install refused) listed ${LINES} times was fetched and trialed ${pluginHits} times in ${gamesHits} sweep(s): the seat's thread was held ${blocked} ms`);
+    assert.ok(gamesHits >= 2, 'a sweep ran to its end');
+    assert.ok(perSweep[0] <= 1, `one version (trial passed, install refused) listed ${LINES} times was fetched and trialed ${perSweep[0]} times in one sweep: the seat's thread was held ${blocked} ms`);
   } finally { clearInterval(tick); await b.close(); peer.close(); }
 });
