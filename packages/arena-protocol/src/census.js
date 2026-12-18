@@ -42,6 +42,7 @@ import { genesisFor } from './genesis.js';
 import { dropsAbsent, withoutAbsent, absenceWithinCap, ABSENT_WHY } from './presence.js';
 import { isPartialBlock, markPartial } from './partial-view.js';
 import { readSlashMark, SLASH_OFFENCE_CODE, SLASH_MARK_DEPTH } from './served-file.js';
+import { arbitrationCommitmentsIn } from './arbitration-tx.js';
 import { TWO_ZERO_VERSION } from './constants.js';
 export { isPartialBlock, positionIn, txCountOf, branchIn, partialViewOf } from './partial-view.js';
 
@@ -895,6 +896,15 @@ function startOf(facts, key, nodeKey) {
 }
 
 /**
+ * THE SLASH MARK A TRANSACTION'S OUTPUTS CARRY (kanban #5084): the first arbitration commitment whose hint reads as a slash mark, or null.
+ * CONSENSUS: it looks past commitments that are no mark (unlike arbitrationCommitmentIn, which takes only the first) - keep it so.
+ */
+export function slashMarkOf(outputs) {
+  for (const c of arbitrationCommitmentsIn(outputs)) { const mark = readSlashMark(c.hint); if (mark) return mark; }
+  return null;
+}
+
+/**
  * THE KEYS A SLASH MARK BARS (kanban #4894, spec 14807 point 1): every transaction confirmed SLASH_MARK_DEPTH deep at `censusHeight` whose
  * OP_RETURN hint is a SERVED_FOREIGN_FILE slash mark and whose input 0 is a path-B spend (the slash-start leaf) by the very node key it names -
  * Bitcoin took that spend only with the census key's signature, so nobody else can bar a key. -> Set of node key hex.
@@ -905,13 +915,7 @@ export function barredByMarks(blocks, censusHeight) {
     if (!(block.height <= censusHeight - SLASH_MARK_DEPTH + 1)) continue;
     for (const raw of block.transactions) {
       const tx = parsedTx(raw);
-      let mark = null;
-      for (const o of tx.outputs) {
-        const sc = o.script;
-        if (!sc || sc[0] !== 0x6a || sc.length !== 2 + sc[1] || sc[1] < 36) continue;
-        mark = readSlashMark(sc.subarray(2 + 36));
-        if (mark) break;
-      }
+      const mark = slashMarkOf(tx.outputs);
       if (!mark || mark.offence !== SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE) continue;
       const stack = tx.witnesses && tx.witnesses[0];
       if (!stack) continue;

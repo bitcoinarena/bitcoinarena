@@ -37,7 +37,7 @@ test('#4895 off: nothing changes - no listener, no tab, the hand-over as before'
   const w = fakeWin('https://arena-verify.github.io/login.html');
   const p = installPocket({ win: w.win, on: false, pairing: () => ({ seedHex: 'aa'.repeat(32) }) });
   w.click('signin');
-  assert.equal(w.opened.length, 0); assert.equal(p.go('https://seat1/site/'), false); assert.deepEqual(p.handover(), {});
+  assert.equal(w.opened.length, 0); assert.equal('go' in p, false, 'kanban #5089: no go() - the tab always moves as today'); assert.deepEqual(p.handover(), {});
 });
 
 test('#4895 on: the same tab - no window at the click; the hand-over carries the wallet sealed under a key kept in this origin\'s cookie (self-hosted too)', async () => {
@@ -46,7 +46,7 @@ test('#4895 on: the same tab - no window at the click; the hand-over carries the
   const p = installPocket({ win: w.win, on: true, pairing: () => ({ seedHex: seed, nwc: null, nodes }) });
   w.click('signin');
   assert.equal(w.opened.length, 0, 'no new tab, no popup');
-  assert.equal(p.go('https://seat1/site/'), false, 'this tab moves as today');
+  assert.equal('go' in p, false, 'kanban #5089: no go() - this tab moves as today');
   assert.deepEqual(await p.prepare(), { ok: true });   // kanban #5095: { ok, why }
   const h = p.handover();
   assert.equal(h.wallet, 'http://localhost:8000/arena/wallet.html'); assert.equal(h.login, 'http://localhost:8000/arena/login.html?net=testnet&pocket=1');
@@ -134,7 +134,7 @@ test('#4895 a browser that cannot keep a key object (WebKit: "The object can not
   const kv = { put: async (id, v) => { if (v.key) { const e = new Error('The object can not be cloned.'); e.name = 'DataCloneError'; throw e; } m.set(id, v); },
     get: async (id) => m.get(id), del: async (id) => m.delete(id) };
   const seed = new Uint8Array(32).fill(7);
-  assert.equal(await rememberLogin(kv, { seed, nwc: null }), true);
+  assert.deepEqual(await rememberLogin(kv, { seed, nwc: null }), { kept: true, keyProtected: false });   // kanban #5091
   assert.ok([...m.values()][0].rawKey, 'kept with raw key bytes');
   assert.deepEqual((await recallLogin(kv)).seed, seed);
 });

@@ -51,7 +51,6 @@ export function handoverSecrets({ pocketOn, seedHex, nwc }) {
  * Install the login page's side. `win` the window; `pairing()` -> { seedHex, nwc, nodes } or null; `on` the flag. Returns:
  *   prepare()   (after sign-in) the wallet key made or read, the wallet sealed under it for the hand-over;
  *   handover()  what the hand-over carries for the frame: { wallet: <wallet.html at this origin>, login: <this page>, walletSealed };
- *   go()        always false: this tab moves to the node as today (owner: the same tab);
  *   pairOnly    this page is the pairing popup (?pair=1 with an opener);
  *   pairOpener() hands the seed to the opener (the frame that opened it) and its frames, our origin as target, then closes.
  */
@@ -59,7 +58,7 @@ export function installPocket({ win = globalThis.window, pairing, on }) {
   const self = originOf(win.location.href);
   const q = new URLSearchParams(win.location.search);
   const pairOnly = !!(on && q.get('pair') === '1' && win.opener);
-  if (!on) return { on: false, pairOnly: false, go: () => false, handover: () => ({}), prepare: async () => ({ ok: false, why: 'the wallet frame is off' }), pairOpener: () => false };
+  if (!on) return { on: false, pairOnly: false, handover: () => ({}), prepare: async () => ({ ok: false, why: 'the wallet frame is off' }), pairOpener: () => false };
   // the frames of this origin inside a verified node's page ask over top.opener
   win.addEventListener('message', (ev) => {
     const a = pairingAnswer(ev, { selfOrigin: self, pairing });
@@ -73,7 +72,6 @@ export function installPocket({ win = globalThis.window, pairing, on }) {
       { seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] }); } catch (e) { sealed = null; return { ok: false, why: `the wallet could not be sealed for the node: ${(e && e.message) || e}` }; }
     return sealed ? { ok: true } : { ok: false, why: 'the wallet could not be sealed for the node' };
   };
-  const go = () => false;
   const handover = () => ({ wallet: new URL('wallet.html', win.location.href).href, login: loginAddress(win.location), ...(sealed ? { walletSealed: sealed } : {}) });
   const pairOpener = () => {
     const p = pairing(); if (!p || !p.seedHex || !win.opener) return false;
@@ -84,5 +82,5 @@ export function installPocket({ win = globalThis.window, pairing, on }) {
     setTimeout(() => { try { win.close(); } catch { /* not ours to close */ } }, 50);
     return sent > 0;
   };
-  return { on: true, pairOnly, go, prepare, handover, pairOpener };
+  return { on: true, pairOnly, prepare, handover, pairOpener };
 }
