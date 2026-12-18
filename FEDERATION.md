@@ -254,6 +254,11 @@ two. Every deposit and withdrawal above goes "through any of several gateways", 
   - it sets up LND, its channels, the gateway on it, and the peg-in from the node's wallet;
   - the node's custody agent announces the gateway (a claim signed by the node key) once its federation is founded.
 
+From protocol 42 (kanban #3739, on 2.0 #5109) a gateway is the seat's that **proves** it: its claim carries a signature by the gateway's
+Lightning key over (node key, federation id, gateway URL), made by the custody agent's LND, and the gateway's `routing_info` answers that
+key; a claim without the proof counts for nothing. Before 42 is in force a claim may carry the proof and the seating is first come, as
+before.
+
 Full rules: multiplayer_p2p.md §23A.9. Code: arena-protocol `gateway-seats.js`, `gateway-claim.js`, `gateway-seating.js`, `fee.js`
 (the 2026.0.15 split); arena-node `gateway-watch.js`; the installer's `gateway.js` and `custody-agent.js`.
 

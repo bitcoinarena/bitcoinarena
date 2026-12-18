@@ -20,7 +20,7 @@
  * and posts nothing: the day falls to the next node an hour later (duty.js dayPostDue). arena.conf duty_post: auto (the default: on while the
  * wallet holds confirmed coins), on, off.
  */
-import { OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE, TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS, HOSTING_VERSION } from '../../arena-protocol/src/constants.js';   // #1399, #1486
+import { OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE, TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS, HOSTING_VERSION, HELD_FIXES_VERSION } from '../../arena-protocol/src/constants.js';   // #1399, #1486; 42: #5109
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';   // #1399
 import { join } from 'node:path';
 import { appendFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -210,10 +210,13 @@ export async function gridProtocolOf({ templateVersion, required, floor, drawabl
       return true;
     };
     // 41 THE SAME WAY (kanban #3982, §25B.6 "activated by census support"): a day of 40 is written at HOSTING_VERSION once the nodes listing 41
-    // meet the census minimum and TWO_ZERO_CAPITAL_BPS of the capital - otherwise at 40 as before, and nothing of 41 is said
-    if (want >= TWO_ZERO_VERSION && want < HOSTING_VERSION && speaks.includes(HOSTING_VERSION)) {
+    // meet the census minimum and TWO_ZERO_CAPITAL_BPS of the capital - otherwise at 40 as before, and nothing of 41 is said. AND 42 (kanban
+    // #5109, ruling 14897): a day of 40 or 41 is written at HELD_FIXES_VERSION the same way, tried first - the highest that fits (never past
+    // the game's most: `speaks` is capped above)
+    for (const up of [HELD_FIXES_VERSION, HOSTING_VERSION]) {
+      if (!(want >= TWO_ZERO_VERSION && want < up && speaks.includes(up))) continue;
       const kept = tried.length;
-      if (await fits(HOSTING_VERSION)) return { version: HOSTING_VERSION, raised: true, why: null };
+      if (await fits(up)) return { version: up, raised: true, why: null };
       tried.length = kept;
     }
     if (await fits(want)) return { version: want, raised: want > base, why: null };

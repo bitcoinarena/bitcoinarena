@@ -29,7 +29,8 @@ test('#4502 a day is written at min(the network\'s newest, the game\'s highest):
   assert.equal((await at(TWO_ZERO_VERSION)).version, TWO_ZERO_VERSION, 'RPS v16 is never written at 41');
   assert.equal((await at(TWO_ZERO_VERSION, HOSTING_VERSION)).version, TWO_ZERO_VERSION, 'not even with 41 in force');
   assert.equal((await at(HOSTING_VERSION)).version, HOSTING_VERSION);
-  assert.equal((await at(null)).version, HOSTING_VERSION, 'no ceiling: as before');
+  assert.equal((await at(null)).version, Math.max(...SUPPORTED_PROTOCOL_VERSIONS), 'no ceiling: the newest that fits (42 since kanban #5109)');
+  assert.equal((await at(HOSTING_VERSION, Math.max(...SUPPORTED_PROTOCOL_VERSIONS))).version, HOSTING_VERSION, 'a game to 41 stays at 41 with 42 in force (kanban #5109)');
 });
 
 test('#4502 a seat takes a round below the version in force when the game speaks no higher one, and only then', () => {

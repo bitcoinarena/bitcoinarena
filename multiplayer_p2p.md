@@ -5335,10 +5335,14 @@ built the way the seats agree an order batch (§0A.7b.5).
   verifies, the stated price is the median of the certified set, and a
   kind-2 / kind-3 player-assembled sample is refused. One tick, one price,
   for every player and every seat; the replay uses the same.
-- Gate: the next protocol version (by the round's version, never the
-  seat's). Rounds of protocol 5 up to the current one keep the rule above (a
-  median of any threshold-sized subset stands); nothing already played
-  moves, and no objection lies against such a run on this ground.
+- Gate: by the round's version, never the seat's. On the 2.0 line it is
+  **protocol 42** (kanban #5109, ruling 14897; with the gateway
+  Lightning-key proof of §23A.9 and the node-signed guardian rows of §23A.4,
+  one version, activated as every 2.0 version, §27A.10). The 1.9 line ships
+  it at its protocol 39, and a round of 39 served by a 2.0 seat runs it as a
+  1.9 seat does. Rounds of protocol 5 up to 38, and 40 and 41, keep the rule
+  above (a median of any threshold-sized subset stands); nothing already
+  played moves, and no objection lies against such a run on this ground.
 
 ---
 
@@ -8273,6 +8277,20 @@ FederationRecord {
 }
 ```
 
+**Whose entry a guardian row is (protocol 42, kanban #3801; on 2.0
+kanban #5109, ruling 14897).** A guardian's row (`node_pubkey`,
+`operator_id`, `bond_outpoint`, `guardian_endpoint`) comes from a census
+entry under its node key. **From protocol 42**: a body built at a census
+whose version in force (§27A.10, the nodes listing it meet the census
+minimum and hold 80 % of the bonded capital) is 42 or later takes rows
+only from entries whose body the node signed. A stranger's own bond to the
+node's key under another operator id is never one of them. A body at a
+census where 40 or 41 is in force is built as before, byte for byte. The
+record carries no version of its own, so the switch goes by the census the
+body is built at, and federations that already exist switch with it. The
+1.9 line ships the same rule as its "2026.0.34" with a height per network
+(`SIGNED_GUARDIAN_HEIGHT`); on 2.0 that is 1.9 history and read by no body.
+
 Every guardian serves the newest record at its endpoint; **every seat
 mirrors** the newest record of every federation its census knows at
 `GET /federations`; the record also goes to the round's
@@ -8802,6 +8820,29 @@ all of these hold:
 | **Bond** | ≥ `bond_min_guardian` | ≥ `bond_min_guardian` | the census |
 
 An **epoch** is 144 blocks, about a day.
+
+**The Lightning-key proof: the gateway is the node's that proves it, from protocol 42** *(2026-11-25, kanban #3739; on 2.0 kanban #5109,
+ruling 14897: a gateway-seating rule of protocol 42)*. A claim's gateway URL and Lightning key are the node's own word, so a seated guardian could sign a claim naming
+another operator's gateway; with "held by the first node a guardian saw name it" (#2422) the guardian read first - the federation record's
+guardian order - took that operator's seat, its routed volume and its fee share.
+- **The field.** A claim carries `lightningProof`: the signature of the gateway's **Lightning node key** (the claim's `lightningPubkey`)
+  on the message `ARENA/v1/GATEWAY_LN_PROOF:<node key hex>:<federation id hex>:<gateway URL>`, in LND's `signmessage` format
+  (sha256d of `"Lightning Signed Message:" + message`, compact recoverable ECDSA, zbase32). The node's custody agent asks its own LND
+  (`POST /v1/signmessage`, admin macaroon) each time it signs the claim. The field is under the claim's node-key signature (after the
+  peg-in outpoints; a claim without it hashes as before).
+- **The check.** A guardian counts the proof when the key it recovers is the claim's `lightningPubkey`, for this node, this federation
+  and this URL - a proof copied into another node's claim fails. Under 42 the gateway's `routing_info` must answer the same Lightning key
+  (`lightning_public_key`): a gateway that answers another key is not the claim's and is probed as down; a proving claim whose gateway
+  answers no key is probed as down too.
+- **From protocol 42.** The rule applies to the seating of an epoch whose first block has protocol 42 or later in force (§27A.10: the
+  nodes listing it meet the census minimum and hold 80 % of the bonded capital). From then a claim without a good proof counts for
+  nothing: it is not probed and not ranked. A gateway two claims name (its URL, normalized, or the module key its `routing_info`
+  answers) goes to the claim that proves it: a proving claim takes it from a holder that proves nothing, whatever the order the guardian
+  reads them in. Two claims that both prove it (the operator's LND signed for both): the first-come rule of #2422 between them.
+- **Before protocol 42** (40 or 41 in force) the seating is as before: a claim carrying the proof is accepted - the proof is signed with
+  the rest of the claim - and not required, gateways go first come (#2422), and `routing_info`'s Lightning key is not asked. No height
+  or date switches it (§27A.10 point 4). The 1.9 line ships the rule with a grace period ending at a height per network
+  (`GATEWAY_LN_PROOF_FROM`, testnet4 169,488); on 2.0 that table is 1.9 history and read by no seating.
 
 **The channel ring** *(2026-10-18; the installer's LND had no inbound liquidity, so its gateway could take no deposit)*:
 once a federation is founded, its custody nodes, in node-key order, each open one public channel of 150,000 sat (testnet4) to the

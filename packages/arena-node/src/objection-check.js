@@ -26,6 +26,9 @@ import { entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
 import { resultFrom, runId, runIdAs, runIdAsWritten } from './verdict.js';
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
 import { TWO_ZERO_VERSION, decidesGenesisRun } from '../../arena-protocol/src/constants.js';   // decidesGenesisRun: kanban #4676
+import { checkBatchPrices } from '../../arena-protocol/src/price-sample.js';
+import { mediansPrices, certifiesPrices } from '../../arena-protocol/src/constants.js';
+import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { replay } from './replay.js';
 import { dissentsOn } from './test-dissent.js';
 import { loadValueRefusal } from './load-checks.js';
@@ -238,6 +241,14 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
     if (held !== null && Number.isInteger(heldThroughTick) && Number.isInteger(chain.throughTick) && chain.throughTick > heldThroughTick
       && form.ticks.length && form.ticks[form.ticks.length - 1].tick > held)
       return no('inputs', `that transcript's batches reach tick ${form.ticks[form.ticks.length - 1].tick}, past the ticks this seat stored for that entry (to ${held}), and its checkpoints past the ones this seat holds receipted (through tick ${heldThroughTick}): a tail no seat stored is not the run the committee receipted (kanban #4746)`);
+    if (certifiesPrices(contract)) {
+      let thr; try { thr = receiptsNeeded(contract.gameVerifySlots); } catch { thr = (committee || []).length; }
+      for (const batch of t.batches) {
+        if (!batch.attests || !batch.attests.length) continue;
+        const p = checkBatchPrices({ batch, roundId: t.roundId, committee, threshold: thr, verify, require: false, median: mediansPrices(contract), certified: true });
+        if (!p.ok) return no('prices', p.why);
+      }
+    }
   } else {
     if (!form.ticks.length) return no('entry', 'those inputs carry no ticks, so there is nothing that began anywhere');
     if (form.ticks[0].tick !== entry.joinTick)

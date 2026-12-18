@@ -17,8 +17,37 @@
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
 import { compareBytes } from './bytes.js';
-import { TAG, TYPE_FEDERATION_RECORD, PROTOCOL_VERSION, speaksVersion, networkOf } from './constants.js';
+import { TAG, TYPE_FEDERATION_RECORD, PROTOCOL_VERSION, speaksVersion, networkOf, runsHeldFixes } from './constants.js';
 import { exposureCap, lockedExposureCap } from './federation-slash.js';
+
+/**
+ * THE BODY LISTS EACH GUARDIAN'S OWN NODE-SIGNED ENTRY (kanban #3801, RULED 2026-11-26 on PR #95's open point 1 of #3743; on 2.0 protocol 42,
+ * kanban #5109 RULED 2026-12-14 comment 14897). A stranger's own bond to a guardian's node key, under another operator id, stands in the census
+ * with a body the node did not sign (census.js `nodeSigned` false). The body seats sign took the key's first entry in census order, so such a
+ * bond could set the guardian's bondTxid/vout, operatorId and guardianEndpoint. Under the rule the body is built only from entries whose body
+ * the node signed (an entry without the mark counts as signed, as dialEntryOf reads it), and an unsigned one never.
+ *
+ * WHEN, ON 2.0: the record carries no protocol version of its own and a seat with no round builds it from the chain's census, so the rule
+ * goes by the census the body is built at: a body whose census has protocol 42 (HELD_FIXES_VERSION) in force - version-in-force.js over
+ * that census: the nodes listing 42 meet the census minimum and hold 80 % of its bonded capital - lists signed entries only; a body whose
+ * census has 40 or 41 in force (or none) is today's, byte for byte. Every guardian reads the same census, so all switch at one height.
+ */
+/** Whether a federation record body built at a census whose version in force is `versionInForce` lists node-signed entries only (#3801, #5109). */
+export const listsSignedGuardiansAt = (versionInForce) => runsHeldFixes(versionInForce);
+
+/**
+ * 1.9 HISTORY (kanban #3801 on the 1.9 line: "2026.0.34", one census height per network, every one null until a 1.9 release names it). On
+ * 2.0 34 means the signed draw and the bound identity proof (#3897), so the number is not reused; the 1.9 gate is carried as 1.9 ships it,
+ * listed in no-compiled-switch-3929 as history (ruling 14897), and read by no 2.0 body (federation-records.js reads listsSignedGuardiansAt).
+ */
+export const SIGNED_GUARDIAN_VERSION = 34;
+export const SIGNED_GUARDIAN_HEIGHT = Object.freeze({ mainnet: null, testnet4: null, regtest: null });
+/** 1.9's rule: whether a body of network `networkId` (32 bytes) at census height `height` lists node-signed entries only. Not read on 2.0. */
+export function listsSignedGuardians(networkId, height) {
+  const name = networkOf(networkId);
+  const from = name ? SIGNED_GUARDIAN_HEIGHT[name] : null;
+  return Number.isInteger(from) && Number.isInteger(Number(height)) && Number(height) >= from;
+}
 
 export const FEDERATION_STATUS = Object.freeze({ OPEN: 1, DRAINING: 2, CRITICAL: 3, CLOSED: 4, HALTED: 5 });
 export const GONE = Object.freeze({ DEPARTED: 1, ABANDONED: 2 });

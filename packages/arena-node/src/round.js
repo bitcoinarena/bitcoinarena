@@ -46,7 +46,7 @@ import { schnorr } from './schnorr.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
-import { namesNoDraw, mediansPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { namesNoDraw, mediansPrices, certifiesPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -1509,9 +1509,9 @@ export class Round {
         if (ok) { stood.add(k); if (stood.size > PRICE_MEMO_SIGS) stood.delete(stood.values().next().value); }
         return ok;
       };
-      // the ROUND's version picks the scheme: from protocol 5 the median of the seats' own signed readings
+      // the ROUND's version picks the scheme: protocol 39+ requires committee-certified samples, protocol 5..38 plays medians of readings
       const prices = checkBatchPrices({ batch: b, roundId: b.roundId, committee: c.nodes, threshold: (() => { try { return receiptsNeeded(c.gameVerifySlots); } catch { return c.nodes.length; } })(),
-        verify, require: requirePrices, median: mediansPrices(c) });
+        verify, require: requirePrices, median: mediansPrices(c), certified: certifiesPrices(c) });
       if (!prices.ok) {
         this.refusedPriceBatches.set(memoKey, prices.why);
         if (this.refusedPriceBatches.size > PRICE_MEMO_REFUSED) this.refusedPriceBatches.delete(this.refusedPriceBatches.keys().next().value);

@@ -15,9 +15,11 @@ import {
   TYPE_GHOST, TYPE_INPUT_BATCH, TYPE_CHECKPOINT, TYPE_CHECKPOINT_RECEIPT,
   TYPE_CENSUS_LEAF, TYPE_ADVERT, TYPE_RESULT, TYPE_PAYOUT_TABLE, TYPE_OBJECTION,
   TYPE_SLASH_PROOF, TYPE_SERVED_FILE_PROOF, TYPE_ROUND_CONTRACT, TYPE_VSS_HANDOUT,
+  TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TYPE_CERTIFIED_PRICE_SAMPLE, TYPE_CERTIFIED_PRICE_TAPE,
 } from '../src/constants.js';
 import { FRAMES, frameOf, bearsAuthority, droppable, admit } from '../src/frames.js';
 import { encodeGhost } from '../src/ghost.js';
+import { encodeCertifiedPriceSample, encodeCertifiedPriceTape } from '../src/price-sample.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const GHOST = encodeGhost({
@@ -41,7 +43,7 @@ test('one type carries no authority, and it is the ghost', () => {
   for (const type of [TYPE_ROUND_CONTRACT, TYPE_INPUT_BATCH, TYPE_CHECKPOINT,
                       TYPE_CHECKPOINT_RECEIPT, TYPE_CENSUS_LEAF, TYPE_ADVERT,
                       TYPE_RESULT, TYPE_PAYOUT_TABLE, TYPE_OBJECTION, TYPE_SLASH_PROOF,
-                      TYPE_SERVED_FILE_PROOF, TYPE_VSS_HANDOUT])
+                      TYPE_SERVED_FILE_PROOF, TYPE_VSS_HANDOUT, TYPE_CERTIFIED_PRICE_SAMPLE, TYPE_CERTIFIED_PRICE_TAPE])
     assert.equal(FRAMES.get(type).authority, true, 'type 0x' + type.toString(16));
 
   // 18 since the VSS handout: a signer node refuses an entry whose handout it cannot
@@ -84,7 +86,8 @@ test('one type carries no authority, and it is the ghost', () => {
   // 81 since the hosting attest (§25B.6, kanban #3982: five passes give a node standing in the draw) and the false-client slash proof (§25B.7, kanban
   // #3983: a slashing transaction commits to its fraud proof) - each decides who is drawn or slashed.
   // 82 since the served-file proof (#4894) can establish a node served a foreign file and decide a slash.
-  assert.equal(FRAMES.size, 82, 'a type was added without saying what it decides');
+  // 84 since the certified price sample and tape (#3864, ruled on #5214): the committee's signed price for a tick - authorities, as the plain pair.
+  assert.equal(FRAMES.size, 84, 'a type was added without saying what it decides');
 });
 
 /**
@@ -98,6 +101,25 @@ test('every TYPE_ the protocol declares has its entry, and no two share a byte',
   assert.ok(declared.length >= 27);
   for (const [name, byte] of declared) assert.ok(FRAMES.has(byte), `${name} (0x${byte.toString(16)}) has no entry in FRAMES`);
   assert.equal(new Set(declared.map(([, v]) => v)).size, declared.length, 'two TYPE_ constants share a byte');
+});
+
+/**
+ * THE CERTIFIED PRICE SAMPLE AND TAPE ARE AUTHORITIES (ruling on #5214): the committee's threshold-signed price for a tick feeds the
+ * same price as the plain sample and tape and carries more authority than they do, never less. Which rounds take them is the
+ * round's version (#5109), not this map: arena-node's certified-price-frames-5214.test drives that through a seat.
+ */
+test('the certified price sample and tape are authorities, as the plain sample and tape', () => {
+  assert.deepEqual(FRAMES.get(TYPE_CERTIFIED_PRICE_SAMPLE), { name: 'CertifiedPriceSample', authority: true });
+  assert.deepEqual(FRAMES.get(TYPE_CERTIFIED_PRICE_TAPE), { name: 'CertifiedPriceTape', authority: true });
+  assert.equal(FRAMES.get(TYPE_PRICE_SAMPLE).authority, true);
+  assert.equal(FRAMES.get(TYPE_PRICE_TAPE).authority, true);
+  const entries = [{ key: b32(3), readingId: b32(4) }];
+  const sample = encodeCertifiedPriceSample({ roundId: b32(1), tick: 3600, entries });
+  const tape = encodeCertifiedPriceTape({ roundId: b32(1), tick: 0, entries });
+  assert.deepEqual(bearsAuthority(sample, 'a price'), { ok: true, name: 'CertifiedPriceSample' });
+  assert.deepEqual(bearsAuthority(tape, 'a price'), { ok: true, name: 'CertifiedPriceTape' });
+  assert.equal(droppable(sample), false, 'a queue sheds a ghost before a certified sample');
+  assert.equal(droppable(tape), false, 'a queue sheds a ghost before a certified tape');
 });
 
 /**

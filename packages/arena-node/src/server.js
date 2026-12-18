@@ -71,7 +71,7 @@ import { lnv2ModuleId, federationCoins, incomingSince } from './gateway-volume.j
 import { signGatewaySeating, standingSeating, seatingEpochAt, paidSeatsOf, provedPegInsOf, seatedFeesOf, seatingRecordFor, seatingRulesActive } from '../../arena-protocol/src/gateway-seating.js';
 import { signLiquiditySeating, standingLiquiditySeating, liquiditySeatingFrom } from '../../arena-protocol/src/liquidity-seating.js';
 import { checkLiquidityClaim, provenFreeSats } from '../../arena-protocol/src/liquidity.js';
-import { checkGatewayClaim } from '../../arena-protocol/src/gateway-claim.js';
+import { checkGatewayClaim, gatewayLnProofRequiredAt } from '../../arena-protocol/src/gateway-claim.js';   // gatewayLnProofRequiredAt: kanban #5109
 import { capacityBandPoint, bondLockPoint, opensWith } from '../../arena-protocol/src/federation-record.js';
 import { createReserveAlarms, alarmRefusal } from './reserve-alarms.js';
 import { createReserveAudit } from './reserve-audit.js';
@@ -4587,11 +4587,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     ...(priceFeed && typeof priceFeed === 'object' && priceFeed.readPrice ? { readPrice: priceFeed.readPrice } : {}),
     peersFor: (rid) => committeePeers(rid, 'settlement', { orElse: dkg.peers || [] }).peers });
   let priceTimeout = null;   // the feed's stop(): its reading timer and its beat (kanban #5155)
+  let priceCertTimer = null;
   // ENFORCED (§11): where this seat runs the feed, a price round's batches carry only attested prices
   const feedFor = (contractBytes) => { if (!priceFeed) return false; try { return priceRound(decodeRoundContract(new Uint8Array(contractBytes))); } catch { return false; } };
   round.pricesRequired = feedFor;
   if (priceFeed) {
     priceTimeout = prices.run({ report: (out) => { for (const [what, got] of out) if (!got.ok) console.log(`[prices] ${what}: ${got.why}`); } });
+    // Protocol 39 (kanban #3864): run certification / pass-over between 5 s beats so SERVE_AFTER_MS and CERT_LEADER_WAIT_MS land before the tick
+    priceCertTimer = setInterval(() => { prices.certify().catch(() => {}); }, 1000);
+    if (priceCertTimer.unref) priceCertTimer.unref();
   }
   // THE DAY LEVEL (kanban #3988): a day round is one whose game names the day level (its plugin's or manifest's `dayLevel`; the duty
   // template's day shape, kanban #3989/#3990) - or what a harness says
@@ -9233,6 +9237,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (k.v !== undefined) return k.v;
     return Promise.race([k.p, new Promise((r) => setTimeout(() => r({ pending: true }), 5000).unref())]);
   };
+  // THE VERSION IN FORCE AT ONE HEIGHT OF THIS SEAT'S OWN CHAIN, FOR A RULE THAT IS NO ROUND'S (kanban #5109, ruling 14897: protocol 42's
+  // gateway-seating rule applies "from the census height at which 42 is live"): the chain census there (ballot.censusEntriesAt), each height
+  // read once and kept (a height's census does not move once buried; at most 64 kept). -> the version, or null when it is not known
+  const inForceByHeight = new Map();
+  const versionInForceAtHeight = async (height) => {
+    const h = Number(height);
+    if (!Number.isSafeInteger(h) || h < 0) return null;
+    const net = typeof chainNetworkId === 'function' ? chainNetworkId() : null;
+    if (!net) return null;
+    if (givenInForceAt) { let v = null; try { v = await givenInForceAt({ networkId: fromHex(net) }, h); } catch { v = null; } return Number.isInteger(v) ? v : null; }
+    if (!ballot || typeof ballot.censusEntriesAt !== 'function') return null;
+    const k = `${net}:${h}`;
+    if (inForceByHeight.has(k)) return inForceByHeight.get(k);
+    let entries = null; try { entries = await ballot.censusEntriesAt(net, h); } catch { entries = null; }
+    if (!Array.isArray(entries)) return null;
+    const v = versionInForce(entries, { network: networkOf(fromHex(net)), versions: SUPPORTED_PROTOCOL_VERSIONS }).version;
+    if (inForceByHeight.size >= 64) inForceByHeight.delete(inForceByHeight.keys().next().value);
+    inForceByHeight.set(k, v);
+    return v;
+  };
   const tipVersionFloor = async (contract) => {
     if (!contract || !(contract.networkId instanceof Uint8Array) || contract.seriesId instanceof Uint8Array || Number(contract.protocolVersion) >= NEWEST_SPOKEN) return null;
     const tip = await floorTipNow();
@@ -11409,6 +11433,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // the federation's own coins, for the gateways' proved peg-ins (§23A.3a), read at most every 10 min
       federationCoins: g.apiPort ? (() => { const url = `ws://127.0.0.1:${g.apiPort}`; let kept = null;
         return async () => { if (kept && Date.now() - kept.at < 600000) return kept.coins; const coins = await federationCoins({ url }); if (coins) kept = { at: Date.now(), coins }; return coins; }; })() : undefined,
+      // THE LIGHTNING-KEY PROOF UNDER PROTOCOL 42 (kanban #3739, #5109 ruling 14897): required for a seating whose epoch's first block has 42
+      // in force (gatewayLnProofRequiredAt), read off the chain census there as the version-in-force floor reads it; no chain census: not required
+      lnProofRequiredAt: async (h) => { const v = await versionInForceAtHeight(h); return Number.isInteger(v) ? gatewayLnProofRequiredAt(v) : null; },
       bondMinGuardian: guardianFloor() });
   if (typeof chainTip === 'function' && fedRecords) for (const g of [guardian, guardianNext]) if (g && g.dataDir) gatewayWatches.push({ dir: g.dataDir, watch: watchFor(g) });
   const gatewayWatch = gatewayWatches.length ? gatewayWatches[0].watch : null;
@@ -17674,10 +17701,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       // POST /price-reading (protocol 5): a committee seat's own signed reading - every seat posts its own, nobody
       // proposes a price, and a sample is the median of the readings (price-feed.js)
-      if (req.method === 'POST' && (url.pathname === '/price-sign' || url.pathname === '/price-attested' || url.pathname === '/price-reading')) {
+      // POST /price-cert-sign & POST /price-cert (protocol 39, kanban #3864): countersign and distribute the committee-certified sample
+      if (req.method === 'POST' && (url.pathname === '/price-sign' || url.pathname === '/price-attested' || url.pathname === '/price-reading' || url.pathname === '/price-cert-sign' || url.pathname === '/price-cert')) {
         let body; try { body = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that body is not JSON'); }
-        const got = url.pathname === '/price-sign' ? prices.sign(body) : url.pathname === '/price-reading' ? prices.reading(body) : prices.hold(body);
-        if (!got.ok) return text(res, got.status || 409, got.why);
+        const got = url.pathname === '/price-sign' ? prices.sign(body)
+          : url.pathname === '/price-reading' ? prices.reading(body)
+          : url.pathname === '/price-cert-sign' ? prices.countersign(body)
+          : url.pathname === '/price-cert' ? prices.holdCertified(body)
+          : prices.hold(body);
+        if (!got.ok) {
+          if (url.pathname === '/price-cert-sign' && got.certified) {
+            res.writeHead(got.status || 409, { 'content-type': 'application/json', ...CORS });
+            return res.end(JSON.stringify(got));
+          }
+          return text(res, got.status || 409, got.why);
+        }
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got));
       }
@@ -21679,6 +21717,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (orderBatchTimeout) { clearTimeout(orderBatchTimeout); orderBatchTimeout = null; }
         if (priceTimeout) { priceTimeout(); priceTimeout = null; }
         if (dayLevelTimer) { clearInterval(dayLevelTimer); dayLevelTimer = null; }
+        if (priceCertTimer) { clearInterval(priceCertTimer); priceCertTimer = null; }
         clearInterval(priceTidy);
         clearInterval(lockSetTimer);
         clearTimeout(attestedBoot);

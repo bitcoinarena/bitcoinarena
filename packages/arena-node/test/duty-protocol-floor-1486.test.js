@@ -10,7 +10,7 @@ test('the floor is read per app, and only a version this build reads counts', ()
   assert.deepEqual(dutyProtocolFloor({ ARENA_DUTY_PROTOCOL_RPS: '27' }, 'rps'), { version: 27, why: null });
   assert.deepEqual(dutyProtocolFloor({ ARENA_DUTY_PROTOCOL_RPS: '27' }, 'nextblock'), { version: null, why: null });
   assert.deepEqual(dutyProtocolFloor({}, 'rps'), { version: null, why: null });
-  for (const bad of ['21', '32', '42', '99', 'x', '27.5']) {   // 21 and 32 were never versions, 42 is past 2.0's 41 (38 and 39 are read since #3680/#3612; kanban #3919; 41 since #3982)
+  for (const bad of ['21', '32', '43', '99', 'x', '27.5']) {   // 21 and 32 were never versions, 43 is past 2.0's 42 (38 and 39 are read since #3680/#3612; kanban #3919; 41 since #3982; 42 since #5109)
     const f = dutyProtocolFloor({ ARENA_DUTY_PROTOCOL_UPDOWN: bad }, 'updown');
     assert.equal(f.version, null, bad);
     assert.match(f.why, /not a protocol version this build reads/);
