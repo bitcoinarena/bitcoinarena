@@ -41,6 +41,9 @@ const overrides = {
   ARENA_LNURL_LOCAL_HOSTS: 'local.invalid',
   ARENA_LOWEST_BOND_MIN_SATS: '1',
   ARENA_LOCAL_SEATS: '1',
+  ARENA_SERIES_EVERY_MS: '1000',
+  ARENA_BLOCK_REST_MS: '1000',
+  ARENA_FIRST_PULL_MS: '1000',
 };
 
 for (const [name, value] of Object.entries(overrides)) {

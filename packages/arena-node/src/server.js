@@ -937,6 +937,7 @@ const ruleSwitches = [
   'ARENA_SILENT_AFTER_MS', 'ARENA_KEY_EPOCH_SHORT_MS', 'ARENA_ALARM_CONFIRM_SEATS',
   'ARENA_CONTRIBUTION_MAIN', 'ARENA_LNURL_LOCAL', 'ARENA_LNURL_LOCAL_HOSTS',
   'ARENA_LOWEST_BOND_MIN_SATS', 'ARENA_LOCAL_SEATS',
+  'ARENA_SERIES_EVERY_MS', 'ARENA_BLOCK_REST_MS', 'ARENA_FIRST_PULL_MS',
 ];
 // Settings a live proof uses on testnet4 too (spec 27A: ARENA_FUNDING_SCHEDULE=short is the live end-to-end proof's 1-block signal on the
 // throwaway T federation, which runs on testnet4), refused on mainnet and on an unnamed network
@@ -5516,7 +5517,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (departureScan.unref) departureScan.unref();
   const emergencyPull = setInterval(() => { pullEmergencies().catch(() => {}); pullDepartures().catch(() => {}); }, 600000);
   if (emergencyPull.unref) emergencyPull.unref();
-  const emergencyFirstPull = setTimeout(() => { pullEmergencies().catch(() => {}); pullDepartures().catch(() => {}); scanDepartureChain(); }, 30000);
+  // kanban #5830: ARENA_FIRST_PULL_MS (regtest, devnet) sets the first pull's 30 s
+  const firstPullMs = /^\d{3,6}$/.test(process.env.ARENA_FIRST_PULL_MS || '') ? Number(process.env.ARENA_FIRST_PULL_MS) : 30000;
+  const emergencyFirstPull = setTimeout(() => { pullEmergencies().catch(() => {}); pullDepartures().catch(() => {}); scanDepartureChain(); }, firstPullMs);
   if (emergencyFirstPull.unref) emergencyFirstPull.unref();
   const holdsOfRound = (rid, contract) => roster.slashHoldsFor(rid, { posted: contract });
   // kanban #4593: the silent-member grace after seating_close (default SILENT_AFTER_MS, 75 s); ARENA_SILENT_AFTER_MS sets it (every seat of a draw alike)
