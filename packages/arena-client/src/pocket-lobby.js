@@ -16,6 +16,20 @@
 import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import { pocketScopeStands, pocketTicketFromJson, pocketTicketId } from '../../arena-protocol/src/pocket.js';
 import { walletOriginOf, mountWalletFrame, WALLET_FRAME_KEY, WALLET_LOGIN_KEY } from './wallet-frame.js';
+import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
+
+/**
+ * "SPENT" ASKED AGAIN UNTIL THE SEATS NAME THE LOCK (kanban #5086, spec 16364): the frame marks a pocket spent only once a threshold of the
+ * round's seats name the player's lock - and right after the lock is made they have not verified it yet, so the first ask is refused. A refusal
+ * is "not yet": the lobby asks again with a growing pause (SPENT_FIRST_WAIT_MS doubling up to SPENT_MOST_WAIT_MS) until the frame takes it, the
+ * pocket is no longer funded (returned, or spent already - the frame answers its state), the frame holds no pocket of that round, or the round
+ * has ended (its contract's end, else SPENT_FALLBACK_MS from the first ask). At most SPENT_MOST_ASKS asks.
+ */
+export const SPENT_FIRST_WAIT_MS = 2000;
+export const SPENT_MOST_WAIT_MS = 60000;
+export const SPENT_FALLBACK_MS = 2 * 3600 * 1000;
+export const SPENT_MOST_ASKS = 120;
 
 /** How the tab's seed is marked when it is a pocket's session seed (sessionStorage arena.player.seed.from). */
 export const POCKET_SEED_FROM = 'pocket';
@@ -79,6 +93,8 @@ export function pocketStands(reply, { player, session, verify, nowMs }) {
 export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () => Date.now() }) {
   const session = sessionKeyOf(sessionSeedHex, curve);
   let hello = null;
+  const endOf = new Map();   // round hex -> the round's end (ms), from the contract its pocket was funded for
+  const asking = new Map();  // round hex -> the running spent loop (one per round)
   const who = async () => {
     if (hello && hello.ok) return hello;
     hello = await client.hello();
@@ -102,10 +118,33 @@ export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () =>
         let back = null; try { back = await client.giveBack(r.round, r.ecash, session); } catch { back = null; }
         return { ok: false, why: `the pocket's notes were not taken here: ${(e && e.message) || e}`, returned: !!(back && back.ok) };
       }
+      try { endOf.set(String(r.round).toLowerCase(), Number(roundEndMs(decodeRoundContract(fromHex(String(contractHex)))))); } catch { /* no end read: the fallback bound */ }
       return { ok: true, round: r.round, amountMsat: BigInt(String(r.amountMsat)), received: got, balance: r.balance || null, player: r.player || null, order: r.order ?? order };
     },
-    /** The entry's lock took the pocket: the frame no longer shows it in play. */
-    spent: (round) => client.spent(String(round), session),   // kanban #5086: an ask that moves a pocket names its session key
+    /**
+     * The entry's lock took the pocket: the frame no longer shows it in play once the round's seats have verified the lock - asked again
+     * until then (kanban #5086, bounded; see SPENT_FIRST_WAIT_MS). -> the frame's last answer, with `asks` and, when it gave up, `gaveUp`.
+     */
+    spent(round, { sleep = (ms) => new Promise((res) => setTimeout(res, ms)), untilMs = null } = {}) {
+      const rh = String(round).toLowerCase();
+      if (asking.has(rh)) return asking.get(rh);
+      const until = Number.isFinite(untilMs) ? untilMs : endOf.has(rh) ? endOf.get(rh) : now() + SPENT_FALLBACK_MS;
+      const run = (async () => {
+        let wait = SPENT_FIRST_WAIT_MS, last = null;
+        for (let asks = 1; ; asks++) {
+          try { last = await client.spent(String(round), session); } catch (e) { last = { ok: false, why: `the wallet did not answer: ${(e && e.message) || e}` }; }   // kanban #5086: an ask that moves a pocket names its session key
+          if (last && last.ok) return { ...last, asks };
+          // a pocket the frame does not hold (never, or gone) is no "not yet"
+          if (last && /no pocket of that round/.test(String(last.why || ''))) return { ...last, asks, gaveUp: 'the frame holds no pocket of that round' };
+          if (asks >= SPENT_MOST_ASKS) return { ...(last || { ok: false }), asks, gaveUp: `${asks} asks` };
+          if (now() + wait >= until) return { ...(last || { ok: false }), asks, gaveUp: 'the round has ended' };
+          await sleep(wait);
+          wait = Math.min(wait * 2, SPENT_MOST_WAIT_MS);
+        }
+      })().finally(() => { asking.delete(rh); });
+      asking.set(rh, run);
+      return run;
+    },
     /** WHAT THE SESSION WALLET HOLDS, BACK TO THE MAIN WALLET (the rest of a pocket, a payout, a refund). */
     async sweep({ haveMsat, send, round = null }) {
       const have = BigInt(haveMsat || 0n);
