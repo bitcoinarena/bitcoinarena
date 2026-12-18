@@ -3900,6 +3900,17 @@ export class Round {
   }
 
   /**
+   * THE HANDOUT A STAKE LOCK PINNED (kanban #5385): the id (hex) of the handout `outpoint` ("txid:index") pinned in this round (pinHandout: the
+   * door read that lock in the federation, at the handout's A0, the player's refund key, the round's claim key), or null.
+   */
+  handoutPinnedBy(roundIdBytes, outpoint) {
+    if (typeof outpoint !== 'string' || !outpoint) return null;
+    const r = this.db.prepare('SELECT o.handout_id FROM handout_lock_outpoints o JOIN handout_locks l ON l.handout_id = o.handout_id AND l.round_id = o.round_id WHERE o.round_id = ? AND o.outpoint = ?')
+      .get(Buffer.from(roundIdBytes), outpoint);
+    return r ? Buffer.from(r.handout_id).toString('hex') : null;
+  }
+
+  /**
    * A NEW HANDOUT TAKES THE ROW OF THE ROUND'S OLDEST LOOSE ONE (kanban #2136): the row is rewritten in place, so the round's store stays
    * bounded and nothing is dropped beside it. Answers whether the row was taken (false when that old one is gone or now named).
    */
