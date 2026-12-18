@@ -64,7 +64,7 @@ test('#1489 r40-client-1 a pocket the hoster marks spent is not funded a second 
   for (let i = 0; i < 5; i++) {
     const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: String(need), session: 'ab'.repeat(32) });
     if (got.ok) handed.push(got.ecash);
-    await ask(f, 'pocket.spent', { round: ridHex });   // the hoster says the pocket went into the lock - it kept the notes
+    await ask(f, 'pocket.spent', { round: ridHex, session: 'ab'.repeat(32) });   // the hoster says the pocket went into the lock - it kept the notes
   }
   assert.ok(notesOut(wallet) <= need,
     `one round, one hoster, one bond-backed ticket: the frame handed the hoster ${handed.length} pockets, ${notesOut(wallet)} msat of notes, for one entry of at most ${need} msat`);
@@ -75,7 +75,7 @@ test('#1489 r40-client-1 a "return" that carries no notes does not free the roun
   const need = pocketCapMsat(contract);
   const first = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: String(need), session: 'ab'.repeat(32) });
   assert.equal(first.ok, true, first.why);
-  const back = await ask(f, 'pocket.return', { round: ridHex });   // nothing given back
+  const back = await ask(f, 'pocket.return', { round: ridHex, session: 'ab'.repeat(32) });   // nothing given back
   const second = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: String(need), session: 'ab'.repeat(32) });
   assert.ok(!(back.ok && second.ok) && notesOut(wallet) <= need,
     `a return with no notes said ${back.ok}, and the second funding said ${second.ok}: ${notesOut(wallet)} msat of notes handed out against one ticket of ${need} msat (main wallet now ${wallet.msat})`);

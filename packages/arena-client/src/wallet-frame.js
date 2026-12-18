@@ -23,7 +23,7 @@
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
-import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
+import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
 
 export const WALLET_FRAME_PROTO = 'arena-wallet/1';
 // THE PAIRING MESSAGES BY NAME (kanban #5088): their kinds and the one builder of a 'paired' message, used by the login page and its popup alike
@@ -107,10 +107,25 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const scope = { session: String(session).toLowerCase(), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
       let scopeSig = null;
       scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
-      pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs) });
+      pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs),
+        scope: { ...scope, sig: scopeSig } });
       return { ok: true, round: ridHex, amountMsat: String(amount.amountMsat), ecash: sent.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig },
         balance: await balance() };
   }
+  // THE SESSION KEY'S SCOPE LIMITS WHAT THE NODE PAGE MAY ASK (ruling 14792 point 3, kanban #5086): an ask that moves a pocket names the
+  // session key the pocket was funded for, and the scope this frame signed must stand - signed by this player's identity key, naming this
+  // pocket's ticket, unexpired where money goes out (pay). Taking notes back (return) and marking a lock (spent) move no money out of the
+  // main wallet, so an expired scope does not stop them; a stranger session key or a scope that does not read does.
+  // NOTE: the session key is NAMED by the ask, not proven - any script of the parent's origin can name it (see the #5086 proposal).
+  const scopeHolds = (p, session, { live }) => {
+    const sc = p && p.scope;
+    if (!sc || typeof sc !== 'object') return refuse('that pocket has no scope the player signed');
+    if (!/^[0-9a-f]{64}$/.test(String(session || '').toLowerCase()) || String(session).toLowerCase() !== String(sc.session).toLowerCase()) return refuse('the ask is not from that pocket\'s session key');
+    if (!p.ticketId || String(sc.ticketId).toLowerCase() !== String(p.ticketId).toLowerCase()) return refuse('the scope names another ticket');
+    const st = pocketScopeStands(sc, { player: identity.pubkey, verify, nowMs: live ? now() : 0 });
+    if (!st.ok) return refuse(`that pocket's scope does not stand: ${st.why}`);
+    return null;
+  };
   const asks = {
     hello: async () => ({ ok: true, player: toHex(identity.pubkey), hoster }),
     balance: async () => balance(),
@@ -138,9 +153,10 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
 
     },
     // WHAT THE POCKET STILL HOLDS, BACK AT ONCE (ruling point 1): the notes received into the main wallet
-    'pocket.return': async ({ round, ecash }) => {
+    'pocket.return': async ({ round, ecash, session }) => {
       const p = pockets.get(String(round || '').toLowerCase());
       if (!p) return refuse('no pocket of that round');
+      const no = scopeHolds(p, session, { live: false }); if (no) return no;
       if (typeof ecash === 'string' && ecash) {
         let got; try { got = JSON.parse(await wallet.receiveEcash(ecash)); } catch (e) { return refuse(`the notes were not taken: ${(e && e.message) || e}`); }
         if (!got || (got.state !== 'Success' && got.state !== 'AlreadyReceived')) return refuse(`the notes were not taken: ${got && got.state}`);
@@ -149,21 +165,24 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       return { ok: true, balance: await balance() };
     },
     // THE POCKET WENT INTO THE ROUND'S LOCK (the payout names the main wallet): no longer shown as in play
-    'pocket.spent': async ({ round }) => {
+    'pocket.spent': async ({ round, session }) => {
       const p = pockets.get(String(round || '').toLowerCase());
       if (!p) return refuse('no pocket of that round');
+      const no = scopeHolds(p, session, { live: false }); if (no) return no;
       if (p.state === 'funded') p.state = 'spent';
       return { ok: true, balance: await balance() };
     },
     // NWC STAYS HERE (ruling point 4): the node page asks per payment; paid only within a live pocket's amount
-    pay: async ({ round, bolt11 }) => {
+    pay: async ({ round, bolt11, session }) => {
       if (!nwc) return refuse('no wallet connection');
       const p = pockets.get(String(round || '').toLowerCase());
       if (!p || p.state !== 'funded' || !(now() < p.closeMs)) return refuse('no live pocket of that round to pay from');
+      const no = scopeHolds(p, session, { live: true }); if (no) return no;
       let inv; try { inv = decodeBolt11(String(bolt11)); } catch { inv = null; }
       const msat = inv && inv.amountMsat != null ? BigInt(inv.amountMsat) : null;
       if (msat === null || msat <= 0n) return refuse('an invoice without an amount is not paid');
       if (p.paidMsat + msat > p.amountMsat) return refuse(`that invoice asks more than the pocket's ticket (${p.amountMsat - p.paidMsat} msat left)`);
+      if (p.paidMsat + msat > BigInt(String(p.scope.mostMsat))) return refuse(`that invoice asks more than the scope allows (${BigInt(String(p.scope.mostMsat)) - p.paidMsat} msat left)`);
       p.paidMsat += msat;
       try { return { ok: true, paid: await nwc.pay(String(bolt11)) }; } catch (e) { p.paidMsat -= msat; return refuse(`not paid: ${(e && e.message) || e}`); }
     },
@@ -204,7 +223,8 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
     frame.postMessage({ proto: WALLET_FRAME_PROTO, id, ask: name, args }, origin);
   });
   return { origin, ask, balance: () => ask('balance'), hello: () => ask('hello'), pockets: () => ask('pockets'),
-    fund: (o) => ask('pocket.fund', o), giveBack: (round, ecash) => ask('pocket.return', { round, ecash }), spent: (round) => ask('pocket.spent', { round }), pay: (round, bolt11) => ask('pay', { round, bolt11 }) };
+    fund: (o) => ask('pocket.fund', o), giveBack: (round, ecash, session) => ask('pocket.return', { round, ecash, session }), spent: (round, session) => ask('pocket.spent', { round, session }),
+    pay: (round, bolt11, session) => ask('pay', { round, bolt11, session }) };
 }
 
 /**
@@ -223,9 +243,14 @@ export function pairingAnswer(ev, { selfOrigin, pairing }) {
  *  round's entry close a pocket is dropped. */
 export const WALLET_POCKETS_KEY = 'arena.wallet.pockets';
 const POCKET_STATES = ['funding', 'funded', 'spent', 'returned'];
+// the scope kept beside a pocket (kanban #5086: public - a session public key, a ticket id, two numbers and the player's signature), so a reloaded
+// frame still checks every ask against it; a row that does not read keeps no scope and its pocket is refused pay/return/spent
+const scopeRow = (sc) => (sc && /^[0-9a-f]{64}$/.test(String(sc.session)) && /^[0-9a-f]{64}$/.test(String(sc.ticketId)) && /^\d+$/.test(String(sc.mostMsat))
+  && /^\d+$/.test(String(sc.expiryMs)) && /^[0-9a-f]{128}$/.test(String(sc.sig))
+  ? { session: String(sc.session), ticketId: String(sc.ticketId), mostMsat: String(sc.mostMsat), expiryMs: String(sc.expiryMs), sig: String(sc.sig) } : null);
 export function savePockets(storage, pockets) {
   const rows = [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, ticketId: p.ticketId || null,
-    paidMsat: String(p.paidMsat || 0n), closeMs: Number(p.closeMs) }));
+    paidMsat: String(p.paidMsat || 0n), closeMs: Number(p.closeMs), ...(p.scope ? { scope: p.scope } : {}) }));
   try { storage.setItem(WALLET_POCKETS_KEY, JSON.stringify(rows)); return true; } catch { return false; }
 }
 export function loadPockets(storage, nowMs = Date.now()) {
@@ -236,7 +261,7 @@ export function loadPockets(storage, nowMs = Date.now()) {
     if (!(Number(r.closeMs) + 86400000 > nowMs)) continue;
     // a funding the reload cut short is kept as funded: its notes may have moved, so the round gets no second pocket and the line shows it
     out.set(r.round, { round: r.round, amountMsat: BigInt(r.amountMsat), state: r.state === 'funding' ? 'funded' : r.state, ticketId: r.ticketId || null,
-      paidMsat: BigInt(r.paidMsat), closeMs: Number(r.closeMs) });
+      paidMsat: BigInt(r.paidMsat), closeMs: Number(r.closeMs), ...(scopeRow(r.scope) ? { scope: scopeRow(r.scope) } : {}) });
   }
   return out;
 }
