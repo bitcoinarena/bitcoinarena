@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { lockRound, lockAndPlay } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, proposalsFor } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
@@ -45,7 +45,7 @@ test('wf1489 sm1 market 5: two overlapping leads (k and k+1) split the seats; bo
   const untilCutoff = async (k, extra = 20) => { while (testNow() < (k + 1) * B + extra) await wait(5); };
   const setOf = (k, L, ids) => {
     const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
-    return { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
+    return { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, k, ids) };
   };
   const post = async (d, rec) => { const r = await fetch(`${base(d)}/batch?round=${rid}`, { method: 'POST', body: JSON.stringify(rec) }); return `${r.status} ${(await r.text()).slice(0, 90)}`; };
   try {

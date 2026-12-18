@@ -46,6 +46,7 @@ import { entryFeeMsat, entryFeeBpsOf } from '../../arena-protocol/src/fee.js';
 import { pluginForRound } from '../src/plugins.js';
 import { refundKeyOf, lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
 import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
+import { proposalDigest } from '../src/order-batch.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { HOSTED } from './plugins/hosted.js';
 import { splitDonation, donationSetPaysKeys } from '../../arena-protocol/src/donation.js';
@@ -485,6 +486,12 @@ export const proposerOf = (w) => {
   const first = askerOrder(w.rid, nodes.map((d) => d.round.pubkey)).order[0];
   return nodes.find((d) => toHex(d.round.pubkey) === toHex(first));
 };
+/**
+ * The signed proposals a leader carries with batch k's set (RULED #4361 (b)): every seat naming `orders`, signed with its own key. A set a test
+ * hands out by hand carries them as lead() does, so a seat that missed it can sign it late (RULED #5533 (a): without them it answers "not yet").
+ */
+export const proposalsFor = (w, k, orders) => w.nodes.map((d) => ({ seat: toHex(d.round.pubkey), orders,
+  signature: toHex(schnorr.sign(proposalDigest(w.rid, k, orders), d.round.identity.secret)) }));
 export const standing = async (d, w) => (await fetch(`http://127.0.0.1:${d.port}/lock-settlement?round=${toHex(w.rid)}`)).json();
 // CLOSE, AND - THE REPLAYS DONE, EVERY RESULT HELD INSIDE THE WINDOW - SKIP THE FIXTURES' CLOCK PAST final_after (the round's
 // end + 600 s + 5 s), where a seat decides the window and may sign FINAL. `window: false` stays inside the window.

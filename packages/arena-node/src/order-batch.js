@@ -547,7 +547,7 @@ export class OrderBook {
     const events = this.db.prepare('SELECT kind, body FROM market_book_events WHERE round_id = ? AND batch IS NULL AND received_ms < ? '
       + "AND (kind <> 'cancel' OR lower(entry_id) IN (SELECT order_id FROM market_orders WHERE round_id = ?)) ORDER BY event_id").all(rid, cutoff, rid);
     const pending = this.db.prepare('SELECT k, batch_id, record, own_sig, reports FROM market_batches WHERE round_id = ? AND certificate IS NULL ORDER BY k').all(rid)
-      .map((r) => ({ k: String(r.k), batchId: r.batch_id, record: { ...JSON.parse(r.record), ...(r.reports ? { reports: JSON.parse(r.reports) } : {}) }, ownSig: r.own_sig }));
+      .map((r) => ({ k: String(r.k), batchId: r.batch_id, record: OrderBook.served(r), ownSig: r.own_sig }));
     // SIGNED, AND REMEMBERED (§0A.7b.5 RULED 2026-11-07, kanban #1313/#1330): the seat signs its answer - the orders it reports for batch k before
     // the cutoff - and keeps them, so it refuses a batch that leaves one out (#signGuard): omission by the leader was silence, and a free look at
     // the uniform price. Only once the cutoff has passed: what it reports then is what the batch must carry.
@@ -1013,6 +1013,13 @@ export class OrderBook {
     if (r.leaderSig !== undefined) out.leaderSig = r.leaderSig;
     return out;
   }
+
+  /** A stored row's record of batch k with the signed proposals kept beside it: served together for a decision (RULED #5533 (a) point 2). */
+  static served(row) {
+    const record = JSON.parse(row.record);
+    if (row.reports) record.reports = JSON.parse(row.reports);
+    return record;
+  }
   /**
    * RULED #5533 (a), comment 16583: beside the record, the signed proposals carried with it (#reportsShown checked them), so a seat that serves
    * k for a decision serves the evidence it was signed on. At most one per seat; never in the signed bytes.
@@ -1204,7 +1211,7 @@ export class OrderBook {
    * hands its set out in its own interval, and the void ask comes from a later batch's leader - so no ask raced to the seats while k's set is
    * on its way voids it (the next leader decides it at once, as #1150's tests ask: a void at the very next batch, its orders in that one).
    */
-  async voidAsk(roundIdBytes, k, ask = null) {
+  async voidAsk(roundIdBytes, k, ask = null, { by = Infinity } = {}) {
     const m = this.market(roundIdBytes);
     if (!m.ok) return m;
     const rid = Buffer.from(roundIdBytes), seat = toHex(this.round.pubkey);
@@ -1227,7 +1234,7 @@ export class OrderBook {
     // seat came back. A void ask that carries k's record and the signatures of at least n - needed + 1 seats (one of them honest, so
     // the set was signed at its cutoff, not back-dated) is signed here as POST /batch would sign it, with every other check
     if (state === BATCH.ABSENT && ask && ask.record) {
-      const s = await this.#lateSign(roundIdBytes, m, k, ask);
+      const s = await this.#lateSign(roundIdBytes, m, k, ask, by);
       if (s.ok) return { ok: true, seat, signed: s.signature, batchId: ask.batchId };
       if (s.notYet) return s;
       state = this.#state(rid, k);
@@ -1239,14 +1246,14 @@ export class OrderBook {
       state = moved.ok ? BATCH.DECLINED : this.#state(rid, k);
     }
     if (state === BATCH.DECLINED || state === BATCH.VOID) return declined();
-    const held = this.db.prepare('SELECT batch_id, own_sig, certificate, record FROM market_batches WHERE round_id = ? AND k = ?').get(rid, k);
+    const held = this.db.prepare('SELECT batch_id, own_sig, certificate, record, reports FROM market_batches WHERE round_id = ? AND k = ?').get(rid, k);
     // A SIGNER THAT HOLDS k CERTIFIED ANSWERS THE CERTIFICATE TOO (kanban #3225): the asker may hold another set of k signed, and only a
     // certificate of k decides k there (#decide's DECIDED branch) - a bare signature over this set left it pending for good
-    if (held.own_sig && held.certificate) return { ok: true, seat, signed: held.own_sig, batchId: held.batch_id, certificate: JSON.parse(held.certificate), record: JSON.parse(held.record) };
-    if (held.own_sig) { let record = null; if (v40) { try { record = JSON.parse(held.record); } catch { record = null; } }
+    if (held.own_sig && held.certificate) return { ok: true, seat, signed: held.own_sig, batchId: held.batch_id, certificate: JSON.parse(held.certificate), record: OrderBook.served(held) };
+    if (held.own_sig) { let record = null; if (v40) { try { record = OrderBook.served(held); } catch { record = null; } }
       return { ok: true, seat, signed: held.own_sig, batchId: held.batch_id, ...(record ? { record } : {}) }; }
     // the certified record goes with the certificate (kanban #1886): the asker checks it is a set OF BATCH k before it takes k as decided
-    return { ok: true, seat, batchId: held.batch_id, certificate: JSON.parse(held.certificate), record: JSON.parse(held.record) };
+    return { ok: true, seat, batchId: held.batch_id, certificate: JSON.parse(held.certificate), record: OrderBook.served(held) };
   }
 
   /**
@@ -1257,7 +1264,7 @@ export class OrderBook {
    * below it undecided, nothing of the set in another batch). Answers { ok, signature }, a refusal with `notYet` (the ask is not declined), or
    * why not (the ask is then declined as before).
    */
-  async #lateSign(roundIdBytes, m, k, ask) {
+  async #lateSign(roundIdBytes, m, k, ask, by) {
     const record = ask.record;
     if (!record || typeof record !== 'object' || !Array.isArray(record.orders) || String(record.k) !== String(k) || String(record.leaderSig) !== String(ask.leaderSig)) return refuse('that void ask carries no record of batch k');
     // THE CHEAP CHECKS FIRST (kanban #3919, the #2114 fault again): #recordId Ed25519-verifies every sell and cancel of the record, and it ran
@@ -1281,17 +1288,23 @@ export class OrderBook {
     const rec = this.#recordId(roundIdBytes, record);
     if (!rec.ok || rec.id !== ask.batchId) return refuse('that void ask\'s record is not the set it names');
     // RULED #5533 (a), comment 16583: judged on the same evidence as in time - k's signed proposals from the asker's record, else from the
-    // seats this seat reaches; each checked, the rest ignored. Without the threshold of them, "not yet": no signature and no decline
-    const reports = await this.#proposalsOf(roundIdBytes, m, k, record.reports);
-    const canonical = OrderBook.canonicalRecord(record);
-    if (reports.length < m.needed && (proposesEvents(m.contract) || this.#omitted(Buffer.from(roundIdBytes), Number(k), canonical).length))
-      return { ...refuse(`batch ${k}: not yet - this seat holds ${reports.length} valid proposals of it, fewer than the threshold ${m.needed} it judges the set on`), notYet: true };
-    const a = this.accept(roundIdBytes, reports.length >= m.needed ? { ...canonical, reports } : canonical, { late: true });
+    // seats this seat reaches; each checked, the rest ignored. Without the threshold of them, "not yet" at every version (point 4): no
+    // signature, since it cannot judge the orders the other seats reported, and no decline on that ground - a set it refuses on its own
+    // (an order whose locks it never verified, a sell its entry does not hold) is declined as before
+    const reports = await this.#proposalsOf(roundIdBytes, m, k, record.reports, by);
+    if (reports.length < m.needed) {
+      const own = this.#check(roundIdBytes, m, OrderBook.canonicalRecord(record), { late: true });
+      return own.ok ? { ...refuse(`batch ${k}: not yet - this seat holds ${reports.length} valid proposals of it, fewer than the threshold ${m.needed} it judges the set on`), notYet: true } : own;
+    }
+    const a = this.accept(roundIdBytes, { ...OrderBook.canonicalRecord(record), reports }, { late: true });
     return a.ok ? { ok: true, signature: a.signature } : a;
   }
 
-  /** Batch k's signed proposals that stand, one per seat: those carried first, then those the other seats keep (GET /batch-reports). */
-  async #proposalsOf(roundIdBytes, m, k, carried) {
+  /**
+   * Batch k's signed proposals that stand, one per seat: those carried first, then those the other seats keep (GET /batch-reports) - asked
+   * only when that round can end by `by` (a leader's limit, rulings 16093/16094: its own answer adds no round past it).
+   */
+  async #proposalsOf(roundIdBytes, m, k, carried, by) {
     const seats = new Set(m.seats.map((x) => String(x).toLowerCase())), withEvents = proposesEvents(m.contract), valid = new Map();
     const take = (rs) => {
       for (const r of Array.isArray(rs) ? rs.slice(0, 2 * m.seats.length) : []) {
@@ -1300,7 +1313,7 @@ export class OrderBook {
       }
     };
     take(carried);
-    if (valid.size < m.needed) {
+    if (valid.size < m.needed && this.now() + this.fetchTimeoutMs <= by) {
       const rid = toHex(roundIdBytes);
       for (const a of await Promise.all((this.peersFor(roundIdBytes) || []).map((b) => this.#ask(`${b}/batch-reports?round=${rid}&k=${k}`)))) if (a.ok && a.body) take(a.body.reports);
     }
@@ -1604,7 +1617,7 @@ export class OrderBook {
   async #proposalOf(base, rid, k) { const a = await this.#ask(`${base}/batch-proposal?round=${rid}&k=${k}`); return a.ok ? a.body : null; }
 
   /** A pending batch decided, from the proposals and if need be the seats' answers: certified, void, or still pending. */
-  async #decide(roundIdBytes, m, k, record, id, sigs, peers, known = { sigs: [], records: new Map() }, live = null) {
+  async #decide(roundIdBytes, m, k, record, id, sigs, peers, known = { sigs: [], records: new Map() }, live = null, by = Infinity) {
     const rid = toHex(roundIdBytes);
     let counted = this.#counted(m, id, sigs);
     if (counted.length < m.needed) {
@@ -1619,7 +1632,7 @@ export class OrderBook {
       const ask = bare && { ...bare, record, sigs: counted };
       if (!ask) return { state: 'PENDING', why: `the set of batch ${k} does not read: no void ask for it` };
       const answers = await Promise.all(peers.map((b) => this.#post(b, `/batch-void-ask?round=${rid}&k=${k}`, ask)));
-      const own = await this.voidAsk(roundIdBytes, k, ask);
+      const own = await this.voidAsk(roundIdBytes, k, ask, { by });
       // AN ANSWER'S CERTIFICATE NO LONGER THAN THE ROUND'S SEATS (kanban #2175): a longer one is ignored, never verified
       const all = [own, ...answers.filter((a) => a.ok && (a.certificate == null || (Array.isArray(a.certificate) && a.certificate.length <= m.seats.length)))];
       // a seat that holds the batch certified without having signed it answers the certificate (kanban #1150: it used to decline it)
@@ -1826,7 +1839,7 @@ export class OrderBook {
       const tally = (bid) => q.sigs.filter((s) => s.batchId === bid).length;
       const [id, record] = [...q.ids].sort((a, b) => tally(b[0]) - tally(a[0]))[0];
       const d = await this.#decide(roundIdBytes, m, pk, record, id, q.sigs.filter((s) => s.batchId === id), peers, { sigs: q.sigs, records: q.ids },
-        new Set(proposals.map((p) => p && p.seat).filter(Boolean)));
+        new Set(proposals.map((p) => p && p.seat).filter(Boolean)), this.cutoffOf(k) + Math.min(this.maxLagMs, m.seats.length * this.intervalMs));
       // A LAPSED BATCH DOES NOT HOLD THE BOOK (kanban #4123, ruling #4356 part 2): undecided BATCH_LAPSE_MS past its cutoff, it is passed over
       // and every order its sets name is held out of this batch - never matched twice, should its certificate appear later
       if (d.state === 'PENDING' && this.lapsed(pk)) {
