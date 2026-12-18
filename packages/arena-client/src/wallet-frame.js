@@ -99,9 +99,9 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       if (!st.ok) return refuse(asked.full ? POCKET_HOST_FULL : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7) });
       let sent; try { sent = JSON.parse(await wallet.sendEcash(String(amount.amountMsat))); } catch (e) { return refuse(`the main wallet could not pay the pocket: ${(e && e.message) || e}`); }
       if (!sent || typeof sent.ecash !== 'string') return refuse('the main wallet answered no notes');
-      const scope = { session: String(session || ''), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
+      const scope = { session: String(session).toLowerCase(), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs) };
       let scopeSig = null;
-      if (/^[0-9a-f]{64}$/.test(scope.session)) scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
+      scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
       pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs) });
       return { ok: true, round: ridHex, amountMsat: String(amount.amountMsat), ecash: sent.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig },
         balance: await balance() };
@@ -119,6 +119,8 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const amount = pocketAmountFor(c, { needMsat: BigInt(String(needMsat || 0)), playerMostMsat });
       if (!amount.ok) return refuse(amount.why);
       if (!(BigInt(now()) < BigInt(c.entryCloseMs))) return refuse('that round\'s entry is closed');
+      // kanban #5086: no pocket without the node page's session key - the scope the player signs names it; a missing or bad one was a null signature
+      if (!/^[0-9a-f]{64}$/.test(String(session || '').toLowerCase())) return refuse('a pocket needs the node page\'s session key, 32 bytes hex');
       // ONE POCKET A ROUND FOR THE FRAME'S LIFE (kanban #5382): a round that has one in any state - being funded, funded, spent or given
       // back - gets no second; the seats count one ticket per round and hoster against the bond, so a re-fund (after a spent/return without
       // notes, or several asks in the same tick) took the player's money past the bond. The place is taken before the first await.

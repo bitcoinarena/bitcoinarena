@@ -63,7 +63,7 @@ function start({ seedHex, nwc, nodes }, how) {
     return seats.length ? { ok: true, seats } : { ok: false, why: 'the round names no seat this frame could check' };
   };
   server = walletFrameServer({ nodes, parentOrigin: PARENT, wallet: mainWalletOf(seed), identity, committeeOf, verify: pageCurve.verify, pockets: framePockets,
-    nwc: nwc ? { pay: async () => { throw new Error('NWC payments from the frame come with the lobby part'); } } : null });
+    nwc: null });   // kanban #5086: NWC from the frame comes with the lobby wiring; until then no stub that answers pay with a throw
   server.nodes = nodes;
   tell({ paired: true, hoster: server.hoster, keepWhy, how, wantsSealed: true });
 }
