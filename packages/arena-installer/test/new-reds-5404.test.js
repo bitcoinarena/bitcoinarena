@@ -15,8 +15,14 @@ const ROOT = join(import.meta.dirname, '..', '..', '..');
 const T = '2026-12-17T21:49:07.0634211Z ';
 const FORBIDDEN = /no new red|\bsame\b|\bknown\b|base red|passed there|failed there too, \d/i;
 
-/** Real output of node --test over files { 'test/x.test.mjs': body }, one file at a time, in name order. */
+const outs = new Map();
+/** Real output of node --test over files { 'test/x.test.mjs': body }, one file at a time, in name order; once per set of files. */
 function nodeOut(files) {
+  const id = JSON.stringify(files);
+  if (!outs.has(id)) outs.set(id, spawnTests(files));
+  return outs.get(id);
+}
+function spawnTests(files) {
   const dir = mkdtempSync(join(tmpdir(), 'new-reds-out-'));
   try {
     for (const [name, body] of Object.entries(files)) {
