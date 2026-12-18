@@ -41,6 +41,11 @@ export const pairedMessage = (p, nonce = null) => ({ proto: WALLET_FRAME_PROTO, 
   ...(/^[0-9a-f]{64}$/.test(String(p.walletKey || '')) ? { walletKey: p.walletKey } : {}) });
 /** How long the lobby waits for one answer of the frame (a pocket's tickets ask every seat). */
 export const WALLET_CALL_MS = 20000;
+/** THE ASKS THAT TALK TO THE FEDERATION OR EVERY SEAT (kanban #5540): funding a pocket (federation spend + a ticket from every seat), its key,
+ *  a payment, a give-back and a collect took longer than WALLET_CALL_MS on a loaded testnet (devnet RPS pocket round 0a7c0b52, 12-18: player B
+ *  refused with "the wallet did not answer" while the frame was still funding). They wait this long; the plain reads keep WALLET_CALL_MS. */
+export const WALLET_LONG_CALL_MS = 90000;
+export const WALLET_LONG_ASKS = Object.freeze(['pocket.fund', 'pocket.key', 'pocket.return', 'pocket.dayconsent', 'pay', 'collect', 'deposit', 'receive']);
 /** Each seat is asked for its ticket signature at most this long; a threshold answering is enough. */
 export const POCKET_TICKET_ASK_MS = 6000;
 
@@ -478,7 +483,7 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
  * THE LOBBY'S SIDE: `frame` the frame's window (iframe.contentWindow), `trustedOrigin` the login page's origin handed over. Every ask is posted
  * with that origin as target; a reply is taken only from that window and that origin.
  */
-export function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.addEventListener('message', f), ms = WALLET_CALL_MS } = {}) {
+export function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.addEventListener('message', f), ms = WALLET_CALL_MS, longMs = WALLET_LONG_CALL_MS } = {}) {
   const origin = walletOriginOf(trustedOrigin);
   if (!origin) throw new Error('the wallet frame\'s origin is the login page\'s own, and none was handed over');
   const waiting = new Map(); let n = 0;
@@ -489,7 +494,7 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
   });
   const ask = (name, args = {}) => new Promise((resolve) => {
     const id = `${Date.now().toString(36)}-${++n}`;
-    const t = setTimeout(() => { waiting.delete(id); resolve({ ok: false, why: 'the wallet did not answer' }); }, ms);
+    const t = setTimeout(() => { waiting.delete(id); resolve({ ok: false, why: 'the wallet did not answer' }); }, WALLET_LONG_ASKS.includes(name) ? Math.max(ms, longMs) : ms);
     waiting.set(id, { resolve, t });
     frame.postMessage({ proto: WALLET_FRAME_PROTO, id, ask: name, args }, origin);
   });
