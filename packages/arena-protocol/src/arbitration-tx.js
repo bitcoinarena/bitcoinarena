@@ -41,13 +41,18 @@ export function arbitrationCommitment(proofId, slashHeight, hint = new Uint8Arra
 
 /** And the reading of it: the proof id, the slash height and the hint a transaction's outputs commit to, or null. */
 export function arbitrationCommitmentIn(outputs) {
+  for (const c of arbitrationCommitmentsIn(outputs)) return c;
+  return null;
+}
+
+/** Every output that reads as such a commitment, in output order (kanban #5084: the one shape parser census.js shares). */
+export function* arbitrationCommitmentsIn(outputs) {
   for (const o of outputs || []) {
     const s = o.script;
     if (!s || s[0] !== 0x6a || s.length < 2 + 36 || s[1] < 36 || s.length !== 2 + s[1]) continue;
     const b = s.subarray(2);
-    return { proofId: b.subarray(0, 32), slashHeight: ((b[32] << 24) | (b[33] << 16) | (b[34] << 8) | b[35]) >>> 0, hint: b.subarray(36) };
+    yield { proofId: b.subarray(0, 32), slashHeight: ((b[32] << 24) | (b[33] << 16) | (b[34] << 8) | b[35]) >>> 0, hint: b.subarray(36) };
   }
-  return null;
 }
 
 /**
