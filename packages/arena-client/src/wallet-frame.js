@@ -305,7 +305,8 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const rid = roundId(c);
       let got; try { got = await collect({ contract: c, roundId: rid, order: n }); } catch (e) { return refuse(`not collected: ${(e && e.message) || e}`); }
       const p = pockets.get(toHex(rid)); if (p && got && got.collected) p.collected = true;
-      return withBalance({ ok: true, collected: !!(got && got.collected), creditedMsat: String((got && got.creditedMsat) || 0n), why: (got && got.why) || null });
+      // final: the frame's look read the round final (kanban #5845: a lost round's "nothing collected" is an answer, not a wait)
+      return withBalance({ ok: true, collected: !!(got && got.collected), creditedMsat: String((got && got.creditedMsat) || 0n), why: (got && got.why) || null, final: !!(got && got.final) });
     },
     balance: async () => balance(),
     // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key), order }

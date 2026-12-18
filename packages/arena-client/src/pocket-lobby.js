@@ -191,6 +191,48 @@ export function framedPlayer(got, roundId) {
 }
 
 /**
+ * A ROUND ENTERED UNDER THE FRAME'S ROUND KEY, SHOWN BY WHAT THE FRAME COLLECTS (kanban #5845, devnet RPS pocket round 211cb9f3, 12-18: the
+ * winner read "No payout · No stake back: this tab keeps no lock for this round" the moment the round was final, the pending line went, and
+ * the 1,800 sat came in ~4 min later at the frame's next minute collect). The tab's own look runs on the session seed, which holds no key of
+ * a framed entry, so its "none" is no answer for that round: the round stays open until the frame's collect answers, the frame is asked at
+ * once when the tab sees the round final, and the amount the frame credited is what the tab says.
+ * `framed` is index.html's ARENA_POCKET_FRAMED ({ '<round hex>:<order>': { contractHex, order, ... } }); each entry is kept in place.
+ */
+export const FRAMED_AFTER_FINAL_ASKS = 5;   // an older frame never says final: its "not collected" this many times past the final releases the round
+const FRAMED_ASKING = new WeakSet();
+export function framedRoundOf(framed, roundIdHex, order = 0) {
+  if (!framed || typeof framed !== 'object') return null;
+  const r = framed[`${String(roundIdHex).toLowerCase()}:${Number(order) || 0}`];
+  return r && typeof r === 'object' && typeof r.contractHex === 'string' ? r : null;
+}
+/** The tab's own look read the round final: the frame is asked on the next step, its backoff started again. */
+export function framedSawFinal(r) {
+  if (!r || r.finalSeen) return;
+  r.finalSeen = true; r.nextMs = 0; r.tries = 0;
+}
+/** ONE ASK OF THE FRAME FOR ONE ROUND (the minute timer and the tab's look both): null when not due, done, or already being asked. */
+export async function collectFramedRound(pocket, r, { nowMs = Date.now() } = {}) {
+  if (!r || r.done || (r.nextMs && nowMs < r.nextMs) || FRAMED_ASKING.has(r)) return null;
+  FRAMED_ASKING.add(r);
+  let got;
+  try { got = await pocket.collect(r.contractHex, r.order || 0); } catch (e) { got = { ok: false, why: (e && e.message) || String(e) }; }
+  finally { FRAMED_ASKING.delete(r); }
+  if (got && got.ok && got.collected) { r.done = true; r.collectedMsat = String(got.creditedMsat || '0'); return got; }
+  // a frame that read the round final and found nothing owed (a lost round): the tab says its own line
+  if (got && got.ok && got.final === true) { r.done = true; r.nothingOwed = true; return got; }
+  r.tries = (r.tries || 0) + 1; r.nextMs = nowMs + Math.min(600000, 30000 * r.tries);
+  if (r.finalSeen) r.afterFinal = (r.afterFinal || 0) + 1;
+  if (r.tries > 200) r.done = true;
+  return got || { ok: false, why: 'the wallet did not answer' };
+}
+/** What the tab does with its own look of a framed round: hold (keep it open and its pending line), collected (creditedMsat), or released. */
+export function framedHold(r) {
+  if (r && r.collectedMsat !== undefined) return { state: 'collected', creditedMsat: BigInt(/^\d+$/.test(String(r.collectedMsat)) ? r.collectedMsat : 0) };
+  if (!r || r.nothingOwed || r.done || (r.afterFinal || 0) >= FRAMED_AFTER_FINAL_ASKS) return { state: 'released' };
+  return { state: 'hold' };
+}
+
+/**
  * THE LOBBY'S POCKET, STARTED (index.html, once at load, in pocket mode only - else null): the wallet frame mounted; its balance read once
  * paired and every `everyMs` into onBalance(b); the pocket itself (pocketLobby) made at first use, once the page's curve is loaded. Where the
  * browser keeps the frame from its own origin's cookie (WebKit, third-party cookies off) the frame waits for one tap: `connect(el)` lays the
