@@ -10101,8 +10101,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // versions only when the tile's has no round of that kind
       // A WALLET WHOSE MONEY IS STILL ARRIVING (kanban #5112, daily play test 2026-12-16 01:19Z, Next Block paid with a new wallet: a round whose entry
       // closed 48 s after the tap, "the round's entry closed ... before the deposit arrived"): a paid kind's round is picked with at least 2 minutes left
-      const leadFor = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return Number(stakeSats) > 0 && (!b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0) ? Math.max(minLeftMs, 120000) : minLeftMs; };
-      const pickOf = (rows, stakeSats) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); const minLeft = leadFor(stakeSats); return ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs: minLeft }) || ARENACLIENT.hostedPick(rows, { stakeSats, minLeftMs: minLeft }); };
+      // TWO PLAYERS WHO TAP TOGETHER MEET (kanban #5380, WebKit daily on the live page 2026-12-18 00:09:00Z, RPS paid: A and B tapped Play for 100 sat
+      // in the same second; A's sats were still arriving (2 min lead, c1d121a9), B's were in (45 s lead, ab5f3b06) - two rounds, each player alone,
+      // both void): a head-to-head paid kind takes the long lead for every player, so the pick hangs on the rows only (ties by id in hostedPick),
+      // and a round where a player waits (a signed tap the test opponent's door lists) goes first
+      const waitingSeen = { at: 0, ids: null };
+      const waitingRefresh = () => {
+        if (!headToHead || !window.ARENA_OPPONENT_URL || Date.now() - waitingSeen.at < 5000) return;
+        waitingSeen.at = Date.now();
+        fetch(window.ARENA_OPPONENT_URL, { signal: AbortSignal.timeout(3000) }).then((x) => x.json())
+          .then((j) => { waitingSeen.ids = new Set(((j && j.wants) || []).filter((w) => w && w.tapped).map((w) => String(w.round || ''))); }).catch(() => {});
+      };
+      const leadFor = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return Number(stakeSats) > 0 && (headToHead || !b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0) ? Math.max(minLeftMs, 120000) : minLeftMs; };
+      const pickOf = (rows, stakeSats) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); const minLeft = leadFor(stakeSats), waiting = waitingSeen.ids; return ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs: minLeft, waiting }) || ARENACLIENT.hostedPick(rows, { stakeSats, minLeftMs: minLeft, waiting }); };
       // ONE MORE JOIN WHEN A NEW WALLET'S FIRST STAKE CAME TOO LATE (kanban #5369, daily play test 2026-12-17 15:59Z, 16:52Z, 17:23Z, 17:34Z: a
       // fresh wallet's first Next Block PLAY - its welcome sats in another federation than the round's - was refused with "the round's entry
       // closed ... before the deposit arrived: nothing was taken", even with 98 s left; a second PLAY 1 s later reached the game in 12 s, the sats
@@ -10178,6 +10189,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             else join(w0.stakeSats, { auto: true });
           } }
         const open = openRows();
+        waitingRefresh();   // kanban #5380: the rounds where a player waits, for the next pick
         const kinds = keepWaited(ARENACLIENT.hostedKinds(open));   // kanban #5379: a waited kind keeps its card
         const key = kinds.map((k) => k.stakeSats).join(',');
         if (quiet) {

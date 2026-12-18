@@ -55799,11 +55799,19 @@ const hostedPlayLabel = (stakeSats) => (Number(stakeSats) > 0 ? `Play for ${Numb
  * node, and its stake was then refused "its lobby does not list it"): the soonest open round of that stake with at least `minLeftMs` left - the time
  * to reach the node, choose and enter - else the one that closes last. null when none of that stake is open.
  */
-function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0 } = {}) {
+// THE SAME ROUND FOR EVERY PAGE (kanban #5380, WebKit daily on the live page 2026-12-18 00:09:00Z, RPS paid: two players tapped Play in the same
+// second, one page picked c1d121a9 and the other ab5f3b06, each sat alone and both rounds voided): rounds closing together were left in the order
+// the seats' listings came in, which differs per page - ties now go by round id. `waiting`: round ids where a player already waits (a Set, or
+// null); such a round of the kind, with the lead, is picked before an emptier one, so the next player meets him.
+function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0, waiting = null } = {}) {
   const open = (rows || []).filter((r) => r && hostedSats(r) === Number(stakeSats) && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS)
-    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs));
+    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs) || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0));
   if (!open.length) return null;
-  return open.find((r) => Number(r.entryCloseMs) - Number(nowMs) >= Number(minLeftMs)) || open[open.length - 1];
+  const fits = (r) => Number(r.entryCloseMs) - Number(nowMs) >= Number(minLeftMs);
+  const met = waiting && typeof waiting.has === 'function' ? open.find((r) => fits(r) && waiting.has(String(r.id))) : null;
+  if (met) return met;
+  const late = Number(open[open.length - 1].entryCloseMs);
+  return open.find(fits) || open.find((r) => Number(r.entryCloseMs) === late);
 }
 
 /**
