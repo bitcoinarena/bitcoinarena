@@ -54,11 +54,19 @@ export function httpOriginOf(address, scheme = 'https') {
  */
 export function inlineHashes(bytes, tag) {
   const html = Buffer.from(bytes).toString('utf8');
-  const re = tag === 'script' ? /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi : /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi;
+  // ONE PASS, LINEAR (kanban #5400): a lazy whole-block regex re-scanned to the end from every opener with no closer - quadratic, 512 KiB of
+  // '<script>' openers took ~5 s of the seat thread per GET /play. Same blocks as /<tag\b([^>]*)>([\s\S]*?)<\/tag\s*>/gi: the first '>' after
+  // the opener ends it, the first closer after that ends the block; an opener with no '>' or no closer after it means none later has one either
+  const open = tag === 'script' ? /<script\b/gi : /<style\b/gi;
+  const close = tag === 'script' ? /<\/script\s*>/gi : /<\/style\s*>/gi;
   const out = [];
-  for (const m of html.matchAll(re)) {
-    if (tag === 'script' && /(^|\s)src\s*=/i.test(m[1])) continue;
-    out.push(`'sha256-${createHash('sha256').update(m[2], 'utf8').digest('base64')}'`);
+  for (let pos = 0; ;) {
+    open.lastIndex = pos; const o = open.exec(html); if (!o) break;
+    const gt = html.indexOf('>', o.index + o[0].length); if (gt < 0) break;
+    close.lastIndex = gt + 1; const c = close.exec(html); if (!c) break;
+    pos = c.index + c[0].length;
+    if (tag === 'script' && /(^|\s)src\s*=/i.test(html.slice(o.index + o[0].length, gt))) continue;
+    out.push(`'sha256-${createHash('sha256').update(html.slice(gt + 1, c.index), 'utf8').digest('base64')}'`);
   }
   return out;
 }
