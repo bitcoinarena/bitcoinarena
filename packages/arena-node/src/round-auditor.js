@@ -188,24 +188,23 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
     }
     if (!byEntry.size) return null;
     const asRow = (u) => ({ entryId: u.entryId, entry: u.entry, results: [...u.results].map(fromHexStr), seats: u.seats });
-    const rows = [];
-    for (const u of [...byEntry.values()].sort((a, b) => (toHex(a.entryId) < toHex(b.entryId) ? -1 : 1))) {
-      const row = asRow(u);
-      if (agreedRunsOf({ contract, committee, entries: [row] }).ok) { rows.push(row); continue; }
+    const rows = [], runs = [];   // each entry's agreed run, counted once
+    for (const [, u] of [...byEntry].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      const row = asRow(u), agreed = agreedRunsOf({ contract, committee, entries: [row] });
+      if (agreed.ok) { rows.push(row); runs.push(agreed.runs[0]); continue; }
       if (answered > 1 && u.seats.length === 1) { log(`[audit] ${toHex(roundId).slice(0, 16)}: entry ${toHex(u.entryId).slice(0, 16)} only ${u.seats[0]} lists, with no agreed run - left out`); continue; }
       return null;          // an entry not all agreed yet: the next pass asks again
     }
-    const agreed = agreedRunsOf({ contract, committee, entries: rows });
-    if (!agreed.ok) return null;
+    if (!rows.length) return null;
     const entries = new Map();
-    for (const [i, run] of agreed.runs.entries()) {
+    for (const [i, run] of runs.entries()) {
       const signed = rows[i].results.map((b) => { try { return decodeResult(b); } catch { return null; } })
         .find((res) => res && toHex(res.runId) === toHex(run.runId));
       entries.set(toHex(run.entryId), { entry: rows[i].entry, runId: run.runId, signed: signed ? signed.result : null, replayed: null, seats: rows[i].seats });
     }
     kept.set(toHex(roundId), { entries, protocolVersion: contract.protocolVersion });
     if (kept.size > 256) kept.delete(kept.keys().next().value);
-    return agreed.runs;
+    return runs;
   }
 
   // the bundle from the first of the entry's seats that hands it (kanban #4645: no longer one seat's answer for the whole round)
