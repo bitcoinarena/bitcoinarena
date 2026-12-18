@@ -336,7 +336,8 @@ export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrow
   }
   if (rule !== 'as-claimed') throw new Error(`no payout rule ${rule}`);
   const done = new Set(paid.map(String));
-  const r = servedFileClaims({ slash, claims: (claims || []).filter((c) => c && c.ticket && !done.has(String(c.ticket.id))).sort((a, b) => Number(a.atMs) - Number(b.atMs)), escrowMsat: 1n << 62n, lockedMsat, verify });
+  // kanban #5391: claims in the order they reached the seats (their kept atMs), ties by ticket id, so every holder builds the same list
+  const r = servedFileClaims({ slash, claims: (claims || []).filter((c) => c && c.ticket && !done.has(String(c.ticket.id))).sort((a, b) => Number(a.atMs) - Number(b.atMs) || (String(a.ticket.id) < String(b.ticket.id) ? -1 : String(a.ticket.id) > String(b.ticket.id) ? 1 : 0)), escrowMsat: 1n << 62n, lockedMsat, verify });
   let left = escrowMsat; const due = [];
   for (const p of r.paid) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
   return { due, reservesMsat: over ? left : null, refused: r.refused, waitUntilMs: over ? null : end, rule };

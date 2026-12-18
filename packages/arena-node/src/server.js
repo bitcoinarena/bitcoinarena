@@ -8669,7 +8669,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const servedFileLockedMsat = (t) => {
     try { return round.entriesOf(fromHex(t.round)).filter((e) => toHex(e.entry.playerPubkey) === String(t.player)).reduce((a, e) => a + BigInt(e.entry.stakeMsat || 0n), 0n); } catch { return 0n; }
   };
-  const servedFileClaimsOf = (proofHex) => round.db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms').all(proofHex).map((r) => JSON.parse(r.body)).map((c) => ({ ...c, ticket: { ...c.ticket, amountMsat: BigInt(c.ticket.amountMsat) } }));
+  const servedFileClaimsOf = (proofHex) => round.db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms, ticket_id').all(proofHex).map((r) => JSON.parse(r.body)).map((c) => ({ ...c, ticket: { ...c.ticket, amountMsat: BigInt(c.ticket.amountMsat) } }));
+  const SLASH_CLAIM_RELAY_SLACK_MS = 60000;   // kanban #5391
   const takeSlashClaim = async (b, { gossip = true } = {}) => {
     const proofHex = String((b && b.slash) || '').toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(proofHex) || !b.ticket || !/^([0-9a-f]{2}){2,80}$/.test(String(b.payTo || '')) || !/^[0-9a-f]{128}$/.test(String(b.sig || '')))
@@ -8680,7 +8681,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!slash) return { status: 409, body: { ok: false, why: 'no SERVED_FOREIGN_FILE slash of that proof stands here (yet)' } };
     const t = await servedFileTicket(b.ticket, b.sigs || []);
     if (!t) return { status: 409, body: { ok: false, why: 'that pocket ticket does not stand under its round\'s seats here' } };
-    const claim = { ticket: t, payTo: String(b.payTo), sig: String(b.sig), atMs: Number.isSafeInteger(b.atMs) && b.atMs <= Date.now() ? b.atMs : Date.now() };
+    // kanban #5391: the claim's time is this seat's own clock when it first takes the claim, never a time the claimant wrote. A claim relayed
+    // by a peer may keep the relayer's time only within SLASH_CLAIM_RELAY_SLACK_MS of this seat's clock, so honest seats (who see a claim
+    // within seconds) keep the same time and build the same payout order, and a forged "relayed" body gains at most that slack
+    const nowMs = Date.now();
+    const relayedMs = b.relayed === true && Number.isSafeInteger(b.atMs) ? b.atMs : null;
+    const claim = { ticket: t, payTo: String(b.payTo), sig: String(b.sig), atMs: relayedMs === null ? nowMs : Math.min(nowMs, Math.max(nowMs - SLASH_CLAIM_RELAY_SLACK_MS, relayedMs)) };
     const st = slashClaimStands({ claim, slash, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
     if (!st.ok) return { status: 409, body: { ok: false, why: st.why } };
     const r = round.db.prepare('INSERT OR IGNORE INTO served_file_claims (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)')
