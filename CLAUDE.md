@@ -4,6 +4,12 @@
 
 English. Then Go.
 
+# HARD (owner 2026-12-18): every card has a feature and a release
+
+- Every card carries two board fields: feature (the feature it delivers, a short kebab name such as pocket, census-committee, game-rps, seat-ops) and release (the target: 2026.2.0-rc6, 2026.2.0 or later). They are set when the card is created (POST with "feature" and "release") and kept right when the plan changes; tags are not used for this. Waiting for Release still uses waitingFor.
+
+English. Then Go.
+
 # HARD (owner 2026-12-18): every turn takes a ticket when idle
 
 - Every turn - also a cron turn (Mateo check, board audit), a monitor event or a short answer - ends with work on a To Do card if nothing else is being worked: I take the next card (bugs first, by priority, newest first) in that same turn and do a real step on it (fix, test, PR, comment), not only a plan.
