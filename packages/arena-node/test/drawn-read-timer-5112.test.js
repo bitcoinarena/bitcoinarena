@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5112: the drawn attestor's price read runs on its own timer - a pass that is still running does not stop the reads
 // (live 2026-12-18: passes over 30 s left gaps over READ_GAP_MS in a seat's readings, windowRead failed, Up or Down rounds went VOID).
 import { test } from 'node:test';

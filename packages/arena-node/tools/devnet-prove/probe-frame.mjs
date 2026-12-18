@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #5411 THE WALLET FRAME'S RULES, LIVE: a pocket funded under a session key of this script's choice on an open paid round, then asks that must be
 // dropped or refused (another origin, a repeated ask id, pay over the pocket / with no wallet connection, pay after expiry) and a return after
 // expiry that must be taken. usage: probe-frame.mjs <engine> <out> <round id> <another origin's page url> <entry close ms>
