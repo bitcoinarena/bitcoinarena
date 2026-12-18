@@ -1806,14 +1806,15 @@ export class OrderBook {
     // maxLag has passed; else k is SKIPPED (ruling 15957, below) and its orders wait for k+1. A normal batch costs nothing.
     const prevHeld = () => S.pending.has(String(prevK)) || [BATCH.SIGNED, BATCH.CERTIFIED, BATCH.VOID].includes(this.#state(ridBuf, prevK))
       || said().some((p) => isPrev(p) && !leadsPrev(p) && !listsPrev(p));
-    let fresh = false, wake = null;
+    let fresh = false, wake = null, alarm = null;
     const ping = () => { fresh = true; if (wake) wake(); };
     const next = (until) => new Promise((r) => {
-      let timer = null;
-      const go = () => { clearTimeout(timer); wake = null; fresh = false; r(); };
+      const go = () => { wake = null; fresh = false; r(); };
       if (fresh) { go(); return; }
       wake = go;
-      if (Number.isFinite(until)) timer = setTimeout(go, Math.max(0, until - this.now()));
+      if (alarm && alarm.at === until) return;
+      if (alarm) clearTimeout(alarm.timer);
+      alarm = Number.isFinite(until) ? { at: until, timer: setTimeout(() => { alarm = null; if (wake) wake(); }, Math.max(0, until - this.now())) } : null;
     });
     const flights = new Set();
     const heard = (i, p, sent) => {
@@ -1951,7 +1952,7 @@ export class OrderBook {
       orders();   // ruling 15989 B
       return null;
     };
-    const ended = (out, { keepAsking = false } = {}) => { if (!keepAsking) land(); return out; };
+    const ended = (out, { keepAsking = false } = {}) => { clearTimeout(alarm?.timer); if (!keepAsking) land(); return out; };
     let built = false;
     while (!built) {
       for (const [pk, x] of S.deciding) if (settled(pk) && !S.recorded.has(pk)) { S.recorded.add(pk); decided.push({ k: pk, ...x.d }); }
@@ -1979,6 +1980,7 @@ export class OrderBook {
         default: throw new Error(`lead: no step ${a.act}`);
       }
     }
+    clearTimeout(alarm?.timer);
     land();
     const tProposals = this.now();
     const proposals = said();
