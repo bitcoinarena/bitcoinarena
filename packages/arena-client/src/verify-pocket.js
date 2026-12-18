@@ -39,6 +39,14 @@ export function walletKeyCookie(doc, { random = (n) => globalThis.crypto.getRand
   return k;
 }
 
+/** THE SECRETS A HAND-OVER CARRIES (kanban #5086, ruling 16257/16263 on #5092): with the wallet frame on, none - the seed and the NWC
+ *  string stay at the login page's origin, the node page gets the sealed wallet and its own session key, so the ticket's player key (the
+ *  claim key) never reaches the hoster. Off, as before: the seed and NWC go with the hand-over. */
+export function handoverSecrets({ pocketOn, seedHex, nwc }) {
+  if (pocketOn) return {};
+  return { seed: seedHex, ...(nwc ? { nwc } : {}) };
+}
+
 /**
  * Install the login page's side. `win` the window; `pairing()` -> { seedHex, nwc, nodes } or null; `on` the flag. Returns:
  *   prepare()   (after sign-in) the wallet key made or read, the wallet sealed under it for the hand-over;
