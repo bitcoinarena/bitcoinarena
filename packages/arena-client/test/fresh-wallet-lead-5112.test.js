@@ -18,7 +18,7 @@ test('#5112 a paid pick for a wallet whose money is still arriving leaves at lea
   const seen = [];
   const run = (bal, stakeSats) => {
     seen.length = 0;
-    const ctx = { window: { ARENA_WALLET_BALANCE: bal }, id: 'aa', minLeftMs: 45000, Number, Math,
+    const ctx = { window: { ARENA_WALLET_BALANCE: bal }, id: 'aa', minLeftMs: 45000, Number, Math, headToHead: false, waitingSeen: { ids: null },   // kanban #5380: Next Block, not head-to-head
       ARENACLIENT: { toHex: (x) => x, hostedPick: (rows, o) => { seen.push(o.minLeftMs); return rows[0] || null; } } };
     vm.runInNewContext(m[1] + m[2] + 'result = pickOf([{ contract: { gameId: "aa" } }], ' + stakeSats + ');', ctx);
     return seen[0];

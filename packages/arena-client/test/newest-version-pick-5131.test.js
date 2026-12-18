@@ -16,7 +16,7 @@ test('#5131 a kind\'s round is picked among the tile\'s own version first', () =
   const m = /const pickOf = \(rows, stakeSats\) => \{([^\n]*)\};/.exec(body);
   assert.ok(m, 'one pick for the join and the warmed committee');
   assert.match(m[1], /ARENACLIENT\.toHex\(r\.contract\.gameId\) === id/);
-  assert.match(m[1], /ARENACLIENT\.hostedPick\(own, \{ stakeSats, minLeftMs: minLeft \}\) \|\| ARENACLIENT\.hostedPick\(rows, \{ stakeSats, minLeftMs: minLeft \}\)/);
+  assert.match(m[1], /ARENACLIENT\.hostedPick\(own, \{ stakeSats, minLeftMs: minLeft, waiting \}\) \|\| ARENACLIENT\.hostedPick\(rows, \{ stakeSats, minLeftMs: minLeft, waiting \}\)/);   // kanban #5380: and the rounds where a player waits
   assert.match(body, /const r = pickOf\(openRows\(\), stakeSats\);/);
   assert.match(body, /const r = pickOf\(open, k\.stakeSats\);/);
   assert.doesNotMatch(body.replace(m[0], ''), /ARENACLIENT\.hostedPick\(/);
