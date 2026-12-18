@@ -148,3 +148,13 @@ test('#5095 prepare says why when there is no wallet to seal, and when the frame
   const off = installPocket({ win: w.win, on: false, pairing: () => null });
   assert.equal((await off.prepare()).ok, false);
 });
+
+test('#5086 with the wallet frame on the hand-over carries no seed and no NWC; off, as before', async () => {
+  const { handoverSecrets } = await import('../src/verify-pocket.js');
+  assert.deepEqual(handoverSecrets({ pocketOn: true, seedHex: 'ab'.repeat(32), nwc: 'nostr+walletconnect://x' }), {});
+  assert.deepEqual(handoverSecrets({ pocketOn: false, seedHex: 'ab'.repeat(32), nwc: 'nostr+walletconnect://x' }), { seed: 'ab'.repeat(32), nwc: 'nostr+walletconnect://x' });
+  assert.deepEqual(handoverSecrets({ pocketOn: false, seedHex: 'ab'.repeat(32), nwc: null }), { seed: 'ab'.repeat(32) });
+  const page = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
+  const h = page.slice(page.indexOf('const handover = {'), page.indexOf('location.assign(', page.indexOf('const handover = {')));
+  assert.doesNotMatch(h, /seed: hex\(seed\)|\{ nwc \}/, 'the hand-over names the seed and NWC only through handoverSecrets');
+});

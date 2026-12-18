@@ -36,7 +36,7 @@ import { clientCommittee, checkedCensusFor } from './committee.js';
 import { federationStatuses, pickFederation } from './federations.js';   // kanban #4531
 import { pageCurve } from './page-curve.js';
 import { provenKeyAt } from './seat-identity.js';   // kanban #4618
-import { installPocket, pocketFlag } from './verify-pocket.js';   // kanban #4895
+import { installPocket, pocketFlag, handoverSecrets } from './verify-pocket.js';   // kanban #4895
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { servedFileStands, SERVED_FILE_HEADER, SERVED_FILE_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
@@ -1386,7 +1386,7 @@ function startLogin() {
     // app reads the records again and checks the invite names that federation). At most FED_PICK_MS; none found, none handed
     progress(80, 'Getting your wallet ready…');
     const federation = await federationForHandover([...verifiedAt.values()]);
-    const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
+    const handover = { alt, ...(federation ? { federation } : {}), ...handoverSecrets({ pocketOn: typeof pocket !== 'undefined' && !!(pocket && pocket.on), seedHex: hex(seed), nwc }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
       node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, ...(c.trust ? { trust: c.trust } : {}),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(typeof pocket !== 'undefined' && pocket ? pocket.handover() : {}) };
