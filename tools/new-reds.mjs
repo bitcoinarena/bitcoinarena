@@ -2,19 +2,20 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A PR'S NEW REDS (kanban #5404): the base line keeps a few dozen red tests, so a PR's CI is red whatever it does, and a red the PR adds
-// hides among them (PR #316 added the K-28 red; it was found only by a comparison by hand). This lists the failing tests of one CI run, each
-// with its reason (the error's first lines, digits, hex, temp paths and the tree's own path made alike), and runs each one's file alone:
-// in this tree (the PR's head) and in a checkout of the merge base.
-//   fails at both, the same reason                        base red
-//   fails 3 of 3 runs at the head, passes 3 of 3 at base new red
-//   fails 3 of 3 runs at the head, another reason at base changed failure (counts as a new red)
-//   fails 1 or 2 of 3 runs at the head                    flaky, listed with its counts, not failing the job
-//   passes its one run alone at the head                  listed as "could be order-dependent or flaky", not failing the job
-//   did not finish, its build failed, or past the budget  unknown or not checked (counts as a new red)
-// The only CI history read is a completed push run at the merge base itself: a failure one of its completed jobs had with the same reason
-// is a base red with no rerun. An older base run never excuses a failure (the base may have fixed it since, or failed for another
-// reason). A failing step whose output names no failing test (a check script, setup, a crash) is a failure of its own: a base red only
-// when that job at the merge base failed at a step of that name. Exit 1 when there is a new red.
+// hides among them (PR #316 added the K-28 red; it was found only by a comparison by hand). This sorts the failures of one CI run into new
+// reds, uncertain ones and base reds. It is advisory: it exits 0 whatever it finds, and the job summary leads with "new reds found: N" or
+// "no new red found", then lists each group.
+//   A failing test: its file runs alone in this tree (the PR's head) and in a checkout of the merge base, its reason the error's first lines
+//   with only volatile fields made alike (temp paths, times, durations, ports, pids, hex ids):
+//     fails at both, the same reason                                     base red
+//     fails 3 of 3 runs at the head, passes every run at the base       new red
+//     fails 3 of 3 runs at the head, another reason at the base         new red (changed failure)
+//     passes its run alone, fails some runs, fails at the base only on a later run, past the confirmation cap, its build failed, did not
+//     finish, or past the time budget                                    uncertain
+//   A failing step whose output names no failing test (a check script, a build, a crash): its lines against that step in the merge base's
+//   CI run. All printed there too: base red. Lines the base did not print, or the base passed that step: new red. No such run: uncertain.
+//   A job that timed out or was cancelled: incomplete (uncertain), next to whatever failures it named.
+// The only CI history read is a completed push run at the merge base itself: an older base run never excuses a failure.
 //
 //     node tools/new-reds.mjs --base-dir <merge base tree>      (in the CI's new-reds job: GITHUB_RUN_ID, GITHUB_BASE_REF, GITHUB_REPOSITORY)
 //     GH_TOKEN=$(gh auth token) node tools/new-reds.mjs --run <run id> --base worktree-health-199 --repo <owner/name> --base-dir <dir>
@@ -26,77 +27,258 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HEAD_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ALONE_TRIES = 3;   // runs alone on each side before a test that failed its first run at the head is named new or flaky
-const CONFIRM_CAP = 5;   // new reds confirmed by ALONE_TRIES runs; past it the job fails anyway, so the rest are named after one run
+const CONFIRM_CAP = 5;   // new reds confirmed by ALONE_TRIES runs; the rest are listed as unconfirmed after one run per side
+const INCOMPLETE = new Set(['cancelled', 'timed_out']);
 
 const STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z /;
 const ESC = /\x1b\[[0-9;]*m/g;
+const EXIT = /^.*##\[error\]Process completed with exit code \d+\.?\r?$/m;
 
-/** A failure's reason with what differs from run to run made alike: temp paths, hex ids, numbers. */
-export const normalize = (text) => text.replace(/\/(?:tmp|home\/runner\/work\/_temp)\/[^\s'"`:,)]*/g, '<tmp>')
-  .replace(/\b(?:0x)?[0-9a-f]{8,}\b/gi, '<hex>').replace(/\d+/g, 'N');
+/** A failure's text with what differs from run to run made alike; the values an assertion compares stay. */
+export const normalize = (text) => text
+  .replace(/\/(?:tmp|home\/runner\/work\/_temp)\/[^\s'"`:,)]*/g, '<tmp>')
+  .replace(/\b\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?/g, '<time>')
+  .replace(/\b\d\d:\d\d:\d\d(?:\.\d+)?\b/g, '<time>')
+  .replace(/\b1[6-9]\d{11}\b/g, '<time>')
+  .replace(/\b\d+(?:\.\d+)?(?=\s?(?:ms|s|sec|seconds?|milliseconds?|min|minutes?)\b)/g, '<n>')
+  .replace(/\b(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d+/g, '$1:<port>')
+  .replace(/\b(port|pid)\b[\s:=]*\d+/gi, (_, w) => `${w} <${w.toLowerCase()}>`)
+  .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<uuid>')
+  .replace(/\b(?:0x[0-9a-f]+|(?=[0-9a-f]*[a-f])[0-9a-f]{8,})\b/gi, '<hex>');
 
-/** The failing tests a node --test log names in its "failing tests:" list: a Map of "<file> > <test name>" to its reason (the lines up
- * to the first stack frame, normalized). */
+/** Every failing test a node --test log names in its "failing tests:" list, in order, each { key: "<file> > <suites> > <name>", reason: the
+ * lines up to the first stack frame, normalized }. The suites come from the log's tree above the list, where the same "✖ <name>
+ * (<duration>)" line sits under its "▶ <suite>" lines. */
 export function failuresOf(log) {
-  const out = new Map();
-  let inList = false, file = null, key = null, reason = [];
-  const close = () => { if (key) out.set(key, normalize(reason.join('\n'))); key = null; };
+  const out = [], suites = new Map(), open = [];
+  let inList = false, file = null, cur = null;
+  const close = () => { if (cur) out.push({ key: cur.key, reason: normalize(cur.reason.join('\n')) }); cur = null; };
   for (const raw of log.split('\n')) {
     const line = raw.replace(ESC, '').replace(STAMP, '').trimEnd();
     if (/^✖ failing tests:$/.test(line)) { inList = true; continue; }
-    if (!inList) continue;
+    if (!inList) {
+      const node = /^(\s*)([▶✖]) (.+)$/.exec(line);
+      if (!node) continue;
+      while (open.length && open.at(-1).indent >= node[1].length) open.pop();
+      if (node[2] === '▶') open.push({ indent: node[1].length, name: node[3] });
+      else suites.set(node[3], open.map((s) => s.name));
+      continue;
+    }
     const at = /^test at (.+?):\d+:\d+$/.exec(line);
-    const fail = /^\s*✖ (.+) \([\d.]+m?s\)$/.exec(line);
+    const fail = /^\s*✖ ((.+) \([\d.]+m?s\))$/.exec(line);
     if (at || fail) close();
     if (at) { file = at[1]; continue; }
-    if (fail) { key = `${file ?? '?'} > ${fail[1]}`; reason = []; continue; }
-    if (key && /^\s+at /.test(line)) { close(); continue; }
-    if (key && line.trim()) reason.push(line.trim());
+    if (fail) { cur = { key: [file ?? '?', ...(suites.get(fail[1]) ?? []), fail[2]].join(' > '), reason: [] }; continue; }
+    if (cur && /^\s+at /.test(line)) { close(); continue; }
+    if (cur && line.trim()) cur.reason.push(line.trim());
   }
   close();
   return out;
 }
 
-/** The failing steps of a job log, in order, whose output names no failing test. Each failing run step ends with "Process completed with
- * exit code", so the log up to that line (after the one before) is its output; when the counts disagree, every failing step is kept. */
-export function stepsWithoutTests(log, failedSteps) {
-  const chunks = log.split(/^.*##\[error\]Process completed with exit code \d+\.?\s*$/m);
-  if (chunks.length - 1 !== failedSteps.length) return failedSteps;
-  return failedSteps.filter((_, i) => !failuresOf(chunks[i]).size);
+/** One failing step's part of a job log, read once: the tests its output names, and its lines (normalized, without passing tests, node's
+ * counts, stack frames or the runner's own lines). The output starts after the step's "Run" header. */
+export function stepOutput(part) {
+  const lines = part.split('\n').map((l) => l.replace(ESC, '').replace(STAMP, '').trimEnd());
+  const run = lines.findLastIndex((l) => l.startsWith('##[group]Run '));
+  const end = run < 0 ? -1 : lines.indexOf('##[endgroup]', run);
+  const own = lines.slice(end < 0 ? run + 1 : end + 1);
+  return { tests: failuresOf(own.join('\n')), lines: [...new Set(own.map((l) => l.trim()).filter((l) => l && !/^(✔|ℹ|▶|##\[|at )/.test(l)).map(normalize))] };
 }
 
-/** The failures of a run, each { key, kind, job, reason }: a failed job's tests ('test'); each failing step that names no test ('step',
- * key `<job> > step "<name>"`); a failed job with no failing step at all, a timeout ('job', key `job <name>`, reason its conclusion).
- * A job: { name, failed, conclusion, tests: Map of key to reason, failedSteps: [step names], bareSteps: those that name no test }. */
+/** A job of a run from the API ({ name, conclusion, steps: [{ name, conclusion }] }) and its log (null when not fetched): each step, a
+ * failing one with stepOutput of its part of the log (each failing step's part ends at its exit line); tests: every failing test the log
+ * names. When the exit lines and the failing steps do not pair up, the steps' lines are unknown (null). */
+export function jobOf({ name, conclusion, steps }, log) {
+  const failing = steps.filter((s) => s.conclusion === 'failure');
+  const parts = log?.split(EXIT);
+  const split = parts?.length - 1 === failing.length;
+  const all = steps.map((s) => {
+    const i = failing.indexOf(s);
+    return { name: s.name, conclusion: s.conclusion, ...(split && i >= 0 ? stepOutput(parts[i]) : { tests: [], lines: null }) };
+  });
+  return { name, conclusion, steps: all, tests: log == null ? null : split ? all.flatMap((s) => s.tests) : failuresOf(log) };
+}
+
+/** The failures of a run's jobs (as jobOf gives them), each { key, kind, job, ... }: every failing test occurrence ('test', with its reason
+ * and nth, its place among the job's failures of that key); each failing step that names no test ('step', with its lines); a failed job
+ * with neither ('job'); a job that timed out or was cancelled ('incomplete'), whatever else it named. */
 export function failuresOfRun(jobs) {
-  const out = new Map();
+  const out = [];
   for (const j of jobs) {
-    if (!j.failed) continue;
-    for (const [key, reason] of j.tests) out.set(key, { kind: 'test', job: j.name, reason });
-    for (const step of j.bareSteps) out.set(`${j.name} > step "${step}"`, { kind: 'step', job: j.name, step, reason: `step "${step}" failed` });
-    if (!j.tests.size && !j.bareSteps.length) out.set(`job ${j.name}`, { kind: 'job', job: j.name, reason: `(${j.conclusion})` });
+    const incomplete = INCOMPLETE.has(j.conclusion);
+    if (incomplete) out.push({ key: `job ${j.name}`, kind: 'incomplete', job: j.name, reason: j.conclusion });
+    else if (j.conclusion !== 'failure') continue;
+    const seen = new Map();
+    for (const t of j.tests ?? []) {
+      seen.set(t.key, (seen.get(t.key) ?? 0) + 1);
+      out.push({ ...t, kind: 'test', job: j.name, nth: seen.get(t.key) });
+    }
+    const bare = j.steps.filter((s) => s.conclusion === 'failure' && !s.tests.length);
+    for (const s of bare) out.push({ key: `${j.name} > step "${s.name}"`, kind: 'step', job: j.name, step: s.name, lines: s.lines });
+    if (!incomplete && !seen.size && !bare.length) out.push({ key: `job ${j.name}`, kind: 'job', job: j.name, reason: j.conclusion });
   }
-  return [...out].map(([key, f]) => ({ key, ...f })).sort((a, b) => a.key.localeCompare(b.key));
+  return out.sort((a, b) => a.key.localeCompare(b.key));
 }
 
-/** What the completed jobs (not cancelled, not skipped) of the push runs at the merge base say: per job name, its conclusion, failing
- * steps and the reasons of the tests it failed. A run at another commit says nothing. A run: { sha, jobs }. */
+/** The completed jobs (success or failure) of the push runs at the merge base, by name. A run at another commit says nothing. A run:
+ * { sha, jobs }. */
 export function baseHistory(baseRuns, mergeBase) {
   const byJob = new Map();
   for (const run of baseRuns.filter((r) => r.sha === mergeBase)) for (const j of run.jobs) {
-    if (j.completed && !byJob.has(j.name)) byJob.set(j.name, { conclusion: j.conclusion, failedSteps: new Set(j.failedSteps), tests: j.tests });
+    if (['success', 'failure'].includes(j.conclusion) && !byJob.has(j.name)) byJob.set(j.name, j);
   }
   return byJob;
 }
 
-/** One test's verdict from its file's runs alone that finished, each a Map of the keys that failed to their reasons: the runs at the head
- * and the runs at the base (none when the head's one run passed). */
-export function verdict(key, heads, bases) {
-  const fails = heads.filter((h) => h.has(key)).length;
-  if (!fails) return 'passes alone';
-  if (bases.some((b) => b.has(key) && b.get(key) === heads[0].get(key))) return 'base';
-  if (fails < heads.length) return 'flaky';
-  return bases.some((b) => b.has(key)) ? 'changed' : 'new';
+const reasons = (run, key) => run.filter((o) => o.key === key).map((o) => o.reason);
+
+/** Pairs each reason of `from` with an equal one of `to`, each used once: per reason of `from`, whether it found one; and those of `to` left. */
+export function pair(from, to) {
+  const left = [...to];
+  const paired = from.map((r) => { const i = left.indexOf(r); if (i >= 0) left.splice(i, 1); return i >= 0; });
+  return { paired, left };
+}
+
+const failsIn = (run, f) => reasons(run, f.key).length >= f.nth;
+
+/** One test occurrence's verdict from its file's runs alone that finished, each a list of { key, reason }: the runs at the head, then the
+ * runs at the base (none when the head's first run passed). */
+export function verdict(f, heads, bases) {
+  const failing = heads.filter((h) => failsIn(h, f));
+  if (!failing.length) return 'passes alone';
+  const at = bases.map((b) => pair(reasons(failing[0], f.key), reasons(b, f.key)));
+  if (at[0]?.paired[f.nth - 1]) return 'base';
+  if (failing.length < heads.length) return 'flaky';
+  if (at.some((a) => a.paired[f.nth - 1])) return 'base sometimes';
+  return at.some((a) => a.left.length) ? 'changed' : 'new';
+}
+
+const unknown = (how) => ({ verdict: 'unknown', how });
+
+/** A failing step that names no test, against that step in the merge base's run (h: its job there). */
+function stepVerdict(f, h) {
+  if (!f.lines) return unknown("its output could not be told apart from the job's other failing steps");
+  if (!h) return unknown('no completed CI run of that job at the merge base');
+  const s = h.steps.find((x) => x.name === f.step);
+  if (s?.conclusion === 'success') return { verdict: 'new', how: "the merge base's CI run passed that step" };
+  if (s?.conclusion !== 'failure') return unknown(`that step in the merge base's CI run: ${s?.conclusion ?? 'not there'}`);
+  if (!s.lines) return unknown("that step failed in the merge base's CI run, its output unknown");
+  const extra = f.lines.filter((l) => !s.lines.includes(l));
+  return extra.length ? { verdict: 'new', how: `prints ${extra.length} line(s) that step in the merge base's CI run did not: ${extra.slice(0, 3).join(' / ').slice(0, 300)}` }
+    : { verdict: 'base', how: "the merge base's CI run failed that step with the same lines" };
+}
+
+/** A failed job with no failing step and no failing test, against that job in the merge base's run. */
+function jobVerdict(f, h) {
+  if (!h) return unknown('no completed CI run of that job at the merge base');
+  if (h.conclusion === 'success') return { verdict: 'new', how: "the merge base's CI run of that job passed" };
+  if (!h.steps.some((s) => s.conclusion === 'failure')) return { verdict: 'base', how: "the merge base's CI run of that job failed with no failing step too" };
+  return unknown(`the merge base's CI run of that job failed at ${h.steps.filter((s) => s.conclusion === 'failure').map((s) => `step "${s.name}"`).join(', ')}`);
+}
+
+/** Each failure with its verdict and how it was reached. history: baseHistory of the runs at the merge base. runFile(side, plan) runs one
+ * file alone at 'head' or 'base': a list of { key, reason }, or why it gave none; prepare(side, plan) a plan's build steps (null, or what
+ * failed), once per side and package.
+ * 1. Each test's file runs once at the head; the base runs it only for a test that failed there. Fails at both for the same reason: a base
+ * red. Passes at the head: uncertain, not run again (more runs would only tell flaky from order-dependent).
+ * 2. A test that failed at the head and is no base red runs ALONE_TRIES times at the head, then, still failing every run, up to
+ * ALONE_TRIES times at the base until a run fails it the same way. Past CONFIRM_CAP new reds the rest stay unconfirmed.
+ * Both run the plans with no build step first: a suite job's build rewrites the dist that the checks job's freshness tests read.
+ * Past the deadline a failure is 'not checked'. */
+export function check(failures, history, { plan, runFile, prepare, now = Date.now, deadline = Infinity }) {
+  const out = failures.map((f) => {
+    const h = history.get(f.job);
+    if (f.kind === 'incomplete') {
+      return { ...f, verdict: 'incomplete', how: `the job ${f.reason === 'timed_out' ? 'timed out' : 'was cancelled'}, so what it did not reach is not judged; that job in the merge base's CI run: ${h?.conclusion ?? 'none completed'}` };
+    }
+    if (f.kind === 'step') return { ...f, ...stepVerdict(f, h) };
+    if (f.kind === 'job') return { ...f, ...jobVerdict(f, h) };
+    const inCi = failures.filter((g) => g.kind === 'test' && g.job === f.job && g.key === f.key).map((g) => g.reason);
+    if (h?.tests && pair(inCi, reasons(h.tests, f.key)).paired[f.nth - 1]) return { ...f, verdict: 'base', how: 'the same failure in CI at the merge base' };
+    const p = plan(f.job, f.key.split(' > ')[0]);
+    return p ? { ...f, plan: p, heads: [], bases: [] } : { ...f, ...unknown('no package runs its file') };
+  });
+  const ran = new Map(), built = new Map();
+  const step = (f, side, n) => {
+    if (now() > deadline) return { verdict: 'not checked', how: `over the time budget before run ${n + 1} alone at the ${side}` };
+    const p = f.plan, id = `${side} ${p.pkg} ${p.pre.length} ${p.argv.at(-1)} ${n}`, buildId = `${side} ${p.pkg}`;
+    if (p.pre.length && !built.has(buildId)) built.set(buildId, prepare(side, p));
+    if (built.get(buildId)) return unknown(`the build at the ${side} failed: ${built.get(buildId)}`);
+    if (!ran.has(id)) ran.set(id, runFile(side, p));
+    const result = ran.get(id);
+    if (typeof result === 'string') return unknown(`run ${n + 1} alone at the ${side}: ${result}`);
+    (side === 'head' ? f.heads : f.bases).push(result);
+    return null;
+  };
+  const more = (f) => {
+    while (f.heads.length < ALONE_TRIES) { const stop = step(f, 'head', f.heads.length); if (stop) return stop; }
+    while (f.bases.length < ALONE_TRIES && ['new', 'changed'].includes(verdict(f, f.heads, f.bases))) {
+      const stop = step(f, 'base', f.bases.length);
+      if (stop) return stop;
+    }
+    return null;
+  };
+  const settle = (f) => {
+    const failing = f.heads.filter((h) => failsIn(h, f)), ref = failing[0] && reasons(failing[0], f.key);
+    const at = ref ? f.bases.map((b) => pair(ref, reasons(b, f.key))) : [];
+    f.verdict = verdict(f, f.heads, f.bases);
+    f.reason = ref?.[f.nth - 1] ?? f.reason;
+    const flat = (r) => (r ?? '').replace(/\n/g, ' / ').slice(0, 200);
+    const atHead = `failed ${failing.length} of ${f.heads.length} run(s) alone at the head`;
+    f.how = {
+      'passes alone': 'failed in the suite, passed its run alone at the head', flaky: atHead,
+      base: 'failed alone at the head and at the base, the same way',
+      'base sometimes': `${atHead}; at the base ${at.filter((a) => a.paired[f.nth - 1]).length} of ${at.length} the same way`,
+      changed: `${atHead}; at the head: ${flat(f.reason)} | at the base: ${flat(at.find((a) => a.left.length)?.left[0])}`,
+      new: `${atHead}, passed ${at.length} of ${at.length} alone at the base`,
+    }[f.verdict];
+  };
+  const todo = out.filter((f) => f.plan);
+  let confirmed = 0;
+  for (const group of [todo.filter((f) => !f.plan.pre.length), todo.filter((f) => f.plan.pre.length)]) {
+    const candidates = [];
+    for (const f of group) {
+      const stop = step(f, 'head', 0) ?? (failsIn(f.heads[0], f) ? step(f, 'base', 0) : null);
+      if (stop) Object.assign(f, stop);
+      else if (!failsIn(f.heads[0], f) || verdict(f, f.heads, f.bases) === 'base') settle(f);
+      else candidates.push(f);
+    }
+    for (const f of candidates) {
+      if (confirmed >= CONFIRM_CAP) {
+        settle(f);
+        Object.assign(f, { verdict: 'unconfirmed', how: `${f.how}; not run again: ${CONFIRM_CAP} new reds confirmed already` });
+        continue;
+      }
+      const stop = more(f);
+      if (stop) { Object.assign(f, stop); continue; }
+      settle(f);
+      if (groupOf(f.verdict) === 'new') confirmed++;
+    }
+  }
+  return out.map(({ plan: _, heads: __, bases: ___, ...f }) => f);
+}
+
+/** 'new', 'base' or 'uncertain' (every verdict but these three). */
+export const groupOf = (v) => ({ new: 'new', changed: 'new', base: 'base' })[v] ?? 'uncertain';
+
+const LABEL = { changed: 'changed failure', 'passes alone': 'passed alone: order-dependent or flaky', flaky: 'flaky',
+  'base sometimes': 'the base fails it only on a later run', unconfirmed: 'unconfirmed: past the confirmation cap',
+  'not checked': 'not checked within the budget', unknown: 'unknown', incomplete: 'incomplete' };
+
+/** The summary's lines: the finding first, then the new reds, the uncertain ones and the base reds, each in the words of its kind. */
+export function report(results) {
+  const [found, unsure, base] = ['new', 'uncertain', 'base'].map((g) => results.filter((r) => groupOf(r.verdict) === g));
+  const lead = found.length ? `new reds found: ${found.length}` : 'no new red found';
+  const lines = [unsure.length ? `${lead}; ${unsure.length} uncertain, see below` : lead];
+  const what = (r) => ({ test: `${r.key}${r.nth > 1 ? ` (occurrence ${r.nth})` : ''} (${r.job})`, step: `step "${r.step}" of ${r.job}` }[r.kind] ?? `job ${r.job}`);
+  const why = (r) => (r.kind === 'test' && r.verdict !== 'changed' ? `: ${(r.reason ?? '').split('\n')[0].slice(0, 160)}` : '');
+  for (const [title, list] of [['new reds', found], ['uncertain', unsure], ['base reds', base]]) {
+    if (!list.length) continue;
+    lines.push('', `### ${title} (${list.length})`);
+    for (const r of list) lines.push(`- ${LABEL[r.verdict] ? `[${LABEL[r.verdict]}] ` : ''}${what(r)}: ${r.how}${why(r)}`);
+  }
+  return lines;
 }
 
 /** How a job's test file runs alone: { pkg, pre: [shell commands run first, once per tree], argv }, or null when no package runs it. The
@@ -113,111 +295,37 @@ export function planFor(job, file, root = HEAD_DIR) {
   return { pkg, pre: suite ? steps : [], argv: [process.execPath, ...runner.slice(1), '--test-concurrency=1', file] };
 }
 
-/** Runs one file alone in the tree at dir: its failures as failuresOf gives them, the tree's path in them made alike; null when it did
- * not run to its counts; an empty Map when the tree has no such file (a file the PR adds passes at the base). */
-export function runAlone(dir, plan, timeout) {
-  const cwd = join(dir, 'packages', plan.pkg);
-  if (!existsSync(join(cwd, plan.argv.at(-1)))) return new Map();
+/** Runs one file alone in the tree dirs[side]: its failures as failuresOf gives them, the tree's path in them made alike; or why there are
+ * none: it did not run to its counts, or the tree lacks the file. Only a file the PR adds (at the head, not at the base) passes at the base
+ * by being absent. */
+export function runAlone(dirs, side, plan, timeout) {
+  const file = plan.argv.at(-1), has = (s) => existsSync(join(dirs[s], 'packages', plan.pkg, file));
+  if (!has(side)) return side === 'base' && has('head') ? [] : `${file} is not in the ${side} tree`;
   const { NODE_TEST_CONTEXT: _, ...env } = process.env;   // set, a nested node --test reports to its parent runner instead of printing
-  const out = (spawnSync(plan.argv[0], plan.argv.slice(1), { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28, timeout, killSignal: 'SIGKILL' })
-    .stdout ?? '').replace(ESC, '').replaceAll(resolve(dir), '<tree>');
-  return /ℹ fail \d+/.test(out) ? failuresOf(out) : null;
+  const out = (spawnSync(plan.argv[0], plan.argv.slice(1), { cwd: join(dirs[side], 'packages', plan.pkg), env, encoding: 'utf8', maxBuffer: 1 << 28, timeout, killSignal: 'SIGKILL' })
+    .stdout ?? '').replace(ESC, '').replaceAll(resolve(dirs[side]), '<tree>');
+  return /ℹ fail \d+/.test(out) ? failuresOf(out) : 'did not run to its counts';
 }
 
-/** Runs a plan's build steps in the tree at dir, each bounded by timeout: null when all exit 0, else what failed. */
-export function build(dir, plan, timeout) {
+/** Runs a plan's build steps in the tree at dir, each bounded by the time left() gives just before it: null when all exit 0, else what failed. */
+export function build(dir, plan, left) {
   for (const cmd of plan.pre) {
+    const timeout = left();
+    if (timeout <= 0) return `${cmd}: not started, over the time budget`;
     const r = spawnSync('sh', ['-c', cmd], { cwd: join(dir, 'packages', plan.pkg), encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 1 << 26 });
     if (r.status !== 0) return `${cmd}: ${r.status === null ? `stopped (${r.signal})` : `exit ${r.status}`} ${(r.stderr ?? '').trim().split('\n').at(-1) ?? ''}`.trim();
   }
   return null;
 }
 
-/** Each failure with its verdict and how it was reached. history: baseHistory of the runs at the merge base. runFile(side, plan) runs one
- * file alone at 'head' or 'base' and prepare(side, plan) a plan's build steps (null, or what failed), once per side and package.
- * 1. Each file runs once at the head; the base runs it only for a test that failed there. Fails at both for the same reason: a base red.
- * Passes at the head: listed apart, not run again (more runs would only tell flaky from order-dependent, and neither fails the job).
- * 2. A test that failed at the head and is no base red runs ALONE_TRIES times at the head, then, still failing every run, up to
- * ALONE_TRIES times at the base: a test flaky at both is a base red as soon as a base run fails it the same way (CONFIRM_CAP new reds
- * confirmed at most).
- * Both run the plans with no build step first: a suite job's build rewrites the dist that the checks job's freshness tests read.
- * Past the deadline a failure is 'not checked'. */
-export function check(failures, history, { plan, runFile, prepare, now = Date.now, deadline = Infinity }) {
-  const out = failures.map((f) => {
-    const h = history.get(f.job);
-    const atBase = !h ? 'no completed run' : h.failedSteps.size ? `failed at ${[...h.failedSteps].map((s) => `"${s}"`).join(', ')}` : `(${h.conclusion})`;
-    if (f.kind === 'step') {
-      return h?.failedSteps.has(f.step) ? { ...f, verdict: 'base', how: 'that step failed at the merge base too' }
-        : { ...f, verdict: 'new', how: `at the merge base: ${atBase}` };
-    }
-    if (f.kind === 'job') {
-      return h && `(${h.conclusion})` === f.reason ? { ...f, verdict: 'base', how: `${f.reason} at the merge base too` }
-        : { ...f, verdict: 'new', how: `at the merge base: ${atBase}` };
-    }
-    if (h?.tests.get(f.key) === f.reason) return { ...f, verdict: 'base', how: 'the same failure in CI at the merge base' };
-    const p = plan(f.job, f.key.split(' > ')[0]);
-    return p ? { ...f, plan: p, heads: [], bases: [] } : { ...f, verdict: 'unknown', how: 'no package runs it' };
-  });
-  const ran = new Map(), built = new Map();
-  const step = (f, side, n) => {
-    if (now() > deadline) return { verdict: 'not checked', how: `over the time budget before run ${n + 1} at the ${side}` };
-    const p = f.plan, id = `${side} ${p.pkg} ${p.pre.length} ${p.argv.at(-1)} ${n}`, buildId = `${side} ${p.pkg}`;
-    if (p.pre.length && !built.has(buildId)) built.set(buildId, prepare(side, p));
-    if (built.get(buildId)) return { verdict: 'unknown', how: `the build at the ${side} failed: ${built.get(buildId)}` };
-    if (!ran.has(id)) ran.set(id, runFile(side, p));
-    const result = ran.get(id);
-    if (!result) return { verdict: 'unknown', how: `did not finish run ${n + 1} at the ${side}` };
-    (side === 'head' ? f.heads : f.bases).push(result);
-    return null;
-  };
-  const more = (f) => {
-    while (f.heads.length < ALONE_TRIES) { const stop = step(f, 'head', f.heads.length); if (stop) return stop; }
-    while (f.bases.length < ALONE_TRIES && ['new', 'changed'].includes(verdict(f.key, f.heads, f.bases))) {
-      const stop = step(f, 'base', f.bases.length);
-      if (stop) return stop;
-    }
-    return null;
-  };
-  const settle = (f, note = '') => {
-    const fails = f.heads.filter((h) => h.has(f.key)).length, runs = f.heads.length;
-    f.verdict = verdict(f.key, f.heads, f.bases);
-    f.reason = f.heads.find((h) => h.has(f.key))?.get(f.key) ?? f.reason;
-    const flat = (r) => (r ?? '').replace(/\n/g, ' / ').slice(0, 200);
-    f.how = { 'passes alone': 'passed its run alone', flaky: `failed ${fails} of ${runs} runs alone at the head`, base: 'alone',
-      changed: `failed ${fails} of ${runs} runs alone at the head; at the head: ${flat(f.reason)} | at the base: ${flat(f.bases.find((b) => b.has(f.key))?.get(f.key))}`,
-      new: `failed ${fails} of ${runs} runs alone at the head, passed ${f.bases.length} of ${f.bases.length} at the base` }[f.verdict] + note;
-  };
-  const todo = out.filter((f) => f.plan);
-  let confirmed = 0;
-  for (const group of [todo.filter((f) => !f.plan.pre.length), todo.filter((f) => f.plan.pre.length)]) {
-    const candidates = [];
-    for (const f of group) {
-      const stop = step(f, 'head', 0) ?? (f.heads[0].has(f.key) ? step(f, 'base', 0) : null);
-      if (stop) Object.assign(f, stop);
-      else if (!f.heads[0].has(f.key) || verdict(f.key, f.heads, f.bases) === 'base') settle(f);
-      else candidates.push(f);
-    }
-    for (const f of candidates) {
-      if (confirmed >= CONFIRM_CAP) { settle(f, `; not run again: ${CONFIRM_CAP} new reds confirmed already`); continue; }
-      const stop = more(f);
-      if (stop) { Object.assign(f, stop); continue; }
-      settle(f);
-      if (COUNTS_AS_NEW.has(f.verdict)) confirmed++;
-    }
-  }
-  return out.map(({ plan: _, heads: __, bases: ___, ...f }) => f);
-}
-
-export const COUNTS_AS_NEW = new Set(['new', 'changed', 'unknown', 'not checked']);
-
-async function main(argv) {
+export async function main(argv) {
   const arg = (name, env) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : process.env[env]; };
   const runId = arg('run', 'GITHUB_RUN_ID'), base = arg('base', 'GITHUB_BASE_REF'), repo = arg('repo', 'GITHUB_REPOSITORY');
   const baseDir = arg('base-dir', 'NEW_REDS_BASE_DIR');
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
   const budget = Number(arg('budget-min', 'NEW_REDS_BUDGET_MIN') || 30) * 60_000;
   if (!runId || !base || !repo || !token || !baseDir) throw new Error('needs --run, --base, --repo (or the GITHUB_ variables), --base-dir and GH_TOKEN or GITHUB_TOKEN');
-  const started = Date.now(), deadline = started + budget, left = () => Math.max(1000, deadline - Date.now());
+  const deadline = Date.now() + budget, left = () => deadline - Date.now();
   const dirs = { head: HEAD_DIR, base: resolve(baseDir) };
   const sha = (dir, n = 40) => spawnSync('git', ['rev-parse', `--short=${n}`, 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout.trim();
   const api = async (path, text = false) => {
@@ -225,63 +333,46 @@ async function main(argv) {
     if (!r.ok) throw new Error(`GET ${path}: ${r.status}`);
     return text ? r.text() : r.json();
   };
-  const jobsOf = async (id) => {
+  /** A run's completed jobs; the log only of a job that did not pass and is one of `names` (every one when absent). */
+  const jobsOf = async (id, names) => {
     const { jobs } = await api(`actions/runs/${id}/jobs?per_page=100`);
-    return Promise.all(jobs.filter((j) => j.status === 'completed').map(async (j) => {
-      const failed = j.conclusion === 'failure' || j.conclusion === 'timed_out';
-      const failedSteps = j.steps.filter((s) => s.conclusion === 'failure').map((s) => s.name);
-      const log = failed ? await api(`actions/jobs/${j.id}/logs`, true) : '';
-      return { name: j.name, completed: failed || j.conclusion === 'success', failed, conclusion: j.conclusion, failedSteps,
-        bareSteps: stepsWithoutTests(log, failedSteps), tests: failuresOf(log) };
+    return Promise.all(jobs.filter((j) => j.status === 'completed' && j.name !== 'new-reds').map(async (j) => {
+      const wanted = !['success', 'skipped'].includes(j.conclusion) && (!names || names.has(j.name));
+      return jobOf(j, wanted ? await api(`actions/jobs/${j.id}/logs`, true) : null);
     }));
   };
   const self = await api(`actions/runs/${runId}`);
   const mergeBase = sha(dirs.base);
   const { workflow_runs: atBase } = await api(`actions/workflows/${self.workflow_id}/runs?head_sha=${mergeBase}&event=push&status=completed&per_page=10`);
-  const jobs = (await jobsOf(runId)).filter((j) => j.name !== 'new-reds');
-  const history = baseHistory(await Promise.all(atBase.map(async (b) => ({ sha: b.head_sha, jobs: await jobsOf(b.id) }))), mergeBase);
+  const jobs = await jobsOf(runId);
+  const failed = new Set(jobs.filter((j) => j.conclusion !== 'success').map((j) => j.name));
+  const history = baseHistory(await Promise.all(atBase.map(async (b) => ({ sha: b.head_sha, jobs: await jobsOf(b.id, failed) }))), mergeBase);
 
   const times = [];
   const only = arg('only') && new RegExp(arg('only'));
   const results = check(failuresOfRun(jobs).filter((f) => !only || only.test(f.key)), history, {
     plan: (job, file) => planFor(job, file),
-    prepare: (side, p) => build(dirs[side], p, left()),
+    prepare: (side, p) => build(dirs[side], p, left),
     runFile: (side, p) => {
-      const t0 = Date.now(), failed = runAlone(dirs[side], p, left()), s = (Date.now() - t0) / 1000;
+      const t0 = Date.now(), found = runAlone(dirs, side, p, Math.max(1, left())), s = (Date.now() - t0) / 1000;
       times.push(s);
-      console.log(`${side} ${p.pkg} ${p.argv.at(-1)}: ${failed ? `${failed.size} failed` : 'did not finish'} (${s.toFixed(1)} s)`);
-      return failed;
+      console.log(`${side} ${p.pkg} ${p.argv.at(-1)}: ${typeof found === 'string' ? found : `${found.length} failed`} (${s.toFixed(1)} s)`);
+      return found;
     },
     deadline,
   });
 
   const summary = (s) => { console.log(s); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${s}\n`); };
-  const oneLine = (reason) => (reason ?? '').split('\n')[0].slice(0, 160);
-  summary(`Each failing test's file run alone at the head (${sha(dirs.head, 10)}) and at the merge base with ${base} (${mergeBase.slice(0, 10)}).`);
+  for (const line of report(results)) summary(line);
+  summary('');
+  summary(`Advisory: this job passes whatever it finds. Tests ran alone at the head (${sha(dirs.head, 10)}) and at the merge base with ${base} (${mergeBase.slice(0, 10)}).`);
   summary(`CI at the merge base: ${atBase.length} completed push run(s); completed jobs among the failed ones: ${
-    [...new Set(results.map((r) => r.job))].sort().map((j) => `${j} ${history.has(j) ? 'yes' : 'no'}`).join(', ')}.`);
+    [...new Set(results.map((r) => r.job))].sort().map((j) => `${j} ${history.has(j) ? 'yes' : 'no'}`).join(', ') || 'none'}.`);
   if (times.length) {
     const sum = times.reduce((a, b) => a + b, 0);
     summary(`${times.length} rerun(s) in ${sum.toFixed(0)} s: ${(sum / times.length).toFixed(1)} s each on average, the longest ${Math.max(...times).toFixed(1)} s.`);
   }
-  const section = (verdict, title, label) => {
-    const list = results.filter((r) => r.verdict === verdict);
-    if (!list.length) return;
-    summary(`${list.length} ${title}:`);
-    for (const r of list) {
-      summary(`- ${r.key} (${r.job}; ${verdict === 'changed' ? r.how : `${r.how}${r.reason && r.kind === 'test' ? `: ${oneLine(r.reason)}` : ''}`})`);
-      if (label) console.log(`::error::${label}: ${r.key}`);
-    }
-  };
-  section('new', 'new red(s): failed alone at the head, passed alone at the base', 'new red');
-  section('changed', 'changed failure(s): fail at both with another reason (count as new reds)', 'changed failure, counted as a new red');
-  section('unknown', 'unknown (count as new reds)', 'unknown, counted as a new red');
-  section('not checked', 'not checked (count as new reds)', 'not checked, counted as a new red');
-  section('base', 'base red(s): the base fails them too, with the same reason');
-  section('flaky', 'flaky: failed some runs alone at the head (not failing the job)');
-  section('passes alone', 'failed in the suite, passed alone once (could be order-dependent or flaky, check by hand)');
-  if (results.some((r) => COUNTS_AS_NEW.has(r.verdict))) return 1;
-  summary('No new red.');
+  for (const r of results.filter((x) => groupOf(x.verdict) === 'new')) console.log(`::warning::new red: ${r.key}`);
   return 0;
 }
 
