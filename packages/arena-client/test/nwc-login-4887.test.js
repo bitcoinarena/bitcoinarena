@@ -54,7 +54,9 @@ test('#4887 the login page: NWC at sign-in and create, the login remembered and 
   assert.match(js, /await rememberLogin\(rememberKv, \{ seed: s, nwc \}\)/);
   assert.match(js, /signed\(r\.seed, 'Signed in - remembered on this device/);
   assert.match(js, /loggingOut \? forgetLogin\(rememberKv\)/);
-  assert.match(js, /\.\.\.\(nwc \? \{ nwc \} : \{\}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
+  // kanban #5086: the seed and nwc go through handoverSecrets (verify-pocket.js), which keeps `...(nwc ? { nwc } : {})` outside pocket mode
+  assert.match(js, /\.\.\.handoverSecrets\(\{ pocketOn: [^)]*\), seedHex: hex\(seed\), nwc \}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
+  assert.match(readFileSync(new URL('../src/verify-pocket.js', import.meta.url), 'utf8'), /return \{ seed: seedHex, \.\.\.\(nwc \? \{ nwc \} : \{\}\) \};/);
   assert.match(js, /#arena-logout=\$\{encodeURIComponent\(here\)\}/);
 });
 
