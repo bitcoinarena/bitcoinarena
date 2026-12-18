@@ -6,15 +6,12 @@
 // seats"), so every identity that staked and settled only in rounds that first seat did not sit on gets no standing. Those
 // players' profiles, relay lists and wallet info are then evictable by a stranger's fresh-key flood (nostr-relay.js
 // oldestUnstanding), the lock-out #2847 was meant to end for them. And whichever single seat answers first decides alone.
-// SAFE: readStanding counts the staked, settled identities every listed seat serves (the union), not the first seat's only.
+// SAFE: readStanding reads every listed seat, not the first one that answers. Since ruling #4436 an unsigned listing gives no standing
+// (relay-standing-4436.test.js holds the signed accounts that do).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readStanding } from '../src/relay-standing.js';
 
-// the host relay tool's own readStanding, taken from its source (importing the tool would start a relay on its port)
-const src = readFileSync(new URL('../tools/nostr-relay.mjs', import.meta.url), 'utf8');
-const fn = src.slice(src.indexOf('export async function readStanding'), src.indexOf('\nconst refresh'));
-const readStanding = new Function(`return (${fn.replace('export ', '')});`)();
 
 const hex = (b) => b.toString(16).padStart(2, '0').repeat(32);
 const ALICE = hex(0xa1), ALICE_ROUND_KEY = hex(0xa2);   // staked and settled in a round seat A sat on
@@ -25,13 +22,15 @@ const answers = {
   'https://seat-a.example': { node: hex(0x01), rounds: [{ roundId: hex(0x11), entries: [entry(ALICE, ALICE_ROUND_KEY)] }], next: null },
   'https://seat-b.example': { node: hex(0x02), rounds: [{ roundId: hex(0x12), entries: [entry(BOB, BOB_ROUND_KEY)] }], next: null },
 };
+const asked = new Set();
 const fetcher = async (url) => {
   const base = Object.keys(answers).find((b) => String(url).startsWith(b));
+  asked.add(base);
   return { ok: true, status: 200, json: async () => answers[base] };
 };
 
 test('r41-nostr-1: relay standing is read from every listed seat, not the first one that answers', async () => {
   const got = await readStanding(Object.keys(answers), ['rock-paper-scissors'], fetcher);
-  assert.ok(got.has(ALICE), 'the first seat\'s staked identity has standing');
-  assert.ok(got.has(BOB), 'an identity that staked and settled in a round the second listed seat holds (and the first does not) has standing too');
+  assert.deepEqual([...asked].sort(), Object.keys(answers).sort(), 'every listed seat is asked for its season rounds');
+  assert.ok(!got.has(ALICE) && !got.has(BOB), 'an unsigned listing gives no standing (ruling #4436 3)');
 });
