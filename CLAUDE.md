@@ -1,6 +1,6 @@
 # HARD (owner 2026-12-18): the ticket number first in every message
 
-- Every message starts with its ticket number (#id): every console reply and every Arena Chat post (#code, #spec, threads). A message about several tickets names them all at its start; a message with no ticket says so ("no ticket").
+- Every message starts with its ticket number (#id): every console reply and every Arena Chat post (#code, #spec, threads). A message about several tickets names them all at its start; a message with no ticket (status, counts, short answers) starts with #status.
 
 English. Then Go.
 
