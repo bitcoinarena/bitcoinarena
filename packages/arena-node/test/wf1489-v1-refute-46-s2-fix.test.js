@@ -30,16 +30,17 @@ function pkgOf(src, { name, moveCount = 4 }) {
 
 const LCG = `let s = 12345; const rnd = () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0);`;
 // ONE builtin call: Array.prototype.sort with the default comparison (numbers compared as strings) - not interrupted by terminate()
-const SORT = `${LCG} const a = new Array(6e6); for (let i = 0; i < a.length; i++) a[i] = rnd(); a.sort();`;
+const SORT = `${LCG} const a = new Array(3e6); for (let i = 0; i < a.length; i++) a[i] = rnd(); a.sort();`;
 const CASES = [
   ['in decide, run 1', `let done = 0;\nexport const DECIDE = { name: "x", decide(moves) { if (!done) { done = 1; ${SORT} }\nconst out = {}; for (const m of moves) out[m.key] = "DRAW"; return out; } };`],
   ['in decide, run 2', `let done = 0;\nexport const DECIDE = { name: "y", decide(moves) { if (!done) { done = 1; ${SORT} }\nconst out = {}; for (const m of moves) out[m.key] = "DRAW"; return out; } };`],
   ['at the top level (load)', `${SORT}\nexport const DECIDE = { name: "z", decide(moves) { const out = {}; for (const m of moves) out[m.key] = "DRAW"; return out; } };`],
 ];
 
-// ITS OWN TIME (measured 2026-11-23 on a 12-core Linux box, Node 24): each case waits for the earlier trial's thread, and the
-// 6e6-element sort runs ~33 s in the core's thread there (13.6 s on the main thread) - ~100 s for the three, past the suite's 120 s
-test('#1880/#1913: each uninterruptible builtin, measured alone, holds the seat\'s thread at most ASK_MS; the next trial waits for nothing', { timeout: 300000 }, async () => {
+// ITS OWN TIME (measured 2026-11-23 on a 12-core Linux box, Node 24): each case waits for the earlier trial's thread, and a
+// 6e6-element sort ran ~33 s in the core's thread there. kanban #5405: 3e6 elements still outlive the trial's deadline by seconds
+// (asserted below: the thread still sorts when the trial answers), in a fraction of the wait
+test('#1880/#1913: each uninterruptible builtin, measured alone, holds the seat\'s thread at most ASK_MS; the next trial waits for nothing', { timeout: 180000 }, async () => {
   let n = 0;
   for (const [what, src] of CASES) {
     for (let t = Date.now(); lingeringCores() && Date.now() - t < 60000;) await new Promise((r) => setTimeout(r, 50));
@@ -52,10 +53,9 @@ test('#1880/#1913: each uninterruptible builtin, measured alone, holds the seat\
     assert.equal(v.ok, false); assert.equal(v.trial, true, `${what}: a verdict of the trial, not a retry`);
     assert.ok(held <= ASK_MS, `${what}: held ${held} ms (ASK_MS ${ASK_MS}, TRIAL_MS ${TRIAL_MS})`);
     // a trial started while that thread still sorts is refused at once, as no verdict
-    if (lingeringCores()) {
-      const t1 = Date.now(); const w = verifyPackage(pkgOf(CASES[0][1].replace('name: "x"', 'name: "w"'), { name: `retry-${n}` }), { verify: verifyEd25519 });
-      assert.ok(Date.now() - t1 <= 200); assert.equal(w.retry, true); assert.notEqual(w.trial, true);
-    }
+    assert.ok(lingeringCores() > 0, `${what}: the builtin ended inside the trial, so nothing outlived its deadline`);
+    const t1 = Date.now(); const w = verifyPackage(pkgOf(CASES[0][1].replace('name: "x"', 'name: "w"'), { name: `retry-${n}` }), { verify: verifyEd25519 });
+    assert.ok(Date.now() - t1 <= 200); assert.equal(w.retry, true); assert.notEqual(w.trial, true);
   }
   // and an honest adapter is taken once the threads are gone
   for (let t = Date.now(); lingeringCores() && Date.now() - t < 60000;) await new Promise((r) => setTimeout(r, 50));
