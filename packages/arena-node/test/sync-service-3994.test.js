@@ -12,6 +12,8 @@ import { createSyncService, addressBucket, SYNC_TRY_SPACING_MS } from '../src/sy
 import { createSyncBook, syncServersOf, gossipSyncAnnouncements } from '../src/sync-book.js';
 import { serve } from '../src/server.js';
 import { openStore } from '../src/store.js';
+// #5133: break a signature by flipping the low bit of its last byte (a fixed '00' is already there in 1 of 256 random signatures)
+const flipLast = (h) => h.slice(0, -2) + (parseInt(h.slice(-2), 16) ^ 1).toString(16).padStart(2, '0');
 
 const toHex = (b) => Buffer.from(b).toString('hex');
 const fromHex = (h) => new Uint8Array(Buffer.from(h, 'hex'));
@@ -240,7 +242,7 @@ test('#3994 who is a sync server: bond >= bond_min, 1008 blocks in the census, a
   assert.equal(book.take(old.announce).status, 400, 'older than 7 days is not taken');
   const stranger = announcer(9);
   assert.equal(book.take(stranger.announce).status, 409);
-  assert.equal(book.take(a.announce.slice(0, -2) + '00').status, 400, 'a bad signature');
+  assert.equal(book.take(flipLast(a.announce)).status, 400, 'a bad signature');
   const tip = 3000;
   const entries = [entry(a), entry(b, { bondSats: 40000n }), entry(b, { bondSats: 20000n, height: 1500 }), entry(c, { bondSats: 10000n }), entry(d, { height: tip - 1007 }), entry(e)];
   const list = book.servers({ entries, tip, bondMinSats: 50000n });
