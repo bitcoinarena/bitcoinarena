@@ -146,18 +146,19 @@ export function parseTransaction(raw) {
   }
   const bodyTo = at;
 
-  const witnesses = [];
+  // THE WITNESS CHECKED NOW, ITS ITEMS MADE WHEN READ (kanban #5527, live-object sampling of an isolated copy of a testnet4 seat: the kept parse
+  // of every transaction of every block a census reads - parseTransactionKept, shared by all readers since #4063 - was 485 of the 789 MB the
+  // seat held after 10 min; an inscription's witness alone is hundreds of item views). The witness is walked here exactly as before, so a
+  // transaction whose witness does not parse still throws here; the stacks of views are built on the first read of `witnesses` and kept.
+  const witnessAt = at;
   if (segwit) {
     for (let i = 0; i < inputs.length; i++) {
       const items = readVarint(raw, at);
       at = items.next;
-      const stack = [];
       for (let k = 0; k < items.value; k++) {
-        const item = readSlice(raw, at, 'witness item');
-        at = item.next;
-        stack.push(item.bytes);
+        const item = readVarint(raw, at);
+        at = need(raw, item.next, item.value, 'witness item');
       }
-      witnesses.push(stack);
     }
   }
 
@@ -173,10 +174,30 @@ export function parseTransaction(raw) {
   stripped.set(raw.subarray(bodyFrom, bodyTo), 4);
   stripped.set(raw.subarray(at, at + 4), 4 + (bodyTo - bodyFrom));
 
-  return {
-    version, segwit, inputs, outputs, witnesses, locktime,
-    txid: hash256(stripped),
-  };
+  const tx = { version, segwit, inputs, outputs, witnesses: undefined, locktime, txid: hash256(stripped) };
+  Object.defineProperty(tx, 'witnesses', {
+    enumerable: true, configurable: true,
+    get() { const w = witnessesAt(raw, witnessAt, segwit ? inputs.length : 0); Object.defineProperty(tx, 'witnesses', { value: w, enumerable: true, writable: true, configurable: true }); return w; },
+    set(v) { Object.defineProperty(tx, 'witnesses', { value: v, enumerable: true, writable: true, configurable: true }); },
+  });
+  return tx;
+}
+
+/** The witness stacks of `count` inputs from `at` (already checked by parseTransaction): views of the raw bytes. */
+function witnessesAt(raw, at, count) {
+  const witnesses = [];
+  for (let i = 0; i < count; i++) {
+    const items = readVarint(raw, at);
+    at = items.next;
+    const stack = [];
+    for (let k = 0; k < items.value; k++) {
+      const item = readSlice(raw, at, 'witness item');
+      at = item.next;
+      stack.push(item.bytes);
+    }
+    witnesses.push(stack);
+  }
+  return witnesses;
 }
 
 /**

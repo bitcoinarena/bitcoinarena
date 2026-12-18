@@ -4177,11 +4177,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     window.ARENA_POCKET_COLLECT = async () => {
       const P = window.ARENA_POCKET; if (!P || !P.state.paired) return null;
       const rounds = window.ARENA_POCKET_FRAMED || {};
+      // one step per round (kanban #5845: ARENACLIENT.collectFramedRound, the step the collect loop also takes the moment it reads a round final)
       for (const [rid, r] of Object.entries(rounds)) {
-        if (r.done || (r.nextMs && Date.now() < r.nextMs)) continue;
-        let got = null; try { got = await P.collect(r.contractHex, r.order || 0); } catch (e) { got = { ok: false, why: (e && e.message) || String(e) }; }
-        if (got && got.ok && got.collected) { r.done = true; console.log('[arena] #4895 round ' + rid.slice(0, 8) + ' collected by the wallet frame into the main wallet: ' + got.creditedMsat + ' msat'); if (window.ARENA_SUM_BALANCES) window.ARENA_SUM_BALANCES(); }
-        else { r.tries = (r.tries || 0) + 1; r.nextMs = Date.now() + Math.min(600000, 30000 * r.tries); if (r.tries > 200) r.done = true; }
+        const got = await ARENACLIENT.collectFramedRound(P, r);
+        if (got && got.ok && got.collected) { console.log('[arena] #4895 round ' + rid.slice(0, 8) + ' collected by the wallet frame into the main wallet: ' + got.creditedMsat + ' msat'); if (window.ARENA_SUM_BALANCES) window.ARENA_SUM_BALANCES(); }
       }
       try { sessionStorage.setItem('arena.pocket.framed', JSON.stringify(rounds)); } catch { /* this visit only */ }
       return true;
@@ -6873,6 +6872,33 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // ONE ENTRY PER ORDER, NOT PER ROUND (kanban #593, playtest 2026-10-23: three 100 sat orders in round 9412cdf9 - one key
     // per round kept one of them): a record's round and order number
     const backKey = (r) => r.roundIdHex + ':' + (Number(r.order) || 0);
+    // A ROUND ENTERED UNDER THE WALLET FRAME'S ROUND KEY IS SAID BY THE FRAME'S COLLECT (kanban #5845, devnet RPS pocket round 211cb9f3, 12-18: the
+    // winner read "No payout · No stake back: this tab keeps no lock for this round" the moment the round was final, the pending line went, and the
+    // 1,800 sat came in ~4 min later at the frame's minute collect). This tab's look runs on its session seed, which holds no key of such an entry:
+    // the record stays open (and its pending line with it) until the frame answers; the frame is asked at once when the look reads the round final;
+    // what the frame credited is the line. null: not a framed round (the tab's own look decides); 'hold'; 'done'; 'released' (the tab's own line).
+    window.ARENA_FRAMED_LOOK = async (rec, look) => {
+      const fr = window.ARENA_POCKET && ARENACLIENT.framedRoundOf ? ARENACLIENT.framedRoundOf(window.ARENA_POCKET_FRAMED, rec.roundIdHex, rec.order || 0) : null;
+      if (!fr || !look) return null;
+      const name = rec.roundIdHex.slice(0, 8) + (rec.order ? '.o' + rec.order : '');
+      if (look.final) ARENACLIENT.framedSawFinal(fr);
+      if (look.final && window.ARENA_POCKET.state.paired) {
+        const got = await ARENACLIENT.collectFramedRound(window.ARENA_POCKET, fr);
+        if (got) collectNote(name, 'framed round, the wallet frame asked at once: ' + (got.ok && got.collected ? 'collected ' + got.creditedMsat + ' msat' : String(got.why || 'not collected yet')));
+        try { sessionStorage.setItem('arena.pocket.framed', JSON.stringify(window.ARENA_POCKET_FRAMED)); } catch { /* this visit only */ }
+      }
+      const h = ARENACLIENT.framedHold(fr);
+      if (h.state === 'hold') { collectNote(name, 'framed round: kept open until the wallet frame collects it'); return 'hold'; }
+      if (h.state !== 'collected') return 'released';
+      const line = h.creditedMsat > 0n ? 'Payout ' + (h.creditedMsat / 1000n).toLocaleString('en-US') + ' sat collected into your wallet' : 'Collected by your wallet';
+      if (ARENACLIENT.markCollectDone(vault(), rec.roundIdHex, { payout: line, stake: null, tabMsat: '0' }, rec.seed, rec.order || 0)) stakeBack.delete(backKey(rec));
+      if (window.ARENA_ELSEWHERE === rec.roundIdHex) window.ARENA_ELSEWHERE = null;
+      collectNote(name, 'framed round MARKED DONE: ' + line);
+      if (window.ARENA_ROUND_RESULT) window.ARENA_ROUND_RESULT(rec, Object.assign({}, look, { payoutMsat: h.creditedMsat, stakeMsat: 0n, refundMsat: 0n }), h.creditedMsat);
+      if (window.ARENA_SUM_BALANCES) window.ARENA_SUM_BALANCES();
+      if (typeof paintHistory === 'function') paintHistory();
+      return 'done';
+    };
     // the stake as lookOwed reads it: owed back - by forfeit or by refund - when its state is 'owed' (page-lock.js owed()), and
     // a lock that entered nothing coming back to the player's key at its expiry (state 'waiting', by refund) - on the pending
     // chip too (kanban #593: "Auch die UI muss sie beinhalten"; such a stake was on no chip and in no line)
@@ -7055,6 +7081,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (!ho) collectNote(older.roundIdHex.slice(0, 8), 'older round: its wallet is held by another tab of this browser');
           if (lo) collectNote(older.roundIdHex.slice(0, 8), 'older round: ' + lookSaid(lo));
           if (!lo) return true;
+          // kanban #5845: a round entered under the wallet frame's key is held open, or closed with what the frame collected
+          { const fs = await window.ARENA_FRAMED_LOOK(older, lo); if (fs === 'hold' || fs === 'done') { pauseOf.set(backKey(older), { ms: 30000, until: Date.now() + 30000 }); return true; } }
           { const was = pauseOf.get(backKey(older)), ms = lo.owedMsat > 0n ? 0 : Math.min(600000, was ? was.ms * 2 : 30000);
             pauseOf.set(backKey(older), { ms: ms || 30000, until: Date.now() + ms }); }
           noteStakeBack(older, lo);
@@ -7095,6 +7123,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (look) { window.ARENA_OWED = look; window.ARENA_WITHDRAWABLE = look.inTabMsat; window.ARENA_OWED_OTHER_PHRASE = !newest.own; noteStakeBack(newest, look); }
         // AFTER A FINISHED ROUND (kanban #1342): once per round, a line that opens the feedback for it
         if (look && look.final && newest.own) roundFeedbackOnce(newest.roundIdHex);
+        // kanban #5845: a round entered under the wallet frame's key is held open, or closed with what the frame collected
+        { const fs = look ? await window.ARENA_FRAMED_LOOK(newest, look) : null; if (fs === 'hold' || fs === 'done') return true; }
         // WINNINGS-AUTO (RULED 2026-10-01): what is owed goes into the player's federation wallet by itself, the
         // moment it exists - redeemed only, never sent out; the pending line clears as the balance takes it
         if (look) {   // collectIntoPlayerWallet collects only what is owed (payout, stake back, refund)
@@ -7180,6 +7210,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
                 LockClient = wasm.LockClient;
               }
               collectNote(r.roundIdHex.slice(0, 8) + (r.order ? '.o' + r.order : ''), 'rescan: ' + lookSaid(look));
+              { const fs = await window.ARENA_FRAMED_LOOK(r, look); if (fs === 'hold') { rows.push({ key: backKey(r), text: name + ': your wallet at the login page collects this round' }); return true; } if (fs === 'done') return true; }   // kanban #5845
               noteStakeBack(r, look);
               if (look.owedMsat > 0n) {
                 const c = await ARENACLIENT.collectIntoPlayerWallet({ look, ...roundAsk(r, LockClient) });

@@ -34,7 +34,7 @@ import { INPUT_WORDS } from '../../arena-protocol/src/batch.js';
 import { seedWordForEntry, worldSeedWord, worldSlot } from '../../arena-protocol/src/seed.js';
 // AND SINCE KANBAN (spec §0A.6) THE CORE RUNS ONLY IN ITS SANDBOX: no network, no file system, no clock. The loop
 // below is core-driver.js, inside it; this file checks what it hands in and reads back what the core said.
-import { sandboxFor } from './core-sandbox.js';
+import { sandboxFor, STRUCK_CALL_MS } from './core-sandbox.js';
 
 const hex = (b) => {
   if (typeof b === 'string') return b.toLowerCase();
@@ -137,7 +137,8 @@ function runTicksIn(core, s) {
 
 // `hashTicks` [tick]: the run's state hash at each, clamped to the run - min(t, its last tick) (kanban #1383, an AUDIT's tick hash)
 // `level` (kanban #3987): the round's level for a core that plays one (Orange Pill Run: { candles, seed }), else the core's own `level`
-export function replay(transcript, entry, { core, seedWord, roundRandomness, marks = [], pictures = [], hashTicks = [], level } = {}) {
+// `struck` (kanban #5838): this seat's pool struck the core at a limit before; the replay runs under STRUCK_CALL_MS, not CALL_MS
+export function replay(transcript, entry, { core, seedWord, roundRandomness, marks = [], pictures = [], hashTicks = [], level, struck = false } = {}) {
   const box = sandboxOf(core);
   if (!box.ok) return { ok: false, why: box.why };
   const s = box.s;
@@ -210,7 +211,7 @@ export function replay(transcript, entry, { core, seedWord, roundRandomness, mar
       words: ticks.map((t) => t.words),
       events: { liquidations: transcript.liquidations, loads: transcript.loads, samples: transcript.samples, tapes: transcript.tapes },
       marks: marks.map((m) => [m.tick, hex(m.stateHash)]), pictures, ...(hashTicks.length ? { hashAt: hashTicks } : {}),
-    });
+    }, struck === true ? STRUCK_CALL_MS : null);
   } catch (e) { return { ok: false, why: e.message }; }
   const taken = new Map(ran.taken.map((p) => [p.tick, p]));
   const { checked, divergedAt } = ran;

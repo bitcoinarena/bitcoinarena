@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { lockRound, lockAndPlay } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, proposalsFor } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
@@ -48,7 +48,7 @@ test('r80-entry-1: one seat\'s bare void ask, sent first, keeps a three-signed b
     const L = leaderOf(kD);
     const ids = [toHex(R.eid), toHex(S.eid)].sort();
     const id = bookBatchId({ roundId: w.rid, k: BigInt(kD), orderIds: ids });
-    const record = { k: String(kD), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
+    const record = { k: String(kD), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, kD, ids) };
     const next = leaderOf(kD + 1);
     // the leader and two more seats sign (the set's POSTs to the other four were lost, or the leader withheld them); the colluder is one of
     // the two signers, never the next leader
@@ -98,7 +98,7 @@ async function splitWorld(tag) {
   const L = leaderOf(kD), next = leaderOf(kD + 1);
   const ids = [toHex(R.eid), toHex(S.eid)].sort();
   const id = bookBatchId({ roundId: w.rid, k: BigInt(kD), orderIds: ids });
-  const record = { k: String(kD), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
+  const record = { k: String(kD), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, kD, ids) };
   const two = w.nodes.filter((d) => d !== L && d !== next).slice(0, 2);
   const signedBy = [L, ...two];
   for (const d of signedBy) {

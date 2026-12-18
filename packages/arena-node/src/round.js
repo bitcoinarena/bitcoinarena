@@ -4000,20 +4000,18 @@ export class Round {
    * A LOOSE HANDOUT YOUNGER THAN `graceMs` IS THE PLAYER'S OWN, ON ITS WAY TO ITS ENTRY (kanban #2415, #2481: the page posts the handout,
    * locks its stake - 2-20 s, measured - and only then posts the entry; #2136's oldest-first had a stranger's 256 junk posts in that gap push
    * it out, and the entry was refused with the stake already locked): `oldest` skips it.
+   * NAMED BY INDEX (kanban #5500): an entry names its handout in its stored contract's vss_shares_ref (bytes 192..223, store.js
+   * entries_by_round_shares), so each POST /handout - a relayed copy included - no longer decodes every entry of the round.
    */
   looseHandouts(roundIdBytes, { graceMs = 0 } = {}) {
     const rid = Buffer.from(roundIdBytes);
-    const named = new Set();
-    for (const r of this.db.prepare('SELECT contract FROM entries WHERE round_id = ?').all(rid)) {
-      try { const ref = decodeEntryContract(new Uint8Array(r.contract)).vssSharesRef; if (ref) named.add(Buffer.from(ref).toString('hex')); } catch { /* not ours to judge here */ }
-    }
-    const pinned = new Set([...this.db.prepare('SELECT handout_id FROM refused_locks WHERE round_id = ?').all(rid),
-      ...this.db.prepare('SELECT handout_id FROM handout_locks WHERE round_id = ?').all(rid)].map((r) => Buffer.from(r.handout_id).toString('hex')));
     const before = this.now() - Number(graceMs);
     let loose = 0, oldest = null, oldestYoung = null;
-    for (const r of this.db.prepare('SELECT handout_id, accepted_ms FROM handouts WHERE round_id = ? ORDER BY accepted_ms, rowid').all(rid)) {
-      const hex = Buffer.from(r.handout_id).toString('hex');
-      if (named.has(hex) || pinned.has(hex)) continue;
+    for (const r of this.db.prepare(`SELECT h.handout_id, h.accepted_ms FROM handouts h WHERE h.round_id = ?
+        AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.round_id = h.round_id AND substr(e.contract, 192, 32) = h.handout_id)
+        AND NOT EXISTS (SELECT 1 FROM refused_locks p WHERE p.handout_id = h.handout_id AND p.round_id = h.round_id)
+        AND NOT EXISTS (SELECT 1 FROM handout_locks p WHERE p.handout_id = h.handout_id AND p.round_id = h.round_id)
+        ORDER BY h.accepted_ms, h.rowid`).all(rid)) {
       loose++;
       if (oldestYoung === null) oldestYoung = new Uint8Array(r.handout_id);
       if (oldest === null && Number(r.accepted_ms) <= before) oldest = new Uint8Array(r.handout_id);
