@@ -82,6 +82,7 @@ async function door(d, url, opts) {
   const rid = new Uint8Array(Buffer.from(url.searchParams.get('round') || '', 'hex'));
   const ob = d.orderBook, k = url.searchParams.get('k');
   if (url.pathname === '/batch-proposal') return json(200, ob.proposal(rid, Number(k)));
+  if (url.pathname === '/batch-reports') return json(200, { reports: ob.reportsOf(rid, Number(k)) });
   if (url.pathname === '/book-certificates') {
     const after = url.searchParams.get('after'), from = after === null ? null : Number(after);
     const page = url.searchParams.get('page') === '1' ? ob.certificatesPage(rid, from) : null;
@@ -92,7 +93,7 @@ async function door(d, url, opts) {
   const got = url.pathname === '/batch' ? await ob.acceptSynced(rid, body)
     : url.pathname === '/batch-certificate' ? ob.certify(rid, body)
       : url.pathname === '/batch-void' ? ob.applyVoid(rid, body)
-        : url.pathname === '/batch-void-ask' ? ob.voidAsk(rid, Number(k), body)
+        : url.pathname === '/batch-void-ask' ? await ob.voidAsk(rid, Number(k), body)
           : null;
   if (!got) throw new Error(`simulation: no door for ${url.pathname}`);
   if (!got.ok) return new Response(String(got.why), { status: got.status || 409 });

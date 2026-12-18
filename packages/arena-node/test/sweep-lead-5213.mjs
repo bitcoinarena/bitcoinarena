@@ -50,8 +50,6 @@ const MIXES = {
   refresh650: { signers: true, get: { slow: 700 }, void: { slow: 650, s2: 650, s3: 650 } },
 };
 // THE 50 ms RESERVE (re-review w3v9, High 1; ruling 16690): the parent certifies O1 and O2 7-24 ms before the limit, this build neither.
-// LEAD_MARGIN_MS (ruling 16690): an order the parent certified is lost only if the parent was back at least this long before the limit.
-const LEAD_MARGIN_MS = 50;
 const RESERVE_MIXES = { g600x3: { get: { slow: 600, s2: 600, s3: 600 } } };
 const RESERVE = { g62x3: [1865, 1870, 1875, 1880], g600x3: [1325, 1330, 1335, 1340] };
 const STARTS = [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1750, 1780, 1800, 1850, 1900, 1950, 1960, 1980];
@@ -62,14 +60,17 @@ const CONTROLS = [['gather', 'g480x3', 1100], ['late', 'g62x3', 1780], ['refresh
 const args = process.argv.slice(2);
 const wall = args[0] === '--wall';
 if (wall) args.shift();
-if (args[0] === '--table') table(args.slice(1));
+if (args[0] === '--table') await table(args.slice(1));
 else if (args[0] === 'reserve') await sweep(Object.entries(RESERVE).flatMap(([m, starts]) => starts.map((s) => [m, s])));
 else {
   const mixes = args[0] && args[0] !== 'all' ? args[0].split(',') : Object.keys(MIXES), starts = args[1] ? args[1].split(',').map(Number) : STARTS;
   await sweep(mixes.flatMap((m) => starts.map((s) => [m, s])));
 }
 
-function table(logs) {
+async function table(logs) {
+  // ruling 16690: an order the parent certified is lost only if the parent was back at least LEAD_MARGIN_MS before the limit. Imported here, not at
+  // the top: a static import would load order-batch.js before the SWEEP_REV hook is registered.
+  const { LEAD_MARGIN_MS } = await import('../src/order-batch.js');
   const builds = new Map();
   for (const f of logs) for (const l of readFileSync(f, 'utf8').split('\n')) {
     if (!l.startsWith('SWEEP {')) continue;
