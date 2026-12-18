@@ -4,10 +4,11 @@
 // thread held, a batch led, a read answered). On a shard runner that shares its cores with the other files of the shard such a bound
 // fails with no bug, so ci.yml's node shards skip these files and its perf job runs only them, one file at a time. This module is the one
 // list, and it makes both selections, so a file runs in exactly one of them.
+// The shards are cut by each file's time in CI (timings.json, kanban #5405), so no shard waits on one that drew the slow files.
 //
-//     node test/perf-guards.mjs shard <k> <shards>   the arena-node test files of shard k, the speed guards left out (split by position)
+//     node test/perf-guards.mjs shard <k> <shards>   the arena-node test files of shard k, the speed guards left out, longest first
 //     node test/perf-guards.mjs perf                 the speed guards
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const PERF_GUARDS = [
@@ -35,11 +36,27 @@ export function perfFiles(files = testFiles(), guards = PERF_GUARDS) {
   return [...guards];
 }
 
-/** Shard k of n: the test files that are not speed guards, those whose position modulo n is k. */
-export function shardFiles(k, n, files = testFiles(), guards = PERF_GUARDS) {
+/** Each test file's milliseconds in CI, as tools/shard-timings.mjs measured them. */
+export const TIMINGS = new Map(Object.entries(JSON.parse(readFileSync(new URL('timings.json', import.meta.url), 'utf8')).files));
+
+/**
+ * Shard k of n: of the test files that are not speed guards, longest first (a file timings.json lacks counts the median), each goes to the
+ * shard with the least time so far, the lower shard on a tie. The shard lists its files longest first, the order node --test starts them.
+ */
+export function shardFiles(k, n, files = testFiles(), guards = PERF_GUARDS, times = TIMINGS) {
   if (!(Number.isInteger(k) && Number.isInteger(n) && n > 0 && k >= 0 && k < n)) throw new Error(`no shard ${k} of ${n}`);
   const perf = new Set(perfFiles(files, guards));
-  return files.filter((f) => !perf.has(f)).filter((_, i) => i % n === k);
+  const cut = files.filter((f) => !perf.has(f));
+  const known = cut.filter((f) => times.has(f)).map((f) => times.get(f)).sort((a, b) => a - b);
+  const median = known.length ? known[known.length >> 1] : 1;
+  const ms = (f) => times.get(f) ?? median;
+  const load = new Array(n).fill(0), mine = [];
+  for (const f of cut.sort((a, b) => ms(b) - ms(a) || (a < b ? -1 : 1))) {
+    const s = load.indexOf(Math.min(...load));
+    load[s] += ms(f);
+    if (s === k) mine.push(f);
+  }
+  return mine;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
