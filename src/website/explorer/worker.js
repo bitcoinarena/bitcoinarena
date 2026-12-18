@@ -1241,9 +1241,11 @@ async function txOf(env, ctx, id, caller = null) {
 }
 
 // what D1 holds, built into the page (no "Loading …"): a <script> before the page's own, its JSON safe inside HTML
-async function inline(env, request, data) {
+export async function inline(env, request, data) {   // exported for its test (kanban #5396)
   const page = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
-  const html = (await page.text()).replace('</head>', `<script>window.EXPLORER_DATA = ${JSON.stringify(data).replace(/</g, '\\u003c')};</script>\n</head>`);
+  // kanban #5396: a function, not a string - in a string replacement $` $' $& in a seat's data were patterns that spliced the page into the script
+  const inlineTag = `<script>window.EXPLORER_DATA = ${JSON.stringify(data).replace(/</g, '\\u003c')};</script>\n</head>`;
+  const html = (await page.text()).replace('</head>', () => inlineTag);
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
 }
 
