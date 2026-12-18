@@ -63,8 +63,6 @@ test('#4894 the stakes are paid right after the slash confirms (owner decision, 
   assert.equal(now.reservesMsat, null, 'the reserves wait for the window\'s end');
   const later = slashPayoutDue({ slash, claims, escrowMsat: 1_000_000n, paid: ['t1', 't2', 't3'], nowMs: T0 + SLASH_CLAIM_WINDOW_MS + 1, verify });
   assert.deepEqual(later.due, []); assert.equal(later.reservesMsat, 1_000_000n);
-  // the other decision is the same function under the other rule: nothing before the window's end
-  assert.deepEqual(slashPayoutDue({ rule: 'window-end', slash, claims, escrowMsat: 9_000_000n, nowMs: T0 + 60000, verify }).due, []);
   // the payout list's digest binds every line
   const d1 = slashPayoutDigest({ slashId: slash.id, due: now.due, reservesMsat: 0n });
   const d2 = slashPayoutDigest({ slashId: slash.id, due: [{ ...now.due[0], payTo: '5120' + 'ff'.repeat(32) }, ...now.due.slice(1)], reservesMsat: 0n });

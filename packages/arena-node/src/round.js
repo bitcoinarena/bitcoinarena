@@ -3770,22 +3770,22 @@ export class Round {
 
   /**
    * ONE PROOF PER SIGNED TUPLE (kanban #4894): the first kept stands (a report carries no payout, so two reports of a tuple differ only in
-   * the release files that travel with them). -> { fresh, proofId }
+   * the release files that travel with them). -> { fresh, proofId }. The tuple row's `paid` column stays in the schema and is always 0
+   * (kanban #5080: the abandoned reward design; nothing reads it).
    */
-  keepServedFileProof({ tupleSig, nodePubkey, proofId, bytes, signedMs, slashable, paid }) {
+  keepServedFileProof({ tupleSig, nodePubkey, proofId, bytes, signedMs, slashable }) {
     // ONE COMMIT (kanban #4932, #5082): the relay copy, the tuple and the proof row are written together - the tuple never names a proof
     // row (or a proof whose bytes the slash starter cannot read) that is not there
     return transact(this.db, () => {
       this.relayPut(proofId, bytes);
-      const had = this.db.prepare('SELECT proof_id, paid FROM served_file_tuples WHERE tuple_sig = ?').get(tupleSig);
-      if (had && (had.paid === 1 || !paid)) {
+      const had = this.db.prepare('SELECT proof_id FROM served_file_tuples WHERE tuple_sig = ?').get(tupleSig);
+      if (had) {
         // SLASHABLE IS JUDGED NOW (kanban #5082): a tuple first kept while it was only recorded (version 40 not yet in force) stands for the
         // slash once a later judgement finds it slashable - as on a seat that first saw it then; never lowered here (the starter re-judges)
         if (slashable) this.db.prepare('UPDATE served_file_proofs SET slashable = 1 WHERE proof_id = ? AND slashable = 0').run(had.proof_id);
         return { fresh: false, proofId: new Uint8Array(had.proof_id) };
       }
-      if (had) this.db.prepare('UPDATE served_file_proofs SET slashable = 0 WHERE proof_id = ?').run(had.proof_id);
-      this.db.prepare('INSERT INTO served_file_tuples (tuple_sig, proof_id, paid) VALUES (?, ?, ?) ON CONFLICT(tuple_sig) DO UPDATE SET proof_id = excluded.proof_id, paid = excluded.paid').run(tupleSig, proofId, paid ? 1 : 0);
+      this.db.prepare('INSERT INTO served_file_tuples (tuple_sig, proof_id, paid) VALUES (?, ?, 0)').run(tupleSig, proofId);
       this.fileServedFileProof(nodePubkey, proofId, bytes, signedMs, slashable);
       return { fresh: true, proofId };
     });
@@ -3795,11 +3795,6 @@ export class Round {
   servedFileProofs({ limit = 500, slashableOnly = false } = {}) {
     return this.db.prepare(`SELECT node_pubkey, proof_id, bytes, signed_ms, slashable, seen_ms FROM served_file_proofs ${slashableOnly ? 'WHERE slashable = 1 ' : ''}ORDER BY seen_ms DESC LIMIT ?`).all(limit)
       .map((r) => ({ nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), signedMs: Number(r.signed_ms), slashable: r.slashable === 1, seenMs: Number(r.seen_ms) }));
-  }
-
-  /** The node keys a SERVED_FOREIGN_FILE proof convicted (kanban #4894: barred from the census for good), hex. */
-  servedFileConvicted() {
-    return new Set(this.db.prepare('SELECT DISTINCT node_pubkey FROM served_file_proofs').all().map((r) => Buffer.from(r.node_pubkey).toString('hex')));
   }
 
   /** When this node last signed a page file (ms), or null. */

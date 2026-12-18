@@ -18,11 +18,11 @@ test('#4932 keepServedFileProof: a throw at the proof row leaves no tuple row be
   const r = round();
   failOn(r.db, 'served_file_proofs');
   assert.throws(() => r.keepServedFileProof({ tupleSig: 'ab'.repeat(64), nodePubkey: b32(2), proofId: b32(3), bytes: Uint8Array.from([1, 2]),
-    signedMs: 1, slashable: true, paid: false }), /injected/);
+    signedMs: 1, slashable: true }), /injected/);
   assert.equal(count(r.db, 'served_file_tuples'), 0, 'the tuple row rolled back with the proof row');
   r.db.exec('DROP TRIGGER fail_served_file_proofs');
   assert.deepEqual(r.keepServedFileProof({ tupleSig: 'ab'.repeat(64), nodePubkey: b32(2), proofId: b32(3), bytes: Uint8Array.from([1, 2]),
-    signedMs: 1, slashable: true, paid: false }).fresh, true, 'and the same proof is kept fresh afterwards');
+    signedMs: 1, slashable: true }).fresh, true, 'and the same proof is kept fresh afterwards');
 });
 
 test('#4932 putFedLockSplit: a throw at the second federation leaves no first one', () => {

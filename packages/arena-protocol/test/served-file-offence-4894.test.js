@@ -10,7 +10,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
 import {
   servedFileHeader, servedFileStands, servedFileProofOf, decodeServedFileProof, encodeServedFileProof, isServedFileProof, releaseOfTuple, servedFileOffence,
-  servedFileInWindow, servedFileSlashes, servedFileClaims, slashClaimDigest, SLASH_CLAIM_WINDOW_MS, servedFileBarred, listPathOf, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, NO_RELEASE,
+  servedFileInWindow, servedFileSlashes, validClaims, slashClaimDigest, SLASH_CLAIM_WINDOW_MS, listPathOf, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, NO_RELEASE,
 } from '../src/served-file.js';
 import { TYPE_SERVED_FILE_PROOF } from '../src/constants.js';
 
@@ -125,11 +125,9 @@ test('#4894 the evidence window: while the bond is held, else 30 days after the 
   assert.equal(servedFileInWindow({ timeMs: NOW + 10 * 60000, nowMs: NOW, bondHeld: true }).ok, false, 'a time ahead of the clock is no tuple');
 });
 
-test('#4894 the penalty: slashed from version 40 (recorded before); the key barred', () => {
+test('#4894 the penalty: slashed from version 40 (recorded before)', () => {
   assert.equal(servedFileSlashes(39).slash, false); assert.match(servedFileSlashes(39).why, /recorded and named, not slashed/);
   assert.equal(servedFileSlashes(40).slash, true); assert.equal(servedFileSlashes(41).slash, true); assert.equal(servedFileSlashes(null).slash, false);
-  const barred = servedFileBarred([{ nodePubkey: NODE, slashed: true }, { nodePubkey: 'AB'.repeat(32), slashed: false }]);
-  assert.deepEqual([...barred], [hex(NODE)]);
 });
 
 // OWNER DECISION 2026-12-14 (spec 14810): the slashed bond pays back affected players' stakes, proven by pocket tickets; no reward; rest to reserves
@@ -143,27 +141,21 @@ function claim(i, t = ticket(i), { secret = claimKeyOf(i), atMs = NOW + 2 * DAY 
   return { ticket: t, payTo, atMs, sig: hex(schnorr.sign(slashClaimDigest({ slashId: SLASH.id, payTo }), secret)) };
 }
 
-test('#4894 a slashed hoster with three live tickets: the three players are paid their ticket less their lock, the rest to the reserves; the reporter gets nothing', () => {
+test('#4894 a slashed hoster with three live tickets: each player is owed their ticket less their lock; the reporter gets nothing', () => {
   const locked = (t) => (t.id === 't1' ? 500_000n : 0n);
-  const r = servedFileClaims({ slash: SLASH, claims: [claim(0), claim(1), claim(2)], escrowMsat: 100_000_000n, lockedMsat: locked, verify });
-  assert.equal(r.proRata, false);
-  assert.deepEqual(r.paid.map((p) => [p.ticket, p.msat]), [['t0', 1_000_000n], ['t1', 1_500_000n], ['t2', 3_000_000n]]);
-  assert.equal(r.reservesMsat, 100_000_000n - 5_500_000n);
-  assert.equal(r.paid.length, 3, 'only ticket holders are paid - no reporter, no submitter output');
+  const r = validClaims({ slash: SLASH, claims: [claim(0), claim(1), claim(2)], lockedMsat: locked, verify });
+  assert.deepEqual(r.ok.map((p) => [p.ticket, p.owed]), [['t0', 1_000_000n], ['t1', 1_500_000n], ['t2', 3_000_000n]]);
+  assert.equal(r.ok.length, 3, 'only ticket holders are owed - no reporter, no submitter output');
 });
 
-test('#4894 claims above the escrow are paid pro rata; another hoster, expired, a foreign key, late or a second claim are refused', () => {
-  const pr = servedFileClaims({ slash: SLASH, claims: [claim(0), claim(1), claim(2)], escrowMsat: 3_000_000n, verify });
-  assert.equal(pr.proRata, true);
-  assert.deepEqual(pr.paid.map((p) => p.msat), [500_000n, 1_000_000n, 1_500_000n]);
-  assert.equal(pr.reservesMsat, 0n);
-  const bad = servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [
+test('#4894 another hoster, expired, a foreign key, late or a second claim are refused', () => {
+  const bad = validClaims({ slash: SLASH, verify, claims: [
     claim(3, ticket(3, { hoster: 'ef'.repeat(32) })),
     claim(4, ticket(4, { issuedMs: NOW - 60 * DAY, expiryMs: NOW - 40 * DAY })),
     claim(5, ticket(5), { secret: claimKeyOf(9) }),
     claim(6, ticket(6), { atMs: SLASH.confirmedMs + SLASH_CLAIM_WINDOW_MS + 1 }),
     claim(7), claim(7),
   ] });
-  assert.deepEqual(bad.paid.map((p) => p.ticket), ['t7']);
+  assert.deepEqual(bad.ok.map((p) => p.ticket), ['t7']);
   assert.deepEqual(bad.refused.map((x) => x.why.split(' ').slice(0, 3).join(' ')), ['that ticket\'s hoster', 'that ticket was', 'the claim is', 'the claims window', 'one claim per']);
 });
