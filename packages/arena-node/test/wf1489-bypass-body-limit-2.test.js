@@ -35,14 +35,16 @@ test('wf1489-bypass-body-limit-2: a peer seat\'s /emergency-departures and /abse
   await new Promise((ok) => evil.listen(0, '127.0.0.1', ok));
   const b = await serve(openStore(':memory:'), { plugins: [], port: 0, peers: [`http://127.0.0.1:${evil.address().port}`] });
   try {
+    const doors = ['/emergency-departures', '/absences'];
+    const settled = (door) => served[door] && (served[door].finished || served[door].closed);
     const t0 = Date.now();
-    while (Date.now() - t0 < 60000 && !(served['/absences'] && (served['/absences'].finished || served['/absences'].closed))) await new Promise((ok) => setTimeout(ok, 500));
-    await new Promise((ok) => setTimeout(ok, 1000));
+    while (Date.now() - t0 < 60000 && !doors.every(settled)) await new Promise((ok) => setTimeout(ok, 500));
     const facts = Object.fromEntries(Object.entries(served).map(([k, v]) => [k, { sentMiB: v.sent / 1048576, readToTheEnd: v.finished }]));
     console.log('  FACTS (wf1489-bypass-body-limit-2):', JSON.stringify({ requestLimitBytes: 65536, facts, rssMB: Math.round(process.memoryUsage().rss / 1e6) }));
-    assert.ok(served['/emergency-departures'], 'the seat never asked the peer for /emergency-departures');
-    for (const door of ['/emergency-departures', '/absences']) {
-      assert.ok(!(served[door] && served[door].finished), `a peer's ${BIG / 1048576} MiB ${door} answer was read to its last byte - no cap on the pull's read`);
+    for (const door of doors) {
+      assert.ok(served[door], `the seat never asked the peer for ${door}`);
+      assert.ok(settled(door), `the seat's read of ${door} was still pending after 60 s`);
+      assert.ok(!served[door].finished, `a peer's ${BIG / 1048576} MiB ${door} answer was read to its last byte - no cap on the pull's read`);
     }
   } finally { await b.close(); evil.close(); }
 });
