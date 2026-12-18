@@ -10113,7 +10113,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           .then((j) => { waitingSeen.ids = new Set(((j && j.wants) || []).filter((w) => w && w.tapped).map((w) => String(w.round || ''))); }).catch(() => {});
       };
       const leadFor = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return Number(stakeSats) > 0 && (headToHead || !b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0) ? Math.max(minLeftMs, 120000) : minLeftMs; };
-      const pickOf = (rows, stakeSats) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); const minLeft = leadFor(stakeSats), waiting = waitingSeen.ids; return ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs: minLeft, waiting }) || ARENACLIENT.hostedPick(rows, { stakeSats, minLeftMs: minLeft, waiting }); };
+      const pickOf = (rows, stakeSats) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); const minLeft = leadFor(stakeSats), waiting = waitingSeen.ids; const pick = (skip) => ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs: minLeft, waiting, skip }) || ARENACLIENT.hostedPick(rows, { stakeSats, minLeftMs: minLeft, waiting, skip }); return pick(noDay) || pick(null); };
       // ONE MORE JOIN WHEN A NEW WALLET'S FIRST STAKE CAME TOO LATE (kanban #5369, daily play test 2026-12-17 15:59Z, 16:52Z, 17:23Z, 17:34Z: a
       // fresh wallet's first Next Block PLAY - its welcome sats in another federation than the round's - was refused with "the round's entry
       // closed ... before the deposit arrived: nothing was taken", even with 98 s left; a second PLAY 1 s later reached the game in 12 s, the sats
@@ -10122,6 +10122,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // kanban #5369 (n3 preview 20:32Z: the retry fired at once, no next round was open yet, "Could not start"): the retry WAITS - see `wait` below;
       // a tap while the wallet still opened ("the link names no federation to make it in", "has not read federation ...'s record yet") is retried too
       const retryMissed = (j, t, tappedId, left) => !entersInGame && left > 0 && !!(j && t) && j.round === tappedId && t.round === tappedId && Number(t.stakeSats) > 0 && j.state === 'refused' && /before the deposit arrived|names no federation to make it in|has not read federation/i.test(String(j.why || ''));
+      // A FREE DAY ROUND WHOSE SEATS HOLD NO DAY IS SKIPPED (kanban #5381, n6 preview 2026-12-18 05:52Z, Orange Pill Run: two day rounds of 12-18,
+      // the page picked 67066f0d, whose seats all answer /day-board 409 "holds no level" - "Could not start: too few of the round's nodes said its
+      // day"): such a round goes into noDay and the next open round of the kind is joined by itself, each round once; a pick avoids noDay rounds
+      // while another round of the kind is open (none other: the old pick, so Try again still tries it)
+      const noDay = new Set();
+      const retryNoDay = (j, t, tappedId) => !!(j && t) && j.round === tappedId && t.round === tappedId && Number(t.stakeSats) === 0 && j.state === 'refused'
+        && !noDay.has(String(tappedId)) && !!(ARENACLIENT.hostedNoDay && ARENACLIENT.hostedNoDay(j.why));
       let autoLeft = 0;
       // THE JOIN WAITS, BOUNDED (kanban #5369): a paid join that cannot be made now (ARENA_HOSTED_READY: the wallet still opening, no round of the
       // stake the move reaches, sats still arriving) is not joined into a round it cannot make - it waits, its line on the card, and every paint
@@ -10182,7 +10189,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       };
       const paint = () => {
         { const j0 = window.ARENA_JOIN, t0 = window.ARENA_HOSTED_TAPPED;
-          if (retryMissed(j0, t0, tapped, autoLeft)) { autoLeft -= 1; wait = { stakeSats: t0.stakeSats, since: Date.now(), after: true, why: 'Waiting for the next round of this stake, whose entry closes after your sats can arrive.' }; notes.set(t0.stakeSats, wait.why); console.log('[arena] #5369 round ' + String(tapped).slice(0, 8) + ': the stake came after its close - waiting for the next round to join once more'); }
+          if (retryNoDay(j0, t0, tapped)) {
+            noDay.add(String(tapped));
+            const next = pickOf(openRows(), 0);
+            console.log('[arena] #5381 round ' + String(tapped).slice(0, 8) + ': its seats hold no day (' + j0.why + ') - ' + (next && !noDay.has(String(next.id)) ? 'joining ' + String(next.id).slice(0, 8) + ' instead' : 'no other round of the kind open'));
+            if (next && !noDay.has(String(next.id))) join(0, { auto: true });
+          } else if (retryMissed(j0, t0, tapped, autoLeft)) { autoLeft -= 1; wait = { stakeSats: t0.stakeSats, since: Date.now(), after: true, why: 'Waiting for the next round of this stake, whose entry closes after your sats can arrive.' }; notes.set(t0.stakeSats, wait.why); console.log('[arena] #5369 round ' + String(tapped).slice(0, 8) + ': the stake came after its close - waiting for the next round to join once more'); }
           else if (wait) {
             const w0 = wait;
             if (Date.now() - w0.since >= WAIT_MS) { wait = null; if (w0.after) { notes.set(w0.stakeSats, ''); console.log('[arena] #5369 no round of this stake could be made in ' + WAIT_MS / 1000 + ' s - the refusal is said'); } else join(w0.stakeSats, { auto: true, force: true }); }
