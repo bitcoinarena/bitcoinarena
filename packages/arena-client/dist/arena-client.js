@@ -57892,6 +57892,20 @@ function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now
   return { ok: true, attempt, joinTick, attempts, runTicks };
 }
 
+/**
+ * THE JOIN TICK AS THE ENTRY GOES OUT (kanban #5539, daily play test 2026-12-18: "that entry joins at tick 2565970, and the round's clock is at
+ * 2566536"): dayEntryOf plans it at the /day-board read, and the client, the round, the session key and the round key's consent come before the
+ * post - 40 s measured, past the lead and a seat's slack. Taken again from the round's clock at `nowMs` plus the lead, never before the plan's
+ * (the end of the player's last run). -> the join tick
+ */
+function freshJoinTick({ joinTick, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
+  const since = BigInt(nowMs) + BigInt(leadMs) - BigInt(startMs);
+  const t = since > 0n ? Number(ticksForMs(since).ticks) : 0;
+  return Math.max(Number(joinTick) || 0, t);
+}
+/** A seat's refusal of a day entry for its join tick behind the round's clock (arena-protocol day-round.js dayEntryFits): asked again with a fresh one. */
+const dayClockRefusal = (why) => /the round's clock is at \d+/.test(String(why || ''));
+
 /** How long the page waits for the round's seats' GET /day-board (kanban #5121: 10 s missed seats answering in 14.7 s under load). */
 const DAY_BOARD_WAIT_MS = 30000;
 /**
@@ -59213,7 +59227,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          handoffEntersInGame: handoffEntersInGame,
          hostedKinds: hostedKinds, hostedPick: hostedPick, hostedAutoJoin: hostedAutoJoin, hostedPlayLabel: hostedPlayLabel, confirmStakeStarted: confirmStakeStarted, dayRunOf: dayRunOf, hostedResult: hostedResult,
          FRAME_BACK: FRAME_BACK, FRAME_FROM: FRAME_FROM, frameSpeaks: frameSpeaks, frameBackOf: frameBackOf, FRAME_NEXT: FRAME_NEXT, confirmWorkingWords: confirmWorkingWords, FRAME_SIZE: FRAME_SIZE, frameSizeOf: frameSizeOf,
-         dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS, readDayBoards: readDayBoards, DAY_BOARD_WAIT_MS: DAY_BOARD_WAIT_MS,
+         dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS, readDayBoards: readDayBoards, DAY_BOARD_WAIT_MS: DAY_BOARD_WAIT_MS, freshJoinTick: freshJoinTick, dayClockRefusal: dayClockRefusal,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
          ECASH_PENDING_PREFIX: ECASH_PENDING_PREFIX, ECASH_EXCHANGE_PREFIX: ECASH_EXCHANGE_PREFIX, ECASH_TRANSFER_STATES: ECASH_TRANSFER_STATES,

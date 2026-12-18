@@ -7572,7 +7572,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // A DAY ROUND (kanban #3991, #3990: Orange Pill Run's day): each entry one attempt, its index the lowest this player has not played, its run from its
       // own join tick - the hand-over's lead from now, after the player's last run. Read from the round's seats (GET /day-board); the seats check it again.
       // The session key is the wallet's for that entry index (ruling 12096 (2): "the attempt index of a day round").
-      let entryIndex = 0, signPlayer = null;
+      let entryIndex = 0, signPlayer = null, dayPlan = null;
       const dayGame = (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === ARENACLIENT.toHex(round.gameId));
       if (dayGame && ARENACLIENT.dayGameOf(dayGame.manifest)) {
         // EVERY SEAT'S BOARD, NOT THE FIRST (kanban #4678): one seat's unsigned answer moved the run to the day's end; dayEntryOf counts the day and
@@ -7598,6 +7598,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (plan.ok || read === 2 || !/too few/.test(String(plan.why))) break;
         }
         if (!plan.ok) throw new Error(plan.why);
+        dayPlan = plan;
         entry0 = Object.assign({}, entry0, { attempt: plan.attempt, joinTick: plan.joinTick });
         entryIndex = plan.attempt;
         // AND THE ROUND KEY'S CONSENT (kanban #4601): a day round takes an entry only with its round key's signature beside the session key's - a
@@ -7624,13 +7625,23 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         return { pair: { privateKey: k.priv }, raw: k.pub, pkcs8: ARENACLIENT.fromHex(k.pkcs8Hex) }; };
       const made = ARENACLIENT.keyOnFreeSlot ? await ARENACLIENT.keyOnFreeSlot({ makeKey, entry: entry0, contract: round, nodes }) : await makeKey();
       const pair = made.pair, sessionPubkey = made.raw, sessionKeyPkcs8 = ARENACLIENT.toHex(made.pkcs8);
-      const entry = Object.assign({}, entry0, { roundId: ARENACLIENT.fromHex(roundIdHex), sessionPubkey });
+      // THE JOIN TICK AS THE ENTRY GOES OUT (kanban #5539, play test 2026-12-18: "that entry joins at tick 2565970, and the round's clock is at
+      // 2566536"): planned at the board read, the entry reached the seat ~40 s later (client, round, session key, consent) - past the 20 s lead and
+      // the seat's slack. Taken again from the round's clock right before the post, and once more after a seat refused it for the clock.
+      const freshJoin = (e) => (dayPlan ? Object.assign({}, e, { joinTick: ARENACLIENT.freshJoinTick({ joinTick: dayPlan.joinTick, startMs: Number(round.startTimeMs) }) }) : e);
+      let entry = Object.assign({}, entry0, { roundId: ARENACLIENT.fromHex(roundIdHex), sessionPubkey });
       const sign = async (m) => new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, m));
       const client = await ARENACLIENT.Client.at({ headers: c.headers, bonds: c.bonds, committee: round.nodes, nodes,
         signedAdvert: d && d.signedAdvert ? ARENACLIENT.fromHex(d.signedAdvert) : undefined }, { core: { hash: () => new Uint8Array(32) }, sign, ...(signPlayer ? { signPlayer } : {}), contract: round,
         roundIdGiven: ARENACLIENT.fromHex(roundIdHex), localOk: !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname)) });
       await client.openRound(round);
-      await client.join(entry);
+      entry = freshJoin(entry);
+      try { await client.join(entry); } catch (e) {
+        if (!dayPlan || !ARENACLIENT.dayClockRefusal(e && e.message)) throw e;
+        console.log('[arena] #5539 day entry refused for the clock (join tick ' + entry.joinTick + '): taken again from the round\'s clock');
+        entry = freshJoin(entry);
+        await client.join(entry);
+      }
       const entryIdHex = ARENACLIENT.toHex(ARENACLIENT.entryId(entry));
       console.log('[arena] #5121 hosted entry in after ' + (Date.now() - tGo) + ' ms');
       const committee = await committeeP;
