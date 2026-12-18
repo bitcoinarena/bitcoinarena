@@ -113,7 +113,7 @@ async function sweep(cases) {
   const { lockRound, lockAndPlay, openLockRound } = await import('./lock-round-fixture.js');
   const { LOSER, wait } = await import('./window-fixture.js');
   const { skipTo, testNow } = await import('./test-clock.js');
-  const { Simulation, network, MEASURED: SIM } = await import('./lead-sim-5213.js');
+  const { Simulation, network, CALIBRATED: SIM } = await import('./lead-sim-5213.js');
   const { NEXTBLOCK } = await import('../../nextblock/plugin/nextblock.js');
   const { testAttestedGame } = await import('./plugins/sign.js');
   const { TEST_DONATION_SET_KEYS_REGTEST } = await import('../../arena-protocol/src/test-donation-set-keys-regtest.js');
@@ -264,7 +264,6 @@ async function sweep(cases) {
       atReturn = states(k);
       await sim.advance(500);
     }
-    // a lead that threw ran no case: its row is inconclusive (?), whatever the seats hold after it
     const line = threw ? { build, mode: wall ? 'wall' : 'sim', mix: mixName, start, error: `threw: ${String(threw.message).slice(0, 200)}` } : { build, mode: wall ? 'wall' : 'sim', mix: mixName, start, B, end, limit: Math.min(Lk.orderBook.maxLagMs, 7 * B), ok: got.ok, state: got.state, empty: got.empty,
       certified: got.certified, heldBy: got.heldBy, why: got.why && String(got.why).slice(0, 90),
       kAt: atReturn.map((x) => x[0]).join(''), kAfter: states(k).map((x) => x[0]).join(''), prevAfter: states(k - 1).map((x) => x[0]).join(''),

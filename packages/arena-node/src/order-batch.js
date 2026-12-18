@@ -948,7 +948,6 @@ export class OrderBook {
         try { await (Number.isFinite(by) ? Promise.race([synced, new Promise((r) => { timer = setTimeout(r, Math.max(0, by - this.now())); })]) : synced); } finally { clearTimeout(timer); }
       }
     } catch { /* the read is best effort: accept decides on what this seat holds */ }
-    // A LEAD THAT ENDED SIGNS NOTHING (kanban #5213, re-review w3v9 High 2): its own set, signed after the read, would stay held here alone
     if (over() || this.now() >= by) return refuse(`batch ${record.k}'s lead is over: its set is not signed`);
     return this.accept(roundIdBytes, record);
   }
