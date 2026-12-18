@@ -249,7 +249,7 @@ import { stageDecision, signReleaseAnswer, createStageBook, verifiedAnswer } fro
 import { createSettleBackoff, refusedForGood, REFUSAL } from './settle-backoff.js';
 import { produceSpentSet, publishSpentSet } from './spent-set-producer.js';
 import { verifySchnorrKept, verifyEd25519Kept, keptVerifierOf } from './verified.js';
-import { DrawnAttestor, drawnStoreOf, DUE_AFTER_END_MS, KEEP_MS as DRAWN_KEEP_MS } from './drawn-attestor.js';
+import { DrawnAttestor, drawnStoreOf, drawnTimers, DUE_AFTER_END_MS, KEEP_MS as DRAWN_KEEP_MS } from './drawn-attestor.js';
 import { attestationWords, WORD_BYTES_MAX } from './attestation-words.js';
 import { relaySweep, createAuditDesk, agreedRunsOf, forwardDigest } from './audit-seat.js';
 import { createH2hAuditDesk, h2hAgreedResultsOf, h2hForwardDigest, h2hAuditLeadMs } from './h2h-audit-desk.js';
@@ -5447,18 +5447,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     },
   }) : null;
   if (drawnAttestor) {
-    // kanban #4734: one read and pass at a time - a slow pass is not piled on by the next tick (sockets and sandbox workers held twice)
-    let drawnPassing = false;
-    const t = setInterval(async () => {
-      if (drawnPassing) return;
-      drawnPassing = true;
-      try {
-        await drawnAttestor.read();
-        try { for (const d of await drawnAttestor.pass()) console.log(`[attest] ${d.round.slice(0, 16)}: outcome ${d.outcome} attested by ${d.signers} of 7 drawn seats, held and handed on`); }
-        catch (e) { console.log(`[attest] pass: ${e.message}`); }
-      } catch (e) { console.log(`[attest] read: ${e.message}`); } finally { drawnPassing = false; }
-    }, 10000);
-    if (t.unref) t.unref();
+    // kanban #4734: one pass at a time - a slow pass is not piled on by the next tick (sockets and sandbox workers held twice)
+    // kanban #5112: and the price read on its own timer (drawnTimers) - it was skipped while a pass ran, so a slow pass left gaps over
+    // READ_GAP_MS in this seat's readings and the seat signed no Up or Down window
+    drawnTimers(drawnAttestor, { everyMs: 10000, log: (m) => console.log(m) });
   }
   // RESERVE SEATS (§5A.7): ARENA_SEATING=1 - each role draws 9 for 7 seats, the drawn sign PRESENT before
   // start - 120 s, the seated sign one SEATING certificate, and a round takes entries only with it (seating-agent.js)
