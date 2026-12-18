@@ -23,6 +23,10 @@ import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, wholeBalance, POCKET_HOST_FULL } from '../../arena-protocol/src/pocket.js';
 
 export const WALLET_FRAME_PROTO = 'arena-wallet/1';
+// THE PAIRING MESSAGES BY NAME (kanban #5088): their kinds and the one builder of a 'paired' message, used by the login page and its popup alike
+export const WALLET_MSG = Object.freeze({ state: 'state', sealed: 'sealed', paired: 'paired' });
+export const pairedMessage = (p, nonce = null) => ({ proto: WALLET_FRAME_PROTO, t: WALLET_MSG.paired, ...(nonce === null ? {} : { nonce: String(nonce || '') }),
+  seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] });
 export const WALLET_FRAME_FILE = 'wallet.html';
 export const WALLET_PAIR_FILE = 'pair.html';
 /** How long the lobby waits for one answer of the frame (a pocket's tickets ask every seat). */
@@ -210,7 +214,7 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
 export function pairingAnswer(ev, { selfOrigin, pairing }) {
   if (!ev || originOf(ev.origin) !== originOf(selfOrigin) || !ev.data || ev.data.proto !== WALLET_FRAME_PROTO || ev.data.ask !== 'pair') return null;
   const p = pairing(); if (!p || !p.seedHex) return null;
-  return { proto: WALLET_FRAME_PROTO, t: 'paired', nonce: String(ev.data.nonce || ''), seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] };
+  return pairedMessage(p, ev.data.nonce);
 }
 
 /** THE POCKETS KEPT OVER A RELOAD (kanban #5087): round, amount, state, ticket, paid and close in the frame's own storage - never notes or keys -
@@ -297,9 +301,9 @@ export function mountWalletFrame({ doc = globalThis.document, win = globalThis.w
   let tapped = null;
   win.addEventListener('message', (ev) => {
     if (ev.source !== frame.contentWindow || originOf(ev.origin) !== origin) return;
-    const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || d.t !== 'state') return;
+    const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO || d.t !== WALLET_MSG.state) return;
     // the frame asks for the sealed wallet the hand-over left here (ciphertext: this page cannot open it)
-    if (d.wantsSealed) frame.contentWindow.postMessage({ proto: WALLET_FRAME_PROTO, t: 'sealed', sealed, login }, origin);
+    if (d.wantsSealed) frame.contentWindow.postMessage({ proto: WALLET_FRAME_PROTO, t: WALLET_MSG.sealed, sealed, login }, origin);
     Object.assign(state, { paired: !!d.paired, hoster: d.hoster || null, ms: d.ms, needsTap: !!d.needsTap, how: d.how || null });
     onState({ ...state });
     if (state.paired) { paired({ ...state }); if (tapped) { const t = tapped; tapped = null; unlay(); t({ ...state }); } }

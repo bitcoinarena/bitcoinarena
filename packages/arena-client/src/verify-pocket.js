@@ -10,7 +10,7 @@
 // WALLET KEY; the seed, NWC and the verified nodes travel sealed under it in the hand-over (the node keeps only ciphertext it cannot open).
 // The cookie goes nowhere but the trusted origin's own server - which serves the wallet code anyway, so no new party is trusted.
 // Where the browser refuses storage access, the opener/popup path stays: the frame opens this page as a popup (?pair=1) on that same tap.
-import { pairingAnswer, originOf, WALLET_FRAME_PROTO, WALLET_KEY_COOKIE, sealWallet } from './wallet-frame.js';
+import { pairingAnswer, originOf, WALLET_FRAME_PROTO, WALLET_KEY_COOKIE, sealWallet, pairedMessage } from './wallet-frame.js';
 
 export const POCKET_FLAG_KEY = 'arena.pocket';
 
@@ -71,8 +71,8 @@ export function installPocket({ win = globalThis.window, pairing, on }) {
     const p = pairing(); if (!p || !p.seedHex || !win.opener) return false;
     let sent = 0;
     // the frame that opened this popup on the player's tap (storage access refused), else the frames of the page that opened it
-    try { win.opener.postMessage({ proto: WALLET_FRAME_PROTO, t: 'paired', seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] }, self); sent++; } catch { /* not ours */ }
-    try { for (let i = 0; i < win.opener.frames.length; i++) { win.opener.frames[i].postMessage({ proto: WALLET_FRAME_PROTO, t: 'paired', seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] }, self); sent++; } } catch { /* the opener went away */ }
+    try { win.opener.postMessage(pairedMessage(p), self); sent++; } catch { /* not ours */ }
+    try { for (let i = 0; i < win.opener.frames.length; i++) { win.opener.frames[i].postMessage(pairedMessage(p), self); sent++; } } catch { /* the opener went away */ }
     setTimeout(() => { try { win.close(); } catch { /* not ours to close */ } }, 50);
     return sent > 0;
   };
