@@ -12,7 +12,7 @@ const TLS_OFFSET = Number(process.env.DEVNET_TLS_OFFSET || 100);
 export const t0 = Date.now();
 export const log = (...a) => console.log(new Date().toISOString().slice(11, 19) + 'Z', ((Date.now() - t0) / 1000).toFixed(0) + 's', ...a);
 export const SEATS = PLAN.nodes.map((p) => `https://127.0.0.1:${p + TLS_OFFSET}`);
-export const LOGIN = `http://127.0.0.1:${process.env.DEVNET_LOGIN_PORT || PLAN.base + 290}/login.html?net=testnet` + SEATS.map((n) => '&node=' + encodeURIComponent(n)).join('');
+export const LOGIN = `http://127.0.0.1:${process.env.DEVNET_LOGIN_PORT || PLAN.base + 290}/login.html?net=testnet${process.env.DEVNET_LOGIN_EXTRA || ''}` + SEATS.map((n) => '&node=' + encodeURIComponent(n)).join('');
 export const text = (p) => p.evaluate(() => document.body.innerText.replace(/\s+/g, ' ')).catch(() => '');
 export const ctrls = (p) => p.evaluate(() => [...document.querySelectorAll('button,a,input,select,[role=button]')].filter((e) => e.offsetParent)
   .map((e) => `${e.tagName}#${e.id}.${String(e.className).slice(0, 30)}|${(e.innerText || e.value || e.placeholder || '').replace(/\s+/g, ' ').slice(0, 40)}`)).catch(() => []);
