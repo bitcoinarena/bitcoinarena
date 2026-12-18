@@ -15,7 +15,7 @@ const pause = () => new Promise((r) => setTimeout(r, 2));
 const until = async (ok, step = pause) => { for (const end = Date.now() + 10000; !ok() && Date.now() < end;) await step(); };
 
 function lockManager() {
-  const held = new Map(), queue = new Map();
+  const held = new Map(), queue = new Map(), granted = [];
   const grant = (name) => {
     const q = queue.get(name) || [];
     while (!held.has(name) && q.length) {
@@ -25,11 +25,13 @@ function lockManager() {
     }
   };
   const run = (name, w) => {
-    held.set(name, w);
+    held.set(name, w); granted.push(name);
     Promise.resolve(w.cb({ name })).then(w.done, w.fail).finally(() => { held.delete(name); grant(name); });
   };
   return {
     held: (name) => held.has(name),
+    queued: (name) => (queue.get(name) || []).length,
+    granted: (name) => granted.filter((n) => n === name).length,
     request(name, opts, cb) {
       return new Promise((done, fail) => {
         const w = { cb, done, fail, signal: opts.signal };
@@ -68,34 +70,40 @@ test('two tabs, one wallet: the second is told and waits; it gets the wallet whe
 });
 
 test('a waiting tab that signs out (or signs in to another wallet) stops waiting and takes nothing', async () => {
-  const locks = lockManager();
+  const locks = lockManager(), name = await walletLockName(A);
   const t1 = await holdWallet(A, { locks });
   const stop = new AbortController();
   let r = null;
   holdWallet(A, { locks, signal: stop.signal }).then((x) => { r = x; });
-  for (let i = 0; i < 20; i++) await tick();
+  await until(() => locks.queued(name));
+  assert.equal(locks.queued(name), 1, 'the second tab waits in the lock\'s queue');
   stop.abort();
-  for (let i = 0; i < 20 && !r; i++) await tick();
+  await until(() => r);
   assert.deepEqual(r, { ok: false, why: 'stopped' });
   t1.release();
-  for (let i = 0; i < 20; i++) await tick();
-  assert.equal(locks.held(await walletLockName(A)), false, 'the stopped tab never took the lock');
+  await until(() => !locks.held(name));
+  assert.equal(locks.granted(name), 1, 'the stopped tab never took the lock');
 });
 
 test('no Web Locks here (a file copy, an opaque origin): the heartbeat in the page\'s storage holds the wallet', async () => {
   const m = new Map(), kept = { get: (k) => (m.has(k) ? m.get(k) : null), set: (k, v) => { m.set(k, v); return true; }, del: (k) => m.delete(k) };
   let t = 1_000_000; const now = () => t;
   const beats = [];
-  const timers = { setInterval: (f) => { beats.push(f); return beats.length; }, clearInterval: (i) => { beats[i - 1] = null; }, sleep: async (ms) => { t += ms; await tick(); } };
+  let retries = 0;
+  const timers = { setInterval: (f) => { beats.push(f); return beats.length; }, clearInterval: (i) => { beats[i - 1] = null; }, sleep: async (ms) => { t += ms; if (ms === 2000) retries++; await tick(); } };
   const throwing = { request: () => Promise.reject(new Error('SecurityError')) };
   const t1 = await holdWallet(A, { locks: throwing, kept, now, timers, tab: 'one' });
   assert.equal(t1.ok, true);
   let busy = 0;
   const stop = new AbortController();
   const p2 = holdWallet(A, { locks: null, kept, now, timers, tab: 'two', signal: stop.signal, onBusy: () => busy++ });
-  // one beat per turn of the waiting tab, whose every turn moves the clock 2 s
-  await until(() => busy, async () => { await tick(); if (beats[0]) beats[0](); });
-  assert.equal(busy, 1, 'a fresh heartbeat of another tab: told, waits');
+  // one beat per turn of the waiting tab, whose every retry moves the clock 2 s; it keeps retrying well past the first notice
+  const beat = async () => { await tick(); if (beats[0]) beats[0](); };
+  await until(() => busy, beat);
+  const from = retries;
+  await until(() => retries >= from + 5, beat);
+  assert.ok(retries >= from + 5, 'the waiting tab retried while the other tab\'s heartbeat stayed fresh');
+  assert.equal(busy, 1, 'a fresh heartbeat of another tab: told once, waits');
   stop.abort();
   assert.deepEqual(await p2, { ok: false, why: 'stopped' });
   t1.release();
