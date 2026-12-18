@@ -150,3 +150,34 @@ jobs:
         run: |
           files=$(node test/perf-guards.mjs perf)
           node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=120000 $files
+
+  # A PR'S NEW REDS (kanban #5404): the base line keeps red tests of its own, so this names each failure of the PR's run that none of the
+  # base branch's last push runs has, and runs each arena-node one again alone: one that fails again is a new red (this job fails), one that
+  # passes is listed as flaky. The list is in the job summary.
+  new-reds:
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [checks, suite, node, perf]
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: dependencies
+        run: |
+          rm -f packages/arena-node/node_modules
+          (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
+          ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+          (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      - name: new reds against the base branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/new-reds.mjs
