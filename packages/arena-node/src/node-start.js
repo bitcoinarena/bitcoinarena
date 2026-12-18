@@ -76,7 +76,7 @@ export async function startNode({ db, path }, options = {}, chain = {}) {
     keep: (slot === 'next' ? plan.next : plan.own) === 'setup',
     bitcoindUrl: chain.bitcoindUrl, cookiePath: chain.cookiePath, call: chain.call,
     ...(chain.env ? { env: chain.env } : {}), ...(chain.tailscale !== undefined ? { tailscale: chain.tailscale } : {}),
-    ...(chain.log ? { log: chain.log } : {}) });
+    ...(chain.log ? { log: chain.log } : {}), ...(chain.chainWaitMs ? { chainWaitMs: chain.chainWaitMs } : {}) });
   // STARTED WITH THE NODE UNLESS THE OWNER TURNED IT OFF (kanban #563: the owner page's "at boot" switch, kept in the node's store)
   const settings = serviceSettings(db);
   // WANTED UNLESS THE OWNER STOPPED IT (kanban #2336): a keyed guardian whose start met a bitcoind that did not answer for its minute of
@@ -215,7 +215,7 @@ export async function startNode({ db, path }, options = {}, chain = {}) {
   const exitWatch = setInterval(async () => {
     for (const slot of ['guardian', 'next']) await serial(slot, async () => {
       const g = slot === 'guardian' ? guardian : next;
-      if (closed || starting[slot] || Date.now() - startedAgainAt[slot] < 60000) return;
+      if (closed || starting[slot] || Date.now() - startedAgainAt[slot] < (chain.restartAfterMs || 60000)) return;
       if (g.running) {
         if (typeof g.alive !== 'function') return;
         let up = true; try { up = await g.alive(); } catch { up = true; }
