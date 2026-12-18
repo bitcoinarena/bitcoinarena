@@ -64,6 +64,14 @@ export const LIB_KEY2 = Object.freeze(['client', 'tools/hosted-games/lib/arena-c
  * versions; the older versions keep their built packages on disk.
  */
 export const LIB_P42 = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-03464721.js', '03464721943ac38b08518cf9f07cbb739c6d8e076ba32c2b812c32fc423a11f5']);
+/**
+ * ORANGE PILL RUN v4's LIBRARY (kanban #5528, #5539): version 3 still loads the oldest frozen library (74049eb0, before the key-2 rule of #5124
+ * and protocol 42). Its next version takes the page bundle as built at the 2.0 line head (arena-client.js 2bc16982), frozen beside the older
+ * ones, as the new-version rule asks (a version is built from the current client library). A new client, so a new game version; v3 keeps its
+ * built package (packages/orange-pill-run/hosted-v3).
+ */
+export const LIB_OPR_V4 = Object.freeze(['client', 'tools/hosted-games/lib/arena-client-2bc16982.js', '2bc16982ec90d719bba09c95c541a01bf4ba03268102ca09db0487dc2af98cd9']);
+export const LIBS_OPR = Object.freeze(LIBS.map((l) => (l[0] === 'client' ? LIB_OPR_V4 : l)));
 const withKey2Lib = (libs) => libs.map((l) => (l[0] === 'client' ? LIB_P42 : l));
 export const LIBS_RPS = Object.freeze(withKey2Lib([...LIBS,
   ['three', 'tools/hosted-games/lib/three-0.160.0.js', 'a1d40c0e797f879de6b030b8b3146799399dd25bc1f48f598291538796a513f1'],
@@ -160,7 +168,7 @@ export const GAMES = Object.freeze({
   // ORANGE PILL RUN (kanban #3991 part 2, #3926 step 6): the game's own screen - its canvas, its sheets and its look (the style of its page,
   // packages/orange-pill-run/client/index.template.html, without the font sheet: the play policy loads nothing from elsewhere) - and one game
   // script built from the game's tree (opr-build.mjs): the simulation, the core, the renderer and the run's wire to the seats
-  'orange-pill-run': { title: 'Orange Pill Run', card: 3991, script: 'tools/hosted-games/opr.js', style: oprStyle,
+  'orange-pill-run': { title: 'Orange Pill Run', card: 3991, script: 'tools/hosted-games/opr.js', libs: LIBS_OPR, style: oprStyle,
     viewport: 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover', body: `<header>
   <h1>Orange Pill Run</h1>
   <p id="who">Reading the round from its nodes …</p>
