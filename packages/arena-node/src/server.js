@@ -4621,7 +4621,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the largest certified sample this seat holds for a tick bounds the sets a batch may carry (spec ruling #5228 point 3, kanban #5246)
   round.heldCertifiedSize = (rh, tick) => prices.heldCertifiedSize(rh, tick);
   if (priceFeed) {
-    priceTimeout = prices.run({ report: (out) => { for (const [what, got] of out) if (!got.ok) console.log(`[prices] ${what}: ${got.why}`); } });
+    // kanban #5170: the venue's reads on a thread of their own (a busy seat thread lost moments); a seat given its own reader reads here
+    const ownReader = priceFeed && typeof priceFeed === 'object' && priceFeed.readPrice;
+    priceTimeout = prices.run({ thread: !ownReader && process.env.BLWP_PRICE_READER_THREAD !== '0',
+      report: (out) => { for (const [what, got] of out) if (!got.ok) console.log(`[prices] ${what}: ${got.why}`); } });
     // Protocol 39 and 42+ (kanban #3864, #5109): certification and pass-over between the 5 s beats, so SERVE_AFTER_MS and CERT_LEADER_WAIT_MS
     // land before the tick
     priceCertTimer = setInterval(() => { prices.certify().catch(() => {}); }, 1000);

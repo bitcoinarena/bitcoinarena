@@ -48,6 +48,7 @@
 //         that holds fewer than the whole committee's asks the others (GET /price-samples?ks=) and takes every reading that
 //         verifies, so the seats sign the result over the same readings (round-result.js roundResultFromReadings).
 import { durably } from './store.js';
+import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { schnorr } from './schnorr.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import {
@@ -307,6 +308,7 @@ export class PriceFeed {
    * without one signs nothing for that moment.
    */
   ownAt(ms) {
+    this.#drain();
     const g = grid(ms);
     let best = null;
     for (const at of [g, g - EVERY, g + EVERY]) {
@@ -323,10 +325,14 @@ export class PriceFeed {
    * read already running for the same moment is shared, never sent twice to the venue.
    */
   read() {
+    this.#drain();
     const at = grid(this.now());
     if (this.readings.has(at)) return Promise.resolve(this.readings.get(at).cents);
     if (this.readingNow && this.readingNow.at === at) return this.readingNow.p;
-    const p = this.#readNow().finally(() => { if (this.readingNow && this.readingNow.p === p) this.readingNow = null; });
+    // kanban #5170: with the reader thread up, its reading of this moment is waited for (never a second read of the venue)
+    // a moment the thread already brought (kept or refused) is not waited for again: its period's end would hold the beat past the next mark
+    if (this.thread && this.thread.seen.has(at)) return Promise.resolve(null);
+    const p = (this.thread ? this.#threadReading(at) : this.#readNow()).finally(() => { if (this.readingNow && this.readingNow.p === p) this.readingNow = null; });
     this.readingNow = { at, p };
     return p;
   }
@@ -343,6 +349,15 @@ export class PriceFeed {
     if (failed && this.now() < at + EVERY - READ_RETRY_ROOM_MS) {
       try { got = await this.readPrice(); failed = null; } catch (e) { got = null; failed = `the read failed: ${e && e.message ? e.message : e}`; }
     }
+    return this.#take(at, now, got, failed);
+  }
+
+  /**
+   * One read of the venue for the moment `at`, begun at `now` (this seat's clock): kept as the moment's reading, or counted and said why
+   * not. The read itself is made here (#readNow) or on the reader thread (kanban #5170), which hands over the same three facts.
+   */
+  #take(at, now, got, failed) {
+    if (this.readings.has(at)) return this.readings.get(at).cents;
     // a reader may answer cents (read now) or { cents, atMs } (the price's own time, the exchange ticker's last trade) - and, from the
     // exchange ticker, answerMs (the answer's own time) and the best bid and ask of the same answer
     const r = Number.isInteger(got) ? { cents: got, atMs: now } : got && Number.isInteger(got.cents) ? { cents: got.cents, atMs: Number(got.atMs),
@@ -366,16 +381,93 @@ export class PriceFeed {
     // at most once a minute: the reason, how many moments since the last line, and the trade's age when the ticker was stale.
     else {
       const s1 = (ms) => `${Math.round(ms / 100) / 10} s`;
-      const why = failed || (!r ? 'the reader answered no price' : !(r.cents > 0) ? `the reader answered ${r.cents} cents`
+      this.#miss(at, now, failed || (!r ? 'the reader answered no price' : !(r.cents > 0) ? `the reader answered ${r.cents} cents`
         : !fresh ? `the venue's answer is ${s1(behind)} behind this seat's clock (a fresh answer is at most ${EVERY / 1000} s behind)`
         : !Number.isFinite(r.atMs) ? 'the reader answered no trade time'
-        : `the last trade was ${s1(now - r.atMs)} old and the answer carried no bid and ask to read the mid of (a trade is at most ${EVERY / 1000} s old)`);
-      const m = this.readMisses || (this.readMisses = { n: 0, at: 0, why: null });
-      m.n += 1; m.why = why;
-      if (now - m.at >= 60000) { this.log(`[prices] no reading at ${new Date(at).toISOString()}: ${why} (${m.n} moment(s) without one since the last line)`); m.n = 0; m.at = now; }
+        : `the last trade was ${s1(now - r.atMs)} old and the answer carried no bid and ask to read the mid of (a trade is at most ${EVERY / 1000} s old)`));
     }
     for (const k of [...this.readings.keys()].sort((a, b) => a - b).slice(0, Math.max(0, this.readings.size - 128))) this.readings.delete(k);
     return c;
+  }
+
+  /** `n` moments up to `at` without a reading, counted under `why` and logged at most once a minute (kanban #2780). */
+  #miss(at, now, why, n = 1) {
+    const m = this.readMisses || (this.readMisses = { n: 0, at: 0, why: null });
+    m.n += n; m.why = why;
+    if (now - m.at >= 60000) { this.log(`[prices] no reading at ${new Date(at).toISOString()}: ${why} (${m.n} moment(s) without one since the last line)`); m.n = 0; m.at = now; }
+  }
+
+  /**
+   * THE READER THREAD (kanban #5170). Measured 12-18 on the live seats: 400-1300 "did not read every moment" lines an hour on every seat,
+   * while the read itself failed for only 1-3 moments an hour. The reads had their own timer (#5155) but on the seat's one thread: a
+   * tick that held the thread past the next 5 s mark (a seating tick "took 5027 ms") fired the reading timer only after it, at the next
+   * moment, and the moment in between was never read and never counted. One missing moment refuses the tape of every round that starts in
+   * the 64 moments after it. The venue is now read on a thread of its own, at every mark, whatever the seat's thread is doing; each read
+   * comes back as (moment, when it was read, the venue's answer, why it failed) and is kept exactly as a read made here would have been.
+   * The seat takes the readings off the channel synchronously (receiveMessageOnPort) whenever it needs one, so a busy loop delays nothing.
+   */
+  startThread({ makeWorker = null, readerUrl = null } = {}) {
+    if (this.thread) return true;
+    try {
+      const { port1, port2 } = new MessageChannel();
+      const workerData = { blwpPriceReader: true, port: port2, offsetMs: this.now() - Date.now(), ...(readerUrl ? { readerUrl: String(readerUrl) } : {}) };
+      const w = makeWorker ? makeWorker(workerData, [port2]) : new Worker(new URL('./price-reader-thread.js', import.meta.url), { workerData, transferList: [port2] });
+      const t = { w, port: port1, waiters: new Map(), last: null, seen: new Set() };
+      port1.on('message', (msg) => this.#fromThread(msg));
+      if (typeof port1.unref === 'function') port1.unref();
+      if (w && typeof w.unref === 'function') w.unref();
+      const down = (why) => {
+        if (this.thread !== t) return;
+        this.thread = null;
+        this.log(`[prices] the reader thread stopped (${why}): reading on the seat's thread again`);
+        for (const [, list] of t.waiters) for (const f of list) f(null);
+        try { port1.close(); } catch { /* closed */ }
+      };
+      if (w && typeof w.on === 'function') { w.on('error', (e) => down(e && e.message ? e.message : String(e))); w.on('exit', (c) => down(`exit ${c}`)); }
+      this.thread = t;
+      return true;
+    } catch (e) { this.log(`[prices] no reader thread (${e && e.message ? e.message : e}): reading on the seat's thread`); this.thread = null; return false; }
+  }
+
+  stopThread() {
+    const t = this.thread; if (!t) return;
+    this.thread = null;
+    for (const [, list] of t.waiters) for (const f of list) f(null);
+    try { t.port.close(); } catch { /* closed */ }
+    try { if (t.w && typeof t.w.terminate === 'function') t.w.terminate(); } catch { /* gone */ }
+  }
+
+  /** Every reading the thread has handed over, taken now (synchronously). */
+  #drain() {
+    const t = this.thread; if (!t) return;
+    for (let i = 0; i < 64; i++) { const m = receiveMessageOnPort(t.port); if (!m) break; this.#fromThread(m.message); }
+  }
+
+  #fromThread(msg) {
+    const t = this.thread;
+    if (!t || !msg || !Number.isFinite(msg.at) || !Number.isFinite(msg.now)) return;
+    const at = msg.at;
+    // a moment the thread itself skipped (it never should: its loop does nothing else) is counted, not lost silently
+    if (t.last !== null && at > t.last + EVERY) this.#miss(at, msg.now, 'the reader thread read no venue at the moment(s) before it', (at - t.last) / EVERY - 1);
+    if (t.last === null || at > t.last) t.last = at;
+    const c = this.#take(at, msg.now, msg.got ?? null, msg.failed ? `the read failed: ${msg.failed}` : null);
+    t.seen.add(at);
+    if (t.seen.size > 128) for (const k of [...t.seen].sort((x, y) => x - y).slice(0, t.seen.size - 128)) t.seen.delete(k);
+    const list = t.waiters.get(at);
+    if (list) { t.waiters.delete(at); for (const f of list) f(c); }
+  }
+
+  /** The thread's reading of the moment `at`, waited for until its period is over (null when it brought none). */
+  #threadReading(at) {
+    const t = this.thread;
+    return new Promise((resolve) => {
+      let done = false;
+      const f = (c) => { if (done) return; done = true; clearTimeout(timer); resolve(c); };
+      const timer = setTimeout(() => { const l = t.waiters.get(at); if (l) { const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); if (!l.length) t.waiters.delete(at); } this.#drain(); f(this.readings.has(at) ? this.readings.get(at).cents : null); }, Math.max(0, at + EVERY - this.now()));
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      if (!t.waiters.has(at)) t.waiters.set(at, []);
+      t.waiters.get(at).push(f);
+    });
   }
 
   #within(price, own) { return Number.isInteger(price) && Number.isInteger(own) && own > 0 && Math.abs(price - own) <= own * this.tolerance; }
@@ -1712,11 +1804,25 @@ export class PriceFeed {
    * of those moments could not be signed by this seat. The reads now have their own timer, one each 5 s mark whatever the beat is doing;
    * the beat follows a little after the mark and takes the reading already made. Returns stop().
    */
-  run({ setTimer = setTimeout, clearTimer = clearTimeout, clock = () => Date.now(), report = () => {} } = {}) {
-    let stopped = false, readT = null, beatT = null;
+  run({ setTimer = setTimeout, clearTimer = clearTimeout, clock = () => Date.now(), report = () => {}, thread = false } = {}) {
+    let stopped = false, readT = null, beatT = null, lastRead = null;
     const next = (lead) => EVERY - (clock() % EVERY) + lead;
     const unref = (t) => { if (t && typeof t.unref === 'function') t.unref(); return t; };
-    const reads = () => { readT = unref(setTimer(() => { if (stopped) return; reads(); this.read().catch(() => null); }, next(READ_AFTER_MARK_MS))); };
+    // kanban #5170: the venue is read on a thread of its own (startThread) when the seat asks for it; here the timer only takes its readings
+    if (thread) this.startThread(typeof thread === 'object' ? thread : {});
+    const reads = () => {
+      readT = unref(setTimer(() => {
+        if (stopped) return;
+        reads();
+        if (this.thread) { this.#drain(); return; }
+        // A LATE TIMER, COUNTED (kanban #5170): a seat's thread held past a mark fires this timer only at the next one, and the moment
+        // between had no read and no line - now it is counted and said with the reads that failed
+        const now = this.now(), at = grid(now);
+        if (lastRead !== null && at > lastRead + EVERY) this.#miss(at, now, 'the reading timer fired late: the seat\'s thread was busy past the mark', (at - lastRead) / EVERY - 1);
+        if (lastRead === null || at > lastRead) lastRead = at;
+        this.read().catch(() => null);
+      }, next(READ_AFTER_MARK_MS)));
+    };
     const beats = () => {
       beatT = unref(setTimer(async () => {
         if (stopped) return;
@@ -1726,6 +1832,6 @@ export class PriceFeed {
       }, next(BEAT_AFTER_MARK_MS)));
     };
     reads(); beats();
-    return () => { stopped = true; clearTimer(readT); clearTimer(beatT); };
+    return () => { stopped = true; clearTimer(readT); clearTimer(beatT); this.stopThread(); };
   }
 }
