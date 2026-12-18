@@ -1324,7 +1324,7 @@ export function openStore(path = ':memory:') {
       body      TEXT NOT NULL,
       at_ms     INTEGER NOT NULL
     );
-    -- ONE PROOF PER SIGNED TUPLE (kanban #4894): the one kept (paid stays 0: a report earns nothing)
+    -- ONE PROOF PER SIGNED TUPLE (kanban #4894): the one kept (paid is always 0 and read by nothing: a report earns nothing, kanban #5080)
     CREATE TABLE IF NOT EXISTS served_file_tuples (
       tuple_sig TEXT PRIMARY KEY,
       proof_id  BLOB NOT NULL,

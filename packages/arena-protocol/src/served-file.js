@@ -87,8 +87,6 @@ export function servedFileStands(value, { origin, path, bodyHash, node = null, n
     tuple: { node: toHex(h.node), origin: o, path: String(path), bodyHash: toHex(bh), releaseId: toHex(h.releaseId), timeMs: h.timeMs, sig: toHex(h.sig) } };
 }
 
-/** The release id of a release: SHA-256 of its SHA256SUMS bytes. `sha256` injected (bytes -> 32 bytes). */
-export const releaseIdOf = (sums, sha256) => (sums && sums.length ? sha256(sums) : NO_RELEASE);
 
 
 // ======================================================================================================================================
@@ -107,7 +105,7 @@ export const releaseIdOf = (sums, sha256) => (sums && sums.length ? sha256(sums)
 // THE EVIDENCE WINDOW (point 4): submittable while the node's bond is held, and in any case for 30 days after the signed time.
 // PENALTY (owner decision 2026-12-14, spec 14810, replacing 14786's split): the WHOLE bond; it first pays back every affected player their
 // stake - their live pocket tickets at that node (#4895) less what reached their round's lock - and NO ONE is rewarded, the reporter
-// included; the rest goes to the reserves, spent only by a passed §27A.7 ballot proposal (servedFileClaims below). The node key is barred
+// included; the rest goes to the reserves, spent only by a passed §27A.7 ballot proposal (slashPayoutDue below). The node key is barred
 // from the census. VERSION: the slash is a version-40 rule (TWO_ZERO_VERSION); before 40 in force an offence is recorded and named.
 // Reporting is automatic and carries no payout target.
 //
@@ -272,12 +270,8 @@ export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }
   const stakeMsat = amount > locked ? amount - locked : 0n;
   return stakeMsat > 0n ? { ok: true, stakeMsat, why: null } : { ok: false, why: 'all of that ticket reached its round\'s lock: nothing was lost to the node' };
 }
-/**
- * THE PAYOUT LIST at the window's end (point 5): every valid claim in full if the escrow covers them, else pro rata (rounded down to the msat);
- * the rest to the reserves. No reward to anyone. -> { paid: [{ ticket id, payTo, msat }], reservesMsat, refused: [{ ticket id, why }], proRata }
- */
-export function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () => 0n, verify }) {
-  if (typeof escrowMsat !== 'bigint' || escrowMsat < 0n) throw new Error('the escrow is BigInt msat');
+/** The claims that stand, one per ticket, each with its full stake owed ({ ticket, payTo, owed, player }), and the refused ones (kanban #5080). */
+export function validClaims({ slash, claims, lockedMsat = () => 0n, verify }) {
   const seen = new Set(), ok = [], refused = [];
   for (const c of claims || []) {
     const id = c && c.ticket && String(c.ticket.id);
@@ -286,10 +280,7 @@ export function servedFileClaims({ slash, claims, escrowMsat, lockedMsat = () =>
     if (!st.ok) { refused.push({ ticket: id, why: st.why }); continue; }
     seen.add(id); ok.push({ ticket: id, payTo: String(c.payTo), owed: st.stakeMsat, player: c.ticket.player || null });
   }
-  const owed = ok.reduce((a, c) => a + c.owed, 0n);
-  const proRata = owed > escrowMsat;
-  const paid = ok.map((c) => ({ ticket: c.ticket, payTo: c.payTo, player: c.player, msat: proRata ? (c.owed * escrowMsat) / owed : c.owed }));
-  return { paid, reservesMsat: escrowMsat - paid.reduce((a, p) => a + p.msat, 0n), refused, proRata };
+  return { ok, refused };
 }
 
 // THE SLASH MARK (spec 14807 point 1, kept by 14810): the slash start that spends the bond carries in its OP_RETURN hint
@@ -313,34 +304,24 @@ export function readSlashMark(hint) {
   return { offence: hint[4], key: hint.slice(5) };
 }
 
-/** The node keys barred from the census for good: every key a SERVED_FOREIGN_FILE proof that slashed names (hex set). */
-export const servedFileBarred = (proofs) => new Set((proofs || []).filter((p) => p && p.slashed).map((p) => (typeof p.nodePubkey === 'string' ? p.nodePubkey : toHex(p.nodePubkey)).toLowerCase()));
 
-
-// ---- WHEN THE STAKES ARE PAID (owner to decide, coordinator 2026-12-14): ONE RULE POINT ----
-// 'window-end'  (spec 14810 point 5): one payout list when the 30-day claims window has ended - in full, or pro rata when the escrow is short.
-// 'as-claimed'  (the owner's other option): every valid claim is paid in full as soon as the slash stands (its start confirmed), first come
-//               first paid while the escrow lasts; what is left goes to the reserves when the window ends.
-// Changing the decision is this one line. OWNER DECISION 2026-12-14: paid right after the slash confirms (the window stays open for further claims).
+// ---- WHEN THE STAKES ARE PAID (OWNER DECISION 2026-12-14) ----
+// 'as-claimed': every valid claim is paid in full as soon as the slash stands (its start confirmed), first come first paid while the
+// escrow lasts; what is left goes to the reserves when the window ends (the window stays open for further claims). The other option the
+// owner was offered (one list at the window's end) was not taken and is gone (kanban #5080).
 export const SLASH_PAYOUT_RULE = 'as-claimed';
 /**
  * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat }], reservesMsat (only once the window ended, else null), waitUntilMs, rule }. `paid` the
  * ticket ids already paid (as-claimed), `escrowMsat` what the escrow still holds.
  */
-export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify }) {
+export function slashPayoutDue({ slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify }) {
   const end = Number(slash.confirmedMs) + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
-  if (rule === 'window-end') {
-    if (!over) return { due: [], reservesMsat: null, waitUntilMs: end, rule };
-    const r = servedFileClaims({ slash, claims, escrowMsat, lockedMsat, verify });
-    return { due: r.paid, reservesMsat: r.reservesMsat, refused: r.refused, proRata: r.proRata, waitUntilMs: null, rule };
-  }
-  if (rule !== 'as-claimed') throw new Error(`no payout rule ${rule}`);
   const done = new Set(paid.map(String));
   // kanban #5391: claims in the order they reached the seats (their kept atMs), ties by ticket id, so every holder builds the same list
-  const r = servedFileClaims({ slash, claims: (claims || []).filter((c) => c && c.ticket && !done.has(String(c.ticket.id))).sort((a, b) => Number(a.atMs) - Number(b.atMs) || (String(a.ticket.id) < String(b.ticket.id) ? -1 : String(a.ticket.id) > String(b.ticket.id) ? 1 : 0)), escrowMsat: 1n << 62n, lockedMsat, verify });
+  const r = validClaims({ slash, claims: (claims || []).filter((c) => c && c.ticket && !done.has(String(c.ticket.id))).sort((a, b) => Number(a.atMs) - Number(b.atMs) || (String(a.ticket.id) < String(b.ticket.id) ? -1 : String(a.ticket.id) > String(b.ticket.id) ? 1 : 0)), lockedMsat, verify });
   let left = escrowMsat; const due = [];
-  for (const p of r.paid) { const msat = p.msat <= left ? p.msat : left; if (msat > 0n) { due.push({ ...p, msat }); left -= msat; } }
-  return { due, reservesMsat: over ? left : null, refused: r.refused, waitUntilMs: over ? null : end, rule };
+  for (const c of r.ok) { const msat = c.owed <= left ? c.owed : left; if (msat > 0n) { due.push({ ticket: c.ticket, payTo: c.payTo, player: c.player, msat }); left -= msat; } }
+  return { due, reservesMsat: over ? left : null, refused: r.refused, waitUntilMs: over ? null : end, rule: SLASH_PAYOUT_RULE };
 }
 
 /** THE PAYOUT LIST, SIGNED (the set's word on what an escrow pays): digest over slash id, each (ticket id, pay_to, msat) in order, reserves msat. */

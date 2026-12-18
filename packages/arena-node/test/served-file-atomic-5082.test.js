@@ -10,7 +10,7 @@ const b32 = (n) => new Uint8Array(32).fill(n);
 const round = () => new Round(openStore(':memory:'), () => 1_790_000_000_000, { plugins: HOSTED });
 const count = (db, table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
 const keep = (r, over = {}) => r.keepServedFileProof({ tupleSig: 'cd'.repeat(64), nodePubkey: b32(2), proofId: b32(3), bytes: Uint8Array.from([7, 8, 9]),
-  signedMs: 1, slashable: false, paid: false, ...over });
+  signedMs: 1, slashable: false, ...over });
 
 test('#5082 the relay copy is kept with the proof row, and rolls back with it', () => {
   const r = round();
