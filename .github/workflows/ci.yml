@@ -151,9 +151,9 @@ jobs:
           files=$(node test/perf-guards.mjs perf)
           node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=120000 $files
 
-  # A PR'S NEW REDS (kanban #5404): the base line keeps red tests of its own, so this names each failure of the PR's run that none of the
-  # base branch's last push runs has, and runs each arena-node one again alone: one that fails again is a new red (this job fails), one that
-  # passes is listed as flaky. The list is in the job summary.
+  # A PR'S NEW REDS (kanban #5404): the base line keeps red tests of its own, so this runs the file of each failure of the PR's run alone,
+  # here and in a tree of the merge base: one that fails at both is a base red, one that fails here only is a new red (this job fails), one
+  # that passes here is flaky. The list is in the job summary.
   new-reds:
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     needs: [checks, suite, node, perf]
@@ -166,18 +166,35 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0   # the base branch, for the merge base
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24.24.0
       - name: dependencies
         run: |
           rm -f packages/arena-node/node_modules
-          (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
+          for p in arena-node arena-protocol arena-client arena-web; do (cd "packages/$p" && npm ci --no-audit --no-fund --ignore-scripts); done
           ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
-          (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
       - name: apps at their pins
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
-      - name: new reds against the base branch
+      # a package whose lock file is the head's shares the head's node_modules
+      - name: the merge base
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$(git merge-base HEAD "origin/$BASE_REF")"
+          cd "$RUNNER_TEMP/base"
+          rm -f packages/arena-node/node_modules
+          for p in arena-node arena-protocol arena-client arena-web; do
+            if cmp -s "packages/$p/package-lock.json" "$GITHUB_WORKSPACE/packages/$p/package-lock.json"; then
+              ln -sfn "$GITHUB_WORKSPACE/packages/$p/node_modules" "packages/$p/node_modules"
+            else
+              (cd "packages/$p" && npm ci --no-audit --no-fund --ignore-scripts)
+            fi
+          done
+          ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+          node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      - name: new reds against the merge base
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node tools/new-reds.mjs
+        run: node tools/new-reds.mjs --base-dir "$RUNNER_TEMP/base"
