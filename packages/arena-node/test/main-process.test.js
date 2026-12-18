@@ -467,7 +467,7 @@ async function departureScan() {
     await child.up;
     const startedAt = Date.now();
     const first = await until('the scan reads', 25000, async () => btc.calls.find((c) => c.id === 'departure'));
-    assert.ok(first.atMs - startedAt >= 5000, `the first pass came ${first.atMs - startedAt} ms after the start (10 s)`);
+    assert.ok(first.atMs - startedAt >= 8333, `the first pass came ${first.atMs - startedAt} ms after the start (10 s; at least 25/30 of it, as the 30 s bound was)`);
     await new Promise((r) => setTimeout(r, 4000));
     const scan = btc.calls.filter((c) => c.id === 'departure');
     assert.deepEqual([...new Set(scan.map((c) => c.method))].sort(), ['getblock', 'getblockhash'], 'the scan reads blocks and their hashes');

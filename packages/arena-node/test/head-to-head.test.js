@@ -143,7 +143,7 @@ test('one player alone is not played (2026-10-09: "there must be 2 before the ga
     await reveal(w, a, 0, salt);
     await closeRound(w);
     const r = results(w, a.eid);
-    // a round of one VOID entry has no settlement to wait for: its state is read once, for the FACTS line (kanban #5830)
+    // a round of one VOID entry has no settlement to wait for: its state is a one-read snapshot for the FACTS line, not awaited (kanban #5830)
     const st = await (await fetch(`http://127.0.0.1:${w.nodes[0].port}/lock-settlement?round=${toHex(w.rid)}`)).json();
     console.log('  FACTS (alone):', JSON.stringify({ results: only(r), state: st && st.state, why: st && st.why && st.why.slice(0, 160) }));
     assert.deepEqual(only(r), ['VOID 0']);
