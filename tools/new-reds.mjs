@@ -259,7 +259,6 @@ export function check(failures, history, { plan, runFile, prepare, now = Date.no
   return out.map(({ plan: _, heads: __, bases: ___, ...f }) => f);
 }
 
-/** 'new', 'base' or 'uncertain' (every verdict but these three). */
 export const groupOf = (v) => ({ new: 'new', changed: 'new', base: 'base' })[v] ?? 'uncertain';
 
 const LABEL = { changed: 'changed failure', 'passes alone': 'passed alone: order-dependent or flaky', flaky: 'flaky',
