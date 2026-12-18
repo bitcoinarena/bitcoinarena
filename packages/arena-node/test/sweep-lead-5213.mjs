@@ -53,7 +53,6 @@ const STARTS = [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200
 const CONTROLS = [['gather', 'g480x3', 1100], ['late', 'g62x3', 1780], ['refresh', 'refresh', 100], ['expiry', 'expiry', 1960], ['held3', 'held3', 1000],
   ['held3', 'held3', 1100], ['r550', 'refresh550', 0], ['r550', 'refresh550', 100], ['r650', 'refresh650', 0], ['r650', 'refresh650', 100],
   ['g480x1', 'g480x1', 1600], ['refresh', 'refresh', 1950], ['decided', 'decided', 1950], ['decided', 'decided', 1960]];
-const SIM = { latencyMs: 2, serviceMs: { '/batch-proposal': 3, '/batch': 4, '/batch-void-ask': 2, '/batch-certificate': 1, '/batch-void': 1, '/book-certificates': 2 } };
 
 const args = process.argv.slice(2);
 const wall = args[0] === '--wall';
@@ -104,7 +103,7 @@ async function sweep(mixes, starts) {
   const { lockRound, lockAndPlay, openLockRound } = await import('./lock-round-fixture.js');
   const { LOSER, wait } = await import('./window-fixture.js');
   const { skipTo, testNow } = await import('./test-clock.js');
-  const { Simulation, network } = await import('./lead-sim-5213.js');
+  const { Simulation, network, MEASURED: SIM } = await import('./lead-sim-5213.js');
   const { NEXTBLOCK } = await import('../../nextblock/plugin/nextblock.js');
   const { testAttestedGame } = await import('./plugins/sign.js');
   const { TEST_DONATION_SET_KEYS_REGTEST } = await import('../../arena-protocol/src/test-donation-set-keys-regtest.js');

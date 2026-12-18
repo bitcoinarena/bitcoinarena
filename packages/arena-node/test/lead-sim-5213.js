@@ -74,6 +74,9 @@ export class Simulation {
   }
 }
 
+// the latency and the service times the sweep measured on the seats' own handlers (SWEEP_CALIBRATE=1)
+export const MEASURED = { latencyMs: 2, serviceMs: { '/batch-proposal': 3, '/batch': 4, '/batch-void-ask': 2, '/batch-certificate': 1, '/batch-void': 1, '/book-certificates': 2 } };
+
 const json = (status, body) => new Response(JSON.stringify(body, (key, v) => (typeof v === 'bigint' ? String(v) : v)), { status, headers: { 'content-type': 'application/json' } });
 
 async function door(d, url, opts) {
