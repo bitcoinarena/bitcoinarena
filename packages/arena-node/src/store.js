@@ -1101,6 +1101,7 @@ export function openStore(path = ':memory:') {
       own_sig     TEXT,
       certificate TEXT,
       stored_ms   INTEGER NOT NULL,
+      reports     TEXT,
       PRIMARY KEY (round_id, k)
     );
     -- the batches still waiting for their certificate, read on every order tick (kanban #576: a full scan of every batch, every 500 ms)
@@ -1934,6 +1935,8 @@ export function openStore(path = ':memory:') {
   // A DONATION SEND'S LUD-21 VERIFY URL (kanban #3828): the proof the address issued the plan's invoice, handed with the plan; '' on every older row
   for (const t of ['winnings_sends', 'donation_sends'])
     if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'verify')) db.exec(`ALTER TABLE ${t} ADD COLUMN verify TEXT NOT NULL DEFAULT ''`);
+  // THE SIGNED PROPOSALS CARRIED WITH A BATCH RECORD (RULED #5533 (a)): a store from before gets the column; its rows carry none
+  if (!db.prepare('PRAGMA table_info(market_batches)').all().some((c) => c.name === 'reports')) db.exec('ALTER TABLE market_batches ADD COLUMN reports TEXT');
   if (!db.prepare('PRAGMA table_info(pool_nonces)').all().some((c) => c.name === 'attempt'))
     db.exec('ALTER TABLE pool_nonces ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0');
   // AN OBJECTION NAMES ITS BLOCK (§13A, RULED 2026-09-24): the window places it by that block, not by when it came.
