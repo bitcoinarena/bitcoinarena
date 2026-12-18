@@ -1,220 +1,223 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #5404: tools/new-reds.mjs lists every failure of a PR's CI run by what failed, with the reason CI printed at the head, what the
-// merge base's CI run did there, and a test's runs alone at the head and at the base, each verbatim. It compares no text and never fails
-// the run itself.
+// kanban #5404: tools/new-reds.mjs lists every failure of a PR's CI run by what failed, with what CI printed at the head, and a test's file
+// run alone at the head and at the merge base. No test of one log is matched to a test of another: the merge base's CI run is shown as
+// its jobs' own failures. It compares no text and never fails the run itself.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { baseHistory, build, check, failuresOfRun, jobOf, main, planFor, report, runAlone, testsOf } from '../../../tools/new-reds.mjs';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..');
 const T = '2026-12-17T21:49:07.0634211Z ';
-/** A node --test log: each failure [file, name, reason, suites] in its tree (under its suites) and in the "failing tests:" list; passed:
- * the names of passing tests. */
-const log = (fails, passed = ['a test that passed']) => [
-  ...passed.map((p) => `${T}✔ ${p} (12.5ms)`),
-  ...fails.flatMap(([, name, , suites = []], i) => [...suites.map((s, d) => `${T}${'  '.repeat(d)}▶ ${s}`), `${T}${'  '.repeat(suites.length)}✖ ${name} (${i + 1}.5ms)`]),
-  `${T}ℹ fail ${fails.length}`,
-  `${T}\x1b[31m✖ failing tests:\x1b[39m`,
-  '',
-  ...fails.flatMap(([file, name, why = 'AssertionError [ERR_ASSERTION]: x'], i) => [`${T}test at ${file}:19:1`,
-    `${T}\x1b[31m✖ ${name} (${i + 1}.5ms)\x1b[39m`, ...why.split('\n').map((l) => `${T}  ${l}`), `${T}      at TestContext.<anonymous> (file:///w/${file}:20:3)`]),
-].join('\n');
-/** log() as a step prints it, the runner's time stamp added by runLog. */
-const bare = (fails, passed) => log(fails, passed).split('\n').map((l) => l.replace(T, ''));
-const strict = (a, b) => `AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n${a} !== ${b}\n`;
+const FORBIDDEN = /no new red|\bsame\b|\bknown\b|base red|passed there|failed there too, \d/i;
 
-test('a log gives every failing occurrence with its suites and its reason as printed, and the passing tests by suites and name', () => {
-  const { failed, passed } = testsOf(log([['test/a.test.js', 'K-28', 'Error: took 1503 ms in /tmp/arena-test-1AvqPQ/x.js, id 9f86d081884c7d65', ['outer', 'inner']],
-    ['test/a.test.js', 'K-28', strict(404, 200)], ['test/b.test.js', 'rock beats scissors (two players)']]));
-  assert.deepEqual(failed, [{ key: 'test/a.test.js > outer > inner > K-28', reason: 'Error: took 1503 ms in /tmp/arena-test-1AvqPQ/x.js, id 9f86d081884c7d65' },
-    { key: 'test/a.test.js > K-28', reason: 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n404 !== 200' },
-    { key: 'test/b.test.js > rock beats scissors (two players)', reason: 'AssertionError [ERR_ASSERTION]: x' }]);
-  assert.deepEqual([...passed], ['a test that passed']);
-  assert.deepEqual([...testsOf('▶ s\n  ✔ inner (1ms)\n✔ s (2ms)').passed], ['s > inner', 's']);
-  const diff = 'AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n+   a: 1\n-   a: 2\n  }';
-  assert.equal(testsOf(log([['test/c.test.js', 'deep', diff]])).failed[0].reason, diff, 'a diff keeps its indentation');
-  assert.equal(testsOf(log([])).failed.length, 0);
-  assert.equal(testsOf('✖ a failure with no list (2ms)').failed.length, 0);
-});
+/** Real output of node --test over files { 'test/x.test.mjs': body }, one file at a time, in name order. */
+function nodeOut(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'new-reds-out-'));
+  try {
+    for (const [name, body] of Object.entries(files)) {
+      mkdirSync(join(dir, name, '..'), { recursive: true });
+      writeFileSync(join(dir, name), `import { test, describe } from 'node:test'; import assert from 'node:assert/strict';\n${body}\n`);
+    }
+    const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+    return spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...Object.keys(files).sort()], { cwd: dir, env, encoding: 'utf8' }).stdout;
+  } finally { rmSync(dir, { recursive: true }); }
+}
+/** A job's log as Actions prints it: each step [command, its output lines, whether it fails]. */
+const runLog = (...steps) => steps.flatMap(([cmd, out, fails = true]) => [`##[group]Run ${cmd}`, 'shell: /usr/bin/bash -e {0}', '##[endgroup]',
+  ...out, ...(fails ? ['##[error]Process completed with exit code 1.'] : [])]).map((l) => T + l).join('\n');
+const shard = (name, out, conclusion = 'failure') => jobOf({ name, conclusion, steps: [{ name: 'npm test', conclusion }] },
+  runLog(['npm test', out.split('\n'), conclusion === 'failure']));
+const oneStep = (jobName, stepName, out) => jobOf({ name: jobName, conclusion: 'failure', steps: [{ name: stepName, conclusion: 'failure' }] }, runLog([stepName, out]));
 
 const MB = 'mergebase';
-const occ = (t) => (Array.isArray(t) ? { key: t[0], reason: t[1] } : { key: t, reason: 'x' });
-/** A job as jobOf gives it, with no failing step: its failing tests (keys or [key, reason]) and passing tests ("<suites> > <name>"). */
-const job = (name, conclusion, { failed = [], passed = [] } = {}) => ({ name, conclusion, steps: [], tests: { failed: failed.map(occ), passed: new Set(passed) } });
-const plan = (job, file) => file === '?' ? null : ({ pkg: /checks|arena-client/.test(job) ? 'arena-client' : 'arena-node', pre: job.startsWith('suite') ? ['build'] : [], argv: [file] });
-/** check() with each file's runs alone given per side: per file a list of [key, reason] (or keys) that fail, or a string for a run with no
- * result; a test not listed passes. */
-const judge = (jobs, baseRuns, alone = { head: {}, base: {} }, opts = {}) => {
+const plan = (job, file) => ({ pkg: /checks|arena-client/.test(job) ? 'arena-client' : 'arena-node', pre: job.startsWith('suite') ? ['build'] : [], argv: [file] });
+/** check() over head jobs and base CI jobs, each file's run alone given per side as node output (or a ready outcome); none: passes. */
+function judge(jobs, baseJobs, alone = { head: {}, base: {} }, opts = {}) {
   const ran = [];
-  const runFile = (side, p) => {
+  const runFile = (side, p, timeout) => {
     ran.push(`${side} ${p.argv[0]}`);
-    const r = alone[side][p.argv[0]] ?? [];
-    if (typeof r === 'string') return r;
-    return { failed: r.map(occ), passed: new Set(['passes']) };
+    const r = alone[side][p.argv[0]] ?? '';
+    if (typeof r !== 'string') return typeof r === 'function' ? r(timeout) : r;
+    return { state: 'ran', tests: testsOf(r), lines: [] };
   };
-  const out = check(failuresOfRun(jobs), baseHistory(baseRuns, MB), { plan, runFile, prepare: (side) => { ran.push(`${side} build`); return null; }, ...opts });
-  return { out, ran, text: report(out).join('\n'), by: (key) => out.find((r) => r.key === key) };
-};
+  const history = typeof baseJobs === 'string' ? baseJobs : baseHistory([{ sha: MB, jobs: baseJobs }], MB);
+  const out = check(failuresOfRun(jobs), history, { plan, runFile, prepare: (side) => { ran.push(`${side} build`); return null; }, ...opts });
+  return { out, ran, text: report(out, history).join('\n'), by: (key) => out.find((r) => r.key === key) };
+}
+const red = (a, b = 200) => `test('red', () => assert.equal(${a}, ${b}));`;
 
-const A = 'test/a.test.js > K-28', B = 'test/b.test.js > slow';
-const FORBIDDEN = /no new red|same|known|base red/i;
+test('a log gives each entry of its failing-tests list with its file, its suites and its lines as printed; the passing tests by suites and name', () => {
+  const out = nodeOut({ 'test/a.test.mjs': `describe('outer', () => { describe('inner', () => { ${red(404)} }); test('ok', () => {}); });`, 'test/b.test.mjs': red("'deadbeef'", "'ok'") });
+  const { failed, passed, unlisted } = testsOf(out.split('\n').map((l) => T + l).join('\n'));
+  assert.deepEqual(failed.map((t) => [t.key, t.file]), [['test/a.test.mjs > outer > inner > red', 'test/a.test.mjs'], ['test/b.test.mjs > red', 'test/b.test.mjs']]);
+  assert.match(failed[0].text, /^test at test\/a\.test\.mjs:2:\d+\n✖ red \([\d.]+ms\)\n {2}AssertionError \[ERR_ASSERTION\]: Expected values to be strictly equal:\n\n {2}404 !== 200$/);
+  assert.match(failed[1].text, /'deadbeef' !== 'ok'$/, 'nothing is rewritten');
+  assert.deepEqual([...passed], ['outer > ok']);
+  assert.deepEqual(unlisted, [], 'a suite\'s closing line is no failure of its own');
+});
 
-test('round 5 high 1: a run alone sits next to the CI reason and never replaces it: head CI 404, base CI and both runs alone 500', () => {
-  const { by, text } = judge([job('node (3)', 'failure', { failed: [[A, strict(404, 200)]] })], [{ sha: MB, jobs: [job('node (3)', 'failure', { failed: [[A, strict(500, 200)]] })] }],
-    { head: { 'test/a.test.js': [[A, strict(500, 200)]] }, base: { 'test/a.test.js': [[A, strict(500, 200)]] } });
-  const r = by(A);
-  assert.deepEqual([r.reasons, r.base.reasons, r.alone.head.reasons, r.alone.base.reasons].map((x) => x.map((s) => /(\d+) !== 200/.exec(s)[1])), [['404'], ['500'], ['500'], ['500']]);
-  assert.match(text, /^1 failures at head: 0 failed only at head, 1 also failed at base \(reasons shown, compare them\), 0 with no base evidence; 0 incomplete jobs$/m);
-  const lines = text.split('\n'), at = (label) => lines.findIndex((l) => l.startsWith(`  - ${label}:`));
-  assert.ok(lines.slice(at('head CI'), at('base CI')).includes('    404 !== 200'));
-  assert.ok(lines.slice(at('base CI'), at('alone at the head')).includes('    500 !== 200'));
+test('round 6 medium: two tests of one name in two suites with equal durations keep their own suites, in order', () => {
+  const out = nodeOut({ 'test/a.test.mjs': `describe('added', () => { ${red(1)} });\ndescribe('existing', () => { ${red(2)} });` })
+    .replace(/✖ red \([\d.]+ms\)/g, '✖ red (1ms)');
+  assert.deepEqual(testsOf(out).failed.map((t) => t.key), ['test/a.test.mjs > added > red', 'test/a.test.mjs > existing > red']);
+  const { text } = judge([shard('node (3)', out)], []);
+  assert.match(text, /- test test\/a\.test\.mjs > added > red \(node \(3\)\)(.|\n)*1 !== 200(.|\n)*- test test\/a\.test\.mjs > existing > red(.|\n)*2 !== 200/);
+});
+
+test('round 6 high 1: a test added in another file under a name the base has is never given the base\'s result; the base run of its file says the file is not there', () => {
+  const head = nodeOut({ 'test/new.test.mjs': red(404) }), base = nodeOut({ 'test/old.mjs.test.mjs': 'test(\'red\', () => {});' });
+  const { by, text, ran } = judge([shard('node (3)', head)], [shard('node (6)', base, 'success'),
+    shard('node (3)', nodeOut({ 'test/old.mjs.test.mjs': 'test(\'red\', () => {});', 'test/x.test.mjs': red(500) }))],
+    { head: { 'test/new.test.mjs': head }, base: { 'test/new.test.mjs': { state: 'no result', why: 'the file is not in the base' } } });
+  const r = by('test/new.test.mjs > red');
+  assert.deepEqual([r.alone.head.state, r.alone.base], ['failed', { state: 'no result', why: 'the file is not in the base' }]);
+  assert.deepEqual(ran, ['head test/new.test.mjs', 'base test/new.test.mjs']);
+  assert.match(text, /^2 failures at head: 0 failed alone at the head and passed alone at the base, 0 failed alone at both \(texts shown, compare them\), 1 failed alone at the head with no result at the base, /);
+  assert.match(text, /- base CI: node \(3\) at the merge base: failure; the base job's own failures, not matched to this test, are under "merge base CI" below/);
+  assert.match(text, /### merge base CI: each job's own failures, not matched to any test above\n- node \(6\): success; its log names no failing test\n- node \(3\): failure; its failing-tests list, each entry up to its first stack frame:\n {4}```\n {4}test at test\/x\.test\.mjs(.|\n)*500 !== 200/);
   assert.doesNotMatch(text, FORBIDDEN);
 });
 
-test('round 5 high 1, occurrences: two failures under one name at the head (404, then 500) and one at the base (500) are counted and all shown', () => {
-  const { by, text } = judge([job('node (3)', 'failure', { failed: [[A, strict(404, 200)], [A, strict(500, 200)]] })],
-    [{ sha: MB, jobs: [job('node (3)', 'failure', { failed: [[A, strict(500, 200)]] })] }], { head: { 'test/a.test.js': [[A, strict(500, 200)]] }, base: {} });
-  assert.equal(by(A).reasons.length, 2);
-  assert.match(text, /- head CI: failed, 2 times:\n(.|\n)*404 !== 200(.|\n)*500 !== 200(.|\n)*- base CI: failed there too, 1 time \(node \(3\)\):/);
-  assert.match(text, /- alone at the head: failed, 1 time:/);
+test('round 6 high 2: a tree cut before its list, a FATAL line and an old complete log in one step: the cut red is incomplete evidence, FATAL is on the step', () => {
+  const cutTree = nodeOut({ 'test/new.test.mjs': red(404) }).split('\n✖ failing tests:')[0].split('\n').filter((l) => !l.startsWith('ℹ')).join('\n');
+  const old = nodeOut({ 'test/old.test.mjs': red(500) });
+  const j = shard('node (3)', `${cutTree}\nFATAL unexpected crash\n${old}`);
+  assert.ok(j.steps[0].lines.includes('FATAL unexpected crash'));
+  const { by, text, ran } = judge([j], [], { head: { 'test/old.test.mjs': old }, base: { 'test/old.test.mjs': old } });
+  const u = by('? > red');
+  assert.equal(u.unlisted, true);
+  assert.deepEqual(u.files, ['test/old.test.mjs']);
+  assert.deepEqual(ran, ['head test/old.test.mjs', 'base test/old.test.mjs'], 'the file the list names runs once for both entries');
+  assert.match(text, /^3 failures at head: 0 failed alone at the head and passed alone at the base, 1 failed alone at both \(texts shown, compare them\), 0 failed alone at the head with no result at the base, 1 with the file unknown from the CI log \(1 of them incomplete evidence\), 0 with no result alone at the head, 0 did not fail alone at the head, 1 failing steps and jobs; 0 incomplete jobs$/m);
+  assert.match(text, /- test \? > red \(node \(3\)\): file unknown from the CI log; incomplete evidence: a failure line of the test tree that no entry of the failing-tests list took\n {2}- head CI: failed, 1 time:\n {4}```\n {4}✖ red \([\d.]+ms\)\n {4}```/);
+  assert.match(text, /- alone at the head, each file the job's failing-tests list names \(the CI log does not say which one holds this test\):\n {4}- test\/old\.test\.mjs: its failing tests: ✖ red \([\d.]+ms\)/);
+  assert.match(text, /- step "npm test" of node \(3\)\n {2}- head CI: failed \(exit code 1\); names 1 failing test\(s\), listed on their own; 1 line\(s\) not the test runner's own:\n {4}```\n {4}FATAL unexpected crash/);
 });
 
-test('round 5 high 2: no text is rewritten, so hex payloads stay apart: \'deadbeef\' at the head, \'abcdefab\' at the base, both shown', () => {
-  const head = strict("'deadbeef'", "'ok'"), base = strict("'abcdefab'", "'ok'");
-  assert.deepEqual([head, base].map((why) => testsOf(log([['test/a.test.js', 'K-28', why]])).failed[0].reason), [head.trim(), base.trim()]);
-  const { text } = judge([job('node (3)', 'failure', { failed: [[A, head]] })], [{ sha: MB, jobs: [job('node (3)', 'failure', { failed: [[A, base]] })] }]);
-  assert.ok(text.includes("    'deadbeef' !== 'ok'") && text.includes("    'abcdefab' !== 'ok'"));
-  assert.doesNotMatch(text, /<hex>|<n>|<tmp>|<time>/);
-  const fenced = judge([job('node (3)', 'failure', { failed: [[A, 'Error: ```js\nx\n```']] })], []).text;
-  assert.match(fenced, /\n {4}````\n {4}Error: ```js\n {4}x\n {4}```\n {4}````\n/, 'the fence is longer than any run of backticks in the reason');
+test('round 6 high 2: a FATAL line before a named failure and a file that throws before it registers tests keep every line, on the step and in its run alone', () => {
+  const crash = { 'test/c.test.mjs': "console.log('FATAL startup');\nthrow new Error('new startup crash');" };
+  const out = nodeOut({ ...crash, 'test/d.test.mjs': `console.log('FATAL before a named failure');\n${red(404)}` });
+  const j = shard('node (3)', out);
+  assert.ok(['FATAL startup', 'Error: new startup crash', 'FATAL before a named failure'].every((l) => j.steps[0].lines.includes(l)), j.steps[0].lines.join('\n'));
+  assert.deepEqual(j.tests.failed.map((t) => t.key), ['test/c.test.mjs > test/c.test.mjs', 'test/d.test.mjs > red']);
+  const alone = { state: 'ran', tests: testsOf(nodeOut(crash)), lines: ['FATAL startup', 'Error: new startup crash'] };
+  const { text } = judge([j], [], { head: { 'test/c.test.mjs': alone }, base: { 'test/c.test.mjs': { state: 'no result', why: 'the file is not in the base' } } });
+  assert.match(text, /- alone at the head: failed, 1 time:\n {4}```\n {4}test at test\/c\.test\.mjs:1:1\n {4}✖ test\/c\.test\.mjs \([\d.]+ms\)\n {4} {2}'test failed'\n {4}```\n {4}the run's 2 line\(s\) not the test runner's own:\n {4}```\n {4}FATAL startup\n {4}Error: new startup crash/);
+  assert.doesNotMatch(text, /printed nothing but/);
 });
 
-const at = (line) => `2026-12-18T12:47:01.9406762Z ${line}`;
-/** A job's log: each step [command, its output lines, whether it fails]. */
-const runLog = (...steps) => steps.flatMap(([cmd, out, fails = true]) => [at(`##[group]Run ${cmd}`), at('shell: /usr/bin/bash -e {0}'), at('##[endgroup]'),
-  ...out.map(at), ...(fails ? [at('##[error]Process completed with exit code 1.')] : [])]).join('\n');
-const oneStep = (jobName, stepName, out) => jobOf({ name: jobName, conclusion: 'failure', steps: [{ name: stepName, conclusion: 'failure' }] }, runLog([stepName, out]));
-const G = 'checks > step "guard"';
-const steps = (head, base) => judge([oneStep('checks', 'guard', head)], [{ sha: MB, jobs: [oneStep('checks', 'guard', base)] }]);
-
-test('round 5 high 3: a step\'s ##[error] lines are shown as printed at the head and at the base', () => {
-  const { by, text, ran } = steps(['##[error]new'], ['##[error]old']);
-  assert.deepEqual([by(G).lines, by(G).base.lines], [['##[error]new'], ['##[error]old']]);
-  assert.match(text, /- step "guard" of checks\n {2}- head CI: failed \(exit code 1\):\n {4}```\n {4}##\[error\]new\n {4}```\n {2}- base CI: failed there too: failed \(exit code 1\):\n {4}```\n {4}##\[error\]old/);
-  assert.deepEqual(ran, [], 'a step is never run alone');
-  assert.doesNotMatch(text, /alone/);
+test('a TAP "not ok" line and a tree line no list entry takes are entries of their own; with no file named, nothing runs alone, said so', () => {
+  const { text, ran } = judge([shard('node (2)', 'not ok 3 - the tap red\n▶ s\n  ✖ cut (2ms)')], []);
+  assert.deepEqual(ran, []);
+  assert.match(text, /- test \? > the tap red \(node \(2\)\): file unknown from the CI log; incomplete evidence/);
+  assert.match(text, /- test \? > s > cut \(node \(2\)\): file unknown(.|\n)*- alone at the head: not run: the job's failing-tests list names no file/);
+  const timedOut = judge([jobOf({ name: 'node (5)', conclusion: 'timed_out', steps: [] }, `${T}  ✖ slow (9ms)`)], []);
+  assert.match(timedOut.text, /1 with the file unknown from the CI log \(1 of them incomplete evidence\)(.|\n)*; 1 incomplete jobs/, 'a job that timed out keeps its tree\'s reds');
 });
 
-test('round 5 high 3: a silent failed step says it printed no error lines, next to the base\'s diagnostic', () => {
-  const { text } = steps([], ['money guard: 1 file pays out of thin air']);
-  assert.match(text, /- head CI: failed \(exit code 1\), printed no error lines\n {2}- base CI: failed there too: failed \(exit code 1\):\n {4}```\n {4}money guard: 1 file pays out of thin air/);
-});
-
-test('round 5 high 3: a crash line after a named failure is shown on the step, as are its tests on their own', () => {
-  const out = bare([['test/z.test.js', 'z']]).concat(['FATAL unexpected crash']);
-  const j = oneStep('suite (arena-client)', 'npm test', out);
-  assert.deepEqual(j.steps[0].lines, ['FATAL unexpected crash']);
-  const { text } = judge([j], [{ sha: MB, jobs: [oneStep('suite (arena-client)', 'npm test', bare([['test/z.test.js', 'z']]))] }]);
-  assert.match(text, /- step "npm test" of suite \(arena-client\)\n {2}- head CI: failed \(exit code 1\); names 1 failing test\(s\), listed on their own:\n {4}```\n {4}FATAL unexpected crash/);
-  assert.match(text, /- base CI: failed there too: failed \(exit code 1\), printed no error lines; names 1 failing test\(s\)/);
-  assert.match(text, /- test test\/z\.test\.js > z \(suite \(arena-client\)\)/);
-});
-
-test('round 5 low: a guard step that went from two violations to one shows both lists as printed', () => {
-  const headers = (...files) => [`${files.length} source file(s) without the license header`, ...files.map((f) => `  ${f}`)];
-  const { text, by } = steps(headers('a.js'), headers('a.js', 'b.js'));
-  assert.deepEqual([by(G).lines, by(G).base.lines], [headers('a.js'), headers('a.js', 'b.js')]);
+test('round 5 high 1: the CI text, the run alone at the head and at the base each show what they printed; the base CI run is never matched', () => {
+  const head = nodeOut({ 'test/a.test.mjs': red(404) }), alone = nodeOut({ 'test/a.test.mjs': red(500) });
+  const { by, text } = judge([shard('node (3)', head)], [shard('node (3)', alone)], { head: { 'test/a.test.mjs': alone }, base: { 'test/a.test.mjs': alone } });
+  const r = by('test/a.test.mjs > red');
+  assert.deepEqual([r.texts, r.alone.head.texts, r.alone.base.texts].map((x) => x.map((s) => /(\d+) !== 200/.exec(s)[1])), [['404'], ['500'], ['500']]);
+  assert.match(text, /### failed alone at the head and at the base: compare the texts \(1\)/);
   assert.doesNotMatch(text, FORBIDDEN);
 });
 
-test('a step\'s lines leave out the runner\'s and the test runner\'s own lines; a long output shows its first and last lines', () => {
-  const j = oneStep('checks', 'guard', ['##[group]details', '✔ fine (1ms)', 'ℹ tests 1', '▶ suite', '', 'real problem', '##[endgroup]', '##[error]bad']);
-  assert.deepEqual(j.steps[0].lines, ['real problem', '##[error]bad']);
-  const many = Array.from({ length: 50 }, (_, i) => `line ${i}`);
-  const { text } = steps(many, []);
-  assert.match(text, /line 9\n {4}… 20 more lines …\n {4}line 30\n/);
-  assert.ok(text.includes('line 49') && !text.includes('line 10\n'));
+test('occurrences: a test listed twice is counted and both are shown; past five, the rest are counted', () => {
+  const twice = nodeOut({ 'test/a.test.mjs': `${red(404)}\n${red(500)}` });
+  const { text } = judge([shard('node (3)', twice)], []);
+  assert.match(text, /- head CI: failed, 2 times:\n(.|\n)*404 !== 200(.|\n)*500 !== 200/);
+  const many = nodeOut({ 'test/a.test.mjs': Array.from({ length: 7 }, (_, i) => red(i)).join('\n') });
+  assert.match(judge([shard('node (3)', many)], []).text, /failed, 7 times:(.|\n)*\(2 more occurrence\(s\) not shown\)/);
+  const fenced = judge([shard('node (3)', nodeOut({ 'test/a.test.mjs': 'test(\'red\', () => { throw new Error(\'```js\\nx\\n```\'); });' }))], []).text;
+  assert.match(fenced, /\n {4}````\n(.|\n)*Error: ```js\n {4} {2}x\n {4} {2}```\n {4}````\n/, 'the fence is longer than any run of backticks');
 });
 
-test('a job with two failing steps, each naming a failure, gives both with their suites', () => {
+test('round 5 high 3: a step\'s lines as printed at the head and at the base; a silent step says it printed only the runner\'s lines', () => {
+  const G = 'checks > step "guard"';
+  const steps = (head, base) => judge([oneStep('checks', 'guard', head)], [oneStep('checks', 'guard', base)]);
+  const a = steps(['##[error]new'], ['##[error]old']);
+  assert.deepEqual([a.by(G).lines, a.by(G).base.lines], [['##[error]new'], ['##[error]old']]);
+  assert.match(a.text, /- step "guard" of checks\n {2}- head CI: failed \(exit code 1\); 1 line\(s\) not the test runner's own:\n {4}```\n {4}##\[error\]new\n {4}```\n {2}- base CI: failed there too: failed \(exit code 1\); 1 line\(s\)/);
+  assert.match(steps([], ['money guard']).text, /- head CI: failed \(exit code 1\); printed nothing but the test runner's own lines\n {2}- base CI: failed there too: failed \(exit code 1\); 1 line/);
+  assert.deepEqual(a.ran, []);
+  const lines = oneStep('checks', 'guard', ['##[group]details', '✔ fine (1ms)', 'ℹ tests 1', '▶ suite', '', 'real problem', '##[endgroup]', '##[error]bad']).steps[0].lines;
+  assert.deepEqual(lines, ['real problem', '##[error]bad']);
+  const many = steps(Array.from({ length: 50 }, (_, i) => `line ${i}`), []).text;
+  assert.match(many, /line 9\n {4}… 20 more lines …\n {4}line 30\n/);
+});
+
+test('a job with two failing steps, each naming a failure, gives both with their suites, and the lines after each list on its step', () => {
+  const a = nodeOut({ 'test/a.test.mjs': `describe('s', () => { ${red(1)} });` }), b = nodeOut({ 'test/b.test.mjs': `describe('t', () => { ${red(2)} });` });
   const j = jobOf({ name: 'checks', conclusion: 'failure', steps: [{ name: 'a', conclusion: 'failure' }, { name: 'b', conclusion: 'failure' }] },
-    runLog(['a', bare([['test/a.test.js', 'x', 'Error: a', ['s']]])], ['b', [...bare([['test/b.test.js', 'y', 'Error: b', ['t']]]), 'done']]));
-  assert.deepEqual(j.tests.failed, [{ key: 'test/a.test.js > s > x', reason: 'Error: a' }, { key: 'test/b.test.js > t > y', reason: 'Error: b' }]);
-  assert.deepEqual(j.steps.map((s) => [s.named, s.lines]), [[1, []], [1, ['done']]]);
+    runLog(['a', a.split('\n')], ['b', [...b.split('\n'), 'done']]));
+  assert.deepEqual(j.tests.failed.map((t) => t.key), ['test/a.test.mjs > s > red', 'test/b.test.mjs > t > red']);
+  assert.deepEqual([j.tests.unlisted, j.steps.map((s) => [s.named, s.lines])], [[], [[1, []], [1, ['done']]]]);
 });
 
-test('exit lines that do not pair up with the failing steps leave each step\'s lines out, said so', () => {
+test('exit lines that do not pair up with the failing steps leave each step\'s lines out, said so; a failed job with no step says what the base job did', () => {
   const odd = jobOf({ name: 'checks', conclusion: 'failure', steps: [{ name: 'a', conclusion: 'failure' }, { name: 'b', conclusion: 'failure' }] }, runLog(['a', ['x']]));
   assert.deepEqual(odd.steps.map((s) => s.lines), [null, null]);
   assert.match(judge([odd], []).text, /- head CI: failed, its lines could not be split out of the job log/);
+  const bare = { name: 'node (6)', conclusion: 'failure', steps: [], tests: null };
+  assert.equal(judge([bare], [jobOf({ name: 'node (6)', conclusion: 'success', steps: [] }, null)]).by('job node (6)').base.why, 'that job passed there');
+  const skipped = judge([oneStep('checks', 'guard', ['x'])], [jobOf({ name: 'checks', conclusion: 'failure', steps: [{ name: 'guard', conclusion: 'skipped' }] }, null)]);
+  assert.deepEqual(skipped.by('checks > step "guard"').base, { state: 'none', why: 'that step there: skipped' });
 });
 
-test('base evidence: failed there too, passed there (a passing test in the log, a passing step or job), or none, each said as such', () => {
-  const run = [job('node (3)', 'failure', { failed: [A, B, 'test/c.test.js > c'] })];
-  const { by, text } = judge(run, [{ sha: MB, jobs: [job('node (3)', 'failure', { failed: [A], passed: ['slow'] })] }]);
-  assert.deepEqual([A, B, 'test/c.test.js > c'].map((k) => by(k).base.state), ['failed', 'passed', 'none']);
-  assert.match(text, /^3 failures at head: 1 failed only at head, 1 also failed at base \(reasons shown, compare them\), 1 with no base evidence; 0 incomplete jobs$/m);
-  assert.match(by('test/c.test.js > c').base.why, /not in the log of node \(3\) at the merge base/);
-  assert.equal(judge(run, []).by(A).base.state, 'none', 'no CI run at the merge base');
-  const older = { sha: 'older', jobs: [job('node (3)', 'failure', { failed: [A] })] };
-  assert.equal(judge(run, [older]).by(A).base.state, 'none', 'a run at another commit says nothing');
-  assert.equal(judge(run, [{ sha: MB, jobs: [job('node (3)', 'cancelled', { failed: [A] })] }]).by(A).base.state, 'none', 'nor does a cancelled job');
-  const failedJob = judge([{ name: 'node (6)', conclusion: 'failure', steps: [], tests: null }], [{ sha: MB, jobs: [job('node (6)', 'success')] }]);
-  assert.equal(failedJob.by('job node (6)').base.why, 'that job passed there');
-  const skipped = judge([oneStep('checks', 'guard', ['x'])], [{ sha: MB, jobs: [jobOf({ name: 'checks', conclusion: 'failure', steps: [{ name: 'guard', conclusion: 'skipped' }] }, null)] }]);
-  assert.deepEqual(skipped.by(G).base, { state: 'none', why: 'that step there: skipped' });
+test('the base CI run: only a completed run at the merge base itself; a test gets that job\'s conclusion, the base job\'s failures listed apart', () => {
+  const head = shard('node (3)', nodeOut({ 'test/a.test.mjs': red(404) }));
+  const at = (runs) => check(failuresOfRun([head]), baseHistory(runs, MB), { plan, runFile: () => ({ state: 'ran', tests: testsOf(''), lines: [] }), prepare: () => null })[0].base.why;
+  assert.equal(at([]), 'no completed CI run of node (3) at the merge base');
+  assert.equal(at([{ sha: 'older', jobs: [shard('node (3)', '', 'success')] }]), 'no completed CI run of node (3) at the merge base');
+  assert.equal(at([{ sha: MB, jobs: [{ ...shard('node (3)', ''), conclusion: 'cancelled' }] }]), 'no completed CI run of node (3) at the merge base');
+  assert.equal(at([{ sha: MB, jobs: [shard('node (3)', '', 'success')] }]), 'node (3) at the merge base: success');
+  assert.equal(judge([head], 'not read: the merge base checkout /x is missing').by('test/a.test.mjs > red').base.why, 'not read: the merge base checkout /x is missing');
 });
 
-test('base evidence for a node shard is any shard\'s: a PR that adds a file moves the others to another shard', () => {
-  const run = [job('node (3)', 'failure', { failed: [A, B] })];
-  const { by } = judge(run, [{ sha: MB, jobs: [job('node (4)', 'failure', { failed: [A] }), job('node (2)', 'success', { passed: ['slow'] })] }]);
-  assert.deepEqual([by(A).base.state, by(A).base.jobs, by(B).base.state, by(B).base.why], ['failed', ['node (4)'], 'passed', 'passed there (node (2))']);
-  assert.equal(judge([job('suite (arena-client)', 'failure', { failed: [A] })], [{ sha: MB, jobs: [job('node (4)', 'failure', { failed: [A] })] }]).by(A).base.state, 'none',
-    'another package\'s job is no evidence');
-});
-
-test('round 5 medium: a run whose needed jobs were only skipped, cancelled or timed out lists each as incomplete; the counts say so', () => {
-  const { text } = judge([job('checks', 'skipped'), job('node (5)', 'cancelled'), job('node (2)', 'timed_out', { failed: [A] })], [{ sha: MB, jobs: [job('node (2)', 'failure', { failed: [A] })] }]);
-  assert.match(text, /^1 failures at head: 0 failed only at head, 1 also failed at base \(reasons shown, compare them\), 0 with no base evidence; 3 incomplete jobs$/m);
-  assert.match(text, /### incomplete jobs \(3\)\n- job checks: skipped; no completed CI run of checks at the merge base\n- job node \(5\): cancelled; no completed CI run of node \(5\) at the merge base\n- job node \(2\): timed_out; that job there: failure/);
+test('round 5 medium: skipped, cancelled and timed-out jobs are listed as incomplete; the counts say so', () => {
+  const { text } = judge([jobOf({ name: 'checks', conclusion: 'skipped', steps: [] }, null), jobOf({ name: 'node (5)', conclusion: 'cancelled', steps: [] }, null)],
+    [jobOf({ name: 'node (5)', conclusion: 'failure', steps: [] }, null)]);
+  assert.match(text, /^0 failures at head: .*; 2 incomplete jobs\n\n### incomplete jobs \(2\)\n- job checks: skipped; no completed CI run of checks at the merge base\n- job node \(5\): cancelled; that job there: failure$/);
   assert.doesNotMatch(text, FORBIDDEN);
-  assert.deepEqual(report([]), ['0 failures at head: 0 failed only at head, 0 also failed at base (reasons shown, compare them), 0 with no base evidence; 0 incomplete jobs']);
 });
 
-test('runs alone: once per file and side; the base only for a test that failed alone at the head; each outcome as it came', () => {
-  const C = 'test/c.test.js > hang', D = 'test/a.test.js > passes', E = 'test/e.test.js > e';
-  const { by, ran, text } = judge([job('node (3)', 'failure', { failed: [A, D, B, C, E] })], [], {
-    head: { 'test/a.test.js': [[A, 'Error: head']], 'test/b.test.js': [[B, 'Error: b']], 'test/c.test.js': 'did not run to its counts', 'test/e.test.js': [] },
-    base: { 'test/a.test.js': [], 'test/b.test.js': 'test/b.test.js is not in the base tree' } });
-  assert.deepEqual(ran, ['head test/a.test.js', 'base test/a.test.js', 'head test/b.test.js', 'base test/b.test.js', 'head test/c.test.js', 'head test/e.test.js']);
-  assert.deepEqual([A, D, B, C, E].map((k) => [by(k).alone.head.state, by(k).alone.base.state]),
-    [['failed', 'absent'], ['passed', 'not run'], ['failed', 'no result'], ['no result', 'not run'], ['absent', 'not run']]);
-  assert.equal(by(A).reasons[0], 'x', 'the CI reason stays the CI reason');
-  assert.match(text, /- alone at the base: no result: test\/b\.test\.js is not in the base tree/);
+test('runs alone: once per file and side; the base only after a failure alone at the head; each outcome as it came', () => {
+  const out = nodeOut({ 'test/a.test.mjs': red(404), 'test/b.test.mjs': red(1), 'test/e.test.mjs': red(2) });
+  const { by, ran, text } = judge([shard('node (3)', out)], [], {
+    head: { 'test/a.test.mjs': nodeOut({ 'test/a.test.mjs': red(404) }), 'test/b.test.mjs': { state: 'no result', why: 'did not run to its counts (exit 1)' }, 'test/e.test.mjs': nodeOut({ 'test/e.test.mjs': red(2, 2) }) },
+    base: { 'test/a.test.mjs': nodeOut({ 'test/a.test.mjs': 'test(\'other\', () => { throw new Error(\'x\'); });' }) } });
+  assert.deepEqual(ran, ['head test/a.test.mjs', 'base test/a.test.mjs', 'head test/b.test.mjs', 'head test/e.test.mjs']);
+  assert.deepEqual(['test/a.test.mjs > red', 'test/b.test.mjs > red', 'test/e.test.mjs > red'].map((k) => [by(k).alone.head.state, by(k).alone.base.state]),
+    [['failed', 'absent'], ['no result', 'not run'], ['passed', 'not run']]);
+  assert.match(text, /- alone at the base: the run did not report this test; its failing tests: ✖ other \([\d.]+ms\)/);
   assert.match(text, /- alone at the base: not run: it did not fail alone at the head/);
+  assert.match(text, /### no result alone at the head \(1\)(.|\n)*### did not fail alone at the head \(1\)/);
 });
 
-test('runs alone: the tests that did not fail at the base run first, files with no build step before any build, and past the budget none starts', () => {
-  const F = 'test/f.test.js > f', Z = 'test/z.test.js > z';
-  const run = [job('suite (arena-client)', 'failure', { failed: [F] }), job('node (3)', 'failure', { failed: [A, B] })];
-  const base = [{ sha: MB, jobs: [job('node (3)', 'failure', { failed: [A], passed: ['slow'] })] }];
-  const alone = { head: { 'test/a.test.js': [A], 'test/b.test.js': [B], 'test/f.test.js': [F] }, base: {} };
-  assert.deepEqual(judge(run, base, alone).ran, ['head test/b.test.js', 'base test/b.test.js', 'head test/a.test.js', 'base test/a.test.js', 'head build',
-    'head test/f.test.js', 'base build', 'base test/f.test.js']);
+test('runs alone: files with no build step first; each run bounded by the per-file cap or the time left, and the one that stopped it named', () => {
+  const F = nodeOut({ 'test/f.test.mjs': red(1) }), A = nodeOut({ 'test/a.test.mjs': red(2) });
+  const run = [shard('suite (arena-client)', F), shard('node (3)', A)];
+  assert.deepEqual(judge(run, [], { head: { 'test/f.test.mjs': F, 'test/a.test.mjs': A }, base: {} }).ran,
+    ['head test/a.test.mjs', 'base test/a.test.mjs', 'head build', 'head test/f.test.mjs', 'base build', 'base test/f.test.mjs']);
+  const timeouts = [], hang = (timeout) => { timeouts.push(timeout); return { state: 'no result', timedOut: true }; };
   let t = 0;
-  const late = judge(run, base, alone, { now: () => (t += 10), deadline: 15 });
-  assert.deepEqual(late.ran, ['head test/b.test.js']);
-  assert.deepEqual([B, A, F].map((k) => late.by(k).alone), [{ head: { state: 'failed', reasons: ['x'] }, base: { state: 'not run', why: 'over the time budget' } },
-    { head: { state: 'not run', why: 'over the time budget' } }, { head: { state: 'not run', why: 'over the time budget' } }]);
-  assert.match(late.text, /- alone at the head: not run: over the time budget\n(?! {2}- alone at the base)/);
-  const broken = judge([job('suite (arena-client)', 'failure', { failed: [F, Z] })], [], { head: { 'test/f.test.js': [F], 'test/z.test.js': [Z] }, base: {} },
-    { prepare: (side) => (side === 'base' ? 'node tools/bundle.js: exit 1 SyntaxError' : null) });
-  assert.deepEqual(broken.out.filter((r) => r.kind === 'test').map((r) => r.alone.base.why), ['the build at the base failed: node tools/bundle.js: exit 1 SyntaxError', 'the build at the base failed: node tools/bundle.js: exit 1 SyntaxError']);
-  assert.equal(judge([job('node (3)', 'failure', { failed: ['? > orphan'] })], []).out[0].alone.head.why, 'no package runs its file');
+  const capped = judge([shard('node (3)', A)], [], { head: { 'test/a.test.mjs': hang }, base: {} }, { now: () => t, deadline: 1_200_000, budgetMin: 20 });
+  assert.equal(capped.by('test/a.test.mjs > red').alone.head.why, 'stopped by the per-file cap of 300 s');
+  const late = judge([shard('node (3)', A)], [], { head: { 'test/a.test.mjs': hang }, base: {} }, { now: () => t, deadline: 100_000, budgetMin: 20 });
+  assert.equal(late.by('test/a.test.mjs > red').alone.head.why, 'stopped by the time budget of 20 min');
+  assert.deepEqual(timeouts, [300_000, 100_000]);
+  t = 2_000_000;
+  const over = judge([shard('node (3)', A)], [], { head: { 'test/a.test.mjs': A }, base: {} }, { now: () => t, deadline: 1_200_000, budgetMin: 20 });
+  assert.deepEqual([over.ran, over.by('test/a.test.mjs > red').alone], [[], { head: { state: 'not run', why: 'over the time budget of 20 min' } }]);
+  const broken = judge([shard('suite (arena-client)', F)], [], { head: { 'test/f.test.mjs': F }, base: {} }, { prepare: (side) => (side === 'base' ? 'node tools/bundle.js: exit 1' : null) });
+  assert.equal(broken.by('test/f.test.mjs > red').alone.base.why, 'the build at the base failed: node tools/bundle.js: exit 1');
 });
 
 test('a build that fails or runs past its time is named; the time left is taken again before each command', () => {
@@ -226,80 +229,102 @@ test('a build that fails or runs past its time is named; the time left is taken 
     const t0 = Date.now();
     assert.match(build(dir, { pkg: 'p', pre: ['sleep 30'] }, () => 500), /stopped \(SIGKILL\)/);
     assert.ok(Date.now() - t0 < 10_000);
-    assert.equal(build(dir, { pkg: 'p', pre: ['true'] }, () => 0), 'true: not started, over the time budget');
     let calls = 0;
     assert.equal(build(dir, { pkg: 'p', pre: ['true', 'true'] }, () => (calls++ ? 0 : 5000)), 'true: not started, over the time budget');
-  } finally { rmdirSync(join(dir, 'packages', 'p')); rmdirSync(join(dir, 'packages')); rmdirSync(dir); }
+  } finally { rmSync(dir, { recursive: true }); }
 });
 
+/** A test file of this package that main() runs alone at the head (and at the base when --base-dir is ROOT), removed afterwards. */
+function fixture(body) {
+  const rel = `test/.new-reds-${process.pid}/red.mjs`, abs = join(ROOT, 'packages', 'arena-installer', rel);
+  mkdirSync(join(abs, '..'), { recursive: true });
+  writeFileSync(abs, `${readFileSync(import.meta.filename, 'utf8').split('\n').slice(0, 2).join('\n')}\nimport { test } from 'node:test'; import assert from 'node:assert/strict';\n${body}\n`);
+  return { rel, done: () => rmSync(join(abs, '..'), { recursive: true }) };
+}
 /** main() against a mocked Actions API: run 1 at the head, run 2 at the merge base. */
-async function cli(api, args = []) {
-  const fetched = [], said = [], ok = (body) => ({ ok: true, json: async () => body, text: async () => body });
+async function cli(api, args = [], env = {}) {
+  const fetched = [], ok = (body) => ({ ok: true, json: async () => body, text: async () => body });
   const summaryFile = join(mkdtempSync(join(tmpdir(), 'new-reds-cli-')), 'summary.md');
-  const saved = { fetch: globalThis.fetch, log: console.log, token: process.env.GH_TOKEN, summary: process.env.GITHUB_STEP_SUMMARY };
+  const saved = { fetch: globalThis.fetch, log: console.log, env: { ...process.env } };
   globalThis.fetch = async (url) => {
     const path = url.replace('https://api.github.com/repos/o/r/', '');
     fetched.push(path);
     return ok(path.startsWith('actions/workflows/7/runs?') ? { workflow_runs: [{ id: 2, head_sha: new URL(url).searchParams.get('head_sha') }] } : api[path]);
   };
-  console.log = (s) => said.push(s);
-  Object.assign(process.env, { GH_TOKEN: 't', GITHUB_STEP_SUMMARY: summaryFile });
+  console.log = () => {};
+  Object.assign(process.env, { GH_TOKEN: 't', GITHUB_STEP_SUMMARY: summaryFile, ARENA_TEST_APPS: '0', ...env });
   let code;
   try {
-    code = await main(['--run', '1', '--base', 'main', '--repo', 'o/r', '--base-dir', ROOT, ...args]);
+    code = await main([...args, '--run', '1', '--base', 'main', '--repo', 'o/r', '--base-dir', ROOT]);
   } finally {
     globalThis.fetch = saved.fetch; console.log = saved.log;
-    for (const [k, v] of [['GH_TOKEN', saved.token], ['GITHUB_STEP_SUMMARY', saved.summary]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    for (const k of Object.keys(process.env)) if (!(k in saved.env)) delete process.env[k];
+    Object.assign(process.env, saved.env);
   }
   const summary = readFileSync(summaryFile, 'utf8');
-  unlinkSync(summaryFile); rmdirSync(join(summaryFile, '..'));
-  return { code, fetched, said, summary };
+  rmSync(join(summaryFile, '..'), { recursive: true });
+  return { code, fetched, summary };
 }
 const apiJob = (id, name, conclusion, stepName = 'npm test') => ({ id, name, status: 'completed', conclusion, steps: [{ name: stepName, conclusion: conclusion === 'skipped' ? 'skipped' : conclusion }] });
-
-test('the CLI exits 0, prints every view, reads the base logs of the jobs that did not pass at the head (every shard for a shard), and its footer counts what ran', async () => {
-  const { code, fetched, summary, said } = await cli({
-    'actions/runs/1': { workflow_id: 7 },
-    'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(11, 'checks', 'failure', 'guard'), apiJob(12, 'node (3)', 'failure'), apiJob(13, 'node (1)', 'success'),
-      apiJob(14, 'suite (arena-web)', 'success'), { id: 15, name: 'new-reds', status: 'in_progress', conclusion: null, steps: [] }] },
-    'actions/runs/2/jobs?per_page=100': { jobs: [apiJob(21, 'checks', 'failure', 'guard'), apiJob(22, 'node (3)', 'success'), apiJob(23, 'node (1)', 'failure'),
-      apiJob(24, 'suite (arena-web)', 'failure')] },
-    'actions/jobs/11/logs': runLog(['guard', ['##[error]new']]), 'actions/jobs/21/logs': runLog(['guard', ['##[error]old']]),
-    'actions/jobs/12/logs': runLog(['npm test', bare([['test/no-such-file.test.js', 'red', strict(404, 200)]])]),
-    'actions/jobs/22/logs': runLog(['npm test', bare([], ['red']), false]), 'actions/jobs/23/logs': runLog(['npm test', bare([])]),
-  });
-  assert.equal(code, 0);
-  assert.deepEqual(fetched.filter((p) => p.endsWith('/logs')).sort(), ['actions/jobs/11/logs', 'actions/jobs/12/logs', 'actions/jobs/21/logs', 'actions/jobs/22/logs', 'actions/jobs/23/logs']);
-  const lines = summary.split('\n');
-  assert.equal(lines[0], '3 failures at head: 2 failed only at head, 1 also failed at base (reasons shown, compare them), 0 with no base evidence; 0 incomplete jobs');
-  assert.match(summary, /- test test\/no-such-file\.test\.js > red \(node \(3\)\)\n {2}- head CI: failed, 1 time:\n {4}```\n {4}AssertionError \[ERR_ASSERTION\]: Expected values to be strictly equal:\n {4}\n {4}404 !== 200\n {4}```\n {2}- base CI: passed there \(node \(3\)\)\n {2}- alone at the head: no result: test\/no-such-file\.test\.js is not in the head tree\n {2}- alone at the base: not run: it did not fail alone at the head/);
-  assert.match(summary, /##\[error\]new(.|\n)*##\[error\]old/);
-  assert.ok(lines.includes('Run alone: no test file.'), 'a file not in the tree is no run');
-  assert.doesNotMatch(summary, FORBIDDEN);
-  assert.ok(!said.some((l) => /::warning::/.test(l)));
+const headRun = (log, more = {}) => ({
+  'actions/runs/1': { workflow_id: 7 },
+  'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(12, 'suite (arena-installer)', 'failure'), apiJob(13, 'node (1)', 'success'), { id: 15, name: 'new-reds', status: 'in_progress', conclusion: null, steps: [] }] },
+  'actions/runs/2/jobs?per_page=100': { jobs: [apiJob(22, 'suite (arena-installer)', 'failure'), apiJob(23, 'node (1)', 'failure')] },
+  'actions/jobs/12/logs': runLog(['npm test', log.split('\n')]), 'actions/jobs/22/logs': runLog(['npm test', nodeOut({ 'test/old.test.mjs': red(500) }).split('\n')]),
+  ...more,
 });
 
-test('the CLI with no time budget runs nothing alone and says how many tests that left', async () => {
-  const { summary } = await cli({
-    'actions/runs/1': { workflow_id: 7 },
-    'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(12, 'node (3)', 'failure')] }, 'actions/runs/2/jobs?per_page=100': { jobs: [] },
-    'actions/jobs/12/logs': runLog(['npm test', bare([['test/x.test.js', 'red'], ['test/y.test.js', 'red']])]),
-  }, ['--budget-min', '0']);
-  assert.match(summary, /\nRun alone: no test file\.\n2 test\(s\) not run alone at one side or both: over the time budget of 0 min\.\n/);
+test('the CLI exits 0, reads the base logs of the jobs that did not pass at the head, runs a failing file alone at both sides and counts the runs that started', async () => {
+  const f = fixture(red(404));
+  try {
+    const { code, fetched, summary } = await cli(headRun(nodeOut({ [f.rel]: red(404) })));
+    assert.equal(code, 0);
+    assert.deepEqual(fetched.filter((p) => p.endsWith('/logs')).sort(), ['actions/jobs/12/logs', 'actions/jobs/22/logs']);
+    assert.match(summary, /^2 failures at head: 0 failed alone at the head and passed alone at the base, 1 failed alone at both(.|\n)*, 1 failing steps and jobs; 0 incomplete jobs\n/);
+    assert.match(summary, new RegExp(`- test ${f.rel.replaceAll('.', '\\.')} > red \\(suite \\(arena-installer\\)\\)\\n {2}- head CI: failed, 1 time:`));
+    assert.match(summary, /- alone at the head: failed, 1 time:\n {4}```\n {4}test at test\/\.new-reds-\d+\/red\.mjs:4:1\n {4}✖ red/);
+    assert.match(summary, /- suite \(arena-installer\): failure; its failing-tests list(.|\n)*500 !== 200/);
+    assert.match(summary, /\nRun alone: 1 test file\(s\) at the head, 1 at the merge base, \d+ s in all, the longest [\d.]+ s\.\n/);
+    assert.doesNotMatch(summary, FORBIDDEN);
+  } finally { f.done(); }
 });
 
-test('the CLI with only skipped needs: no failure, one incomplete job, and a footer that claims no run alone', async () => {
+test('round 6 medium: a missing base checkout is said as such, not as no CI evidence, and its run alone is neither made nor counted', async () => {
+  const f = fixture(red(404));
+  try {
+    const { code, summary, fetched } = await cli(headRun(nodeOut({ [f.rel]: red(404) })), ['--base-dir', '/nonexistent/base']);
+    assert.equal(code, 0);
+    assert.ok(!fetched.some((p) => p.startsWith('actions/workflows/')), 'no merge base commit, no base CI run asked for');
+    assert.match(summary, /- base CI: not read: the merge base checkout \/nonexistent\/base is missing/);
+    assert.match(summary, /- alone at the base: not run: the merge base checkout \/nonexistent\/base is missing/);
+    assert.match(summary, /merge base with main unknown \(the merge base checkout \/nonexistent\/base is missing\): its CI run not read\.\nRun alone: 1 test file\(s\) at the head, 0 at the merge base/);
+  } finally { f.done(); }
+});
+
+test('round 6 medium: a run alone that cannot start (no setsid) is "not run", and the footer counts no run', async () => {
+  const f = fixture(red(404)), bin = mkdtempSync(join(tmpdir(), 'new-reds-bin-'));
+  try {
+    symlinkSync(execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim(), join(bin, 'git'));
+    const { summary } = await cli(headRun(nodeOut({ [f.rel]: red(404) })), [], { PATH: bin });
+    assert.match(summary, /- alone at the head: not run: could not start in \/.+\/packages\/arena-installer: spawnSync setsid ENOENT/);
+    assert.match(summary, /\nRun alone: no test file\.\n1 run\(s\) alone could not start, not counted above\.\n/);
+  } finally { f.done(); rmSync(bin, { recursive: true }); }
+});
+
+test('the CLI with no time budget runs nothing alone and says how many tests that left; with only skipped needs it claims no run', async () => {
+  const f = fixture(red(404));
+  try {
+    const { summary } = await cli(headRun(nodeOut({ [f.rel]: red(404) })), ['--budget-min', '0']);
+    assert.match(summary, /\nRun alone: no test file\.\n1 test\(s\) not run alone at one side or both: over the time budget of 0 min\.\n/);
+  } finally { f.done(); }
   const { code, summary } = await cli({
     'actions/runs/1': { workflow_id: 7 },
     'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(11, 'checks', 'skipped'), apiJob(12, 'node (3)', 'success')] },
     'actions/runs/2/jobs?per_page=100': { jobs: [apiJob(21, 'checks', 'success')] },
   });
   assert.equal(code, 0);
-  assert.match(summary, /^0 failures at head: 0 failed only at head, 0 also failed at base \(reasons shown, compare them\), 0 with no base evidence; 1 incomplete jobs\n/);
-  assert.match(summary, /- job checks: skipped; that job there: success/);
+  assert.match(summary, /^0 failures at head: .*; 1 incomplete jobs\n\n### incomplete jobs \(1\)\n- job checks: skipped; that job there: success\n/);
   assert.match(summary, /\nRun alone: no test file\.\n/);
-  assert.doesNotMatch(summary, /Run alone: \d/);
-  assert.doesNotMatch(summary, FORBIDDEN);
 });
 
 test('cost: the job runs only when a job it needs did not succeed, a cancelled or skipped one included, and it never fails the run', () => {
@@ -323,25 +348,24 @@ test('a file runs as its job runs it: arena-node\'s command for the shards, a su
   assert.equal(planFor('checks', 'test/no-such.test.js'), null);
 });
 
-test('a file run alone gives its tests with the reasons as printed; one that does not finish gives why, and leaves no process behind', async () => {
+test('a file run alone gives its tests and its own lines as printed; one past its time says it timed out and leaves no process behind', async () => {
   const root = mkdtempSync(join(tmpdir(), 'new-reds-'));
-  const dirs = { head: join(root, 'head'), base: join(root, 'base') }, t = (side) => join(dirs[side], 'packages', 'p', 'test');
-  const files = [join(t('head'), 'a.test.js'), join(t('head'), 'hang.test.js')];
+  const t = join(root, 'packages', 'p', 'test');
   try {
-    for (const side of ['head', 'base']) mkdirSync(t(side), { recursive: true });
-    writeFileSync(files[0], "import { test } from 'node:test';\ntest('ok', () => {});\ntest('red', () => { throw new Error(`no ${import.meta.dirname}/x`); });\n");
-    writeFileSync(files[1], `require('node:fs').writeFileSync(${JSON.stringify(join(root, 'pid'))}, String(process.pid));\nsetInterval(() => {}, 1000);\n`);
-    const run = (side, file, timeout = 60_000) => runAlone(dirs[side], { pkg: 'p', pre: [], argv: [process.execPath, '--test', file] }, timeout);
-    const a = run('head', 'test/a.test.js');
-    assert.deepEqual([a.failed, [...a.passed]], [[{ key: 'test/a.test.js > red', reason: `Error: no ${t('head')}/x` }], ['ok']]);
-    assert.equal(run('head', 'test/hang.test.js', 2000), 'did not run to its counts');
+    mkdirSync(t, { recursive: true });
+    writeFileSync(join(t, 'a.test.js'), "import { test } from 'node:test';\nconsole.log('FATAL said by the file');\ntest('ok', () => {});\ntest('red', () => { throw new Error(`no ${import.meta.dirname}/x`); });\n");
+    writeFileSync(join(t, 'hang.test.js'), `require('node:fs').writeFileSync(${JSON.stringify(join(root, 'pid'))}, String(process.pid));\nsetInterval(() => {}, 1000);\n`);
+    const run = (file, timeout = 60_000) => runAlone(root, { pkg: 'p', pre: [], argv: [process.execPath, '--test', file] }, timeout);
+    const a = run('test/a.test.js');
+    assert.equal(a.state, 'ran');
+    assert.deepEqual(a.tests.failed.map((x) => [x.key, x.text.split('\n').at(-1)]), [['test/a.test.js > red', `  Error: no ${t}/x`]]);
+    assert.deepEqual([[...a.tests.passed], a.lines], [['ok'], ['FATAL said by the file']]);
+    assert.deepEqual(run('test/hang.test.js', 2000), { state: 'no result', timedOut: true });
     const pid = Number(readFileSync(join(root, 'pid'), 'utf8'));
     const alive = () => { try { const st = readFileSync(`/proc/${pid}/stat`, 'utf8'); return st[st.lastIndexOf(')') + 2] !== 'Z'; } catch { return false; } };
     for (let i = 0; i < 50 && alive(); i++) await new Promise((ok) => setTimeout(ok, 20));
     assert.ok(!alive(), 'the test file\'s own process is gone too');
-  } finally {
-    for (const f of [...files, join(root, 'pid')]) unlinkSync(f);
-    for (const side of ['head', 'base']) for (const d of [t(side), join(dirs[side], 'packages', 'p'), join(dirs[side], 'packages'), dirs[side]]) rmdirSync(d);
-    rmdirSync(root);
-  }
+    assert.deepEqual(runAlone(root, { pkg: 'p', pre: [], argv: [process.execPath, '-e', 'process.exit(3)'] }, 60_000), { state: 'no result', why: 'did not run to its counts (exit 3)' });
+    assert.equal(runAlone(root, { pkg: 'gone', pre: [], argv: [process.execPath, '--test'] }, 60_000).state, 'not run');
+  } finally { rmSync(root, { recursive: true }); }
 });

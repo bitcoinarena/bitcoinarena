@@ -152,8 +152,8 @@ jobs:
           node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=120000 $files
 
   # A PR'S REDS NEXT TO THE MERGE BASE'S (kanban #5404): the base line keeps red tests of its own, so this lists every failure of the PR's
-  # run with the reason CI printed, what the merge base's CI run did there, and each failing test's file run alone here and in a tree of
-  # the merge base, all as printed, for the reader to compare. Advisory: the list is in the job summary, and the job never fails the run.
+  # run as CI printed it, and each failing test's file run alone here and, when it failed here, in a tree of the merge base; the merge
+  # base's CI run is shown as its jobs' own failures, matched to no test. Advisory: the list is in the job summary; the job never fails the run.
   # It runs only when some job it needs did not succeed (failed, cancelled or skipped).
   new-reds:
     if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.checks.result != 'success' || needs.suite.result != 'success' || needs.node.result != 'success' || needs.perf.result != 'success') }}
