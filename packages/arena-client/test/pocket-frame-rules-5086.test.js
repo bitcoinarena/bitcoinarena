@@ -23,9 +23,9 @@ const SEATS = [1, 2, 3, 4, 5, 6, 7].map(key);
 const NOW = 1_800_000_000_000, CLOSE = NOW + 600000;
 const SEAT1 = 'https://seat1.testnet.example', SEAT2 = 'https://seat2.testnet.example';
 const NODES = [{ node: SEATS[0].hex, endpoint: SEAT1 }, { node: SEATS[1].hex, endpoint: SEAT2 }];
-const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 40, stakeMsat: 100_000n, entryCloseMs: BigInt(CLOSE) };
+const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 42, stakeMsat: 100_000n, entryCloseMs: BigInt(CLOSE) };
 const rid = roundId(contract), ridHex = toHex(rid), hexContract = toHex(encodeRoundContract(contract));
-const SESSION = 'ab'.repeat(32), MOST = 101_000n;
+const SESSION = 'ab'.repeat(32), MOST = 120_000n;   // protocol 42: a pocket is the round's whole amount (kanban #5247)
 const player = key(40);
 // BOLT 11's testnet vector with its amount set anew (the frame reads the amount; NWC here pays whatever the frame lets through)
 const BASE = 'lntb20m1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygshp58yjmdan79s6qqdhdzgynm4zwqd5d7xmw5fk98klysy043l2ahrqspp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqfpp3x9et2e20v6pu37c5d9vax37wxq72un989qrsgqdj545axuxtnfemtpwkc45hx9d2ft7x04mt8q7y6t0k2dge9e7h8kpy9p34ytyslj3yu569aalz2xdk8xkd7ltxqld94u8h2esmsmacgpghe9k8';
@@ -131,16 +131,16 @@ test('#5086 rule 5: a script in the node page takes no more than the pocket - ma
   let release; const hold = new Promise((r) => { release = r; });
   const a = await funded({ st, nwcPay: async () => { await hold; return 'preimage'; } });
   // fifty asks of 10 % each, all in the same tick; the wallet has not answered any of them yet
-  const inFlight = Array.from({ length: 50 }, () => pay(a.f, 10_100n));
+  const inFlight = Array.from({ length: 50 }, () => pay(a.f, 12_000n));
   // the page reloads while NWC pays: a new frame over what the storage holds right now
   const back = frame({ pockets: loadPockets(st, NOW), st });
-  const after = await Promise.all(Array.from({ length: 50 }, () => pay(back.f, 10_100n)));
+  const after = await Promise.all(Array.from({ length: 50 }, () => pay(back.f, 12_000n)));
   release(); const first = await Promise.all(inFlight);
   const total = sum(a.paid) + sum(back.paid);
   assert.ok(total <= MOST, `the node page's script got ${total} msat paid under one pocket of ${MOST} msat`);
   assert.equal(first.filter((r) => r.ok).length + after.filter((r) => r.ok).length, 10);
   // and a failed payment is not given back to the sum: a script cannot make NWC throw to pay again
   const c = await funded({ nwcPay: async () => { throw new Error('timeout'); } });
-  for (let i = 0; i < 20; i++) await pay(c.f, 10_100n);
+  for (let i = 0; i < 20; i++) await pay(c.f, 12_000n);
   assert.ok(sum(c.paid) <= MOST, `${sum(c.paid)} msat asked of NWC under a pocket of ${MOST}`);
 });

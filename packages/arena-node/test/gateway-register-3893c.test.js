@@ -52,6 +52,6 @@ test('#3893c: a guardian dir is matched by its federation and its own endpoint; 
 test('#3893c: the guardian is asked on GUARDIAN_HOST when set; roots are local paths or host:path', () => {
   assert.equal(guardianUrl(`${T}/fed2-1/guardian-next`, 'tn4.bitcoin-arena.io'), 'wss://tn4.bitcoin-arena.io/fed2-1/guardian-next');
   assert.equal(guardianUrl(`${T}/fed2-1/guardian-next`, ''), `${T}/fed2-1/guardian-next`);
-  assert.deepEqual(parseRoots('/home/x/blwp-testnet4, worker@10.0.0.18:data/fed2'), [
-    { host: null, path: '/home/x/blwp-testnet4' }, { host: 'worker@10.0.0.18', path: 'data/fed2' }]);
+  assert.deepEqual(parseRoots('/srv/seats, worker@10.0.0.18:data/fed2'), [
+    { host: null, path: '/srv/seats' }, { host: 'worker@10.0.0.18', path: 'data/fed2' }]);
 });

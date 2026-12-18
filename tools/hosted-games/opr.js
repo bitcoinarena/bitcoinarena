@@ -25,7 +25,7 @@
 //   16973fcc579507f6 packages/arena-protocol/src/hash.js
 //   43a6acec9cbbb306 packages/arena-protocol/src/old-series.js
 //   6f4c793364d64821 packages/arena-protocol/src/genesis-ids.js
-//   9333948ed722fb7e packages/arena-protocol/src/constants.js
+//   5aa82736f16a7e30 packages/arena-protocol/src/constants.js
 //   8f3b7f294b4ad509 packages/arena-protocol/src/receipt.js
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
 //   a8eaddde8fbcfe27 packages/arena-client/src/reread.js
@@ -35,7 +35,7 @@
 //   85b2337cb70e172e packages/arena-protocol/src/payout.js
 //   569208b5a74074fc packages/arena-protocol/src/tick.js
 //   d8359b5128f28b1f packages/arena-protocol/src/first-mark.js
-//   246f70f04cc61368 packages/arena-protocol/src/batch.js
+//   fe9e208208601567 packages/arena-protocol/src/batch.js
 //   8db3ec83709c8528 packages/orange-pill-run/client/src/hosted-plan.js
 //   c1ca99ba87c02e8f packages/orange-pill-run/client/src/hosted-run.js
 (() => {
@@ -2757,7 +2757,7 @@ const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982)
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982); 42: HELD_FIXES_VERSION (kanban #5109, #5125, #4895 - one version)
 // 39 (kanban #3680 ruling #3704, kanban #3612 rulings #3615/#3663): 1.9's number, the same rules here - the round clock from the join tick and the
 // copied run (§13D); 40 runs them too (cumulative, #3921). Written only once the page and every seat list it.
 // 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
@@ -2805,6 +2805,38 @@ const TWO_ZERO_CAPITAL_BPS = 8000n;
  * census's capital (the rule 40 is written by, duty-poster.js gridProtocolOf).
  */
 const HOSTING_VERSION = 41;
+/**
+ * THREE 1.9 FIXES IN ONE 2.0 VERSION (kanban #5109, RULED 2026-12-14 comment 14897): 40 and 41 are live on the 2.0 line, so a rule added to
+ * them would change rounds already made under them. 42 carries, together (one version, one activation):
+ *   - #3864 one committee-certified price sample per tick (certifiesPrices: a round rule - the round's own version, 42+; 1.9's 39 as on 1.9);
+ *   - #3739 the gateway claim's Lightning-key proof (gateway-claim.js gatewayLnProofRequiredAt: a gateway-seating rule, required from the
+ *     census height at which 42 is in force - version-in-force.js - and accepted, not required, before);
+ *   - #3801 the federation record body lists only node-signed guardian entries (federation-record.js listsSignedGuardiansAt: from the census
+ *     height at which 42 is in force).
+ * 42 includes 40 and 41 (runsTwoZeroRule, runsHostingRule). It is activated as every 2.0 version: a creator writes it only where the nodes
+ * listing it meet the census minimum and TWO_ZERO_CAPITAL_BPS of the census's capital (duty-poster.js gridProtocolOf), and a round is made
+ * at it only when its game version speaks it (#4502/#4911). No height, no date (§27A.10 point 4). The 1.9 line's gates for the same fixes
+ * (its protocol 39 and 34, GATEWAY_LN_PROOF_FROM) are 1.9 history here, read only for rounds below 40 (no-compiled-switch-3929).
+ */
+const HELD_FIXES_VERSION = 42;
+/** Whether version `v` (a round's, or the version in force at a census height) runs the rules of 42 (kanban #5109). */
+const runsHeldFixes = (v) => { const n = Number(v); return Number.isInteger(n) && n >= HELD_FIXES_VERSION; };
+/**
+ * A BAD NODE NEVER TAKES MORE THAN ITS BOND (kanban #4895 + #4894; owner 2026-12-16 "als Protokoll mit consensus", and later the same evening: #5109 and
+ * #4895 ship together as ONE protocol 42, one activation - the paid Orange Pill Run day round (#5125) comes later as 43; spec rulings 14792, 14810, 14836, 14838). 42 carries, besides HELD_FIXES_VERSION's:
+ *   - the POCKET TICKET (pocket.js): a seat signs a ticket for one paid entry's pocket only for a round of 42+ it sits on, only while the
+ *     unexpired tickets it signed for that hoster plus this one stay within the hoster's bond; the ticket names the player's CLAIM KEY.
+ *     A round rule: the round's own version (runsPocketRule(contract.protocolVersion)).
+ *   - the SERVED_FOREIGN_FILE SLASH (served-file.js servedFileSlashes): a proven offence slashes the whole bond only where 42 is in force
+ *     at the judging seat; below it the offence is recorded and named, as today.
+ *   - the CHAIN SLASH BAR (census.js): a census of a 42+ round leaves out a key a confirmed SLASH marker bars (6 deep).
+ *   - the STAKES BACK (served-file.js slashClaimStands): a claim is a pocket ticket of a 42+ round, signed by the ticket's claim key.
+ * Activated as 42 is (duty-poster.js gridProtocolOf: the census minimum and TWO_ZERO_CAPITAL_BPS of the capital listing it; a round is made at it
+ * only when its game version speaks it). No height, no date. Below 42 every one of these is today's behaviour: no ticket, no slash, no bar.
+ */
+const POCKET_VERSION = HELD_FIXES_VERSION;
+/** Whether version `v` (a round's, or the version in force at a census height) runs the pocket rules (kanban #4895): 42 and on. */
+const runsPocketRule = (v) => { const n = Number(v); return Number.isInteger(n) && n >= POCKET_VERSION; };
 /**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
@@ -3036,6 +3068,29 @@ const timesByRoundClock = (v) => Number.isInteger(v) && v >= ROUND_CLOCK_VERSION
  * runs a build that lists it, as for 38.
  */
 const COPIED_RUN_VERSION = 39;
+/**
+ * THE CERTIFIED PRICE SAMPLE (kanban #3864, audit #1489 r30-attest-1; spec §11, ruling comment 11911; on 2.0 kanban #5109, ruling 14897).
+ * In protocol 5..38 any threshold-sized subset of committee readings stood, letting a modified player client pick
+ * the five lowest or five highest readings per tick and steer the median within the honest spread. Under the rule:
+ *   1. each tick has ONE committee-certified sample (leader rank (t / interval) mod n at SERVE_AFTER_MS builds from
+ *      all readings it holds >= threshold, sorted by key, and signs H(round_id, tick, readings' ids));
+ *   2. another seat countersigns only if every reading verifies under a distinct committee key, the set contains
+ *      every reading of that tick this seat itself holds, and it has signed no other sample for that tick;
+ *   3. leader + countersignatures >= threshold certifies the sample; price is the lower-middle median of that set;
+ *   4. a silent leader is passed over after the wait window and the next rank builds and leads it;
+ *   5. signing two different samples for the same (round_id, tick) is slashable equivocation;
+ *   6. batches carry kind 4 (certified sample) and kind 5 (certified tape); kind 2/3 player-assembled samples are refused.
+ * WHICH ROUNDS (ruling 14897): 1.9 ships it at 39, so a round of 39 - a 1.9 round, served by a 2.0 seat - runs it exactly as a 1.9 seat does;
+ * rounds of 40 and 41 (activated and live on the 2.0 line before it) keep today's rule; on 2.0 it is version 42 (HELD_FIXES_VERSION) and on.
+ * CERTIFIED_SAMPLE_VERSION (39) is also the version field of the certified sample's and tape's signed bytes, the same at 39 and at 42+, so one
+ * certified body has one id on both lines.
+ */
+const CERTIFIED_SAMPLE_VERSION = 39;
+/** Whether a price round of protocol version `v` (or contract `c`) requires committee-certified price samples (kanban #3864, #5109): 39, or 42+. */
+const certifiesPrices = (c) => {
+  const v = typeof c === 'number' ? c : (c && c.protocolVersion);
+  return Number.isInteger(v) && (v === CERTIFIED_SAMPLE_VERSION || v >= HELD_FIXES_VERSION);
+};
 /**
  * 2026.0.2 - A ROUND CONTRACT THAT DOES NOT NAME ITS DRAW (RULED 2026-10-13, path 1: "The contract stops
  * naming the draw. The node list leaves the hashed contract bytes. Seats and the page work out who serves from the census
@@ -3507,6 +3562,11 @@ const TYPE_LOCK_SET_CERTIFICATE = 0x51;
  * used on neither line. Written at REVEAL_SET_VERSION, which no build speaks yet (it is not in SUPPORTED_PROTOCOL_VERSIONS): prepared, not rolled. */
 const TYPE_REVEAL_SET = 0x52;
 const TYPE_REVEAL_SET_CERTIFICATE = 0x53;
+/** THE CERTIFIED PRICE SAMPLE AND TAPE OF A TICK (1.9's protocol 39 and 2.0's 42, kanban #3864/#5109, price-sample.js). 1.9's bytes, kept so one
+ * certified body reads the same on both lines. On 2.0 arena-client's sync records (sync-crypto.js) also start 0x54/0x55; the two never meet -
+ * a certified body is only ever read by decodeCertifiedPriceSample/Tape and signed under its own tag (TAG.certifiedPriceSample/Tape). */
+const TYPE_CERTIFIED_PRICE_SAMPLE = 0x54;
+const TYPE_CERTIFIED_PRICE_TAPE = 0x55;
 // A GUARDIAN'S COPY OF A HALTED FEDERATION'S SPENT-NOTE SET (§23A.5 liquidation step 1); 0x23 is the
 // ballot's, 0x24 and 0x25 absence and departure
 const TYPE_SPENT_SET = 0x26;
@@ -3794,6 +3854,9 @@ const TAG = Object.freeze({
   // seat alone; nobody signs anyone else's price
   priceReading: 'ARENA/v1/PriceReading',
   priceTapeReading: 'ARENA/v1/PriceTapeReading',
+  // protocol 39 (kanban #3864): ONE committee-certified price sample (and tape) per tick
+  certifiedPriceSample: 'ARENA/v1/CertifiedPriceSample',
+  certifiedPriceTape: 'ARENA/v1/CertifiedPriceTape',
   // THE BALLOT (§27A.7.2-3): a proposal's body the proposer signs, its id, and what a bond key signs to vote
   configProposalBody: 'ARENA/v1/ConfigProposalBody',
   configProposal: 'ARENA/v1/ConfigProposal',
@@ -4103,7 +4166,7 @@ const GENESIS_RUN_VERSION = 34;
 /** Whether a round of protocol version `v` decides a run with no committed inputs FORFEIT 0 at the close (kanban #3762). */
 const decidesGenesisRun = (v) => Number.isInteger(v) && v >= GENESIS_RUN_VERSION;
 
-return { ABANDONED_SLASH_HEIGHT, ABSENCE_CAP_BPS, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, AUDITOR_VERSION, BOND_MARKER, BOND_MARKER_MAINNET, BOND_MARKER_REGTEST, BOND_MARKER_TESTNET, BOND_MEDIAN_ALL_VERSION, BOND_SUM_VERSION, CENSUS_KEY_VERSION, CHAIN_CENSUS_SUM_HEIGHT, CLIENT_CENSUS_FLOOR_BPS, COHORT_VERSION, COPIED_RUN_VERSION, CUSTODY, CUSTODY_GATEWAY_VERSION, CUSTODY_VALUES, DISJOINT_RULES_VERSION, DRAW_FREE_VERSION, EMERGENCY_VERSION, FINAL_TOLERANCE_MS, FOUNDING_PRESSURE_VERSION, FRONTEND_FEE_VERSION, GAME_MARKET_VERSION, GATEWAY_SEAT_VERSION, GENESIS_CONFIG_HASH, GENESIS_RUN_VERSION, GIFTS_IN_FEE_LOCK_VERSION, HEARTBEAT_DRAWN, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_THRESHOLD, HOSTING_VERSION, ITEMS_VERSION, KIND_BY_CERTIFICATE_VERSION, LATE_NO_PUBLISHER_VERSION, LEADERBOARD_VERSION, LIQUIDITY_VERSION, LOCK_SET_VERSION, MIN_ENTRY_WINDOW_MS, MIN_PLAYERS_PER_ROUND, MIN_PUBLICATION_LEAD_MS, MULTI_FEDERATION_VERSION, NETWORK_ID, NO_QUORUM_FINAL_GRACE_MS, NO_QUORUM_RERUN_VERSION, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, OBJECTION_WINDOW_MS, OBJECTION_WINDOW_REFERENCE_MS, PEG_IN_MAX_AGE, POOL_FIRST_VERSION, PRESENCE_VERSION, PRESSURE_WEIGHT_VERSION, PRICE_MEDIAN_VERSION, PROTOCOL_VERSION, RERUN_SETTLES_VERSION, RESERVES_VERSION, REVEAL_SET_VERSION, ROLES, ROUND_CLOCK_VERSION, ROUND_PERIOD_MS, SCALAR_TEMPLATE_VERSION, SCALAR_VERSION, SCORE_SCALE, SEATED_GUARDIAN_VERSION, SEATING_RULES_EPOCH, SETTLEMENT_ACK_VERSION, SETTLEMENT_ASK_HEIGHT, SIGNED_INPUT_BATCH_WIRE_BYTE, SLASH_REMAINDERS, SOURCE_HOSTS_VERSION, STAKE_EXPIRY_BLOCKS, STAKE_LOCK_FRESHNESS_BLOCKS, STAKE_NOT_SEEN, STALL_CAP_BPS, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_SETTLEMENT_HEIGHT, STALL_SETTLEMENT_WAIT_MS, STALL_VERSION, STALL_WINDOW_MS, START_DEADLINE_TICKS, SUPPORTED_PROTOCOL_VERSIONS, TAG, TAG_SWITCH_VERSION, TIE_SALT_VERSION, TIE_SPLIT_VERSION, TOP_SPLIT_VERSION, TWO_ZERO_CAPITAL_BPS, TWO_ZERO_VERSION, TYPE_ABANDONED_PROOF, TYPE_ABSENCE_ATTESTATION, TYPE_ADVERT, TYPE_AUDIT, TYPE_AUDIT_SLASH_PROOF, TYPE_AUTHORITY_ROTATION, TYPE_BOUND_PROOF, TYPE_CENSUS_COMPLAINT, TYPE_CENSUS_DEAL, TYPE_CENSUS_LEAF, TYPE_CHECKPOINT, TYPE_CHECKPOINT_RECEIPT, TYPE_CLAIM_KEY_ATTESTATION, TYPE_CLIENT_SLASH_PROOF, TYPE_CONFIG_PROPOSAL, TYPE_CONTRIBUTION_AGREEMENT, TYPE_CONTRIBUTION_LEAVE, TYPE_CONTRIBUTION_TERMINATION, TYPE_DEPARTURE_NOTICE, TYPE_DKG_AGREEMENT, TYPE_DKG_CONTRIBUTION, TYPE_DONATION_APPROVAL, TYPE_DONATION_PROPOSAL, TYPE_DONATION_SET, TYPE_DONATION_SET_KEYS, TYPE_DONATION_SET_KEYS_VESTING, TYPE_EMERGENCY_DEPARTURE, TYPE_ENTRY_CONTRACT, TYPE_FEDERATION_RECORD, TYPE_FEE_APPROVAL, TYPE_FEE_PROPOSAL, TYPE_FEE_TABLE, TYPE_FINAL_SIGNATURE, TYPE_FRAUD_PROOF, TYPE_FUNDING_COMMENT, TYPE_FUNDING_PROPOSAL, TYPE_FUNDING_SIGNAL, TYPE_GAME_MANIFEST, TYPE_GHOST, TYPE_GUARDIAN_HALT_OBSERVATION, TYPE_HALT_ABANDONED_PROOF, TYPE_HALT_OBSERVATION, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD, TYPE_HOSTING_ATTEST, TYPE_INPUT_BATCH, TYPE_LEADERBOARD_PAYOUT, TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_NAMED_CLAIM_EVIDENCE, TYPE_OBJECTION, TYPE_OUTCOME_ATTESTATION, TYPE_PAYOUT_TABLE, TYPE_PLAYER_NAME, TYPE_PRESENT, TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TYPE_RELEASE_EVIDENCE, TYPE_RERUN_RESULT, TYPE_RESULT, TYPE_RESULT_FRONT, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, TYPE_ROUND_CONTRACT, TYPE_ROUND_RESULT, TYPE_SEATING, TYPE_SEATING_SEEN, TYPE_SERVED_FILE_PROOF, TYPE_SETTLEMENT_ACK, TYPE_SETTLEMENT_ASK, TYPE_SETTLEMENT_COMMIT, TYPE_SETTLEMENT_TABLE, TYPE_SIGNED_DONATION_SET, TYPE_SIGNED_INPUT_BATCH, TYPE_SLASH_PROOF, TYPE_SPENT_SET, TYPE_STALL_NOTE, TYPE_THEFT_PROOF, TYPE_TRANSCRIPT, TYPE_TRANSCRIPT_POSTING, TYPE_VALUE_ATTESTATION, TYPE_VSS_HANDOUT, VSS_NONCE_BYTES, VSS_SEALED_BYTES, abandonedSlashPoint, acksSettlement, advertisedVersions, assertUniqueTags, bondMarker, chainCensusSumPoint, custodyByte, custodyName, decidesGenesisRun, genesisConfigHash, kindByCertificate, latePaysNoPublisher, mediansAllBonds, mediansPrices, namesNoDraw, networkAnchor, networkOf, noQuorumGoesToRerun, objectionWindowAllowed, objectionWindowFits, pegInMaxAgeOf, poolsFirst, roleByte, runsDisjointRules, runsTwoZeroRule, saltsTies, seatingRulesEpochOf, settlementAskPoint, settlesOnRerun, slashRemainderByte, slashRemainderOf, speaksVersion, splitsTies, stallSettlementPoint, takesAnyFederation, timesByRoundClock };
+return { ABANDONED_SLASH_HEIGHT, ABSENCE_CAP_BPS, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, AUDITOR_VERSION, BOND_MARKER, BOND_MARKER_MAINNET, BOND_MARKER_REGTEST, BOND_MARKER_TESTNET, BOND_MEDIAN_ALL_VERSION, BOND_SUM_VERSION, CENSUS_KEY_VERSION, CERTIFIED_SAMPLE_VERSION, CHAIN_CENSUS_SUM_HEIGHT, CLIENT_CENSUS_FLOOR_BPS, COHORT_VERSION, COPIED_RUN_VERSION, CUSTODY, CUSTODY_GATEWAY_VERSION, CUSTODY_VALUES, DISJOINT_RULES_VERSION, DRAW_FREE_VERSION, EMERGENCY_VERSION, FINAL_TOLERANCE_MS, FOUNDING_PRESSURE_VERSION, FRONTEND_FEE_VERSION, GAME_MARKET_VERSION, GATEWAY_SEAT_VERSION, GENESIS_CONFIG_HASH, GENESIS_RUN_VERSION, GIFTS_IN_FEE_LOCK_VERSION, HEARTBEAT_DRAWN, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_THRESHOLD, HELD_FIXES_VERSION, HOSTING_VERSION, ITEMS_VERSION, KIND_BY_CERTIFICATE_VERSION, LATE_NO_PUBLISHER_VERSION, LEADERBOARD_VERSION, LIQUIDITY_VERSION, LOCK_SET_VERSION, MIN_ENTRY_WINDOW_MS, MIN_PLAYERS_PER_ROUND, MIN_PUBLICATION_LEAD_MS, MULTI_FEDERATION_VERSION, NETWORK_ID, NO_QUORUM_FINAL_GRACE_MS, NO_QUORUM_RERUN_VERSION, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, OBJECTION_WINDOW_MS, OBJECTION_WINDOW_REFERENCE_MS, PEG_IN_MAX_AGE, POCKET_VERSION, POOL_FIRST_VERSION, PRESENCE_VERSION, PRESSURE_WEIGHT_VERSION, PRICE_MEDIAN_VERSION, PROTOCOL_VERSION, RERUN_SETTLES_VERSION, RESERVES_VERSION, REVEAL_SET_VERSION, ROLES, ROUND_CLOCK_VERSION, ROUND_PERIOD_MS, SCALAR_TEMPLATE_VERSION, SCALAR_VERSION, SCORE_SCALE, SEATED_GUARDIAN_VERSION, SEATING_RULES_EPOCH, SETTLEMENT_ACK_VERSION, SETTLEMENT_ASK_HEIGHT, SIGNED_INPUT_BATCH_WIRE_BYTE, SLASH_REMAINDERS, SOURCE_HOSTS_VERSION, STAKE_EXPIRY_BLOCKS, STAKE_LOCK_FRESHNESS_BLOCKS, STAKE_NOT_SEEN, STALL_CAP_BPS, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_SETTLEMENT_HEIGHT, STALL_SETTLEMENT_WAIT_MS, STALL_VERSION, STALL_WINDOW_MS, START_DEADLINE_TICKS, SUPPORTED_PROTOCOL_VERSIONS, TAG, TAG_SWITCH_VERSION, TIE_SALT_VERSION, TIE_SPLIT_VERSION, TOP_SPLIT_VERSION, TWO_ZERO_CAPITAL_BPS, TWO_ZERO_VERSION, TYPE_ABANDONED_PROOF, TYPE_ABSENCE_ATTESTATION, TYPE_ADVERT, TYPE_AUDIT, TYPE_AUDIT_SLASH_PROOF, TYPE_AUTHORITY_ROTATION, TYPE_BOUND_PROOF, TYPE_CENSUS_COMPLAINT, TYPE_CENSUS_DEAL, TYPE_CENSUS_LEAF, TYPE_CERTIFIED_PRICE_SAMPLE, TYPE_CERTIFIED_PRICE_TAPE, TYPE_CHECKPOINT, TYPE_CHECKPOINT_RECEIPT, TYPE_CLAIM_KEY_ATTESTATION, TYPE_CLIENT_SLASH_PROOF, TYPE_CONFIG_PROPOSAL, TYPE_CONTRIBUTION_AGREEMENT, TYPE_CONTRIBUTION_LEAVE, TYPE_CONTRIBUTION_TERMINATION, TYPE_DEPARTURE_NOTICE, TYPE_DKG_AGREEMENT, TYPE_DKG_CONTRIBUTION, TYPE_DONATION_APPROVAL, TYPE_DONATION_PROPOSAL, TYPE_DONATION_SET, TYPE_DONATION_SET_KEYS, TYPE_DONATION_SET_KEYS_VESTING, TYPE_EMERGENCY_DEPARTURE, TYPE_ENTRY_CONTRACT, TYPE_FEDERATION_RECORD, TYPE_FEE_APPROVAL, TYPE_FEE_PROPOSAL, TYPE_FEE_TABLE, TYPE_FINAL_SIGNATURE, TYPE_FRAUD_PROOF, TYPE_FUNDING_COMMENT, TYPE_FUNDING_PROPOSAL, TYPE_FUNDING_SIGNAL, TYPE_GAME_MANIFEST, TYPE_GHOST, TYPE_GUARDIAN_HALT_OBSERVATION, TYPE_HALT_ABANDONED_PROOF, TYPE_HALT_OBSERVATION, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD, TYPE_HOSTING_ATTEST, TYPE_INPUT_BATCH, TYPE_LEADERBOARD_PAYOUT, TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_NAMED_CLAIM_EVIDENCE, TYPE_OBJECTION, TYPE_OUTCOME_ATTESTATION, TYPE_PAYOUT_TABLE, TYPE_PLAYER_NAME, TYPE_PRESENT, TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TYPE_RELEASE_EVIDENCE, TYPE_RERUN_RESULT, TYPE_RESULT, TYPE_RESULT_FRONT, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, TYPE_ROUND_CONTRACT, TYPE_ROUND_RESULT, TYPE_SEATING, TYPE_SEATING_SEEN, TYPE_SERVED_FILE_PROOF, TYPE_SETTLEMENT_ACK, TYPE_SETTLEMENT_ASK, TYPE_SETTLEMENT_COMMIT, TYPE_SETTLEMENT_TABLE, TYPE_SIGNED_DONATION_SET, TYPE_SIGNED_INPUT_BATCH, TYPE_SLASH_PROOF, TYPE_SPENT_SET, TYPE_STALL_NOTE, TYPE_THEFT_PROOF, TYPE_TRANSCRIPT, TYPE_TRANSCRIPT_POSTING, TYPE_VALUE_ATTESTATION, TYPE_VSS_HANDOUT, VSS_NONCE_BYTES, VSS_SEALED_BYTES, abandonedSlashPoint, acksSettlement, advertisedVersions, assertUniqueTags, bondMarker, certifiesPrices, chainCensusSumPoint, custodyByte, custodyName, decidesGenesisRun, genesisConfigHash, kindByCertificate, latePaysNoPublisher, mediansAllBonds, mediansPrices, namesNoDraw, networkAnchor, networkOf, noQuorumGoesToRerun, objectionWindowAllowed, objectionWindowFits, pegInMaxAgeOf, poolsFirst, roleByte, runsDisjointRules, runsHeldFixes, runsPocketRule, runsTwoZeroRule, saltsTies, seatingRulesEpochOf, settlementAskPoint, settlesOnRerun, slashRemainderByte, slashRemainderOf, speaksVersion, splitsTies, stallSettlementPoint, takesAnyFederation, timesByRoundClock };
 })();
 __m["packages/arena-protocol/src/receipt.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -6853,9 +6916,9 @@ function encodeInputBatch(b) {
   const rooms = loads.filter((l) => l.length > 3 && l[3] !== undefined && l[3] !== null).map((l) => [l[0], l[3] | 0]);
   if (new Set(rooms.map((r) => r[0])).size !== rooms.length) throw new Error('a batch carries one room a load tick');
   const attests = [...(b.attests || [])].sort((x, y) => x[1] - y[1] || x[0] - y[0]);
-  const sampleTicks = attests.filter((a) => a[1] === 0 || a[1] === 2).map((a) => a[0]);
-  if (new Set(sampleTicks).size !== sampleTicks.length || sampleTicks.length > MAX_ATTESTED_SAMPLES || attests.filter((a) => a[1] === 1 || a[1] === 3).length > 1
-    || attests.some((a) => a[1] !== 0 && a[1] !== 1 && a[1] !== 2 && a[1] !== 3))
+  const sampleTicks = attests.filter((a) => a[1] === 0 || a[1] === 2 || a[1] === 4).map((a) => a[0]);
+  if (new Set(sampleTicks).size !== sampleTicks.length || sampleTicks.length > MAX_ATTESTED_SAMPLES || attests.filter((a) => a[1] === 1 || a[1] === 3 || a[1] === 5).length > 1
+    || attests.some((a) => a[1] !== 0 && a[1] !== 1 && a[1] !== 2 && a[1] !== 3 && a[1] !== 4 && a[1] !== 5))
     throw new Error(`a batch carries one attested sample a tick (at most ${MAX_ATTESTED_SAMPLES}) and at most one attested tape`);
   if (samples.length || tapes.length || rooms.length || attests.length) w.vec(samples, (l, ww) => { ww.u32(l[0]); ww.i32(l[1]); });
   if (tapes.length || rooms.length || attests.length) w.vec(tapes, (l, ww) => {
@@ -6864,15 +6927,20 @@ function encodeInputBatch(b) {
   });
   if (rooms.length || attests.length) w.vec(rooms, (l, ww) => { ww.u32(l[0]); ww.i32(l[1]); });
   if (attests.length) w.vec(attests, (a, ww) => {
-    const [tick, kind, cents, sigs] = a;
+    const [tick, kind, cents, sigs, certSigs] = a;
     const tapeOf = (ps) => { if (!Array.isArray(ps) || ps.length !== TAPE_PRICES) throw new Error(`an attested tape carries ${TAPE_PRICES} prices`); return ps; };
     ww.u32(tick); ww.u8(kind);
-    if (kind === 0 || kind === 2) ww.i32(cents);
+    if (kind === 0 || kind === 2 || kind === 4) ww.i32(cents);
     else for (const c of tapeOf(cents)) ww.i32(c);
     if (!Array.isArray(sigs) || sigs.length > MAX_ATTEST_SIGS) throw new Error(`an attestation carries at most ${MAX_ATTEST_SIGS} signatures`);
     if (kind < 2) ww.vec(sigs, (sg, w3) => { w3.bytes32(sg[0]); w3.bytes(sg[1], 64); });
-    // protocol 5: each reading its key, its own price(s) and its signature
-    else ww.vec(sigs, (sg, w3) => { w3.bytes32(sg[0]); if (kind === 2) w3.i32(sg[1]); else for (const c of tapeOf(sg[1])) w3.i32(c); w3.bytes(sg[2], 64); });
+    // protocol 5 (kinds 2, 3) and protocol 39 (kinds 4, 5): each reading its key, its own price(s) and its signature
+    else ww.vec(sigs, (sg, w3) => { w3.bytes32(sg[0]); if (kind === 2 || kind === 4) w3.i32(sg[1]); else for (const c of tapeOf(sg[1])) w3.i32(c); w3.bytes(sg[2], 64); });
+    // protocol 39 (kanban #3864): kinds 4 and 5 also carry the committee's certification signatures [key32, sig64]
+    if (kind === 4 || kind === 5) {
+      if (!Array.isArray(certSigs) || certSigs.length > MAX_ATTEST_SIGS) throw new Error(`a certified attestation carries at most ${MAX_ATTEST_SIGS} signatures`);
+      ww.vec(certSigs, (sg, w3) => { w3.bytes32(sg[0]); w3.bytes(sg[1], 64); });
+    }
   });
   return w.finish();
 }
@@ -6905,10 +6973,15 @@ function decodeInputBatch(bytes) {
     b.attests = r.at < bytes.length ? r.vec((rr) => {
       const tick = rr.u32(); const kind = rr.u8();
       const tape = () => Array.from({ length: TAPE_PRICES }, () => rr.i32());
-      const cents = kind === 0 || kind === 2 ? rr.i32() : kind === 1 || kind === 3 ? tape() : (() => { throw new Error('kind'); })();
+      const cents = kind === 0 || kind === 2 || kind === 4 ? rr.i32() : kind === 1 || kind === 3 || kind === 5 ? tape() : (() => { throw new Error('kind'); })();
       const sigs = kind < 2 ? rr.vec((r3) => [r3.bytes32(), r3.bytes(64)])
-        : rr.vec((r3) => { const key = r3.bytes32(); const own = kind === 2 ? r3.i32() : Array.from({ length: TAPE_PRICES }, () => r3.i32()); return [key, own, r3.bytes(64)]; });
+        : rr.vec((r3) => { const key = r3.bytes32(); const own = kind === 2 || kind === 4 ? r3.i32() : Array.from({ length: TAPE_PRICES }, () => r3.i32()); return [key, own, r3.bytes(64)]; });
       if (sigs.length > MAX_ATTEST_SIGS) throw new Error('sigs');
+      if (kind === 4 || kind === 5) {
+        const certSigs = rr.vec((r3) => [r3.bytes32(), r3.bytes(64)]);
+        if (certSigs.length > MAX_ATTEST_SIGS) throw new Error('certSigs');
+        return [tick, kind, cents, sigs, certSigs];
+      }
       return [tick, kind, cents, sigs];
     }) : [];
   } catch { throw new Error('trailing bytes after the batch'); }
@@ -6964,10 +7037,11 @@ const MAX_INPUT_BATCH_BYTES =
   + 2 + MAX_BATCH_TICKS * 12 + 2 + MAX_BATCH_TICKS * 8 + 2 + (4 + 4 * TAPE_PRICES)
   // the rooms (a load's bed fill, 2026-10-04), one a load at most
   + 2 + MAX_BATCH_TICKS * 8
-  // the attested sample and tape (§11): tick, kind, price(s), and up to MAX_ATTEST_SIGS (key, signature) each - at their
-  // largest the protocol-5 kinds 2 and 3, whose readings also carry each seat's own price(s): 100 bytes a sample
-  // reading (key, cents, signature), 352 a tape reading (key, 64 prices, signature)
-  + 2 + MAX_ATTESTED_SAMPLES * (4 + 1 + 4 + 2 + MAX_ATTEST_SIGS * 100) + (4 + 1 + 4 * TAPE_PRICES + 2 + MAX_ATTEST_SIGS * (32 + 4 * TAPE_PRICES + 64));
+  // the attested sample and tape (§11): tick, kind, price(s), and up to MAX_ATTEST_SIGS readings + MAX_ATTEST_SIGS cert
+  // signatures each - at their largest the protocol-39 certified kinds 4 and 5 (kanban #3864): 100 bytes a sample reading,
+  // 352 a tape reading, plus 2 + MAX_ATTEST_SIGS * 96 bytes of committee certification signatures each
+  + 2 + MAX_ATTESTED_SAMPLES * (4 + 1 + 4 + 2 + MAX_ATTEST_SIGS * 100 + 2 + MAX_ATTEST_SIGS * 96)
+  + (4 + 1 + 4 * TAPE_PRICES + 2 + MAX_ATTEST_SIGS * (32 + 4 * TAPE_PRICES + 64) + 2 + MAX_ATTEST_SIGS * 96);
 
 /** The absolute tick numbers a batch covers, in order. */
 const batchTicks = (b) =>

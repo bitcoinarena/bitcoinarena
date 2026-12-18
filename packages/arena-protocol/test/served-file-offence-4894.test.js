@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // SERVED_FOREIGN_FILE (§5A.3, kanban #4894, spec ruling 14786 points 3-4, PENALTY, VERSION): proven by the signed tuple and the public release
 // lists alone; an older signed release's file is none; a forged signature is none; the window (bond held, else 30 days); the whole bond, half
-// to the submitter and half to the reserves; slashing from version 40, recorded before.
+// to the submitter and half to the reserves; slashing from protocol 42 (kanban #4895), recorded before.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
@@ -10,7 +10,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
 import {
   servedFileHeader, servedFileStands, servedFileProofOf, decodeServedFileProof, encodeServedFileProof, isServedFileProof, releaseOfTuple, servedFileOffence,
-  servedFileInWindow, servedFileSlashes, validClaims, slashClaimDigest, SLASH_CLAIM_WINDOW_MS, listPathOf, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, NO_RELEASE,
+  servedFileInWindow, servedFileSlashes, validClaims, servedFileClaims, slashClaimDigest, SLASH_CLAIM_WINDOW_MS, listPathOf, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, NO_RELEASE,
 } from '../src/served-file.js';
 import { TYPE_SERVED_FILE_PROOF } from '../src/constants.js';
 
@@ -125,9 +125,9 @@ test('#4894 the evidence window: while the bond is held, else 30 days after the 
   assert.equal(servedFileInWindow({ timeMs: NOW + 10 * 60000, nowMs: NOW, bondHeld: true }).ok, false, 'a time ahead of the clock is no tuple');
 });
 
-test('#4894 the penalty: slashed from version 40 (recorded before)', () => {
-  assert.equal(servedFileSlashes(39).slash, false); assert.match(servedFileSlashes(39).why, /recorded and named, not slashed/);
-  assert.equal(servedFileSlashes(40).slash, true); assert.equal(servedFileSlashes(41).slash, true); assert.equal(servedFileSlashes(null).slash, false);
+test('#4894 the penalty: slashed from protocol 42 (kanban #4895; recorded before, also at 40 and 41)', () => {
+  for (const v of [39, 40, 41]) { assert.equal(servedFileSlashes(v).slash, false, `${v}`); assert.match(servedFileSlashes(v).why, /recorded and named, not slashed/); }
+  assert.equal(servedFileSlashes(42).slash, true); assert.equal(servedFileSlashes(43).slash, true); assert.equal(servedFileSlashes(null).slash, false);
 });
 
 // OWNER DECISION 2026-12-14 (spec 14810): the slashed bond pays back affected players' stakes, proven by pocket tickets; no reward; rest to reserves
@@ -158,4 +158,14 @@ test('#4894 another hoster, expired, a foreign key, late or a second claim are r
   ] });
   assert.deepEqual(bad.ok.map((p) => p.ticket), ['t7']);
   assert.deepEqual(bad.refused.map((x) => x.why.split(' ').slice(0, 3).join(' ')), ['that ticket\'s hoster', 'that ticket was', 'the claim is', 'the claims window', 'one claim per']);
+});
+
+test('#4895 ruling 16257/16263 (#5092): the claim key is the ticket\'s player key; a key named in the ticket\'s claimKey field does not claim', () => {
+  const otherSk = Uint8Array.from(Buffer.alloc(32, 77));
+  const t = ticket(8, { claimKey: hex(schnorr.getPublicKey(otherSk)) });
+  const byOther = servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [claim(8, t, { secret: otherSk })] });
+  assert.equal(byOther.paid.length, 0, 'a claimKey field beside the player key decides nothing'); assert.match(byOther.refused[0].why, /not signed by that ticket/);
+  const noPlayer = { ...t }; delete noPlayer.player;
+  assert.match(servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [claim(8, noPlayer)] }).refused[0].why, /names no player key/);
+  assert.equal(servedFileClaims({ slash: SLASH, escrowMsat: 10_000_000n, verify, claims: [claim(8, t)] }).paid.length, 1, 'signed by the player key: stands');
 });

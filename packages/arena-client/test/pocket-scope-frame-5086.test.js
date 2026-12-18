@@ -21,7 +21,7 @@ const SEATS = [1, 2, 3, 4, 5, 6, 7].map(key);
 const NOW = 1_800_000_000_000, CLOSE = NOW + 600000;
 const SEAT1 = 'https://seat1.testnet.example';
 const NODES = [{ node: SEATS[0].hex, endpoint: SEAT1 }];
-const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 40, stakeMsat: 100_000n, entryCloseMs: BigInt(CLOSE) };
+const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 42, stakeMsat: 100_000n, entryCloseMs: BigInt(CLOSE) };
 const rid = roundId(contract), ridHex = toHex(rid), hexContract = toHex(encodeRoundContract(contract));
 const SESSION = 'ab'.repeat(32), STRANGER = 'cd'.repeat(32);
 const player = key(40), other = key(41);

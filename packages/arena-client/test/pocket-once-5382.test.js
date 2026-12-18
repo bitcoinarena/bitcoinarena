@@ -21,7 +21,7 @@ const SEATS = [1, 2, 3, 4, 5, 6, 7].map(key);
 const NOW = 1_800_000_000_000;
 const SEAT1 = 'https://seat1.testnet.example', SEAT2 = 'https://seat2.testnet.example', TRUSTED = 'http://127.0.0.1:8000';
 const NODES = [{ node: SEATS[0].hex, endpoint: SEAT1 }, { node: SEATS[1].hex, endpoint: SEAT2 }];
-const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 40, stakeMsat: 100_000n, entryCloseMs: BigInt(NOW + 600000) };
+const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 42, stakeMsat: 100_000n, entryCloseMs: BigInt(NOW + 600000) };
 const rid = roundId(contract), ridHex = toHex(rid), hexContract = toHex(encodeRoundContract(contract));
 
 // the round's seven seats, each its real door over its own store; the hoster (seat 1) bonded `bondSats`

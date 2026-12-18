@@ -17,7 +17,7 @@ async function harness({ confirmedMs, escrowMsat }) {
   const PROOF = 'ab'.repeat(32);
   const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 70 + i));
   const tickets = new Map();
-  const ticketOf = (i, amountMsat) => { const t = { id: `t${i}`, hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i))), amountMsat, expiryMs: confirmedMs + 3600e3 }; tickets.set(t.id, t); return { id: t.id }; };
+  const ticketOf = (i, amountMsat) => { const t = { id: `t${i}`, hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i))), amountMsat, issuedMs: confirmedMs - 7200e3, expiryMs: confirmedMs + 3600e3 /* protocol 42: a ticket signs its issue time */ }; tickets.set(t.id, t); return { id: t.id }; };
   const s = await joinedWithLock({ servedFileGiven: { peers: () => [],
     slashOf: (p) => (p === PROOF ? { id: PROOF, node: BAD, offenceMs: confirmedMs - 3600e3, slashMs: confirmedMs, confirmedMs, escrowMsat } : null),
     ticketStands: (json) => tickets.get(json.id) || null } });
@@ -61,18 +61,22 @@ test('5391-c: a relayed claim keeps the relayer\'s time only within 60 s of the 
     assert.equal((await h.claim(1, 2_000_000n)).status, 201, 'the honest claim, filed first');
     assert.equal((await h.claim(2, 2_000_000n, { atMs: t0 - 3600e3, relayed: true })).status, 201, 'a forged relay dated an hour back');
     const list = await (await fetch(`${h.base}/slash-payout?proof=${h.PROOF}`)).json();
-    // the forged relay is clamped to at most 60 s back: it may stand before t1 (bounded gain), never an hour back - and the list is ordered
-    assert.equal(list.due.length, 2, JSON.stringify(list.due));
-    assert.equal(list.due.reduce((a, d) => a + BigInt(d.msat), 0n), 3_000_000n, 'the escrow is paid out once, never more');
+    // protocol 42 (kanban #5247): a body's atMs is never taken - the claim is timed by this seat's clock (or a census seat's signed stamp), so the
+    // forged relay stands after t1; rule 'in-order' (ruling #5239): t1 in full now, t2 waits for what the escrow cannot cover
+    assert.equal(list.due[0] && list.due[0].ticket, 't1', JSON.stringify(list.due));
+    assert.ok(list.due.reduce((a, d) => a + BigInt(d.msat), 0n) <= 3_000_000n, 'the escrow is paid out once, never more');
   } finally { await h.s.d.close(); }
 });
 
 test('5391-d: slashPayoutDue orders equal claim times by ticket id, the same on every holder', async () => {
   const { slashPayoutDue } = await import('../../arena-protocol/src/served-file.js');
   const slash = { id: 'ab'.repeat(32), node: BAD, offenceMs: 1000, slashMs: 2000, confirmedMs: 2000, escrowMsat: 3_000_000n };
-  const mk = (id) => ({ ticket: { id, hoster: BAD, player: '00'.repeat(32), amountMsat: 2_000_000n, expiryMs: 1500 }, payTo: '5120' + '11'.repeat(32), sig: '00'.repeat(64), atMs: 5000 });
-  const run = (claims) => slashPayoutDue({ slash, claims, escrowMsat: 3_000_000n, nowMs: 6000, verify: () => true }).due.map((d) => [d.ticket, String(d.msat)]);
-  const a = run([mk('bb'), mk('aa')]), b = run([mk('aa'), mk('bb')]);
+  const mk = (id) => ({ ticket: { id, hoster: BAD, player: id.repeat(32), amountMsat: 2_000_000n, issuedMs: 900, expiryMs: 1500 }, payTo: '5120' + '11'.repeat(32), sig: '00'.repeat(64), atMs: 5000 });
+  const run = (claims, rule) => slashPayoutDue({ rule, slash, claims, escrowMsat: 3_000_000n, nowMs: 6000, verify: () => true }).due.map((d) => [d.ticket, String(d.msat)]);
+  const a = run([mk('bb'), mk('aa')], 'as-claimed'), b = run([mk('aa'), mk('bb')], 'as-claimed');
   assert.deepEqual(a, b, 'two holders with the claims in another row order build the same list');
   assert.deepEqual(a, [['aa', '2000000'], ['bb', '1000000']]);
+  // the rule in force in protocol 42 ('in-order', ruling #5239): the same order; a claim the escrow cannot cover in full waits
+  const c = run([mk('bb'), mk('aa')]), d = run([mk('aa'), mk('bb')]);
+  assert.deepEqual(c, d); assert.deepEqual(c, [['aa', '2000000']]);
 });

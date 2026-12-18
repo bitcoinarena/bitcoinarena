@@ -16395,18 +16395,18 @@
  {
   "method": "POST",
   "path": "/served-file-proof",
-  "params": "body JSON {tuple: {node, origin, path, bodyHash, releaseId, timeMs, sig}, sums?, sigs?, pageHashes?, payTo?}",
+  "params": "body JSON {tuple: {node, origin, path, bodyHash, releaseId, timeMs, sig}, sums?, sigs?, pageHashes?} or {proof: hex} (a seat passing it on)",
   "auth": "none (the accused node's own x-arena-served-file signature and the release's signed files are the proof)",
   "returns": "201 JSON {ok, offence, proof, slashed, recorded, why} when new, 200 when held already; 400 malformed; 409 with why when it is no offence; 503 when it cannot be judged now",
-  "purpose": "A page-file tuple the login page or the guard kept, as evidence of SERVED_FOREIGN_FILE (kanban #4894): a node signed a /site/ or /app/ file that the release it names does not list. This seat judges it itself: the tuple's signature under the accused node's key, the release from the files sent along (only when they hash to the release id and a publisher this seat trusts signed them) or from its own release. A proof that stands is kept, relayed and served. The node is slashed only with protocol version 40 in force and its bond still held (a withdrawn bond is reachable for 30 days); before that the proof is recorded and named. payTo is an output script in hex.",
+  "purpose": "A page-file tuple the login page or the guard kept, as evidence of SERVED_FOREIGN_FILE (kanban #4894): a node signed a /site/ or /app/ file that the release it names does not list. This seat judges it itself: the tuple's signature under the accused node's key, the release from the files sent along (only when they hash to the release id and a publisher this seat trusts signed them) or from its own release. A proof that stands is kept, passed to every census seat and served. The node is slashed (its whole bond) only with protocol version 42 in force and its bond still held (a withdrawn bond is reachable for 30 days); below 42 the proof is recorded and named. The bond pays affected players back first (POST /slash-claim); no one is rewarded for the proof.",
   "audience": "player/page",
-  "line": 18901,
+  "line": 19298,
   "summary": "Hand in a foreign page file proof",
   "query": [],
   "body": {
    "contentType": "application/json",
    "required": true,
-   "description": "{tuple, sums?, sigs?, pageHashes?, payTo?}, 4 MiB at most; the tuple as the guard kept it."
+   "description": "{tuple, sums?, sigs?, pageHashes?} or {proof}, 4 MiB at most; the tuple as the guard kept it."
   },
   "responses": [
    {
@@ -16433,7 +16433,7 @@
   "returns": "200 JSON {offence, proofs:[{node, proof, signedMs, slashed, seenMs}], barred:[node]}",
   "purpose": "Every SERVED_FOREIGN_FILE proof this seat holds (kanban #4894), 500 at most, and the node keys it convicted with a slash (barred).",
   "audience": "operator/monitoring",
-  "line": 18906,
+  "line": 19314,
   "summary": "Foreign page file proofs held",
   "query": [],
   "body": null,
@@ -16452,33 +16452,102 @@
  {
   "method": "POST",
   "path": "/pocket-ticket",
-  "params": "body JSON {ticket: {hoster, round, player, amountMsat, expiryMs}, playerSig}",
-  "auth": "none (the player's BIP-340 signature over the ticket id)",
-  "returns": "200 JSON {ok:true, ticket, id, seat, sig}; 400 malformed or unsigned; 404 no such round; 409 {ok:false, full?, why} refused; 503 census not readable yet",
-  "purpose": "The wallet frame asks each seat of a paid round for a pocket ticket before it funds a node page's pocket (kanban #4895). A seat signs only for an open paid round it sits on, for at most the round's stake and fees, and while the hoster's open tickets stay within its bond in the round's census; the player's earlier ticket for the same round and hoster is replaced.",
+  "params": "body JSON {ticket: {hoster, round, player, claimKey, amountMsat, expiryMs}, playerSig}",
+  "auth": "the player's BIP-340 signature (the entry's round key) over the ticket id",
+  "returns": "200 JSON {ok, ticket, id, seat, sig}; 400 malformed or unsigned; 404 no such round; 409 {ok:false, full?, belowVersion?, why}; 503 census not readable yet",
+  "purpose": "A pocket ticket (protocol 42, kanban #4895): before the login page's wallet frame funds a node page's pocket for one paid entry, it asks each seat of the round to sign the ticket. A seat signs only for a paid round of protocol 42 or later that it sits on, with the entry still open, for at most the round's stake and fees, and only while the unexpired tickets it knows for that hoster (every round; the ones it signed and the ones other census seats told it of, POST /pocket-ticket-heard) plus this one stay within the hoster's bond in the round's census; past it the answer is \"this host is full, choose another\". The same ticket asked again is signed again and counted once. A hoster this seat holds a slashing SERVED_FOREIGN_FILE proof against gets no ticket. The frame funds only against a threshold of the round's seats. Below 42: refused with belowVersion.",
   "audience": "player/page",
-  "line": 13164,
+  "line": 13132,
   "summary": "Ask a seat to sign a pocket ticket",
   "query": [],
   "body": {
    "contentType": "application/json",
    "required": true,
-   "description": "{ticket: {hoster, round, player, amountMsat, expiryMs}, playerSig}."
+   "description": "{ticket: {hoster, round, player, claimKey (64 hex each), amountMsat, expiryMs (decimal strings)}, playerSig (128 hex)}."
   },
   "responses": [
    {
     "status": "200",
     "contentType": "application/json",
-    "description": "{ok:true, ticket, id, seat, sig}: this seat's signature over the ticket id."
+    "description": "{ok:true, ticket, id, seat, sig}: this seat's BIP-340 signature over the ticket id."
    },
    {
     "status": "409",
     "contentType": "application/json",
-    "description": "{ok:false, full?, why}: refused (round, version, seat or hoster cap)."
+    "description": "{ok:false, why}: below protocol 42 (belowVersion), not a seat of the round, the hoster is full or barred (full), above the round's stake and fees."
    }
   ],
   "headers": [],
   "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/pocket-ticket-heard",
+  "params": "body JSON {ticket: {hoster, round, player, claimKey, amountMsat, expiryMs}, seat, sig}",
+  "auth": "the telling seat's BIP-340 signature over the ticket id; the seat must be in the census this node reads and not the hoster",
+  "returns": "200 JSON {ok, id, seats, fresh}; 400 malformed; 409 {ok:false, why}",
+  "purpose": "A pocket ticket another census seat signed (protocol 42, spec ruling #5239): every seat that signs a ticket tells every census seat, so each counts the hoster's tickets of all committees against the same bond. A told ticket counts here once two census seats other than the hoster told it; one that has expired or runs more than 7 days is refused.",
+  "audience": "node-to-node",
+  "line": 13192,
+  "summary": "Hear of a pocket ticket another seat signed",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "{ticket: {hoster, round, player, claimKey (64 hex each), amountMsat, expiryMs (decimal strings)}, seat (64 hex), sig (128 hex)}."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok:true, id, seats (how many seats told this one), fresh}."
+   },
+   {
+    "status": "409",
+    "contentType": "application/json",
+    "description": "{ok:false, why}: the seat is not in the census or is the hoster, the signature does not stand, or the ticket expired or runs too long."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/pocket-tickets",
+  "params": "query claim=<claim key, 64 hex>",
+  "auth": "none",
+  "returns": "200 JSON {ok, seat, tickets:[{ticket, id, seat, sig, signedMs}]}; 400",
+  "purpose": "The pocket tickets this seat signed that name a claim key, each signed again by this seat (kanban #4895, #4894). The login page finds a player's tickets at a slashed node from the seats alone and claims with them. A ticket tells a hoster nothing new; only the claim key can claim it.",
+  "audience": "player/page",
+  "line": 13139,
+  "summary": "Pocket tickets naming a claim key",
+  "query": [
+   {
+    "name": "claim",
+    "required": true,
+    "description": "The claim key (x-only, 64 hex).",
+    "type": "string"
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok:true, seat, tickets[]}."
+   },
+   {
+    "status": "400",
+    "contentType": "application/json",
+    "description": "No claim key."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
   "needsAuth": "none",
   "pathParams": []
  },
@@ -16486,17 +16555,17 @@
   "method": "POST",
   "path": "/slash-claim",
   "params": "body JSON {slash, ticket, sigs, payTo, sig}",
-  "auth": "none (the claim key's BIP-340 signature over the slash id and payTo)",
-  "returns": "201 JSON {ok:true, ticket, stakeMsat, rule} when new, 200 when held already; 400 malformed; 409 {ok:false, why} when no slash stands or the ticket does not",
-  "purpose": "A player's claim on a SERVED_FOREIGN_FILE slash (kanban #4894): the pocket ticket the slashed node's page held, its seat signatures, and the output script to pay. The seat checks the ticket under its round's seats and the claim rules, keeps the claim and hands it to the other seats.",
+  "auth": "the ticket's player key's BIP-340 signature over (slash id, payTo) - the player key is the claim key (ruling on kanban #5092); the ticket stands under a threshold of its round's seats",
+  "returns": "201 JSON {ok, ticket, stakeMsat, rule} when new, 200 when held already; 400; 409 with why",
+  "purpose": "A player's claim on a SERVED_FOREIGN_FILE slash (protocol 42, kanban #4894, #4895). The claim is one pocket ticket of a 42+ round at the slashed node, live at the offence time (issued by it, expiring after it), signed by the ticket's player key - the claim key, made and kept in the login page's wallet frame and never handed to the node page - sent within 30 days of the slash's confirmation (the median time of the slash marker's block). The claim's time is this seat's own clock or a census seat's signed stamp, never the claimant's number. payTo must be a standard output script (P2PKH, P2SH, P2WPKH, P2WSH, P2TR). It is worth the ticket's amount less what that player's lock in the round holds. One claim per ticket; a new claim is passed to the other census seats. Claims are paid at once in the order they came, each in full, while the bond covers them (a payout every 6 blocks); a claim the bond cannot cover waits, with every later one, and at the window's end the waiting claims share what is left pro rata; the rest goes to the reserves (spec ruling #5239, rule 'in-order'). No one is rewarded for the proof. payTo is an output script in hex.",
   "audience": "player/page",
-  "line": 19318,
-  "summary": "Claim from a slashed bond",
+  "line": 19303,
+  "summary": "Claim stakes back from a slashed node",
   "query": [],
   "body": {
    "contentType": "application/json",
    "required": true,
-   "description": "{slash: proof id, ticket, sigs, payTo: script hex, sig}, 64 KiB at most."
+   "description": "{slash (proof id, 64 hex), ticket, sigs (the seats' ticket signatures), payTo (script hex), sig (128 hex)}, 64 KiB at most."
   },
   "responses": [
    {
@@ -16507,7 +16576,76 @@
    {
     "status": "409",
     "contentType": "application/json",
-    "description": "{ok:false, why}."
+    "description": "{ok:false, why}: no slash of that proof stands here, the ticket does not stand, or the claim does not."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/slash-payout",
+  "params": "query proof=<proof id, 64 hex>",
+  "auth": "none",
+  "returns": "200 JSON {slash, rule, due:[{ticket, payTo, msat}], reservesMsat, waitUntilMs, proRata, signer, sig}; 400; 404",
+  "purpose": "What the bond of a SERVED_FOREIGN_FILE slash pays now under the payout rule (kanban #4894): the claims due (rule 'in-order': in claim order, each in full, while the escrow covers it; pro rata only for the claims still waiting at the window's end), and the reserves' rest once the 30-day claims window has ended. Signed by this seat's node key.",
+  "audience": "player/page",
+  "line": 19308,
+  "summary": "What a slash pays now",
+  "query": [
+   {
+    "name": "proof",
+    "required": true,
+    "description": "The slash proof id, 64 hex.",
+    "type": "string"
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{slash, rule, due[], reservesMsat, waitUntilMs, proRata, signer, sig}."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "No slash of that proof stands here."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/price-cert-sign",
+  "params": "body JSON {round, kind:\"sample\", k, readings[], ...} or {round, kind:\"tape\", readings[], ...} with the leader's signature",
+  "auth": "the active leader's signature for (k, attempt); every reading under a distinct committee key",
+  "returns": "200 JSON {ok, id, key, signature}; 400/404; 409 with why (or {certified} when this seat already signed another one)",
+  "purpose": "Asks this seat to countersign a committee-certified price sample or tape (protocol 42, and 39 on the 1.9 line; kanban #3864, #5109). It signs only if the readings reach the threshold, include every reading of that tick it holds itself, and it signed no other certified sample for that tick.",
+  "audience": "node-to-node",
+  "line": 17523,
+  "summary": "Countersign a certified price sample",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "The leader's certified sample or tape: round, kind, k, readings[]."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok, id, key, signature}."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "Not a certified round, readings short or missing this seat's own, another sample signed."
    }
   ],
   "headers": [],
@@ -16516,37 +16654,35 @@
   "pathParams": []
  },
  {
-  "method": "GET",
-  "path": "/slash-payout",
-  "params": "query proof=<proof id, 64 hex>",
-  "auth": "none",
-  "returns": "200 JSON {slash, rule, due:[{ticket, payTo, msat}], reservesMsat, waitUntilMs, proRata, signer, sig}; 400 malformed; 404 no such slash here",
-  "purpose": "The payout list a SERVED_FOREIGN_FILE slash owes now under the payout rule (kanban #4894), signed by this seat, so a payout run can gather the seats' signatures over the same list.",
-  "audience": "operator/monitoring",
-  "line": 19323,
-  "summary": "Signed payout list of a slash",
-  "query": [
-   {
-    "name": "proof",
-    "required": true,
-    "description": "the slash's proof id, 64 hex"
-   }
-  ],
-  "body": null,
+  "method": "POST",
+  "path": "/price-cert",
+  "params": "body JSON {round, kind:\"sample\", k, readings[], sigs[]} or {round, kind:\"tape\", readings[], sigs[]}",
+  "auth": "a threshold of the committee's countersignatures",
+  "returns": "200 JSON {ok}; 400/404/409",
+  "purpose": "Hands this seat a certified price sample or tape once a threshold of the committee signed it (protocol 42, and 39 on the 1.9 line; kanban #3864, #5109). A round of 42 plays against these samples only.",
+  "audience": "node-to-node",
+  "line": 17523,
+  "summary": "Store a certified price sample",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "{round, kind, k, readings[], sigs[]}."
+  },
   "responses": [
    {
     "status": "200",
     "contentType": "application/json",
-    "description": "{slash, rule, due, reservesMsat, waitUntilMs, proRata, signer, sig}."
+    "description": "{ok}."
    },
    {
-    "status": "404",
+    "status": "409",
     "contentType": "text/plain",
-    "description": "No SERVED_FOREIGN_FILE slash of that proof stands here."
+    "description": "Not a certified round, or the certificate does not stand."
    }
   ],
   "headers": [],
-  "changesState": false,
+  "changesState": true,
   "needsAuth": "none",
   "pathParams": []
  }

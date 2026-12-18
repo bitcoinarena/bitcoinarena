@@ -2,7 +2,7 @@
  "openapi": "3.0.3",
  "info": {
   "title": "Bitcoin Arena node API",
-  "version": "2026-12-14",
+  "version": "2026-12-17",
   "description": "Every request a Bitcoin Arena node (`arena-node`) answers, generated from `packages/arena-node/src/server.js` by `src/website/docs/gen-docs.py`. Concepts and guides: https://docs.bitcoinarena.io/"
  },
  "servers": [
@@ -1326,6 +1326,51 @@
      }
     },
     "x-changes-state": true
+   },
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Read a market order's cancel state",
+    "description": "Where one market entry's cancel stands at this seat (kanban #3080): for an order-book order held = this seat holds the player's signed cancel (POST /cancel's inNextBatch), cancelled = a certified batch carried it; for a plain pick both are its cancel. A page that reads an order back from the seats in a new session shows it cancelled from this; one seat's word, so a page counts hosts as for POST /cancel.\n\nAccess: none\n\nReturns: 200 JSON {entry, round, order, held, cancelled[, batch]}; 400/404/409\n\nSource: `packages/arena-node/src/server.js` line 17434.",
+    "operationId": "get_cancel",
+    "parameters": [
+     {
+      "name": "entry",
+      "in": "query",
+      "required": true,
+      "description": "Entry id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{entry, round, order, held, cancelled[, batch]}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed id.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "404": {
+      "description": "No such entry or round.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "The stored entry no longer decodes.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
    }
   },
   "/cancels": {
@@ -10973,6 +11018,109 @@
     }
    }
   },
+  "/pocket-ticket": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "[signed] Ask a seat to sign a pocket ticket",
+    "description": "A pocket ticket (protocol 42, kanban #4895): before the login page's wallet frame funds a node page's pocket for one paid entry, it asks each seat of the round to sign the ticket. A seat signs only for a paid round of protocol 42 or later that it sits on, with the entry still open, for at most the round's stake and fees, and only while the unexpired tickets it knows for that hoster (every round; the ones it signed and the ones other census seats told it of, POST /pocket-ticket-heard) plus this one stay within the hoster's bond in the round's census; past it the answer is \"this host is full, choose another\". The same ticket asked again is signed again and counted once. A hoster this seat holds a slashing SERVED_FOREIGN_FILE proof against gets no ticket. The frame funds only against a threshold of the round's seats. Below 42: refused with belowVersion.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the player's BIP-340 signature (the entry's round key) over the ticket id\n\nReturns: 200 JSON {ok, ticket, id, seat, sig}; 400 malformed or unsigned; 404 no such round; 409 {ok:false, full?, belowVersion?, why}; 503 census not readable yet\n\nSource: `packages/arena-node/src/server.js` line 13132.",
+    "operationId": "post_pocket_ticket",
+    "requestBody": {
+     "required": true,
+     "description": "{ticket: {hoster, round, player, claimKey (64 hex each), amountMsat, expiryMs (decimal strings)}, playerSig (128 hex)}.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{ok:true, ticket, id, seat, sig}: this seat's BIP-340 signature over the ticket id.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "409": {
+      "description": "{ok:false, why}: below protocol 42 (belowVersion), not a seat of the round, the hoster is full or barred (full), above the round's stake and fees.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/pocket-ticket-heard": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "[signed] Hear of a pocket ticket another seat signed",
+    "description": "A pocket ticket another census seat signed (protocol 42, spec ruling #5239): every seat that signs a ticket tells every census seat, so each counts the hoster's tickets of all committees against the same bond. A told ticket counts here once two census seats other than the hoster told it; one that has expired or runs more than 7 days is refused.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the telling seat's BIP-340 signature over the ticket id; the seat must be in the census this node reads and not the hoster\n\nReturns: 200 JSON {ok, id, seats, fresh}; 400 malformed; 409 {ok:false, why}\n\nSource: `packages/arena-node/src/server.js` line 13192.",
+    "operationId": "post_pocket_ticket_heard",
+    "requestBody": {
+     "required": true,
+     "description": "{ticket: {hoster, round, player, claimKey (64 hex each), amountMsat, expiryMs (decimal strings)}, seat (64 hex), sig (128 hex)}.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{ok:true, id, seats (how many seats told this one), fresh}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "409": {
+      "description": "{ok:false, why}: the seat is not in the census or is the hoster, the signature does not stand, or the ticket expired or runs too long.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/pocket-tickets": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Pocket tickets naming a claim key",
+    "description": "The pocket tickets this seat signed that name a claim key, each signed again by this seat (kanban #4895, #4894). The login page finds a player's tickets at a slashed node from the seats alone and claims with them. A ticket tells a hoster nothing new; only the claim key can claim it.\n\nAccess: none\n\nReturns: 200 JSON {ok, seat, tickets:[{ticket, id, seat, sig, signedMs}]}; 400\n\nSource: `packages/arena-node/src/server.js` line 13139.",
+    "operationId": "get_pocket_tickets",
+    "parameters": [
+     {
+      "name": "claim",
+      "in": "query",
+      "required": true,
+      "description": "The claim key (x-only, 64 hex).",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{ok:true, seat, tickets[]}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "No claim key.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    }
+   }
+  },
   "/polymarket/book": {
    "get": {
     "tags": [
@@ -11738,6 +11886,74 @@
      },
      "409": {
       "description": "Not a price round, or the committee threshold does not stand.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/price-cert": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Store a certified price sample",
+    "description": "Hands this seat a certified price sample or tape once a threshold of the committee signed it (protocol 42, and 39 on the 1.9 line; kanban #3864, #5109). A round of 42 plays against these samples only.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: a threshold of the committee's countersignatures\n\nReturns: 200 JSON {ok}; 400/404/409\n\nSource: `packages/arena-node/src/server.js` line 17523.",
+    "operationId": "post_price_cert",
+    "requestBody": {
+     "required": true,
+     "description": "{round, kind, k, readings[], sigs[]}.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{ok}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "409": {
+      "description": "Not a certified round, or the certificate does not stand.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/price-cert-sign": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Countersign a certified price sample",
+    "description": "Asks this seat to countersign a committee-certified price sample or tape (protocol 42, and 39 on the 1.9 line; kanban #3864, #5109). It signs only if the readings reach the threshold, include every reading of that tick it holds itself, and it signed no other certified sample for that tick.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the active leader's signature for (k, attempt); every reading under a distinct committee key\n\nReturns: 200 JSON {ok, id, key, signature}; 400/404; 409 with why (or {certified} when this seat already signed another one)\n\nSource: `packages/arena-node/src/server.js` line 17523.",
+    "operationId": "post_price_cert_sign",
+    "requestBody": {
+     "required": true,
+     "description": "The leader's certified sample or tape: round, kind, k, readings[].",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{ok, id, key, signature}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "409": {
+      "description": "Not a certified round, readings short or missing this seat's own, another sample signed.",
       "content": {
        "text/plain": {}
       }
@@ -14491,11 +14707,11 @@
      "Players"
     ],
     "summary": "Hand in a foreign page file proof",
-    "description": "A page-file tuple the login page or the guard kept, as evidence of SERVED_FOREIGN_FILE (kanban #4894): a node signed a /site/ or /app/ file that the release it names does not list. This seat judges it itself: the tuple's signature under the accused node's key, the release from the files sent along (only when they hash to the release id and a publisher this seat trusts signed them) or from its own release. A proof that stands is kept, relayed and served. The node is slashed only with protocol version 40 in force and its bond still held (a withdrawn bond is reachable for 30 days); before that the proof is recorded and named. payTo is an output script in hex.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none (the accused node's own x-arena-served-file signature and the release's signed files are the proof)\n\nReturns: 201 JSON {ok, offence, proof, slashed, recorded, why} when new, 200 when held already; 400 malformed; 409 with why when it is no offence; 503 when it cannot be judged now\n\nSource: `packages/arena-node/src/server.js` line 18901.",
+    "description": "A page-file tuple the login page or the guard kept, as evidence of SERVED_FOREIGN_FILE (kanban #4894): a node signed a /site/ or /app/ file that the release it names does not list. This seat judges it itself: the tuple's signature under the accused node's key, the release from the files sent along (only when they hash to the release id and a publisher this seat trusts signed them) or from its own release. A proof that stands is kept, passed to every census seat and served. The node is slashed (its whole bond) only with protocol version 42 in force and its bond still held (a withdrawn bond is reachable for 30 days); below 42 the proof is recorded and named. The bond pays affected players back first (POST /slash-claim); no one is rewarded for the proof.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none (the accused node's own x-arena-served-file signature and the release's signed files are the proof)\n\nReturns: 201 JSON {ok, offence, proof, slashed, recorded, why} when new, 200 when held already; 400 malformed; 409 with why when it is no offence; 503 when it cannot be judged now\n\nSource: `packages/arena-node/src/server.js` line 19298.",
     "operationId": "post_served_file_proof",
     "requestBody": {
      "required": true,
-     "description": "{tuple, sums?, sigs?, pageHashes?, payTo?}, 4 MiB at most; the tuple as the guard kept it.",
+     "description": "{tuple, sums?, sigs?, pageHashes?} or {proof}, 4 MiB at most; the tuple as the guard kept it.",
      "content": {
       "application/json": {
        "schema": {}
@@ -14525,7 +14741,7 @@
      "Operators"
     ],
     "summary": "Foreign page file proofs held",
-    "description": "Every SERVED_FOREIGN_FILE proof this seat holds (kanban #4894), 500 at most, and the node keys it convicted with a slash (barred).\n\nAccess: none\n\nReturns: 200 JSON {offence, proofs:[{node, proof, signedMs, slashed, seenMs}], barred:[node]}\n\nSource: `packages/arena-node/src/server.js` line 18906.",
+    "description": "Every SERVED_FOREIGN_FILE proof this seat holds (kanban #4894), 500 at most, and the node keys it convicted with a slash (barred).\n\nAccess: none\n\nReturns: 200 JSON {offence, proofs:[{node, proof, signedMs, slashed, seenMs}], barred:[node]}\n\nSource: `packages/arena-node/src/server.js` line 19314.",
     "operationId": "get_served_file_proofs",
     "responses": {
      "200": {
@@ -15348,6 +15564,40 @@
     }
    }
   },
+  "/slash-claim": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "[signed] Claim stakes back from a slashed node",
+    "description": "A player's claim on a SERVED_FOREIGN_FILE slash (protocol 42, kanban #4894, #4895). The claim is one pocket ticket of a 42+ round at the slashed node, live from 30 days before the offence to the slash, signed by the ticket's claim key (never the player key), sent within 30 days of the slash's confirmation. It is worth the ticket's amount less what that player's lock in the round holds. One claim per ticket; a new claim is passed to the other census seats. Claims are paid at once in the order they came, each in full, while the bond covers them (a payout every 6 blocks); a claim the bond cannot cover waits, with every later one, and at the window's end the waiting claims share what is left pro rata; the rest goes to the reserves (spec ruling #5239, rule 'in-order'). No one is rewarded for the proof. payTo is an output script in hex.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the ticket's claim key's BIP-340 signature over (slash id, payTo); the ticket stands under a threshold of its round's seats\n\nReturns: 201 JSON {ok, ticket, stakeMsat, rule} when new, 200 when held already; 400; 409 with why\n\nSource: `packages/arena-node/src/server.js` line 19303.",
+    "operationId": "post_slash_claim",
+    "requestBody": {
+     "required": true,
+     "description": "{slash (proof id, 64 hex), ticket, sigs (the seats' ticket signatures), payTo (script hex), sig (128 hex)}, 64 KiB at most.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "{ok:true, ticket, stakeMsat, rule}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "409": {
+      "description": "{ok:false, why}: no slash of that proof stands here, the ticket does not stand, or the claim does not.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
   "/slash-owing": {
    "get": {
     "tags": [
@@ -15406,6 +15656,41 @@
      },
      "409": {
       "description": "Height out of range or census unreadable.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/slash-payout": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "What a slash pays now",
+    "description": "What the bond of a SERVED_FOREIGN_FILE slash pays now under the payout rule (kanban #4894): the claims due (rule 'in-order': in claim order, each in full, while the escrow covers it; pro rata only for the claims still waiting at the window's end), and the reserves' rest once the 30-day claims window has ended. Signed by this seat's node key.\n\nAccess: none\n\nReturns: 200 JSON {slash, rule, due:[{ticket, payTo, msat}], reservesMsat, waitUntilMs, proRata, signer, sig}; 400; 404\n\nSource: `packages/arena-node/src/server.js` line 19308.",
+    "operationId": "get_slash_payout",
+    "parameters": [
+     {
+      "name": "proof",
+      "in": "query",
+      "required": true,
+      "description": "The slash proof id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{slash, rule, due[], reservesMsat, waitUntilMs, proRata, signer, sig}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "404": {
+      "description": "No slash of that proof stands here.",
       "content": {
        "text/plain": {}
       }

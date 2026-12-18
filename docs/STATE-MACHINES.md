@@ -32,6 +32,7 @@ release commit and brings this file up to date with it - new machines added, cha
 14. [State audit 2026-11-12](#14-state-audit-2026-11-12)
 15. [State audit 2026-11-12](#15-state-audit-2026-11-12)
 15. [State audit 2026-11-12 (kanban #1489, base f64efd1bb)](#15-state-audit-2026-11-12-kanban-1489-base-f64efd1bb)
+16. [Protocol 42: the pocket, slash claims, certified prices, activation (kanban #5152, base eb92e74d5b)](#16-protocol-42-the-pocket-slash-claims-certified-prices-activation-kanban-5152-base-eb92e74d5b)
 
 ## 1. Rounds and settlement
 
@@ -2255,3 +2256,155 @@ State machine audit round 9 (#1489, base f64efd1bb). Each machine as it stands a
 
 #### SM-1 (change) Order batch: a late signature passes a higher batch only signed here (order-batch.js `#signGuard`, `#lateSign`; kanban #4080, sm1-market-5)
 - Invariant: every pending batch is decidable while at least `needed` seats are up. Two overlapping leads (k's leader still collecting proposals when k+1's leader starts) may split the seats - some sign k, the rest sign k+1 while k is ABSENT there and refuse k. A void ask for k that carries its record and the signatures of at least n - needed + 1 seats (#lateSign) is now signed at a seat that holds a higher batch only SIGNED: `#signGuard` with `late` refuses on a CERTIFIED batch above k only, and still refuses an order or event of k held in another batch, or a cancel or sell of k on an entry with a cancel or sell in a batch above k. A fresh POST /batch keeps the full rule (no batch below any batch held here). Monotonicity rests on certified batches; k+1 then waits on k as any later batch does. Measured: 4/3 split, both k and k+1 CERTIFIED at all seven seats at the next lead (before: SIGNED/ABSENT x4, DECLINED/SIGNED x3 for good).
+
+## 16. Protocol 42: the pocket, slash claims, certified prices, activation (kanban #5152, base eb92e74d5b)
+
+The release gate's audit of the protocol 42 candidate. Its findings are on the board, and each one is fixed in the candidate with a test:
+- F1, F3, F5: fixed as found.
+- F2: fixed by spec ruling #5227 and the owner's decision on its point 1.
+- F4: fixed by spec ruling #5226, which the owner confirmed.
+- F6: fixed by spec ruling #5228.
+- The residual risks (the owner, 2026-12-17: "Restrisiken minimieren schon jetzt"): spec ruling #5239 - one global ticket cap (B), a
+  probe of off-committee hosters (R2), and the immediate payout in claim order (R3).
+
+#### Pocket ticket at a seat (pocket-door.js, round.js, store.js pocket_tickets)
+- States: absent -> signed (a row with hoster, id, round_id, player, claim_key, amount_msat, expiry_ms = the round's entry close,
+  issued_ms = the ticket's signed issue time, and signed_ms) -> expired (expiry_ms <= now; the row is kept for claims).
+- Transitions: POST /pocket-ticket signs a ticket only when all of these hold:
+  - the round is paid, runs 42 or later, and this seat sits on it;
+  - entry is open;
+  - the amount is exactly the round's: its stake plus fees (#5227);
+  - the expiry is the entry close;
+  - the issue time (part of the signed ticket, #5226 comment 15743) is within 2 minutes of this seat's clock, unless this seat signed
+    this very id before;
+  - the player has signed the ticket id;
+  - the hoster holds a bond. It need not sit on the round (the owner, 2026-12-17: "Er braucht nur einen Bond, und er wird geslasht
+    wenn er Geld klaut.");
+  - this seat holds no slashable SERVED_FOREIGN_FILE proof against the hoster;
+  - no other ticket exists for this (round, round key). Otherwise the refusal carries the ticket this seat holds (`held`), and the wallet
+    frame asks again once with it;
+  - the hoster's open tickets of this round stay within the round's WHOLE entry capacity times the amount (#5227 comment 15744: a
+    head-to-head table's players, else one lock set's 256);
+  - the hoster's open tickets over all rounds, plus this amount, stay within the hoster's bond. "Open tickets" are the ones this seat
+    signed and the ones it heard from other census seats (#5239 B, below).
+  The same id asked again is the same row. Each caller (an IPv4 address, or an IPv6 /64) gets ARENA_POCKET_TICKETS_PER_MINUTE asks a
+  minute (a seat setting); the limiter keeps at most 10,000 callers, least recently seen dropped first.
+- Invariant: per hoster, the unexpired tickets this seat knows sum to at most the hoster's census bond. The seat decides and inserts
+  synchronously, so two concurrent asks cannot both pass.
+- Global cap (#5239 B; pocket-door.js pocketTicketHeard, round.js hearPocketTicket, store.js pocket_tickets_heard):
+  - A ticket new at this seat (takePocketTicket answers fresh) is told at once to every other census seat except the hoster: POST
+    /pocket-ticket-heard { ticket, seat, sig, contract }. It is told again each pass (ARENA_POCKET_GOSSIP_MS, default 60 s) to the seats that have
+    not answered (an answer below 500), until it expires.
+  - A heard ticket: absent -> heard by 1 seat -> counted (POCKET_HEARD_SEATS = 2 distinct census seats other than the hoster signed its
+    id) -> expired. A seat outside the census, the hoster's own signature, a bad signature, an expired ticket, or one that runs more than
+    7 days are refused; so is a ticket whose round contract does not come with it, a seat that does not sit on that round, an amount
+    other than the round's, or an expiry other than its entry close (#5247). One row per (hoster, id); at most 16 seats kept per row;
+    one seat opens at most 20,000 running rows (first_seat); expired rows are deleted at most once a minute.
+  - Invariant: a hoster's tickets known network-wide stay within one bond. Tickets that two committees sign in the same moment, before
+    either heard the other, can overshoot it. That overshoot is bounded by the committees signing at once, and it is the only case where
+    claims exceed the escrow (paid pro rata at the window's end, below).
+- Hoster probe (#5239 R2; pocket-probe.js pocketProbePass, server.js probePocketHoster): each pass (ARENA_POCKET_PROBE_MS, default 60 s),
+  the hosters this seat holds an unexpired ticket for (round.js ownOpenPocketHosters, one row per hoster), at most 64 a pass, the next pass
+  going on where the last stopped, each for the round whose ticket runs longest:
+  - the round's /play client against its manifest (as lookAtHosters does for the committee);
+  - /site/index.html and /site/verify-sw.js under their x-arena-served-file signature: a signed file the release does not list is a
+    SERVED_FOREIGN_FILE proof, judged and gossiped as a reporter's.
+  It stops when the hoster's last ticket here expires; the seat never probes itself.
+- Upgrade (F1): a db holding the version-40 table (no claim_key, keyed by hoster, round and player) has that table renamed to
+  pocket_tickets_v40 before the schema runs. Its rows are kept, and 42 never counts them. The new table's hoster index is pocket_tickets_open.
+- GET /pocket-tickets?claim= returns every row for that claim key, each signed again by this seat.
+
+#### Wallet frame pocket (wallet-frame.js; localStorage arena.wallet.pockets and arena.wallet.tickets)
+- The pocket per round: none -> funded (the ticket stands at the threshold, the notes are sent, the scope is signed) -> spent (pocket.spent)
+  or returned (notes received with the round named). collected is a flag, set after the round key's payout is collected into the main wallet.
+- The ticket ledger (F3, F5): ticket id -> funding, funded, unsent or returned, plus paid msat and a hash of the notes sent. It is kept
+  in the login origin's localStorage, which every tab and every frame at one node shares, and read fresh on every ask, under
+  navigator.locks.
+  - funding: written before the notes leave.
+  - funded: once they have left.
+  - unsent: the send failed, so no notes left the frame.
+  - returned: pocket.return took back the very notes sent, and the wallet took them as new (Success).
+  The pocket's state, which the node page can set, plays no part in it.
+- Invariants:
+  - A ticket id is funded at most once at a time. It is funded again only after its notes came back whole, so the notes out on one
+    ticket never exceed its amount, which the seats count once.
+  - paidMsat <= amountMsat, also across reloads and tabs: the amount is written ahead before nwc.pay and taken back only on a definite failure.
+  - NWC pays only while the pocket is funded, before the close, and with the scope standing.
+
+#### Slash claim (served-file.js slashClaimStands, server.js served_file_claims)
+- A claim is a ticket with a threshold of seat signatures, a payTo, and a claim-key signature over (slash id, payTo).
+- It stands when all of these hold:
+  - the ticket's hoster is the slashed node;
+  - the ticket was live at T: issued at or before T and expiring after it (#5226 comment 15743). T is the node's signed offence time,
+    never later than the median time of the block holding the first SLASH marker (served-file.js slashOffenceT); a seat takes no claim
+    and pays nothing until it has read that time;
+  - the claim comes within 30 d of the slash's confirmation.
+  It pays the amount minus the locked stake.
+- One row per ticket id, gossiped once. Its claim time is never the claimer's number: the first seat stamps its own time and signs
+  (slash id, ticket id, time); a relayed claim keeps the earliest stamp of a census seat other than the slashed node (not before the
+  offence, not ahead of the clock), so the seats converge on one time.
+- One claim per claim key and per round key on a slash, across every batch: paid claims are judged first, then the rest in order of
+  (claim time, ticket id).
+- Payout (#5239 R3): SLASH_PAYOUT_RULE = 'in-order'. A claim: waiting -> paid (in full, in claim order, while the escrow covers it) or
+  -> shared (at the window's end, pro rata).
+  - Before the window's end: claims are paid in claim order, each in full, while what the escrow still holds covers it. A claim it cannot
+    cover waits, and so does every later claim (no claim jumps the queue). Nothing is ever paid in part before the end.
+  - Batches: the fallback's escrow is spent at its leaf's CSV; each payout's change escrow once it is SLASH_PAYOUT_BATCH_BLOCKS (6) deep
+    (served-file-payout-run.js payoutLegOpens).
+  - At the window's end: the claims still waiting are paid in full if what is left covers them, else pro rata (rounded down to the msat).
+    The rest goes to the reserves.
+  - This replaces 'window-end' (#5226, the owner "Anteilig"), which answered the cross-committee dilution that the global cap now closes.
+- Residual on testnet (named in the 42 release notes): a hoster can fill its own capacity with tickets it funds itself on keys it holds,
+  claim that part of its bond back after a slash, and keep honest players out of that capacity ("this host is full, choose another").
+  It still loses the rest of its bond and its census place.
+- Mainnet (#5239): the frame makes the round's stake lock itself, so a node page never holds a stake (C). This is required before the
+  pocket, or any node-held stake, goes to mainnet. It replaces the earlier "seat-witnessed funding" requirement (#5232).
+
+#### Certified price sample (price-feed.js; protocol 39 and 42+)
+- Per (round, tick k): uncertified -> led -> certified.
+  - led: the leader, rank sampleLeaderIndex(k, n, attempt), builds the set from all held readings at SERVE_AFTER_MS, persists
+    cert:k = id, and signs.
+  - certified: the leader's signature plus countersignatures reach the threshold; the set is held via /price-cert. The ends k = 0 and
+    kMax are kept in price_cert_ends.
+- A seat countersigns only when all of these hold:
+  - every reading verifies under a distinct committee key;
+  - the set holds every reading this seat holds. If it does not, the seat answers with the readings it lacks, and the leader rebuilds
+    the set once (#5228 point 1);
+  - this seat signed nothing for the tick, or this very set, or a set of which this one is a STRICT SUPERSET (#5228 point 2). Slot
+    cert:k keeps the first id; slot cert:k:set<size> keeps each set of the growing chain.
+- The certified set with the most readings stands; a smaller or equal one is refused once a larger one is held (#5228 point 3).
+- Attempt a is due at moment + SERVE_AFTER_MS + a * CERT_LEADER_WAIT_MS. Signing two sets for one tick is TWO_CERTIFIED_SAMPLES (the whole bond).
+- TWO_CERTIFIED_SAMPLES holds only for two sets of one key that are not nested (#5228 point 4).
+- Points 1-4 of #5228 hold for rounds of 42 and on (runsHeldFixes). A round of 39 runs exactly as a 1.9 seat: one signed set per tick, no
+  missing readings, the first held set kept, and any second set for the tick is TWO_CERTIFIED_SAMPLES (the slash judge is given the
+  round's version, #5246).
+- A refusal of POST /price-cert-sign is JSON when it carries `certified` or `missing` (priceRefusalAsJson), else text.
+- At 42 and on a batch whose certified sample for a tick has fewer readings than the largest set the seat knows for it (from a batch, or
+  the price feed's held sample) is refused; a batch accepted before stands.
+
+#### Activation of 42
+- Rounds: gridProtocolOf raises a day of 40/41 to 42 when the nodes listing 42 meet the census minimum and TWO_ZERO_CAPITAL_BPS. The
+  census keeps only nodes whose advert lists the round's version.
+- Pocket, slash bar and certified prices are round rules (contract.protocolVersion >= 42).
+- The rules that belong to no round follow versionInForce at the census height: the gateway's Lightning-key proof per epoch and the
+  signed-guardian body.
+- The login page hands over a pocket by default on testnet4 (?pocket=0 opts out, kept per browser); never on mainnet.
+
+#### Ballot depth rule by version (ballot.js underDepthRule, proposals.js add/reschedule, ballot-tally.js ruleOf; spec ruling #5242 Q1, #1202)
+- On the 2.0 line the #1196 rule switches by version, not by a compiled height (§27A.10 point 4). The rule: decided 3 deep at least,
+  a repeal's or host removal's cooldown 2, an activation fewer than 3 blocks after the last voting block invalid on its face.
+- Which rule a proposal is under:
+  - published at or after its network's BALLOT_DEPTH_HEIGHT (mainnet and regtest 0): under the rule;
+  - published lower, and the version in force at its publication height is 42 or later (version-in-force.js, read off the census there):
+    under the rule (BALLOT_DEPTH_VERSION = 42);
+  - published lower, and 41 or no version is in force there: the old rule (depth 1, cooldown 0). Testnet4's BALLOT_DEPTH_HEIGHT stays
+    Infinity, kept only as 1.9 history.
+- States of that reading, per (network, publication height): not read -> read (a version, or null for none). A read value is kept,
+  at most 256 entries; a buried height's census does not move.
+- Invariant: no seat decides on a guess.
+  - While the census there cannot be read, POST /proposal answers 503.
+  - reschedule answers 'pending'.
+  - The tally does not decide the proposal and reads it again next pass.
+- Test: `packages/arena-node/test/sm5242-ballot-depth-version.test.js`. A proposal published under 41 is decided at depth 1, and a
+  repeal there takes cooldown 0. One published under 42 is decided 3 deep, a repeal there needs cooldown 2, and a too-short activation
+  is never counted. A census that cannot be read gives a 503 and no decision.
