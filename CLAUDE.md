@@ -1,3 +1,9 @@
+# HARD (owner 2026-12-18): the ticket number first in every message
+
+- Every message starts with its ticket number (#id): every console reply and every Arena Chat post (#code, #spec, threads). A message about several tickets names them all at its start; a message with no ticket says so ("no ticket").
+
+English. Then Go.
+
 # HARD (owner 2026-12-18): every turn takes a ticket when idle
 
 - Every turn - also a cron turn (Mateo check, board audit), a monitor event or a short answer - ends with work on a To Do card if nothing else is being worked: I take the next card (bugs first, by priority, newest first) in that same turn and do a real step on it (fix, test, PR, comment), not only a plan.
