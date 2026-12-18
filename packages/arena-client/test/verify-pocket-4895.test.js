@@ -47,7 +47,7 @@ test('#4895 on: the same tab - no window at the click; the hand-over carries the
   w.click('signin');
   assert.equal(w.opened.length, 0, 'no new tab, no popup');
   assert.equal(p.go('https://seat1/site/'), false, 'this tab moves as today');
-  assert.equal(await p.prepare(), true);
+  assert.deepEqual(await p.prepare(), { ok: true });   // kanban #5095: { ok, why }
   const h = p.handover();
   assert.equal(h.wallet, 'http://localhost:8000/arena/wallet.html'); assert.equal(h.login, 'http://localhost:8000/arena/login.html?net=testnet&pocket=1');
   assert.match(w.win.document.cookie, /^arena_wk=[0-9a-f]{64}; Path=\/; Max-Age=2592000; SameSite=None; Secure$/, 'SameSite=None: the frame in a node page may read it');
@@ -137,4 +137,14 @@ test('#4895 a browser that cannot keep a key object (WebKit: "The object can not
   assert.equal(await rememberLogin(kv, { seed, nwc: null }), true);
   assert.ok([...m.values()][0].rawKey, 'kept with raw key bytes');
   assert.deepEqual((await recallLogin(kv)).seed, seed);
+});
+
+test('#5095 prepare says why when there is no wallet to seal, and when the frame is off', async () => {
+  const w = fakeWin('http://localhost:8000/arena/login.html?net=testnet&pocket=1#x');
+  const p = installPocket({ win: w.win, on: true, pairing: () => null });
+  const r = await p.prepare();
+  assert.equal(r.ok, false); assert.match(r.why, /no signed-in wallet/);
+  assert.equal(p.handover().walletSealed, undefined);
+  const off = installPocket({ win: w.win, on: false, pairing: () => null });
+  assert.equal((await off.prepare()).ok, false);
 });
