@@ -5264,7 +5264,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const ends = new Map((census.entries || []).filter((e) => e.advert && e.advert.endpoint).map((e) => [toHex(e.pubkey), baseOf(e.advert.endpoint)]));
     const ask = async (nodes) => {
       const urls = [...new Set([...networkSeats(), ...nodes.map((n) => ends.get(n)).filter(Boolean)])];
-      const presents = [], certs = [];
+      // each asked seat's rows kept apart (kanban #5387): one seat's junk or repeated rows filled the shared 4,096 first and pushed
+      // the PRESENTs of later seats and of the candidates' own doors out of the claim
+      const presents = urls.map(() => []), certs = urls.map(() => []);
       // 256 node keys a request (the door's limit)
       for (let i = 0; i < nodes.length; i += 256) {
         const part = nodes.slice(i, i + 256);
@@ -5272,9 +5274,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           try { const r = await fetch(`${u}/presence?nodes=${part.join(',')}&to=${w.toMs}`, { signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; }
           catch { return null; }
         }));
-        for (const j of all) { if (j && Array.isArray(j.presents)) presents.push(...j.presents); if (j && Array.isArray(j.certs)) certs.push(...j.certs); }
+        all.forEach((j, k) => { if (j && Array.isArray(j.presents)) presents[k].push(...j.presents); if (j && Array.isArray(j.certs)) certs[k].push(...j.certs); });
       }
-      return { presents: presents.slice(0, 4096), certs: [...new Set(certs)].slice(0, 8192) };
+      // taken in turn, one row of each seat a pass, each row once, up to the cap: a seat gets no more room than the others' rows leave it
+      const fair = (lists, cap) => {
+        const out = [], seen = new Set();
+        for (let i = 0, more = true; more && out.length < cap; i++) {
+          more = false;
+          for (const l of lists) {
+            if (i >= l.length) continue;
+            more = true;
+            const v = l[i];
+            if (typeof v === 'string' && !seen.has(v)) { seen.add(v); out.push(v); if (out.length >= cap) break; }
+          }
+        }
+        return out;
+      };
+      return { presents: fair(presents, 4096), certs: fair(certs, 8192) };
     };
     const claim = await presence.absentForPosting({ census: census.entries.map((e) => toHex(e.pubkey)), w, ask, entries: census.entries });
     // AND THE STALLED, PAST THE ABSENT (§5A.3 "Stalled in its rounds", protocol 26, kanban #1052): every seat's notes of the 72 h, the 10 % read on what absence left
