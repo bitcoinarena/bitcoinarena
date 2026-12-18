@@ -211,6 +211,29 @@ export function pairingAnswer(ev, { selfOrigin, pairing }) {
   return { proto: WALLET_FRAME_PROTO, t: 'paired', nonce: String(ev.data.nonce || ''), seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [] };
 }
 
+/** THE POCKETS KEPT OVER A RELOAD (kanban #5087): round, amount, state, ticket, paid and close in the frame's own storage - never notes or keys -
+ *  so a reloaded frame still shows a pocket in play, holds its paid cap and refuses a second pocket for the round (#5382). A day past its
+ *  round's entry close a pocket is dropped. */
+export const WALLET_POCKETS_KEY = 'arena.wallet.pockets';
+const POCKET_STATES = ['funding', 'funded', 'spent', 'returned'];
+export function savePockets(storage, pockets) {
+  const rows = [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, ticketId: p.ticketId || null,
+    paidMsat: String(p.paidMsat || 0n), closeMs: Number(p.closeMs) }));
+  try { storage.setItem(WALLET_POCKETS_KEY, JSON.stringify(rows)); return true; } catch { return false; }
+}
+export function loadPockets(storage, nowMs = Date.now()) {
+  const out = new Map();
+  let rows = []; try { rows = JSON.parse(storage.getItem(WALLET_POCKETS_KEY) || '[]'); } catch { rows = []; }
+  for (const r of Array.isArray(rows) ? rows.slice(0, 256) : []) {
+    if (!r || !/^[0-9a-f]{64}$/.test(String(r.round)) || !POCKET_STATES.includes(r.state) || !/^\d+$/.test(String(r.amountMsat)) || !/^\d+$/.test(String(r.paidMsat))) continue;
+    if (!(Number(r.closeMs) + 86400000 > nowMs)) continue;
+    // a funding the reload cut short is kept as funded: its notes may have moved, so the round gets no second pocket and the line shows it
+    out.set(r.round, { round: r.round, amountMsat: BigInt(r.amountMsat), state: r.state === 'funding' ? 'funded' : r.state, ticketId: r.ticketId || null,
+      paidMsat: BigInt(r.paidMsat), closeMs: Number(r.closeMs) });
+  }
+  return out;
+}
+
 /** THE PAIRING POPUP'S ADDRESS, BUILT IN ONE PLACE (kanban #5093): the login page with pair=1, the pocket flag and the node's origin. */
 export function pairPopupUrl(login, nodeOrigin) {
   const u = new URL(login); u.searchParams.set('pair', '1'); u.searchParams.set('pocket', '1');

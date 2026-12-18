@@ -12,7 +12,7 @@
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { pageCurve } from './page-curve.js';
-import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet, pairPopupUrl } from './wallet-frame.js';
+import { walletFrameServer, originOf, WALLET_FRAME_PROTO, walletKeyOf, openSealedWallet, pairPopupUrl, loadPockets, savePockets } from './wallet-frame.js';
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
 import { openPlayerWallet } from './page-lock.js';
@@ -48,7 +48,7 @@ function mainWalletOf(seed) {
 }
 
 let server = null, keepWhy = null, sealed = null, login = null;
-const framePockets = new Map();   // kanban #5087: outlives a refresh() that builds the server again for a newer node list
+const framePockets = (() => { try { return loadPockets(localStorage); } catch { return new Map(); } })();   // kanban #5087: outlives a refresh() and a reload
 function start({ seedHex, nwc, nodes }, how) {
   const seed = fromHex(seedHex), secret = identitySecretFor(seed);
   const identity = { pubkey: pageCurve.pointX(secret), sign: (d) => pageCurve.signSchnorr(d, secret) };
@@ -142,6 +142,7 @@ window.addEventListener('message', async (ev) => {
   // the lobby's asks: the parent's origin only (wallet-frame.js checks it is a verified node)
   if (!server || ev.source !== window.parent) return;
   const reply = await server.handle(d, ev.origin);
+  try { savePockets(localStorage, framePockets); } catch { /* this visit only */ }   // kanban #5087
   if (reply) window.parent.postMessage(reply, PARENT);
 });
 
