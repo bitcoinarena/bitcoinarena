@@ -19715,9 +19715,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return r.ok ? json(res, 201, r) : text(res, r.status || 400, r.why);
       }
       if (heartbeat && req.method === 'POST' && url.pathname === '/heard') {
-        let body; try { body = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a JSON list of HEARDs'); }
+        // read at most 1 MiB, not the 8 MiB default (kanban #5402): an honest list is one slot's committee HEARDs
+        let body; try { body = JSON.parse(Buffer.from(await read(req, 1 << 20)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, e && e.tooLarge ? 413 : 400, 'a JSON list of HEARDs'); }
         const r = heartbeat.takeHeard(body);
-        return r.ok ? json(res, 201, r) : text(res, 400, r.why);
+        return r.ok ? json(res, 201, r) : text(res, r.status || 400, r.why);
       }
       if (heartbeat && req.method === 'GET' && url.pathname === '/heartbeat-cert') {
         let rid; try { rid = fromHex(url.searchParams.get('round') || ''); } catch { rid = null; }
