@@ -7,7 +7,6 @@
    "ef80c447292ccef06a1a98e9c57582df0aa58f199d83c50a7b7a1d811f5b8ecb",
    "68c1d1b1d4d07626fe166462986427b564f688706418af54e086c481b61a9299",
    "91bfd898fa56c07131b6fb2b65af89e51e1e71892f91dfcfb6bcccd6a7d2d778",
-   "a87ae8617e67625698b57361ebb20db898183cb0618d85416d4de22c7944892c",
    "fe7dd77bc88d1f218a89f6a5202b1279e0ec741d093cad8f389fff3be76c79bd",
    "e1692760f5147309cbf716147c57973f46a35c6fd09578c0d4d267d7655bce0f",
    "ea1fc5a4f75a7abe8a0f3d15533091030c38c74213e5c5d9cde6c6d016115c05",
@@ -849,6 +848,9 @@
     ]
    }
   }
+ },
+ "revoked": {
+  "a87ae8617e67625698b57361ebb20db898183cb0618d85416d4de22c7944892c": "NIP-04 decrypt not strict: 15 of 4096 stranger keys open an envelope (b749aeb2dc)"
  },
  "notPinned": {
   "index.html": "Unity writes it from the template at build time; a completed WebGL build pins it"
