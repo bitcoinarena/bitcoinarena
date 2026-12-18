@@ -19,8 +19,9 @@ test('wf1489-bypass-body-limit-2: a peer seat\'s /emergency-departures and /abse
   const evil = createServer(async (req, res) => {
     const door = req.url.split('?')[0];
     if (door !== '/emergency-departures' && door !== '/absences') { res.writeHead(404); return res.end(); }
-    const s = served[door] = { sent: 0, finished: false };
+    const s = served[door] = { sent: 0, finished: false, closed: false };
     res.on('finish', () => { s.finished = true; });
+    res.on('close', () => { s.closed = true; });
     res.writeHead(200, { 'content-type': 'application/json' });
     res.write(door === '/absences' ? '{"departures":["' : '{"requests":["');
     const chunk = Buffer.alloc(1024 * 1024, 0x61);
