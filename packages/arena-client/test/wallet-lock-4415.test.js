@@ -10,6 +10,9 @@ import { holdWallet, walletLockName, WALLET_BUSY } from '../src/verify-page.js';
 
 const A = new Uint8Array(32).fill(0xab), B = new Uint8Array(32).fill(0xcd);
 const tick = () => new Promise((r) => setImmediate(r));
+// the lock name is a WebCrypto digest, which answers from the thread pool: on a loaded runner later than any fixed count of ticks
+const pause = () => new Promise((r) => setTimeout(r, 2));
+const until = async (ok, step = pause) => { for (const end = Date.now() + 10000; !ok() && Date.now() < end;) await step(); };
 
 function lockManager() {
   const held = new Map(), queue = new Map();
@@ -52,14 +55,14 @@ test('two tabs, one wallet: the second is told and waits; it gets the wallet whe
   assert.equal(t1.ok, true); assert.equal(t1.waited, false);
   let busy = 0, second = null;
   holdWallet(A, { locks, onBusy: () => busy++ }).then((r) => { second = r; });
-  for (let i = 0; i < 20; i++) await tick();
+  await until(() => busy);
   assert.equal(busy, 1, 'the second tab is told the wallet is open in another tab');
   assert.equal(second, null, 'and does not get the wallet (its app is not framed)');
   // another wallet in a third tab is not held up
   const t3 = await holdWallet(B, { locks });
   assert.equal(t3.ok, true); assert.equal(t3.waited, false);
   t1.release();
-  for (let i = 0; i < 20 && !second; i++) await tick();
+  await until(() => second);
   assert.equal(second && second.ok, true); assert.equal(second.waited, true);
   second.release(); t3.release();
 });
@@ -90,7 +93,8 @@ test('no Web Locks here (a file copy, an opaque origin): the heartbeat in the pa
   let busy = 0;
   const stop = new AbortController();
   const p2 = holdWallet(A, { locks: null, kept, now, timers, tab: 'two', signal: stop.signal, onBusy: () => busy++ });
-  for (let i = 0; i < 5; i++) { await tick(); if (beats[0]) beats[0](); }
+  // one beat per turn of the waiting tab, whose every turn moves the clock 2 s
+  await until(() => busy, async () => { await tick(); if (beats[0]) beats[0](); });
   assert.equal(busy, 1, 'a fresh heartbeat of another tab: told, waits');
   stop.abort();
   assert.deepEqual(await p2, { ok: false, why: 'stopped' });
