@@ -74,7 +74,9 @@ test('wf1489-a45-refute-19-s2-1: more live drivers than GHOST_RUNS_KEEP re-walk 
   const walked = ghosts.walked - before;
   console.log(`FACTS ${N} drivers, ${T} ticks then 1 more each: the second pictures walked ${walked} ticks in ${Date.now() - t0} ms (warm: ${N}); first truck at ${at}; warm runs held ${ghosts.runs.size}`);
   assert.equal(at, T);
-  assert.ok(walked <= 2 * N, `every picture re-walked its run from the join tick: ${walked} ticks for ${N} new ones`);
+  // kanban #5839: the drivers past KEEP have no warm run and walk their T + 1 ticks again; every warm one walks its one new tick. At 1,024 warm
+  // runs that is 1,624 of 1,030 x 101 (the old bound 2 x N held only at that scale); round robin would walk N x (T + 1)
+  assert.ok(walked <= N + (N - KEEP) * (T + 1), `every picture re-walked its run from the join tick: ${walked} ticks for ${N} new ones`);
 });
 
 // kanban #2316: the room past GHOST_RUNS_KEEP comes from runs that are OVER, never from one still being driven. A seat
