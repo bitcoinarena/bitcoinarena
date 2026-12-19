@@ -30,7 +30,6 @@ import { ticksForMs, msForTicks } from '../../arena-protocol/src/tick.js';
 export const MARK_LAG_TICKS = 600;
 // GET /transcript keeps a built answer only for a chain of at least this many batches (kanban #4388): a shorter one is cheaper to build than to keep
 export const HANDOVER_KEEP_FROM = 64;
-import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
 import { worldSecretFits } from '../../arena-protocol/src/seed.js';
 import { copiedRunApplies, COPIED_RUN_RULE_HASH, copiedRunRuleHashFor, copiedRunOf, copiedRunByReceipt, runInputs } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612, #4093
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #4093: the one 1.9.31 cut-over height (ruling #4355 VERSIONS)
@@ -116,10 +115,12 @@ export const ENTRY_PROOF = 'ENTRY_PROOF';   // kanban #3824: an entry of a new-v
 const contractFacts = new Map();
 // EVERY NEXT BLOCK GAME ID (kanban #2991, gap in #2654/#2655): the truck core's fifth input word is the practice switch in every version, and
 // the refusals compared against manifest v1 (495516ae) alone - the live v8 (b6f824f7) took practice ticks and player-declared liquidations in
-// paid runs. Every known-good game named 'nextblock' now (a new version is added there before seats host it).
-const NEXTBLOCK_GAME_HEXES = new Set(Object.entries(KNOWN_GOOD_GAMES).filter(([, g]) => g && g.name === 'nextblock').map(([id]) => id));
-// AND EVERY NEXT BLOCK VERSION THIS SEAT HOSTS (kanban #2991, measured on the live tree 2026-11-20: its known-games.js did not list v8
-// b6f824f7, the version it hosts): server.js names its hosted games here at start and at every install or update
+// paid runs. EVERY NEXT BLOCK VERSION THIS SEAT HOSTS (kanban #2991, measured on the live tree 2026-11-20: its known-games.js did not list v8
+// b6f824f7, the version it hosts): server.js names its hosted games here at start and at every install or update, and a Round names its own.
+// FROM THE HOSTED MANIFESTS ONLY, NOT THE COMPILED KNOWN-GOOD TABLE (kanban #3924 step 2, §25A.2: "everything a round needs comes from the
+// signed manifest the nodes serve"): a seat opens only rounds of the games it hosts (plugins.js pluginForRound), so the table's ids added
+// nothing to any round a seat can hold - every known-good Next Block version is named here from its own manifest once hosted.
+const NEXTBLOCK_GAME_HEXES = new Set();
 /** The Next Block game ids a staked round refuses practice ticks for (read by tests and the seat's checks). */
 export const nextblockGameIds = () => [...NEXTBLOCK_GAME_HEXES].sort();
 export function noteNextblockGames(hosted) {
@@ -329,6 +330,7 @@ export class Round {
     // THE GAMES THIS NODE HOSTS (§0A.4; M3 R1): a round is opened only on one of them, on a core installed for
     // it, and its run length is that core's.
     this.plugins = hostedPlugins(plugins);
+    noteNextblockGames(this.plugins);   // kanban #3924: its own hosted Next Block versions, from their manifests
     // Read once, and made on the first ask if the file has none. A node that
     // could not sign would have to answer a checkpoint with something other
     // than a receipt, and there is no such answer.
