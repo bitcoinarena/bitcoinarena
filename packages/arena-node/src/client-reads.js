@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { clientOf, hostedRound, PLAY_MIN_PROTOCOL } from './hosted-client.js';
 import { assetRefsOf } from './plugin-check.js';
-import { protocolMostOf } from './game-protocol-most.js';
+import { protocolMostOf, mostOfGame } from './game-protocol-most.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const LIST = /SUPPORTED_PROTOCOL_VERSIONS\s*=\s*Object\.freeze\(\s*\[([^\]]*)\]\s*\)/g;
@@ -115,11 +115,15 @@ export function clientReadsRound(entry, contract) {
     why: `${nameOf(entry)}'s pinned client ${r.client.slice(0, 8)} cannot read protocol ${v} (it reads ${rangeText(r.versions)}): a round of it at ${v} is unplayable` };
 }
 
-/** The highest version a game version is played at: its pinned client's (when known), else its manifest's or apps.lock's (protocolMostOf). */
+/**
+ * The highest version a game version is played at (kanban #5937): the lower of its pinned client's (when known) and its manifest's or
+ * apps.lock's (protocolMostOf) - game-protocol-most.js mostOfGame, the very function the duty caps a grid with. Before, the client's
+ * came first and the manifest's only as a fallback: a pin below the client (an intended cap, ruling #5234 (a)) had the duty write at the
+ * pin and this floor ask the client's most, so the seat refused its own duty's grid.
+ */
 export function gameMostOf(entry) {
   const r = entry ? clientRangeOf(entry) : null;
-  if (r && r.known && Number.isInteger(r.most)) return r.most;
-  return entry && entry.manifest ? protocolMostOf(entry.manifest) : null;
+  return mostOfGame(entry && entry.manifest ? protocolMostOf(entry.manifest) : null, r && r.known && Number.isInteger(r.most) ? r.most : null);
 }
 
 /** "1 .. 40" style: runs of the sorted list. */

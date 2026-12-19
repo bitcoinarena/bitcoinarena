@@ -33,7 +33,7 @@ import { peerEndpointRefusal } from './address-book.js';
 import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS, familyItemBase, legacyAppOf, DUTY_PROOF_APP_DEVS } from '../../arena-protocol/src/duty.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
 import { seriesId, seriesRound, isGridSeries } from '../../arena-protocol/src/series.js';
-import { protocolMostOf } from './game-protocol-most.js';   // kanban #4911: a day round its game version cannot speak is not playable
+import { protocolMostOf, mostOfGame } from './game-protocol-most.js';   // kanban #5937: one top for the duty and the floor; #4911: a day round its game version cannot speak is not playable
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 // kanban #3218
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
@@ -166,11 +166,9 @@ export function gridClientRefusal(templates, check) {
  * -> { version, held }: held when the version in force was above the game's most and the grid stays at max(written, most)
  */
 /** THE GAME'S MOST FOR THE CAP (kanban #5111, live 19:31Z: OPR v3's manifest names none, its client reads to 40): the lower of the manifest's /
- * apps.lock's (protocolMostOf) and the pinned client's (client-reads.js); either alone when the other is null. */
-export function mostOfGame(manifestMost, clientMost) {
-  const xs = [manifestMost, clientMost].filter((x) => Number.isInteger(x));
-  return xs.length ? Math.min(...xs) : null;
-}
+ * apps.lock's (protocolMostOf) and the pinned client's (client-reads.js); either alone when the other is null. kanban #5937: the function is
+ * game-protocol-most.js's, the one the seat's floor reads too (client-reads.js gameMostOf). */
+export { mostOfGame };
 
 /**
  * THE DAY'S PLAYABLE DAY ROUND AMONG THE SERIES HELD (kanban #4911/#4912, dayPlayableOf): `held` the seat's series templates, `ids` the family's game
