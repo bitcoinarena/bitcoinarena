@@ -263,6 +263,7 @@ import { runId as runIdOf } from './verdict.js';
 import { auditEligible, vrfSecretFor, decodeAudit, auditId, auditResultsHash, auditTickHash, auditTick, AUDIT_TICK_VERSION } from '../../arena-protocol/src/auditor.js';
 import { makeVrf, SUITE_SECP256K1_TAI } from '../../arena-protocol/src/vrf.js';
 import { entryId as entryIdOfContract } from '../../arena-protocol/src/contracts.js';
+import { entryReadBytes } from '../../arena-protocol/src/audit-answers.js';
 import { runSourceOnce, tryExample } from './market-test.js';
 import { MARKET_HOSTS, checkMarketCode, encodeSourceList, hostListProblem, marketHostProblem } from '../../arena-protocol/src/market-check.js';
 import { sourcePlan, payDeposit, depositBlock, signedProposal } from './source-ballot.js';
@@ -467,7 +468,7 @@ import { readBody as readRequestBody, attachBody, BODY_MOST } from './body-read.
 // is not read (not 200) has its body cancelled. A peer that answers too much proves nothing and is treated as down.
 /** GET /entry-void: one ENTRY_VOID record as JSON (the same cap verify.js uses, kanban #1744). */
 const SEAT_ENTRY_VOID_BYTES = 1024 * 1024;
-/** One contract or one handout or one record as bytes or JSON (/round, /entry, /handout, /order-locks, /payout-address). */
+/** One contract or one handout or one record as bytes or JSON (/round, /handout, /order-locks, /payout-address); an entry is read up to entryReadBytes(). */
 const SEAT_RECORD_BYTES = 4 * 1024 * 1024;
 /** A listing (/cancels of a round). */
 const SEAT_LISTING_BYTES = 16 * 1024 * 1024;
@@ -1880,7 +1881,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const x = await fetch(`${b}/entry?id=${eid}`, { signal: AbortSignal.timeout(2500) });
           if (!x.ok) { await dropSeatBody(x); continue; }
           // kanban #2820: only the entry asked for - a peer answered any entry's bytes and its player key was shown as this entry's donor
-          const e = decodeEntryContract(await seatBody(x, SEAT_RECORD_BYTES));
+          const e = decodeEntryContract(await seatBody(x, entryReadBytes()));
           if (toHex(idOfEntry(e)) !== eid) continue;
           entryPlayers.set(eid, toHex(e.playerPubkey)); break;
         } catch { /* the next seat */ }
@@ -2052,10 +2053,6 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   // ANOTHER SEAT'S ANSWER, READ UP TO A BOUND (kanban #1540): textUpTo / jsonUpTo / listedGames live in peer-read.js since #1723,
   // shared with the duty poster's own read of the census seats' GET /games
-  // A PEER'S ENTRY, HANDOUT AND PAYOUT ADDRESS, READ UP TO A CAP (kanban #2368, refute of #1829 / #2244 / #2327): takeEntryParts, takeAcceptedEntry
-  // and replayOrder read them with r.json() / r.arrayBuffer(), so one committee seat answering tens of MB was buffered whole by every honest seat on
-  // every pass. An EntryContract is a few hundred bytes; a handout is never larger than a body POST /handout takes (BODY_MOST).
-  const ENTRY_MAX_BYTES = 64 * 1024, PAYOUT_ADDRESS_MAX_BYTES = 64 * 1024, HANDOUT_MAX_BYTES = BODY_MOST;
   async function takeGame({ game, from, replaces = null, head = false }) {
     if (!pluginsDir) return { ok: false, status: 409, why: 'this seat keeps no installed games (no plugins directory)' };
     from = String(from || '').replace(/(?<!\/)\/+$/, '');
@@ -4501,7 +4498,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const r = await fetch(`${base}/entry?id=${entryHex}`, { signal: AbortSignal.timeout(10000) });
       if (!r.ok) { await dropSeatBody(r); return { ok: false, why: `${base} holds no entry ${entryHex.slice(0, 16)}` }; }
       const proof = entryProofFromHeader(r.headers.get(ENTRY_PROOF_HEADER));   // kanban #3824
-      const bytes = await seatBody(r, SEAT_RECORD_BYTES);   // kanban #1900
+      const bytes = await seatBody(r, entryReadBytes());   // kanban #1900, #5848
       { const no = notAnOrder(bytes); if (no) return { ok: false, why: no }; }
       try { round.importEntry(bytes, entryHex, { proof }); } catch (e) { return { ok: false, why: e.message }; }
     }
@@ -10040,7 +10037,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const r = await peerGet(`${base}/entry?id=${entryHex}`);
         if (!r.ok) { try { await r.body?.cancel(); } catch { /* gone */ } continue; }
         proof = entryProofFromHeader(r.headers.get(ENTRY_PROOF_HEADER));   // kanban #3824: checked by round.enter for a new-version round
-        entry = decodeEntryContract(await peerBody(r, BODY_MOST));
+        entry = decodeEntryContract(await peerBody(r, entryReadBytes()));
       } catch { continue; }
       if (toHex(idOfEntry(entry)) !== entryHex || toHex(entry.roundId) !== toHex(rid)) continue;   // the bytes hash to the id, of this round
       // THE THRESHOLD OF SEATS HOLDING IT IS ENOUGH (kanban #2096): waiting only for signed results naming it was a wait-for cycle. A seat short of one entry
@@ -16755,7 +16752,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'POST' && url.pathname === '/entry') {
         // EVERY STEP OF THE ORDER WITH ITS TIME (kanban #618, step-log.js): one [steps] line when the answer leaves
         const steps = stepLog('entry', '-', { keep: txRecord.keep }).on(res);
-        const contract = decodeEntryContract(await read(req));
+        const contract = decodeEntryContract(await read(req, entryReadBytes()));   // kanban #5848
         steps.named('round ' + toHex(contract.roundId).slice(0, 8)).at('body');
         // THE ENTRY PROOF FIRST (kanban #3824, RULED 2026-11-28): a round of ENTRY_PROOF_VERSION or later takes an entry only with the session key's
         // signature over its id (header x-arena-entry-proof), refused 400 before any other check - never taken, never relayed, never holding a session key.
