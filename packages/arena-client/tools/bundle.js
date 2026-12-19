@@ -377,6 +377,7 @@ out += '         entryUnlocks: entryUnlocks, itemUnlocksOf: itemUnlocksOf,\n';
 out += '         entryBreakdown: entryBreakdown, pendingWindowLine: pendingWindowLine, savedLockExpiration: savedLockExpiration,\n';
 out += '         localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,\n';
 out += '         pocketMode: pocketMode, pocketLobby: pocketLobby, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer,\n';   // kanban #4895
+out += '         framedRoundOf: framedRoundOf, framedSawFinal: framedSawFinal, collectFramedRound: collectFramedRound, framedHold: framedHold,\n';   // kanban #5845
 out += '         locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,\n';   // kanban #4895: the pocket's need, the main wallet's federation   // kanban #3216: the page uses them (#3124, #3123, #3107)
 out += '         toHex: toHex, fromHex: fromHex };\n})();\n';
 out += 'if (typeof module !== "undefined") module.exports = ARENACLIENT;\n';

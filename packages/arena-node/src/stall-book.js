@@ -15,6 +15,7 @@
 //   checking  a seat checks a claim's stalled list on its own draw (stall.js checkStallProof). A signed result held here clears nobody: a claim stands on what it carries (#1052)
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { censusDoneTo, fillRoundCensusAll, roundsOfRoot } from './round-census.js';
 import { provenSeating } from '../../arena-protocol/src/presence.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { NO_QUORUM_FINAL_GRACE_MS, stallSettlementPoint } from '../../arena-protocol/src/constants.js';
@@ -22,7 +23,6 @@ import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { PROVISIONALLY_FINAL } from '../../arena-protocol/src/objection.js';
 import { resultFinality } from './finality.js';
 import { STALL_STAGE, STALL_WINDOW_MS, STALL_SETTLEMENT_WAIT_MS, signStallNote, verifyStallNote, decodeStallNote, stallsOut, settlementNotesCount, stallNoteCounts, stallCloseMs, stallWindow, stalledFrom, stallH3Of, STALL_SEASON_BLOCKS, checkStallProof } from '../../arena-protocol/src/stall.js';
-import { roundsAfter } from './rounds-paged.js';
 
 /** Notes are kept this long past their round's close: a census reads 72 h, and a posting is made a day ahead. */
 const STALL_KEEP_MS = 7n * 86400000n;
@@ -283,41 +283,64 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    * THE STALLED, FOR A CENSUS THIS NODE POSTS. `entries` the census past its absent, `t` the census block's median time in ms, `ask(w)` an async answering { notes, certs } (hex)
    * from other seats, each taken first. Answers { stalled, certs }: the claims (stall.js stalledFrom) and, by `${seatRound}:settlement`, the certificates they rest on.
    */
-  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> { n, ids, heights }, the rounds' ids (32 bytes each)
-  // and census heights in rowid order. kanban #5537: an object and a hex id kept 128 bytes of heap a round, 113 MB at a seat's 926k rounds;
-  // packed, a round takes 36 bytes, and a root reserves room for 8 rounds (288 bytes) at first and doubles it when full, so a root with few
-  // rounds holds more than 36 bytes for each. A round deleted since keeps its place and its id,
-  // and a later round that takes its rowid is not read, as before.
-  const ROOT_START = 8;
+  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> { n, ids, heights, upTo }, the rounds' ids
+  // (32 bytes each) and census heights in rowid order. kanban #5537: an object and a hex id kept 128 bytes of heap a round, 113 MB at a seat's
+  // 926k rounds; packed, a round takes 36 bytes; a root reserves room for 1 round at first and doubles it when full (kanban #5836: 8 at first
+  // left 4,096 single-round roots holding 1 MiB of buffers). A round deleted since keeps its place and its id, and a later round that takes its
+  // rowid is not read, as before.
+  // kanban #5836: BY SQL, NOT BY DECODING EVERY ROUND. The first posting decoded all of a seat's contracts here (7.3-8.7 s at 926k rounds);
+  // now each round's root is kept in round_census (round-census.js) and a root's rounds are read by it, only for the roots asked. Rounds the
+  // steps after start have not reached yet are indexed first, at once (in SQL, no decode). A root's rounds up to done_to are final and kept;
+  // any past it are read again at the next ask.
+  const ROOT_START = 1;
   const byRoot = new Map();
-  let scannedTo = 0;
-  function roundsNamingRoot(rootHex) {
-    for (const r of roundsAfter(db, 'rowid AS n, round_id, contract', scannedTo)   /* kanban #3904: a page at a time */) {
-      scannedTo = Number(r.n);
-      let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
-      if (!(c.censusRoot instanceof Uint8Array)) continue;
-      const k = toHex(c.censusRoot);
-      let x = byRoot.get(k);
-      if (!x) byRoot.set(k, x = { n: 0, ids: Buffer.alloc(32 * ROOT_START), heights: new Uint32Array(ROOT_START) });
-      if (x.n === x.heights.length) {
-        const ids = Buffer.alloc(64 * x.n), heights = new Uint32Array(2 * x.n);
-        ids.set(x.ids); heights.set(x.heights);
-        x.ids = ids; x.heights = heights;
-      }
-      x.ids.set(r.round_id, 32 * x.n); x.heights[x.n] = c.censusHeight; x.n++;
+  const pushRound = (x, rid, height) => {
+    if (x.n === x.heights.length) {
+      const ids = Buffer.alloc(64 * x.n), heights = new Uint32Array(2 * x.n);
+      ids.set(x.ids); heights.set(x.heights);
+      x.ids = ids; x.heights = heights;
     }
-    return byRoot.get(String(rootHex).toLowerCase()) || null;
+    x.ids.set(rid, 32 * x.n); x.heights[x.n] = height; x.n++;
+  };
+  function roundsNamingRoot(rootHex) {
+    const k = String(rootHex).toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(k)) return null;
+    fillRoundCensusAll(db);
+    const doneTo = censusDoneTo(db);
+    let x = byRoot.get(k);
+    if (!x) byRoot.set(k, x = { n: 0, ids: Buffer.alloc(32 * ROOT_START), heights: new Uint32Array(ROOT_START), upTo: 0 });
+    const late = [];
+    for (const r of roundsOfRoot(db, k, x.upTo)) {
+      if (Number(r.n) <= doneTo) pushRound(x, r.round_id, Number(r.height)); else late.push(r);
+    }
+    if (doneTo > x.upTo) x.upTo = doneTo;
+    if (!late.length) return x.n ? x : null;
+    const y = { n: 0, ids: Buffer.alloc(32 * (x.n + late.length)), heights: new Uint32Array(x.n + late.length) };
+    y.ids.set(x.ids.subarray(0, 32 * x.n)); y.heights.set(x.heights.subarray(0, x.n)); y.n = x.n;
+    for (const r of late) pushRound(y, r.round_id, Number(r.height));
+    return y;
   }
   /** The first round naming the census root below `height` that is a duty posting's, in rowid order: { rid hex, height }, or null. */
   function dutyRoundOf(rootHex, height) {
     const x = roundsNamingRoot(rootHex);
     for (let i = 0; x && i < x.n; i++) {
       if (!(x.heights[i] < height)) continue;
-      const rid = x.ids.toString('hex', 32 * i, 32 * i + 32);
-      const d = presence.dutyOf(rid);
-      if (d && d.ok) return { rid, height: x.heights[i] };
+      // kanban #5836: by the id's bytes, a hex string only for the round it answers
+      const d = presence.dutyOfId ? presence.dutyOfId(x.ids, 32 * i) : presence.dutyOf(x.ids.toString('hex', 32 * i, 32 * i + 32));
+      if (d && d.ok && namesRoot(x, i, rootHex)) return { rid: x.ids.toString('hex', 32 * i, 32 * i + 32), height: x.heights[i] };
     }
     return null;
+  }
+  // kanban #5836: round_census reads a contract's root and height at their places without decoding it; the round the walk names is decoded
+  // here, and passed over unless it parses and names that root at that height - the index before held only rounds that parsed. A round deleted
+  // since has no contract left to read and keeps its place, as before.
+  function namesRoot(x, i, rootHex) {
+    const row = db.prepare('SELECT contract FROM rounds WHERE round_id = ?').get(x.ids.subarray(32 * i, 32 * i + 32));
+    if (!row) return true;
+    try {
+      const c = decodeRoundContract(new Uint8Array(row.contract));
+      return c.censusRoot instanceof Uint8Array && toHex(c.censusRoot) === String(rootHex).toLowerCase() && Number(c.censusHeight) === x.heights[i];
+    } catch { return false; }
   }
   /**
    * THE STALLED TO CARRY FORWARD into a census at `censusHeight` (kanban #1350): from the claims this seat holds, newest first, each node an earlier

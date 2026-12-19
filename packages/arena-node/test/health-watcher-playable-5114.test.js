@@ -81,3 +81,22 @@ test('#5114 the watcher\'s pass alerts it and its log line carries the per-game 
   const line = JSON.parse(report(r, cfg).split('\n')[0]);
   assert.deepEqual(line.playable, ['Orange Pill Run 12-15: UNREADABLE 1 of 1 series (protocol 41, client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z']);
 });
+
+test('#5114 (12-19) labelled by the day the first round starts, not by /duty covers; gone from the listing after its start = started, no alert', () => {
+  // the 12-15 00:00Z primary held under a day entry that covers 12-16 (as the live /duty served it for 12-19 on 12-19)
+  const d = { node: 'ab'.repeat(32), days: [{ period: 'next', covers: '2026-12-16', apps: [], clientCheck: [chk('orange-pill-run', TOMORROW, 40, true)] }] };
+  const before = { nowMs: TOMORROW - 10 * 60000, lists: [{ games: GAMES, rounds: [round(OPR, TOMORROW, false)] }], duty: [d] };
+  const st = {}, streak = (k, on) => (st[k] = on ? (st[k] || 0) + 1 : 0);
+  const ps = playableProblems(before, { problems: [], streak, confirm: 2 });
+  assert.match(ps[0].title, /^Orange Pill Run 12-15: first round 00:00Z not seated 10 min before start/);
+  assert.match(ps[0].needs, /ARENA_DUTY_LATE_DAY=orange-pill-run:2026-12-15/);
+  assert.match(playableLines(before)[0], /^Orange Pill Run 12-15: .*NOT SEATED$/);
+  // 5 min after its start the listing no longer has it (another round of another game is listed): started, nothing alerted
+  const after = { ...before, nowMs: TOMORROW + 5 * 60000, lists: [{ games: GAMES, rounds: [round(RPS, TOMORROW + 15 * 60000, true)] }] };
+  assert.deepEqual(playableProblems(after, { problems: [], streak, confirm: 2 }), []);
+  assert.match(playableLines(after)[0], /^Orange Pill Run 12-15: .*, started$/);
+  // before its start and not listed: still NOT LISTED
+  const unlisted = { ...after, nowMs: TOMORROW - 5 * 60000 };
+  assert.match(playableLines(unlisted)[0], /NOT LISTED$/);
+  assert.match(playableProblems(unlisted, { problems: [], streak, confirm: 2 })[0].title, /not listed 5 min before start/);
+});

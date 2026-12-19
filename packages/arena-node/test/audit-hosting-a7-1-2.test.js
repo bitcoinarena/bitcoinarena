@@ -19,6 +19,9 @@ import { trialRun } from '../src/plugin-trial.js';
 import { scanSource } from '../src/plugin-check.js';
 import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 
+// kanban #5405: the spinning replay is ended at a CALL_MS of 20 s (core-sandbox.js ARENA_CALL_MS), not 120 s; the other game's
+// close must still answer well inside it, so a pool that holds it until the spin ends fails
+const CALL_MS = 20000;
 const DIR = mkdtempSync(join(tmpdir(), 'audit-hosting-a7-1-2-'));
 const coreSrc = (step) => `export const CORE = Object.freeze({
   name: 'tick', RUN_TICKS: 10, INPUT_WORDS: 5,
@@ -36,17 +39,18 @@ const coreOf = (src, n) => { const f = join(DIR, `core-${n}.mjs`); writeFileSync
 const job = (core, key, word) => ({ key, core, objected: false, transcript: { ticks: Array.from({ length: 3 }, (_, i) => ({ tick: i, words: [word, 0, 0, 0, 0] })) },
   entry: { joinTick: 0 }, options: { seedWord: 7 } });
 
-test('a7-1-2: one hosted game\'s replay that does not stop does not hold another game\'s close for CALL_MS', { timeout: 200000 }, async () => {
+test('a7-1-2: one hosted game\'s replay that does not stop does not hold another game\'s close for CALL_MS', { timeout: 60000 }, async () => {
   // the spinning game passes the store's scan and trial (no replay is run by the trial)
   assert.deepEqual(scanSource(SPIN), [], 'the scan finds nothing');
   const t = trialRun(SPIN, { resultType: RESULT_TYPE.REPLAY, runTicksMax: 10 });
   console.log('  a7-1-2 trial:', JSON.stringify(t));
   assert.equal(t.ok, true, `the trial passes it: ${t.why}`);
+  process.env.ARENA_CALL_MS = String(CALL_MS);   // read by the replay worker each job starts
   const pool = new ReplayPool();   // what verify.js builds for a seat
   const t0 = Date.now();
   const spun = pool.submit(job(coreOf(SPIN, 1), 'evil:run', 4242));
   const fair = pool.submit(job(coreOf(FAIR, 2), 'nextblock:run', 1));
-  const BOUND = 15000;
+  const BOUND = CALL_MS - 5000;
   const first = await Promise.race([fair.then((a) => ({ fair: a })), new Promise((r) => setTimeout(() => r({ late: true }), BOUND))]);
   console.log(`  a7-1-2: after ${Date.now() - t0} ms: ${first.late ? 'the other game\'s close is still waiting behind the spinning replay' : `answered ${JSON.stringify(first.fair).slice(0, 120)}`}`);
   const late = !!first.late;

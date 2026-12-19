@@ -1101,6 +1101,7 @@ export function openStore(path = ':memory:') {
       own_sig     TEXT,
       certificate TEXT,
       stored_ms   INTEGER NOT NULL,
+      reports     TEXT,
       PRIMARY KEY (round_id, k)
     );
     -- the batches still waiting for their certificate, read on every order tick (kanban #576: a full scan of every batch, every 500 ms)
@@ -1934,6 +1935,8 @@ export function openStore(path = ':memory:') {
   // A DONATION SEND'S LUD-21 VERIFY URL (kanban #3828): the proof the address issued the plan's invoice, handed with the plan; '' on every older row
   for (const t of ['winnings_sends', 'donation_sends'])
     if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'verify')) db.exec(`ALTER TABLE ${t} ADD COLUMN verify TEXT NOT NULL DEFAULT ''`);
+  // THE SIGNED PROPOSALS CARRIED WITH A BATCH RECORD (RULED #5533 (a)): a store from before gets the column; its rows carry none
+  if (!db.prepare('PRAGMA table_info(market_batches)').all().some((c) => c.name === 'reports')) db.exec('ALTER TABLE market_batches ADD COLUMN reports TEXT');
   if (!db.prepare('PRAGMA table_info(pool_nonces)').all().some((c) => c.name === 'attempt'))
     db.exec('ALTER TABLE pool_nonces ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0');
   // AN OBJECTION NAMES ITS BLOCK (§13A, RULED 2026-09-24): the window places it by that block, not by when it came.
@@ -2057,6 +2060,19 @@ export function openStore(path = ':memory:') {
   // AND A REVEAL'S SESSION-KEY SIGNATURE (kanban #4381, ruling #4439 (a), version 40): a row from before (or of an earlier round) holds none
   if (!db.prepare('PRAGMA table_info(head_to_head_reveals)').all().some((c) => c.name === 'proof'))
     db.exec('ALTER TABLE head_to_head_reveals ADD COLUMN proof BLOB');
+  // A ROUND'S CENSUS ROOT, READ ONCE (kanban #5836): the stall book's first census posting decoded every stored contract on the event loop to
+  // find the rounds naming one root (7.3-8.7 s at a seat's 926k rounds). Each round's root, census height (u32 BE) and version (u16 BE), as
+  // its contract's bytes hold them, are kept here by the rounds table's rowid `n`: written when the round is (round.js), and for the rounds
+  // from before by round-census.js in steps after start. Separate tables, not a column on rounds: CREATE INDEX on a new rounds column reads
+  // the whole rounds table at start (#5530: start must stay fast); these start empty. A row stays when its round is deleted, and a later round
+  // given the same rowid is not indexed - as the book's in-memory index before (#5537). round_census_fill.done_to: every rounds rowid up to it
+  // has its row.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS round_census (root BLOB NOT NULL, n INTEGER NOT NULL, round_id BLOB NOT NULL, height BLOB, version BLOB,
+      PRIMARY KEY (root, n)) WITHOUT ROWID;
+    CREATE UNIQUE INDEX IF NOT EXISTS round_census_by_n ON round_census (n);
+    CREATE TABLE IF NOT EXISTS round_census_fill (k INTEGER PRIMARY KEY CHECK (k = 0), done_to INTEGER NOT NULL);
+  `);
   return db;
 }
 
