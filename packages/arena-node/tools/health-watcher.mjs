@@ -57,6 +57,10 @@ const range = (host, from, to) => { const out = []; for (let p = from; p <= to; 
 const list = (s) => String(s || '').split(/[\s,]+/).filter(Boolean);
 
 // CONFIG: every number the watcher acts on, from the environment
+/** kanban #4886: 'tn4=<cli args>;b=<cli args>' -> [{ name, cli }]; an entry without '=' or a name is skipped */
+export const macBitcoindsConfig = (v) => String(v || '').split(';').map((x) => x.trim()).filter((x) => x.indexOf('=') > 0)
+  .map((x) => ({ name: x.slice(0, x.indexOf('=')).trim(), cli: x.slice(x.indexOf('=') + 1).trim() })).filter((m) => m.name && m.cli);
+
 export function config(env = process.env, argv = []) {
   const n = (k, d) => (env[k] != null && env[k] !== '' ? Number(env[k]) : d);
   const testHost = env.HW_HOST_SEATS ? list(env.HW_HOST_SEATS) : range('127.0.0.1', 31221, 31281);
@@ -95,6 +99,9 @@ export function config(env = process.env, argv = []) {
     minercGapMs: n('HW_MINERC_GAP_MIN', 15) * 60000,
     tomorrowByHour: n('HW_TOMORROW_BY_HOUR', 18),       // tomorrow unposted after this UTC hour is a problem (rounds need ~4.5 h)
     minerc: { host: env.HW_MINERC_HOST || 'arena@192.0.2.68', dir: env.HW_MINERC_DIR || 'arena-minerC' },
+    // kanban #4886: the old host's bitcoinds the second-host guardians need, asked over the miner C ssh (HW_MINERC_HOST):
+    // HW_MAC_BITCOINDS='name=<bitcoin-cli and its args>;...' - nothing set, nothing checked
+    macBitcoinds: macBitcoindsConfig(env.HW_MAC_BITCOINDS),
     chat: { url: env.HW_CHAT_URL || 'https://seat.example.com/arenachat/api/channels/1/messages', tokenFile: env.HW_CHAT_TOKEN_FILE || `${H}/.config/blwp/arenachat-token`,
       mention: env.HW_MENTION || '@owner' },
     probeCensus: env.HW_PROBE_CENSUS !== '0',
@@ -185,6 +192,8 @@ export async function gather(io, cfg, state, nowMs) {
   const old = [...new Set([...memPubs, ...pendingTxs(f.pending).filter((t) => state.pendingSeen && state.pendingSeen[t.txid] && nowMs - state.pendingSeen[t.txid] >= cfg.pendingAgeMs).map((t) => t.txid)])];
   if (old.length) f.minerc = await io.minercCheck(old);
   if (io.topProcs && f.load[2] > cfg.loadMax) f.top = await io.topProcs();
+  // kanban #4886: each old-host bitcoind's block count, null when it does not answer
+  if (io.macBitcoind && (cfg.macBitcoinds || []).length) { f.macBitcoinds = []; for (const m of cfg.macBitcoinds) f.macBitcoinds.push({ name: m.name, blocks: await io.macBitcoind(m.cli).catch(() => null) }); }
   // g. the gateways, one after the other; each reading judged against the last one kept (its balance, its drops of the window)
   f.gateways = [];
   if (io.gateway) for (const g of cfg.gateways) f.gateways.push(await io.gateway(g, (state.gw || {})[g.name] || null).catch((e) => ({ name: g.name, error: e.message })));
@@ -346,6 +355,11 @@ export function assess(f, prev, cfg) {
   const txs = [...new Map([...pendingTxs(f.pending), ...pubMemTxs(f, st.pubs)].map((t) => [t.txid, t])).values()], now = new Set(txs.map((t) => t.txid));
   for (const t of txs) if (!st.pendingSeen[t.txid]) st.pendingSeen[t.txid] = nowMs;
   for (const id of Object.keys(st.pendingSeen)) if (!now.has(id)) delete st.pendingSeen[id];
+  // kanban #4886: an old-host bitcoind down (2026-12-13 01:07Z: one crashed, the second-host guardians stopped and wallets could not join)
+  for (const m of f.macBitcoinds || []) {
+    const n = streak(`mac-bitcoind:${m.name}`, m.blocks == null);
+    if (m.blocks == null) problems.push({ key: `mac-bitcoind:${m.name}`, ticket: '4886', title: `old host bitcoind ${m.name} not answering`, lines: ['its keep-alive job should start it again within 60 s'], tried: ['nothing'], needs: 'the old host checked, see #4886', alert: n >= cfg.confirm });
+  }
   if (f.minerc === null && txs.some((t) => nowMs - st.pendingSeen[t.txid] >= cfg.pendingAgeMs)) {
     const n = streak('minerc-unreachable', true);
     problems.push({ key: 'minerc-unreachable', ticket: '759', title: 'miner C unreachable', lines: [`${txs.length} pending tx(s) wait`], tried: ['ssh'], needs: 'second machine checked, see #759', alert: n >= cfg.confirm });
@@ -659,6 +673,8 @@ export function realIo(cfg) {
       return out;
     },
     restartUnit: (unit) => run('systemctl', ['--user', 'restart', unit], { timeout: 120000 }),
+    // kanban #4886: an old-host bitcoind's block count over the miner C ssh, null when it does not answer
+    macBitcoind: async (cli) => { try { const v = Number(String(await ssh(`${cli} getblockcount`)).trim()); return Number.isFinite(v) ? v : null; } catch { return null; } },
     // which txids miner C lists: one ssh, the txids on stdin; null when the second machine does not answer
     minercCheck: async (txids) => {
       try {
