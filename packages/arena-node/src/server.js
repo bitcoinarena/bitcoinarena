@@ -362,6 +362,7 @@ import { heartbeatAgent, MAX_HEARTBEATS_PER_BATCH } from './heartbeat-agent.js';
 import { HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_BYTES } from '../../arena-protocol/src/heartbeat.js';
 import { presenceBook, BAD_PROOFS_PER_BODY } from './presence-book.js';
 import { stallBook } from './stall-book.js';
+import { startRoundCensusFill } from './round-census.js';
 import { presenceWindow, censusTimeMs, withoutAbsent } from '../../arena-protocol/src/presence.js';
 import { stallsOut } from '../../arena-protocol/src/stall.js';
 import { censusRootOf } from '../../arena-protocol/src/census.js';
@@ -5273,6 +5274,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     hand: async (notes) => { await Promise.all(networkSeats().map((u) => fetch(`${u}/stall-notes`, { method: 'POST', body: notes.join('\n'), signal: AbortSignal.timeout(8000) }).catch(() => {}))); } });
   const stallTimer = setInterval(() => { if (!shuttingDown) stall.tick().catch((e) => console.error(`[stall] ${e.message}`)); }, Number(process.env.ARENA_STALL_TICK_MS || 60000));
   stallTimer.unref();
+  // kanban #5836: the rounds from before get their census root rows in small steps after start (round-census.js), so the stall book reads a
+  // root's rounds by SQL; never at start (#5530)
+  startRoundCensusFill(round.db, { live: () => !shuttingDown, log: (m) => console.log(m), rows: Number(process.env.ARENA_ROUND_CENSUS_ROWS || 2000) });
   // LEFT OUT AS ABSENT, THIS NODE COMES BACK BY BEING SEEN (§5A.3, kanban #727): while a census of rounds it holds names it absent, it
   // signs a PRESENT for each of those rounds as its seating comes (drawn or not), keeps it, and hands it before the close to the round's
   // drawn (POST /presents: a seated node lists it in its SEEN, the proof that it was present) and to every seat (POST /presence) - so
