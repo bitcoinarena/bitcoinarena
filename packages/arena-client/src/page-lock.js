@@ -2883,6 +2883,29 @@ export async function entryHeldAt({ entryId, nodes, fetcher = fetch } = {}) {
     heldBy: asked.filter((_, i) => said[i] === 'held').map((n) => String(n).replace(/\/+$/, '')) };
 }
 
+/**
+ * A JOIN THAT GAVE UP ON ITS OWN SEATED ENTRY (kanban #5858, #5112 diagnosis 2026-12-19, round 6997a90c): the confirmation's join waited 90 s on slow
+ * and blind seats and said "no seat took the entry"; its entry was stored, locked, certified and won. The game asked again and every seat answered
+ * 400 "that round already seats ... 2 players" - the page showed "not entered" and the player never saw the win. After a timeout or a "round full" answer
+ * the page asks the seats for its own entries of the round (GET /entry?id=, entryHeldAt) and finishes as entered when one is held.
+ * NOT ON ONE SEAT'S WORD (the #3880 / #4157 bar): held by two of the listed addresses (one when only one is listed). A seat outside the round's
+ * committee answers 404, so a majority of the listed seats is no bar here (5 of 10 listed hold every entry of a 5-seat round).
+ * Answers { entryId, heldBy } for the newest of `entryIds` held so, else null.
+ */
+export const ROUND_FULL_WHY = /already seats .*players?|round is full|that table is full/i;   // round.js: 'that round already seats game "X"\'s 2 players'
+export function joinSaidRoundFull(why) { return ROUND_FULL_WHY.test(String(why || '')); }
+export async function ownEntrySeated({ entryIds, nodes, fetcher = fetch } = {}) {
+  const ids = [...new Set((entryIds || []).map((x) => String(x || '').toLowerCase()).filter((x) => /^[0-9a-f]{64}$/.test(x)))].reverse();
+  const addr = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
+  const bar = Math.min(2, new Set((nodes || []).map(addr)).size);
+  if (!bar) return null;
+  for (const id of ids) {
+    const h = await entryHeldAt({ entryId: id, nodes, fetcher });
+    if (new Set(h.heldBy.map(addr)).size >= bar) return { entryId: id, heldBy: h.heldBy };
+  }
+  return null;
+}
+
 /** A signer node committed the kept lock to `entryId`: from now on it is that entry's stake, not one to reuse. Final: never another entry. */
 export function markLockCommitted(storage, { roundId, playerPubkey, entryId }) {
   const who = { roundId, playerPubkey };

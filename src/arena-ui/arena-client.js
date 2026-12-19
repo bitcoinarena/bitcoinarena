@@ -33898,6 +33898,29 @@ async function entryHeldAt({ entryId, nodes, fetcher = fetch } = {}) {
     heldBy: asked.filter((_, i) => said[i] === 'held').map((n) => String(n).replace(/\/+$/, '')) };
 }
 
+/**
+ * A JOIN THAT GAVE UP ON ITS OWN SEATED ENTRY (kanban #5858, #5112 diagnosis 2026-12-19, round 6997a90c): the confirmation's join waited 90 s on slow
+ * and blind seats and said "no seat took the entry"; its entry was stored, locked, certified and won. The game asked again and every seat answered
+ * 400 "that round already seats ... 2 players" - the page showed "not entered" and the player never saw the win. After a timeout or a "round full" answer
+ * the page asks the seats for its own entries of the round (GET /entry?id=, entryHeldAt) and finishes as entered when one is held.
+ * NOT ON ONE SEAT'S WORD (the #3880 / #4157 bar): held by two of the listed addresses (one when only one is listed). A seat outside the round's
+ * committee answers 404, so a majority of the listed seats is no bar here (5 of 10 listed hold every entry of a 5-seat round).
+ * Answers { entryId, heldBy } for the newest of `entryIds` held so, else null.
+ */
+const ROUND_FULL_WHY = /already seats .*players?|round is full|that table is full/i;   // round.js: 'that round already seats game "X"\'s 2 players'
+function joinSaidRoundFull(why) { return ROUND_FULL_WHY.test(String(why || '')); }
+async function ownEntrySeated({ entryIds, nodes, fetcher = fetch } = {}) {
+  const ids = [...new Set((entryIds || []).map((x) => String(x || '').toLowerCase()).filter((x) => /^[0-9a-f]{64}$/.test(x)))].reverse();
+  const addr = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
+  const bar = Math.min(2, new Set((nodes || []).map(addr)).size);
+  if (!bar) return null;
+  for (const id of ids) {
+    const h = await entryHeldAt({ entryId: id, nodes, fetcher });
+    if (new Set(h.heldBy.map(addr)).size >= bar) return { entryId: id, heldBy: h.heldBy };
+  }
+  return null;
+}
+
 /** A signer node committed the kept lock to `entryId`: from now on it is that entry's stake, not one to reuse. Final: never another entry. */
 function markLockCommitted(storage, { roundId, playerPubkey, entryId }) {
   const who = { roundId, playerPubkey };
@@ -38400,7 +38423,7 @@ async function postHandout(stake, nodes, { fetcher = fetch, needed: asked, grace
       const r = await fetcher(at, { method: 'POST', body: stake.body, signal: AbortSignal.timeout(waitMs) });
       const said = r.ok && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-entry-close-in-ms') : null;
       const left = said === null || said === '' ? NaN : Number(said);
-      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
+      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, status: r.status, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
     } catch (e) {
       answers[i] = { node, why: `${node}: ${e.message}` };
     }
@@ -38460,7 +38483,12 @@ async function postHandout(stake, nodes, { fetcher = fetch, needed: asked, grace
   // one lying seat's, was kept. The seats that may hold a close are the handout's n signer nodes (nKeys, below) and never a seat that said it is
   // no signer node of this handout: f = min(those, n) - needed
   const nKeys = (() => { const k = keys || handoutKeys(stake); return Array.isArray(k) ? new Set(k.map((x) => (x instanceof Uint8Array ? toHex(x) : String(x)))).size : 0; })();
-  const notSigner = (a) => a && !a.ok && a.said && /not one of the signer nodes that handout was dealt to/.test(a.why || '');
+  // A SEAT THAT HOLDS NO SUCH ROUND TAKES NOTHING EITHER (kanban #5857, #5112 diagnosis 2026-12-19): a listed seat outside the round's seating
+  // answers 404 "this node holds no such round" (it never had the round), not the 409 non-signer answer. Counted as a possible seat, 5 such seats
+  // beside a 5-seat committee raised the need from 5 to 10 and the page refused its own join (round bcf4dd73, all 5 committee seats took it). It is
+  // the same explicit "I take nothing" answer as the 409: a box naming itself so gains nothing, so one box under two names still is not two seats.
+  const notSigner = (a) => a && !a.ok && a.said && (/not one of the signer nodes that handout was dealt to/.test(a.why || '')
+    || (a.status === 404 && /holds no such round/.test(a.why || '')));
   const mayHold = new Set(seatIds.filter((id, i) => !notSigner(answers[i]))).size;
   const seatCount = nKeys > 0 ? Math.min(mayHold, nKeys) : mayHold, f = Math.max(0, seatCount - needed);
   const seatCloseAtMs = !closes.length ? null : closes.length > f ? closes[f] : closes[0];
