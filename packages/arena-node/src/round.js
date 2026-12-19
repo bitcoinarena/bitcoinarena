@@ -69,6 +69,7 @@ import { firstMarkOutcome, startDeadlineOf, roundEndMs } from '../../arena-proto
 import { H2H_REVEAL_MIN_MS, marketOfRound } from '../../arena-protocol/src/manifest.js';
 import { marketWindowOf, decodeAttestation, encodeAttestation, attestationBodyId } from '../../arena-protocol/src/attested.js';
 import { isValueAttestationBytes, decodeValueAttestation, encodeValueAttestation, valueAttestationBodyId } from '../../arena-protocol/src/scalar.js';
+import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';   // kanban #3924: fallback for stored rounds of a version no longer hosted
 import { pluginForRound, hostedPlugins, runLengthFits, takeRunLength } from './plugins.js';
 import { LOCK_SET_MAX_ENTRIES } from '../../arena-protocol/src/lock-set.js';   // spec ruling #5227 point 3: what a round can seat
 import { POCKET_HEARD_SEATS, POCKET_HEARD_PER_SEAT } from '../../arena-protocol/src/pocket.js';   // spec ruling #5239 B; #5247
@@ -117,10 +118,12 @@ const contractFacts = new Map();
 // the refusals compared against manifest v1 (495516ae) alone - the live v8 (b6f824f7) took practice ticks and player-declared liquidations in
 // paid runs. EVERY NEXT BLOCK VERSION THIS SEAT HOSTS (kanban #2991, measured on the live tree 2026-11-20: its known-games.js did not list v8
 // b6f824f7, the version it hosts): server.js names its hosted games here at start and at every install or update, and a Round names its own.
-// FROM THE HOSTED MANIFESTS ONLY, NOT THE COMPILED KNOWN-GOOD TABLE (kanban #3924 step 2, §25A.2: "everything a round needs comes from the
-// signed manifest the nodes serve"): a seat opens only rounds of the games it hosts (plugins.js pluginForRound), so the table's ids added
-// nothing to any round a seat can hold - every known-good Next Block version is named here from its own manifest once hosted.
-const NEXTBLOCK_GAME_HEXES = new Set();
+// FROM THE HOSTED MANIFESTS FIRST (kanban #3924 step 2, §25A.2: "everything a round needs comes from the signed manifest the nodes serve"),
+// AND THE COMPILED KNOWN-GOOD TABLE KEPT AS A FALLBACK FOR IDS NOT HOSTED: a seat opens only rounds of games it hosts (pluginForRound) and is
+// drawn only for games its advertisement lists, but Round.batch does not ask the plugin again - a round stored while its version was hosted
+// stays open after that version leaves the apps list (removed at run time, or a restart with a shorter list; the 14 seats' lists differ,
+// measured 12-19). Without the table that seat would take practice ticks its committee refuses. The union keeps every verdict as it was.
+const NEXTBLOCK_GAME_HEXES = new Set(Object.entries(KNOWN_GOOD_GAMES).filter(([, g]) => g && g.name === 'nextblock').map(([id]) => id.toLowerCase()));
 /** The Next Block game ids a staked round refuses practice ticks for (read by tests and the seat's checks). */
 export const nextblockGameIds = () => [...NEXTBLOCK_GAME_HEXES].sort();
 export function noteNextblockGames(hosted) {

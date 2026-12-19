@@ -3,8 +3,8 @@
 // kanban #3924 step 2 (§25A.2 "listed or unlisted replaces the compiled known-good table"; "everything a round needs comes from the signed
 // manifest the nodes serve"): node code takes no game from the compiled known-good table. The Next Block ids whose staked rounds refuse
 // practice ticks (#2654, #2991) come from the games the seat hosts - their signed manifests - not from known-games.js.
-// No seat verdict changes: a seat opens only rounds of the games it hosts (plugins.js pluginForRound), and every hosted Next Block version is
-// named to round.js from its manifest, so the set a staked round is checked against is the same for every round a seat can hold.
+// Hosted manifests first; the compiled table stays as the fallback for ids no longer hosted (a stored open round of a removed version), so
+// no seat verdict changes. A newer version not in the table is covered once hosted, by server.js and by each Round.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -30,22 +30,25 @@ import { GAME as V12 } from '../../nextblock/plugin/nextblock-v12.js';
 const ALL = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 
-// first, before any Round is made in this process: nothing is named until a seat hosts it
-test('#3924: round.js names no Next Block game before the seat names its hosted games', () => {
-  assert.deepEqual(nextblockGameIds(), [], 'the practice refusal set starts empty - it comes from hosted manifests, not a compiled table');
+// first, before any Round is made in this process: the compiled table is only the fallback for ids not hosted (a round stored while its
+// version was hosted stays open after the version leaves the apps list, and Round.batch does not ask the plugin again)
+test('#3924: before any game is hosted, the practice refusal set is the known-good Next Block ids (fallback, same verdicts)', () => {
+  const knownNb = Object.entries(KNOWN_GOOD_GAMES).filter(([, g]) => g && g.name === 'nextblock').map(([id]) => id.toLowerCase()).sort();
+  assert.ok(knownNb.length >= 10);
+  assert.deepEqual(nextblockGameIds(), knownNb);
 });
 
-test('#3924: no arena-node source imports the compiled known-good table', () => {
-  const offenders = [];
+test('#3924: in arena-node only round.js reads the compiled known-good table, as that fallback', () => {
+  const readers = [];
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, e.name);
       if (e.isDirectory()) walk(p);
-      else if (/\.(m?js)$/.test(e.name) && /from\s+['"][^'"]*known-games\.js['"]|KNOWN_GOOD_GAMES/.test(readFileSync(p, 'utf8'))) offenders.push(p.slice(SRC.length));
+      else if (/\.(m?js)$/.test(e.name) && /from\s+['"][^'"]*known-games\.js['"]|KNOWN_GOOD_GAMES/.test(readFileSync(p, 'utf8'))) readers.push(p.slice(SRC.length));
     }
   };
   walk(SRC);
-  assert.deepEqual(offenders, []);
+  assert.deepEqual(readers, ['round.js']);
 });
 
 test('#3924: a Round made with its hosted games names their Next Block ids itself', () => {
