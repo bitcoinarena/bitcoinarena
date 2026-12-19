@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5858 (page n8e, #5412): the page's confirmation calls ARENACLIENT.ownEntrySeated and ARENACLIENT.joinSaidRoundFull, guarded, so a bundle
 // that does not hand them out skips the own-entry lookup without a word. Both must be in the bundle's returned object, and the page copy must equal dist.
 import test from 'node:test';
