@@ -2584,7 +2584,7 @@ const lxHex = (b) => (b ? toHex(b) : '');
  */
 const FASTEST_BLOCK_MS = Object.freeze({ [lxHex(NETWORK_ID_REGTEST)]: 10000n, [lxHex(NETWORK_ID_TESTNET4)]: 60000n });
 const LOCK_EXPIRY_MARGIN_MS = 30n * 60n * 1000n;
-/** A grid series is posted for a day of rounds at most: the last round's entry close is within this of the committee time. */
+/** A series runs a day of rounds at most: its last round's entry close is within this of any of its rounds' entry close (kanban #5866). */
 const SERIES_DAY_MS = 24n * 3600n * 1000n;
 
 const fastestBlockMsOf = (networkId) => FASTEST_BLOCK_MS[lxHex(networkId)] ?? null;
@@ -2629,9 +2629,13 @@ function stakeExpiryFits(contract, { manifest = null } = {}) {
   // life needs 446, at most 892 were taken): every round of a grid names the span of the grid's LAST round (grid-build.js - one template, one
   // number), so an early round names far more than its own life. For a round of a series the bound is a whole day of rounds past its committee
   // time - still a bound (a day and its deadlines), never the 0xffffffff of #4668.
+  // A DAY PAST THIS ROUND'S OWN CLOSE, NOT PAST THE COMMITTEE TIME (kanban #5866, the daily play test red since 2026-12-18): a day grid is
+  // posted a day ahead - committee 15:00Z the day before, last round 23:45Z on its day, 2015 blocks - so round 19 (close 04:45Z, own life
+  // 875 blocks) was held to 1750 and every round of the grid closing before ~07:00Z refused every entry. A series lasts at most a day
+  // (series.js SERIES_MAX_MS), so its last round closes within a day of ANY of its rounds: that day past this round's close is the bound.
   let most = Math.max(need.blocks * 2, need.blocks + STAKE_EXPIRY_BLOCKS);
   if (contract.seriesId) {
-    const day = marketExpiryBlocks({ ...contract, entryCloseMs: contract.committeeTimeMs + SERIES_DAY_MS }, terms);
+    const day = marketExpiryBlocks({ ...contract, entryCloseMs: contract.entryCloseMs + SERIES_DAY_MS }, terms);
     if (day.ok) most = Math.max(most, day.blocks);
   }
   if (contract.stakeExpiryBlocks > most)
@@ -7258,6 +7262,10 @@ const signedBatchOf = (b, sign) => joinSignedBatch(encodeInputBatch(b), sign(bat
 
 
 const GENESIS = new Uint8Array(32);
+
+/** A run's stored batch bytes (kanban #3291): an honest 10,800-tick run is about 200 KB; peers and a resuming page read a
+ *  transcript of at most 16 MiB (verify.js PEER_BODY_MAX_BYTES, client.js TRANSCRIPT_MAX_BYTES). */
+const RUN_MAX_BATCH_BYTES = 8 * 1024 * 1024;
 
 const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
