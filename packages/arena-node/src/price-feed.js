@@ -69,7 +69,17 @@ import { CLOSED } from './store.js';
 const EVERY = PRICE_SAMPLE_EVERY_MS;
 export const SIGN_SLACK_MS = 15000;
 /** A failed read is tried once more only while this much of its 5 s period is left (kanban #2780). */
-export const READ_RETRY_ROOM_MS = 1000;
+export const READ_RETRY_ROOM_MS = 300;
+/**
+ * THE FIRST ASK GIVES UP IN TIME FOR A SECOND (kanban #2780, measured 2026-12-19 on the testnet seats): every moment without a reading was a
+ * timed-out read, most right after the seat's thread had been held 3-5 s, while the venue answered in about 0.1 s. The read starts 100 ms
+ * after the mark; with the ticker's 4 s timeout it ended past the retry room (1 s left) every time, so a timed-out read was never asked
+ * again, and one such moment refuses the tape of every round starting in the next 64. The first ask now waits this long, and the second
+ * gets what is left of the period.
+ */
+export const READ_FIRST_TIMEOUT_MS = 2500;
+/** The venue's ticker timeout when the caller names none. */
+export const READ_TIMEOUT_MS = 4000;
 /** kanban #5155: the reading timer fires this long after each 5 s mark, the beat (signing and posting) this long after it. */
 export const READ_AFTER_MARK_MS = 100;
 export const BEAT_AFTER_MARK_MS = 300;
@@ -187,8 +197,8 @@ export function closeSampleK(endTick) {
  * real time, where the consumer spot price (below) is cached and trailed the exchange by 5-20 s (measured 2026-10-14 21:41Z).
  * Answers { cents, atMs }.
  */
-export async function exchangeTickerCents(fetcher = fetch) {
-  const r = await fetcher('https://api.exchange.coinbase.com/products/BTC-USD/ticker', { signal: AbortSignal.timeout(4000) });
+export async function exchangeTickerCents(fetcher = fetch, { timeoutMs = READ_TIMEOUT_MS } = {}) {
+  const r = await fetcher('https://api.exchange.coinbase.com/products/BTC-USD/ticker', { signal: AbortSignal.timeout(timeoutMs) });
   if (!r.ok) throw new Error(`the ticker answered ${r.status}`);
   // THE ANSWER'S OWN TIME (kanban #2780, ruling #2781): its Date header, to the second - set beside the seat's clock, it says whether the
   // venue answered fresh at all (a frozen venue, or this seat's clock off)
@@ -207,8 +217,8 @@ export async function exchangeTickerCents(fetcher = fetch) {
  * The default reading: the exchange ticker's answer (ruling #2781: no reading when the venue gives no fresh answer - the spot price is a
  * cached figure with its own lag, and is no longer read in its place).
  */
-export async function coinbaseReading(fetcher = fetch) {
-  return exchangeTickerCents(fetcher);
+export async function coinbaseReading(fetcher = fetch, opts = {}) {
+  return exchangeTickerCents(fetcher, opts);
 }
 
 /** BTC/USD in whole cents from Coinbase's spot price - the fallback feed. */
@@ -226,7 +236,7 @@ export class PriceFeed {
    * `round`: the seat's Round (db, identity, get, openRounds). `priceRound(contract)`: whether that round plays against
    * the feed. `readPrice()`: cents, the seat's own read. `peersFor(roundIdBytes)`: the other seats' base URLs.
    */
-  constructor(round, { priceRound = () => false, readPrice = () => coinbaseReading(), peersFor = () => [], fetcher = (u, o) => fetch(u, o),
+  constructor(round, { priceRound = () => false, readPrice = (o) => coinbaseReading(fetch, o), peersFor = () => [], fetcher = (u, o) => fetch(u, o),
     now = () => Date.now(), tolerance = DEFAULT_TOLERANCE, certLeaderWaitMs = CERT_LEADER_WAIT_MS, log = (line) => console.log(line), marketWindow = () => null } = {}) {
     Object.assign(this, { round, priceRound, readPrice, peersFor, fetcher, now, tolerance, certLeaderWaitMs, log, marketWindow });
     this.readings = new Map();   // grid ms -> cents, this seat's own
@@ -342,12 +352,12 @@ export class PriceFeed {
     const at = grid(now);
     if (this.readings.has(at)) return this.readings.get(at).cents;
     let got = null, failed = null;
-    try { got = await this.readPrice(); } catch (e) { got = null; failed = `the read failed: ${e && e.message ? e.message : e}`; }
+    try { got = await this.readPrice({ timeoutMs: READ_FIRST_TIMEOUT_MS }); } catch (e) { got = null; failed = `the read failed: ${e && e.message ? e.message : e}`; }
     // ONE MORE TRY INSIDE THE SAME PERIOD (kanban #2780): measured 2026-11-15 on the test host, the seats' reads timed out together at the
     // wall clock's 5-minute marks (the host's CPU taken by other jobs for seconds) while the venue answered in 0.2 s; three seats of a committee
     // missing the same moment cost the round that sample. A failed read is asked once more while its period has room left (READ_RETRY_ROOM_MS)
     if (failed && this.now() < at + EVERY - READ_RETRY_ROOM_MS) {
-      try { got = await this.readPrice(); failed = null; } catch (e) { got = null; failed = `the read failed: ${e && e.message ? e.message : e}`; }
+      try { got = await this.readPrice({ timeoutMs: at + EVERY - this.now() }); failed = null; } catch (e) { got = null; failed = `the read failed: ${e && e.message ? e.message : e}`; }
     }
     return this.#take(at, now, got, failed);
   }
