@@ -301,3 +301,84 @@ test('#5533 a seat that holds k only by its certificate keeps the proposals it c
     assert.deepEqual(reopened, { kept: 7, exported: [7, 7], voidAsk: 7 });
   } finally { rmSync(dir, { recursive: true, force: true }); await w.close(); }
 });
+
+// kanban #5837 point 2: lead() asked with the record of whichever pending item came last, even when that seat served it without the
+// proposals and an earlier seat served the same set with them. A record carrying proposals is preferred; the last one only when none does.
+test('#5837 lead() asks with a pending record that carries proposals, not the last one served', { timeout: 170000 }, async () => {
+  const { w, signed, postBatch, leaderOf, proposalsAt, pastCutoff } = await sevenSeats();
+  try {
+    const k = Math.floor(testNow() / B) + 30, pk = k - 1;
+    const L = leaderOf(k);
+    const { needed } = L.orderBook.market(w.rid);
+    // the peers in the order lead() asks them; three signers of pk (fewer than the threshold, never L): the first with the proposals, the
+    // last asked without them
+    const byPort = (u) => w.nodes.find((d) => String(u).endsWith(`:${d.port}`));
+    const order = L.orderBook.peersFor(w.rid).map(byPort).filter(Boolean);
+    const signers = order.filter((d) => d !== L).slice(-(needed - 2));
+    assert.equal(signers.length, needed - 2);
+    await pastCutoff(pk, 20);
+    const full = signed(pk, [], await proposalsAt(pk));
+    const { reports: _r, ...bare } = full;
+    const answers = await Promise.all(signers.map((d, i) => postBatch(d, i === 0 ? full : bare)));
+    assert.ok(answers.every((a) => a.ok), JSON.stringify(answers));
+    const served = await proposalsAt(k);
+    const carried = signers.map((d) => (served.find((p) => p.seat === toHex(d.round.pubkey)).pending.find((x) => x.k === String(pk))?.record.reports || []).length);
+    assert.deepEqual(carried, [7, ...signers.slice(1).map(() => 0)], 'the pending records were not served as the test set them up');
+    const asks = [];
+    const voidAsk = L.orderBook.voidAsk.bind(L.orderBook);
+    L.orderBook.voidAsk = async (rid, at, ask, opts) => { if (String(at) === String(pk)) asks.push(ask); return voidAsk(rid, at, ask, opts); };
+    // #5837 point 1: the void asks to the peers carry the leader's remaining budget, at most its own fetch timeout
+    const budgets = [], fetcher = L.orderBook.fetcher;
+    L.orderBook.fetcher = (url, opts) => {
+      if (String(url).includes('/batch-void-ask?')) { try { budgets.push(JSON.parse(opts.body).budgetMs); } catch { budgets.push('unread'); } }
+      return fetcher(url, opts);
+    };
+    await pastCutoff(k, 20);
+    await L.orderBook.lead(w.rid, k);
+    assert.ok(budgets.length > 0 && budgets.every((b) => Number.isSafeInteger(b) && b > 0 && b <= L.orderBook.fetchTimeoutMs), `the peers' void asks carried ${JSON.stringify(budgets)}`);
+    const used = asks.map((a) => (a.record && Array.isArray(a.record.reports) ? a.record.reports.length : 0));
+    console.log('  MEASURED #5837:', JSON.stringify({ carried, used }));
+    assert.ok(used.length > 0, 'lead() made no void ask of the pending batch');
+    assert.ok(used.every((n) => n === 7), `lead() asked with a record without its proposals: ${JSON.stringify(used)}`);
+  } finally { await w.close(); }
+});
+
+// #5837 point 1: a seat answering a void ask asks the other seats for k's proposals (GET /batch-reports) only inside the budget the asker
+// sends (budgetMs), less LEAD_MARGIN_MS - its answer reaches the asker before the asker's own request to it times out. An ask without the
+// field (an older seat) is answered as before: the inner round may take the whole fetch timeout.
+test('#5837 a seat answering a void ask keeps its inner proposal ask inside the asker\'s budget', { timeout: 170000 }, async () => {
+  const { w, signed, leaderOf, pastCutoff } = await sevenSeats();
+  try {
+    const k = Math.floor(testNow() / B) + 6;
+    const L = leaderOf(k);
+    const [D, asker] = w.nodes.filter((d) => d !== L);
+    await pastCutoff(k, B + 20);
+    const record = signed(k, [], null);   // no proposals carried, none stored anywhere: D asks the other seats for them
+    const fetcher = D.orderBook.fetcher;
+    let inner = 0;
+    D.orderBook.fetcher = (url, opts) => {
+      if (!String(url).includes('/batch-reports?')) return fetcher(url, opts);
+      inner += 1;
+      return new Promise((_, reject) => opts?.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    };
+    const timed = async (extra) => {
+      inner = 0;
+      const ask = { ...asker.orderBook.voidAskFor(w.rid, k, record), record, sigs: [], ...extra };
+      const t0 = performance.now();
+      const r = await fetch(`http://127.0.0.1:${D.port}/batch-void-ask?round=${toHex(w.rid)}&k=${k}`, { method: 'POST', body: JSON.stringify(ask) });
+      const ms = Math.round(performance.now() - t0);
+      return { status: r.status, why: (await r.text()).trim().slice(0, 80), ms, inner };
+    };
+    const short = await timed({ budgetMs: 300 });
+    const none = await timed({ budgetMs: 0 });
+    const old = await timed({});
+    const junk = await timed({ budgetMs: 'soon' });
+    console.log('  MEASURED #5837 point 1:', JSON.stringify({ fetchTimeoutMs: D.orderBook.fetchTimeoutMs, short, none, old, junk }));
+    for (const r of [short, none, old, junk]) { assert.equal(r.status, 409, JSON.stringify(r)); assert.match(r.why, /not yet/); }
+    assert.ok(short.inner > 0, 'with 300 ms of budget the seat no longer asked the other seats at all');
+    assert.ok(short.ms < 300, `the seat answered ${short.ms} ms after a void ask with 300 ms of budget`);
+    assert.equal(none.inner, 0, 'with no budget left the seat still asked the other seats');
+    assert.ok(old.inner > 0 && old.ms >= BATCH_FETCH_MS - 50, `an ask without budgetMs was not answered as before: ${JSON.stringify(old)}`);
+    assert.ok(junk.inner > 0 && junk.ms >= BATCH_FETCH_MS - 50, `an unreadable budgetMs was not ignored: ${JSON.stringify(junk)}`);
+  } finally { await w.close(); }
+});

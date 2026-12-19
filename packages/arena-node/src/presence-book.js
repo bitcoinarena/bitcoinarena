@@ -364,10 +364,61 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     }
     return n;
   };
+  // THE ANSWERS KEPT, BY THE ID'S BYTES (kanban #5836): keyed by the id's first 30 bits (a small integer; ids are hashes), each entry holding its id,
+  // so `dutyOfId` looks a round up in a packed id list without making a hex string for each. `dutyOf` (hex) reads the same entries, and finds an
+  // entry again by the hex string it asked with first, as before. An answer is kept once judged (null - not yet - is not kept), the oldest go first.
   const dutyKept = new Map();
+  const dutyByHex = new Map();
+  let dutyKeptN = 0;
+  const DUTY_KEPT_MAX = 20000;
+  const keyAt = (b, at) => (b[at] << 22) | (b[at + 1] << 14) | (b[at + 2] << 6) | (b[at + 3] >> 2);
+  const sameId = (id, b, at, len) => {
+    if (id.length !== len) return false;
+    for (let j = 0; j < len; j++) if (id[j] !== b[at + j]) return false;
+    return true;
+  };
+  const keptAt = (b, at, len) => {
+    const list = dutyKept.get(keyAt(b, at));
+    if (list) for (const e of list) if (sameId(e.id, b, at, len)) return e;
+    return null;
+  };
+  const keep = (rid, answer) => {
+    const e = { id: rid, answer, hex: null };
+    const k = keyAt(rid, 0);
+    const list = dutyKept.get(k);
+    if (list) list.push(e); else dutyKept.set(k, [e]);
+    if (++dutyKeptN > DUTY_KEPT_MAX) {
+      const [k0, l0] = dutyKept.entries().next().value;
+      dutyKept.delete(k0); dutyKeptN -= l0.length;
+      for (const x of l0) if (x.hex !== null) dutyByHex.delete(x.hex);
+    }
+    return e;
+  };
+  /** Is the round with this hex id a duty posting's: { ok, why, rank } (dutyRoundStands), or null while it cannot be judged here. */
   const dutyOf = (ridHex) => {
-    if (dutyKept.has(ridHex)) return dutyKept.get(ridHex);
+    const h = dutyByHex.get(ridHex);
+    if (h) return h.answer;
     let rid; try { rid = fromHex(ridHex); } catch { return { ok: false, why: 'that is no round id' }; }
+    let e = keptAt(rid, 0, rid.length);
+    if (!e) {
+      const answer = judgeDuty(rid);
+      if (answer === null) return null;
+      e = keep(rid, answer);
+    }
+    if (e.hex === null) { e.hex = ridHex; dutyByHex.set(ridHex, e); }
+    return e.answer;
+  };
+  /** The same answer as `dutyOf` for the 32-byte round id at `at` of `bytes` (a Buffer or Uint8Array), without a hex string (kanban #5836). */
+  const dutyOfId = (bytes, at = 0) => {
+    const e = keptAt(bytes, at, 32);
+    if (e) return e.answer;
+    // a plain copy of its own: what is kept never holds a view into the caller's buffer
+    const rid = Uint8Array.from(bytes.subarray(at, at + 32));
+    const answer = judgeDuty(rid);
+    if (answer !== null) keep(rid, answer);
+    return answer;
+  };
+  const judgeDuty = (rid) => {
     const c = contractOf(rid);
     if (!c) return null;
     const view = viewOf(rid, c);
@@ -394,8 +445,6 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       answer = dutyRoundStands({ contract: c, marker, orderEntries: census.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null,
         primaryConfirmed: marker.emergency ? !!primaryIn(view, marker) : null });
     }
-    dutyKept.set(ridHex, answer);
-    if (dutyKept.size > 20000) dutyKept.delete(dutyKept.keys().next().value);
     return answer;
   };
   /** A round's publication (its series' for a series round) with its merkle branch, for a client to prove: { transaction, branch, position } or null. */
@@ -781,6 +830,6 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return out;
   }
 
-  return { seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, stoodClaimFor, claimsFor, stoodFor, standClaim, keepClaim, dropOffer, check, drawOf, dutyOf, heldCert,
+  return { seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, stoodClaimFor, claimsFor, stoodFor, standClaim, keepClaim, dropOffer, check, drawOf, dutyOf, dutyOfId, heldCert,
     publicationProofOf, primaryProofOf, creatorSignatureOf, roundsToReturn, claimsHeld, manifestHexOf, takeManifest };
 }

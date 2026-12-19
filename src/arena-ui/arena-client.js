@@ -14889,6 +14889,10 @@ function seatingEquivocation(a, b, check, presented = []) {
     const c = listOf(v.seating.seated);
     for (const e of pool) {
       if (listOf(e.j.of) !== c) continue;
+      // A SILENT STEP (kanban #1332) carries no signature of its member - it names the member silent, not signed elsewhere - so it proves nothing
+      // against it (kanban #5860: read as a member's step it threw on its missing seated list, and a seat holding one seating of a pair a silent step
+      // joins threw on every certificate of the other)
+      if (e.j.silent) continue;
       const m = toHex(e.j.member);
       if (clears(m, v.seating.seated, e.j.seated)) { excused.set(m, e.j.member); continue; }
       if (!proved.has(m)) proved.set(m, e.j.member);
@@ -18897,8 +18901,10 @@ async function lineUpTo(r, max) {
  * counted while reading rather than only on `content-length`, because that
  * header is the provider's word too.
  */
-async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, from } = {}) {
+async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, from, onProgress } = {}) {
   const cap = maxHeaders * HEADER_BYTES;
+  // kanban #5373: `onProgress` is told when the answer starts and at every part of its body, so the caller's wait runs from the last byte, not the ask
+  const moved = typeof onProgress === 'function' ? () => { try { onProgress(); } catch { /* the read goes on */ } } : () => {};
   // ONLY THE NEW HEADERS (kanban #5378): `from` asks a seat for the headers from that height on (GET /headers?from=<height>). A seat
   // that knows the parameter names the height in X-Arena-Headers-From and the answer carries it as `fromHeight` (it may be empty: the
   // seat holds nothing past it); an older seat ignores the parameter and answers its whole chain, which is returned as such.
@@ -18906,6 +18912,7 @@ async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 1000
   if (delta) url = `${url}${String(url).includes('?') ? '&' : '?'}from=${from}`;
   const r = await readWithOneRetry(fetcher, url, { signal });
   if (!r.ok) { const e = new Error(`the provider answered ${r.status}`); e.status = r.status; throw e; }
+  moved();
   const said = delta && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-arena-headers-from') : null;
   if (said !== null && said !== undefined && said !== String(from))
     throw new Error(`the provider answered from height ${said}, not the ${from} asked`);
@@ -18924,6 +18931,7 @@ async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 1000
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
+      moved();
       if (total > cap) {
         await reader.cancel();
         throw new Error(`the provider sent more than the ${cap} bytes this client reads`);
@@ -18971,7 +18979,15 @@ function httpProvider(where, { tag, ...rest } = {}) {
 }
 
 const tips = (headers) => headers.map((h) => toHex(blockHashOf(h)));
-
+/**
+ * A CHAIN THAT IS STILL ARRIVING IS AN ANSWER (kanban #5373, daily play test 2026-12-17 18:28Z: "only 0 of 4 providers gave a chain
+ * ... no answer in 10000 ms" in a busy tab while curl read the same 1,033,120 bytes of /headers in 0.6-2.0 s): the wait was for the
+ * whole body, so four 1 MB reads in a tab that is paying, opening a wallet and reading the census were cut while bytes still came. A
+ * provider that tells its progress (httpProvider does) now has `timeoutMs` without a byte, not for the whole chain, and never more
+ * than HEADER_READ_CAP_MS in all; one that tells nothing has `timeoutMs` as before. A provider that never answers still stops at
+ * `timeoutMs`.
+ */
+const HEADER_READ_CAP_MS = 30000;
 /**
  * THE CHAIN THIS CLIENT LAST AGREED, PER NETWORK (kanban #5373; ported for #5378 as far as the delta read needs it): kept by the
  * client itself (never a page's value), so the next agreed-chain read asks each seat only for the headers past it.
@@ -19068,16 +19084,17 @@ async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, ancho
   const from = base && base.length > back + 1 ? base.length - back : 0;
   const below = from ? blockHashOf(base[from - 1]) : null;
   const sameBytes = (x, y) => x.length === y.length && x.every((v, k) => v === y[k]);
-  const read = async (p, signal) => {
-    if (!from || !p.delta) return { headers: await p(ask, { signal }), delta: false };
+  // kanban #5373: `onProgress` goes to every read, so the wait runs from the last byte of whichever read is under way
+  const read = async (p, signal, onProgress) => {
+    if (!from || !p.delta) return { headers: await p(ask, { signal, onProgress }), delta: false };
     let got;
-    try { got = await p(ask, { signal, from }); } catch (e) {
-      if (e && e.status === 400 && !signal.aborted) return { headers: await p(ask, { signal }), delta: false, whole: 'the seat does not read from=' };
+    try { got = await p(ask, { signal, from, onProgress }); } catch (e) {
+      if (e && e.status === 400 && !signal.aborted) return { headers: await p(ask, { signal, onProgress }), delta: false, whole: 'the seat does not read from=' };
       throw e;
     }
     if (got.fromHeight !== from) return { headers: got, delta: false };   // an older seat: its whole chain
     if (got.length && sameBytes(previousHashOf(got[0]), below)) return { headers: base.slice(0, from).concat(got), delta: true };
-    return { headers: await p(ask, { signal }), delta: false, whole: got.length ? 'its new headers do not link onto the proven chain' : 'it holds nothing past the proven chain' };
+    return { headers: await p(ask, { signal, onProgress }), delta: false, whole: got.length ? 'its new headers do not link onto the proven chain' : 'it holds nothing past the proven chain' };
   };
 
   const answers = await Promise.all(providers.map(async (p, at) => {
@@ -19089,15 +19106,24 @@ async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, ancho
       // The read is aborted, not merely abandoned: a provider that never
       // answers would otherwise hold a socket open for the rest of the run.
       const stop = new AbortController();
-      const { headers, delta } = await Promise.race([
-        Promise.resolve().then(() => read(p, stop.signal)),
-        new Promise((_, no) => {
+      // kanban #5373: the wait is re-armed at every sign of progress, up to HEADER_READ_CAP_MS from the ask
+      const started = Date.now();
+      let arm = () => {}, moving = false;
+      const late = new Promise((_, no) => {
+        arm = (ms) => {
+          clearTimeout(timer);
           timer = setTimeout(() => {
             stop.abort();
-            no(new Error(`no answer in ${timeoutMs} ms`));
-          }, timeoutMs);
+            no(new Error(moving ? `no whole chain in ${Date.now() - started} ms (it stopped arriving or took too long)` : `no answer in ${timeoutMs} ms`));
+          }, ms);
           if (timer.unref) timer.unref();
-        }),
+        };
+        arm(timeoutMs);
+      });
+      const onProgress = () => { moving = true; arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now()))); };
+      const { headers, delta } = await Promise.race([
+        Promise.resolve().then(() => read(p, stop.signal, onProgress)),
+        late,
       ]);
       const seen = chainWork(headers);
       if (!seen.ok) return { at, ok: false, why: seen.why };
@@ -22348,6 +22374,9 @@ async function discover({
   // WHAT IS NOT REUSED IS THE BOND: it is checked against the chain every time, and a bond in a block the old proof
   // does not reach refuses here - which is the one case that falls back to a fresh read rather than failing.
   let chain = proved && proved.ok && Array.isArray(proved.headers) && proved.headers.length ? proved : null;
+  // kanban #5373: what this door agrees is kept in headers.js for the round's committee (committee.js), and the page hands the chain
+  // the client agreed there back here as `proved` (keptAgreedChain) - its bond is still proved into it, with a fresh read if it does not reach
+  const netKey = agreedChainKey(networkId);
   let reusedChain = !!chain;
   if (!chain) {
     chain = await agreedChain(headers, {
@@ -22356,6 +22385,7 @@ async function discover({
       keep: agreedChainKey(networkId),   // kanban #5378: a delta read when this client holds a chain it agreed
     });
     if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
+    keepAgreedChain(netKey, chain);
   }
 
   // A BOND ALREADY PROVEN INTO THIS SAME PROOF BY THESE SAME PROVIDERS IS NOT ASKED AGAIN (2026-10-02, the join's
@@ -22386,6 +22416,7 @@ async function discover({
     });
     if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
     chain = fresh;
+    keepAgreedChain(netKey, chain);
     bond = await askForBond(bonds, { chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS });
   }
   if (!bond.ok) return { ok: false, why: `no bond: ${bond.why}`, refused: bond.refused };
@@ -22920,6 +22951,14 @@ async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, expl
   };
   const had = (keptChains.get(key) || []).filter(serves).pop();
   if (had) return had;
+  // AND THE CHAIN THIS CLIENT AGREED FOR ANOTHER PURPOSE (kanban #5373: the endpoint's proof, directory.js discover, read the same 1 MB
+  // a moment before and a round's committee then read it again, in a busy tab, inside the page's 60 s wait): taken when it serves this
+  // round, under the client's own anchors only
+  if (!anchorAt && !explorer) {
+    const other = keptAgreedChain(agreedChainKey(contract.networkId), { nowMs, maxAgeMs: CHAIN_KEPT_MS });
+    const got = other && placed(other.chain, contract, null, other.at);
+    if (got && serves(got)) return got;
+  }
   // ONE READ AT A TIME PER CHAIN (kanban #3289, measured on the live page 2026-11-22 at 390x844: 16 GET /headers of 686 KB each, 11 MB, in one
   // RPS load - the games screen's federation check, the lobby's round and the warm-up each read the same chain at once, none kept yet): a
   // caller that finds a read of this chain under way waits for it and takes it if it serves its round; else it reads, as before
@@ -22928,6 +22967,13 @@ async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, expl
   const read = readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs });
   chainReads.set(key, read);
   try { return await read; } finally { if (chainReads.get(key) === read) chainReads.delete(key); }
+}
+// an agreed chain placed at its heights by the anchor it holds -> { ok, at, chain, firstHeight } | null
+function placed(chain, contract, anchorAt, at) {
+  const held = anchorAt ? anchorAt.hash : chain.anchor;   // kanban #3980: the anchor the agreed chain holds (a regtest round has two)
+  const i = held ? chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(held)) : -1;
+  if (i < 0) return null;
+  return { ok: true, at, chain, firstHeight: (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - i, explorer: null };
 }
 /** kanban #4708: how many more turns of header sources readChain asks after the first four failed. */
 const HEADER_TURNS = 4;
@@ -22957,10 +23003,10 @@ async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, 
     }
   }
   if (!chain.ok) return { ok: false, why: `no agreed headers: ${chain.why}` };
-  const held = anchorAt ? anchorAt.hash : chain.anchor;   // kanban #3980: the anchor the agreed chain holds (a regtest round has two)
-  const at = held ? chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(held)) : -1;
-  if (at < 0) return { ok: false, why: 'the agreed headers do not hold the anchor' };
-  const firstHeight = (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - at;
+  const place = placed(chain, contract, anchorAt, nowMs);
+  if (!place) return { ok: false, why: 'the agreed headers do not hold the anchor' };
+  if (!anchorAt) keepAgreedChain(agreedChainKey(contract.networkId), chain, nowMs);   // kanban #5373: for the endpoint's proof too
+  const firstHeight = place.firstHeight;
   // A PARTY OUTSIDE THE NETWORK (§5A.4): with an explorer named, the agreed chain's block at the CENSUS HEIGHT must be the
   // explorer's - another block refuses the round by name. The TIP is asked too and only said: testnet4 reorganises 11-14 blocks deep,
   // so a tip that differs can be either side's lag. An explorer that cannot be asked is said, never taken as agreement.
@@ -33898,6 +33944,29 @@ async function entryHeldAt({ entryId, nodes, fetcher = fetch } = {}) {
     heldBy: asked.filter((_, i) => said[i] === 'held').map((n) => String(n).replace(/\/+$/, '')) };
 }
 
+/**
+ * A JOIN THAT GAVE UP ON ITS OWN SEATED ENTRY (kanban #5858, #5112 diagnosis 2026-12-19, round 6997a90c): the confirmation's join waited 90 s on slow
+ * and blind seats and said "no seat took the entry"; its entry was stored, locked, certified and won. The game asked again and every seat answered
+ * 400 "that round already seats ... 2 players" - the page showed "not entered" and the player never saw the win. After a timeout or a "round full" answer
+ * the page asks the seats for its own entries of the round (GET /entry?id=, entryHeldAt) and finishes as entered when one is held.
+ * NOT ON ONE SEAT'S WORD (the #3880 / #4157 bar): held by two of the listed addresses (one when only one is listed). A seat outside the round's
+ * committee answers 404, so a majority of the listed seats is no bar here (5 of 10 listed hold every entry of a 5-seat round).
+ * Answers { entryId, heldBy } for the newest of `entryIds` held so, else null.
+ */
+const ROUND_FULL_WHY = /already seats .*players?|round is full|that table is full/i;   // round.js: 'that round already seats game "X"\'s 2 players'
+function joinSaidRoundFull(why) { return ROUND_FULL_WHY.test(String(why || '')); }
+async function ownEntrySeated({ entryIds, nodes, fetcher = fetch } = {}) {
+  const ids = [...new Set((entryIds || []).map((x) => String(x || '').toLowerCase()).filter((x) => /^[0-9a-f]{64}$/.test(x)))].reverse();
+  const addr = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
+  const bar = Math.min(2, new Set((nodes || []).map(addr)).size);
+  if (!bar) return null;
+  for (const id of ids) {
+    const h = await entryHeldAt({ entryId: id, nodes, fetcher });
+    if (new Set(h.heldBy.map(addr)).size >= bar) return { entryId: id, heldBy: h.heldBy };
+  }
+  return null;
+}
+
 /** A signer node committed the kept lock to `entryId`: from now on it is that entry's stake, not one to reuse. Final: never another entry. */
 function markLockCommitted(storage, { roundId, playerPubkey, entryId }) {
   const who = { roundId, playerPubkey };
@@ -38400,7 +38469,7 @@ async function postHandout(stake, nodes, { fetcher = fetch, needed: asked, grace
       const r = await fetcher(at, { method: 'POST', body: stake.body, signal: AbortSignal.timeout(waitMs) });
       const said = r.ok && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-entry-close-in-ms') : null;
       const left = said === null || said === '' ? NaN : Number(said);
-      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
+      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, status: r.status, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
     } catch (e) {
       answers[i] = { node, why: `${node}: ${e.message}` };
     }
@@ -38460,7 +38529,12 @@ async function postHandout(stake, nodes, { fetcher = fetch, needed: asked, grace
   // one lying seat's, was kept. The seats that may hold a close are the handout's n signer nodes (nKeys, below) and never a seat that said it is
   // no signer node of this handout: f = min(those, n) - needed
   const nKeys = (() => { const k = keys || handoutKeys(stake); return Array.isArray(k) ? new Set(k.map((x) => (x instanceof Uint8Array ? toHex(x) : String(x)))).size : 0; })();
-  const notSigner = (a) => a && !a.ok && a.said && /not one of the signer nodes that handout was dealt to/.test(a.why || '');
+  // A SEAT THAT HOLDS NO SUCH ROUND TAKES NOTHING EITHER (kanban #5857, #5112 diagnosis 2026-12-19): a listed seat outside the round's seating
+  // answers 404 "this node holds no such round" (it never had the round), not the 409 non-signer answer. Counted as a possible seat, 5 such seats
+  // beside a 5-seat committee raised the need from 5 to 10 and the page refused its own join (round bcf4dd73, all 5 committee seats took it). It is
+  // the same explicit "I take nothing" answer as the 409: a box naming itself so gains nothing, so one box under two names still is not two seats.
+  const notSigner = (a) => a && !a.ok && a.said && (/not one of the signer nodes that handout was dealt to/.test(a.why || '')
+    || (a.status === 404 && /holds no such round/.test(a.why || '')));
   const mayHold = new Set(seatIds.filter((id, i) => !notSigner(answers[i]))).size;
   const seatCount = nKeys > 0 ? Math.min(mayHold, nKeys) : mayHold, f = Math.max(0, seatCount - needed);
   const seatCloseAtMs = !closes.length ? null : closes.length > f ? closes[f] : closes[0];
@@ -54313,6 +54387,8 @@ async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries 
       said[k.door] = { committed: tookLock.get(k.door).size, needed: nodes.length, said: r.said };
     }));
     if (tookLock.get('lock').size) seatSaw();
+    // kanban #5374: how many seats hold the stake lock now, for a caller that answers "entered" only on the seats' holding it
+    if (typeof stakeLock.onHeld === 'function') { try { stakeLock.onHeld(tookLock.get('lock').size); } catch { /* the caller's own fault */ } }
     // THE PAGE TOLD ONCE ENOUGH SEATS HOLD THE STAKE LOCK (kanban #593, playtest 2026-10-23: a market order never said so -
     // the game's client does (client.js) - so the page's lock record never named its entry: every order's stake row read
     // "not entered", and no pending note was kept for its winnings)
@@ -57713,6 +57789,30 @@ function confirmAnswer({ id, ok, why = null, result = null }) {
   return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, 200) } : {}), ...(result ? { result } : {}) };
 }
 
+/**
+ * WAS A STAKE THE HOSTED CLIENT ASKED FOR ENTERED? (kanban #5374, RPS paid rerun 12-17 19:49Z: every seat refused B's entry - "that round already
+ * seats game rock-paper-scissors's 2 players" - and still the page answered the game "entered", the game showed "You: Paper" until the table
+ * closed, the stake stayed pending and no result ever came.) The page answered on the seats' first word to the entry: one 2xx anywhere was
+ * "entered" - a 200 that was no seat's taking, or a 201 "held aside for its lock" whose lock the seat then refused, counted as a seat.
+ * Now: an entry with a stake lock is entered once a seat holds its entry AND its stake lock (submitPick's `ok`; `held` = how many do,
+ * `needed` = the round's sharesNeededFor) - entered for sure at `needed`; between 1 and `needed` it is still answered entered (`partial`), so a
+ * move a seat holds is revealed and never FORFEITed, and the reveal's certificate decides. A free entry: by the seats' 201s the same way.
+ * Not entered: { ok: false, full, why } - `full` when a seat said the round already seats its players (the page offers the next round).
+ * `entries`: [{ status, why }] as submitPick answers them; `lockSaid`: [{ status, why }] the seats' answers to the stake lock, if any.
+ */
+function askedEntryVerdict({ entries = [], stakeLocked = false, held = 0, needed = 1, lockSaid = [] } = {}) {
+  const need = Math.max(1, Number(needed) || 1);
+  const took = (entries || []).filter((x) => x && x.status === 201).length;
+  const count = stakeLocked ? Math.max(0, Number(held) || 0) : took;
+  if (count >= 1) return { ok: true, held: count, needed: need, partial: count < need };
+  const words = [...(entries || []), ...(lockSaid || [])].filter((x) => x && x.status !== 201).map((x) => String(x.why || '').trim()).filter(Boolean);
+  const full = words.some((w) => /already seats/i.test(w));
+  const detail = [...new Set(words)].slice(0, 2).join(' | ') || 'no seat took it';
+  return { ok: false, full, held: 0, needed: need,
+    why: full ? 'this round is already full (its seats hold its players) - nothing was entered; take the next round: ' + detail
+      : 'the seats refused the entry: ' + detail };
+}
+
 // ------------------------------------------------------------ the hosted lobby in plain words (kanban #5121, #5122)
 
 const hostedSats = (r) => (r.free ? 0 : r.stakeMsat !== undefined ? Number(BigInt(r.stakeMsat) / 1000n) : Number(r.stakeSats) || 0);
@@ -57735,12 +57835,33 @@ const hostedPlayLabel = (stakeSats) => (Number(stakeSats) > 0 ? `Play for ${Numb
  * node, and its stake was then refused "its lobby does not list it"): the soonest open round of that stake with at least `minLeftMs` left - the time
  * to reach the node, choose and enter - else the one that closes last. null when none of that stake is open.
  */
-function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0 } = {}) {
-  const open = (rows || []).filter((r) => r && hostedSats(r) === Number(stakeSats) && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS)
-    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs));
+// THE SAME ROUND FOR EVERY PAGE (kanban #5380, WebKit daily on the live page 2026-12-18 00:09:00Z, RPS paid: two players tapped Play in the same
+// second, one page picked c1d121a9 and the other ab5f3b06, each sat alone and both rounds voided): rounds closing together were left in the order
+// the seats' listings came in, which differs per page - ties now go by round id. `waiting`: round ids where a player already waits (a Set, or
+// null); such a round of the kind, with the lead, is picked before an emptier one, so the next player meets him.
+// FREE ROUNDS KEEP THEIR ORDER (kanban #5381, n6 preview 2026-12-18 05:52Z, Orange Pill Run free: two day rounds of 12-18 close together, the id
+// tie-break above picked 67066f0d, whose seats hold no level, where the live page took the other): the tie-break by id and the waiting round are
+// for paid kinds only; a free kind's ties keep the listing order and its fallback stays the last listed round of the latest close, as before.
+// `skip`: round ids this page saw fail for their day (a Set, or null) - never picked while another round of the kind is open.
+function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0, waiting = null, skip = null } = {}) {
+  const paid = Number(stakeSats) > 0;
+  const skipped = (r) => !!(skip && typeof skip.has === 'function' && skip.has(String(r.id)));
+  const open = (rows || []).filter((r) => r && !skipped(r) && hostedSats(r) === Number(stakeSats) && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS)
+    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs) || (paid ? (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0) : 0));
   if (!open.length) return null;
-  return open.find((r) => Number(r.entryCloseMs) - Number(nowMs) >= Number(minLeftMs)) || open[open.length - 1];
+  const fits = (r) => Number(r.entryCloseMs) - Number(nowMs) >= Number(minLeftMs);
+  if (!paid) return open.find(fits) || open[open.length - 1];
+  const met = waiting && typeof waiting.has === 'function' ? open.find((r) => fits(r) && waiting.has(String(r.id))) : null;
+  if (met) return met;
+  const late = Number(open[open.length - 1].entryCloseMs);
+  return open.find(fits) || open.find((r) => Number(r.entryCloseMs) === late);
 }
+
+/**
+ * A DAY ROUND WHOSE SEATS HOLD NO DAY (kanban #5381, Orange Pill Run 12-18: round 67066f0d answered GET /day-board 409 "this seat holds no level of
+ * that day yet" on all 14 seats - its core failed in levelSeed): the join's refusal for it. Such a free round is skipped for the next open one.
+ */
+const hostedNoDay = (why) => /too few of the round's nodes said its day|do not hold the day's level/.test(String(why || ''));
 
 /**
  * STRAIGHT INTO THE GAME (kanban #5121, the owner: "Beim zweiten sollte er direkt ins Spiel gehen"): a game opened afresh (its tile, not a way back,
@@ -58579,7 +58700,8 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       const rid = roundId(c);
       let got; try { got = await collect({ contract: c, roundId: rid, order: n }); } catch (e) { return refuse(`not collected: ${(e && e.message) || e}`); }
       const p = pockets.get(toHex(rid)); if (p && got && got.collected) p.collected = true;
-      return withBalance({ ok: true, collected: !!(got && got.collected), creditedMsat: String((got && got.creditedMsat) || 0n), why: (got && got.why) || null });
+      // final: the frame's look read the round final (kanban #5845: a lost round's "nothing collected" is an answer, not a wait)
+      return withBalance({ ok: true, collected: !!(got && got.collected), creditedMsat: String((got && got.creditedMsat) || 0n), why: (got && got.why) || null, final: !!(got && got.final) });
     },
     balance: async () => balance(),
     // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key), order }
@@ -59134,6 +59256,48 @@ function framedPlayer(got, roundId) {
 }
 
 /**
+ * A ROUND ENTERED UNDER THE FRAME'S ROUND KEY, SHOWN BY WHAT THE FRAME COLLECTS (kanban #5845, devnet RPS pocket round 211cb9f3, 12-18: the
+ * winner read "No payout · No stake back: this tab keeps no lock for this round" the moment the round was final, the pending line went, and
+ * the 1,800 sat came in ~4 min later at the frame's next minute collect). The tab's own look runs on the session seed, which holds no key of
+ * a framed entry, so its "none" is no answer for that round: the round stays open until the frame's collect answers, the frame is asked at
+ * once when the tab sees the round final, and the amount the frame credited is what the tab says.
+ * `framed` is index.html's ARENA_POCKET_FRAMED ({ '<round hex>:<order>': { contractHex, order, ... } }); each entry is kept in place.
+ */
+const FRAMED_AFTER_FINAL_ASKS = 5;   // an older frame never says final: its "not collected" this many times past the final releases the round
+const FRAMED_ASKING = new WeakSet();
+function framedRoundOf(framed, roundIdHex, order = 0) {
+  if (!framed || typeof framed !== 'object') return null;
+  const r = framed[`${String(roundIdHex).toLowerCase()}:${Number(order) || 0}`];
+  return r && typeof r === 'object' && typeof r.contractHex === 'string' ? r : null;
+}
+/** The tab's own look read the round final: the frame is asked on the next step, its backoff started again. */
+function framedSawFinal(r) {
+  if (!r || r.finalSeen) return;
+  r.finalSeen = true; r.nextMs = 0; r.tries = 0;
+}
+/** ONE ASK OF THE FRAME FOR ONE ROUND (the minute timer and the tab's look both): null when not due, done, or already being asked. */
+async function collectFramedRound(pocket, r, { nowMs = Date.now() } = {}) {
+  if (!r || r.done || (r.nextMs && nowMs < r.nextMs) || FRAMED_ASKING.has(r)) return null;
+  FRAMED_ASKING.add(r);
+  let got;
+  try { got = await pocket.collect(r.contractHex, r.order || 0); } catch (e) { got = { ok: false, why: (e && e.message) || String(e) }; }
+  finally { FRAMED_ASKING.delete(r); }
+  if (got && got.ok && got.collected) { r.done = true; r.collectedMsat = String(got.creditedMsat || '0'); return got; }
+  // a frame that read the round final and found nothing owed (a lost round): the tab says its own line
+  if (got && got.ok && got.final === true) { r.done = true; r.nothingOwed = true; return got; }
+  r.tries = (r.tries || 0) + 1; r.nextMs = nowMs + Math.min(600000, 30000 * r.tries);
+  if (r.finalSeen) r.afterFinal = (r.afterFinal || 0) + 1;
+  if (r.tries > 200) r.done = true;
+  return got || { ok: false, why: 'the wallet did not answer' };
+}
+/** What the tab does with its own look of a framed round: hold (keep it open and its pending line), collected (creditedMsat), or released. */
+function framedHold(r) {
+  if (r && r.collectedMsat !== undefined) return { state: 'collected', creditedMsat: BigInt(/^\d+$/.test(String(r.collectedMsat)) ? r.collectedMsat : 0) };
+  if (!r || r.nothingOwed || r.done || (r.afterFinal || 0) >= FRAMED_AFTER_FINAL_ASKS) return { state: 'released' };
+  return { state: 'hold' };
+}
+
+/**
  * THE LOBBY'S POCKET, STARTED (index.html, once at load, in pocket mode only - else null): the wallet frame mounted; its balance read once
  * paired and every `everyMs` into onBalance(b); the pocket itself (pocketLobby) made at first use, once the page's curve is loaded. Where the
  * browser keeps the frame from its own origin's cookie (WebKit, third-party cookies off) the frame waits for one tap: `connect(el)` lays the
@@ -59229,6 +59393,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          discover: discover, agreedChain: agreedChain,
          askForBond: askForBond, provenBond: provenBond,
          headersOverHttp: headersOverHttp, httpProvider: httpProvider, preferHeaderSources: preferHeaderSources,
+         keptAgreedChain: keptAgreedChain, agreedChainKey: agreedChainKey,
          GENESIS: GENESIS, NO_PREVIOUS: NO_PREVIOUS,
          encodeRoundContract: encodeRoundContract, roundId: roundId,
          encodeEntryContract: encodeEntryContract, entryId: entryId,
@@ -59266,7 +59431,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          fetchReserveKey: fetchReserveKey, fetchReservesTotal: fetchReservesTotal, fetchReservesPaymentsOut: fetchReservesPaymentsOut, paymentOutLine: paymentOutLine, fetchProposals: fetchProposals, fetchNetworkId: fetchNetworkId, signedProposal: signedProposal, signedComment: signedComment, signedName: signedName, forumIdentity: forumIdentity, forumNameOf: forumNameOf, giftDonation: giftDonation, signedLeaderboardPayout: signedLeaderboardPayout, splitFromPercents: splitFromPercents, fetchLeaderboards: fetchLeaderboards, heightAtDate: heightAtDate, LB_SCOPE: LB_SCOPE, LB_PERIOD_DAYS: LB_PERIOD_DAYS, LB_TOP_MAX: LB_TOP_MAX, fetchFees: fetchFees, feeChangesFrom: feeChangesFrom, signedFeeProposal: signedFeeProposal, earliestActivation: earliestActivation, roundFeesLine: roundFeesLine, marketFeesLine: marketFeesLine, marketFeeBpsOf: marketFeeBpsOf, FEE_UNITS: FEE_UNITS, FEES: FEES, FEES_TODAY: FEES_TODAY, feeProposalStands: feeProposalStands, zapPlayer: zapPlayer, collectZaps: collectZaps, referralOf: referralOf, referralNameFor: referralNameFor, myOrdersFromEntries: myOrdersFromEntries, mountExchange: mountExchange, exchangeLadder: exchangeLadder, exchangeHistory: exchangeHistory, exchangeVolume: exchangeVolume, giftAmountOf: giftAmountOf, giftRecipientsLine: giftRecipientsLine, GIFT_CHOICES_SAT: GIFT_CHOICES_SAT, postFunding: postFunding, newProposalKey: newProposalKey, keyOfNsec: keyOfNsec, npubOf: npubOf, npubOfKey: npubOfKey, reservesDonation: reservesDonation, reservesDonationForRound: reservesDonationForRound, roundPaysReserves: roundPaysReserves, roundGiftsInFee: roundGiftsInFee,
          playerWallet: playerWallet, openPlayerWallet: openPlayerWallet, FAUCET_GRANTS: FAUCET_GRANTS, askFaucet: askFaucet, faucetEcashRowOnce: faucetEcashRowOnce, forgetPhraseWallets: forgetPhraseWallets, useSeatedGateways: useSeatedGateways, seatedGatewaysOf: seatedGatewaysOf, walletDepositOffer: walletDepositOffer, walletDepositChoices: walletDepositChoices, fundPlayerWallet: fundPlayerWallet, earlyDepositOffer: earlyDepositOffer, joinFundingPlan: joinFundingPlan, notSpendableYet: notSpendableYet, walletSecretFor: walletSecretFor, markSeedRecover: markSeedRecover, tidyStorage: tidyStorage, seedRecovers: seedRecovers,
          withdrawPlayerWallet: withdrawPlayerWallet,
-         onStorageRefused: onStorageRefused, packWallets: packWallets, scanLostDeposits: scanLostDeposits, saveLock: saveLock, savedLock: savedLock, markLockCommitted: markLockCommitted, reopenUncheckedDone: reopenUncheckedDone, releaseUntakenEntry: releaseUntakenEntry, entryHeldAt: entryHeldAt, keptLockUse: keptLockUse,
+         onStorageRefused: onStorageRefused, packWallets: packWallets, scanLostDeposits: scanLostDeposits, saveLock: saveLock, savedLock: savedLock, markLockCommitted: markLockCommitted, reopenUncheckedDone: reopenUncheckedDone, releaseUntakenEntry: releaseUntakenEntry, entryHeldAt: entryHeldAt, ownEntrySeated: ownEntrySeated, joinSaidRoundFull: joinSaidRoundFull, keptLockUse: keptLockUse,
          reconcileKeptLock: reconcileKeptLock, bindLockEntry: bindLockEntry, lockRecordOf: lockRecordOf, collectState: collectState, collectOrder: collectOrder, forfeitCheck: forfeitCheck, settlementAgreement: settlementAgreement, useWalletGate: useWalletGate,
          roundEndMs: roundEndMs,
          ledgerRows: ledgerRows, ledgerReadSavedStakes: ledgerReadSavedStakes, ledgerHistory: ledgerHistory,
@@ -59291,10 +59456,10 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, MIGRATE_DUST_MSAT: MIGRATE_DUST_MSAT, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
          isLateJoinRound: isLateJoinRound, lateJoinTick: lateJoinTick, runTicksForEntry: runTicksForEntry, entryOpenUntilMs: entryOpenUntilMs, lateJoinLastEntryMs: lateJoinLastEntryMs, LATE_JOIN_JOIN_MS: LATE_JOIN_JOIN_MS,
          hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins, provenHostingOrigins: provenHostingOrigins,
-         handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
+         handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, askedEntryVerdict: askedEntryVerdict, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
          HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HANDOFF_HOSTER_GONE_MS, HANDOFF_ASKS_PER_MIN: HANDOFF_ASKS_PER_MIN, HANDOFF_FAIL_KEEP_MS: HANDOFF_FAIL_KEEP_MS, handoffReadyAt: handoffReadyAt, handoffPendingKeep: handoffPendingKeep, handoffPendingOf: handoffPendingOf, handoffPendingDone: handoffPendingDone, handoffMovedLine: handoffMovedLine, handoffWayBack: handoffWayBack, handoffSessionSecret: handoffSessionSecret, handoffSessionPkcs8: handoffSessionPkcs8, HANDOFF_SESSION_TAG: HANDOFF_SESSION_TAG, handoffReturnedVia: handoffReturnedVia, handoffRecordToResume: handoffRecordToResume, handoffRanksOf: handoffRanksOf, handoffFailover: handoffFailover, handoffHosterFetch: handoffHosterFetch, checkHostingReady: checkHostingReady,
          handoffEntersInGame: handoffEntersInGame,
-         hostedKinds: hostedKinds, hostedPick: hostedPick, hostedAutoJoin: hostedAutoJoin, hostedPlayLabel: hostedPlayLabel, confirmStakeStarted: confirmStakeStarted, dayRunOf: dayRunOf, hostedResult: hostedResult,
+         hostedKinds: hostedKinds, hostedPick: hostedPick, hostedNoDay: hostedNoDay, hostedAutoJoin: hostedAutoJoin, hostedPlayLabel: hostedPlayLabel, confirmStakeStarted: confirmStakeStarted, dayRunOf: dayRunOf, hostedResult: hostedResult,
          FRAME_BACK: FRAME_BACK, FRAME_FROM: FRAME_FROM, frameSpeaks: frameSpeaks, frameBackOf: frameBackOf, FRAME_NEXT: FRAME_NEXT, confirmWorkingWords: confirmWorkingWords, FRAME_SIZE: FRAME_SIZE, frameSizeOf: frameSizeOf,
          dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS, readDayBoards: readDayBoards, DAY_BOARD_WAIT_MS: DAY_BOARD_WAIT_MS, freshJoinTick: freshJoinTick, dayClockRefusal: dayClockRefusal,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
@@ -59331,6 +59496,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          entryBreakdown: entryBreakdown, pendingWindowLine: pendingWindowLine, savedLockExpiration: savedLockExpiration,
          localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,
          pocketMode: pocketMode, pocketLobby: pocketLobby, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer,
+         framedRoundOf: framedRoundOf, framedSawFinal: framedSawFinal, collectFramedRound: collectFramedRound, framedHold: framedHold,
          locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,
          toHex: toHex, fromHex: fromHex };
 })();

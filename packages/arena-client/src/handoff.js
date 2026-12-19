@@ -775,6 +775,30 @@ export function confirmAnswer({ id, ok, why = null, result = null }) {
   return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, 200) } : {}), ...(result ? { result } : {}) };
 }
 
+/**
+ * WAS A STAKE THE HOSTED CLIENT ASKED FOR ENTERED? (kanban #5374, RPS paid rerun 12-17 19:49Z: every seat refused B's entry - "that round already
+ * seats game rock-paper-scissors's 2 players" - and still the page answered the game "entered", the game showed "You: Paper" until the table
+ * closed, the stake stayed pending and no result ever came.) The page answered on the seats' first word to the entry: one 2xx anywhere was
+ * "entered" - a 200 that was no seat's taking, or a 201 "held aside for its lock" whose lock the seat then refused, counted as a seat.
+ * Now: an entry with a stake lock is entered once a seat holds its entry AND its stake lock (submitPick's `ok`; `held` = how many do,
+ * `needed` = the round's sharesNeededFor) - entered for sure at `needed`; between 1 and `needed` it is still answered entered (`partial`), so a
+ * move a seat holds is revealed and never FORFEITed, and the reveal's certificate decides. A free entry: by the seats' 201s the same way.
+ * Not entered: { ok: false, full, why } - `full` when a seat said the round already seats its players (the page offers the next round).
+ * `entries`: [{ status, why }] as submitPick answers them; `lockSaid`: [{ status, why }] the seats' answers to the stake lock, if any.
+ */
+export function askedEntryVerdict({ entries = [], stakeLocked = false, held = 0, needed = 1, lockSaid = [] } = {}) {
+  const need = Math.max(1, Number(needed) || 1);
+  const took = (entries || []).filter((x) => x && x.status === 201).length;
+  const count = stakeLocked ? Math.max(0, Number(held) || 0) : took;
+  if (count >= 1) return { ok: true, held: count, needed: need, partial: count < need };
+  const words = [...(entries || []), ...(lockSaid || [])].filter((x) => x && x.status !== 201).map((x) => String(x.why || '').trim()).filter(Boolean);
+  const full = words.some((w) => /already seats/i.test(w));
+  const detail = [...new Set(words)].slice(0, 2).join(' | ') || 'no seat took it';
+  return { ok: false, full, held: 0, needed: need,
+    why: full ? 'this round is already full (its seats hold its players) - nothing was entered; take the next round: ' + detail
+      : 'the seats refused the entry: ' + detail };
+}
+
 // ------------------------------------------------------------ the hosted lobby in plain words (kanban #5121, #5122)
 
 const hostedSats = (r) => (r.free ? 0 : r.stakeMsat !== undefined ? Number(BigInt(r.stakeMsat) / 1000n) : Number(r.stakeSats) || 0);
@@ -797,12 +821,33 @@ export const hostedPlayLabel = (stakeSats) => (Number(stakeSats) > 0 ? `Play for
  * node, and its stake was then refused "its lobby does not list it"): the soonest open round of that stake with at least `minLeftMs` left - the time
  * to reach the node, choose and enter - else the one that closes last. null when none of that stake is open.
  */
-export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0 } = {}) {
-  const open = (rows || []).filter((r) => r && hostedSats(r) === Number(stakeSats) && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS)
-    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs));
+// THE SAME ROUND FOR EVERY PAGE (kanban #5380, WebKit daily on the live page 2026-12-18 00:09:00Z, RPS paid: two players tapped Play in the same
+// second, one page picked c1d121a9 and the other ab5f3b06, each sat alone and both rounds voided): rounds closing together were left in the order
+// the seats' listings came in, which differs per page - ties now go by round id. `waiting`: round ids where a player already waits (a Set, or
+// null); such a round of the kind, with the lead, is picked before an emptier one, so the next player meets him.
+// FREE ROUNDS KEEP THEIR ORDER (kanban #5381, n6 preview 2026-12-18 05:52Z, Orange Pill Run free: two day rounds of 12-18 close together, the id
+// tie-break above picked 67066f0d, whose seats hold no level, where the live page took the other): the tie-break by id and the waiting round are
+// for paid kinds only; a free kind's ties keep the listing order and its fallback stays the last listed round of the latest close, as before.
+// `skip`: round ids this page saw fail for their day (a Set, or null) - never picked while another round of the kind is open.
+export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0, waiting = null, skip = null } = {}) {
+  const paid = Number(stakeSats) > 0;
+  const skipped = (r) => !!(skip && typeof skip.has === 'function' && skip.has(String(r.id)));
+  const open = (rows || []).filter((r) => r && !skipped(r) && hostedSats(r) === Number(stakeSats) && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS)
+    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs) || (paid ? (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0) : 0));
   if (!open.length) return null;
-  return open.find((r) => Number(r.entryCloseMs) - Number(nowMs) >= Number(minLeftMs)) || open[open.length - 1];
+  const fits = (r) => Number(r.entryCloseMs) - Number(nowMs) >= Number(minLeftMs);
+  if (!paid) return open.find(fits) || open[open.length - 1];
+  const met = waiting && typeof waiting.has === 'function' ? open.find((r) => fits(r) && waiting.has(String(r.id))) : null;
+  if (met) return met;
+  const late = Number(open[open.length - 1].entryCloseMs);
+  return open.find(fits) || open.find((r) => Number(r.entryCloseMs) === late);
 }
+
+/**
+ * A DAY ROUND WHOSE SEATS HOLD NO DAY (kanban #5381, Orange Pill Run 12-18: round 67066f0d answered GET /day-board 409 "this seat holds no level of
+ * that day yet" on all 14 seats - its core failed in levelSeed): the join's refusal for it. Such a free round is skipped for the next open one.
+ */
+export const hostedNoDay = (why) => /too few of the round's nodes said its day|do not hold the day's level/.test(String(why || ''));
 
 /**
  * STRAIGHT INTO THE GAME (kanban #5121, the owner: "Beim zweiten sollte er direkt ins Spiel gehen"): a game opened afresh (its tile, not a way back,

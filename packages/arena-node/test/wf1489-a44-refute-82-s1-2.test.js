@@ -41,9 +41,13 @@ test("#1489 a44-refute-82-s1-2 the seat holding the locks unreachable for 15 s a
     // seat a down for a restart across the close: its /order-locks answers nobody for 15 s (the pull runs 4 passes over ~12 s, once per close)
     const downUntil = Date.now() + 15000;
     globalThis.fetch = (u, ...r) => (String(u).includes('/order-locks') && Date.now() < downUntil ? Promise.reject(new Error('ECONNREFUSED (seat restarting)')) : realFetch(u, ...r));
+    const pulls0 = w.nodes.map((d) => d.pickPulls(w.rid).runs);
     await closeRound(w);
-    await wait(Math.max(0, downUntil - Date.now()) + 1000);
+    // kanban #5839: seat a stays unreachable until every seat's close pull has run (all four passes), not a fixed 16 s
+    for (const stop = Date.now() + 20000; Date.now() < stop && w.nodes.some((d, i) => d.pickPulls(w.rid).runs <= pulls0[i]); await wait(250));
+    assert.ok(w.nodes.every((d, i) => d.pickPulls(w.rid).runs > pulls0[i]), 'a seat\'s close pull did not run');
     globalThis.fetch = realFetch;
+    const pulled = w.b.pickPulls(w.rid).runs;
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2]))));
     skipTo(Number((await outcome(w.a, w.rid)).finalAtMs) + 100);
@@ -51,6 +55,7 @@ test("#1489 a44-refute-82-s1-2 the seat holding the locks unreachable for 15 s a
     for (const stop = Date.now() + 25000; Date.now() < stop; await wait(250)) {
       got = await standing(w.a, w);
       if (got.state === 'ACCEPTED') break;
+      if (w.b.pickPulls(w.rid).runs > pulled) break;   // kanban #5839: the settlement's own pull ran again (bookResync) and took nothing new
     }
     const facts = { seenAtA: !!w.a.round.stakeSeen(late.eid), seenAtB: !!w.b.round.stakeSeen(late.eid), state: got.state, why: String(got.why || '').slice(0, 200) };
     console.log('  FACTS:', JSON.stringify(facts));

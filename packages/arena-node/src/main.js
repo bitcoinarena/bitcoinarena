@@ -276,6 +276,8 @@ if (process.env.ARENA_SERIES_FILE) {
   // (round 798ebc79, seat 1, 11:45:56Z), one restarted inside the objection window never signed FINAL (seat 2). The file is
   // read again when it changes; the series writer pass takes what is new.
   let seen = (() => { try { return statSync(path).mtimeMs; } catch { return null; } })();
+  // kanban #5830: ARENA_SERIES_EVERY_MS (regtest, devnet) looks at the file that often instead of once a minute
+  if (/^\d{3,6}$/.test(process.env.ARENA_SERIES_EVERY_MS || '')) options.seriesEveryMs = Number(process.env.ARENA_SERIES_EVERY_MS);
   options.seriesReload = () => {
     let m; try { m = statSync(path).mtimeMs; } catch { return null; }
     if (m === seen) return null;
@@ -410,6 +412,8 @@ if (url) {
   const views = keptViews();
   const blocksKept = blockCache();             // block hash -> its one parsed copy, shared by every view
   let blocksFailedAtMs = 0;                    // when a block read last failed: every block reader rests a minute after it (below)
+  // kanban #5830: ARENA_BLOCK_REST_MS (regtest, devnet) sets that minute
+  const blockRestMs = /^\d{3,6}$/.test(process.env.ARENA_BLOCK_REST_MS || '') ? Number(process.env.ARENA_BLOCK_REST_MS) : 60000;
   // THE ARENA INDEX (kanban #925 part 2, spec ruling #1101 A: "Every network reads every unspent bond since its first block ... the index
   // is a seat's cache: reorg-safe, rebuildable and persisted"). With ARENA_ARENA_INDEX=1 the seat keeps, in its own store, every header
   // from its network's first census block and every Bitcoin Arena transaction with its merkle branch (arena-index.js), reads each new
@@ -423,7 +427,7 @@ if (url) {
     let syncing = false;
     const syncIndex = async () => {
       // and the index rests the minute after a failed block read, as every other block reader does
-      if (syncing || Date.now() - blocksFailedAtMs < 60000) return;
+      if (syncing || Date.now() - blocksFailedAtMs < blockRestMs) return;
       syncing = true;
       try {
         const got = await syncArenaIndex(arenaIndex, call, { cache: blocksKept, maxBlocks: 288 }).catch((e) => { blocksFailedAtMs = Date.now(); throw e; });
@@ -476,7 +480,7 @@ if (url) {
     const key = `chain:${kind}:${networkIdHex}:${height}:${hash}:from${censusFirstBlock(height, networkOf(contract.networkId))}${keysName ? `:keys${keysName}` : ''}`;
     try { const row = db.prepare('SELECT body FROM census_kept WHERE key = ?').get(key); if (row) return JSON.parse(row.body, censusReviver); } catch { /* derived below */ }
     if (chainCensusInFlight.has(key)) return chainCensusInFlight.get(key);
-    if (hold && Date.now() - blocksFailedAtMs < 60000) return { ok: false, why: 'a block read failed less than a minute ago: read again after it' };
+    if (hold && Date.now() - blocksFailedAtMs < blockRestMs) return { ok: false, why: 'a block read failed less than a minute ago: read again after it' };
     const p = (async () => {
       // a kept hash from a branch the chain left is dropped and the view read once more (censusWithFreshHashes, kanban #495)
       let viewRead = null;               // the view the census was derived from (the last read; kanban #1841 below)
@@ -538,7 +542,7 @@ if (url) {
   // THE VIEWS NOT ASKED FOR IN VIEW_IDLE_MS ARE LET GO (kanban #5215), and a failed read's minute of rest is forgotten once it is over
   { const t = setInterval(() => {
     views.sweep(); keyOfRound.sweep();
-    for (const [k, f] of viewFailed) if (Date.now() - f.atMs >= 60000) viewFailed.delete(k);
+    for (const [k, f] of viewFailed) if (Date.now() - f.atMs >= blockRestMs) viewFailed.delete(k);
   }, 60000); if (t.unref) t.unref(); }
   // UP TO THE BEACON, AND AS DEEP PAST IT AS THE ROUND ASKS. The beacon comes
   // after the census height in the normal order, and the roster checks the
@@ -696,7 +700,7 @@ if (url) {
     // this time - and a failed read starts it (main-process.test.js (c): this list read 12 blocks inside the minute since b7c6a3263)
     // (its block reads labelled 'pending', the request id - kanban #3541: a test's bitcoind tells them from the chain view's; a batch keeps its numbered ids)
     chainRecentBlocks: async (from, to) => {
-      if (Date.now() - blocksFailedAtMs < 60000) throw new Error('a block read failed less than a minute ago: read again after it');
+      if (Date.now() - blocksFailedAtMs < blockRestMs) throw new Error('a block read failed less than a minute ago: read again after it');
       let v;
       try { v = await blocksOver(pendingCall, from, to, { cache: blocksKept }); } catch (e) { blocksFailedAtMs = Date.now(); throw e; }
       return v.blocks.map((b, i) => ({ height: from + i, transactions: b.transactions }));
@@ -800,7 +804,7 @@ if (url) {
       // seats, rounds from days back and today's alike - read ~2,100 blocks from bitcoind again, and the seat said only
       // "no chain view for that round".
       const failed = viewFailed.get(key);
-      if (failed && Date.now() - failed.atMs < 60000) return undefined;
+      if (failed && Date.now() - failed.atMs < blockRestMs) return undefined;
       // kanban #5530: through the read queue - a few at a time, the round whose committee time is nearest now first
       if (contract && !reading.has(key))
         reading.set(key, viewReads.run(() => viewOf(contract), Number(contract.committeeTimeMs)).then((v) => { views.set(key, v); viewFailed.delete(key); })
@@ -912,7 +916,7 @@ if (url) {
         // within a minute of a failed block read, as every census read holds (blocksFailedAtMs); since regtest's scan starts at block 0 (645f4f62a) it read every
         // block a second time beside the views, and through their minute of rest (main-process.test.js (a), (c), (d))
         blockAt: async (hash) => {
-          if (!blocksKept.get(hash) && Date.now() - blocksFailedAtMs < 60000) throw new Error('a block read failed less than a minute ago: read again after it');
+          if (!blocksKept.get(hash) && Date.now() - blocksFailedAtMs < blockRestMs) throw new Error('a block read failed less than a minute ago: read again after it');
           try { return blockBytesOf(await blockOfHash(call, hash, { cache: blocksKept })); } catch (e) { blocksFailedAtMs = Date.now(); throw e; }
         }, censusEntriesAt, censusNamedAt, verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },
         log: (l) => console.log(l) });

@@ -59,15 +59,19 @@ function world({ rounds = OUTAGE, load = [3, 3, 3], down = [], at = NOW, duty = 
 const CFG = config({ HW_STATE: '/nonexistent/hw.json' }, []);
 const passes = async (w, k, st = {}, cfg = CFG) => { let r; for (let i = 0; i < k; i++) { r = await pass(w.io, cfg, st); st = r.state; w.now += 180000; } return { r, st }; };
 
-test('#757: rounds listed, none seated, 2 of 9 drawn live - a seating alert on the second pass, with the numbers and the runbook; no grid posted', async () => {
+test('#757: rounds listed, none seated, 2 of 9 drawn live - a seating alert on the third pass (HW_UNSEATED_PASSES), with the numbers and the runbook; no grid posted', async () => {
   const w = world();
   const first = await pass(w.io, CFG, {});
   const seat1 = first.problems.find((p) => p.key === 'seating');
   assert.ok(seat1, 'detected on the first pass');
-  assert.equal(seat1.alert, false, 'alerted only once seen twice');
+  assert.equal(seat1.alert, false, 'not alerted on the first pass');
   assert.equal(w.posts.length, 0);
   w.now += 180000;
-  const second = await pass(w.io, CFG, first.state);
+  const mid = await pass(w.io, CFG, first.state);
+  assert.equal(mid.problems.find((p) => p.key === 'seating').alert, false, 'kanban #757 (12-18): listed but unseated waits a third pass');
+  assert.equal(w.posts.length, 0);
+  w.now += 180000;
+  const second = await pass(w.io, CFG, mid.state);
   assert.equal(w.posts.length, 1);
   // short and scannable (2026-10-28: "weniger wall of text"): six lines, one per app, no runbook prose, no commands, no paths
   assert.equal(w.posts[0], [
@@ -132,14 +136,14 @@ test('a test host seat down: restarted after two passes, one seat at a time; hel
 
 test('dedupe: the same problem again only after an hour; resolved once it is gone two passes', async () => {
   const w = world();
-  let { st } = await passes(w, 2);
+  let { st } = await passes(w, 3);   // kanban #757 (12-18): listed but unseated alerts on the third pass
   assert.equal(w.posts.length, 1);
   ({ st } = await passes(w, 19, st));   // 57 min more
   assert.equal(w.posts.filter((t) => /no joinable rounds/.test(t)).length, 1, 'not again within the hour');
   ({ st } = await passes(w, 2, st));    // past the hour
   const again = w.posts.filter((t) => /no joinable rounds/.test(t));
   assert.equal(again.length, 2);
-  assert.match(again[1], /^\[health-watcher\] #757 @owner STILL \(since 10:0\d UTC\): no joinable rounds \(next hour\)$/, 'one line');
+  assert.match(again[1], /^\[health-watcher\] #757 @owner STILL \(since 10:1\d UTC\): no joinable rounds \(next hour\)$/, 'one line');
   // the seats seat the rounds: one pass gone - not resolved yet; the second - resolved, once
   w.rounds = HEALTHY;
   ({ st } = await passes(w, 1, st));
@@ -147,24 +151,26 @@ test('dedupe: the same problem again only after an hour; resolved once it is gon
   ({ st } = await passes(w, 3, st));
   const res = w.posts.filter((t) => /RESOLVED/.test(t));
   assert.equal(res.length, 1);
-  assert.match(res[0], /^\[health-watcher\] #757 @owner RESOLVED: no joinable rounds \(next hour\) \(since 10:0\d UTC, \d+ min\)$/);
+  assert.match(res[0], /^\[health-watcher\] #757 @owner RESOLVED: no joinable rounds \(next hour\) \(since 10:1\d UTC, \d+ min\)$/);
   assert.deepEqual(st.alerts, {});
 });
 
 test('a post that fails is tried again on the next pass; --dry posts and fixes nothing', async () => {
   const w = world({ down: [TEST_HOST[4]] });
   let fail = true; const post = w.io.post; w.io.post = async (t) => { if (fail) throw new Error('chat HTTP 502'); return post(t); };
-  let { r, st } = await passes(w, 2);
-  assert.ok(r.alerts.every((a) => a.ok === false));
+  let { r, st } = await passes(w, 3);   // kanban #757 (12-18): listed but unseated alerts on the third pass
+  assert.ok(r.alerts.length && r.alerts.every((a) => a.ok === false));
   fail = false;
   ({ r } = await passes(w, 1, st));
   assert.ok(w.posts.some((t) => /no joinable rounds/.test(t)));
   const dry = config({ HW_STATE: '/x/hw.json', HW_DRY: '1' }, []);
   assert.equal(dry.statePath, '/x/hw.dry.json');
   const w2 = world({ down: [TEST_HOST[4]] });
-  ({ r } = await passes(w2, 2, {}, dry));
-  assert.deepEqual([w2.posts.length, w2.restarts.length], [0, 0]);
+  let st2;
+  ({ r, st: st2 } = await passes(w2, 2, {}, dry));
   assert.ok(r.did.some((x) => x.kind === 'restart-seat' && x.dry));
+  ({ r } = await passes(w2, 1, st2, dry));   // kanban #757 (12-18): listed but unseated alerts on the third pass
+  assert.deepEqual([w2.posts.length, w2.restarts.length], [0, 0]);
   assert.ok(r.alerts.some((a) => a.key === 'seating' && a.dry));
 });
 
@@ -239,4 +245,21 @@ test('#3380 an app posted today with no open round for 2 h is red, to the chat a
   w.rounds = HEALTHY;
   const back = await passes(w, 1, later.st, cfg);
   assert.ok(!back.r.problems.some((x) => x.key === 'no-open:nextblock'), 'an open round clears it');
+});
+
+test('#757 (12-18): posted but nothing listed still alerts on the second pass; HW_UNSEATED_PASSES sets the wait for listed-but-unseated', async () => {
+  assert.equal(CFG.unseatedPasses, 3);
+  const w = world({ rounds: { games: GAMES, rounds: [] } });
+  const first = await pass(w.io, CFG, {});
+  assert.equal(first.problems.find((p) => p.key === 'seating').alert, false);
+  w.now += 180000;
+  const second = await pass(w.io, CFG, first.state);
+  assert.equal(second.problems.find((p) => p.key === 'seating').alert, true, 'nothing listed: HW_CONFIRM_PASSES (2)');
+  // listed but unseated, HW_UNSEATED_PASSES=2: back to the second pass
+  const cfg2 = config({ HW_STATE: '/nonexistent/hw.json', HW_UNSEATED_PASSES: '2' }, []);
+  const w2 = world();
+  const a = await pass(w2.io, cfg2, {});
+  w2.now += 180000;
+  const b = await pass(w2.io, cfg2, a.state);
+  assert.equal(b.problems.find((p) => p.key === 'seating').alert, true);
 });

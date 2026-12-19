@@ -31,8 +31,8 @@ test('an outside node in the list offers, takes the stake\'s notes and answers 1
     + `the page said: ${said.ok ? 'ok' : said.why}${said.short ? ' [short]' : ''}; kept as: ${r.kept().map((k) => k.state).join(',')})`);
 });
 
-// kanban #3873: the site's own seats (daily.json) still exchange - also one daily.json names that the round's list does not
-test('kanban #3873: the outsider is never asked; a seat daily.json names pays in full', async () => {
+// kanban #3873: the round's drawn committee still exchanges - also a committee seat the round's list does not name (#3924: no daily.json seats)
+test('kanban #3873: the outsider is never asked; a committee seat pays in full', async () => {
   const thief = { holds: { [B]: '5000000' }, post: async () => { throw new Error('the outsider must not be handed notes'); } };
   const r = exchangeRig({ siteSeats: ['http://project-seat', 'http://site-seat-2'],
     seats: { 'http://project-seat': refusingSeat({}), 'http://outsider-node': thief, 'http://site-seat-2': payingSeat({ [B]: '500000' }) } });

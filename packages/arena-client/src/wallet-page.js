@@ -117,7 +117,9 @@ function start({ seedHex, nwc, nodes, federation }, how) {
     const round = { ...contract, id: roundId };
     const look = await lookOwed({ round, roundId, seed, curve: pageCurve, nodes: endpoints, storage: localStorage, order, LockClient: lock.LockClient });
     if (!look) return { collected: false, creditedMsat: 0n, why: 'nothing is owed yet' };
-    return collectIntoPlayerWallet({ look, round, roundId, invite, seed, curve: pageCurve, LockClient: lock.LockClient, storage: localStorage, nodes: endpoints, order });
+    // kanban #5845: the node page holds the round open until this says collected, or final with nothing owed
+    const got = await collectIntoPlayerWallet({ look, round, roundId, invite, seed, curve: pageCurve, LockClient: lock.LockClient, storage: localStorage, nodes: endpoints, order });
+    return { ...got, final: !!look.final };
   };
   // kanban #5087 / #5086: one pockets map for the frame's life (loadPockets/savePockets: validated rows, never notes or keys); asks only from the parent window
   server = walletFrameServer({ pockets: framePockets, nodes, parentOrigin: PARENT, wallet: mainWalletOf(seedHex), identity, committeeOf, verify: pageCurve.verify, nwc: nwcOf(nwc),

@@ -11,7 +11,9 @@ import { PRICE_SAMPLE_EVERY_MS as EVERY } from '../../arena-protocol/src/price-s
 
 /** As price-feed.js: the read fires this long after each mark; a failed read is tried once more while this much of its period is left. */
 const READ_AFTER_MARK_MS = 100;
-const READ_RETRY_ROOM_MS = 1000;
+const READ_RETRY_ROOM_MS = 300;
+/** As price-feed.js READ_FIRST_TIMEOUT_MS (kanban #2780): the first ask gives up in time for a second inside the period. */
+const READ_FIRST_TIMEOUT_MS = 2500;
 const grid = (ms) => Math.floor(ms / EVERY) * EVERY;
 const why = (e) => (e && e.message ? e.message : String(e));
 
@@ -29,8 +31,8 @@ export function readerLoop({ readPrice, post, clock = () => Date.now(), setTimer
     if (at === last) return;
     last = at;
     let got = null, failed = null;
-    try { got = await readPrice(); } catch (e) { got = null; failed = why(e); }
-    if (failed && clock() < at + EVERY - READ_RETRY_ROOM_MS) { try { got = await readPrice(); failed = null; } catch (e) { got = null; failed = why(e); } }
+    try { got = await readPrice({ timeoutMs: READ_FIRST_TIMEOUT_MS }); } catch (e) { got = null; failed = why(e); }
+    if (failed && clock() < at + EVERY - READ_RETRY_ROOM_MS) { try { got = await readPrice({ timeoutMs: at + EVERY - clock() }); failed = null; } catch (e) { got = null; failed = why(e); } }
     if (!stopped) post({ at, now, got: got && typeof got === 'object' ? { ...got } : got, failed });
   }
   arm();
@@ -40,6 +42,6 @@ export function readerLoop({ readPrice, post, clock = () => Date.now(), setTimer
 if (!isMainThread && workerData && workerData.blwpPriceReader) {
   const { port, offsetMs = 0, readerUrl = null } = workerData;
   // the reader: the venue's ticker as on the seat's thread (price-feed.js exchangeTickerCents), or a test's stand-in module
-  const readPrice = readerUrl ? (await import(readerUrl)).readPrice : (await import('./price-feed.js')).coinbaseReading;
-  readerLoop({ readPrice: () => readPrice(), post: (m) => port.postMessage(m), clock: () => Date.now() + offsetMs });
+  const readPrice = readerUrl ? (await import(readerUrl)).readPrice : ((m) => (o) => m.coinbaseReading(fetch, o))(await import('./price-feed.js'));
+  readerLoop({ readPrice: (o) => readPrice(o), post: (m) => port.postMessage(m), clock: () => Date.now() + offsetMs });
 }

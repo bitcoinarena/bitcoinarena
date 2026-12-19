@@ -59,9 +59,13 @@ test('#1489 a44-refute-83-2 a seat does not pull a pool pick\'s late locks from 
     await wait(3000);
     const before = !!honest.round.stakeSeen(opt.eid);
     // the round closes (or a restarted honest seat resumes its close): it pulls the pick's locks from its peer (pullPickLocks, kanban #1790)
+    // kanban #5839: no fixed 20 s - the honest seat's close pull is waited for until it has run (pickPulls), then what it took is read
+    const pulls0 = honest.pickPulls(w.rid).runs;
     await closeRound(w);
     let after = false;
-    for (const stop = Date.now() + 20000; Date.now() < stop && !after; await wait(250)) after = !!honest.round.stakeSeen(opt.eid);
+    for (const stop = Date.now() + 20000; Date.now() < stop && !after && honest.pickPulls(w.rid).runs <= pulls0; await wait(250)) after = !!honest.round.stakeSeen(opt.eid);
+    after = after || !!honest.round.stakeSeen(opt.eid);
+    const pulled = honest.pickPulls(w.rid).runs;
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2]))));
     const o = await outcome(honest, w.rid);
@@ -70,6 +74,7 @@ test('#1489 a44-refute-83-2 a seat does not pull a pool pick\'s late locks from 
     for (const stop = Date.now() + 20000; Date.now() < stop; await wait(250)) {
       got = await (await fetch(`http://127.0.0.1:${honest.port}/lock-settlement?round=${toHex(w.rid)}`)).json();
       if (got.state === 'ACCEPTED') break;
+      if (honest.pickPulls(w.rid).runs > pulled) break;   // kanban #5839: the settlement's own pull ran again (bookResync) and took nothing new
     }
     const optKey = toHex(refundKeyOf(opt.entry.playerPubkey));
     const paid = ((got.moved && got.moved.payouts) || []).filter((p) => String(p.pk) === optKey).map((p) => String(p.msat));

@@ -33,5 +33,5 @@ test('#5111 an OPR v3 grid with 41 in force is written at 40 and passes the dry 
 test('#5111 openGrid and dayPlayableOf take the client\'s most', () => {
   const src = readFileSync(new URL('../src/duty-poster.js', import.meta.url), 'utf8');
   assert.equal((src.match(/mostOfGame\(base\.protocolMost, clientMostOf\(/g) || []).length, 2, 'the first pick and the raise');
-  assert.match(src, /const most = mostOfGame\(g && g\.manifest \? protocolMostOf\(g\.manifest\) : null, clientMostOf\(t\)\)/);
+  assert.match(src, /most: mostOfGame\(g && g\.manifest \? protocolMostOf\(g\.manifest\) : null, clientMostOf\(t\)\)/);   // kanban #5856: in dayPlayableOf's versionOf
 });

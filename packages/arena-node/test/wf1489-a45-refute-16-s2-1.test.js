@@ -34,7 +34,11 @@ test('wf1489-a45-refute-16-s2-1: one committee seat\'s padded GET /order-locks i
     locksOf: () => ({ stake: { s: 1 }, fee: null }), fetcher, log: () => {}, lockAfterMs: 0, spreadMs: 0, againMs: 5 });
   relay.lockTaken(new Uint8Array(32), 'ef'.repeat(32));
   const t0 = Date.now();
-  while (st.asked < 3 && Date.now() - t0 < 60000) await new Promise((r) => setTimeout(r, 50));
+  // kanban #5405: a capped read ends the pass after one ask, so the wait ends once nothing more is asked or pulled for 2 s (not at 60 s)
+  for (let seen = '', quietAt = Date.now(); st.asked < 3 && Date.now() - t0 < 60000; await new Promise((r) => setTimeout(r, 50))) {
+    const now = `${st.asked}/${st.pulled}`;
+    if (now !== seen) { seen = now; quietAt = Date.now(); } else if (st.asked && Date.now() - quietAt > 2000) break;
+  }
   await new Promise((r) => setTimeout(r, 500));
   console.log(`  FACTS: GET /order-locks asked ${st.asked} times; the bad seat sent ${PADDED} bytes per answer; the honest seat pulled ${st.pulled} in all`);
   assert.ok(st.pulled <= CAP, `the honest seat read ${st.pulled} bytes of one peer's GET /order-locks answers (${st.asked} asks, cap ${CAP})`);

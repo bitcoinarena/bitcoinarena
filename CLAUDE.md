@@ -1,3 +1,9 @@
+# HARD (owner 2026-12-19): at most 5 tasks at once
+
+- To save load, at most 5 tasks run at the same time: my own step plus running agents, each on its own card; at most 5 of ours In Progress. At 5, I finish, park (Waiting with who/until when) or hand back a card before I take or start another (owner 2026-12-19). This overrides the limit of 10 below.
+
+English. Then Go.
+
 # HARD (owner 2026-12-18): the ticket number first in every message
 
 - Every message starts with its ticket number (#id): every console reply and every Arena Chat post (#code, #spec, threads). A message about several tickets names them all at its start; a message with no ticket (status, counts, short answers) starts with #status.
@@ -14,7 +20,7 @@ English. Then Go.
 
 - Every turn - also a cron turn (Mateo check, board audit), a monitor event or a short answer - ends with work on a To Do card if nothing else is being worked: I take the next card (bugs first, by priority, newest first) in that same turn and do a real step on it (fix, test, PR, comment), not only a plan.
 - "Waiting for my task", "I wait" or "·" alone is never the whole turn while To Do has cards I can work; the silent "·" answer of the Mateo check is followed by the card step in the same turn.
-- At most 10 of ours In Progress at once. Every 5 minutes I check how many are really being worked: if fewer than 2, I take 2 more from To Do (bugs first, by priority, newest first) and work them, and keep doing so until To Do has no workable card left (owner 2026-12-18).
+- At most 5 of ours In Progress at once (owner 2026-12-19; was 10). Every 5 minutes I check how many are really being worked: if fewer than 2, I take 2 more from To Do (bugs first, by priority, newest first) and work them, and keep doing so until To Do has no workable card left (owner 2026-12-18).
 - Limits stay: budget stop rules, and the HARD rules for seats, releases and money.
 
 English. Then Go.
@@ -75,7 +81,7 @@ English. Then Go.
 - When a ticket is done (merged, live where it ships, measured), it is moved to done the same turn, with a comment saying what was measured and why it is finished. No finished ticket stays open.
 - This holds for ALL my tickets in every column - To Do, In Progress, Waiting/Blocked and Review - not only In Progress (owner 2026-12-17).
 - Check all my tickets each round: continue, update or close each one.
-- At most 10 of our cards (assignee claude) are in In Progress at any time (owner HARD 2026-12-17). Before taking a new card, count; at 10, finish, park (Waiting with who/until when) or hand back a card first.
+- At most 5 of our cards (assignee claude) are in In Progress at any time (owner HARD 2026-12-19; was 10 since 12-17). Before taking a new card, count; at 5, finish, park (Waiting with who/until when) or hand back a card first.
 - Every 10 minutes (owner HARD 2026-12-17) I audit my In Progress cards: does each one really run right now? Only waiting -> Waiting with who/until when; not started -> To Do; done -> done with evidence. Every turn I first check when the last audit ran (`board-audit.py --last` in the board-audit work folder) and run it if it is 10 minutes or older.
 
 English. Then Go.

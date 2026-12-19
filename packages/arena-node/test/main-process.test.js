@@ -67,8 +67,8 @@ function templates(nodeKey) {
 const line = (t, more = '') => `${toHex(encodeRoundContract(t))}${more ? ` ${more}` : ''}\n`;
 const get = async (port, path) => { const r = await fetch(`http://127.0.0.1:${port}${path}`); return { status: r.status, body: r.headers.get('content-type')?.includes('json') ? await r.json() : await r.text() }; };
 
-// THE SERIES FILE IS LOOKED AT ONCE A MINUTE (server.js seriesEveryMs, 60 s; main.js sets no other): two nodes run side by
-// side so that one minute shows both - an appended series taken, an unreadable file leaving the held series standing.
+// THE SERIES FILE IS LOOKED AT ONCE A MINUTE (server.js seriesEveryMs, 60 s), here every 3 s (ARENA_SERIES_EVERY_MS, kanban #5830): two
+// nodes run side by side so that one look shows both - an appended series taken, an unreadable file leaving the held series standing.
 async function seriesFile() {
   const dir = mkdtempSync(join(tmpdir(), 'main-process-'));
   const store = join(dir, 'node.db'), store2 = join(dir, 'node2.db');
@@ -79,7 +79,7 @@ async function seriesFile() {
   writeFileSync(file, `# the series this node holds\n${line(a, 'count=960')}${line(b, `cut=${CUT}`)}`);
   writeFileSync(file2, `${line(a2)}${line(b2)}`);
   const proofs = join(dir, 'proofs');
-  const env = { ARENA_DONATION_NETWORK: 'regtest', ARENA_FUND_FREE_ROUNDS: '1' };
+  const env = { ARENA_DONATION_NETWORK: 'regtest', ARENA_FUND_FREE_ROUNDS: '1', ARENA_SERIES_EVERY_MS: '3000' };
   const child = startMain(store, { ...env, ARENA_SERIES_FILE: file, ARENA_ATTACH_PROOF_DIR: proofs });
   const other = startMain(store2, { ...env, ARENA_SERIES_FILE: file2 });
   try {
@@ -91,7 +91,7 @@ async function seriesFile() {
     const cut = listed.get(toHex(seriesId(b)));
     assert.ok(cut.written <= CUT && (!cut.last || cut.last.index < CUT), `the cut series writes no round from index ${CUT}: ${JSON.stringify(cut)}`);
     assert.equal((await get(port2, '/series')).body.series.length, 2);
-    // the reload, one minute for both: a line appended to one file, an unreadable line to the other
+    // the reload, one look for both: a line appended to one file, an unreadable line to the other
     appendFileSync(file, line(c));
     appendFileSync(file2, line(a2, 'count=x'));
     let now = null;
@@ -365,8 +365,9 @@ async function unlinked() {
   } finally { child.kill('SIGKILL'); await btc.close(); }
 }
 
-// (c) A VIEW THAT DID NOT READ (main.js:244-247): every block read fails for 25 s. One "[chain] view ... did not read" line,
-// no second read within 60 s of it, then a good read and the round taken.
+// (c) A VIEW THAT DID NOT READ (main.js:244-247): every block read fails for half the rest. One "[chain] view ... did not read" line,
+// no second read within the rest after it, then a good read and the round taken. The rest is 60 s; ARENA_BLOCK_REST_MS sets it (kanban #5830).
+const REST_MS = 15000;
 async function failedReads() {
   const f = chainFixture('main-fail-', { committeePast: true });
   const view = f.build();
@@ -378,41 +379,41 @@ async function failedReads() {
   // from block 0 since 645f4f62a), and the hosting prober's daily anchor census (#3982, main.js:845: fires 60 s after start, before the
   // failed read's minute ends, reading blocks 0..10 with hold: false; ARENA_DUTY_DAY_MS: '10000' keeps its anchor past the fixture's tip)
   // AND THE DEPARTURE-ANCHOR SCAN (kanban #3541): it reads blocks 30 s after the start and every 60 s, labelled 'departure'; its own test is (g)
-  const child = startMain(f.store, { ...f.env(btc), ARENA_DUTY_POST: 'off', ARENA_CENSUS_KEY_FIRST_HEIGHT: 'off', ARENA_DEPARTURE_SCAN: '0', ARENA_DUTY_DAY_MS: '10000' });
+  const child = startMain(f.store, { ...f.env(btc), ARENA_DUTY_POST: 'off', ARENA_CENSUS_KEY_FIRST_HEIGHT: 'off', ARENA_DEPARTURE_SCAN: '0', ARENA_DUTY_DAY_MS: '10000', ARENA_BLOCK_REST_MS: String(REST_MS) });
   try {
     const port = await child.up;
     await postRound(port, f.contract);
     await until('the failure is logged', 10000, async () => /did not read/.test(child.err));
-    // kanban #5148: time the 60 s rest from the fake bitcoind's failed block read, not from when this test saw the log line
+    // kanban #5148: time the rest from the fake bitcoind's failed block read, not from when this test saw the log line
     const firstFailed = btc.calls.filter((c) => c.method === 'getblock' && c.failed);
     assert.ok(firstFailed.length > 0, 'the failed block read was recorded by fake bitcoind');
     const failedAt = firstFailed[firstFailed.length - 1].atMs;
     const firstTry = btc.calls.filter((c) => c.method === 'getblock').length;
-    setTimeout(() => { btc.failBlocks = false; }, 25000);
+    setTimeout(() => { btc.failBlocks = false; }, REST_MS / 2);
     let assignedBy = null;
-    // the sweep asks for the view every 5 s, and a launcher may post again: none of it reads within the 60 s
+    // the sweep asks for the view every 5 s, and a launcher may post again: none of it reads within the rest
     try {
       // assigned either way once the view reads: a POST then answers 201 (assigned on the spot), or the sweep logs it
-      assignedBy = await until('the round assigned after a good read', 95000, async () => {
+      assignedBy = await until('the round assigned after a good read', REST_MS + 35000, async () => {
         const p = await postRound(port, f.contract);
         return (p.status === 201 && 'POST /round 201') || (ASSIGNED(f.rid).test(child.out) && 'the sweep');
       });
     } catch (e) {
       const rd = btc.calls.filter((c) => c.method === 'getblock').slice(firstTry).map((c) => Math.round((c.atMs - failedAt) / 1000));
       const posts = [];
-      throw new Error(`${e.message}; getblock after the failure at s: ${rd.slice(0, 5).join(',')}..${rd.slice(-3).join(',')} (${rd.length}); methods after: ${[...new Set(btc.calls.filter((c) => c.atMs > failedAt + 60000).map((c) => c.method))].join(',')}; out: ${child.out.trim().split('\n').slice(-3).join(' | ')}; err: ${child.err.trim().split('\n').slice(-3).join(' | ')}`);
+      throw new Error(`${e.message}; getblock after the failure at s: ${rd.slice(0, 5).join(',')}..${rd.slice(-3).join(',')} (${rd.length}); methods after: ${[...new Set(btc.calls.filter((c) => c.atMs > failedAt + REST_MS).map((c) => c.method))].join(',')}; out: ${child.out.trim().split('\n').slice(-3).join(' | ')}; err: ${child.err.trim().split('\n').slice(-3).join(' | ')}`);
     }
     const r = await randomness(port, f.rid);
     const reads = btc.calls.filter((c) => c.method === 'getblock').slice(firstTry);
-    const inside = reads.filter((c) => c.atMs < failedAt + 59000);
-    assert.equal(inside.length, 0, `no block read within 60 s of the failure (${inside.length})`);
+    const inside = reads.filter((c) => c.atMs < failedAt + REST_MS - 1000);
+    assert.equal(inside.length, 0, `no block read within ${REST_MS} ms of the failure (${inside.length})`);
     const nextRead = reads.length ? reads[0].atMs - failedAt : null;
-    assert.ok(nextRead !== null && nextRead >= 59000, `the next read came ${nextRead} ms after the failure`);
+    assert.ok(nextRead !== null && nextRead >= REST_MS - 1000, `the next read came ${nextRead} ms after the failure`);
     assert.deepEqual([r.status, r.height], [200, '36'], 'block 36 named');
     assert.equal((child.err.match(/\[chain\] view [0-9]+:[0-9]+:1 did not read: /g) || []).length, 1, 'exactly one "did not read" line');
     assert.match(child.err, /\[chain\] view 40:\d+:1 did not read: .*the fake fails block reads/);
     const tookMs = nextRead;
-    assert.ok(reads.filter((c) => c.atMs >= failedAt + 59000).length >= f.CENSUS + 1, 'the good read: the whole view');
+    assert.ok(reads.filter((c) => c.atMs >= failedAt + REST_MS - 1000).length >= f.CENSUS + 1, 'the good read: the whole view');
     void assignedBy;
     assert.equal(btc.calls.filter((c) => c.id === 'departure').length, 0, 'the scan is off: no departure read');
     child.kill('SIGTERM');                         // a clean exit writes the process's V8 coverage
@@ -455,17 +456,18 @@ async function reReadFails() {
 }
 
 // (g) THE DEPARTURE-ANCHOR SCAN, ON BY DEFAULT (kanban #2612, #3541): its reads carry the label 'departure' (the request id), the chain
-// view's never do, and one pass reads at most 64 blocks - on a 100-block chain the first pass (30 s after the start) reads 0..63, each once
+// view's never do, and one pass reads at most 64 blocks - on a 100-block chain the first pass (30 s after the start, here 10 s:
+// ARENA_FIRST_PULL_MS, kanban #5830) reads 0..63, each once
 async function departureScan() {
   const f = chainFixture('main-departure-');
   const view = f.build({ length: 100 });
   const btc = await fakeBitcoind(view, '__cookie__:s3cret');
-  const child = startMain(f.store, f.env(btc));
+  const child = startMain(f.store, { ...f.env(btc), ARENA_FIRST_PULL_MS: '10000' });
   try {
     await child.up;
     const startedAt = Date.now();
-    const first = await until('the scan reads', 45000, async () => btc.calls.find((c) => c.id === 'departure'));
-    assert.ok(first.atMs - startedAt >= 25000, `the first pass came ${first.atMs - startedAt} ms after the start (30 s)`);
+    const first = await until('the scan reads', 25000, async () => btc.calls.find((c) => c.id === 'departure'));
+    assert.ok(first.atMs - startedAt >= 8333, `the first pass came ${first.atMs - startedAt} ms after the start (10 s; at least 25/30 of it, as the 30 s bound was)`);
     await new Promise((r) => setTimeout(r, 4000));
     const scan = btc.calls.filter((c) => c.id === 'departure');
     assert.deepEqual([...new Set(scan.map((c) => c.method))].sort(), ['getblock', 'getblockhash'], 'the scan reads blocks and their hashes');
@@ -514,8 +516,7 @@ function byHashHeight(view, hash) {
   return view.blocks.findIndex((b) => toHex(Uint8Array.from(blockHashOf(b.header)).reverse()) === String(hash));
 }
 
-// ONE PARENT, ITS CASES CONCURRENT: the series file's minute and the failed read's minute run side by side, so the file
-// stays under its 180 s.
+// ONE PARENT, ITS CASES CONCURRENT: the series file's look, the failed read's rest and the first pull run side by side.
 test('main.js as the units run it', { concurrency: true }, async (t) => {
   const took = {};
   await Promise.all([
@@ -524,7 +525,7 @@ test('main.js as the units run it', { concurrency: true }, async (t) => {
     t.test('on a chain: POST /round makes the node read the census from bitcoind under the cookie, and GET /randomness answers the beacon block\'s hash', onAChain),
     t.test('(a) a view read short of its beacon: 202 and no randomness at tip 33; grown to 61, only the new blocks read, the round assigned, block 36 named', async () => { took.grow = (await growTheChain()).took; }),
     t.test('(b) blocks that do not link: another branch from 30, its 34 not on the 33 held - the whole view read again', unlinked),
-    t.test('(c) a view that did not read: one "did not read" line, no read within 60 s, then a good read and the round taken', async () => { const x = await failedReads(); took.fail = x.tookMs; took.failBy = x.assignedBy; }),
+    t.test('(c) a view that did not read: one "did not read" line, no read within its rest, then a good read and the round taken', async () => { const x = await failedReads(); took.fail = x.tookMs; took.failBy = x.assignedBy; }),
     t.test('(d) a re-read that fails partway: the node up, nothing assigned from the half read, read on and assigned at the next look', async () => { took.reread = (await reReadFails()).tookMs; }),
     t.test('(e) a beacon refresh that fails: /randomness 409 "no randomness yet", the node up; healed, block 36 named', refreshFails),
     t.test('(f) with ARENA_ARENA_INDEX=1: every block read once into the index, the census read from it, POST /round 201, block 36 named', onAChainIndexed),

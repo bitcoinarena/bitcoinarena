@@ -257,7 +257,7 @@ import { createH2hAuditDesk, h2hAgreedResultsOf, h2hForwardDigest, h2hAuditLeadM
 import { H2hAuditor, h2hAuditorNet } from './h2h-auditor.js';
 import { sandboxFor as h2hSandboxFor } from './core-sandbox.js';
 import { decodeH2hAudit, h2hFinality } from '../../arena-protocol/src/h2h-audit.js';
-import { RoundAuditor, auditorNet } from './round-auditor.js';
+import { RoundAuditor, auditorNet, auditRunFetch } from './round-auditor.js';
 import { buildObjectionBundle } from './objection-bundle.js';
 import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
 import { runId as runIdOf } from './verdict.js';
@@ -362,6 +362,7 @@ import { heartbeatAgent, MAX_HEARTBEATS_PER_BATCH } from './heartbeat-agent.js';
 import { HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_BYTES } from '../../arena-protocol/src/heartbeat.js';
 import { presenceBook, BAD_PROOFS_PER_BODY } from './presence-book.js';
 import { stallBook } from './stall-book.js';
+import { startRoundCensusFill } from './round-census.js';
 import { presenceWindow, censusTimeMs, withoutAbsent } from '../../arena-protocol/src/presence.js';
 import { stallsOut } from '../../arena-protocol/src/stall.js';
 import { censusRootOf } from '../../arena-protocol/src/census.js';
@@ -931,16 +932,19 @@ const ruleSwitches = [
   'ARENA_CENSUS_KEY_FIRST_HEIGHT', 'ARENA_CENSUS_KEY_0', 'ARENA_BOND_MIN_GUARDIAN', 'ARENA_BOND_LOCK_HEIGHT',
   'ARENA_TEST_SEATING_HOLD', 'ARENA_HOSTING_PROBE_BYTES', 'ARENA_SERVED_FILE_VERSION_IN_FORCE',
   'ARENA_PAGE_CHECK_EACH_OPERATOR', 'ARENA_PAGE_CHECK_PUBLISHERS', 'ARENA_RELEASE_VERSION', 'ARENA_DEVNET_FOREIGN_FILE',
-  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REACH_ALLOW_PRIVATE', 'ARENA_DUP_DROP',
+  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REACH_ALLOW_PRIVATE',
   'ARENA_HANDOUTS_LOOSE_CEILING', 'ARENA_HANDOUTS_UNENTERED_MAX', 'ARENA_HANDOUT_ENTRY_GRACE_MS',
   'ARENA_UNENTERED_GRACE_MS', 'ARENA_NO_ENTRY_SETTLE_WAIT_MS', 'ARENA_ENTRY_CLOSE_GRACE_MS',
   'ARENA_SILENT_AFTER_MS', 'ARENA_KEY_EPOCH_SHORT_MS', 'ARENA_ALARM_CONFIRM_SEATS',
   'ARENA_CONTRIBUTION_MAIN', 'ARENA_LNURL_LOCAL', 'ARENA_LNURL_LOCAL_HOSTS',
-  'ARENA_LOWEST_BOND_MIN_SATS', 'ARENA_LOCAL_SEATS',
+  'ARENA_LOWEST_BOND_MIN_SATS', 'ARENA_LOCAL_SEATS', 'ARENA_CALL_MS',
+  'ARENA_SERIES_EVERY_MS', 'ARENA_BLOCK_REST_MS', 'ARENA_FIRST_PULL_MS',
 ];
 // Settings a live proof uses on testnet4 too (spec 27A: ARENA_FUNDING_SCHEDULE=short is the live end-to-end proof's 1-block signal on the
-// throwaway T federation, which runs on testnet4), refused on mainnet and on an unnamed network
-const testnetSwitches = ['ARENA_FUNDING_SCHEDULE'];
+// throwaway T federation, which runs on testnet4), refused on mainnet and on an unnamed network.
+// kanban #5413: ARENA_DUP_DROP (#742) drops real duplicate day postings on every live testnet4 seat, so it is a testnet switch,
+// not a devnet-only one (in the devnet list a testnet4 seat refused to start)
+const testnetSwitches = ['ARENA_FUNDING_SCHEDULE', 'ARENA_DUP_DROP'];
 export function checkRuleSwitches(env, chain) {
   const network = chain ? String(chain).replace(/^bitcoin-/, '') : env.ARENA_DONATION_NETWORK;
   if (network === 'regtest' || network === 'devnet') return;
@@ -1626,6 +1630,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // round hex -> its market deadline (ms) or null (kanban #2423); kept while the round is open in the sweep (kanban #4890: a FIFO cap of 8,192
   // under ~10,000+ open rounds read and decoded every round's contract again every 5 s)
   const handOnDeadline = new LiveMemo();
+  // kanban #5839: ARENA_ATTESTED_SWEEP_MS (regtest, tests) sets the attested sweep's 5 s; unset or not 3-5 digits it stays 5000
+  const attestedSweepMs = /^\d{3,5}$/.test(process.env.ARENA_ATTESTED_SWEEP_MS || '') ? Number(process.env.ARENA_ATTESTED_SWEEP_MS) : 5000;
   const settleAttestedSoon = () => {
     if (attestedSweep || !settlements) return;
     let sweeping = false;
@@ -1674,7 +1680,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       if (!anyWaiting) { clearInterval(attestedSweep); attestedSweep = null; }
       } finally { sweeping = false; }
-    }, 5000);
+    }, attestedSweepMs);
     if (attestedSweep.unref) attestedSweep.unref();
   };
   // A LISTING GROUPED BY GAME: each hosted game with the ids of its rounds in the listing, in listing order
@@ -5272,6 +5278,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     hand: async (notes) => { await Promise.all(networkSeats().map((u) => fetch(`${u}/stall-notes`, { method: 'POST', body: notes.join('\n'), signal: AbortSignal.timeout(8000) }).catch(() => {}))); } });
   const stallTimer = setInterval(() => { if (!shuttingDown) stall.tick().catch((e) => console.error(`[stall] ${e.message}`)); }, Number(process.env.ARENA_STALL_TICK_MS || 60000));
   stallTimer.unref();
+  // kanban #5836: the rounds from before get their census root rows in small steps after start (round-census.js), so the stall book reads a
+  // root's rounds by SQL; never at start (#5530)
+  startRoundCensusFill(round.db, { live: () => !shuttingDown, log: (m) => console.log(m), rows: Number(process.env.ARENA_ROUND_CENSUS_ROWS || 2000) });
   // LEFT OUT AS ABSENT, THIS NODE COMES BACK BY BEING SEEN (§5A.3, kanban #727): while a census of rounds it holds names it absent, it
   // signs a PRESENT for each of those rounds as its seating comes (drawn or not), keeps it, and hands it before the close to the round's
   // drawn (POST /presents: a seated node lists it in its SEEN, the proof that it was present) and to every seat (POST /presence) - so
@@ -5518,7 +5527,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (departureScan.unref) departureScan.unref();
   const emergencyPull = setInterval(() => { pullEmergencies().catch(() => {}); pullDepartures().catch(() => {}); }, 600000);
   if (emergencyPull.unref) emergencyPull.unref();
-  const emergencyFirstPull = setTimeout(() => { pullEmergencies().catch(() => {}); pullDepartures().catch(() => {}); scanDepartureChain(); }, 30000);
+  // kanban #5830: ARENA_FIRST_PULL_MS (regtest, devnet) sets the first pull's 30 s
+  const firstPullMs = /^\d{3,6}$/.test(process.env.ARENA_FIRST_PULL_MS || '') ? Number(process.env.ARENA_FIRST_PULL_MS) : 30000;
+  const emergencyFirstPull = setTimeout(() => { pullEmergencies().catch(() => {}); pullDepartures().catch(() => {}); scanDepartureChain(); }, firstPullMs);
   if (emergencyFirstPull.unref) emergencyFirstPull.unref();
   const holdsOfRound = (rid, contract) => roster.slashHoldsFor(rid, { posted: contract });
   // kanban #4593: the silent-member grace after seating_close (default SILENT_AFTER_MS, 75 s); ARENA_SILENT_AFTER_MS sets it (every seat of a draw alike)
@@ -8210,11 +8221,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       for (const k of ['results', 'reruns', 'finals']) for (const x of e[k] || []) if (!had[k].includes(x)) had[k].push(x);
       byEntry.set(e.id, had);
     } };
-    await Promise.all(roundSeatKeys(contract, rid).map(async (k) => {
+    // each answer read up to the largest an honest seat sends for this round (kanban #5870, #5525's ceiling): the 8 MiB peer cap cut an honest
+    // wide round, and past the ceiling the seat counts as no answer (the ceiling replaces the door's 8 MiB on these answers, capAnswer)
+    const keys = roundSeatKeys(contract, rid), runFetch = auditRunFetch(fetch, keys.length);
+    await Promise.all(keys.map(async (k) => {
       if (k === toHex(round.pubkey)) return;
       const u = urlOfKey.get(k);
       if (!u) return;
-      try { const r = await fetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); if (r.ok) take(await r.json()); } catch { /* a seat that does not answer adds nothing */ }
+      try { const r = await runFetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); if (r.ok) take(await r.json()); }
+      catch (e) { if (e && e.code === 'ANSWER_TOO_LARGE') console.log(`#5870 [slash] ${ridHex.slice(0, 16)}: ${u} /audit-run: answer over the protocol's largest honest size (${e.message}) - no answer`); }
     }));
     if (round.get(Buffer.from(rid))) take({ entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
       results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
@@ -10273,6 +10288,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return why;
   };
+  // kanban #5839: each finished pull of a round's picks counted (round hex -> { runs, taken }), so a test waits for "the pull ran and took nothing"
+  // instead of a fixed 20-25 s; only read (handle.pickPulls), never decides anything here
+  const pickPullsOf = new Map();
+  const notePickPull = (rid, taken) => {
+    const k = toHex(rid), was = pickPullsOf.get(k) || { runs: 0, taken: 0 };
+    pickPullsOf.delete(k); pickPullsOf.set(k, { runs: was.runs + 1, taken: was.taken + (taken ? 1 : 0) });
+    while (pickPullsOf.size > 4096) pickPullsOf.delete(pickPullsOf.keys().next().value);
+  };
   // A POOL'S PLAIN PICK HELD HERE WITHOUT ITS STAKE SEEN (kanban #1790): its locks and address asked of the round's peers, as a head-to-head
   // member's parts are (takeEntryParts: each lock checked with the federation here). A few passes, while the outcome is not yet final.
   // Answers whether a pick became stake-seen here (the settlement is then built again: settlement.js bookResync).
@@ -10284,6 +10307,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   pullPickLocks = async (rid, { passes = 4 } = {}) => {
     const peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     if (!peers.length || relayedRound(rid)) return false;   // a relayed round's members have their own way (membersKnown)
+    let taken = false;
+    try { return taken = await pullPickLocksOnce(rid, passes); } finally { notePickPull(rid, taken); }
+  };
+  const pullPickLocksOnce = async (rid, passes) => {
     let taken = false;
     for (let pass = 0; pass < passes && !shuttingDown; pass++) {
       if (pass) await new Promise((go) => { const t = setTimeout(go, 2000 * pass); if (t.unref) t.unref(); });
@@ -21950,7 +21977,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       announcedList: () => [...announced.values()],
       ballotFor: ballotForDuty /* kanban #3218 */,
       // the version in force at a census height, as this seat's written-version floor reads it (kanban #4189 / #4393 4: the duty posts at it)
-      versionInForceAt: (contract, height) => inForceAt(contract, height) });
+      versionInForceAt: (contract, height) => inForceAt(contract, height),
+      // kanban #5856: a round's draw and seating here (committeeOf: { drawn, seated: { game, settlement } }) - a day round past its start unseated is no playable day round
+      seatingOf: (contract) => { const k = committeeOf(roundIdOf(contract)); return k ? { drawn: !!k.drawn, ...(k.seated ? { seated: { game: !!k.seated.game, settlement: !!k.seated.settlement } } : {}) } : null; } });
   };
   // A SLOW BODY IS DROPPED (kanban #1724, #1794): a request not received whole within REQUEST_MS (120 s, ARENA_REQUEST_TIMEOUT_MS;
   // Node's default is 300 s) ends, and the budget share its body held is freed
@@ -21960,6 +21989,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     http.listen(port, host, () => { dutyAttach(); resolve({
       http, wss, round, host, verifier, ghosts, roster, stakeSecrets, lockSets,
       dkg, settlements, winnings, orderBook, dayLevels,
+      // kanban #5839: how many pulls of a round's picks finished here and how many took a pick's locks ({ runs, taken }; read only)
+      pickPulls: (rid) => ({ ...(pickPullsOf.get(toHex(rid)) || { runs: 0, taken: 0 }) }),
       // the proof judge, and a game fetched only to judge with (kanban #1326)
       judge: { proofBytes: judgeProofBytes, gameOf: judgeGameOf, held: () => [...judgeGames.keys()] },
       // the round's auditors (§13A.1): this node as one, and its desk as a seat
