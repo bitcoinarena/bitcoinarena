@@ -2060,6 +2060,19 @@ export function openStore(path = ':memory:') {
   // AND A REVEAL'S SESSION-KEY SIGNATURE (kanban #4381, ruling #4439 (a), version 40): a row from before (or of an earlier round) holds none
   if (!db.prepare('PRAGMA table_info(head_to_head_reveals)').all().some((c) => c.name === 'proof'))
     db.exec('ALTER TABLE head_to_head_reveals ADD COLUMN proof BLOB');
+  // A ROUND'S CENSUS ROOT, READ ONCE (kanban #5836): the stall book's first census posting decoded every stored contract on the event loop to
+  // find the rounds naming one root (7.3-8.7 s at a seat's 926k rounds). Each round's root, census height (u32 BE) and version (u16 BE), as
+  // its contract's bytes hold them, are kept here by the rounds table's rowid `n`: written when the round is (round.js), and for the rounds
+  // from before by round-census.js in steps after start. Separate tables, not a column on rounds: CREATE INDEX on a new rounds column reads
+  // the whole rounds table at start (#5530: start must stay fast); these start empty. A row stays when its round is deleted, and a later round
+  // given the same rowid is not indexed - as the book's in-memory index before (#5537). round_census_fill.done_to: every rounds rowid up to it
+  // has its row.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS round_census (root BLOB NOT NULL, n INTEGER NOT NULL, round_id BLOB NOT NULL, height BLOB, version BLOB,
+      PRIMARY KEY (root, n)) WITHOUT ROWID;
+    CREATE UNIQUE INDEX IF NOT EXISTS round_census_by_n ON round_census (n);
+    CREATE TABLE IF NOT EXISTS round_census_fill (k INTEGER PRIMARY KEY CHECK (k = 0), done_to INTEGER NOT NULL);
+  `);
   return db;
 }
 

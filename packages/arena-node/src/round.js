@@ -12,6 +12,7 @@
 // something is the checkpoints in step 3.
 import { durably, transact, RELAY_ROW_COST, FEDERATION_PROOF_KEEP_MS } from './store.js';
 import { createInterner } from './intern.js';
+import { indexRoundCensus } from './round-census.js';
 import {
   encodeRoundContract, roundId, encodeEntryContract, entryId, decodeEntryContract,
   decodeRoundContract, roundWindowsAreValid, lastTickOfRun, sittingSeatsFitTheSlots } from '../../arena-protocol/src/contracts.js';
@@ -674,8 +675,13 @@ export class Round {
       const other = this.lateDayHeld(contract, runs.day);
       if (other) throw new Error(`a late day round of that game for ${new Date(Number(runs.day.startMs)).toISOString().slice(0, 10)} is already held (${other.slice(0, 16)}): one a game a day`);
     }
-    const added = this.db.prepare('INSERT OR IGNORE INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, ?, ?)')
-      .run(id, bytes, OPEN, this.now());
+    // kanban #5836: the round's census root kept by its rowid with it (round-census.js), so the stall book reads a root's rounds by SQL
+    const added = transact(this.db, () => {
+      const a = this.db.prepare('INSERT OR IGNORE INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, ?, ?)')
+        .run(id, bytes, OPEN, this.now());
+      if (a.changes) indexRoundCensus(this.db, a.lastInsertRowid);
+      return a;
+    });
     if (added.changes) { this.openSeq++; this.openList.askedMs = 0; }   // this store's own write: the next openHeld asks at once
     return id;
   }
