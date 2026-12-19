@@ -302,3 +302,37 @@ test('#5533 a seat that holds k only by its certificate keeps the proposals it c
     assert.deepEqual(reopened, { kept: 7, exported: [7, 7], voidAsk: 7 });
   } finally { rmSync(dir, { recursive: true, force: true }); await w.close(); }
 });
+
+// kanban #5837 point 2: lead() asked with the record of whichever pending item came last, even when that seat served it without the
+// proposals and an earlier seat served the same set with them. A record carrying proposals is preferred; the last one only when none does.
+test('#5837 lead() asks with a pending record that carries proposals, not the last one served', { timeout: 170000 }, async () => {
+  const { w, signed, postBatch, leaderOf, proposalsAt, pastCutoff } = await sevenSeats();
+  try {
+    const k = Math.floor(testNow() / B) + 30, pk = k - 1;
+    const L = leaderOf(k);
+    const { needed } = L.orderBook.market(w.rid);
+    // the peers in the order lead() asks them; three signers of pk (fewer than the threshold, never L): the first with the proposals, the
+    // last asked without them
+    const byPort = (u) => w.nodes.find((d) => String(u).endsWith(`:${d.port}`));
+    const order = L.orderBook.peersFor(w.rid).map(byPort).filter(Boolean);
+    const signers = order.filter((d) => d !== L).slice(-(needed - 2));
+    assert.equal(signers.length, needed - 2);
+    await pastCutoff(pk, 20);
+    const full = signed(pk, [], await proposalsAt(pk));
+    const { reports: _r, ...bare } = full;
+    const answers = await Promise.all(signers.map((d, i) => postBatch(d, i === 0 ? full : bare)));
+    assert.ok(answers.every((a) => a.ok), JSON.stringify(answers));
+    const served = await proposalsAt(k);
+    const carried = signers.map((d) => (served.find((p) => p.seat === toHex(d.round.pubkey)).pending.find((x) => x.k === String(pk))?.record.reports || []).length);
+    assert.deepEqual(carried, [7, ...signers.slice(1).map(() => 0)], 'the pending records were not served as the test set them up');
+    const asks = [];
+    const voidAsk = L.orderBook.voidAsk.bind(L.orderBook);
+    L.orderBook.voidAsk = async (rid, at, ask, opts) => { if (String(at) === String(pk)) asks.push(ask); return voidAsk(rid, at, ask, opts); };
+    await pastCutoff(k, 20);
+    await L.orderBook.lead(w.rid, k);
+    const used = asks.map((a) => (a.record && Array.isArray(a.record.reports) ? a.record.reports.length : 0));
+    console.log('  MEASURED #5837:', JSON.stringify({ carried, used }));
+    assert.ok(used.length > 0, 'lead() made no void ask of the pending batch');
+    assert.ok(used.every((n) => n === 7), `lead() asked with a record without its proposals: ${JSON.stringify(used)}`);
+  } finally { await w.close(); }
+});
