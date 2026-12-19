@@ -59,6 +59,9 @@ function judge(jobs, baseJobs, alone = { head: {}, base: {} }, opts = {}) {
 }
 const red = (a, b = 200) => `test('red', () => assert.equal(${a}, ${b}));`;
 
+// runAlone starts each file through setsid(1), which only Linux has; the tool runs on the ubuntu CI runner, so these skip elsewhere
+const NO_SETSID = spawnSync('setsid', ['true']).error ? 'setsid(1) is Linux-only' : false;
+
 test('a log gives each entry of its failing-tests list with its file, its suites and its lines as printed; each test line of the tree in order', () => {
   const out = nodeOut({ 'test/a.test.mjs': `describe('outer', () => { describe('inner', () => { ${red(404)} }); test('ok', () => {}); });`, 'test/b.test.mjs': red("'deadbeef'", "'ok'") });
   const { failed, tree, unlisted } = testsOf(out.split('\n').map((l) => T + l).join('\n'));
@@ -422,7 +425,7 @@ const headRun = (log, more = {}) => ({
   ...more,
 });
 
-test('the CLI exits 0, reads the base logs of the jobs that did not pass at the head, runs a failing file alone at both sides and counts the runs that started', async () => {
+test('the CLI exits 0, reads the base logs of the jobs that did not pass at the head, runs a failing file alone at both sides and counts the runs that started', { skip: NO_SETSID }, async () => {
   const f = fixture(red(404));
   try {
     const { code, fetched, summary } = await cli(headRun(nodeOut({ [f.rel]: red(404) })));
@@ -437,7 +440,7 @@ test('the CLI exits 0, reads the base logs of the jobs that did not pass at the 
   } finally { f.done(); }
 });
 
-test('round 6 medium: a missing base checkout is said as such, not as no CI evidence, and its run alone is neither made nor counted', async () => {
+test('round 6 medium: a missing base checkout is said as such, not as no CI evidence, and its run alone is neither made nor counted', { skip: NO_SETSID }, async () => {
   const f = fixture(red(404));
   try {
     const { code, summary, fetched } = await cli(headRun(nodeOut({ [f.rel]: red(404) })), ['--base-dir', '/nonexistent/base']);
@@ -575,7 +578,19 @@ test('a file runs as its job runs it: arena-node\'s command for the shards, a su
   assert.equal(planFor('checks', 'test/no-such.test.js'), null);
 });
 
-test('a file run alone gives its tests and its own lines as printed; one past its time says it timed out and leaves no process behind', async () => {
+test('the PR\'s build steps and tests run without the job\'s token', () => {
+  const root = mkdtempSync(join(tmpdir(), 'new-reds-'));
+  try {
+    mkdirSync(join(root, 'packages', 'p'), { recursive: true });
+    const tool = new URL('../../../tools/new-reds.mjs', import.meta.url).href;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `const { build } = await import(${JSON.stringify(tool)}); console.log(build(${JSON.stringify(root)}, { pkg: 'p', pre: ['test -z "$GITHUB_TOKEN$GH_TOKEN"'] }, () => 60_000));`],
+    { env: { ...process.env, GITHUB_TOKEN: 'x', GH_TOKEN: 'y' }, encoding: 'utf8' });
+    assert.equal(r.stdout.trim(), 'null', r.stderr);
+  } finally { rmSync(root, { recursive: true }); }
+});
+
+test('a file run alone gives its tests and its own lines as printed; one past its time says it timed out and leaves no process behind', { skip: NO_SETSID }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'new-reds-'));
   const t = join(root, 'packages', 'p', 'test');
   try {

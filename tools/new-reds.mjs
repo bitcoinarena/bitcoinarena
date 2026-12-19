@@ -406,14 +406,17 @@ export function planFor(job, file, root = HEAD_DIR) {
   return { pkg, pre: suite ? steps : [], argv: [process.execPath, ...runner.slice(1), '--test-concurrency=1', file] };
 }
 
+// The env of the PR's builds and tests: no token for the PR's code, and no NODE_TEST_CONTEXT, which makes a nested node --test report
+// to its parent runner instead of printing
+const childEnv = () => { const { NODE_TEST_CONTEXT: _, GITHUB_TOKEN: _t, GH_TOKEN: _g, ...env } = process.env; return env; };
+
 /** Runs one file alone in the tree dir, for at most timeout ms: { state: 'ran', tests: testsOf of its output, lines: its own lines }, or
  * 'no result' (timedOut, or it did not print its counts), or 'not run' when no process started. */
 export function runAlone(dir, plan, timeout) {
-  const { NODE_TEST_CONTEXT: _, ...env } = process.env;   // set, a nested node --test reports to its parent runner instead of printing
   // setsid(1) makes the run a process group of its own, killed whole once the run returns: a SIGKILL to node --test alone leaves its test
   // file's process running (uutils timeout, Ubuntu 26.04's, sends -s KILL to its child only)
   const cwd = join(dir, 'packages', plan.pkg);
-  const r = spawnSync('setsid', plan.argv, { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28, timeout, killSignal: 'SIGKILL' });
+  const r = spawnSync('setsid', plan.argv, { cwd, env: childEnv(), encoding: 'utf8', maxBuffer: 1 << 28, timeout, killSignal: 'SIGKILL' });
   if (!r.pid) return notRun(`could not start in ${cwd}: ${r.error?.message ?? 'no process'}`);
   try { process.kill(-r.pid, 'SIGKILL'); } catch { /* every process of the run has ended */ }
   if (r.error?.code === 'ETIMEDOUT') return { state: 'no result', timedOut: true };
@@ -427,7 +430,7 @@ export function build(dir, plan, left) {
   for (const cmd of plan.pre) {
     const timeout = left();
     if (timeout <= 0) return `${cmd}: not started, over the time budget`;
-    const r = spawnSync('sh', ['-c', cmd], { cwd: join(dir, 'packages', plan.pkg), encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 1 << 26 });
+    const r = spawnSync('sh', ['-c', cmd], { cwd: join(dir, 'packages', plan.pkg), env: childEnv(), encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 1 << 26 });
     if (r.status !== 0) return `${cmd}: ${r.status === null ? `stopped (${r.signal ?? r.error?.code})` : `exit ${r.status}`} ${(r.stderr ?? '').trim().split('\n').at(-1) ?? ''}`.trim();
   }
   return null;
