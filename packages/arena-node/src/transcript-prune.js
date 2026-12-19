@@ -161,7 +161,40 @@ export function usedMarkerTables(db) {
 // (kanban #3236, a heap snapshot of a seat: the used ids of a sweep, 83 MB) - one key per byte string either way, half the length, and one
 // flat string (a 'b' joined on would be a second string object beside it).
 const blobKey = (v) => { const k = Buffer.allocUnsafe(v.byteLength + 1); k[0] = 0x62; k.set(v, 1); return k.latin1Slice(); };
-export const idKey = (v) => (typeof v === 'string' ? `s${v}` : v instanceof Uint8Array ? blobKey(v) : `o${String(v)}`);
+// kanban #5867 (heap snapshot of a 42c seat copy: the used ids of a sweep 70 MB, ~900k ids live; sampled on live seat L3: 70 MB of the
+// 156 MB still held after 10 min came from readUsedRoundsSliced, 37.8 MB of it idKey strings): a blob id of 6 bytes or more is keyed by
+// a 53-bit hash of all its bytes as one number (two FNV-1a passes: ids that differ in any byte - test ids differ only in their last
+// bytes - get different keys but by chance), and the ids of a read are kept in one sorted Float64Array - 8 bytes an id instead of a
+// ~50-byte string and its Set entry. Two ids that share a key (~1 in 10^15 a pair): a round is then kept as used one sweep longer, never
+// deleted while used - the safe side, as a mark deleted after the read.
+const prefixKey = (v) => {
+  let a = 0x811c9dc5, b = 0x050c5d1f;
+  for (let i = 0; i < v.length; i++) { a = Math.imul(a ^ v[i], 0x01000193); b = Math.imul(b ^ v[i], 0x01000193) ^ (b >>> 15); }
+  return (a >>> 0) * 2097152 + ((b >>> 0) & 0x1fffff);
+};
+export const idKey = (v) => (typeof v === 'string' ? `s${v}` : v instanceof Uint8Array ? (v.byteLength >= 6 ? prefixKey(v) : blobKey(v)) : `o${String(v)}`);
+/** A set of idKey keys: the numbers of a read in one sorted array (sealed), later adds and the string keys in a small Set beside it. */
+export class UsedIds {
+  constructor() { this.pending = []; this.sorted = new Float64Array(0); this.other = new Set(); }
+  add(k) {
+    if (typeof k === 'number' && this.pending) this.pending.push(k);
+    else if (!(typeof k === 'number' && this.#inSorted(k))) this.other.add(k);
+    return this;
+  }
+  /** Ends the read: the numbers added so far go into the sorted array, once each. */
+  seal() {
+    if (!this.pending) return this;
+    const a = Float64Array.from(this.pending).sort(); this.pending = null;
+    let n = 0; for (let i = 0; i < a.length; i++) if (i === 0 || a[i] !== a[i - 1]) a[n++] = a[i];
+    this.sorted = n === a.length ? a : a.slice(0, n);
+    for (const k of this.other) if (typeof k === 'number' && this.#inSorted(k)) this.other.delete(k);
+    return this;
+  }
+  #inSorted(k) { const a = this.sorted; let lo = 0, hi = a.length - 1; while (lo <= hi) { const m = (lo + hi) >>> 1; if (a[m] === k) return true; if (a[m] < k) lo = m + 1; else hi = m - 1; } return false; }
+  has(k) { if (this.pending) this.seal(); return (typeof k === 'number' && this.#inSorted(k)) || this.other.has(k); }
+  get size() { if (this.pending) this.seal(); return this.sorted.length + this.other.size; }
+  *[Symbol.iterator]() { if (this.pending) this.seal(); yield* this.sorted; yield* this.other; }
+}
 const MARKS = 'arena_round_marks';
 /**
  * THE USED IDS READ ONCE PER SWEEP, NOT ONCE PER PASS (kanban #2859, CDP profile of testnet4 seat 7 2026-11-15: rebuilding them on every
@@ -182,9 +215,9 @@ export function readUsedRounds(db, { nowMs = Date.now() } = {}) {
   }
   // the marks folded so far are in what is read now (one synchronous step: nothing writes between)
   db.exec(`DELETE FROM temp.${MARKS}`);
-  const ids = new Set();
+  const ids = new UsedIds();
   for (const t of tables) for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)}`).iterate()) ids.add(idKey(u.round_id));
-  return { ids, tables: tables.join(','), builtMs: Number(nowMs) };
+  return { ids: ids.seal(), tables: tables.join(','), builtMs: Number(nowMs) };
 }
 
 /** One slice of the sliced read: at most this long on the loop before it is given back. */
@@ -210,7 +243,7 @@ export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = U
     db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_u AFTER UPDATE OF round_id ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
   }
   db.exec(`DELETE FROM temp.${MARKS}`);
-  const ids = new Set();
+  const ids = new UsedIds();
   let started = clock();
   const breathe = async () => { if (clock() - started >= sliceMs) { await yieldNow(); started = clock(); } };
   for (const t of tables) {
@@ -234,7 +267,7 @@ export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = U
     }
     await breathe();
   }
-  return { ids, tables: tables.join(','), builtMs: Number(nowMs) };
+  return { ids: ids.seal(), tables: tables.join(','), builtMs: Number(nowMs) };
 }
 
 /**
