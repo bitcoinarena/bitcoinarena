@@ -7664,7 +7664,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const freshJoin = (e) => (dayPlan ? Object.assign({}, e, { joinTick: ARENACLIENT.freshJoinTick({ joinTick: dayPlan.joinTick, startMs: Number(round.startTimeMs) }) }) : e);
       let entry = Object.assign({}, entry0, { roundId: ARENACLIENT.fromHex(roundIdHex), sessionPubkey });
       const sign = async (m) => new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, m));
-      const client = await ARENACLIENT.Client.at({ headers: c.headers, bonds: c.bonds, committee: round.nodes, nodes,
+      // THE ENTRY'S FIRST SEAT IS A SEATED ONE (kanban #5956, play test 2026-12-19 21:46Z, round 328a70e5: the first proven bond was a drawn seat
+      // the seating left out; it refused the entry 16 times for the handout dealt to the seated seven, and no seated seat got it): the settlement
+      // seats this page drew (prepRound, the keys the handout was dealt to) go to Client.at, which proves a seated seat's bond as the home seat.
+      // A paid entry waits for them (its handout already did); a free one takes them only when they are already drawn (kanban #5121's speed).
+      const paidEntry = !!(entry0.vssSharesRef && Array.from(entry0.vssSharesRef).some((b) => b !== 0));
+      const seatedP = typeof prepRound !== 'function' ? Promise.resolve(null)   // a stand-in page with no draw of its own: nothing known, as before
+        : Promise.resolve().then(() => prepRound(roundIdHex, round, nodes).signer).then((sn) => (sn && Array.isArray(sn.signerNodes) ? sn.signerNodes : null), () => null);
+      const seated = paidEntry ? await seatedP : await Promise.race([seatedP, new Promise((r) => setTimeout(() => r(null), 0))]);   // a timer, so a drawn committee's own then-step lands first
+      const client = await ARENACLIENT.Client.at({ headers: c.headers, bonds: c.bonds, committee: round.nodes, nodes, ...(seated && seated.length ? { seated } : {}),
         signedAdvert: d && d.signedAdvert ? ARENACLIENT.fromHex(d.signedAdvert) : undefined }, { core: { hash: () => new Uint8Array(32) }, sign, ...(signPlayer ? { signPlayer } : {}), contract: round,
         roundIdGiven: ARENACLIENT.fromHex(roundIdHex), localOk: !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname)) });
       await client.openRound(round);
