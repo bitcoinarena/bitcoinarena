@@ -5875,6 +5875,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const deferHandout = !!(pickFor(named.roundIdHex) && pickFor(named.roundIdHex).limitPrice);
         const put = deferHandout ? { ok: true, accepted: '(being answered)', refused: [] } : await putP;
         if (!put.ok) {
+          window.ARENA_JOIN_REFUSED_SAID = (put.refused || []).join('; ');   // kanban #5858: each seat's reason ("already seats ... 2 players") for the confirmation
           window.ARENA_JOIN_REFUSED = put.why;
           console.error('[arena] join refused: ' + window.ARENA_JOIN_REFUSED);
           console.error('[arena] join refused: ' + put.why + ' — ' + put.refused.join('; '));
@@ -6137,6 +6138,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (commit) entry.commit = commit;
         // NAMED BEFORE IT GOES OUT (kanban #2035), as every other entry of this page: the admin's report marks it by its key (kanban #3919)
         try { if (window.ARENA_MADE_ENTRY) window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))); } catch { /* the stake still goes */ }
+        // AND KEPT PER ROUND FOR THE CONFIRMATION (kanban #5858): a join that timed out, or a second ask the seats answer "round full", looks these up
+        try { const made = window.ARENA_STAKE_MADE = window.ARENA_STAKE_MADE || {}; const r = made[named.roundIdHex] = made[named.roundIdHex] || { entries: [], nodes: [] };
+          r.entries = r.entries.concat(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))).slice(-8); r.nodes = (named.nodes || []).slice(); } catch { /* the stake still goes */ }
         let sent;
         try {
           const proof = await window.ARENA_ASKED_STAKE_PROOF(entry, askedStake);   // kanban #4506 (2): with its entry proof (#3824)
@@ -7981,19 +7985,35 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       await confirmLobbyFor(round, game).catch(() => {});
       return confirmRoundStakeSats(round);
     };
-    const confirmJoin = (round, set, doneOf, ms = 90000, game = null, refuse = null) => new Promise(async (resolve) => {
+    // THE 90 S RUN FROM THE JOIN (kanban #5858): t0 is taken once the lobby lists the round and the join started, never before confirmLobbyFor
+    // (its up to 30 s are not the seats' time). A JOIN THAT GAVE UP ON ITS OWN SEATED ENTRY (kanban #5858, #5112 diagnosis 2026-12-19, round
+    // 6997a90c): the join timed out on slow and blind seats, the game asked again and every seat answered "round already seats ... 2 players" -
+    // the page said "not entered" though its entry was seated, certified and won. After a timeout or a "round full" answer, `mine()` names this
+    // page's own entries of the round and their seats; one held there (ARENACLIENT.ownEntrySeated, two addresses) finishes the join as entered.
+    const confirmJoin = (round, set, doneOf, ms = 90000, game = null, refuse = null, mine = null) => new Promise(async (resolve) => {
       await confirmLobbyFor(round, game).catch((e) => console.warn('[arena] #4506 the round\'s game did not open: ' + (e && e.message ? e.message : e)));
       const no = refuse ? refuse() : null;
       if (no) { resolve({ ok: false, why: no }); return; }
-      window.ARENA_JOIN_REFUSED = null; set();
+      const fail = async (why, timedOut) => {
+        if (mine && (timedOut || (ARENACLIENT.joinSaidRoundFull && ARENACLIENT.joinSaidRoundFull(why + ' ' + (window.ARENA_JOIN_REFUSED_SAID || ''))))) {
+          try {
+            const m = mine();
+            const held = m && m.entries && m.entries.length && ARENACLIENT.ownEntrySeated ? await ARENACLIENT.ownEntrySeated({ entryIds: m.entries, nodes: m.nodes }) : null;
+            if (held) { console.log('[arena] #5858 ' + (timedOut ? 'timed out' : 'round full') + ', but this page\'s entry ' + held.entryId.slice(0, 16) + ' is held by ' + held.heldBy.length + ' seat(s): entered');
+              resolve({ ok: true, result: { entry: held.entryId } }); return; }
+          } catch (e) { console.warn('[arena] #5858 own entry lookup: ' + (e && e.message ? e.message : e)); }
+        }
+        resolve({ ok: false, why });
+      };
+      window.ARENA_JOIN_REFUSED = null; window.ARENA_JOIN_REFUSED_SAID = null; set();
       const ok = window.ARENA_LOBBY_ACT && window.ARENA_LOBBY_ACT.join(round);
-      if (!ok) { resolve({ ok: false, why: (window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.why) || 'this page could not start the entry for that round' }); return; }
+      if (!ok) { fail((window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.why) || 'this page could not start the entry for that round', false); return; }
       const t0 = Date.now();
       const tick = setInterval(() => {
         const d = doneOf();
-        if (d) { clearInterval(tick); resolve(d); return; }
-        if (window.ARENA_JOIN_REFUSED) { clearInterval(tick); resolve({ ok: false, why: String(window.ARENA_JOIN_REFUSED) }); return; }
-        if (Date.now() - t0 > ms) { clearInterval(tick); resolve({ ok: false, why: 'no seat took the entry in ' + Math.round(ms / 1000) + ' s' }); }
+        if (d) { clearInterval(tick); if (d.ok) resolve(d); else fail(d.why, false); return; }
+        if (window.ARENA_JOIN_REFUSED) { clearInterval(tick); fail(String(window.ARENA_JOIN_REFUSED), false); return; }
+        if (Date.now() - t0 > ms) { clearInterval(tick); fail('no seat took the entry in ' + Math.round(ms / 1000) + ' s', true); }
       }, 200);
     });
     // THE CANCEL AND THE SELL OF AN ORDER THIS TAB HOLDS (kanban #5121b, #5126): the 1.9 market's own (ARENA_GAME.market.cancel/sell call these),
@@ -8084,7 +8104,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (sats !== req.stake) return 'the request named a stake of ' + req.stake + ' sat; this round stakes ' + sats + ' sat - nothing was locked';
           // kanban #5118: a stake that must be moved across federations and cannot arrive before this round's entry closes is refused here, in words
           const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(req.round, { leadMs: 0 }) : null;
-          return fit && fit.id !== req.round && !fit.fallback ? fit.said + ' Nothing was moved or locked - ' + (fit.id ? 'join round ' + String(fit.id).slice(0, 8) + ' from the lobby instead.' : 'no round of this stake closes late enough yet; try again in a minute.') : null; }),
+          return fit && fit.id !== req.round && !fit.fallback ? fit.said + ' Nothing was moved or locked - ' + (fit.id ? 'join round ' + String(fit.id).slice(0, 8) + ' from the lobby instead.' : 'no round of this stake closes late enough yet; try again in a minute.') : null; },
+        () => (window.ARENA_STAKE_MADE || {})[req.round] || null),   // kanban #5858: this page's own entries of the round, looked up after a timeout or "round full"
       order: (req, rec) => { let mine = 0; return confirmJoin(req.round, () => {
         let orderIndex = 0;
         try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
