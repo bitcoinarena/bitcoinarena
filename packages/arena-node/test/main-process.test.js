@@ -416,7 +416,8 @@ async function failedReads() {
     assert.equal((child.err.match(/\[chain\] view [0-9]+:[0-9]+:1 did not read: /g) || []).length, 1, 'exactly one "did not read" line');
     assert.match(child.err, /\[chain\] view 33:\d+:1 did not read: .*the fake fails block reads/);
     const tookMs = nextRead;
-    assert.ok(reads.filter((c) => c.atMs >= failedAt + REST_MS - 1000).length >= f.CENSUS + 1, 'the good read: the whole view');
+    const good = new Set(heightsRead(btc, view, failedAt + REST_MS - 1000));
+    for (let h = 0; h <= 36; h++) assert.ok(good.has(h), `the good read: the whole view to the beacon, block ${h}`);
     void assignedBy;
     assert.equal(btc.calls.filter((c) => c.id === 'departure').length, 0, 'the scan is off: no departure read');
     child.kill('SIGTERM');                         // a clean exit writes the process's V8 coverage
