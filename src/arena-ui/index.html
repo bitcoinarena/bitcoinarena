@@ -2956,6 +2956,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         return got;
       } catch (e) {
         if (init && init.signal && init.signal.aborted) throw e;
+        // A FAILED ROUTE FOR A PRIVATE ADDRESS IS THE ANSWER (kanban #5863, the daily play test 2026-12-19: a public route failed or was closed,
+        // the raw tailnet address was asked again, a public page refuses it, and the player read "not asked: a private address" instead of the
+        // route's own error): from a public page there is no second way to a private address - the route's error goes to the caller as it is
+        if (refused(raw)) throw e;
         viaAlt.set(r.key, !viaAlt.get(r.key));
         return guardedFetch(raw, input, init);
       }
