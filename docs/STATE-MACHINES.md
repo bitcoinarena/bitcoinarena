@@ -472,6 +472,7 @@ States per (round, role): no PRESENTs -> PRESENTs held (`seat_presents`) -> own 
 |---|---|---|---|
 | none | POST /present, own PRESENT | PRESENT held | verifyPresent, window, drawn or left out (seating-agent.js:340-365) |
 | PRESENTs | seating_close tick, seated | own signature | no cert, no `seat_signed` row, `presignMine` (seating-agent.js:682-692, 698-720) |
+| PRESENTs (fewer than the threshold) | tick after seating_close | PRESENTs taken late, then own signature | no cert, no `seat_signed` row: a seating below the threshold is never signed (`signMine`, `shortAtClose`, #5854) |
 | own signature S | a member signed T not before S | own signature S' | canNeverStand + ordered rule + justification (seating-agent.js:747-812) |
 | signatures | all seated signed one seating | certificate | keepCert, second differing cert -> equivocation |
 

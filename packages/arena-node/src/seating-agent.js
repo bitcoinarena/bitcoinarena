@@ -7,7 +7,9 @@
 //   at seating_close                      it computes the seated from the PRESENTs it holds (seating.js seatedFrom) and,
 //                                         if it is seated, signs that SEATING - once per round and role, kept before it is
 //                                         served - and gathers the other seated nodes' signatures over the same seating
-//                                         (GET /seating-sig); with every one, the certificate (GET /seating)
+//                                         (GET /seating-sig); with every one, the certificate (GET /seating). A node holding
+//                                         fewer PRESENTs than the threshold signs nothing then: it takes them late and signs
+//                                         the seating of what it holds after (kanban #5854)
 //   after seating_close, before start     a seated node whose seating can never stand - a member of it signed a seating that does
 //                                         not come before it (kanban #738) - takes the PRESENTs it lacked from the others and signs
 //                                         once more: the seating of what it holds now, and only one another node has signed -
@@ -31,7 +33,7 @@ import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, seatingId, encodeSeatingCertificate, verifySeating,
   seatingEquivocation, seatingCloseMs, decodeSeatingCertificate, SEATING_ROLES, signSeen, seenId, seatingListsPresent, seatingBefore as comesBefore,
   encodeJustification, decodeJustification, verifyJustification, justificationChain, justificationSteps, JUSTIFICATION_DEPTH, SILENT_AFTER_MS,
-  SEATING_LEAD_MS, signSeatingBound, seatingSignedId, justificationHash, checkSeatingPresigs, seatingIdBelow, leadsSeating } from '../../arena-protocol/src/seating.js';
+  SEATING_LEAD_MS, signSeatingBound, seatingSignedId, justificationHash, checkSeatingPresigs, seatingIdBelow, leadsSeating, seatedThreshold } from '../../arena-protocol/src/seating.js';
 import { transact } from './store.js';
 import { roundsFollower, ROUNDS_PAGE } from './rows-catch-up.js';
 import { TIMES_COLUMN, timesOf, contractAtRow } from './rounds-paged.js';
@@ -1453,7 +1455,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           // A SEATING THAT CAN NEVER STAND (kanban #738): the PRESENTs the others held at the close are taken late, here only
           // (kanban #3919: asked as #738 asks it, before #2140's PRESENTs-held filter - below 22 that filter needs the very PRESENTs this takes, so a
           // seat that signed the seating of 5 never read the other two and never re-signed; a seating no PRESENT can be read for still moves nothing)
-          if (canNeverStand(w, { late: true })) takePresentsAll(said.map(([b, a]) => ({ b, a, w })), { afterClose: true });
+          // AND A MEMBER THAT HELD TOO FEW PRESENTs TO SIGN AT ALL (kanban #5854): unsigned, below the threshold, it reads them late the same way
+          if (canNeverStand(w, { late: true }) || shortAtClose(w)) takePresentsAll(said.map(([b, a]) => ({ b, a, w })), { afterClose: true });
           // ONCE (kanban #4891 rule 3): a member #738 moved follows no leading list after it (its own #738 chain goes on, #744) - resign writes
           // seat_moved when it signs (kanban #5100: not a diff of this seat's signature before and after it), and followLeading reads it
           signMine(w); resign(w); followLeading(w);
@@ -1660,6 +1663,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const list = new Set([...stay, ...reserves]);
     return w.drawnKeys.filter((k) => list.has(toHex(k)));
   }
+  /** Unsigned, no certificate, and holding fewer PRESENTs than the threshold - the seat blind across the close (kanban #5854). */
+  function shortAtClose(w) {
+    if (hasCert(w.t.rid, w.role) || mySignature(w.t.rid, w.role)) return false;
+    const n = db.prepare('SELECT COUNT(*) AS n FROM seat_presents WHERE round_id = ? AND role = ?').get(w.t.rid, w.role).n;
+    return n < seatedThreshold(w.slots);
+  }
   /** At seating_close: the seated from the PRESENTs held, and this node's signature over that seating - once, if seated. */
   function signMine(w) {
     if (hasCert(w.t.rid, w.role)) return;
@@ -1667,6 +1676,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const held = db.prepare('SELECT node FROM seat_presents WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node);
     const seated = w.t.checkIn ? reseatingOf(w) : seatedFrom({ drawn: w.drawnKeys, present: answeringOf(w, held), slots: w.slots });
     if (!seated) return;
+    // NO SEATING BELOW THE THRESHOLD (kanban #5854, measured 2026-12-19 00:00Z): a seat blind across the close signed, in its first tick after it, the
+    // seating of the one PRESENT it held - its own - for 9 rounds. Such a seating opens no entries (seating.js verifySeating), and with no other member
+    // in it no signature ever counts as #738's reason to move, so it never re-signed and every round it was drawn for stayed unseated. It signs nothing
+    // yet: it reads the PRESENTs late (shortAtClose, the tick below) and signs the seating of those it holds then - still its one first signature.
+    if (seated.length < seatedThreshold(w.slots)) return;
     if (!seated.some((k) => toHex(k) === me)) return;
     if (!signSeatingOf(w, seated, held)) return;
     log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: signed the seating of ${seated.length} (${held.length} present of ${w.drawnKeys.length} drawn)`);
