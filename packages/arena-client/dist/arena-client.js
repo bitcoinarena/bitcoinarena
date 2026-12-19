@@ -18562,7 +18562,10 @@ function chainFactsAt(blocks, censusHeight) {
 // height - what reading the blocks up to that height gives. The blocks are compared by their transaction lists (the very objects, shared
 // by every view of the block cache), so a view on another branch is another index. At most FACTS_LINEAGES are kept.
 const FACTS_LINEAGES = 3;
+const FACTS_ROLLBACK_MAX = 288;     // the most blocks a kept index is rolled back by (two days of blocks); a view leaving it deeper reads its own
 const factsKept = [];
+/** How many chain-facts indexes are kept (for tests, kanban #5527). */
+const chainFactsLineages = () => factsKept.length;
 function chainFactsKept(blocks, censusHeight) {
   if (!Array.isArray(blocks) || !blocks.length || !Number.isInteger(censusHeight)) return null;
   const first = blocks[0] && blocks[0].height;
@@ -18572,14 +18575,22 @@ function chainFactsKept(blocks, censusHeight) {
     if (!b || b.height !== first + i || !Array.isArray(b.transactions)) return null;
   }
   const n = Math.max(0, Math.min(blocks.length, censusHeight - first + 1));
-  let state = null;
+  let state = null, fork = null;
   for (const s of factsKept) {
     if (s.first !== first) continue;
     const upTo = Math.min(n, s.txs.length);
     let i = 0;
     while (i < upTo && s.txs[i] === blocks[i].transactions) i++;
     if (i === upTo) { state = s; break; }
+    if (i > 0 && s.txs.length - i <= FACTS_ROLLBACK_MAX && (!fork || i > fork.at)) fork = { s, at: i };
   }
+  // A VIEW THAT LEAVES A KEPT INDEX NEAR ITS TOP IS THE SAME CHAIN WITH ANOTHER TIP (kanban #5527: heap snapshots of an isolated testnet4 seat
+  // copy on the live 42 tree, 30 min after start - two lineages of 11,130 and 11,131 blocks from the same first block, 162.5 MB each, that
+  // differed only in their last block: a tip block replaced, as testnet4's min-difficulty blocks often are, read the whole window into a
+  // second index, and three were kept). The index is rolled back to the last block both hold and extended from there; what it answers
+  // is what reading those blocks gives, so it is the same as a fresh index of them. Every reader of an index is synchronous (scanCensus,
+  // resolveCensus), so none is holding one while it is rolled back.
+  if (!state && fork) { state = fork.s; rollFactsBack(state, fork.at); }
   if (!state) {
     state = { first, txs: [], created: new Map(), spent: new Map(), spentIn: new Map() };
     factsKept.push(state);
@@ -18592,7 +18603,10 @@ function chainFactsKept(blocks, censusHeight) {
       for (const raw of block.transactions) {
         const tx = parsedOnce(raw);
         const txid = txidHexOf(tx);
-        if (!state.created.has(txid)) state.created.set(txid, { height, outputs: tx.outputs });
+        // the raw, not the parse's outputs (kanban #5527: heap snapshots of an isolated testnet4 seat copy on the live 42 tree - the three
+        // lineages held 232 MB, the created map of the census window 97 MB of it, mostly every output's value and script view of ~120,000
+        // transactions). An output is asked for only of a bond candidate; it is read again from the raw then (parsedTx, kept with it).
+        if (!state.created.has(txid)) state.created.set(txid, { height, raw, n: tx.outputs.length });
         for (const input of tx.inputs) {
           const key = `${toHex(input.previousTxid)}:${input.previousVout}`;
           const had = state.spent.get(key);
@@ -18611,6 +18625,30 @@ function chainFactsKept(blocks, censusHeight) {
   }
   return chainFactsIndexedAt(state, first + n - 1);
 }
+// Takes the blocks from `at` on out of a kept index: a txid first seen in them is no longer created, and their spends are dropped (each
+// outpoint's spends are kept in height order, so they are the last ones).
+function rollFactsBack(state, at) {
+  const cut = state.first + at;
+  for (let i = state.txs.length - 1; i >= at; i--) {
+    for (const raw of state.txs[i]) {
+      const tx = parsedOnce(raw);
+      const txid = txidHexOf(tx);
+      const rec = state.created.get(txid);
+      if (rec && rec.height >= cut) state.created.delete(txid);
+      for (const input of tx.inputs) {
+        const key = `${toHex(input.previousTxid)}:${input.previousVout}`;
+        const had = state.spent.get(key);
+        if (had === undefined) continue;
+        if (!Array.isArray(had)) { if (had >= cut) { state.spent.delete(key); state.spentIn.delete(key); } continue; }
+        const ins = state.spentIn.get(key);
+        while (had.length && had[had.length - 1] >= cut) { had.pop(); ins.pop(); }
+        if (!had.length) { state.spent.delete(key); state.spentIn.delete(key); }
+        else if (had.length === 1) { state.spent.set(key, had[0]); state.spentIn.set(key, ins[0]); }
+      }
+    }
+  }
+  state.txs.length = at;
+}
 function chainFactsIndexedAt(state, top) {
   const createdOf = (key) => {
     if (typeof key !== 'string') return null;
@@ -18620,8 +18658,8 @@ function chainFactsIndexedAt(state, top) {
     if (!rec || rec.height > top) return null;
     const vs = key.slice(at + 1);
     const v = Number(vs);
-    if (!Number.isInteger(v) || v < 0 || String(v) !== vs || v >= rec.outputs.length) return null;
-    return { height: rec.height, output: rec.outputs[v] };
+    if (!Number.isInteger(v) || v < 0 || String(v) !== vs || v >= rec.n) return null;
+    return { height: rec.height, get output() { return parsedTx(rec.raw).outputs[v]; } };
   };
   // the last spend at or below the height, and the transaction that made it (spentIn, holdOfStart)
   const spendOf = (key) => {
