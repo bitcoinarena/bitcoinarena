@@ -1630,6 +1630,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // round hex -> its market deadline (ms) or null (kanban #2423); kept while the round is open in the sweep (kanban #4890: a FIFO cap of 8,192
   // under ~10,000+ open rounds read and decoded every round's contract again every 5 s)
   const handOnDeadline = new LiveMemo();
+  // kanban #5839: ARENA_ATTESTED_SWEEP_MS (regtest, tests) sets the attested sweep's 5 s; unset or not 3-5 digits it stays 5000
+  const attestedSweepMs = /^\d{3,5}$/.test(process.env.ARENA_ATTESTED_SWEEP_MS || '') ? Number(process.env.ARENA_ATTESTED_SWEEP_MS) : 5000;
   const settleAttestedSoon = () => {
     if (attestedSweep || !settlements) return;
     let sweeping = false;
@@ -1678,7 +1680,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       if (!anyWaiting) { clearInterval(attestedSweep); attestedSweep = null; }
       } finally { sweeping = false; }
-    }, 5000);
+    }, attestedSweepMs);
     if (attestedSweep.unref) attestedSweep.unref();
   };
   // A LISTING GROUPED BY GAME: each hosted game with the ids of its rounds in the listing, in listing order
@@ -10282,6 +10284,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return why;
   };
+  // kanban #5839: each finished pull of a round's picks counted (round hex -> { runs, taken }), so a test waits for "the pull ran and took nothing"
+  // instead of a fixed 20-25 s; only read (handle.pickPulls), never decides anything here
+  const pickPullsOf = new Map();
+  const notePickPull = (rid, taken) => {
+    const k = toHex(rid), was = pickPullsOf.get(k) || { runs: 0, taken: 0 };
+    pickPullsOf.delete(k); pickPullsOf.set(k, { runs: was.runs + 1, taken: was.taken + (taken ? 1 : 0) });
+    while (pickPullsOf.size > 4096) pickPullsOf.delete(pickPullsOf.keys().next().value);
+  };
   // A POOL'S PLAIN PICK HELD HERE WITHOUT ITS STAKE SEEN (kanban #1790): its locks and address asked of the round's peers, as a head-to-head
   // member's parts are (takeEntryParts: each lock checked with the federation here). A few passes, while the outcome is not yet final.
   // Answers whether a pick became stake-seen here (the settlement is then built again: settlement.js bookResync).
@@ -10293,6 +10303,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   pullPickLocks = async (rid, { passes = 4 } = {}) => {
     const peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     if (!peers.length || relayedRound(rid)) return false;   // a relayed round's members have their own way (membersKnown)
+    let taken = false;
+    try { return taken = await pullPickLocksOnce(rid, passes); } finally { notePickPull(rid, taken); }
+  };
+  const pullPickLocksOnce = async (rid, passes) => {
     let taken = false;
     for (let pass = 0; pass < passes && !shuttingDown; pass++) {
       if (pass) await new Promise((go) => { const t = setTimeout(go, 2000 * pass); if (t.unref) t.unref(); });
@@ -21971,6 +21985,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     http.listen(port, host, () => { dutyAttach(); resolve({
       http, wss, round, host, verifier, ghosts, roster, stakeSecrets, lockSets,
       dkg, settlements, winnings, orderBook, dayLevels,
+      // kanban #5839: how many pulls of a round's picks finished here and how many took a pick's locks ({ runs, taken }; read only)
+      pickPulls: (rid) => ({ ...(pickPullsOf.get(toHex(rid)) || { runs: 0, taken: 0 }) }),
       // the proof judge, and a game fetched only to judge with (kanban #1326)
       judge: { proofBytes: judgeProofBytes, gameOf: judgeGameOf, held: () => [...judgeGames.keys()] },
       // the round's auditors (§13A.1): this node as one, and its desk as a seat

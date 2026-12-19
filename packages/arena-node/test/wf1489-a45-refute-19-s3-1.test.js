@@ -13,6 +13,8 @@ import { encodeInputBatch, batchId } from '../../arena-protocol/src/batch.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { HOSTED } from './plugins/hosted.js';
+// kanban #5839: the seat keeps GHOST_RUNS_KEEP (1,024) warm runs; the rule under test is the same with 32, and 38 drivers are walked, not 1,030
+const KEEP = 32;
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const k32 = (tag, i) => { const a = new Uint8Array(32).fill(tag); a[0] = i & 255; a[1] = (i >> 8) & 255; return a; };
@@ -48,10 +50,10 @@ const wordsAt = (t) => [45875, ((t * 977) % 30000) - 15000, (t % 700) < 40 ? 655
 // Safe: a new, live driver in another open round is pictured while stalled runs sit in the table.
 test('wf1489-a45-refute-19-s3-1: GHOST_RUNS_KEEP stalled runs of an open round lock every new truck out of the ghost picture', { timeout: 280000 }, () => {
   const round = new Round(openStore(':memory:'), undefined, { plugins: HOSTED });
-  const ghosts = new Ghosts(round, { plugins: HOSTED, randomnessFor: () => BEACON });
+  const ghosts = new Ghosts(round, { plugins: HOSTED, runsKeep: KEEP, randomnessFor: () => BEACON });
   const T = 5;
   const stalledRound = round.open(contract(140700n));
-  for (let i = 0; i < GHOST_RUNS_KEEP; i++) {
+  for (let i = 0; i < KEEP; i++) {
     const eid = round.enter(entryFor(stalledRound, i));
     const rows = []; for (let t = 0; t < T; t++) rows.push(wordsAt(t));
     round.batch(encodeInputBatch({ roundId: stalledRound, entryId: eid, previousHash: GENESIS, firstTick: 0, ticks: rows, liquidations: [], loads: [] }));

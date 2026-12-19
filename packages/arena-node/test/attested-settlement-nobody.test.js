@@ -30,6 +30,8 @@ import { cancelId } from '../../arena-protocol/src/order-book.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
 import { MARKET, MARKET_OUTCOMES as OUTCOMES } from './plugins/market/index.js';
+// kanban #5839: the seats' attested sweep every 1 s, not the 5 s a seat runs (read at serve; unset on a seat)
+process.env.ARENA_ATTESTED_SWEEP_MS = '1000';
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
 const STAKE = 1_000_000n;
 // ITS ENTRIES OPEN FROM THE COMMITTEE UNTIL HALF A SECOND BEFORE ITS START (the fixture's 60.5 s), so a test has time to pick
@@ -72,7 +74,7 @@ test('nobody right: nothing is claimed, the fees neither, every stake back at on
     skipTo(Number((await outcome(w.a, w.rid)).finalAtMs) + 100);
     // REFUND THE FEES TOO (2026-10-09): nothing is claimed - no stake lock, no fee lock - and every stake
     // comes back by the return door at once, with no settlement to wait for; every fee lock at its expiry
-    await wait(6000);                                         // a sweep has passed
+    await wait(2500);                                         // a sweep has passed (two at 1 s)
     const nothing = await w.a.settlements.settle(w.rid);
     const back = await Promise.all(played.map((e) => fetch(`http://127.0.0.1:${w.a.port}/forfeit?round=${toHex(w.rid)}&entry=${toHex(e.eid)}`).then(async (r) => `${r.status}`)));
     const nobody = { settle: nothing.state || (nothing.ok ? 'ok' : 'refused'), why: nothing.why, refunded: (await outcome(w.a, w.rid)).table.refunded, stakeBack: back };
@@ -93,7 +95,7 @@ test('nobody right: nothing is claimed, the fees neither, every stake back at on
     // AN ATTESTOR POSTS TO EVERY SEAT: each seat decides the refund on its own record
     await post(r2.b, r2.rid, signedBy({ roundId: r2.rid, outcome: 1, observedAtMs: r2.c.entryCloseMs + 2n }, [A1, A2]));
     skipTo(Number(r2.c.entryCloseMs) + 2 * WINDOW_MS);
-    await wait(6000);                                         // a sweep has passed
+    await wait(2500);                                         // a sweep has passed (two at 1 s)
     const disputed = await outcome(r2.a, r2.rid);
     const held2 = await r2.a.settlements.settle(r2.rid);
     const s2 = await standing(r2.a, r2);

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 
 process.env.ARENA_BODY_MOST = '65536';
+process.env.ARENA_FIRST_PULL_MS = '500';   // kanban #5839: the first pull after 0.5 s, not the seat's 30 s (the pull's read is what is tested)
 const { openStore } = await import('../src/store.js');
 const { serve } = await import('../src/server.js');
 

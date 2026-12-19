@@ -29,6 +29,8 @@ import { cancelId } from '../../arena-protocol/src/order-book.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
 import { MARKET, MARKET_OUTCOMES as OUTCOMES } from './plugins/market/index.js';
+// kanban #5839: the seats' attested sweep every 1 s, not the 5 s a seat runs (read at serve; unset on a seat)
+process.env.ARENA_ATTESTED_SWEEP_MS = '1000';
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
 const STAKE = 1_000_000n;
 // ITS ENTRIES OPEN FROM THE COMMITTEE UNTIL HALF A SECOND BEFORE ITS START (the fixture's 60.5 s), so a test has time to pick

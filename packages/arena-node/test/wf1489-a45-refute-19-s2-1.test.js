@@ -13,6 +13,8 @@ import { encodeInputBatch, batchId } from '../../arena-protocol/src/batch.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { HOSTED } from './plugins/hosted.js';
+// kanban #5839: the seat keeps GHOST_RUNS_KEEP (1,024) warm runs; the rule under test is the same with 32, and 38 drivers are walked, not 1,030
+const KEEP = 32;
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const k32 = (tag, i) => { const a = new Uint8Array(32).fill(tag); a[0] = i & 255; a[1] = (i >> 8) & 255; return a; };
@@ -41,8 +43,8 @@ const wordsAt = (t) => [45875, ((t * 977) % 30000) - 15000, (t % 700) < 40 ? 655
 // Safe: a picture asked of a driven run after one new tick walks that one tick (about one per driver), not the run again.
 test('wf1489-a45-refute-19-s2-1: more live drivers than GHOST_RUNS_KEEP re-walk every run from its join tick on each new batch', { timeout: 280000 }, () => {
   const round = new Round(openStore(':memory:'), undefined, { plugins: HOSTED });
-  const ghosts = new Ghosts(round, { plugins: HOSTED, randomnessFor: () => BEACON });
-  const N = GHOST_RUNS_KEEP + 6, T = 100, warmBatch = 25;
+  const ghosts = new Ghosts(round, { plugins: HOSTED, runsKeep: KEEP, randomnessFor: () => BEACON });
+  const N = KEEP + 6, T = 100, warmBatch = 25;
   const rids = [round.open(contract(140500n)), round.open(contract(140501n))];
   const drivers = [];
   for (let i = 0; i < N; i++) {
@@ -80,11 +82,11 @@ test('wf1489-a45-refute-19-s2-1: more live drivers than GHOST_RUNS_KEEP re-walk 
 // let go for it is still pictured at its last tick without a single tick walked again.
 test('wf1489-a45-refute-19-s2-2: past GHOST_RUNS_KEEP an ended run makes room and keeps its last picture', { timeout: 280000 }, () => {
   const round = new Round(openStore(':memory:'), undefined, { plugins: HOSTED });
-  const ghosts = new Ghosts(round, { plugins: HOSTED, randomnessFor: () => BEACON });
+  const ghosts = new Ghosts(round, { plugins: HOSTED, runsKeep: KEEP, randomnessFor: () => BEACON });
   const rid = round.open(contract(140600n));
   const late = BLOCK_TICKS - 2;
   const ended = [];
-  for (let i = 0; i < GHOST_RUNS_KEEP; i++) {
+  for (let i = 0; i < KEEP; i++) {
     const eid = round.enter({ ...entryFor(rid, i), joinTick: late });
     round.batch(encodeInputBatch({ roundId: rid, entryId: eid, previousHash: GENESIS, firstTick: late, ticks: [wordsAt(late), wordsAt(late + 1)], liquidations: [], loads: [] }));
     const m = ghosts.latest(rid, eid);
@@ -92,17 +94,23 @@ test('wf1489-a45-refute-19-s2-2: past GHOST_RUNS_KEEP an ended run makes room an
     assert.equal(m.ghost.tick, BLOCK_TICKS - 1);
     ended.push(eid);
   }
-  assert.equal(ghosts.runs.size, GHOST_RUNS_KEEP);
+  assert.equal(ghosts.runs.size, KEEP);
   const eid = round.enter(entryFor(rid, 5000));
   round.batch(encodeInputBatch({ roundId: rid, entryId: eid, previousHash: GENESIS, firstTick: 0, ticks: [wordsAt(0), wordsAt(1)], liquidations: [], loads: [] }));
   const fresh = ghosts.latest(rid, eid);
   assert.ok(fresh.ok, `a new driver is not pictured although every held run is over: ${fresh.why}`);
   assert.equal(fresh.ghost.tick, 1);
-  assert.ok(ghosts.runs.size <= GHOST_RUNS_KEEP);
+  assert.ok(ghosts.runs.size <= KEEP);
   const before = ghosts.walked;
   const again = ghosts.latest(rid, ended[0]);
-  console.log(`FACTS ${GHOST_RUNS_KEEP} ended runs held, a new driver pictured at ${fresh.ghost.tick}; the run let go pictured at ${again.ok ? again.ghost.tick : again.why}, ${ghosts.walked - before} ticks walked`);
+  console.log(`FACTS ${KEEP} ended runs held, a new driver pictured at ${fresh.ghost.tick}; the run let go pictured at ${again.ok ? again.ghost.tick : again.why}, ${ghosts.walked - before} ticks walked`);
   assert.ok(again.ok, again.why);
   assert.equal(again.ghost.tick, BLOCK_TICKS - 1);
   assert.equal(ghosts.walked - before, 0);
+});
+
+// kanban #5839: a seat passes no runsKeep, so it keeps GHOST_RUNS_KEEP (1,024) warm runs as before; only these tests use a smaller number
+test('wf1489-a45-refute-19-s2-3: with no runsKeep a seat keeps GHOST_RUNS_KEEP (1,024) warm runs', () => {
+  assert.equal(GHOST_RUNS_KEEP, 1024);
+  assert.equal(new Ghosts(new Round(openStore(':memory:'), undefined, { plugins: HOSTED }), { plugins: HOSTED }).runsKeep, GHOST_RUNS_KEEP);
 });
