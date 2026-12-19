@@ -7564,17 +7564,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // back was received at the agreed amount (ecash-transfer.js). A seat that took them and did not answer is asked again, the same seat
     // with the same notes (it answers a retry the same, never pays twice - ecash-exchange.js).
     // THE SEATS THE E-CASH EXCHANGE MAY HAND NOTES TO (kanban #3873, audit r40-client-4): an exchange hands the player's notes over before the
-    // seat answers, so the seat must be one this site vouches for - the seats daily.json (this page's own origin) names, its lobby's and its
-    // testnet's. A node the page learned from a census (ARENA_LEARN_NODES), a link's node= or a row's list is never handed notes: a bonded
-    // outsider could offer, keep the notes and answer 1 msat. Read once; a failed read is asked again the next time.
-    let exchangeSeatsRead = null;
-    window.ARENA_EXCHANGE_SEATS = () => (exchangeSeatsRead = exchangeSeatsRead || fetch('daily.json', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => [d && d.node, d && d.testnet && d.testnet.node].flatMap((l) => (Array.isArray(l) ? l.map(String) : [])).filter((u) => /^https?:\/\//.test(u)))
-      .catch(() => { exchangeSeatsRead = null; return []; }));
-    // AND THE ROUND'S OWN COMMITTEE (kanban #3968, §25A.3: "exchange seats from the round's committee"): the settlement seats this client drew
+    // seat answers, so the seat must be one the page itself checked - a node the page learned from a census (ARENA_LEARN_NODES), a link's node=
+    // or a row's list is never handed notes: a bonded outsider could offer, keep the notes and answer 1 msat. NOT FROM daily.json (kanban #3924,
+    // spec §25A.3: "exchange seats from the round's committee"): the seat list the site's daily.json named is no longer read - the round's own
+    // drawn committee below is the only list, as it already was wherever daily.json was missing (kanban #5119).
+    // THE ROUND'S OWN COMMITTEE (kanban #3968, §25A.3: "exchange seats from the round's committee"): the settlement seats this client drew
     // itself for the round being joined (prepRound -> clientSettlementSignerNodes), each at its checked census entry's endpoint (a newer signed
-    // address announcement over it) - bonded and drawn, not a link's word. With daily.json gone they are the only seats handed notes.
+    // address announcement over it) - bonded and drawn, not a link's word. They are the only seats handed notes (kanban #3924).
     window.ARENA_COMMITTEE_SEATS = async (roundIdHex, round, nodes) => {
       try {
         const sn = await Promise.race([prepRound(roundIdHex, round, nodes).signer, new Promise((_, no) => setTimeout(() => no(new Error('no committee in 20 s')), 20000))]);
@@ -7780,15 +7776,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         return { ok: false, why: 'no other federation of this wallet holds enough spendable sats' };
       }
       const from = src.federation;
-      // ONLY THE SITE'S OWN SEATS ARE HANDED NOTES (kanban #3873): the round's list in its order where it names them, then the rest daily.json names
+      // ONLY THE ROUND'S DRAWN COMMITTEE IS HANDED NOTES (kanban #3873, #3968, #3924): the round's list in its order where it names them, then the
+      // rest of the committee - no seat list from daily.json
       const seatKey = (u) => { try { return String(window.ARENA_VIA_ALT ? window.ARENA_VIA_ALT(String(u)) : u).replace(/\/+$/, '').toLowerCase(); } catch { return ''; } };
-      let own = [];
-      try { own = window.ARENA_EXCHANGE_SEATS ? await window.ARENA_EXCHANGE_SEATS() : []; } catch { own = []; }
-      own = [...(committee || []).map(String), ...own];   // kanban #3968: the round's drawn committee first
+      const own = (committee || []).map(String);
       const ownKeys = new Set(own.map(seatKey).filter(Boolean));
       const exchangeSeats = [];
       for (const u of [...(nodes || []).filter((x) => ownKeys.has(seatKey(x))), ...own]) if (!exchangeSeats.some((x) => seatKey(x) === seatKey(u))) exchangeSeats.push(u);
-      if (!exchangeSeats.length) return { ok: false, from, why: 'no seat of the round\'s committee (nor one this site names) to exchange at: e-cash is handed only to those', ms: Date.now() - t0 };
+      if (!exchangeSeats.length) return { ok: false, from, why: 'no seat of the round\'s committee to exchange at: e-cash is handed only to those', ms: Date.now() - t0 };
       const w = await openW(from, inviteOf(from));
       if (typeof w.sendEcash !== 'function') return { ok: false, why: 'this page\'s wallet cannot send an amount of e-cash' };
       onStep(`moving ${Math.ceil(Number(needMsat) / 1000).toLocaleString('en-US')} sat from federation ${from.slice(0, 8)} into this round's`);

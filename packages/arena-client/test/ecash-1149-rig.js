@@ -27,7 +27,7 @@ export function encodeEcash(fedHex, msat, salt = 1) {
 }
 
 export const A = '33'.repeat(32), B = '4d'.repeat(32);
-/** kanban #3873: the seats the tests' daily.json names (exchangeRig siteSeats). */
+/** kanban #3873, #3924: the round's drawn committee the tests hand the exchange (exchangeRig siteSeats; once daily.json's seats, no longer read). */
 export const SITE = ['http://s1', 'http://s2', 'http://s3'];
 
 /**
@@ -82,8 +82,8 @@ export function exchangeRig({ html, seats, failWrite = null, msatInReceive = fal
     return { ok: said.status === 200, status: said.status, json: async () => said.body, text: async () => String(said.body) };
   };
   const window = { ARENA_BROWSER_STORE: () => proxy, ARENA_WALLET_BALANCE: { parts: [{ federation: A, sats: Number((bal.get(A) || 0n) / 1000n), merging: 0, arriving: 0 }] }, ARENA_WALLETS: wallets };
-  // kanban #3873: the seats the site's daily.json names - the only ones the page hands notes to (none unless the test names them)
-  if (siteSeats) window.ARENA_EXCHANGE_SEATS = async () => [...siteSeats];
+  // kanban #3873, #3924: the round's drawn committee - the only seats the page hands notes to (none unless the test names them); the page
+  // reads no seat list from daily.json any more, so the seats a test once put there are handed in as the committee
   const text = html || readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   const a = text.indexOf('    window.ARENA_EXCHANGE_INTO = async');
   const code = text.slice(a, text.indexOf('\n    };\n', a) + 7);
@@ -95,7 +95,7 @@ export function exchangeRig({ html, seats, failWrite = null, msatInReceive = fal
   const kept = () => [...store.keys()].filter((k) => k.startsWith('arena.ecash.exchange.')).map((k) => ({ key: k, ...JSON.parse(store.get(k)) }));
   // EVERY MSAT ACCOUNTED FOR: in the two wallets, in strings nobody received yet (each counted once), never created or lost
   const unreceived = () => [...live.values()].reduce((t, n) => t + n.msat, 0n);
-  return { window, log, seen, store, kept, bal, unreceived, live, exchange: (o) => window.ARENA_EXCHANGE_INTO({ toInvite: 'inv', seed: null, LockClient: null, ...o }) };
+  return { window, log, seen, store, kept, bal, unreceived, live, exchange: (o) => window.ARENA_EXCHANGE_INTO({ toInvite: 'inv', seed: null, LockClient: null, committee: siteSeats ? [...siteSeats] : [], ...o }) };
 }
 
 /** A seat that pays what it took (`short` msat less, if given), from its own notes of the round's federation. */

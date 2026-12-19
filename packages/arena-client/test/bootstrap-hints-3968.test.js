@@ -194,8 +194,8 @@ test('the page\'s bare root boots from the hints with no daily.json: kept nodes 
 
 test('the page reads daily.json for no node, bond, advert, federation or gateway; the season asks no site API', () => {
   const reads = [...TEXT.matchAll(/fetch\('daily\.json'/g)].map((m) => TEXT.slice(Math.max(0, TEXT.lastIndexOf('\n', m.index - 1)), m.index));
-  // what is left: the socket routes read at the start, siteExtras (routes, reserve block, arbiter), the exchange's legacy seat list
-  assert.ok(reads.length <= 3, `${reads.length} reads of daily.json`);
+  // what is left: the socket routes read at the start, siteExtras (routes, reserve block, arbiter); the exchange's seat list is gone (#3924)
+  assert.ok(reads.length <= 2, `${reads.length} reads of daily.json`);
   const extras = sliceOf('    async function siteExtras() {');
   assert.doesNotMatch(extras, /\.node\b|\.bond\b|\.advert\b|\.federation\b|\.gateway\b|dailyLobbySearch/);
   assert.doesNotMatch(TEXT, /ARENACLIENT\.dailyLobbySearch\(/, 'a lobby made from daily.json');
