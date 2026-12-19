@@ -221,6 +221,66 @@ export async function coinbaseReading(fetcher = fetch, opts = {}) {
   return exchangeTickerCents(fetcher, opts);
 }
 
+/**
+ * BTC/USD FROM BITSTAMP'S TICKER (kanban #5951): its last price, the ticker's own time, and the best bid and ask - the same shape as
+ * exchangeTickerCents, so the same freshness rules (ruling #2781) apply to it.
+ */
+export async function bitstampTickerCents(fetcher = fetch, { timeoutMs = READ_TIMEOUT_MS } = {}) {
+  const r = await fetcher('https://www.bitstamp.net/api/v2/ticker/btcusd/', { signal: AbortSignal.timeout(timeoutMs) });
+  if (!r.ok) throw new Error(`the ticker answered ${r.status}`);
+  let answerMs = NaN; try { answerMs = Date.parse(r.headers && typeof r.headers.get === 'function' ? r.headers.get('date') : ''); } catch { answerMs = NaN; }
+  const j = await r.json();
+  const cents = Math.round(Number(j && j.last) * 100);
+  const atMs = Number(j && j.timestamp) * 1000;
+  if (!Number.isInteger(cents) || cents <= 0) throw new Error('the ticker answered no price');
+  if (!Number.isFinite(atMs) || atMs <= 0) throw new Error('the ticker answered no time');
+  const bid = Math.round(Number(j && j.bid) * 100), ask = Math.round(Number(j && j.ask) * 100);
+  return { cents, atMs, ...(Number.isFinite(answerMs) ? { answerMs } : {}), ...(Number.isInteger(bid) && Number.isInteger(ask) && bid > 0 && ask >= bid ? { bid, ask } : {}) };
+}
+
+/** BTC/USD FROM KRAKEN'S LAST TRADE (kanban #5951): the trade's price and time (no bid and ask in this answer). */
+export async function krakenTradeCents(fetcher = fetch, { timeoutMs = READ_TIMEOUT_MS } = {}) {
+  const r = await fetcher('https://api.kraken.com/0/public/Trades?pair=XBTUSD&count=1', { signal: AbortSignal.timeout(timeoutMs) });
+  if (!r.ok) throw new Error(`the ticker answered ${r.status}`);
+  let answerMs = NaN; try { answerMs = Date.parse(r.headers && typeof r.headers.get === 'function' ? r.headers.get('date') : ''); } catch { answerMs = NaN; }
+  const j = await r.json();
+  if (j && Array.isArray(j.error) && j.error.length) throw new Error(`the ticker answered ${String(j.error[0]).slice(0, 80)}`);
+  const res = j && j.result ? Object.entries(j.result).find(([k, v]) => k !== 'last' && Array.isArray(v)) : null;
+  const t = res && res[1].length ? res[1][res[1].length - 1] : null;
+  const cents = t ? Math.round(Number(t[0]) * 100) : NaN;
+  const atMs = t ? Math.round(Number(t[2]) * 1000) : NaN;
+  if (!Number.isInteger(cents) || cents <= 0) throw new Error('the ticker answered no price');
+  if (!Number.isFinite(atMs) || atMs <= 0) throw new Error('the ticker answered no trade time');
+  return { cents, atMs, ...(Number.isFinite(answerMs) ? { answerMs } : {}) };
+}
+
+/** The venues a seat reads, in order: the next one is asked only when the one before gives no answer (kanban #5951). */
+export const VENUES = Object.freeze([
+  Object.freeze({ name: 'coinbase', read: exchangeTickerCents }),
+  Object.freeze({ name: 'bitstamp', read: bitstampTickerCents }),
+  Object.freeze({ name: 'kraken', read: krakenTradeCents }),
+]);
+
+/**
+ * ONE VENUE DOWN IS NO MOMENT WITHOUT A READING (kanban #5951, measured 2026-12-19: Coinbase Exchange was in a scheduled maintenance
+ * 15:00-19:00Z and answered 503 on every seat, so no seat read a price, no outcome was attested and every Up/Down round went VOID at
+ * its deadline). Each seat still reads its OWN price and signs it (protocol 5: the sample is the median of the committee's signed
+ * readings), so which venue a seat read is its own affair and needs no agreement: the first venue that answers within the time left
+ * is taken, and its answer goes through the same freshness rules (ruling #2781) as before. Only a request that fails moves on to the
+ * next venue - a stale answer of the first venue is not replaced by another's. Answers the reading with `venue` named; when every
+ * venue fails it throws one error naming each failure.
+ */
+export async function venueReading(fetcher = fetch, { timeoutMs = READ_TIMEOUT_MS, venues = VENUES, clock = () => Date.now() } = {}) {
+  const until = clock() + timeoutMs;
+  const failed = [];
+  for (const v of venues) {
+    const left = until - clock();
+    if (left < 150) { failed.push(`${v.name}: no time left`); break; }
+    try { return { ...(await v.read(fetcher, { timeoutMs: left })), venue: v.name }; } catch (e) { failed.push(`${v.name}: ${e && e.message ? e.message : String(e)}`); }
+  }
+  throw new Error(failed.join('; '));
+}
+
 /** BTC/USD in whole cents from Coinbase's spot price - the fallback feed. */
 export async function coinbaseCents(fetcher = fetch) {
   const r = await fetcher('https://api.coinbase.com/v2/prices/BTC-USD/spot', { signal: AbortSignal.timeout(4000) });
@@ -236,7 +296,7 @@ export class PriceFeed {
    * `round`: the seat's Round (db, identity, get, openRounds). `priceRound(contract)`: whether that round plays against
    * the feed. `readPrice()`: cents, the seat's own read. `peersFor(roundIdBytes)`: the other seats' base URLs.
    */
-  constructor(round, { priceRound = () => false, readPrice = (o) => coinbaseReading(fetch, o), peersFor = () => [], fetcher = (u, o) => fetch(u, o),
+  constructor(round, { priceRound = () => false, readPrice = (o) => venueReading(fetch, o), peersFor = () => [], fetcher = (u, o) => fetch(u, o),
     now = () => Date.now(), tolerance = DEFAULT_TOLERANCE, certLeaderWaitMs = CERT_LEADER_WAIT_MS, log = (line) => console.log(line), marketWindow = () => null } = {}) {
     Object.assign(this, { round, priceRound, readPrice, peersFor, fetcher, now, tolerance, certLeaderWaitMs, log, marketWindow });
     this.readings = new Map();   // grid ms -> cents, this seat's own

@@ -41,7 +41,7 @@ export function readerLoop({ readPrice, post, clock = () => Date.now(), setTimer
 
 if (!isMainThread && workerData && workerData.blwpPriceReader) {
   const { port, offsetMs = 0, readerUrl = null } = workerData;
-  // the reader: the venue's ticker as on the seat's thread (price-feed.js exchangeTickerCents), or a test's stand-in module
-  const readPrice = readerUrl ? (await import(readerUrl)).readPrice : ((m) => (o) => m.coinbaseReading(fetch, o))(await import('./price-feed.js'));
+  // the reader: the venues' tickers as on the seat's thread (price-feed.js venueReading, kanban #5951), or a test's stand-in module
+  const readPrice = readerUrl ? (await import(readerUrl)).readPrice : ((m) => (o) => m.venueReading(fetch, o))(await import('./price-feed.js'));
   readerLoop({ readPrice: (o) => readPrice(o), post: (m) => port.postMessage(m), clock: () => Date.now() + offsetMs });
 }
