@@ -556,7 +556,7 @@ export async function postHandout(stake, nodes, { fetcher = fetch, needed: asked
       const r = await fetcher(at, { method: 'POST', body: stake.body, signal: AbortSignal.timeout(waitMs) });
       const said = r.ok && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-entry-close-in-ms') : null;
       const left = said === null || said === '' ? NaN : Number(said);
-      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
+      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, status: r.status, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
     } catch (e) {
       answers[i] = { node, why: `${node}: ${e.message}` };
     }
@@ -616,7 +616,12 @@ export async function postHandout(stake, nodes, { fetcher = fetch, needed: asked
   // one lying seat's, was kept. The seats that may hold a close are the handout's n signer nodes (nKeys, below) and never a seat that said it is
   // no signer node of this handout: f = min(those, n) - needed
   const nKeys = (() => { const k = keys || handoutKeys(stake); return Array.isArray(k) ? new Set(k.map((x) => (x instanceof Uint8Array ? toHex(x) : String(x)))).size : 0; })();
-  const notSigner = (a) => a && !a.ok && a.said && /not one of the signer nodes that handout was dealt to/.test(a.why || '');
+  // A SEAT THAT HOLDS NO SUCH ROUND TAKES NOTHING EITHER (kanban #5857, #5112 diagnosis 2026-12-19): a listed seat outside the round's seating
+  // answers 404 "this node holds no such round" (it never had the round), not the 409 non-signer answer. Counted as a possible seat, 5 such seats
+  // beside a 5-seat committee raised the need from 5 to 10 and the page refused its own join (round bcf4dd73, all 5 committee seats took it). It is
+  // the same explicit "I take nothing" answer as the 409: a box naming itself so gains nothing, so one box under two names still is not two seats.
+  const notSigner = (a) => a && !a.ok && a.said && (/not one of the signer nodes that handout was dealt to/.test(a.why || '')
+    || (a.status === 404 && /holds no such round/.test(a.why || '')));
   const mayHold = new Set(seatIds.filter((id, i) => !notSigner(answers[i]))).size;
   const seatCount = nKeys > 0 ? Math.min(mayHold, nKeys) : mayHold, f = Math.max(0, seatCount - needed);
   const seatCloseAtMs = !closes.length ? null : closes.length > f ? closes[f] : closes[0];
