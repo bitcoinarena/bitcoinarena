@@ -1,3 +1,32 @@
+# HARD (owner 2026-12-19): fix a game or app fault fast and finish it
+
+Incident 12-19: four live Up or Down runs of 40-60 minutes each showed four different faults, one per run (a seat time limit, a test cut off by its own time limit, empty faucet pools, then green). The same day a roll crashed four seats: a new table was read whole by the prune, and the back-out did not help because the table stayed in the stores. Every fault a cheap check would have shown cost an hour.
+
+**Before an expensive run**
+- A live run is the last proof, not the search tool. Order: read the first error line and the crash stack -> unit test -> devnet or a copy of a seat store -> live.
+- Pre-flight with measured values before every long run: faucet pools funded, gateway balance, every seat answers and has drawn, the test browser is free, enough time to the round's entry close. A run that would fail on one of these is not started.
+- A run's time limit comes from the game's real windows plus a margin. A run that is mid-round is never cut.
+- Long tests are planned, not stacked on the one browser. No seat roll starts while a proof run needs the seats.
+
+**When a run is red**
+- Collect first, then fix: read ALL logs of that run (both players, faucet, the duty and crash logs of every drawn seat) and list every fault before the next run. One fault per rerun is the slow way.
+- A red while seats crash or restart proves nothing about the game: rerun when every seat has been up and drawn for 15 minutes. If it is still red then, it is a real bug and handled at once.
+- One fault = one card, one cause, one fix, one test that is red before and green after. No unrelated changes in the fix.
+- Search in parallel within the task limit: the cause on a copy while the live mitigation runs. Agents get the measured facts (times, stacks, counts), not my guess; a guess is named as a guess.
+
+**Before a tree reaches the seats**
+- It ran on a copy of a live seat store for at least 45 minutes under the live heap cap, through a start, a prune sweep and a replaced tip, with the heap read at 5/15/30/45 minutes. The numbers are on the card before the roll.
+- A new table or column: check what generic readers do with it (the prune, anything that picks tables by a column name) and how many rows one query returns.
+- During a roll, watch the rolled seats themselves (restart count, memory, crash lines), not only the drawn gate. The roll stops at the first crash of a rolled seat.
+- A back-out is finished only when it is checked that data the new tree wrote does not harm the old tree.
+
+**Finishing**
+- Fixed means: merged, live on the seats, the play test of every game and every line green, measured values on the card, the card closed the same turn.
+- Every missing alert or missing test found on the way gets a card the same day.
+- The learning goes into this file the same day.
+
+English. Then Go.
+
 # HARD (owner 2026-12-19): a posted grid is not a running game - check every line on the seats
 
 Incident 12-18/19: Rock Paper Scissors had no free rounds for more than a day. The day grid was posted and confirmed, but every seat refused its free line (written at protocol 40 while 41 was in force); the paid line ran, the play test (paid only) stayed green, and the refusals sat unread in the duty log.
