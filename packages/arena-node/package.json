@@ -12,7 +12,7 @@
     "@noble/curves": "^2.4.0",
     "@noble/hashes": "^2.4.0",
     "bcryptjs": "^3.0.3",
-    "ws": "^8.21.3"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "nostr-tools": "2.25.2",
