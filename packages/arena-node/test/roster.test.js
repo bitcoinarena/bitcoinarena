@@ -330,6 +330,21 @@ test('a bond the census excluded is never assigned, however many slots there are
     'a bond the chain refused was assigned to the committee');
 });
 
+test('a kept committee does not hold its census\'s excluded list (kanban #5527)', () => {
+  // heap snapshots of an isolated testnet4 seat copy: the kept committee answers held the excluded lists of censuses the roster had
+  // already let go, ~0.45 MB each, 163 MB in 40 min. The census keeps its list; the committee drawn from it does not.
+  const stranger = bondTransaction(advertFor(0x13, ['game']), { previousTxid: b32(0xb3), previousVout: 0 });
+  const { rid, roster } = daemon([bondOf(0x11), bondOf(0x12), stranger], { gameVerifySlots: 3 });
+  const census = roster.censusFor(rid);
+  assert.equal(census.excluded.length, 1, 'the fixture has one refused bond');
+  const signerNodes = roster.committeeFor(rid, 'game');
+  assert.equal(signerNodes.ok, true, signerNodes.why);
+  assert.equal(signerNodes.eligible, 2);
+  assert.equal('excluded' in signerNodes, false, 'the committee answer holds the census\'s excluded list');
+  assert.equal('unchecked' in signerNodes, false, 'the committee answer holds the census\'s unchecked list');
+  assert.equal(roster.censusFor(rid).excluded.length, 1, 'the census still names what it refused');
+});
+
 test('a round whose census root is not the chain\'s is refused, not served', () => {
   // 5A.4 on a contract whose census root is not what its census derives to:
   // it "IS INVALID and no honest node will issue receipts against it". Every

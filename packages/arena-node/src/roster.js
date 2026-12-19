@@ -1328,8 +1328,10 @@ export class Roster {
       seated: !!seated,
       root: census.root,
       eligible: census.entries.length,
-      excluded: census.excluded,
-      unchecked: census.unchecked,
+      // NOT THE CENSUS'S EXCLUDED AND UNCHECKED LISTS (kanban #5527: heap snapshots of an isolated testnet4 seat copy on the live 42 tree -
+      // the kept committees grew 45 -> 85 -> 172 -> 216 MB in its first 40 min, 163 MB of it 368 `excluded` lists of censuses long gone
+      // from Roster.censuses, each ~0.45 MB of refused entries with their advertisements, held only by the answers kept here). No reader
+      // of a committee reads them; the census itself still has them (censusFor).
     };
   }
 }
