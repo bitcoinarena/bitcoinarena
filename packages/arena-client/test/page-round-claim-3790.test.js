@@ -124,6 +124,7 @@ function makeTab({ storage, locks, bus, clock, owedMsat = 10890n, inTabMsat = 0n
 
   const window = {
     ARENA_ORDER_AT: 0,
+    ARENA_FRAMED_LOOK: async () => null,   // kanban #5845: asked before the tab's own collect; null = not a framed round
     ARENA_TRACK: () => {},
     ARENA_LOCK_WASM: async () => ({ LockClient: 'LC', default: async () => {} }),
     ARENA_ROUND_CLAIM_CFG: { ttlMs, beatMs, pingMs, now: () => clock.now, tabId },
