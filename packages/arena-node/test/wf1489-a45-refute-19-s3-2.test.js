@@ -13,6 +13,8 @@ import { encodeInputBatch, batchId } from '../../arena-protocol/src/batch.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { HOSTED } from './plugins/hosted.js';
+// kanban #5839: the seat keeps GHOST_RUNS_KEEP (1,024) warm runs; the rule under test is the same with 32, and 38 drivers are walked, not 1,030
+const KEEP = 32;
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const k32 = (tag, i) => { const a = new Uint8Array(32).fill(tag); a[0] = i & 255; a[1] = (i >> 8) & 255; return a; };
@@ -48,8 +50,8 @@ const drive = (round, d, from, n) => {
 // walked again from its join tick - each cycle walks about one tick per held driver.
 test('wf1489-a45-refute-19-s3-2: more live drivers than GHOST_RUNS_KEEP, cycle after cycle, never go round robin', { timeout: 280000 }, () => {
   const round = new Round(openStore(':memory:'), undefined, { plugins: HOSTED });
-  const ghosts = new Ghosts(round, { plugins: HOSTED, randomnessFor: () => BEACON });
-  const N = GHOST_RUNS_KEEP + 6, T = 100;
+  const ghosts = new Ghosts(round, { plugins: HOSTED, runsKeep: KEEP, randomnessFor: () => BEACON });
+  const N = KEEP + 6, T = 100;
   const rids = [round.open(contract(140800n)), round.open(contract(140801n))];
   const drivers = [];
   for (let i = 0; i < N; i++) {
@@ -67,7 +69,7 @@ test('wf1489-a45-refute-19-s3-2: more live drivers than GHOST_RUNS_KEEP, cycle a
     perCycle.push(ghosts.walked - before);
   }
   console.log(`FACTS ${N} drivers, ticks walked per cycle: ${perCycle.join(', ')}; warm runs held ${ghosts.runs.size}`);
-  assert.ok(ghosts.runs.size <= GHOST_RUNS_KEEP);
+  assert.ok(ghosts.runs.size <= KEEP);
   for (const w of perCycle.slice(1)) assert.ok(w <= N, `a cycle re-walked runs from the join tick: ${perCycle.join(', ')}`);
 });
 
@@ -76,10 +78,10 @@ test('wf1489-a45-refute-19-s3-2: more live drivers than GHOST_RUNS_KEEP, cycle a
 test('wf1489-a45-refute-19-s3-2: the slot goes back to a driver who drives on; the new truck gets a long-idle one', { timeout: 280000 }, () => {
   let clock = 1_000_000;
   const round = new Round(openStore(':memory:'), undefined, { plugins: HOSTED });
-  const ghosts = new Ghosts(round, { plugins: HOSTED, randomnessFor: () => BEACON, now: () => clock });
+  const ghosts = new Ghosts(round, { plugins: HOSTED, runsKeep: KEEP, randomnessFor: () => BEACON, now: () => clock });
   const rid = round.open(contract(140900n));
   const drivers = [];
-  for (let i = 0; i < GHOST_RUNS_KEEP; i++) {
+  for (let i = 0; i < KEEP; i++) {
     const d = { rid, head: GENESIS }; d.eid = round.enter(entryFor(rid, i)); drive(round, d, 0, 5); drivers.push(d);
     assert.ok(ghosts.latest(rid, d.eid).ok);
   }
@@ -100,5 +102,5 @@ test('wf1489-a45-refute-19-s3-2: the slot goes back to a driver who drives on; t
   const later = ghosts.latest(rid, x.eid);
   console.log(`FACTS new truck first ${first.ok ? 'pictured' : first.why}; driver 0 back at ${again.ghost.tick}; the new truck then ${waits.ok ? 'pictured' : 'waited'}, after ${GHOST_IDLE_MS} ms idle: ${later.ok ? 'pictured at ' + later.ghost.tick : later.why}`);
   assert.ok(later.ok, later.why); assert.equal(later.ghost.tick, 5);
-  assert.ok(ghosts.runs.size <= GHOST_RUNS_KEEP);
+  assert.ok(ghosts.runs.size <= KEEP);
 });
