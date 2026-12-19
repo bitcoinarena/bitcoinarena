@@ -25,8 +25,9 @@ const ESC = /\x1b\[[0-9;]*m/g;
 const EXIT = /^.*##\[error\]Process completed with exit code (\d+)\.?\r?$/m;
 const LIST = '✖ failing tests:';
 const IN_LIST = /^$|^\s|^(test at |✖ |⚠ )/;
-const DURATION = / \([\d.]+m?s\)$/;
+const DURATION = / \([\d.]+m?s\)(?: # .*)?$/;
 const RUNNER = /^\s*([✔ℹ▶✖﹣⚠] |not ok \d+ )/;
+const CRASH = /FATAL|Segmentation fault|Aborted|out of memory|SIGKILL|SIGABRT|[Uu]ncaught ?(?:[Ee]xception|\w*Error)/;
 
 const clean = (raw) => raw.replace(ESC, '').replace(STAMP, '').trimEnd();
 const treeName = (key) => key.slice(key.indexOf(' > ') + 3);   // a test's key without its file, as the tree of a log names it
@@ -34,10 +35,11 @@ const treeName = (key) => key.slice(key.indexOf(' > ') + 3);   // a test's key w
 /** A node --test log's tests. failed: each entry of its "failing tests:" list, in order, { key: "<file> > <suites> > <name>", file (from
  * its "test at" line, null when it has none), text: its lines as printed up to the first stack frame, mark: its "✖" line }. The suites come
  * from the tree above the list: each entry takes the first "✖" line of the tree printed the same, not taken yet. unlisted: each "✖" (or TAP
- * "not ok") line of the tree that no entry took, a suite's closing line left out, { key: "? > <suites> > <name>", text }. passed:
- * "<suites> > <name>" of each "✔" in the tree. */
+ * "not ok") line of the tree that no entry took, a suite's closing line left out, { key: "? > <suites> > <name>", text }. tree: each
+ * test line of the tree, in order, a suite's closing line left out, { name: "<suites> > <name>", state: passed, failed, skipped or todo,
+ * line }. */
 export function testsOf(log) {
-  const failed = [], passed = new Set(), marks = [], open = [];
+  const failed = [], tree = [], marks = [], open = [];
   let inList = false, at = null, cur = null;
   const close = () => { if (cur) failed.push({ key: cur.key, file: cur.file, mark: cur.mark, text: cur.lines.join('\n').trimEnd() }); cur = null; };
   for (const raw of log.split('\n')) {
@@ -47,15 +49,16 @@ export function testsOf(log) {
     if (!inList) {
       const tap = /^\s*not ok \d+ - (.+?)(?: # .*)?$/.exec(line);
       if (tap) { marks.push({ text: line, name: tap[1], path: [] }); continue; }
-      const node = /^(\s*)([▶✖✔]) (.+)$/.exec(line);
+      const node = /^(\s*)([▶✖✔﹣⚠]) (.+)$/.exec(line);
       if (!node) continue;
       const indent = node[1].length, name = node[3].replace(DURATION, '');
       let closer = false;
       while (open.length && open.at(-1).indent >= indent) { const s = open.pop(); closer = s.indent === indent && s.name === name; }
       const path = open.map((s) => s.name);
-      if (node[2] === '▶') open.push({ indent, name: node[3] });
-      else if (node[2] === '✖') marks.push({ text: line, mark: node[3], name, path, closer });
-      else passed.add([...path, name].join(' > '));
+      if (node[2] === '▶') { open.push({ indent, name: node[3] }); continue; }
+      if (node[2] === '✖') marks.push({ text: line, mark: node[3], name, path, closer });
+      const state = { '✖': 'failed', '﹣': 'skipped', '⚠': 'todo' }[node[2]] ?? (/ # TODO\b/.test(node[3]) ? 'todo' : 'passed');
+      if (!closer) tree.push({ name: [...path, name].join(' > '), state, line });
       continue;
     }
     const testAt = /^test at (.+?):\d+:\d+$/.exec(line);
@@ -75,7 +78,7 @@ export function testsOf(log) {
   }
   close();
   const unlisted = marks.filter((k) => !k.taken && !k.closer).map((k) => ({ key: ['?', ...k.path, k.name].join(' > '), text: k.text }));
-  return { failed, passed, unlisted };
+  return { failed, tree, unlisted };
 }
 
 /** The lines of an output that are not the runner's or the test runner's own (its tree, its counts, its failing-tests list), wherever they
@@ -168,13 +171,17 @@ export function baseOf(f, history) {
 
 const notRun = (why) => ({ state: 'not run', why });
 
-/** One test's outcome in a run alone: the run's own outcome when it gave no tests, else failed (its texts, as printed, and the run's own
- * lines), passed, or absent (the run did not report it; marks: the run's failing tests). */
+/** One test's outcome in a run alone: the run's own outcome when it gave no tests; ambiguous when its name occurs more than once in the
+ * file (seen: each occurrence in the tree, in order; texts and lines as for failed); else failed (its texts, as printed, and the run's
+ * own lines), passed, skipped or todo (line: its tree line), or absent (the run did not report it; marks: the run's failing tests). */
 function outcomeOf(f, r) {
   if (r.state !== 'ran') return r;
   const texts = r.tests.failed.filter((t) => t.key === f.key).map((t) => t.text);
+  const seen = r.tests.tree.filter((t) => t.name === treeName(f.key)), n = Math.max(seen.length, texts.length);
+  if (n > 1) return { state: 'ambiguous', n, seen, texts, lines: r.lines };
   if (texts.length) return { state: 'failed', texts, lines: r.lines };
-  return r.tests.passed.has(treeName(f.key)) ? { state: 'passed' } : { state: 'absent', marks: r.tests.failed.map((t) => t.mark) };
+  if (!seen.length) return { state: 'absent', marks: r.tests.failed.map((t) => t.mark) };
+  return seen[0].state === 'passed' ? { state: 'passed' } : { state: seen[0].state, line: seen[0].line };
 }
 
 /** Each failure with base (baseOf) and, for a test, alone. A test whose file the log names: its file run alone at the head, then at the
@@ -208,8 +215,8 @@ export function check(failures, history, { plan, runFile, prepare, now = Date.no
   for (const [f, p] of known) {
     if (!p) { f.alone = { head: notRun('no package runs its file') }; continue; }
     const head = outcomeOf(f, run('head', p));
-    f.alone = head.state === 'not run' ? { head }
-      : { head, base: head.state === 'failed' ? outcomeOf(f, run('base', p)) : notRun('it did not fail alone at the head') };
+    const noBase = head.state === 'passed' || head.state === 'ambiguous' ? 'it did not fail alone at the head' : 'no result alone at the head';
+    f.alone = head.state === 'not run' ? { head } : { head, base: head.texts?.length ? outcomeOf(f, run('base', p)) : notRun(noBase) };
   }
   for (const f of tests.filter((t) => !t.file)) {
     f.alone = f.files.map((file) => { const p = plan(f.job, file); return { file, run: p ? run('head', p) : notRun('no package runs it') }; });
@@ -244,14 +251,21 @@ const stepText = (s, lead = '') => {
   const failed = `${lead}failed${s.exit ? ` (exit code ${s.exit})` : ''}`;
   if (!s.lines) return [`${failed}, its lines could not be split out of the job log`];
   const named = s.named ? `; names ${s.named} failing test(s), listed on their own` : '';
-  return s.lines.length ? [`${failed}${named}; ${s.lines.length} line(s) not the test runner's own:`, ...lineBlock(s.lines)]
-    : [`${failed}${named}; printed nothing but the test runner's own lines`];
+  if (!s.lines.length) return [`${failed}${named}; printed nothing but the test runner's own lines`];
+  const crashes = s.lines.filter((l) => CRASH.test(l));
+  return [`${failed}${named}; ${s.lines.length} line(s) not the test runner's own:`, ...lineBlock(s.lines),
+    ...(crashes.length ? [`    the ${crashes.length} line(s) of them with a crash marker, each in full:`, ...block(crashes.join('\n'))] : [])];
 };
 
+const ownBlock = (o) => (o.lines.length ? [`    the run's ${o.lines.length} line(s) not the test runner's own:`, ...lineBlock(o.lines)] : []);
 const outcome = (o) => ({
-  failed: () => [`failed, ${times(o.texts.length)}:`, ...textBlocks(o.texts),
-    ...(o.lines.length ? [`    the run's ${o.lines.length} line(s) not the test runner's own:`, ...lineBlock(o.lines)] : [])],
+  failed: () => [`failed, ${times(o.texts.length)}:`, ...textBlocks(o.texts), ...ownBlock(o)],
+  ambiguous: () => [`ambiguous: the name occurs ${times(o.n)} in the file; each occurrence's line, in order:`,
+    ...block(o.seen.map((t) => cut(t.line, LINE_CHARS)).join('\n')),
+    ...(o.texts.length ? [`    its failing-tests list names it ${times(o.texts.length)}:`, ...textBlocks(o.texts)] : []), ...ownBlock(o)],
   passed: () => ['passed'],
+  skipped: () => [`skipped: ${o.line}`],
+  todo: () => [`todo: ${o.line}`],
   absent: () => [`the run did not report this test${o.marks.length ? `; its failing tests: ${o.marks.join('; ')}` : ''}`],
   ran: () => [o.tests.failed.length ? `its failing tests: ${o.tests.failed.map((t) => t.mark).join('; ')}` : 'no failing test'],
   'not run': () => [`not run: ${o.why}`],
@@ -287,13 +301,15 @@ function groupOf(r) {
   if (r.kind !== 'test') return 'ci';
   if (!r.file) return 'unknown';
   const { head, base } = r.alone;
+  if (head.state === 'ambiguous' || base?.state === 'ambiguous') return 'ambiguous';
   if (head.state === 'failed') return base.state === 'passed' ? 'head' : base.state === 'failed' ? 'both' : 'nobase';
-  return ['passed', 'absent'].includes(head.state) ? 'notalone' : 'nohead';
+  return head.state === 'passed' ? 'notalone' : 'nohead';
 }
 const GROUPS = [
   ['head', 'failed alone at the head and passed alone at the base', 'failed alone at the head, passed alone at the base'],
   ['both', 'failed alone at both (texts shown, compare them)', 'failed alone at the head and at the base: compare the texts'],
   ['nobase', 'failed alone at the head with no result at the base', 'failed alone at the head, no result at the base'],
+  ['ambiguous', 'ambiguous: the name occurs more than once in its file run alone', 'ambiguous: the name occurs more than once in its file run alone, each occurrence shown'],
   ['unknown', 'with the file unknown from the CI log', 'file unknown from the CI log'],
   ['nohead', 'with no result alone at the head', 'no result alone at the head'],
   ['notalone', 'did not fail alone at the head', 'did not fail alone at the head'],

@@ -57,13 +57,15 @@ function judge(jobs, baseJobs, alone = { head: {}, base: {} }, opts = {}) {
 }
 const red = (a, b = 200) => `test('red', () => assert.equal(${a}, ${b}));`;
 
-test('a log gives each entry of its failing-tests list with its file, its suites and its lines as printed; the passing tests by suites and name', () => {
+test('a log gives each entry of its failing-tests list with its file, its suites and its lines as printed; each test line of the tree in order', () => {
   const out = nodeOut({ 'test/a.test.mjs': `describe('outer', () => { describe('inner', () => { ${red(404)} }); test('ok', () => {}); });`, 'test/b.test.mjs': red("'deadbeef'", "'ok'") });
-  const { failed, passed, unlisted } = testsOf(out.split('\n').map((l) => T + l).join('\n'));
+  const { failed, tree, unlisted } = testsOf(out.split('\n').map((l) => T + l).join('\n'));
   assert.deepEqual(failed.map((t) => [t.key, t.file]), [['test/a.test.mjs > outer > inner > red', 'test/a.test.mjs'], ['test/b.test.mjs > red', 'test/b.test.mjs']]);
   assert.match(failed[0].text, /^test at test\/a\.test\.mjs:2:\d+\n✖ red \([\d.]+ms\)\n {2}AssertionError \[ERR_ASSERTION\]: Expected values to be strictly equal:\n\n {2}404 !== 200$/);
   assert.match(failed[1].text, /'deadbeef' !== 'ok'$/, 'nothing is rewritten');
-  assert.deepEqual([...passed], ['outer > ok']);
+  assert.deepEqual(tree.map((t) => [t.name, t.state]), [['outer > inner > red', 'failed'], ['outer > ok', 'passed'], ['red', 'failed']]);
+  const marked = testsOf(nodeOut({ 'test/a.test.mjs': "test('s', { skip: true }, () => {}); test('t', { todo: true }, () => { throw new Error('x'); }); test('u', { todo: true }, () => {});" })).tree;
+  assert.deepEqual(marked.map((t) => [t.name, t.state]), [['s', 'skipped'], ['t', 'todo'], ['u', 'todo']]);
   assert.deepEqual(unlisted, [], 'a suite\'s closing line is no failure of its own');
 });
 
@@ -99,7 +101,7 @@ test('round 6 high 2: a tree cut before its list, a FATAL line and an old comple
   assert.equal(u.unlisted, true);
   assert.deepEqual(u.files, ['test/old.test.mjs']);
   assert.deepEqual(ran, ['head test/old.test.mjs', 'base test/old.test.mjs'], 'the file the list names runs once for both entries');
-  assert.match(text, /^3 failures at head: 0 failed alone at the head and passed alone at the base, 1 failed alone at both \(texts shown, compare them\), 0 failed alone at the head with no result at the base, 1 with the file unknown from the CI log \(1 of them incomplete evidence\), 0 with no result alone at the head, 0 did not fail alone at the head, 1 failing steps and jobs; 0 incomplete jobs$/m);
+  assert.match(text, /^3 failures at head: 0 failed alone at the head and passed alone at the base, 1 failed alone at both \(texts shown, compare them\), 0 failed alone at the head with no result at the base, 0 ambiguous: the name occurs more than once in its file run alone, 1 with the file unknown from the CI log \(1 of them incomplete evidence\), 0 with no result alone at the head, 0 did not fail alone at the head, 1 failing steps and jobs; 0 incomplete jobs$/m);
   assert.match(text, /- test \? > red \(node \(3\)\): file unknown from the CI log; incomplete evidence: a failure line of the test tree that no entry of the failing-tests list took\n {2}- head CI: failed, 1 time:\n {4}```\n {4}✖ red \([\d.]+ms\)\n {4}```/);
   assert.match(text, /- alone at the head, each file the job's failing-tests list names \(the CI log does not say which one holds this test\):\n {4}- test\/old\.test\.mjs: its failing tests: ✖ red \([\d.]+ms\)/);
   assert.match(text, /- step "npm test" of node \(3\)\n {2}- head CI: failed \(exit code 1\); names 1 failing test\(s\), listed on their own; 1 line\(s\) not the test runner's own:\n {4}```\n {4}FATAL unexpected crash/);
@@ -205,6 +207,58 @@ test('runs alone: once per file and side; the base only after a failure alone at
   assert.match(text, /- alone at the base: the run did not report this test; its failing tests: ✖ other \([\d.]+ms\)/);
   assert.match(text, /- alone at the base: not run: it did not fail alone at the head/);
   assert.match(text, /### no result alone at the head \(1\)(.|\n)*### did not fail alone at the head \(1\)/);
+});
+
+test('round 7 high: one name twice in a file, pass then fail at the head and fail then pass at the base, is ambiguous, each occurrence shown per side', () => {
+  const twice = (bad) => nodeOut({ 'test/a.test.mjs': `for (const id of [1, 2]) test('red', () => { if (id === ${bad}) throw Error('bad'); });` });
+  const { by, ran, text } = judge([shard('node (3)', twice(2))], [], { head: { 'test/a.test.mjs': twice(2) }, base: { 'test/a.test.mjs': twice(1) } });
+  const r = by('test/a.test.mjs > red');
+  assert.deepEqual(ran, ['head test/a.test.mjs', 'base test/a.test.mjs']);
+  assert.deepEqual([r.alone.head, r.alone.base].map((o) => [o.state, o.n, o.seen.map((t) => t.state)]), [['ambiguous', 2, ['passed', 'failed']], ['ambiguous', 2, ['failed', 'passed']]]);
+  assert.match(text, /^2 failures at head: 0 failed alone at the head and passed alone at the base, 0 failed alone at both \(texts shown, compare them\), 0 failed alone at the head with no result at the base, 1 ambiguous: the name occurs more than once in its file run alone, /);
+  assert.match(text, /### ambiguous: the name occurs more than once in its file run alone, each occurrence shown \(1\)\n- test test\/a\.test\.mjs > red \(node \(3\)\)/);
+  assert.match(text, /- alone at the head: ambiguous: the name occurs 2 times in the file; each occurrence's line, in order:\n {4}```\n {4}✔ red \([\d.]+ms\)\n {4}✖ red \([\d.]+ms\)\n {4}```\n {4}its failing-tests list names it 1 time:\n {4}```\n {4}test at test\/a\.test\.mjs:2:\d+/);
+  assert.match(text, /- alone at the base: ambiguous: the name occurs 2 times in the file; each occurrence's line, in order:\n {4}```\n {4}✖ red \([\d.]+ms\)\n {4}✔ red \([\d.]+ms\)\n/);
+  assert.doesNotMatch(text, FORBIDDEN);
+  const baseOnly = judge([shard('node (3)', twice(2))], [], { head: { 'test/a.test.mjs': nodeOut({ 'test/a.test.mjs': red(404) }) }, base: { 'test/a.test.mjs': twice(1) } }).text;
+  assert.match(baseOnly, /, 0 failed alone at the head with no result at the base, 1 ambiguous: (.|\n)*- alone at the head: failed, 1 time:(.|\n)*- alone at the base: ambiguous: the name occurs 2 times/);
+  const listOnly = nodeOut({ 'test/a.test.mjs': `${red(1)}\n${red(2)}` }).split('\n✖ failing tests:')[1];
+  const listed = judge([shard('node (3)', twice(2))], [], { head: { 'test/a.test.mjs': `✖ failing tests:${listOnly}` }, base: { 'test/a.test.mjs': twice(1) } });
+  assert.deepEqual([listed.by('test/a.test.mjs > red').alone.head.state, listed.by('test/a.test.mjs > red').alone.head.n], ['ambiguous', 2], 'a list naming it twice is two occurrences');
+});
+
+test('round 7 high: a skipped occurrence next to a passing one is ambiguous, never "passed"; one skipped occurrence alone is no result', () => {
+  const ci = shard('node (3)', nodeOut({ 'test/a.test.mjs': red(404) }));
+  const both = judge([ci], [], { head: { 'test/a.test.mjs': nodeOut({ 'test/a.test.mjs': "test('red', { skip: true }, () => {}); test('red', () => {});" }) }, base: {} });
+  assert.deepEqual([both.by('test/a.test.mjs > red').alone.head.seen.map((t) => t.state), both.ran], [['skipped', 'passed'], ['head test/a.test.mjs']]);
+  assert.match(both.text, /, 1 ambiguous: the name occurs more than once in its file run alone, 0 with the file unknown from the CI log, 0 with no result alone at the head, 0 did not fail alone at the head, /);
+  assert.match(both.text, /- alone at the head: ambiguous: the name occurs 2 times in the file; each occurrence's line, in order:\n {4}```\n {4}﹣ red \([\d.]+ms\) # SKIP\n {4}✔ red \([\d.]+ms\)\n {4}```\n {2}- alone at the base: not run: it did not fail alone at the head/);
+  assert.doesNotMatch(both.text, /: passed$/m);
+  const one = judge([ci], [], { head: { 'test/a.test.mjs': nodeOut({ 'test/a.test.mjs': "test('red', { skip: true }, () => {});" }) }, base: {} }).text;
+  assert.match(one, /, 1 with no result alone at the head, 0 did not fail alone at the head, /);
+  assert.match(one, /- alone at the head: skipped: ﹣ red \([\d.]+ms\) # SKIP\n {2}- alone at the base: not run: no result alone at the head/);
+});
+
+test('round 7 medium: a test its run alone at the head does not report is no result there, and says why the base did not run', () => {
+  const { by, ran, text } = judge([shard('node (3)', nodeOut({ 'test/a.test.mjs': red(404) }))], [],
+    { head: { 'test/a.test.mjs': nodeOut({ 'test/a.test.mjs': "test('other', () => {});" }) }, base: {} });
+  assert.deepEqual([by('test/a.test.mjs > red').alone.head.state, ran], ['absent', ['head test/a.test.mjs']]);
+  assert.match(text, /, 1 with no result alone at the head, 0 did not fail alone at the head, /);
+  assert.match(text, /### no result alone at the head \(1\)\n(.|\n)*- alone at the head: the run did not report this test\n {2}- alone at the base: not run: no result alone at the head/);
+});
+
+test('round 7 low: a crash marker anywhere in a long step is listed in full on its own, the first-10 and last-20 sample kept', () => {
+  const lines = Array.from({ length: 30_000 }, (_, i) => `line ${i}`);
+  lines[15_000] = 'FATAL ERROR: Reached heap limit Allocation failed';
+  lines[20_000] = `Segmentation fault (core dumped) ${'x'.repeat(400)}`;
+  lines[29_999] = 'process exited with SIGKILL';
+  const { text } = judge([oneStep('checks', 'guard', lines)], []);
+  assert.match(text, /line 9\n {4}… 29970 more lines …\n {4}line 29980\n/);
+  assert.match(text, new RegExp(`process exited with SIGKILL\\n {4}\`\`\`\\n {4}the 3 line\\(s\\) of them with a crash marker, each in full:\\n {4}\`\`\`\\n {4}FATAL ERROR: Reached heap limit Allocation failed\\n {4}Segmentation fault \\(core dumped\\) x{400}\\n {4}process exited with SIGKILL\\n {4}\`\`\`\\n`));
+  for (const marker of ['Aborted (core dumped)', 'SIGABRT', 'JavaScript heap out of memory', 'Uncaught TypeError: x', "failureType: 'uncaughtException'"]) {
+    assert.match(judge([oneStep('checks', 'guard', [marker])], []).text, /the 1 line\(s\) of them with a crash marker/, marker);
+  }
+  assert.doesNotMatch(judge([oneStep('checks', 'guard', ['an ordinary line'])], []).text, /crash marker/);
 });
 
 test('runs alone: files with no build step first; each run bounded by the per-file cap or the time left, and the one that stopped it named', () => {
@@ -365,7 +419,7 @@ test('a file run alone gives its tests and its own lines as printed; one past it
     const a = run('test/a.test.js');
     assert.equal(a.state, 'ran');
     assert.deepEqual(a.tests.failed.map((x) => [x.key, x.text.split('\n').at(-1)]), [['test/a.test.js > red', `  Error: no ${t}/x`]]);
-    assert.deepEqual([[...a.tests.passed], a.lines], [['ok'], ['FATAL said by the file']]);
+    assert.deepEqual([a.tests.tree.map((x) => [x.name, x.state]), a.lines], [[['ok', 'passed'], ['red', 'failed']], ['FATAL said by the file']]);
     assert.deepEqual(run('test/hang.test.js', 2000), { state: 'no result', timedOut: true });
     const pid = Number(readFileSync(join(root, 'pid'), 'utf8'));
     const alive = () => { try { const st = readFileSync(`/proc/${pid}/stat`, 'utf8'); return st[st.lastIndexOf(')') + 2] !== 'Z'; } catch { return false; } };
