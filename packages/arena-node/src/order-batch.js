@@ -1836,7 +1836,12 @@ export class OrderBook {
       const q = pending.get(String(x.k));
       if (x.ownSig) q.sigs.push({ seat: p.seat, signature: x.ownSig, batchId: x.batchId });
       q.sigs.push({ seat: x.record.leader, signature: x.record.leaderSig, batchId: x.batchId });
-      q.ids.set(x.batchId, x.record);
+      // A RECORD THAT CARRIES ITS PROPOSALS IS KEPT (kanban #5837 point 2): the ask went out with whichever seat's record of the set came
+      // last, though one served without them leaves every late signer to fetch them (#proposalsOf) or answer "not yet" - while an earlier
+      // seat had served the same set with them. The last record is taken only when the one held carries none.
+      const had = q.ids.get(x.batchId);
+      const carries = (r) => !!r && Array.isArray(r.reports) && r.reports.length > 0;
+      if (!carries(had) || carries(x.record)) q.ids.set(x.batchId, x.record);
     }
     // A BATCH VOID HERE IS DECIDED AGAIN ONLY FOR A SEAT THAT STILL HOLDS IT SIGNED (kanban #3537, #2114 variant): VOID is for good, yet a k
     // void here went through #decide again - a void ask to every seat and a void posted to every seat, ~50 ms a k - each time a seat listed
