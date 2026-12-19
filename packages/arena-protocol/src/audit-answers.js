@@ -18,6 +18,9 @@ import { fromHex } from './hash.js';
 
 const U16_MAX = 0xffff;   // a vec's count and a contract's blockTicks are u16s (encode.js)
 const runTicks = (blockTicks) => (Number.isInteger(blockTicks) && blockTicks >= 1 && blockTicks <= U16_MAX ? blockTicks : U16_MAX);
+// a run of N input ticks has N + 1 mark ticks: the first mark may sit at the join tick, before any input (first-mark.js), and the last at
+// the tick after the final input (round.js nextTick)
+const markTicks = (blockTicks) => runTicks(blockTicks) + 1;
 
 // A seat keeps a signer's FINAL on at most two runs of an entry: the first it took while it held no run, and the run it holds (server.js
 // takeFinalSig, kanban #1817)
@@ -58,14 +61,14 @@ export function auditRunMaxBytes(committee) {
   return JSON.stringify({ round: '', entries: [] }).length + 2 * 32 + LOCK_SET_MAX_ENTRIES * entry + (LOCK_SET_MAX_ENTRIES - 1) + '\n'.length;
 }
 
-/** GET /canonical: a signed mark a tick of the run, and the stored batches at RUN_MAX_BATCH_BYTES, each framed by its u16 length. */
+/** GET /canonical: a signed mark at every mark tick, up to its vec's u16 count, and the stored batches at RUN_MAX_BATCH_BYTES, each framed by its u16 length. */
 export function canonicalMaxBytes(blockTicks) {
   const bare = encodeTranscript({ roundId: new Uint8Array(32), entryId: new Uint8Array(32), batches: [], marks: [] }).length;
-  return bare + RUN_MAX_BATCH_BYTES + 2 * U16_MAX + runTicks(blockTicks) * SIGNED_CHECKPOINT_BYTES;
+  return bare + RUN_MAX_BATCH_BYTES + 2 * U16_MAX + Math.min(markTicks(blockTicks), U16_MAX) * SIGNED_CHECKPOINT_BYTES;
 }
 
-/** GET /receipts: one receipt from every signer on the mark of every tick (a seat holds one mark a tick). */
-export const receiptsMaxBytes = (blockTicks, committee) => runTicks(blockTicks) * committee * SIGNED_RECEIPT_BYTES;
+/** GET /receipts: one receipt from every signer on the mark of every mark tick (a seat holds one mark a tick; the records carry no count). */
+export const receiptsMaxBytes = (blockTicks, committee) => markTicks(blockTicks) * committee * SIGNED_RECEIPT_BYTES;
 
 /**
  * GET /replay/transcript, the JSON a live run's inputs are read in when its canonical transcript carries no batches. No protocol rule bounds
