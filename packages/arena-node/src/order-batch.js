@@ -548,9 +548,13 @@ export class OrderBook {
     this.#syncTradable(roundIdBytes);
     const cutoff = this.cutoffOf(k);
     const rid = Buffer.from(roundIdBytes);
+    // THE ROUND READ ONCE PER ANSWER (kanban #5950, profiled 2026-12-19 on a test seat: round.get and its contract decode ran twice per
+    // GET /batch-proposal, for the close and for the events rule): null when the round is not held or its contract does not read
+    let contract = null;
+    try { const row = this.round.get(roundIdBytes); contract = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { contract = null; }
     // an order tradable here only after the market closed is in no batch (kanban #1150: a late lock filled against resting orders)
     const orders = this.db.prepare('SELECT order_id FROM market_orders WHERE round_id = ? AND batch IS NULL AND received_ms < ? ORDER BY order_id')
-      .all(rid, Math.min(cutoff, this.#closeOf(roundIdBytes))).map((r) => r.order_id);
+      .all(rid, Math.min(cutoff, contract ? Number(contract.entryCloseMs) : Infinity)).map((r) => r.order_id);
     // A CANCEL IS PROPOSED ONLY ONCE ITS ORDER IS IN THE BOOK HERE (kanban #1798, skeptic of #1489 fix:attest:2 791ecbbab): lead() leaves
     // out a cancel whose order neither the book nor its set holds, so a stranger's cancel of a lockless order (no sat spent, tradable at no
     // seat) stayed in every seat's proposal of every batch until the close, verified again per proposal at every lead - 250 of them made
@@ -574,7 +578,7 @@ export class OrderBook {
     // the cutoff and the cancelled order filled against a colluder. The proposal names their ids; a batch omitting one the threshold of the carried
     // proposals name is refused (#reportsShown), as an omitted order is (#4361).
     let eventIds = null;
-    try { const row = this.round.get(roundIdBytes); if (row && proposesEvents(decodeRoundContract(new Uint8Array(row.contract)))) eventIds = this.#idsOf(roundIdBytes, { orders: [], cancels, sells }); } catch { eventIds = null; }
+    try { if (contract && proposesEvents(contract)) eventIds = this.#idsOf(roundIdBytes, { orders: [], cancels, sells }); } catch { eventIds = null; }
     if (eventIds && this.now() >= cutoff && eventIds.length) {
       this.db.exec('CREATE TABLE IF NOT EXISTS market_reported_events (round_id BLOB NOT NULL, k INTEGER NOT NULL, PRIMARY KEY (round_id, k))');
       this.db.prepare('INSERT OR IGNORE INTO market_reported_events (round_id, k) VALUES (?, ?)').run(rid, Number(k));
@@ -583,13 +587,6 @@ export class OrderBook {
     const ridHex = toHex(roundIdBytes);
     const leading = [...this.leadingNow].filter((x) => x.startsWith(`${ridHex}:`)).map((x) => x.slice(ridHex.length + 1));   // kanban #4087
     return { seat: toHex(this.round.pubkey), k: String(k), orders, ...(eventIds ? { events: eventIds } : {}), cancels, sells, pending, signature, leading };
-  }
-
-  /** The round's entry close (ms), or Infinity when its contract cannot be read here. */
-  #closeOf(roundIdBytes) {
-    const row = this.round.get(roundIdBytes);
-    if (!row) return Infinity;
-    try { return Number(decodeRoundContract(new Uint8Array(row.contract)).entryCloseMs); } catch { return Infinity; }
   }
 
   /**
