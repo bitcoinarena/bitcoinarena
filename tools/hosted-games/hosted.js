@@ -33,6 +33,15 @@
 // THE HOSTER GONE (§25B.5): after the load this client asks only the round's seats (every move, every read goes to the committee, §11); a
 // reload at an address that does not answer is the browser's, and the login page sends the player on to the next rank on his way back.
 //
+// THE ROUND READ ONCE, AND NO PRIVATE ADDRESS (kanban #5196, measured 2026-12-16 on #5187: 2-6 s after the load in GET /games of every seat, then
+// /round, /series-template and /bond in turn; a tailnet seat held behind Chrome's local-network prompt): framed by a lobby, this client asks
+// it for the round (arena-hosted-want) and waits up to HANDED_WAIT_MS for arena-hosted-round from window.parent at the handoff's back origin
+// (handoffRoundOf); the contract, series line, committee bonds and manifest in it are checked as a seat's answers are (joinFromHanded,
+// handedGame) and whatever is missing or fails is read from the seats - the games and the round in parallel now, not one after the other.
+// Served from a public host, it never asks a private address (handoffPrivateHost, the page's #5121 rule): a seat there is asked at the public
+// route the lobby handed (routes), else left out, and fetch/WebSocket to a private host are moved the same way or refused. With a client
+// library older than #5196 (no joinFromHanded) all of this is skipped and the client reads as before.
+//
 // The pure parts are on window.ARENA_HOSTED (tests read them in a sandbox, packages/arena-node/test/hosted-games-3981.test.js).
 (function () {
   'use strict';
@@ -161,7 +170,59 @@
   /** m:ss to a time, never below 0. */
   function clock(ms) { var s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 
-  W.ARENA_HOSTED = { httpOf: httpOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, roundOfPath: roundOfPath, keptKey: keptKey, handoffOf: handoffOf,
+  /** How long a framed client waits for its lobby's hand-over before it reads the seats (kanban #5196). */
+  var HANDED_WAIT_MS = 600;
+  /** The message a framed client asks its lobby with (kanban #5196). */
+  function wantMessage(C, h) { return { type: C.HANDOFF_ROUND_WANT || 'arena-hosted-want', v: 1, round: h.round }; }
+  /** The seats this client asks (kanban #5196): with a #5196 library, none at a private host from a public client; else as seatsOf. */
+  function seatsFor(h, C, pageHost, routes) {
+    if (!C || typeof C.handoffPublicSeats !== 'function') return { seats: seatsOf(h), moved: 0, skipped: [] };
+    return C.handoffPublicSeats(h && h.committee, { pageHost: pageHost, routes: routes || {} });
+  }
+  /** The query joinFromQuery reads, for given seats (kanban #5196: the public ones). */
+  function joinSearchAt(h, seats) {
+    if (!h || !HEX64.test(String(h.round)) || !seats || seats.length < 2) return null;
+    return '?round=' + h.round + '&node=' + seats.map(encodeURIComponent).join(',') + '&bond=' + encodeURIComponent(seats[0]);
+  }
+  /**
+   * NO PRIVATE DESTINATION FROM A PUBLIC CLIENT (kanban #5196, as the page's #5121 guard): `win.fetch` and `win.WebSocket` wrapped so a URL at
+   * a private host goes to the route `routes()` hands for it, else is refused by name. Not installed on a client served from a private host, nor
+   * with a library older than #5196. -> whether it was installed.
+   */
+  function guardPrivate(win, C, routes) {
+    if (!win || !C || typeof C.handoffPrivateHost !== 'function' || typeof C.handoffRoutedUrl !== 'function') return false;
+    var here = ''; try { here = win.location.hostname; } catch (e) { here = ''; }
+    if (C.handoffPrivateHost(here)) return false;
+    var hostOf = function (u) { try { return new URL(String(u).replace(/^ws(s?):/i, 'http$1:'), win.location.href).hostname; } catch (e) { return ''; } };
+    var moveOf = function (u) {
+      if (!C.handoffPrivateHost(hostOf(u))) return { to: u };
+      var alt = C.handoffRoutedUrl(String(u), routes());
+      if (alt) { win.ARENA_PRIVATE_MOVED = (win.ARENA_PRIVATE_MOVED || 0) + 1; return { to: alt }; }
+      win.ARENA_PRIVATE_SKIPPED = (win.ARENA_PRIVATE_SKIPPED || 0) + 1;
+      return { why: 'a private address is not asked from a public client: ' + hostOf(u) };
+    };
+    var of = win.fetch;
+    if (of) win.fetch = function (input, init) {
+      var u = typeof input === 'string' ? input : (input && input.url) || String(input);
+      var m = moveOf(u);
+      if (m.why) return Promise.reject(new TypeError(m.why));
+      if (m.to === u) return of.apply(this, arguments);
+      return of.call(this, m.to, typeof input === 'string' ? init : Object.assign({ method: input.method, headers: input.headers }, init || {}));
+    };
+    var OW = win.WebSocket;
+    if (OW) {
+      var G = function (url, protocols) {
+        var m = moveOf(url);
+        if (m.why) throw new Error(m.why);
+        return protocols === undefined ? new OW(m.to) : new OW(m.to, protocols);
+      };
+      G.prototype = OW.prototype; G.CONNECTING = OW.CONNECTING; G.OPEN = OW.OPEN; G.CLOSING = OW.CLOSING; G.CLOSED = OW.CLOSED;
+      win.WebSocket = G;
+    }
+    return true;
+  }
+
+  W.ARENA_HOSTED = { HANDED_WAIT_MS: HANDED_WAIT_MS, wantMessage: wantMessage, seatsFor: seatsFor, joinSearchAt: joinSearchAt, guardPrivate: guardPrivate, httpOf: httpOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, roundOfPath: roundOfPath, keptKey: keptKey, handoffOf: handoffOf,
     backOrigin: backOrigin, framedBy: framedBy, cancelRequest: cancelRequest, sellRequest: sellRequest, lobbyKindsOf: lobbyKindsOf, HOSTED_BACK: HOSTED_BACK, backMessage: backMessage, stakeRequest: stakeRequest, orderRequest: orderRequest, answerOf: answerOf, readyOf: readyOf, stakeSatsOf: stakeSatsOf, clock: clock };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
@@ -182,8 +243,35 @@
     if (!got.ok) return Promise.reject(new Error(got.why));
     var h = got.handoff;
     try { store.setItem(keptKey(h.round), JSON.stringify(h)); } catch (e) { /* a tab without storage: a reload is not resumed */ }
-    A.handoff = h; A.seats = seatsOf(h); A.via = [h.hoster];
-    A.step('reading', { round: h.round.slice(0, 16), hoster: h.hoster.slice(0, 8), rank: h.rank, from: got.from });
+    A.handoff = h; A.via = [h.hoster];
+    // kanban #5196: the routes the lobby handed (none yet), the private guard, the seats a public client may ask
+    A.routes = {};
+    A.guarded = guardPrivate(W, C, function () { return A.routes; });
+    var pageHost = ''; try { pageHost = location.hostname; } catch (e) { pageHost = ''; }
+    var picked = seatsFor(h, C, pageHost, A.routes);
+    A.seats = picked.seats;
+    A.step('reading', { round: h.round.slice(0, 16), hoster: h.hoster.slice(0, 8), rank: h.rank, from: got.from, seats: A.seats.length, skipped: picked.skipped.length });
+    // THE LOBBY'S HAND-OVER (kanban #5196): asked once, waited for up to HANDED_WAIT_MS; only from window.parent at the back origin, for this round
+    var lobby = framedBy(W), backAt = backOrigin(h);
+    var handed = (!lobby || !backAt || typeof C.joinFromHanded !== 'function' || typeof C.handoffRoundOf !== 'function') ? Promise.resolve(null) : new Promise(function (resolve) {
+      var done = false;
+      var finish = function (m) { if (done) return; done = true; W.removeEventListener('message', on); resolve(m); };
+      var on = function (event) { var m = C.handoffRoundOf(event, { parent: lobby, origin: backAt, round: h.round }); if (m) finish(m); };
+      W.addEventListener('message', on);
+      try { lobby.postMessage(wantMessage(C, h), backAt); } catch (e) { /* the lobby is gone */ }
+      setTimeout(function () { finish(null); }, HANDED_WAIT_MS);
+    });
+    var tRead = Date.now();
+    handed = handed.then(function (m) {
+      if (m) {
+        A.routes = m.routes || {};
+        picked = seatsFor(h, C, pageHost, A.routes);
+        A.seats = picked.seats;
+      }
+      A.handed = m ? { atMs: Date.now() - tRead, bonds: m.bonds.length, manifest: !!m.manifest } : null;
+      A.step(m ? 'handed' : 'not handed', { ms: Date.now() - tRead, seats: A.seats.length, moved: picked.moved, skipped: picked.skipped.length });
+      return m;
+    });
     // the session key (the page made it and the entry names its public half)
     var pub = crypto.subtle.importKey('pkcs8', C.fromHex(h.session), { name: 'Ed25519' }, true, ['sign']).then(function (k) {
       A.sessionKey = k;
@@ -193,12 +281,24 @@
       return Uint8Array.from(b, function (ch) { return ch.charCodeAt(0); });
     });
     // the game as its seats serve it, its developer's signature checked (games.js fetchGames)
-    var games = C.fetchGames({ nodes: A.seats }).then(function (g) {
-      var mine = (g && g.games || []).find(function (x) { return x.id === h.game; });
-      if (!mine) throw new Error('no seat of the round serves the game the handoff names, signed by its developer');
-      return mine;
+    // (kanban #5196: the handed manifest first, checked as fetchGames checks a seat's - handedGame; else GET /games as before)
+    var games = handed.then(function (m) {
+      var own = m && m.manifest && typeof C.handedGame === 'function' ? C.handedGame({ manifestHex: m.manifest, gameIdHex: h.game }).catch(function () { return null; }) : Promise.resolve(null);
+      return own.then(function (g) {
+        if (g) return g;
+        return C.fetchGames({ nodes: A.seats }).then(function (all) {
+          var mine = (all && all.games || []).find(function (x) { return x.id === h.game; });
+          if (!mine) throw new Error('no seat of the round serves the game the handoff names, signed by its developer');
+          return mine;
+        });
+      });
     });
-    return Promise.all([pub, games, games.then(function () { return C.joinFromQuery(joinSearchOf(h)); })]).then(function (x) {
+    // the round and its chain (kanban #5196: beside the games, not after them; the handed parts checked by joinFromHanded)
+    var joined = handed.then(function (m) {
+      var search = joinSearchAt(h, A.seats);
+      return m ? C.joinFromHanded(search, m) : C.joinFromQuery(search);
+    });
+    return Promise.all([pub, games, joined]).then(function (x) {
       var named = x[2];
       if (!named || C.toHex(C.roundId(named.round)) !== h.round) throw new Error('the committee did not hand over the round the handoff names');
       A.sessionPub = x[0]; A.sessionPubHex = C.toHex(x[0]); A.game = x[1]; A.round = named.round; A.nodes = named.nodes && named.nodes.length ? named.nodes : A.seats;

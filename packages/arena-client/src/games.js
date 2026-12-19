@@ -193,6 +193,25 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
 }
 
 /**
+ * THE GAME THE FRAMING LOBBY HANDED (kanban #5196): its manifest, taken only when it is the handoff's game (its id is the manifest's hash) and
+ * its developer signed it - as fetchGames takes a seat's listing; the title is the manifest's signed gameName (an unsigned title is never one
+ * party's word, #2033) and no icon or info. -> a game as fetchGames lists one, or null (the hosted client then reads GET /games as before).
+ */
+export async function handedGame({ manifestHex, gameIdHex, verify = webCryptoEd25519Verify, census = undefined } = {}) {
+  const id = String(gameIdHex || '').toLowerCase();
+  if (typeof manifestHex !== 'string' || !/^[0-9a-f]{64}$/.test(id)) return null;
+  let manifest;
+  try { manifest = decodeManifest(fromHex(manifestHex.toLowerCase())); } catch { return null; }
+  if (toHex(gameIdOf(manifest)) !== id) return null;
+  if (!(await gameDeveloperSigned(manifest, verify))) return null;
+  holdManifest(manifest);
+  const listing = listingOf(id, census);
+  return { id, name: manifest.gameName, title: manifest.gameName, icon: null, attested: isAttested(manifest), known: listing.listed === true, listed: listing.listed === true,
+    listing: { nodes: listing.nodes, bps: listing.bps, why: listing.why, ...(listing.noCensus ? { noCensus: true } : {}) }, devKey: toHex(manifest.gameDevPubkey),
+    manifest, manifestHex: manifestHex.toLowerCase(), nodes: [], info: null, live: { rounds: 0, players: 0 }, handed: true };
+}
+
+/**
  * ONE TILE PER GAME, NOT PER VERSION (measured on the v2 page: each game showed twice - its 2026.0.1 manifest
  * and its 2026.0.2 update, the second "No signed description."). Versions of one game share its developer key and name (an
  * update is a new manifest under the same key, §5). Of each, the newest, always (2026-10-26 08:4xZ, the owner: "Version 24 is the newest
