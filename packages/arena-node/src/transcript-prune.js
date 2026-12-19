@@ -143,9 +143,16 @@ export function unusedRoundGoesAt(contract, endMs) {
   return Number(endMs) + Number(contract.objectionWindowMs) + days * DAY_MS;
 }
 
-/** The tables that mark a round used: every table with a round_id column outside the committee, seating and transcript tables. */
+// AN INDEX OF THE ROUNDS TABLE ITSELF IS NO MARK OF USE (kanban #5867). round_census (store.js, kanban #5836) keeps a row for EVERY round - its
+// census root by the rounds rowid - and names the round in a round_id column, so it counted as a marker table: every round was used and none
+// was pruned any more, and the sweep's read of it (no index of it leads with round_id) was one query answering a row object for each round the
+// seat holds - 966,568 at once on a copy of a seat's store, 7.2 s on the loop; seats at their heap limit died in that call. Its rows stay when
+// their round goes (store.js), so it is no committee table either: the prune neither reads nor deletes it.
+export const ROUND_INDEX_TABLES = Object.freeze(['round_census']);
+
+/** The tables that mark a round used: every table with a round_id column outside the committee, seating and transcript tables and the rounds table's own indexes. */
 export function usedMarkerTables(db) {
-  const skip = new Set([...COMMITTEE_TABLES, ...TRANSCRIPT_TABLES]);
+  const skip = new Set([...COMMITTEE_TABLES, ...TRANSCRIPT_TABLES, ...ROUND_INDEX_TABLES]);
   return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
     .filter((t) => !skip.has(t) && /^[a-z_0-9]+$/.test(t) && db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'round_id'));
 }
@@ -210,7 +217,8 @@ export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = U
     const led = db.prepare(`PRAGMA index_list(${t})`).all()
       .some((i) => { const cols = db.prepare(`PRAGMA index_info(${JSON.stringify(i.name)})`).all(); return cols.length && cols.sort((a, b) => a.seqno - b.seqno)[0].name === 'round_id'; });
     if (!led) {
-      for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)}`).all()) ids.add(idKey(u.round_id));
+      // kanban #5867: row by row, never one array of every row - no await inside, so the cursor is done before the loop is given back
+      for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)}`).iterate()) ids.add(idKey(u.round_id));
       await breathe();
       continue;
     }
