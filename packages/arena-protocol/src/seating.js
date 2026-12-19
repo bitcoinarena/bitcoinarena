@@ -576,6 +576,10 @@ export function seatingEquivocation(a, b, check, presented = []) {
     const c = listOf(v.seating.seated);
     for (const e of pool) {
       if (listOf(e.j.of) !== c) continue;
+      // A SILENT STEP (kanban #1332) carries no signature of its member - it names the member silent, not signed elsewhere - so it proves nothing
+      // against it (kanban #5860: read as a member's step it threw on its missing seated list, and a seat holding one seating of a pair a silent step
+      // joins threw on every certificate of the other)
+      if (e.j.silent) continue;
       const m = toHex(e.j.member);
       if (clears(m, v.seating.seated, e.j.seated)) { excused.set(m, e.j.member); continue; }
       if (!proved.has(m)) proved.set(m, e.j.member);

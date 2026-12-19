@@ -203,7 +203,7 @@ test('#5860 a member serves every seating it signed: node 5 hands out its signat
   assert.deepEqual(JSON.parse(net.agents.get(5).batchJsonOf([h])).rounds[h].relay, JSON.parse(JSON.stringify(r.relay)));
 });
 
-test('#5860 two certificates: the muted node 3 certifies A while the others move past it to B; once heard, every seat holds one and the same', async () => {
+test('#5860 two certificates: the muted node 3 certifies A while the others move past it to B; once heard, every seat holds B - the later of the ordered pair', async () => {
   const net = replay({ back: 100000, rounds: 1, mute: true });
   const c = net.cs[0];
   await net.run(20000);
@@ -211,11 +211,29 @@ test('#5860 two certificates: the muted node 3 certifies A while the others move
   await net.run(85000);
   assert.ok([0, 1, 2, 4, 5, 6, 7].every((i) => net.seated(i, c, 'game') === B.join(',')), 'the others certify B past the silent node 3');
   await net.run(118000);
-  // A comes before B in #738's order, so the pair is settled by #2245 (the seating most drawn seats hold replaces the one held) before #4891 rule 4's
-  // lower list hash is asked - every seat on B. Whether an ordered pair should also go by the lower hash is asked on kanban #5860
+  // A comes before B in #738's order: the later one, B, stands (c16990 point 1), taken from the two certificates alone (point 3)
   for (const role of ['game', 'settlement']) {
     const at = [...net.agents.keys()].map((i) => net.seated(i, c, role));
-    assert.ok(at.every((x) => x && x === at[0]), `${role}: every seat on one seating: ${JSON.stringify(at)}`);
+    assert.ok(at.every((x) => x === B.join(',')), `${role}: every seat on B: ${JSON.stringify(at)}`);
   }
-  assert.ok(net.logs.get(3).some((l) => /the seating most drawn seats hold replaces the one held here/.test(l)), 'node 3 leaves A for the seating the others hold');
+});
+
+// RULED 2026-12-19 c16990 point 3: the outcome is a function of the two certificates themselves, not of which seat is asked or when - every seat, handed
+// both in either order and reading nobody, names B. (An unordered pair goes by the lower list hash: seating-leading-4891.test.js, both orders.)
+test('#5860 both certificates of the ordered pair at every seat, in either arrival order, no peer read: every seat names B', async () => {
+  const net = replay({ back: 100000, rounds: 1, mute: true });
+  const c = net.cs[0], rid = roundIdOf(c);
+  await net.run(20000);
+  const certA = net.agents.get(3).certOf(rid, 'game');
+  await net.run(85000);
+  const certB = net.agents.get(0).certOf(rid, 'game');
+  assert.ok(certA && certB && certA !== certB);
+  for (const first of ['A', 'B']) {
+    const fresh = replay({ back: 100000, rounds: 1, mute: true });
+    for (const [i, a] of fresh.agents) {
+      const order = (i % 2 === 0) === (first === 'A') ? [certA, certB] : [certB, certA];
+      for (const x of order) a.keepCert(rid, 'game', Buffer.from(x, 'hex'));
+      assert.equal(fresh.seated(i, c, 'game'), B.join(','), `seat ${i}, ${order[0] === certA ? 'A then B' : 'B then A'}:\n` + fresh.logs.get(i).slice(-2).join('\n'));
+    }
+  }
 });
