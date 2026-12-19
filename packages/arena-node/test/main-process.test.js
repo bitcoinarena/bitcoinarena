@@ -146,7 +146,7 @@ async function refusals() {
 }
 
 // ---- THE CHAIN HALF: a fake bitcoind serving a mined chain of 61 blocks - the round's two bonds at 20, its publication at 21,
-// its census at 40 (so the node's 2016-block lookback starts at 0), its beacon at 36 (the first block whose median time
+// its census at 33 (so the node's 2016-block lookback starts at 0), its beacon at 36 (the first block whose median time
 // passes committee time: blocks 0..30 at the committee second, one second a block after) - and every call logged.
 function blockBytes(b) {
   const n = b.transactions.length;
@@ -197,7 +197,10 @@ async function fakeBitcoind(view, cookie) {
   return Object.assign(fake, { url: `http://127.0.0.1:${srv.address().port}`, calls, close: () => new Promise((r) => srv.close(r)) });
 }
 
-// THE ROUND AND ITS CHAIN: the node's key and a second one, each bonded at 20; the round's publication at 21; census 40.
+// THE ROUND AND ITS CHAIN: the node's key and a second one, each bonded at 20; the round's publication at 21; census 33.
+// THE CENSUS IS THE SHORT CHAIN'S TIP (kanban #5850): at 40 a view read to tip 33 ended below it, and POST /round answered 409
+// "that chain ends at height 33, before this round's census height 40" for good. The 202 of (a), (b), (d) and (e) came only when the
+// POST was answered before the view was read ("no chain view"), which a loaded runner lost.
 // `build({ length, branchFrom })` mines `length` blocks - from `branchFrom` on, another branch (other coinbases, so other
 // headers) - blocks 0..30 at the committee second and one second a block after, so the beacon is block 36 on either branch.
 // `committeePast`: the round's committee time 20 s ago - a round posted ahead of its beacon, which the node's sweep assigns
@@ -206,7 +209,7 @@ function chainFixture(prefix, { committeePast = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   const store = join(dir, 'node.db');
   const keys = [nodeKeyOf(store), schnorr.getPublicKey(b32(0x44))];
-  const CENSUS = 40;
+  const CENSUS = 33;
   const ahead = presentDay({ ...contractFor(keys, 3000n, ['wss://r.example']), stakeMsat: 0n, censusHeight: CENSUS }, Date.now() + 600000);
   const shift = committeePast ? BigInt(Date.now() - 20000) - ahead.committeeTimeMs : 0n;
   const drafted = { ...ahead, committeeTimeMs: ahead.committeeTimeMs + shift, startTimeMs: ahead.startTimeMs + shift, entryCloseMs: ahead.entryCloseMs + shift };
@@ -288,7 +291,7 @@ async function onAChainIndexed() {
     const posted = await until('POST /round answers 201', 30000, async () => { const p = await postRound(port, f.contract); return p.status === 201 && p; });
     assert.equal(posted.status, 201);
     // the index says only the FIRST census it serves - another reader's census (the seat's own, at the tip less its depth: 54 here) can come
-    // before the round's at 40; that the round's census read from the index is shown below: it read no block again
+    // before the round's at 33; that the round's census read from the index is shown below: it read no block again
     assert.match(child.out, /\[index\] the census at \d+ read from the index: 0-\d+, 3 transaction\(s\) kept/);
     // every block was read once, by the index; the census read none again
     const reads = heightsRead(btc, view, 0);
@@ -330,7 +333,7 @@ async function growTheChain() {
     assert.deepEqual([r.status, r.height, r.hash], [200, '36', toHex(f.named(full).hash)], 'block 36\'s hash');
     const after = heightsRead(btc, full, grownAt);
     assert.ok(after.length > 0 && after.every((h) => h >= 34), `only the new blocks were read: ${after.join(',')}`);
-    assert.ok([34, 35, 36, 37, 38, 39, 40].every((h) => after.includes(h)), `blocks 34..40: ${after.join(',')}`);
+    assert.ok([34, 35, 36].every((h) => after.includes(h)), `blocks 34..36, to the beacon: ${after.join(',')}`);
     child.kill('SIGTERM');                         // a clean exit writes the process's V8 coverage
     assert.equal((await child.exited).code, 0);
     return { took };
@@ -411,7 +414,7 @@ async function failedReads() {
     assert.ok(nextRead !== null && nextRead >= REST_MS - 1000, `the next read came ${nextRead} ms after the failure`);
     assert.deepEqual([r.status, r.height], [200, '36'], 'block 36 named');
     assert.equal((child.err.match(/\[chain\] view [0-9]+:[0-9]+:1 did not read: /g) || []).length, 1, 'exactly one "did not read" line');
-    assert.match(child.err, /\[chain\] view 40:\d+:1 did not read: .*the fake fails block reads/);
+    assert.match(child.err, /\[chain\] view 33:\d+:1 did not read: .*the fake fails block reads/);
     const tookMs = nextRead;
     assert.ok(reads.filter((c) => c.atMs >= failedAt + REST_MS - 1000).length >= f.CENSUS + 1, 'the good read: the whole view');
     void assignedBy;
