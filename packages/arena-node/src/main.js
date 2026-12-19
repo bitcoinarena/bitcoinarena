@@ -568,8 +568,11 @@ if (url) {
     // SHORT OF THE BEACON'S DEPTH, a view is read again later (ORDER-2116, measured on the free pair 2026-10-01: a round
     // posted 15 min ahead was read before its beacon existed, kept for good, and never drew a committee - "no block in
     // this view is after this round's committee time"; no free round posted ahead was joinable).
+    // AND SHORT OF THE CENSUS HEIGHT (kanban #5936): a view that reached its beacon's depth below the census height was kept
+    // as complete, so its round's census could never be read - "that chain ends at height 38, before this round's census
+    // height 40" until a restart.
     if (view && typeof view === 'object') {
-      Object.defineProperty(view, 'shortOfBeacon', { value: !(seen.ok && tip >= deep), enumerable: false });
+      Object.defineProperty(view, 'shortOfBeacon', { value: !(seen.ok && tip >= deep) || tip < contract.censusHeight, enumerable: false });
       Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
       Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });
     }
@@ -775,7 +778,7 @@ if (url) {
             const links = !more.blocks.length || toHexMain(more.blocks[0].header.subarray(4, 36)) === toHexMain(blockHashOf(had.blocks[had.blocks.length - 1].header));
             if (!links) { views.set(key, await viewOf(contract)); return; }
             const view = { ...had, blocks: [...had.blocks, ...more.blocks] };
-            Object.defineProperty(view, 'shortOfBeacon', { value: false, enumerable: false });
+            Object.defineProperty(view, 'shortOfBeacon', { value: tip < contract.censusHeight, enumerable: false });
             Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
             Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });
             views.set(key, view);
