@@ -33,7 +33,8 @@ import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-ra
 import { servedNodes, mergeServedRounds, servedFinalFacts, servedNodesOfFacts, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX, undrawnRootTaken } from '../../arena-protocol/src/served-nodes.js';
 import { decodePurchase, purchaseSigned } from '../../arena-protocol/src/purchase.js';
 import { itemOf } from '../../arena-protocol/src/items.js';
-import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';   // kanban #1540, #1723
+import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';
+import { fillListedGaps } from './listed-no-gap.js';   // kanban #5952   // kanban #1540, #1723
 // EVERY PEER ANSWER THIS MODULE READS IS READ UP TO A BOUND (kanban #2637, a bypass of #1469): `fetch` in server.js is the process's fetch
 // (looked up at each call, so main.js's routed fetch and a test's stand-in both still apply) with its answers capped at PEER_ANSWER_BYTES
 // (8 MiB, peer-read.js answersUpTo) - a bare r.json() / r.text() / r.arrayBuffer() on another seat's answer can no longer hold it whole.
@@ -2231,6 +2232,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       let idle;
       try { idle = idleVersions(round.db, older, { seriesGameIds: named }).idle; } catch { idle = new Set(); }   // unreadable: every older one stays listed
       for (const id of older) if (!idle.has(id)) listed.add(id);
+      fillListedGaps(fams, listed);   // kanban #5952: no gap inside a family, or the page splits it into two tiles
     }
     listedKept = { at: now, size: hosted.size, ids: new Set(hosted.keys()), listed };
     return listed;
