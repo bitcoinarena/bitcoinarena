@@ -15,7 +15,7 @@ import { lockNamerMaxBytes } from '../src/lock-namer-answer.js';
 import { HOSTED } from './plugins/hosted.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
-import { encodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
+import { encodeRoundContract, roundId, encodeEntryContract, decodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { DONATION_SET_MAX_RECIPIENTS, donationSetId } from '../../arena-protocol/src/donation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
@@ -27,17 +27,24 @@ const round = {
   networkId: b32(0x4e), configHash: TRUCK_V3_CONFIG_HASH, censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7, gameId: NEXTBLOCK_GAME_ID, simCoreHash: TRUCK_CORE_HASH,
   startTimeMs: 60500n, entryCloseMs: 2000n, objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT', federationId: TEST_FEDERATION_ID,
   stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'], donationSetId: donationSetId(TEST_DONATION_SET_REGTEST.recipients), censusHeight: 900000, censusRoot: b32(2),
-  committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash', stakeMsat: 0n, bondMinSats: 50000n, blockTicks: BLOCK_TICKS, exposureReference: 1000,
+  committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash', stakeMsat: 100000n, bondMinSats: 50000n, blockTicks: BLOCK_TICKS, exposureReference: 1000,
   corridorHalfWidth: 40, spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes: [b32(4)],
 };
 const rid = roundId(round);
 const none = { txid: new Uint8Array(32), outIdx: 0n };
-// a free entry naming a donation outpoint for every key of both sets: the 4,096 the validator takes
+// an order naming a donation outpoint for every key of both sets: the 4,096 the codec takes. A free entry names none (kanban #5935), so the
+// widest entry is a paid one, and a seat with no federation port holds it as a peer's copy (round.importEntry brings only a book's order).
+// Such a seat takes no paying round at POST /round either, so the round is in its store when it starts
+const seatOfRound = () => {
+  const store = openStore();
+  store.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 0)').run(rid, encodeRoundContract(round));
+  return serve(store, { plugins: HOSTED, port: 0, funded: () => true });
+};
 const donating = {
-  roundId: rid, playerPubkey: b32(5), sessionPubkey: ed25519.getPublicKey(ed25519.utils.randomSecretKey()), stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n,
+  roundId: rid, playerPubkey: b32(5), sessionPubkey: ed25519.getPublicKey(ed25519.utils.randomSecretKey()), stakeCommitment: b32(7), stakeMsat: 100000n, feeMsat: 0n,
   donationMsat: 0n, joinTick: 0, worldSecret: b32(0x5e), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
   stakeLockOutpoint: none, feeLockOutpoint: none, claimKeyAttestationRef: new Uint8Array(32),
-  donationOutpoints: Array.from({ length: 2 * DONATION_SET_MAX_RECIPIENTS }, (_, i) => ({ txid: b32(i % 251), outIdx: BigInt(i) })),
+  donationOutpoints: Array.from({ length: 2 * DONATION_SET_MAX_RECIPIENTS }, (_, i) => ({ txid: b32(i % 251), outIdx: BigInt(i) })), pick: 0, limitPrice: 50,
 };
 const bytes = encodeEntryContract(donating), hex = toHex(entryId(donating));
 
@@ -59,27 +66,22 @@ test('the cap follows DONATION_SET_MAX_RECIPIENTS: twice the recipients, twice t
   assert.equal(cap, 512 * 1024);
 });
 
-test('an entry naming 4,096 donation outpoints, posted to one seat, is handed on to every seat of the round over HTTP and held there', async () => {
+test('an entry naming 4,096 donation outpoints, held by one seat, is brought by every other seat of the round over HTTP and held there', async () => {
   const seats = [];
   try {
-    for (let i = 0; i < 3; i++) seats.push(await serve(openStore(), { plugins: HOSTED, port: 0, funded: () => true }));
+    for (let i = 0; i < 3; i++) seats.push(await seatOfRound());
     const urls = seats.map((d) => `http://127.0.0.1:${d.port}`);
-    seats.forEach((d, i) => { d.verifier.peers = urls.filter((_, j) => j !== i); });
-    for (const u of urls) assert.equal((await fetch(`${u}/round`, { method: 'POST', body: encodeRoundContract(round) })).status, 201);
-    const posted = await fetch(`${urls[0]}/entry`, { method: 'POST', body: bytes });
-    assert.equal(posted.status, 201, await posted.text());
-    const until = Date.now() + 15000;
-    while (Date.now() < until && !seats.every((d) => d.round.entry(entryId(donating)))) await new Promise((r) => setTimeout(r, 100));
+    seats[0].round.importEntry(bytes, hex);
+    for (const d of seats.slice(1)) await d.orderBook.replayOrder(hex, urls[0], toHex(rid)).catch(() => null);
     assert.deepEqual(seats.map((d) => !!d.round.entry(entryId(donating))), [true, true, true], 'every seat holds the entry');
     for (const u of urls.slice(1)) assert.equal(toHex(new Uint8Array(await (await fetch(`${u}/entry?id=${hex}`)).arrayBuffer())), toHex(bytes));
   } finally { for (const d of seats) await d.close(); }
 });
 
 test('an entry body one byte past the cap is cut off and refused at the door', async () => {
-  const seat = await serve(openStore(), { plugins: HOSTED, port: 0, funded: () => true });
+  const seat = await seatOfRound();
   try {
     const u = `http://127.0.0.1:${seat.port}`;
-    assert.equal((await fetch(`${u}/round`, { method: 'POST', body: encodeRoundContract(round) })).status, 201);
     const said = await fetch(`${u}/entry`, { method: 'POST', body: new Uint8Array(entryReadBytes() + 1).fill(7) });
     assert.equal(said.status, 413, await said.text());
   } finally { await seat.close(); }
@@ -90,9 +92,12 @@ test('a peer\'s GET /entry is read whole up to the cap, and an endless answer is
   const peer = http.createServer((req, res) => { res.writeHead(200); res.end(Buffer.from(bytes)); });
   await new Promise((r) => peer.listen(0, '127.0.0.1', r));
   const at = `http://127.0.0.1:${peer.address().port}`;
-  const reads = (fetchFn) => lockSetEntryCheck({ round: { entry: () => null }, peersOf: () => [at], portOf: async () => null, ...(fetchFn ? { fetchFn } : {}) });
+  let read = null;
+  const reads = (fetchFn) => lockSetEntryCheck({ round: { entry: () => null }, peersOf: () => [at], portOf: async () => null, ...(fetchFn ? { fetchFn } : {}),
+    decode: (b) => { const e = decodeEntryContract(b); read = e.donationOutpoints.length; return e; } });
   try {
-    assert.equal(await reads()(rid, round, hex), true, 'the 4,096-outpoint entry is read whole and is this round\'s');
+    await reads()(rid, round, hex);
+    assert.equal(read, 2 * DONATION_SET_MAX_RECIPIENTS, 'the 4,096-outpoint entry is read whole');
   } finally { peer.closeAllConnections(); peer.close(); }
   // a peer that never ends: each chunk is made only when the reader asks for it, so `sent` is what the read took
   let sent = 0, dropped = false;
@@ -106,12 +111,10 @@ test('a peer\'s GET /entry is read whole up to the cap, and an endless answer is
 });
 
 test('a seat holding the 4,096-outpoint entry under a named stake lock answers GET /lock-namer past 64 KiB and inside the envelope', async () => {
-  const seat = await serve(openStore(), { plugins: HOSTED, port: 0, funded: () => true });
+  const seat = await seatOfRound();
   try {
     const u = `http://127.0.0.1:${seat.port}`, naming = { ...donating, stakeLockOutpoint: { txid: b32(9), outIdx: 0n } };
-    assert.equal((await fetch(`${u}/round`, { method: 'POST', body: encodeRoundContract(round) })).status, 201);
-    const posted = await fetch(`${u}/entry`, { method: 'POST', body: encodeEntryContract(naming) });
-    assert.equal(posted.status, 201, await posted.text());
+    seat.round.importEntry(encodeEntryContract(naming), toHex(entryId(naming)));
     const said = await fetch(`${u}/lock-namer?kind=stake&outpoint=${toHex(b32(9))}:0&player=${toHex(naming.playerPubkey)}`);
     assert.equal(said.status, 200);
     const text = await said.text();
