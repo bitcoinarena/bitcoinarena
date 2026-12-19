@@ -300,6 +300,15 @@ export class OrderBook {
 
   cutoffOf(k) { return (Number(k) + 1) * this.intervalMs; }
 
+  /** Batch k's limit, the rulings' D (16093, 16094: its maxLag, and the same seat's next turn); a set of k posted after it is signed nowhere (16873). */
+  #limitOf(m, k) { return this.cutoffOf(k) + Math.min(this.maxLagMs, m.contract.nodes.length * this.intervalMs); }
+
+  /** Why this seat, its clock at `now`, signs no set of k: past k's limit D (ruling 16873, kanban #5844). Null at or before D. */
+  #pastLimit(m, k, now) {
+    const cutoff = this.cutoffOf(k), limit = this.#limitOf(m, k);
+    return now > limit ? refuse(`batch ${k}'s cutoff was ${now - cutoff} ms ago: a batch is signed no later than ${limit - cutoff} ms after its cutoff`) : null;
+  }
+
   /** How far behind now a batch's cutoff may be when this seat signs it (kanban #1150). */
   get maxLagMs() { return this.lagMs === null || this.lagMs === undefined ? 2 * this.intervalMs + this.fetchTimeoutMs : this.lagMs; }
 
@@ -765,11 +774,12 @@ export class OrderBook {
     const rid = Buffer.from(roundIdBytes);
     if (!importing) {
       // A BATCH IS SIGNED ONLY AROUND ITS OWN CUTOFF (kanban #1150): not ahead of it - a far k signed now would hold every batch below it
-      // up - and not more than maxLagMs after it - a back-dated k, posted once the outcome is known, took orders and fills into the past
+      // up - and not after its limit D - a back-dated k, posted once the outcome is known, took orders and fills into the past. D is the
+      // leader's limit too (ruling 16873, kanban #5844): a set of k that reaches this seat after D is refused, whoever posts it
       const now = this.now(), cutoff = this.cutoffOf(k);
       if (cutoff > now + this.intervalMs) return refuse(`batch ${k}'s cutoff is ${cutoff - now} ms ahead: a batch is signed at its cutoff, not before`);
       // `late` (kanban #2103): a set already signed in time by enough seats that one of them is honest (#lateSign) - not a back-dated one
-      if (!late && now - cutoff > this.maxLagMs) return refuse(`batch ${k}'s cutoff was ${now - cutoff} ms ago: a batch is signed no later than ${this.maxLagMs} ms after its cutoff`);
+      if (!late) { const past = this.#pastLimit(m, k, now); if (past) return past; }
       this.#syncTradable(roundIdBytes);
       // AN ORDER IN BATCH k WAS TRADABLE HERE BEFORE k'S CUTOFF AND BEFORE THE MARKET CLOSED (kanban #1150: a late lock filled against
       // resting orders; the batch after the close took what was locked in its last interval)
@@ -990,8 +1000,12 @@ export class OrderBook {
       return refuse(`this seat already signed another set for batch ${c.k}: ${held.batch_id.slice(0, 16)}`);
     }
     if (held && held.own_sig) return { ok: true, seat, signature: held.own_sig, storedAtMs: Number(held.stored_ms), fresh: false };
-    // the same set certified here already (taken on its certificate): signing it again changes nothing
-    if (held && held.certificate) return { ok: true, seat, signature: toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)), storedAtMs: Number(held.stored_ms), fresh: false };
+    // the same set certified here already (taken on its certificate): signing it again changes nothing, and after D it is not signed (#5844)
+    if (held && held.certificate) {
+      const past = late ? null : this.#pastLimit(m, k, this.now());
+      if (past) return past;
+      return { ok: true, seat, signature: toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)), storedAtMs: Number(held.stored_ms), fresh: false };
+    }
     // WHAT KEEPS A POOL A POOL IS A CONDITION OF THE SIGNATURE (kanban #3948, spec 0A.7b.4c rule 2, protocol 38): a seat holding a plain pick of
     // the round whose stake lock it verified signs no batch holding an order while no certified batch of the round holds one - this leader's
     // own set (lead), a peer's (POST /batch) and a late signature (#lateSign) alike. Once the round is a book such a pick is wrongType there.
@@ -1005,11 +1019,16 @@ export class OrderBook {
     // than the threshold of them name are the omissions the leader justified
     const shown = this.#reportsShown(roundIdBytes, m, k, record);
     if (!shown.ok) return shown;
-    const storedAtMs = this.now();
-    let signature = null;
+    let signature = null, storedAtMs = null;
     const moved = this.#move(rid, k, BATCH.SIGNED, {
       // the reported orders #reportsShown read: nothing writes them between it and the guard (one connection, no await)
-      guard: () => this.#signGuard(rid, k, c, record, shown.justified, { late, reported: shown.reported }),
+      // THE SIGNATURE'S OWN READING (kanban #5844): #check's came before the validation; the signature is stamped with this one, and only at or before D
+      guard: () => {
+        const no = this.#signGuard(rid, k, c, record, shown.justified, { late, reported: shown.reported });
+        if (no) return no;
+        storedAtMs = this.now();
+        return late ? null : this.#pastLimit(m, k, storedAtMs);
+      },
       write: () => { signature = toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)); this.#store(rid, roundIdBytes, k, c.id, record, signature, null, storedAtMs, record.reports); },
     });
     if (!moved.ok) return moved;
@@ -1921,8 +1940,7 @@ export class OrderBook {
     lanes.push(...peers.map(() => Promise.resolve()));
     const send = (i, f) => (lanes[i] = lanes[i].then(f));
     const B = this.intervalMs;
-    // k's limit, the rulings' D (16093, 16094: its maxLag, and the same seat's next turn).
-    const leadEnd = this.cutoffOf(k) + Math.min(this.maxLagMs, m.contract.nodes.length * B);
+    const leadEnd = this.#limitOf(m, k);
     const deadlineGap = Math.floor(B / 20), backstopGap = Math.floor(B / 50), lastStartGap = Math.floor(B / 10);
     const signBy = leadEnd - deadlineGap;
     run.until = signBy;
