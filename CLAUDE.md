@@ -160,7 +160,7 @@ Each line is a real incident. Check the list before every roll, post, publish or
 
 **Machines and data**
 - Never delete anything on any machine (mv only). Never sync with the delete flag to a path built from an argument.
-  - One written exception (owner 2026-12-17 "Ja"): a daily cleanup timer (04:00 UTC, in its own job folder) removes only my own idle git worktrees (>= 7 days, nothing unpushed or changed, untracked files archived first) and job output files older than 7 days. It only lists until the owner creates the file ENABLED there; its log is log/<date>.txt. By hand I still delete nothing, and the hook stays.
+  - One written exception (owner 2026-12-17 "Ja"): a daily cleanup timer (04:00 UTC, in its own job folder) removes only my own idle git worktrees (>= 7 days, nothing unpushed or changed, untracked files archived first) and job output files older than 7 days. It is enabled for good since 2026-12-19 (owner; the file ENABLED is there - without it the timer only lists); its log is log/<date>.txt. By hand I still delete nothing, and the hook stays.
 - Nothing live in /tmp (a /tmp cleanup crashed all seats). Keys that lock money are live data.
 - Copying a db: never exclude *.log (RocksDB WAL lost, 13 h rollback).
 - Keep the load of the machine that runs the seats low (LC_ALL=C in load gates); Chrome, tests and heavy jobs run on a separate test machine (timeout 180, --test-timeout=120000).
