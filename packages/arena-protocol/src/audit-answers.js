@@ -49,6 +49,9 @@ export function entryMaxBytes() {
   return entryMax;
 }
 
+/** A peer's entry is read up to this (ruling 16890, kanban #5848): entryMaxBytes() rounded up to a power of two, so no valid entry is cut. */
+export const entryReadBytes = () => 2 ** Math.ceil(Math.log2(entryMaxBytes()));
+
 /**
  * GET /audit-run for a round of `committee` signers: LOCK_SET_MAX_ENTRIES entries, each the widest entry contract with one signed result and one
  * re-run per signer and FINALs on two runs, every record in hex, framed as server.js writes it. The entry count and the donation sets are not
