@@ -557,6 +557,11 @@ if (url) {
   const sharedTip = () => { if (!tipSeen.p || Date.now() - tipSeen.atMs >= 5000) tipSeen = { atMs: Date.now(), p: call('getblockcount').then(Number) }; return tipSeen.p; };
   const toHexMain = (b) => Buffer.from(b).toString('hex');
   const viewOf = async (contract) => {
+    // A TIP BELOW THE FIRST BLOCK THIS CENSUS READS IS NO VIEW YET (kanban #5936 round 2, a seat still syncing): for the testnet4
+    // census 158226 at tip 156035 the read ran 156036..156035 and gave a view of no blocks, kept as the round's view - "a chain
+    // view is at least one block", a 409, and a view no later read could extend (it links new blocks to its last one). No view
+    // is kept, the round has "no chain view" (the 202 of a round posted ahead), and the next ask reads again.
+    if (await sharedTip() < censusFirstBlock(contract.censusHeight, networkOf(contract.networkId))) throw Object.assign(new Error('this chain has not reached the first block that census reads'), { notYet: true });
     const seen = await beacon.refresh(contract);
     const tip = Number(await call('getblockcount'));
     const deep = seen.ok ? seen.height + contract.censusConfirmations - 1 : 0;
@@ -812,6 +817,7 @@ if (url) {
       if (contract && !reading.has(key))
         reading.set(key, viewReads.run(() => viewOf(contract), Number(contract.committeeTimeMs)).then((v) => { views.set(key, v); viewFailed.delete(key); })
           .catch((e) => {
+            if (e && e.notYet) return;   // not a failed read: nothing is said, and no block read rests for it
             const why = String((e && e.message) || e);
             if (!failed || failed.why !== why) console.error(`[chain] view ${key} did not read: ${why}`);
             viewFailed.set(key, { atMs: Date.now(), why }); blocksFailedAtMs = Date.now();
