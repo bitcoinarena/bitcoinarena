@@ -1931,7 +1931,12 @@ export class OrderBook {
     // A CLOSED MARKET ASKS NOBODY (kanban #576, measured 2026-10-23 02:1xZ on test host seat 1: 2,346 batch-proposal requests a minute,
     // every one for one of the 23 book rounds it held - all closed, none with an undecided batch): nothing trades after the close
     // (#check refuses such a batch), so only a batch still pending here is decided; the seats holding one pending lead it in turn
-    if (BigInt(this.cutoffOf(k)) > m.contract.entryCloseMs + BigInt(this.intervalMs) && !this.pending(roundIdBytes).length) return { ok: true, empty: true, decided: [] };
+    // ... AND A LAPSED BATCH PAST G DOES NOT HOLD IT OPEN (kanban #5950, measured 2026-12-19 on the test seats: ~1,000 GET /batch-proposal and
+    // ~1,000 POST /batch-void-ask a minute per seat, for rounds closed 57 days, each with a batch one seat signed and nobody certified or voided -
+    // a lapse is never a void, so pending() names it for good). Past G a certificate of a lapsed batch is not taken any more (#5245), and no
+    // seat signs it late (#lateSign): no answer to an ask moves it. Before G it is asked as before (a late certificate still counts then).
+    if (BigInt(this.cutoffOf(k)) > m.contract.entryCloseMs + BigInt(this.intervalMs)
+      && !this.pending(roundIdBytes, { lapsedOut: pastG(m.contract, this.now()) }).length) return { ok: true, empty: true, decided: [] };
     const rid = toHex(roundIdBytes);
     const t0 = this.now();
     const peers = this.peersFor(roundIdBytes);
