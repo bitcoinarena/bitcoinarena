@@ -47,6 +47,10 @@ import {
 
 export const GENESIS = new Uint8Array(32);
 
+/** A run's stored batch bytes (kanban #3291): an honest 10,800-tick run is about 200 KB; peers and a resuming page read a
+ *  transcript of at most 16 MiB (verify.js PEER_BODY_MAX_BYTES, client.js TRANSCRIPT_MAX_BYTES). */
+export const RUN_MAX_BATCH_BYTES = 8 * 1024 * 1024;
+
 const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 export function encodeTranscript(t) {

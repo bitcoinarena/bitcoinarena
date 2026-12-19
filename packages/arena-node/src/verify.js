@@ -15,6 +15,7 @@
 import { coreAnswersRefused } from './runtime-pin.js';   // kanban #4221
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
 import { peerBody as sharedPeerBody } from './peer-body.js';
+import { PEER_WAIT_MS } from './peer-read.js';
 import { sandboxFor } from './core-sandbox.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { noQuorumGoesToRerun, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';   // TWO_ZERO_VERSION: kanban #3903 cut-over
@@ -190,8 +191,6 @@ function beaconFor(randomnessFor, contract, roundIdBytes, entry, entryId, chainF
  */
 export const NO_RANDOMNESS_SOURCE = () => undefined;
 
-/** How long a signer node waits on a peer's `/results` before it treats that peer as down for this pass. */
-const PEER_WAIT_MS = 2500;
 // kanban #4669: how many rows of one entry that open its commitment #recordHashesOf checks the session-key signature of, per peer answer
 const REVEAL_TRIES_PER_PEER = 2;
 // A READ THAT CARRIES A RUN'S RECORDS MAY BE LONGER, AND IT HAS A DEADLINE TOO (kanban #1060, measured on seven seats): a stopped seat takes the connection and never answers, and with
