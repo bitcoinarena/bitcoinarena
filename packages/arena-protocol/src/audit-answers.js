@@ -25,6 +25,10 @@ const FINAL_RUNS_PER_SIGNER = 2;
 const SIGNED_RESULT_MAX = Math.max(SIGNED_RESULT_BYTES, RESULT_FRONT_BYTES + RESULT_SIGNATURE_BYTES);
 const SIGNED_RERUN_MAX = RERUN_HEAD_BYTES + RESULT_FRONT_BYTES + RERUN_SIGNATURE_BYTES;
 
+/** The slowest an honest seat is taken to send a bundle part, in bytes a second (8 Mbit/s): a read of a part may take its ceiling at this
+ *  rate beyond the fixed wait every peer read has, so the widest honest part is read whole and a dripping seat is still left. */
+export const BUNDLE_MIN_RATE = 1048576;
+
 let entryMax = 0;
 /** The widest entry contract the encoder writes: every optional tail, the longest item ids, and a donation outpoint for every key of both sets. */
 export function entryMaxBytes() {

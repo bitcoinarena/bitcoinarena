@@ -2,14 +2,14 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5525 round 3: the round auditor reads each seat answer up to the largest an honest seat can send (audit-answers.js), not a picked
 // cap. The widest honest GET /audit-run (85 MiB at committee 9) and /receipts of a 65,535-mark round (78 MiB) were cut at 8 and 16 MiB;
-// they are read whole now, one byte past any ceiling is cut, and a bundle read ends at PEER_WAIT_MS. Every body is generated chunk by chunk
-// as the auditor reads it, so the seat side never holds one whole.
+// they are read whole now, one byte past any ceiling is cut, and a bundle read ends at PEER_WAIT_MS plus its ceiling at BUNDLE_MIN_RATE.
+// Every body is generated chunk by chunk as the auditor reads it, so the seat side never holds one whole.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { auditorNet } from '../src/round-auditor.js';
 import { buildObjectionBundle } from '../src/objection-bundle.js';
 import { PEER_WAIT_MS } from '../src/peer-read.js';
-import { auditRunMaxBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes } from '../../arena-protocol/src/audit-answers.js';
+import { auditRunMaxBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes, BUNDLE_MIN_RATE } from '../../arena-protocol/src/audit-answers.js';
 import { encodeEntryContract, decodeEntryContract, entryId, ENTRY_ITEMS_MAX } from '../../arena-protocol/src/contracts.js';
 import { DONATION_SET_MAX_RECIPIENTS } from '../../arena-protocol/src/donation.js';
 import { LOCK_SET_MAX_ENTRIES, LOCK_SET_MAX_SIGS } from '../../arena-protocol/src/lock-set.js';
@@ -141,21 +141,50 @@ test('kanban #5525: each bundle part is read up to its ceiling for the round, an
   }
 });
 
-test('kanban #5525: a seat that drips a bundle part is left at PEER_WAIT_MS and the next seat hands it', { timeout: 60000 }, async () => {
-  const { id } = small();
-  const seats = ['https://slow.example', 'https://quick.example'];
-  const { net } = netFor({ seats,
+// a bundle part's deadline: PEER_WAIT_MS and its ceiling at BUNDLE_MIN_RATE
+const deadlineOf = (ceiling) => PEER_WAIT_MS + Math.ceil((ceiling * 1000) / BUNDLE_MIN_RATE);
+const readsReceipts = async ({ base, fetcher }) => ({ bundle: new Uint8Array(await (await fetcher(`${base}/receipts?round=${toHex(roundId)}`)).arrayBuffer()) });
+async function timedReplay(net, id) {
+  await net.entriesFor(roundId);
+  const t0 = Date.now(), watchdog = new Promise((resolve) => setTimeout(() => resolve('still waiting'), 30000).unref());
+  const replayed = await Promise.race([net.replay(roundId, id), watchdog]);
+  return { replayed, took: Date.now() - t0 };
+}
+
+test('kanban #5525: a seat that drips a bundle part is left at its deadline and the next seat hands it', { timeout: 60000 }, async () => {
+  const blockTicks = 100, { id } = small(), deadline = deadlineOf(receiptsMaxBytes(blockTicks, LOCK_SET_MAX_SIGS));
+  const { net } = netFor({ blockTicks, seats: ['https://slow.example', 'https://quick.example'], buildBundle: readsReceipts,
     answer: (u, init) => {
       if (u.pathname === '/audit-run') return streamed(oneEntry(), { n: 0 });
       if (u.host !== 'slow.example') return new Response(new Uint8Array(8));
       return new Response(new ReadableStream({
         start(ctl) { ctl.enqueue(new Uint8Array(1)); init?.signal?.addEventListener('abort', () => ctl.error(init.signal.reason), { once: true }); } }));
-    },
-    buildBundle: async ({ base, fetcher }) => ({ bundle: new Uint8Array(await (await fetcher(`${base}/canonical?round=${toHex(roundId)}`)).arrayBuffer()) }) });
-  await net.entriesFor(roundId);
-  const t0 = Date.now(), watchdog = new Promise((resolve) => setTimeout(() => resolve('still waiting'), 10000).unref());
-  const replayed = await Promise.race([net.replay(roundId, id), watchdog]), took = Date.now() - t0;
-  console.log('  MEASURED:', JSON.stringify({ took, PEER_WAIT_MS }));
+    } });
+  const { replayed, took } = await timedReplay(net, id);
+  console.log('  MEASURED:', JSON.stringify({ took, deadline }));
   assert.ok(replayed && replayed !== 'still waiting', `replayed from the second seat (${replayed})`);
-  assert.ok(took >= PEER_WAIT_MS - 50 && took < PEER_WAIT_MS + 2000, `the slow seat was left after ${took} ms`);
+  assert.ok(took >= deadline - 50 && took < deadline + 2000, `the slow seat was left after ${took} ms, its deadline ${deadline} ms`);
+});
+
+test('kanban #5525: an honest bundle part at 2 MiB/s, longer than PEER_WAIT_MS, is read whole within its scaled deadline', { timeout: 60000 }, async () => {
+  const blockTicks = 6700, { id } = small(), ceiling = receiptsMaxBytes(blockTicks, LOCK_SET_MAX_SIGS), deadline = deadlineOf(ceiling);
+  const chunk = 128 * 1024, everyMs = (chunk * 1000) / (2 * MiB), sent = { n: 0 };
+  const { net, logs } = netFor({ blockTicks, buildBundle: readsReceipts,
+    answer: (u, init) => {
+      if (u.pathname === '/audit-run') return streamed(oneEntry(), { n: 0 });
+      const left = bytes(ceiling, new Uint8Array(chunk));
+      return new Response(new ReadableStream({   // as fetch does, the body errors when the read's signal aborts
+        start(ctl) { init?.signal?.addEventListener('abort', () => ctl.error(init.signal.reason), { once: true }); },
+        async pull(ctl) {
+          await new Promise((resolve) => setTimeout(resolve, everyMs));
+          const { done, value } = left.next();
+          if (done) ctl.close(); else { sent.n += value.length; ctl.enqueue(value); }
+        } }));
+    } });
+  const { replayed, took } = await timedReplay(net, id);
+  console.log('  MEASURED:', JSON.stringify({ ceiling, took, PEER_WAIT_MS, deadline, sent: sent.n }));
+  assert.ok(replayed && replayed !== 'still waiting', `read whole (${replayed}; ${logs.join(' | ')})`);
+  assert.equal(sent.n, ceiling);
+  assert.ok(took > PEER_WAIT_MS, `it took ${took} ms, longer than a flat ${PEER_WAIT_MS} ms deadline allows`);
+  assert.ok(took < deadline, `within its ${deadline} ms deadline`);
 });
