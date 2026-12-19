@@ -88,13 +88,14 @@ test('#5844 (3 seats): the set of a lead that ended unsigned, posted by another 
 });
 
 // f run with seat d's clock passing D: its first `atD` readings are D, later ones D + 1. acceptSynced (POST /batch too) reads it three
-// times before it signs, the last in accept's own check: the set is checked at D and its signature comes at D + 1
+// times before it signs, the last in accept's own check: the set is checked at D and its signature comes at D + 1. Each test also signs
+// once with every reading at D (atD = Infinity) and pins that it took 4 readings, so an added reading moves the gap and fails loudly
 async function passingD(d, D, f, atD = 3) {
   skipTo(D);
   const now = d.orderBook.now;
   let reads = 0;
   d.orderBook.now = () => (++reads <= atD ? D : D + 1);
-  try { return await f(); } finally { d.orderBook.now = now; }
+  try { return { got: await f(), reads }; } finally { d.orderBook.now = now; }
 }
 
 const batchRow = (w, d, k) => d.round.db.prepare('SELECT own_sig FROM market_batches WHERE round_id = ? AND k = ?').get(Buffer.from(w.rid), k);
@@ -103,8 +104,8 @@ test('#5844 (3 seats): a set checked at D whose signature would come at D + 1 is
   const { w, k, L, cutoff, D, O, peers, held, refusal } = await setUp(3);
   try {
     const record = setOf(w, k, L, [O]);
-    const direct = await passingD(peers[0], D, () => peers[0].orderBook.acceptSynced(w.rid, record));
-    const posted = await passingD(peers[1], D, () => post(w, peers[1], record));
+    const { got: direct } = await passingD(peers[0], D, () => peers[0].orderBook.acceptSynced(w.rid, record));
+    const { got: posted } = await passingD(peers[1], D, () => post(w, peers[1], record));
     console.log('  MEASURED #5844 clock passing D:', JSON.stringify({ limitMs: D - cutoff, direct: { ok: direct.ok, why: direct.why, storedAtMs: direct.storedAtMs }, posted }));
     assert.equal(direct.ok, false, `acceptSynced signed k at D + 1 (stored ${direct.storedAtMs - cutoff} ms after the cutoff)`);
     assert.match(direct.why, refusal);
@@ -112,6 +113,9 @@ test('#5844 (3 seats): a set checked at D whose signature would come at D + 1 is
     assert.match(posted.why, refusal);
     assert.deepEqual(held(), ['ABSENT', 'ABSENT']);
     assert.deepEqual(peers.map((d) => batchRow(w, d, k)), [undefined, undefined], 'a peer holds a row of k');
+    const control = await passingD(peers[0], D, () => peers[0].orderBook.acceptSynced(w.rid, record), Infinity);
+    assert.ok(control.got.ok, `control: the set was not signed with every reading at D: ${control.got.why}`);
+    assert.equal(control.reads, 4, 'control: signing at D no longer takes 4 clock readings - passingD\'s 3 readings at D must follow');
   } finally { await w.close(); }
 });
 
@@ -131,8 +135,9 @@ test('#5844 (3 seats): a seat holding k\'s certificate and no signature of its o
     assert.equal(lead.certified, true, `setup: k's lead did not certify k: ${JSON.stringify(lead).slice(0, 200)}`);
     assert.equal(away.orderBook.batchState(w.rid, k), 'CERTIFIED', 'setup: the seat away from the lead does not hold k\'s certificate');
     assert.equal(batchRow(w, away, k)?.own_sig, null, 'setup: the seat away from the lead signed k');
-    const past = await passingD(away, D, () => away.orderBook.acceptSynced(w.rid, sent[0]));
-    const at = await heldAt(away, D, () => away.orderBook.acceptSynced(w.rid, sent[0]));
+    const { got: past } = await passingD(away, D, () => away.orderBook.acceptSynced(w.rid, sent[0]));
+    const { got: at, reads } = await passingD(away, D, () => away.orderBook.acceptSynced(w.rid, sent[0]), Infinity);
+    assert.equal(reads, 4, 'control: the re-sign at D no longer takes 4 clock readings - passingD\'s 3 readings at D must follow');
     console.log('  MEASURED #5844 certificate re-sign:', JSON.stringify({ limitMs: D - cutoff, at: { ok: at.ok, fresh: at.fresh, why: at.why }, past: { ok: past.ok, why: past.why } }));
     assert.ok(at.ok && at.fresh === false && at.signature, `the certified set was not signed again at D: ${at.why}`);
     assert.equal(past.ok, false, 'the certified set checked at D was signed again at D + 1');
