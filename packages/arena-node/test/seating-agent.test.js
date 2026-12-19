@@ -603,11 +603,11 @@ test('kanban #4053 (protocol 22): S7 never completes (member 6 gave no signature
 });
 
 // AT MOST 8 STEPS (kanban #744, cap = total steps, #746). With nothing nested a seat's chain is its own departures, one per seating
-// it left, and among 9 drawn a seat holds 9 PRESENT sets at most - 8 departures. So this draw has 12: M = 0 holds {0, 11} at the
-// close and, one PRESENT more each time, a member of its seating signs the seating of what it holds next. Its ninth departure would
-// carry 9 steps: it keeps the seating it holds.
+// it left, and among 9 drawn a seat holds 9 PRESENT sets at most - 8 departures. So this draw has 14: M = 0 holds {0, 10, 11, 12, 13}
+// at the close - the threshold, since a seating below it is never signed (kanban #5854) - and, one PRESENT more each time, a member of
+// its seating signs the seating of what it holds next. Its ninth departure would carry 9 steps: it keeps the seating it holds.
 test('kanban #744 (protocol 22): a seat refuses a second signature whose justification would carry more than 8 steps', async () => {
-  const all = Array.from({ length: 12 }, (_, i) => { const secret = new Uint8Array(32).fill(i + 1); return { secret, pubkey: schnorr.getPublicKey(secret), endpoint: `http://seat-${i}` }; });
+  const all = Array.from({ length: 14 }, (_, i) => { const secret = new Uint8Array(32).fill(i + 1); return { secret, pubkey: schnorr.getPublicKey(secret), endpoint: `http://seat-${i}` }; });
   const c = { ...contractFor(all.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, protocolVersion: 22 };
   const bytes = encodeRoundContract(c), rid = roundIdOf(c);
   const db = new DatabaseSync(':memory:');
@@ -616,7 +616,7 @@ test('kanban #744 (protocol 22): a seat refuses a second signature whose justifi
   const drawn = all.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
   const keys = (idx) => idx.map((i) => all[i].pubkey);
   const seatingOf = (held) => seatedFrom({ drawn: all.map((n) => n.pubkey), present: keys(held).map(toHex), slots: 7 }).map((k) => all.findIndex((n) => toHex(n.pubkey) === toHex(k)));
-  let now = NOW, held = [0, 11];
+  let now = NOW, held = [0, 10, 11, 12, 13];
   const sigs = {};
   const fetcher = async (url) => {
     const u = new URL(url);
@@ -636,11 +636,11 @@ test('kanban #744 (protocol 22): a seat refuses a second signature whose justifi
   await agent.tick();
   now = Number(START - 120000n) + 1000;
   await agent.tick();
-  assert.deepEqual(signed(), [0, 11], 'M signs the seating of what it holds at the close');
+  assert.deepEqual(signed(), [0, 10, 11, 12, 13], 'M signs the seating of what it holds at the close');
   for (let k = 1; k <= 9; k++) {
     // one PRESENT more, and the newest member of M's seating signs the seating of what M holds then (its first signature)
     const from = seatingOf(held);
-    held = [...held, 11 - k];
+    held = [...held, 10 - k];
     const next = seatingOf(held), member = from.find((i) => i !== 0 && next.includes(i) && !sigs[i]);
     sigs[member] = next;
     await agent.tick();
