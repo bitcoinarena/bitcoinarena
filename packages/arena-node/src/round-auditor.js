@@ -118,6 +118,11 @@ export class RoundAuditor {
   }
 }
 
+/** THE READER OF A SEAT'S GET /audit-run (kanban #5525, #5870): `fetchFn` with its answers read up to the largest /audit-run an honest seat
+ *  sends for a round of `committeeSize` signers (audit-answers.js auditRunMaxBytes), and no further. Past it the read throws ANSWER_TOO_LARGE
+ *  and the seat counts as no answer. The auditor and the arbiter's settledRunOf (server.js) both read through it. */
+export const auditRunFetch = (fetchFn, committeeSize) => answersUpTo(fetchFn, auditRunMaxBytes(committeeSize));
+
 // EVERY SEAT ANSWER READ UP TO THE LARGEST AN HONEST SEAT SENDS (kanban #5525, #4621's rule for this auditor): a seat streaming a padded
 // /audit-run, /canonical or refusal was held whole. Whatever fetcher is handed in is capped here, per round, at the protocol's derived
 // ceilings (audit-answers.js): /audit-run by the round's committee, the bundle's parts by its run length and committee. A bundle read also
@@ -166,7 +171,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
   async function entriesFor(roundId) {
     const contract = contractOf(roundId), committee = committeeFor(roundId);
     if (!contract || !committee || !committee.length) return null;
-    const seats = seatList(roundId), runFetch = answersUpTo(seatFetch, auditRunMaxBytes(committee.length));
+    const seats = seatList(roundId), runFetch = auditRunFetch(seatFetch, committee.length);
     const answers = await Promise.all(seats.map(async (seat) => {
       let j;
       try {
