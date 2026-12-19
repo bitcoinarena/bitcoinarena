@@ -1234,6 +1234,9 @@ export class OrderBook {
     k = Number(k);
     const stands = this.#askStands(roundIdBytes, m, k, ask);
     if (!stands.ok) return stands;
+    // THE ASKER'S BUDGET (kanban #5837 point 1): the ms its request to this seat has left (an optional, unsigned field; absent or unreadable
+    // from an older seat = no budget, as before). Any inner request this answer makes ends LEAD_MARGIN_MS inside it (#proposalsOf)
+    const budgetMs = typeof ask.budgetMs === 'number' && Number.isFinite(ask.budgetMs) && ask.budgetMs >= 0 ? Math.floor(ask.budgetMs) : null;
     // THE PAIR TRAVELS (RULED #4426 point 2, kanban #4184; version 40): the asker's record and the one held here, two leader-signed sets of k, void
     // k here by proof; every answer carries this seat's record of k (and the pair once held), so the asker assembles it too
     const v40 = proposesEvents(m.contract);
@@ -1250,7 +1253,7 @@ export class OrderBook {
     // seat came back. A void ask that carries k's record and the signatures of at least n - needed + 1 seats (one of them honest, so
     // the set was signed at its cutoff, not back-dated) is signed here as POST /batch would sign it, with every other check
     if (state === BATCH.ABSENT && ask && ask.record) {
-      const s = await this.#lateSign(roundIdBytes, m, k, ask, by);
+      const s = await this.#lateSign(roundIdBytes, m, k, ask, by, budgetMs);
       if (s.ok) return { ok: true, seat, signed: s.signature, batchId: ask.batchId };
       if (s.notYet) return s;
       state = this.#state(rid, k);
@@ -1280,7 +1283,7 @@ export class OrderBook {
    * below it undecided, nothing of the set in another batch). Answers { ok, signature }, a refusal with `notYet` (the ask is not declined), or
    * why not (the ask is then declined as before).
    */
-  async #lateSign(roundIdBytes, m, k, ask, by) {
+  async #lateSign(roundIdBytes, m, k, ask, by, budgetMs = null) {
     const record = ask.record;
     if (!record || typeof record !== 'object' || !Array.isArray(record.orders) || String(record.k) !== String(k) || String(record.leaderSig) !== String(ask.leaderSig)) return refuse('that void ask carries no record of batch k');
     // THE CHEAP CHECKS FIRST (kanban #3919, the #2114 fault again): #recordId Ed25519-verifies every sell and cancel of the record, and it ran
@@ -1307,7 +1310,7 @@ export class OrderBook {
     // seats this seat reaches; each checked, the rest ignored. Without the threshold of them, "not yet" at every version (point 4): no
     // signature, since it cannot judge the orders the other seats reported, and no decline on that ground - a set it refuses on its own
     // (an order whose locks it never verified, a sell its entry does not hold) is declined as before
-    const reports = await this.#proposalsOf(roundIdBytes, m, k, record.reports, by);
+    const reports = await this.#proposalsOf(roundIdBytes, m, k, record.reports, by, budgetMs);
     if (reports.length < m.needed) {
       const own = this.#check(roundIdBytes, m, OrderBook.canonicalRecord(record), { late: true });
       return own.ok ? { ...refuse(`batch ${k}: not yet - this seat holds ${reports.length} valid proposals of it, fewer than the threshold ${m.needed} it judges the set on`), notYet: true } : own;
@@ -1319,12 +1322,23 @@ export class OrderBook {
   /**
    * Batch k's signed proposals that stand, one per seat: those carried first, then those the other seats keep (GET /batch-reports) - asked
    * only when that round ends LEAD_MARGIN_MS before `by` (a leader's limit D, rulings 16093/16094/16690: its answer comes back before D).
+   * With an asker's budget (kanban #5837 point 1, `budgetMs` of a void ask) the round is cut to end LEAD_MARGIN_MS inside it, and not made
+   * when nothing is left: a peer's inner ask took the full fetch timeout, the same as the leader's request to that peer, and its late
+   * signature was lost to the leader.
    */
-  async #proposalsOf(roundIdBytes, m, k, carried, by) {
+  async #proposalsOf(roundIdBytes, m, k, carried, by, budgetMs = null) {
     const valid = this.#standing(roundIdBytes, m, k, carried);
-    if (valid.size < m.needed && this.now() + this.fetchTimeoutMs <= by - LEAD_MARGIN_MS) {
-      const rid = toHex(roundIdBytes);
-      for (const a of await Promise.all((this.peersFor(roundIdBytes) || []).map((b) => this.#ask(`${b}/batch-reports?round=${rid}&k=${k}`)))) if (a.ok && a.body) this.#standing(roundIdBytes, m, k, a.body.reports, valid);
+    if (valid.size < m.needed) {
+      const now = this.now();
+      let waitMs = now + this.fetchTimeoutMs <= by - LEAD_MARGIN_MS ? this.fetchTimeoutMs : 0;
+      if (budgetMs !== null) {
+        const until = now + Math.min(budgetMs, this.fetchTimeoutMs); // #5837: switch to #limitOf when #5844 lands
+        waitMs = Math.min(waitMs, until - LEAD_MARGIN_MS - now);
+      }
+      if (waitMs > 0) {
+        const rid = toHex(roundIdBytes);
+        for (const a of await Promise.all((this.peersFor(roundIdBytes) || []).map((b) => this.#ask(`${b}/batch-reports?round=${rid}&k=${k}`, {}, waitMs)))) if (a.ok && a.body) this.#standing(roundIdBytes, m, k, a.body.reports, valid);
+      }
     }
     return [...valid.values()];
   }
@@ -1612,12 +1626,13 @@ export class OrderBook {
 
   /**
    * One request to another seat, given up after fetchTimeoutMs (kanban #1150: a peer that never answered held the leader - and every
-   * batch after it - up). Answers { ok, body } or { ok: false, why }.
+   * batch after it - up), or after `timeoutMs` when shorter (kanban #5837). Answers { ok, body } or { ok: false, why }.
    */
-  async #ask(url, opts = {}) {
+  async #ask(url, opts = {}, timeoutMs = this.fetchTimeoutMs) {
     const ac = typeof AbortController === 'function' ? new AbortController() : null;
     let timer = null;
-    const late = new Promise((_, reject) => { timer = setTimeout(() => { if (ac) ac.abort(); reject(new Error(`no answer in ${this.fetchTimeoutMs} ms`)); }, this.fetchTimeoutMs); });
+    const waitMs = Math.max(0, Math.min(this.fetchTimeoutMs, timeoutMs));
+    const late = new Promise((_, reject) => { timer = setTimeout(() => { if (ac) ac.abort(); reject(new Error(`no answer in ${waitMs} ms`)); }, waitMs); });
     late.catch(() => {});
     try {
       const r = await Promise.race([this.fetcher(url, ac ? { ...opts, signal: ac.signal } : opts), late]);
@@ -1650,7 +1665,10 @@ export class OrderBook {
       // over it the asker holds; a seat that holds the record signs it (it was only absent) instead of declining
       const ask = bare && { ...bare, record, sigs: counted };
       if (!ask) return { state: 'PENDING', why: `the set of batch ${k} does not read: no void ask for it` };
-      const answers = await Promise.all(peers.map((b) => this.#post(b, `/batch-void-ask?round=${rid}&k=${k}`, ask)));
+      // kanban #5837 point 1: each peer is told what this request to it has left (its budget), so an inner ask it makes ends inside it;
+      // this seat's own ask keeps its limit `by` and carries no budget
+      const budgetMs = Math.max(0, Math.floor(Math.min(this.fetchTimeoutMs, by - this.now())));
+      const answers = await Promise.all(peers.map((b) => this.#post(b, `/batch-void-ask?round=${rid}&k=${k}`, { ...ask, budgetMs })));
       const own = await this.voidAsk(roundIdBytes, k, ask, { by });
       // AN ANSWER'S CERTIFICATE NO LONGER THAN THE ROUND'S SEATS (kanban #2175): a longer one is ignored, never verified
       const all = [own, ...answers.filter((a) => a.ok && (a.certificate == null || (Array.isArray(a.certificate) && a.certificate.length <= m.seats.length)))];
