@@ -43,7 +43,8 @@ test('a seat that missed a batch certificate reads the other seats\' batches bef
     const kA = await nextK();
     const leadA = w.nodes.find((d) => d.orderBook.leads(w.rid, kA));
     // the two lagging seats lead none of the next batches (kanban #1330: a leader reads what it lacks before it signs its own set, so a lagging leader would catch up)
-    const lagging = w.nodes.filter((d) => d !== leadA && ![1, 2, 3].some((i) => d.orderBook.leads(w.rid, kA + i))).slice(-2);
+    // nor batch A - 1: unheard by A's leader, its set might still come, and A would be SKIPPED (kanban #5213, ruling 15957)
+    const lagging = w.nodes.filter((d) => d !== leadA && ![-1, 1, 2, 3].some((i) => d.orderBook.leads(w.rid, kA + i))).slice(-2);
     const healthy = w.nodes.filter((d) => !lagging.includes(d));
     const peersA = leadA.orderBook.peersFor;
     leadA.orderBook.peersFor = (r) => peersA(r).filter((b) => !lagging.some((d) => b === base(d)));

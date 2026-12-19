@@ -38,8 +38,9 @@ test('#1182: a certificate that reaches a seat after its kept read makes the rea
     const a = await w.nodes.find((d) => d.orderBook.leads(w.rid, kA)).orderBook.lead(w.rid, kA);
     assert.deepEqual([a.ok, a.certified], [true, true], a.why);
     const reader = w.nodes.find((d) => !d.orderBook.leads(w.rid, kA));
-    // the next batch the reader does not lead (it is left out of it)
-    const notReaders = async () => { for (;;) { const k = await nextK(); if (!reader.orderBook.leads(w.rid, k)) return k; } };
+    // the next batch the reader does not lead (it is left out of it), nor leads the one before (unheard, its k - 1 might still come: k would be
+    // SKIPPED, kanban #5213, ruling 15957)
+    const notReaders = async () => { for (;;) { const k = await nextK(); if (!reader.orderBook.leads(w.rid, k) && !reader.orderBook.leads(w.rid, k - 1)) return k; } };
     assert.equal((await reader.orderBook.sync(w.rid, { force: true })).ok, true);
     assert.equal((await reader.orderBook.sync(w.rid)).kept, true, 'the read is kept');
     // 2. BATCH X (lower k) and BATCH Y certified by the six others: the reader never receives either
