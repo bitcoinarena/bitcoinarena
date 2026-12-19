@@ -561,9 +561,14 @@ if (url) {
     // census 158226 at tip 156035 the read ran 156036..156035 and gave a view of no blocks, kept as the round's view - "a chain
     // view is at least one block", a 409, and a view no later read could extend (it links new blocks to its last one). No view
     // is kept, the round has "no chain view" (the 202 of a round posted ahead), and the next ask reads again.
-    if (await sharedTip() < censusFirstBlock(contract.censusHeight, networkOf(contract.networkId))) throw Object.assign(new Error('this chain has not reached the first block that census reads'), { notYet: true });
+    // The exact tip is asked again after the beacon's refresh: a chain that dropped below the first block in between is no view
+    // yet either (kanban #5936 round 3, from its review: shared tip 984, then 983, gave the same view of no blocks)
+    const first = censusFirstBlock(contract.censusHeight, networkOf(contract.networkId));
+    const notYet = () => Object.assign(new Error('this chain has not reached the first block that census reads'), { notYet: true });
+    if (await sharedTip() < first) throw notYet();
     const seen = await beacon.refresh(contract);
     const tip = Number(await call('getblockcount'));
+    if (tip < first) throw notYet();
     const deep = seen.ok ? seen.height + contract.censusConfirmations - 1 : 0;
     const to = Math.min(tip, Math.max(contract.censusHeight, deep));
     // a view that does not link - a kept hash from a branch the chain left - is read once more with fresh hashes (kanban #576)
