@@ -9,20 +9,21 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { baseHistory, build, check, failuresOfRun, jobOf, main, planFor, report, runAlone, testsOf } from '../../../tools/new-reds.mjs';
+import { baseHistory, build, check, failuresOfRun, jobOf, main, planFor, report, runAlone, SUMMARY_BYTES, testsOf } from '../../../tools/new-reds.mjs';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..');
 const T = '2026-12-17T21:49:07.0634211Z ';
 const FORBIDDEN = /no new red|\bsame\b|\bknown\b|base red|passed there|failed there too, \d/i;
 
 const outs = new Map();
-/** Real output of node --test over files { 'test/x.test.mjs': body }, one file at a time, in name order; once per set of files. */
-function nodeOut(files) {
-  const id = JSON.stringify(files);
-  if (!outs.has(id)) outs.set(id, spawnTests(files));
+/** Real output of node --test over files { 'test/x.test.mjs': body }, one file at a time, in name order (or only the files run names);
+ * once per set of files. */
+function nodeOut(files, run = Object.keys(files)) {
+  const id = JSON.stringify([files, run]);
+  if (!outs.has(id)) outs.set(id, spawnTests(files, run));
   return outs.get(id);
 }
-function spawnTests(files) {
+function spawnTests(files, run) {
   const dir = mkdtempSync(join(tmpdir(), 'new-reds-out-'));
   try {
     for (const [name, body] of Object.entries(files)) {
@@ -30,7 +31,7 @@ function spawnTests(files) {
       writeFileSync(join(dir, name), `import { test, describe } from 'node:test'; import assert from 'node:assert/strict';\n${body}\n`);
     }
     const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-    return spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...Object.keys(files).sort()], { cwd: dir, env, encoding: 'utf8' }).stdout;
+    return spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...[...run].sort()], { cwd: dir, env, encoding: 'utf8' }).stdout;
   } finally { rmSync(dir, { recursive: true }); }
 }
 /** A job's log as Actions prints it: each step [command, its output lines, whether it fails]. */
@@ -261,6 +262,61 @@ test('round 7 low: a crash marker anywhere in a long step is listed in full on i
   assert.doesNotMatch(judge([oneStep('checks', 'guard', ['an ordinary line'])], []).text, /crash marker/);
 });
 
+test('round 8 low: a crash marker split over two lines outside the sample lists both lines', () => {
+  const lines = Array.from({ length: 100 }, (_, i) => `line ${i}`);
+  Object.assign(lines, { 50: 'Segmentation', 51: 'fault (core dumped)', 70: 'JavaScript heap out of me', 71: 'mory', 98: 'FATAL' });
+  assert.match(judge([oneStep('checks', 'guard', lines)], []).text,
+    /the 5 line\(s\) of them with a crash marker, each in full:\n {4}```\n {4}Segmentation\n {4}fault \(core dumped\)\n {4}JavaScript heap out of me\n {4}mory\n {4}FATAL\n {4}```\n/);
+});
+
+test('round 8 high: a failure line of the tree that no list entry of its file names (a namesake another file registers, or output cut before the list) is incomplete evidence at either side', () => {
+  const own = nodeOut({ 'test/a.test.mjs': red(404) });
+  const namesake = nodeOut({ 'test/a.test.mjs': "import './helper.mjs';\ntest('ok', () => {});", 'test/helper.mjs': red(1, 2) }, ['test/a.test.mjs']);
+  const cut = own.split('\n✖ failing tests:')[0];
+  assert.match(cut, /\nℹ fail 1\n/, 'the cut output keeps its counts');
+  const at = (head, base) => judge([shard('node (3)', own)], [], { head: { 'test/a.test.mjs': head }, base: { 'test/a.test.mjs': base } });
+  const incomplete = (rest) => new RegExp(`incomplete evidence: a failure line of its tree that no entry of the failing-tests list names in this file:\\n {4}\`\`\`\\n {4}✖ red \\([\\d.]+ms\\)\\n {4}\`\`\`\\n {4}${rest}`);
+  for (const [base, rest] of [[namesake, 'the list names: test/helper\\.mjs > red'], [cut, 'the run printed no failing-tests list']]) {
+    const { by, text } = at(own, base);
+    assert.equal(by('test/a.test.mjs > red').alone.base.state, 'unlisted');
+    assert.match(text, /, 0 failed alone at both \(texts shown, compare them\), 1 failed alone at the head with no result at the base, /);
+    assert.match(text, new RegExp(`- alone at the base: ${incomplete(rest).source}`));
+  }
+  const cutRun = { state: 'ran', tests: testsOf(cut), lines: ['FATAL cut short'] };
+  for (const [head, rest] of [[namesake, 'the list names: test/helper\\.mjs > red'], [cutRun, "the run printed no failing-tests list\\n {4}the run's 1 line\\(s\\) not the test runner's own:\\n {4}```\\n {4}FATAL cut short\\n {4}```"]]) {
+    const { by, ran, text } = at(head, own);
+    assert.deepEqual([by('test/a.test.mjs > red').alone.head.state, ran], ['unlisted', ['head test/a.test.mjs']]);
+    assert.match(text, /, 1 with no result alone at the head, 0 did not fail alone at the head, /);
+    assert.match(text, new RegExp(`- alone at the head: ${incomplete(rest).source}\\n {2}- alone at the base: not run: no result alone at the head`));
+  }
+});
+
+test('every entry renders on its own: one that throws is one line naming it and the error, every other entry and the counts kept', () => {
+  const { out } = judge([shard('node (3)', nodeOut({ 'test/a.test.mjs': red(404) }))], [], { head: { 'test/a.test.mjs': nodeOut({ 'test/a.test.mjs': red(404) }) }, base: {} });
+  const bad = { ...out[0], key: 'test/b.test.mjs > broken', get texts() { throw new Error('forced\nsecond line'); } };
+  const unsortable = { kind: 'test', key: 'test/c.test.mjs > odd', job: 'node (3)', file: 'test/c.test.mjs', get alone() { throw new Error('no alone'); } };
+  const text = report([...out, bad, unsortable]).join('\n');
+  assert.match(text, /^4 failures at head: .*, 2 failed alone at the head with no result at the base, .*; 0 incomplete jobs; 1 could not be sorted\n/);
+  assert.match(text, /\n- test test\/a\.test\.mjs > red \(node \(3\)\)\n {2}- head CI: failed, 1 time:/);
+  assert.match(text, /\n- test test\/b\.test\.mjs > broken \(node \(3\)\): not shown, rendering it threw: forced\n/);
+  assert.doesNotMatch(text, /second line/);
+  assert.match(text, /\n### could not be sorted \(1\)\n- test test\/c\.test\.mjs > odd \(node \(3\)\): not shown, rendering it threw: Cannot read properties of undefined \(reading 'length'\)$/);
+  assert.match(text, /\n- step "npm test" of node \(3\)\n {2}- head CI: failed/);
+});
+
+test('round 8 low: past its byte budget an entry is named only, past even that left out, and a notice under the counts says how many', () => {
+  const { out } = judge([oneStep('checks', 'small', [`FATAL ${'x'.repeat(10)}`]), oneStep('perf', 'big', [`FATAL ${'é'.repeat(1000)}`])], []);
+  const full = report(out).join('\n'), counts = full.split('\n')[0];
+  const at = (budget) => report(out, new Map(), budget).join('\n');
+  assert.doesNotMatch(full, /budget/);
+  const capped = at(3000);
+  assert.ok(Buffer.byteLength(capped) < 3000, Buffer.byteLength(capped));
+  assert.match(capped, /^.+\nOver this summary's budget of 3000 bytes, of 2 entries: 1 by name only, 0 left out; the job log has each in full\.\n/);
+  assert.match(capped, /\n- step "small" of checks\n {2}- head CI: failed(.|\n)*FATAL x{10}\n/);
+  assert.match(capped, /\n- step "big" of perf: in the job log only, over this summary's budget$/);
+  assert.match(at(Buffer.byteLength(counts) + 100), /\nOver this summary's budget of \d+ bytes, of 2 entries: 0 by name only, 2 left out;/);
+});
+
 test('runs alone: files with no build step first; each run bounded by the per-file cap or the time left, and the one that stopped it named', () => {
   const F = nodeOut({ 'test/f.test.mjs': red(1) }), A = nodeOut({ 'test/a.test.mjs': red(2) });
   const run = [shard('suite (arena-client)', F), shard('node (3)', A)];
@@ -305,13 +361,13 @@ function fixture(body) {
 async function cli(api, args = [], env = {}) {
   const fetched = [], ok = (body) => ({ ok: true, json: async () => body, text: async () => body });
   const summaryFile = join(mkdtempSync(join(tmpdir(), 'new-reds-cli-')), 'summary.md');
-  const saved = { fetch: globalThis.fetch, log: console.log, env: { ...process.env } };
+  const saved = { fetch: globalThis.fetch, log: console.log, env: { ...process.env } }, logged = [];
   globalThis.fetch = async (url) => {
     const path = url.replace('https://api.github.com/repos/o/r/', '');
     fetched.push(path);
     return ok(path.startsWith('actions/workflows/7/runs?') ? { workflow_runs: [{ id: 2, head_sha: new URL(url).searchParams.get('head_sha') }] } : api[path]);
   };
-  console.log = () => {};
+  console.log = (s) => logged.push(s);
   Object.assign(process.env, { GH_TOKEN: 't', GITHUB_STEP_SUMMARY: summaryFile, ARENA_TEST_APPS: '0', ...env });
   let code;
   try {
@@ -323,7 +379,7 @@ async function cli(api, args = [], env = {}) {
   }
   const summary = readFileSync(summaryFile, 'utf8');
   rmSync(join(summaryFile, '..'), { recursive: true });
-  return { code, fetched, summary };
+  return { code, fetched, summary, log: logged.join('\n') };
 }
 const apiJob = (id, name, conclusion, stepName = 'npm test') => ({ id, name, status: 'completed', conclusion, steps: [{ name: stepName, conclusion: conclusion === 'skipped' ? 'skipped' : conclusion }] });
 const headRun = (log, more = {}) => ({
@@ -385,6 +441,17 @@ test('the CLI with no time budget runs nothing alone and says how many tests tha
   assert.equal(code, 0);
   assert.match(summary, /^0 failures at head: .*; 1 incomplete jobs\n\n### incomplete jobs \(1\)\n- job checks: skipped; that job there: success\n/);
   assert.match(summary, /\nRun alone: no test file\.\n/);
+});
+
+test('round 8 low: a 1 MiB crash line keeps the step summary under 1 MiB, the step named there and in full in the job log', async () => {
+  const fatal = `FATAL ${'x'.repeat(1 << 20)}`;
+  const { code, summary, log } = await cli(headRun(fatal));
+  assert.equal(code, 0);
+  assert.ok(Buffer.byteLength(summary) < 1 << 20, Buffer.byteLength(summary));
+  assert.match(summary, new RegExp(`\\nOver this summary's budget of ${SUMMARY_BYTES} bytes, of 2 entries: 1 by name only, 0 left out; the job log has each in full\\.\\n`));
+  assert.match(summary, /\n- step "npm test" of suite \(arena-installer\): in the job log only, over this summary's budget\n(.|\n)*- suite \(arena-installer\): failure; its failing-tests list(.|\n)*500 !== 200(.|\n)*\nRun alone: no test file\.\n$/);
+  assert.ok(log.includes(`\n    ${fatal}\n`), 'the job log has the line in full');
+  assert.doesNotMatch(log, /budget/);
 });
 
 test('cost: the job runs only when a job it needs did not succeed, a cancelled or skipped one included, and it never fails the run', () => {
