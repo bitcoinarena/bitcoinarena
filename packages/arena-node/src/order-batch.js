@@ -300,6 +300,9 @@ export class OrderBook {
 
   cutoffOf(k) { return (Number(k) + 1) * this.intervalMs; }
 
+  /** Batch k's limit, the rulings' D (16093, 16094: its maxLag, and the same seat's next turn); a set of k posted after it is signed nowhere (16873). */
+  #limitOf(m, k) { return this.cutoffOf(k) + Math.min(this.maxLagMs, m.contract.nodes.length * this.intervalMs); }
+
   /** How far behind now a batch's cutoff may be when this seat signs it (kanban #1150). */
   get maxLagMs() { return this.lagMs === null || this.lagMs === undefined ? 2 * this.intervalMs + this.fetchTimeoutMs : this.lagMs; }
 
@@ -765,11 +768,12 @@ export class OrderBook {
     const rid = Buffer.from(roundIdBytes);
     if (!importing) {
       // A BATCH IS SIGNED ONLY AROUND ITS OWN CUTOFF (kanban #1150): not ahead of it - a far k signed now would hold every batch below it
-      // up - and not more than maxLagMs after it - a back-dated k, posted once the outcome is known, took orders and fills into the past
-      const now = this.now(), cutoff = this.cutoffOf(k);
+      // up - and not after its limit D - a back-dated k, posted once the outcome is known, took orders and fills into the past. D is the
+      // leader's limit too (ruling 16873, kanban #5844): a set of k that reaches this seat after D is refused, whoever posts it
+      const now = this.now(), cutoff = this.cutoffOf(k), limit = this.#limitOf(m, k);
       if (cutoff > now + this.intervalMs) return refuse(`batch ${k}'s cutoff is ${cutoff - now} ms ahead: a batch is signed at its cutoff, not before`);
       // `late` (kanban #2103): a set already signed in time by enough seats that one of them is honest (#lateSign) - not a back-dated one
-      if (!late && now - cutoff > this.maxLagMs) return refuse(`batch ${k}'s cutoff was ${now - cutoff} ms ago: a batch is signed no later than ${this.maxLagMs} ms after its cutoff`);
+      if (!late && now > limit) return refuse(`batch ${k}'s cutoff was ${now - cutoff} ms ago: a batch is signed no later than ${limit - cutoff} ms after its cutoff`);
       this.#syncTradable(roundIdBytes);
       // AN ORDER IN BATCH k WAS TRADABLE HERE BEFORE k'S CUTOFF AND BEFORE THE MARKET CLOSED (kanban #1150: a late lock filled against
       // resting orders; the batch after the close took what was locked in its last interval)
@@ -1902,8 +1906,7 @@ export class OrderBook {
     lanes.push(...peers.map(() => Promise.resolve()));
     const send = (i, f) => (lanes[i] = lanes[i].then(f));
     const B = this.intervalMs;
-    // k's limit, the rulings' D (16093, 16094: its maxLag, and the same seat's next turn).
-    const leadEnd = this.cutoffOf(k) + Math.min(this.maxLagMs, m.contract.nodes.length * B);
+    const leadEnd = this.#limitOf(m, k);
     const deadlineGap = Math.floor(B / 20), backstopGap = Math.floor(B / 50), lastStartGap = Math.floor(B / 10);
     const signBy = leadEnd - deadlineGap;
     run.until = signBy;

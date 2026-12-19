@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #5213: the seven-seat Up/Down book of the batch-skip tests (spec rulings 15957, 15989, 16071), with the helpers they share.
+// kanban #5213: the Up/Down book (seven seats unless `n` says) of the batch-skip tests (spec rulings 15957, 15989, 16071), with the helpers they share.
 import assert from 'node:assert/strict';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
@@ -17,8 +17,8 @@ const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
 const ROUND = { gameId: UPDOWN.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(NETWORK), entryCloseMs: 900000n };
 const player = (n) => ({ ...LOSER, name: `sf5213${n}`, key: b32(0x50 + n), worldSecret: b32(0) });
 
-export async function world({ B = 1000, interval = null } = {}) {
-  const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
+export async function world({ B = 1000, interval = null, n = 7 } = {}) {
+  const w = await lockRound({ n, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
   if (interval) B = interval(Number(w.c.entryCloseMs));
@@ -60,7 +60,7 @@ export async function world({ B = 1000, interval = null } = {}) {
     assert.equal(got.ok, false, `batch ${k} was led while k-1 is pending: ${JSON.stringify(got).slice(0, 200)}`);
     assert.equal(got.state, 'SKIPPED', `batch ${k} is not SKIPPED: ${got.why}`);
     assert.match(String(got.why), /^k-1 pending/);
-    assert.deepEqual(states(k), Array(7).fill('ABSENT'), `a seat holds something of the skipped batch ${k}`);
+    assert.deepEqual(states(k), Array(n).fill('ABSENT'), `a seat holds something of the skipped batch ${k}`);
   };
   const certifiedWith = (got, k, want) => {
     assert.equal(got.ok, true, `batch ${k}: ${got.why}`);
