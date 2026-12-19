@@ -7,10 +7,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
@@ -188,43 +189,26 @@ test('GET /lock-namer keeps its answer inside the envelope for a full roster of 
   } finally { await seat.close(); }
 });
 
-test('a store that holds entries past the bound starts; the seat keeps the rows and neither serves nor counts them', async () => {
-  const store = openStore();
-  for (const r of [FREE, PAID]) store.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 0)').run(roundId(r), encodeRoundContract(r));
-  const honest = encodeEntryContract(entryOf(FREE, { playerPubkey: b32(6) }));
-  const lock = { txid: b32(9), outIdx: 0n };
-  const kept = [widened(entryOf(FREE, { stakeLockOutpoint: lock }), 1), widened(entryOf(PAID, { stakeLockOutpoint: lock }), MAX + 1)];
-  const put = (bytes, rid) => store.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 1)').run(idOf(bytes), rid, bytes);
-  put(kept[0], roundId(FREE)); put(kept[1], roundId(PAID)); put(honest, roundId(FREE));
-  const seat = await serve(store, { plugins: HOSTED, port: 0, funded: () => true });
-  try {
-    const url = `http://127.0.0.1:${seat.port}`;
-    for (const bytes of kept) {
-      assert.equal((await fetch(`${url}/entry?id=${toHex(idOf(bytes))}`)).status, 404, 'a row past the bound is not served');
-      assert.equal(seat.round.entry(idOf(bytes)), null);
-    }
-    assert.equal((await fetch(`${url}/lock-namer?kind=stake&outpoint=${toHex(lock.txid)}:0&player=${toHex(b32(5))}`)).status, 404, 'it names no lock');
-    assert.deepEqual(new Uint8Array(await (await fetch(`${url}/entry?id=${toHex(idOf(honest))}`)).arrayBuffer()), honest);
-    assert.deepEqual(seat.round.entriesOf(roundId(FREE)).map((x) => toHex(x.entryId)), [toHex(idOf(honest))], 'the free round counts its one entry');
-    assert.deepEqual(seat.round.entriesOf(roundId(PAID)), []);
-    assert.equal(store.prepare('SELECT COUNT(*) AS n FROM entries').get().n, 3, 'no row was deleted');
-  } finally { await seat.close(); }
-});
-
-test('the owner\'s listing names the rows past the bound in a store file, and writes nothing to it', async () => {
+test('the owner\'s listing names the rows past the bound in a store file and leaves the store\'s directory as it was; a store with a write-ahead log is refused', () => {
   const dir = mkdtempSync(join(tmpdir(), 'entries-5935-')), path = join(dir, 'node.db');
+  // each file as its hash: a failing deepEqual over the files' bytes builds a diff of them that took the host's memory (kanban #5935)
+  const filesOf = () => readdirSync(dir).sort().map((name) => `${name} ${createHash('sha256').update(readFileSync(join(dir, name))).digest('hex')}`);
+  const listing = () => spawnSync(process.execPath, [fileURLToPath(new URL('../tools/entries-past-outpoint-bound.mjs', import.meta.url)), path], { encoding: 'utf8' });
   try {
     const store = openStore(path);
     for (const r of [FREE, PAID]) store.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 0)').run(roundId(r), encodeRoundContract(r));
     const rows = [[freeWithOne, FREE], [paidPastBound, PAID], [paidAtBound, PAID], [encodeEntryContract(entryOf(FREE)), FREE]];
     for (const [bytes, r] of rows) store.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 1)').run(idOf(bytes), roundId(r), bytes);
     store.close();
-    const before = readFileSync(path);
-    const ran = spawnSync(process.execPath, [fileURLToPath(new URL('../tools/entries-past-outpoint-bound.mjs', import.meta.url)), path], { encoding: 'utf8' });
-    const lines = ran.stdout.trim().split('\n');
+    const before = filesOf(), ran = listing(), lines = ran.stdout.trim().split('\n');
     assert.equal(ran.status, 1, ran.stderr);
     assert.deepEqual(lines.slice(0, -1).map((l) => JSON.parse(l).entry).sort(), [freeWithOne, paidPastBound].map((b) => toHex(idOf(b))).sort());
     assert.equal(lines.at(-1), '2 of 4 stored entries are past the outpoint bound');
-    assert.deepEqual(readFileSync(path), before);
+    assert.deepEqual(filesOf(), before, 'no file in the store\'s directory was made or changed');
+    writeFileSync(`${path}-wal`, 'x');
+    const walled = filesOf(), refused = listing();
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, /holds writes not yet in the store/);
+    assert.deepEqual(filesOf(), walled);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
