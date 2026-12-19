@@ -36,7 +36,8 @@ test('a kept record whose look never returns: the records after it are still loo
     collectIntoPlayerWallet: async ({ look: l }) => { collected.push(l.id); return { collected: true, creditedMsat: 100000n }; },
     markCollectDone: () => true, owedToLine: () => 'owed', collectState: () => ({ why: '' }), toHex: (b) => Buffer.from(b).toString('hex'),
   };
-  const window = { ARENA_ORDER_AT: 0 };
+  // kanban #5845: the page asks ARENA_FRAMED_LOOK before its own collect; null = not a round entered under the wallet frame's key
+  const window = { ARENA_ORDER_AT: 0, ARENA_FRAMED_LOOK: async () => null };
   const lookRound = (r) => {
     looked.push(r.roundIdHex.slice(0, 1));
     if (r === stuck) return new Promise(() => {});   // the round wallet's join that never answers
