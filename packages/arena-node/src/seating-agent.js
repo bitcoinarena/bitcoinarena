@@ -572,9 +572,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // down at the close) kept whichever came first, and one member that posted the seating left behind split the network's committee for good. The
       // drawn seats' own certificates say it (tick's confirm read): `supersede` is set only when more than half of them hold this seating, and it then
       // replaces the held one - no equivocation, since an ordered pair proves none. A pair that is not ordered still is (below).
+      // ONLY TOWARD THE SEATING THE TWO CERTIFICATES THEMSELVES NAME (kanban #5860, RULED 2026-12-19 c16990 point 3): what the drawn seats hold is a view,
+      // and a view may not decide - two seats holding the same two certificates always name the same one. So `supersede` moves a seat only forward in
+      // #738's order (the later stands, c16990 point 1) or to #1509's replacement (replaces); never back to the earlier seating of an ordered pair
       if (supersede && certs.get(key) !== null) {
         const xs = decodeSeated(old), ys = v.seating.seated.map(seatedHexOf), w = { drawnKeys: check.drawn };
-        if (seatingBefore(w, xs, ys) || seatingBefore(w, ys, xs) || leftOutPair(check.drawn, xs, ys)) {
+        if (seatingBefore(w, xs, ys) || (leftOutPair(check.drawn, xs, ys) && replaces(ys, xs, check.drawn.map(toHex)))) {
           replaceCert(rid, role, bytes, ys, check.contract);
           log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: the seating most drawn seats hold replaces the one held here (kanban #2245)`);
           try { onSeated(rid, role, v.seating.seated, check.contract, { replaced: true }); } catch (e) { log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: ${e.message}`); }
@@ -656,8 +659,24 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // AND ONE AFTER IT IS NO EQUIVOCATION EITHER (kanban #2091): the pair is ordered whichever came first - the seat that held the earlier
       // seating recorded equivocation (the round took no entries there) while the seat that held the later one refused the earlier as superseded.
       // The held seating stands; the later one replaces it once most drawn seats are seen holding it (the confirm read, keepCert `supersede`, #2245)
-      if (!provedSubset && comesBefore(new Map(check.drawn.map((k, i) => [toHex(k), i])), decodeSeated(old), v.seating.seated.map(toHex)))   // 2.0: #738's order (seatingBefore)
-        return { ok: false, why: 'that seating comes after the one held: it takes its place once most of the drawn seats hold it (kanban #2245)' };
+      // THE LATER OF AN ORDERED PAIR STANDS, FROM THE TWO CERTIFICATES ALONE (kanban #5860, RULED 2026-12-19 c16990 points 1 and 3): the members moved from
+      // the earlier seating on to the later one, and that is where the committee went. It took the held one's place only once a confirm read saw most of
+      // the drawn seats hold it - a view: a seat that read too few of them kept the earlier one, and two seats holding the same pair named different ones
+      // (the 12-19 replay with a muted seat). Now it replaces the held one at once, at every seat in either arrival order; money already on the table keeps
+      // its committee as before (#2083)
+      if (!provedSubset && comesBefore(new Map(check.drawn.map((k, i) => [toHex(k), i])), decodeSeated(old), v.seating.seated.map(toHex))) {   // 2.0: #738's order (seatingBefore)
+        if (seatsEntries(rid, role, check.contract)) {
+          refusedLate.add(lateKey);
+          if (refusedLate.size > 20000) refusedLate.delete(refusedLate.values().next().value);
+          log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: a later seating's certificate came after entries - the one held stands (kanban #2083)`);
+          return { ok: false, superseded: true, why: 'the seating held seats rounds that took entries: a replacement does not move them' };
+        }
+        const ys = v.seating.seated.map(seatedHexOf);
+        replaceCert(rid, role, bytes, ys, check.contract);
+        log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: the certificate of a later seating in #738's order replaces the one held - the later stands (kanban #5860)`);
+        try { onSeated(rid, role, v.seating.seated, check.contract, { replaced: true }); } catch (err) { log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: ${err.message}`); }
+        return { ok: true, kept: true, replaced: true };
+      }
       // 2.0 (kanban #1489 port of #1681): a pair the block above did not settle - the replacement came second while the round already
       // holds entries - keeps #1707's rule: the certificate held stands, the other is refused, no equivocation.
       // TWO SEATINGS AN HONEST #1509 MOVE MAKES (kanban #1707): one leaves members of the other out and takes in only nodes that rank below every member of
