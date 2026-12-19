@@ -7,7 +7,7 @@
 <meta name="description" content="Every node of the Bitcoin Arena network: its version, roles, bond, Lightning and channels, the federations, gateway seats, liquidity providers, fees and games - read live from the nodes.">
 <!-- THE NETWORK'S HEALTH (kanban #526, 2026-10-19 ~14:15Z: "a health dashboard showing the network, all nodes with their
      versions, federations, capacity, lnd, channels, liquidity providers und alles was ich vergessen hab"; ~14:17Z "Unter Arena-ui").
-     Nothing new to trust and nothing kept: daily.json names the seats to start from, one seat's census (/roles) names every node,
+     Nothing new to trust and nothing kept: the bootstrap hints name the seats to start from (kanban #3924), one seat's census (/roles) names every node,
      and each node is asked its own public doors - /owner/version, /owner/bond, /dashboard.json (its LND), /liquidity-claim,
      /gateway-claim. The federations, gateway seats, liquidity seatings, fees, reserves and games come from the seats. Six requests
      at a time, every 60 s; a node that does not answer in 10 s is red.
@@ -90,6 +90,8 @@
 </head>
 <body>
 <script src="/site-chrome.js"></script>
+<!-- kanban #3924: the client bundle for the bootstrap hints (gatherHints, the compiled hints), as the offline page loads it -->
+<script src="../arena-client.js"></script>
 <main>
   <h1>Network health</h1>
   <p class="lead">Every node of the Bitcoin Arena network (testnet4), read from the nodes themselves - nothing here is trusted beyond what each node signs or answers. The answers are kept, so the page opens at once; it says how old they are.</p>
@@ -139,7 +141,7 @@
   // a copy drawn by the page's own read, from its answers (no node asked); its draws held and let go together
   async function show(snap) {
     held = [];
-    const ok = await health.read({ transport: N.replay(snap), daily: async () => snap.daily, atMs: N.ageOf(snap), tips: snap.tips || (shown && shown.tips) || [] });
+    const ok = await health.read({ transport: N.replay(snap), daily: async () => snap.daily, seats: async () => snap.seats || [], atMs: N.ageOf(snap), tips: snap.tips || (shown && shown.tips) || [] });
     const draws = held; held = null;
     if (!ok) return false;
     for (const d of draws) H.draw(...d);
@@ -151,13 +153,23 @@
     if (refreshing) return;
     refreshing = true; failed = ''; stamp();
     const rec = N.recorder(), atMs = Date.now();
-    let daily = null;
+    let daily = null, seats = [];
     held = shown ? [] : null;
-    const ok = await health.read({ transport: rec.transport, daily: async () => (daily = await (await fetch('../daily.json', { cache: 'no-store' })).json()), atMs, tips: (shown && shown.tips) || [] });
+    // THE SEATS FROM BOOTSTRAP HINTS (kanban #3924, spec §25A.3): the nodes this browser kept, a reached node's /bootstrap, the hints compiled
+    // into the bundle; daily.json only for what it still gives (routes, reserve blocks) - a 404 is no failed read
+    const hints = async () => {
+      const C = window.ARENACLIENT;
+      if (!C || !C.gatherHints) return [];
+      const kept = []; for (const k of ['arena.nodes.lobby', 'arena.nodes.testnet']) { try { const l = JSON.parse(localStorage.getItem(k) || '[]'); if (Array.isArray(l)) kept.push(...l); } catch { /* none */ } }
+      const got = await C.gatherHints({ kept, compiled: C.BOOTSTRAP_HINTS || [], fetcher: (u, o) => fetch(u, o), localOk: !!(C.localHostName && C.localHostName(location.hostname)) });
+      return (seats = [...new Set(got.nodes.slice(0, 14).map((u) => String(u).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')))]);
+    };
+    const ok = await health.read({ transport: rec.transport, daily: async () => (daily = await fetch('../daily.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null)),
+      seats: hints, atMs, tips: (shown && shown.tips) || [] });
     const draws = held; held = null; refreshing = false;
     if (ok) {
       for (const d of draws || []) H.draw(...d);
-      shown = { atMs, daily, answers: N.keepable(rec.answers, health.spare()), tips: health.tips() }; keepWrite(shown);
+      shown = { atMs, daily: daily || {}, seats, answers: N.keepable(rec.answers, health.spare()), tips: health.tips() }; keepWrite(shown);
     } else if (ok === false) failed = 'could not read the nodes just now';
     stamp();
   }
