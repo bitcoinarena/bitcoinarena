@@ -153,7 +153,8 @@ function blockBytes(b) {
   return Buffer.concat([Buffer.from(b.header), Buffer.from([n]), ...b.transactions.map((t) => Buffer.from(t))]);
 }
 // `fake.serve(view)` swaps the chain it serves (growth, a reorg); `fake.failBlocks = true` fails every getblock,
-// `fake.failHeaders = true` every getblockheader; a failed call is logged with `failed: true`
+// `fake.failHeaders = true` every getblockheader; a failed call is logged with `failed: true`;
+// `fake.holdBlocks()` answers no getblock until the function it returns is called
 async function fakeBitcoind(view, cookie) {
   const calls = [];
   const display = (header) => toHex(Uint8Array.from(blockHashOf(header)).reverse());
@@ -167,14 +168,16 @@ async function fakeBitcoind(view, cookie) {
   fake.serve(view);
   fake.failBlocks = false;
   fake.failHeaders = false;
+  let held = null;
+  fake.holdBlocks = () => { let open; held = new Promise((r) => { open = r; }); return () => { held = null; open(); }; };
   const srv = createServer((req, res) => { let body = ''; req.on('data', (d) => { body += d; }).on('end', () => {
     const authed = req.headers.authorization === `Basic ${Buffer.from(cookie).toString('base64')}`;
     if (!authed) { calls.push({ method: null, params: [], authed, atMs: Date.now() }); res.writeHead(401); return res.end(); }
     // A BATCH (JSON-RPC, as bitcoind takes it): the node reads its chain views in batches since #1968 (chain-rpc.js call.batch) -
     // each call answered as one, in one array (kanban #2915: this fake took single calls only, so no view was ever read)
     const parsed = JSON.parse(body);
-    if (Array.isArray(parsed)) return res.end(JSON.stringify(parsed.map((one) => answerOne(one))));
-    return res.end(JSON.stringify(answerOne(parsed)));
+    const answer = () => res.end(JSON.stringify(Array.isArray(parsed) ? parsed.map((one) => answerOne(one)) : answerOne(parsed)));
+    return held && [parsed].flat().some((one) => one.method === 'getblock') ? held.then(answer) : answer();
   }); });
   function answerOne({ id, method, params = [] }) {
     calls.push({ method, params, id, authed: true, atMs: Date.now() });   // `id`: the reader's label (kanban #3541: 'departure' for the anchor scan)
@@ -205,11 +208,11 @@ async function fakeBitcoind(view, cookie) {
 // headers) - blocks 0..30 at the committee second and one second a block after, so the beacon is block 36 on either branch.
 // `committeePast`: the round's committee time 20 s ago - a round posted ahead of its beacon, which the node's sweep assigns
 // only once committee time has passed (server.js: assign posted rounds, every 5 s)
-function chainFixture(prefix, { committeePast = false } = {}) {
+// `census`: the round's census height; above the short chain's tip for (h)
+function chainFixture(prefix, { committeePast = false, census: CENSUS = 33 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   const store = join(dir, 'node.db');
   const keys = [nodeKeyOf(store), schnorr.getPublicKey(b32(0x44))];
-  const CENSUS = 33;
   const ahead = presentDay({ ...contractFor(keys, 3000n, ['wss://r.example']), stakeMsat: 0n, censusHeight: CENSUS }, Date.now() + 600000);
   const shift = committeePast ? BigInt(Date.now() - 20000) - ahead.committeeTimeMs : 0n;
   const drafted = { ...ahead, committeeTimeMs: ahead.committeeTimeMs + shift, startTimeMs: ahead.startTimeMs + shift, entryCloseMs: ahead.entryCloseMs + shift };
@@ -516,6 +519,41 @@ async function refreshFails() {
   } finally { child.kill('SIGKILL'); await btc.close(); }
 }
 
+// (h) A CENSUS ABOVE THE SEAT'S TIP IS NOT YET, WHICHEVER COMES FIRST, THE POST OR THE VIEW (kanban #5936): census 40 on a chain
+// that ends at 33. One round is posted while no block is answered (no view), a second of the same view once the seat says
+// its view ends below the census: 202 both. The chain grows to 38 (past the beacon at 36, short of the census), then to 61:
+// both are assigned with no restart. A round naming another census root is still the 409 it was.
+async function censusAboveTip() {
+  const f = chainFixture('main-census-ahead-', { committeePast: true, census: 40 });
+  const full = f.build();
+  const btc = await fakeBitcoind(f.build({ length: 34 }), '__cookie__:s3cret');
+  const child = startMain(f.store, f.env(btc));
+  const committee = async (port, rid) => { const r = await fetch(`http://127.0.0.1:${port}/committee?round=${rid}`); return { status: r.status, text: await r.text() }; };
+  try {
+    const port = await child.up;
+    const sibling = { ...f.contract, publicationRelays: ['wss://r2.example'] };
+    const siblingRid = toHex(roundId(sibling));
+    const release = btc.holdBlocks();
+    const beforeView = await postRound(port, f.contract);
+    assert.equal(beforeView.status, 202, `posted before the view was read: ${beforeView.text}`);
+    release();
+    await until('the seat says its view ends below the census', 20000, async () => /ends at height 33, before this round's census height 40/.test((await committee(port, f.rid)).text));
+    const afterView = await postRound(port, sibling);
+    assert.equal(afterView.status, 202, `posted after the view was read: ${afterView.text}`);
+    btc.serve(f.build({ length: 39 }));
+    await until('the view read on to 38', 30000, async () => /ends at height 38, before this round's census height 40/.test((await committee(port, f.rid)).text));
+    btc.serve(full);
+    // each ask for the committee asks for the view, so its next read starts as soon as it may; the sweep then assigns
+    await until('both rounds assigned', 30000, async () => { await committee(port, f.rid); return ASSIGNED(f.rid).test(child.out) && ASSIGNED(siblingRid).test(child.out); });
+    assert.deepEqual([(await committee(port, f.rid)).status, (await committee(port, siblingRid)).status], [200, 200]);
+    const refused = await postRound(port, { ...f.contract, censusRoot: b32(9) });
+    assert.equal(refused.status, 409);
+    assert.match(refused.text, /names census root/);
+    child.kill('SIGTERM');
+    assert.equal((await child.exited).code, 0);
+  } finally { child.kill('SIGKILL'); await btc.close(); }
+}
+
 function byHashHeight(view, hash) {
   return view.blocks.findIndex((b) => toHex(Uint8Array.from(blockHashOf(b.header)).reverse()) === String(hash));
 }
@@ -533,6 +571,7 @@ test('main.js as the units run it', { concurrency: true }, async (t) => {
     t.test('(d) a re-read that fails partway: the node up, nothing assigned from the half read, read on and assigned at the next look', async () => { took.reread = (await reReadFails()).tookMs; }),
     t.test('(e) a beacon refresh that fails: /randomness 409 "no randomness yet", the node up; healed, block 36 named', refreshFails),
     t.test('(f) with ARENA_ARENA_INDEX=1: every block read once into the index, the census read from it, POST /round 201, block 36 named', onAChainIndexed),
+    t.test('(h) a census above the tip: 202 posted before the view and after it; grown to 38 and then 61, both rounds assigned; another census root still 409', censusAboveTip),
     t.test('(g) the departure-anchor scan: its reads labelled \'departure\', 64 blocks at most a pass', departureScan),
   ]);
   t.diagnostic(`grow: the beacon named ${took.grow} ms after the chain grew; failed read: the next read ${took.fail} ms after the failure, then assigned by ${took.failBy}; failed re-read: assigned ${took.reread} ms after it`);
