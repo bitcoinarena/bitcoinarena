@@ -9397,7 +9397,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
     // kanban #4502 (ruling 13892): a game version that speaks no higher version is taken at its own highest
     let gameMost = null;
-    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110: the pinned client's own range first
+    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110, #5937: the lower of the pinned client's own range and the manifest's / apps.lock's - the duty's cap
     let before = null;
     if (series) {
       before = inForceAt(contract, H - SERIES_RUN_OUT_BLOCKS);
@@ -9467,7 +9467,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (w && w.pending) return { status: 503, why: 'the version in force at this seat\'s chain tip is not known here yet - ask again shortly' };
     if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
     let gameMost = null;
-    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110: the pinned client's own range first
+    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110, #5937: the lower of the pinned client's own range and the manifest's / apps.lock's - the duty's cap
     if (!writtenVersionRefusal({ written: contract.protocolVersion, inForce: w, gameMost })) return null;
     return { status: 409, why: `round written at version ${Number(contract.protocolVersion)}, the version in force at this seat's chain tip (height ${ref}) is ${w}: `
       + `a new round is refused below it whatever census height it names (census height ${Number(contract.censusHeight)})` };
