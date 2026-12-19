@@ -20,6 +20,13 @@ Incident 12-19: four live Up or Down runs of 40-60 minutes each showed four diff
 - During a roll, watch the rolled seats themselves (restart count, memory, crash lines), not only the drawn gate. The roll stops at the first crash of a rolled seat.
 - A back-out is finished only when it is checked that data the new tree wrote does not harm the old tree.
 
+**A game version is tested bug by bug (owner 2026-12-19)**
+- Up or Down went through four versions in two days, each proof run showing the next fault. A version is a signed, frozen package: a fault found after the build costs a whole new version and a proof run.
+- Every game has one regression list: every fault ever seen (card, what the player saw, cause, where it was fixed) with ONE small repeatable check per fault - a unit test or a scripted devnet step, not a 45-minute browser round. The list is in the repo beside the game's tests and is kept up with every new fault.
+- No version is built to see what the proof says. Before a version is built, every item of the list is green against the candidate source, and every open bug of the game has its own fix and its own check.
+- One version carries all known fixes; no version per fault. A fault the proof still finds goes on the list with its check first, then the fix, then one build.
+- Every status to the owner says which version is live and works for players and which is only a candidate.
+
 **Finishing**
 - Fixed means: merged, live on the seats, the play test of every game and every line green, measured values on the card, the card closed the same turn.
 - Every missing alert or missing test found on the way gets a card the same day.
