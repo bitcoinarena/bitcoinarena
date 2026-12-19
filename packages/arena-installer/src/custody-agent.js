@@ -42,7 +42,7 @@ import { signGatewayClaim, gatewayLnProofMessage } from '../../arena-protocol/sr
 import { LIQUIDITY_TERMS } from '../../arena-protocol/src/liquidity.js';
 import { writeFileSync } from 'node:fs';
 import { guardianSetupOf } from './state.js';
-import { readInvite } from '../../arena-node/src/invite.js';
+import { readInvite } from '../../arena-protocol/src/invite.js';
 import { fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 
 /** A founded guardian's entry for guardian_of[]: its federation (invite-code) and its own peer's broadcast key. Null before the founding. */
