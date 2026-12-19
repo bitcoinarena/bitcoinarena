@@ -257,9 +257,9 @@ const stepText = (s, lead = '') => {
   if (!s.lines.length) return [`${failed}${named}; printed nothing but the test runner's own lines`];
   // a marker split over two lines, as a log may break a long line, lists both lines
   const own = s.lines.map((l) => CRASH.test(l));
-  const split = (i) => i >= 0 && i + 1 < s.lines.length && !own[i] && !own[i + 1]
-    && [`${s.lines[i]}${s.lines[i + 1]}`, `${s.lines[i]} ${s.lines[i + 1]}`].some((l) => CRASH.test(l));
-  const crashes = s.lines.filter((_, i) => own[i] || split(i - 1) || split(i));
+  const split = s.lines.map((l, i) => i + 1 < s.lines.length && !own[i] && !own[i + 1]
+    && (CRASH.test(l + s.lines[i + 1]) || CRASH.test(`${l} ${s.lines[i + 1]}`)));
+  const crashes = s.lines.filter((_, i) => own[i] || split[i - 1] || split[i]);
   return [`${failed}${named}; ${s.lines.length} line(s) not the test runner's own:`, ...lineBlock(s.lines),
     ...(crashes.length ? [`    the ${crashes.length} line(s) of them with a crash marker, each in full:`, ...block(crashes.join('\n'))] : [])];
 };
