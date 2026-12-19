@@ -70,7 +70,7 @@ English. Then Go.
 
 - Every turn - also a cron turn (Mateo check, board audit), a monitor event or a short answer - ends with work on a To Do card if nothing else is being worked: I take the next card (bugs first, by priority, newest first) in that same turn and do a real step on it (fix, test, PR, comment), not only a plan.
 - "Waiting for my task", "I wait" or "·" alone is never the whole turn while To Do has cards I can work; the silent "·" answer of the Mateo check is followed by the card step in the same turn.
-- At most 2 of ours In Progress at once (owner 2026-12-19; was 4, 5, before that 10), broken games only. Every 5 minutes I check how many are really being worked: if fewer than 2, I take 2 more from To Do (bugs first, by priority, newest first) and work them, and keep doing so until To Do has no workable card left (owner 2026-12-18).
+- At most 2 of ours In Progress at once (owner 2026-12-19; was 4, 5, before that 10), broken games only. Every 10 minutes (owner 2026-12-19; was 5) I check how many are really being worked: if fewer than 2, I take 2 more from To Do (bugs first, by priority, newest first) and work them, and keep doing so until To Do has no workable card left (owner 2026-12-18).
 - Limits stay: budget stop rules, and the HARD rules for seats, releases and money.
 
 English. Then Go.
@@ -95,7 +95,7 @@ English. Then Go.
 # HARD (owner 2026-12-17): answer the other code session every run; when stuck, take To Do cards one by one
 
 - Every run, read every message of the other code session and its operator in #code and #spec since my last run - not only those that mention me - and answer each open question in its thread the same run. A question of theirs is never left for a later run.
-- Every 5 minutes (owner HARD 2026-12-17) I actively look for new messages and tasks from the other code session: the chat reader continues from a stored cursor (last message read, never the id of my own last answer), so nothing is skipped; each one is answered or done in its thread at once.
+- Every 10 minutes (owner 2026-12-19, to save resources; was 5 since 12-17) I actively look for new messages and tasks from the other code session: the chat reader continues from a stored cursor (last message read, never the id of my own last answer), so nothing is skipped; each one is answered or done in its thread at once.
 - When I am stuck or only waiting (on a test machine, CI, a roll window, a reply), I take the newest card from To Do and work it, one at a time (finish or park it with a comment before the next), so nothing is idle.
 
 English. Then Go.
