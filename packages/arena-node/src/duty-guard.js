@@ -498,6 +498,22 @@ export function lateDaySetting(raw, networkId) {
   if (!Number.isFinite(dayStartMs)) return { ok: false, why: `ARENA_DUTY_LATE_DAY: ${m[2]} is no day` };
   return { ok: true, name: m[1].toLowerCase(), dayStartMs, hour: m[3] === undefined ? null : Number(m[3]) };
 }
+/**
+ * ARENA_DUTY_LATE_DAY_DEAD (kanban #5856, the live switch of 12-19): "[<game>:]<YYYY-MM-DD>" - the operator names the day round of that UTC day dead
+ * (unseated at its start), so the day's late day (ARENA_DUTY_LATE_DAY) is posted though a day round of it still counts as playable. Testnet4 only,
+ * as the late day. -> null (unset) | { ok, name (null: every family), dayStartMs } | { ok: false, why }
+ */
+export function lateDayDeadSetting(raw, networkId) {
+  const v = String(raw || '').trim();
+  if (!v) return null;
+  const m = /^(?:([a-z0-9][a-z0-9-]*):)?(\d{4}-\d{2}-\d{2})$/i.exec(v);
+  if (!m) return { ok: false, why: `ARENA_DUTY_LATE_DAY_DEAD=${v} is not [<game>:]<YYYY-MM-DD>` };
+  let net = null; try { net = networkOf(networkId); } catch { net = null; }
+  if (net !== 'testnet4') return { ok: false, why: `ARENA_DUTY_LATE_DAY_DEAD: a late day is testnet4's only, this network is ${net || 'unknown'}` };
+  const dayStartMs = Date.parse(`${m[2]}T00:00:00Z`);
+  if (!Number.isFinite(dayStartMs)) return { ok: false, why: `ARENA_DUTY_LATE_DAY_DEAD: ${m[2]} is no day` };
+  return { ok: true, name: m[1] ? m[1].toLowerCase() : null, dayStartMs };
+}
 /** Does family `f` (templateFamilies' { name }, keyed `key`) answer to a late-day setting's name: its key, or its game name with spaces as dashes. */
 export const lateDayNames = (setting, key, f) => !!setting && !!f && (String(key).toLowerCase() === setting.name
   || String(f.name || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-') === setting.name);
