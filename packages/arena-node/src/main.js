@@ -557,8 +557,18 @@ if (url) {
   const sharedTip = () => { if (!tipSeen.p || Date.now() - tipSeen.atMs >= 5000) tipSeen = { atMs: Date.now(), p: call('getblockcount').then(Number) }; return tipSeen.p; };
   const toHexMain = (b) => Buffer.from(b).toString('hex');
   const viewOf = async (contract) => {
+    // A TIP BELOW THE FIRST BLOCK THIS CENSUS READS IS NO VIEW YET (kanban #5936 round 2, a seat still syncing): for the testnet4
+    // census 158226 at tip 156035 the read ran 156036..156035 and gave a view of no blocks, kept as the round's view - "a chain
+    // view is at least one block", a 409, and a view no later read could extend (it links new blocks to its last one). No view
+    // is kept, the round has "no chain view" (the 202 of a round posted ahead), and the next ask reads again.
+    // The exact tip is asked again after the beacon's refresh: a chain that dropped below the first block in between is no view
+    // yet either (kanban #5936 round 3, from its review: shared tip 984, then 983, gave the same view of no blocks)
+    const first = censusFirstBlock(contract.censusHeight, networkOf(contract.networkId));
+    const notYet = () => Object.assign(new Error('this chain has not reached the first block that census reads'), { notYet: true });
+    if (await sharedTip() < first) throw notYet();
     const seen = await beacon.refresh(contract);
     const tip = Number(await call('getblockcount'));
+    if (tip < first) throw notYet();
     const deep = seen.ok ? seen.height + contract.censusConfirmations - 1 : 0;
     const to = Math.min(tip, Math.max(contract.censusHeight, deep));
     // a view that does not link - a kept hash from a branch the chain left - is read once more with fresh hashes (kanban #576)
@@ -568,8 +578,11 @@ if (url) {
     // SHORT OF THE BEACON'S DEPTH, a view is read again later (ORDER-2116, measured on the free pair 2026-10-01: a round
     // posted 15 min ahead was read before its beacon existed, kept for good, and never drew a committee - "no block in
     // this view is after this round's committee time"; no free round posted ahead was joinable).
+    // AND SHORT OF THE CENSUS HEIGHT (kanban #5936): a view that reached its beacon's depth below the census height was kept
+    // as complete, so its round's census could never be read - "that chain ends at height 38, before this round's census
+    // height 40" until a restart.
     if (view && typeof view === 'object') {
-      Object.defineProperty(view, 'shortOfBeacon', { value: !(seen.ok && tip >= deep), enumerable: false });
+      Object.defineProperty(view, 'shortOfBeacon', { value: !(seen.ok && tip >= deep) || tip < contract.censusHeight, enumerable: false });
       Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
       Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });
     }
@@ -775,7 +788,7 @@ if (url) {
             const links = !more.blocks.length || toHexMain(more.blocks[0].header.subarray(4, 36)) === toHexMain(blockHashOf(had.blocks[had.blocks.length - 1].header));
             if (!links) { views.set(key, await viewOf(contract)); return; }
             const view = { ...had, blocks: [...had.blocks, ...more.blocks] };
-            Object.defineProperty(view, 'shortOfBeacon', { value: false, enumerable: false });
+            Object.defineProperty(view, 'shortOfBeacon', { value: tip < contract.censusHeight, enumerable: false });
             Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
             Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });
             views.set(key, view);
@@ -809,6 +822,7 @@ if (url) {
       if (contract && !reading.has(key))
         reading.set(key, viewReads.run(() => viewOf(contract), Number(contract.committeeTimeMs)).then((v) => { views.set(key, v); viewFailed.delete(key); })
           .catch((e) => {
+            if (e && e.notYet) return;   // not a failed read: nothing is said, and no block read rests for it
             const why = String((e && e.message) || e);
             if (!failed || failed.why !== why) console.error(`[chain] view ${key} did not read: ${why}`);
             viewFailed.set(key, { atMs: Date.now(), why }); blocksFailedAtMs = Date.now();
