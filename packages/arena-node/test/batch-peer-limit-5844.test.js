@@ -21,11 +21,13 @@ async function heldAt(d, at, f) {
   try { return await f(); } finally { d.orderBook.now = now; }
 }
 
-const postAt = (w, d, at, record) => heldAt(d, at, async () => {
+async function post(w, d, record) {
   const r = await fetch(`http://127.0.0.1:${d.port}/batch?round=${toHex(w.rid)}`, { method: 'POST', body: JSON.stringify(record) });
   const body = (await r.text()).trim();
   return { status: r.status, why: r.status === 201 ? null : body };
-});
+}
+
+const postAt = (w, d, at, record) => heldAt(d, at, () => post(w, d, record));
 
 async function setUp(n) {
   const f = await world({ n, B });
@@ -82,5 +84,58 @@ test('#5844 (3 seats): the set of a lead that ended unsigned, posted by another 
     assert.equal(before.status, 201, `the lead's set did not sign at D - 1: ${before.why}`);
     assert.equal(after.status, 409, 'another seat\'s post of the lead\'s set signed at D + 1');
     assert.match(after.why, refusal);
+  } finally { await w.close(); }
+});
+
+// f run with seat d's clock passing D: its first `atD` readings are D, later ones D + 1. acceptSynced (POST /batch too) reads it three
+// times before it signs, the last in accept's own check: the set is checked at D and its signature comes at D + 1
+async function passingD(d, D, f, atD = 3) {
+  skipTo(D);
+  const now = d.orderBook.now;
+  let reads = 0;
+  d.orderBook.now = () => (++reads <= atD ? D : D + 1);
+  try { return await f(); } finally { d.orderBook.now = now; }
+}
+
+const batchRow = (w, d, k) => d.round.db.prepare('SELECT own_sig FROM market_batches WHERE round_id = ? AND k = ?').get(Buffer.from(w.rid), k);
+
+test('#5844 (3 seats): a set checked at D whose signature would come at D + 1 is refused with no signature, directly and over POST /batch', { timeout: 170000 }, async () => {
+  const { w, k, L, cutoff, D, O, peers, held, refusal } = await setUp(3);
+  try {
+    const record = setOf(w, k, L, [O]);
+    const direct = await passingD(peers[0], D, () => peers[0].orderBook.acceptSynced(w.rid, record));
+    const posted = await passingD(peers[1], D, () => post(w, peers[1], record));
+    console.log('  MEASURED #5844 clock passing D:', JSON.stringify({ limitMs: D - cutoff, direct: { ok: direct.ok, why: direct.why, storedAtMs: direct.storedAtMs }, posted }));
+    assert.equal(direct.ok, false, `acceptSynced signed k at D + 1 (stored ${direct.storedAtMs - cutoff} ms after the cutoff)`);
+    assert.match(direct.why, refusal);
+    assert.equal(posted.status, 409, 'POST /batch signed k at D + 1');
+    assert.match(posted.why, refusal);
+    assert.deepEqual(held(), ['ABSENT', 'ABSENT']);
+    assert.deepEqual(peers.map((d) => batchRow(w, d, k)), [undefined, undefined], 'a peer holds a row of k');
+  } finally { await w.close(); }
+});
+
+test('#5844 (3 seats): a seat holding k\'s certificate and no signature of its own signs k\'s set again at D, not once its clock passes D after the check', { timeout: 170000 }, async () => {
+  const { w, k, L, cutoff, D, peers, refusal } = await setUp(3);
+  try {
+    const [, away] = peers, sent = [], orig = L.orderBook.fetcher;
+    L.orderBook.fetcher = async (u, o) => {
+      const url = new URL(String(u));
+      if (url.pathname === '/batch') sent.push(JSON.parse(o.body));
+      if (url.pathname === '/batch' && url.port === String(away.port)) throw new Error('offline');
+      return orig(u, o);
+    };
+    skipTo(cutoff + 100);
+    const lead = await L.orderBook.lead(w.rid, k);
+    L.orderBook.fetcher = orig;
+    assert.equal(lead.certified, true, `setup: k's lead did not certify k: ${JSON.stringify(lead).slice(0, 200)}`);
+    assert.equal(away.orderBook.batchState(w.rid, k), 'CERTIFIED', 'setup: the seat away from the lead does not hold k\'s certificate');
+    assert.equal(batchRow(w, away, k)?.own_sig, null, 'setup: the seat away from the lead signed k');
+    const past = await passingD(away, D, () => away.orderBook.acceptSynced(w.rid, sent[0]));
+    const at = await heldAt(away, D, () => away.orderBook.acceptSynced(w.rid, sent[0]));
+    console.log('  MEASURED #5844 certificate re-sign:', JSON.stringify({ limitMs: D - cutoff, at: { ok: at.ok, fresh: at.fresh, why: at.why }, past: { ok: past.ok, why: past.why } }));
+    assert.ok(at.ok && at.fresh === false && at.signature, `the certified set was not signed again at D: ${at.why}`);
+    assert.equal(past.ok, false, 'the certified set checked at D was signed again at D + 1');
+    assert.match(past.why, refusal);
   } finally { await w.close(); }
 });
