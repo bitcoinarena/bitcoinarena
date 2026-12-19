@@ -1,3 +1,16 @@
+# HARD (owner 2026-12-19): a posted grid is not a running game - check every line on the seats
+
+Incident 12-18/19: Rock Paper Scissors had no free rounds for more than a day. The day grid was posted and confirmed, but every seat refused its free line (written at protocol 40 while 41 was in force); the paid line ran, the play test (paid only) stayed green, and the refusals sat unread in the duty log.
+
+- "Posted" and "confirmed" are not enough. Each evening and each morning, for every game and for EVERY line of its grid (free and paid): the seats took the series (taken count above 0), the committee is drawn, and the lobby lists the rounds. A line taken by 0 seats is a red alert the same hour, handled like a day without rounds (emergency playbook).
+- Read the seats' duty log for refusals every day. A "refused" with a reason other than an unreachable peer (wrong version, bond, census, proof) gets a card and a fix the same day.
+- The daily play test covers every line a game offers (free and paid), not only the paid one. A line without a test is not known to run.
+- The version a grid is written at and the version the seats accept must come from one source. After any change to a game's version pin, its client library or the protocol version, compare the two for the next grid BEFORE it is posted (written version = the version in force the seats will ask for).
+- Before a protocol version is activated (advert updates), the game versions built for it are proven and on the seats, and it is checked what the next posted grid will be written at. A protocol in force without rounds written at it delivers nothing to players.
+- A fix that needs seat restarts is planned back from the next grid posting (00:00Z), not from the roll window: if the roll comes after the posting, the grid is reposted after the roll per the playbook.
+
+English. Then Go.
+
 # HARD (owner 2026-12-19): at most 5 tasks at once
 
 - To save load, at most 5 tasks run at the same time: my own step plus running agents, each on its own card; at most 5 of ours In Progress. At 5, I finish, park (Waiting with who/until when) or hand back a card before I take or start another (owner 2026-12-19). This overrides the limit of 10 below.
