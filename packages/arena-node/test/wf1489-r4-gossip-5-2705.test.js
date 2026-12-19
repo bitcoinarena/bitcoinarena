@@ -10,10 +10,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { OrderBook } from '../src/order-batch.js';
+import { openStore } from '../src/store.js';
 
 const TOTAL = 96 * 1048576;
 const CHUNK = Buffer.alloc(1048576, 0x61);
@@ -32,7 +32,7 @@ test('wf1489 r4 gossip-5: one seat\'s padded 409 to GET /batch-proposal is not r
   await new Promise((ok) => evil.listen(0, '127.0.0.1', ok));
   const peer = `http://127.0.0.1:${evil.address().port}`;
   const secret = new Uint8Array(randomBytes(32));
-  const round = { db: new DatabaseSync(':memory:'), pubkey: schnorr.getPublicKey(secret), identity: { secret }, now: () => Date.now() };
+  const round = { db: openStore(), pubkey: schnorr.getPublicKey(secret), identity: { secret }, now: () => Date.now(), get: () => null };
   const ob = new OrderBook(round, { plugins: [], peersFor: () => [peer] });
   // the round's market as the leader holds it (only what lead() reads before it asks its peers)
   ob.market = () => ({ ok: true, needed: 2, contract: { nodes: [round.pubkey, round.pubkey], entryCloseMs: BigInt(Date.now() + 3600000) } });

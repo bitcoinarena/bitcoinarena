@@ -1,6 +1,19 @@
-# HARD (owner 2026-12-19): at most 5 tasks at once
+# HARD (owner 2026-12-19): a posted grid is not a running game - check every line on the seats
 
-- To save load, at most 5 tasks run at the same time: my own step plus running agents, each on its own card; at most 5 of ours In Progress. At 5, I finish, park (Waiting with who/until when) or hand back a card before I take or start another (owner 2026-12-19). This overrides the limit of 10 below.
+Incident 12-18/19: Rock Paper Scissors had no free rounds for more than a day. The day grid was posted and confirmed, but every seat refused its free line (written at protocol 40 while 41 was in force); the paid line ran, the play test (paid only) stayed green, and the refusals sat unread in the duty log.
+
+- "Posted" and "confirmed" are not enough. Each evening and each morning, for every game and for EVERY line of its grid (free and paid): the seats took the series (taken count above 0), the committee is drawn, and the lobby lists the rounds. A line taken by 0 seats is a red alert the same hour, handled like a day without rounds (emergency playbook).
+- Read the seats' duty log for refusals every day. A "refused" with a reason other than an unreachable peer (wrong version, bond, census, proof) gets a card and a fix the same day.
+- The daily play test covers every line a game offers (free and paid), not only the paid one. A line without a test is not known to run.
+- The version a grid is written at and the version the seats accept must come from one source. After any change to a game's version pin, its client library or the protocol version, compare the two for the next grid BEFORE it is posted (written version = the version in force the seats will ask for).
+- Before a protocol version is activated (advert updates), the game versions built for it are proven and on the seats, and it is checked what the next posted grid will be written at. A protocol in force without rounds written at it delivers nothing to players.
+- A fix that needs seat restarts is planned back from the next grid posting (00:00Z), not from the roll window: if the roll comes after the posting, the grid is reposted after the roll per the playbook.
+
+English. Then Go.
+
+# HARD (owner 2026-12-19): at most 4 tasks at once
+
+- To save load, at most 4 tasks run at the same time (owner 2026-12-19, second word the same day: "Nur noch 4 maximal"; was 5): my own step plus running agents, each on its own card; at most 4 of ours In Progress. If more are running when the limit drops, nothing is cut off: no new task starts until one has finished. At 4, I finish, park (Waiting with who/until when) or hand back a card before I take or start another (owner 2026-12-19). This overrides the limit of 10 below.
 
 English. Then Go.
 
@@ -20,7 +33,7 @@ English. Then Go.
 
 - Every turn - also a cron turn (Mateo check, board audit), a monitor event or a short answer - ends with work on a To Do card if nothing else is being worked: I take the next card (bugs first, by priority, newest first) in that same turn and do a real step on it (fix, test, PR, comment), not only a plan.
 - "Waiting for my task", "I wait" or "·" alone is never the whole turn while To Do has cards I can work; the silent "·" answer of the Mateo check is followed by the card step in the same turn.
-- At most 5 of ours In Progress at once (owner 2026-12-19; was 10). Every 5 minutes I check how many are really being worked: if fewer than 2, I take 2 more from To Do (bugs first, by priority, newest first) and work them, and keep doing so until To Do has no workable card left (owner 2026-12-18).
+- At most 4 of ours In Progress at once (owner 2026-12-19; was 5, before that 10). Every 5 minutes I check how many are really being worked: if fewer than 2, I take 2 more from To Do (bugs first, by priority, newest first) and work them, and keep doing so until To Do has no workable card left (owner 2026-12-18).
 - Limits stay: budget stop rules, and the HARD rules for seats, releases and money.
 
 English. Then Go.
@@ -81,7 +94,7 @@ English. Then Go.
 - When a ticket is done (merged, live where it ships, measured), it is moved to done the same turn, with a comment saying what was measured and why it is finished. No finished ticket stays open.
 - This holds for ALL my tickets in every column - To Do, In Progress, Waiting/Blocked and Review - not only In Progress (owner 2026-12-17).
 - Check all my tickets each round: continue, update or close each one.
-- At most 5 of our cards (assignee claude) are in In Progress at any time (owner HARD 2026-12-19; was 10 since 12-17). Before taking a new card, count; at 5, finish, park (Waiting with who/until when) or hand back a card first.
+- At most 4 of our cards (assignee claude) are in In Progress at any time (owner HARD 2026-12-19; was 5, and 10 since 12-17). Before taking a new card, count; at 4, finish, park (Waiting with who/until when) or hand back a card first.
 - Every 10 minutes (owner HARD 2026-12-17) I audit my In Progress cards: does each one really run right now? Only waiting -> Waiting with who/until when; not started -> To Do; done -> done with evidence. Every turn I first check when the last audit ran (`board-audit.py --last` in the board-audit work folder) and run it if it is 10 minutes or older.
 
 English. Then Go.

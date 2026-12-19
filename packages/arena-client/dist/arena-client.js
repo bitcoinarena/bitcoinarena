@@ -2696,6 +2696,1549 @@ function onCurveX(x) {
 /** Is `k` a 33-byte compressed secp256k1 point: 0x02 or 0x03, then an x on the curve? */
 const isCompressedPoint = (k) => k instanceof Uint8Array && k.length === 33 && (k[0] === 0x02 || k[0] === 0x03) && onCurveX(k.subarray(1));
 
+// ---- arena-protocol/src/payout.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// The payout table. Pure, and identical in node, client and replayer.
+//
+// Millisatoshi BigInt throughout. No float goes anywhere near money - not for
+// a share, not for a rank weight, not for a percentage. Every division here is
+// integer division with an explicit remainder, and the remainder is then
+// distributed by a rule rather than dropped.
+
+
+
+
+
+
+const DELIVERED = 'DELIVERED';
+const FAILED = 'FAILED';
+const FORFEIT = 'FORFEIT';
+const VOID = 'VOID';
+
+/**
+ * An entry that never left the door.
+ *
+ * Section 14's ladder names both - "VOID / ENTRY_VOID (refund; reachable only
+ * from PROVISIONAL)" - and section 18 gives them one pool rule: "VOID and
+ * ENTRY_VOID entries neither contribute to nor draw from the pool." 23.2 gives
+ * them one hold: do nothing, it expires, the wallet is refunded.
+ *
+ * So they behave alike everywhere money is counted, and they are still two
+ * words, because they say different things about what happened. VOID is a
+ * round that was played and could not be settled; ENTRY_VOID is an entry that
+ * never activated - section 16: "before stake commitment: no financial entry
+ * exists; no loss". Writing the second as the first would record a round
+ * nobody played.
+ */
+const ENTRY_VOID = 'ENTRY_VOID';
+
+/** The two words that mean the stake goes home and the pool never sees it. */
+const REFUNDS = [VOID, ENTRY_VOID];
+const isRefund = (outcome) => REFUNDS.includes(outcome);
+
+/**
+ * F′: F WITH THE STAKES THE FEDERATION NO LONGER HOLDS READ AS REFUNDED (RULED 2026-11-06, kanban #1146 A). A loser's stake lock that is gone before the
+ * settlement - spent by a forfeit, or run out and refunded to its player - cannot be claimed, so its entry leaves the pool as a refunded one does: the
+ * same table code then makes F′, and every seat that reads the same gone locks builds the same bytes. `gone` is a Set of player key hex (or a Map /
+ * array of them). THE ONE COPY: the settlement's table (lock-settlement.js through settlement.js planOf) and offence (b)'s real loss (slash.js
+ * namedClaimLosses) both read F′ from here. An entry already a refund stays as it is.
+ */
+function withGoneStakes(entries, gone) {
+  const keys = gone instanceof Set ? gone : new Set(gone instanceof Map ? gone.keys() : (gone || []));
+  if (!keys.size) return entries;
+  const hexOf = (k) => (k instanceof Uint8Array ? toHex(k) : String(k).toLowerCase());
+  return entries.map((e) => (e && !isRefund(e.outcome) && keys.has(hexOf(e.pubkey || e.playerPubkey)) ? { ...e, outcome: ENTRY_VOID, stakeGone: true } : e));
+}
+
+/**
+ * WHAT OF AN ENTRY'S STAKE IS GAME MONEY, AND THIS IS THE ONLY PLACE THAT SAYS.
+ *
+ * 22A, "Collection: inclusive in the stake (changed)": wallet commitment 100
+ * sat, node fee 2, donation 2, "net game stake 96 sat -> the pool". "'Play for
+ * 100' now means 100 leaves the wallet." So `stakeMsat` is the commitment -
+ * the one number the player approves - and the fee and the donation come OUT
+ * of it. What is left is what the stake lock holds, what a loser's claim
+ * puts in the pool, what a qualifier's returned lock hands back, and what a
+ * qualifier's share is weighted by.
+ *
+ * Until 6e this repo read 18's older sentence instead - fees "charged on top
+ * of the stake" - and the net stake did not exist: a loser who had donated 2%
+ * credited the pool with 100000 msat where 96000 was game money, and the hold
+ * invoice for the net was refused. The spec keeps the fee and the donation OUT
+ * of the pool wallet (23.5: "paid from separate entry-time commitments"), and
+ * a DELIVERED hold is cancelled back to its player (23.2), so a hold for the
+ * whole commitment would hand every winner their own fee back.
+ *
+ * ALL THREE NUMBERS ARE REQUIRED. An entry with no fee or no donation named is
+ * refused rather than read as zero, because zero is exactly the on-top reading
+ * coming back through a missing field.
+ */
+// A FREE ROUND IS THREE ZEROS, NOT THREE MISSING FIELDS. Every entry the door
+// takes is decoded from signed bytes, so its three amounts are BigInt whether
+// the round asks 0 or 100000; the free round the owner photographed refused at
+// 11:15 was a daemon started between two edits, when the fee rule already
+// asked for the donation and the door did not yet pass it. Coercing a missing
+// or numeric amount to BigInt here would hide exactly that kind of wiring
+// fault - and a float stake is refused outright, as it always was.
+function netStakeMsat(e) {
+  if (!e || typeof e.stakeMsat !== 'bigint' || typeof e.feeMsat !== 'bigint'
+      || typeof e.donationMsat !== 'bigint')
+    throw new Error('stakes must be BigInt millisatoshi, and an entry names its stake, its fee '
+      + 'and its donation: the net stake is the first less the other two (22A)');
+  const stake = e.stakeMsat;
+  const fee = e.feeMsat;
+  const donation = e.donationMsat;
+  if (stake < 0n || fee < 0n || donation < 0n)
+    throw new Error('a stake, a fee and a donation cannot be negative');
+  const net = stake - fee - donation;
+  if (net < 0n)
+    throw new Error(`a fee of ${e.feeMsat} and a donation of ${e.donationMsat} come out of a `
+      + `stake of ${e.stakeMsat}, and cannot come to more than it`);
+  return net;
+}
+
+/**
+ * Rank weights as EXACT INTEGERS.
+ *
+ * The curve is geometric with r = 3/4 (spec 18A.4). Written as a float it
+ * would be 0.75^(i-1), which is unrepresentable and would put rounding
+ * between two nodes' payout tables. Multiplied through by 4^(K-1) it becomes
+ *
+ *     w_i = 3^(i-1) * 4^(K-i)
+ *
+ * which is an integer, sums exactly, and gives identical shares everywhere.
+ */
+function rankWeights(k) {
+  if (k <= 0) return [];
+  const w = [];
+  for (let i = 1; i <= k; i++) w.push(3n ** BigInt(i - 1) * 4n ** BigInt(k - i));
+  return w;
+}
+
+/** K = ceil(qualifiers / 4), at least one. Spec 18A.4. */
+const payingRanks = (qualifiers) =>
+  qualifiers <= 0 ? 0 : Math.max(1, Math.ceil(qualifiers / 4));
+
+/**
+ * The order leftover millisatoshi are handed out in.
+ *
+ * Deterministic and unguessable in advance: ascending H(round_id || pubkey).
+ * Dropping the remainder instead would break the sum invariant below, and
+ * giving it to the top rank would be a silent extra prize.
+ */
+const remainderKey = (roundId, pubkey) => {
+  const w = new Writer();
+  w.bytes32(roundId);
+  w.bytes32(pubkey);
+  return bytesToBigInt(taggedHash(TAG.remainder, w.finish()));
+};
+function remainderOrder(roundId, entries) {
+  return entries
+    .map((e) => ({ e, key: remainderKey(roundId, e.pubkey) }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map((x) => x.e);
+}
+
+/**
+ * computePayoutTable
+ *
+ * `entries` carry: pubkey (32 bytes), the entry's own stakeMsat, feeMsat and
+ * donationMsat (BigInt), outcome, score. Every amount below is the NET stake
+ * (`netStakeMsat`); the commitment itself appears nowhere in the table.
+ * Returns a payout per entry plus the pool that produced it.
+ *
+ * The invariant at the end is the whole point of the function. If it does not
+ * hold the node REFUSES TO SIGN rather than signing something inconsistent -
+ * one assertion that catches a whole class of mistakes for free.
+ */
+/**
+ * A QUALIFIER (§18): DELIVERED and score >= min_score. One rule, read by the
+ * payout table, by the preimage release and by the forfeit (W5b) - a Delivered
+ * run below the score is not a qualifier; it keeps its stake by the refund.
+ */
+const isQualifier = (e, minScore = 0) => e.outcome === DELIVERED && e.score >= minScore;
+
+/**
+ * TOP-N PRIZE SPLITS (feature 3; manifest.js PAYOUT_RULE.TOP_SPLIT). A replayed game's manifest may pay its
+ * pot by fixed shares over its top places instead of §18A's curve - [10000] winner takes all, [5000, 3000, 2000] the
+ * classic 50/30/20. The shares are basis points of the pot: 1 to PAYOUT_SHARES_MAX of them, each a whole number of at
+ * least 1, none above the place before it (a lower place is never paid more than a higher one), together exactly
+ * PAYOUT_SHARES_TOTAL - so no basis point is left for anyone to keep, and none is invented. One rule, read by the
+ * manifest's encoder (what a developer may sign) and by `computePayoutTable` (what a table may be computed with).
+ */
+const PAYOUT_SHARES_MAX = 10;
+const PAYOUT_SHARES_TOTAL = 10000;
+function payoutSharesFit(shares) {
+  if (!Array.isArray(shares) || shares.length < 1 || shares.length > PAYOUT_SHARES_MAX)
+    return { ok: false, why: `a top split names 1 to ${PAYOUT_SHARES_MAX} shares` };
+  for (let i = 0; i < shares.length; i++) {
+    const s = shares[i];
+    if (!Number.isInteger(s) || s < 1 || s > PAYOUT_SHARES_TOTAL)
+      return { ok: false, why: `a top split's share is a whole number of basis points, 1 to ${PAYOUT_SHARES_TOTAL}; place ${i + 1} names ${s}` };
+    if (i > 0 && s > shares[i - 1])
+      return { ok: false, why: `a top split never pays a lower place more: place ${i + 1} names ${s} bps after ${shares[i - 1]}` };
+  }
+  const sum = shares.reduce((t, s) => t + s, 0);
+  if (sum !== PAYOUT_SHARES_TOTAL) return { ok: false, why: `a top split's shares come to ${PAYOUT_SHARES_TOTAL} bps (the whole pot); these come to ${sum}` };
+  return { ok: true };
+}
+
+// `payoutShares`: the round's game's top split (manifest.js payoutSharesOf), or null for §18A's rank curve - the default,
+// so every caller that names none computes exactly the table it always did.
+// `protocolVersion`: the round contract's version. From TIE_SALT_VERSION (29) equal scores are ordered by H(round_id || pubkey), the
+// remainder rule's key (kanban #1614); below it, or unnamed, by the bare key as every round already played was.
+function computePayoutTable({ roundId, entries, minScore = 0, payoutShares = null, protocolVersion = null }) {
+  if (payoutShares !== null && payoutShares !== undefined) {
+    const fit = payoutSharesFit(payoutShares);
+    if (!fit.ok) throw new Error(fit.why);
+  }
+  const split = payoutShares !== null && payoutShares !== undefined;
+  const net = new Map(entries.map((e) => [e, netStakeMsat(e)]));
+
+  const activated = entries.filter((e) => !isRefund(e.outcome));
+  const pool = activated
+    .filter((e) => e.outcome === FAILED || e.outcome === FORFEIT)
+    .reduce((s, e) => s + net.get(e), 0n);
+
+  // Qualification is generous on purpose: a cautious player keeps their stake
+  // and simply does not place. Disqualifying them would move their stake into
+  // the pool, which is a levy on a legal strategy rather than balance.
+  // TIES (kanban #1614): from protocol 29 decided by the same rule the remainder uses, H(round_id || pubkey), so the
+  // order is neither the order the entries arrived in nor a key the player ground to win every tie; below 29 by the bare
+  // key, as the rounds already played were settled
+  const salted = saltsTies(protocolVersion);
+  const tieKey = salted ? new Map(entries.map((e) => [e, remainderKey(roundId, e.pubkey)])) : null;
+  const qualifiers = activated
+    .filter((e) => isQualifier(e, minScore))
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (salted) {
+        const ka = tieKey.get(a), kb = tieKey.get(b);
+        if (ka !== kb) return ka < kb ? -1 : 1;
+      }
+      return compareBytes(a.pubkey, b.pubkey);
+    });
+
+  // WHOSE STAKE ACTUALLY ENTERS THE POT.
+  //
+  // Not every activated entry. A delivered player below the score "keeps their
+  // stake and simply does not place" - the comment above has always said so -
+  // and the table paid them ZERO, which with a settled hold is the operator
+  // keeping it. With no loser in the round the pool is empty, the check below
+  // was skipped, and nothing noticed. They are excluded from the pot instead:
+  // their lock returns to them and the money never leaves them.
+  //
+  // This set is returned, so `lockActions` (lock-action.js) cannot decide it differently.
+  // Two places deciding which stakes move is two places to get it wrong.
+  const keepsTheirStake = (e) => e.outcome === DELIVERED && e.score < minScore;
+  const settling = activated.filter((e) => !keepsTheirStake(e));
+
+  const payouts = new Map();
+  for (const e of activated) payouts.set(e, 0n);
+  for (const e of qualifiers) payouts.set(e, net.get(e));       // net stake back
+
+  // THE PAYING PLACES: §18A's K = ceil(qualifiers / 4) under the curve; under a top split, its places - or every
+  // qualifier, when fewer qualified than it has places
+  const k = split ? Math.min(payoutShares.length, qualifiers.length)
+    : Math.min(payingRanks(qualifiers.length), qualifiers.length);
+
+  // 22A'S NET-STAKE WEIGHTING (M3.2-6e, ruled 2026-09-13, pick A). With an
+  // inclusive donation "players no longer contribute equally", and left there
+  // "donating would be rewarded twice". So within the paying ranks a player's
+  // weight is its §18A rank weight TIMES its own net stake, the pool is split
+  // in proportion to those weights - each share floored - and the leftover goes
+  // out by §18A.6's rule, ascending H(round_id || pubkey), unchanged. The pool
+  // is spent exactly.
+  //
+  // WITH EVERY NET EQUAL THE NET CANCELS EXACTLY: floor(pool*w*n / (W*n)) is
+  // floor(pool*w / W), so such a table is byte-identical to the unweighted one
+  // and no round played with no donation moves.
+  //
+  // THE LIMIT, ACCEPTED: with one paying rank - every round of four qualifiers
+  // or fewer - the winner takes the whole pool whatever it donated; "no double
+  // reward for donating" bites only when two or more ranks pay.
+  //
+  // Measured before (TASKBOOK, 6e): qualifiers with different nets were refused
+  // and every hold expired - one 2% donor, and the pool got 0 of the loser's
+  // 98000 msat.
+  //
+  // A TOP SPLIT IS THE SAME ARITHMETIC WITH ITS SHARES FOR THE CURVE: place i's weight is its share in bps
+  // times its own net stake, so 22A's pick A holds for it unchanged (no double reward for donating; with every net equal
+  // the net cancels and the pot is split exactly by the shares), the floors and the leftover go exactly as above, and the
+  // pot is spent exactly.
+  //
+  // FEWER QUALIFIERS THAN PLACES: the unused places' shares go to the qualifiers PRO RATA TO THEIR OWN SHARES - the
+  // weights are renormalised over the places filled, so [5000, 3000, 2000] with two qualifiers pays 5000/8000 and
+  // 3000/8000 of the pot (62.5 % / 37.5 %), and with one, the whole pot. Picked over the alternatives because it is no
+  // second rule (the same weighted split, over fewer places), it keeps the order of the places (a higher place still never
+  // gets less), and it hands out the whole pot with no share left for an operator to keep; "unused shares to the winner"
+  // would be a silent extra prize for first place, and "unused shares split evenly" would bend the proportions between
+  // the places the developer signed.
+  const weights = (split ? payoutShares.slice(0, k).map((s) => BigInt(s)) : rankWeights(k))
+    .map((w, i) => w * net.get(qualifiers[i]));
+  const total = weights.reduce((s, w) => s + w, 0n);
+
+  // A TIE AT A PAID PLACE IS ONE SHARE, SPLIT EVENLY (kanban #2687, ruling #2776, protocol 31): see evenTieShares below
+  let reserveMsat = 0n;
+  if (splitsTies(protocolVersion)) {
+    const even = evenTieShares({ roundId, qualifiers, k, pool, net, split, payoutShares });
+    if (even) {
+      for (const [e, share] of even.shares) payouts.set(e, payouts.get(e) + share);
+      reserveMsat = even.reserveMsat;
+      const paid31 = [...payouts.values()].reduce((s, v) => s + v, 0n);
+      const staked31 = settling.reduce((s, e) => s + net.get(e), 0n);
+      if (qualifiers.length > 0 && paid31 + reserveMsat !== staked31)
+        throw new Error(`payout invariant broken: paid ${paid31} and ${reserveMsat} to the reserves against staked ${staked31}`);
+      return { pool, qualifiers: qualifiers.length, payingRanks: even.payingRanks, settling, activated, reserveMsat,
+        table: activated.map((e) => ({ pubkey: e.pubkey, amountMsat: payouts.get(e) })) };
+    }
+  }
+
+  let handed = 0n;
+  if (total > 0n && pool > 0n) {
+    for (let i = 0; i < k; i++) {
+      const share = (pool * weights[i]) / total;              // floor
+      payouts.set(qualifiers[i], payouts.get(qualifiers[i]) + share);
+      handed += share;
+    }
+    // whatever the floors left behind, one millisatoshi at a time
+    let left = pool - handed;
+    if (left > 0n) {
+      const order = remainderOrder(roundId, qualifiers.slice(0, k));
+      for (let i = 0; left > 0n; i = (i + 1) % order.length) {
+        payouts.set(order[i], payouts.get(order[i]) + 1n);
+        left -= 1n;
+      }
+      handed = pool;
+    }
+  }
+
+  const paid = [...payouts.values()].reduce((s, v) => s + v, 0n);
+  const staked = settling.reduce((s, e) => s + net.get(e), 0n);
+
+  // The fee and the donation come out of the commitment before anything here
+  // (22A), so the equality is over NET stakes and neither appears in it. It
+  // no longer waits for a non-empty pool: an empty one was where the cautious
+  // player's stake went missing.
+  if (qualifiers.length > 0 && paid !== staked)
+    throw new Error(`payout invariant broken: paid ${paid} against staked ${staked}`);
+
+  return {
+    pool,
+    qualifiers: qualifiers.length,
+    payingRanks: k,
+    settling,
+    activated,
+    reserveMsat: 0n,
+    table: activated.map((e) => ({ pubkey: e.pubkey, amountMsat: payouts.get(e) })),
+  };
+}
+
+/**
+ * THE PAID PLACES WITH TIES SPLIT EVENLY (protocol 31, kanban #2687, ruling #2776): `qualifiers` in place order (score first). Entries tied on
+ * score are one group; a group that reaches a paid place (one of the first `k`) occupies its places p..p+n-1 and shares the sum of their weights -
+ * the places past k weigh nothing - EQUALLY: no order among its members is ever computed. 22A's net weighting is kept order-free: a place's
+ * weight times its occupant's net stake for an untied place, and for a group the mean of its places' weights times the sum of its members'
+ * nets. Each untied place's and each group's share is floored; a group's share is divided by its size and the odd msat of that division goes
+ * to the protocol reserves; what the floors leave goes as before by H(round_id || pubkey), over the untied paid places only (to the reserves
+ * when every paid place is in a tie). Answers null when no paid place is tied (the table is then exactly the protocol-29 one).
+ */
+function evenTieShares({ roundId, qualifiers, k, pool, net, split, payoutShares }) {
+  if (k === 0 || pool <= 0n) return null;
+  const groups = [];
+  for (let i = 0; i < qualifiers.length;) {
+    let j = i + 1;
+    while (j < qualifiers.length && qualifiers[j].score === qualifiers[i].score) j++;
+    if (i < k) groups.push({ from: i, members: qualifiers.slice(i, j) });
+    i = j;
+  }
+  if (!groups.some((g) => g.members.length > 1)) return null;
+  const placeW = split ? payoutShares.slice(0, k).map((s) => BigInt(s)) : rankWeights(k);
+  const wAt = (p) => (p < k ? placeW[p] : 0n);
+  // weights over a common scale L (the least common multiple of the group sizes), so a group's mean place weight stays whole
+  const gcd = (a, b) => (b === 0n ? a : gcd(b, a % b));
+  const L = groups.reduce((l, g) => { const n = BigInt(g.members.length); return (l * n) / gcd(l, n); }, 1n);
+  const units = groups.map((g) => {
+    const n = BigInt(g.members.length);
+    let sumW = 0n; for (let p = g.from; p < g.from + g.members.length; p++) sumW += wAt(p);
+    const nets = g.members.reduce((s, e) => s + net.get(e), 0n);
+    return { g, n, weight: (sumW * (L / n)) * nets };
+  });
+  const total = units.reduce((s, u) => s + u.weight, 0n);
+  if (total <= 0n) return null;
+  const shares = new Map();
+  let handed = 0n, reserveMsat = 0n;
+  const untied = [];
+  for (const u of units) {
+    const share = (pool * u.weight) / total;
+    handed += share;
+    if (u.n === 1n) { shares.set(u.g.members[0], share); untied.push(u.g.members[0]); continue; }
+    const each = share / u.n;
+    for (const e of u.g.members) shares.set(e, each);
+    reserveMsat += share - each * u.n;   // the odd msat of the tie's division: the reserves', no player's
+  }
+  let left = pool - handed;
+  if (left > 0n) {
+    const paidUntied = untied.filter((e) => wAt(qualifiers.indexOf(e)) > 0n);
+    if (!paidUntied.length) { reserveMsat += left; left = 0n; }
+    else {
+      const order = remainderOrder(roundId, paidUntied);
+      for (let i = 0; left > 0n; i = (i + 1) % order.length) { shares.set(order[i], shares.get(order[i]) + 1n); left -= 1n; }
+    }
+  }
+  const payingRanks = Math.max(k, ...groups.map((g) => g.from + g.members.length));
+  return { shares, reserveMsat, payingRanks };
+}
+
+/**
+ * THE TABLE AS BYTES, so a node can sign one thing and a stranger can check
+ * the same thing years later.
+ *
+ * §20 fixes `F` and says "nodes sign the payout-table hash" - it does not fix
+ * the bytes that hash is taken over. `TYPE_PAYOUT_TABLE` was reserved for this
+ * object before anything used it, so filling that slot is the same move the
+ * objection made when the spec gave a field list and no encoding: the layout
+ * is written down here rather than left for two implementations to guess at
+ * differently.
+ *
+ * THE ROUND IS IN IT. Without it a table is a list of amounts that could
+ * belong to any round with the same players, and a signature over it would
+ * carry across rounds - which is exactly the replay a tagged hash exists to
+ * stop one level down.
+ *
+ * THE ORDER IS THE TABLE'S OWN. `computePayoutTable` returns rows in
+ * `activated` order, which is the caller's entry order, so it is sorted here
+ * by pubkey: two honest nodes handed the same entries in a different order
+ * must sign the same bytes, or `F` being deterministic buys nothing.
+ */
+function encodePayoutTable({ roundId, table }) {
+  const w = new Writer();
+  w.u8(TYPE_PAYOUT_TABLE);
+  w.u16(PROTOCOL_VERSION);
+  w.bytes32(roundId);
+  const rows = [...table].sort((a, b) => compareBytes(a.pubkey, b.pubkey));
+  w.vec(rows, (row, ww) => {
+    ww.bytes32(row.pubkey);
+    ww.u64(row.amountMsat);
+  });
+  return w.finish();
+}
+
+function decodePayoutTable(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_PAYOUT_TABLE) throw new Error('not a payout table');
+  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
+  const roundId = r.bytes32();
+  const table = r.vec((rr) => ({ pubkey: rr.bytes32(), amountMsat: rr.u64() }));
+  if (r.at !== bytes.length) throw new Error('trailing bytes after the payout table');
+  return { roundId, table };
+}
+
+/** What §20's "nodes sign the payout-table hash" means, in bytes. */
+const payoutTableId = (t) => taggedHash(TAG.payoutTable, encodePayoutTable(t));
+
+// Exported because `interest.js` needs the same total order over ids, and a
+// second copy of a comparator is a second place for it to drift - the reason
+// `slotsForRole` imports 22A's pool mapping rather than restating it.
+
+/**
+ * WHAT AN ENTRY BECOMES WHEN THE COMMITTEE COULD NOT AGREE.
+ *
+ * Section 13C's no-quorum rule, and its asymmetry is the whole of it: "a
+ * player cannot manufacture a refund by causing disagreement, because the only
+ * way a player can cause it is equivocation, and equivocation forfeits.
+ * Everything else that goes wrong is the infrastructure's fault and refunds."
+ *
+ *   a result with 5-of-7            the committee agreed; this rule does not
+ *                                   apply and says so rather than guessing
+ *   a proven fork, no quorum        FORFEIT. The stake joins the loser pool.
+ *   no proof, no quorum             VOID. The entry is excluded from the pool
+ *                                   and from the payout table, and the stake
+ *                                   goes back.
+ *
+ * THE PROOF IS TAKEN AS ALREADY CHECKED, and that is deliberate rather than
+ * lax: `provesEquivocation` verifies signatures and needs a curve, this
+ * package carries none, and a decision that re-verified would need one here.
+ * The caller passes what it has verified - a node that publishes a proof has
+ * verified it, and a caller that passes `true` on an unchecked object has
+ * forfeited somebody's stake on its own say-so.
+ *
+ * PLAYER_LOST IS NOT A WORD HERE. FORFEIT already names the case where the
+ * player's own conduct costs the stake, and a synonym would be a second word
+ * for one outcome and a second place to get it wrong.
+ */
+function noQuorumOutcome({ signatures, needed, equivocationProven, state }) {
+  if (!Number.isInteger(signatures) || signatures < 0)
+    throw new Error('signatures is a count of committee members, and cannot be negative');
+  if (!Number.isInteger(needed) || needed <= 0)
+    throw new Error('the threshold is a positive count of committee members');
+
+  // A FINAL RESULT CANNOT BE VOIDED, AND THIS IS WHERE THAT IS SAID.
+  //
+  // Section 14's ladder: "PROVISIONAL -> VOID / ENTRY_VOID (refund; REACHABLE
+  // ONLY FROM PROVISIONAL)", and its opening line: "once a player's result is
+  // FINAL, later infrastructure failure does not erase it."
+  //
+  // Measured before this refusal existed: a result that five committee members
+  // had signed, whose objection window had closed, answered FINAL - and this
+  // function, asked afterwards with a low count, answered VOID. Both were
+  // right on their own and nothing crossed them, so a settled round could be
+  // refunded after the fact. That is the escape hatch section 14 exists to
+  // shut, and it is the operator's as much as the player's: a node that went
+  // quiet after finality could unmake a loss.
+  if (state === 'FINAL')
+    return {
+      outcome: null,
+      why: 'that result is already FINAL, and a later failure does not erase it: '
+        + 'VOID is reachable only from PROVISIONAL',
+    };
+
+  if (signatures >= needed)
+    return { outcome: null, why: `the committee agreed: ${signatures} of ${needed}` };
+
+  if (equivocationProven === true)
+    return {
+      outcome: FORFEIT,
+      why: `no quorum at ${signatures} of ${needed}, and the player signed two `
+        + 'chains: 13B forfeits the entry',
+    };
+
+  return {
+    outcome: VOID,
+    why: `no quorum at ${signatures} of ${needed}, and nothing shows the player `
+      + 'caused it: the fault is the operator side and the stake goes back',
+  };
+}
+
+/**
+ * 5-of-7, the threshold on both preimage shares and settlement signatures. What each outcome does to its stake lock
+ * under it is lock-action.js (§23.2): the hold invoice's vocabulary that stood here - its three actions and their wire
+ * bytes, its settle-or-cancel split, its state machine and its invoice check - is deleted with the custody it served
+ * (§23.6, RULED 2026-09-22 22:59; cut 6b, RULED 2026-09-24).
+ */
+const SETTLEMENT_THRESHOLD = 5;
+
+// ---- arena-protocol/src/contribution.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// CONTRIBUTION AGREEMENTS: A SHARE EARNED BY RESULTS THE CHAIN CAN READ (spec §27A.4.2, RULED 2026-11-08, kanban #1346).
+//
+// A person who markets the Arena is paid from the protocol developers' donation set, and the whole agreement lives in the node: every
+// target, percentage and date is a record, and his share is what the chain says he has earned. This module is pure: the records (their
+// bytes, ids and digests) and the reader that turns facts every seat holds into his vested share_bps at a height.
+//
+//   ContributionAgreement   an entry of a donation set (§27A.4.1), signed by the contributor's own recipient key too
+//   ContributionLeave       his key: the unvested part lapses, the vested part pays for tail_blocks, then ends
+//   ContributionTermination the cold admin key, with a cause: the unvested part lapses and the vested part ends at once
+//
+// THE FACTS (`contributionFacts`): one row per paid entry of a round that COUNTS (kanban #1218) - { height (the round's census height),
+// identity (hex, kanban #1276's proof), frontendPk (hex or null), grossMsat }. Rounds a seat cannot check are not facts, for him as for
+// the leaderboard. Two seats holding the same facts answer the same share at every height.
+
+
+
+// donation.js reads this module (a set entry carries an agreement), so its constants are restated here rather than imported: the same values
+const CONTRIB_KEY_BYTES = 33, CONTRIB_BPS_TOTAL = 10000, CONTRIB_DAY_BLOCKS = 144;
+const isContribRecipientKey = (b) => b instanceof Uint8Array && b.length === CONTRIB_KEY_BYTES && (b[0] === 0x02 || b[0] === 0x03);
+
+/** The four milestones, in the agreement's tranche order (§27A.4.2's table). */
+const MILESTONES = Object.freeze(['first-paid', 'retention', 'gross-share', 'new-share']);
+/** T2: a T1 identity counts once it has a paid entry this many blocks (4 weeks) after its first. */
+const RETENTION_BLOCKS = 4032;
+/** T1 and T2's counts, T3's gross share and T4's new-identity share and run of windows (§27A.4.2). */
+const T1_IDENTITIES = 1000, T2_RETAINED = 300, T3_GROSS_BPS = 2000, T4_NEW_BPS = 3000, T4_WINDOWS = 6, T4_WINDOW_BLOCKS = 4320;
+/**
+ * THE MILESTONES' SCALE PER NETWORK (RULED 2026-11-08, kanban #1349, as LOCK_STALL_BLOCKS is per network): mainnet and testnet4 run §27A.4.2's
+ * numbers; regtest and a devnet run the same rules at test scale - T1 3 identities, T2 2 of them back after 6 blocks, T3 20 % over a 12-block
+ * window, T4 30 % in 3 windows of 6 blocks, and a read lag of 6 blocks in place of 288. Not fields of the agreement: every agreement on a
+ * network reads the same scale. `t3WindowBlocks` null: T3 reads the tranche's own window_blocks.
+ */
+const SPEC_SCALE = Object.freeze({ t1Identities: T1_IDENTITIES, t2Retained: T2_RETAINED, retentionBlocks: RETENTION_BLOCKS, t3GrossBps: T3_GROSS_BPS,
+  t3WindowBlocks: null, t4NewBps: T4_NEW_BPS, t4Windows: T4_WINDOWS, t4WindowBlocks: T4_WINDOW_BLOCKS, lagBlocks: 288 });
+const TEST_SCALE = Object.freeze({ t1Identities: 3, t2Retained: 2, retentionBlocks: 6, t3GrossBps: 2000, t3WindowBlocks: 12,
+  t4NewBps: 3000, t4Windows: 3, t4WindowBlocks: 6, lagBlocks: 6 });
+const CONTRIBUTION_SCALE = Object.freeze({ mainnet: SPEC_SCALE, testnet4: SPEC_SCALE, regtest: TEST_SCALE, devnet: TEST_SCALE });
+/** The scale a network reads (an unknown name reads mainnet's). */
+const contributionScaleOf = (network) => CONTRIBUTION_SCALE[network] || SPEC_SCALE;
+/** The reference agreement (§27A.4.2): 2.5 % for time, 4 x 2.5 % for results, a 30 % attribution floor, a 12-month tail, three years to meet a tranche. */
+const REFERENCE_AGREEMENT = Object.freeze({
+  base: Object.freeze({ targetBps: 250, cliffBlocks: 26280, days: 730 }),
+  tranche: Object.freeze({ bps: 250, windowBlocks: 12960, expiresAfter: 157680 }),
+  attributionFloorBps: 3000, tailBlocks: 52560,
+});
+
+// a site key is a website payout key, as an Entry Contract's frontend_pk (§22A): 33 bytes, compressed
+const CONTRIB_SITE_KEY_BYTES = 33;
+const isContribSiteKey = (b) => b instanceof Uint8Array && b.length === CONTRIB_SITE_KEY_BYTES && (b[0] === 2 || b[0] === 3);
+const contribHexOf = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
+const isContribU32 = (n) => Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
+
+/** Is this agreement well formed? { ok } or { ok: false, why }. */
+function agreementStands(a) {
+  if (!a || !isContribRecipientKey(a.recipientPk)) return { ok: false, why: 'an agreement names the contributor\'s recipient key (33 bytes)' };
+  if (!Array.isArray(a.siteKeys) || !a.siteKeys.length || a.siteKeys.length > 256 || !a.siteKeys.every(isContribSiteKey))
+    return { ok: false, why: 'an agreement names 1 to 256 site keys, 33-byte compressed keys each' };
+  if (new Set(a.siteKeys.map(toHex)).size !== a.siteKeys.length) return { ok: false, why: 'a site key is named twice' };
+  if (!isContribU32(a.startHeight)) return { ok: false, why: 'start_height is a block height' };
+  const b = a.base || {};
+  if (!Number.isInteger(b.targetBps) || b.targetBps < 0 || !isContribU32(b.cliffBlocks) || !Number.isInteger(b.days) || b.days < 1 || b.days > 0xffff)
+    return { ok: false, why: 'the base is { target_bps, cliff_blocks, days >= 1 }' };
+  if (!Array.isArray(a.tranches) || a.tranches.length !== MILESTONES.length) return { ok: false, why: `an agreement has ${MILESTONES.length} tranches, one per milestone` };
+  for (const [i, t] of a.tranches.entries()) {
+    if (t.milestone !== MILESTONES[i]) return { ok: false, why: `tranche ${i + 1} is the ${MILESTONES[i]} milestone` };
+    if (!Number.isInteger(t.bps) || t.bps < 0 || !isContribU32(t.windowBlocks) || t.windowBlocks < 1 || !isContribU32(t.expiresHeight) || t.expiresHeight <= a.startHeight)
+      return { ok: false, why: `tranche ${i + 1} is { bps, window_blocks >= 1, expires_height after start_height }` };
+  }
+  const total = b.targetBps + a.tranches.reduce((s, t) => s + t.bps, 0);
+  if (total > CONTRIB_BPS_TOTAL) return { ok: false, why: `the agreement's base and tranches come to ${total} basis points, more than the whole set` };
+  if (!Number.isInteger(a.attributionFloorBps) || a.attributionFloorBps < 0 || a.attributionFloorBps > CONTRIB_BPS_TOTAL) return { ok: false, why: 'the attribution floor is 0 to 10000 basis points' };
+  if (!isContribU32(a.tailBlocks)) return { ok: false, why: 'tail_blocks is a block count' };
+  return { ok: true, targetBps: total };
+}
+
+function encodeContributionAgreement(a) {
+  const s = agreementStands(a);
+  if (!s.ok) throw new Error(s.why);
+  const w = new Writer();
+  w.u8(TYPE_CONTRIBUTION_AGREEMENT);
+  w.u16(PROTOCOL_VERSION);
+  w.bytes(a.recipientPk, CONTRIB_KEY_BYTES);
+  // the site keys in byte order: one agreement, one encoding
+  w.vec([...a.siteKeys].sort((x, y) => (toHex(x) < toHex(y) ? -1 : 1)), (k) => w.bytes(k, CONTRIB_SITE_KEY_BYTES));
+  w.u32(a.startHeight);
+  w.u16(a.base.targetBps); w.u32(a.base.cliffBlocks); w.u16(a.base.days);
+  for (const t of a.tranches) { w.u16(t.bps); w.u8(MILESTONES.indexOf(t.milestone)); w.u32(t.windowBlocks); w.u32(t.expiresHeight); }
+  w.u16(a.attributionFloorBps);
+  w.u32(a.tailBlocks);
+  return w.finish();
+}
+
+function decodeContributionAgreement(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_CONTRIBUTION_AGREEMENT) throw new Error('not a contribution agreement');
+  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
+  const recipientPk = r.bytes(CONTRIB_KEY_BYTES);
+  const siteKeys = r.vec(() => r.bytes(CONTRIB_SITE_KEY_BYTES));
+  const startHeight = r.u32();
+  const base = { targetBps: r.u16(), cliffBlocks: r.u32(), days: r.u16() };
+  const tranches = MILESTONES.map(() => {
+    const bps = r.u16(), m = r.u8();
+    if (m >= MILESTONES.length) throw new Error('an unknown milestone');
+    return { bps, milestone: MILESTONES[m], windowBlocks: r.u32(), expiresHeight: r.u32() };
+  });
+  const attributionFloorBps = r.u16();
+  const tailBlocks = r.u32();
+  if (r.at !== bytes.length) throw new Error('trailing bytes after the contribution agreement');
+  const a = { recipientPk, siteKeys, startHeight, base, tranches, attributionFloorBps, tailBlocks };
+  const s = agreementStands(a);
+  if (!s.ok) throw new Error(s.why);
+  return a;
+}
+
+/** The agreement's id: what a leave and a termination name, and what the contributor signs. */
+const contributionAgreementId = (a) => taggedHash(TAG.contributionAgreement, encodeContributionAgreement(a));
+
+/** ContributionLeave { agreement_id, at_height }, signed by the contributor's recipient key. */
+function encodeContributionLeave(l) {
+  if (!(l.agreementId instanceof Uint8Array) || l.agreementId.length !== 32 || !isContribU32(l.atHeight)) throw new Error('a leave names an agreement and a height');
+  const w = new Writer();
+  w.u8(TYPE_CONTRIBUTION_LEAVE); w.u16(PROTOCOL_VERSION); w.bytes32(l.agreementId); w.u32(l.atHeight);
+  return w.finish();
+}
+function decodeContributionLeave(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_CONTRIBUTION_LEAVE) throw new Error('not a contribution leave');
+  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
+  const out = { agreementId: r.bytes32(), atHeight: r.u32() };
+  if (r.at !== bytes.length) throw new Error('trailing bytes after the contribution leave');
+  return out;
+}
+const contributionLeaveDigest = (l) => taggedHash(TAG.contributionLeave, encodeContributionLeave(l));
+
+/** ContributionTermination { agreement_id, at_height, cause }, signed by the cold admin key. The node records who signed what; the cause is the law's. */
+function encodeContributionTermination(t) {
+  if (!(t.agreementId instanceof Uint8Array) || t.agreementId.length !== 32 || !isContribU32(t.atHeight)) throw new Error('a termination names an agreement and a height');
+  if (typeof t.cause !== 'string' || !t.cause.trim() || t.cause.length > 500) throw new Error('a termination states its cause, at most 500 characters');
+  const w = new Writer();
+  w.u8(TYPE_CONTRIBUTION_TERMINATION); w.u16(PROTOCOL_VERSION); w.bytes32(t.agreementId); w.u32(t.atHeight); w.str(t.cause);
+  return w.finish();
+}
+function decodeContributionTermination(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_CONTRIBUTION_TERMINATION) throw new Error('not a contribution termination');
+  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
+  const out = { agreementId: r.bytes32(), atHeight: r.u32(), cause: r.str() };
+  if (r.at !== bytes.length) throw new Error('trailing bytes after the contribution termination');
+  return out;
+}
+const contributionTerminationDigest = (t) => taggedHash(TAG.contributionTermination, encodeContributionTermination(t));
+
+// ---------------------------------------------------------------------------------------------------------------- the reader
+
+/**
+ * THE FACTS, READ ONCE: each identity's first paid entry on the network (its height and whether it carried one of `siteKeys`), and its
+ * later entries' heights; the gross per height, all and his. `facts` [{ height, identity, frontendPk, grossMsat }], any order.
+ */
+function contributionFacts(facts, siteKeys) {
+  const mine = new Set((siteKeys || []).map(contribHexOf));
+  const rows = [...(facts || [])].map((f) => ({ height: Number(f.height), identity: contribHexOf(f.identity), mineEntry: !!f.frontendPk && mine.has(contribHexOf(f.frontendPk)), grossMsat: BigInt(f.grossMsat || 0) }))
+    .sort((a, b) => (a.height - b.height) || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
+  const first = new Map();   // identity -> { height, mine }
+  const later = new Map();   // identity -> heights after the first, ascending
+  for (const r of rows) {
+    if (!first.has(r.identity)) { first.set(r.identity, { height: r.height, mine: r.mineEntry }); continue; }
+    if (!later.has(r.identity)) later.set(r.identity, []);
+    later.get(r.identity).push(r.height);
+  }
+  // new identities by their first height, ascending: [{ height, mine }]
+  const news = [...first.values()].sort((a, b) => a.height - b.height);
+  return { rows, first, later, news };
+}
+
+const contribCountIn = (sorted, lo, hi) => {   // how many of `sorted` (ascending numbers) lie in [lo, hi]
+  const lower = (x) => { let a = 0, b = sorted.length; while (a < b) { const m = (a + b) >> 1; if (sorted[m] < x) a = m + 1; else b = m; } return a; };
+  return Math.max(0, lower(hi + 1) - lower(lo));
+};
+
+/** THE ATTRIBUTION FLOOR at height `h` over `windowBlocks`: his share of the new identities whose first paid entry lies in (h - window, h]. */
+function contribFloorHolds(F, a, h, windowBlocks) {
+  const lo = Math.max(a.startHeight, h - windowBlocks + 1);
+  const all = contribCountIn(F.newHeights, lo, h), his = contribCountIn(F.myNewHeights, lo, h);
+  return all > 0 && his * CONTRIB_BPS_TOTAL >= all * a.attributionFloorBps;
+}
+
+/**
+ * THE FIRST HEIGHT A TRANCHE'S MILESTONE IS MET, or null - before the attribution floor. T1 and T2 stay met once met; T3 and T4 are read
+ * on windows aligned to start_height and are met at a window's last block.
+ */
+function contribMilestoneHeight(F, a, t, network, main = network === 'mainnet') {
+  const S = contributionScaleOf(network);
+  const myFirsts = F.myNewHeights;   // first paid entries carrying his keys, since start, ascending
+  if (t.milestone === 'first-paid') return myFirsts.length >= S.t1Identities ? myFirsts[S.t1Identities - 1] : null;
+  if (t.milestone === 'retention') {
+    const back = [];
+    for (const [id, f] of F.first) {
+      if (!f.mine || f.height < a.startHeight) continue;
+      const again = (F.later.get(id) || []).find((h) => h >= f.height + S.retentionBlocks);
+      if (again !== undefined) back.push(again);
+    }
+    back.sort((x, y) => x - y);
+    return back.length >= S.t2Retained ? back[S.t2Retained - 1] : null;
+  }
+  if (t.milestone === 'gross-share') {
+    // T3 is mainnet's; a devnet tests it with the `main` flag set (kanban #1349)
+    if (!main) return null;
+    const W = S.t3WindowBlocks || t.windowBlocks, sums = new Map();
+    for (const r of F.rows) {
+      if (r.height < a.startHeight) continue;
+      const k = Math.floor((r.height - a.startHeight) / W);
+      const s = sums.get(k) || { all: 0n, his: 0n };
+      s.all += r.grossMsat; if (r.mineEntry) s.his += r.grossMsat;
+      sums.set(k, s);
+    }
+    for (const k of [...sums.keys()].sort((x, y) => x - y)) {
+      const s = sums.get(k);
+      if (s.all > 0n && s.his * BigInt(CONTRIB_BPS_TOTAL) >= s.all * BigInt(S.t3GrossBps)) return a.startHeight + (k + 1) * W - 1;
+    }
+    return null;
+  }
+  if (t.milestone === 'new-share') {
+    const W = S.t4WindowBlocks, per = new Map();
+    for (const n of F.news) {
+      if (n.height < a.startHeight) continue;
+      const k = Math.floor((n.height - a.startHeight) / W);
+      const s = per.get(k) || { all: 0, his: 0 };
+      s.all += 1; if (n.mine) s.his += 1;
+      per.set(k, s);
+    }
+    const last = per.size ? Math.max(...per.keys()) : -1;
+    let run = 0;
+    for (let k = 0; k <= last; k++) {
+      const s = per.get(k);
+      run = s && s.his * CONTRIB_BPS_TOTAL >= s.all * S.t4NewBps ? run + 1 : 0;
+      if (run >= S.t4Windows) return a.startHeight + (k + 1) * W - 1;
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * WHEN A TRANCHE VESTS: the first height >= its milestone's at which the attribution floor holds over the tranche's window - a height
+ * where a new identity enters the window or one leaves it - and never after its expiry, his leave or his termination. Answers the height or null.
+ */
+function contribTrancheVestsAt(F, a, t, { network, until, main }) {
+  const m = contribMilestoneHeight(F, a, t, network, main);
+  if (m === null) return null;
+  const end = Math.min(t.expiresHeight, until);
+  if (m > end) return null;
+  const candidates = new Set([m]);
+  for (const h of F.newHeights) { if (h > m && h <= end) candidates.add(h); if (h + t.windowBlocks > m && h + t.windowBlocks <= end) candidates.add(h + t.windowBlocks); }
+  for (const h of [...candidates].sort((x, y) => x - y)) if (contribFloorHolds(F, a, h, t.windowBlocks)) return h;
+  return null;
+}
+
+/** THE BASE AT A HEIGHT (§27A.4.2): nothing before start + cliff; at the cliff the days that passed vest at once, then target / days a day. */
+function baseVestedBps(a, height) {
+  const { targetBps, cliffBlocks, days } = a.base;
+  if (height < a.startHeight + cliffBlocks) return 0;
+  const elapsed = Math.min(days, Math.floor((height - a.startHeight) / CONTRIB_DAY_BLOCKS));
+  return Math.trunc((targetBps * elapsed) / days);
+}
+
+/**
+ * HIS VESTED share_bps AT `height`: the base and every tranche vested by then, read from `facts` (see above). `network` ('mainnet' |
+ * 'testnet4' | 'regtest' ...: T3 is mainnet's only); `leftAt` the height of his ContributionLeave, `terminatedAt` the admin key's
+ * termination (null: none). Answers { shareBps, vestedBps, baseBps, tranches: [{ milestone, bps, metAt, vestedAt }], state }.
+ *   leave        the unvested part lapses at leftAt; what was vested then pays until leftAt + tail_blocks, then 0
+ *   termination  the unvested part lapses and the vested part ends at terminatedAt
+ */
+function contributionShare(a, { facts = [], height, network, main = network === 'mainnet', leftAt = null, terminatedAt = null } = {}) {
+  const h = Number(height);
+  const stops = [leftAt, terminatedAt].filter((x) => x !== null && x !== undefined).map(Number);
+  const until = stops.length ? Math.min(...stops) : Infinity;
+  const base = contributionFacts(facts, a.siteKeys);
+  const F = { ...base,
+    newHeights: base.news.filter((n) => n.height >= a.startHeight).map((n) => n.height),
+    myNewHeights: base.news.filter((n) => n.mine && n.height >= a.startHeight).map((n) => n.height) };
+  const at = Math.min(h, until);
+  const tranches = a.tranches.map((t) => {
+    const metAt = contribMilestoneHeight(F, a, t, network, main);
+    const vestedAt = contribTrancheVestsAt(F, a, t, { network, until, main });
+    return { milestone: t.milestone, bps: t.bps, metAt, vestedAt, vested: vestedAt !== null && vestedAt <= at };
+  });
+  const baseBps = baseVestedBps(a, at);
+  const vestedBps = baseBps + tranches.reduce((s, t) => s + (t.vested ? t.bps : 0), 0);
+  let shareBps = vestedBps, state = 'active';
+  if (terminatedAt !== null && terminatedAt !== undefined && h >= Number(terminatedAt)) { shareBps = 0; state = 'terminated'; }
+  else if (leftAt !== null && leftAt !== undefined && h >= Number(leftAt)) {
+    state = h < Number(leftAt) + a.tailBlocks ? 'tail' : 'ended';
+    if (state === 'ended') shareBps = 0;
+  }
+  return { shareBps, vestedBps, baseBps, tranches, state };
+}
+
+/**
+ * THE SET'S SHARES WITH ITS AGREEMENTS (§27A.4.2 "the payout"): an entry carrying a `contribution` agreement pays its vested share at the
+ * height (`shareOf(entry)` -> share_bps, the caller's contributionShare over its facts); what it has not vested goes to the other entries in
+ * their own proportions, as §27A.4.1's vesting does; the rest of a basis point to the first other entry as published. A set without
+ * agreements is answered as it is.
+ */
+function contributionShares(recipients, shareOf) {
+  if (!Array.isArray(recipients) || !recipients.some((r) => r && r.contribution)) return recipients;
+  const theirs = recipients.map((r) => (r.contribution ? Math.max(0, Math.min(CONTRIB_BPS_TOTAL, Number(shareOf(r)) || 0)) : null));
+  const taken = theirs.reduce((t, x) => t + (x === null ? 0 : x), 0);
+  const othersBase = recipients.reduce((t, r) => t + (r.contribution ? 0 : r.shareBps), 0);
+  const rest = Math.max(0, CONTRIB_BPS_TOTAL - taken);
+  const out = recipients.map((r, i) => ({ recipientPk: r.recipientPk, label: r.label,
+    shareBps: r.contribution ? theirs[i] : (othersBase > 0 ? Math.floor((r.shareBps * rest) / othersBase) : 0) }));
+  const short = CONTRIB_BPS_TOTAL - out.reduce((t, x) => t + x.shareBps, 0);
+  const first = recipients.findIndex((r) => !r.contribution);
+  if (short && first >= 0) out[first].shareBps += short;
+  return out;
+}
+
+/**
+ * THE FACTS FROM THE ROUNDS THAT COUNT (kanban #1218 / #1153: mergeSignedSeasonAccounts' rounds, accounts carrying round keys and the
+ * entries' frontend keys): one fact per paid entry booked to a proven identity (kanban #1276: `player` is an identity, not the bare round
+ * key it joined under), at its round's census height (`heightOf(roundIdHex)` -> the contract's census_height, or null when the caller
+ * cannot read it). A void round, a bot's entry and a free entry are no facts.
+ */
+function factsFromSeasonRounds(rounds, heightOf) {
+  const out = [];
+  for (const r of rounds || []) {
+    if (!r || r.void) continue;
+    const h = heightOf(String(r.roundId).toLowerCase());
+    if (!Number.isInteger(h)) continue;
+    for (const e of r.entries || []) {
+      if (!e || e.bot === true || !(BigInt(e.stakeMsat || 0n) > 0n)) continue;
+      if (!e.roundKey || String(e.player).toLowerCase() === String(e.roundKey).toLowerCase()) continue;
+      out.push({ height: h, identity: String(e.player).toLowerCase(), frontendPk: e.frontendPk || null, grossMsat: BigInt(e.stakeMsat) });
+    }
+  }
+  return out;
+}
+
+/**
+ * THE SET'S SHARES AT A HEIGHT, VESTING AND AGREEMENTS TOGETHER (§27A.4.1 and §27A.4.2): a vesting entry at its day's step towards its target;
+ * an entry carrying a `contribution` at `shareOf(entry)` (its vested share_bps, as the seats agree it for this height); every other entry
+ * its share scaled into what those leave, floored, the rest of a basis point to the first of them as published. Answers a plain set.
+ */
+function setSharesAt(recipients, height, shareOf = () => 0) {
+  if (!Array.isArray(recipients) || !recipients.some((r) => r && (r.vesting || r.contribution))) return recipients;
+  const h = Number(height) || 0;
+  const now = recipients.map((r) => {
+    if (r.contribution) return Math.max(0, Math.min(CONTRIB_BPS_TOTAL, Number(shareOf(r)) || 0));
+    if (!r.vesting) return null;
+    const { targetBps, startHeight, days } = r.vesting;
+    const elapsed = h < startHeight ? 0 : Math.min(days, Math.floor((h - startHeight) / CONTRIB_DAY_BLOCKS));
+    return r.shareBps + Math.trunc(((targetBps - r.shareBps) * elapsed) / days);
+  });
+  const fixed = now.reduce((t, x) => t + (x === null ? 0 : x), 0);
+  const othersBase = recipients.reduce((t, r, i) => t + (now[i] === null ? r.shareBps : 0), 0);
+  const rest = Math.max(0, CONTRIB_BPS_TOTAL - fixed);
+  const out = recipients.map((r, i) => ({ recipientPk: r.recipientPk, label: r.label,
+    shareBps: now[i] !== null ? now[i] : (othersBase > 0 ? Math.floor((r.shareBps * rest) / othersBase) : 0) }));
+  const short = CONTRIB_BPS_TOTAL - out.reduce((t, x) => t + x.shareBps, 0);
+  const first = now.findIndex((x) => x === null);
+  if (short > 0 && first >= 0) out[first].shareBps += short;
+  return out;
+}
+
+/**
+ * THE AGREEMENT'S LIVE NUMBERS AT A HEIGHT (§27A.4.2 "the owner page and the explorer"), from the same facts as contributionShare: each
+ * milestone's count against the network's scale, the attribution over the floor's window, and per site key the identities whose first paid
+ * entry carried it and the gross of the entries that carried it. Answers { scale, t1: { have, need }, t2: { have, need }, attribution:
+ * { bps, floorBps, windowBlocks }, sites: [{ siteKey, identities, grossMsat }] }.
+ */
+function contributionProgress(a, { facts = [], height, network } = {}) {
+  const S = contributionScaleOf(network), h = Number(height);
+  const F = contributionFacts((facts || []).filter((f) => Number(f.height) <= h), a.siteKeys);
+  const mineFirsts = [...F.first.entries()].filter(([, f]) => f.mine && f.height >= a.startHeight);
+  const retained = mineFirsts.filter(([id, f]) => (F.later.get(id) || []).some((x) => x >= f.height + S.retentionBlocks)).length;
+  const W = a.tranches[0] ? a.tranches[0].windowBlocks : 12960;
+  const news = F.news.filter((n) => n.height >= Math.max(a.startHeight, h - W + 1));
+  const attributionBps = news.length ? Math.floor((news.filter((n) => n.mine).length * CONTRIB_BPS_TOTAL) / news.length) : 0;
+  // ONE PASS FOR ALL SITE KEYS (kanban #4798): this filtered and sorted every fact once per site key (up to 256), 23 s of a seat's thread
+  // on a busy season's book per share read. Now the facts are sorted once (by height, stable, as before) and each identity's first
+  // entry's key and each key's gross are counted in one pass - the same numbers.
+  const firstOf = new Map(), grossOf = new Map();
+  for (const r of [...(facts || [])].filter((f) => Number(f.height) <= h).sort((x, y) => Number(x.height) - Number(y.height))) {
+    const id = contribHexOf(r.identity), fk = r.frontendPk ? contribHexOf(r.frontendPk) : null;
+    if (!firstOf.has(id)) firstOf.set(id, fk);
+    if (fk) grossOf.set(fk, (grossOf.get(fk) || 0n) + BigInt(r.grossMsat || 0));
+  }
+  const firstsOf = new Map();
+  for (const fk of firstOf.values()) if (fk) firstsOf.set(fk, (firstsOf.get(fk) || 0) + 1);
+  const sites = a.siteKeys.map((k) => {
+    const kh = contribHexOf(k);
+    return { siteKey: kh, identities: firstsOf.get(kh) || 0, grossMsat: String(grossOf.get(kh) || 0n) };
+  });
+  return { scale: S, t1: { have: mineFirsts.length, need: S.t1Identities }, t2: { have: retained, need: S.t2Retained, afterBlocks: S.retentionBlocks },
+    attribution: { bps: attributionBps, floorBps: a.attributionFloorBps, windowBlocks: W }, sites };
+}
+
+// ---- arena-protocol/src/donation.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// Protected by LICENSE section 2: no copy or fork may change the network id or the protocol developers' donation set here.
+// 22A: THE PLAYER'S DONATION, WHICH GOES TO A SET AND NOT TO AN ADDRESS.
+//
+// "A donation goes to a set of recipients with declared shares, not to one
+// address... `share_bps` are basis points and MUST sum to exactly 10000."
+//
+// `donationMsat` has been on every Entry Contract since it was written and
+// read by nothing - the same state `feeMsat` was in before the fee table.
+// This is the arithmetic and the one rule that decides where the money does
+// NOT go when a payment fails.
+//
+// THE ROUNDING IS NOT THE FEE'S ROUNDING, and that is deliberate rather than
+// an oversight to be tidied. 22A gives the node fee's remainder to the
+// ascending `H(round_id || node_pubkey)` order and gives the donation's to
+// "the first recipient in the set as published. Deterministic, and the
+// amounts are too small for anything cleverer to be worth its complexity."
+// Two rules, written down separately, and copying either onto the other would
+// be inventing a third.
+//
+// WHAT IS DELIBERATELY NOT HERE. 22A also says the set "is named in the Round
+// Contract and its hash is part of the contract hash". That is a signed field
+// and it moves every round id, so it is a decision before it is work - the
+// same split the fee table took before `feeMsat`. And there is no Lightning
+// here: a recipient is an opaque `lnurl` string, because this package pays
+// nobody and inventing a payment layer to test one would be inventing a
+// second protocol.
+
+
+
+
+
+
+
+
+/** Basis points, and 22A's MUST: the shares sum to exactly this. */
+const DONATION_BPS_TOTAL = 10000;
+
+/**
+ * AN LNURL IS BECH32, AND BECH32 DECIDES ITS OWN CASE RULES.
+ *
+ * Two of them, and both are the encoding's, not this file's invention:
+ * a string may not be MIXED case, and case carries no meaning - `LNURL1ABC`
+ * and `lnurl1abc` are one address.
+ *
+ * Treating the string as opaque bytes instead was measured and was a hole:
+ * `[{LNURL1ABC, 5000}, {lnurl1abc, 5000}]` stood, which is ONE PARTY HOLDING
+ * TWO SHARES - exactly what the duplicate check exists to prevent - and the
+ * same payee produced two different set ids, so two honest nodes handed the
+ * same recipients in different case disagreed about which set was used.
+ *
+ * FOLDED IN ASCII AND NOT BY `toLowerCase`, deliberately. `toLowerCase` is
+ * Unicode and in a Turkish locale maps `I` to a dotless `ı`, so two
+ * implementations of this protocol could canonicalise one address two ways and
+ * disagree about who is being paid. Bech32 is ASCII; the fold is ASCII.
+ */
+const upper = (c) => c >= 65 && c <= 90;
+const lower = (c) => c >= 97 && c <= 122;
+
+function canonicalLnurl(lnurl) {
+  let out = '';
+  for (let i = 0; i < lnurl.length; i++) {
+    const c = lnurl.charCodeAt(i);
+    out += upper(c) ? String.fromCharCode(c + 32) : lnurl[i];
+  }
+  return out;
+}
+
+function isMixedCase(lnurl) {
+  let hasUpper = false;
+  let hasLower = false;
+  for (let i = 0; i < lnurl.length; i++) {
+    const c = lnurl.charCodeAt(i);
+    if (upper(c)) hasUpper = true;
+    else if (lower(c)) hasLower = true;
+  }
+  return hasUpper && hasLower;
+}
+
+/**
+ * DOES THIS SET STAND?
+ *
+ * A set whose shares do not sum to exactly 10000 is not a division of the
+ * player's donation: under it money is either left over with nobody named to
+ * receive it, or promised twice. Either way the player's chosen amount is not
+ * what the set hands out, and 22A says MUST.
+ *
+ * Answered rather than thrown, like every other decision in this package.
+ */
+/** A recipient key: a compressed secp256k1 point, as the claim key (claim-key.js). */
+const RECIPIENT_KEY_BYTES = 33;
+/** A recipient's label is for the screen, short: at most this many characters. */
+const RECIPIENT_LABEL_MAX = 48;
+// A POINT, NOT A PREFIX (kanban #1489, #1675): a recipient key is paid an output of the round's one settlement transaction, whose
+// tool parses every payout key as a point - a 0x02 || 0xff*32 in an app's set would make every donating round of that app unsettleable.
+const isRecipientKey = (b) => b instanceof Uint8Array && b.length === RECIPIENT_KEY_BYTES && isCompressedPoint(b);
+/** Does this set pay keys in the federation (FEDERATION.md, 2026-10-03) rather than LNURLs? */
+const paysKeys = (recipients) => Array.isArray(recipients) && recipients.length > 0
+  && recipients.some((r) => r && r.recipientPk !== undefined);
+
+/**
+ * A ROUND'S TWO DONATION SETS (§0A.8): `{ network, game }` - the network's protocol-dev set (the one the
+ * contract names, signed by the network's authority) and the round's game's set (the one its manifest names, signed by
+ * the game's developer through the manifest). Every donation path that took one set takes this; one set alone is the
+ * walk-away's 25% (lock-settlement.js), which stays the network's (2026-10-07).
+ */
+const isTwoSets = (r) => !!r && !Array.isArray(r) && Array.isArray(r.network) && Array.isArray(r.game);
+
+/** Whether a donation of this round pays keys in its federation - both sets of a two-set target, or the one set. */
+const donationSetPaysKeys = (recipients) => (isTwoSets(recipients)
+  ? paysKeys(recipients.network) && paysKeys(recipients.game) : paysKeys(recipients));
+
+function donationSetStands(recipients) {
+  if (!Array.isArray(recipients) || !recipients.length)
+    return { ok: false, why: 'a donation goes to a set, and this names nobody' };
+  if (donationSetPaysKeys(recipients)) return keySetStands(recipients);
+
+  let sum = 0;
+  const seen = new Set();
+  for (const [at, r] of recipients.entries()) {
+    if (!r || typeof r.lnurl !== 'string' || !r.lnurl.length)
+      return { ok: false, why: `recipient ${at} has no address to be paid at` };
+    if (!Number.isInteger(r.shareBps) || r.shareBps < 0)
+      return { ok: false, why: `recipient ${at} has no whole share in basis points` };
+
+    // BECH32 FORBIDS MIXED CASE, so an address in it is not an address.
+    if (isMixedCase(r.lnurl))
+      return {
+        ok: false,
+        why: `recipient ${at} is mixed case, which bech32 does not allow in an address`,
+      };
+
+    // ONE RECIPIENT LISTED TWICE IS TWO SHARES FOR ONE PARTY, and the set is
+    // "a parameter the network can hold an opinion about" - an opinion it
+    // cannot form if the same address can appear under two weights.
+    //
+    // COMPARED CANONICALLY, because case carries no meaning in bech32: the two
+    // spellings of one payee are one payee, and listing both was measured
+    // standing before this line existed.
+    const key = canonicalLnurl(r.lnurl);
+    if (seen.has(key))
+      return {
+        ok: false,
+        why: `${r.lnurl} is listed twice, which is one party with two shares`,
+      };
+    seen.add(key);
+    sum += r.shareBps;
+  }
+
+  if (sum !== DONATION_BPS_TOTAL)
+    return {
+      ok: false,
+      why: `those shares sum to ${sum} basis points and 22A says exactly `
+        + `${DONATION_BPS_TOTAL}: the player's donation is not what that set hands out`,
+    };
+  return { ok: true, why: `${recipients.length} recipients sharing exactly ${sum} basis points` };
+}
+
+/**
+ * A SET OF KEYS, JUDGED (2026-10-03): every recipient a key - never a set of keys and LNURLs mixed, which would pay
+ * half a donation in the federation and half over Lightning - each key once, each label short, the shares summing to
+ * exactly 10000 as for an LNURL set.
+ */
+/**
+ * AT MOST THIS MANY RECIPIENTS IN A SET OF KEYS (kanban #4143, audit #4138): a game's donation set had no bound (the #3148 byte cap covers only
+ * the network's sets, network-check.js), and every check of a 65535-key set lifted each key on the seat's thread - ~7 s per paid entry,
+ * repeated at every re-posted lock and at settlement. Refused before any key is read. 2048 is above the most keys a network set fits in
+ * NETWORK_PACKAGE_MAX_SET_BYTES (65535 bytes, ~1771 keys), so every set that stood under that cap still stands; one check costs ~0.2 s at most.
+ */
+const DONATION_SET_MAX_RECIPIENTS = 2048;
+function keySetStands(recipients) {
+  if (recipients.length > DONATION_SET_MAX_RECIPIENTS) return { ok: false, why: `a set of keys names at most ${DONATION_SET_MAX_RECIPIENTS} recipients, this one ${recipients.length}` };
+  let sum = 0;
+  const seen = new Set();
+  for (const [at, r] of recipients.entries()) {
+    if (!r || r.lnurl !== undefined)
+      return { ok: false, why: `recipient ${at} names an LNURL in a set of keys: a set pays keys or LNURLs, never both` };
+    if (!isRecipientKey(r.recipientPk))
+      return { ok: false, why: `recipient ${at} is no 33-byte compressed secp256k1 key` };
+    if (!Number.isInteger(r.shareBps) || r.shareBps < 0)
+      return { ok: false, why: `recipient ${at} has no whole share in basis points` };
+    if (typeof r.label !== 'string' || r.label.length > RECIPIENT_LABEL_MAX)
+      return { ok: false, why: `recipient ${at} has no label of at most ${RECIPIENT_LABEL_MAX} characters` };
+    const key = toHex(r.recipientPk);
+    if (seen.has(key)) return { ok: false, why: `key ${key.slice(0, 16)}… is listed twice, which is one party with two shares` };
+    seen.add(key);
+    sum += r.shareBps;
+    // A CONTRIBUTION AGREEMENT (§27A.4.2, kanban #1346): its share starts at 0 and is what the chain says he earned; it names this entry's
+    // key, and the contributor's own signature over its id rides with it (checked by the seat that takes the set: donation-ballots)
+    if (r.contribution !== undefined && r.contribution !== null) {
+      if (r.vesting) return { ok: false, why: `recipient ${at} vests and carries an agreement: one or the other` };
+      if (r.shareBps !== 0) return { ok: false, why: `recipient ${at} carries an agreement and starts at share 0, not ${r.shareBps}` };
+      const a = agreementStands(r.contribution.agreement);
+      if (!a.ok) return { ok: false, why: `recipient ${at}'s agreement: ${a.why}` };
+      if (toHex(r.contribution.agreement.recipientPk) !== toHex(r.recipientPk)) return { ok: false, why: `recipient ${at}'s agreement names another key` };
+      if (!(r.contribution.signature instanceof Uint8Array) || r.contribution.signature.length !== 64) return { ok: false, why: `recipient ${at}'s agreement carries no 64-byte signature of the contributor` };
+    }
+    if (r.vesting !== undefined && r.vesting !== null) {
+      const v = r.vesting;
+      if (!Number.isInteger(v.targetBps) || v.targetBps < 0 || v.targetBps > DONATION_BPS_TOTAL) return { ok: false, why: `recipient ${at} vests to no share in basis points` };
+      if (!Number.isInteger(v.startHeight) || v.startHeight < 0) return { ok: false, why: `recipient ${at} vests from no block height` };
+      if (!Number.isInteger(v.days) || v.days < 1 || v.days > 65535) return { ok: false, why: `recipient ${at} vests over no whole number of days (1-65535)` };
+    }
+  }
+  if (sum !== DONATION_BPS_TOTAL)
+    return { ok: false, why: `those shares sum to ${sum} basis points and 22A says exactly ${DONATION_BPS_TOTAL}` };
+  // AT FULL VESTING THE REST STILL HOLD SOMETHING TO GIVE (§27A.4.1): the vesting entries' targets, the others' shares scaled into the rest
+  const vesting = recipients.filter((r) => r.vesting || r.contribution);
+  if (vesting.length) {
+    const target = vesting.reduce((t, r) => t + (r.vesting ? r.vesting.targetBps : agreementStands(r.contribution.agreement).targetBps), 0);
+    const others = recipients.filter((r) => !r.vesting && !r.contribution).reduce((t, r) => t + r.shareBps, 0);
+    if (target > DONATION_BPS_TOTAL) return { ok: false, why: `the vesting targets sum to ${target} basis points, more than ${DONATION_BPS_TOTAL}` };
+    if (target < DONATION_BPS_TOTAL && others === 0) return { ok: false, why: 'the vesting targets leave a rest and no other recipient holds a share to scale into it' };
+  }
+  return { ok: true, why: `${recipients.length} keys sharing exactly ${sum} basis points` };
+}
+
+/** One share's recipient as the set names it: its LNURL, or its key and label. */
+const payeeOf = (r) => (r && r.recipientPk !== undefined ? { recipientPk: r.recipientPk, label: r.label } : { lnurl: r && r.lnurl });
+
+/**
+ * WHAT EACH RECIPIENT IS OWED OF ONE PLAYER'S DONATION.
+ *
+ * "Rounding: compute in millisatoshis, floor each share, and give the
+ * remainder to the first recipient in the set AS PUBLISHED."
+ *
+ * So the split is EXACT - the remainder is handed to a named party rather than
+ * dropped - and the sum of the shares is the donation, to the millisatoshi.
+ * That is a different property from the node fee, where each entry's own floor
+ * can collect less than the round's table owes; here there is nothing to
+ * collect less of, and no gap for anybody to keep.
+ *
+ * A PLAYER WHO DONATES NOTHING PAYS NOTHING, and the set is irrelevant to that
+ * entry - 22A says so - so a zero donation is answered without judging the
+ * set at all.
+ *
+ * THE ANSWER IS `owed`, NOT `ok`, and the difference is the whole reason it
+ * was renamed. A zero donation returns successfully with a set that would NOT
+ * stand, because 22A says the set is irrelevant to that entry - and a field
+ * called `ok` invites a caller to read that as "this set stands", which it
+ * does not say and must never be taken to. `owed` says what this function
+ * actually answers: what each recipient is owed. Whether a set stands is
+ * `donationSetStands`, and it is a different question with a different name.
+ */
+function splitDonation({ donationMsat, recipients }) {
+  if (isTwoSets(recipients)) return splitTwoSets({ donationMsat, networkSet: recipients.network, gameSet: recipients.game });
+  if (typeof donationMsat !== 'bigint')
+    return { owed: false, why: 'a donation is BigInt millisatoshi' };
+  if (donationMsat < 0n)
+    return { owed: false, why: 'a donation cannot be negative' };
+
+  if (donationMsat === 0n)
+    return {
+      owed: true,
+      shares: (Array.isArray(recipients) ? recipients : []).map((r) => ({
+        ...payeeOf(r), amountMsat: 0n,
+      })),
+      why: 'donations are off for this entry, and the set is irrelevant to it',
+    };
+
+  const stands = donationSetStands(recipients);
+  if (!stands.ok) return { owed: false, why: stands.why };
+
+  const shares = recipients.map((r) => ({
+    ...payeeOf(r),
+    amountMsat: (donationMsat * BigInt(r.shareBps)) / BigInt(DONATION_BPS_TOTAL),
+  }));
+
+  // The remainder to the first as published - not to the largest share, not
+  // to a hash order, and not dropped.
+  const handed = shares.reduce((sum, s) => sum + s.amountMsat, 0n);
+  shares[0].amountMsat += donationMsat - handed;
+
+  const total = shares.reduce((sum, s) => sum + s.amountMsat, 0n);
+  if (total !== donationMsat)
+    throw new Error(`donation split broken: ${total} of ${donationMsat}`);
+
+  return { owed: true, shares, why: `${donationMsat} split over ${shares.length} recipients` };
+}
+
+/**
+ * A DONATION SPLIT OVER A ROUND'S TWO SETS (§0A.8, RULED 2026-10-06): HALF TO THE PROTOCOL DEVS - the
+ * network's set - and HALF TO THE GAME DEV - the game's set; the protocol half floored, the game half the rest, so the two
+ * halves are the donation to the millisatoshi. Each half is split over its own set exactly as one set is (`splitDonation`:
+ * floors by share_bps, the remainder to the first as published). Then ONE SHARE PER RECIPIENT: a recipient in both sets
+ * (nextblock's protocol dev is its game dev) is paid once, the sum of its two shares - the shares are still computed
+ * separately, so the split is the same whoever the recipients are. Order: the network set's recipients as published, then
+ * the game set's that are not in it. `protocol` and `game` are the two halves' own shares, for whoever shows them.
+ */
+function splitTwoSets({ donationMsat, networkSet, gameSet }) {
+  if (typeof donationMsat !== 'bigint') return { owed: false, why: 'a donation is BigInt millisatoshi' };
+  if (donationMsat < 0n) return { owed: false, why: 'a donation cannot be negative' };
+  if (donationMsat > 0n && paysKeys(networkSet) !== paysKeys(gameSet))
+    return { owed: false, why: 'a round\'s two donation sets pay keys or LNURLs alike, never one of each' };
+  const protocolMsat = donationMsat / 2n;
+  const protocol = splitDonation({ donationMsat: protocolMsat, recipients: networkSet });
+  if (!protocol.owed) return { owed: false, why: `the protocol devs' set: ${protocol.why}` };
+  const game = splitDonation({ donationMsat: donationMsat - protocolMsat, recipients: gameSet });
+  if (!game.owed) return { owed: false, why: `the game dev's set: ${game.why}` };
+  const keyOf = (sh) => (sh.recipientPk instanceof Uint8Array ? `k:${toHex(sh.recipientPk)}` : `l:${canonicalLnurl(sh.lnurl)}`);
+  const merged = new Map();
+  for (const sh of [...protocol.shares, ...game.shares]) {
+    const k = keyOf(sh);
+    if (merged.has(k)) merged.get(k).amountMsat += sh.amountMsat;
+    else merged.set(k, { ...sh });
+  }
+  const shares = [...merged.values()];
+  const total = shares.reduce((t, sh) => t + sh.amountMsat, 0n);
+  if (total !== donationMsat) throw new Error(`two-set donation split broken: ${total} of ${donationMsat}`);
+  return { owed: true, shares, protocol: protocol.shares, game: game.shares, protocolMsat, gameMsat: donationMsat - protocolMsat,
+    why: `${donationMsat} msat: ${protocolMsat} to the protocol devs, ${donationMsat - protocolMsat} to the game dev, ${shares.length} recipient(s)` };
+}
+
+/**
+ * THE DONATION OUTPUTS AN ENTRY MUST NAME, AND WHICH IS WHICH (2026-10-03): for a set of keys, one federation
+ * output per share above 0 msat, in the set's order, each a payout contract to that share's key for exactly its amount.
+ * Answers the pairs a signer node checks against the federation ([{ outpoint, recipientPk, amountMsat }]), or why the
+ * entry's list is not the set's: a missing or extra outpoint, or donation outpoints where nothing is donated or the set
+ * pays LNURLs. Zero shares (a donation too small to reach a recipient) name no output.
+ */
+function donationOutputsExpected(entry, recipients) {
+  const named = (entry && entry.donationOutpoints) || [];
+  if (!entry || typeof entry.donationMsat !== 'bigint') return { ok: false, why: 'that entry names no donation' };
+  if (!donationSetPaysKeys(recipients)) {
+    if (named.length) return { ok: false, why: 'that round\'s donation set pays LNURLs, and the entry names donation outputs' };
+    return { ok: true, outputs: [], why: 'the set pays LNURLs: no output in the federation' };
+  }
+  const split = splitDonation({ donationMsat: entry.donationMsat, recipients });
+  if (!split.owed) return { ok: false, why: split.why };
+  const owed = split.shares.filter((sh) => sh.amountMsat > 0n);
+  if (named.length !== owed.length)
+    return { ok: false, why: `that entry names ${named.length} donation output(s) and its donation of ${entry.donationMsat} msat owes ${owed.length}` };
+  return { ok: true, outputs: owed.map((sh, i) => ({ outpoint: named[i], recipientPk: sh.recipientPk, amountMsat: sh.amountMsat })),
+    why: `${owed.length} donation output(s), ${entry.donationMsat} msat` };
+}
+
+/**
+ * WHAT ACTUALLY MOVES WHEN A PAYMENT FAILS, and where it does NOT go.
+ *
+ * 22A: "Payment failure to one recipient does not void the entry or the round.
+ * A donation is voluntary and outside the pool; an unreachable LNURL is a
+ * failed payment and nothing more. Clients SHOULD report it and MUST NOT
+ * redirect the share to the remaining recipients, WHICH WOULD LET ONE
+ * UNREACHABLE ENDPOINT QUIETLY REDISTRIBUTE OTHER PEOPLE'S MONEY."
+ *
+ * So an unpaid share stays unpaid. Every other recipient is owed exactly what
+ * it was owed before, and the failure changes one number: what was paid. This
+ * is the money-law clause and not a retry policy - whether a client tries
+ * again is its business, and where the money may go is not.
+ *
+ * The entry stands either way: a donation is outside the pool, so a failure
+ * here can neither void a round nor touch a stake.
+ */
+function donationAfterFailures({ shares, failed = [] }) {
+  const out = new Set(failed);
+  const paid = [];
+  const unpaid = [];
+  for (const s of shares) (out.has(s.lnurl) ? unpaid : paid).push({ ...s });
+
+  return {
+    paid,
+    unpaid,
+    paidMsat: paid.reduce((sum, s) => sum + s.amountMsat, 0n),
+    unpaidMsat: unpaid.reduce((sum, s) => sum + s.amountMsat, 0n),
+    entryStands: true,
+    why: unpaid.length
+      ? `${unpaid.length} recipient(s) unreachable; their share is not redistributed`
+      : 'every recipient was paid its share',
+  };
+}
+
+/**
+ * The donations of a round, for the rounds where somebody wants the total.
+ * Refunded entries are excluded for the reason the fee base excludes them: a
+ * VOID entry is money that never moved.
+ */
+const donatedMsat = (entries) =>
+  entries.filter((e) => !isRefund(e.outcome)).reduce((sum, e) => sum + e.donationMsat, 0n);
+
+/**
+ * THE SET AS BYTES, so a committee can check one instead of being handed an
+ * array.
+ *
+ * Every other object here that decides money encodes and carries a tagged id -
+ * the payout table, the settlement record, the fee claim, the service record,
+ * the slash proof - and until this the donation set was the only one that did
+ * not. That is what stopped two independent nodes agreeing on WHICH set a
+ * player donated under, and nothing could be bound to one.
+ *
+ * THE ORDER IS PART OF THE SET AND IS NOT SORTED. Everywhere else in this
+ * package a vector is sorted so that two honest callers agree - the payout
+ * table by pubkey, the committee by key - and here that would be a bug: 22A
+ * gives the remainder to "the first recipient in the set AS PUBLISHED", so the
+ * order decides who is topped up. A set reordered is a set that pays somebody
+ * else the odd millisatoshi, and it must therefore be a different set with a
+ * different id.
+ *
+ * A SET THAT DOES NOT STAND DOES NOT ENCODE. There would otherwise be bytes
+ * with a real tagged id naming shares that sum to 9999 - an object that looks
+ * exactly as published as an honest one and hands out a different amount than
+ * the player chose. Refused at the encoder, so no such id can exist.
+ */
+function encodeDonationSet(recipients) {
+  const stands = donationSetStands(recipients);
+  if (!stands.ok) throw new Error(`that set does not stand: ${stands.why}`);
+  if (donationSetPaysKeys(recipients) && recipients.some((r) => r.vesting || r.contribution)) {
+    // A SET OF KEYS THAT VESTS (§27A.4.1): each entry's key, share now, label, and - when it vests - its target, its
+    // first block and its length in days; a set without vesting keeps the plain encoding below, and so its id
+    const w = new Writer();
+    w.u8(TYPE_DONATION_SET_KEYS_VESTING);
+    w.u16(PROTOCOL_VERSION);
+    w.vec(recipients, (r, ww) => { ww.bytes(r.recipientPk, RECIPIENT_KEY_BYTES); ww.u16(r.shareBps); ww.str(r.label);
+      if (r.vesting) { ww.u8(1); ww.u16(r.vesting.targetBps); ww.u32(r.vesting.startHeight); ww.u16(r.vesting.days); }
+      else if (r.contribution) { const ab = encodeContributionAgreement(r.contribution.agreement); ww.u8(2); ww.u16(ab.length); ww.bytes(ab, ab.length); ww.bytes(r.contribution.signature, 64); }
+      else ww.u8(0); });
+    return w.finish();
+  }
+  if (donationSetPaysKeys(recipients)) {
+    // A SET OF KEYS: the key, the share, the label - in the order published (the remainder rule reads it)
+    const w = new Writer();
+    w.u8(TYPE_DONATION_SET_KEYS);
+    w.u16(PROTOCOL_VERSION);
+    w.vec(recipients, (r, ww) => { ww.bytes(r.recipientPk, RECIPIENT_KEY_BYTES); ww.u16(r.shareBps); ww.str(r.label); });
+    return w.finish();
+  }
+
+  const w = new Writer();
+  w.u8(TYPE_DONATION_SET);
+  w.u16(PROTOCOL_VERSION);
+  w.vec(recipients, (r, ww) => {
+    // THE ADDRESS, CANONICALLY. 22A's "the client MUST show every recipient
+    // before wallet approval - a donation to an undisclosed address is not a
+    // donation" is about WHICH payee, and bech32 says case is not part of
+    // that: the same list typed in upper and in lower is the same set and must
+    // therefore hash to one id, or two honest nodes disagree over spelling.
+    ww.str(canonicalLnurl(r.lnurl));
+    ww.u16(r.shareBps);
+  });
+  return w.finish();
+}
+
+function decodeDonationSet(bytes) {
+  const r = new Reader(bytes);
+  const type = r.u8();
+  if (type === TYPE_DONATION_SET_KEYS) {
+    if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
+    const recipients = r.vec((rr) => ({ recipientPk: rr.bytes(RECIPIENT_KEY_BYTES), shareBps: rr.u16(), label: rr.str() }));
+    if (r.at !== bytes.length) throw new Error('trailing bytes after the donation set');
+    const stands = donationSetStands(recipients);
+    if (!stands.ok) throw new Error(`that set does not stand: ${stands.why}`);
+    return recipients;
+  }
+  if (type === TYPE_DONATION_SET_KEYS_VESTING) {
+    if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
+    const recipients = r.vec((rr) => {
+      const x = { recipientPk: rr.bytes(RECIPIENT_KEY_BYTES), shareBps: rr.u16(), label: rr.str() };
+      const has = rr.u8();
+      if (has > 2) throw new Error('an entry flag is 0, 1 (vesting) or 2 (a contribution agreement)');
+      if (has === 1) x.vesting = { targetBps: rr.u16(), startHeight: rr.u32(), days: rr.u16() };
+      if (has === 2) { const n = rr.u16(); x.contribution = { agreement: decodeContributionAgreement(rr.bytes(n)), signature: rr.bytes(64) }; }
+      return x;
+    });
+    if (r.at !== bytes.length) throw new Error('trailing bytes after the donation set');
+    if (!recipients.some((x) => x.vesting || x.contribution)) throw new Error('a vesting set names no vesting entry or agreement: it is the plain set');
+    const stands = donationSetStands(recipients);
+    if (!stands.ok) throw new Error(`that set does not stand: ${stands.why}`);
+    return recipients;
+  }
+  if (type !== TYPE_DONATION_SET) throw new Error('not a donation set');
+  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
+  const recipients = r.vec((rr) => ({ lnurl: rr.str(), shareBps: rr.u16() }));
+  if (r.at !== bytes.length) throw new Error('trailing bytes after the donation set');
+
+  // Checked on the way in as well as on the way out: bytes are where a set
+  // arrives from a stranger, and a stranger is exactly who might send one that
+  // does not stand.
+  const stands = donationSetStands(recipients);
+  if (!stands.ok) throw new Error(`that set does not stand: ${stands.why}`);
+
+  // AND THE BYTES THEMSELVES MUST BE CANONICAL, or one set has two of them.
+  //
+  // The encoder folds, so nothing this package writes is ever uppercase - but
+  // a stranger does not use this encoder. Hand-crafted bytes spelling the
+  // payee `LNURL1ABC` decoded happily and stood, which left ONE SET WITH TWO
+  // BYTE STRINGS: a committee comparing what it received, or hashing it
+  // directly instead of re-encoding, would see two different sets and
+  // disagree - the very disagreement folding was adopted to remove. Measured
+  // before this check existed.
+  //
+  // Refused rather than quietly folded on the way in: bytes that are not the
+  // set's own encoding are not that set, and accepting them would make the id
+  // depend on who did the hashing.
+  for (const [at, r] of recipients.entries())
+    if (r.lnurl !== canonicalLnurl(r.lnurl))
+      throw new Error(
+        `recipient ${at} is not canonical: a set has one encoding, and these `
+        + 'bytes are not it');
+
+  return recipients;
+}
+
+/** What 22A means by naming a set: one hash, over the recipients as published. */
+const donationSetId = (recipients) =>
+  taggedHash(TAG.donationSet, encodeDonationSet(recipients));
+
+/**
+ * IS THIS THE SET THE ROUND NAMED? 22A's binding, checked.
+ *
+ * "The set is named in the Round Contract and its hash is part of the contract
+ * hash, SO IT CANNOT CHANGE AFTER ENTRY." A set with an id and nothing naming
+ * which one applies leaves two honest nodes able to agree on a set's bytes and
+ * still disagree about whether it was this round's - and a player's donation
+ * split by a list nobody signed up to.
+ *
+ * Answered rather than thrown, like every other decision here: a set that does
+ * not stand has no id at all, and that is a refusal rather than a crash.
+ */
+function donationSetMatchesRound(contract, recipients) {
+  if (!contract || !(contract.donationSetId instanceof Uint8Array)
+      || contract.donationSetId.length !== 32)
+    return { ok: false, why: 'that round names no donation set' };
+
+  let id;
+  try { id = donationSetId(recipients); }
+  catch (e) { return { ok: false, why: e.message }; }
+
+  const same = bytesEqual(id, contract.donationSetId);
+  return same
+    ? { ok: true, why: 'that is the set this round named' }
+    : {
+      ok: false,
+      why: 'that set is not the one this round named, and 22A says it cannot '
+        + 'change after entry',
+    };
+}
+
+/** A day of vesting, in blocks (§27A.4.1: "vesting is daily", 2026-10-16). */
+const VESTING_DAY_BLOCKS = 144;
+/** How many vesting steps below its tip a seat still takes a split at (kanban #3293): a page splits at its lobby round's census height. */
+const VESTING_STEPS_BACK = 2;
+/**
+ * THE VESTED SETS A SPLIT MAY HAVE BEEN MADE AT (kanban #3293, audit settle-a5-1-1): a page splits a gift or a purchase over the set
+ * vested at its lobby round's census height (donation-pay.js fetchDonationSet), a seat checks at its own tip, and a day's series shares
+ * one census height - so the tip is routinely a vesting step or two past it. The distinct vested sets at the tip and at each of the
+ * `steps` days below it, the tip's first; vesting only moves forward, so no set from a later height is ever among them.
+ */
+function vestedSetsNear(recipients, height, steps = VESTING_STEPS_BACK) {
+  const out = [], seen = new Set(), h = Number(height) || 0;
+  for (let k = 0; k <= steps; k++) {
+    const set = vestedShares(recipients, Math.max(0, h - k * VESTING_DAY_BLOCKS));
+    const key = Array.isArray(set) ? set.map((r) => r.shareBps).join(',') : String(k);
+    if (!seen.has(key)) { seen.add(key); out.push(set); }
+  }
+  return out;
+}
+/**
+ * THE SHARES A VESTING SET PAYS AT A HEIGHT (§27A.4.1): each vesting entry has moved from its share towards its target
+ * by one day's step per VESTING_DAY_BLOCKS since its start (floored to whole basis points, at most its target); every other entry
+ * holds its share scaled into what the vesting entries leave, floored, the rest of a basis point to the first of them as
+ * published. A set without vesting is answered as it is. The answer is a plain set: keys, labels, shares summing to 10000.
+ */
+function vestedShares(recipients, height, shareOf = undefined) {
+  // A SET WITH AGREEMENTS (§27A.4.2): each pays what the seats agree he vested (`shareOf`; none known: 0), with the vesting entries
+  if (Array.isArray(recipients) && recipients.some((r) => r && r.contribution)) return setSharesAt(recipients, height, shareOf || (() => 0));
+  if (!Array.isArray(recipients) || !recipients.some((r) => r && r.vesting)) return recipients;
+  const h = Number(height) || 0;
+  const now = recipients.map((r) => {
+    if (!r.vesting) return null;
+    const { targetBps, startHeight, days } = r.vesting;
+    const elapsed = h < startHeight ? 0 : Math.min(days, Math.floor((h - startHeight) / VESTING_DAY_BLOCKS));
+    return r.shareBps + Math.trunc(((targetBps - r.shareBps) * elapsed) / days);
+  });
+  const vested = now.reduce((t, x) => t + (x === null ? 0 : x), 0);
+  const othersBase = recipients.reduce((t, r) => t + (r.vesting ? 0 : r.shareBps), 0);
+  const rest = DONATION_BPS_TOTAL - vested;
+  const out = recipients.map((r, i) => ({ recipientPk: r.recipientPk, label: r.label,
+    shareBps: r.vesting ? now[i] : (othersBase > 0 ? Math.max(0, Math.floor((r.shareBps * rest) / othersBase)) : 0) }));
+  // A shrinking vesting entry's trunc rounds it UP, so in a mixed set the vesting entries can
+  // sum past 10000 (rest < 0) on intermediate days; the plain recipients then got a negative
+  // share and splitDonation / splitTwoSets refused the set network-wide (kanban #2250, a
+  // variant of #1863). A plain share is never below 0, and the excess comes back out of the
+  // shrinking entries (each was rounded up by less than one basis point, never below its
+  // target). With rest >= 0 nothing here changes.
+  // The same give-back runs for an ALL-vesting set too, and goes round the shrinking entries
+  // as often as needed (never below an entry's target): there the excess can be up to one
+  // basis point per shrinking entry, and with many small entries no single share could absorb
+  // it, so it was dropped and the set summed to 10100 (kanban #2310, variant of #1863 / #2250).
+  if (rest < 0) {
+    let excess = -rest;
+    for (let moved = true; excess > 0 && moved;) {
+      moved = false;
+      for (const [i, r] of recipients.entries()) {
+        if (excess <= 0) break;
+        if (!r.vesting || out[i].shareBps <= Math.max(0, r.vesting.targetBps)) continue;
+        out[i].shareBps -= 1; excess -= 1; moved = true;
+      }
+    }
+  }
+  let short = DONATION_BPS_TOTAL - out.reduce((t, x) => t + x.shareBps, 0);
+  // Should anything still sum past 10000, it comes out of the shares as published, one basis
+  // point at a time, never below 0, so the answer always sums to 10000 (kanban #2310).
+  for (let moved = true; short < 0 && moved;) {
+    moved = false;
+    for (const x of out) {
+      if (short >= 0) break;
+      if (x.shareBps > 0) { x.shareBps -= 1; short += 1; moved = true; }
+    }
+  }
+  // The remainder goes to the first plain recipient; when every recipient vests (allowed
+  // when the targets sum to 10000) there is none, and the set summed to 9999 at
+  // intermediate heights, which splitDonation / splitTwoSets refuse (kanban #1863). Then it
+  // goes to the first recipient as published, as splitDonation does.
+  const first = recipients.findIndex((r) => !r.vesting);
+  const to = first >= 0 ? first : 0;
+  if (short > 0) out[to].shareBps += short;
+  return out;
+}
+
 // ---- arena-protocol/src/contracts.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -2708,6 +4251,7 @@ const isCompressedPoint = (k) => k instanceof Uint8Array && k.length === 33 && (
 // Field order is protocol. Adding a field means a new version, not an append -
 // an old implementation reading a new contract must fail rather than silently
 // mis-parse, which is why the version comes second, right after the type.
+
 
 
 
@@ -3443,10 +4987,11 @@ function encodeEntryContract(e) {
   // LNURL round - keeps exactly its bytes and its id. An empty list is never written, so an entry has one encoding.
   const donations = e.donationOutpoints || [];
   if (!Array.isArray(donations)) throw new Error('donationOutpoints is a list of federation outpoints');
+  { const why = donationOutpointsRefusal(e.stakeMsat === 0n, donations.length); if (why) throw new Error(why); }
   if (donations.length) w.vec(donations, (o, ww) => writeOutpoint(ww, o, 'a donation outpoint'));
   // THE PICK (§0A.7a): on a round of an attested game the entry backs one outcome by its index, in place of a
-  // run. WRITTEN ONLY WHEN THERE IS ONE, after a marker no donation list can start with (its u16 count's first byte is 0
-  // below 256 outpoints): every entry before this keeps exactly its bytes and its id.
+  // run. WRITTEN ONLY WHEN THERE IS ONE, after a marker no donation list can start with (its u16 count is at most
+  // ENTRY_DONATION_OUTPOINTS_MAX, so its first byte is 0x10 or less): every entry before this keeps exactly its bytes and its id.
   if (e.pick !== undefined && e.pick !== null) {
     if (!Number.isInteger(e.pick) || e.pick < 0 || e.pick > 255) throw new Error('a pick is an outcome index, 0 to 255');
     w.u8(PICK_MARKER);
@@ -3588,7 +5133,7 @@ const COPIED_RUN_ENTRY_MARKER = 0xb1;
 const IDENTITY_ENTRY_MARKER = 0xb2;
 const ENTRY_ITEMS_MAX = 8;
 
-/** The byte before an entry's pick: never the first byte of a donation list (its count < 256 starts with 0). */
+/** The byte before an entry's pick: never the first byte of a donation list (its count is at most ENTRY_DONATION_OUTPOINTS_MAX). */
 const PICK_MARKER = 0xa7;
 /** The byte before an entry's move commitment (head-to-head), likewise never a donation list's first byte. */
 const COMMIT_MARKER = 0xa8;
@@ -3611,6 +5156,33 @@ function writeOutpoint(w, o, name) {
 }
 
 const readOutpoint = (r) => ({ txid: r.bytes32(), outIdx: r.u64() });
+const OUTPOINT_BYTES = 32 + 8;
+
+/**
+ * THE MOST DONATION OUTPOINTS AN ENTRY NAMES (kanban #5935, ruling 17204): one per recipient key of the protocol developers' set and of
+ * the game's. More is no entry, at encode and at decode, in every round; and a free entry (stake 0) donates nothing, so it names none.
+ */
+const ENTRY_DONATION_OUTPOINTS_MAX = 2 * DONATION_SET_MAX_RECIPIENTS;
+const donationOutpointsRefusal = (free, count) => (count > ENTRY_DONATION_OUTPOINTS_MAX ? `an entry names at most ${ENTRY_DONATION_OUTPOINTS_MAX} donation outpoints, this one ${count}`
+  : free && count ? `a free entry names no donation outpoint, this one ${count}` : null);
+
+// the tail markers after the pick/move section: the federation, then the operator - either may stand alone
+// the bot mark ends an entry too (kanban #581: a bot's entry with no donation outputs, or a pick and no order, read the mark as a list)
+const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === COPIED_RUN_ENTRY_MARKER || b === IDENTITY_ENTRY_MARKER || b === BOT_MARKER;
+// the stake follows the type, the version and four 32-byte fields; the donation list, where there is one, the fixed fields
+const ENTRY_STAKE_AT = 1 + 2 + 4 * 32;
+const ENTRY_FIXED_BYTES = ENTRY_STAKE_AT + 3 * 8 + 4 + 2 * 32 + STAKE_POINT_BYTES + 32 + 2 * OUTPOINT_BYTES + 32;
+
+/**
+ * Why the outpoint rule refuses these entry bytes, or null: read from the stake and the list's count alone, before any outpoint is read,
+ * so a seat judges a stored row without decoding it.
+ */
+function entryOutpointsRefusal(bytes) {
+  const at = ENTRY_FIXED_BYTES;
+  if (bytes.length < at + 2 || bytes[at] === PICK_MARKER || bytes[at] === COMMIT_MARKER || tail(bytes[at])) return null;
+  const free = bytes.subarray(ENTRY_STAKE_AT, ENTRY_STAKE_AT + 8).every((b) => b === 0);
+  return donationOutpointsRefusal(free, (bytes[at] << 8) | bytes[at + 1]);
+}
 
 function decodeEntryContract(bytes) {
   const r = new Reader(bytes);
@@ -3634,10 +5206,8 @@ function decodeEntryContract(bytes) {
     feeLockOutpoint: readOutpoint(r),
     claimKeyAttestationRef: r.bytes32(),
   };
-  // the tail markers after the pick/move section: the federation, then the operator - either may stand alone
-  // the bot mark ends an entry too (kanban #581: a bot's entry with no donation outputs, or a pick and no order, read the mark as a list)
-  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === COPIED_RUN_ENTRY_MARKER || b === IDENTITY_ENTRY_MARKER || b === BOT_MARKER;
   if (r.at < bytes.length && bytes[r.at] !== PICK_MARKER && bytes[r.at] !== COMMIT_MARKER && !tail(bytes[r.at])) {
+    { const why = entryOutpointsRefusal(bytes); if (why) throw new Error(why); }
     e.donationOutpoints = r.vec(readOutpoint);
     if (!e.donationOutpoints.length) throw new Error('an empty list of donation outpoints is not written: these bytes are not an entry\'s one encoding');
   }
@@ -4022,529 +5592,6 @@ function entryFederation(round, entry) {
     return { ok: false, why: 'that entry names another federation than its round\'s, which takes one federation only' };
   return { ok: true, federationId: round.federationId };
 }
-
-// ---- arena-protocol/src/payout.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// The payout table. Pure, and identical in node, client and replayer.
-//
-// Millisatoshi BigInt throughout. No float goes anywhere near money - not for
-// a share, not for a rank weight, not for a percentage. Every division here is
-// integer division with an explicit remainder, and the remainder is then
-// distributed by a rule rather than dropped.
-
-
-
-
-
-
-const DELIVERED = 'DELIVERED';
-const FAILED = 'FAILED';
-const FORFEIT = 'FORFEIT';
-const VOID = 'VOID';
-
-/**
- * An entry that never left the door.
- *
- * Section 14's ladder names both - "VOID / ENTRY_VOID (refund; reachable only
- * from PROVISIONAL)" - and section 18 gives them one pool rule: "VOID and
- * ENTRY_VOID entries neither contribute to nor draw from the pool." 23.2 gives
- * them one hold: do nothing, it expires, the wallet is refunded.
- *
- * So they behave alike everywhere money is counted, and they are still two
- * words, because they say different things about what happened. VOID is a
- * round that was played and could not be settled; ENTRY_VOID is an entry that
- * never activated - section 16: "before stake commitment: no financial entry
- * exists; no loss". Writing the second as the first would record a round
- * nobody played.
- */
-const ENTRY_VOID = 'ENTRY_VOID';
-
-/** The two words that mean the stake goes home and the pool never sees it. */
-const REFUNDS = [VOID, ENTRY_VOID];
-const isRefund = (outcome) => REFUNDS.includes(outcome);
-
-/**
- * F′: F WITH THE STAKES THE FEDERATION NO LONGER HOLDS READ AS REFUNDED (RULED 2026-11-06, kanban #1146 A). A loser's stake lock that is gone before the
- * settlement - spent by a forfeit, or run out and refunded to its player - cannot be claimed, so its entry leaves the pool as a refunded one does: the
- * same table code then makes F′, and every seat that reads the same gone locks builds the same bytes. `gone` is a Set of player key hex (or a Map /
- * array of them). THE ONE COPY: the settlement's table (lock-settlement.js through settlement.js planOf) and offence (b)'s real loss (slash.js
- * namedClaimLosses) both read F′ from here. An entry already a refund stays as it is.
- */
-function withGoneStakes(entries, gone) {
-  const keys = gone instanceof Set ? gone : new Set(gone instanceof Map ? gone.keys() : (gone || []));
-  if (!keys.size) return entries;
-  const hexOf = (k) => (k instanceof Uint8Array ? toHex(k) : String(k).toLowerCase());
-  return entries.map((e) => (e && !isRefund(e.outcome) && keys.has(hexOf(e.pubkey || e.playerPubkey)) ? { ...e, outcome: ENTRY_VOID, stakeGone: true } : e));
-}
-
-/**
- * WHAT OF AN ENTRY'S STAKE IS GAME MONEY, AND THIS IS THE ONLY PLACE THAT SAYS.
- *
- * 22A, "Collection: inclusive in the stake (changed)": wallet commitment 100
- * sat, node fee 2, donation 2, "net game stake 96 sat -> the pool". "'Play for
- * 100' now means 100 leaves the wallet." So `stakeMsat` is the commitment -
- * the one number the player approves - and the fee and the donation come OUT
- * of it. What is left is what the stake lock holds, what a loser's claim
- * puts in the pool, what a qualifier's returned lock hands back, and what a
- * qualifier's share is weighted by.
- *
- * Until 6e this repo read 18's older sentence instead - fees "charged on top
- * of the stake" - and the net stake did not exist: a loser who had donated 2%
- * credited the pool with 100000 msat where 96000 was game money, and the hold
- * invoice for the net was refused. The spec keeps the fee and the donation OUT
- * of the pool wallet (23.5: "paid from separate entry-time commitments"), and
- * a DELIVERED hold is cancelled back to its player (23.2), so a hold for the
- * whole commitment would hand every winner their own fee back.
- *
- * ALL THREE NUMBERS ARE REQUIRED. An entry with no fee or no donation named is
- * refused rather than read as zero, because zero is exactly the on-top reading
- * coming back through a missing field.
- */
-// A FREE ROUND IS THREE ZEROS, NOT THREE MISSING FIELDS. Every entry the door
-// takes is decoded from signed bytes, so its three amounts are BigInt whether
-// the round asks 0 or 100000; the free round the owner photographed refused at
-// 11:15 was a daemon started between two edits, when the fee rule already
-// asked for the donation and the door did not yet pass it. Coercing a missing
-// or numeric amount to BigInt here would hide exactly that kind of wiring
-// fault - and a float stake is refused outright, as it always was.
-function netStakeMsat(e) {
-  if (!e || typeof e.stakeMsat !== 'bigint' || typeof e.feeMsat !== 'bigint'
-      || typeof e.donationMsat !== 'bigint')
-    throw new Error('stakes must be BigInt millisatoshi, and an entry names its stake, its fee '
-      + 'and its donation: the net stake is the first less the other two (22A)');
-  const stake = e.stakeMsat;
-  const fee = e.feeMsat;
-  const donation = e.donationMsat;
-  if (stake < 0n || fee < 0n || donation < 0n)
-    throw new Error('a stake, a fee and a donation cannot be negative');
-  const net = stake - fee - donation;
-  if (net < 0n)
-    throw new Error(`a fee of ${e.feeMsat} and a donation of ${e.donationMsat} come out of a `
-      + `stake of ${e.stakeMsat}, and cannot come to more than it`);
-  return net;
-}
-
-/**
- * Rank weights as EXACT INTEGERS.
- *
- * The curve is geometric with r = 3/4 (spec 18A.4). Written as a float it
- * would be 0.75^(i-1), which is unrepresentable and would put rounding
- * between two nodes' payout tables. Multiplied through by 4^(K-1) it becomes
- *
- *     w_i = 3^(i-1) * 4^(K-i)
- *
- * which is an integer, sums exactly, and gives identical shares everywhere.
- */
-function rankWeights(k) {
-  if (k <= 0) return [];
-  const w = [];
-  for (let i = 1; i <= k; i++) w.push(3n ** BigInt(i - 1) * 4n ** BigInt(k - i));
-  return w;
-}
-
-/** K = ceil(qualifiers / 4), at least one. Spec 18A.4. */
-const payingRanks = (qualifiers) =>
-  qualifiers <= 0 ? 0 : Math.max(1, Math.ceil(qualifiers / 4));
-
-/**
- * The order leftover millisatoshi are handed out in.
- *
- * Deterministic and unguessable in advance: ascending H(round_id || pubkey).
- * Dropping the remainder instead would break the sum invariant below, and
- * giving it to the top rank would be a silent extra prize.
- */
-const remainderKey = (roundId, pubkey) => {
-  const w = new Writer();
-  w.bytes32(roundId);
-  w.bytes32(pubkey);
-  return bytesToBigInt(taggedHash(TAG.remainder, w.finish()));
-};
-function remainderOrder(roundId, entries) {
-  return entries
-    .map((e) => ({ e, key: remainderKey(roundId, e.pubkey) }))
-    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-    .map((x) => x.e);
-}
-
-/**
- * computePayoutTable
- *
- * `entries` carry: pubkey (32 bytes), the entry's own stakeMsat, feeMsat and
- * donationMsat (BigInt), outcome, score. Every amount below is the NET stake
- * (`netStakeMsat`); the commitment itself appears nowhere in the table.
- * Returns a payout per entry plus the pool that produced it.
- *
- * The invariant at the end is the whole point of the function. If it does not
- * hold the node REFUSES TO SIGN rather than signing something inconsistent -
- * one assertion that catches a whole class of mistakes for free.
- */
-/**
- * A QUALIFIER (§18): DELIVERED and score >= min_score. One rule, read by the
- * payout table, by the preimage release and by the forfeit (W5b) - a Delivered
- * run below the score is not a qualifier; it keeps its stake by the refund.
- */
-const isQualifier = (e, minScore = 0) => e.outcome === DELIVERED && e.score >= minScore;
-
-/**
- * TOP-N PRIZE SPLITS (feature 3; manifest.js PAYOUT_RULE.TOP_SPLIT). A replayed game's manifest may pay its
- * pot by fixed shares over its top places instead of §18A's curve - [10000] winner takes all, [5000, 3000, 2000] the
- * classic 50/30/20. The shares are basis points of the pot: 1 to PAYOUT_SHARES_MAX of them, each a whole number of at
- * least 1, none above the place before it (a lower place is never paid more than a higher one), together exactly
- * PAYOUT_SHARES_TOTAL - so no basis point is left for anyone to keep, and none is invented. One rule, read by the
- * manifest's encoder (what a developer may sign) and by `computePayoutTable` (what a table may be computed with).
- */
-const PAYOUT_SHARES_MAX = 10;
-const PAYOUT_SHARES_TOTAL = 10000;
-function payoutSharesFit(shares) {
-  if (!Array.isArray(shares) || shares.length < 1 || shares.length > PAYOUT_SHARES_MAX)
-    return { ok: false, why: `a top split names 1 to ${PAYOUT_SHARES_MAX} shares` };
-  for (let i = 0; i < shares.length; i++) {
-    const s = shares[i];
-    if (!Number.isInteger(s) || s < 1 || s > PAYOUT_SHARES_TOTAL)
-      return { ok: false, why: `a top split's share is a whole number of basis points, 1 to ${PAYOUT_SHARES_TOTAL}; place ${i + 1} names ${s}` };
-    if (i > 0 && s > shares[i - 1])
-      return { ok: false, why: `a top split never pays a lower place more: place ${i + 1} names ${s} bps after ${shares[i - 1]}` };
-  }
-  const sum = shares.reduce((t, s) => t + s, 0);
-  if (sum !== PAYOUT_SHARES_TOTAL) return { ok: false, why: `a top split's shares come to ${PAYOUT_SHARES_TOTAL} bps (the whole pot); these come to ${sum}` };
-  return { ok: true };
-}
-
-// `payoutShares`: the round's game's top split (manifest.js payoutSharesOf), or null for §18A's rank curve - the default,
-// so every caller that names none computes exactly the table it always did.
-// `protocolVersion`: the round contract's version. From TIE_SALT_VERSION (29) equal scores are ordered by H(round_id || pubkey), the
-// remainder rule's key (kanban #1614); below it, or unnamed, by the bare key as every round already played was.
-function computePayoutTable({ roundId, entries, minScore = 0, payoutShares = null, protocolVersion = null }) {
-  if (payoutShares !== null && payoutShares !== undefined) {
-    const fit = payoutSharesFit(payoutShares);
-    if (!fit.ok) throw new Error(fit.why);
-  }
-  const split = payoutShares !== null && payoutShares !== undefined;
-  const net = new Map(entries.map((e) => [e, netStakeMsat(e)]));
-
-  const activated = entries.filter((e) => !isRefund(e.outcome));
-  const pool = activated
-    .filter((e) => e.outcome === FAILED || e.outcome === FORFEIT)
-    .reduce((s, e) => s + net.get(e), 0n);
-
-  // Qualification is generous on purpose: a cautious player keeps their stake
-  // and simply does not place. Disqualifying them would move their stake into
-  // the pool, which is a levy on a legal strategy rather than balance.
-  // TIES (kanban #1614): from protocol 29 decided by the same rule the remainder uses, H(round_id || pubkey), so the
-  // order is neither the order the entries arrived in nor a key the player ground to win every tie; below 29 by the bare
-  // key, as the rounds already played were settled
-  const salted = saltsTies(protocolVersion);
-  const tieKey = salted ? new Map(entries.map((e) => [e, remainderKey(roundId, e.pubkey)])) : null;
-  const qualifiers = activated
-    .filter((e) => isQualifier(e, minScore))
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      if (salted) {
-        const ka = tieKey.get(a), kb = tieKey.get(b);
-        if (ka !== kb) return ka < kb ? -1 : 1;
-      }
-      return compareBytes(a.pubkey, b.pubkey);
-    });
-
-  // WHOSE STAKE ACTUALLY ENTERS THE POT.
-  //
-  // Not every activated entry. A delivered player below the score "keeps their
-  // stake and simply does not place" - the comment above has always said so -
-  // and the table paid them ZERO, which with a settled hold is the operator
-  // keeping it. With no loser in the round the pool is empty, the check below
-  // was skipped, and nothing noticed. They are excluded from the pot instead:
-  // their lock returns to them and the money never leaves them.
-  //
-  // This set is returned, so `lockActions` (lock-action.js) cannot decide it differently.
-  // Two places deciding which stakes move is two places to get it wrong.
-  const keepsTheirStake = (e) => e.outcome === DELIVERED && e.score < minScore;
-  const settling = activated.filter((e) => !keepsTheirStake(e));
-
-  const payouts = new Map();
-  for (const e of activated) payouts.set(e, 0n);
-  for (const e of qualifiers) payouts.set(e, net.get(e));       // net stake back
-
-  // THE PAYING PLACES: §18A's K = ceil(qualifiers / 4) under the curve; under a top split, its places - or every
-  // qualifier, when fewer qualified than it has places
-  const k = split ? Math.min(payoutShares.length, qualifiers.length)
-    : Math.min(payingRanks(qualifiers.length), qualifiers.length);
-
-  // 22A'S NET-STAKE WEIGHTING (M3.2-6e, ruled 2026-09-13, pick A). With an
-  // inclusive donation "players no longer contribute equally", and left there
-  // "donating would be rewarded twice". So within the paying ranks a player's
-  // weight is its §18A rank weight TIMES its own net stake, the pool is split
-  // in proportion to those weights - each share floored - and the leftover goes
-  // out by §18A.6's rule, ascending H(round_id || pubkey), unchanged. The pool
-  // is spent exactly.
-  //
-  // WITH EVERY NET EQUAL THE NET CANCELS EXACTLY: floor(pool*w*n / (W*n)) is
-  // floor(pool*w / W), so such a table is byte-identical to the unweighted one
-  // and no round played with no donation moves.
-  //
-  // THE LIMIT, ACCEPTED: with one paying rank - every round of four qualifiers
-  // or fewer - the winner takes the whole pool whatever it donated; "no double
-  // reward for donating" bites only when two or more ranks pay.
-  //
-  // Measured before (TASKBOOK, 6e): qualifiers with different nets were refused
-  // and every hold expired - one 2% donor, and the pool got 0 of the loser's
-  // 98000 msat.
-  //
-  // A TOP SPLIT IS THE SAME ARITHMETIC WITH ITS SHARES FOR THE CURVE: place i's weight is its share in bps
-  // times its own net stake, so 22A's pick A holds for it unchanged (no double reward for donating; with every net equal
-  // the net cancels and the pot is split exactly by the shares), the floors and the leftover go exactly as above, and the
-  // pot is spent exactly.
-  //
-  // FEWER QUALIFIERS THAN PLACES: the unused places' shares go to the qualifiers PRO RATA TO THEIR OWN SHARES - the
-  // weights are renormalised over the places filled, so [5000, 3000, 2000] with two qualifiers pays 5000/8000 and
-  // 3000/8000 of the pot (62.5 % / 37.5 %), and with one, the whole pot. Picked over the alternatives because it is no
-  // second rule (the same weighted split, over fewer places), it keeps the order of the places (a higher place still never
-  // gets less), and it hands out the whole pot with no share left for an operator to keep; "unused shares to the winner"
-  // would be a silent extra prize for first place, and "unused shares split evenly" would bend the proportions between
-  // the places the developer signed.
-  const weights = (split ? payoutShares.slice(0, k).map((s) => BigInt(s)) : rankWeights(k))
-    .map((w, i) => w * net.get(qualifiers[i]));
-  const total = weights.reduce((s, w) => s + w, 0n);
-
-  // A TIE AT A PAID PLACE IS ONE SHARE, SPLIT EVENLY (kanban #2687, ruling #2776, protocol 31): see evenTieShares below
-  let reserveMsat = 0n;
-  if (splitsTies(protocolVersion)) {
-    const even = evenTieShares({ roundId, qualifiers, k, pool, net, split, payoutShares });
-    if (even) {
-      for (const [e, share] of even.shares) payouts.set(e, payouts.get(e) + share);
-      reserveMsat = even.reserveMsat;
-      const paid31 = [...payouts.values()].reduce((s, v) => s + v, 0n);
-      const staked31 = settling.reduce((s, e) => s + net.get(e), 0n);
-      if (qualifiers.length > 0 && paid31 + reserveMsat !== staked31)
-        throw new Error(`payout invariant broken: paid ${paid31} and ${reserveMsat} to the reserves against staked ${staked31}`);
-      return { pool, qualifiers: qualifiers.length, payingRanks: even.payingRanks, settling, activated, reserveMsat,
-        table: activated.map((e) => ({ pubkey: e.pubkey, amountMsat: payouts.get(e) })) };
-    }
-  }
-
-  let handed = 0n;
-  if (total > 0n && pool > 0n) {
-    for (let i = 0; i < k; i++) {
-      const share = (pool * weights[i]) / total;              // floor
-      payouts.set(qualifiers[i], payouts.get(qualifiers[i]) + share);
-      handed += share;
-    }
-    // whatever the floors left behind, one millisatoshi at a time
-    let left = pool - handed;
-    if (left > 0n) {
-      const order = remainderOrder(roundId, qualifiers.slice(0, k));
-      for (let i = 0; left > 0n; i = (i + 1) % order.length) {
-        payouts.set(order[i], payouts.get(order[i]) + 1n);
-        left -= 1n;
-      }
-      handed = pool;
-    }
-  }
-
-  const paid = [...payouts.values()].reduce((s, v) => s + v, 0n);
-  const staked = settling.reduce((s, e) => s + net.get(e), 0n);
-
-  // The fee and the donation come out of the commitment before anything here
-  // (22A), so the equality is over NET stakes and neither appears in it. It
-  // no longer waits for a non-empty pool: an empty one was where the cautious
-  // player's stake went missing.
-  if (qualifiers.length > 0 && paid !== staked)
-    throw new Error(`payout invariant broken: paid ${paid} against staked ${staked}`);
-
-  return {
-    pool,
-    qualifiers: qualifiers.length,
-    payingRanks: k,
-    settling,
-    activated,
-    reserveMsat: 0n,
-    table: activated.map((e) => ({ pubkey: e.pubkey, amountMsat: payouts.get(e) })),
-  };
-}
-
-/**
- * THE PAID PLACES WITH TIES SPLIT EVENLY (protocol 31, kanban #2687, ruling #2776): `qualifiers` in place order (score first). Entries tied on
- * score are one group; a group that reaches a paid place (one of the first `k`) occupies its places p..p+n-1 and shares the sum of their weights -
- * the places past k weigh nothing - EQUALLY: no order among its members is ever computed. 22A's net weighting is kept order-free: a place's
- * weight times its occupant's net stake for an untied place, and for a group the mean of its places' weights times the sum of its members'
- * nets. Each untied place's and each group's share is floored; a group's share is divided by its size and the odd msat of that division goes
- * to the protocol reserves; what the floors leave goes as before by H(round_id || pubkey), over the untied paid places only (to the reserves
- * when every paid place is in a tie). Answers null when no paid place is tied (the table is then exactly the protocol-29 one).
- */
-function evenTieShares({ roundId, qualifiers, k, pool, net, split, payoutShares }) {
-  if (k === 0 || pool <= 0n) return null;
-  const groups = [];
-  for (let i = 0; i < qualifiers.length;) {
-    let j = i + 1;
-    while (j < qualifiers.length && qualifiers[j].score === qualifiers[i].score) j++;
-    if (i < k) groups.push({ from: i, members: qualifiers.slice(i, j) });
-    i = j;
-  }
-  if (!groups.some((g) => g.members.length > 1)) return null;
-  const placeW = split ? payoutShares.slice(0, k).map((s) => BigInt(s)) : rankWeights(k);
-  const wAt = (p) => (p < k ? placeW[p] : 0n);
-  // weights over a common scale L (the least common multiple of the group sizes), so a group's mean place weight stays whole
-  const gcd = (a, b) => (b === 0n ? a : gcd(b, a % b));
-  const L = groups.reduce((l, g) => { const n = BigInt(g.members.length); return (l * n) / gcd(l, n); }, 1n);
-  const units = groups.map((g) => {
-    const n = BigInt(g.members.length);
-    let sumW = 0n; for (let p = g.from; p < g.from + g.members.length; p++) sumW += wAt(p);
-    const nets = g.members.reduce((s, e) => s + net.get(e), 0n);
-    return { g, n, weight: (sumW * (L / n)) * nets };
-  });
-  const total = units.reduce((s, u) => s + u.weight, 0n);
-  if (total <= 0n) return null;
-  const shares = new Map();
-  let handed = 0n, reserveMsat = 0n;
-  const untied = [];
-  for (const u of units) {
-    const share = (pool * u.weight) / total;
-    handed += share;
-    if (u.n === 1n) { shares.set(u.g.members[0], share); untied.push(u.g.members[0]); continue; }
-    const each = share / u.n;
-    for (const e of u.g.members) shares.set(e, each);
-    reserveMsat += share - each * u.n;   // the odd msat of the tie's division: the reserves', no player's
-  }
-  let left = pool - handed;
-  if (left > 0n) {
-    const paidUntied = untied.filter((e) => wAt(qualifiers.indexOf(e)) > 0n);
-    if (!paidUntied.length) { reserveMsat += left; left = 0n; }
-    else {
-      const order = remainderOrder(roundId, paidUntied);
-      for (let i = 0; left > 0n; i = (i + 1) % order.length) { shares.set(order[i], shares.get(order[i]) + 1n); left -= 1n; }
-    }
-  }
-  const payingRanks = Math.max(k, ...groups.map((g) => g.from + g.members.length));
-  return { shares, reserveMsat, payingRanks };
-}
-
-/**
- * THE TABLE AS BYTES, so a node can sign one thing and a stranger can check
- * the same thing years later.
- *
- * §20 fixes `F` and says "nodes sign the payout-table hash" - it does not fix
- * the bytes that hash is taken over. `TYPE_PAYOUT_TABLE` was reserved for this
- * object before anything used it, so filling that slot is the same move the
- * objection made when the spec gave a field list and no encoding: the layout
- * is written down here rather than left for two implementations to guess at
- * differently.
- *
- * THE ROUND IS IN IT. Without it a table is a list of amounts that could
- * belong to any round with the same players, and a signature over it would
- * carry across rounds - which is exactly the replay a tagged hash exists to
- * stop one level down.
- *
- * THE ORDER IS THE TABLE'S OWN. `computePayoutTable` returns rows in
- * `activated` order, which is the caller's entry order, so it is sorted here
- * by pubkey: two honest nodes handed the same entries in a different order
- * must sign the same bytes, or `F` being deterministic buys nothing.
- */
-function encodePayoutTable({ roundId, table }) {
-  const w = new Writer();
-  w.u8(TYPE_PAYOUT_TABLE);
-  w.u16(PROTOCOL_VERSION);
-  w.bytes32(roundId);
-  const rows = [...table].sort((a, b) => compareBytes(a.pubkey, b.pubkey));
-  w.vec(rows, (row, ww) => {
-    ww.bytes32(row.pubkey);
-    ww.u64(row.amountMsat);
-  });
-  return w.finish();
-}
-
-function decodePayoutTable(bytes) {
-  const r = new Reader(bytes);
-  if (r.u8() !== TYPE_PAYOUT_TABLE) throw new Error('not a payout table');
-  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
-  const roundId = r.bytes32();
-  const table = r.vec((rr) => ({ pubkey: rr.bytes32(), amountMsat: rr.u64() }));
-  if (r.at !== bytes.length) throw new Error('trailing bytes after the payout table');
-  return { roundId, table };
-}
-
-/** What §20's "nodes sign the payout-table hash" means, in bytes. */
-const payoutTableId = (t) => taggedHash(TAG.payoutTable, encodePayoutTable(t));
-
-// Exported because `interest.js` needs the same total order over ids, and a
-// second copy of a comparator is a second place for it to drift - the reason
-// `slotsForRole` imports 22A's pool mapping rather than restating it.
-
-/**
- * WHAT AN ENTRY BECOMES WHEN THE COMMITTEE COULD NOT AGREE.
- *
- * Section 13C's no-quorum rule, and its asymmetry is the whole of it: "a
- * player cannot manufacture a refund by causing disagreement, because the only
- * way a player can cause it is equivocation, and equivocation forfeits.
- * Everything else that goes wrong is the infrastructure's fault and refunds."
- *
- *   a result with 5-of-7            the committee agreed; this rule does not
- *                                   apply and says so rather than guessing
- *   a proven fork, no quorum        FORFEIT. The stake joins the loser pool.
- *   no proof, no quorum             VOID. The entry is excluded from the pool
- *                                   and from the payout table, and the stake
- *                                   goes back.
- *
- * THE PROOF IS TAKEN AS ALREADY CHECKED, and that is deliberate rather than
- * lax: `provesEquivocation` verifies signatures and needs a curve, this
- * package carries none, and a decision that re-verified would need one here.
- * The caller passes what it has verified - a node that publishes a proof has
- * verified it, and a caller that passes `true` on an unchecked object has
- * forfeited somebody's stake on its own say-so.
- *
- * PLAYER_LOST IS NOT A WORD HERE. FORFEIT already names the case where the
- * player's own conduct costs the stake, and a synonym would be a second word
- * for one outcome and a second place to get it wrong.
- */
-function noQuorumOutcome({ signatures, needed, equivocationProven, state }) {
-  if (!Number.isInteger(signatures) || signatures < 0)
-    throw new Error('signatures is a count of committee members, and cannot be negative');
-  if (!Number.isInteger(needed) || needed <= 0)
-    throw new Error('the threshold is a positive count of committee members');
-
-  // A FINAL RESULT CANNOT BE VOIDED, AND THIS IS WHERE THAT IS SAID.
-  //
-  // Section 14's ladder: "PROVISIONAL -> VOID / ENTRY_VOID (refund; REACHABLE
-  // ONLY FROM PROVISIONAL)", and its opening line: "once a player's result is
-  // FINAL, later infrastructure failure does not erase it."
-  //
-  // Measured before this refusal existed: a result that five committee members
-  // had signed, whose objection window had closed, answered FINAL - and this
-  // function, asked afterwards with a low count, answered VOID. Both were
-  // right on their own and nothing crossed them, so a settled round could be
-  // refunded after the fact. That is the escape hatch section 14 exists to
-  // shut, and it is the operator's as much as the player's: a node that went
-  // quiet after finality could unmake a loss.
-  if (state === 'FINAL')
-    return {
-      outcome: null,
-      why: 'that result is already FINAL, and a later failure does not erase it: '
-        + 'VOID is reachable only from PROVISIONAL',
-    };
-
-  if (signatures >= needed)
-    return { outcome: null, why: `the committee agreed: ${signatures} of ${needed}` };
-
-  if (equivocationProven === true)
-    return {
-      outcome: FORFEIT,
-      why: `no quorum at ${signatures} of ${needed}, and the player signed two `
-        + 'chains: 13B forfeits the entry',
-    };
-
-  return {
-    outcome: VOID,
-    why: `no quorum at ${signatures} of ${needed}, and nothing shows the player `
-      + 'caused it: the fault is the operator side and the stake goes back',
-  };
-}
-
-/**
- * 5-of-7, the threshold on both preimage shares and settlement signatures. What each outcome does to its stake lock
- * under it is lock-action.js (§23.2): the hold invoice's vocabulary that stood here - its three actions and their wire
- * bytes, its settle-or-cancel split, its state machine and its invoice check - is deleted with the custody it served
- * (§23.6, RULED 2026-09-22 22:59; cut 6b, RULED 2026-09-24).
- */
-const SETTLEMENT_THRESHOLD = 5;
 
 // ---- arena-protocol/src/market-check.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -25345,1026 +26392,6 @@ function servedNodesOfFacts({ rounds, fromMs, toMs }) {
   }
   const nodes = [...served.entries()].map(([key, s]) => ({ key, rounds: s.size })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return { fromMs: from, toMs: to, nodes, rounds: counted, root: toHex(servedNodesRoot({ fromMs: from, toMs: to, nodes })), refused };
-}
-
-// ---- arena-protocol/src/contribution.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// CONTRIBUTION AGREEMENTS: A SHARE EARNED BY RESULTS THE CHAIN CAN READ (spec §27A.4.2, RULED 2026-11-08, kanban #1346).
-//
-// A person who markets the Arena is paid from the protocol developers' donation set, and the whole agreement lives in the node: every
-// target, percentage and date is a record, and his share is what the chain says he has earned. This module is pure: the records (their
-// bytes, ids and digests) and the reader that turns facts every seat holds into his vested share_bps at a height.
-//
-//   ContributionAgreement   an entry of a donation set (§27A.4.1), signed by the contributor's own recipient key too
-//   ContributionLeave       his key: the unvested part lapses, the vested part pays for tail_blocks, then ends
-//   ContributionTermination the cold admin key, with a cause: the unvested part lapses and the vested part ends at once
-//
-// THE FACTS (`contributionFacts`): one row per paid entry of a round that COUNTS (kanban #1218) - { height (the round's census height),
-// identity (hex, kanban #1276's proof), frontendPk (hex or null), grossMsat }. Rounds a seat cannot check are not facts, for him as for
-// the leaderboard. Two seats holding the same facts answer the same share at every height.
-
-
-
-// donation.js reads this module (a set entry carries an agreement), so its constants are restated here rather than imported: the same values
-const CONTRIB_KEY_BYTES = 33, CONTRIB_BPS_TOTAL = 10000, CONTRIB_DAY_BLOCKS = 144;
-const isContribRecipientKey = (b) => b instanceof Uint8Array && b.length === CONTRIB_KEY_BYTES && (b[0] === 0x02 || b[0] === 0x03);
-
-/** The four milestones, in the agreement's tranche order (§27A.4.2's table). */
-const MILESTONES = Object.freeze(['first-paid', 'retention', 'gross-share', 'new-share']);
-/** T2: a T1 identity counts once it has a paid entry this many blocks (4 weeks) after its first. */
-const RETENTION_BLOCKS = 4032;
-/** T1 and T2's counts, T3's gross share and T4's new-identity share and run of windows (§27A.4.2). */
-const T1_IDENTITIES = 1000, T2_RETAINED = 300, T3_GROSS_BPS = 2000, T4_NEW_BPS = 3000, T4_WINDOWS = 6, T4_WINDOW_BLOCKS = 4320;
-/**
- * THE MILESTONES' SCALE PER NETWORK (RULED 2026-11-08, kanban #1349, as LOCK_STALL_BLOCKS is per network): mainnet and testnet4 run §27A.4.2's
- * numbers; regtest and a devnet run the same rules at test scale - T1 3 identities, T2 2 of them back after 6 blocks, T3 20 % over a 12-block
- * window, T4 30 % in 3 windows of 6 blocks, and a read lag of 6 blocks in place of 288. Not fields of the agreement: every agreement on a
- * network reads the same scale. `t3WindowBlocks` null: T3 reads the tranche's own window_blocks.
- */
-const SPEC_SCALE = Object.freeze({ t1Identities: T1_IDENTITIES, t2Retained: T2_RETAINED, retentionBlocks: RETENTION_BLOCKS, t3GrossBps: T3_GROSS_BPS,
-  t3WindowBlocks: null, t4NewBps: T4_NEW_BPS, t4Windows: T4_WINDOWS, t4WindowBlocks: T4_WINDOW_BLOCKS, lagBlocks: 288 });
-const TEST_SCALE = Object.freeze({ t1Identities: 3, t2Retained: 2, retentionBlocks: 6, t3GrossBps: 2000, t3WindowBlocks: 12,
-  t4NewBps: 3000, t4Windows: 3, t4WindowBlocks: 6, lagBlocks: 6 });
-const CONTRIBUTION_SCALE = Object.freeze({ mainnet: SPEC_SCALE, testnet4: SPEC_SCALE, regtest: TEST_SCALE, devnet: TEST_SCALE });
-/** The scale a network reads (an unknown name reads mainnet's). */
-const contributionScaleOf = (network) => CONTRIBUTION_SCALE[network] || SPEC_SCALE;
-/** The reference agreement (§27A.4.2): 2.5 % for time, 4 x 2.5 % for results, a 30 % attribution floor, a 12-month tail, three years to meet a tranche. */
-const REFERENCE_AGREEMENT = Object.freeze({
-  base: Object.freeze({ targetBps: 250, cliffBlocks: 26280, days: 730 }),
-  tranche: Object.freeze({ bps: 250, windowBlocks: 12960, expiresAfter: 157680 }),
-  attributionFloorBps: 3000, tailBlocks: 52560,
-});
-
-// a site key is a website payout key, as an Entry Contract's frontend_pk (§22A): 33 bytes, compressed
-const CONTRIB_SITE_KEY_BYTES = 33;
-const isContribSiteKey = (b) => b instanceof Uint8Array && b.length === CONTRIB_SITE_KEY_BYTES && (b[0] === 2 || b[0] === 3);
-const contribHexOf = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
-const isContribU32 = (n) => Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
-
-/** Is this agreement well formed? { ok } or { ok: false, why }. */
-function agreementStands(a) {
-  if (!a || !isContribRecipientKey(a.recipientPk)) return { ok: false, why: 'an agreement names the contributor\'s recipient key (33 bytes)' };
-  if (!Array.isArray(a.siteKeys) || !a.siteKeys.length || a.siteKeys.length > 256 || !a.siteKeys.every(isContribSiteKey))
-    return { ok: false, why: 'an agreement names 1 to 256 site keys, 33-byte compressed keys each' };
-  if (new Set(a.siteKeys.map(toHex)).size !== a.siteKeys.length) return { ok: false, why: 'a site key is named twice' };
-  if (!isContribU32(a.startHeight)) return { ok: false, why: 'start_height is a block height' };
-  const b = a.base || {};
-  if (!Number.isInteger(b.targetBps) || b.targetBps < 0 || !isContribU32(b.cliffBlocks) || !Number.isInteger(b.days) || b.days < 1 || b.days > 0xffff)
-    return { ok: false, why: 'the base is { target_bps, cliff_blocks, days >= 1 }' };
-  if (!Array.isArray(a.tranches) || a.tranches.length !== MILESTONES.length) return { ok: false, why: `an agreement has ${MILESTONES.length} tranches, one per milestone` };
-  for (const [i, t] of a.tranches.entries()) {
-    if (t.milestone !== MILESTONES[i]) return { ok: false, why: `tranche ${i + 1} is the ${MILESTONES[i]} milestone` };
-    if (!Number.isInteger(t.bps) || t.bps < 0 || !isContribU32(t.windowBlocks) || t.windowBlocks < 1 || !isContribU32(t.expiresHeight) || t.expiresHeight <= a.startHeight)
-      return { ok: false, why: `tranche ${i + 1} is { bps, window_blocks >= 1, expires_height after start_height }` };
-  }
-  const total = b.targetBps + a.tranches.reduce((s, t) => s + t.bps, 0);
-  if (total > CONTRIB_BPS_TOTAL) return { ok: false, why: `the agreement's base and tranches come to ${total} basis points, more than the whole set` };
-  if (!Number.isInteger(a.attributionFloorBps) || a.attributionFloorBps < 0 || a.attributionFloorBps > CONTRIB_BPS_TOTAL) return { ok: false, why: 'the attribution floor is 0 to 10000 basis points' };
-  if (!isContribU32(a.tailBlocks)) return { ok: false, why: 'tail_blocks is a block count' };
-  return { ok: true, targetBps: total };
-}
-
-function encodeContributionAgreement(a) {
-  const s = agreementStands(a);
-  if (!s.ok) throw new Error(s.why);
-  const w = new Writer();
-  w.u8(TYPE_CONTRIBUTION_AGREEMENT);
-  w.u16(PROTOCOL_VERSION);
-  w.bytes(a.recipientPk, CONTRIB_KEY_BYTES);
-  // the site keys in byte order: one agreement, one encoding
-  w.vec([...a.siteKeys].sort((x, y) => (toHex(x) < toHex(y) ? -1 : 1)), (k) => w.bytes(k, CONTRIB_SITE_KEY_BYTES));
-  w.u32(a.startHeight);
-  w.u16(a.base.targetBps); w.u32(a.base.cliffBlocks); w.u16(a.base.days);
-  for (const t of a.tranches) { w.u16(t.bps); w.u8(MILESTONES.indexOf(t.milestone)); w.u32(t.windowBlocks); w.u32(t.expiresHeight); }
-  w.u16(a.attributionFloorBps);
-  w.u32(a.tailBlocks);
-  return w.finish();
-}
-
-function decodeContributionAgreement(bytes) {
-  const r = new Reader(bytes);
-  if (r.u8() !== TYPE_CONTRIBUTION_AGREEMENT) throw new Error('not a contribution agreement');
-  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
-  const recipientPk = r.bytes(CONTRIB_KEY_BYTES);
-  const siteKeys = r.vec(() => r.bytes(CONTRIB_SITE_KEY_BYTES));
-  const startHeight = r.u32();
-  const base = { targetBps: r.u16(), cliffBlocks: r.u32(), days: r.u16() };
-  const tranches = MILESTONES.map(() => {
-    const bps = r.u16(), m = r.u8();
-    if (m >= MILESTONES.length) throw new Error('an unknown milestone');
-    return { bps, milestone: MILESTONES[m], windowBlocks: r.u32(), expiresHeight: r.u32() };
-  });
-  const attributionFloorBps = r.u16();
-  const tailBlocks = r.u32();
-  if (r.at !== bytes.length) throw new Error('trailing bytes after the contribution agreement');
-  const a = { recipientPk, siteKeys, startHeight, base, tranches, attributionFloorBps, tailBlocks };
-  const s = agreementStands(a);
-  if (!s.ok) throw new Error(s.why);
-  return a;
-}
-
-/** The agreement's id: what a leave and a termination name, and what the contributor signs. */
-const contributionAgreementId = (a) => taggedHash(TAG.contributionAgreement, encodeContributionAgreement(a));
-
-/** ContributionLeave { agreement_id, at_height }, signed by the contributor's recipient key. */
-function encodeContributionLeave(l) {
-  if (!(l.agreementId instanceof Uint8Array) || l.agreementId.length !== 32 || !isContribU32(l.atHeight)) throw new Error('a leave names an agreement and a height');
-  const w = new Writer();
-  w.u8(TYPE_CONTRIBUTION_LEAVE); w.u16(PROTOCOL_VERSION); w.bytes32(l.agreementId); w.u32(l.atHeight);
-  return w.finish();
-}
-function decodeContributionLeave(bytes) {
-  const r = new Reader(bytes);
-  if (r.u8() !== TYPE_CONTRIBUTION_LEAVE) throw new Error('not a contribution leave');
-  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
-  const out = { agreementId: r.bytes32(), atHeight: r.u32() };
-  if (r.at !== bytes.length) throw new Error('trailing bytes after the contribution leave');
-  return out;
-}
-const contributionLeaveDigest = (l) => taggedHash(TAG.contributionLeave, encodeContributionLeave(l));
-
-/** ContributionTermination { agreement_id, at_height, cause }, signed by the cold admin key. The node records who signed what; the cause is the law's. */
-function encodeContributionTermination(t) {
-  if (!(t.agreementId instanceof Uint8Array) || t.agreementId.length !== 32 || !isContribU32(t.atHeight)) throw new Error('a termination names an agreement and a height');
-  if (typeof t.cause !== 'string' || !t.cause.trim() || t.cause.length > 500) throw new Error('a termination states its cause, at most 500 characters');
-  const w = new Writer();
-  w.u8(TYPE_CONTRIBUTION_TERMINATION); w.u16(PROTOCOL_VERSION); w.bytes32(t.agreementId); w.u32(t.atHeight); w.str(t.cause);
-  return w.finish();
-}
-function decodeContributionTermination(bytes) {
-  const r = new Reader(bytes);
-  if (r.u8() !== TYPE_CONTRIBUTION_TERMINATION) throw new Error('not a contribution termination');
-  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
-  const out = { agreementId: r.bytes32(), atHeight: r.u32(), cause: r.str() };
-  if (r.at !== bytes.length) throw new Error('trailing bytes after the contribution termination');
-  return out;
-}
-const contributionTerminationDigest = (t) => taggedHash(TAG.contributionTermination, encodeContributionTermination(t));
-
-// ---------------------------------------------------------------------------------------------------------------- the reader
-
-/**
- * THE FACTS, READ ONCE: each identity's first paid entry on the network (its height and whether it carried one of `siteKeys`), and its
- * later entries' heights; the gross per height, all and his. `facts` [{ height, identity, frontendPk, grossMsat }], any order.
- */
-function contributionFacts(facts, siteKeys) {
-  const mine = new Set((siteKeys || []).map(contribHexOf));
-  const rows = [...(facts || [])].map((f) => ({ height: Number(f.height), identity: contribHexOf(f.identity), mineEntry: !!f.frontendPk && mine.has(contribHexOf(f.frontendPk)), grossMsat: BigInt(f.grossMsat || 0) }))
-    .sort((a, b) => (a.height - b.height) || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
-  const first = new Map();   // identity -> { height, mine }
-  const later = new Map();   // identity -> heights after the first, ascending
-  for (const r of rows) {
-    if (!first.has(r.identity)) { first.set(r.identity, { height: r.height, mine: r.mineEntry }); continue; }
-    if (!later.has(r.identity)) later.set(r.identity, []);
-    later.get(r.identity).push(r.height);
-  }
-  // new identities by their first height, ascending: [{ height, mine }]
-  const news = [...first.values()].sort((a, b) => a.height - b.height);
-  return { rows, first, later, news };
-}
-
-const contribCountIn = (sorted, lo, hi) => {   // how many of `sorted` (ascending numbers) lie in [lo, hi]
-  const lower = (x) => { let a = 0, b = sorted.length; while (a < b) { const m = (a + b) >> 1; if (sorted[m] < x) a = m + 1; else b = m; } return a; };
-  return Math.max(0, lower(hi + 1) - lower(lo));
-};
-
-/** THE ATTRIBUTION FLOOR at height `h` over `windowBlocks`: his share of the new identities whose first paid entry lies in (h - window, h]. */
-function contribFloorHolds(F, a, h, windowBlocks) {
-  const lo = Math.max(a.startHeight, h - windowBlocks + 1);
-  const all = contribCountIn(F.newHeights, lo, h), his = contribCountIn(F.myNewHeights, lo, h);
-  return all > 0 && his * CONTRIB_BPS_TOTAL >= all * a.attributionFloorBps;
-}
-
-/**
- * THE FIRST HEIGHT A TRANCHE'S MILESTONE IS MET, or null - before the attribution floor. T1 and T2 stay met once met; T3 and T4 are read
- * on windows aligned to start_height and are met at a window's last block.
- */
-function contribMilestoneHeight(F, a, t, network, main = network === 'mainnet') {
-  const S = contributionScaleOf(network);
-  const myFirsts = F.myNewHeights;   // first paid entries carrying his keys, since start, ascending
-  if (t.milestone === 'first-paid') return myFirsts.length >= S.t1Identities ? myFirsts[S.t1Identities - 1] : null;
-  if (t.milestone === 'retention') {
-    const back = [];
-    for (const [id, f] of F.first) {
-      if (!f.mine || f.height < a.startHeight) continue;
-      const again = (F.later.get(id) || []).find((h) => h >= f.height + S.retentionBlocks);
-      if (again !== undefined) back.push(again);
-    }
-    back.sort((x, y) => x - y);
-    return back.length >= S.t2Retained ? back[S.t2Retained - 1] : null;
-  }
-  if (t.milestone === 'gross-share') {
-    // T3 is mainnet's; a devnet tests it with the `main` flag set (kanban #1349)
-    if (!main) return null;
-    const W = S.t3WindowBlocks || t.windowBlocks, sums = new Map();
-    for (const r of F.rows) {
-      if (r.height < a.startHeight) continue;
-      const k = Math.floor((r.height - a.startHeight) / W);
-      const s = sums.get(k) || { all: 0n, his: 0n };
-      s.all += r.grossMsat; if (r.mineEntry) s.his += r.grossMsat;
-      sums.set(k, s);
-    }
-    for (const k of [...sums.keys()].sort((x, y) => x - y)) {
-      const s = sums.get(k);
-      if (s.all > 0n && s.his * BigInt(CONTRIB_BPS_TOTAL) >= s.all * BigInt(S.t3GrossBps)) return a.startHeight + (k + 1) * W - 1;
-    }
-    return null;
-  }
-  if (t.milestone === 'new-share') {
-    const W = S.t4WindowBlocks, per = new Map();
-    for (const n of F.news) {
-      if (n.height < a.startHeight) continue;
-      const k = Math.floor((n.height - a.startHeight) / W);
-      const s = per.get(k) || { all: 0, his: 0 };
-      s.all += 1; if (n.mine) s.his += 1;
-      per.set(k, s);
-    }
-    const last = per.size ? Math.max(...per.keys()) : -1;
-    let run = 0;
-    for (let k = 0; k <= last; k++) {
-      const s = per.get(k);
-      run = s && s.his * CONTRIB_BPS_TOTAL >= s.all * S.t4NewBps ? run + 1 : 0;
-      if (run >= S.t4Windows) return a.startHeight + (k + 1) * W - 1;
-    }
-    return null;
-  }
-  return null;
-}
-
-/**
- * WHEN A TRANCHE VESTS: the first height >= its milestone's at which the attribution floor holds over the tranche's window - a height
- * where a new identity enters the window or one leaves it - and never after its expiry, his leave or his termination. Answers the height or null.
- */
-function contribTrancheVestsAt(F, a, t, { network, until, main }) {
-  const m = contribMilestoneHeight(F, a, t, network, main);
-  if (m === null) return null;
-  const end = Math.min(t.expiresHeight, until);
-  if (m > end) return null;
-  const candidates = new Set([m]);
-  for (const h of F.newHeights) { if (h > m && h <= end) candidates.add(h); if (h + t.windowBlocks > m && h + t.windowBlocks <= end) candidates.add(h + t.windowBlocks); }
-  for (const h of [...candidates].sort((x, y) => x - y)) if (contribFloorHolds(F, a, h, t.windowBlocks)) return h;
-  return null;
-}
-
-/** THE BASE AT A HEIGHT (§27A.4.2): nothing before start + cliff; at the cliff the days that passed vest at once, then target / days a day. */
-function baseVestedBps(a, height) {
-  const { targetBps, cliffBlocks, days } = a.base;
-  if (height < a.startHeight + cliffBlocks) return 0;
-  const elapsed = Math.min(days, Math.floor((height - a.startHeight) / CONTRIB_DAY_BLOCKS));
-  return Math.trunc((targetBps * elapsed) / days);
-}
-
-/**
- * HIS VESTED share_bps AT `height`: the base and every tranche vested by then, read from `facts` (see above). `network` ('mainnet' |
- * 'testnet4' | 'regtest' ...: T3 is mainnet's only); `leftAt` the height of his ContributionLeave, `terminatedAt` the admin key's
- * termination (null: none). Answers { shareBps, vestedBps, baseBps, tranches: [{ milestone, bps, metAt, vestedAt }], state }.
- *   leave        the unvested part lapses at leftAt; what was vested then pays until leftAt + tail_blocks, then 0
- *   termination  the unvested part lapses and the vested part ends at terminatedAt
- */
-function contributionShare(a, { facts = [], height, network, main = network === 'mainnet', leftAt = null, terminatedAt = null } = {}) {
-  const h = Number(height);
-  const stops = [leftAt, terminatedAt].filter((x) => x !== null && x !== undefined).map(Number);
-  const until = stops.length ? Math.min(...stops) : Infinity;
-  const base = contributionFacts(facts, a.siteKeys);
-  const F = { ...base,
-    newHeights: base.news.filter((n) => n.height >= a.startHeight).map((n) => n.height),
-    myNewHeights: base.news.filter((n) => n.mine && n.height >= a.startHeight).map((n) => n.height) };
-  const at = Math.min(h, until);
-  const tranches = a.tranches.map((t) => {
-    const metAt = contribMilestoneHeight(F, a, t, network, main);
-    const vestedAt = contribTrancheVestsAt(F, a, t, { network, until, main });
-    return { milestone: t.milestone, bps: t.bps, metAt, vestedAt, vested: vestedAt !== null && vestedAt <= at };
-  });
-  const baseBps = baseVestedBps(a, at);
-  const vestedBps = baseBps + tranches.reduce((s, t) => s + (t.vested ? t.bps : 0), 0);
-  let shareBps = vestedBps, state = 'active';
-  if (terminatedAt !== null && terminatedAt !== undefined && h >= Number(terminatedAt)) { shareBps = 0; state = 'terminated'; }
-  else if (leftAt !== null && leftAt !== undefined && h >= Number(leftAt)) {
-    state = h < Number(leftAt) + a.tailBlocks ? 'tail' : 'ended';
-    if (state === 'ended') shareBps = 0;
-  }
-  return { shareBps, vestedBps, baseBps, tranches, state };
-}
-
-/**
- * THE SET'S SHARES WITH ITS AGREEMENTS (§27A.4.2 "the payout"): an entry carrying a `contribution` agreement pays its vested share at the
- * height (`shareOf(entry)` -> share_bps, the caller's contributionShare over its facts); what it has not vested goes to the other entries in
- * their own proportions, as §27A.4.1's vesting does; the rest of a basis point to the first other entry as published. A set without
- * agreements is answered as it is.
- */
-function contributionShares(recipients, shareOf) {
-  if (!Array.isArray(recipients) || !recipients.some((r) => r && r.contribution)) return recipients;
-  const theirs = recipients.map((r) => (r.contribution ? Math.max(0, Math.min(CONTRIB_BPS_TOTAL, Number(shareOf(r)) || 0)) : null));
-  const taken = theirs.reduce((t, x) => t + (x === null ? 0 : x), 0);
-  const othersBase = recipients.reduce((t, r) => t + (r.contribution ? 0 : r.shareBps), 0);
-  const rest = Math.max(0, CONTRIB_BPS_TOTAL - taken);
-  const out = recipients.map((r, i) => ({ recipientPk: r.recipientPk, label: r.label,
-    shareBps: r.contribution ? theirs[i] : (othersBase > 0 ? Math.floor((r.shareBps * rest) / othersBase) : 0) }));
-  const short = CONTRIB_BPS_TOTAL - out.reduce((t, x) => t + x.shareBps, 0);
-  const first = recipients.findIndex((r) => !r.contribution);
-  if (short && first >= 0) out[first].shareBps += short;
-  return out;
-}
-
-/**
- * THE FACTS FROM THE ROUNDS THAT COUNT (kanban #1218 / #1153: mergeSignedSeasonAccounts' rounds, accounts carrying round keys and the
- * entries' frontend keys): one fact per paid entry booked to a proven identity (kanban #1276: `player` is an identity, not the bare round
- * key it joined under), at its round's census height (`heightOf(roundIdHex)` -> the contract's census_height, or null when the caller
- * cannot read it). A void round, a bot's entry and a free entry are no facts.
- */
-function factsFromSeasonRounds(rounds, heightOf) {
-  const out = [];
-  for (const r of rounds || []) {
-    if (!r || r.void) continue;
-    const h = heightOf(String(r.roundId).toLowerCase());
-    if (!Number.isInteger(h)) continue;
-    for (const e of r.entries || []) {
-      if (!e || e.bot === true || !(BigInt(e.stakeMsat || 0n) > 0n)) continue;
-      if (!e.roundKey || String(e.player).toLowerCase() === String(e.roundKey).toLowerCase()) continue;
-      out.push({ height: h, identity: String(e.player).toLowerCase(), frontendPk: e.frontendPk || null, grossMsat: BigInt(e.stakeMsat) });
-    }
-  }
-  return out;
-}
-
-/**
- * THE SET'S SHARES AT A HEIGHT, VESTING AND AGREEMENTS TOGETHER (§27A.4.1 and §27A.4.2): a vesting entry at its day's step towards its target;
- * an entry carrying a `contribution` at `shareOf(entry)` (its vested share_bps, as the seats agree it for this height); every other entry
- * its share scaled into what those leave, floored, the rest of a basis point to the first of them as published. Answers a plain set.
- */
-function setSharesAt(recipients, height, shareOf = () => 0) {
-  if (!Array.isArray(recipients) || !recipients.some((r) => r && (r.vesting || r.contribution))) return recipients;
-  const h = Number(height) || 0;
-  const now = recipients.map((r) => {
-    if (r.contribution) return Math.max(0, Math.min(CONTRIB_BPS_TOTAL, Number(shareOf(r)) || 0));
-    if (!r.vesting) return null;
-    const { targetBps, startHeight, days } = r.vesting;
-    const elapsed = h < startHeight ? 0 : Math.min(days, Math.floor((h - startHeight) / CONTRIB_DAY_BLOCKS));
-    return r.shareBps + Math.trunc(((targetBps - r.shareBps) * elapsed) / days);
-  });
-  const fixed = now.reduce((t, x) => t + (x === null ? 0 : x), 0);
-  const othersBase = recipients.reduce((t, r, i) => t + (now[i] === null ? r.shareBps : 0), 0);
-  const rest = Math.max(0, CONTRIB_BPS_TOTAL - fixed);
-  const out = recipients.map((r, i) => ({ recipientPk: r.recipientPk, label: r.label,
-    shareBps: now[i] !== null ? now[i] : (othersBase > 0 ? Math.floor((r.shareBps * rest) / othersBase) : 0) }));
-  const short = CONTRIB_BPS_TOTAL - out.reduce((t, x) => t + x.shareBps, 0);
-  const first = now.findIndex((x) => x === null);
-  if (short > 0 && first >= 0) out[first].shareBps += short;
-  return out;
-}
-
-/**
- * THE AGREEMENT'S LIVE NUMBERS AT A HEIGHT (§27A.4.2 "the owner page and the explorer"), from the same facts as contributionShare: each
- * milestone's count against the network's scale, the attribution over the floor's window, and per site key the identities whose first paid
- * entry carried it and the gross of the entries that carried it. Answers { scale, t1: { have, need }, t2: { have, need }, attribution:
- * { bps, floorBps, windowBlocks }, sites: [{ siteKey, identities, grossMsat }] }.
- */
-function contributionProgress(a, { facts = [], height, network } = {}) {
-  const S = contributionScaleOf(network), h = Number(height);
-  const F = contributionFacts((facts || []).filter((f) => Number(f.height) <= h), a.siteKeys);
-  const mineFirsts = [...F.first.entries()].filter(([, f]) => f.mine && f.height >= a.startHeight);
-  const retained = mineFirsts.filter(([id, f]) => (F.later.get(id) || []).some((x) => x >= f.height + S.retentionBlocks)).length;
-  const W = a.tranches[0] ? a.tranches[0].windowBlocks : 12960;
-  const news = F.news.filter((n) => n.height >= Math.max(a.startHeight, h - W + 1));
-  const attributionBps = news.length ? Math.floor((news.filter((n) => n.mine).length * CONTRIB_BPS_TOTAL) / news.length) : 0;
-  // ONE PASS FOR ALL SITE KEYS (kanban #4798): this filtered and sorted every fact once per site key (up to 256), 23 s of a seat's thread
-  // on a busy season's book per share read. Now the facts are sorted once (by height, stable, as before) and each identity's first
-  // entry's key and each key's gross are counted in one pass - the same numbers.
-  const firstOf = new Map(), grossOf = new Map();
-  for (const r of [...(facts || [])].filter((f) => Number(f.height) <= h).sort((x, y) => Number(x.height) - Number(y.height))) {
-    const id = contribHexOf(r.identity), fk = r.frontendPk ? contribHexOf(r.frontendPk) : null;
-    if (!firstOf.has(id)) firstOf.set(id, fk);
-    if (fk) grossOf.set(fk, (grossOf.get(fk) || 0n) + BigInt(r.grossMsat || 0));
-  }
-  const firstsOf = new Map();
-  for (const fk of firstOf.values()) if (fk) firstsOf.set(fk, (firstsOf.get(fk) || 0) + 1);
-  const sites = a.siteKeys.map((k) => {
-    const kh = contribHexOf(k);
-    return { siteKey: kh, identities: firstsOf.get(kh) || 0, grossMsat: String(grossOf.get(kh) || 0n) };
-  });
-  return { scale: S, t1: { have: mineFirsts.length, need: S.t1Identities }, t2: { have: retained, need: S.t2Retained, afterBlocks: S.retentionBlocks },
-    attribution: { bps: attributionBps, floorBps: a.attributionFloorBps, windowBlocks: W }, sites };
-}
-
-// ---- arena-protocol/src/donation.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// Protected by LICENSE section 2: no copy or fork may change the network id or the protocol developers' donation set here.
-// 22A: THE PLAYER'S DONATION, WHICH GOES TO A SET AND NOT TO AN ADDRESS.
-//
-// "A donation goes to a set of recipients with declared shares, not to one
-// address... `share_bps` are basis points and MUST sum to exactly 10000."
-//
-// `donationMsat` has been on every Entry Contract since it was written and
-// read by nothing - the same state `feeMsat` was in before the fee table.
-// This is the arithmetic and the one rule that decides where the money does
-// NOT go when a payment fails.
-//
-// THE ROUNDING IS NOT THE FEE'S ROUNDING, and that is deliberate rather than
-// an oversight to be tidied. 22A gives the node fee's remainder to the
-// ascending `H(round_id || node_pubkey)` order and gives the donation's to
-// "the first recipient in the set as published. Deterministic, and the
-// amounts are too small for anything cleverer to be worth its complexity."
-// Two rules, written down separately, and copying either onto the other would
-// be inventing a third.
-//
-// WHAT IS DELIBERATELY NOT HERE. 22A also says the set "is named in the Round
-// Contract and its hash is part of the contract hash". That is a signed field
-// and it moves every round id, so it is a decision before it is work - the
-// same split the fee table took before `feeMsat`. And there is no Lightning
-// here: a recipient is an opaque `lnurl` string, because this package pays
-// nobody and inventing a payment layer to test one would be inventing a
-// second protocol.
-
-
-
-
-
-
-
-
-/** Basis points, and 22A's MUST: the shares sum to exactly this. */
-const DONATION_BPS_TOTAL = 10000;
-
-/**
- * AN LNURL IS BECH32, AND BECH32 DECIDES ITS OWN CASE RULES.
- *
- * Two of them, and both are the encoding's, not this file's invention:
- * a string may not be MIXED case, and case carries no meaning - `LNURL1ABC`
- * and `lnurl1abc` are one address.
- *
- * Treating the string as opaque bytes instead was measured and was a hole:
- * `[{LNURL1ABC, 5000}, {lnurl1abc, 5000}]` stood, which is ONE PARTY HOLDING
- * TWO SHARES - exactly what the duplicate check exists to prevent - and the
- * same payee produced two different set ids, so two honest nodes handed the
- * same recipients in different case disagreed about which set was used.
- *
- * FOLDED IN ASCII AND NOT BY `toLowerCase`, deliberately. `toLowerCase` is
- * Unicode and in a Turkish locale maps `I` to a dotless `ı`, so two
- * implementations of this protocol could canonicalise one address two ways and
- * disagree about who is being paid. Bech32 is ASCII; the fold is ASCII.
- */
-const upper = (c) => c >= 65 && c <= 90;
-const lower = (c) => c >= 97 && c <= 122;
-
-function canonicalLnurl(lnurl) {
-  let out = '';
-  for (let i = 0; i < lnurl.length; i++) {
-    const c = lnurl.charCodeAt(i);
-    out += upper(c) ? String.fromCharCode(c + 32) : lnurl[i];
-  }
-  return out;
-}
-
-function isMixedCase(lnurl) {
-  let hasUpper = false;
-  let hasLower = false;
-  for (let i = 0; i < lnurl.length; i++) {
-    const c = lnurl.charCodeAt(i);
-    if (upper(c)) hasUpper = true;
-    else if (lower(c)) hasLower = true;
-  }
-  return hasUpper && hasLower;
-}
-
-/**
- * DOES THIS SET STAND?
- *
- * A set whose shares do not sum to exactly 10000 is not a division of the
- * player's donation: under it money is either left over with nobody named to
- * receive it, or promised twice. Either way the player's chosen amount is not
- * what the set hands out, and 22A says MUST.
- *
- * Answered rather than thrown, like every other decision in this package.
- */
-/** A recipient key: a compressed secp256k1 point, as the claim key (claim-key.js). */
-const RECIPIENT_KEY_BYTES = 33;
-/** A recipient's label is for the screen, short: at most this many characters. */
-const RECIPIENT_LABEL_MAX = 48;
-// A POINT, NOT A PREFIX (kanban #1489, #1675): a recipient key is paid an output of the round's one settlement transaction, whose
-// tool parses every payout key as a point - a 0x02 || 0xff*32 in an app's set would make every donating round of that app unsettleable.
-const isRecipientKey = (b) => b instanceof Uint8Array && b.length === RECIPIENT_KEY_BYTES && isCompressedPoint(b);
-/** Does this set pay keys in the federation (FEDERATION.md, 2026-10-03) rather than LNURLs? */
-const paysKeys = (recipients) => Array.isArray(recipients) && recipients.length > 0
-  && recipients.some((r) => r && r.recipientPk !== undefined);
-
-/**
- * A ROUND'S TWO DONATION SETS (§0A.8): `{ network, game }` - the network's protocol-dev set (the one the
- * contract names, signed by the network's authority) and the round's game's set (the one its manifest names, signed by
- * the game's developer through the manifest). Every donation path that took one set takes this; one set alone is the
- * walk-away's 25% (lock-settlement.js), which stays the network's (2026-10-07).
- */
-const isTwoSets = (r) => !!r && !Array.isArray(r) && Array.isArray(r.network) && Array.isArray(r.game);
-
-/** Whether a donation of this round pays keys in its federation - both sets of a two-set target, or the one set. */
-const donationSetPaysKeys = (recipients) => (isTwoSets(recipients)
-  ? paysKeys(recipients.network) && paysKeys(recipients.game) : paysKeys(recipients));
-
-function donationSetStands(recipients) {
-  if (!Array.isArray(recipients) || !recipients.length)
-    return { ok: false, why: 'a donation goes to a set, and this names nobody' };
-  if (donationSetPaysKeys(recipients)) return keySetStands(recipients);
-
-  let sum = 0;
-  const seen = new Set();
-  for (const [at, r] of recipients.entries()) {
-    if (!r || typeof r.lnurl !== 'string' || !r.lnurl.length)
-      return { ok: false, why: `recipient ${at} has no address to be paid at` };
-    if (!Number.isInteger(r.shareBps) || r.shareBps < 0)
-      return { ok: false, why: `recipient ${at} has no whole share in basis points` };
-
-    // BECH32 FORBIDS MIXED CASE, so an address in it is not an address.
-    if (isMixedCase(r.lnurl))
-      return {
-        ok: false,
-        why: `recipient ${at} is mixed case, which bech32 does not allow in an address`,
-      };
-
-    // ONE RECIPIENT LISTED TWICE IS TWO SHARES FOR ONE PARTY, and the set is
-    // "a parameter the network can hold an opinion about" - an opinion it
-    // cannot form if the same address can appear under two weights.
-    //
-    // COMPARED CANONICALLY, because case carries no meaning in bech32: the two
-    // spellings of one payee are one payee, and listing both was measured
-    // standing before this line existed.
-    const key = canonicalLnurl(r.lnurl);
-    if (seen.has(key))
-      return {
-        ok: false,
-        why: `${r.lnurl} is listed twice, which is one party with two shares`,
-      };
-    seen.add(key);
-    sum += r.shareBps;
-  }
-
-  if (sum !== DONATION_BPS_TOTAL)
-    return {
-      ok: false,
-      why: `those shares sum to ${sum} basis points and 22A says exactly `
-        + `${DONATION_BPS_TOTAL}: the player's donation is not what that set hands out`,
-    };
-  return { ok: true, why: `${recipients.length} recipients sharing exactly ${sum} basis points` };
-}
-
-/**
- * A SET OF KEYS, JUDGED (2026-10-03): every recipient a key - never a set of keys and LNURLs mixed, which would pay
- * half a donation in the federation and half over Lightning - each key once, each label short, the shares summing to
- * exactly 10000 as for an LNURL set.
- */
-/**
- * AT MOST THIS MANY RECIPIENTS IN A SET OF KEYS (kanban #4143, audit #4138): a game's donation set had no bound (the #3148 byte cap covers only
- * the network's sets, network-check.js), and every check of a 65535-key set lifted each key on the seat's thread - ~7 s per paid entry,
- * repeated at every re-posted lock and at settlement. Refused before any key is read. 2048 is above the most keys a network set fits in
- * NETWORK_PACKAGE_MAX_SET_BYTES (65535 bytes, ~1771 keys), so every set that stood under that cap still stands; one check costs ~0.2 s at most.
- */
-const DONATION_SET_MAX_RECIPIENTS = 2048;
-function keySetStands(recipients) {
-  if (recipients.length > DONATION_SET_MAX_RECIPIENTS) return { ok: false, why: `a set of keys names at most ${DONATION_SET_MAX_RECIPIENTS} recipients, this one ${recipients.length}` };
-  let sum = 0;
-  const seen = new Set();
-  for (const [at, r] of recipients.entries()) {
-    if (!r || r.lnurl !== undefined)
-      return { ok: false, why: `recipient ${at} names an LNURL in a set of keys: a set pays keys or LNURLs, never both` };
-    if (!isRecipientKey(r.recipientPk))
-      return { ok: false, why: `recipient ${at} is no 33-byte compressed secp256k1 key` };
-    if (!Number.isInteger(r.shareBps) || r.shareBps < 0)
-      return { ok: false, why: `recipient ${at} has no whole share in basis points` };
-    if (typeof r.label !== 'string' || r.label.length > RECIPIENT_LABEL_MAX)
-      return { ok: false, why: `recipient ${at} has no label of at most ${RECIPIENT_LABEL_MAX} characters` };
-    const key = toHex(r.recipientPk);
-    if (seen.has(key)) return { ok: false, why: `key ${key.slice(0, 16)}… is listed twice, which is one party with two shares` };
-    seen.add(key);
-    sum += r.shareBps;
-    // A CONTRIBUTION AGREEMENT (§27A.4.2, kanban #1346): its share starts at 0 and is what the chain says he earned; it names this entry's
-    // key, and the contributor's own signature over its id rides with it (checked by the seat that takes the set: donation-ballots)
-    if (r.contribution !== undefined && r.contribution !== null) {
-      if (r.vesting) return { ok: false, why: `recipient ${at} vests and carries an agreement: one or the other` };
-      if (r.shareBps !== 0) return { ok: false, why: `recipient ${at} carries an agreement and starts at share 0, not ${r.shareBps}` };
-      const a = agreementStands(r.contribution.agreement);
-      if (!a.ok) return { ok: false, why: `recipient ${at}'s agreement: ${a.why}` };
-      if (toHex(r.contribution.agreement.recipientPk) !== toHex(r.recipientPk)) return { ok: false, why: `recipient ${at}'s agreement names another key` };
-      if (!(r.contribution.signature instanceof Uint8Array) || r.contribution.signature.length !== 64) return { ok: false, why: `recipient ${at}'s agreement carries no 64-byte signature of the contributor` };
-    }
-    if (r.vesting !== undefined && r.vesting !== null) {
-      const v = r.vesting;
-      if (!Number.isInteger(v.targetBps) || v.targetBps < 0 || v.targetBps > DONATION_BPS_TOTAL) return { ok: false, why: `recipient ${at} vests to no share in basis points` };
-      if (!Number.isInteger(v.startHeight) || v.startHeight < 0) return { ok: false, why: `recipient ${at} vests from no block height` };
-      if (!Number.isInteger(v.days) || v.days < 1 || v.days > 65535) return { ok: false, why: `recipient ${at} vests over no whole number of days (1-65535)` };
-    }
-  }
-  if (sum !== DONATION_BPS_TOTAL)
-    return { ok: false, why: `those shares sum to ${sum} basis points and 22A says exactly ${DONATION_BPS_TOTAL}` };
-  // AT FULL VESTING THE REST STILL HOLD SOMETHING TO GIVE (§27A.4.1): the vesting entries' targets, the others' shares scaled into the rest
-  const vesting = recipients.filter((r) => r.vesting || r.contribution);
-  if (vesting.length) {
-    const target = vesting.reduce((t, r) => t + (r.vesting ? r.vesting.targetBps : agreementStands(r.contribution.agreement).targetBps), 0);
-    const others = recipients.filter((r) => !r.vesting && !r.contribution).reduce((t, r) => t + r.shareBps, 0);
-    if (target > DONATION_BPS_TOTAL) return { ok: false, why: `the vesting targets sum to ${target} basis points, more than ${DONATION_BPS_TOTAL}` };
-    if (target < DONATION_BPS_TOTAL && others === 0) return { ok: false, why: 'the vesting targets leave a rest and no other recipient holds a share to scale into it' };
-  }
-  return { ok: true, why: `${recipients.length} keys sharing exactly ${sum} basis points` };
-}
-
-/** One share's recipient as the set names it: its LNURL, or its key and label. */
-const payeeOf = (r) => (r && r.recipientPk !== undefined ? { recipientPk: r.recipientPk, label: r.label } : { lnurl: r && r.lnurl });
-
-/**
- * WHAT EACH RECIPIENT IS OWED OF ONE PLAYER'S DONATION.
- *
- * "Rounding: compute in millisatoshis, floor each share, and give the
- * remainder to the first recipient in the set AS PUBLISHED."
- *
- * So the split is EXACT - the remainder is handed to a named party rather than
- * dropped - and the sum of the shares is the donation, to the millisatoshi.
- * That is a different property from the node fee, where each entry's own floor
- * can collect less than the round's table owes; here there is nothing to
- * collect less of, and no gap for anybody to keep.
- *
- * A PLAYER WHO DONATES NOTHING PAYS NOTHING, and the set is irrelevant to that
- * entry - 22A says so - so a zero donation is answered without judging the
- * set at all.
- *
- * THE ANSWER IS `owed`, NOT `ok`, and the difference is the whole reason it
- * was renamed. A zero donation returns successfully with a set that would NOT
- * stand, because 22A says the set is irrelevant to that entry - and a field
- * called `ok` invites a caller to read that as "this set stands", which it
- * does not say and must never be taken to. `owed` says what this function
- * actually answers: what each recipient is owed. Whether a set stands is
- * `donationSetStands`, and it is a different question with a different name.
- */
-function splitDonation({ donationMsat, recipients }) {
-  if (isTwoSets(recipients)) return splitTwoSets({ donationMsat, networkSet: recipients.network, gameSet: recipients.game });
-  if (typeof donationMsat !== 'bigint')
-    return { owed: false, why: 'a donation is BigInt millisatoshi' };
-  if (donationMsat < 0n)
-    return { owed: false, why: 'a donation cannot be negative' };
-
-  if (donationMsat === 0n)
-    return {
-      owed: true,
-      shares: (Array.isArray(recipients) ? recipients : []).map((r) => ({
-        ...payeeOf(r), amountMsat: 0n,
-      })),
-      why: 'donations are off for this entry, and the set is irrelevant to it',
-    };
-
-  const stands = donationSetStands(recipients);
-  if (!stands.ok) return { owed: false, why: stands.why };
-
-  const shares = recipients.map((r) => ({
-    ...payeeOf(r),
-    amountMsat: (donationMsat * BigInt(r.shareBps)) / BigInt(DONATION_BPS_TOTAL),
-  }));
-
-  // The remainder to the first as published - not to the largest share, not
-  // to a hash order, and not dropped.
-  const handed = shares.reduce((sum, s) => sum + s.amountMsat, 0n);
-  shares[0].amountMsat += donationMsat - handed;
-
-  const total = shares.reduce((sum, s) => sum + s.amountMsat, 0n);
-  if (total !== donationMsat)
-    throw new Error(`donation split broken: ${total} of ${donationMsat}`);
-
-  return { owed: true, shares, why: `${donationMsat} split over ${shares.length} recipients` };
-}
-
-/**
- * A DONATION SPLIT OVER A ROUND'S TWO SETS (§0A.8, RULED 2026-10-06): HALF TO THE PROTOCOL DEVS - the
- * network's set - and HALF TO THE GAME DEV - the game's set; the protocol half floored, the game half the rest, so the two
- * halves are the donation to the millisatoshi. Each half is split over its own set exactly as one set is (`splitDonation`:
- * floors by share_bps, the remainder to the first as published). Then ONE SHARE PER RECIPIENT: a recipient in both sets
- * (nextblock's protocol dev is its game dev) is paid once, the sum of its two shares - the shares are still computed
- * separately, so the split is the same whoever the recipients are. Order: the network set's recipients as published, then
- * the game set's that are not in it. `protocol` and `game` are the two halves' own shares, for whoever shows them.
- */
-function splitTwoSets({ donationMsat, networkSet, gameSet }) {
-  if (typeof donationMsat !== 'bigint') return { owed: false, why: 'a donation is BigInt millisatoshi' };
-  if (donationMsat < 0n) return { owed: false, why: 'a donation cannot be negative' };
-  if (donationMsat > 0n && paysKeys(networkSet) !== paysKeys(gameSet))
-    return { owed: false, why: 'a round\'s two donation sets pay keys or LNURLs alike, never one of each' };
-  const protocolMsat = donationMsat / 2n;
-  const protocol = splitDonation({ donationMsat: protocolMsat, recipients: networkSet });
-  if (!protocol.owed) return { owed: false, why: `the protocol devs' set: ${protocol.why}` };
-  const game = splitDonation({ donationMsat: donationMsat - protocolMsat, recipients: gameSet });
-  if (!game.owed) return { owed: false, why: `the game dev's set: ${game.why}` };
-  const keyOf = (sh) => (sh.recipientPk instanceof Uint8Array ? `k:${toHex(sh.recipientPk)}` : `l:${canonicalLnurl(sh.lnurl)}`);
-  const merged = new Map();
-  for (const sh of [...protocol.shares, ...game.shares]) {
-    const k = keyOf(sh);
-    if (merged.has(k)) merged.get(k).amountMsat += sh.amountMsat;
-    else merged.set(k, { ...sh });
-  }
-  const shares = [...merged.values()];
-  const total = shares.reduce((t, sh) => t + sh.amountMsat, 0n);
-  if (total !== donationMsat) throw new Error(`two-set donation split broken: ${total} of ${donationMsat}`);
-  return { owed: true, shares, protocol: protocol.shares, game: game.shares, protocolMsat, gameMsat: donationMsat - protocolMsat,
-    why: `${donationMsat} msat: ${protocolMsat} to the protocol devs, ${donationMsat - protocolMsat} to the game dev, ${shares.length} recipient(s)` };
-}
-
-/**
- * THE DONATION OUTPUTS AN ENTRY MUST NAME, AND WHICH IS WHICH (2026-10-03): for a set of keys, one federation
- * output per share above 0 msat, in the set's order, each a payout contract to that share's key for exactly its amount.
- * Answers the pairs a signer node checks against the federation ([{ outpoint, recipientPk, amountMsat }]), or why the
- * entry's list is not the set's: a missing or extra outpoint, or donation outpoints where nothing is donated or the set
- * pays LNURLs. Zero shares (a donation too small to reach a recipient) name no output.
- */
-function donationOutputsExpected(entry, recipients) {
-  const named = (entry && entry.donationOutpoints) || [];
-  if (!entry || typeof entry.donationMsat !== 'bigint') return { ok: false, why: 'that entry names no donation' };
-  if (!donationSetPaysKeys(recipients)) {
-    if (named.length) return { ok: false, why: 'that round\'s donation set pays LNURLs, and the entry names donation outputs' };
-    return { ok: true, outputs: [], why: 'the set pays LNURLs: no output in the federation' };
-  }
-  const split = splitDonation({ donationMsat: entry.donationMsat, recipients });
-  if (!split.owed) return { ok: false, why: split.why };
-  const owed = split.shares.filter((sh) => sh.amountMsat > 0n);
-  if (named.length !== owed.length)
-    return { ok: false, why: `that entry names ${named.length} donation output(s) and its donation of ${entry.donationMsat} msat owes ${owed.length}` };
-  return { ok: true, outputs: owed.map((sh, i) => ({ outpoint: named[i], recipientPk: sh.recipientPk, amountMsat: sh.amountMsat })),
-    why: `${owed.length} donation output(s), ${entry.donationMsat} msat` };
-}
-
-/**
- * WHAT ACTUALLY MOVES WHEN A PAYMENT FAILS, and where it does NOT go.
- *
- * 22A: "Payment failure to one recipient does not void the entry or the round.
- * A donation is voluntary and outside the pool; an unreachable LNURL is a
- * failed payment and nothing more. Clients SHOULD report it and MUST NOT
- * redirect the share to the remaining recipients, WHICH WOULD LET ONE
- * UNREACHABLE ENDPOINT QUIETLY REDISTRIBUTE OTHER PEOPLE'S MONEY."
- *
- * So an unpaid share stays unpaid. Every other recipient is owed exactly what
- * it was owed before, and the failure changes one number: what was paid. This
- * is the money-law clause and not a retry policy - whether a client tries
- * again is its business, and where the money may go is not.
- *
- * The entry stands either way: a donation is outside the pool, so a failure
- * here can neither void a round nor touch a stake.
- */
-function donationAfterFailures({ shares, failed = [] }) {
-  const out = new Set(failed);
-  const paid = [];
-  const unpaid = [];
-  for (const s of shares) (out.has(s.lnurl) ? unpaid : paid).push({ ...s });
-
-  return {
-    paid,
-    unpaid,
-    paidMsat: paid.reduce((sum, s) => sum + s.amountMsat, 0n),
-    unpaidMsat: unpaid.reduce((sum, s) => sum + s.amountMsat, 0n),
-    entryStands: true,
-    why: unpaid.length
-      ? `${unpaid.length} recipient(s) unreachable; their share is not redistributed`
-      : 'every recipient was paid its share',
-  };
-}
-
-/**
- * The donations of a round, for the rounds where somebody wants the total.
- * Refunded entries are excluded for the reason the fee base excludes them: a
- * VOID entry is money that never moved.
- */
-const donatedMsat = (entries) =>
-  entries.filter((e) => !isRefund(e.outcome)).reduce((sum, e) => sum + e.donationMsat, 0n);
-
-/**
- * THE SET AS BYTES, so a committee can check one instead of being handed an
- * array.
- *
- * Every other object here that decides money encodes and carries a tagged id -
- * the payout table, the settlement record, the fee claim, the service record,
- * the slash proof - and until this the donation set was the only one that did
- * not. That is what stopped two independent nodes agreeing on WHICH set a
- * player donated under, and nothing could be bound to one.
- *
- * THE ORDER IS PART OF THE SET AND IS NOT SORTED. Everywhere else in this
- * package a vector is sorted so that two honest callers agree - the payout
- * table by pubkey, the committee by key - and here that would be a bug: 22A
- * gives the remainder to "the first recipient in the set AS PUBLISHED", so the
- * order decides who is topped up. A set reordered is a set that pays somebody
- * else the odd millisatoshi, and it must therefore be a different set with a
- * different id.
- *
- * A SET THAT DOES NOT STAND DOES NOT ENCODE. There would otherwise be bytes
- * with a real tagged id naming shares that sum to 9999 - an object that looks
- * exactly as published as an honest one and hands out a different amount than
- * the player chose. Refused at the encoder, so no such id can exist.
- */
-function encodeDonationSet(recipients) {
-  const stands = donationSetStands(recipients);
-  if (!stands.ok) throw new Error(`that set does not stand: ${stands.why}`);
-  if (donationSetPaysKeys(recipients) && recipients.some((r) => r.vesting || r.contribution)) {
-    // A SET OF KEYS THAT VESTS (§27A.4.1): each entry's key, share now, label, and - when it vests - its target, its
-    // first block and its length in days; a set without vesting keeps the plain encoding below, and so its id
-    const w = new Writer();
-    w.u8(TYPE_DONATION_SET_KEYS_VESTING);
-    w.u16(PROTOCOL_VERSION);
-    w.vec(recipients, (r, ww) => { ww.bytes(r.recipientPk, RECIPIENT_KEY_BYTES); ww.u16(r.shareBps); ww.str(r.label);
-      if (r.vesting) { ww.u8(1); ww.u16(r.vesting.targetBps); ww.u32(r.vesting.startHeight); ww.u16(r.vesting.days); }
-      else if (r.contribution) { const ab = encodeContributionAgreement(r.contribution.agreement); ww.u8(2); ww.u16(ab.length); ww.bytes(ab, ab.length); ww.bytes(r.contribution.signature, 64); }
-      else ww.u8(0); });
-    return w.finish();
-  }
-  if (donationSetPaysKeys(recipients)) {
-    // A SET OF KEYS: the key, the share, the label - in the order published (the remainder rule reads it)
-    const w = new Writer();
-    w.u8(TYPE_DONATION_SET_KEYS);
-    w.u16(PROTOCOL_VERSION);
-    w.vec(recipients, (r, ww) => { ww.bytes(r.recipientPk, RECIPIENT_KEY_BYTES); ww.u16(r.shareBps); ww.str(r.label); });
-    return w.finish();
-  }
-
-  const w = new Writer();
-  w.u8(TYPE_DONATION_SET);
-  w.u16(PROTOCOL_VERSION);
-  w.vec(recipients, (r, ww) => {
-    // THE ADDRESS, CANONICALLY. 22A's "the client MUST show every recipient
-    // before wallet approval - a donation to an undisclosed address is not a
-    // donation" is about WHICH payee, and bech32 says case is not part of
-    // that: the same list typed in upper and in lower is the same set and must
-    // therefore hash to one id, or two honest nodes disagree over spelling.
-    ww.str(canonicalLnurl(r.lnurl));
-    ww.u16(r.shareBps);
-  });
-  return w.finish();
-}
-
-function decodeDonationSet(bytes) {
-  const r = new Reader(bytes);
-  const type = r.u8();
-  if (type === TYPE_DONATION_SET_KEYS) {
-    if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
-    const recipients = r.vec((rr) => ({ recipientPk: rr.bytes(RECIPIENT_KEY_BYTES), shareBps: rr.u16(), label: rr.str() }));
-    if (r.at !== bytes.length) throw new Error('trailing bytes after the donation set');
-    const stands = donationSetStands(recipients);
-    if (!stands.ok) throw new Error(`that set does not stand: ${stands.why}`);
-    return recipients;
-  }
-  if (type === TYPE_DONATION_SET_KEYS_VESTING) {
-    if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
-    const recipients = r.vec((rr) => {
-      const x = { recipientPk: rr.bytes(RECIPIENT_KEY_BYTES), shareBps: rr.u16(), label: rr.str() };
-      const has = rr.u8();
-      if (has > 2) throw new Error('an entry flag is 0, 1 (vesting) or 2 (a contribution agreement)');
-      if (has === 1) x.vesting = { targetBps: rr.u16(), startHeight: rr.u32(), days: rr.u16() };
-      if (has === 2) { const n = rr.u16(); x.contribution = { agreement: decodeContributionAgreement(rr.bytes(n)), signature: rr.bytes(64) }; }
-      return x;
-    });
-    if (r.at !== bytes.length) throw new Error('trailing bytes after the donation set');
-    if (!recipients.some((x) => x.vesting || x.contribution)) throw new Error('a vesting set names no vesting entry or agreement: it is the plain set');
-    const stands = donationSetStands(recipients);
-    if (!stands.ok) throw new Error(`that set does not stand: ${stands.why}`);
-    return recipients;
-  }
-  if (type !== TYPE_DONATION_SET) throw new Error('not a donation set');
-  if (!speaksVersion(r.u16())) throw new Error('unknown protocol version');
-  const recipients = r.vec((rr) => ({ lnurl: rr.str(), shareBps: rr.u16() }));
-  if (r.at !== bytes.length) throw new Error('trailing bytes after the donation set');
-
-  // Checked on the way in as well as on the way out: bytes are where a set
-  // arrives from a stranger, and a stranger is exactly who might send one that
-  // does not stand.
-  const stands = donationSetStands(recipients);
-  if (!stands.ok) throw new Error(`that set does not stand: ${stands.why}`);
-
-  // AND THE BYTES THEMSELVES MUST BE CANONICAL, or one set has two of them.
-  //
-  // The encoder folds, so nothing this package writes is ever uppercase - but
-  // a stranger does not use this encoder. Hand-crafted bytes spelling the
-  // payee `LNURL1ABC` decoded happily and stood, which left ONE SET WITH TWO
-  // BYTE STRINGS: a committee comparing what it received, or hashing it
-  // directly instead of re-encoding, would see two different sets and
-  // disagree - the very disagreement folding was adopted to remove. Measured
-  // before this check existed.
-  //
-  // Refused rather than quietly folded on the way in: bytes that are not the
-  // set's own encoding are not that set, and accepting them would make the id
-  // depend on who did the hashing.
-  for (const [at, r] of recipients.entries())
-    if (r.lnurl !== canonicalLnurl(r.lnurl))
-      throw new Error(
-        `recipient ${at} is not canonical: a set has one encoding, and these `
-        + 'bytes are not it');
-
-  return recipients;
-}
-
-/** What 22A means by naming a set: one hash, over the recipients as published. */
-const donationSetId = (recipients) =>
-  taggedHash(TAG.donationSet, encodeDonationSet(recipients));
-
-/**
- * IS THIS THE SET THE ROUND NAMED? 22A's binding, checked.
- *
- * "The set is named in the Round Contract and its hash is part of the contract
- * hash, SO IT CANNOT CHANGE AFTER ENTRY." A set with an id and nothing naming
- * which one applies leaves two honest nodes able to agree on a set's bytes and
- * still disagree about whether it was this round's - and a player's donation
- * split by a list nobody signed up to.
- *
- * Answered rather than thrown, like every other decision here: a set that does
- * not stand has no id at all, and that is a refusal rather than a crash.
- */
-function donationSetMatchesRound(contract, recipients) {
-  if (!contract || !(contract.donationSetId instanceof Uint8Array)
-      || contract.donationSetId.length !== 32)
-    return { ok: false, why: 'that round names no donation set' };
-
-  let id;
-  try { id = donationSetId(recipients); }
-  catch (e) { return { ok: false, why: e.message }; }
-
-  const same = bytesEqual(id, contract.donationSetId);
-  return same
-    ? { ok: true, why: 'that is the set this round named' }
-    : {
-      ok: false,
-      why: 'that set is not the one this round named, and 22A says it cannot '
-        + 'change after entry',
-    };
-}
-
-/** A day of vesting, in blocks (§27A.4.1: "vesting is daily", 2026-10-16). */
-const VESTING_DAY_BLOCKS = 144;
-/** How many vesting steps below its tip a seat still takes a split at (kanban #3293): a page splits at its lobby round's census height. */
-const VESTING_STEPS_BACK = 2;
-/**
- * THE VESTED SETS A SPLIT MAY HAVE BEEN MADE AT (kanban #3293, audit settle-a5-1-1): a page splits a gift or a purchase over the set
- * vested at its lobby round's census height (donation-pay.js fetchDonationSet), a seat checks at its own tip, and a day's series shares
- * one census height - so the tip is routinely a vesting step or two past it. The distinct vested sets at the tip and at each of the
- * `steps` days below it, the tip's first; vesting only moves forward, so no set from a later height is ever among them.
- */
-function vestedSetsNear(recipients, height, steps = VESTING_STEPS_BACK) {
-  const out = [], seen = new Set(), h = Number(height) || 0;
-  for (let k = 0; k <= steps; k++) {
-    const set = vestedShares(recipients, Math.max(0, h - k * VESTING_DAY_BLOCKS));
-    const key = Array.isArray(set) ? set.map((r) => r.shareBps).join(',') : String(k);
-    if (!seen.has(key)) { seen.add(key); out.push(set); }
-  }
-  return out;
-}
-/**
- * THE SHARES A VESTING SET PAYS AT A HEIGHT (§27A.4.1): each vesting entry has moved from its share towards its target
- * by one day's step per VESTING_DAY_BLOCKS since its start (floored to whole basis points, at most its target); every other entry
- * holds its share scaled into what the vesting entries leave, floored, the rest of a basis point to the first of them as
- * published. A set without vesting is answered as it is. The answer is a plain set: keys, labels, shares summing to 10000.
- */
-function vestedShares(recipients, height, shareOf = undefined) {
-  // A SET WITH AGREEMENTS (§27A.4.2): each pays what the seats agree he vested (`shareOf`; none known: 0), with the vesting entries
-  if (Array.isArray(recipients) && recipients.some((r) => r && r.contribution)) return setSharesAt(recipients, height, shareOf || (() => 0));
-  if (!Array.isArray(recipients) || !recipients.some((r) => r && r.vesting)) return recipients;
-  const h = Number(height) || 0;
-  const now = recipients.map((r) => {
-    if (!r.vesting) return null;
-    const { targetBps, startHeight, days } = r.vesting;
-    const elapsed = h < startHeight ? 0 : Math.min(days, Math.floor((h - startHeight) / VESTING_DAY_BLOCKS));
-    return r.shareBps + Math.trunc(((targetBps - r.shareBps) * elapsed) / days);
-  });
-  const vested = now.reduce((t, x) => t + (x === null ? 0 : x), 0);
-  const othersBase = recipients.reduce((t, r) => t + (r.vesting ? 0 : r.shareBps), 0);
-  const rest = DONATION_BPS_TOTAL - vested;
-  const out = recipients.map((r, i) => ({ recipientPk: r.recipientPk, label: r.label,
-    shareBps: r.vesting ? now[i] : (othersBase > 0 ? Math.max(0, Math.floor((r.shareBps * rest) / othersBase)) : 0) }));
-  // A shrinking vesting entry's trunc rounds it UP, so in a mixed set the vesting entries can
-  // sum past 10000 (rest < 0) on intermediate days; the plain recipients then got a negative
-  // share and splitDonation / splitTwoSets refused the set network-wide (kanban #2250, a
-  // variant of #1863). A plain share is never below 0, and the excess comes back out of the
-  // shrinking entries (each was rounded up by less than one basis point, never below its
-  // target). With rest >= 0 nothing here changes.
-  // The same give-back runs for an ALL-vesting set too, and goes round the shrinking entries
-  // as often as needed (never below an entry's target): there the excess can be up to one
-  // basis point per shrinking entry, and with many small entries no single share could absorb
-  // it, so it was dropped and the set summed to 10100 (kanban #2310, variant of #1863 / #2250).
-  if (rest < 0) {
-    let excess = -rest;
-    for (let moved = true; excess > 0 && moved;) {
-      moved = false;
-      for (const [i, r] of recipients.entries()) {
-        if (excess <= 0) break;
-        if (!r.vesting || out[i].shareBps <= Math.max(0, r.vesting.targetBps)) continue;
-        out[i].shareBps -= 1; excess -= 1; moved = true;
-      }
-    }
-  }
-  let short = DONATION_BPS_TOTAL - out.reduce((t, x) => t + x.shareBps, 0);
-  // Should anything still sum past 10000, it comes out of the shares as published, one basis
-  // point at a time, never below 0, so the answer always sums to 10000 (kanban #2310).
-  for (let moved = true; short < 0 && moved;) {
-    moved = false;
-    for (const x of out) {
-      if (short >= 0) break;
-      if (x.shareBps > 0) { x.shareBps -= 1; short += 1; moved = true; }
-    }
-  }
-  // The remainder goes to the first plain recipient; when every recipient vests (allowed
-  // when the targets sum to 10000) there is none, and the set summed to 9999 at
-  // intermediate heights, which splitDonation / splitTwoSets refuse (kanban #1863). Then it
-  // goes to the first recipient as published, as splitDonation does.
-  const first = recipients.findIndex((r) => !r.vesting);
-  const to = first >= 0 ? first : 0;
-  if (short > 0) out[to].shareBps += short;
-  return out;
 }
 
 // ---- arena-protocol/src/arena-lock.js

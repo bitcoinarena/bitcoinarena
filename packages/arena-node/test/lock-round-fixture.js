@@ -99,9 +99,9 @@ export const curve = { ...feldmanGroup, tweakPoint };
 
 // `n`: THE ROUND'S SIGNER NODES - 2 (a 2-of-2), or 7 (5 of 7, receiptsNeeded); `a` and `b` are the first two.
 // `round`: fields of the round's contract over the fixture's (another game's id, core, config and run length).
-// `alignCloseMs`: the round shifted forward so its entry close lands on that period's grid (a market's own clock);
+// `alignCloseMs`: the round shifted forward so its entry close lands on that period's grid (a market's own clock), `closeResidueMs` after it;
 // `stakeExpiryFor(contract)`: the round's own lock span (lock-expiry.js), from its final times
-export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, stakeExpiryFor = null } = {}) {
+export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null } = {}) {
   const address = lnurl(port);
   // A CHAIN THAT BONDS THE ROUND'S TWO SIGNER NODES (RULED 2026-09-25: a paying round opens only on a node that reads the
   // chain). Both signer nodes are running daemons, so the round's claim key is their own live DKG, as before.
@@ -131,7 +131,7 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
     }
     // THE GAMES THE NODES' ADVERTISEMENTS HOST: the games they were handed
     const hostedGames = (serveOpts.plugins || HOSTED).map((p) => p.gameId);
-    return await openLockRound({ a, b, nodes, port, slot, lnurl: address, hostedGames, close }, { minScore, stakeMsat, endMs, round, alignCloseMs, stakeExpiryFor });
+    return await openLockRound({ a, b, nodes, port, slot, lnurl: address, hostedGames, close }, { minScore, stakeMsat, endMs, round, alignCloseMs, closeResidueMs, stakeExpiryFor });
   } catch (e) { try { await close(); } catch { /* the failure is the one to report */ } throw e; }
 }
 
@@ -151,7 +151,7 @@ async function untilEverySeatHolds(nodes, holds, run, what) {
  * `on` is what lockRound stood - its nodes, lock port, chain slot and address - and the round is built, bonded, opened and
  * keyed on them as lockRound's first. Answers the same object lockRound does, for this round.
  */
-export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow() + 3000, round = {}, alignCloseMs = null, stakeExpiryFor = null } = {}) {
+export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null } = {}) {
   const { nodes, slot } = on;
   const [a] = nodes;
   const n = nodes.length;
@@ -194,7 +194,7 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
     }
   }
   if (alignCloseMs) {
-    const p = BigInt(alignCloseMs), off = drafted.entryCloseMs % p, shift = off === 0n ? 0n : p - off;
+    const p = BigInt(alignCloseMs), off = (((drafted.entryCloseMs - BigInt(closeResidueMs)) % p) + p) % p, shift = off === 0n ? 0n : p - off;
     drafted = { ...drafted, committeeTimeMs: drafted.committeeTimeMs + shift, startTimeMs: drafted.startTimeMs + shift, entryCloseMs: drafted.entryCloseMs + shift };
   }
   if (stakeExpiryFor) drafted = { ...drafted, stakeExpiryBlocks: stakeExpiryFor(drafted) };

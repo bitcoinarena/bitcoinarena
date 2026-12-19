@@ -4,8 +4,7 @@
 // /replay/transcript at the widest the protocol lets a round make them, so the auditor can cut an endless body without cutting any answer
 // an honest seat can send. Each is derived from the limits it names and the encoders' own sizes, with the framing the endpoint adds (hex and
 // JSON for /audit-run, JSON for /replay/transcript). A round whose run length is unknown gets the longest a contract can name (a u16).
-import { encodeEntryContract, ENTRY_ITEMS_MAX } from './contracts.js';
-import { DONATION_SET_MAX_RECIPIENTS } from './donation.js';
+import { encodeEntryContract, ENTRY_ITEMS_MAX, ENTRY_DONATION_OUTPOINTS_MAX } from './contracts.js';
 import { LOCK_SET_MAX_ENTRIES } from './lock-set.js';
 import { SIGNED_RESULT_BYTES, RESULT_FRONT_BYTES, RESULT_SIGNATURE_BYTES } from './result.js';
 import { RERUN_HEAD_BYTES, RERUN_SIGNATURE_BYTES } from './rerun.js';
@@ -39,15 +38,18 @@ export function entryMaxBytes() {
   const b32 = new Uint8Array(32).fill(1), point = fromHex('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798');
   const outpoint = { txid: b32, outIdx: 0n };
   entryMax = encodeEntryContract({
-    roundId: b32, playerPubkey: b32, sessionPubkey: b32, stakeCommitment: b32, stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0,
+    roundId: b32, playerPubkey: b32, sessionPubkey: b32, stakeCommitment: b32, stakeMsat: 1n, feeMsat: 0n, donationMsat: 0n, joinTick: 0,
     worldSecret: b32, vssSharesRef: b32, stakePoint: point, feePreimage: b32, stakeLockOutpoint: outpoint, feeLockOutpoint: outpoint,
-    claimKeyAttestationRef: b32, donationOutpoints: Array(2 * DONATION_SET_MAX_RECIPIENTS).fill(outpoint),
+    claimKeyAttestationRef: b32, donationOutpoints: Array(ENTRY_DONATION_OUTPOINTS_MAX).fill(outpoint),
     commit: b32, federationId: b32, operatorId: b32, frontendPk: point,
     items: Array.from({ length: ENTRY_ITEMS_MAX }, (_, i) => ({ itemId: String.fromCharCode(97 + i).padEnd(32, 'z'), purchaseId: b32, ownerSig: new Uint8Array(64) })),
     reserveOutpoint: outpoint, attempt: 0, copiedRunRule: b32, identityPubkey: b32, identitySig: new Uint8Array(64), bot: true,
   }).length;
   return entryMax;
 }
+
+/** A peer's entry is read up to this (ruling 16890, kanban #5848): entryMaxBytes() rounded up to a power of two, so no valid entry is cut. */
+export const entryReadBytes = () => 2 ** Math.ceil(Math.log2(entryMaxBytes()));
 
 /**
  * GET /audit-run for a round of `committee` signers: LOCK_SET_MAX_ENTRIES entries, each the widest entry contract with one signed result and one

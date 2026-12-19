@@ -150,3 +150,52 @@ jobs:
         run: |
           files=$(node test/perf-guards.mjs perf)
           node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=120000 $files
+
+  # A PR'S REDS NEXT TO THE MERGE BASE'S (kanban #5404): the base line keeps red tests of its own, so this lists every failure of the PR's
+  # run as CI printed it, and each failing test's file run alone here and, when it failed here, in a tree of the merge base; the merge
+  # base's CI run is shown as its jobs' own failures, matched to no test. Advisory: the list is in the job summary; the job never fails the run.
+  # It runs only when some job it needs did not succeed (failed, cancelled or skipped).
+  new-reds:
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.checks.result != 'success' || needs.suite.result != 'success' || needs.node.result != 'success' || needs.perf.result != 'success') }}
+    needs: [checks, suite, node, perf]
+    continue-on-error: true
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2   # the merge commit and its parents: the first parent is the merge base
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: dependencies
+        run: |
+          rm -f packages/arena-node/node_modules
+          for p in arena-node arena-protocol arena-client arena-web; do (cd "packages/$p" && npm ci --no-audit --no-fund --ignore-scripts); done
+          ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      # a pull_request run checks out the PR merged into its base branch, so the merge commit's first parent is the merge base; a package
+      # whose lock file is the head's shares the head's node_modules
+      - name: the merge base
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+          cd "$RUNNER_TEMP/base"
+          rm -f packages/arena-node/node_modules
+          for p in arena-node arena-protocol arena-client arena-web; do
+            if cmp -s "packages/$p/package-lock.json" "$GITHUB_WORKSPACE/packages/$p/package-lock.json"; then
+              ln -sfn "$GITHUB_WORKSPACE/packages/$p/node_modules" "packages/$p/node_modules"
+            else
+              (cd "packages/$p" && npm ci --no-audit --no-fund --ignore-scripts)
+            fi
+          done
+          ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+          node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      - name: new reds against the merge base
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/new-reds.mjs --base-dir "$RUNNER_TEMP/base"

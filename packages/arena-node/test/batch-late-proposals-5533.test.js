@@ -23,14 +23,13 @@ import { join } from 'node:path';
 import { backup } from 'node:sqlite';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
-import { OrderBook, BATCH_FETCH_MS } from '../src/order-batch.js';
+import { OrderBook, BATCH_FETCH_MS, LEAD_MARGIN_MS } from '../src/order-batch.js';
 
 const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-5533', outcomes: [...UP_DOWN_OUTCOMES] });
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
 const ROUND = { gameId: UPDOWN.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(NETWORK), entryCloseMs: 900000n };
 const B = 500;
 const player = (n) => ({ ...LOSER, name: `o${n}`, key: b32(0xc0 + n), worldSecret: b32(0) });
-const LEAD_MARGIN_MS = 50;   // ruling 16690
 const flip = (hex) => hex.slice(0, -1) + (hex.at(-1) === '0' ? '1' : '0');
 
 /** Seven seats on one book round, every batch decided by hand: the doors the late signer is asked through, as helpers. */

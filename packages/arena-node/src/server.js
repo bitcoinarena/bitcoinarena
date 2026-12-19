@@ -264,6 +264,8 @@ import { runId as runIdOf } from './verdict.js';
 import { auditEligible, vrfSecretFor, decodeAudit, auditId, auditResultsHash, auditTickHash, auditTick, AUDIT_TICK_VERSION } from '../../arena-protocol/src/auditor.js';
 import { makeVrf, SUITE_SECP256K1_TAI } from '../../arena-protocol/src/vrf.js';
 import { entryId as entryIdOfContract } from '../../arena-protocol/src/contracts.js';
+import { entryReadBytes } from '../../arena-protocol/src/audit-answers.js';
+import { LOCK_NAMER_CLAIMS, lockNamerAnswer, lockNamerMaxBytes, lockNamedFits, lockClaimFits } from './lock-namer-answer.js';
 import { runSourceOnce, tryExample } from './market-test.js';
 import { MARKET_HOSTS, checkMarketCode, encodeSourceList, hostListProblem, marketHostProblem } from '../../arena-protocol/src/market-check.js';
 import { sourcePlan, payDeposit, depositBlock, signedProposal } from './source-ballot.js';
@@ -469,7 +471,7 @@ import { readBody as readRequestBody, attachBody, BODY_MOST } from './body-read.
 // is not read (not 200) has its body cancelled. A peer that answers too much proves nothing and is treated as down.
 /** GET /entry-void: one ENTRY_VOID record as JSON (the same cap verify.js uses, kanban #1744). */
 const SEAT_ENTRY_VOID_BYTES = 1024 * 1024;
-/** One contract or one handout or one record as bytes or JSON (/round, /entry, /handout, /order-locks, /payout-address). */
+/** One contract or one handout or one record as bytes or JSON (/round, /handout, /order-locks, /payout-address); an entry is read up to entryReadBytes(). */
 const SEAT_RECORD_BYTES = 4 * 1024 * 1024;
 /** A listing (/cancels of a round). */
 const SEAT_LISTING_BYTES = 16 * 1024 * 1024;
@@ -1887,7 +1889,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const x = await fetch(`${b}/entry?id=${eid}`, { signal: AbortSignal.timeout(2500) });
           if (!x.ok) { await dropSeatBody(x); continue; }
           // kanban #2820: only the entry asked for - a peer answered any entry's bytes and its player key was shown as this entry's donor
-          const e = decodeEntryContract(await seatBody(x, SEAT_RECORD_BYTES));
+          const e = decodeEntryContract(await seatBody(x, entryReadBytes()));
           if (toHex(idOfEntry(e)) !== eid) continue;
           entryPlayers.set(eid, toHex(e.playerPubkey)); break;
         } catch { /* the next seat */ }
@@ -2059,10 +2061,6 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   // ANOTHER SEAT'S ANSWER, READ UP TO A BOUND (kanban #1540): textUpTo / jsonUpTo / listedGames live in peer-read.js since #1723,
   // shared with the duty poster's own read of the census seats' GET /games
-  // A PEER'S ENTRY, HANDOUT AND PAYOUT ADDRESS, READ UP TO A CAP (kanban #2368, refute of #1829 / #2244 / #2327): takeEntryParts, takeAcceptedEntry
-  // and replayOrder read them with r.json() / r.arrayBuffer(), so one committee seat answering tens of MB was buffered whole by every honest seat on
-  // every pass. An EntryContract is a few hundred bytes; a handout is never larger than a body POST /handout takes (BODY_MOST).
-  const ENTRY_MAX_BYTES = 64 * 1024, PAYOUT_ADDRESS_MAX_BYTES = 64 * 1024, HANDOUT_MAX_BYTES = BODY_MOST;
   async function takeGame({ game, from, replaces = null, head = false }) {
     if (!pluginsDir) return { ok: false, status: 409, why: 'this seat keeps no installed games (no plugins directory)' };
     from = String(from || '').replace(/(?<!\/)\/+$/, '');
@@ -4510,7 +4508,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const r = await fetch(`${base}/entry?id=${entryHex}`, { signal: AbortSignal.timeout(10000) });
       if (!r.ok) { await dropSeatBody(r); return { ok: false, why: `${base} holds no entry ${entryHex.slice(0, 16)}` }; }
       const proof = entryProofFromHeader(r.headers.get(ENTRY_PROOF_HEADER));   // kanban #3824
-      const bytes = await seatBody(r, SEAT_RECORD_BYTES);   // kanban #1900
+      const bytes = await seatBody(r, entryReadBytes());   // kanban #1900, #5848
       { const no = notAnOrder(bytes); if (no) return { ok: false, why: no }; }
       try { round.importEntry(bytes, entryHex, { proof }); } catch (e) { return { ok: false, why: e.message }; }
     }
@@ -9399,7 +9397,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
     // kanban #4502 (ruling 13892): a game version that speaks no higher version is taken at its own highest
     let gameMost = null;
-    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110: the pinned client's own range first
+    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110, #5937: the lower of the pinned client's own range and the manifest's / apps.lock's - the duty's cap
     let before = null;
     if (series) {
       before = inForceAt(contract, H - SERIES_RUN_OUT_BLOCKS);
@@ -9469,7 +9467,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (w && w.pending) return { status: 503, why: 'the version in force at this seat\'s chain tip is not known here yet - ask again shortly' };
     if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
     let gameMost = null;
-    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110: the pinned client's own range first
+    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110, #5937: the lower of the pinned client's own range and the manifest's / apps.lock's - the duty's cap
     if (!writtenVersionRefusal({ written: contract.protocolVersion, inForce: w, gameMost })) return null;
     return { status: 409, why: `round written at version ${Number(contract.protocolVersion)}, the version in force at this seat's chain tip (height ${ref}) is ${w}: `
       + `a new round is refused below it whatever census height it names (census height ${Number(contract.censusHeight)})` };
@@ -9559,8 +9557,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       try {
         const r = await fetch(`${base}/lock-namer?kind=${kind}&outpoint=${op}&player=${toHex(entry.playerPubkey)}`, { signal: AbortSignal.timeout(1500) });
         if (!r.ok) return null;
-        const body = await jsonUpTo(r, 65536);   // one entry's answer, read up to a bound
-        if (!body || typeof body.entry !== 'string' || typeof body.bytes !== 'string' || !Number.isFinite(body.joinedMs)) return null;
+        const body = await jsonUpTo(r, lockNamerMaxBytes());   // kanban #5848
+        if (!lockNamedFits(body) || !Number.isFinite(body.joinedMs)) return null;
         const bytes = fromHex(body.bytes), e = decodeEntryContract(bytes), id = idOfEntry(e);
         if (toHex(id) !== body.entry.toLowerCase()) return null;
         const o = e[field];
@@ -9570,9 +9568,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // this player key, its signature the entry's stake point's - and kept, so a claim reaches a seat the page did not. A peer can show a claim,
         // never forge one; its time (joinedMs) only ever refuses (stake-lock-signer-node.js namedFirstByAnother), it never picks the winner.
         const claimed = [];
-        for (const c of Array.isArray(body.claimed) ? body.claimed.slice(0, 8) : []) {
+        for (const c of Array.isArray(body.claimed) ? body.claimed.slice(0, LOCK_NAMER_CLAIMS) : []) {
           try {
-            if (!c || typeof c.entry !== 'string' || typeof c.bytes !== 'string' || typeof c.sig !== 'string') continue;
+            if (!lockClaimFits(c)) continue;
             const cb = fromHex(c.bytes), ce = decodeEntryContract(cb), cid = idOfEntry(ce);
             if (toHex(cid) !== c.entry.toLowerCase()) continue;
             const co = ce[field];
@@ -10072,7 +10070,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const r = await peerGet(`${base}/entry?id=${entryHex}`);
         if (!r.ok) { try { await r.body?.cancel(); } catch { /* gone */ } continue; }
         proof = entryProofFromHeader(r.headers.get(ENTRY_PROOF_HEADER));   // kanban #3824: checked by round.enter for a new-version round
-        entry = decodeEntryContract(await peerBody(r, BODY_MOST));
+        entry = decodeEntryContract(await peerBody(r, entryReadBytes()));
       } catch { continue; }
       if (toHex(idOfEntry(entry)) !== entryHex || toHex(entry.roundId) !== toHex(rid)) continue;   // the bytes hash to the id, of this round
       // THE THRESHOLD OF SEATS HOLDING IT IS ENOUGH (kanban #2096): waiting only for signed results naming it was a wait-for cycle. A seat short of one entry
@@ -16820,7 +16818,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'POST' && url.pathname === '/entry') {
         // EVERY STEP OF THE ORDER WITH ITS TIME (kanban #618, step-log.js): one [steps] line when the answer leaves
         const steps = stepLog('entry', '-', { keep: txRecord.keep }).on(res);
-        const contract = decodeEntryContract(await read(req));
+        const contract = decodeEntryContract(await read(req, entryReadBytes()));   // kanban #5848
         steps.named('round ' + toHex(contract.roundId).slice(0, 8)).at('body');
         // THE ENTRY PROOF FIRST (kanban #3824, RULED 2026-11-28): a round of ENTRY_PROOF_VERSION or later takes an entry only with the session key's
         // signature over its id (header x-arena-entry-proof), refused 400 before any other check - never taken, never relayed, never holding a session key.
@@ -17266,12 +17264,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const first = round.firstNamingOfLock(null, kind, { txid: fromHex(m[1].toLowerCase()), outIdx: BigInt(m[2]) }, new Uint8Array(player));
         if (!first) return text(res, 404, 'this seat holds no entry naming that lock');
         // and the player's claims this seat holds for that lock (kanban #1897, #1938): the asker checks each signature itself
-        const claimed = round.claimedNamingsOfLock(kind, { txid: fromHex(m[1].toLowerCase()), outIdx: BigInt(m[2]) }, new Uint8Array(player)).slice(0, 8)
-          .map((c) => ({ entry: toHex(c.entryId), bytes: toHex(c.bytes), sig: toHex(c.sig) }));
+        const claimed = round.claimedNamingsOfLock(kind, { txid: fromHex(m[1].toLowerCase()), outIdx: BigInt(m[2]) }, new Uint8Array(player));
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         // `staked` (kanban #3369): whether this seat holds that entry staked - how crossed locks of one key meet on the lower entry
         const staked = !!(round.stakeSeen && round.stakeSeen(first.entryId));
-        return res.end(JSON.stringify({ entry: toHex(first.entryId), joinedMs: first.joinedMs, bytes: toHex(first.bytes), claimed, staked }));
+        return res.end(JSON.stringify(lockNamerAnswer(first, claimed, staked)));
       }
       // THE PLAYER'S CLAIM ON AN ENTRY'S LOCKS (kanban #1897, #1938; protocol lock-claim.js): POST /lock-claim?entry=<id> with the 64-byte BIP-340
       // signature by the entry's stake point over lockClaimDigest(id), which the page sends with its entry. Checked before it is kept; once kept,
