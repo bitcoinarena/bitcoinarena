@@ -5,7 +5,7 @@
 // its jobs' own failures. It compares no text and never fails the run itself.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,9 +37,10 @@ function spawnTests(files, run) {
 /** A job's log as Actions prints it: each step [command, its output lines, whether it fails]. */
 const runLog = (...steps) => steps.flatMap(([cmd, out, fails = true]) => [`##[group]Run ${cmd}`, 'shell: /usr/bin/bash -e {0}', '##[endgroup]',
   ...out, ...(fails ? ['##[error]Process completed with exit code 1.'] : [])]).map((l) => T + l).join('\n');
-const shard = (name, out, conclusion = 'failure') => jobOf({ name, conclusion, steps: [{ name: 'npm test', conclusion }] },
+const URL_OF = (name) => `https://ci.example/${name}`;
+const shard = (name, out, conclusion = 'failure') => jobOf({ name, conclusion, html_url: URL_OF(name), steps: [{ name: 'npm test', conclusion }] },
   runLog(['npm test', out.split('\n'), conclusion === 'failure']));
-const oneStep = (jobName, stepName, out) => jobOf({ name: jobName, conclusion: 'failure', steps: [{ name: stepName, conclusion: 'failure' }] }, runLog([stepName, out]));
+const oneStep = (jobName, stepName, out) => jobOf({ name: jobName, conclusion: 'failure', html_url: URL_OF(jobName), steps: [{ name: stepName, conclusion: 'failure' }] }, runLog([stepName, out]));
 
 const MB = 'mergebase';
 const plan = (job, file) => ({ pkg: /checks|arena-client/.test(job) ? 'arena-client' : 'arena-node', pre: job.startsWith('suite') ? ['build'] : [], argv: [file] });
@@ -153,8 +154,8 @@ test('round 5 high 3: a step\'s lines as printed at the head and at the base; a 
   const steps = (head, base) => judge([oneStep('checks', 'guard', head)], [oneStep('checks', 'guard', base)]);
   const a = steps(['##[error]new'], ['##[error]old']);
   assert.deepEqual([a.by(G).lines, a.by(G).base.lines], [['##[error]new'], ['##[error]old']]);
-  assert.match(a.text, /- step "guard" of checks\n {2}- head CI: failed \(exit code 1\); 1 line\(s\) not the test runner's own:\n {4}```\n {4}##\[error\]new\n {4}```\n {2}- base CI: failed there too: failed \(exit code 1\); 1 line\(s\)/);
-  assert.match(steps([], ['money guard']).text, /- head CI: failed \(exit code 1\); printed nothing but the test runner's own lines\n {2}- base CI: failed there too: failed \(exit code 1\); 1 line/);
+  assert.match(a.text, /- step "guard" of checks\n {2}- head CI: failed \(exit code 1\); 1 line\(s\) not the test runner's own:\n {4}```\n {4}##\[error\]new\n {4}```\n {4}every line of the step is in its job's own log: https:\/\/ci\.example\/checks\n {2}- base CI: failed there too: failed \(exit code 1\); 1 line\(s\)(.|\n)*##\[error\]old\n {4}```\n {4}every line of the step is in its job's own log: https:\/\/ci\.example\/checks\n\n### merge base CI/);
+  assert.match(steps([], ['money guard']).text, /- head CI: failed \(exit code 1\); printed nothing but the test runner's own lines\n {4}every line of the step is in its job's own log: https:\/\/ci\.example\/checks\n {2}- base CI: failed there too: failed \(exit code 1\); 1 line/);
   assert.deepEqual(a.ran, []);
   const lines = oneStep('checks', 'guard', ['##[group]details', '✔ fine (1ms)', 'ℹ tests 1', '▶ suite', '', 'real problem', '##[endgroup]', '##[error]bad']).steps[0].lines;
   assert.deepEqual(lines, ['real problem', '##[error]bad']);
@@ -173,7 +174,7 @@ test('a job with two failing steps, each naming a failure, gives both with their
 test('exit lines that do not pair up with the failing steps leave each step\'s lines out, said so; a failed job with no step says what the base job did', () => {
   const odd = jobOf({ name: 'checks', conclusion: 'failure', steps: [{ name: 'a', conclusion: 'failure' }, { name: 'b', conclusion: 'failure' }] }, runLog(['a', ['x']]));
   assert.deepEqual(odd.steps.map((s) => s.lines), [null, null]);
-  assert.match(judge([odd], []).text, /- head CI: failed, its lines could not be split out of the job log/);
+  assert.match(judge([{ ...odd, url: URL_OF('checks') }], []).text, /- head CI: failed, its lines could not be split out of the job log\n {4}every line of the step is in its job's own log: https:\/\/ci\.example\/checks\n/);
   const bare = { name: 'node (6)', conclusion: 'failure', steps: [], tests: null };
   assert.equal(judge([bare], [jobOf({ name: 'node (6)', conclusion: 'success', steps: [] }, null)]).by('job node (6)').base.why, 'that job passed there');
   const skipped = judge([oneStep('checks', 'guard', ['x'])], [jobOf({ name: 'checks', conclusion: 'failure', steps: [{ name: 'guard', conclusion: 'skipped' }] }, null)]);
@@ -248,25 +249,40 @@ test('round 7 medium: a test its run alone at the head does not report is no res
   assert.match(text, /### no result alone at the head \(1\)\n(.|\n)*- alone at the head: the run did not report this test\n {2}- alone at the base: not run: no result alone at the head/);
 });
 
-test('round 7 low: a crash marker anywhere in a long step is listed in full on its own, the first-10 and last-20 sample kept', () => {
+test('round 7 low: a crash marker anywhere in a long step is listed on its own, cut at 2000 characters; the first-10 and last-20 sample kept', () => {
   const lines = Array.from({ length: 30_000 }, (_, i) => `line ${i}`);
   lines[15_000] = 'FATAL ERROR: Reached heap limit Allocation failed';
   lines[20_000] = `Segmentation fault (core dumped) ${'x'.repeat(400)}`;
+  lines[25_000] = `Aborted ${'é'.repeat(5000)}`;
   lines[29_999] = 'process exited with SIGKILL';
   const { text } = judge([oneStep('checks', 'guard', lines)], []);
   assert.match(text, /line 9\n {4}… 29970 more lines …\n {4}line 29980\n/);
-  assert.match(text, new RegExp(`process exited with SIGKILL\\n {4}\`\`\`\\n {4}the 3 line\\(s\\) of them with a crash marker, each in full:\\n {4}\`\`\`\\n {4}FATAL ERROR: Reached heap limit Allocation failed\\n {4}Segmentation fault \\(core dumped\\) x{400}\\n {4}process exited with SIGKILL\\n {4}\`\`\`\\n`));
+  assert.match(text, new RegExp(`process exited with SIGKILL\\n {4}\`\`\`\\n {4}the 4 line\\(s\\) of them with a crash marker, each cut at 2000 characters:\\n {4}\`\`\`\\n {4}FATAL ERROR: Reached heap limit Allocation failed\\n {4}Segmentation fault \\(core dumped\\) x{400}\\n {4}Aborted é{1992}… \\(3008 more characters\\)\\n {4}process exited with SIGKILL\\n {4}\`\`\`\\n {4}every line of the step is in its job's own log: https://ci\\.example/checks\\n`));
   for (const marker of ['Aborted (core dumped)', 'SIGABRT', 'JavaScript heap out of memory', 'Uncaught TypeError: x', "failureType: 'uncaughtException'"]) {
     assert.match(judge([oneStep('checks', 'guard', [marker])], []).text, /the 1 line\(s\) of them with a crash marker/, marker);
   }
   assert.doesNotMatch(judge([oneStep('checks', 'guard', ['an ordinary line'])], []).text, /crash marker/);
 });
 
-test('round 8 low: a crash marker split over two lines outside the sample lists both lines', () => {
+test('round 10: past 50 crash-marker lines of a step the rest are counted, and nothing of the step is printed twice', () => {
+  const some = judge([oneStep('checks', 'guard', Array.from({ length: 51 }, (_, i) => `FATAL ${i}`))], []).text;
+  assert.match(some, /the 51 line\(s\) of them with a crash marker, each cut at 2000 characters:\n {4}```\n {4}FATAL 0\n(.|\n)*\n {4}FATAL 49\n {4}```\n {4}and 1 more line\(s\) with a crash marker\n {4}every line of the step is in its job's own log: /);
+  assert.doesNotMatch(judge([oneStep('checks', 'guard', Array.from({ length: 50 }, (_, i) => `FATAL ${i}`))], []).text, /more line\(s\) with a crash marker/);
+  const many = judge([oneStep('checks', 'guard', Array.from({ length: 150_000 }, () => 'FATAL END'))], []).text;
+  assert.match(many, /the 150000 line\(s\) of them with a crash marker(.|\n)*\n {4}and 149950 more line\(s\) with a crash marker\n/);
+  assert.equal(many.split('FATAL END').length - 1, 30 + 50);
+});
+
+test('round 8 low: a crash marker split over two lines outside the sample lists both lines, next to a whole marker too', () => {
   const lines = Array.from({ length: 100 }, (_, i) => `line ${i}`);
   Object.assign(lines, { 50: 'Segmentation', 51: 'fault (core dumped)', 70: 'JavaScript heap out of me', 71: 'mory', 98: 'FATAL' });
   assert.match(judge([oneStep('checks', 'guard', lines)], []).text,
-    /the 5 line\(s\) of them with a crash marker, each in full:\n {4}```\n {4}Segmentation\n {4}fault \(core dumped\)\n {4}JavaScript heap out of me\n {4}mory\n {4}FATAL\n {4}```\n/);
+    /the 5 line\(s\) of them with a crash marker, each cut at 2000 characters:\n {4}```\n {4}Segmentation\n {4}fault \(core dumped\)\n {4}JavaScript heap out of me\n {4}mory\n {4}FATAL\n {4}```\n/);
+  const crashes = (...step) => /crash marker, each cut at 2000 characters:\n {4}```\n((.|\n)*?)\n {4}```/.exec(judge([oneStep('checks', 'guard', ['before', ...step, 'after'])], []).text)?.[1].split('\n').map((l) => l.trim());
+  assert.deepEqual(crashes('FATAL Segmentation', 'fault'), ['FATAL Segmentation', 'fault']);
+  assert.deepEqual(crashes('out of me', 'mory SIGKILL'), ['out of me', 'mory SIGKILL']);
+  assert.deepEqual(crashes('it was Aborted', 'here'), ['it was Aborted'], 'a whole marker at the end of a line does not take the next line');
+  assert.deepEqual(crashes('here', 'FATAL'), ['FATAL'], 'nor one at the start the line before');
 });
 
 test('round 8 high: a failure line of the tree that no list entry of its file names (a namesake another file registers, or output cut before the list) is incomplete evidence at either side', () => {
@@ -304,17 +320,33 @@ test('every entry renders on its own: one that throws is one line naming it and 
   assert.match(text, /\n- step "npm test" of node \(3\)\n {2}- head CI: failed/);
 });
 
-test('round 8 low: past its byte budget an entry is named only, past even that left out, and a notice under the counts says how many', () => {
-  const { out } = judge([oneStep('checks', 'small', [`FATAL ${'x'.repeat(10)}`]), oneStep('perf', 'big', [`FATAL ${'é'.repeat(1000)}`])], []);
+test('round 8 low: past its byte budget an entry is named only with its job\'s log linked, past even that left out, and a notice under the counts says how many', () => {
+  const { out } = judge([oneStep('checks', 'small', [`FATAL ${'x'.repeat(10)}`]), oneStep('perf', 'big', Array.from({ length: 30 }, () => `FATAL ${'é'.repeat(1000)}`))], []);
   const full = report(out).join('\n'), counts = full.split('\n')[0];
   const at = (budget) => report(out, new Map(), budget).join('\n');
   assert.doesNotMatch(full, /budget/);
   const capped = at(3000);
-  assert.ok(Buffer.byteLength(capped) < 3000, Buffer.byteLength(capped));
-  assert.match(capped, /^.+\nOver this summary's budget of 3000 bytes, of 2 entries: 1 by name only, 0 left out; the job log has each in full\.\n/);
+  assert.match(capped, /^.+\nOver this summary's budget of 3000 bytes, of 2 entries: 1 by name only, with the link to its job's own log, 0 left out\.\n/);
   assert.match(capped, /\n- step "small" of checks\n {2}- head CI: failed(.|\n)*FATAL x{10}\n/);
-  assert.match(capped, /\n- step "big" of perf: in the job log only, over this summary's budget$/);
-  assert.match(at(Buffer.byteLength(counts) + 100), /\nOver this summary's budget of \d+ bytes, of 2 entries: 0 by name only, 2 left out;/);
+  assert.match(capped, /\n- step "big" of perf: not shown, over this summary's budget; its job's own log: https:\/\/ci\.example\/perf$/);
+  assert.match(at(Buffer.byteLength(counts) + 250), /\nOver this summary's budget of \d+ bytes, of 2 entries: 0 by name only, with the link to its job's own log, 2 left out\.\n\n### [^\n]+$/);
+});
+
+test('round 10 low: the report with its notice and its section titles is at or under its budget, whatever the budget cuts', () => {
+  const steps = Array.from({ length: 40 }, (_, i) => [`step ${i}`, [`FATAL ${'é'.repeat(i * 7)}`]]);
+  const job = jobOf({ name: 'checks', conclusion: 'failure', html_url: URL_OF('checks'), steps: steps.map(([name]) => ({ name, conclusion: 'failure' })) }, runLog(...steps));
+  const { out } = judge([job, shard('node (3)', nodeOut({ 'test/a.test.mjs': red(404) })), jobOf({ name: 'perf', conclusion: 'cancelled', steps: [] }, null)], [shard('node (3)', nodeOut({ 'test/a.test.mjs': red(500) }))]);
+  const history = baseHistory([{ sha: MB, jobs: [shard('node (3)', nodeOut({ 'test/a.test.mjs': red(500) }))] }], MB);
+  const size = (budget) => Buffer.byteLength(`${report(out, history, budget).join('\n')}\n`);
+  const whole = size(Infinity);
+  const seen = new Set();
+  for (let budget = 1500; budget <= whole + 300; budget += 13) {
+    const text = report(out, history, budget).join('\n');
+    assert.ok(size(budget) <= budget, `${size(budget)} bytes for a budget of ${budget}`);
+    seen.add(/: (\d+) by name only/.exec(text) ? (/, 0 left out/.test(text) ? 'named' : 'dropped') : 'whole');
+  }
+  assert.deepEqual([...seen].sort(), ['dropped', 'named', 'whole']);
+  assert.equal(size(whole + 300), whole, 'a report that fits with its notice\'s room is not cut');
 });
 
 test('runs alone: files with no build step first; each run bounded by the per-file cap or the time left, and the one that stopped it named', () => {
@@ -381,7 +413,7 @@ async function cli(api, args = [], env = {}) {
   rmSync(join(summaryFile, '..'), { recursive: true });
   return { code, fetched, summary, log: logged.join('\n') };
 }
-const apiJob = (id, name, conclusion, stepName = 'npm test') => ({ id, name, status: 'completed', conclusion, steps: [{ name: stepName, conclusion: conclusion === 'skipped' ? 'skipped' : conclusion }] });
+const apiJob = (id, name, conclusion, stepName = 'npm test') => ({ id, name, status: 'completed', conclusion, html_url: `https://github.com/o/r/actions/runs/1/job/${id}`, steps: [{ name: stepName, conclusion: conclusion === 'skipped' ? 'skipped' : conclusion }] });
 const headRun = (log, more = {}) => ({
   'actions/runs/1': { workflow_id: 7 },
   'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(12, 'suite (arena-installer)', 'failure'), apiJob(13, 'node (1)', 'success'), { id: 15, name: 'new-reds', status: 'in_progress', conclusion: null, steps: [] }] },
@@ -443,15 +475,83 @@ test('the CLI with no time budget runs nothing alone and says how many tests tha
   assert.match(summary, /\nRun alone: no test file\.\n/);
 });
 
-test('round 8 low: a 1 MiB crash line keeps the step summary under 1 MiB, the step named there and in full in the job log', async () => {
-  const fatal = `FATAL ${'x'.repeat(1 << 20)}`;
-  const { code, summary, log } = await cli(headRun(fatal));
+/** The tool as CI runs it, a process of its own with its stdout a pipe, against a mocked Actions API: its exit code, all it printed, and
+ * the step summary it wrote. */
+async function piped(api) {
+  const dir = mkdtempSync(join(tmpdir(), 'new-reds-piped-'));
+  try {
+    writeFileSync(join(dir, 'api.json'), JSON.stringify(api));
+    writeFileSync(join(dir, 'mock.mjs'), `import { readFileSync } from 'node:fs';
+const api = JSON.parse(readFileSync(${JSON.stringify(join(dir, 'api.json'))}, 'utf8'));
+globalThis.fetch = async (url) => {
+  const path = url.replace('https://api.github.com/repos/o/r/', '');
+  const body = path.startsWith('actions/workflows/7/runs?') ? { workflow_runs: [{ id: 2, head_sha: new URL(url).searchParams.get('head_sha') }] } : api[path];
+  return { ok: body !== undefined, status: 404, json: async () => body, text: async () => body };
+};
+`);
+    const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+    const child = spawn(process.execPath, ['--import', join(dir, 'mock.mjs'), join(ROOT, 'tools', 'new-reds.mjs'), '--run', '1', '--base', 'main', '--repo', 'o/r', '--base-dir', ROOT],
+      { env: { ...env, GH_TOKEN: 't', GITHUB_STEP_SUMMARY: join(dir, 'summary.md') }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = [], err = [];
+    child.stdout.on('data', (c) => out.push(c));
+    child.stderr.on('data', (c) => err.push(c));
+    const code = await new Promise((done) => child.on('close', done));
+    let summary = null;
+    try { summary = readFileSync(join(dir, 'summary.md'), 'utf8'); } catch { /* the tool wrote none */ }
+    return { code, stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString(), summary };
+  } finally { rmSync(dir, { recursive: true }); }
+}
+/** A head run of one failed job, its steps [name, lines] all failing, and what else the API gives. */
+const stepsRun = (steps, more = {}) => ({
+  'actions/runs/1': { workflow_id: 7 },
+  'actions/runs/1/jobs?per_page=100': { jobs: [{ ...apiJob(12, 'checks', 'failure'), steps: steps.map(([name]) => ({ name, conclusion: 'failure' })) }, ...(more.jobs ?? [])] },
+  'actions/runs/2/jobs?per_page=100': { jobs: [] },
+  'actions/jobs/12/logs': runLog(...steps), ...more.logs,
+});
+const FOOT = /\nAdvisory: this job never fails the run [^\n]+\nRun alone: no test file\.\n$/;
+const JOB_LOG = "\n    every line of the step is in its job's own log: https://github.com/o/r/actions/runs/1/job/12\n";
+
+test('round 10 high: 150,000 crash lines in one step next to another failed job print the whole report to a piped stdout, the step\'s lines sampled and counted', async () => {
+  const { code, stdout, stderr, summary } = await piped(stepsRun([['guard', Array.from({ length: 150_000 }, () => 'FATAL END')]],
+    { jobs: [apiJob(14, 'perf', 'failure', 'bench')], logs: { 'actions/jobs/14/logs': runLog(['bench', ['slower than the limit']]) } }));
+  assert.deepEqual([code, stderr], [0, '']);
+  assert.match(stdout, /^2 failures at head: .*, 2 failing steps and jobs; 0 incomplete jobs\n/);
+  assert.match(stdout, /\n- step "guard" of checks\n {2}- head CI: failed \(exit code 1\); 150000 line\(s\) not the test runner's own:\n(.|\n)*\n {4}the 150000 line\(s\) of them with a crash marker, each cut at 2000 characters:\n(.|\n)*\n {4}and 149950 more line\(s\) with a crash marker\n/);
+  assert.ok(stdout.includes(JOB_LOG));
+  assert.match(stdout, /\n- step "bench" of perf\n {2}- head CI: failed \(exit code 1\); 1 line\(s\) not the test runner's own:\n {4}```\n {4}slower than the limit\n {4}```\n {4}every line of the step is in its job's own log: https:\/\/github\.com\/o\/r\/actions\/runs\/1\/job\/14\n/);
+  assert.match(stdout, FOOT);
+  assert.equal(summary, stdout, 'the step summary is the report printed');
+});
+
+test('round 10 high: a crash line of about 1 MB, multibyte, is cut at 2000 characters with its job\'s log linked, and a piped stdout has the report through to its footer', async () => {
+  for (const size of [998_500, 1_050_000]) {
+    const { code, stdout, summary } = await piped(stepsRun([['guard', [`FATAL ${'é'.repeat((size - 6) / 2)}`, 'the end marker']]]));
+    assert.equal(code, 0);
+    assert.ok(stdout.includes(`\n    FATAL ${'é'.repeat(294)}… (${(size - 6) / 2 - 294} more characters)\n    the end marker\n`), `${size}: the line in the sample`);
+    assert.ok(stdout.includes(`each cut at 2000 characters:\n    \`\`\`\n    FATAL ${'é'.repeat(1994)}… (${(size - 6) / 2 - 1994} more characters)\n    \`\`\`${JOB_LOG}`), `${size}: the crash line`);
+    assert.match(stdout, FOOT);
+    assert.equal(summary, stdout);
+    assert.doesNotMatch(stdout, /budget|in full/);
+  }
+});
+
+test('round 10 low: 3,000 failing steps keep the summary, its footer included, at or under its byte limit, and the notice counts every entry not shown', async () => {
+  const steps = Array.from({ length: 3000 }, (_, i) => [`step ${i} ${'n'.repeat(i < 2500 ? 300 : 0)}`, [`FATAL ${'é'.repeat(250 + (i % 50))}`, `more ${'é'.repeat(290)}`]]);
+  const { code, stdout, summary } = await piped(stepsRun(steps));
   assert.equal(code, 0);
-  assert.ok(Buffer.byteLength(summary) < 1 << 20, Buffer.byteLength(summary));
-  assert.match(summary, new RegExp(`\\nOver this summary's budget of ${SUMMARY_BYTES} bytes, of 2 entries: 1 by name only, 0 left out; the job log has each in full\\.\\n`));
-  assert.match(summary, /\n- step "npm test" of suite \(arena-installer\): in the job log only, over this summary's budget\n(.|\n)*- suite \(arena-installer\): failure; its failing-tests list(.|\n)*500 !== 200(.|\n)*\nRun alone: no test file\.\n$/);
-  assert.ok(log.includes(`\n    ${fatal}\n`), 'the job log has the line in full');
-  assert.doesNotMatch(log, /budget/);
+  const size = Buffer.byteLength(summary), [, named, dropped] = /\nOver this summary's budget of \d+ bytes, of 3000 entries: (\d+) by name only, with the link to its job's own log, (\d+) left out\.\n/.exec(summary).map(Number);
+  assert.ok(size <= SUMMARY_BYTES && size > SUMMARY_BYTES - 150, `${size} bytes`);
+  assert.ok(dropped > 1000, `${dropped} left out`);
+  assert.equal(summary.split('\n  - head CI: failed').length - 1 + named + dropped, 3000);
+  assert.equal(summary.split(": not shown, over this summary's budget; its job's own log: https://github.com/o/r/actions/runs/1/job/12\n").length - 1, named);
+  assert.match(summary, /\n### failing steps and jobs, next to the merge base's CI run \(3000\)\n- step "step 0 n{300}" of checks\n/);
+  assert.match(summary, FOOT);
+  assert.equal(summary, stdout);
+});
+
+test('round 10: the tool exits by its exit code once its output is written: 2 with the error on stderr when the API fails', async () => {
+  const { code, stdout, stderr, summary } = await piped({});
+  assert.deepEqual([code, stdout, stderr, summary], [2, '', 'GET actions/runs/1: 404\n', null]);
 });
 
 test('cost: the job runs only when a job it needs did not succeed, a cancelled or skipped one included, and it never fails the run', () => {

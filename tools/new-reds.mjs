@@ -28,6 +28,7 @@ const IN_LIST = /^$|^\s|^(test at |✖ |⚠ )/;
 const DURATION = / \([\d.]+m?s\)(?: # .*)?$/;
 const RUNNER = /^\s*([✔ℹ▶✖﹣⚠] |not ok \d+ )/;
 const CRASH = /FATAL|Segmentation fault|Aborted|out of memory|SIGKILL|SIGABRT|[Uu]ncaught ?(?:[Ee]xception|\w*Error)/;
+const CRASHES = new RegExp(CRASH, 'g');
 
 const clean = (raw) => raw.replace(ESC, '').replace(STAMP, '').trimEnd();
 const treeName = (key) => key.slice(key.indexOf(' > ') + 3);   // a test's key without its file, as the tree of a log names it
@@ -95,10 +96,11 @@ export function ownLines(lines) {
   return out;
 }
 
-/** A job of a run from the API ({ name, conclusion, steps: [{ name, conclusion }] }) and its log (null when not read). Each failing step's
+/** A job of a run from the API ({ name, conclusion, html_url, steps: [{ name, conclusion }] }) and its log (null when not read); url: the
+ * page of its own log. Each failing step's
  * part of the log ends at its exit line; its output starts after its "Run" header. A failing step gets its own lines (ownLines), its exit
  * code and how many failing tests it names; when the exit lines and the failing steps do not pair up, its lines are null. tests: testsOf. */
-export function jobOf({ name, conclusion, steps }, log) {
+export function jobOf({ name, conclusion, steps, html_url: url }, log) {
   const failing = steps.filter((s) => s.conclusion === 'failure');
   const parts = log?.split(EXIT);
   const split = parts && (parts.length - 1) / 2 === failing.length;
@@ -111,26 +113,26 @@ export function jobOf({ name, conclusion, steps }, log) {
     const own = lines.slice(end < 0 ? run + 1 : end + 1);
     return { name: s.name, conclusion: s.conclusion, lines: ownLines(own), exit: parts[2 * i + 1], named: testsOf(own.join('\n')).failed.length };
   });
-  return { name, conclusion, steps: all, tests: log == null ? null : testsOf(log) };
+  return { name, conclusion, url, steps: all, tests: log == null ? null : testsOf(log) };
 }
 
-/** The failures of a run's jobs (as jobOf gives them): each failing test ('test', texts: one per occurrence; file null when the log does
+/** The failures of a run's jobs (as jobOf gives them), each with its job's url: each failing test ('test', texts: one per occurrence; file null when the log does
  * not name it, with files: the files the job's failing-tests list names, and unlisted when it is a tree line no list entry took), each
  * failing step ('step'), a failed job with neither ('job'), and each job that timed out, was cancelled or skipped ('incomplete'). */
 export function failuresOfRun(jobs) {
   const out = [];
   for (const j of jobs) {
-    if (INCOMPLETE.has(j.conclusion)) out.push({ key: `job ${j.name}`, kind: 'incomplete', job: j.name, conclusion: j.conclusion });
+    if (INCOMPLETE.has(j.conclusion)) out.push({ key: `job ${j.name}`, kind: 'incomplete', job: j.name, url: j.url, conclusion: j.conclusion });
     else if (j.conclusion !== 'failure') continue;
     const failed = j.tests?.failed ?? [], files = [...new Set(failed.map((t) => t.file).filter(Boolean))];
     const tests = Map.groupBy(failed, (t) => t.key), unlisted = Map.groupBy(j.tests?.unlisted ?? [], (t) => t.key);
-    for (const [key, list] of tests) out.push({ key, kind: 'test', job: j.name, file: list[0].file, texts: list.map((t) => t.text), ...(list[0].file ? {} : { files }) });
-    for (const [key, list] of unlisted) out.push({ key, kind: 'test', job: j.name, file: null, unlisted: true, texts: list.map((t) => t.text), files });
+    for (const [key, list] of tests) out.push({ key, kind: 'test', job: j.name, url: j.url, file: list[0].file, texts: list.map((t) => t.text), ...(list[0].file ? {} : { files }) });
+    for (const [key, list] of unlisted) out.push({ key, kind: 'test', job: j.name, url: j.url, file: null, unlisted: true, texts: list.map((t) => t.text), files });
     const failing = j.steps.filter((s) => s.conclusion === 'failure');
     for (const s of failing) {
-      out.push({ key: `${j.name} > step "${s.name}"`, kind: 'step', job: j.name, step: s.name, lines: s.lines, exit: s.exit, named: s.named });
+      out.push({ key: `${j.name} > step "${s.name}"`, kind: 'step', job: j.name, url: j.url, step: s.name, lines: s.lines, exit: s.exit, named: s.named });
     }
-    if (j.conclusion === 'failure' && !tests.size && !unlisted.size && !failing.length) out.push({ key: `job ${j.name}`, kind: 'job', job: j.name });
+    if (j.conclusion === 'failure' && !tests.size && !unlisted.size && !failing.length) out.push({ key: `job ${j.name}`, kind: 'job', job: j.name, url: j.url });
   }
   return out;
 }
@@ -148,7 +150,7 @@ export function baseHistory(baseRuns, mergeBase) {
 const noEvidence = (why) => ({ state: 'none', why });
 
 /** What the merge base's CI run did there. history: baseHistory's map, or why it was not read. A test gets only { why }: that job's
- * conclusion, its own failures listed apart. A step: { state: 'failed', lines, ... }, { state: 'passed', why } or { state: 'none', why }. */
+ * conclusion, its own failures listed apart. A step: { state: 'failed', lines, ..., url: the base job's }, { state: 'passed', why } or { state: 'none', why }. */
 export function baseOf(f, history) {
   if (typeof history === 'string') return noEvidence(history);
   const h = history.get(f.job);
@@ -166,7 +168,7 @@ export function baseOf(f, history) {
   const s = h.steps.find((x) => x.name === f.step);
   if (s?.conclusion === 'success') return { state: 'passed', why: 'that step passed there' };
   if (s?.conclusion !== 'failure') return noEvidence(`that step there: ${s?.conclusion ?? 'not in the job'}`);
-  return { state: 'failed', lines: s.lines, exit: s.exit, named: s.named };
+  return { state: 'failed', lines: s.lines, exit: s.exit, named: s.named, url: h.url };
 }
 
 const notRun = (why) => ({ state: 'not run', why });
@@ -230,13 +232,17 @@ export function check(failures, history, { plan, runFile, prepare, now = Date.no
 const SHOWN = 5;       // occurrences shown per view; the count covers all
 const CHARS = 800;     // characters of a text shown
 const HEAD_LINES = 10, TAIL_LINES = 20, LINE_CHARS = 300;   // lines shown: the first and the last, each cut at its length
+const CRASH_LINES = 50, CRASH_CHARS = 2000;   // crash-marker lines shown per step, each cut at its length
+const EDGE = 64;       // characters of each of two lines read for a marker split over them
 
 const cut = (text, n) => (text.length > n ? `${text.slice(0, n)}… (${text.length - n} more characters)` : text);
 const times = (n) => `${n} time${n === 1 ? '' : 's'}`;
 
 /** A text as a fenced block under a list item, the fence longer than any run of backticks in it. */
 function block(text) {
-  const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  let ticks = 3;
+  for (const m of text.matchAll(/`+/g)) ticks = Math.max(ticks, m[0].length + 1);
+  const fence = '`'.repeat(ticks);
   return [`    ${fence}`, ...text.split('\n').map((l) => `    ${l}`), `    ${fence}`];
 }
 
@@ -250,18 +256,34 @@ function lineBlock(lines) {
   return block(shown.map((l) => cut(l, LINE_CHARS)).join('\n'));
 }
 
+/** Whether a crash marker runs from line a into line b, joined as printed or by a space, as a log may break a long line. */
+const crosses = (a, b) => ['', ' '].some((gap) => {
+  const tail = a.slice(-EDGE);
+  for (const m of `${tail}${gap}${b.slice(0, EDGE)}`.matchAll(CRASHES)) if (m.index < tail.length && m.index + m[0].length > tail.length + gap.length) return true;
+  return false;
+});
+
+/** The lines with a crash marker, or with a part of one split over two lines: n of them, the first CRASH_LINES shown, each cut. */
+function crashLines(lines) {
+  const shown = [];
+  let n = 0, fromPrev = false;
+  for (let i = 0; i < lines.length; i++) {
+    const intoNext = i + 1 < lines.length && crosses(lines[i], lines[i + 1]);
+    if ((CRASH.test(lines[i]) || fromPrev || intoNext) && n++ < CRASH_LINES) shown.push(cut(lines[i], CRASH_CHARS));
+    fromPrev = intoNext;
+  }
+  return { n, shown };
+}
+
 const stepText = (s, lead = '') => {
-  const failed = `${lead}failed${s.exit ? ` (exit code ${s.exit})` : ''}`;
-  if (!s.lines) return [`${failed}, its lines could not be split out of the job log`];
+  const failed = `${lead}failed${s.exit ? ` (exit code ${s.exit})` : ''}`, log = `    every line of the step is in its job's own log: ${s.url}`;
+  if (!s.lines) return [`${failed}, its lines could not be split out of the job log`, log];
   const named = s.named ? `; names ${s.named} failing test(s), listed on their own` : '';
-  if (!s.lines.length) return [`${failed}${named}; printed nothing but the test runner's own lines`];
-  // a marker split over two lines, as a log may break a long line, lists both lines
-  const own = s.lines.map((l) => CRASH.test(l));
-  const split = s.lines.map((l, i) => i + 1 < s.lines.length && !own[i] && !own[i + 1]
-    && (CRASH.test(l + s.lines[i + 1]) || CRASH.test(`${l} ${s.lines[i + 1]}`)));
-  const crashes = s.lines.filter((_, i) => own[i] || split[i - 1] || split[i]);
+  if (!s.lines.length) return [`${failed}${named}; printed nothing but the test runner's own lines`, log];
+  const { n, shown } = crashLines(s.lines);
   return [`${failed}${named}; ${s.lines.length} line(s) not the test runner's own:`, ...lineBlock(s.lines),
-    ...(crashes.length ? [`    the ${crashes.length} line(s) of them with a crash marker, each in full:`, ...block(crashes.join('\n'))] : [])];
+    ...(n ? [`    the ${n} line(s) of them with a crash marker, each cut at ${CRASH_CHARS} characters:`, ...block(shown.join('\n'))] : []),
+    ...(n > CRASH_LINES ? [`    and ${n - CRASH_LINES} more line(s) with a crash marker`] : []), log];
 };
 
 const ownBlock = (o) => (o.lines.length ? [`    the run's ${o.lines.length} line(s) not the test runner's own:`, ...lineBlock(o.lines)] : []);
@@ -325,7 +347,7 @@ const GROUPS = [
   ['ci', 'failing steps and jobs', 'failing steps and jobs, next to the merge base\'s CI run'],
 ];
 
-export const SUMMARY_BYTES = 1_000_000;   // GitHub keeps 1 MiB of a step's summary; the notice and the footer fit in the rest
+export const SUMMARY_BYTES = 1_000_000;   // GitHub keeps 1 MiB of a step's summary
 const bytes = (lines) => lines.reduce((n, l) => n + Buffer.byteLength(l) + 1, 0);
 const labelOf = (r) => (r.kind === 'test' ? `test ${r.key} (${r.job})` : r.kind === 'step' ? `step "${r.step}" of ${r.job}` : `job ${r.job}`);
 
@@ -336,36 +358,37 @@ function shown(what, render) {
 const sorted = (r) => { try { return groupOf(r); } catch { return 'unsorted'; } };
 
 /** The summary's lines: the counts, the failures by section, the incomplete jobs, then each merge base CI job read with its own failures.
- * history: baseHistory's map, or why it was not read. Past budget bytes an entry is named only, or left out when even its name does
- * not fit, and a notice under the counts says how many. */
+ * history: baseHistory's map, or why it was not read. The lines take at most budget bytes, as long as the counts, the section titles and
+ * the notice fit in it: past it an entry is named only, with the link to its job's own log, or left out when even that does not fit, and
+ * a notice under the counts says how many. */
 export function report(results, history = new Map(), budget = Infinity) {
   const by = Map.groupBy(results, sorted), n = (g) => by.get(g)?.length ?? 0;
   const unlisted = results.filter((r) => r.unlisted).length;
   const counts = GROUPS.map(([g, said]) => `${n(g)} ${said}${g === 'unknown' && unlisted ? ` (${unlisted} of them incomplete evidence)` : ''}`);
   const lines = [`${results.length - n('incomplete')} failures at head: ${counts.join(', ')}; ${n('incomplete')} incomplete jobs${n('unsorted') ? `; ${n('unsorted')} could not be sorted` : ''}`];
-  let left = budget - bytes(lines), entries = 0, named = 0, dropped = 0;
-  const add = (more) => { lines.push(...more); left -= bytes(more); };
-  const put = (what, render) => {
-    const full = shown(what, render), stub = [`- ${what}: in the job log only, over this summary's budget`];
-    entries++;
-    if (bytes(full) <= left) add(full);
-    else if (bytes(stub) <= left) { add(stub); named++; } else dropped++;
-  };
-  for (const [g, , title] of [...GROUPS, ['unsorted', '', 'could not be sorted'], ['incomplete', '', 'incomplete jobs']]) {
-    if (!n(g)) continue;
-    add(['', `### ${title} (${n(g)})`]);
-    for (const r of by.get(g)) put(labelOf(r), () => entry(r));
-  }
+  const sections = [...GROUPS, ['unsorted', '', 'could not be sorted'], ['incomplete', '', 'incomplete jobs']].filter(([g]) => n(g))
+    .map(([g, , title]) => ({ title: ['', `### ${title} (${n(g)})`], entries: by.get(g).map((r) => ({ what: labelOf(r), url: r.url, render: () => entry(r) })) }));
   const read = typeof history === 'string' ? [] : [...history.values()].filter((j) => j.tests);
   if (read.length) {
-    add(['', '### merge base CI: each job\'s own failures, not matched to any test above']);
-    for (const j of read) {
-      put(`${j.name} at the merge base`, () => (j.tests.failed.length
+    sections.push({ title: ['', '### merge base CI: each job\'s own failures, not matched to any test above'],
+      entries: read.map((j) => ({ what: `${j.name} at the merge base`, url: j.url, render: () => (j.tests.failed.length
         ? [`- ${j.name}: ${j.conclusion}; its failing-tests list, each entry up to its first stack frame:`, ...lineBlock(j.tests.failed.flatMap((t) => t.text.split('\n')))]
-        : [`- ${j.name}: ${j.conclusion}; its log names no failing test`]));
+        : [`- ${j.name}: ${j.conclusion}; its log names no failing test`]) })) });
+  }
+  const total = sections.reduce((sum, s) => sum + s.entries.length, 0);
+  const notice = (named, dropped) => `Over this summary's budget of ${budget} bytes, of ${total} entries: ${named} by name only, with the link to its job's own log, ${dropped} left out.`;
+  let left = budget - bytes(lines) - bytes([notice(total, total)]) - sections.reduce((sum, s) => sum + bytes(s.title), 0), named = 0, dropped = 0;
+  for (const s of sections) {
+    for (const l of s.title) lines.push(l);
+    for (const { what, url, render } of s.entries) {
+      const full = shown(what, render), stub = [`- ${what}: not shown, over this summary's budget; its job's own log: ${url}`];
+      const fits = bytes(full) <= left ? full : bytes(stub) <= left ? stub : [];
+      if (fits === stub) named++; else if (fits !== full) dropped++;
+      for (const l of fits) lines.push(l);
+      left -= bytes(fits);
     }
   }
-  if (named || dropped) lines.splice(1, 0, `Over this summary's budget of ${budget} bytes, of ${entries} entries: ${named} by name only, ${dropped} left out; the job log has each in full.`);
+  if (named || dropped) lines.splice(1, 0, notice(named, dropped));
   return lines;
 }
 
@@ -462,7 +485,7 @@ export async function main(argv) {
   const foot = ['', `Advisory: this job never fails the run and matches no test of one log to a test of another. Head ${sha(dirs.head, 10)}, merge base with ${base} ${mergeBase?.slice(0, 10) ?? `unknown (${missing ?? 'no commit'})`}: ${atBase ? `${atBase.length} completed push run(s) of this workflow there` : 'its CI run not read'}.`];
   const started = runs.filter((r) => r.state !== 'not run'), count = (side) => started.filter((r) => r.side === side).length;
   const secs = started.map((r) => r.s);
-  foot.push(started.length ? `Run alone: ${count('head')} test file(s) at the head, ${count('base')} at the merge base, ${secs.reduce((a, b) => a + b, 0).toFixed(0)} s in all, the longest ${Math.max(...secs).toFixed(1)} s.`
+  foot.push(started.length ? `Run alone: ${count('head')} test file(s) at the head, ${count('base')} at the merge base, ${secs.reduce((a, b) => a + b, 0).toFixed(0)} s in all, the longest ${secs.reduce((a, b) => Math.max(a, b)).toFixed(1)} s.`
     : 'Run alone: no test file.');
   const capped = started.filter((r) => r.timedOut && r.timeout === CAP_MS).length, late = started.filter((r) => r.timedOut && r.timeout !== CAP_MS).length;
   if (capped) foot.push(`${capped} run(s) alone stopped by the per-file cap of ${CAP_MS / 1000} s.`);
@@ -471,9 +494,10 @@ export async function main(argv) {
   if (unstarted) foot.push(`${unstarted} run(s) alone could not start, not counted above.`);
   const over = results.filter((r) => (Array.isArray(r.alone) ? r.alone.map((a) => a.run) : [r.alone?.head, r.alone?.base]).some((o) => o?.why === `over the time budget of ${budgetMin} min`)).length;
   if (over) foot.push(`${over} test(s) not run alone at one side or both: over the time budget of ${budgetMin} min.`);
-  console.log([...report(results, history), ...foot].join('\n'));
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${[...report(results, history, SUMMARY_BYTES), ...foot].join('\n')}\n`);
+  const text = [...report(results, history, SUMMARY_BYTES - bytes(foot)), ...foot].join('\n');
+  console.log(text);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2)).then((c) => process.exit(c), (e) => { console.error(e.message); process.exit(2); });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { console.error(e.message); process.exitCode = 2; });
