@@ -11,6 +11,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { lockSetEntryCheck } from '../src/lock-set-entry-check.js';
+import { lockNamerMaxBytes } from '../src/lock-namer-answer.js';
 import { HOSTED } from './plugins/hosted.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
@@ -84,26 +85,37 @@ test('an entry body one byte past the cap is cut off and refused at the door', a
   } finally { await seat.close(); }
 });
 
-test('a peer\'s GET /entry is read whole up to the cap, and an endless answer is cut there', async () => {
-  const ENDLESS = 8 * 1024 * 1024;
-  let answer = Buffer.from(bytes), closed = null;
-  const peer = http.createServer((req, res) => {
-    let sent = 0;
-    closed = new Promise((done) => res.on('close', () => done(sent)));
-    res.writeHead(200);
-    const more = () => {
-      while (sent < answer.length) { const part = answer.subarray(sent, sent + 16384); sent += part.length; if (!res.write(part)) return res.once('drain', more); }
-      res.end();
-    };
-    more();
-  });
+test('a peer\'s GET /entry is read whole up to the cap, and an endless answer is dropped at the first chunk past it', async () => {
+  const CHUNK = 16384;
+  const peer = http.createServer((req, res) => { res.writeHead(200); res.end(Buffer.from(bytes)); });
   await new Promise((r) => peer.listen(0, '127.0.0.1', r));
-  const check = lockSetEntryCheck({ round: { entry: () => null }, peersOf: () => [`http://127.0.0.1:${peer.address().port}`], portOf: async () => null });
+  const at = `http://127.0.0.1:${peer.address().port}`;
+  const reads = (fetchFn) => lockSetEntryCheck({ round: { entry: () => null }, peersOf: () => [at], portOf: async () => null, ...(fetchFn ? { fetchFn } : {}) });
   try {
-    assert.equal(await check(rid, round, hex), true, 'the 4,096-outpoint entry is read whole and is this round\'s');
-    answer = Buffer.alloc(ENDLESS, 7);
-    assert.equal(await check(rid, round, hex), null, 'no entry was reached');
-    const sent = await closed;
-    assert.ok(sent < ENDLESS, `the read went on to ${sent} bytes`);
+    assert.equal(await reads()(rid, round, hex), true, 'the 4,096-outpoint entry is read whole and is this round\'s');
   } finally { peer.closeAllConnections(); peer.close(); }
+  // a peer that never ends: each chunk is made only when the reader asks for it, so `sent` is what the read took
+  let sent = 0, dropped = false;
+  const endless = async () => new Response(new ReadableStream({
+    pull(c) { sent += CHUNK; c.enqueue(new Uint8Array(CHUNK).fill(7)); },
+    cancel() { dropped = true; },
+  }, { highWaterMark: 0 }));
+  assert.equal(await reads(endless)(rid, round, hex), null, 'no entry was reached');
+  assert.equal(sent, (Math.floor(entryReadBytes() / CHUNK) + 1) * CHUNK, 'the read took the first chunk past the cap and no more');
+  assert.equal(dropped, true, 'the answer was dropped');
+});
+
+test('a seat holding the 4,096-outpoint entry under a named stake lock answers GET /lock-namer past 64 KiB and inside the envelope', async () => {
+  const seat = await serve(openStore(), { plugins: HOSTED, port: 0, funded: () => true });
+  try {
+    const u = `http://127.0.0.1:${seat.port}`, naming = { ...donating, stakeLockOutpoint: { txid: b32(9), outIdx: 0n } };
+    assert.equal((await fetch(`${u}/round`, { method: 'POST', body: encodeRoundContract(round) })).status, 201);
+    const posted = await fetch(`${u}/entry`, { method: 'POST', body: encodeEntryContract(naming) });
+    assert.equal(posted.status, 201, await posted.text());
+    const said = await fetch(`${u}/lock-namer?kind=stake&outpoint=${toHex(b32(9))}:0&player=${toHex(naming.playerPubkey)}`);
+    assert.equal(said.status, 200);
+    const text = await said.text();
+    assert.ok(text.length > 64 * 1024 && text.length <= lockNamerMaxBytes(), `the answer is ${text.length} bytes of ${lockNamerMaxBytes()}`);
+    assert.equal(JSON.parse(text).bytes, toHex(encodeEntryContract(naming)));
+  } finally { await seat.close(); }
 });

@@ -264,6 +264,7 @@ import { auditEligible, vrfSecretFor, decodeAudit, auditId, auditResultsHash, au
 import { makeVrf, SUITE_SECP256K1_TAI } from '../../arena-protocol/src/vrf.js';
 import { entryId as entryIdOfContract } from '../../arena-protocol/src/contracts.js';
 import { entryReadBytes } from '../../arena-protocol/src/audit-answers.js';
+import { LOCK_NAMER_CLAIMS, lockNamerAnswer, lockNamerMaxBytes, lockNamedFits, lockClaimFits } from './lock-namer-answer.js';
 import { runSourceOnce, tryExample } from './market-test.js';
 import { MARKET_HOSTS, checkMarketCode, encodeSourceList, hostListProblem, marketHostProblem } from '../../arena-protocol/src/market-check.js';
 import { sourcePlan, payDeposit, depositBlock, signedProposal } from './source-ballot.js';
@@ -9524,8 +9525,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       try {
         const r = await fetch(`${base}/lock-namer?kind=${kind}&outpoint=${op}&player=${toHex(entry.playerPubkey)}`, { signal: AbortSignal.timeout(1500) });
         if (!r.ok) return null;
-        const body = await jsonUpTo(r, 65536);   // one entry's answer, read up to a bound
-        if (!body || typeof body.entry !== 'string' || typeof body.bytes !== 'string' || !Number.isFinite(body.joinedMs)) return null;
+        const body = await jsonUpTo(r, lockNamerMaxBytes());   // kanban #5848
+        if (!lockNamedFits(body) || !Number.isFinite(body.joinedMs)) return null;
         const bytes = fromHex(body.bytes), e = decodeEntryContract(bytes), id = idOfEntry(e);
         if (toHex(id) !== body.entry.toLowerCase()) return null;
         const o = e[field];
@@ -9535,9 +9536,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // this player key, its signature the entry's stake point's - and kept, so a claim reaches a seat the page did not. A peer can show a claim,
         // never forge one; its time (joinedMs) only ever refuses (stake-lock-signer-node.js namedFirstByAnother), it never picks the winner.
         const claimed = [];
-        for (const c of Array.isArray(body.claimed) ? body.claimed.slice(0, 8) : []) {
+        for (const c of Array.isArray(body.claimed) ? body.claimed.slice(0, LOCK_NAMER_CLAIMS) : []) {
           try {
-            if (!c || typeof c.entry !== 'string' || typeof c.bytes !== 'string' || typeof c.sig !== 'string') continue;
+            if (!lockClaimFits(c)) continue;
             const cb = fromHex(c.bytes), ce = decodeEntryContract(cb), cid = idOfEntry(ce);
             if (toHex(cid) !== c.entry.toLowerCase()) continue;
             const co = ce[field];
@@ -17198,12 +17199,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const first = round.firstNamingOfLock(null, kind, { txid: fromHex(m[1].toLowerCase()), outIdx: BigInt(m[2]) }, new Uint8Array(player));
         if (!first) return text(res, 404, 'this seat holds no entry naming that lock');
         // and the player's claims this seat holds for that lock (kanban #1897, #1938): the asker checks each signature itself
-        const claimed = round.claimedNamingsOfLock(kind, { txid: fromHex(m[1].toLowerCase()), outIdx: BigInt(m[2]) }, new Uint8Array(player)).slice(0, 8)
-          .map((c) => ({ entry: toHex(c.entryId), bytes: toHex(c.bytes), sig: toHex(c.sig) }));
+        const claimed = round.claimedNamingsOfLock(kind, { txid: fromHex(m[1].toLowerCase()), outIdx: BigInt(m[2]) }, new Uint8Array(player));
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         // `staked` (kanban #3369): whether this seat holds that entry staked - how crossed locks of one key meet on the lower entry
         const staked = !!(round.stakeSeen && round.stakeSeen(first.entryId));
-        return res.end(JSON.stringify({ entry: toHex(first.entryId), joinedMs: first.joinedMs, bytes: toHex(first.bytes), claimed, staked }));
+        return res.end(JSON.stringify(lockNamerAnswer(first, claimed, staked)));
       }
       // THE PLAYER'S CLAIM ON AN ENTRY'S LOCKS (kanban #1897, #1938; protocol lock-claim.js): POST /lock-claim?entry=<id> with the 64-byte BIP-340
       // signature by the entry's stake point over lockClaimDigest(id), which the page sends with its entry. Checked before it is kept; once kept,
