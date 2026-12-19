@@ -257,7 +257,7 @@ import { createH2hAuditDesk, h2hAgreedResultsOf, h2hForwardDigest, h2hAuditLeadM
 import { H2hAuditor, h2hAuditorNet } from './h2h-auditor.js';
 import { sandboxFor as h2hSandboxFor } from './core-sandbox.js';
 import { decodeH2hAudit, h2hFinality } from '../../arena-protocol/src/h2h-audit.js';
-import { RoundAuditor, auditorNet } from './round-auditor.js';
+import { RoundAuditor, auditorNet, auditRunFetch } from './round-auditor.js';
 import { buildObjectionBundle } from './objection-bundle.js';
 import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
 import { runId as runIdOf } from './verdict.js';
@@ -8221,11 +8221,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       for (const k of ['results', 'reruns', 'finals']) for (const x of e[k] || []) if (!had[k].includes(x)) had[k].push(x);
       byEntry.set(e.id, had);
     } };
-    await Promise.all(roundSeatKeys(contract, rid).map(async (k) => {
+    // each answer read up to the largest an honest seat sends for this round (kanban #5870, #5525's ceiling): the 8 MiB peer cap cut an honest
+    // wide round, and past the ceiling the seat counts as no answer (the ceiling replaces the door's 8 MiB on these answers, capAnswer)
+    const keys = roundSeatKeys(contract, rid), runFetch = auditRunFetch(fetch, keys.length);
+    await Promise.all(keys.map(async (k) => {
       if (k === toHex(round.pubkey)) return;
       const u = urlOfKey.get(k);
       if (!u) return;
-      try { const r = await fetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); if (r.ok) take(await r.json()); } catch { /* a seat that does not answer adds nothing */ }
+      try { const r = await runFetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); if (r.ok) take(await r.json()); }
+      catch (e) { if (e && e.code === 'ANSWER_TOO_LARGE') console.log(`#5870 [slash] ${ridHex.slice(0, 16)}: ${u} /audit-run: answer over the protocol's largest honest size (${e.message}) - no answer`); }
     }));
     if (round.get(Buffer.from(rid))) take({ entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
       results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
