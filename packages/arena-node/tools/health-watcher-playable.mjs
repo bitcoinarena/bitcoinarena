@@ -18,6 +18,9 @@ const NAMES = { 'rock-paper-scissors': 'RPS', nextblock: 'Next Block', 'btc-updo
 const nameOf = (g) => NAMES[g] || g || '?';
 const hm = (ms) => new Date(Number(ms)).toISOString().slice(11, 16);
 const md = (day) => String(day || '').slice(5);
+// kanban #5114 (2026-12-19): a /duty day entry's `covers` can be one day after the series it holds (the 00:00Z primary of 12-19 under
+// covers 12-20), so a game and day are labelled by the UTC day their first round starts, not by `covers`
+const dayOf = (ms) => new Date(Number(ms)).toISOString().slice(0, 10);
 const isSeated = (c) => !!(c && c.seated && c.seated.game && c.seated.settlement);
 
 /** The /duty body that holds the most client checks (a seat not yet on #5111 serves none), or the first. */
@@ -76,8 +79,9 @@ function gameLines(f) {
       : `${g.series.length} series, protocol ${g.protocols.join('/')} readable (client ${g.clients.join(', ')})`;
     const due = f.nowMs >= g.firstStartMs - SEATED_BEFORE_MS;
     const s = due ? seatedAt(f.lists, g.game, g.firstStartMs) : undefined;
-    const seat = !due ? `seated: due ${hm(g.firstStartMs - SEATED_BEFORE_MS)}Z` : s === true ? 'seated yes' : s === false ? 'NOT SEATED' : f.nowMs < g.firstStartMs + SEATED_GRACE_MS ? 'NOT LISTED' : 'started';
-    return `${nameOf(g.game)} ${md(g.covers)}: ${read}, first ${hm(g.firstStartMs)}Z, ${seat}`;
+    // kanban #5114: a round no seat lists any more after its start has started (the listing drops it), it is not "not listed"
+    const seat = !due ? `seated: due ${hm(g.firstStartMs - SEATED_BEFORE_MS)}Z` : s === true ? 'seated yes' : s === false ? 'NOT SEATED' : f.nowMs < g.firstStartMs ? 'NOT LISTED' : 'started';
+    return `${nameOf(g.game)} ${md(dayOf(g.firstStartMs))}: ${read}, first ${hm(g.firstStartMs)}Z, ${seat}`;
   });
 }
 
@@ -105,10 +109,11 @@ export function playableProblems(f, { problems, streak, confirm = 2, nowMs = f.n
     if (nowMs >= g.firstStartMs - SEATED_BEFORE_MS && nowMs < g.firstStartMs + SEATED_GRACE_MS) {
       const s = seatedAt(f.lists, g.game, g.firstStartMs);
       const key = `unseated:${g.covers}:${g.game}`;
-      if (s === true || !(f.lists || []).some(Boolean)) { streak(key, false); continue; }
-      const n = streak(key, true);
-      problems.push({ key, ticket: '5114', title: `${nameOf(g.game)} ${md(g.covers)}: first round ${hm(g.firstStartMs)}Z ${s === false ? 'not seated' : 'not listed'} ${Math.round((g.firstStartMs - nowMs) / 60000)} min before start`,
-        lines: [`${g.series.length} series held, protocol ${g.protocols.join('/')}`], tried: ['nothing (read-only)'], needs: fix(g.game, g.covers), alert: n >= confirm });
+      // kanban #5114: not listed any more once it started = started (the listing drops it), not a problem
+      if (s === true || !(f.lists || []).some(Boolean) || (s === null && nowMs >= g.firstStartMs)) { streak(key, false); continue; }
+      const n = streak(key, true), day = dayOf(g.firstStartMs);
+      problems.push({ key, ticket: '5114', title: `${nameOf(g.game)} ${md(day)}: first round ${hm(g.firstStartMs)}Z ${s === false ? 'not seated' : 'not listed'} ${Math.round((g.firstStartMs - nowMs) / 60000)} min before start`,
+        lines: [`${g.series.length} series held, protocol ${g.protocols.join('/')}`], tried: ['nothing (read-only)'], needs: fix(g.game, day), alert: n >= confirm });
     }
   }
   // the grids a duty held back and the rounds a seat refused for their client (kanban #5110, #5111)

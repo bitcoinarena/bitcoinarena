@@ -80,6 +80,9 @@ export function config(env = process.env, argv = []) {
     restartSwapFullMemMinMb: n('HW_RESTART_SWAPFULL_MEM_MIN_MB', 4096), // the swap under 5 % free and MemAvailable under this: held
     confirm: n('HW_CONFIRM_PASSES', 2),                 // a problem counts once it is seen on this many passes in a row
     notOpenPasses: n('HW_NOT_OPEN_PASSES', 5),          // "seated, none open" alerts only after this many passes (about 15 min)
+    // kanban #757 (2026-12-18): rounds listed but none seated yet - seating is just in time (the last ~3 min), so a load spike can skip
+    // two passes; such an app alerts only after this many passes (about 9 min). Nothing listed at all still alerts after HW_CONFIRM_PASSES.
+    unseatedPasses: n('HW_UNSEATED_PASSES', 3),
     repeatMs: n('HW_REPEAT_MIN', 60) * 60000,           // the same alert again at most this often
     seatDownAlertMs: n('HW_SEAT_DOWN_ALERT_MIN', 10) * 60000,   // kanban #2773: and a 30 s check fails too (pass)
     seatRecheckMs: n('HW_SEAT_RECHECK_S', 30) * 1000,
@@ -222,7 +225,8 @@ export function assess(f, prev, cfg) {
       lines: bad.map(([name]) => { const x = counts.get(name);
         return x ? `${appName(name)}: ${x.listed} listed, ${x.seated} seated${x.live ? ` (${x.live} drawn live)` : ''}` : `${appName(name)}: posted, none listed`; }),
       tried: ['nothing (no automatic emergency grid)'], needs: 'emergency grid on a clean census, see #757',
-      alert: n >= cfg.confirm });
+      // kanban #757 (2026-12-18): every bad app has rounds listed (none seated yet): wait HW_UNSEATED_PASSES (just-in-time seating)
+      alert: n >= (bad.every(([name]) => { const x = counts.get(name); return x && x.listed > 0; }) ? cfg.unseatedPasses : cfg.confirm) });
   } else streak('seating', false);
   if (notOpen.length) {
     const n = streak('not-open', true);
