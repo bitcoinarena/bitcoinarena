@@ -109,13 +109,30 @@ export const merkleRootOf = (h) => header(h).slice(36, 68);
 // of an RPS page went to SHA-256 in JS - every chain read checked the same headers again, two double hashes each): kept by the header's 80 bytes, the
 // oldest let go past HASHED_MAX; the hash handed out as a copy, since a caller may reverse it in place
 const HASHED = new Map(), HASHED_MAX = 50000;
+// FIRST BY THE HEADER OBJECT ITSELF (kanban #5527, every allocation sampled on an isolated copy of a testnet4 seat around its start-up heap
+// peak: the link checks of every view read - viewLinks over ~11,000 blocks per series pull, chainWork - made an 80-char key string, a
+// subarray and a hash copy per block per read, ~1.9 GB of garbage in 5 min). The kept entry remembers the bytes it was made of, so a header
+// object changed in place is hashed again; a link check compares the kept hash in place (follows), no copy.
+const HASHED_BY_HEADER = new WeakMap();
+const sameHeader = (a, b) => { for (let i = 0; i < 80; i++) if (a[i] !== b[i]) return false; return true; };
 const hashedOf = (b) => {
+  let e = HASHED_BY_HEADER.get(b);
+  if (e && sameHeader(e.bytes, b)) return e;
   const k = String.fromCharCode.apply(null, b);
-  let e = HASHED.get(k);
-  if (!e) { e = { hash: hash256(b), meets: undefined }; if (HASHED.size >= HASHED_MAX) HASHED.delete(HASHED.keys().next().value); HASHED.set(k, e); }
+  e = HASHED.get(k);
+  if (!e) { e = { hash: hash256(b), meets: undefined, bytes: b.slice() }; if (HASHED.size >= HASHED_MAX) HASHED.delete(HASHED.keys().next().value); HASHED.set(k, e); }
+  HASHED_BY_HEADER.set(b, e);
   return e;
 };
 export const blockHashOf = (h) => hashedOf(header(h)).hash.slice();
+
+/** Does header `h` name header `prev` as the block before it (bytes 4..36 equal to prev's hash)? No copies. */
+export function follows(prev, h) {
+  const p = hashedOf(header(prev)).hash, b = h;
+  if (!(b instanceof Uint8Array) || b.length < 36) return false;
+  for (let k = 0; k < 32; k++) if (p[k] !== b[4 + k]) return false;
+  return true;
+}
 
 /**
  * The time a header claims, from bytes 68..72, LITTLE-ENDIAN and in SECONDS.
@@ -204,7 +221,7 @@ export function chainWork(headers) {
   let work = 0n;
   for (let i = 0; i < headers.length; i++) {
     try { header(headers[i]); } catch (e) { return { ok: false, at: i, why: e.message, work: 0n }; }
-    if (i > 0 && !sameBytes(previousHashOf(headers[i]), blockHashOf(headers[i - 1])))
+    if (i > 0 && !follows(headers[i - 1], headers[i]))
       return { ok: false, at: i, why: 'this header does not follow the one before it', work: 0n };
     // Before its work is added, not after: a header nobody mined contributes
     // whatever difficulty its author felt like writing down.

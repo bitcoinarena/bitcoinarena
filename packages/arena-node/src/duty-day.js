@@ -788,6 +788,8 @@ export function createDayDuty(o) {
     // the game's client (04a7a92e: 41, Orange Pill Run v3 speaks up to 40) is no late day of the game - a replacement may be posted
     let p = null;
     if (typeof o.dayPlayable === 'function') { try { p = await o.dayPlayable(named.dayStartMs); } catch (e) { p = { why: e.message }; } }
+    // THE OPERATOR NAMES THE DAY'S ROUND DEAD (kanban #5856, ARENA_DUTY_LATE_DAY_DEAD, duty-guard.js lateDayDeadSetting): not playable, whatever was read
+    if ([].concat(o.lateDayDead || []).includes(named.dayStartMs)) p = { playable: false, why: 'the operator names its day round dead (unseated at its start)', unplayable: p && Array.isArray(p.unplayable) ? p.unplayable : [] };
     const dead = new Set(p && Array.isArray(p.unplayable) ? p.unplayable.map((x) => String(x).toLowerCase()) : []);
     const counts = (series) => !(Array.isArray(series) && series.length && series.every((x) => dead.has(String(x).toLowerCase())));
     if (keptOf(slot).some((k) => k.late && counts(k.series))) return;

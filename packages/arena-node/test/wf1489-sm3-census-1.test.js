@@ -30,7 +30,7 @@ assert.ok(from > 0 && to > from, 'chainCensusKept found in main.js');
 // 2.0: chainCensusKept also names the standing census keys (standingKeysName) and reads its view through censusBlocks (the index or
 // blocksOver); with no index here censusBlocks is blocksOver over the census window, as main.js falls back to
 const make = new Function('call', 'db', 'censusFirstBlock', 'networkOf', 'blocksOver', 'blocksKept', 'censusWithFreshHashes', 'censusOfView',
-  'censusReviver', 'censusReplacer', 'standingKeysName', 'blocksFailedAtMs', 'displayHash',
+  'censusReviver', 'censusReplacer', 'standingKeysName', 'blocksFailedAtMs', 'blockRestMs', 'displayHash',
   `const censusBlocks = async (networkId, censusHeight, to) => blocksOver(call, censusFirstBlock(censusHeight, networkOf(networkId)), to, { cache: blocksKept });\nconst warmCensusView = async () => {};   // kanban #4063: main.js reads the view ahead (roster.js); not this rule\nconst hostingHolder = null;   // kanban #3982 (1bf69c9b0): main.js's hosting standing holder; none here, the census as before\n${src.slice(from, to)}\nreturn chainCensusKept;`);
 
 test('#1489 sm3-census-1: a reorg during a chain census read keeps the new branch\'s census under the old branch\'s block hash', async () => {
@@ -55,7 +55,7 @@ test('#1489 sm3-census-1: a reorg during a chain census read keeps the new branc
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE census_kept (key TEXT PRIMARY KEY, body TEXT NOT NULL, kept_ms INTEGER NOT NULL)');
   const censusOfView = (view) => ({ ok: true, entries: [], branch: view.blocks[view.blocks.length - 1].branch });
-  const chainCensusKept = make(call, db, censusFirstBlock, networkOf, blocksOver, blocksKept, censusWithFreshHashes, censusOfView, censusReviver, censusReplacer, standingKeysName, 0, (h) => h);
+  const chainCensusKept = make(call, db, censusFirstBlock, networkOf, blocksOver, blocksKept, censusWithFreshHashes, censusOfView, censusReviver, censusReplacer, standingKeysName, 0, 60000, (h) => h);
   const net = Buffer.from(NETWORK_ID_REGTEST).toString('hex');
   const contract = { networkId: NETWORK_ID_REGTEST, censusHeight: H, censusConfirmations: 1 };
 

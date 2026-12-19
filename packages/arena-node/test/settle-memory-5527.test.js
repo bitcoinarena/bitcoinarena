@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5527: the start-up heap peak that sets a seat's RSS. Every allocation sampled on an isolated copy of a testnet4 seat around the
 // peak: the attested sweep decoded the same contracts again on every pass, and every view's link check copied each header's hash.
 import { test } from 'node:test';

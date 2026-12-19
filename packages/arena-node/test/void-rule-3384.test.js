@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { lockRound, lockAndPlay } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, proposalsFor } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
@@ -49,7 +49,7 @@ test('#3384 honest void: k\'s set never reached anyone, the threshold of seats t
     await untilCutoff(k + 1);
     const ids = [toHex(R.eid), toHex(S.eid), toHex(X.eid)].sort();
     const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
-    const record = { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
+    const record = { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, k, ids) };
     const ask = { ...L.orderBook.voidAskFor(w.rid, k, record), record };   // kanban #4123 (ruling #4356 1): no bare void ask
     const declines = [];
     for (const d of others) {
@@ -81,7 +81,7 @@ test('#3384 a signer\'s decline is equivocation: refused, kept as evidence (sign
     await untilCutoff(k);
     const ids = [toHex(R.eid), toHex(S.eid), toHex(X.eid)].sort();
     const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
-    const record = { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
+    const record = { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, k, ids) };
     const r = await post(F, `/batch?round=${rid}`, record);
     assert.equal(r.status, 201, r.t);
     const fsig = JSON.parse(r.t);

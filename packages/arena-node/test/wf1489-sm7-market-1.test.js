@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { lockRound, lockAndPlay } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, proposalsFor } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
@@ -57,7 +57,7 @@ test('wf1489 sm7 market 1: a batch held by needed-1 seats with one seat down is 
     // k's leader signs its set and hands it out: it reaches three seats, the POST to the other two live seats is lost
     const ids = [toHex(R.eid), toHex(S.eid)].sort();
     const id = bookBatchId({ roundId: w.rid, k: BigInt(kD), orderIds: ids });
-    const record = { k: String(kD), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
+    const record = { k: String(kD), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, kD, ids) };
     const signers = [L, ...live.filter((d) => d !== L).slice(0, 3)];
     for (const d of signers) {
       const r = await fetch(`${base(d)}/batch?round=${rid}`, { method: 'POST', body: JSON.stringify(record) });

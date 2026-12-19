@@ -742,17 +742,27 @@ export function makeHealth({ H, $, window = {} }) {
 
   let reading = false, TIPS = [];   // the tips seen, kept with the copy (kanban #758): the chain's measured block time
   const say = (text, bad = false) => H.draw($('read'), 'line', { text, bad });   // the reading state, drawn by React like the rest
-  // read({ transport, daily, atMs }): daily() gives daily.json, transport(base, path) each answer, atMs the time the data is of (a kept
-  // copy's); true when every card was drawn, null while another read runs
+  // read({ transport, daily, seats, atMs }): seats() gives the seats to start from (the bootstrap hints, kanban #3924), daily() gives
+  // daily.json or null, transport(base, path) each answer, atMs the time the data is of (a kept copy's); true when every card was drawn,
+  // null while another read runs
   async function read(how = {}) {
     if (reading) return null; reading = true; say('reading …');
     transport = how.transport || live; spare = new Set();
     if (Array.isArray(how.tips)) TIPS = how.tips.slice();
     try {
-      const daily = await (how.daily ? how.daily() : (await fetch('../daily.json', { cache: 'no-store' })).json());
+      // THE SEATS FROM THE BOOTSTRAP HINTS, NOT daily.json (kanban #3924, spec §25A.3): the nodes the hints name (kept, a node's /bootstrap,
+      // the compiled ones) first, then the seats a daily.json still names. A missing daily.json is nothing missing for the seats; what only
+      // it gives yet - the second routes to seats named by a tailnet path (testnet.alt, until every seat is at its own address, #3973) and the
+      // block a reserve key is expected from - is read from it while it is served
+      let daily = null;
+      try { daily = await (how.daily ? how.daily() : fetch('../daily.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))); } catch { daily = null; }
+      if (!daily || typeof daily !== 'object') daily = {};
       const net = daily.testnet || daily;
       ROUTES = net.alt || daily.alt || {};
-      const seats = [...new Set((net.node || []).map(viaAlt))];
+      let hinted = [];
+      try { hinted = how.seats ? await how.seats() : []; } catch { hinted = []; }
+      const base = (u) => String(u).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+      const seats = [...new Set([...(Array.isArray(hinted) ? hinted : []), ...(Array.isArray(net.node) ? net.node : [])].map(String).map(base).map(viaAlt))];
       // EVERY NODE OF THE CENSUS (2026-10-20: "On each automatic background refresh it is loosing the protocol reserve ... Make sure the
       // data is being updated properly"): every seat is asked and the newest census kept - not the first seat's, which after a restart or by the
       // rounds it holds can be days older (measured: 156,968 / 156,813 / 156,220 on three seats at once)
@@ -795,7 +805,7 @@ export function makeHealth({ H, $, window = {} }) {
       }));
       [feds, reserves, funding] = await Promise.all([fedsP, reservesP, fundingP]);
       READ_AT = how.atMs || Date.now();
-      UNAVAILABLE = unavailableFederations(reserves && reserves.body, { expected: (daily.testnet && daily.testnet.reserveExpected) || {}, tip: Number(tip) || 0, nowMs: READ_AT });
+      UNAVAILABLE = unavailableFederations(reserves && reserves.body, { expected: (net && net.reserveExpected) || {}, tip: Number(tip) || 0, nowMs: READ_AT });
       paintNetwork({ tip, nodes, seats, roles, feds, reserves, funding, censusKey: await keyP });
       paintNodes(nodes, tip);
       const fedList = feds ? feds.body.federations : [];
@@ -858,7 +868,7 @@ export function makeHealth({ H, $, window = {} }) {
       ['Bonds proven (active nodes)', sat(nodes.filter(activeOf).reduce((s, n) => s + (n.bond && n.bond.ok && n.bond.body.bond ? Number(n.bond.body.bond.sats) : Number(n.bondSats || 0)), 0)) + ' sat · all ' + sat(bonds), ''],
       ['Federations', feds ? feds.body.federations.length : '-', feds ? '' : 'bad'],
       ['Protocol reserves', reserves ? satMsat(reserves.body.totalMsat) + ' sat' : '-', ''],
-      ['Seats in daily.json', seats.length, ''],
+      ['Seats asked (bootstrap hints, then daily.json)', seats.length, ''],
       // THE NEWEST SETTLEMENT any node's dashboard shows, and how long ago: rounds that stopped settling show here first
       ...(() => { const last = Math.max(0, maxOf(nodes.flatMap((n) => (n.dash && n.dash.ok && Array.isArray(n.dash.body.settlements) ? n.dash.body.settlements : []).map((x) => Number(x.madeMs) || 0))));
         if (!last) return [['Last settlement', '-', 'muted']];
