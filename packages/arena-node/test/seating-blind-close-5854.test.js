@@ -12,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { seatingAgent } from '../src/seating-agent.js';
 import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { signPresent, signSeating, verifySeating, decodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
+import { signPresent, signSeating, verifySeating, decodeSeatingCertificate, seatingId as seatingIdFn } from '../../arena-protocol/src/seating.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { contractFor } from './window-fixture.js';
 
@@ -89,7 +89,9 @@ test('#5854 no late first signature once the start lead has ended (the round sta
 // reads nobody and nobody's PRESENT reaches it until `back` after the close; one seat (ba8f - node 5) cannot reach it at all and leaves it out (#979),
 // so it signs the seating with the reserve in; one drawn seat (fefa - node 8) is down. Before the fix the blind seat signed the seating of 1 in every
 // round, the others split over the seating with it and the one without, and no certificate formed; now every round ends with one at every live seat.
-function replay({ blind = 3, cut = 5, dead = 8, back, protocolVersion = 22, rounds = 9 }) {
+// `mute` (kanban #5860): the blind seat reads everyone, but until `back` after the close nothing of it goes out - its POSTs fail and the others read its
+// PRESENT but never its signature (a silent member to them) - so it signs and can certify the seating with itself in while the others move past it
+function replay({ blind = 3, cut = 5, dead = 8, back, protocolVersion = 22, rounds = 9, mute = false }) {
   const S0 = 600500n, close = Number(S0 - 120000n);
   const cs = Array.from({ length: rounds }, (_, r) => ({ ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: S0 + BigInt(r), entryCloseMs: S0 + 600000n, protocolVersion }));
   const rows = new Map(cs.map((c) => [toHex(roundIdOf(c)), encodeRoundContract(c)]));
@@ -101,8 +103,13 @@ function replay({ blind = 3, cut = 5, dead = 8, back, protocolVersion = 22, roun
     const a = net.agents.get(to);
     const dark = net.now < close + back;   // from the PRESENT window's opening: it holds only its own PRESENT at the close
     if (!a || to === dead) return new Response('', { status: 530 });
-    if (dark && (from === blind || (to === blind && (from === cut || u.pathname !== '/seating-batch')))) throw new TypeError('fetch failed');
-    if (dark && to === blind) { const j = a.batchOf(u.searchParams.get('rounds').split(',')); return new Response(JSON.stringify(j), { status: 200 }); }
+    if (mute && dark && (to === blind ? (from === cut || u.pathname !== '/seating-batch') : (from === blind && u.pathname !== '/seating-batch'))) throw new TypeError('fetch failed');
+    if (!mute && dark && (from === blind || (to === blind && (from === cut || u.pathname !== '/seating-batch')))) throw new TypeError('fetch failed');
+    if (dark && to === blind) {
+      const j = a.batchOf(u.searchParams.get('rounds').split(','));
+      if (mute) for (const r of Object.values(j.rounds)) { r.sig = { game: null, settlement: null }; delete r.relay; r.cert = { game: null, settlement: null }; }
+      return new Response(JSON.stringify(j), { status: 200 });
+    }
     if (u.pathname === '/presents') { const r = a.takePresents(new Uint8Array(await new Response(init.body).arrayBuffer())); return new Response(JSON.stringify(r), { status: r.ok ? 201 : 400 }); }
     if (u.pathname === '/seating-batch') return new Response(JSON.stringify(a.batchOf(u.searchParams.get('rounds').split(','))), { status: 200 });
     if (u.pathname === '/seating') { const b = new Uint8Array(await new Response(init.body).arrayBuffer()); const d = decodeSeatingCertificate(b); const r = a.keepCert(d.roundId, d.role, b); return new Response(JSON.stringify(r), { status: r.ok ? 201 : 409 }); }
@@ -127,15 +134,23 @@ function replay({ blind = 3, cut = 5, dead = 8, back, protocolVersion = 22, roun
     assert.equal(v.ok, true, v.why);
     return v.seating.seated.map((k) => nodes.findIndex((n) => toHex(n.pubkey) === toHex(k))).join(',');
   };
-  net.cs = cs;
+  net.cs = cs; net.drawn = drawn;
   return net;
 }
 // back at close + 4 s: the 12-19 case (blind until just after the close). Back at close + 90 s, past the silent grace: the members split A/B and one that
-// moved A -> B -> A ends 'signed already', so the reserve never joins B - red before and after this fix, its own card (kanban #5860)
+// moved B -> A by #738 is pointed back at B - it takes its first B signature up again (a signature does not expire, kanban #5860), the reserve counts it
+// and joins B
+// (kanban #5860: back at close + 90 s, the blind seat - seated in no certificate - has every peer resting from its failed reads until after the start; the
+// seated members and the reserve hold the certificate before the start, the blind seat once it reads them again)
 for (const back of [4000, 90000]) {
-  test(`#5854 the 12-19 case replayed: a seat blind across the close (back at close + ${back / 1000} s) - all 9 rounds end with a certificate at every seat`, { todo: back > 75000 ? 'kanban #5860' : undefined }, async () => {
+  test(`#5854 the 12-19 case replayed: a seat blind across the close (back at close + ${back / 1000} s) - all 9 rounds end with a certificate at every seat`, async () => {
     const net = replay({ back });
     await net.run(118000);
+    const every = (skip) => { for (const c of net.cs) for (const role of ['game', 'settlement']) {
+      const at = [...net.agents.keys()].filter((i) => i !== skip).map((i) => net.seated(i, c, role));
+      assert.ok(at.every((x) => x && x === at[0]), `${role} round ${c.startTimeMs}: ${JSON.stringify(at)}`);
+    } };
+    if (back > 75000) { every(3); await net.run(240000); }
     for (const c of net.cs) for (const role of ['game', 'settlement']) {
       const at = [...net.agents.keys()].map((i) => net.seated(i, c, role));
       assert.ok(at.every((x) => x && x === at[0]), `${role} round ${c.startTimeMs}: ${JSON.stringify(at)}\n` + [3, 5, 0].map((i) => net.logs.get(i).filter((l) => /seating\] [0-9a-f]{16} game/.test(l)).slice(-4).join('\n')).join('\n--\n'));
@@ -144,3 +159,63 @@ for (const back of [4000, 90000]) {
     for (const l of net.logs.values()) assert.ok(l.every((x) => !/two seatings/.test(x)), 'no equivocation seen');
   });
 }
+
+// A SIGNATURE OVER A SEATING DOES NOT EXPIRE (kanban #5860, RULED 2026-12-19 c16974): it says "this member accepts this seating for this round" whatever the
+// member signs afterwards. (a) a member whose next step is a seating it signed already takes that one up again as its current one, no new signature;
+// (b) whoever counts signatures over a seating (the reserve's joinLate, the certificate) counts every valid one held or relayed, first or latest;
+// a member serves every seating it signed; two certificates that both gather every signature: the lower list hash stands at every seat (#4891 rule 4).
+const idOf = (c, role, list) => toHex(seatingIdOf(roundIdOf(c), role, list));
+const seatingIdOf = (rid, role, list) => seatingIdFn({ roundId: rid, role, seated: list.map((k) => nodes[k].pubkey) });
+const B = [0, 1, 2, 4, 5, 6, 7];
+test('#5860 the 12-19 replay, blind to close + 90 s: the A -> B -> A member steps back to B with its first B signature, the reserve counts it and joins, B certifies in all 9 rounds', async () => {
+  const net = replay({ back: 90000 });
+  await net.run(10000);
+  // node 5 signs B at the close and leaves it for A by #738 in the same tick: its first B signature is the one it serves beside A (c16974 "serving")
+  const firstB = net.cs.map((c) => { const h = toHex(roundIdOf(c)), r = net.agents.get(5).batchOf([h]).rounds[h];
+    const m = (r.relay?.game || []).find((x) => x.node === toHex(nodes[5].pubkey) && x.seated.join(',') === hx(B).join(','));
+    return r.sig.game && r.sig.game.seated.join(',') === hx(L).join(',') && m ? m.signature : null; });
+  assert.ok(firstB.every(Boolean), 'node 5 (cannot reach node 3) signed B first, then A: ' + JSON.stringify(firstB));
+  await net.run(118000);
+  const l5 = net.logs.get(5);
+  assert.ok(!l5.some((l) => /that seating is signed already/.test(l)), 'no "signed already" error loop:\n' + l5.slice(-6).join('\n'));
+  net.cs.forEach((c, r) => {
+    const rid = roundIdOf(c);
+    const m = net.agents.get(5).mySignature(rid, 'game');
+    assert.deepEqual(m.seated, hx(B), 'node 5 is back on B');
+    assert.equal(m.signature, firstB[r], 'with its first B signature - none new');
+    assert.equal(net.agents.get(5).sigsOf(rid, 'game').filter((x) => x.node === toHex(nodes[5].pubkey)).length, 2, 'node 5 signed two seatings in all (B, then A)');
+    for (const role of ['game', 'settlement']) for (const i of [...net.agents.keys()].filter((k) => k !== 3)) assert.equal(net.seated(i, c, role), B.join(','), `seat ${i} ${role}`);
+  });
+  assert.ok(net.logs.get(7).some((l) => /joined late - signed the seating of 7 that 6 seated member\(s\) signed/.test(l)), 'the reserve joins B');
+  assert.ok(l5.some((l) => /back on the seating of 7 it signed already - its signature over it stands, none new \(kanban #5860\)/.test(l)));
+});
+
+test('#5860 a member serves every seating it signed: node 5 hands out its signature over A beside its current one over B', async () => {
+  const net = replay({ back: 90000, rounds: 1 });
+  await net.run(100000);
+  const c = net.cs[0], rid = roundIdOf(c), h = toHex(rid);
+  const r = net.agents.get(5).batchOf([h]).rounds[h];
+  assert.deepEqual(r.sig.game.seated, hx(B), 'current: B');
+  const own = (r.relay?.game || []).filter((x) => x.node === toHex(nodes[5].pubkey));
+  assert.deepEqual(own.map((x) => x.seated), [hx(L)], 'and its signature over A');
+  assert.ok(own[0].justification && own[0].seen, 'with its justification and SEEN');
+  // the batch text the door serves (kanban #5233) says the same
+  assert.deepEqual(JSON.parse(net.agents.get(5).batchJsonOf([h])).rounds[h].relay, JSON.parse(JSON.stringify(r.relay)));
+});
+
+test('#5860 two certificates: the muted node 3 certifies A while the others move past it to B; once heard, every seat holds one and the same', async () => {
+  const net = replay({ back: 100000, rounds: 1, mute: true });
+  const c = net.cs[0];
+  await net.run(20000);
+  assert.equal(net.seated(3, c, 'game'), L.join(','), 'node 3, muted, certifies A');
+  await net.run(85000);
+  assert.ok([0, 1, 2, 4, 5, 6, 7].every((i) => net.seated(i, c, 'game') === B.join(',')), 'the others certify B past the silent node 3');
+  await net.run(118000);
+  // A comes before B in #738's order, so the pair is settled by #2245 (the seating most drawn seats hold replaces the one held) before #4891 rule 4's
+  // lower list hash is asked - every seat on B. Whether an ordered pair should also go by the lower hash is asked on kanban #5860
+  for (const role of ['game', 'settlement']) {
+    const at = [...net.agents.keys()].map((i) => net.seated(i, c, role));
+    assert.ok(at.every((x) => x && x === at[0]), `${role}: every seat on one seating: ${JSON.stringify(at)}`);
+  }
+  assert.ok(net.logs.get(3).some((l) => /the seating most drawn seats hold replaces the one held here/.test(l)), 'node 3 leaves A for the seating the others hold');
+});
