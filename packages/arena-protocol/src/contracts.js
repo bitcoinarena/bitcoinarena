@@ -16,6 +16,7 @@ import { bytesEqual, compareBytes, isBytes32 } from './bytes.js';
 import { stakeExpiryFits } from './lock-expiry.js';
 import { utf8Encode } from './utf8.js';
 import { isCompressedPoint } from './point.js';
+import { DONATION_SET_MAX_RECIPIENTS } from './donation.js';
 // THE RUN LENGTH IS THE CORE'S. `genesis.js` already reads it from the same
 // place and writes it into the config hash a contract's network_id commits to;
 // restating the number here would be the second clock letter 21 forbade.
@@ -752,10 +753,11 @@ export function encodeEntryContract(e) {
   // LNURL round - keeps exactly its bytes and its id. An empty list is never written, so an entry has one encoding.
   const donations = e.donationOutpoints || [];
   if (!Array.isArray(donations)) throw new Error('donationOutpoints is a list of federation outpoints');
+  { const why = donationOutpointsRefusal(e.stakeMsat === 0n, donations.length); if (why) throw new Error(why); }
   if (donations.length) w.vec(donations, (o, ww) => writeOutpoint(ww, o, 'a donation outpoint'));
   // THE PICK (§0A.7a): on a round of an attested game the entry backs one outcome by its index, in place of a
-  // run. WRITTEN ONLY WHEN THERE IS ONE, after a marker no donation list can start with (its u16 count's first byte is 0
-  // below 256 outpoints): every entry before this keeps exactly its bytes and its id.
+  // run. WRITTEN ONLY WHEN THERE IS ONE, after a marker no donation list can start with (its u16 count is at most
+  // ENTRY_DONATION_OUTPOINTS_MAX, so its first byte is 0x10 or less): every entry before this keeps exactly its bytes and its id.
   if (e.pick !== undefined && e.pick !== null) {
     if (!Number.isInteger(e.pick) || e.pick < 0 || e.pick > 255) throw new Error('a pick is an outcome index, 0 to 255');
     w.u8(PICK_MARKER);
@@ -897,7 +899,7 @@ export const COPIED_RUN_ENTRY_MARKER = 0xb1;
 export const IDENTITY_ENTRY_MARKER = 0xb2;
 export const ENTRY_ITEMS_MAX = 8;
 
-/** The byte before an entry's pick: never the first byte of a donation list (its count < 256 starts with 0). */
+/** The byte before an entry's pick: never the first byte of a donation list (its count is at most ENTRY_DONATION_OUTPOINTS_MAX). */
 export const PICK_MARKER = 0xa7;
 /** The byte before an entry's move commitment (head-to-head), likewise never a donation list's first byte. */
 export const COMMIT_MARKER = 0xa8;
@@ -920,6 +922,33 @@ function writeOutpoint(w, o, name) {
 }
 
 const readOutpoint = (r) => ({ txid: r.bytes32(), outIdx: r.u64() });
+const OUTPOINT_BYTES = 32 + 8;
+
+/**
+ * THE MOST DONATION OUTPOINTS AN ENTRY NAMES (kanban #5935, ruling 17204): one per recipient key of the protocol developers' set and of
+ * the game's. More is no entry, at encode and at decode, in every round; and a free entry (stake 0) donates nothing, so it names none.
+ */
+export const ENTRY_DONATION_OUTPOINTS_MAX = 2 * DONATION_SET_MAX_RECIPIENTS;
+const donationOutpointsRefusal = (free, count) => (count > ENTRY_DONATION_OUTPOINTS_MAX ? `an entry names at most ${ENTRY_DONATION_OUTPOINTS_MAX} donation outpoints, this one ${count}`
+  : free && count ? `a free entry names no donation outpoint, this one ${count}` : null);
+
+// the tail markers after the pick/move section: the federation, then the operator - either may stand alone
+// the bot mark ends an entry too (kanban #581: a bot's entry with no donation outputs, or a pick and no order, read the mark as a list)
+const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === COPIED_RUN_ENTRY_MARKER || b === IDENTITY_ENTRY_MARKER || b === BOT_MARKER;
+// the stake follows the type, the version and four 32-byte fields; the donation list, where there is one, the fixed fields
+const ENTRY_STAKE_AT = 1 + 2 + 4 * 32;
+const ENTRY_FIXED_BYTES = ENTRY_STAKE_AT + 3 * 8 + 4 + 2 * 32 + STAKE_POINT_BYTES + 32 + 2 * OUTPOINT_BYTES + 32;
+
+/**
+ * Why the outpoint rule refuses these entry bytes, or null: read from the stake and the list's count alone, before any outpoint is read,
+ * so a seat judges a stored row without decoding it.
+ */
+export function entryOutpointsRefusal(bytes) {
+  const at = ENTRY_FIXED_BYTES;
+  if (bytes.length < at + 2 || bytes[at] === PICK_MARKER || bytes[at] === COMMIT_MARKER || tail(bytes[at])) return null;
+  const free = bytes.subarray(ENTRY_STAKE_AT, ENTRY_STAKE_AT + 8).every((b) => b === 0);
+  return donationOutpointsRefusal(free, (bytes[at] << 8) | bytes[at + 1]);
+}
 
 export function decodeEntryContract(bytes) {
   const r = new Reader(bytes);
@@ -943,10 +972,8 @@ export function decodeEntryContract(bytes) {
     feeLockOutpoint: readOutpoint(r),
     claimKeyAttestationRef: r.bytes32(),
   };
-  // the tail markers after the pick/move section: the federation, then the operator - either may stand alone
-  // the bot mark ends an entry too (kanban #581: a bot's entry with no donation outputs, or a pick and no order, read the mark as a list)
-  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === COPIED_RUN_ENTRY_MARKER || b === IDENTITY_ENTRY_MARKER || b === BOT_MARKER;
   if (r.at < bytes.length && bytes[r.at] !== PICK_MARKER && bytes[r.at] !== COMMIT_MARKER && !tail(bytes[r.at])) {
+    { const why = entryOutpointsRefusal(bytes); if (why) throw new Error(why); }
     e.donationOutpoints = r.vec(readOutpoint);
     if (!e.donationOutpoints.length) throw new Error('an empty list of donation outpoints is not written: these bytes are not an entry\'s one encoding');
   }

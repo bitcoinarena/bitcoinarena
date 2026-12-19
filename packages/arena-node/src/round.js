@@ -14,7 +14,7 @@ import { durably, transact, RELAY_ROW_COST, FEDERATION_PROOF_KEEP_MS } from './s
 import { createInterner } from './intern.js';
 import { indexRoundCensus } from './round-census.js';
 import {
-  encodeRoundContract, roundId, encodeEntryContract, entryId, decodeEntryContract,
+  encodeRoundContract, roundId, encodeEntryContract, entryId, decodeEntryContract, entryOutpointsRefusal,
   decodeRoundContract, roundWindowsAreValid, lastTickOfRun, sittingSeatsFitTheSlots } from '../../arena-protocol/src/contracts.js';
 import { decodeInputBatch, batchTicks, batchId, splitSignedBatch } from '../../arena-protocol/src/batch.js';
 import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
@@ -230,15 +230,15 @@ export function rankRefusedLocks(rows) {
  * such row cannot stop every read of its round. Each one left out is said once per process.
  */
 const undecodableSaid = new Set();
+const sayUndecodable = (entryIdBytes, why) => {
+  const id = Buffer.from(entryIdBytes).toString('hex');
+  if (!undecodableSaid.has(id)) { undecodableSaid.add(id); console.warn(`[round] stored entry ${id.slice(0, 16)} no longer decodes, left out of its round: ${why}`); }
+};
 export function decodedEntryRows(rows) {
   const out = [];
   for (const r of rows) {
     let entry;
-    try { entry = decodeEntryContract(new Uint8Array(r.contract)); } catch (e) {
-      const id = Buffer.from(r.entry_id).toString('hex');
-      if (!undecodableSaid.has(id)) { undecodableSaid.add(id); console.warn(`[round] stored entry ${id.slice(0, 16)} no longer decodes, left out of its round: ${e.message}`); }
-      continue;
-    }
+    try { entry = decodeEntryContract(new Uint8Array(r.contract)); } catch (e) { sayUndecodable(r.entry_id, e.message); continue; }
     out.push({ entryId: new Uint8Array(r.entry_id), entry });
   }
   return out;
@@ -2727,7 +2727,12 @@ export class Round {
   entry(entryIdBytes) {
     const row = this.db.prepare('SELECT contract FROM entries WHERE entry_id = ?')
       .get(entryIdBytes);
-    return row ? new Uint8Array(row.contract) : null;
+    if (!row) return null;
+    const bytes = new Uint8Array(row.contract);
+    // a row kept before the outpoint bound (kanban #5935, ruling 17204) stays in the store and is no entry of this seat: never served
+    const why = entryOutpointsRefusal(bytes);
+    if (why) { sayUndecodable(entryIdBytes, why); return null; }
+    return bytes;
   }
 
   /** Receipts this node holds for marks it has never seen. 13B's signal. */
