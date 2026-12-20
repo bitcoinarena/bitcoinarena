@@ -6336,6 +6336,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const secs = (ms) => (ms / 1000).toFixed(2).replace(/\.?0+$/, (m) => (m.startsWith('.') ? '' : m)) + ' s';
         let submittedAt = null;
         try { if (window.ARENA_MADE_ENTRY) window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))); } catch { /* the pick still goes */ }   // kanban #2035
+        // AND KEPT PER ORDER FOR THE CONFIRMATION (kanban #5979, as #5858 keeps a stake's): an order's join that ran past its wait is looked up on
+        // the seats by this entry - by the order's own number, so an earlier order of the same round is never reported for it (kanban #5410)
+        if (chosen.limitPrice) { try { const made = window.ARENA_ORDER_MADE = window.ARENA_ORDER_MADE || {}; const k = named.roundIdHex + ':' + (Number(chosen.orderIndex) || 0);
+          const r = made[k] = made[k] || { entries: [], nodes: [] }; r.entries = r.entries.concat(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))).slice(-8); r.nodes = (named.nodes || []).slice();
+          const ks = Object.keys(made); if (ks.length > 64) delete made[ks[0]]; } catch { /* the order still goes */ } }
         // THE SUBMITTED NOTE ENDS ON EVERY EXIT (kanban #3778, feedback #505: "Order submitted in 1.54 s · placing …" stayed into the next
         // window after the lock was refused - the note had no hide timer and the refused path never touched it): a throw or a refusal after it
         // replaces it with "Order not placed", hidden after 6 s like the placed note
@@ -8078,6 +8083,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (again) console.log('[arena] #5967 round ' + String(round).slice(0, 8) + (ok ? ' joined' : ' still not listed') + ' after ' + again + ' more look(s) for its row, ' + (Date.now() - j0) + ' ms');
         if (!ok) { fail((window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.why) || 'this page could not start the entry for that round', false); return; }
         const t0 = Date.now();
+        let pastWait = false;
         const tick = setInterval(() => {
           const d = doneOf();
           if (d) { clearInterval(tick); if (d.ok) resolve(d); else fail(d.why, false); return; }
@@ -8085,7 +8091,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             if (!mergeWaited && onlyMerging()) { mergeWaited = true; console.log('[arena] #5978 round ' + String(round).slice(0, 8) + ': refused only for money still merging in - waiting for it');
               mergedIn().then((inNow) => (inNow ? run(true) : fail(said, false)), () => fail(said, false)); return; }
             fail(said, false); return; }
-          if (Date.now() - t0 > ms) { clearInterval(tick); fail('no seat took the entry in ' + Math.round(ms / 1000) + ' s', true); }
+          if (Date.now() - t0 > ms) {
+            // A JOIN STILL GOING PAST THE WAIT IS WAITED FOR (kanban #5979, daily play test 2026-12-20, Up or Down b2ed0cd1): B's order said "no seat
+            // took the entry in 180 s" at 13:04:18Z while the join it started went on - it seated the entry at 13:04:20.97Z on all 7 seats, its money
+            // locked and refunded at the close, and the game showed no order. While this round's join is still going, its own result is waited for,
+            // or the round's close (stillOpen), whichever comes first; then the #5858 look for this page's own entry, as after any timeout
+            const j = window.ARENA_JOIN;
+            if (j && j.round === round && j.state === 'joining' && !j.cancelled && stillOpen()) {
+              if (!pastWait) { pastWait = true; console.log('[arena] #5979 round ' + String(round).slice(0, 8) + ': ' + Math.round(ms / 1000) + ' s passed, its join is still going - waiting for its result'); }
+              return;
+            }
+            clearInterval(tick); fail('no seat took the entry in ' + Math.round(ms / 1000) + ' s', true);
+          }
         }, 200);
       };
       await run(false);
@@ -8193,7 +8210,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }, () => { const p = window.ARENA_PICKED;
         return p && p.round === req.round && p.entryIdHex && (p.orderIndex === undefined || Number(p.orderIndex) === mine) ? { ok: true, result: { entry: p.entryIdHex } } : null; }, 180000, rec && rec.game,   // kanban #4901: a lock across federations took 77 s
         // kanban #4901: confirmed after its expiry - said here, before anything is locked, instead of by every seat after the lock
-        () => (Number(req.expiry) > 0 && Number(req.expiry) <= Date.now() ? 'that order\'s expiry passed before it was confirmed - nothing was locked; tap again for a new order' : null)); },
+        () => (Number(req.expiry) > 0 && Number(req.expiry) <= Date.now() ? 'that order\'s expiry passed before it was confirmed - nothing was locked; tap again for a new order' : null),
+        // kanban #5979: this order's own entries (by its number), looked up on the seats after a timeout or "round full" (#5858)
+        () => (window.ARENA_ORDER_MADE || {})[req.round + ':' + mine] || null); },
       // kanban #5121b, #5126: a cancel or a sell of an order this tab placed in that round, signed with the order's key
       cancel: async (req) => { const x = readPicks().find((p) => p.entryIdHex === req.entry && p.order);
         if (!x || x.roundIdHex !== req.round) return { ok: false, why: 'this page placed no such order in that round' };
