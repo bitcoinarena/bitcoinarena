@@ -2,6 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2773 (the owner 2026-11-21): planned downtime - a seat roll or restart we do ourselves - is logged "planned: ...", never
 // alerted; still down past the window (and its grace) it alerts as usual; an outage nobody planned alerts as before.
+// kanban #6007 (owner 2026-12-20): a seat not answering for 5 min alerts also inside a window (M5 was down 28 min "planned" in a roll).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { config, pass } from '../tools/health-watcher.mjs';
 
 const T = Date.UTC(2026, 10, 21, 20, 3, 30);   // :03 of a quarter: a seat restart would be allowed
 const HOST = 'http://127.0.0.1:31241', MAC2 = 'http://192.0.2.226:6231', MAC3 = 'http://192.0.2.226:6241';
-const env = { HW_STATE: '/nonexistent/hw.json', HW_HOST_SEATS: HOST, HW_MAC_SEATS: `${MAC2},${MAC3}`, HW_SEAT_DOWN_ALERT_MIN: '0',
+const env = { HW_STATE: '/nonexistent/hw.json', HW_HOST_SEATS: HOST, HW_MAC_SEATS: `${MAC2},${MAC3}`, HW_SEAT_DOWN_ALERT_MIN: '5',
   HW_LIST_SEATS: HOST, HW_DUTY_SEATS: HOST, HW_PENDING_SEATS: HOST };
 
 function watcher({ down = [], planned = [], rolls = [] } = {}) {
@@ -27,25 +28,26 @@ function watcher({ down = [], planned = [], rolls = [] } = {}) {
 }
 const prob = (r, key) => r.problems.find((p) => p.key === key);
 
-test('#2773 an announced seat window: "planned: ..." in the log, no alert; still down past the window + grace: alerted', async () => {
+test('#2773 an announced seat window: "planned: ..." in the log, no alert in its first minutes; #6007: down 5 min, alerted inside it', async () => {
   const w = watcher({ down: [MAC2], planned: [{ what: 'fed2 seat 2', fromMs: T - 60000, untilMs: T + 9 * 60000, why: 'roll #2986' }] });
-  for (let i = 0; i < 3; i++) await w.pass();
+  for (let i = 0; i < 2; i++) await w.pass();
   const p = prob(w.r, `seat-down:${MAC2}`);
   assert.ok(p, 'the seat is still seen down');
   assert.equal(p.alert, false);
   assert.match(p.title, /^planned: .* \(fed2 seat 2, roll #2986, until 20:12 UTC\)$/);
   assert.equal(w.posts.filter((t) => t.includes('6231') || /seat 2 not answering/.test(t)).length, 0);
-  // 20:12 + 5 min grace: the passes after 20:17 alert as usual
-  for (let i = 0; i < 3; i++) await w.pass();
-  assert.ok(w.now - 180000 > T + 14 * 60000);
+  // down 6 min at 20:09:30, still inside the window (until 20:12): alerted now (#6007, was: only past 20:17)
+  await w.pass();
+  assert.ok(w.now - 180000 < T + 9 * 60000);
   assert.match(prob(w.r, 'seats-down').title, /seat 2 not answering/);
   assert.equal(prob(w.r, 'seats-down').alert, true);
   assert.ok(w.posts.some((t) => /PROBLEM: .*seat 2 not answering/.test(t)), w.posts.join('\n'));
 });
 
 test('#2773 an outage nobody planned still alerts, beside a planned one', async () => {
-  const w = watcher({ down: [MAC2, MAC3], planned: [{ what: 'fed2 seat 2', fromMs: T, untilMs: T + 60 * 60000 }] });
-  for (let i = 0; i < 5; i++) await w.pass();
+  const w = watcher({ down: [MAC3], planned: [{ what: 'fed2 seat 2', fromMs: T, untilMs: T + 60 * 60000 }] });
+  await w.pass(); w.down.push(MAC2);   // seat 2 goes down 3 min later: under 5 min when seat 3 (down 6 min) alerts
+  for (let i = 0; i < 2; i++) await w.pass();
   assert.match(prob(w.r, `seat-down:${MAC2}`).title, /^planned: /);
   assert.ok(prob(w.r, 'seats-down') && !/seat 2/.test(prob(w.r, 'seats-down').title) && /seat 3 not answering/.test(prob(w.r, 'seats-down').title));
   assert.ok(w.posts.some((t) => /PROBLEM: .*seat 3 not answering/.test(t)));
@@ -53,13 +55,30 @@ test('#2773 an outage nobody planned still alerts, beside a planned one', async 
 
 test('#2773 a roll running is planned by itself: its seat is not restarted by the watcher, "seats"-wide problems not alerted', async () => {
   const w = watcher({ down: [HOST], rolls: ['roll-2986.sh'] });
-  for (let i = 0; i < 3; i++) await w.pass();
+  for (let i = 0; i < 2; i++) await w.pass();   // down 3 min: under the 5 min of #6007
   const p = prob(w.r, `seat-down:${HOST}`);
   assert.equal(p.alert, false); assert.match(p.title, /^planned: .*running: roll-2986\.sh/);
   const fx = w.r.fixes.find((x) => x.kind === 'restart-seat');
   assert.ok(fx && !fx.allowed && fx.blocked.includes('planned downtime'));
   for (const k of ['duty-unread', 'rounds-unread']) { const q = prob(w.r, k); if (q) assert.equal(q.alert, false, k); }
   assert.equal(w.posts.length, 0, w.posts.join('\n'));
+});
+
+test('#6007 a seat down 5 min during a running roll alerts in #health at once; the watcher still does not restart it', async () => {
+  // measured 2026-12-20: second-host seat 5 died at its roll start (database is locked) 18:21:55Z; every pass 18:26-18:50Z said
+  // "planned: second-host seat 5 not answering (seats, running: roll-42f.sh ...)", nothing reached #health for 28 min
+  const w = watcher({ down: [MAC3, HOST], rolls: ['roll-42f.sh', 'roll-42f-seat.sh'] });
+  for (let i = 0; i < 2; i++) await w.pass();
+  assert.equal(w.posts.length, 0, 'the first minutes of a roll stay quiet: ' + w.posts.join('\n'));
+  await w.pass();   // 20:09:30, both down 6 min
+  const one = prob(w.r, 'seats-down');
+  assert.ok(one && one.alert, 'seats-down alerted');
+  assert.match(one.title, /^seat 3, second-host seat 3 not answering for 6 min$/);
+  assert.ok(w.posts.some((t) => /PROBLEM: .*second-host seat 3.*not answering/.test(t)), w.posts.join('\n'));
+  assert.match(prob(w.r, `seat-down:${MAC3}`).title, /during planned seats, running: roll-42f\.sh/);
+  const fx = w.r.fixes.find((x) => x.kind === 'restart-seat');
+  assert.ok(fx && !fx.allowed && fx.blocked.includes('planned downtime'), 'the roll\'s seat is not restarted by the watcher');
+  assert.equal(config({}, []).seatDownAlertMs, 5 * 60000, 'the default is 5 min');
 });
 
 test('#2773 the helper writes the file the watcher reads; the roll detector reads units and processes', async () => {
