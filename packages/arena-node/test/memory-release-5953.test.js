@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5953: the seat's memory-reducing GC runs once when its start is over (5 min after the signal) and again every 60 min, never twice inside 30 min,
 // and serve() tells main.js when the start is over (after the start's walk, the settlement recovery and the 120 s backfill).
 import test from 'node:test';

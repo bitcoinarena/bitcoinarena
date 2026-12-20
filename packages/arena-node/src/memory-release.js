@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // V8'S KEPT PAGES GIVEN BACK (kanban #5953, measured 2026-12-20 on a live-size copy of a seat under the live flags): a seat's start
 // (the closed-round walk, the settlement recovery and the backfill after it) takes its V8 heap pages to ~1.2 GB resident while heapTotal
 // stays ~550 MB. V8 keeps the pages it freed in its pool and gives them back only on a memory-reducing GC, which a busy seat never gets

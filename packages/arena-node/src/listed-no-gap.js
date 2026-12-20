@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A FAMILY'S LISTING HAS NO GAP (kanban #5952): GET /games lists per family the newest LISTED_PER_FAMILY versions and the older ones still in
 // use (#4019). A page links a version to its parent only through LISTED versions (arena-client games.js familyOf), so a version left out
 // between two listed ones splits the family into two tiles. Measured 2026-12-19: Rock Paper Scissors v20 pushed v16 - the version that
