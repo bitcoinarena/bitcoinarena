@@ -6108,7 +6108,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // less time"): a late-join round already started is entered at the first tick due LATE_JOIN_SESSION_MS from now, and
       // the join is held to that tick's instant (ARENA_LATE_AT_MS, ARENA_LOBBY_ACT.join) so its first recorded tick is the
       // round's own; its run is the round's run less those ticks and ends at start + 82 s with everybody's.
-      const late = keptEntry ? { joinTick: Number(keptEntry.joinTick) || 0, atMs: null } : ARENACLIENT.lateJoinTick(named.round, Date.now());
+      // A HOSTED ROUND'S RUN STARTS ONLY AFTER THE HAND-OVER AND THE GAME'S LOAD (kanban #5968, daily play test 2026-12-20, Next Block paid
+      // d56865a0): entered 3 s before its start, the entry joined at tick 0, the run's first tick went out at the hoster 34.6 s after the
+      // entry, and every seat's door (start + join tick + start deadline + 5 s) had signed it FORFEIT 11 s before. So a hosted round takes its
+      // join tick HOSTED_JOIN_LEAD_MS from now; one entered earlier than that before its start still joins at tick 0.
+      const HOSTED_JOIN_LEAD_MS = 30000;
+      const late = keptEntry ? { joinTick: Number(keptEntry.joinTick) || 0, atMs: null }
+        : ARENACLIENT.lateJoinTick(named.round, Date.now(), ARENACLIENT.handoffHostedRound && ARENACLIENT.handoffHostedRound(named.round) ? HOSTED_JOIN_LEAD_MS : undefined);
       window.ARENA_LATE_AT_MS = late.atMs;
       if (late.joinTick > 0) console.log('[arena] late join: entry at round tick ' + late.joinTick + ', its first tick due at '
         + (late.atMs ? new Date(late.atMs).toISOString().slice(11, 23) + 'Z' : 'its reload'));
