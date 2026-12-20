@@ -8015,6 +8015,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // 6997a90c): the join timed out on slow and blind seats, the game asked again and every seat answered "round already seats ... 2 players" -
     // the page said "not entered" though its entry was seated, certified and won. After a timeout or a "round full" answer, `mine()` names this
     // page's own entries of the round and their seats; one held there (ARENACLIENT.ownEntrySeated, two addresses) finishes the join as entered.
+    const CONFIRM_NO_ROW_MS = 20000, CONFIRM_NO_ROW_STEP_MS = 1000;   // kanban #5967 (below)
     const confirmJoin = (round, set, doneOf, ms = 90000, game = null, refuse = null, mine = null) => new Promise(async (resolve) => {
       await confirmLobbyFor(round, game).catch((e) => console.warn('[arena] #4506 the round\'s game did not open: ' + (e && e.message ? e.message : e)));
       const no = refuse ? refuse() : null;
@@ -8031,7 +8032,21 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         resolve({ ok: false, why });
       };
       window.ARENA_JOIN_REFUSED = null; window.ARENA_JOIN_REFUSED_SAID = null; set();
-      const ok = window.ARENA_LOBBY_ACT && window.ARENA_LOBBY_ACT.join(round);
+      // A ROUND MISSING FROM ONE LOBBY PAINT IS LOOKED FOR AGAIN (kanban #5967, daily play test 2026-12-20 05:03:12Z, Up or Down e7ca9586, window
+      // 05:00-05:15Z): A's confirmed order was refused "that round is no longer open" 12 min before the close - its row was not joinable in that
+      // one paint (the lobby flipped between the market and "No round of this game is open" every few seconds) - and the game asks only once, so
+      // A was left out of the round. A join answered 'no-row' is tried again each second for up to CONFIRM_NO_ROW_MS while the round's close (when
+      // the page knows it) is still ahead of the order cutoff; any other refusal, and a round whose close has passed, is said at once as before
+      const closeOf = () => { const r = (window.ARENA_LOBBY_ROWS || []).find((x) => x && x.id === round) || (window.ARENA_LOBBY_UNOFFERED || []).find((x) => x && x.id === round);
+        const c = Number(r && r.entryCloseMs); return Number.isFinite(c) && c > 0 ? c : null; };
+      const stillOpen = () => { const c = closeOf(); return c === null || c - Date.now() > (Number(window.ARENA_ORDER_CUTOFF_MS) || 3000); };
+      const j0 = Date.now();
+      let ok = window.ARENA_LOBBY_ACT && window.ARENA_LOBBY_ACT.join(round), again = 0;
+      while (!ok && window.ARENA_LOBBY_ACT && window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.code === 'no-row' && Date.now() - j0 < CONFIRM_NO_ROW_MS && stillOpen()) {
+        await new Promise((r) => setTimeout(r, CONFIRM_NO_ROW_STEP_MS));
+        ok = window.ARENA_LOBBY_ACT.join(round); again += 1;
+      }
+      if (again) console.log('[arena] #5967 round ' + String(round).slice(0, 8) + (ok ? ' joined' : ' still not listed') + ' after ' + again + ' more look(s) for its row, ' + (Date.now() - j0) + ' ms');
       if (!ok) { fail((window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.why) || 'this page could not start the entry for that round', false); return; }
       const t0 = Date.now();
       const tick = setInterval(() => {
