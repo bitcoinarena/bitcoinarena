@@ -204,7 +204,20 @@
     return b;
   }
 
-  W.NB_HOSTED = { httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
+  /**
+   * HOW MANY TICKS OF THE RUN THE SEATS MUST HOLD (kanban #6013, live 2026-12-20 v12, round 35fb6bd6: joined at tick 1061, ended at 4920, all seven
+   * seats held its 3859 ticks, and the shell said "0 of 5 nodes hold all of it" for its 40 tries): a seat's GET /transcript counts the ticks it
+   * holds (x-ticks, from the entry's join tick), the bridge's client counts the round's ticks (nextTick). The run's length is the one less the
+   * other. `client` the bridge's arena client; null when the run sent no tick.
+   */
+  function runTicksOf(client) {
+    if (!client || !Number.isInteger(client.nextTick)) return null;
+    var join = client.joinedEntry && Number.isInteger(client.joinedEntry.joinTick) ? client.joinedEntry.joinTick : 0;
+    var n = client.nextTick - join;
+    return n > 0 ? n : null;
+  }
+
+  W.NB_HOSTED = { runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
     joinAt: joinAt, lobbyOf: lobbyOf, outsideOf: outsideOf, klinesOf: klinesOf, tickerOf: tickerOf, headerOf: headerOf, heightsOf: heightsOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
@@ -462,7 +475,7 @@
       W.ARENA_CHAIN = undefined; W.ARENA_ADVERT = undefined;
       if (over) return;
       var M = W.unityInstance && W.unityInstance.Module, n = M && (M.arenaRunNet || M.arenaNet);
-      var finalTick = n && n.client && Number.isInteger(n.client.nextTick) ? n.client.nextTick : null;
+      var finalTick = runTicksOf(n && n.client);   // the run's ticks as the seats count them (kanban #6013), not the round's tick
       over = { word: String(word || ''), finalTick: finalTick };
       step('over', { word: over.word, entry: ended && ended.entryHex, finalTick: finalTick });
       var back = function (why) { step('back', { why: why }); location.assign(C.handoffReturnUrl(h)); };
