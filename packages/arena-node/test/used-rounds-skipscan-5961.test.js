@@ -57,10 +57,11 @@ test('the used ids of a table with few rounds and many rows each: the same ids, 
   for (const k of once.ids) assert.ok(sliced.ids.has(k), 'every id of the one read is in the sliced read');
   for (const k of sliced.ids) assert.ok(once.ids.has(k), 'and no id the one read has not');
 
-  assert.ok(calls.length >= ROUNDS, `market_reported is read one id a step (${calls.length} calls for ${ROUNDS} rounds)`);
+  // kanban #5967: a call answers at most a page of index rows (not one id), and the next one seeks past the last id read
+  assert.ok(calls.length >= ROUNDS, `market_reported is read past each round by a seek (${calls.length} calls for ${ROUNDS} rounds)`);
   for (const c of calls) {
-    assert.ok(/ORDER BY round_id LIMIT 1$/.test(c.sql) || /round_id IS NULL .* LIMIT 1$/.test(c.sql), `every read of the table is one seek: ${c.sql}`);
-    assert.ok(c.rows >= 0 && c.rows <= 1, `no call answers more than one id (${c.rows})`);
+    assert.ok(/ORDER BY round_id LIMIT \?$/.test(c.sql) || /round_id IS NULL .* LIMIT 1$/.test(c.sql), `every read of the table is capped: ${c.sql}`);
+    assert.ok(c.rows >= 0 && c.rows <= 2000, `no call answers more than a page of rows (${c.rows})`);
   }
   const longest = Math.max(...calls.map((c) => c.ms));
   t.diagnostic(`rows ${ROUNDS * PER}, rounds ${ROUNDS}: old page call ${wholeMs.toFixed(2)} ms, longest new call ${longest.toFixed(3)} ms, ` +
