@@ -3934,6 +3934,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // the join names the round and its seats; the samples are read every 2 s from then on
       P.watch = function (roundHex, nodes) {
         if (P.round === roundHex) return;
+        // kanban #6020: a round played in its own client takes no price from this block - its join stops the reads of the round before
+        if (!roundHex) { P.round = null; P.nodes = []; if (P.timer) clearInterval(P.timer); P.timer = null; return; }
         P.round = roundHex; P.nodes = []; { var once = new Set(); (nodes || []).forEach(function (u) { var k = seatKey(u); if (!once.has(k)) { once.add(k); P.nodes.push(u); } }); }   // each address once (kanban #3959)
         P.samples = new Map(); P.open = new Set(); P.tape = null; P.tapeDone = false; P.active = false; P.applied = [];
         P.heard = false; P.feed = false; P.held = {}; P.misses = 0;
@@ -5198,6 +5200,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // game's round, by its manifest or by the round's own protocol, runs no core here either)
         const ownClient = !!(window.ARENA_GAME_CHOSEN && (window.ARENA_GAME_CHOSEN.name !== 'nextblock' || Number((window.ARENA_GAME_CHOSEN.manifest || {}).requiredProtocolVersion || 0) >= 40)) || Number((named.round || {}).protocolVersion || 0) >= 40;
         const core = window.ARENA_USE_CORE && !ownClient && !pickFor(named.roundIdHex) && !hiddenFor(named.roundIdHex) ? window.ARENA_USE_CORE(ARENACLIENT.roundCoreHex(named.round)) : { ok: true };
+        // kanban #6020: the round this page runs on its own core (the price block reads the committee's samples only for it)
+        window.ARENA_PAGE_CORE_ROUND = window.ARENA_USE_CORE && !ownClient && !pickFor(named.roundIdHex) && !hiddenFor(named.roundIdHex) && core.ok ? named.roundIdHex : null;
         // (a market's pick and a head-to-head move play no run on any core here:)
         if (!core.ok) {
           window.ARENA_JOIN_REFUSED = core.why;
@@ -5252,7 +5256,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const origin = ARENACLIENT.seedOrigin({ storage: window.sessionStorage });
       // an ORDER's own key: its number from the market's order call; a game's entry or a single pick is 0
       // THE COMMITTEE'S PRICE for this round's run, from its seats (§11): read from now on, applied at its ticks
-      if (window.ARENA_PRICES) window.ARENA_PRICES.watch(named.roundIdHex, named.nodes);
+      // kanban #6020 (live 2026-12-20: one Up or Down round read 964 MB here): only a run on this page's own core takes these prices;
+      // a game in its own client reads its own, and this block then reads nothing
+      if (window.ARENA_PRICES) window.ARENA_PRICES.watch(window.ARENA_PAGE_CORE_ROUND === named.roundIdHex ? named.roundIdHex : null, named.nodes);
       const roundWithId = Object.assign({}, named.round, { id: ARENACLIENT.fromHex(named.roundIdHex) });
       let player = ARENACLIENT.playerFor(roundWithId, { seed, curve: window.ARENA_CURVE, order: Number((pickFor(named.roundIdHex) || {}).orderIndex) || 0 });
       // AN ORDER NUMBER ALREADY USED IS SKIPPED (playtest 2026-10-23 23:13: "Order not placed: this tab's stake in this round is already locked
