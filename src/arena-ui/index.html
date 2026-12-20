@@ -3292,7 +3292,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // short notice with "Stay here" (2 s: the round is running)
       // IN THE LOGIN PAGE'S FRAME (kanban #4406, arena-frame/1): the frame cannot move the tab - the page shows its own notice and goes, the way back being itself
       // kanban #4902: the ranks [{ node, endpoint }], then one entry for each further http(s) origin the drawn committee's endpoints name (ws(s) as http(s)), at most `max` in all
-      const handoffCommitteeWithDoors = (ranks, drawn, max) => { const orig = (u) => { try { const x = new URL(String(u).replace(/^ws(s?):/i, 'http$1:')); return /^https?:$/.test(x.protocol) ? x.origin : null; } catch { return null; } }; const out = (ranks || []).map((x) => ({ node: x.node, endpoint: x.endpoint || '' })); const have = new Set(out.map((x) => orig(x.endpoint)).filter(Boolean)); for (const c of drawn || []) { const o = c && orig(c.endpoint); if (!o || have.has(o) || out.length >= max) continue; have.add(o); out.push({ node: c.node, endpoint: String(c.endpoint).replace(/^ws(s?):/i, 'http$1:') }); } return out; };
+      const handoffCommitteeWithDoors = (ranks, drawn, max) => { const orig = (u) => { try { const x = new URL(String(u).replace(/^ws(s?):/i, 'http$1:')); return /^https?:$/.test(x.protocol) ? x.origin : null; } catch { return null; } }; const out = (ranks || []).map((x) => ({ node: x.node, endpoint: x.endpoint || '' })); const have = new Set(out.map((x) => orig(x.endpoint)).filter(Boolean)); for (const c of drawn || []) for (const at of [c && c.endpoint, c && c.advert]) { const o = at && orig(at); if (!o || have.has(o) || out.length >= max) continue; have.add(o); out.push({ node: c.node, endpoint: String(at).replace(/^ws(s?):/i, 'http$1:') }); } return out; };
       // kanban #5827 (play test 2026-12-18 17:06Z: 252 CSP refusals of /book, /price-samples, /games, /bond at the bare origin of a public path front):
       // the other hosted clients read each member at the ORIGIN of its endpoint, so an endpoint with a path (a tailnet path, or the front it maps
       // to) lost its path. A member is handed at its public route when that is an origin of its own, else at its own endpoint when that is one,
@@ -7599,7 +7599,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (!keys.length) throw new Error('this client drew no game committee for that round');
       const census = ARENACLIENT.checkedCensusFor(round);
       const localOk = !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname));
-      return keys.map((k) => ({ node: ARENACLIENT.toHex(k), endpoint: ARENACLIENT.seatEndpointsOf(census, [k], { announced: window.ARENA_ANNOUNCED || null, localOk })[0] || null }));
+      // AND EACH MEMBER'S ADVERTISED DOOR (kanban #6011, live 2026-12-20 19:19Z, Next Block hosted at seat3 after roll 42k: "the seats refused the
+      // session: a hosted client asks nobody outside the round (a private-network node)"): `endpoint` takes a member's newer signed announcement
+      // over its advert, and since #5970 every seat announces its public address after its advert update - so the drawn committee no longer named
+      // the tailnet origin #4902 hands as a door, while the session (Client.at) still reaches the endpoint the bond's advert names. `advert` is
+      // that endpoint (the census entry's own, no announcement over it); handoffCommitteeWithDoors hands its origin after the ranks too.
+      return keys.map((k) => ({ node: ARENACLIENT.toHex(k), endpoint: ARENACLIENT.seatEndpointsOf(census, [k], { announced: window.ARENA_ANNOUNCED || null, localOk })[0] || null,
+        advert: ARENACLIENT.seatEndpointsOf(census, [k], { announced: null, localOk })[0] || null }));
     };
     // ENTERED HERE, PLAYED AT A NODE'S OWN ADDRESS (kanban #3978, §25B.4: "Entry happens before the navigation"): the join made the entry and its
     // stake lock (ARENA_ENTRY, ARENA_STAKE_LOCK) as for every round. This page makes the entry's session key, completes the entry with it, hands
