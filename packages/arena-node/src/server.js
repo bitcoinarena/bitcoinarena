@@ -141,6 +141,7 @@ import { createCensusKeyRun } from './census-key-run.js';
 import { createOperatorTokens, operatorUri } from './operator-tokens.js';
 import { isBackupPublication, playedOfWindow, dayMarkersOf, itemTag } from '../../arena-protocol/src/duty.js';
 import { nextToAsk, dayPostingsKept, dayDropWaits } from './dup-ask.js';
+import { refillPostedAhead } from './posted-ahead-refill.js';
 import { decodeRoundContract, encodeRoundContract, contractWarnings, decodeEntryContract, publicationRelaysAreValid, custodyFieldsAreValid, roundId as roundIdOf, entryFederation } from '../../arena-protocol/src/contracts.js';
 import { revealStands, headToHeadCommit } from '../../arena-protocol/src/head-to-head.js';
 import { certifiesLockSet, LOCK_SET_WINDOW_MS, LOCK_SET_MAX_ENTRIES, lockSetViewsAllSeen, certifiedSeats } from '../../arena-protocol/src/lock-set.js';   // kanban #2561, #3257
@@ -10613,17 +10614,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // AND THE ONES POSTED BEFORE A RESTART (ORDER-2116, measured on the free pair 2026-10-01): the set lived in memory only, so
   // every round the opener had posted ahead of a node's restart stayed stored, unassigned and unjoinable for good. Refilled
   // from the store: a round with no signer nodes whose committee time is less than ten minutes past.
-  if (chainFor) {
-    try {
-      // ONLY THE ROUNDS WITH NO SIGNER NODES (measured on seat 1 2026-10-18: 1,891 of 53,658 rounds, found in
-      // 72 ms - every round read and decoded was 0.8 s on the loop at each start)
-      for (const r of round.db.prepare('SELECT round_id, contract FROM rounds r WHERE NOT EXISTS (SELECT 1 FROM signer_nodes s WHERE s.round_id = r.round_id)').all()) {
-        const rid = new Uint8Array(r.round_id);
-        let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
-        if (BigInt(round.now()) <= c.committeeTimeMs + 600000n) awaitingBeacon.add(toHex(rid));
-      }
-    } catch (e) { console.error(`[round] posted rounds not re-read at start: ${e.message}`); }
-  }
+  // ONLY THE ROUNDS WITH NO SIGNER NODES (measured on seat 1 2026-10-18: 1,891 of 53,658 rounds), AND READ IN SLICES AFTER THE START
+  // (kanban #6008, posted-ahead-refill.js: one query over 967,114 rounds was 4.4 s of a 12.8 s start before the server listened)
+  if (chainFor) refillPostedAhead(round.db, { now: () => round.now(), add: (hex) => awaitingBeacon.add(hex), stopped: () => shuttingDown });
   if (chainFor) {
     const assignLater = setInterval(() => timed('assign posted rounds', () => {
       if (shuttingDown) return;
