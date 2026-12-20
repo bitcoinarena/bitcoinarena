@@ -31784,6 +31784,20 @@ function paysIntoALock(round, invite, LockClient) {
 // the slowest step of a paying join - and the deposit, the lock and the withdraw use that same open client rather than
 // joining again on the same store. A join that failed is not kept.
 const openWallets = new WeakMap();
+// kanban #6018: the opens that recover a wallet from the federation (a heavy download: the federation's whole issuance history), kept while they run
+const stillRecovering = new WeakSet();
+const notOpenedIn = (ms, recoveryRunning) => Object.assign(new Error(`the federation did not open the player wallet in ${Math.round(ms / 1000)} s - press PLAY again`
+  + (recoveryRunning ? ' (its recovery from the federation goes on and is resumed)' : '')), { recoveryRunning: !!recoveryRunning });
+// kanban #6018: ONE RECOVERY AT A TIME IN A TAB; the turn passes on when it settles, or after RECOVERY_TURN_MS so one that never ends holds no other for good
+const RECOVERY_TURN_MS = 600000;
+let recoveryTurn = Promise.resolve();
+function oneRecoveryAtATime(fn) {
+  const run = recoveryTurn.then(fn, fn);
+  let passed = null;
+  const turn = new Promise((r) => { passed = setTimeout(r, RECOVERY_TURN_MS); if (passed.unref) passed.unref(); run.then(r, r); }).finally(() => clearTimeout(passed));
+  recoveryTurn = turn;
+  return run;
+}
 // THE OPEN WALLETS OF EACH PHRASE (kanban #1387, audit 2 #1204 CLIENT-15): seed hex (16) -> [{ map, key }] - what forgetPhraseWallets drops
 const phraseWallets = new Map();
 /**
@@ -31842,6 +31856,20 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
   // invoiced by one was "Operation not found" to the other, and a balance read off one (the owner's 400 sat) was quoted on the other,
   // "insufficient funds"). An open still running is waited for, however long - it is refused by name after joinWaitMs, and only a
   // refused or failed open is joined again; past openWaitMs the wait is said.
+  if (open && open.has(key) && stillRecovering.has(open.get(key))) {
+    // kanban #6018: A RECOVERY STILL RUNNING IS NEVER RUN TWICE (measured 2026-12-20 on the test machine: an imported seed's recovery read 183 MB
+    // from the 7 guardians; cut at 180 s on a slow link it went on downloading, and every lobby answer after the cut started one more beside it -
+    // 12 of them in 25 min, ~245 connections, the whole link). The running one is waited for again, cut by name after joinWaitMs, and left running.
+    const kept = open.get(key);
+    onStep('the player wallet is still being recovered from the federation - the same recovery, waited for');
+    let cut = null;
+    try { const v = await Promise.race([kept, new Promise((_, no) => { cut = setTimeout(() => no(notOpenedIn(joinWaitMs, true)), joinWaitMs); })]); onStep('the player wallet is open'); return v; }
+    catch (e) {
+      if (e && e.recoveryRunning) throw e;
+      if (open.get(key) === kept) open.delete(key);
+      onStep(`the player wallet was not recovered (${e && e.message ? e.message : e}) - joining the federation again`);
+    } finally { clearTimeout(cut); }
+  }
   if (open && open.has(key)) {
     const kept = open.get(key);
     const said = setTimeout(() => onStep(`the player wallet is still opening (over ${Math.round(openWaitMs / 1000)} s) - one wallet, waited for`), openWaitMs);
@@ -31869,6 +31897,13 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     if (keptAside) { for (const [k] of rows) store.remove(k); kept = 0; again = true; }
   }
   const recover = !kept && marked;
+  // kanban #6018: A RECOVERY IS RESUMED, NEVER STARTED OVER. Fedimint keeps a recovery's progress in the store after every slice it scanned and
+  // resumes it when the store is opened again (lib.rs start). The mark that this wallet was recovered was written only once the recovery had
+  // finished, so a recovery cut at joinWaitMs left a store the step above took for one "joined empty": emptied, and recovered from zero on every
+  // retry. Marked when the recovery begins; a wallet whose recovery has not finished yet (`recoveringKey`) is opened as one heavy download.
+  const recoveringKey = `arena.wallet.recovering.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`;
+  if (recover) { try { storage.setItem(recoveredKey, '1'); storage.setItem(recoveringKey, '1'); } catch { /* no room: the next open may recover again */ } }
+  const heavy = recover || (!!storage && storage.getItem(recoveringKey) === '1');
   onStep(kept ? 'reopening the player wallet this tab keeps for this federation'
     : again ? 'this wallet was joined empty here before - recovering it from the federation once'
     : recover ? 'recovering the player wallet of this seed from the federation' : 'joining the federation with the player wallet');
@@ -31906,9 +31941,13 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     return { client: c, store: st };
   } : null;
   noteInvite(invite);
+  // kanban #6018: one recovery of this tab at a time - two federations' recoveries side by side each got half the link, and a slice that is not
+  // in within Fedimint's slice timeout is dropped and downloaded again
+  const opening = (heavy ? oneRecoveryAtATime(() => joinOnce()) : joinOnce()).then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh) : c));
+  if (heavy && storage) opening.then(() => { try { storage.removeItem(recoveringKey); } catch { /* opened as a recovery again: cheap once it is done */ } }, () => {});
   const joining = Promise.race([
-    joinOnce().then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh) : c)),
-    new Promise((_, no) => { timer = setTimeout(() => no(new Error(`the federation did not open the player wallet in ${Math.round(joinWaitMs / 1000)} s - press PLAY again`)), joinWaitMs); }),
+    opening,
+    new Promise((_, no) => { timer = setTimeout(() => no(notOpenedIn(joinWaitMs, heavy)), joinWaitMs); }),
   ]).finally(() => clearTimeout(timer));
   joining.then((c) => noteClientFederation(c, toHex(round.federationId)), () => {});
   // kanban #4904: a wallet recovered here (or of a seed not marked to recover, joined) is never recovered again by the step above
@@ -31916,8 +31955,11 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
   joining.then((c) => { try { feedTweaks(c); } catch { /* the lock client grinds its own */ } }, () => {});
   if (byStore) {
     const m = open || new Map(); if (!open) byStore.set(storage, m);
-    m.set(key, joining);
-    joining.catch(() => m.delete(key));
+    // kanban #6018: a recovery is kept here while it runs, past joinWaitMs too, so the next open waits for it instead of starting another
+    const entry = heavy ? opening : joining;
+    if (heavy) stillRecovering.add(opening);
+    m.set(key, entry);
+    entry.catch(() => { if (m.get(key) === entry) m.delete(key); });
     if (seed instanceof Uint8Array) { const ph = toHex(seed).slice(0, 16); if (!phraseWallets.has(ph)) phraseWallets.set(ph, []); phraseWallets.get(ph).push({ map: m, key }); }
   }
   return joining;

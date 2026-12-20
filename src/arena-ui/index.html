@@ -13204,6 +13204,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // the background; PLAY's deposit, the lock and the withdraw then use that open wallet (page-lock.js playerWallet).
       function warmPlayerWallet(named, rows) {
         if (window.ARENA_WALLET_WARM || !named) return;
+        // kanban #6018: AFTER A FAILED OPEN, NOT AT ONCE AGAIN - every lobby answer (a few seconds apart) opened it again; now 15 s, doubling to 10 min
+        if (Date.now() < (window.ARENA_WALLET_WARM_AFTER || 0)) return;
         const r = (rows || []).find((x) => !x.free && x.raw && x.raw.contract && ARENACLIENT.roundLocks(x.raw.contract));
         const seed = r ? walletSeed() : null;
         if (!seed) return;
@@ -13247,8 +13249,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           await window.ARENA_READ_BALANCE();
           combineWallets(client, named, r.raw.contract).catch((e) => console.log('[arena] wallets not combined: ' + (e && e.message ? e.message : e)));
           // (a deposit an earlier page left is finished by ARENA_KEEP_WALLET above, for this wallet as for every other)
+          window.ARENA_WALLET_WARM_FAILS = 0;
           return client;
-        })().catch((e) => { window.ARENA_WALLET_WARM = null; console.log('[arena] player wallet not opened in the lobby: ' + (e && e.message ? e.message : e)); });
+        })().catch((e) => {
+          window.ARENA_WALLET_WARM = null;
+          const fails = (window.ARENA_WALLET_WARM_FAILS = (window.ARENA_WALLET_WARM_FAILS || 0) + 1);
+          window.ARENA_WALLET_WARM_AFTER = Date.now() + Math.min(600000, 15000 * 2 ** Math.min(6, fails - 1));   // kanban #6018
+          console.log('[arena] player wallet not opened in the lobby: ' + (e && e.message ? e.message : e));
+        });
       }
       // EVERY WALLET THIS BROWSER KEEPS, COMBINED INTO THE ONE THIS TAB PLAYS WITH (2026-10-02: "Can't we show all
       // wallets we have and combine all of them when playing a round? Switching wallets is very user inconvenient" - his
