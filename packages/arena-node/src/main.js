@@ -46,7 +46,7 @@ import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT }
 import { bitcoindRpc, chainSources, blocksOver, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
 import { openArenaIndex, syncArenaIndex, indexServesCensus, displayHash } from './arena-index.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
-import { chainBeacon } from './beacon-source.js';
+import { chainBeacon, storeBeaconKeep } from './beacon-source.js';
 import { lightningFromEnv } from './node-start.js';
 import { stakeLocksFromEnv } from './stake-lock-port.js';
 import { fundingFromEnv } from './funding.js';
@@ -403,7 +403,8 @@ if (url) {
   }
   // A 400-header window, as the 2-of-2 tool reads one: the rule refuses a
   // window that does not reach back before a round's committee_time.
-  const beacon = chainBeacon({ call, window: 400 });
+  // AND EACH ROUND'S BEACON KEPT ACROSS A RESTART in this store, checked against the chain before it is used (kanban #6008, beacon-source.js)
+  const beacon = chainBeacon({ call, window: 400, keep: storeBeaconKeep(db) });
   // THE BEACON OF EVERY ROUND THIS STORE STILL OWES A PAYOUT ON, read before
   // the daemon starts: the start-up sweep asks it whose turn it is, and the
   // other readers of a beacon ask synchronously.
