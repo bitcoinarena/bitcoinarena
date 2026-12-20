@@ -5718,6 +5718,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               const text = [comingIn ? `${comingIn.toLocaleString('en-US')} sat of your balance are still merging in from your other wallets in this browser` : '',
                 heldThere ? `${heldThere.toLocaleString('en-US')} sat ${comingIn ? '' : 'of your balance '}are held in this browser's other tab` : ''].filter(Boolean).join(' and ') + ' and cannot be spent yet'
                 + (why ? ` (${why})` : '') + '. Nothing was taken - try again in a minute.';
+              // kanban #5978: a refusal whose only reason is money still merging in is marked, so a confirmed order waits for the merge and joins
+              // once more (confirmJoin); money held by another tab is not coming, and its refusal stays final
+              window.ARENA_JOIN_NOT_SPENDABLE = comingIn > 0 && !heldThere ? { round: named.roundIdHex, mergingSat: comingIn, said: text } : null;
               if (window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Not spendable yet', text);
               throw new Error(text);
             }
@@ -8037,7 +8040,6 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         }
         resolve({ ok: false, why });
       };
-      window.ARENA_JOIN_REFUSED = null; window.ARENA_JOIN_REFUSED_SAID = null; set();
       // A ROUND MISSING FROM ONE LOBBY PAINT IS LOOKED FOR AGAIN (kanban #5967, daily play test 2026-12-20 05:03:12Z, Up or Down e7ca9586, window
       // 05:00-05:15Z): A's confirmed order was refused "that round is no longer open" 12 min before the close - its row was not joinable in that
       // one paint (the lobby flipped between the market and "No round of this game is open" every few seconds) - and the game asks only once, so
@@ -8046,21 +8048,47 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const closeOf = () => { const r = (window.ARENA_LOBBY_ROWS || []).find((x) => x && x.id === round) || (window.ARENA_LOBBY_UNOFFERED || []).find((x) => x && x.id === round);
         const c = Number(r && r.entryCloseMs); return Number.isFinite(c) && c > 0 ? c : null; };
       const stillOpen = () => { const c = closeOf(); return c === null || c - Date.now() > (Number(window.ARENA_ORDER_CUTOFF_MS) || 3000); };
-      const j0 = Date.now();
-      let ok = window.ARENA_LOBBY_ACT && window.ARENA_LOBBY_ACT.join(round), again = 0;
-      while (!ok && window.ARENA_LOBBY_ACT && window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.code === 'no-row' && Date.now() - j0 < CONFIRM_NO_ROW_MS && stillOpen()) {
-        await new Promise((r) => setTimeout(r, CONFIRM_NO_ROW_STEP_MS));
-        ok = window.ARENA_LOBBY_ACT.join(round); again += 1;
-      }
-      if (again) console.log('[arena] #5967 round ' + String(round).slice(0, 8) + (ok ? ' joined' : ' still not listed') + ' after ' + again + ' more look(s) for its row, ' + (Date.now() - j0) + ' ms');
-      if (!ok) { fail((window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.why) || 'this page could not start the entry for that round', false); return; }
-      const t0 = Date.now();
-      const tick = setInterval(() => {
-        const d = doneOf();
-        if (d) { clearInterval(tick); if (d.ok) resolve(d); else fail(d.why, false); return; }
-        if (window.ARENA_JOIN_REFUSED) { clearInterval(tick); fail(String(window.ARENA_JOIN_REFUSED), false); return; }
-        if (Date.now() - t0 > ms) { clearInterval(tick); fail('no seat took the entry in ' + Math.round(ms / 1000) + ' s', true); }
-      }, 200);
+      // A REFUSAL ONLY FOR MONEY STILL MERGING IN IS WAITED OUT, ONCE (kanban #5978, daily play test 2026-12-20 13:02:17Z, Up or Down b2ed0cd1):
+      // A's confirmed order was refused "3,000 sat of your balance are still merging in ... cannot be spent yet" - the welcome note not yet
+      // received - and the money was in at 13:03:51Z, but the game asks only once, so A had no order in a window open until 13:15Z. When the join's
+      // refusal is that one alone (ARENA_JOIN_NOT_SPENDABLE, set where it is said), the page waits until nothing is merging in (at most until the
+      // round's close, as stillOpen says it; `ms` when the close is not known) and runs the join once more. Any other refusal is said as before
+      let mergeWaited = false;
+      const onlyMerging = () => { const ns = window.ARENA_JOIN_NOT_SPENDABLE, said = String(window.ARENA_JOIN_REFUSED || '');
+        return !!(ns && ns.round === round && ns.said && said.includes(String(ns.said).slice(0, 80))); };
+      const mergedIn = async () => {
+        const w0 = Date.now(), until = closeOf() === null ? w0 + ms : Infinity;
+        for (let n = 0; stillOpen() && Date.now() < until; n += 1) {
+          if (n % 3 === 0 && window.ARENA_SUM_BALANCES) { try { await window.ARENA_SUM_BALANCES(); } catch { /* the last read */ } }
+          if (!(Number((window.ARENA_WALLET_BALANCE && window.ARENA_WALLET_BALANCE.merging) || 0) > 0)) { console.log('[arena] #5978 merged in after ' + (Date.now() - w0) + ' ms: joining again'); return true; }
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+        console.log('[arena] #5978 still merging in at the round\'s close: the refusal stands');
+        return false;
+      };
+      const run = async (retry) => {
+        if (retry) { const no2 = refuse ? refuse() : null; if (no2) { resolve({ ok: false, why: no2 }); return; } }
+        window.ARENA_JOIN_REFUSED = null; window.ARENA_JOIN_REFUSED_SAID = null; window.ARENA_JOIN_NOT_SPENDABLE = null; set(retry);
+        const j0 = Date.now();
+        let ok = window.ARENA_LOBBY_ACT && window.ARENA_LOBBY_ACT.join(round), again = 0;
+        while (!ok && window.ARENA_LOBBY_ACT && window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.code === 'no-row' && Date.now() - j0 < CONFIRM_NO_ROW_MS && stillOpen()) {
+          await new Promise((r) => setTimeout(r, CONFIRM_NO_ROW_STEP_MS));
+          ok = window.ARENA_LOBBY_ACT.join(round); again += 1;
+        }
+        if (again) console.log('[arena] #5967 round ' + String(round).slice(0, 8) + (ok ? ' joined' : ' still not listed') + ' after ' + again + ' more look(s) for its row, ' + (Date.now() - j0) + ' ms');
+        if (!ok) { fail((window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.why) || 'this page could not start the entry for that round', false); return; }
+        const t0 = Date.now();
+        const tick = setInterval(() => {
+          const d = doneOf();
+          if (d) { clearInterval(tick); if (d.ok) resolve(d); else fail(d.why, false); return; }
+          if (window.ARENA_JOIN_REFUSED) { clearInterval(tick); const said = String(window.ARENA_JOIN_REFUSED);
+            if (!mergeWaited && onlyMerging()) { mergeWaited = true; console.log('[arena] #5978 round ' + String(round).slice(0, 8) + ': refused only for money still merging in - waiting for it');
+              mergedIn().then((inNow) => (inNow ? run(true) : fail(said, false)), () => fail(said, false)); return; }
+            fail(said, false); return; }
+          if (Date.now() - t0 > ms) { clearInterval(tick); fail('no seat took the entry in ' + Math.round(ms / 1000) + ' s', true); }
+        }, 200);
+      };
+      await run(false);
     });
     // THE CANCEL AND THE SELL OF AN ORDER THIS TAB HOLDS (kanban #5121b, #5126): the 1.9 market's own (ARENA_GAME.market.cancel/sell call these),
     // here so a hosted Up or Down framed in the lobby asks them through the confirmation (ARENA_CONFIRM_ACTS.cancel/sell below)
@@ -8152,9 +8180,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(req.round, { leadMs: 0 }) : null;
           return fit && fit.id !== req.round && !fit.fallback ? fit.said + ' Nothing was moved or locked - ' + (fit.id ? 'join round ' + String(fit.id).slice(0, 8) + ' from the lobby instead.' : 'no round of this stake closes late enough yet; try again in a minute.') : null; },
         () => (window.ARENA_STAKE_MADE || {})[req.round] || null),   // kanban #5858: this page's own entries of the round, looked up after a timeout or "round full"
-      order: (req, rec) => { let mine = 0; return confirmJoin(req.round, () => {
-        let orderIndex = 0;
-        try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
+      order: (req, rec) => { let mine = 0; return confirmJoin(req.round, (retry) => {
+        // kanban #5978: the join run once more after a merge is the same order - its number is kept (the first run made no entry under it)
+        let orderIndex = retry ? mine : 0;
+        if (!retry) try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
         window.ARENA_PICKED = null; mine = orderIndex;
         const lifeMs = Number(req.expiry) > 0 ? Number(req.expiry) - Date.now() : 0;   // kanban #4901
         window.ARENA_PICK_CHOSEN = { round: req.round, pick: req.side, label: String(req.side), gameId: rec.game, confirmed: true, limitPrice: req.price, orderExpiryMs: req.expiry, orderIndex,
