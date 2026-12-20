@@ -230,9 +230,10 @@ export const USED_PAGE = 2000;
  * the loop 13.9 s - head_to_head_decisions alone holds a row for every grid round closed before #3915, 863,304 of the 890,906 ids - and the
  * seats' 2-14 s holds at a round's close cost the 3 s lock-set window: the paid RPS rounds VOID). The same ids as readUsedRounds: the temp
  * triggers are made and the marks emptied first, in one synchronous step, so a mark made while the slices run lands in the marks and is folded
- * in by the next pass. Each marker table is read in pages: by round_id where an index leads with it (the next page starts after the last id
- * read, so no cursor stays open while the loop runs other work), else in one query (the small tables). `yieldNow` gives the loop back
- * (default setImmediate); `sliceMs` bounds each slice. Answers the same { ids, tables, builtMs } as readUsedRounds.
+ * in by the next pass. Each marker table is read by round_id where an index leads with it, one id a step (kanban #5961: the next step starts
+ * after the last id read, so no cursor stays open while the loop runs other work), else in one query (the small tables). `yieldNow` gives
+ * the loop back (default setImmediate); `sliceMs` bounds each slice; `page` is no longer used (kept for callers). Answers the same
+ * { ids, tables, builtMs } as readUsedRounds.
  */
 export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = USED_SLICE_MS, page = USED_PAGE,
   yieldNow = () => new Promise((r) => setImmediate(r)), clock = () => performance.now() } = {}) {
@@ -255,15 +256,22 @@ export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = U
       await breathe();
       continue;
     }
-    const first = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)} ORDER BY round_id LIMIT ?`);
-    const next = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE round_id > ? AND ${markWhere(t)} ORDER BY round_id LIMIT ?`);
-    let rows = first.all(page);
+    // ONE ROUND ID A STEP, BY A SEEK IN THE INDEX (kanban #5961, live 2026-12-20: each seat's loop frozen 33-73 s about every 10 min in
+    // pread64 on its store): a page of DISTINCT ids walks every row of every round in it - market_reported holds 7-11M rows for ~322 rounds,
+    // so its first page of 2,000 ids was the whole covering index (1+ GB, mostly not cached) in one synchronous call. Each step now asks
+    // only the next id after the last one (LIMIT 1 on the index that leads with round_id: one seek), the loop given back between slices as
+    // before. The same ids: a NULL id is asked for on its own (it sorts first and no `>` reaches it), the rest in SQLite's own order.
+    const nulls = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE round_id IS NULL AND ${markWhere(t)} LIMIT 1`);
+    const first = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE round_id IS NOT NULL AND ${markWhere(t)} ORDER BY round_id LIMIT 1`);
+    const next = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE round_id > ? AND ${markWhere(t)} ORDER BY round_id LIMIT 1`);
+    if (nulls.all().length) ids.add(idKey(null));
+    await breathe();
+    let rows = first.all();
     while (rows.length) {
-      for (const u of rows) ids.add(idKey(u.round_id));
-      const last = rows[rows.length - 1].round_id;
-      if (rows.length < page || last === null || last === undefined) break;
+      const last = rows[0].round_id;
+      ids.add(idKey(last));
       await breathe();
-      rows = next.all(last, page);
+      rows = next.all(last);
     }
     await breathe();
   }
