@@ -123,7 +123,7 @@ import { donationsReadMessage, DONATIONS_READ_WINDOW_MS, SECP256K1_SPKI_PREFIX }
 import { WebSocketServer, WebSocket as WsClient } from 'ws';
 import { createP2pTunnels, carryP2p, carryApi, P2P_TUNNEL_PATHS, GUARDIAN_NEXT_PATH, GUARDIAN_API_RELAY_PATH } from './p2p-tunnel.js';
 import { siteEncodingOf, siteCompressed } from './site-compress.js';
-import { createAddressBook, announceOwn, pullAnnouncements, peerEndpointRefusal, announceAtStart } from './address-book.js';
+import { createAddressBook, announceOwn, pullAnnouncements, peerEndpointRefusal, announceAtStart, ownAdvertMs } from './address-book.js';
 import { reserveKeyCache, payeeReserveKeysAt } from './reserve-key-cache.js';
 import { reserveRefusalGate } from './reserve-refusal-gate.js';
 import { ownServices } from './own-services.js';
@@ -1727,6 +1727,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   { const n = round.clearPendingObjections(); if (n) console.log(`#1173 [objection] ${n} check(s) cut short by the restart dropped: those objections are taken again when sent again`); }
   // kanban #1533: POST /address-announcement takes only a node of the census last read for addresses (none read yet: bounded by the book)
   let addressCensus = null;
+  let ownAdvertAtMs = null;   // kanban #5970: this node's own advertisement's date in that census (address-book.js ownAdvertMs)
   const localNetwork = chain ? String(chain).replace(/^bitcoin-/, '') : process.env.ARENA_DONATION_NETWORK;
   const seatsLocalOk = () => !localNetwork || localNetwork === 'regtest' || (localNetwork === 'devnet' && process.env.ARENA_LOCAL_SEATS === '1');
   let lastAnnounce = null, reachView = null, advertRefresh = null;   // kanban #3965: the node's own advertisement refresher (installer nodes)   // kanban #3565: the owner page's view of how the network learns this node's address
@@ -8954,7 +8955,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const results = [];
     // kanban #4866: a peer tests this node only at the address this node announced - hand it this node's own signed announcement first (a node
     // not bonded yet is pushed to no seat by announceOwn; the peer holds it by key only, kanban #2066)
-    let ownAnn = null; try { ownAnn = addressBook.own({ node: me, endpoint: publicEndpoint, sign: (d) => schnorr.sign(d, round.identity.secret) }); } catch { ownAnn = null; }
+    let ownAnn = null; try { ownAnn = addressBook.own({ node: me, endpoint: publicEndpoint, sign: (d) => schnorr.sign(d, round.identity.secret), advertMs: ownAdvertAtMs }); } catch { ownAnn = null; }
     for (const p of peers) {
       if (results.length >= 3) break;
       try {
@@ -21074,6 +21075,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { if (ballot && typeof ballot.censusEntriesAt === 'function' && chainNetworkId()) { const tip = Number(await chainTip()); list = await ballot.censusEntriesAt(chainNetworkId(), tip); if (list) syncView = { entries: list, tip }; } } catch { list = null; }   // kanban #3994: syncView
     if (!list) { try { const cn = fedRecords && fedRecords.censusNewestAt ? fedRecords.censusNewestAt() : null; list = cn ? cn.entries : null; } catch { list = null; } }
     if (list && list.length) { try { addressCensus = new Set(list.map((e) => Buffer.from(e.pubkey).toString('hex'))); addressBook.prune(); } catch { /* keep the last one */ } }   // kanban #1712: what the census does not name goes
+    if (list && list.length) { try { const t = ownAdvertMs(list, toHex(round.pubkey)); if (t !== null) ownAdvertAtMs = t; } catch { /* keep the last one */ } }   // kanban #5970
     if (list && list.length) { try { const m = new Map(); for (const e of list) m.set(Buffer.from(e.pubkey).toString('hex'), e); pageCensus = m; } catch { /* keep the last one */ } }   // kanban #3997
     return list;
   };
@@ -21101,7 +21103,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const list = await censusForAddresses();
     await pullAddresses(list);
     if (!publicEndpoint) { await followReachNow(list); return null; }   // kanban #3565
-    const a = addressBook.own({ node: toHex(round.pubkey), endpoint: publicEndpoint, sign: (d) => schnorr.sign(d, round.identity.secret) });
+    const a = addressBook.own({ node: toHex(round.pubkey), endpoint: publicEndpoint, sign: (d) => schnorr.sign(d, round.identity.secret), advertMs: ownAdvertAtMs });   // kanban #5970
     const post = async (u, body) => (await fetch(u, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(15000) })).ok;
     const r = await announceOwn({ announcement: a, entries: list || [], book: addressBook, ownKey: toHex(round.pubkey), post });
     await gossipSync(list);   // kanban #3994
