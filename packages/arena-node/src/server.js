@@ -1188,7 +1188,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // this seat's settled rounds and closed weekly boards (off by default: none awarded, the doors say so), published with the
   // results to ARENA_NOSTR_PUBLISH. Their images are named under ARENA_BADGE_IMAGE_BASE, else the first stable public address.
   nostrBadgesOn = badgesOn(), badgeImageBase = imageBaseOf(process.env.ARENA_BADGE_IMAGE_BASE) || replayPublic[0] || null,
-  nostrBadgesTickMs = 60000 } = {}) {
+  nostrBadgesTickMs = 60000,
+  // kanban #5953: told once when the start is over (the donation backfill below); main.js gives the seat's memory release
+  onStartDone = null } = {}) {
   // A standalone harness can serve without a chain. main always checks, including an unnamed network.
   if (chain || process.env.ARENA_DONATION_NETWORK) checkRuleSwitches(process.env, chain);
   // a seasonFetch handed in (a test's seats, a harness) reads its answers through the same bound as `fetch` (kanban #2637, #1469)
@@ -5416,6 +5418,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     readPrice: () => prices.readPrice(), selfKey: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret),
     // kanban #5112 (second fix): this seat's own newest feed reading (its 5 s reads of the same venue), taken when a drawn read fails or hangs
     readLatest: () => { let best = null; for (const v of (prices.readings && prices.readings.values ? prices.readings.values() : [])) if (v && (!best || v.atMs > best.atMs)) best = v; return best; },
+    // kanban #5958: and every reading the feed still holds (its reader thread reads through a held seat thread), to fill a hole in the drawn readings
+    readRecent: () => [...(prices.readings && prices.readings.values ? prices.readings.values() : [])],
     verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },   // kanban #1487: every peer's word checked before it counts
     db: round.db,   // kanban #1844: its readings kept in the seat's store across a restart (its words through `store`)
     attestorsFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? got.attestors.map((e) => toHex(e.pubkey)) : null; },
@@ -7767,10 +7771,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   settleRecoverTimer.unref();
   // THE BACKFILL, ONCE PER START (2026-10-07): recovered settlements whose donation-key outputs were never
   // indexed, by the same matched rebuild - two minutes in (after the start's catch-up and the recoveries above), paced.
+  // THE START IS OVER HERE (kanban #5953): the start's walk ("[close] the start's walk read ..."), the settlement recovery after it and this
+  // backfill have run - onStartDone (main.js: one memory-reducing GC, then hourly) is told once, after the backfill or without one
+  const startDone = () => { if (shuttingDown || typeof onStartDone !== 'function') return; try { onStartDone(); } catch (e) { console.error(`[memory] ${e.message}`); } };
   const donationBackfillTimer = setTimeout(() => {
-    if (shuttingDown || typeof settlements.backfillDonationKeys !== 'function') return;
+    if (shuttingDown) return;
+    if (typeof settlements.backfillDonationKeys !== 'function') { recoveringSettlements.then(startDone, startDone); return; }
     recoveringSettlements.then(() => settlements.backfillDonationKeys()).catch((e) => console.error(`[settle] donation-key backfill: ${e.message}`))
-      .then(() => settlements.backfillMarketReserves()).catch((e) => console.error(`[settle] market reserve backfill: ${e.message}`));
+      .then(() => settlements.backfillMarketReserves()).catch((e) => console.error(`[settle] market reserve backfill: ${e.message}`))
+      .then(startDone);
   }, 120000);
   donationBackfillTimer.unref();
   // AND AGAIN ON A SLOW CLOCK: a recovered round whose plan could not be rebuilt yet is left unmarked; this

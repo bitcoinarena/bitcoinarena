@@ -211,7 +211,25 @@ const blockAtCensus = (view, contract) => {
 
 // A CENSUS AS STORED: JSON, its bytes and bigints marked (the page keeps an entry the same way)
 export const censusReplacer = (k, v) => (v instanceof Uint8Array ? { u8: toHex(v) } : typeof v === 'bigint' ? { big: String(v) } : v);
-export const censusReviver = (k, v) => (v && typeof v === 'object' && typeof v.u8 === 'string' && Object.keys(v).length === 1 ? Uint8Array.from(Buffer.from(v.u8, 'hex'))
+// ONE BYTE ARRAY PER VALUE, NOT PER MENTION (kanban #5953): a census read back from the store made a new Uint8Array (and ArrayBuffer) for
+// every byte field of every entry. Measured on a seat store copy: 64 kept censuses held 161,581 byte arrays of only 1,238 distinct values
+// (each entry names its ~35 hosted games twice, in the entry and in its advertisement), heap snapshots of a 42c seat ~600k small
+// ArrayBuffers and 78-108 MB in censuses and committees, and the kept committees (~15 KB an entry) held the arrays of every census read
+// they were drawn on. A value already revived and still referenced is handed out again; the map holds it weakly, so it keeps nothing
+// alive. Same bytes, same own buffer (offset 0, its own length) as before. Census bytes are never written in place: a census in
+// Roster.censuses was already one object shared by every caller.
+const BYTES_REVIVED = new Map();
+const BYTES_GONE = new FinalizationRegistry((hex) => { const r = BYTES_REVIVED.get(hex); if (r && r.deref() === undefined) BYTES_REVIVED.delete(hex); });
+export function revivedBytes(hex) {
+  const r = BYTES_REVIVED.get(hex);
+  const had = r && r.deref();
+  if (had) return had;
+  const b = Uint8Array.from(Buffer.from(hex, 'hex'));
+  BYTES_REVIVED.set(hex, new WeakRef(b));
+  BYTES_GONE.register(b, hex);
+  return b;
+}
+export const censusReviver = (k, v) => (v && typeof v === 'object' && typeof v.u8 === 'string' && Object.keys(v).length === 1 ? revivedBytes(v.u8)
   : v && typeof v === 'object' && typeof v.big === 'string' && Object.keys(v).length === 1 ? BigInt(v.big) : v);
 function readKeptCensus(round, key) {
   const db = round && round.db;

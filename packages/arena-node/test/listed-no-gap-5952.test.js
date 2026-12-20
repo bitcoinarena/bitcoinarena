@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5952: a family's listing has no gap - the RPS case of 2026-12-19 (v14..v20, v14/v15 still in use, newest four v17..v20)
 import test from 'node:test';
 import assert from 'node:assert/strict';
