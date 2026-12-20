@@ -19038,7 +19038,24 @@ const TIP_LAG_BLOCKS = 1;
  * `least` is 2 and is not a tuning knob - it is the whole property. One source
  * is a directory, which is the thing 25.1 exists to remove.
  */
-async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, back = DELTA_BACK_BLOCKS } = {}) {
+async function agreedChain(providers, opts = {}) {
+  // ONE WHOLE READ OF A CHAIN AT A TIME (kanban #6023, daily play test 2026-12-20 21:45Z/22:35Z, a fresh player held to 300 KB/s: the
+  // round's committee and the door's proof each read /headers from four seats at the same moment - eight reads of 1,075,280 bytes, measured
+  // in one capped Chrome at 27.5-28.8 s for eight against 14.0-14.4 s for four, while the seats answer each in 0.1 s). A read under the same
+  // `keep` key that starts while one is under way waits for it; when that one agreed, its chain is kept (done below) and this read asks
+  // each of its own seats only for the headers past it (#5378), weighed by the same rule; when it did not, this read is a whole one, as before.
+  const key = opts && !opts.proven ? opts.keep : undefined;
+  if (!key) return agreedChainOnce(providers, opts);
+  const going = agreedReads.get(key);
+  const mine = (async () => {
+    if (going) await going.catch(() => null);
+    return agreedChainOnce(providers, opts);
+  })();
+  agreedReads.set(key, mine);
+  try { return await mine; } finally { if (agreedReads.get(key) === mine) agreedReads.delete(key); }
+}
+const agreedReads = new Map();   // keep key -> the agreed read under way (kanban #6023)
+async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, back = DELTA_BACK_BLOCKS } = {}) {
   // AN ANCHOR IS NOT OPTIONAL, and it may not come from the page.
   //
   // Agreement and mining together still only prove that a set of headers is a
