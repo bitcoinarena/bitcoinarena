@@ -1188,7 +1188,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // this seat's settled rounds and closed weekly boards (off by default: none awarded, the doors say so), published with the
   // results to ARENA_NOSTR_PUBLISH. Their images are named under ARENA_BADGE_IMAGE_BASE, else the first stable public address.
   nostrBadgesOn = badgesOn(), badgeImageBase = imageBaseOf(process.env.ARENA_BADGE_IMAGE_BASE) || replayPublic[0] || null,
-  nostrBadgesTickMs = 60000 } = {}) {
+  nostrBadgesTickMs = 60000,
+  // kanban #5953: told once when the start is over (the donation backfill below); main.js gives the seat's memory release
+  onStartDone = null } = {}) {
   // A standalone harness can serve without a chain. main always checks, including an unnamed network.
   if (chain || process.env.ARENA_DONATION_NETWORK) checkRuleSwitches(process.env, chain);
   // a seasonFetch handed in (a test's seats, a harness) reads its answers through the same bound as `fetch` (kanban #2637, #1469)
@@ -7769,10 +7771,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   settleRecoverTimer.unref();
   // THE BACKFILL, ONCE PER START (2026-10-07): recovered settlements whose donation-key outputs were never
   // indexed, by the same matched rebuild - two minutes in (after the start's catch-up and the recoveries above), paced.
+  // THE START IS OVER HERE (kanban #5953): the start's walk ("[close] the start's walk read ..."), the settlement recovery after it and this
+  // backfill have run - onStartDone (main.js: one memory-reducing GC, then hourly) is told once, after the backfill or without one
+  const startDone = () => { if (shuttingDown || typeof onStartDone !== 'function') return; try { onStartDone(); } catch (e) { console.error(`[memory] ${e.message}`); } };
   const donationBackfillTimer = setTimeout(() => {
-    if (shuttingDown || typeof settlements.backfillDonationKeys !== 'function') return;
+    if (shuttingDown) return;
+    if (typeof settlements.backfillDonationKeys !== 'function') { recoveringSettlements.then(startDone, startDone); return; }
     recoveringSettlements.then(() => settlements.backfillDonationKeys()).catch((e) => console.error(`[settle] donation-key backfill: ${e.message}`))
-      .then(() => settlements.backfillMarketReserves()).catch((e) => console.error(`[settle] market reserve backfill: ${e.message}`));
+      .then(() => settlements.backfillMarketReserves()).catch((e) => console.error(`[settle] market reserve backfill: ${e.message}`))
+      .then(startDone);
   }, 120000);
   donationBackfillTimer.unref();
   // AND AGAIN ON A SLOW CLOCK: a recovered round whose plan could not be rebuilt yet is left unmarked; this
