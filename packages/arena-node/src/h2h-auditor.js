@@ -22,6 +22,7 @@ import { peerJsonUpTo } from './peer-body.js';
 import { auditRunFetch } from './round-auditor.js';
 import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
+import { SALT_BYTES } from '../../arena-protocol/src/head-to-head.js';
 
 // THE GAME'S DECIDE ASKED WITHOUT BLOCKING, WITH THE SEATS' KEYS (kanban #4701, a way around #3556): the auditor asked decide through the blocking
 // box.call with the entries' session keys, the seats through callAsync with their entry ids - a game that spins only on a ground session key
@@ -137,6 +138,22 @@ async function seatJsonUpTo(r, cap) {
   if (r.body && typeof r.body[Symbol.asyncIterator] === 'function' && r.headers) return peerJsonUpTo(r, cap);
   return typeof r.json === 'function' ? r.json() : null;
 }
+const HEX64 = /^[0-9a-f]{64}$/;
+// GET /reveals parsed into the only form a reveal is read in afterwards, entry id -> { move, salt, atMs }; what does not parse throws (kanban
+// #5932). A reveal the seat took names when (receivedMs); one with no time is judged at the window's start, as it stood at that seat
+function revealsById(answer, moveCount, entryCloseMs) {
+  if (!Array.isArray(answer.reveals)) throw new Error('no list of reveals');
+  const byId = new Map();
+  for (const { entry, move, salt, receivedMs } of answer.reveals) {
+    if (typeof entry !== 'string' || !HEX64.test(entry) || byId.has(entry)) throw new Error('a reveal names no entry of its own');
+    if (!Number.isInteger(move) || move < 0 || move >= moveCount) throw new Error('a reveal names no move of the game');
+    if (receivedMs !== undefined && !(Number.isSafeInteger(receivedMs) && receivedMs >= 0)) throw new Error('a reveal\'s time is no millisecond');
+    const bytes = fromHex(salt);
+    if (bytes.length !== SALT_BYTES) throw new Error(`a reveal's salt is not ${SALT_BYTES} bytes`);
+    byId.set(entry, { move, salt: bytes, atMs: receivedMs === undefined ? entryCloseMs : BigInt(receivedMs) });
+  }
+  return byId;
+}
 export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry, decideFor, revealWindowOf, fetcher = (u, o) => fetch(u, o), timeoutMs = 6000, verify = null, entryIdOf = null }) {
   // A SEAT'S ROWS BOUND TO THE ENTRY THEY NAME (kanban #4540): a seat swapped two entries under each other's ids - entry bytes, reveal and the
   // committee's signed results together - so its agreed hash and the auditor's own check gave the same swapped hash, the #4512 next-seat loop never
@@ -199,7 +216,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     const base = String(seat).replace(/(?<!\/)\/+$/, '');
       try {
         // EACH READ DECIDES BY ITSELF WHETHER ITS ANSWER IS USABLE (kanban #5932): an unusable one puts the seat out and cancels the other at once,
-        // or waiting for that one could make the audit late. So all that can throw on what a seat sent runs inside its read, none after both
+        // or waiting for that one could make the audit late. So each read parses what the seat sent, and only the parsed values are read after both
         const out = new AbortController();
         const orLeave = async (read) => { try { return await read(); } catch (e) { out.abort(); throw e; } };   // a fetcher that throws at once included
         const reads = [   // capped (kanban #4621)
@@ -216,11 +233,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
           }),
           orLeave(async () => {
             const r = await fetcher(`${base}/reveals?round=${toHex(roundId)}`, { signal: AbortSignal.any([out.signal, AbortSignal.timeout(timeoutMs)]) });
-            const rev = await seatJsonUpTo(r, H2H_AUDIT_REVEALS_MAX_BYTES);
-            // a reveal the seat took names when (receivedMs); one with no time is judged at the window's start, as it stood at that seat. A row that
-            // cannot be read puts the seat out, as one of /audit-run does
-            return new Map(rev.reveals.map((x) => [x.entry,
-              { move: Number(x.move), salt: fromHex(x.salt), atMs: Number.isFinite(Number(x.receivedMs)) ? BigInt(x.receivedMs) : c.entryCloseMs }]));
+            return revealsById(await seatJsonUpTo(r, H2H_AUDIT_REVEALS_MAX_BYTES), game.moveCount, c.entryCloseMs);
           }),
         ];
         await Promise.allSettled(reads);   // no read runs on into the next pass

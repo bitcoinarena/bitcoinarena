@@ -268,7 +268,7 @@ for (const [failing, shapes] of Object.entries(UNUSABLE)) for (const [how, answe
   });
 }
 
-// what an honest seat may send that is not the usual row: no time (judged at the window's start), and a reveal of an entry that is not audited
+// two unusual rows that are still usable: one with no time (judged at the window's start) and one of an entry that is not audited
 test('the head-to-head auditor reads reveals with no time beside one of another entry', async () => {
   const reveals = [...TWO.map(({ reveal: { receivedMs, ...untimed } }) => untimed), { ...REVEAL, entry: 'cf'.repeat(32) }];
   const fetcher = async (url) => Response.json({ ...HONEST, '/reveals': { reveals } }[new URL(url).pathname]);
