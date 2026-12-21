@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #6044: the watcher said RESOLVED for a play test whose line was still red - every run was its own alert key.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
