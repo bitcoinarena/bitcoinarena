@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #5872, #5932: both drawn auditors read a seat's GET /audit-run up to the protocol's derived ceiling (auditRunMaxBytes), with the
-// deadline of the bundle parts (PEER_WAIT_MS plus that ceiling at BUNDLE_MIN_RATE). Before, the round auditor left after a flat 8 s and the
-// head-to-head auditor after 6 s or 4 MiB, both short of an honest wide round.
-import { describe, test } from 'node:test';
+// kanban #5872, #5932: both drawn auditors read a seat's GET /audit-run up to the protocol's derived ceiling (auditRunMaxBytes). A read is
+// dropped once it falls behind its first-byte allowance plus the bytes received at BUNDLE_MIN_RATE, and at the latest at the deadline of the
+// bundle parts (PEER_WAIT_MS plus the ceiling at that rate). Before, the round auditor left after a flat 8 s and the head-to-head auditor
+// after 6 s or 4 MiB, both short of an honest wide round.
+import { describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { auditorNet } from '../src/round-auditor.js';
 import { h2hAuditorNet } from '../src/h2h-auditor.js';
@@ -47,25 +48,32 @@ const READERS = {
   'round auditor': async (fetcher) => (await auditorNet({ ...net, fetcher, decodeEntry: decodeEntryContract, entryIdOf: entryId,
     agreedRunsOf: ({ entries }) => ({ ok: true, runs: entries.map((x) => ({ entryId: x.entryId, runId: b32 })) }),
     decodeResult: () => ({ result: {}, runId: b32 }) }).entriesFor(roundId))?.length ?? null,
-  'head-to-head auditor': async (fetcher) => (await h2hAuditorNet({ ...net, fetcher, decodeEntry: decodeEntryContract, entryIdOf: entryId,
+  'head-to-head auditor': async (fetcher, timeoutMs) => (await h2hAuditorNet({ ...net, fetcher, timeoutMs, decodeEntry: decodeEntryContract, entryIdOf: entryId,
     decideFor: () => ({ decide: () => ({}), config: null, moveCount: 3, players: H2H_PLAYERS_MAX }), revealWindowOf: () => 10_000n,
   }).dataFor(roundId))?.check.entries.length ?? null,
 };
+// what each auditor waits for a first byte; the head-to-head auditor's is its timeoutMs
+const FIRST_BYTE_MS = { 'round auditor': 8000, 'head-to-head auditor': 6000 };
 
-// a seat whose /audit-run body is `pieces`, one every `everyMs`; as with fetch, the body errors when the read's signal aborts
-function seat(pieces, everyMs = 0, sent = { n: 0 }) {
+// a seat whose /audit-run body is `pieces`, each after `waitMs(bytes sent so far)`; as with fetch, the body errors when the read's signal aborts
+function seat(pieces, waitMs, sent = { n: 0 }) {
   return async (url, init) => {
     if (!String(url).includes('/audit-run')) return Response.json({ reveals: [] });
     const it = pieces();
     return new Response(new ReadableStream({
       start(ctl) { init?.signal?.addEventListener('abort', () => ctl.error(init.signal.reason), { once: true }); },
       async pull(ctl) {
-        if (everyMs) await new Promise((resolve) => setTimeout(resolve, everyMs));
+        if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs(sent.n)));
         const { done, value } = it.next();
         if (done) ctl.close(); else { sent.n += value.length; ctl.enqueue(value); }
       },
     }));
   };
+}
+// the wait that holds a body to `bytesPerSec` from now on
+function atRate(bytesPerSec) {
+  const t0 = Date.now();
+  return (sent) => Math.max(0, t0 + (sent * 1000) / bytesPerSec - Date.now());
 }
 function* chunks(body, size) { for (let at = 0; at < body.length; at += size) yield body.subarray(at, at + size); }
 // an honest one-row answer followed by JSON whitespace up to `n` bytes
@@ -75,34 +83,65 @@ function* padded(n) {
   for (let left = n - head.length; left > 0; left -= space.length) yield space.subarray(0, Math.min(left, space.length));
 }
 
+// the two ways a seat stops sending; each is left at the first-byte allowance, long before the deadline
+const STALLS = {
+  'never answers': async (url, init) => (String(url).includes('/audit-run')
+    ? new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))
+    : Response.json({ reveals: [] })),
+  'sends a first byte and then 2 KiB/s': seat(function* () { for (;;) yield Buffer.alloc(1024, ' '); }, () => 500),
+};
+
 describe('timing', { concurrency: true }, () => {
   for (const [who, read] of Object.entries(READERS)) {
-    test(`the ${who} reads a large honest /audit-run sent at 2 MiB/s whole`, { timeout: 60_000 }, async () => {
-      const body = answerOf(rows.length), size = 128 * 1024, sent = { n: 0 }, t0 = Date.now();
-      const read60 = await read(seat(() => chunks(body, size), (size * 1000) / (2 * MiB), sent));
+    test(`the ${who} reads a large honest /audit-run sent just above BUNDLE_MIN_RATE whole`, { timeout: 60_000 }, async () => {
+      const body = answerOf(rows.length), rate = 1.25 * BUNDLE_MIN_RATE, sent = { n: 0 }, t0 = Date.now();
+      // a short first-byte allowance where it can be set, so that only the rate floor keeps the head-to-head read open
+      const read60 = await read(seat(() => chunks(body, 128 * 1024), atRate(rate), sent), 1000);
       const took = Date.now() - t0;
       console.log('  MEASURED:', JSON.stringify({ who, bytes: body.length, sent: sent.n, took, ceiling, deadline }));
       assert.equal(read60, rows.length, `every entry read (the read ended after ${took} ms and ${sent.n} of ${body.length} bytes)`);
     });
 
-    test(`the ${who} leaves a stalled seat at the derived deadline`, { timeout: 150_000 }, async () => {
-      const t0 = Date.now();
-      const fetcher = async (url, init) => (String(url).includes('/audit-run')
-        ? new Response(new ReadableStream({ start(ctl) {
-            ctl.enqueue(Buffer.from('{'));
-            init?.signal?.addEventListener('abort', () => ctl.error(init.signal.reason), { once: true });
-          } }))
-        : Response.json({ reveals: [] }));
-      let watchdog;
-      const got = await Promise.race([read(fetcher), new Promise((resolve) => { watchdog = setTimeout(() => resolve('still waiting'), deadline + 10_000); })]);
-      clearTimeout(watchdog);
-      const took = Date.now() - t0;
-      console.log('  MEASURED:', JSON.stringify({ who, took, deadline }));
-      assert.equal(got, null, 'no answer from the stalled seat');
-      assert.ok(took >= deadline - 50 && took < deadline + 3000, `left after ${took} ms, the derived deadline is ${deadline} ms`);
-    });
+    for (const [how, fetcher] of Object.entries(STALLS)) {
+      test(`the ${who} leaves a seat that ${how} at its first-byte allowance`, { timeout: 30_000 }, async () => {
+        const first = FIRST_BYTE_MS[who], t0 = Date.now();
+        let watchdog;
+        const got = await Promise.race([read(fetcher), new Promise((resolve) => { watchdog = setTimeout(() => resolve('still waiting'), first + 4000); })]);
+        clearTimeout(watchdog);
+        const took = Date.now() - t0;
+        console.log('  MEASURED:', JSON.stringify({ who, how, took, first, deadline }));
+        assert.equal(got, null, `no answer from the seat (after ${took} ms)`);
+        assert.ok(took >= first - 50 && took < first + 2000, `left after ${took} ms, the first-byte allowance is ${first} ms`);
+      });
+    }
   }
 });
+
+// the bytes already received never buy time past the deadline: a seat that sends a whole ceiling at once and then stalls
+for (const [who, read] of Object.entries(READERS)) {
+  test(`the ${who} leaves a seat at the deadline however much it has sent`, { timeout: 60_000 }, async (t) => {
+    let stalled = false;
+    const fetcher = async (url, init) => {
+      if (!String(url).includes('/audit-run')) return Response.json({ reveals: [] });
+      const it = padded(ceiling);
+      return new Response(new ReadableStream({
+        start(ctl) { init.signal.addEventListener('abort', () => ctl.error(init.signal.reason), { once: true }); },
+        pull(ctl) { const { done, value } = it.next(); if (done) stalled = true; else ctl.enqueue(value); },
+      }));
+    };
+    mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => mock.timers.reset());
+    let got = 'still waiting';
+    read(fetcher).then((n) => { got = n; });
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    while (!stalled && got === 'still waiting') await flush();
+    let ticked = 0;
+    for (; got === 'still waiting' && ticked < deadline + 10_000; ticked += 100) { mock.timers.tick(100); await flush(); }
+    console.log('  MEASURED:', JSON.stringify({ who, ticked, deadline }));
+    assert.equal(got, null, `no answer from the seat (${got} after ${ticked} ms of timers)`);
+    assert.ok(ticked >= deadline && ticked < deadline + 1000, `left after ${ticked} ms of timers, the deadline is ${deadline} ms`);
+  });
+}
 
 test('the head-to-head auditor reads 13 wide rows, a table the protocol allows', async () => {
   const body = answerOf(13);
@@ -113,7 +152,7 @@ test('the head-to-head auditor reads 13 wide rows, a table the protocol allows',
 // a failed /reveals must not leave the longer /audit-run read behind for the next pass to add to
 test('the head-to-head auditor does not return while it is still reading a seat\'s /audit-run', async () => {
   let ended = false;
-  const run = seat(function* () { yield* chunks(answerOf(1), 64 * 1024); ended = true; }, 20);
+  const run = seat(function* () { yield* chunks(answerOf(1), 64 * 1024); ended = true; }, () => 20);
   const fetcher = async (url, init) => { if (String(url).includes('/reveals')) throw new Error('refused'); return run(url, init); };
   assert.equal(await READERS['head-to-head auditor'](fetcher), null);
   assert.ok(ended, 'the /audit-run read outlived dataFor');
