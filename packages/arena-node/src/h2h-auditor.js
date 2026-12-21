@@ -48,15 +48,17 @@ export async function h2hCheckAsync(check) {
   catch (e) { throw new DecideFailed(e.message); }
 }
 
-/** Room kept between ending a seat read and the auditor's posting cutoff, for h2hCheckAsync (up to ASK_MS, 2 s), signing and POST /h2h-audit. */
+/** Room kept between ending a seat read and the auditor's posting cutoff, for h2hCheckAsync (up to ASK_MS, 2 s), signing and POST /h2h-audit;
+ * a fifth of the lead when that is less (regtest's 5 s window has an 833 ms lead). */
 export const H2H_AUDIT_READ_MARGIN_MS = 2000;
 
 export class H2hAuditor {
   /**
    * `selfKey` this node's key; `prove(alpha)` its VRF proof and `outputOf(pi)` the proof's output; `sign(digest)` its BIP-340 signature; `due()` the
    * head-to-head rounds whose short window is open, [{ roundId, closeMs, leadMs }] (none posted later than
-   * closeMs - leadMs, kanban #4559); `eligibleFor(roundId)` { eligible, total } or null; `dataFor(roundId)` the
-   * check's inputs and the committee's agreed hash ({ check: h2hCheck's arguments, agreedHash } or null while not every entry is agreed);
+   * closeMs - leadMs, kanban #4559); `eligibleFor(roundId)` { eligible, total } or null; `dataFor(roundId, from, maxWaitMs)` the
+   * check's inputs from seat `from` on, read for at most maxWaitMs, and the committee's agreed hash ({ check: h2hCheck's arguments, agreedHash, seat }
+   * or null while not every entry is agreed);
    * `post(bytes, signature, roundId)` the number of seats that took it.
    */
   constructor({ selfKey, prove, outputOf, sign, due, eligibleFor, dataFor, post, now = () => Date.now(), log = () => {} }) {
@@ -83,11 +85,13 @@ export class H2hAuditor {
       const id = toHex(r.roundId);
       if (this.done.has(id)) continue;
       // kanban #4559: the seats take a direct H2H_AUDIT only before the close less the lead (r.leadMs, h2h-audit-desk.js) - none is posted later
-      const lastMs = r.closeMs - (r.leadMs ?? h2hAuditLeadMs(60_000));
+      const leadMs = r.leadMs ?? h2hAuditLeadMs(60_000);
+      const lastMs = r.closeMs - leadMs;
       if (this.now() > lastMs) { this.done.set(id, 'late'); continue; }
       const draw = this.drawOf(r.roundId);
       if (!draw.drawn) { this.done.set(id, 'not drawn'); continue; }
-      const readMs = () => lastMs - this.now() - H2H_AUDIT_READ_MARGIN_MS;
+      const marginMs = Math.min(H2H_AUDIT_READ_MARGIN_MS, Math.floor(leadMs / 5));
+      const readMs = () => lastMs - this.now() - marginMs;
       const firstMs = readMs();
       if (firstMs <= 0) { this.done.set(id, 'late'); continue; }
       let data = null; try { data = await this.dataFor(r.roundId, 0, firstMs); } catch { data = null; }
@@ -104,7 +108,7 @@ export class H2hAuditor {
         const leftMs = readMs();
         if (leftMs <= 0) { this.done.set(id, 'late'); data = null; break; }
         let next = null; try { next = await this.dataFor(r.roundId, from + 1, leftMs); } catch { next = null; }
-        if (!next) break;
+        if (!next) { if (readMs() <= 0) { this.done.set(id, 'late'); data = null; } break; }
         let m2; try { m2 = await h2hCheckAsync(next.check); } catch (e) { if (e instanceof DecideFailed) break; from = next.seat; continue; }   // kanban #4701
         if (toHex(m2.resultsHash) === toHex(next.agreedHash)) { data = next; mine = m2; break; }
         from = next.seat;

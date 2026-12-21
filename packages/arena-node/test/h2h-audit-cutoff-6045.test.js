@@ -194,3 +194,33 @@ test('a pass starting inside the posting margin marks the round late without ope
   assert.equal(auditor.done.get(toHex(roundId)), 'late');
   assert.equal(posted.length, 0);
 });
+
+test('a next-seat read cut by the cutoff while the loop still had time marks the round late, not differs', { timeout: 30_000 }, async (t) => {
+  const trickle = { started: 0, sent: 0, aborted: false, finished: false, closedAt: 0 };
+  const lateRev = JSON.stringify({ reveals: TWO.map((e) => ({ ...e.reveal, receivedMs: 999_999 })) });
+  const s0 = await startServer(t, (req, res) => serveHonest(req, res, lateRev));
+  // seat 1 answers the first pass's /audit-run at once and trickles the next seat's read
+  let runs = 0;
+  const trickling = makeTrickler(trickle);
+  const s1 = await startServer(t, (req, res) => {
+    if (new URL(req.url, 'http://127.0.0.1').pathname === '/audit-run' && ++runs > 1) return trickling(req, res);
+    return serveHonest(req, res);
+  });
+
+  const t0 = Date.now();
+  const leadMs = 10_000;
+  const closeMs = t0 + 13_000;   // 3 s left before lastMs
+  const lastMs = closeMs - leadMs;
+  const { auditor, posted } = makeAuditor([s0, s1], { closeMs, leadMs });
+  await auditor.pass();
+  const took = Date.now() - t0;
+  await waitForClose(trickle);
+  const done = auditor.done.get(toHex(roundId));
+  console.log('  MEASURED:', JSON.stringify({ case: 'next-seat-cut', done, took, runs, postedCount: posted.length, sentBytes: trickle.sent, aborted: trickle.aborted }));
+
+  assert.equal(trickle.started, 1, 'the next seat read trickled');
+  assert.ok(trickle.aborted && !trickle.finished, 'the next seat read was cut at the cutoff');
+  assert.equal(done, 'late');
+  assert.equal(posted.length, 0);
+  assert.ok(t0 + took <= lastMs, `finished at ${t0 + took} <= lastMs ${lastMs} (took ${took} ms)`);
+});
