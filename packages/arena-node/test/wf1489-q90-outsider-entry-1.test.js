@@ -8,6 +8,7 @@
 // SAFE: the work of a batch proposal does not grow with lockless orders the book can never hold.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { StatementSync } from 'node:sqlite';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { lockRound } from './lock-round-fixture.js';
 import { b32, rand, secretScalar } from './window-fixture.js';
@@ -48,25 +49,18 @@ async function strangerOrder(w, d) {
   return `${r.status}${t ? ':' + t : ''}`;
 }
 
+// executions, not prepares: a statement prepared before the probe (in a constructor, or kept by store.js's cache) counts too
 async function measureProposalWork(d, fn) {
-  const dbs = [...new Set([d.round.db, d.orderBook.db])];
-  const origPrepares = dbs.map((db) => db.prepare);
+  const { get, all, iterate } = StatementSync.prototype;
   const origLocks = { stakeLock: d.round.stakeLock, feeLock: d.round.feeLock };
   let rowsReturned = 0;
   let entriesQueries = 0;
   let lockReads = 0;
-  dbs.forEach((db, i) => {
-    const orig = origPrepares[i];
-    db.prepare = function (sql, ...rest) {
-      const stmt = orig.call(this, sql, ...rest);
-      const touchesEntries = /^\s*SELECT\b/i.test(sql) && /\bentries\b/i.test(sql);
-      return {
-        run: (...args) => stmt.run(...args),
-        get: (...args) => { if (touchesEntries) entriesQueries++; const row = stmt.get(...args); if (row !== undefined) rowsReturned++; return row; },
-        all: (...args) => { if (touchesEntries) entriesQueries++; const rows = stmt.all(...args); rowsReturned += rows.length; return rows; },
-        *iterate(...args) { if (touchesEntries) entriesQueries++; for (const row of stmt.iterate(...args)) { rowsReturned++; yield row; } },
-      };
-    };
+  const record = (stmt) => { if (/\bentries\b/i.test(stmt.sourceSQL)) entriesQueries++; };
+  Object.assign(StatementSync.prototype, {
+    get(...args) { record(this); const row = get.apply(this, args); if (row !== undefined) rowsReturned++; return row; },
+    all(...args) { record(this); const rows = all.apply(this, args); rowsReturned += rows.length; return rows; },
+    *iterate(...args) { record(this); for (const row of iterate.apply(this, args)) { rowsReturned++; yield row; } },
   });
   for (const name of Object.keys(origLocks)) {
     if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { lockReads++; return origLocks[name].apply(this, args); };
@@ -75,7 +69,7 @@ async function measureProposalWork(d, fn) {
   try {
     result = await fn();
   } finally {
-    dbs.forEach((db, i) => { db.prepare = origPrepares[i]; });
+    Object.assign(StatementSync.prototype, { get, all, iterate });
     for (const [name, orig] of Object.entries(origLocks)) d.round[name] = orig;
   }
   return { result, rowsReturned, entriesQueries, lockReads };
@@ -106,7 +100,7 @@ test('#1489 q90 outsider-entry-1: lockless orders a stranger posts for free are 
     assert.ok(stored >= N * 0.9, `the stranger's lockless orders were not taken: ${JSON.stringify(counts)}`);
     assert.equal(work.result.status, 200, `GET /batch-proposal returned ${work.result.status}`);
     assert.equal(work.result.body.orders.length, 0, 'lockless orders entered the batch proposal');
-    assert.ok(work.entriesQueries >= 1, 'GET /batch-proposal did not check entries');
+    assert.ok(work.entriesQueries >= 1, 'GET /batch-proposal did not read entries');
     assert.ok(work.rowsReturned < 50, `GET /batch-proposal read ${work.rowsReturned} rows with ${stored} lockless orders held`);
     assert.equal(work.lockReads, 0, `GET /batch-proposal read ${work.lockReads} locks with ${stored} lockless orders held`);
   } finally { await w.close(); }

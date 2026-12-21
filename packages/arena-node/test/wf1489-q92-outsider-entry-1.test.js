@@ -9,6 +9,7 @@
 // SAFE: lockless entries a stranger posts for free do not grow the cost of an honest player's POST /entry without bound.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { StatementSync } from 'node:sqlite';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { lockRound } from './lock-round-fixture.js';
 import { b32, rand, secretScalar } from './window-fixture.js';
@@ -51,24 +52,26 @@ async function strangerEntry(w, d) {
   return { status: await postDoor(d, '/entry', s.entry) };
 }
 
+// executions, not prepares: a statement prepared before the probe (in a constructor, or kept by store.js's cache) counts too
 async function measureDoor(d, fn) {
-  const db = d.round.db;
-  const origPrepare = db.prepare;
+  const { run, get, all, iterate } = StatementSync.prototype;
   const origLocks = { stakeLock: d.round.stakeLock, stakeSeen: d.round.stakeSeen, feeLock: d.round.feeLock };
   const entryQueries = new Map();
+  let entryReads = 0;
   let rowsReturned = 0;
   let lockReads = 0;
-  db.prepare = function (sql, ...rest) {
-    const stmt = origPrepare.call(this, sql, ...rest);
-    const trackEntries = /^\s*SELECT\b/i.test(sql) && /\bentries\b/i.test(sql);
-    const record = (args) => { if (trackEntries && !entryQueries.has(sql)) entryQueries.set(sql, args); };
-    return {
-      run: (...args) => stmt.run(...args),
-      get: (...args) => { record(args); const row = stmt.get(...args); if (row !== undefined) rowsReturned++; return row; },
-      all: (...args) => { record(args); const rows = stmt.all(...args); rowsReturned += rows.length; return rows; },
-      *iterate(...args) { record(args); for (const row of stmt.iterate(...args)) { rowsReturned++; yield row; } },
-    };
+  const record = (stmt, args, isRead) => {
+    const sql = stmt.sourceSQL;
+    if (!/\bentries\b/i.test(sql)) return;
+    if (isRead) entryReads++;
+    if (!entryQueries.has(sql)) entryQueries.set(sql, args);
   };
+  Object.assign(StatementSync.prototype, {
+    run(...args) { record(this, args, false); return run.apply(this, args); },
+    get(...args) { record(this, args, true); const row = get.apply(this, args); if (row !== undefined) rowsReturned++; return row; },
+    all(...args) { record(this, args, true); const rows = all.apply(this, args); rowsReturned += rows.length; return rows; },
+    *iterate(...args) { record(this, args, true); for (const row of iterate.apply(this, args)) { rowsReturned++; yield row; } },
+  });
   for (const name of Object.keys(origLocks)) {
     if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { lockReads++; return origLocks[name].apply(this, args); };
   }
@@ -76,15 +79,16 @@ async function measureDoor(d, fn) {
   try {
     status = await fn();
   } finally {
-    db.prepare = origPrepare;
+    Object.assign(StatementSync.prototype, { run, get, all, iterate });
     for (const [name, orig] of Object.entries(origLocks)) d.round[name] = orig;
   }
   const entryPlans = [...entryQueries.entries()].map(([sql, args]) =>
-    origPrepare.call(db, `EXPLAIN QUERY PLAN ${sql}`).all(...args).map((r) => String(r.detail)));
-  return { status, rowsReturned, lockReads, entryPlans };
+    d.round.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((r) => String(r.detail)));
+  return { status, entryReads, rowsReturned, lockReads, entryPlans };
 }
 
-const wholeRoundScan = (plans) => plans.flat().filter((line) => /\bSCAN\s+(?:entries|e)\b|\bSEARCH\s+(?:entries|e)\b.*\bentries_by_round\s*\(round_id=\?\)/i.test(line));
+// a search of entries that only round_id narrows visits the whole round, whichever index serves it
+const wholeRoundScan = (plans) => plans.flat().filter((line) => /\bSCAN\s+(?:entries|e)\b|\bSEARCH\s+(?:entries|e)\b.*\(round_id=\?\)/i.test(line));
 
 test('#1489 q92 outsider-entry-1: free lockless entries in a paid game round do not make each later POST /entry scan the round', async () => {
   const w = await lockRound({ n: 2, endMs: testNow() + 1800000 });
@@ -116,8 +120,8 @@ test('#1489 q92 outsider-entry-1: free lockless entries in a paid game round do 
     assert.ok(handouts >= 256, `expected enough handouts (${handouts}) to exercise the loose-handout check`);
     assert.equal(handoutWork.status, '201', `probe POST /handout failed: ${handoutWork.status}`);
     assert.equal(entryWork.status, '201', `probe POST /entry failed: ${entryWork.status}`);
-    assert.ok(handoutWork.entryPlans.length >= 1, 'probe POST /handout did not query entries');
-    assert.ok(entryWork.entryPlans.length >= 1, 'probe POST /entry did not query entries');
+    assert.ok(handoutWork.entryReads >= 1, 'probe POST /handout did not read entries');
+    assert.ok(entryWork.entryReads >= 1, 'probe POST /entry did not read entries');
     assert.deepEqual(handoutScans, [], `POST /handout scanned the round's entries: ${JSON.stringify(handoutScans)}`);
     assert.deepEqual(entryScans, [], `POST /entry scanned the round's entries: ${JSON.stringify(entryScans)}`);
     assert.ok(handoutWork.rowsReturned < 50, `POST /handout read ${handoutWork.rowsReturned} rows with ${stored} lockless entries held`);
