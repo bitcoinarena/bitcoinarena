@@ -7710,6 +7710,20 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }
       const entryIdHex = ARENACLIENT.toHex(ARENACLIENT.entryId(entry));
       console.log('[arena] #5121 hosted entry in after ' + (Date.now() - tGo) + ' ms');
+      // THE LOCKS REACH THE SEATS BEFORE THIS PAGE GOES (kanban #6025, devnet 2026-12-21, Next Block v14: all 7 seats answered every batch
+      // "stake not seen: its stake lock has not been verified by this signer node" and the run was signed FORFEIT 0 - no seat held a stake or a
+      // fee lock for the entry): Client.join hands the locks in the background (lockHanding), and the hand-over below moved this tab to the
+      // hoster first, which ended that. A paid entry waits here until the round's needed seats took the stake lock (60 s at most); the client goes on
+      // asking the other seats only while this page is open, so the needed count - what the run's signers need - is what is waited for.
+      if (paidEntry && client.lockHanding) {
+        const tLock = Date.now();
+        // until the NEEDED seats took it (the client goes on asking the rest), the client's whole hand-over ended, or 60 s
+        let over = false; Promise.resolve(client.lockHanding).then(() => { over = true; }, () => { over = true; });
+        while (!over && !(client.lockHanded && client.lockHanded.ok) && Date.now() - tLock < 60000) await new Promise((r) => setTimeout(r, 250));
+        const h = client.lockHanded || null, f = client.feeLockHanded || null;
+        console.log('[arena] #6025 stake lock taken by ' + (h ? h.committed + ' of ' + h.needed : 'no') + ' seat(s)' + (f ? ', fee lock by ' + f.committed + ' of ' + f.needed : '') + ' after ' + (Date.now() - tLock) + ' ms');
+        if (!h || !h.ok) throw new Error('the round\'s seats did not take this entry\'s stake lock (' + (h ? h.committed + ' of ' + h.needed : 'none') + '): nothing to play for yet - try again');
+      }
       const committee = await committeeP;
       console.log('[arena] #5121 committee ready after ' + (Date.now() - tGo) + ' ms');
       const game = (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === ARENACLIENT.toHex(round.gameId)) || window.ARENA_GAME_CHOSEN || null;
