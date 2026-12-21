@@ -40,12 +40,16 @@ export function censusDoneTo(db) {
 }
 
 /**
- * The row of the round just written at rowid `n` (round.js open). A rowid that has a row already (a deleted round's) keeps it, as the book's
- * index before kept a deleted round and did not read a later one in its place. A store without the tables (a test's own db) is left as it is.
+ * The row of the round just written at rowid `n` (round.js open), replacing any row already at `n`. A store without the tables (a test's own
+ * db) is left as it is.
  */
 export function indexRoundCensus(db, n) {
   if (!tablesIn(db) || !(Number(n) > 0)) return;
-  db.prepare(`INSERT OR IGNORE INTO round_census (root, n, round_id, height, version) SELECT ${COLUMNS} FROM rounds WHERE rowid = ?`).run(Number(n));
+  const id = Number(n);
+  transact(db, () => {
+    db.prepare('DELETE FROM round_census WHERE n = ?').run(id);
+    db.prepare(`INSERT INTO round_census (root, n, round_id, height, version) SELECT ${COLUMNS} FROM rounds WHERE rowid = ?`).run(id);
+  });
 }
 
 /**

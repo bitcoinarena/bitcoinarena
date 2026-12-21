@@ -3,8 +3,8 @@
 // kanban #5867: round_census (kanban #5836) holds a row for every round and names it in a round_id column. The unused-rounds prune took every
 // table with such a column as a mark of use: with the table filled, every round was used and none was pruned, and the sweep read the whole
 // table in one query - a row object for each round a seat holds (966,568 measured on a copy of a seat's store); seats at their heap limit died
-// in that call. Guarded here: round_census marks nothing and is not read by the sweep; an unused round with its census row is pruned and a used
-// one stays; and a marker table without an index on round_id is read row by row - no query of the sweep answers more rows than one page.
+// in that call. Guarded here: round_census marks nothing and is not read by the sweep; an unused round with its census row is pruned (its
+// census row dropped by trigger, kanban #5831) and a used one stays; and a marker table without an index on round_id is read row by row - no query of the sweep answers more rows than one page.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { StatementSync } from 'node:sqlite';
@@ -38,16 +38,16 @@ test('round_census is no marker table and no committee table: a round\'s census 
   assert.ok(db.prepare('PRAGMA table_info(round_census)').all().some((c) => c.name === 'round_id'), 'and it names the round in a round_id column');
   assert.ok(!usedMarkerTables(db).includes('round_census'), 'it marks no round used');
   assert.ok(ROUND_INDEX_TABLES.includes('round_census'));
-  assert.ok(!COMMITTEE_TABLES.includes('round_census'), 'its rows stay when their round goes (store.js): the prune deletes none');
+  assert.ok(!COMMITTEE_TABLES.includes('round_census'), 'its rows follow rounds through triggers (store.js): the prune deletes none directly');
 });
 
-test('an unused round with its census row is pruned; a used one stays; the census rows stay', () => {
+test('an unused round with its census row is pruned; a used one stays; pruned census rows go by trigger', () => {
   const db = storeWith(3);
   db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(50), id(2), Buffer.from([2]));
   const p = pruneUnusedRounds({ db, nowMs: 2000, goesAt: () => 1000 });
   assert.equal(p.deleted, 2, 'the two rounds nobody used go');
   assert.deepEqual(db.prepare('SELECT round_id FROM rounds').all().map((r) => Buffer.from(r.round_id).readUInt32BE(28)), [2], 'the round with an entry stays');
-  assert.equal(db.prepare('SELECT count(*) AS n FROM round_census').get().n, 3, 'round_census keeps its rows');
+  assert.deepEqual(db.prepare('SELECT round_id FROM round_census').all().map((r) => Buffer.from(r.round_id).readUInt32BE(28)), [2], 'round_census drops pruned rows via trigger and keeps the used one');
 });
 
 test('the sweep\'s used ids hold no round for its census row, in both readers', async () => {

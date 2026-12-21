@@ -146,8 +146,8 @@ export function unusedRoundGoesAt(contract, endMs) {
 // AN INDEX OF THE ROUNDS TABLE ITSELF IS NO MARK OF USE (kanban #5867). round_census (store.js, kanban #5836) keeps a row for EVERY round - its
 // census root by the rounds rowid - and names the round in a round_id column, so it counted as a marker table: every round was used and none
 // was pruned any more, and the sweep's read of it (no index of it leads with round_id) was one query answering a row object for each round the
-// seat holds - 966,568 at once on a copy of a seat's store, 7.2 s on the loop; seats at their heap limit died in that call. Its rows stay when
-// their round goes (store.js), so it is no committee table either: the prune neither reads nor deletes it.
+// seat holds - 966,568 at once on a copy of a seat's store, 7.2 s on the loop; seats at their heap limit died in that call. Its rows follow
+// rounds through triggers in store.js (kanban #5831), so it is no committee table either: the prune neither reads nor deletes it.
 export const ROUND_INDEX_TABLES = Object.freeze(['round_census']);
 
 /** The tables that mark a round used: every table with a round_id column outside the committee, seating and transcript tables and the rounds table's own indexes. */
