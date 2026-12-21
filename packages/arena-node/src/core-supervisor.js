@@ -37,6 +37,8 @@ const SRC_DIR = dirname(RUNNER);
 const PACKAGE_JSON = realOr(join(dirname(SRC_DIR), 'package.json'));
 /** kanban #3732: how long a core process with no core thread left is kept for the next call into the same core. */
 export const IDLE_MS = 60000;
+/** kanban #6015: how long supervisor shutdown waits for each child's exit event after SIGKILL before answering anyway. */
+export const SHUTDOWN_WAIT_MS = 3000;
 
 /** THE CORE PROCESS'S NODE COMMAND LINE: node's permission model - it reads only this node's code (its src directory and the package.json
  *  that says those files are modules), writes nothing, starts no process, loads no addon, opens no inspector; it may start worker threads. */
@@ -97,6 +99,8 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
   // that run the same files: the game whose core did it. A process with no core left is kept IDLE_MS for the next call into the
   // same core (a fresh-thread call such as decide starts and ends a core thread each time), then ended.
   const children = new Map();   // group -> { p, ready, queued, said, started, cores: Set<id>, idle }
+  const liveChildren = new Set();   // every spawned child until its exit event fires (libuv reaps it)
+  let shuttingDown = false;
   /** A core gone: its death said on the report port first, then the node thread woken (as the exit event did before #3557). */
   const gone = (id, { code = 1, error = null, caught = 0, high = 0 } = {}) => {
     const c = cores.get(id);
@@ -136,6 +140,7 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
     const p = spawn(cmd[0], cmd[1], { env: {}, stdio: ['ignore', 'ignore', 'pipe', 'ipc'], serialization: 'advanced', windowsHide: true });
     // `queued`: what was sent before the child said it is ready (a bwrap that cannot start is not the core's fault)
     const k = { p, ready: false, queued: [], said: '', started: cmd[2], cores: new Set(), idle: null };
+    liveChildren.add(k);
     p.stderr.setEncoding('utf8');
     p.stderr.on('data', (s) => { if (k.said.length < 2048) k.said += s; });
     p.on('message', (m) => {
@@ -160,6 +165,11 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
       if (children.get(group) !== k) return;
       children.delete(group);
       if (k.idle) { clearTimeout(k.idle); k.idle = null; }
+      if (shuttingDown) {
+        k.queued = null;
+        for (const id of [...k.cores]) gone(id, { code: 1, error: `the core process ended (${why})` });
+        return;
+      }
       if (k.said.trim()) console.log(`[sandbox] the core process ended (${why}): ${k.said.trim().slice(0, 300)}`);
       // A BWRAP THAT NEVER STARTED THE RUNNER (no user namespaces on this machine, say) is the machine's, not a core's: in 'auto' the core
       // process is started again under the permission model alone, with what was waiting for it, and that is said once
@@ -182,21 +192,57 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
       // only this process's cores: every other core's process is its own (kanban #3732)
       for (const id of [...k.cores]) gone(id, { code: 1, error: `the core process ended (${why})` });
     };
-    p.on('exit', (code, signal) => lost(signal || `exit ${code}`));
-    p.on('error', (e) => lost(String((e && e.code) || e).slice(0, 100)));
+    p.on('exit', (code, signal) => { liveChildren.delete(k); lost(signal || `exit ${code}`); });
+    p.on('error', (e) => { if (p.pid === undefined) liveChildren.delete(k); lost(String((e && e.code) || e).slice(0, 100)); });
     p.unref();
     if (p.channel && typeof p.channel.unref === 'function') p.channel.unref();
     children.set(group, k);
     return k;
   };
   const toChild = (group, m) => {
+    if (shuttingDown) return;
     try {
       const k = childOf(group);
       if (m.t === 'spawn') k.cores.add(m.id);
       if (k.queued) k.queued.push(m); else k.p.send(m);
     } catch (e) { if (m.id) gone(m.id, { code: 1, error: `the core process could not be reached (${String(e && (e.code || e.message) || e).slice(0, 100)})` }); }
   };
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    for (const k of children.values()) { if (k.idle) { clearTimeout(k.idle); k.idle = null; } }
+    children.clear();
+    const waiting = [...liveChildren].filter((k) => k.p.exitCode === null && k.p.signalCode === null && k.p.pid !== undefined);
+    if (!waiting.length) {
+      try { parentPort.postMessage({ type: 'shutdown-done', pending: 0 }); } catch { /* closed */ }
+      return;
+    }
+    let pending = waiting.length;
+    let settled = false;
+    const cleanups = [];
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const fn of cleanups) fn();
+      if (pending > 0) console.log(`[sandbox] core supervisor shutdown timed out after ${SHUTDOWN_WAIT_MS} ms with ${pending} child(ren) still running`);
+      try { parentPort.postMessage({ type: 'shutdown-done', pending }); } catch { /* closed */ }
+    };
+    const timer = setTimeout(finish, SHUTDOWN_WAIT_MS);
+    const doneOne = () => { if (--pending <= 0) finish(); };
+    for (const k of waiting) {
+      const onExit = () => doneOne();
+      const onErr = () => { if (k.p.pid === undefined) doneOne(); };
+      k.p.once('exit', onExit);
+      k.p.on('error', onErr);
+      cleanups.push(() => { k.p.off('exit', onExit); k.p.off('error', onErr); });
+      try { k.p.disconnect(); } catch { /* gone */ }
+      try { k.p.kill('SIGKILL'); } catch { /* gone */ }
+    }
+  };
   parentPort.on('message', (m) => {
+    if (m.type === 'shutdown') { shutdown(); return; }
+    if (shuttingDown) return;
     if (m.type === 'report') { report = m.port; report.unref(); return; }
     if (m.type === 'spawn') {
       const ctrl = new Int32Array(m.ctrl);
