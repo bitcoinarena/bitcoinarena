@@ -173,24 +173,48 @@
       }).then(null, function () { return null; });
   }
   /**
-   * ONE PINNED FILE FROM ANY SEAT OF THE ROUND, FOR A GAME THAT IS UP: { b, type, at } or null (nobody gave it within `mostMs`). `origins` in order, the
-   * next one asked `hedgeMs` after the last or at once when that one failed; the earlier asks go on, the first right bytes win. The hash says what is
-   * right, so it does not matter who sends them.
+   * ONE PINNED FILE FROM ANY SEAT OF THE ROUND, FOR A GAME THAT IS UP: { b, type, at } or null. `origins` in order. What counts is whether bytes still
+   * come, not how long the file takes: the next seat is asked when nothing at all came for `quietMs` (or one failed, or one file takes over `longMs`:
+   * a seat that only dribbles), so a big file on a slow link stays one download. The first right bytes win and the others are ended. null when every
+   * seat was asked and nothing came for `giveUpMs`. The hash says what is right, so it does not matter who sends it.
    * Live 2026-12-21 22:32Z: one file the hoster did not answer within 3 s moved a running tab to the next seat; everything loaded again and the stake
-   * was forfeit (round 654b2b30). A slow seat is no reason to leave a running game.
+   * was forfeit (round 654b2b30). A slow seat is no reason to leave a running game, and a slow link is no reason to load seven times (kanban #6055).
    */
-  function anySeatFile(origins, path, hash, fetcher, sha256hex, hedgeMs, mostMs) {
+  function anySeatFile(origins, path, hash, fetcher, sha256hex, quietMs, giveUpMs, longMs) {
     return new Promise(function (done) {
-      var at = 0, open = 0, over = false, next = null, end = function (x) { if (over) return; over = true; clearTimeout(next); clearTimeout(most); done(x); };
-      var most = setTimeout(function () { end(null); }, mostMs);
+      var at = 0, open = [], over = false, moved = Date.now(), asked = 0;
+      var end = function (x) { if (over) return; over = true; clearInterval(tick); open.forEach(function (o) { if (o.at !== (x && x.at)) o.stop(); }); done(x); };
+      var came = function () { moved = Date.now(); };
       var ask = function () {
-        clearTimeout(next);
-        if (over) return;
-        if (at >= origins.length) { if (!open) end(null); return; }
-        var o = origins[at++]; open++;
-        next = setTimeout(ask, hedgeMs);
-        lobbyFirst(o, path, hash, fetcher, sha256hex).then(function (got) { open--; if (got) end({ b: got.b, type: got.type, at: o }); else ask(); });
+        if (over || at >= origins.length) return;
+        var o = origins[at++], ac = typeof AbortController === 'function' ? new AbortController() : null, me = { at: o, stop: function () { if (ac) ac.abort(); } };
+        asked = moved = Date.now(); open.push(me);
+        Promise.resolve().then(function () {
+          var init = { mode: 'cors', cache: 'force-cache', credentials: 'omit' }; if (ac) init.signal = ac.signal;
+          return fetcher(o + path, init);
+        }).then(function (r) {
+          if (!r || !r.ok) return null;
+          came();
+          var type = r.headers.get('content-type'), rd = r.body && r.body.getReader ? r.body.getReader() : null;
+          if (!rd) return r.arrayBuffer().then(function (b) { return { b: b, type: type }; });
+          var parts = [], n = 0;
+          var next = function () { return rd.read().then(function (x) {
+            if (x.done) { var all = new Uint8Array(n), k = 0; parts.forEach(function (q) { all.set(q, k); k += q.length; }); return { b: all.buffer, type: type }; }
+            came(); parts.push(x.value); n += x.value.length; return next(); }); };
+          return next();
+        }).then(function (got) { return got && sha256hex(got.b).then(function (h) { return h === hash ? got : null; }); })
+          .then(null, function () { return null; })
+          .then(function (got) {
+            if (over) return;
+            open = open.filter(function (x) { return x !== me; });
+            if (got) { end({ b: got.b, type: got.type, at: o }); return; }
+            if (at < origins.length) { if (!open.length) ask(); } else if (!open.length) end(null);
+          });
       };
+      var tick = setInterval(function () {
+        var now = Date.now(), quiet = now - moved;
+        if (at < origins.length) { if (quiet >= quietMs || now - asked >= longMs) ask(); } else if (quiet >= giveUpMs) end(null);
+      }, Math.max(5, Math.min(250, quietMs / 4)));
       ask();
     });
   }
@@ -490,7 +514,7 @@
     // THE GAME IS UP: this seat, the seat the lobby loaded from, then the round's other seats; only when none of them has the file, the rule of §25B.5
     var from = [location.origin].concat(LOBBY || [], seats.map(function (x) { try { return new URL(x).origin; } catch (e) { return null; } }))
       .filter(function (o, i, all) { return o && all.indexOf(o) === i; });
-    return anySeatFile(from, path, hash, realFetch, sha256hex, 3000, 30000).then(function (got) {
+    return anySeatFile(from, path, hash, realFetch, sha256hex, 3000, 30000, 60000).then(function (got) {
       if (!got) return moveOn(path);
       if (got.at !== location.origin) console.log('[hosted] a game file came from ' + got.at.replace(/^https?:\/\//, '') + ': this seat was slow with it');
       return new Response(got.b, { status: 200, headers: { 'content-type': got.type || 'application/octet-stream' } });
