@@ -138,6 +138,24 @@
     return { state: on ? 'joined' : 'joining', held: !on, round: '', why: '', stage: on ? 'playing' : 'round starts in ' + clock(start - nowMs),
       kindKnown: true, free: sats === 0, stakeSats: sats, next: true, cancelled: false };
   }
+  /**
+   * kanban #6029: THE SEAT THE LOBBY FETCHED THIS GAME'S FILES FROM, so the first load asks that one URL (a cache hit: the lobby and every
+   * hoster's play page are one site) before the hoster. Framed in the lobby tab: the frame's parent (ancestorOrigins); opened as its own page:
+   * the referrer's origin. Only another https origin than this one; null for anything else (then the hoster, as before). Pure.
+   */
+  function lobbyOriginOf(o) {
+    var here = String((o && o.here) || '');
+    var cands = [];
+    var anc = o && o.ancestors; if (anc && anc.length) cands.push(String(anc[0]));
+    if (o && o.referrer) cands.push(String(o.referrer));
+    for (var i = 0; i < cands.length; i++) {
+      var u; try { u = new URL(cands[i]); } catch (e) { continue; }
+      if (u.protocol !== 'https:' || u.username || u.password) continue;
+      var origin = u.origin; var h; try { h = new URL(here).origin; } catch (e) { h = ''; }
+      if (origin && origin !== 'null' && origin !== h) return origin;
+    }
+    return null;
+  }
   function clock(ms) { var s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
   /** The lobby Unity draws while the run is held (DailyLobby.LobbyState): no rows - the lobby is the login page's - only this join. */
   function lobbyOf(join, h, seats) {
@@ -234,7 +252,7 @@
     return n > 0 ? n : null;
   }
 
-  W.NB_HOSTED = { runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, servedLocally: servedLocally, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
+  W.NB_HOSTED = { lobbyOriginOf: lobbyOriginOf, runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, servedLocally: servedLocally, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
     joinAt: joinAt, lobbyOf: lobbyOf, outsideOf: outsideOf, klinesOf: klinesOf, tickerOf: tickerOf, headerOf: headerOf, heightsOf: heightsOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
