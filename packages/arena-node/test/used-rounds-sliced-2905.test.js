@@ -11,11 +11,14 @@ import { openStore } from '../src/store.js';
 const id = (n) => { const b = Buffer.alloc(32); b.writeUInt32BE(n, 0); return b; };
 
 test('the used ids are read in slices: the same ids as one read, the loop given back, no slice longer than its bound', async () => {
-  const { readUsedRounds, readUsedRoundsSliced, pruneUnusedRounds } = await import('../src/transcript-prune.js');
+  const { idKey, readUsedRounds, readUsedRoundsSliced, pruneUnusedRounds } = await import('../src/transcript-prune.js');
   const db = openStore(':memory:');
   const N = 20000;
+  db.exec('CREATE TABLE plain_marks (round_id BLOB, n INTEGER)');
+  const plainIns = db.prepare('INSERT INTO plain_marks VALUES (?, ?)');
   const ins = db.prepare('INSERT INTO head_to_head_decisions (round_id, decision) VALUES (?, ?)');
   db.exec('BEGIN');
+  for (let n = 0; n < 300; n++) plainIns.run(id(700000 + n), n);
   for (let n = 1; n <= N; n++) ins.run(id(n), '{"results":[],"reveals":[]}');
   db.exec('COMMIT');
   db.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 1), Buffer.from([1]));
@@ -72,19 +75,21 @@ test('the used ids are read in slices: the same ids as one read, the loop given 
   assert.ok(totalRows >= once.ids.size, `the stub saw the read rows (${totalRows} of ${once.ids.size})`);
   assert.ok(maxCallRows <= page, `no call reads more than its page bound (${maxCallRows})`);
   assert.ok(yieldsWithRows >= Math.floor(N / page / sliceMs), `the loop is given back between row-bearing slices (${yieldsWithRows} of ${yields} yields)`);
-  assert.ok(longest <= sliceMs + 1, `no slice runs more than its bound of queries (${longest})`);
+  assert.ok(longest <= sliceMs, `no slice runs more than its bound of queries (${longest})`);
   assert.ok(longestRows <= sliceMs * page, `no slice reads more than its bound of rows between yields (${longestRows})`);
-  // A mark after `entries` (index 0) is already scanned still lands in the temp trigger and stays at the next pass.
-  db.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 5), Buffer.from([5]));
-  db.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 6), Buffer.from([6]));
+  // A fresh store ensures readUsedRounds above did not pre-create the temp triggers on this connection.
+  const markDb = openStore(':memory:');
+  markDb.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 5), Buffer.from([5]));
+  markDb.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 6), Buffer.from([6]));
   let marked = false, markYields = 0;
-  const used = await readUsedRoundsSliced(db, { page, sliceMs: 0, clock: () => 0, yieldNow: async () => {
+  const used = await readUsedRoundsSliced(markDb, { page, sliceMs: 0, clock: () => 0, yieldNow: async () => {
     markYields += 1;
-    if (!marked && markYields === 5) { marked = true; db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(900002), id(N + 5), Buffer.from([5])); }
+    if (!marked && markYields === 5) { marked = true; markDb.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(900002), id(N + 5), Buffer.from([5])); }
   } });
   assert.ok(marked, 'the mark was made during a yield');
-  const r = pruneUnusedRounds({ db, nowMs: 2000, afterRowid: 0, goesAt: () => 1000, used });
-  const left = db.prepare('SELECT round_id FROM rounds').all().map((x) => Buffer.from(x.round_id).readUInt32BE(0));
+  assert.ok(!used.ids.has(idKey(id(N + 5))), 'the mark came after its table was read: only the trigger holds it');
+  const r = pruneUnusedRounds({ db: markDb, nowMs: 2000, afterRowid: 0, goesAt: () => 1000, used });
+  const left = markDb.prepare('SELECT round_id FROM rounds').all().map((x) => Buffer.from(x.round_id).readUInt32BE(0));
   assert.ok(left.includes(N + 5), 'the round marked during the read stays');
   assert.ok(!left.includes(N + 6), 'the unmarked one goes');
   assert.equal(r.deleted, 1);
