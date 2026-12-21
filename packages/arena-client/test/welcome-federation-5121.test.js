@@ -7,8 +7,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pickFederation, depositFederation } from '../src/federations.js';
 
-const B2 = '4dc88be70830d3619fd8742eaf639ab297774850cc68a203aad5b10a21e1fe98', A = 'b18947f085d40df3ce4bc8ac64df9c45256223e88fe7fdbdebf3eae13fb10b73',
-  C = '337ae01ad1e9bb35' + '0'.repeat(48);
+const B2 = '4dc88be70830d3619fd8742eaf639ab297774850cc68a203aad5b10a21e1fe98', A = '337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e',   // kanban #6048: B takes no new deposits since 12-21, A is the open one
+ 
+  C = 'c0ffee01' + '0'.repeat(56);
 const st = [{ federation: B2, status: 'OPEN', load: 8.01, invite: 'fed1b2' }, { federation: A, status: 'OPEN', load: 14.96, invite: 'fed1a' }, { federation: C, status: 'OPEN', load: 105.7, invite: 'fed1c' }];
 
 test('#5121 a deposit (and so the welcome and the login page\'s handover) never picks a federation that takes no new deposits', () => {
