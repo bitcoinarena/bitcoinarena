@@ -85,7 +85,7 @@ function makeAuditor(urls, { closeMs, leadMs = 10_000, now, fetcher }) {
 }
 
 function serveHonest(req, res, revBody = HONEST_REV) {
-  const path = new URL(req.url, 'http://127.0.0.1').pathname;
+  const path = req.url.split('?')[0];
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(path === '/audit-run' ? HONEST_RUN : revBody);
 }
@@ -93,7 +93,7 @@ function serveHonest(req, res, revBody = HONEST_REV) {
 function makeTrickler(state) {
   const space = Buffer.alloc(CHUNK_BYTES, 0x20);
   return (req, res) => {
-    const path = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = req.url.split('?')[0];
     if (path !== '/audit-run') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(HONEST_REV); return; }
     state.started += 1;
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -203,7 +203,7 @@ test('a next-seat read cut by the cutoff while the loop still had time marks the
   let runs = 0;
   const trickling = makeTrickler(trickle);
   const s1 = await startServer(t, (req, res) => {
-    if (new URL(req.url, 'http://127.0.0.1').pathname === '/audit-run' && ++runs > 1) return trickling(req, res);
+    if (req.url.split('?')[0] === '/audit-run' && ++runs > 1) return trickling(req, res);
     return serveHonest(req, res);
   });
 
@@ -223,4 +223,21 @@ test('a next-seat read cut by the cutoff while the loop still had time marks the
   assert.equal(done, 'late');
   assert.equal(posted.length, 0);
   assert.ok(t0 + took <= lastMs, `finished at ${t0 + took} <= lastMs ${lastMs} (took ${took} ms)`);
+});
+
+test('on regtest\'s 5 s window the read margin is a fifth of the 833 ms lead, so a pass on the first tick still reads', async () => {
+  const waits = [];
+  const t0 = 1_000_000;
+  const self = seats[6].pubkey;
+  const auditor = new H2hAuditor({
+    selfKey: self, prove: () => new Uint8Array(81), outputOf: () => new Uint8Array(32), sign: () => new Uint8Array(64),
+    due: () => [{ roundId, closeMs: t0 + 5000, leadMs: 833 }],
+    eligibleFor: () => ({ eligible: new Map([[toHex(self), 1n]]), total: 1n }),
+    dataFor: async (_rid, from, maxWaitMs) => { waits.push({ from, maxWaitMs }); return null; },
+    now: () => t0 + 2999,
+    post: async () => 0,
+  });
+  await auditor.pass();
+  assert.deepEqual(waits, [{ from: 0, maxWaitMs: 1002 }]);
+  assert.equal(auditor.done.has(toHex(roundId)), false, 'a round whose entries are not all agreed is left for the next pass');
 });
