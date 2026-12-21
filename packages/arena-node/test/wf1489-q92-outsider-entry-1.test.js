@@ -9,6 +9,7 @@
 // SAFE: lockless entries a stranger posts for free do not grow the cost of an honest player's POST /entry without bound.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { StatementSync } from 'node:sqlite';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { lockRound } from './lock-round-fixture.js';
@@ -39,8 +40,8 @@ async function makeStranger(w, d) {
   return { handout: encodeHandout(dealt.handout), entry: encodeEntryContract(entry) };
 }
 
-async function postDoor(d, path, body) {
-  const r = await fetch(`${base(d)}${path}`, { method: 'POST', body });
+async function postDoor(d, path, body, headers = {}) {
+  const r = await fetch(`${base(d)}${path}`, { method: 'POST', body, headers });
   const detail = r.status === 201 ? '' : (await r.text()).slice(0, 120);
   if (r.status === 201) await r.arrayBuffer();
   return `${r.status}${detail ? ':' + detail : ''}`;
@@ -52,6 +53,11 @@ async function strangerEntry(w, d) {
   return { status: await postDoor(d, '/entry', s.entry) };
 }
 
+// Both nodes run in this process: their entry relays and timers execute statements at any moment. Only work in the async context of a
+// request carrying the probe's header is counted.
+const probing = new AsyncLocalStorage();
+const PROBE = { 'x-test-probe': '1' };
+
 // executions, not prepares: a statement prepared before the probe (in a constructor, or kept by store.js's cache) counts too
 async function measureDoor(d, fn) {
   const { run, get, all, iterate } = StatementSync.prototype;
@@ -61,6 +67,7 @@ async function measureDoor(d, fn) {
   let rowsReturned = 0;
   let lockReads = 0;
   const record = (stmt, args, isRead) => {
+    if (!probing.getStore()) return;
     const sql = stmt.sourceSQL;
     if (!/\bentries\b/i.test(sql)) return;
     if (isRead) entryReads++;
@@ -68,33 +75,42 @@ async function measureDoor(d, fn) {
   };
   Object.assign(StatementSync.prototype, {
     run(...args) { record(this, args, false); return run.apply(this, args); },
-    get(...args) { record(this, args, true); const row = get.apply(this, args); if (row !== undefined) rowsReturned++; return row; },
-    all(...args) { record(this, args, true); const rows = all.apply(this, args); rowsReturned += rows.length; return rows; },
-    *iterate(...args) { record(this, args, true); for (const row of iterate.apply(this, args)) { rowsReturned++; yield row; } },
+    get(...args) { record(this, args, true); const row = get.apply(this, args); if (row !== undefined && probing.getStore()) rowsReturned++; return row; },
+    all(...args) { record(this, args, true); const rows = all.apply(this, args); if (probing.getStore()) rowsReturned += rows.length; return rows; },
+    *iterate(...args) { record(this, args, true); for (const row of iterate.apply(this, args)) { if (probing.getStore()) rowsReturned++; yield row; } },
   });
   for (const name of Object.keys(origLocks)) {
-    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { lockReads++; return origLocks[name].apply(this, args); };
+    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { if (probing.getStore()) lockReads++; return origLocks[name].apply(this, args); };
   }
+  const { emit } = d.http;
+  d.http.emit = (event, req, ...rest) => probing.run(req?.headers?.['x-test-probe'], () => emit.call(d.http, event, req, ...rest));
   let status;
   try {
     status = await fn();
   } finally {
+    d.http.emit = emit;
     Object.assign(StatementSync.prototype, { run, get, all, iterate });
     for (const [name, orig] of Object.entries(origLocks)) d.round[name] = orig;
   }
   const entryPlans = [...entryQueries.entries()].map(([sql, args]) =>
-    d.round.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((r) => String(r.detail)));
+    ({ sql, plan: d.round.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((r) => String(r.detail)) }));
   return { status, entryReads, rowsReturned, lockReads, entryPlans };
 }
 
 // a search of entries that only round_id narrows visits the whole round, whichever index serves it
-const wholeRoundScan = (plans) => plans.flat().filter((line) => /\bSCAN\s+(?:entries|e)\b|\bSEARCH\s+(?:entries|e)\b.*\(round_id=\?\)/i.test(line));
+const wholeRoundScan = (statements) => statements.flatMap(({ sql, plan }) => {
+  // the plan names the table by the alias the statement gives it
+  const aliases = [...sql.matchAll(/(?:\bFROM\b|\bJOIN\b|,)\s*entries\s+(?:AS\s+)?(\w+)/gi)].map((m) => m[1]);
+  const names = ['entries', ...aliases].join('|');
+  const whole = new RegExp(`\\bSCAN\\s+(?:${names})\\b|\\bSEARCH\\s+(?:${names})\\b.*\\(round_id=\\?\\)`, 'i');
+  return plan.filter((line) => whole.test(line));
+});
 
 test('#1489 q92 outsider-entry-1: free lockless entries in a paid game round do not make each later POST /entry scan the round', async () => {
   const w = await lockRound({ n: 2, endMs: testNow() + 1800000 });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 100);
-    const d0 = w.nodes[0], d1 = w.nodes[1];
+    const d0 = w.nodes[0];
     const counts = {};
     const N = Number(process.env.Q92_N || 300);
     for (let i = 0; i < N; i += 25) {
@@ -102,12 +118,9 @@ test('#1489 q92 outsider-entry-1: free lockless entries in a paid game round do 
       for (const g of got) counts[g.status] = (counts[g.status] || 0) + 1;
     }
     const stored = d0.round.entriesOf(w.rid).length;
-    const drainUntil = Date.now() + 5000;
-    while (d1.round.entriesOf(w.rid).length < stored && Date.now() < drainUntil) await new Promise((r) => setTimeout(r, 50));
-    await new Promise((r) => setTimeout(r, 50));
     const probe = await makeStranger(w, d0);
-    const handoutWork = await measureDoor(d0, () => postDoor(d0, '/handout', probe.handout));
-    const entryWork = await measureDoor(d0, () => postDoor(d0, '/entry', probe.entry));
+    const handoutWork = await measureDoor(d0, () => postDoor(d0, '/handout', probe.handout, PROBE));
+    const entryWork = await measureDoor(d0, () => postDoor(d0, '/entry', probe.entry, PROBE));
     const handouts = d0.round.handoutCount(w.rid);
     const handoutScans = wholeRoundScan(handoutWork.entryPlans);
     const entryScans = wholeRoundScan(entryWork.entryPlans);

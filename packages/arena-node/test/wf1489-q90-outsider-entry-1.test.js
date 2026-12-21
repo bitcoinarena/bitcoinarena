@@ -8,6 +8,7 @@
 // SAFE: the work of a batch proposal does not grow with lockless orders the book can never hold.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { StatementSync } from 'node:sqlite';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { lockRound } from './lock-round-fixture.js';
@@ -49,6 +50,11 @@ async function strangerOrder(w, d) {
   return `${r.status}${t ? ':' + t : ''}`;
 }
 
+// Both nodes run in this process, and their timers execute statements at any moment. Only work in the async context of a request
+// carrying the probe's header is counted.
+const probing = new AsyncLocalStorage();
+const PROBE = { 'x-test-probe': '1' };
+
 // executions, not prepares: a statement prepared before the probe (in a constructor, or kept by store.js's cache) counts too
 async function measureProposalWork(d, fn) {
   const { get, all, iterate } = StatementSync.prototype;
@@ -56,19 +62,22 @@ async function measureProposalWork(d, fn) {
   let rowsReturned = 0;
   let entriesQueries = 0;
   let lockReads = 0;
-  const record = (stmt) => { if (/\bentries\b/i.test(stmt.sourceSQL)) entriesQueries++; };
+  const record = (stmt) => { if (probing.getStore() && /\bentries\b/i.test(stmt.sourceSQL)) entriesQueries++; };
   Object.assign(StatementSync.prototype, {
-    get(...args) { record(this); const row = get.apply(this, args); if (row !== undefined) rowsReturned++; return row; },
-    all(...args) { record(this); const rows = all.apply(this, args); rowsReturned += rows.length; return rows; },
-    *iterate(...args) { record(this); for (const row of iterate.apply(this, args)) { rowsReturned++; yield row; } },
+    get(...args) { record(this); const row = get.apply(this, args); if (row !== undefined && probing.getStore()) rowsReturned++; return row; },
+    all(...args) { record(this); const rows = all.apply(this, args); if (probing.getStore()) rowsReturned += rows.length; return rows; },
+    *iterate(...args) { record(this); for (const row of iterate.apply(this, args)) { if (probing.getStore()) rowsReturned++; yield row; } },
   });
   for (const name of Object.keys(origLocks)) {
-    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { lockReads++; return origLocks[name].apply(this, args); };
+    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { if (probing.getStore()) lockReads++; return origLocks[name].apply(this, args); };
   }
+  const { emit } = d.http;
+  d.http.emit = (event, req, ...rest) => probing.run(req?.headers?.['x-test-probe'], () => emit.call(d.http, event, req, ...rest));
   let result;
   try {
     result = await fn();
   } finally {
+    d.http.emit = emit;
     Object.assign(StatementSync.prototype, { get, all, iterate });
     for (const [name, orig] of Object.entries(origLocks)) d.round[name] = orig;
   }
@@ -90,7 +99,7 @@ test('#1489 q90 outsider-entry-1: lockless orders a stranger posts for free are 
     const stored = d0.round.entriesOf(w.rid).length;
     const k = Math.floor(testNow() / d0.orderBook.intervalMs);
     const work = await measureProposalWork(d0, async () => {
-      const pr = await fetch(`${base(d0)}/batch-proposal?round=${toHex(w.rid)}&k=${k}`);
+      const pr = await fetch(`${base(d0)}/batch-proposal?round=${toHex(w.rid)}&k=${k}`, { headers: PROBE });
       return { status: pr.status, body: await pr.json() };
     });
     console.log('  FACTS (q90 outsider-entry-1):', JSON.stringify({
