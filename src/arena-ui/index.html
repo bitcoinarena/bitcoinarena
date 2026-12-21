@@ -10721,7 +10721,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const framesOf = (gid) => { const g = (window.ARENA_GAMES_FULL || []).find((x) => x && String(x.id).toLowerCase() === String(gid).toLowerCase()); const m = g && g.manifest; return !!(m && window.ARENA_PLAY_FRAME !== false && !window.ARENA_FRAME && ARENACLIENT.frameSpeaks({ game: { name: m.gameName, version: Number(m.version) } })); };
       const tileFrames = framesOf(id);
       const openRows = () => (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000
-        && (!tileFrames || framesOf(ARENACLIENT.toHex(r.contract.gameId))) && (freeOffered || !r.free));
+        && (!tileFrames || framesOf(ARENACLIENT.toHex(r.contract.gameId))) && (freeOffered || !r.free)
+        && (r.free || !ARENACLIENT.versionTakesStake || ARENACLIENT.versionTakesStake(ARENACLIENT.toHex(r.contract.gameId))));   // kanban #6051: an unlisted version is never offered for a stake
       // THE TILE'S OWN VERSION FIRST (kanban #5131, Chrome live 2026-12-16 02:40Z: the RPS tile plays v18, framed in this tab, but its 100 sat card
       // joined the soonest round of the family - a v17 one, 36 open beside 18 of v18 - and the tab left for the hoster): the family's other
       // versions only when the tile's has no round of that kind

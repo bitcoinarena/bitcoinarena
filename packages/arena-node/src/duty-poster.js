@@ -699,6 +699,13 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
         return { ok: false, why: `NOT POSTED: ${no.text}` };
       }
       notPosted.delete(game); }
+    // LISTED BY THE CENSUS ITS ROUNDS COMMIT TO, OR NOTHING IS POSTED (kanban #6051): a page takes no stake on an unlisted version
+    { const l = guard.gridListed({ entries: census.entries, templates: built.templates });
+      if (!l.ok) {
+        say({ dutyDay: 'NOT POSTED', game, why: l.why, protocol: protocolVersion, censusHeight: Number(kind.fields.censusHeight) });
+        notPosted.set(game, { atMs: now(), game, why: l.why, protocol: protocolVersion });
+        return { ok: false, why: `NOT POSTED: ${l.why}` };
+      } }
     const sent = await publishGridTx({ outs: built.outs, rpc: walletCall(wallet.wallet), feeRate: opts.feeRate, dry: env.ARENA_GRID_DRY === '1' });
     if (sent.dry) return { ok: false, dry: true, accepted: sent.accepted, reject: sent.reject, bytes: sent.vsize, feeSat: String(sent.fee), series: built.ids.map(toHex), rounds: built.rounds };
     // NAMED FUNDED HERE, AND IN THE FUNDED FILE THIS MACHINE'S SEATS SHARE (as the runner named them), before any seat is asked

@@ -39,6 +39,7 @@
 // it shows in its own words. Its answer goes back to that one origin.
 //
 // One scope with the rest of the page bundle (tools/bundle.js): every top-level name here starts with handoff/HANDOFF or confirm/CONFIRM.
+import { listingOf } from '../../arena-protocol/src/game-registry.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
@@ -842,6 +843,14 @@ export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0,
   const late = Number(open[open.length - 1].entryCloseMs);
   return open.find(fits) || open.find((r) => Number(r.entryCloseMs) === late);
 }
+
+/**
+ * WHETHER A VERSION'S ROUNDS ARE OFFERED FOR A STAKE (kanban #6051, live 2026-12-21: Next Block v14's grid was drawn from a census where 6 nodes named
+ * v14, one short of listed (game-listing.js). The tile offered v14 over the listed v12, moved the stake's e-cash and only then refused the entry "not
+ * listed by the census" - for every player). A version the newest checked census does not list is not offered, so the family's newest listed one is.
+ * No census checked yet: offered as before, the entry's own check (gameIsKnownGood) still stands.
+ */
+export function versionTakesStake(gameId, listing = listingOf(gameId)) { return !!(listing && (listing.listed === true || listing.noCensus === true)); }
 
 /**
  * A DAY ROUND WHOSE SEATS HOLD NO DAY (kanban #5381, Orange Pill Run 12-18: round 67066f0d answered GET /day-board 409 "this seat holds no level of
