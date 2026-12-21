@@ -82,7 +82,7 @@ async function market(keyBase, extra) {
   const b0 = await leaderOf(k0).orderBook.lead(w.rid, k0);
   assert.equal(b0.certified, true, b0.why);
   assert.equal(b0.orderIds.length, 5);
-  return { w, base, batch, take, withoutBodies, sell, cancel, P, Q, leaderOf };
+  return { w, base, batch, take, withoutBodies, sell, cancel, P, Q, leaderOf, carried };
 }
 
 const certifiedWith = (r, want, notWant = []) => {
@@ -95,7 +95,23 @@ const certifiedWith = (r, want, notWant = []) => {
 
 test('kanban #5365, below version 40: two sells held by different seat groups are not carried together', { timeout: 300000 }, async (t) => {
   const m = await market(0xc0, {});
-  const { w, take, sell, P } = m;
+  const { w, take, sell, P, carried } = m;
+  const waitCert = async (k) => {
+    const by = testNow() + 5000;
+    while (w.nodes.some((d) => !carried(d, k))) {
+      assert.ok(testNow() < by, `batch ${k} certificate did not reach all seats`);
+      await wait(5);
+    }
+  };
+  // carry unbatched leftovers on every seat so the next subtest's sells do not tie with them by id (kanban #5859)
+  const drain = async (r, evs) => {
+    await waitCert(r.k);
+    const left = evs.filter((e) => !r.carried.includes(e.id));
+    if (!left.length) return;
+    const d = await m.batch(() => { for (const e of left) take(e, w.nodes); });
+    certifiedWith(d, left);
+    await waitCert(d.k);
+  };
   try {
     await t.test('A held by L + o[0..3], B by L + o[2..5]: one of them is carried and the batch is certified', async () => {
       const A = sell(P, 1), Bs = sell(P, 2);
@@ -103,12 +119,14 @@ test('kanban #5365, below version 40: two sells held by different seat groups ar
       assert.equal(r.a.ok, true, r.a.why);
       assert.equal(r.a.certified, true, `not certified: heldBy ${r.a.heldBy}, ${JSON.stringify(r.a.refused)}`);
       assert.equal(r.carried.filter((id) => id === A.id || id === Bs.id).length, 1, 'the batch should carry exactly one of A and B');
+      await drain(r, [A, Bs]);
     });
     await t.test('the same split plus sell C every seat holds: C and one of A, B are carried, certified', async () => {
       const A = sell(P, 3), Bs = sell(P, 4), C = sell(P, 5);
       const r = await m.batch((L, o) => { take(A, [L, ...o.slice(0, w.needed - 1)]); take(Bs, [L, ...o.slice(o.length - (w.needed - 1))]); take(C, [L, ...o]); });
       certifiedWith(r, [C]);
       assert.equal(r.carried.filter((id) => id === A.id || id === Bs.id).length, 1);
+      await drain(r, [A, Bs, C]);
     });
     await t.test('two sells the same needed seats hold: both carried', async () => {
       const A = sell(P, 6), Bs = sell(P, 7);
