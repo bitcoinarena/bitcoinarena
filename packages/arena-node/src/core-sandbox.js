@@ -257,6 +257,7 @@ export function shutdownSupervisor() {
       try { sup.deaths.close(); } catch { /* closed */ }
       sup.worker.terminate().then(() => resolve(), () => resolve());
     };
+    // Covers a supervisor thread that is wedged and never fires its own SHUTDOWN_WAIT_MS timer.
     const timer = setTimeout(finish, SHUTDOWN_WAIT_MS + 1000);
     sup.worker.on('message', onMsg);
     sup.worker.once('exit', finish);

@@ -101,6 +101,12 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
   const children = new Map();   // group -> { p, ready, queued, said, started, cores: Set<id>, idle }
   const liveChildren = new Set();   // every spawned child until its exit event fires (libuv reaps it)
   let shuttingDown = false;
+  let shutdownFinish = null;
+  const finishShutdown = () => {
+    if (!shutdownFinish) return;
+    const done = shutdownFinish; shutdownFinish = null;
+    done();
+  };
   /** A core gone: its death said on the report port first, then the node thread woken (as the exit event did before #3557). */
   const gone = (id, { code = 1, error = null, caught = 0, high = 0 } = {}) => {
     const c = cores.get(id);
@@ -165,11 +171,6 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
       if (children.get(group) !== k) return;
       children.delete(group);
       if (k.idle) { clearTimeout(k.idle); k.idle = null; }
-      if (shuttingDown) {
-        k.queued = null;
-        for (const id of [...k.cores]) gone(id, { code: 1, error: `the core process ended (${why})` });
-        return;
-      }
       if (k.said.trim()) console.log(`[sandbox] the core process ended (${why}): ${k.said.trim().slice(0, 300)}`);
       // A BWRAP THAT NEVER STARTED THE RUNNER (no user namespaces on this machine, say) is the machine's, not a core's: in 'auto' the core
       // process is started again under the permission model alone, with what was waiting for it, and that is said once
@@ -192,8 +193,8 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
       // only this process's cores: every other core's process is its own (kanban #3732)
       for (const id of [...k.cores]) gone(id, { code: 1, error: `the core process ended (${why})` });
     };
-    p.on('exit', (code, signal) => { liveChildren.delete(k); lost(signal || `exit ${code}`); });
-    p.on('error', (e) => { if (p.pid === undefined) liveChildren.delete(k); lost(String((e && e.code) || e).slice(0, 100)); });
+    p.on('exit', (code, signal) => { liveChildren.delete(k); if (!liveChildren.size) finishShutdown(); lost(signal || `exit ${code}`); });
+    p.on('error', (e) => { if (p.pid === undefined) { liveChildren.delete(k); if (!liveChildren.size) finishShutdown(); } lost(String((e && e.code) || e).slice(0, 100)); });
     p.unref();
     if (p.channel && typeof p.channel.unref === 'function') p.channel.unref();
     children.set(group, k);
@@ -212,33 +213,19 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
     shuttingDown = true;
     for (const k of children.values()) { if (k.idle) { clearTimeout(k.idle); k.idle = null; } }
     children.clear();
-    const waiting = [...liveChildren].filter((k) => k.p.exitCode === null && k.p.signalCode === null && k.p.pid !== undefined);
-    if (!waiting.length) {
-      try { parentPort.postMessage({ type: 'shutdown-done', pending: 0 }); } catch { /* closed */ }
-      return;
-    }
-    let pending = waiting.length;
-    let settled = false;
-    const cleanups = [];
-    const finish = () => {
-      if (settled) return;
-      settled = true;
+    const timer = setTimeout(finishShutdown, SHUTDOWN_WAIT_MS);
+    shutdownFinish = () => {
       clearTimeout(timer);
-      for (const fn of cleanups) fn();
+      const pending = liveChildren.size;
       if (pending > 0) console.log(`[sandbox] core supervisor shutdown timed out after ${SHUTDOWN_WAIT_MS} ms with ${pending} child(ren) still running`);
       try { parentPort.postMessage({ type: 'shutdown-done', pending }); } catch { /* closed */ }
     };
-    const timer = setTimeout(finish, SHUTDOWN_WAIT_MS);
-    const doneOne = () => { if (--pending <= 0) finish(); };
-    for (const k of waiting) {
-      const onExit = () => doneOne();
-      const onErr = () => { if (k.p.pid === undefined) doneOne(); };
-      k.p.once('exit', onExit);
-      k.p.on('error', onErr);
-      cleanups.push(() => { k.p.off('exit', onExit); k.p.off('error', onErr); });
+    for (const k of liveChildren) {
+      if (k.p.exitCode !== null || k.p.signalCode !== null || k.p.pid === undefined) { liveChildren.delete(k); continue; }
       try { k.p.disconnect(); } catch { /* gone */ }
       try { k.p.kill('SIGKILL'); } catch { /* gone */ }
     }
+    if (!liveChildren.size) finishShutdown();
   };
   parentPort.on('message', (m) => {
     if (m.type === 'shutdown') { shutdown(); return; }

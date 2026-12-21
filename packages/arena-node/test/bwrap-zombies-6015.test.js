@@ -84,20 +84,21 @@ test('#6015: replayInWorker leaves no zombie or live sandbox child after N answe
   assert.equal(live.length, 0, `expected 0 live sandbox children after ${N} answering replays, got ${live.length}: ${JSON.stringify(live.map((x) => ({ pid: x.pid, comm: x.comm })))}`);
 });
 
-test('#6015: replayInWorker leaves no zombie or live sandbox child after N runs that fail post-load', async (t) => {
+test('#6015: replayInWorker rejects with the original error and leaves no zombie after N throws post-load', async (t) => {
   if (SKIP_REASON) { console.log(`#6015 skipped: ${SKIP_REASON}`); t.skip(SKIP_REASON); return; }
   const before = zombiesOf(process.pid);
   for (let i = 0; i < N; i++) {
-    // Valid core loads first, then ticks[0].tick throws TypeError outside replay()'s try/catch, hitting the worker's catch branch.
-    const r = await replayInWorker({ ...TRANSCRIPT, ticks: [null] }, { ...ENTRY, id: `fail-${i}` }, { core: CORE, seedWord: 1 })
-      .then((res) => res, (e) => ({ ok: false, why: e.message }));
-    assert.equal(r.ok, false);
+    // Valid core loads first, then ticks[0].tick throws TypeError outside replay()'s try/catch.
+    await assert.rejects(
+      () => replayInWorker({ ...TRANSCRIPT, ticks: [null] }, { ...ENTRY, id: `fail-${i}` }, { core: CORE, seedWord: 1 }),
+      (err) => err instanceof TypeError && /reading 'tick'/.test(err.message),
+    );
   }
   await sleep(500);
   const after = zombiesOf(process.pid).filter((z) => !before.some((b) => b.pid === z.pid));
   const live = liveSandboxKids(process.pid);
-  assert.equal(after.length, 0, `expected 0 zombie children after ${N} failing replays, got ${after.length}: ${JSON.stringify(after)}`);
-  assert.equal(live.length, 0, `expected 0 live sandbox children after ${N} failing replays, got ${live.length}: ${JSON.stringify(live.map((x) => ({ pid: x.pid, comm: x.comm })))}`);
+  assert.equal(after.length, 0, `expected 0 zombie children after ${N} throwing replays, got ${after.length}: ${JSON.stringify(after)}`);
+  assert.equal(live.length, 0, `expected 0 live sandbox children after ${N} throwing replays, got ${live.length}: ${JSON.stringify(live.map((x) => ({ pid: x.pid, comm: x.comm })))}`);
 });
 
 test('#6015: replayInWorker without a core spawns no sandbox child and leaves no zombie', async (t) => {
