@@ -156,6 +156,19 @@
     }
     return null;
   }
+  /**
+   * kanban #6029: ONE START FILE FROM THE LOBBY'S SEAT, if it holds the pinned bytes: { b, type } or null (no lobby, a miss, a refusal, a
+   * network failure, or bytes that hash to something else - the caller then asks the hoster). `fetcher` is fetch, `sha256hex(b)` a
+   * promise of the bytes' hex digest.
+   */
+  function lobbyFirst(lobby, path, hash, fetcher, sha256hex) {
+    if (!lobby) return Promise.resolve(null);
+    return Promise.resolve().then(function () { return fetcher(lobby + path, { mode: 'cors', cache: 'force-cache', credentials: 'omit' }); })
+      .then(function (r) {
+        if (!r || !r.ok) return null;
+        return r.arrayBuffer().then(function (b) { return sha256hex(b).then(function (h) { return h === hash ? { b: b, type: r.headers.get('content-type') } : null; }); });
+      }).then(null, function () { return null; });
+  }
   function clock(ms) { var s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
   /** The lobby Unity draws while the run is held (DailyLobby.LobbyState): no rows - the lobby is the login page's - only this join. */
   function lobbyOf(join, h, seats) {
@@ -252,7 +265,7 @@
     return n > 0 ? n : null;
   }
 
-  W.NB_HOSTED = { lobbyOriginOf: lobbyOriginOf, runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, servedLocally: servedLocally, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
+  W.NB_HOSTED = { lobbyOriginOf: lobbyOriginOf, lobbyFirst: lobbyFirst, runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, servedLocally: servedLocally, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
     joinAt: joinAt, lobbyOf: lobbyOf, outsideOf: outsideOf, klinesOf: klinesOf, tickerOf: tickerOf, headerOf: headerOf, heightsOf: heightsOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
@@ -380,10 +393,7 @@
   // kanban #6029: THE FIRST LOAD ASKS THE LOBBY'S SEAT FIRST - the lobby fetched these files there on the tile tap, so the browser has them
   // under that URL; every byte is still hashed against the pin below, and a miss, a refusal or a wrong hash falls back to the hoster
   var LOBBY = null; try { LOBBY = lobbyOriginOf({ here: location.href, ancestors: location.ancestorOrigins, referrer: document.referrer }); } catch (e) { LOBBY = null; }
-  var fromLobby = function (path) {
-    if (!LOBBY || W.unityInstance) return Promise.resolve(null);
-    return realFetch(LOBBY + path, { mode: 'cors', cache: 'force-cache', credentials: 'omit' }).then(function (r) { return r.ok ? r : null; }, function () { return null; });
-  };
+  var sha256hex = function (b) { return crypto.subtle.digest('SHA-256', b).then(hexOf); };
   var fromHoster = function (path) {
     if (!W.unityInstance) return realFetch(path, { cache: 'force-cache' });
     return C.handoffHosterFetch(path, { handoff: h, origin: location.origin, verify: verify, fetcher: realFetch,
@@ -397,11 +407,7 @@
     var r = routeOf(url, location.href, FILES.paths);
     if (r === null) return realFetch(input, init);
     if (r.refused) { console.error('[hosted] refused: ' + r.refused); return Promise.reject(new Error(r.refused)); }
-    var pinned = function (b) { return crypto.subtle.digest('SHA-256', b).then(function (dg) { return hexOf(dg) === r.hash; }); };
-    return fromLobby(r.asset).then(function (lr) {
-      if (!lr) return null;
-      return lr.arrayBuffer().then(function (b) { return pinned(b).then(function (ok) { return ok ? { b: b, type: lr.headers.get('content-type') } : null; }); }, function () { return null; });
-    }).then(function (got) {
+    return lobbyFirst(W.unityInstance ? null : LOBBY, r.asset, r.hash, realFetch, sha256hex).then(function (got) {
       if (got) { W.NB_HOSTED.fetched[r.hash] = got.b.byteLength; W.NB_HOSTED.fromLobby = (W.NB_HOSTED.fromLobby || 0) + 1;
         return new Response(got.b, { status: 200, headers: { 'content-type': got.type || 'application/octet-stream' } }); }
       return fromHoster(r.asset).then(function (res) {

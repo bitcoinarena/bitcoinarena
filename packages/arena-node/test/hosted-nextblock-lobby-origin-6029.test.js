@@ -24,3 +24,21 @@ test('#6029 framed in the lobby tab: the parent seat; on its own page: the refer
   assert.equal(lobbyOriginOf({ here: HERE }), null);
   assert.equal(lobbyOriginOf({ here: HERE, ancestors: ['null'], referrer: '' }), null);
 });
+
+test('#6029 lobbyFirst: the lobby`s pinned bytes are used; a miss, a refusal, a failure or wrong bytes give null (the hoster then)', async () => {
+  const { lobbyFirst } = shell();
+  const { createHash } = await import('node:crypto');
+  const good = new TextEncoder().encode('the pinned start file'), bad = new TextEncoder().encode('something else');
+  const hex = (b) => createHash('sha256').update(Buffer.from(b)).digest('hex');
+  const sha = (b) => Promise.resolve(hex(b));
+  const H = hex(good), P = '/asset/' + H, L = 'https://seat2.example.io';
+  const asked = [];
+  const answer = (body, status = 200) => async (url, init) => { asked.push([url, init]); return new Response(body, { status, headers: { 'content-type': 'application/octet-stream' } }); };
+  const got = await lobbyFirst(L, P, H, answer(good), sha);
+  assert.equal(Buffer.from(got.b).toString(), 'the pinned start file');
+  assert.equal(JSON.stringify(asked[0]), JSON.stringify([L + P, { mode: 'cors', cache: 'force-cache', credentials: 'omit' }]));
+  assert.equal(await lobbyFirst(L, P, H, answer(bad), sha), null, 'wrong bytes: the hoster');
+  assert.equal(await lobbyFirst(L, P, H, answer('no', 404), sha), null, 'a miss: the hoster');
+  assert.equal(await lobbyFirst(L, P, H, async () => { throw new TypeError('Failed to fetch'); }, sha), null, 'CORS refused / offline: the hoster');
+  assert.equal(await lobbyFirst(null, P, H, answer(good), sha), null, 'no lobby known: the hoster');
+});
