@@ -7230,10 +7230,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // is gathered by gatherFinal on every tick below; running the whole close for it again - its postings re-checked, its
     // committee drawn again - held each node's loop 60-80 s at a time over 43 such rounds, so neither node answered the
     // other's GET /final-sig and none of them ever became FINAL. A FINAL that lands still runs it (`turned`).
+    // §13C's VOID OR FORFEIT WAITS FOR NO POSTING (kanban #6022: 8 rounds closed days ago ran the whole close every minute): a seat past the re-run
+    // window's grace reads it and writes nothing. Only its peers are asked again, below: one not reached yet may hold the agreed re-run.
+    const ruled = (f) => f.state === 'VOID' || f.state === 'FORFEIT';
     const postingShort = () => stored.some((r) => {
       if (decidedHere(r.entryId)) return false;
       const f = resultFinality(round, roundIdBytes, r.entryId);
-      return f.state !== 'FINAL' && f.published !== true;
+      return f.state !== 'FINAL' && !ruled(f) && f.published !== true;
     });
     // closesAtMs is on the round's clock and `until` on this watch's, so the
     // distance is carried across rather than the number.
@@ -7327,6 +7330,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         try { standing = resultFinality(round, roundIdBytes, r.entryId); was = standing.state; } catch { continue; }
         if (was === FINAL) { try { await fileLateObjection(roundIdBytes, r.entryId, standing); } catch (e) { console.error(`[slash] ${e.message}`); } continue; }
         try { if (await gatherFinal(roundIdBytes, r.entryId)) turned = true; } catch (e) { console.error(`[final] ${e.message}`); }
+        if (pastWindow && isFinal(r.entryId) && ruled(standing) && standing.published !== true) {
+          try { await rerunAndFile(roundIdBytes, r.entryId); } catch (e) { console.error(`[rerun] ${e.message}`); }
+        }
       }
       if (shuttingDown) return;
       if (turned || windowDue() || finalSince() || unposted() || suspendedShort() || pendingShort()
