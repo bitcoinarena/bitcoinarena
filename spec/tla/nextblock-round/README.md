@@ -19,6 +19,7 @@ join lead of the page line at `6ee870168c` (at `3f59030eb` the page still has th
 | `Close` | `node/server.js:9269`; `node/verify.js:660, 737` | fork proof first (FORFEIT), then played or FAILED |
 | `Past` | `node/verify.js:1640, 1720` | past the result window: VOID, or FORFEIT on a proven fork |
 | `HosterBlip`, `HosterStop` | `client/handoff.js:125, 539, 559`; `shell.js:333` | 3 s without an answer moves the tab to a later rank; before the game is up there is no failover |
+| `Boot` with `ProbeAll`, `Reload` with `KeptReload` | `shell.js` `runBegunOf`, `runState`; `keepHandoff`, `keptHandoff` | the Next Block v15 shell: every seat asked, nothing begun before enough answered; the tab keeps the handoff |
 | `Reload` | `shell.js:222`; `index.html:3438` (`moveOn`) | the handoff is gone from the address; the lobby does not send the player back |
 | `Stall`, `Restart`, `Link` | - | fault injection; a restart keeps the store (every per-seat variable is a table), and loses only the chain view for a while |
 
@@ -84,7 +85,19 @@ invariant. The results are from TLC 2026.12.16, 2 workers.
 | `W1_witness_played` | violates `WitnessPlayed` | 205761 | 179746 | 21 s | expected: a played run although a seat failed is reachable |
 | `W2_witness_returned` | violates `WitnessReturned` | 46415 | 43062 | 8 s | expected: a counted stake that is returned is reachable |
 
+With the v15 shell (`ProbeAll`, `KeptReload`; run on its branch, line numbers above are of `3f59030eb`):
+
+| Scenario | Result | Distinct | Time | Meaning |
+|---|---|---|---|---|
+| `E1_fixed_hoster_stops` | holds | 104172 | 11 s | rank 1 dies or is silent in a run, second load up to 15 s: played |
+| `E2_fixed_reload` | holds | 70142 | 8 s | the tab is reloaded in a run, load up to 20 s: played |
+| `E3_fixed_slow_second_load` | holds | 437833 | 49 s | second load 20, 35 or 40 s: a run with a carried first mark is never FORFEIT |
+| `E4_fixed_slow_is_failed` | violates `StartedIsPlayed` | 232905 | 28 s | expected: the same loads can end FAILED, past the 25 s lag bound every later mark is refused |
+| `E5_fixed_two_faults` | holds | 2984570 | 306 s | two of: hoster dies, reload, one seat silent 15 s; entries from start + 25 s: never FORFEIT once a first mark is carried |
+
+A second load before the first mark (C1, C6: #5971) is still past the start door: the shell cannot change that.
+
 `D*` use `Alike`: seats in one state stand for one another, which is sound there because no hoster fault is injected.
 
-Traces turned into tests, red at this commit: `packages/arena-node/test/hosted-nextblock-resume-6050.test.js` (C2, C5) and
+Traces turned into tests, red before the v15 shell and green with it: `packages/arena-node/test/hosted-nextblock-resume-6050.test.js` (C2, C5) and
 `packages/arena-client/test/run-begun-again-6050.test.js` (C2, against a real seat).

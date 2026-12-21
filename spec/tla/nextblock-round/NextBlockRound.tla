@@ -23,7 +23,8 @@ CONSTANTS
   Loads,           \* navigation -> the game can record its first tick
   Detect,          \* hoster silent -> the tab has left for the next rank
   HandoverWaits,   \* TRUE: the page waits for Q seats to hold the lock
-  ProbeAll,        \* TRUE: the shell asks every seat whether a run began
+  ProbeAll,        \* TRUE: runBegunOf - every seat asked, nothing begins before Q of them answered
+  KeptReload,      \* TRUE: the tab keeps the handoff, a reload loads the game again at the same hoster
   FirstTap,        \* earliest tap considered
   MaxFaults,       \* fault budget of one behaviour
   FaultKinds,      \* subset of the kinds below
@@ -142,7 +143,8 @@ Probed  == IF ProbeAll THEN \E s \in Seats : Reach(s) /\ mark[s] # None
                        ELSE Reach(1) /\ mark[1] # None
 Longest == LET m == {mark[s] : s \in {x \in Seats : Reach(x)}}
            IN CHOOSE x \in m : \A y \in m : y <= x
-BootDue == pc = "loading" /\ now >= timer /\ now >= Start
+BootDue == /\ pc = "loading" /\ now >= timer /\ now >= Start
+           /\ ProbeAll => Cardinality({s \in Seats : Reach(s)}) >= Q
 Boot ==
   /\ BootDue
   /\ pc' = "run" /\ marked' = None
@@ -234,9 +236,13 @@ HosterStop(l) ==
           /\ pc = "loading" /\ pc' = "stuck"
           /\ UNCHANGED <<now, timer, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store>>
 \* the player reloads the hosted tab: shell.js replaceState took the handoff out of the address
-Reload ==
-  /\ Spend("reload") /\ GameUp /\ pc' = "stuck"
-  /\ UNCHANGED <<now, timer, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store, net>>
+Reload(l) ==
+  /\ Spend("reload") /\ GameUp /\ UNCHANGED net
+  /\ IF KeptReload /\ Reach(hoster)
+     THEN /\ pc' = "loading" /\ timer' = now + l
+          /\ UNCHANGED <<now, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store>>
+     ELSE /\ pc' = "stuck"
+          /\ UNCHANGED <<now, timer, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store>>
 Stall(s, k) ==
   /\ Spend("stall") /\ Up(s) /\ Turn(s) /\ down' = [down EXCEPT ![s] = now + k]
   /\ UNCHANGED <<now, client, store, blind, link>>
@@ -265,8 +271,8 @@ Tick ==
 Next ==
   \/ \E d \in LockTimes : Tap(d)
   \/ \E a \in AcceptTimes, h \in HandTimes : Enter(a, h)
-  \/ \E l \in Loads : Leave(l) \/ HosterBlip(l) \/ HosterStop(l)
-  \/ Boot \/ Mark \/ Reload
+  \/ \E l \in Loads : Leave(l) \/ HosterBlip(l) \/ HosterStop(l) \/ Reload(l)
+  \/ Boot \/ Mark
   \/ \E s \in Seats : RelayEntry(s) \/ TakeLock(s) \/ Door(s) \/ Close(s) \/ Past(s) \/ Restart(s)
   \/ \E s \in Seats, k \in StallTimes : Stall(s, k) \/ Link(s, k)
   \/ Tick
@@ -294,6 +300,8 @@ HonestNeverLoses == Over => ~Taken
 EntryIsPlayed == Over /\ tEntry # None /\ faulted = {} => Signed("PLAYED")
 \* an entry whose first mark the committee carried, played to its end, is signed as played
 StartedIsPlayed == Over /\ Cardinality({s \in Seats : first[s]}) >= Q /\ pc = "ended" => Signed("PLAYED")
+\* a run the committee took a first mark of never ends FORFEIT, however late the tab came back
+StartedNeverForfeit == Over /\ Cardinality({s \in Seats : first[s]}) >= Q => ~Signed("FORFEIT") /\ ~NoQuorumForfeit
 \* no stake lock is made for an entry the seats then refuse as too late (it comes back only at its expiry)
 LockIsEntered == Over /\ faulted = {} => pc # "refused"
 \* every accepted stake ends in a result or a return: every seat that holds the entry has spoken
