@@ -31,7 +31,7 @@
 //    the node's own thread was measured aborting the whole process (node 24.15, "Assertion failed: (env_->execution_async_id())
 //    == (0)").
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
-import { C, ANSWERED, EXITED } from './core-supervisor.js';
+import { C, ANSWERED, EXITED, SHUTDOWN_WAIT_MS } from './core-supervisor.js';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -236,6 +236,33 @@ function supervisorOf() {
     supervisor = { worker, deaths: port1, said: new Map(), live: new Set(), next: 1 };
   }
   return supervisor;
+}
+/** Stop this thread's core supervisor if started and wait for its sandbox children to exit and be reaped (kanban #6015). */
+export function shutdownSupervisor() {
+  const sup = supervisor;
+  if (!sup) return Promise.resolve();
+  supervisor = null;
+  askedAt.clear();
+  cache.clear();
+  if (sweeper) { clearInterval(sweeper); sweeper = null; }
+  return new Promise((resolve) => {
+    let settled = false;
+    const onMsg = (m) => { if (m && m.type === 'shutdown-done') finish(); };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sup.worker.off('message', onMsg);
+      sup.worker.off('exit', finish);
+      try { sup.deaths.close(); } catch { /* closed */ }
+      sup.worker.terminate().then(() => resolve(), () => resolve());
+    };
+    const timer = setTimeout(finish, SHUTDOWN_WAIT_MS + 1000);
+    sup.worker.on('message', onMsg);
+    sup.worker.once('exit', finish);
+    sup.worker.ref();
+    try { sup.worker.postMessage({ type: 'shutdown' }); } catch { finish(); }
+  });
 }
 /** Why a core's thread exited, as its supervisor reported it (a heap death says ERR_WORKER_OUT_OF_MEMORY). */
 function deathOf(sup, id) {

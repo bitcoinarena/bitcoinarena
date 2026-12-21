@@ -34,7 +34,7 @@ import { INPUT_WORDS } from '../../arena-protocol/src/batch.js';
 import { seedWordForEntry, worldSeedWord, worldSlot } from '../../arena-protocol/src/seed.js';
 // AND SINCE KANBAN (spec §0A.6) THE CORE RUNS ONLY IN ITS SANDBOX: no network, no file system, no clock. The loop
 // below is core-driver.js, inside it; this file checks what it hands in and reads back what the core said.
-import { sandboxFor, STRUCK_CALL_MS } from './core-sandbox.js';
+import { sandboxFor, shutdownSupervisor, STRUCK_CALL_MS } from './core-sandbox.js';
 
 const hex = (b) => {
   if (typeof b === 'string') return b.toLowerCase();
@@ -303,20 +303,24 @@ if (!isMainThread && workerData && workerData.blwpReplay) {
   const { transcript, entry, source, options, core } = workerData;
   // THE CORE IS NOT IMPORTED HERE: replay() loads it into its sandbox from its checked files
   Promise.resolve().then(async () => {
-    let inputs = transcript;
-    if (source) {
-      // READ HERE, NOT ON THE DAEMON'S LOOP. Read-only, and only the rows of this one run.
-      const { DatabaseSync } = await import('node:sqlite');
-      const { readTranscript } = await import('./transcript-read.js');
-      const db = new DatabaseSync(source.store, { readOnly: true });
-      try { inputs = readTranscript(db, source.roundId, source.entryId); }
-      finally { try { db.close(); } catch { /* closing */ } }
+    try {
+      let inputs = transcript;
+      if (source) {
+        // READ HERE, NOT ON THE DAEMON'S LOOP. Read-only, and only the rows of this one run.
+        const { DatabaseSync } = await import('node:sqlite');
+        const { readTranscript } = await import('./transcript-read.js');
+        const db = new DatabaseSync(source.store, { readOnly: true });
+        try { inputs = readTranscript(db, source.roundId, source.entryId); }
+        finally { try { db.close(); } catch { /* closing */ } }
+      }
+      parentPort.postMessage(replay(inputs, entry, { ...options, core }));
+      parentPort.close();
+      await shutdownSupervisor();
+    } catch (e) {
+      parentPort.postMessage({ ok: false, why: `the core named for that run could not be loaded: ${e.message}` });
+      parentPort.close();
+      await shutdownSupervisor();
     }
-    parentPort.postMessage(replay(inputs, entry, { ...options, core }));
-    parentPort.close();
-  }, (e) => {
-    parentPort.postMessage({ ok: false, why: `the core named for that run could not be loaded: ${e.message}` });
-    parentPort.close();
   });
 }
 
