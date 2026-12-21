@@ -103,7 +103,7 @@ test('kanban #5365, below version 40: two sells held by different seat groups ar
       await wait(5);
     }
   };
-  // carry unbatched leftovers on every seat so the next subtest's sells do not tie with them by id (kanban #5859)
+  // carry unbatched leftovers on every seat so they cannot tie with the next subtest's sells on holder count and win by id (kanban #5859)
   const drain = async (r, evs) => {
     await waitCert(r.k);
     const left = evs.filter((e) => !r.carried.includes(e.id));
