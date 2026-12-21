@@ -13651,7 +13651,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const signed = servedHeader({ kind: SERVED_KIND.ASSET, subject: fromHex(m[1]), bodyHash: fromHex(m[1]), time: Math.floor(Date.now() / 1000),
           nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
         res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': ASSET_CSP,
-          'cache-control': 'public, max-age=31536000, immutable, no-transform', vary: 'sec-fetch-dest', etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
+          'cache-control': 'public, max-age=31536000, immutable, no-transform', ...(f.varies ? { vary: 'sec-fetch-dest' } : {}), etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
           'cross-origin-resource-policy': 'cross-origin', 'access-control-allow-origin': '*' });   // kanban #6029: hash-named and checked by every reader, so any seat's page may read it (one cached copy for all seats)
         if (req.method === 'HEAD') return res.end();
         const st = createReadStream(f.abs);

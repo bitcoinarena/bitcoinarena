@@ -36,6 +36,7 @@ test('#6029 /asset/<hash> may be read by a page of another origin, bytes unchang
     assert.equal(r.headers.get('access-control-allow-origin'), '*', 'another seat\'s page may read a hash-named file');
     assert.equal(r.headers.get('etag'), `"${hash}"`);
     assert.match(r.headers.get('cache-control') || '', /immutable/);
+    assert.equal(r.headers.get('vary'), null, 'one type for these bytes: fetched ahead or loaded by a script tag, it is one cached copy');
     const b = Buffer.from(await r.arrayBuffer());
     assert.equal(createHash('sha256').update(b).digest('hex'), hash, 'the bytes are the pinned file');
   } finally { await seat.close(); }
