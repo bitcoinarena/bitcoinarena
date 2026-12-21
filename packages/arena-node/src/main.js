@@ -58,6 +58,7 @@ import { resolve as resolvePath } from 'node:path';
 import { hostsFromEnv, hostsReader } from './hosts.js';
 import { statSync, readFileSync, existsSync, writeFileSync, rmSync, renameSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { syncCreatesPerDay } from './sync-service.js';   // kanban #6053
 import { oprfKeyPair } from '../../arena-client/src/sync-crypto.js';   // kanban #3994
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { readAdvertUpdate } from '../../arena-protocol/src/advert-update.js';
@@ -223,7 +224,7 @@ const syncOption = (() => {
     if (!existsSync(keyFile)) writeFileSync(keyFile, Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString('hex') + '\n', { mode: 0o600, flag: 'wx' });
     const seed = String(readFileSync(keyFile, 'utf8')).trim();
     if (!/^[0-9a-f]{64}$/.test(seed)) throw new Error(`${keyFile} is not 32 bytes hex`);
-    return { oprf: oprfKeyPair({ seed: new Uint8Array(Buffer.from(seed, 'hex')) }) };
+    return { oprf: oprfKeyPair({ seed: new Uint8Array(Buffer.from(seed, 'hex')) }), limits: { createsPerAddressDay: syncCreatesPerDay(process.env.ARENA_SYNC_CREATES_PER_DAY, process.env.ARENA_DONATION_NETWORK) } };
   } catch (e) { console.error(`[sync] no sync service: ${e.message}`); return null; }
 })();
 const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };

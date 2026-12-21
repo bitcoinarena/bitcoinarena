@@ -50,6 +50,17 @@ export const SYNC_ANNOUNCE_RESIGN_MS = 24 * 3600e3;
 // numbers are this node's, not the spec's (asked on kanban #3994): an honest sign-in evaluates once per server; a create writes once.
 export const SYNC_EVALS_PER_ADDRESS_HOUR = 30;
 export const SYNC_CREATES_PER_ADDRESS_DAY = 20;
+/**
+ * NEW RECORDS PER ADDRESS AND DAY ON THIS NODE (kanban #6053, live 2026-12-21: 20 a day were used up by one address and every seat refused the next
+ * wallet for 14 h; behind a mobile carrier or a shared line many players are one address). `raw` ARENA_SYNC_CREATES_PER_DAY, a whole number from 1; unset:
+ * SYNC_CREATES_PER_ADDRESS_DAY, on testnet4 SYNC_CREATES_PER_ADDRESS_DAY_TESTNET4. recordsMost still bounds the disk.
+ */
+export const SYNC_CREATES_PER_ADDRESS_DAY_TESTNET4 = 500;
+export function syncCreatesPerDay(raw, network) {
+  const given = String(raw ?? '').trim();
+  if (given) { if (!/^[1-9]\d{0,5}$/.test(given)) throw new Error(`ARENA_SYNC_CREATES_PER_DAY=${given} is not a whole number from 1 to 999999`); return Number(given); }
+  return network === 'testnet4' ? SYNC_CREATES_PER_ADDRESS_DAY_TESTNET4 : SYNC_CREATES_PER_ADDRESS_DAY;
+}
 /** kanban #4869: PUTs, unlocks and forgets whose signature does not verify, per address and hour (an honest page sends none). */
 export const SYNC_BAD_SIGNATURES_PER_ADDRESS_HOUR = 20;
 export const SYNC_RECORDS_MOST = 200000;   // 200k x 1280 bytes = 256 MB at most on this node's disk
