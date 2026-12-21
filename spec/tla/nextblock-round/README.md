@@ -21,6 +21,29 @@ The table below names lines of `3f59030eb`. The parts that v15 changed, at `f8dd
 
 The game's own start is taken as 10 to 20 s: an assumption, it was never measured alone.
 
+## The file rule of `cc944f4349` and the end of the round (kanban #6055)
+
+**Where the model ends.** Until now it ended at the signed result, so it could not see that a played run was never published and
+ended VOID. With `DoorRule` set to "raw" or "name" it goes on to the seats' last word: FINAL or VOID (`X8*`, `X9`). All other
+scenarios still end at the signed result (`DoorRule = "off"`). Not modelled after it: objections and what a re-run finds, full
+relay stores, the settlement transaction, the payout.
+
+| In the model | Code | What is mirrored |
+|---|---|---|
+| `FileRule = "anyseat"`, `FileMissed` | `shell.js:182` `anySeatFile`, `:488` `fromHoster` | a file of a running game comes from any seat of the round; the game does not wait for it (`ModelStreamer.cs`), so the run goes on |
+| `AskOver` | `shell.js:499` `moveOn`; `client/handoff.js:560` | after 30 s without the whole file the hoster is asked once more, 3 s to the headers; no answer moves the tab to a later rank; with none, nothing is navigated |
+| `SlowFile`, `LateHeads` | `lobbyFirst` in `shell.js` (whole body and hash); `handoff.js:566` (headers) | the old limit ended at the headers, the new ones end at the last byte |
+| `DoorKeeps` | seats at `418db0bbfe`: `node/published-transcript.js:25`; `node/server.js:20460`; `node/verify.js:2425, 3060`; `node/relay.js:52` | the transcript door, its read-back and the read from a peer |
+| `Post`, `LastWord` | `node/verify.js` `publish`; `node/finality.js:26, 496, 161`; `protocol/posting.js:96` | five postings by the end + 120 s: FINAL from final_after; else the re-run window; still not five: VOID |
+
+`PostBy` 1, `WindowAfter` 2 and `RerunAfter` 2 stand for 120 s, 600 s and 600 s: only their order matters. The re-run is assumed to agree.
+
+**Can a running game still be moved while another seat answers?** Yes, in one case: no seat gives the whole file within 30 s and the
+hoster then sends no headers within 3 s. The limits count to the last byte, the next seat is asked while the first still sends, and
+no losing download is stopped. Calculated with the shell's own `anySeatFile` on a virtual clock, seven healthy seats, downloads
+sharing the link equally: at 300 KB/s the files of 2.9 MB and more are not here after 30 s, at 500 KB/s those of 5.0 MB and more, at
+1 MB/s the 12.9 MB one. How often the hoster's headers are then late is not measured; `X6*` show what follows when they are.
+
 ## Action to code
 
 | Action | Code | What is mirrored |
@@ -83,7 +106,8 @@ invariant. The results are from TLC 2026.12.16, 2 workers.
 
 ## Results
 
-A to D: the code before v15. E: the first v15 shell. V: v15.
+A to D: the code before v15. E: the first v15 shell. V: v15 before `cc944f4349`. X: the file rule and the transcript door of #6055, old and new side by side.
+Only X was run on the model with the round's end; `V01` and `V11` were run again as a check (same results, `V01` same state count).
 
 | Scenario | Result | States | Distinct | Time | Meaning |
 |---|---|---|---|---|---|
@@ -130,6 +154,23 @@ A to D: the code before v15. E: the first v15 shell. V: v15.
 | `V20_seat_faults` | holds | 1222078 | 1024479 | 120 s | one seat stalled, restarted or out of reach |
 | `V21_lock_accepted_before_the_entry` | holds | 5742 | 4512 | 4 s | the lock first, accepted after up to 90 s: played or no entry |
 | `V22_lock_first_other_hoster_300` | holds | 5296 | 4096 | 4 s | the lock first and another hoster at 300 KB/s |
+| `X1_run_500KB_old` | violates `StartedIsPlayed` | 281834 | 165776 | 28 s | hoster silent or gone in a run, second load at 500 KB/s, old file rule: FAILED |
+| `X1_run_500KB_new` | holds | 48686 | 38381 | 11 s | the same, new file rule: played, the tab never moves |
+| `X2_hoster_stalled_old` | violates `HonestNeverLoses` | 348152 | 259663 | 40 s | the hoster and its seat silent for 5, 15 or 30 s, old rule |
+| `X2_hoster_stalled_new` | holds | 97541 | 84886 | 16 s | the same, new rule |
+| `X3_hoster_gone_old` | violates `StartedIsPlayed` | 61623 | 55954 | 12 s | the hoster gone for good, old rule |
+| `X3_hoster_gone_new` | holds | 41204 | 35243 | 9 s | the same, new rule |
+| `X4_web_door_silent_old` | violates `HonestNeverLoses` | 112286 | 72978 | 15 s | only the hoster's web door silent once the game is up, old rule |
+| `X4_web_door_silent_new` | holds | 12388 | 6889 | 6 s | the same, new rule |
+| `X5_slow_link_old` | holds | 12388 | 6889 | 6 s | a big file on a slow link, old rule: its limit ends at the headers, the tab stays |
+| `X5_slow_link_new` | holds | 23775 | 15541 | 7 s | the same, new rule: no file in 30 s, the hoster answers the last ask, the tab stays |
+| `X6_slow_link_late_headers_new` | violates `StartedIsPlayed` | 58296 | 43934 | 10 s | new rule, the hoster's headers late on the full link: the tab moves, FAILED |
+| `X6_slow_link_never_forfeit_new` | violates `NeverForfeit` | 57204 | 42842 | 9 s | the same: FORFEIT when the 30 s ran before the start |
+| `X7_two_faults_new` | holds | 51457 | 35144 | 9 s | new rule, any two of web door silent, hoster gone, hoster stalled; entries from start + 20 s: the tab never moves |
+| `X8_played_raw_door` | violates `PlayedIsFinal` | 40447 | 14706 | 7 s | the old transcript door: a played run is not FINAL |
+| `X8_raw_door_always_void` | holds | 41998 | 15801 | 7 s | the old door: every played run ends VOID; one without a mark passes |
+| `X8_played_name_door` | holds | 55053 | 17327 | 8 s | the new door: every played run ends FINAL |
+| `X9_name_door_with_faults` | holds | 513435 | 188758 | 52 s | the new door and the new file rule, one hoster fault: every played run ends FINAL |
 | `W1_witness_played` | violates `WitnessPlayed` | 205428 | 179383 | 25 s | expected: a played run although a seat failed is reachable |
 | `W2_witness_returned` | violates `WitnessReturned` | 43372 | 40042 | 9 s | expected: a counted stake that is returned is reachable |
 

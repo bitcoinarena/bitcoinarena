@@ -34,11 +34,18 @@ CONSTANTS
   MaxFaults,       \* fault budget of one behaviour
   FaultKinds,      \* subset of the kinds below
   Alike,           \* TRUE: seats in one state stand for one another (only without hoster faults)
-  StallTimes, RestartTime, BlindTime
+  StallTimes, RestartTime, BlindTime,
+  FileRule,        \* a file of a running game: "move" = 3 s at the hoster, then the tab moves; "anyseat" = the round's other seats are asked
+  FileMost,        \* "anyseat": how long all of them have for the whole file
+  LateHeads,       \* does the hoster answer the last ask in 3 s on a slow link: {FALSE} yes, {TRUE} no
+  DoorRule,        \* "off" = the model ends at the signed result; the seats' transcript door: "raw" = hash of the bytes, "name" = the rule of the round
+  PostBy, RerunAfter   \* scaled: the transcript's deadline after the end; the re-run window
 
 Seats == 1..N
 INF   == 1000
-Done  == Start + EndAfter + WindowAfter + 1
+FinalAt == Start + EndAfter + WindowAfter
+RerunBy == FinalAt + RerunAfter
+Done  == IF DoorRule = "off" THEN FinalAt + 1 ELSE RerunBy + 1
 Max2(a, b) == IF a > b THEN a ELSE b
 None  == -1
 
@@ -56,12 +63,15 @@ VARIABLES
   delivered, \* the run's final mark was carried
   entry, stake, void, first, mark, eq, res, nq,   \* per seat, all in its store
   down, blind, link,                              \* per seat: until when
-  budget, faulted
+  budget, faulted,
+  ask,       \* a file nobody gives whole: when the shell gives up on the seats
+  post, fin  \* per seat: its posting of the transcript; its last word on the run
 
 client == <<pc, timer, J, tEntry, tAccept, hoster, pos, marked, forked, delivered>>
 store  == <<entry, stake, void, first, mark, eq, res, nq>>
 net    == <<down, blind, link>>
-vars   == <<now, client, store, net, budget, faulted>>
+vars   == <<now, client, store, net, budget, faulted, ask, post, fin>>
+endv   == <<ask, post, fin>>
 
 Up(s)     == now >= down[s]                  \* answers its peers, runs its sweeps
 Reach(s)  == Up(s) /\ now >= link[s]         \* and answers this player
@@ -81,6 +91,7 @@ Init ==
   /\ res   = [s \in Seats |-> "none"] /\ nq = [s \in Seats |-> "none"]
   /\ down  = [s \in Seats |-> 0] /\ blind = [s \in Seats |-> 0] /\ link = [s \in Seats |-> 0]
   /\ budget = MaxFaults /\ faulted = {}
+  /\ ask = None /\ post = [s \in Seats |-> None] /\ fin = [s \in Seats |-> "none"]
 
 ---------------------------------------------------------------------------
 \* Without a hoster fault a seat's rank matters to nothing after the hand-over, so of the seats 2..N
@@ -226,6 +237,28 @@ Past(s) ==
   /\ UNCHANGED <<now, client, entry, stake, void, first, mark, eq, res, net, budget, faulted>>
 
 ---------------------------------------------------------------------------
+(* THE END OF THE ROUND: from the signed result to FINAL or VOID.  No objection and no fork evidence is modelled here. *)
+
+Agreed == \E o \in {"PLAYED", "FAILED", "FORFEIT"} : Cardinality({s \in Seats : res[s] = o}) >= Q
+Marks  == \E s \in Seats : first[s]          \* the agreed run's transcript holds marks
+\* server.js PUT /transcript/<hash>, relay.js read-back, verify.js #transcriptNamed: from protocol 40 a transcript's name leaves out
+\* the marks' signatures; a door that hashes the bytes refuses every transcript that holds a mark
+DoorKeeps == DoorRule = "name" \/ ~Marks
+\* verify.js publish: a seat posts once a relay (a seat of the round that holds the entry) kept the transcript and gave it back
+PostOk(s) == /\ DoorRule # "off" /\ now >= Start + EndAfter /\ now < RerunBy /\ Agreed
+             /\ Up(s) /\ entry[s] /\ post[s] = None /\ DoorKeeps /\ \E r \in Seats : Up(r) /\ entry[r]
+Post(s) == /\ Least(s, PostOk) /\ post' = [post EXCEPT ![s] = now]
+           /\ UNCHANGED <<now, client, store, net, budget, faulted, ask, fin>>
+PostedBy(t) == Cardinality({s \in Seats : post[s] # None /\ post[s] < t}) >= Q
+\* finality.js: five postings in time -> the seat signs FINAL from final_after; short of them the entry goes to the re-run window,
+\* and with still no five postings at its end it is VOID
+FinalOk == \/ now >= FinalAt /\ PostedBy(Start + EndAfter + PostBy)
+           \/ now >= RerunBy /\ PostedBy(RerunBy)
+WordOk(s) == /\ DoorRule # "off" /\ Up(s) /\ entry[s] /\ fin[s] = "none" /\ Agreed /\ (FinalOk \/ now >= RerunBy)
+LastWord(s) == /\ Least(s, WordOk) /\ fin' = [fin EXCEPT ![s] = IF FinalOk THEN "FINAL" ELSE "VOID"]
+               /\ UNCHANGED <<now, client, store, net, budget, faulted, ask, post>>
+
+---------------------------------------------------------------------------
 (* FAULTS, each a member of FaultKinds, at most MaxFaults in one behaviour *)
 
 Spend(k) == /\ budget > 0 /\ k \in FaultKinds /\ now < Start + EndAfter
@@ -242,16 +275,39 @@ MoveOn(l) ==
      /\ timer' = now + Detect + l
      /\ UNCHANGED <<now, J, tEntry, tAccept, pos, marked, forked, delivered, store>>
 
+Stay == UNCHANGED <<now, client, store>>
+\* shell.js fromHoster -> anySeatFile: a running game's file comes from any seat of the round that answers; the game does not
+\* wait for it (ModelStreamer.cs), so the run goes on.  When no other seat answers, the shell gives up after FileMost.
+FileMissed(l, gone) ==
+  IF FileRule = "move" THEN MoveOn(l) /\ ask' = ask
+  ELSE /\ Stay
+       /\ ask' = IF ask = None /\ ~\E o \in Seats \ gone : Reach(o) THEN now + FileMost ELSE ask
+
 \* the hoster misses one 3 s answer; its seat goes on
-HosterBlip(l) == /\ Spend("blip") /\ GameUp /\ MoveOn(l) /\ UNCHANGED net
+HosterBlip(l) == /\ Spend("blip") /\ GameUp /\ FileMissed(l, {hoster}) /\ UNCHANGED <<net, post, fin>>
 \* the hoster's machine is gone for good, seat included
 HosterStop(l) ==
   /\ Spend("stop") /\ hoster # 0 /\ down' = [down EXCEPT ![hoster] = INF]
-  /\ UNCHANGED <<blind, link>>
-  /\ IF GameUp THEN MoveOn(l)
+  /\ UNCHANGED <<blind, link, post, fin>>
+  /\ IF GameUp THEN FileMissed(l, {hoster})
      ELSE \* before the game is up its files are asked without a failover: shell.js fromHoster, `stop`
           /\ pc = "loading" /\ pc' = "stuck"
-          /\ UNCHANGED <<now, timer, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store>>
+          /\ UNCHANGED <<now, timer, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store, ask>>
+\* the hoster, seat included, is silent for a while just when the running game asks it for a file
+HosterStall(l, k) ==
+  /\ Spend("hstall") /\ GameUp /\ Up(hoster) /\ down' = [down EXCEPT ![hoster] = now + k]
+  /\ UNCHANGED <<blind, link, post, fin>> /\ FileMissed(l, {hoster})
+\* a big file on a slow link, every seat well.  Old rule: the 3 s end at the answer's headers, the tab stays unless those are late.
+\* New rule: the 30 s end at the last byte, up to seven downloads share the link, and nobody gives the file whole
+SlowFile(l) ==
+  /\ Spend("slowfile") /\ GameUp /\ UNCHANGED <<net, post, fin>>
+  /\ IF FileRule = "move" THEN Stay /\ ask' = ask ELSE Stay /\ ask' = IF ask = None THEN now + FileMost ELSE ask
+\* shell.js moveOn -> handoffHosterFetch: the hoster is asked once more, 3 s to the headers; no answer moves the tab, and with no
+\* later rank nothing is navigated and the game goes on
+AskDue == ask # None /\ now >= ask
+AskOver(l, late) ==
+  /\ AskDue /\ ask' = None /\ UNCHANGED <<net, post, fin, budget, faulted>>
+  /\ IF GameUp /\ (late \/ ~Reach(hoster)) /\ \E s \in Seats : s > hoster /\ Reach(s) THEN MoveOn(l) ELSE Stay
 \* the hoster's machine is gone for BackTime and comes back; before the game is up the shell stops, as above
 HosterStopBack(l) ==
   /\ Spend("stopback") /\ hoster # 0 /\ Up(hoster) /\ down' = [down EXCEPT ![hoster] = now + BackTime]
@@ -288,26 +344,31 @@ Link(s, k) ==
 \* Time moves only when nothing due is left undone.  A door sweep may run in the unit its door
 \* opens and has run by the end of the next one.
 Urgent ==
-  \/ FilesDue \/ GiveUpDue \/ EnterDue \/ LeaveDue \/ BootDue \/ MarkDue
-  \/ \E s \in Seats : \/ RelayEntryDue(s) \/ LockDue(s) \/ CloseOk(s) \/ PastOk(s)
+  \/ AskDue \/ FilesDue \/ GiveUpDue \/ EnterDue \/ LeaveDue \/ BootDue \/ MarkDue
+  \/ \E s \in Seats : \/ RelayEntryDue(s) \/ LockDue(s) \/ CloseOk(s) \/ PastOk(s) \/ PostOk(s) \/ WordOk(s)
                       \/ DoorOk(s) /\ now > DoorAt
 Tick ==
   /\ now < Done /\ ~Urgent /\ now' = now + 1
   /\ pos' = IF pc = "run" THEN pos + 1 ELSE pos
   /\ UNCHANGED <<pc, timer, J, tEntry, tAccept, hoster, marked, forked, delivered, store, net, budget, faulted>>
 
-Next ==
+Entry ==
   \/ \E d \in FileTimes : Tap(d)
   \/ \E d \in LockTimes : FilesIn(d)
   \/ GiveUp \/ DoorSilent
   \/ \E a \in AcceptTimes, h \in HandTimes : Enter(a, h)
   \/ \E l \in Loads : Leave(l)
-  \/ \E l \in Loads2 : HosterBlip(l) \/ HosterStop(l) \/ HosterStopBack(l)
+  \/ \E l \in Loads2 : HosterStopBack(l)
   \/ \E l \in LoadsR : Reload(l)
   \/ Boot \/ Mark
   \/ \E s \in Seats : RelayEntry(s) \/ TakeLock(s) \/ Door(s) \/ Close(s) \/ Past(s) \/ Restart(s)
   \/ \E s \in Seats, k \in StallTimes : Stall(s, k) \/ Link(s, k)
   \/ Tick
+Next ==
+  \/ Entry /\ UNCHANGED endv
+  \/ \E l \in Loads2 : HosterBlip(l) \/ HosterStop(l) \/ SlowFile(l) \/ \E k \in StallTimes : HosterStall(l, k)
+  \/ \E l \in Loads2, late \in LateHeads : AskOver(l, late)
+  \/ \E s \in Seats : Post(s) \/ LastWord(s)
 Spec == Init /\ [][Next]_vars
 
 ---------------------------------------------------------------------------
@@ -340,6 +401,17 @@ LockIsEntered == Over /\ faulted = {} => pc # "refused"
 NoStakeUnloaded == pc \in {"files", "nextround"} => tEntry = None /\ \A s \in Seats : stake[s] = None
 \* every accepted stake ends in a result or a return: every seat that holds the entry has spoken
 StakeEnds == Over => \A s \in Seats : entry[s] /\ Up(s) => res[s] # "none" \/ nq[s] # "none"
+\* the end of the round
+Ends(e) == Cardinality({s \in Seats : fin[s] = e}) >= Q
+PlayedIsFinal == Over /\ Signed("PLAYED") => Ends("FINAL")
+\* the old door: not one played run escapes VOID
+PlayedIsVoid  == Over /\ Signed("PLAYED") => Ends("VOID")
+\* a result about a run without a mark passes either door
+UnplayedIsFinal == Over /\ Signed("FORFEIT") /\ ~Marks => Ends("FINAL")
+FinalOrVoid == ~(Ends("FINAL") /\ \E s \in Seats : fin[s] = "VOID")
+NeverForfeit == Over => ~Signed("FORFEIT") /\ ~NoQuorumForfeit
+\* a running game's tab never leaves its hoster
+NeverMoves == hoster \in {0, 1}
 \* reachability, each expected violated: a played run although a seat failed; a counted stake that nobody signed for
 WitnessPlayed   == ~(Over /\ faulted # {} /\ Signed("PLAYED"))
 WitnessReturned == ~(Over /\ Counted /\ ~Taken /\ ~Signed("PLAYED"))
