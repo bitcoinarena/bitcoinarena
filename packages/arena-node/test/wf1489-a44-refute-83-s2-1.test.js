@@ -76,6 +76,7 @@ test('#1489 a44-refute-83-s2-1 a seat does not pull a pool pick\'s late locks fr
     let after = false;
     for (const stop = Date.now() + 20000; Date.now() < stop && !after && honest.pickPulls(w.rid).runs <= pulls0; await wait(250)) after = !!honest.round.stakeSeen(opt.eid);
     after = after || !!honest.round.stakeSeen(opt.eid);
+    const closeAsks = peerAsks;
     const pulled = honest.pickPulls(w.rid).runs;
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2]))));
@@ -91,7 +92,7 @@ test('#1489 a44-refute-83-s2-1 a seat does not pull a pool pick\'s late locks fr
     const paid = ((got.moved && got.moved.payouts) || []).filter((p) => String(p.pk) === optKey).map((p) => String(p.msat));
     console.log('  FACTS a44-refute-83-s2-1:', JSON.stringify({ said, peerAsks, honestSeenBefore: before, honestSeenAfterResumedClose: after,
       settlement: got.state, paidToLatePick: paid }));
-    assert.ok(peerAsks > 0, `the close pull did not ask the peer for ${optHex}`);
+    assert.ok(closeAsks > 0, `the close pull did not ask the peer for ${optHex}`);
     assert.equal(after, false, `the honest seat (its door refused them) pulled a pick's locks handed after the close + grace from a peer: ${JSON.stringify(said)}; paid ${JSON.stringify(paid)}`);
   } finally { await w.close(); }
 });
