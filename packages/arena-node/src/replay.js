@@ -314,13 +314,13 @@ if (!isMainThread && workerData && workerData.blwpReplay) {
         finally { try { db.close(); } catch { /* closing */ } }
       }
       parentPort.postMessage(replay(inputs, entry, { ...options, core }));
-      parentPort.close();
-      await shutdownSupervisor();
-    } catch (e) {
-      parentPort.postMessage({ ok: false, why: `the core named for that run could not be loaded: ${e.message}` });
+    } finally {
       parentPort.close();
       await shutdownSupervisor();
     }
+  }, (e) => {
+    parentPort.postMessage({ ok: false, why: `the core named for that run could not be loaded: ${e.message}` });
+    parentPort.close();
   });
 }
 
