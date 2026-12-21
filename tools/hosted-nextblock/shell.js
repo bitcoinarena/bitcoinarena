@@ -532,7 +532,8 @@
 
   // 4. THE ROUND, THE CHAIN PROOF AND THE ENTRY, FROM THE COMMITTEE
   var pkcs8 = C.fromHex(h.session);
-  var pub = crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, true, ['sign'])
+  var sessionKey = crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, true, ['sign']);
+  var pub = sessionKey
     .then(function (k) { return crypto.subtle.exportKey('jwk', k); })
     .then(function (j) { var b = atob(j.x.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (j.x.length % 4)) % 4)); return Uint8Array.from(b, function (c) { return c.charCodeAt(0); }); })
     // both slots as soon as the key is read, so a reload while the round is still being read finds them (the storage refused: said below)
@@ -554,22 +555,32 @@
   };
   // HOW FAR THE RUN IS AT EVERY SEAT (runBegunOf): asked at once, now and until enough of them answered. A seat that is gone is not waited for once the
   // needed ones were heard and 700 ms passed
+  // THE READ IS THE PLAYER'S OWN, SIGNED (kanban #6050, first devnet round of v15 2026-12-21: 217 answers, all 403): while a shared-world round runs, a seat
+  // says how far an entry is only to that entry's session key (server.js inputsReadRefusal, #4093). Asked unsigned, "0 of 5 answered" for ever: no
+  // session, and the stake forfeit at the start door. The words are inputs-read.js's; one signature serves a whole ask, a new one is made each time
+  var askSigned = function () {
+    return Promise.all([sessionKey, pub]).then(function (k) {
+      var at = Date.now(), words = new TextEncoder().encode('ARENA/v1/InputsRead:' + h.round + ':' + h.entry + ':' + at);
+      return crypto.subtle.digest('SHA-256', words).then(function (d) { return crypto.subtle.sign({ name: 'Ed25519' }, k[0], d); })
+        .then(function (sig) { return { 'x-arena-inputs-read': C.toHex(k[1]) + ':' + at + ':' + C.toHex(new Uint8Array(sig)) }; });
+    }).catch(function () { return {}; });
+  };
   var firstDoor = {}, doors = [];
   h.committee.forEach(function (c) { var o = httpOf(c && c.endpoint); if (!o || doors.some(function (x) { return x.at === o; })) return; doors.push({ node: c.node, at: o, first: !firstDoor[c.node] }); firstDoor[c.node] = true; });
   var askRun = function (receipts) {
-    return new Promise(function (done) {
+    return askSigned().then(function (signed) { return new Promise(function (done) {
       var said = doors.map(function (x) { return Object.assign({ ticks: null }, x); }), left = said.length, soon = null;
       var end = function () { clearTimeout(soon); done(runBegunOf(said, receipts)); };
       if (!left) { end(); return; }
       said.forEach(function (x) {
-        realFetch(x.at + '/transcript?round=' + h.round + '&entry=' + h.entry, { signal: AbortSignal.timeout(6000), cache: 'no-store' }).then(function (r) {
+        realFetch(x.at + '/transcript?round=' + h.round + '&entry=' + h.entry, { headers: signed, signal: AbortSignal.timeout(6000), cache: 'no-store' }).then(function (r) {
           var n = r.ok ? r.headers.get('x-ticks') : null; if (r.body && r.body.cancel) r.body.cancel().catch(function () {});
           if (n !== null && /^\d+$/.test(n)) x.ticks = Number(n);
         }).catch(function () { /* no answer */ }).then(function () {
           if (--left === 0) end(); else if (!soon && runBegunOf(said, receipts).known) soon = setTimeout(end, 700);
         });
       });
-    });
+    }); });
   };
   var runState = function (receipts, untilMs) {
     return askRun(receipts).then(function (run) {
@@ -664,7 +675,9 @@
       if (!finalTick || !C.secureTranscript) { say('Run over (' + over.word + '). Back to your login page in a moment.'); setTimeout(function () { back('no final tick to secure'); }, 8000); return; }
       var tries = 0;
       (function secure() {
-        C.secureTranscript({ roundId: C.fromHex(h.round), entryId: C.fromHex(h.entry), nodes: seats, finalTick: finalTick }).then(function (got) {
+        C.secureTranscript({ roundId: C.fromHex(h.round), entryId: C.fromHex(h.entry), nodes: seats, finalTick: finalTick,
+          // signed too (#4093): unsigned, every seat said 403 until the round's end and a safe run read "0 of 5 nodes hold all of it" for up to 75 s
+          fetcher: function (u, init) { return askSigned().then(function (signed) { return realFetch(u, Object.assign({}, init, { headers: signed })); }); } }).then(function (got) {
           W.NB_HOSTED.secured = got;
           if (got && got.safe) { say('Run over (' + over.word + '). Your run is safe: ' + got.holders.length + ' of the round\'s nodes hold all of it. Back to your login page …'); setTimeout(function () { back('safe'); }, 3000); return; }
           say('Run over (' + over.word + '). Securing your run: ' + (got ? got.holders.length + ' of ' + got.need : '0') + ' nodes hold all of it … keep this tab open');

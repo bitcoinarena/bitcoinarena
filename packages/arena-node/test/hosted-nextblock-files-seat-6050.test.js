@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { generateKeyPairSync, webcrypto } from 'node:crypto';
+import { generateKeyPairSync, webcrypto, verify } from 'node:crypto';
+import { parseInputsRead, inputsReadDigest } from '../../arena-protocol/src/inputs-read.js';
 import { createRequire } from 'node:module';
 import { handoffMake, handoffEncode, handoffDecode } from '../../arena-client/src/handoff.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -43,11 +44,16 @@ async function load({ search = '', referrer = '', rank, gone = [], hash, tab, pa
   const asked = [], timers = new Set();
   const location = { origin: seat(rank), host: `seat${rank}.example`, hostname: `seat${rank}.example`, pathname: `/play/${ROUND}`, search, hash, assign() {}, get href() { return this.origin + this.pathname + this.search + this.hash; } };
   const history = { replaceState: (_s, _t, to) => { const u = new URL(to, location.origin); location.pathname = u.pathname; location.search = u.search; location.hash = u.hash; } };   // the address the browser reloads
-  const fetchFake = async (url) => {
+  const fetchFake = async (url, init) => {
     const u = new URL(String(url)); asked.push(`${u.host}${u.pathname}`);
     if (gone.some((r) => u.origin === seat(r))) throw new TypeError('fetch failed');
     const at = Number(/seat(\d)/.exec(u.host)[1]);
-    if (u.pathname === '/transcript') return new Response(new Uint8Array(0), { status: 200, headers: { 'x-ticks': String(ticks(at)) } });
+    // THE SEAT'S REAL DOOR (server.js inputsReadRefusal, kanban #4093): how far an entry is, is said to its own session key's signed read only
+    if (u.pathname === '/transcript') {
+      const q = parseInputsRead(((init && init.headers) || {})['x-arena-inputs-read']);
+      if (!q || q.signer !== toHex(PUB) || Math.abs(Date.now() - q.atMs) > 300000 || !verify(null, inputsReadDigest(fromHex(ROUND), fromHex(ENTRY), q.atMs), publicKey, Buffer.from(q.signature, 'hex'))) return new Response('sign the read', { status: 403 });
+      return new Response(new Uint8Array(0), { status: 200, headers: { 'x-ticks': String(ticks(at)) } });
+    }
     if (u.pathname === '/entry') return new Response(new Uint8Array([1]), { status: 200 });
     if (u.pathname === '/census') return new Response(JSON.stringify({ entries: committee.map((c) => ({ transaction: c.node, branch: [], position: 0 })) }), { status: 200 });
     return new Response('{}', { status: 200 });
