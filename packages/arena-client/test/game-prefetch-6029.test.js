@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { prefetchListOf, loadGame, loadsFirst, loadWords } from '../src/game-prefetch.js';
+import { prefetchListOf, loadGame, loadHosterScripts, scriptsOf, loadsFirst, loadWords } from '../src/game-prefetch.js';
 
 const H = (c) => c.repeat(64);
 const HTML = `<script src="/asset/${H('a')}"></script><script src="https://x/y.js"></script><script>const C={"build":{"loader":"/asset/${H('c')}","framework":"/asset/${H('d')}","code":"/asset/${H('e')}","data":"/asset/${H('f')}","dataAstc":"/asset/${H('2')}"}}</script>`;
@@ -23,7 +23,7 @@ test('one load per game; every file from the one seat, cors + force-cache; ready
   const loads = new Map(), l = loadGame({ seat: SEAT, gameId: H('9'), fetcher, loads });
   assert.equal(l.ready, false); assert.equal(loadGame({ seat: SEAT, gameId: H('9'), fetcher, loads }), l);
   await l.promise;
-  assert.equal(l.ready, true); assert.equal(l.files, 5); assert.equal(l.bytes, 50); assert.equal(asked.length, 6);
+  assert.equal(l.ready, true); assert.equal(l.files, 4); assert.equal(l.bytes, 40); assert.equal(asked.length, 5);   // the page's scripts come from the hosting seat
   assert.ok(asked.every(([u, m, c]) => u.startsWith('https://seat3.example/') && m === 'cors' && c === 'force-cache'));
   assert.equal(loadGame({ seat: SEAT, gameId: 'zz', fetcher, loads }), null);
 });
@@ -31,8 +31,8 @@ test('a slow file that keeps moving is never cut, however long it takes', async 
   let cuts = 0;
   const fetcher = async (url, init) => { init.signal.addEventListener('abort', () => { cuts += 1; }); return url.includes('/hosting/client') ? new Response(HTML) : slowBody(8, 15); };
   const l = loadGame({ seat: SEAT, gameId: H('8'), fetcher, loads: new Map(), stallMs: 60, retryMs: 1 });
-  await l.promise;   // 5 files of ~120 ms each, twice the stall limit
-  assert.equal(cuts, 0); assert.equal(l.tries, 0); assert.equal(l.bytes, 40);
+  await l.promise;   // 4 files of ~120 ms each, twice the stall limit
+  assert.equal(cuts, 0); assert.equal(l.tries, 0); assert.equal(l.bytes, 32);
 });
 test('a failed and a stalled file are asked again until they are there', async () => {
   const n = new Map();
@@ -45,7 +45,7 @@ test('a failed and a stalled file are asked again until they are there', async (
   };
   const l = loadGame({ seat: SEAT, gameId: H('7'), fetcher, loads: new Map(), stallMs: 40, retryMs: 1 });
   await l.promise;
-  assert.equal(l.ready, true); assert.equal(l.tries, 3); assert.equal(l.bytes, 20);
+  assert.equal(l.ready, true); assert.equal(l.tries, 3); assert.equal(l.bytes, 16);
 });
 test('only versions whose client reads the lobby\'s files wait', () => {
   assert.equal(loadsFirst({ name: 'nextblock', version: 15 }), true); assert.equal(loadsFirst({ name: 'nextblock', version: 14 }), false);
@@ -57,4 +57,17 @@ test('the lobby joins, also at the end of a wait, only behind the load', () => {
   const go = html.slice(html.indexOf('THE GAME FIRST, THEN THE STAKE (kanban #6029'));
   const load = go.indexOf('if (load && !load.ready)'), pick = go.indexOf('const fit = window.ARENA_PAID_PICK'), forced = go.indexOf('!force && Number(stakeSats)');
   assert.ok(load > 0 && load < pick && pick < forced);
+});
+test('the first hoster\'s scripts under its own address, once per seat; the lobby\'s own seat needs none; an undrawn committee is asked again', async () => {
+  const asked = [], loads = new Map(), rounds = new Map();
+  const fetcher = async (url) => { asked.push(url); return url.includes('/hosting/client') ? new Response(HTML) : new Response(new Uint8Array(3)); };
+  const base = { gameId: H('9'), here: 'https://seat3.example', fetcher, loads, rounds };
+  assert.deepEqual(scriptsOf(HTML), [`/asset/${H('a')}`]);
+  const one = loadHosterScripts({ ...base, roundId: 'r1', hosters: async () => [{ origin: null }, { origin: 'https://seat5.example' }] });
+  assert.equal(one.ready, false); await one.promise; assert.equal(one.ready, true);
+  assert.deepEqual(asked, [`https://seat5.example/hosting/client?game=${H('9')}`, `https://seat5.example/asset/${H('a')}`, `https://seat5.example/asset/${H('d')}`]);
+  await loadHosterScripts({ ...base, roundId: 'r2', hosters: async () => [{ origin: 'https://seat5.example' }] }).promise; assert.equal(asked.length, 3, 'that seat\'s are here');
+  await loadHosterScripts({ ...base, roundId: 'r3', hosters: async () => [{ origin: 'https://seat3.example' }] }).promise; assert.equal(asked.length, 3, 'the lobby\'s own');
+  const no = loadHosterScripts({ ...base, roundId: 'r4', hosters: async () => { throw new Error('no committee in 60 s'); } }); await no.promise;
+  assert.equal(no.ready, false); assert.equal(rounds.has('r4'), false, 'asked again by the next paint');
 });

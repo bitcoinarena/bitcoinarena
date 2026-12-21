@@ -43,12 +43,13 @@ const LOADS = new Map();
  * there: no overall limit, a stall or a failure is asked again. Answers the load: { gameId, bytes, total, files, count, ready, tries, promise }.
  * @param {{ seat: string, gameId: string, fetcher?: typeof fetch, astc?: boolean, loads?: Map, stallMs?: number, retryMs?: number }} o
  */
-export function loadGame({ seat, gameId, fetcher = globalThis.fetch, astc = false, loads = LOADS, stallMs = LOAD_STALL_MS, retryMs = RETRY_MS }) {
+export function loadGame({ seat, gameId, fetcher = globalThis.fetch, astc = false, scriptsOnly = false, loads = LOADS, stallMs = LOAD_STALL_MS, retryMs = RETRY_MS }) {
   const origin = String(seat || '').replace(/\/+$/, ''), id = String(gameId || '').toLowerCase();
   if (!/^https?:\/\//.test(origin) || !/^[0-9a-f]{64}$/.test(id)) return null;
-  if (loads.has(id)) return loads.get(id);
+  const held = scriptsOnly ? `${id}@${origin}` : id;
+  if (loads.has(held)) return loads.get(held);
   const load = { gameId: id, bytes: 0, total: 0, files: 0, count: 0, ready: false, tries: 0, promise: null };
-  loads.set(id, load);
+  loads.set(held, load);
   // one read, whole: the bytes counted as they come, cut only when none comes for stallMs
   const read = async (url, onBytes) => {
     const stop = new AbortController(); let timer = null, seen = 0;
@@ -67,7 +68,8 @@ export function loadGame({ seat, gameId, fetcher = globalThis.fetch, astc = fals
   };
   load.promise = (async () => {
     const html = new TextDecoder().decode(await new Blob(await untilRead(`${origin}/hosting/client?game=${id}`, () => {})).arrayBuffer());
-    const list = prefetchListOf(html, { astc }); load.count = list.length;
+    // the framework is in both: Unity fetches it (from the lobby's seat) and runs it (from the hoster's)
+    const own = scriptsOf(html), list = scriptsOnly ? nearOf(html) : prefetchListOf(html, { astc }).filter((x) => !own.includes(x)); load.count = list.length;
     let before = 0;
     for (const p of list) {
       let last = 0;
@@ -78,6 +80,36 @@ export function loadGame({ seat, gameId, fetcher = globalThis.fetch, astc = fals
     return load;
   })();
   return load;
+}
+
+/** The client's own script files (`<script src="/asset/...">`): its page runs scripts of its own seat only. */
+export const scriptsOf = (html) => [...String(html || '').matchAll(/<script\b[^>]*\bsrc="(\/asset\/[0-9a-f]{64})"/gi)].map((m) => m[1]);
+/** What the play page can take from its own seat only: its scripts and the Unity framework, which runs from a script tag. */
+export function nearOf(html) {
+  const f = /"framework":"(\/asset\/[0-9a-f]{64})"/.exec(String(html || ''));
+  return [...new Set([...scriptsOf(html), ...(f ? [f[1]] : [])])];
+}
+
+const NEAR = new Map();
+/**
+ * The scripts of a round's first hoster, loaded under that seat's own address before the stake. `hosters()` answers the ranked hosters
+ * ({ origin }) and may fail while the committee is not drawn: asked again by the next call. One state per round: { ready, load }.
+ */
+export function loadHosterScripts({ roundId, gameId, here, hosters, rounds = NEAR, ...rest }) {
+  let st = rounds.get(roundId);
+  if (st) return st;
+  st = { ready: false, load: null, count: 0, files: 0, bytes: 0 };
+  rounds.set(roundId, st);
+  st.promise = (async () => {
+    try {
+      const first = ((await hosters()) || []).find((h) => h && h.origin);
+      if (!first) throw new Error('no hoster with an address');
+      if (first.origin !== here) { st.load = loadGame({ seat: first.origin, gameId, scriptsOnly: true, ...rest }); if (!st.load) throw new Error('no such seat'); await st.load.promise; }
+      st.ready = true;
+    } catch { if (rounds.get(roundId) === st) rounds.delete(roundId); }
+    return st;
+  })();
+  return st;
 }
 
 /** What the card says while a stake waits for the game's files. */
