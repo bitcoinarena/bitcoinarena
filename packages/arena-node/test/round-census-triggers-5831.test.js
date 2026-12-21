@@ -163,8 +163,6 @@ test('#5831 triggers are created by openStore on existing stores and stay idempo
   const path = join(dir, 'node.db');
   const old = new DatabaseSync(path);
   old.exec('CREATE TABLE rounds (round_id BLOB PRIMARY KEY, contract BLOB NOT NULL, state INTEGER NOT NULL DEFAULT 0, opened_ms INTEGER NOT NULL, closed_ms INTEGER)');
-  // Seed a round-1 delete trigger to verify openStore drops it on reopen
-  old.exec('CREATE TRIGGER round_census_delete AFTER DELETE ON rounds BEGIN SELECT 1; END');
   const r1 = makeContract(1, 1);
   old.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 0)').run(r1.rid, r1.bytes);
   old.close();
