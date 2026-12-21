@@ -2073,17 +2073,16 @@ export function openStore(path = ':memory:') {
   // loop to find the rounds naming one root (7.3-8.7 s at a seat's 926k rounds). Each round's root, census height (u32 BE) and version
   // (u16 BE), as its contract's bytes hold them, are kept here by the rounds table's rowid `n`: written when the round is (round.js), and for
   // the rounds from before by round-census.js in steps after start. Separate tables, not a column on rounds: CREATE INDEX on a new rounds
-  // column reads the whole rounds table at start (#5530: start must stay fast); these start empty. Triggers keep round_census in step when a
-  // round is deleted, updated, or inserted at a rowid <= done_to (reused after a prune). round_census_fill.done_to: every rounds rowid up to
+  // column reads the whole rounds table at start (#5530: start must stay fast); these start empty. Pruned rows may stay in round_census (no
+  // AFTER DELETE trigger, so prune stays fast); readers join rounds by rowid and round_id (round-census.js), and triggers keep round_census in
+  // step when a round is updated or inserted at a rowid <= done_to (reused after a prune). round_census_fill.done_to: every rounds rowid up to
   // it has its row.
   db.exec(`
     CREATE TABLE IF NOT EXISTS round_census (root BLOB NOT NULL, n INTEGER NOT NULL, round_id BLOB NOT NULL, height BLOB, version BLOB,
       PRIMARY KEY (root, n)) WITHOUT ROWID;
     CREATE UNIQUE INDEX IF NOT EXISTS round_census_by_n ON round_census (n);
     CREATE TABLE IF NOT EXISTS round_census_fill (k INTEGER PRIMARY KEY CHECK (k = 0), done_to INTEGER NOT NULL);
-    CREATE TRIGGER IF NOT EXISTS round_census_delete AFTER DELETE ON rounds BEGIN
-      DELETE FROM round_census WHERE n = OLD.rowid;
-    END;
+    DROP TRIGGER IF EXISTS round_census_delete;
     CREATE TRIGGER IF NOT EXISTS round_census_update AFTER UPDATE OF contract ON rounds BEGIN
       DELETE FROM round_census WHERE n = OLD.rowid;
       INSERT INTO round_census (root, n, round_id, height, version)

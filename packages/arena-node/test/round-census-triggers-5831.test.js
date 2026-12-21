@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #5831 (owner's decision B): round_census follows every change to rounds through SQLite triggers created at openStore
-// (CREATE TRIGGER IF NOT EXISTS). A round deleted from rounds leaves round_census by its rowid; a round inserted into a reused
-// pruned rowid (by raw SQL or indexRoundCensus) is indexed; a contract repaired from unparseable bytes or replaced with another
-// root/height replaces its round_census row; and a stallBook that persists across postings drops the old in-memory cache so it
-// carries the same stalled nodes as a fresh book in all three cases.
+// kanban #5831 (owner's decision B, lazy delete): round_census stays in step with updates and reused rowids through SQLite triggers created at
+// openStore (CREATE TRIGGER IF NOT EXISTS), with no AFTER DELETE trigger so pruneUnusedRounds stays fast. Pruned rows may stay in round_census
+// but are never read as live (roundsOfRoot checks rounds by rowid and round_id; stall-book namesRoot rejects missing rounds). A round inserted
+// into a reused pruned rowid (by raw SQL or indexRoundCensus) is indexed; a contract repaired from unparseable bytes or replaced with another
+// root/height replaces its round_census row; and a persisted stallBook matches a fresh book in all three cases.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -63,7 +63,7 @@ function setup(rootNum) {
   return { db, duty, rootHex, setClaims: (roots) => { claims = claimsFor(roots); }, makeBook, carriedOf };
 }
 
-test('#5831 deleted round leaves round_census and a new round on its reused rowid is indexed and carried', async () => {
+test('#5831 pruned row is never read as live and a new round on its reused rowid is indexed and carried', async () => {
   const s = setup(1);
   const put = s.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 0)');
   const r1 = makeContract(1, 1);
@@ -77,9 +77,10 @@ test('#5831 deleted round leaves round_census and a new round on its reused rowi
 
   const pruned = pruneUnusedRounds({ db: s.db, nowMs: 2000, goesAt: () => 1000 });
   assert.equal(pruned.deleted, 1);
-  assert.equal(s.db.prepare('SELECT count(*) AS n FROM round_census').get().n, 0, 'pruned round must leave round_census');
-  assert.equal(await s.carriedOf(book), null, 'deleted round must not stay in stall-book byRoot');
-  assert.equal(await s.carriedOf(s.makeBook()), null);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM round_census').get().n, 1, 'pruned row may stay in round_census');
+  assert.deepEqual(roundsOfRoot(s.db, s.rootHex), [], 'pruned row must never be returned by roundsOfRoot');
+  assert.equal(await s.carriedOf(book), null, 'deleted round must not be carried by persisted stall-book');
+  assert.equal(await s.carriedOf(s.makeBook()), null, 'deleted round must not be carried by fresh stall-book');
 
   // SQLite reuses the pruned rowid 1; raw SQL insert (no indexRoundCensus call)
   const r2 = makeContract(2, 1);
@@ -162,6 +163,8 @@ test('#5831 triggers are created by openStore on existing stores and stay idempo
   const path = join(dir, 'node.db');
   const old = new DatabaseSync(path);
   old.exec('CREATE TABLE rounds (round_id BLOB PRIMARY KEY, contract BLOB NOT NULL, state INTEGER NOT NULL DEFAULT 0, opened_ms INTEGER NOT NULL, closed_ms INTEGER)');
+  // Seed a round-1 delete trigger to verify openStore drops it on reopen
+  old.exec('CREATE TRIGGER round_census_delete AFTER DELETE ON rounds BEGIN SELECT 1; END');
   const r1 = makeContract(1, 1);
   old.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 0)').run(r1.rid, r1.bytes);
   old.close();
@@ -169,7 +172,7 @@ test('#5831 triggers are created by openStore on existing stores and stay idempo
   const triggerNames = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'round_census_%' ORDER BY name").all().map((r) => r.name);
   for (let i = 0; i < 2; i++) {
     const db = openStore(path);
-    assert.deepEqual(triggerNames(db), ['round_census_delete', 'round_census_insert', 'round_census_update']);
+    assert.deepEqual(triggerNames(db), ['round_census_insert', 'round_census_update']);
     db.close();
   }
 });

@@ -97,12 +97,13 @@ export function startRoundCensusFill(db, { rows = 2000, everyMs = 100, idleMs = 
 
 /**
  * The rounds whose stored contract names census root `rootHex` at its place, from rowid `after` on, in rowid order: [{ n, round_id, height }].
- * A round of a version this build does not speak is left out. Whether the contract parses is the caller's to ask (stall-book.js).
+ * Pruned rows may stay in round_census (kanban #5831), so each row is checked against rounds by rowid and round_id. A round of a version this
+ * build does not speak is left out. Whether the contract parses is the caller's to ask (stall-book.js).
  */
 export function roundsOfRoot(db, rootHex, after = 0) {
   const out = [];
   if (!tablesIn(db)) return out;
-  for (const r of db.prepare('SELECT n, round_id, height, version FROM round_census WHERE root = ? AND n > ? ORDER BY n').iterate(Buffer.from(String(rootHex), 'hex'), Number(after) || 0)) {
+  for (const r of db.prepare('SELECT c.n, c.round_id, c.height, c.version FROM round_census c JOIN rounds r ON r.rowid = c.n AND r.round_id = c.round_id WHERE c.root = ? AND c.n > ? ORDER BY c.n').iterate(Buffer.from(String(rootHex), 'hex'), Number(after) || 0)) {
     const height = beOf(r.height, 4);
     if (height < 0 || !speaksVersion(beOf(r.version, 2))) continue;
     out.push({ n: Number(r.n), round_id: r.round_id, height });

@@ -174,14 +174,14 @@ test('#5836 the tables come with openStore, empty, and opening the store again c
   old.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 0)').run(roundId(c), encodeRoundContract(c));
   old.close();
   let db = openStore(path);
-  assert.deepEqual(tables(db), ['round_census', 'round_census_by_n', 'round_census_delete', 'round_census_fill', 'round_census_insert', 'round_census_update']);
+  assert.deepEqual(tables(db), ['round_census', 'round_census_by_n', 'round_census_fill', 'round_census_insert', 'round_census_update']);
   assert.equal(db.prepare('SELECT count(*) AS n FROM round_census').get().n, 0, 'openStore fills nothing: the steps come after start');
   assert.equal(censusDoneTo(db), 0);
   assert.equal(fillRoundCensus(db).looked, 1);
   db.close();
   for (let i = 0; i < 2; i++) {
     db = openStore(path);
-    assert.deepEqual(tables(db), ['round_census', 'round_census_by_n', 'round_census_delete', 'round_census_fill', 'round_census_insert', 'round_census_update']);
+    assert.deepEqual(tables(db), ['round_census', 'round_census_by_n', 'round_census_fill', 'round_census_insert', 'round_census_update']);
     assert.equal(db.prepare('SELECT count(*) AS n FROM round_census').get().n, 1, 'the row stays across opens');
     assert.equal(censusDoneTo(db), 1);
     assert.deepEqual(roundsOfRoot(db, rootHex(1)).map((r) => [r.n, toHex(r.round_id), r.height]), [[1, toHex(roundId(c)), H]]);

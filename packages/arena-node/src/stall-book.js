@@ -62,8 +62,9 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
       try { db.exec(`CREATE TRIGGER IF NOT EXISTS stall_touched_${t}_${ev.toLowerCase()} AFTER ${ev} ON ${t} BEGIN INSERT OR IGNORE INTO stall_touched (round_id) VALUES (${row}.round_id); END`); } catch { /* not in this store */ }
     }
   }
-  // CENSUS INDEX INVALIDATION (kanban #5831): a delete or replace in round_census (or an insert at or below done_to) bumps a TEMP counter so
-  // byRoot drops stale entries without writing to the main store. Each book keeps its own seenGen so multiple books on one db stay in step.
+  // CENSUS INDEX INVALIDATION (kanban #5831): a replace in round_census (update or reused rowid <= done_to) bumps a TEMP counter so byRoot
+  // drops stale entries without writing to the main store. Pruned rows stay out of answers via roundsOfRoot and namesRoot. Each book keeps its
+  // own seenGen so multiple books on one db stay in step.
   try {
     db.exec(`
       CREATE TEMP TABLE IF NOT EXISTS arena_round_census_gen (k INTEGER PRIMARY KEY CHECK (k = 0), g INTEGER NOT NULL);
@@ -300,8 +301,9 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    */
   // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350, #5537, #5836, #5831), read once each: root hex -> { n, ids, heights, upTo },
   // the rounds' ids (32 bytes each) and census heights in rowid order. A root reserves room for 1 round at first and doubles it when full.
-  // Each round's root is kept in round_census (round-census.js) and kept in step with rounds by triggers (store.js); any delete or replace
-  // bumps the TEMP generation counter so byRoot drops stale entries before reading again.
+  // Each round's root is kept in round_census (round-census.js) and kept in step with updates and reused rowids by triggers (store.js);
+  // pruned rows may stay in round_census and byRoot (skipped by roundsOfRoot and namesRoot). Any replace bumps the TEMP generation counter so
+  // byRoot drops stale entries before reading again.
   const ROOT_START = 1;
   const byRoot = new Map();
   const censusGen = () => {
