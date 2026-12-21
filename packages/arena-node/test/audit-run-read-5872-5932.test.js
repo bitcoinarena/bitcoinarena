@@ -208,6 +208,20 @@ const UNUSABLE = {
     'has a null row': sends({ reveals: [null] }),
     'has a salt that is no hex': sends({ reveals: [{ ...REVEAL, salt: 'zz' }] }),
     'has a time that is no whole millisecond': sends({ reveals: [{ ...REVEAL, receivedMs: 1500.5 }] }),
+    'has a time that is no number': sends({ reveals: [{ ...REVEAL, receivedMs: 'invalid' }] }),
+    'has a negative time': sends({ reveals: [{ ...REVEAL, receivedMs: -1 }] }),
+    'has an entry id that is a number': sends({ reveals: [{ ...REVEAL, entry: 123 }] }),
+    'has an entry id in capitals': sends({ reveals: [{ ...REVEAL, entry: 'AB'.repeat(32) }] }),
+    'has an entry id wrapped in a list': sends({ reveals: [{ ...REVEAL, entry: [REVEAL.entry] }] }),
+    'has a row with no entry id': sends({ reveals: [{ ...REVEAL, entry: undefined }] }),
+    'names one entry twice': sends({ reveals: [REVEAL, REVEAL] }),
+    'has a move that is no number': sends({ reveals: [{ ...REVEAL, move: 'unknown' }] }),
+    'has a move written as text': sends({ reveals: [{ ...REVEAL, move: '1' }] }),
+    'has a move the game does not offer': sends({ reveals: [{ ...REVEAL, move: 3 }] }),
+    'has a negative move': sends({ reveals: [{ ...REVEAL, move: -1 }] }),
+    'has a row with no move': sends({ reveals: [{ ...REVEAL, move: undefined }] }),
+    'has a salt of 16 bytes': sends({ reveals: [{ ...REVEAL, salt: REVEAL.salt.slice(0, 32) }] }),
+    'gives its reveals as empty text': sends({ reveals: '' }),
   },
   '/audit-run': { ...broken,
     'has no entries': sends({}),
@@ -218,6 +232,21 @@ const UNUSABLE = {
     'lists no entry': sends({ entries: [] }),
   },
 };
+// one pass of a drawn auditor over `urls`, 3 s before the last time it may post: how the round ended and the results hashes it posted
+async function auditPass(fetcher, urls) {
+  const decide = ([x, y]) => (x.move > y.move ? { [x.key]: VERDICT.WIN, [y.key]: VERDICT.LOSS } : { [x.key]: VERDICT.LOSS, [y.key]: VERDICT.WIN });
+  const h2h = h2hAuditorNet({ ...net, fetcher, seatsFor: () => urls,
+    decodeEntry: (bytes) => { const e = TWO.find((x) => toHex(x.player) === toHex(bytes)); return { sessionPubkey: e.player, commit: e.commit }; },
+    entryIdOf: (_entry, bytes) => bytes, decideFor: () => ({ decide, config: null, moveCount: 3, players: 2 }), revealWindowOf: () => 10_000n });
+  const self = seats[6].pubkey, closeMs = Date.now() + 13_000;
+  const posted = [];
+  const auditor = new H2hAuditor({ selfKey: self, prove: () => new Uint8Array(81), outputOf: () => new Uint8Array(32), sign: () => new Uint8Array(64),
+    due: () => [{ roundId, closeMs, leadMs: 10_000 }], eligibleFor: () => ({ eligible: new Map([[toHex(self), 1n]]), total: 1n }),
+    dataFor: h2h.dataFor, post: async (bytes) => { posted.push(toHex(decodeH2hAudit(bytes).resultsHash)); return 3; } });
+  await auditor.pass();
+  return { done: auditor.done.get(toHex(roundId)), posted };
+}
+const AGREED = [toHex(h2hResultsHash(TWO.map((e) => ({ entryId: e.player, outcome: e.outcome, score: e.score }))))];
 for (const [failing, shapes] of Object.entries(UNUSABLE)) for (const [how, answer] of Object.entries(shapes)) {
   test(`the head-to-head audit is posted in time when a seat's ${failing} ${how} and its other read is slow`, async () => {
     let cancelled = false;
@@ -232,21 +261,19 @@ for (const [failing, shapes] of Object.entries(UNUSABLE)) for (const [how, answe
       if (!url.startsWith('https://bad.example')) return Promise.resolve(Response.json(HONEST[path]));
       return path === failing ? answer() : slowly(HONEST[path], init.signal);
     };
-    const decide = ([x, y]) => (x.move > y.move ? { [x.key]: VERDICT.WIN, [y.key]: VERDICT.LOSS } : { [x.key]: VERDICT.LOSS, [y.key]: VERDICT.WIN });
-    const h2h = h2hAuditorNet({ ...net, fetcher, seatsFor: () => ['https://one.example', 'https://two.example', 'https://bad.example'],
-      decodeEntry: (bytes) => { const e = TWO.find((x) => toHex(x.player) === toHex(bytes)); return { sessionPubkey: e.player, commit: e.commit }; },
-      entryIdOf: (_entry, bytes) => bytes, decideFor: () => ({ decide, config: null, moveCount: 3, players: 2 }), revealWindowOf: () => 10_000n });
-    const self = seats[6].pubkey, closeMs = Date.now() + 13_000;
-    const posted = [];
-    const auditor = new H2hAuditor({ selfKey: self, prove: () => new Uint8Array(81), outputOf: () => new Uint8Array(32), sign: () => new Uint8Array(64),
-      due: () => [{ roundId, closeMs, leadMs: 10_000 }], eligibleFor: () => ({ eligible: new Map([[toHex(self), 1n]]), total: 1n }),
-      dataFor: h2h.dataFor, post: async (bytes) => { posted.push(toHex(decodeH2hAudit(bytes).resultsHash)); return 3; } });
-    await auditor.pass();
+    const { done, posted } = await auditPass(fetcher, ['https://one.example', 'https://two.example', 'https://bad.example']);
     assert.ok(cancelled, 'the slow read is cancelled, and over when the pass returns');
-    assert.equal(auditor.done.get(toHex(roundId)), 'audited');
-    assert.deepEqual(posted, [toHex(h2hResultsHash(TWO.map((e) => ({ entryId: e.player, outcome: e.outcome, score: e.score }))))]);
+    assert.equal(done, 'audited');
+    assert.deepEqual(posted, AGREED);
   });
 }
+
+// what an honest seat may send that is not the usual row: no time (judged at the window's start), and a reveal of an entry that is not audited
+test('the head-to-head auditor reads reveals with no time beside one of another entry', async () => {
+  const reveals = [...TWO.map(({ reveal: { receivedMs, ...untimed } }) => untimed), { ...REVEAL, entry: 'cf'.repeat(32) }];
+  const fetcher = async (url) => Response.json({ ...HONEST, '/reveals': { reveals } }[new URL(url).pathname]);
+  assert.deepEqual(await auditPass(fetcher, ['https://one.example']), { done: 'audited', posted: AGREED });
+});
 
 for (const [who, read] of Object.entries(READERS)) {
   test(`the ${who} reads an answer of exactly the ceiling and refuses one byte more`, { timeout: 120_000 }, async () => {
