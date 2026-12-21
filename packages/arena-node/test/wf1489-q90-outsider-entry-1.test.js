@@ -48,37 +48,66 @@ async function strangerOrder(w, d) {
   return `${r.status}${t ? ':' + t : ''}`;
 }
 
-const timeProposal = (d, w) => {
-  const k = Math.floor(testNow() / d.orderBook.intervalMs);
-  const runs = [];
-  for (let i = 0; i < 5; i++) { const t0 = process.hrtime.bigint(); d.orderBook.proposal(w.rid, k); runs.push(Number(process.hrtime.bigint() - t0) / 1e6); }
-  return runs.sort((a, b) => a - b)[2];
-};
+async function measureProposalWork(d, fn) {
+  const dbs = [...new Set([d.round.db, d.orderBook.db])];
+  const origPrepares = dbs.map((db) => db.prepare);
+  const origLocks = { stakeLock: d.round.stakeLock, feeLock: d.round.feeLock };
+  let rowsReturned = 0;
+  let entriesQueries = 0;
+  let lockReads = 0;
+  dbs.forEach((db, i) => {
+    const orig = origPrepares[i];
+    db.prepare = function (sql, ...rest) {
+      const stmt = orig.call(this, sql, ...rest);
+      const touchesEntries = /^\s*SELECT\b/i.test(sql) && /\bentries\b/i.test(sql);
+      return {
+        run: (...args) => stmt.run(...args),
+        get: (...args) => { if (touchesEntries) entriesQueries++; const row = stmt.get(...args); if (row !== undefined) rowsReturned++; return row; },
+        all: (...args) => { if (touchesEntries) entriesQueries++; const rows = stmt.all(...args); rowsReturned += rows.length; return rows; },
+        *iterate(...args) { if (touchesEntries) entriesQueries++; for (const row of stmt.iterate(...args)) { rowsReturned++; yield row; } },
+      };
+    };
+  });
+  for (const name of Object.keys(origLocks)) {
+    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { lockReads++; return origLocks[name].apply(this, args); };
+  }
+  let result;
+  try {
+    result = await fn();
+  } finally {
+    dbs.forEach((db, i) => { db.prepare = origPrepares[i]; });
+    for (const [name, orig] of Object.entries(origLocks)) d.round[name] = orig;
+  }
+  return { result, rowsReturned, entriesQueries, lockReads };
+}
 
-test('#1489 q90 outsider-entry-1: lockless orders a stranger posts for free do not make every batch proposal of the market slower', async () => {
+test('#1489 q90 outsider-entry-1: lockless orders a stranger posts for free are not read or lock-checked on each batch proposal', async () => {
   const w = await lockRound({ n: 2, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 100);
     const d0 = w.nodes[0];
-    const before = timeProposal(d0, w);
-    const N = Number(process.env.Q90_N || 4000);
+    const N = Number(process.env.Q90_N || 500);
     const counts = {};
     for (let i = 0; i < N; i += 25) {
       const got = await Promise.all(Array.from({ length: Math.min(25, N - i) }, () => strangerOrder(w, d0)));
       for (const g of got) counts[g] = (counts[g] || 0) + 1;
     }
     const stored = d0.round.entriesOf(w.rid).length;
-    const after = timeProposal(d0, w);
-    // how long one GET /batch-proposal takes, as a leader asks it every 500 ms
     const k = Math.floor(testNow() / d0.orderBook.intervalMs);
-    const t0 = Date.now();
-    const pr = await fetch(`${base(d0)}/batch-proposal?round=${toHex(w.rid)}&k=${k}`); await pr.arrayBuffer();
-    const httpMs = Date.now() - t0;
-    const perEntryUs = stored ? ((after - before) * 1000) / stored : 0;
-    console.log('  FACTS (q90 outsider-entry-1):', JSON.stringify({ N, counts, stored, proposalMsBefore: before.toFixed(2), proposalMsAfter: after.toFixed(2), httpMs,
-      perLocklessOrderUs: perEntryUs.toFixed(1), lockless_orders_for_one_500ms_batch: perEntryUs ? Math.round(500000 / perEntryUs) : null }));
+    const work = await measureProposalWork(d0, async () => {
+      const pr = await fetch(`${base(d0)}/batch-proposal?round=${toHex(w.rid)}&k=${k}`);
+      return { status: pr.status, body: await pr.json() };
+    });
+    console.log('  FACTS (q90 outsider-entry-1):', JSON.stringify({
+      N, counts, stored, status: work.result.status, orders: work.result.body.orders?.length ?? null,
+      entriesQueries: work.entriesQueries, rowsReturned: work.rowsReturned, lockReads: work.lockReads,
+    }));
     assert.ok(stored >= N * 0.9, `the stranger's lockless orders were not taken: ${JSON.stringify(counts)}`);
-    assert.ok(after < before + 5, `one batch proposal took ${after.toFixed(1)} ms with ${stored} lockless orders held (${before.toFixed(1)} ms before): every proposal decodes each of them and reads its locks again`);
+    assert.equal(work.result.status, 200, `GET /batch-proposal returned ${work.result.status}`);
+    assert.equal(work.result.body.orders.length, 0, 'lockless orders entered the batch proposal');
+    assert.ok(work.entriesQueries >= 1, 'GET /batch-proposal did not check entries');
+    assert.ok(work.rowsReturned < 50, `GET /batch-proposal read ${work.rowsReturned} rows with ${stored} lockless orders held`);
+    assert.equal(work.lockReads, 0, `GET /batch-proposal read ${work.lockReads} locks with ${stored} lockless orders held`);
   } finally { await w.close(); }
 });

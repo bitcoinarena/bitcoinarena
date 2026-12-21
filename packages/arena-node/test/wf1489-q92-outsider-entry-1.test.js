@@ -13,7 +13,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { lockRound } from './lock-round-fixture.js';
 import { b32, rand, secretScalar } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
-import { sha256, toHex } from '../../arena-protocol/src/hash.js';
+import { sha256 } from '../../arena-protocol/src/hash.js';
 import { encodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { dealHandout, encodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
@@ -23,7 +23,7 @@ import { pluginForRound } from '../src/plugins.js';
 
 const base = (d) => `http://127.0.0.1:${d.port}`;
 
-async function strangerEntry(w, d) {
+async function makeStranger(w, d) {
   const key = rand(32), e = rand(32);
   const dealt = await dealHandout({ preimage: secretScalar(), signerNodes: w.c.nodes, roundId: w.rid, playerPubkey: key, ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e),
     coefficients: Array.from({ length: (w.needed || 2) - 1 }, () => scalarFrom32(rand(32)) % FIELD), needed: w.needed || 2, curve: feldmanGroup });
@@ -35,48 +35,93 @@ async function strangerEntry(w, d) {
     feePreimage: rand(32), stakeLockOutpoint: { txid: rand(32), outIdx: 0n }, feeLockOutpoint: { txid: rand(32), outIdx: 1n },
     claimKeyAttestationRef: b32(0x9a),
   };
-  const h = await fetch(`${base(d)}/handout`, { method: 'POST', body: encodeHandout(dealt.handout) }); await h.arrayBuffer();
-  const t0 = process.hrtime.bigint();
-  const r = await fetch(`${base(d)}/entry`, { method: 'POST', body: encodeEntryContract(entry) });
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  let id = null;
-  const t = r.status === 201 ? '' : (await r.text()).slice(0, 120); if (r.status === 201) id = toHex(new Uint8Array(await r.arrayBuffer()));
-  return { status: `${r.status}${t ? ':' + t : ''}`, ms, id };
+  return { handout: encodeHandout(dealt.handout), entry: encodeEntryContract(entry) };
 }
-// a junk stake lock for a held entry: refused (its fields fit nothing), but only after verifyStakeLock's otherStakedUnderKey read the round
-const junkLock = { paymentImage: { kind: 'hash', bytes: '00'.repeat(32) }, amountMsat: '1', claimPk: '02' + '11'.repeat(32), refundPk: '02' + '22'.repeat(32), expiration: 1 };
-async function timeLock(d, id) {
-  const xs = [];
-  for (let i = 0; i < 9; i++) { const t0 = process.hrtime.bigint(); const r = await fetch(`${base(d)}/lock?entry=${id}`, { method: 'POST', body: JSON.stringify(junkLock) }); await r.text(); xs.push(Number(process.hrtime.bigint() - t0) / 1e6); }
-  return median(xs);
-}
-const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
 
-test('#1489 q92 outsider-entry-1: free lockless entries in a paid game round do not make each later POST /entry slower', { timeout: 600000 }, async () => {
+async function postDoor(d, path, body) {
+  const r = await fetch(`${base(d)}${path}`, { method: 'POST', body });
+  const detail = r.status === 201 ? '' : (await r.text()).slice(0, 120);
+  if (r.status === 201) await r.arrayBuffer();
+  return `${r.status}${detail ? ':' + detail : ''}`;
+}
+
+async function strangerEntry(w, d) {
+  const s = await makeStranger(w, d);
+  await postDoor(d, '/handout', s.handout);
+  return { status: await postDoor(d, '/entry', s.entry) };
+}
+
+async function measureDoor(d, fn) {
+  const db = d.round.db;
+  const origPrepare = db.prepare;
+  const origLocks = { stakeLock: d.round.stakeLock, stakeSeen: d.round.stakeSeen, feeLock: d.round.feeLock };
+  const entryQueries = new Map();
+  let rowsReturned = 0;
+  let lockReads = 0;
+  db.prepare = function (sql, ...rest) {
+    const stmt = origPrepare.call(this, sql, ...rest);
+    const trackEntries = /^\s*SELECT\b/i.test(sql) && /\bentries\b/i.test(sql);
+    const record = (args) => { if (trackEntries && !entryQueries.has(sql)) entryQueries.set(sql, args); };
+    return {
+      run: (...args) => stmt.run(...args),
+      get: (...args) => { record(args); const row = stmt.get(...args); if (row !== undefined) rowsReturned++; return row; },
+      all: (...args) => { record(args); const rows = stmt.all(...args); rowsReturned += rows.length; return rows; },
+      *iterate(...args) { record(args); for (const row of stmt.iterate(...args)) { rowsReturned++; yield row; } },
+    };
+  };
+  for (const name of Object.keys(origLocks)) {
+    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { lockReads++; return origLocks[name].apply(this, args); };
+  }
+  let status;
+  try {
+    status = await fn();
+  } finally {
+    db.prepare = origPrepare;
+    for (const [name, orig] of Object.entries(origLocks)) d.round[name] = orig;
+  }
+  const entryPlans = [...entryQueries.entries()].map(([sql, args]) =>
+    origPrepare.call(db, `EXPLAIN QUERY PLAN ${sql}`).all(...args).map((r) => String(r.detail)));
+  return { status, rowsReturned, lockReads, entryPlans };
+}
+
+const wholeRoundScan = (plans) => plans.flat().filter((line) => /\bSCAN\s+(?:entries|e)\b|\bSEARCH\s+(?:entries|e)\b.*\bentries_by_round\s*\(round_id=\?\)/i.test(line));
+
+test('#1489 q92 outsider-entry-1: free lockless entries in a paid game round do not make each later POST /entry scan the round', async () => {
   const w = await lockRound({ n: 2, endMs: testNow() + 1800000 });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 100);
-    const d0 = w.nodes[0];
+    const d0 = w.nodes[0], d1 = w.nodes[1];
     const counts = {};
-    let oneId = null;
-    const probe = async () => { const xs = []; for (let i = 0; i < 15; i++) { const g = await strangerEntry(w, d0); counts[g.status] = (counts[g.status] || 0) + 1; xs.push(g.ms); oneId = oneId || g.id; } return median(xs); };
-    const before = await probe();
-    const lockBefore = await timeLock(d0, oneId);
-    const N = Number(process.env.Q92_N || 5000);
+    const N = Number(process.env.Q92_N || 300);
     for (let i = 0; i < N; i += 25) {
       const got = await Promise.all(Array.from({ length: Math.min(25, N - i) }, () => strangerEntry(w, d0)));
       for (const g of got) counts[g.status] = (counts[g.status] || 0) + 1;
     }
-    const after = await probe();
-    const lockAfter = await timeLock(d0, oneId);
     const stored = d0.round.entriesOf(w.rid).length;
-    const locked = d0.round.entriesOf(w.rid).filter((x) => d0.round.stakeLock(x.entryId) || d0.round.stakeSeen(x.entryId)).length;
-    // the door's own seat-key check, timed in process: one seatedEntriesOf of the round
-    const t0 = process.hrtime.bigint(); d0.round.seatedEntriesOf(w.rid, w.c.stakeMsat); const scanMs = Number(process.hrtime.bigint() - t0) / 1e6;
-    console.log('  FACTS (q92 outsider-entry-1):', JSON.stringify({ N, counts, stored, locked, stakeMsat: String(w.c.stakeMsat),
-      entryDoorMsBefore: before.toFixed(2), entryDoorMsAfter: after.toFixed(2), junkLockMsBefore: lockBefore.toFixed(2), junkLockMsAfter: lockAfter.toFixed(2), seatedEntriesOfMs: scanMs.toFixed(2) }));
+    const drainUntil = Date.now() + 5000;
+    while (d1.round.entriesOf(w.rid).length < stored && Date.now() < drainUntil) await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 50));
+    const probe = await makeStranger(w, d0);
+    const handoutWork = await measureDoor(d0, () => postDoor(d0, '/handout', probe.handout));
+    const entryWork = await measureDoor(d0, () => postDoor(d0, '/entry', probe.entry));
+    const handouts = d0.round.handoutCount(w.rid);
+    const handoutScans = wholeRoundScan(handoutWork.entryPlans);
+    const entryScans = wholeRoundScan(entryWork.entryPlans);
+    console.log('  FACTS (q92 outsider-entry-1):', JSON.stringify({
+      N, counts, stored, handouts,
+      handoutStatus: handoutWork.status, handoutRows: handoutWork.rowsReturned, handoutLocks: handoutWork.lockReads, handoutScans,
+      entryStatus: entryWork.status, entryRows: entryWork.rowsReturned, entryLocks: entryWork.lockReads, entryScans,
+    }));
     assert.ok(stored >= N * 0.9, `the stranger's lockless entries were not taken: ${JSON.stringify(counts)}`);
-    assert.ok(stored <= 100 || after < before + 5,
-      `the paid round took ${stored} free lockless entries (${locked} with a lock) and one POST /entry now takes ${after.toFixed(1)} ms (${before.toFixed(1)} ms before): enter() decodes every entry of the round (seatedEntriesOf) for each one`);
+    assert.ok(handouts >= 256, `expected enough handouts (${handouts}) to exercise the loose-handout check`);
+    assert.equal(handoutWork.status, '201', `probe POST /handout failed: ${handoutWork.status}`);
+    assert.equal(entryWork.status, '201', `probe POST /entry failed: ${entryWork.status}`);
+    assert.ok(handoutWork.entryPlans.length >= 1, 'probe POST /handout did not query entries');
+    assert.ok(entryWork.entryPlans.length >= 1, 'probe POST /entry did not query entries');
+    assert.deepEqual(handoutScans, [], `POST /handout scanned the round's entries: ${JSON.stringify(handoutScans)}`);
+    assert.deepEqual(entryScans, [], `POST /entry scanned the round's entries: ${JSON.stringify(entryScans)}`);
+    assert.ok(handoutWork.rowsReturned < 50, `POST /handout read ${handoutWork.rowsReturned} rows with ${stored} lockless entries held`);
+    assert.ok(entryWork.rowsReturned < 50, `POST /entry read ${entryWork.rowsReturned} rows with ${stored} lockless entries held`);
+    assert.ok(entryWork.lockReads < 50, `POST /entry read ${entryWork.lockReads} locks with ${stored} lockless entries held`);
   } finally { await w.close(); }
 });
