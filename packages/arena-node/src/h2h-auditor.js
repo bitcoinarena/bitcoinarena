@@ -198,32 +198,37 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   async function answerOf(roundId, c, committee, game, seat, i) {
     const base = String(seat).replace(/(?<!\/)\/+$/, '');
       try {
-        // either read failing puts the seat out: the other is cancelled, or waiting for it could make the audit late (kanban #5932)
+        // EACH READ DECIDES BY ITSELF WHETHER ITS ANSWER IS USABLE (kanban #5932): an unusable one puts the seat out and cancels the other at once,
+        // or waiting for that one could make the audit late. So all that can throw on what a seat sent runs inside its read, none after both
         const out = new AbortController();
-        const listed = (read, key) => read.then((j) => { if (!Array.isArray(j?.[key])) throw new Error(`no ${key}`); return j; })
-          .catch((e) => { out.abort(); throw e; });
+        const orLeave = async (read) => { try { return await read(); } catch (e) { out.abort(); throw e; } };   // a fetcher that throws at once included
         const reads = [   // capped (kanban #4621)
-          listed(auditRunFetch(fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`, { signal: out.signal })
-            .then((r) => (r.ok ? r.json() : null)), 'entries'),
-          listed(fetcher(`${base}/reveals?round=${toHex(roundId)}`, { signal: AbortSignal.any([out.signal, AbortSignal.timeout(timeoutMs)]) })
-            .then((r) => seatJsonUpTo(r, H2H_AUDIT_REVEALS_MAX_BYTES)), 'reveals'),
+          orLeave(async () => {
+            const r = await auditRunFetch(fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`, { signal: out.signal });
+            const run = r.ok ? await r.json() : null;
+            const entries = run.entries.map((x) => boundEntry(roundId, x));   // kanban #4540: every row bound to this round and the entry it names
+            // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
+            // check, which threw 'two entries share an id' and ended the audit as 'no answer' for good, so one seat first in order stopped them all
+            if (new Set(entries.map((e) => toHex(e.entryId))).size !== entries.length) throw new Error('an entry is named twice');
+            const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
+            if (!agreed.ok) throw new Error(agreed.why);   // kanban #4513: one seat's short /audit-run does not stop the next seat being asked
+            return { entries, agreed };
+          }),
+          orLeave(async () => {
+            const r = await fetcher(`${base}/reveals?round=${toHex(roundId)}`, { signal: AbortSignal.any([out.signal, AbortSignal.timeout(timeoutMs)]) });
+            const rev = await seatJsonUpTo(r, H2H_AUDIT_REVEALS_MAX_BYTES);
+            // a reveal the seat took names when (receivedMs); one with no time is judged at the window's start, as it stood at that seat. A row that
+            // cannot be read puts the seat out, as one of /audit-run does
+            return new Map(rev.reveals.map((x) => [x.entry,
+              { move: Number(x.move), salt: fromHex(x.salt), atMs: Number.isFinite(Number(x.receivedMs)) ? BigInt(x.receivedMs) : c.entryCloseMs }]));
+          }),
         ];
         await Promise.allSettled(reads);   // no read runs on into the next pass
-        const [run, rev] = await Promise.all(reads);
-        const entries = run.entries.map((x) => boundEntry(roundId, x));   // kanban #4540: every row bound to this round and the entry it names
-        // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
-        // check, which threw 'two entries share an id' and ended the audit as 'no answer' for good, so one seat first in order stopped them all
-        if (entries.some((e) => !e) || new Set(entries.map((e) => toHex(e.entryId))).size !== entries.length) return null;
-        const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
-        if (!agreed.ok) return null;   // kanban #4513: one seat's short /audit-run does not stop the next seat being asked
-        const revealOf = new Map(rev.reveals.map((x) => [x.entry, x]));
+        const [{ entries, agreed }, revealOf] = await Promise.all(reads);
         const seated = await seatedOf({ base, roundId, c, committee, game, entries, agreed, revealOf });   // kanban #4563
         const check = { roundId, decide: game.decide, config: game.config, moveCount: game.moveCount, players: game.players, seated,
           entryCloseMs: c.entryCloseMs, revealWindowMs: revealWindowOf(c),
-          entries: entries.map((e) => { const x = revealOf.get(toHex(e.entryId));
-            // a reveal the seat took names when (receivedMs); one with no time is judged at the window's start, as it stood at that seat
-            return { entryId: e.entryId, entryKey: e.entry.sessionPubkey, commit: e.entry.commit,
-              reveal: x ? { move: Number(x.move), salt: fromHex(x.salt), atMs: Number.isFinite(Number(x.receivedMs)) ? BigInt(x.receivedMs) : c.entryCloseMs } : null }; }) };
+          entries: entries.map((e) => ({ entryId: e.entryId, entryKey: e.entry.sessionPubkey, commit: e.entry.commit, reveal: revealOf.get(toHex(e.entryId)) || null })) };
         return { check, agreedHash: agreed.resultsHash, seat: i };
       } catch { /* no answer from this seat */ }
     return null;
