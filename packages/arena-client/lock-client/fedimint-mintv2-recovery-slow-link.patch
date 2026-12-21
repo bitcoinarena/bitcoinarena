@@ -1,0 +1,19 @@
+--- a/modules/fedimint-mintv2-client/src/lib.rs	2026-12-21 05:02:13.111680341 +0100
++++ b/modules/fedimint-mintv2-client/src/lib.rs	2026-12-21 05:02:13.116717828 +0100
+@@ -90,12 +90,13 @@
+ /// grows on every failed attempt up to [`MAX_SLICE_TIMEOUT`], so a client
+ /// on a slow connection where every guardian exceeds the initial timeout
+ /// still makes progress instead of retrying forever.
+-const SLICE_TIMEOUT: Duration = Duration::from_secs(10);
++// BLWP kanban #6019: a recovery shares the player's link - two slices at a time, each given time for a slow link
++const SLICE_TIMEOUT: Duration = Duration::from_secs(30);
+ /// Upper bound for the per-retry growth of [`SLICE_TIMEOUT`]; the flat
+ /// timeout used before the growth was introduced.
+-const MAX_SLICE_TIMEOUT: Duration = Duration::from_secs(30);
++const MAX_SLICE_TIMEOUT: Duration = Duration::from_secs(120);
+ const PARALLEL_HASH_REQUESTS: usize = 10;
+-const PARALLEL_SLICE_REQUESTS: usize = 10;
++const PARALLEL_SLICE_REQUESTS: usize = 2;
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Hash, Encodable, Decodable)]
+ pub struct SpendableNote {

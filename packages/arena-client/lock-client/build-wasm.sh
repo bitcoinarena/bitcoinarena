@@ -83,6 +83,10 @@ patch -p1 < $HERE/fedimint-mintv2-note-batch2.patch; grep -q "static COMBINED" m
 # from the wallet (gw-c lost the use of 49M sat that way, 11-08..11-14). The fix checks each input at the federation, refunds only the
 # unspent ones, and keeps the refund settled. Applies to the fork's base unchanged (input.rs is byte-identical to v0.12.2's).
 patch -p1 < $HERE/fedimint-mintv2-refund-9497.patch; grep -q "await_primary_module_outputs_for_unit" modules/fedimint-mintv2-client/src/input.rs
+# A RECOVERY SHARES THE PLAYER'S LINK (kanban #6019, owner 2026-12-20 "the browser must never take all of a player's bandwidth"): opening kept
+# words recovers from the federation's issuance history (~183 MB on testnet), 10 slices at a time at full speed, each timing out after 10-30 s and
+# fetched again on a slow link. Now 2 slices at a time, a slice given 30 s growing to 120 s. The bytes are the same; the link is not all taken.
+patch -p1 < $HERE/fedimint-mintv2-recovery-slow-link.patch; grep -q "kanban #6019" modules/fedimint-mintv2-client/src/lib.rs
 # A NEW WALLET'S FIRST RECEIVE IS AS QUICK AS A TOP-UP (kanban #1381, the owner 2026-11-09 "it is very slow on new accounts"; measured: the welcome's 500 sat
 # credited 15-20 s after the faucet paid, a 300 sat top-up into the same wallet 1.6-1.9 s). Every transaction's rebalance stocks the wallet up to
 # TARGET_PER_DENOMINATION (3) notes of every denomination from 1 msat up; an empty wallet's first receive asked ~50 notes (its claim 8432 bytes, the
