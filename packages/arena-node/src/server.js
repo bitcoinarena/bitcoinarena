@@ -381,7 +381,8 @@ import { bookSettlement } from '../../arena-protocol/src/book-ledger.js';
 import { outageOutcome } from '../../arena-protocol/src/entry-void.js';
 import { ENTRY_VOID, netStakeMsat, withGoneStakes } from '../../arena-protocol/src/payout.js';
 import { FINAL, PROVISIONALLY_FINAL, SUSPENDED } from '../../arena-protocol/src/objection.js';
-import { transcriptBytesHash, SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } from '../../arena-protocol/src/posting.js';
+import { SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } from '../../arena-protocol/src/posting.js';
+import { carriesName } from './published-transcript.js';
 import { decodeTranscript, checkTranscript, transcriptHash as hashOfTranscriptObj } from '../../arena-protocol/src/transcript.js';   // the relay door's check (kanban #1532, #2242)
 import { federationIsBonded } from '../../arena-protocol/src/federation.js';
 import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, noteRunLength, setDayLevelSource } from './plugins.js';
@@ -20455,7 +20456,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const relayed = /^\/transcript\/([0-9a-f]{64})$/.exec(url.pathname);
       if (relayed && req.method === 'PUT') {
         const bytes = await read(req);
-        if (toHex(transcriptBytesHash(new Uint8Array(bytes))) !== relayed[1])
+        // by the rule of the transcript's own round (published-transcript.js): from version 40 the name does not cover the marks' signatures
+        const namedFor = (() => {
+          try {
+            const t = decodeTranscript(new Uint8Array(bytes)), row = round.get(t.roundId), raw = round.entry(t.entryId);
+            return { protocolVersion: row ? decodeRoundContract(new Uint8Array(row.contract)).protocolVersion : null, sessionPubkey: raw ? decodeEntryContract(raw).sessionPubkey : null };
+          } catch { return { protocolVersion: null, sessionPubkey: null }; }
+        })();
+        if (!carriesName(new Uint8Array(bytes), relayed[1], namedFor))
           return text(res, 409, 'those bytes are not the transcript that hash names');
         // THE SAME BYTES AGAIN ARE KEPT ALREADY (kanban #2347): a retry (a lost 201, a publish() rerun after a failed tip or read-back) was
         // counted against its own stored copy and refused 422; before #2242 it was 201 (relayPut is INSERT OR IGNORE). The hash is checked above.
