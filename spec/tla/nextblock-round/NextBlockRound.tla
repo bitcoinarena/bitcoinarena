@@ -35,8 +35,9 @@ CONSTANTS
   FaultKinds,      \* subset of the kinds below
   Alike,           \* TRUE: seats in one state stand for one another (only without hoster faults)
   StallTimes, RestartTime, BlindTime,
-  FileRule,        \* a file of a running game: "move" = 3 s at the hoster, then the tab moves; "anyseat" = the round's other seats are asked
-  FileMost,        \* "anyseat": how long all of them have for the whole file
+  FileRule,        \* a file of a running game: "move" = 3 s at the hoster, then the tab moves; "anyseat" = the round's other seats are asked,
+                   \* 30 s to the last byte; "bytes" = the same, but only silence counts, no limit while bytes come
+  FileMost,        \* "anyseat": how long all of them have for the whole file; "bytes": every seat asked, then 30 s of silence
   LateHeads,       \* does the hoster answer the last ask in 3 s on a slow link: {FALSE} yes, {TRUE} no
   DoorRule,        \* "off" = the model ends at the signed result; the seats' transcript door: "raw" = hash of the bytes, "name" = the rule of the round
   PostBy, RerunAfter   \* scaled: the transcript's deadline after the end; the re-run window
@@ -298,10 +299,11 @@ HosterStall(l, k) ==
   /\ Spend("hstall") /\ GameUp /\ Up(hoster) /\ down' = [down EXCEPT ![hoster] = now + k]
   /\ UNCHANGED <<blind, link, post, fin>> /\ FileMissed(l, {hoster})
 \* a big file on a slow link, every seat well.  Old rule: the 3 s end at the answer's headers, the tab stays unless those are late.
-\* New rule: the 30 s end at the last byte, up to seven downloads share the link, and nobody gives the file whole
+\* "anyseat": the 30 s end at the last byte, up to seven downloads share the link, and nobody gives the file whole.
+\* "bytes": bytes come, so the seats are never given up and the hoster is not asked again
 SlowFile(l) ==
   /\ Spend("slowfile") /\ GameUp /\ UNCHANGED <<net, post, fin>>
-  /\ IF FileRule = "move" THEN Stay /\ ask' = ask ELSE Stay /\ ask' = IF ask = None THEN now + FileMost ELSE ask
+  /\ IF FileRule \in {"move", "bytes"} THEN Stay /\ ask' = ask ELSE Stay /\ ask' = IF ask = None THEN now + FileMost ELSE ask
 \* shell.js moveOn -> handoffHosterFetch: the hoster is asked once more, 3 s to the headers; no answer moves the tab, and with no
 \* later rank nothing is navigated and the game goes on
 AskDue == ask # None /\ now >= ask

@@ -38,11 +38,17 @@ relay stores, the settlement transaction, the payout.
 
 `PostBy` 1, `WindowAfter` 2 and `RerunAfter` 2 stand for 120 s, 600 s and 600 s: only their order matters. The re-run is assumed to agree.
 
-**Can a running game still be moved while another seat answers?** Yes, in one case: no seat gives the whole file within 30 s and the
-hoster then sends no headers within 3 s. The limits count to the last byte, the next seat is asked while the first still sends, and
-no losing download is stopped. Calculated with the shell's own `anySeatFile` on a virtual clock, seven healthy seats, downloads
-sharing the link equally: at 300 KB/s the files of 2.9 MB and more are not here after 30 s, at 500 KB/s those of 5.0 MB and more, at
-1 MB/s the 12.9 MB one. How often the hoster's headers are then late is not measured; `X6*` show what follows when they are.
+**The released rule is `FileRule = "bytes"`** (`e2747b39f2`, `shell.js:183, 512, 523`): the next seat is asked after 3 s without a byte or
+after 60 s for one file, the losers are ended, and the seats are given up only when all were asked and nothing came for 30 s (`FileMost` 11:
+seven asks and 30 s). The model takes from the code that bytes on a slow link never count as silence, so there the hoster is not asked
+again and late headers cannot matter; `X5*_bytes` and `X6*_bytes` are as strong as that reading, no stronger.
+
+"anyseat" is the rule between (`cc944f4349`): 3 s and 30 s to the last byte, no download ended. On a virtual clock, seven healthy seats
+sharing the link, files of 2.9 MB and more were not here after 30 s at 300 KB/s. With "bytes" the same files all come (0.05 to 1 MB/s).
+
+**What can still move the tab, outside these scenarios (read in the code).** When every ask fails at once (the player's own line is gone for
+a moment), the seats are given up without any wait, and the hoster and then the later ranks are asked straight after: a line that comes back
+between those two asks moves the tab although every seat is well. The faults of this model hold for at least 5 s, so it does not see that.
 
 ## Action to code
 
@@ -106,7 +112,7 @@ invariant. The results are from TLC 2026.12.16, 2 workers.
 
 ## Results
 
-A to D: the code before v15. E: the first v15 shell. V: v15 before `cc944f4349`. X: the file rule and the transcript door of #6055, old and new side by side.
+A to D: the code before v15. E: the first v15 shell. V: v15 before `cc944f4349`. X: the file rule and the transcript door of #6055, old and new side by side: `*_old` = "move", `*_new` = "anyseat", `*_bytes` = the released rule.
 Only X was run on the model with the round's end; `V01` and `V11` were run again as a check (same results, `V01` same state count).
 
 | Scenario | Result | States | Distinct | Time | Meaning |
@@ -166,6 +172,9 @@ Only X was run on the model with the round's end; `V01` and `V11` were run again
 | `X5_slow_link_new` | holds | 23775 | 15541 | 7 s | the same, new rule: no file in 30 s, the hoster answers the last ask, the tab stays |
 | `X6_slow_link_late_headers_new` | violates `StartedIsPlayed` | 58296 | 43934 | 10 s | new rule, the hoster's headers late on the full link: the tab moves, FAILED |
 | `X6_slow_link_never_forfeit_new` | violates `NeverForfeit` | 57204 | 42842 | 9 s | the same: FORFEIT when the 30 s ran before the start |
+| `X5_slow_link_bytes` | holds | 12388 | 6889 | 4 s | a big file on a slow link, released rule: played, the tab never moves |
+| `X6_slow_link_late_headers_bytes` | holds | 12388 | 6889 | 5 s | the same with late headers allowed: never asked for |
+| `X2_hoster_stalled_bytes` | holds | 97541 | 84886 | 14 s | the hoster and its seat silent for 5, 15 or 30 s, released rule |
 | `X7_two_faults_new` | holds | 51457 | 35144 | 9 s | new rule, any two of web door silent, hoster gone, hoster stalled; entries from start + 20 s: the tab never moves |
 | `X8_played_raw_door` | violates `PlayedIsFinal` | 40447 | 14706 | 7 s | the old transcript door: a played run is not FINAL |
 | `X8_raw_door_always_void` | holds | 41998 | 15801 | 7 s | the old door: every played run ends VOID; one without a mark passes |
