@@ -334,7 +334,8 @@
 
   // 1. THE HANDOFF, OUT OF THE ADDRESS FIRST
   var d = C.handoffDecode(location.hash);
-  history.replaceState(null, '', location.pathname);
+  // ?files= stays (kanban #6029): the round's seat the lobby loaded the big files from - no secret, read below, and there again after a reload
+  history.replaceState(null, '', location.pathname + (location.search || ''));
   // A RELOAD OF THIS TAB (kanban #6050): the address carries no handoff any more, the tab does. Only where the browser can hold one tab to a run
   // (navigator.locks, below): a duplicated tab is given a copy of this storage, and two tabs on one entry sign two runs
   var locks = typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function' ? navigator.locks : null, reloaded = false;
@@ -465,7 +466,7 @@
   var fromHoster = function (path) {
     if (!W.unityInstance) return realFetch(path, { cache: 'force-cache' });
     return C.handoffHosterFetch(path, { handoff: h, origin: location.origin, verify: verify, fetcher: realFetch,
-      assign: function (u) { step('moved', { to: u.replace(/#.*/, '') }); location.assign(u); },
+      assign: function (u) { step('moved', { to: u.replace(/#.*/, '') }); location.assign(u.indexOf('?') < 0 ? u.replace('#', (location.search || '') + '#') : u); },   // the next hoster's page asks the same seat for the files
       onMove: function (m) { console.log('[hosted] the hoster did not answer (' + m.why + '): ' + (m.failover.ok ? 'to rank ' + m.failover.handoff.rank : m.failover.why)); } });
   };
   W.fetch = function (input, init) {
