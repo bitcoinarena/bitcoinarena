@@ -119,7 +119,8 @@ export class RoundAuditor {
 }
 
 // a seat answer read up to `ceiling` bytes, its deadline PEER_WAIT_MS plus the ceiling at BUNDLE_MIN_RATE; a signal in `init` replaces it.
-// With `firstByteMs` the read is also left as soon as it falls behind that plus the bytes received at BUNDLE_MIN_RATE (peer-read.js)
+// With `firstByteMs` the read is also left as soon as it falls behind that plus the bytes received at BUNDLE_MIN_RATE (peer-read.js), and a
+// signal in `init` can only end it sooner
 const fetchUpTo = (fetchFn, ceiling, firstByteMs) => (url, init) => {
   const totalMs = PEER_WAIT_MS + Math.ceil((ceiling * 1000) / BUNDLE_MIN_RATE);
   if (firstByteMs) return answersUpTo(fetchFn, ceiling, { firstByteMs, bytesPerSec: BUNDLE_MIN_RATE, totalMs })(url, init);

@@ -132,16 +132,17 @@ export function capAnswer(r, maxBytes = PEER_ANSWER_BYTES, pace) {
 }
 // A SEAT THAT STOPS SENDING IS LEFT EARLY, however long its whole answer may take (kanban #5872): the signal aborts once the time passed is
 // over `firstByteMs` plus the bytes read so far at `bytesPerSec`, once no byte came for `firstByteMs`, and at `totalMs` at the latest.
+// The time passed is read off the monotonic clock each time: a timer that runs late does not move the cutoff
 function paceOf({ firstByteMs, bytesPerSec, totalMs }) {
   const gaveUp = new AbortController();
   const quit = () => gaveUp.abort(new DOMException('the answer came too slowly', 'TimeoutError'));
-  let got = 0, armedMs = 0, timer, idle;
+  const startMs = performance.now();
+  let got = 0, timer, idle;
   const arm = () => {
-    const allowedMs = Math.min(totalMs, firstByteMs + Math.floor((got * 1000) / bytesPerSec));
-    if (allowedMs <= armedMs) return quit();
-    timer = setTimeout(arm, allowedMs - armedMs);
+    const leftMs = Math.min(totalMs, firstByteMs + Math.floor((got * 1000) / bytesPerSec)) - (performance.now() - startMs);
+    if (leftMs <= 0) return quit();
+    timer = setTimeout(arm, Math.ceil(leftMs));
     timer.unref();
-    armedMs = allowedMs;
   };
   const sending = () => {
     clearTimeout(idle);
@@ -155,9 +156,10 @@ function paceOf({ firstByteMs, bytesPerSec, totalMs }) {
 // kanban #3107, #3108: and a peer's answer is its own - a call that names no `redirect` is made with redirect: 'error' (fetch-routes.js
 // noRedirect), so a public endpoint the address book took cannot send this seat on to its own loopback or LAN service, whatever fetch
 // is underneath (the process's capped one, or Node's own where main.js did not install it)
-// With `floor` ({ firstByteMs, bytesPerSec, totalMs }) each call also gets paceOf's signal; a signal in `init` replaces it
+// With `floor` ({ firstByteMs, bytesPerSec, totalMs }) each call also gets paceOf's signal, beside any signal in `init`
 export const answersUpTo = (fetchFn, maxBytes = PEER_ANSWER_BYTES, floor) => async (input, init, ...rest) => {
   const pace = floor && paceOf(floor);
-  try { return capAnswer(await fetchFn(input, noRedirect(pace ? { signal: pace.signal, ...init } : init), ...rest), maxBytes, pace); }
+  const paced = pace ? { ...init, signal: AbortSignal.any([pace.signal, init?.signal].filter(Boolean)) } : init;
+  try { return capAnswer(await fetchFn(input, noRedirect(paced), ...rest), maxBytes, pace); }
   catch (e) { pace?.done(); throw e; }
 };

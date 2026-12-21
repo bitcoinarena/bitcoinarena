@@ -198,13 +198,18 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   async function answerOf(roundId, c, committee, game, seat, i) {
     const base = String(seat).replace(/(?<!\/)\/+$/, '');
       try {
+        // either read failing puts the seat out: the other is cancelled, or waiting for it could make the audit late (kanban #5932)
+        const out = new AbortController();
+        const listed = (read, key) => read.then((j) => { if (!Array.isArray(j?.[key])) throw new Error(`no ${key}`); return j; })
+          .catch((e) => { out.abort(); throw e; });
         const reads = [   // capped (kanban #4621)
-          auditRunFetch(fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`).then((r) => (r.ok ? r.json() : null)),
-          fetcher(`${base}/reveals?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(timeoutMs) }).then((r) => seatJsonUpTo(r, H2H_AUDIT_REVEALS_MAX_BYTES)),
+          listed(auditRunFetch(fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`, { signal: out.signal })
+            .then((r) => (r.ok ? r.json() : null)), 'entries'),
+          listed(fetcher(`${base}/reveals?round=${toHex(roundId)}`, { signal: AbortSignal.any([out.signal, AbortSignal.timeout(timeoutMs)]) })
+            .then((r) => seatJsonUpTo(r, H2H_AUDIT_REVEALS_MAX_BYTES)), 'reveals'),
         ];
-        await Promise.allSettled(reads);   // a failed /reveals leaves no /audit-run read running into the next pass
+        await Promise.allSettled(reads);   // no read runs on into the next pass
         const [run, rev] = await Promise.all(reads);
-        if (!run || !rev || !Array.isArray(run.entries) || !Array.isArray(rev.reveals)) return null;
         const entries = run.entries.map((x) => boundEntry(roundId, x));   // kanban #4540: every row bound to this round and the entry it names
         // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
         // check, which threw 'two entries share an id' and ended the audit as 'no answer' for good, so one seat first in order stopped them all
