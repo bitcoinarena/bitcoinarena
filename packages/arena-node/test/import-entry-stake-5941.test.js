@@ -10,7 +10,7 @@ import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { UPDOWN } from './plugins/updown/index.js';
 import { encodeRoundContract, roundId, encodeEntryContract, decodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
-import { MAX_ORDER_MSAT } from '../../arena-protocol/src/order-book.js';
+import { MAX_ORDER_MSAT, MIN_ORDER_MSAT } from '../../arena-protocol/src/order-book.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -72,6 +72,9 @@ test('a positive-stake order is not imported into a free round', () =>
 
 test('a market order staking more than an order may is not imported', () =>
   refused(PAID, entryOf(PAID, MAX_ORDER_MSAT + 1n, order), /an order stakes \d+ to \d+ msat/));
+
+test('a market order staking less than an order may is not imported', () =>
+  refused(PAID, entryOf(PAID, MIN_ORDER_MSAT - 1n, order), /an order stakes \d+ to \d+ msat/));
 
 test('a plain pick staking other than the round asks is not imported', async () => {
   const bytes = entryOf(PAID, 4_900_000n, { pick: 0 });
