@@ -52,6 +52,8 @@ walk(ROOT + 'arena-protocol/src/emergency.js');
 walk(SRC + 'leaderboard-page.js');
 // AND THE EXCHANGE VIEW OF A MARKET: the page draws a market client's order book, chart and depth with it
 walk(SRC + 'exchange-view.js');
+// AND A GAME'S START FILES FETCHED ON THE TILE TAP, once from one seat for every seat (kanban #6029)
+walk(SRC + 'game-prefetch.js');
 // AND THE BACKUP GATE AND THE PHRASE IT CHECKS (§24B). Nothing in the client imports them - the gate is
 // what the PAGE asks before a deposit or a paid join, and the phrase is what it shows in Settings - so
 // they are walked in here the same way `ghost-field.js` is.

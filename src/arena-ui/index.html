@@ -10558,6 +10558,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         }
       }
       if (!game) return null;
+      // kanban #6029: the chosen game's start files fetched from this seat now, before its round is seated - one cached copy every seat's play page reads
+      try { if (game.id && ARENACLIENT.prefetchGame) ARENACLIENT.prefetchGame({ seat: location.origin, gameId: game.id }); } catch { /* the play page fetches them itself */ }
       window.ARENA_GAME_CHOSEN = game;
       // THE WALLET'S CODE BEFORE THE FIRST PRESS (2026-10-18 playtest; measured on the test host: the lock client's download and start were
       // 5.6 s of an empty wallet's wait for the deposit): fetched and started now, while the player looks at the game
