@@ -118,14 +118,19 @@ export class RoundAuditor {
   }
 }
 
-// a seat answer read up to `ceiling` bytes, its deadline PEER_WAIT_MS plus the ceiling at BUNDLE_MIN_RATE; a signal in `init` replaces it
-const fetchUpTo = (fetchFn, ceiling) => (url, init) =>
-  answersUpTo(fetchFn, ceiling)(url, { signal: AbortSignal.timeout(PEER_WAIT_MS + Math.ceil((ceiling * 1000) / BUNDLE_MIN_RATE)), ...init });
+// a seat answer read up to `ceiling` bytes, its deadline PEER_WAIT_MS plus the ceiling at BUNDLE_MIN_RATE; a signal in `init` replaces it.
+// With `firstByteMs` the read is also left as soon as it falls behind that plus the bytes received at BUNDLE_MIN_RATE (peer-read.js)
+const fetchUpTo = (fetchFn, ceiling, firstByteMs) => (url, init) => {
+  const totalMs = PEER_WAIT_MS + Math.ceil((ceiling * 1000) / BUNDLE_MIN_RATE);
+  if (firstByteMs) return answersUpTo(fetchFn, ceiling, { firstByteMs, bytesPerSec: BUNDLE_MIN_RATE, totalMs })(url, init);
+  return answersUpTo(fetchFn, ceiling)(url, { signal: AbortSignal.timeout(totalMs), ...init });
+};
 
 /** THE READER OF A SEAT'S GET /audit-run (kanban #5525, #5870, #5872): `fetchFn` with its answers read up to the largest /audit-run an honest
  *  seat sends for a round of `committeeSize` signers (audit-answers.js auditRunMaxBytes), and no further. Past it the read throws
- *  ANSWER_TOO_LARGE and the seat counts as no answer. Both auditors and the arbiter's settledRunOf (server.js) read through it. */
-export const auditRunFetch = (fetchFn, committeeSize) => fetchUpTo(fetchFn, auditRunMaxBytes(committeeSize));
+ *  ANSWER_TOO_LARGE and the seat counts as no answer. Both auditors and the arbiter's settledRunOf (server.js) read through it; the auditors
+ *  also name `firstByteMs`, how long they wait on a seat that sends nothing. */
+export const auditRunFetch = (fetchFn, committeeSize, firstByteMs) => fetchUpTo(fetchFn, auditRunMaxBytes(committeeSize), firstByteMs);
 
 // EVERY SEAT ANSWER READ UP TO THE LARGEST AN HONEST SEAT SENDS (kanban #5525, #4621's rule for this auditor): a seat streaming a padded
 // /audit-run, /canonical or refusal was held whole. Whatever fetcher is handed in is capped here, per round, at the protocol's derived
@@ -171,11 +176,11 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
   // an entry's results are signatures, counted by agreedRunsOf against the committee, so a seat can hold back and cannot add a run. An entry
   // with no agreed run that only one of several answering seats lists is that seat's word and is left out; any other entry with no agreed
   // run still waits for the next pass. Bounded: at most MAX_ENTRIES entries and MAX_RESULTS results an entry.
-  const MAX_ENTRIES = 4096, MAX_RESULTS = 64;
+  const MAX_ENTRIES = 4096, MAX_RESULTS = 64, AUDIT_RUN_FIRST_BYTE_MS = 8000;
   async function entriesFor(roundId) {
     const contract = contractOf(roundId), committee = committeeFor(roundId);
     if (!contract || !committee || !committee.length) return null;
-    const seats = seatList(roundId), runFetch = auditRunFetch(seatFetch, committee.length);
+    const seats = seatList(roundId), runFetch = auditRunFetch(seatFetch, committee.length, AUDIT_RUN_FIRST_BYTE_MS);
     const answers = await Promise.all(seats.map(async (seat) => {
       let j;
       try {

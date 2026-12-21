@@ -199,7 +199,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     const base = String(seat).replace(/(?<!\/)\/+$/, '');
       try {
         const reads = [   // capped (kanban #4621)
-          auditRunFetch(fetcher, committee.length)(`${base}/audit-run?round=${toHex(roundId)}`).then((r) => (r.ok ? r.json() : null)),
+          auditRunFetch(fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`).then((r) => (r.ok ? r.json() : null)),
           fetcher(`${base}/reveals?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(timeoutMs) }).then((r) => seatJsonUpTo(r, H2H_AUDIT_REVEALS_MAX_BYTES)),
         ];
         await Promise.allSettled(reads);   // a failed /reveals leaves no /audit-run read running into the next pass
