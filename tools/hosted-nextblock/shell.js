@@ -62,6 +62,13 @@
     if (u && u.transaction && Array.isArray(u.branch)) body.update = { hex: String(u.transaction), merkle: u.branch, pos: Number(u.position) | 0 };
     return body;
   }
+  // A CLIENT SERVED FROM A LOCAL HOST (kanban #6025): the page passes Client.at `localOk` only when it is itself served from a local host (#3125,
+  // directory.js isSocketAddress), and so does this shell now - else a devnet's seats, advertised at wss://127.0.0.1 fronts, were refused
+  // "is not a secure socket address" and no hosted round could be proved on a devnet. A client on a public host never is one.
+  function servedLocally(hostname) {
+    var hn = String(hostname || '').toLowerCase();
+    return hn === 'localhost' || hn === '[::1]' || hn === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hn);
+  }
   function bondEntriesOf(entries, committee, keyOf, most) {
     var keys = (committee || []).map(function (c) { return String(c && c.node || '').toLowerCase(); });
     var first = {};
@@ -227,7 +234,7 @@
     return n > 0 ? n : null;
   }
 
-  W.NB_HOSTED = { runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
+  W.NB_HOSTED = { runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, servedLocally: servedLocally, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
     joinAt: joinAt, lobbyOf: lobbyOf, outsideOf: outsideOf, klinesOf: klinesOf, tickerOf: tickerOf, headerOf: headerOf, heightsOf: heightsOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
@@ -256,7 +263,7 @@
   (function () {
     var at = C.Client.at.bind(C.Client);
     C.Client.at = function (discovery, opts) {
-      return at(Object.assign({}, discovery, { nodes: (discovery && discovery.nodes) || W.ARENA_NODES }), Object.assign({}, opts, { verify: verify }))
+      return at(Object.assign({}, discovery, { nodes: (discovery && discovery.nodes) || W.ARENA_NODES }), Object.assign({ localOk: servedLocally(location.hostname) }, opts, { verify: verify }))
         .then(function (client) {
           // kanban #4902: the member's door Client.at proved (its bond's advertised endpoint) is inside the round from here on
           var b = client && client.base ? admitProven(INSIDE, client.base) : null;

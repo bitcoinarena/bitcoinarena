@@ -21,7 +21,7 @@ MISSING line gets its own check first.
   failover timing, no ruling yet), #5982 (merged into #5970, seat address announcement), #5957 (seat door CORS), #2945, #2979,
   #3035, #5173 - none of them is in the game package; each keeps its card.
 
-Faults: 70. With a check: 43. MISSING: 27.
+Faults: 71. With a check: 44. MISSING: 27.
 
 | Card | What the player saw | Cause | Fixed in | Check | v14 candidate |
 |---|---|---|---|---|---|
@@ -94,4 +94,5 @@ Faults: 70. With a check: 43. MISSING: 27.
 | #6013 | Paid: run played to 4920, '0 of 5 nodes hold all of it', signed FAILED | Play test bot never pressed a key (MISSED is the right verdict); player-side part split to #6014 | play test harness (judgePlayed) | `packages/arena-node/test/hosted-nextblock-6013.test.js` | 3/3 |
 | #6014 | A late joiner sees '0 of 5 nodes hold all of it' / 'not secured' | Shell handed secureTranscript nextTick, the seats count from the join tick | 7d4ade8d3c (shell, v14) | `packages/arena-node/test/hosted-nextblock-6013.test.js` | 3/3 |
 | #6023 | Cannot start below ~860 KB/s: 'only 0 of 4 providers gave a chain (no answer in 10000 ms)' | Frozen library c644a5ed: one 10 s timer, no re-arm, no delta, committee and door read whole at once (8 reads) | 78d373702b (library) + v14 (frozen copy rebuilt) | `packages/arena-client/test/agreed-chain-one-read-6023.test.js`<br>`packages/arena-node/test/hosted-nextblock-library-6025.test.js` | 3/3<br>3/3 |
-| #6025 | Devnet v14 proof: 'the session proved a seat of the committee at http://...' then 'Not played: the seats refused the session: Failed to fetch' | The shell made bond providers from the census (#4708) but dropped each entry's advert update, so #5538's library fix never saw the update and the door was the bond's first endpoint | v14 (shell `bondBodyOf`) | `packages/arena-node/test/hosted-nextblock-bond-update-6025.test.js` | 3/3 |
+| #6025 | Devnet v14 proof: 'the session proved a seat of the committee at http://...' then 'Not played: the seats refused the session: Failed to fetch' | The shell made bond providers from the census (#4708) but dropped each entry's advert update, so #5538's library fix never saw the update and the door was the bond's first endpoint | v14 (shell `bondBodyOf`) | `packages/arena-node/test/hosted-nextblock-bond-update-6025.test.js` | 4/4 |
+| #6025 | Devnet v14 proof: 'no proven endpoint: the advertisement's endpoint "wss://127.0.0.1:..." is not a secure socket address' | The page passes Client.at `localOk` when served from a local host (#3125); the hosted shell passed nothing, so no hosted round could be proved on a devnet | v14 (shell `servedLocally`) | `packages/arena-node/test/hosted-nextblock-bond-update-6025.test.js` | 4/4 |

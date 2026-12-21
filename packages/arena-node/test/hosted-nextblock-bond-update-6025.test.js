@@ -37,3 +37,14 @@ test('#6025 the shell hands the census bodies to bondProvider through bondBodyOf
   const src = readFileSync(join(ROOT, 'tools/hosted-nextblock/shell.js'), 'utf8');
   assert.match(src, /C\.bondProvider\(x\.at \+ '\/bond', \{ body: bondBodyOf\(x\.entry\) \}\)/);
 });
+
+// kanban #6025 (devnet 2026-12-21 01:35Z, with the update carried): "no proven endpoint: the advertisement's endpoint "wss://127.0.0.1:9200" is
+// not a secure socket address" - the page passes Client.at localOk when served from a local host (#3125); the shell passed nothing.
+test('#6025 the shell takes local doors only when it is itself served from a local host', () => {
+  const N = shell();
+  assert.equal(typeof N.servedLocally, 'function');
+  for (const h of ['127.0.0.1', '127.1.2.3', 'localhost', '[::1]']) assert.equal(N.servedLocally(h), true, h);
+  for (const h of ['seat3.testnet.example.org', '127.0.0.1.example.org', 'example.org', '', null, '10.0.0.1', '172.16.0.9']) assert.equal(N.servedLocally(h), false, String(h));
+  const src = readFileSync(join(ROOT, 'tools/hosted-nextblock/shell.js'), 'utf8');
+  assert.match(src, /Object\.assign\(\{ localOk: servedLocally\(location\.hostname\) \}, opts, \{ verify: verify \}\)/, 'Client.at is given localOk from where the shell is served');
+});
