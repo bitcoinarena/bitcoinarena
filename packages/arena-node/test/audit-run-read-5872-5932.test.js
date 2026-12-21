@@ -110,6 +110,15 @@ test('the head-to-head auditor reads 13 wide rows, a table the protocol allows',
   assert.equal(await READERS['head-to-head auditor'](seat(() => chunks(body, MiB))), 13);
 });
 
+// a failed /reveals must not leave the longer /audit-run read behind for the next pass to add to
+test('the head-to-head auditor does not return while it is still reading a seat\'s /audit-run', async () => {
+  let ended = false;
+  const run = seat(function* () { yield* chunks(answerOf(1), 64 * 1024); ended = true; }, 20);
+  const fetcher = async (url, init) => { if (String(url).includes('/reveals')) throw new Error('refused'); return run(url, init); };
+  assert.equal(await READERS['head-to-head auditor'](fetcher), null);
+  assert.ok(ended, 'the /audit-run read outlived dataFor');
+});
+
 for (const [who, read] of Object.entries(READERS)) {
   test(`the ${who} reads an answer of exactly the ceiling and refuses one byte more`, { timeout: 120_000 }, async () => {
     assert.equal(await read(seat(() => padded(ceiling))), 1, 'at the ceiling');

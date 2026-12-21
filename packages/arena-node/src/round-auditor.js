@@ -118,15 +118,19 @@ export class RoundAuditor {
   }
 }
 
-/** THE READER OF A SEAT'S GET /audit-run (kanban #5525, #5870): `fetchFn` with its answers read up to the largest /audit-run an honest seat
- *  sends for a round of `committeeSize` signers (audit-answers.js auditRunMaxBytes), and no further. Past it the read throws ANSWER_TOO_LARGE
- *  and the seat counts as no answer. The auditor and the arbiter's settledRunOf (server.js) both read through it. */
-export const auditRunFetch = (fetchFn, committeeSize) => answersUpTo(fetchFn, auditRunMaxBytes(committeeSize));
+// a seat answer read up to `ceiling` bytes, its deadline PEER_WAIT_MS plus the ceiling at BUNDLE_MIN_RATE; a signal in `init` replaces it
+const fetchUpTo = (fetchFn, ceiling) => (url, init) =>
+  answersUpTo(fetchFn, ceiling)(url, { signal: AbortSignal.timeout(PEER_WAIT_MS + Math.ceil((ceiling * 1000) / BUNDLE_MIN_RATE)), ...init });
+
+/** THE READER OF A SEAT'S GET /audit-run (kanban #5525, #5870, #5872): `fetchFn` with its answers read up to the largest /audit-run an honest
+ *  seat sends for a round of `committeeSize` signers (audit-answers.js auditRunMaxBytes), and no further. Past it the read throws
+ *  ANSWER_TOO_LARGE and the seat counts as no answer. Both auditors and the arbiter's settledRunOf (server.js) read through it. */
+export const auditRunFetch = (fetchFn, committeeSize) => fetchUpTo(fetchFn, auditRunMaxBytes(committeeSize));
 
 // EVERY SEAT ANSWER READ UP TO THE LARGEST AN HONEST SEAT SENDS (kanban #5525, #4621's rule for this auditor): a seat streaming a padded
 // /audit-run, /canonical or refusal was held whole. Whatever fetcher is handed in is capped here, per round, at the protocol's derived
-// ceilings (audit-answers.js): /audit-run by the round's committee, the bundle's parts by its run length and committee. A bundle read also
-// ends at PEER_WAIT_MS plus its ceiling at BUNDLE_MIN_RATE, so a dripping seat is left and an honest part on a slow link is not. Past a
+// ceilings (audit-answers.js): /audit-run by the round's committee, the bundle's parts by its run length and committee. Each of those reads
+// ends at PEER_WAIT_MS plus its ceiling at BUNDLE_MIN_RATE, so a dripping seat is left and an honest answer on a slow link is not. Past a
 // ceiling the read throws and the seat counts as no answer; refusals are read for their reason only (textHead).
 /**
  * WHAT A DRAWN AUDITOR READS AND SENDS, OVER THE ROUND'S SEATS (§13A.1, kanban #725): the network half of RoundAuditor, kept apart so the
@@ -154,7 +158,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
       const path = new URL(url).pathname, at = ceilings.find(([p]) => path.endsWith(p));
       if (!at) throw new Error(`the auditor reads no ${path} for a bundle`);
       const [, ceiling] = at;
-      return answersUpTo(seatFetch, ceiling)(url, { signal: AbortSignal.timeout(PEER_WAIT_MS + Math.ceil((ceiling * 1000) / BUNDLE_MIN_RATE)), ...init });
+      return fetchUpTo(seatFetch, ceiling)(url, init);
     };
   };
   const kept = new Map();   // round hex -> { seat, entries: Map(entry hex -> { entry, runId, signed, replayed }) }
@@ -175,7 +179,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
     const answers = await Promise.all(seats.map(async (seat) => {
       let j;
       try {
-        const r = await runFetch(`${seat}/audit-run?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(8000) });
+        const r = await runFetch(`${seat}/audit-run?round=${toHex(roundId)}`);
         if (r.status !== 200) return null;
         j = await r.json();
       } catch (e) {

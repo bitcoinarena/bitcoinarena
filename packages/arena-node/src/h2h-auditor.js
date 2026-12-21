@@ -19,6 +19,7 @@ import { certifiesLockSet, certifiedSeats, lockSetCertificateStands } from '../.
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { VOID } from '../../arena-protocol/src/payout.js';
 import { peerJsonUpTo } from './peer-body.js';
+import { auditRunFetch } from './round-auditor.js';
 import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 
@@ -126,9 +127,9 @@ export class H2hAuditor {
  */
 // A SEAT'S ANSWER, READ UP TO A CAP (kanban #4621, the #1550 / #1870 peer-body rule): a seat streamed 96 MiB of padded /audit-run and /reveals
 // into a drawn auditor in half a second, on every 3 s pass. /reveals is held to what the head-to-head client takes of the same answer
-// (H2H_REVEALS_CAP); /audit-run to H2H_AUDIT_RUN_MAX_BYTES - a head-to-head round's entries with every committee result, re-run and FINAL
-// signature, hex, are far below it. Past the cap the read stops, the connection is dropped and the seat gave no answer (the next seat is asked).
-export const H2H_AUDIT_RUN_MAX_BYTES = 4 * 1024 * 1024;
+// (H2H_REVEALS_CAP); /audit-run is read as the round auditor reads it (auditRunFetch: a head-to-head table seats up to 16 players, so its wide
+// rows pass any few MiB, kanban #5932). Past a cap the read stops, the connection is dropped and the seat gave no answer (the next seat is asked).
+export const H2H_AUDIT_LOCK_SET_MAX_BYTES = 4 * 1024 * 1024;
 export const H2H_AUDIT_REVEALS_MAX_BYTES = H2H_REVEALS_CAP;
 async function seatJsonUpTo(r, cap) {
   if (!r || !r.ok) return null;
@@ -164,7 +165,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     if (typeof verify === 'function' && certifiesLockSet(c, true)) {
       try {
         const r = await fetcher(`${base}/lock-set?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(timeoutMs) });
-        const ls = await seatJsonUpTo(r, H2H_AUDIT_RUN_MAX_BYTES);   // kanban #4621: capped (the views and signatures beside the certificate)
+        const ls = await seatJsonUpTo(r, H2H_AUDIT_LOCK_SET_MAX_BYTES);   // kanban #4621: capped (the views and signatures beside the certificate)
         if (ls && typeof ls.certificate === 'string' && !ls.contested && ls.certificate.length <= 2 * 65536) {
           let threshold; try { threshold = receiptsNeeded(committee.length); } catch { threshold = Math.floor(committee.length / 2) + 1; }
           const st = lockSetCertificateStands(fromHex(ls.certificate), { roundId, committee, threshold, entryCloseMs: c.entryCloseMs, verify });
@@ -197,8 +198,12 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   async function answerOf(roundId, c, committee, game, seat, i) {
     const base = String(seat).replace(/(?<!\/)\/+$/, '');
       try {
-        const [run, rev] = await Promise.all([[`${base}/audit-run?round=${toHex(roundId)}`, H2H_AUDIT_RUN_MAX_BYTES], [`${base}/reveals?round=${toHex(roundId)}`, H2H_AUDIT_REVEALS_MAX_BYTES]]
-          .map(([u, cap]) => fetcher(u, { signal: AbortSignal.timeout(timeoutMs) }).then((r) => seatJsonUpTo(r, cap))));   // capped (kanban #4621)
+        const reads = [   // capped (kanban #4621)
+          auditRunFetch(fetcher, committee.length)(`${base}/audit-run?round=${toHex(roundId)}`).then((r) => (r.ok ? r.json() : null)),
+          fetcher(`${base}/reveals?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(timeoutMs) }).then((r) => seatJsonUpTo(r, H2H_AUDIT_REVEALS_MAX_BYTES)),
+        ];
+        await Promise.allSettled(reads);   // a failed /reveals leaves no /audit-run read running into the next pass
+        const [run, rev] = await Promise.all(reads);
         if (!run || !rev || !Array.isArray(run.entries) || !Array.isArray(rev.reveals)) return null;
         const entries = run.entries.map((x) => boundEntry(roundId, x));   // kanban #4540: every row bound to this round and the entry it names
         // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
