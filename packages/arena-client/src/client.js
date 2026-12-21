@@ -309,6 +309,9 @@ export async function postEntry(url, body, { fetcher = (...a) => fetch(...a), tr
   }
 }
 
+// AN UNSEATED SEAT'S REFUSAL OF AN ENTRY (kanban #5956): it holds no handout of it ("publish the handout first"), or says it is not a signer node
+export const UNSEATED_REFUSAL = /publish the handout first|not one of the signer nodes|that round is not seated yet|not seated/;
+
 /** A peer that refused the entry is asked again after ENTRY_BACKOFF_MS, then twice as long each time, at most ENTRY_BACKOFF_MAX_MS. */
 export const ENTRY_BACKOFF_MS = 2000;
 export const ENTRY_BACKOFF_MAX_MS = 60000;
@@ -527,7 +530,23 @@ export class Client {
 
     // THE ANCHOR FOLLOWS THE ROUND'S NETWORK, read off the contract the round id was just checked against
     // kanban #3125: `localOk` - the caller's (the page: served from a local host), never the discovery's; see directory.js isSocketAddress
-    const seen = await discover({ ...discovery, committee: contract.nodes, networkId: contract.networkId, localOk });
+    let seen = await discover({ ...discovery, committee: contract.nodes, networkId: contract.networkId, localOk });
+    // THE HOME SEAT IS A SEATED ONE (kanban #5956, play test 2026-12-19 21:46Z, Next Block round 328a70e5: 9 drawn, 7 seated; the first bond
+    // that proved was a drawn seat the seating left out, the entry went to it alone and it refused it 16 times - "publish the handout first",
+    // the handout being dealt to the seated seven - and the join ended with no seated seat holding the entry). `contract.nodes` is the DRAWN
+    // committee, so the advert check above passes for an unseated seat. Given the seated keys (`discovery.seated`, the settlement seats the
+    // handout is dealt to), a proven endpoint outside them is set aside and the next bond is proved, until a seated one is found; when no
+    // bond is a seated seat's, the first proven endpoint stays as before (`homeSeated` false says so, and join does not stop at its refusal).
+    const seatedHex = Array.isArray(discovery.seated) && discovery.seated.length
+      ? new Set(discovery.seated.map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k.key || k)))) : null;
+    if (seen.ok && seatedHex && !seatedHex.has(toHex(seen.nodePubkey))) {
+      let left = [...(discovery.bonds || [])], tried = seen;
+      while (tried.ok && !seatedHex.has(toHex(tried.nodePubkey)) && Number.isInteger(tried.fromBond) && left.length > 1) {
+        left = left.filter((_, i) => i !== tried.fromBond);
+        tried = await discover({ ...discovery, bonds: left, committee: contract.nodes, networkId: contract.networkId, localOk });
+      }
+      if (tried.ok && seatedHex.has(toHex(tried.nodePubkey))) seen = tried;
+    }
     // WHICH PROVIDER, AND WHY (M3.3-27): `discover` hands back each provider's
     // own refusal, and the door used to drop it - the rehearsal's flake read
     // "only 1 of 2 providers gave a chain" and nothing more.
@@ -555,6 +574,8 @@ export class Client {
     const client = new Client({
       base: seen.endpoint.replace(/^ws/, 'http'), core, sign, verify, ...(verifySession ? { verifySession } : {}),
     });
+    // kanban #5956: whether the home seat is one of the seated keys handed (null: none handed, nothing known)
+    client.homeSeated = seatedHex ? seatedHex.has(toHex(seen.nodePubkey)) : null;
     if (typeof signPlayer === 'function') client.signPlayer = signPlayer;   // kanban #4601: a day round's entry carries its round key's consent
     // THE CHAIN THIS CALL PROVED, carried on the client so the page can open its NEXT round from it rather than
     // proving the same headers again at a boundary where a starved tab misses the ten seconds (2026-09-18).
@@ -674,6 +695,7 @@ export class Client {
     this.peers = [];              // the other committee nodes' bases
     this.peerLinks = new Map();   // base -> { sock, said, opening }
     this.peerJoins = [];
+    this.homeSeated = null;        // kanban #5956: whether the home seat is one of the seated keys Client.at was handed (null: not known)
     // THE RUN'S INPUTS, FOR THE OTHER COMMITTEE NODES. Measured 2026-09-10 on
     // the Daily: with checkpoints reaching both daemons, B held 0 ticks of
     // either run (A: 588 and 630) - B was receipting runs it could not replay.
@@ -801,12 +823,22 @@ export class Client {
     // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
     // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it)
     this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null);   // kanban #4601: and the round key's, given one
-    try { r = await postEntry(`${this.base}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders }); } catch (e) {
+    // AN UNSEATED HOME SEAT DOES NOT END THE JOIN (kanban #5956, round 328a70e5): a home seat Client.at knows is outside the round's seated
+    // keys holds no handout of the entry, so its "publish the handout first" is its seat, not the entry - it is asked once (not 16 times), and
+    // the entry goes to the peers; the join stands when a peer took it. Every other refusal stands as before.
+    let homeRefused = null;
+    const unseatedHome = this.homeSeated === false && Array.isArray(this.peers) && this.peers.length > 0;
+    try { r = await postEntry(`${this.base}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders, ...(unseatedHome ? { tries: 1 } : {}) }); } catch (e) {
       // a seat's own refusal stands; silence is asked about (kanban #3673)
-      if (/^the node refused the entry/.test(String(e && e.message))) throw e;
-      const seats = [this.base, ...(Array.isArray(this.peers) ? this.peers : [])];
-      if (!(await entryHeldAnywhere(mine, seats, { until: Date.now() + ENTRY_HELD_WAIT_MS }))) throw e;
-      r = { status: 201, bytes: mine };
+      if (/^the node refused the entry/.test(String(e && e.message))) {
+        if (!(unseatedHome && UNSEATED_REFUSAL.test(String(e.message)))) throw e;
+        homeRefused = e;
+        r = { status: 201, bytes: mine };
+      } else {
+        const seats = [this.base, ...(Array.isArray(this.peers) ? this.peers : [])];
+        if (!(await entryHeldAnywhere(mine, seats, { until: Date.now() + ENTRY_HELD_WAIT_MS }))) throw e;
+        r = { status: 201, bytes: mine };
+      }
     }
 
     // WHO THIS CLIENT JOINED, kept for the ghost field. A reload keeps the
@@ -821,7 +853,7 @@ export class Client {
     // THE PLAYER'S CLAIM ON THE ENTRY'S LOCKS beside it (kanban #1897, #1938): what binds the stake and fee lock to this entry and no copy
     // (not waited on: it never throws, and the join's time is the player's - `lockClaimed` holds each seat's answer to come)
     this.lockClaimed = [];
-    if (this.stakeLock && typeof this.stakeLock.claimFor === 'function') this.lockClaimed.push(postLockClaim({ node: this.base, entryId: mine, claimFor: this.stakeLock.claimFor }));
+    if (!homeRefused && this.stakeLock && typeof this.stakeLock.claimFor === 'function') this.lockClaimed.push(postLockClaim({ node: this.base, entryId: mine, claimFor: this.stakeLock.claimFor }));
 
     // AND ON EVERY OTHER COMMITTEE NODE, or it refuses this entry's checkpoints
     // as "no such entry" - measured: daemon B answered 404 for every Daily signer node.
@@ -832,7 +864,9 @@ export class Client {
     // the peers that took the entry are the `needed` seats of the round's stake lock, join goes on - a peer still answering lands in
     // `peerJoins` when it does, and the lock hand-off below asks every seat again until each took the lock. Without a stake lock (no
     // count to go by) every peer's bounded answer is waited for, as before.
-    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity);
+    const peerJoins = await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity, homeRefused ? 0 : 1);
+    // kanban #5956: with the unseated home seat's refusal, the entry is joined only where a peer took it
+    if (homeRefused && !peerJoins.some((j) => j && j.ok)) throw homeRefused;
 
     // AND THE STAKE LOCK GOES TO EVERY SIGNER NODE NOW THAT THE ENTRY IS THERE (§23.1
     // step 5, W1b). A signer node verifies it in the federation and only then counts
@@ -851,13 +885,13 @@ export class Client {
     return joined;
   }
 
-  #joinPeers(needed) {
+  #joinPeers(needed, homeTook = 1) {
     const peers = this.peers;
     const joins = peers.map((base) => ({ base, ok: false, why: 'no answer yet', pending: true }));
     this.peerJoins = joins;
     if (!peers.length) return Promise.resolve(joins);
     return new Promise((done) => {
-      let answered = 0, took = 1;   // the home seat took it
+      let answered = 0, took = homeTook;   // the home seat took it (0: an unseated home seat refused it, kanban #5956)
       peers.forEach((base, i) => this.joinOn(base).then((j) => {
         joins[i] = j;
         answered++;
