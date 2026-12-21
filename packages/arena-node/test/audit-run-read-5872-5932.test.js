@@ -7,7 +7,8 @@
 import { describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { auditorNet } from '../src/round-auditor.js';
-import { H2hAuditor, h2hAuditorNet } from '../src/h2h-auditor.js';
+import { H2hAuditor, h2hAuditorNet, H2H_AUDIT_REVEALS_MAX_BYTES } from '../src/h2h-auditor.js';
+import { h2hResultsHash, decodeH2hAudit } from '../../arena-protocol/src/h2h-audit.js';
 import { PEER_WAIT_MS } from '../src/peer-read.js';
 import { auditRunMaxBytes, BUNDLE_MIN_RATE } from '../../arena-protocol/src/audit-answers.js';
 import { encodeEntryContract, decodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
@@ -178,64 +179,74 @@ test('the head-to-head auditor reads 13 wide rows, a table the protocol allows',
   assert.equal(await READERS['head-to-head auditor'](seat(() => chunks(body, MiB))), 13);
 });
 
-// a seat one of whose two reads fails is out: the other is cancelled at once, and is over before dataFor returns
-const OUT = {
-  'its /reveals fails': ['/reveals', () => { throw new Error('refused'); }],
-  'its /reveals answer has no reveals': ['/reveals', () => Response.json({})],
-  'its /audit-run is refused': ['/audit-run', () => new Response('', { status: 503 })],
+// a seat one of whose two reads ends unusable is out: the other is cancelled at once and is over before the audit goes on. Two complete seats,
+// and a third whose one read is unusable while its other takes 4 s, with 3 s left to post
+const played = (n, move, outcome, score) => {
+  const player = new Uint8Array(32).fill(n), id = toHex(player), salt = new Uint8Array(32).fill(n + 10);
+  const results = seats.slice(0, 5).map((s) => {
+    const r = { roundId, playerPubkey: player, outcome, score, transcriptHash: b32, simCoreHash: b32, nodePubkey: s.pubkey };
+    return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret)));
+  });
+  return { player, outcome, score, row: { id, entry: id, results }, reveal: { entry: id, move, salt: toHex(salt), receivedMs: 1500 },
+    commit: headToHeadCommit({ roundId, entryKey: player, move, salt }) };
 };
-for (const [how, [failing, answer]] of Object.entries(OUT)) {
-  test(`the head-to-head auditor leaves a seat at once when ${how}`, async () => {
-    let over = false;
-    const fetcher = async (url, init) => {
-      if (String(url).includes(failing)) return answer();
-      return new Promise((_, reject) => init.signal.addEventListener('abort', () => setTimeout(() => { over = true; reject(init.signal.reason); }, 50), { once: true }));
+const TWO = [played(1, 1, DELIVERED, 2), played(2, 0, FAILED, 0)];
+const HONEST = { '/audit-run': { entries: TWO.map((e) => e.row) }, '/reveals': { reveals: TWO.map((e) => e.reveal) } };
+const [ROW, REVEAL] = [TWO[0].row, TWO[0].reveal];
+// each answers a promise, as fetch does, but the one that throws at once
+const broken = {
+  'fails': async () => { throw new Error('refused'); },
+  'throws before it gives a promise': () => { throw new Error('refused'); },
+  'is refused': async () => new Response('', { status: 503 }),
+  'is not JSON': async () => new Response('{'),
+};
+const sends = (body) => async () => Response.json(body);
+const UNUSABLE = {
+  '/reveals': { ...broken,
+    'passes its cap': async () => new Response(JSON.stringify(HONEST['/reveals']) + ' '.repeat(H2H_AUDIT_REVEALS_MAX_BYTES)),
+    'has no reveals': sends({}),
+    'has a null row': sends({ reveals: [null] }),
+    'has a salt that is no hex': sends({ reveals: [{ ...REVEAL, salt: 'zz' }] }),
+    'has a time that is no whole millisecond': sends({ reveals: [{ ...REVEAL, receivedMs: 1500.5 }] }),
+  },
+  '/audit-run': { ...broken,
+    'has no entries': sends({}),
+    'has a null row': sends({ entries: [null] }),
+    'has a row under another id': sends({ entries: [{ ...ROW, id: toHex(b32) }] }),
+    'names one entry twice': sends({ entries: [ROW, ROW] }),
+    'has no agreed result': sends({ entries: [{ ...ROW, results: ROW.results.slice(0, 4) }] }),
+    'lists no entry': sends({ entries: [] }),
+  },
+};
+for (const [failing, shapes] of Object.entries(UNUSABLE)) for (const [how, answer] of Object.entries(shapes)) {
+  test(`the head-to-head audit is posted in time when a seat's ${failing} ${how} and its other read is slow`, async () => {
+    let cancelled = false;
+    // the slow read: 4 s, or over 50 ms after it is cancelled
+    const slowly = (body, signal) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve(Response.json(body)), 4000);
+      const stop = () => { clearTimeout(timer); setTimeout(() => { cancelled = true; reject(signal.reason); }, 50); };
+      if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
+    });
+    const fetcher = (url, init) => {
+      const path = new URL(url).pathname;
+      if (!url.startsWith('https://bad.example')) return Promise.resolve(Response.json(HONEST[path]));
+      return path === failing ? answer() : slowly(HONEST[path], init.signal);
     };
-    const t0 = Date.now();
-    assert.equal(await READERS['head-to-head auditor'](fetcher), null);
-    const took = Date.now() - t0;
-    assert.ok(over, `the other read outlived dataFor (${took} ms)`);
-    assert.ok(took < 2000, `left after ${took} ms`);
+    const decide = ([x, y]) => (x.move > y.move ? { [x.key]: VERDICT.WIN, [y.key]: VERDICT.LOSS } : { [x.key]: VERDICT.LOSS, [y.key]: VERDICT.WIN });
+    const h2h = h2hAuditorNet({ ...net, fetcher, seatsFor: () => ['https://one.example', 'https://two.example', 'https://bad.example'],
+      decodeEntry: (bytes) => { const e = TWO.find((x) => toHex(x.player) === toHex(bytes)); return { sessionPubkey: e.player, commit: e.commit }; },
+      entryIdOf: (_entry, bytes) => bytes, decideFor: () => ({ decide, config: null, moveCount: 3, players: 2 }), revealWindowOf: () => 10_000n });
+    const self = seats[6].pubkey, closeMs = Date.now() + 13_000;
+    const posted = [];
+    const auditor = new H2hAuditor({ selfKey: self, prove: () => new Uint8Array(81), outputOf: () => new Uint8Array(32), sign: () => new Uint8Array(64),
+      due: () => [{ roundId, closeMs, leadMs: 10_000 }], eligibleFor: () => ({ eligible: new Map([[toHex(self), 1n]]), total: 1n }),
+      dataFor: h2h.dataFor, post: async (bytes) => { posted.push(toHex(decodeH2hAudit(bytes).resultsHash)); return 3; } });
+    await auditor.pass();
+    assert.ok(cancelled, 'the slow read is cancelled, and over when the pass returns');
+    assert.equal(auditor.done.get(toHex(roundId)), 'audited');
+    assert.deepEqual(posted, [toHex(h2hResultsHash(TWO.map((e) => ({ entryId: e.player, outcome: e.outcome, score: e.score }))))]);
   });
 }
-
-// two complete seats, and a third whose /reveals fails at once and whose /audit-run takes 4 s, with 3 s left to post
-test('the head-to-head audit is posted in time when a seat\'s /reveals fails and its /audit-run is slow', async () => {
-  const played = (n, move, outcome, score) => {
-    const player = new Uint8Array(32).fill(n), id = toHex(player), salt = new Uint8Array(32).fill(n + 10);
-    const results = seats.slice(0, 5).map((s) => {
-      const r = { roundId, playerPubkey: player, outcome, score, transcriptHash: b32, simCoreHash: b32, nodePubkey: s.pubkey };
-      return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret)));
-    });
-    return { player, outcome, score, row: { id, entry: id, results }, reveal: { entry: id, move, salt: toHex(salt), receivedMs: 1500 },
-      commit: headToHeadCommit({ roundId, entryKey: player, move, salt }) };
-  };
-  const entries = [played(1, 1, DELIVERED, 2), played(2, 0, FAILED, 0)];
-  const run = { entries: entries.map((e) => e.row) }, reveals = { reveals: entries.map((e) => e.reveal) };
-  const fetcher = async (url, init) => {
-    const slow = String(url).startsWith('https://slow.example');
-    if (String(url).includes('/reveals')) { if (slow) throw new Error('refused'); return Response.json(reveals); }
-    if (slow) await new Promise((resolve, reject) => {
-      const timer = setTimeout(resolve, 4000);
-      init.signal.addEventListener('abort', () => { clearTimeout(timer); reject(init.signal.reason); }, { once: true });
-    });
-    return Response.json(run);
-  };
-  const decide = ([x, y]) => (x.move > y.move ? { [x.key]: VERDICT.WIN, [y.key]: VERDICT.LOSS } : { [x.key]: VERDICT.LOSS, [y.key]: VERDICT.WIN });
-  const h2h = h2hAuditorNet({ ...net, fetcher, seatsFor: () => ['https://one.example', 'https://two.example', 'https://slow.example'],
-    decodeEntry: (bytes) => { const e = entries.find((x) => toHex(x.player) === toHex(bytes)); return { sessionPubkey: e.player, commit: e.commit }; },
-    entryIdOf: (_entry, bytes) => bytes, decideFor: () => ({ decide, config: null, moveCount: 3, players: 2 }), revealWindowOf: () => 10_000n });
-  const self = seats[6].pubkey, closeMs = Date.now() + 13_000, t0 = Date.now();
-  let posted = 0;
-  const auditor = new H2hAuditor({ selfKey: self, prove: () => new Uint8Array(81), outputOf: () => new Uint8Array(32), sign: () => new Uint8Array(64),
-    due: () => [{ roundId, closeMs, leadMs: 10_000 }], eligibleFor: () => ({ eligible: new Map([[toHex(self), 1n]]), total: 1n }),
-    dataFor: h2h.dataFor, post: async () => { posted += 1; return 3; } });
-  await auditor.pass();
-  const took = Date.now() - t0;
-  console.log('  MEASURED:', JSON.stringify({ took, posted, state: auditor.done.get(toHex(roundId)) }));
-  assert.equal(auditor.done.get(toHex(roundId)), 'audited', `after ${took} ms`);
-  assert.equal(posted, 1);
-});
 
 for (const [who, read] of Object.entries(READERS)) {
   test(`the ${who} reads an answer of exactly the ceiling and refuses one byte more`, { timeout: 120_000 }, async () => {
