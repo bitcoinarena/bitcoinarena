@@ -5033,6 +5033,23 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // they were in Up/Down's page part, which Rock Paper Scissors needed; a game's own package carries none of the Arena's joins)
     // A HEAD-TO-HEAD MOVE: the move a head-to-head game's client chose, read by the join it starts: { round, move }
     window.ARENA_HIDDEN_CHOSEN = null;
+    // THE LOCK FIRST, THEN THE ENTRY (kanban #6050, found with the TLA+ model of v15; devnet 12-21: "stake lock taken by 7 of 5 seat(s) ... after
+    // 29388 ms"): a run played at a node fixes its join tick when the entry is made, 30 s ahead, and its first mark is due 20 s after that tick. The
+    // guardians' acceptance ran behind the entry and out of the same 50 s, so a slow one ended in FORFEIT with the stake held. Such an entry is made
+    // only once the lock is accepted, and none is made after `untilMs`, the last moment the round takes one. The lock is the round's own: without an
+    // entry it comes back at its expiry, and no other round can use it. -> { ok, ms } or { ok: false, refused, why }
+    async function lockBeforeEntry({ accepted, untilMs, now = Date.now, tell = () => {}, everyMs = 1000 }) {
+      const t0 = now(); let got = null;
+      Promise.resolve(accepted).then(() => { got = { ok: true }; }, (e) => { got = { ok: false, refused: true, why: 'the stake lock was not accepted by the guardians: ' + String((e && e.message) || e).slice(0, 140) + '. Tap PLAY again.' }; });
+      for (let said = -1; ;) {
+        await new Promise((r) => setTimeout(r, got ? 0 : Math.min(250, everyMs)));
+        if (got && !got.ok) return got;
+        if (now() > untilMs) return { ok: false, refused: false, why: 'your stake was locked too slowly for this round, so you were not entered. That stake comes back to your wallet by itself when its lock expires, in about a day. Playing the next round locks a new stake.' };
+        if (got) return { ok: true, ms: now() - t0 };
+        const s = Math.floor((now() - t0) / everyMs);
+        if (s !== said) { said = s; tell('Locking your stake … ' + (s >= 1 ? s + ' s. ' : '') + 'You are entered as soon as it is locked.'); }
+      }
+    }
     function hiddenFor(roundIdHex) { const c = window.ARENA_HIDDEN_CHOSEN; return c && c.round === roundIdHex ? c : null; }
     // THE PHRASE'S HIDDEN MOVES: the move and its salt until they are revealed - a reload between entry and reveal must not lose the salt, or the
     // move could never be shown and the entry forfeits. KEPT WITH THE PHRASE, NOT THE TAB (kanban #2037, state audit 2026-11-12): the salt was in
@@ -6081,6 +6098,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             console.error('[arena] the collect record of this order was not kept (the browser refused it) - the 24 h scan looks for it at the next load');
             if (window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Browser storage full', 'Your browser\'s storage is full - your payout for this round will need a manual collect (Rescan in the wallet, after the round).');
           }
+        }
+        // A RUN PLAYED AT A NODE ONLY (kanban #6050): a market's order and a hidden or in-game move (Up or Down, Rock Paper Scissors) join at tick 0 and have
+        // no start door (the seats' door sweep skips both); they must land before the entry closes, so their acceptance stays behind the entry
+        if (stakeLock && stakeLock.accepted && ARENACLIENT.handoffHostedRound && ARENACLIENT.handoffHostedRound(named.round) && !pickFor(named.roundIdHex) && !hiddenFor(named.roundIdHex)
+          && !(window.ARENA_STAKE_ASKED && window.ARENA_STAKE_ASKED.round === named.roundIdHex)) {
+          const j = window.ARENA_JOIN;
+          const first = await lockBeforeEntry({ accepted: stakeLock.accepted, tell: (t) => { if (j && j.round === named.roundIdHex) j.lockWait = t; if (stageEl) window.ArenaText.say(stageEl, t); },
+            untilMs: ARENACLIENT.isLateJoinRound(named.round) ? ARENACLIENT.lateJoinLastEntryMs(named.round) - ARENACLIENT.LATE_JOIN_JOIN_MS : Number(named.round.entryCloseMs) + 10000 });
+          if (j) j.lockWait = null;
+          if (!first.ok) { window.ARENA_JOIN_REFUSED = first.why; console.error('[arena] join refused after the lock, no entry made: ' + first.why); return; }
+          console.log('[arena] #6050 the stake lock was accepted before the entry, after ' + first.ms + ' ms');
         }
         window.ARENA_STAKE = {
           dealt: true, signerNodes: signerNodes.signerNodes.length, agreed: signerNodes.agreed,
@@ -10930,7 +10958,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // ALL OF TODAY'S ATTEMPTS PLAYED (kanban #5121b, OPR live: "Could not start: you played all 5 attempts of today's round" under "Try again"):
         // nothing to try - said plainly, the button says when the next day's round comes
         const usedUp = !!(mine && j.state === 'refused' && /played all \d+ attempts/.test(String(j.why || '')));
-        const words = mine ? (usedUp ? 'You played all of today\'s attempts. Come back tomorrow for a new round.' : j.state === 'refused' ? 'Could not start: ' + j.why : (j.state === 'joining' || j.state === 'hosted') && !/stayed/.test(j.stage || '') ? 'Starting your game …' : '') : '';
+        const words = mine ? (usedUp ? 'You played all of today\'s attempts. Come back tomorrow for a new round.' : j.state === 'refused' ? 'Could not start: ' + j.why : (j.state === 'joining' || j.state === 'hosted') && !/stayed/.test(j.stage || '') ? j.lockWait || 'Starting your game …' : '') : '';
         line.textContent = '';
         for (const c of rows.querySelectorAll('.arena-hosted-card')) {
           const k = Number(c.dataset.stake), here = !!(mine && t.stakeSats === k);
