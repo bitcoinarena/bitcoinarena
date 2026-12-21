@@ -1,3 +1,24 @@
+# HARD (owner 2026-12-21): a fixed version reaches players only through a grid - plan the grid, not the roll
+
+Incident 12-21: Next Block v14 (fix for the live v12 fault #6023) was on all 14 seats at 10:22Z, but the day's rounds were already posted at v12 (grids go out a day ahead), so players kept the broken game. The owner-approved upgrade grid was posted at 10:47Z, its posting stayed unconfirmed 2 h 20 min (fee bump), confirmed ~13:06Z, and the first v14 round could only start at 17:06Z (beacon 6 deep, committees drawn). Because it confirmed after its own census height (167518 > 167510), every seat refused its FREE line ("nobody has funded ... its view: blocks ..167510"); only the paid line ran. The next day's grid had also been posted at v12 before v14 was drawable.
+
+- A fix in a new game version is not "live" when it is on the seats. It is live when a posted grid at that version is confirmed, drawn and lists rounds. Every status says which version the posted grids of today AND tomorrow are written at.
+- Plan a game fix back from the grid posting: the version must be on the seats and drawable before the next day grid is posted, or that day is posted at the old version too. Right after a version reaches the seats, check the next day's posted grid version; if it is older, the upgrade grid for that day is planned at once (owner word needed, as for today's).
+- An upgrade or emergency grid is watched until EVERY line is taken (taken count above 0 for free and paid), not only until its posting confirms. A posting that confirms after its census height loses its free line; check the census height against the confirmation height, and if a fee bump is needed, check the free line again after it confirms (#6043).
+- Expect the real lead: from a version on the seats to its first round takes hours (posting, confirmation, 6-deep beacon, committees). Tell the owner the time of the first round, not the time of the roll.
+
+English. Then Go.
+
+# HARD (owner 2026-12-20): faster rolls - two seats at a time, warm start, no live soak
+
+- Owner 2026-12-20 ("Mach 1 2 3 5"): a roll may restart TWO seats at a time when every drawn committee the two share, in every open round, still reaches its signing threshold without both (owner 2026-12-20 "ja"; no-shared-committee pairs do not exist on our seats). This replaces "one seat at a time" in every rule below for rolls; everything else stays: each seat waits until its committees are drawn again, the roll stops at the first crash of a rolled seat, no roll while a proof run needs the seats.
+- The play test after a roll starts once every seat answers and has drawn its committees, 3 minutes after the last start (owner 2026-12-20 "Ja"); it never runs while a seat rolls (SKIPPED, starts by itself).
+- A tree that soaked 45 minutes on a store copy (numbers on the card) goes to the live seats without a 15-minute live soak first.
+- A restarted seat keeps its chain view, census and drawn committees (warm start, checked against the chain) so it is drawn in minutes.
+- A seat whose start fails (e.g. "database is locked") or that does not answer for 5 minutes during a roll is an alert at once (12-20: M5 was down 28 minutes unseen).
+
+English. Then Go.
+
 # HARD (owner 2026-12-19): fix a game or app fault fast and finish it
 
 Incident 12-19: four live Up or Down runs of 40-60 minutes each showed four different faults, one per run (a seat time limit, a test cut off by its own time limit, empty faucet pools, then green). The same day a roll crashed four seats: a new table was read whole by the prune, and the back-out did not help because the table stayed in the stores. Every fault a cheap check would have shown cost an hour.
@@ -11,6 +32,7 @@ Incident 12-19: four live Up or Down runs of 40-60 minutes each showed four diff
 **When a run is red**
 - Collect first, then fix: read ALL logs of that run (both players, faucet, the duty and crash logs of every drawn seat) and list every fault before the next run. One fault per rerun is the slow way.
 - A red while seats crash or restart proves nothing about the game: rerun when every seat has been up and drawn for 15 minutes. If it is still red then, it is a real bug and handled at once.
+- Before calling a red roll noise, read its first error line and its start time (12-21: an Up or Down red at 00:22Z, BEFORE the roll, was called roll noise; it was the login page refusing every paid entry, 3 h unseen). A red right after 00:00Z is first suspected of the day change (the next day's grid is now listed).
 - One fault = one card, one cause, one fix, one test that is red before and green after. No unrelated changes in the fix.
 - Search in parallel within the task limit: the cause on a copy while the live mitigation runs. Agents get the measured facts (times, stacks, counts), not my guess; a guess is named as a guess.
 
@@ -243,3 +265,4 @@ No release, tag, publish or update-channel change without the owner's explicit g
 New game versions between releases follow the "new game versions" rule above.
 
 English. Then Go.
+
