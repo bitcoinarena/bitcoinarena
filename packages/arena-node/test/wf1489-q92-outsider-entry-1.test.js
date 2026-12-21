@@ -58,9 +58,17 @@ async function strangerEntry(w, d) {
 const probing = new AsyncLocalStorage();
 const PROBE = { 'x-test-probe': '1' };
 
+// overrides the named properties of target; the returned undo puts each own property back, or removes the override where it was inherited
+function override(target, props) {
+  const saved = Object.keys(props).map((k) => [k, Object.getOwnPropertyDescriptor(target, k)]);
+  Object.assign(target, props);
+  return () => { for (const [k, desc] of saved) { if (desc) Object.defineProperty(target, k, desc); else delete target[k]; } };
+}
+
 // executions, not prepares: a statement prepared before the probe (in a constructor, or kept by store.js's cache) counts too
 async function measureDoor(d, fn) {
   const mine = {};
+  const counting = () => probing.getStore() === mine;
   const { run, get, all, iterate } = StatementSync.prototype;
   const origLocks = { stakeLock: d.round.stakeLock, stakeSeen: d.round.stakeSeen, feeLock: d.round.feeLock };
   const entryQueries = new Map();
@@ -68,30 +76,29 @@ async function measureDoor(d, fn) {
   let rowsReturned = 0;
   let lockReads = 0;
   const record = (stmt, args, isRead) => {
-    if (!(probing.getStore() === mine)) return;
+    if (!counting()) return;
     const sql = stmt.sourceSQL;
     if (!/\bentries\b/i.test(sql)) return;
     if (isRead) entryReads++;
     if (!entryQueries.has(sql)) entryQueries.set(sql, args);
   };
-  Object.assign(StatementSync.prototype, {
+  const undoStatements = override(StatementSync.prototype, {
     run(...args) { record(this, args, false); return run.apply(this, args); },
-    get(...args) { record(this, args, true); const row = get.apply(this, args); if (row !== undefined && (probing.getStore() === mine)) rowsReturned++; return row; },
-    all(...args) { record(this, args, true); const rows = all.apply(this, args); if ((probing.getStore() === mine)) rowsReturned += rows.length; return rows; },
-    *iterate(...args) { record(this, args, true); for (const row of iterate.apply(this, args)) { if ((probing.getStore() === mine)) rowsReturned++; yield row; } },
+    get(...args) { record(this, args, true); const row = get.apply(this, args); if (row !== undefined && counting()) rowsReturned++; return row; },
+    all(...args) { record(this, args, true); const rows = all.apply(this, args); if (counting()) rowsReturned += rows.length; return rows; },
+    *iterate(...args) { record(this, args, true); for (const row of iterate.apply(this, args)) { if (counting()) rowsReturned++; yield row; } },
   });
-  for (const name of Object.keys(origLocks)) {
-    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { if ((probing.getStore() === mine)) lockReads++; return origLocks[name].apply(this, args); };
-  }
+  const undoLocks = override(d.round, Object.fromEntries(Object.entries(origLocks).filter(([, f]) => typeof f === 'function')
+    .map(([name, f]) => [name, function (...args) { if (counting()) lockReads++; return f.apply(this, args); }])));
   const { emit } = d.http;
-  d.http.emit = (event, req, ...rest) => probing.run(req?.headers?.['x-test-probe'] ? mine : undefined, () => emit.call(d.http, event, req, ...rest));
+  const undoEmit = override(d.http, { emit: (event, req, ...rest) => probing.run(req?.headers?.['x-test-probe'] ? mine : undefined, () => emit.call(d.http, event, req, ...rest)) });
   let status;
   try {
     status = await fn();
   } finally {
-    d.http.emit = emit;
-    Object.assign(StatementSync.prototype, { run, get, all, iterate });
-    for (const [name, orig] of Object.entries(origLocks)) d.round[name] = orig;
+    undoEmit();
+    undoStatements();
+    undoLocks();
   }
   const entryPlans = [...entryQueries.entries()].map(([sql, args]) =>
     ({ sql, plan: d.round.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((r) => String(r.detail)) }));
