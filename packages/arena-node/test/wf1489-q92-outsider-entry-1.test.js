@@ -102,7 +102,7 @@ async function measureDoor(d, fn) {
 // statement's alias (quoted or not) or by one of entries' indexes, whatever their names
 const wholeRoundScan = (db, statements) => {
   const indexes = db.prepare("SELECT name FROM pragma_index_list('entries')").all().map((r) => r.name);
-  const viaIndex = new RegExp(String.raw`\bINDEX\s+(?:${indexes.join('|') || '(?!)'})\b`, 'i');
+  const viaIndex = new RegExp(String.raw`\bINDEX\s+(?:${indexes.join('|') || '(?!)'})(?=\s|$)`, 'i');
   return statements.flatMap(({ sql, plan }) => {
     const aliases = [...sql.matchAll(/(?:\bFROM\b|\bJOIN\b|,)\s*["`[]?entries["`\]]?\s+(?:AS\s+)?["`[]?(\w+)/gi)].map((m) => m[1]);
     const byName = new RegExp(String.raw`\b(?:SCAN|SEARCH)\s+(?:${['entries', ...aliases].join('|')})\b`, 'i');
