@@ -21,29 +21,68 @@ test('the used ids are read in slices: the same ids as one read, the loop given 
   db.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 1), Buffer.from([1]));
   db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(900001), id(N + 1), Buffer.from([1]));
   const once = readUsedRounds(db);
-  // a clock that moves 1 ms per read query: a slice of 20 ms is at most ~20 queries of the 2,000-row pages
-  let now = 0, yields = 0, queries = 0;
+  const page = 500, sliceMs = 5;
+  let now = 0, yields = 0, yieldsWithRows = 0, queries = 0, sinceYield = 0, longest = 0;
+  let sliceRows = 0, longestRows = 0, maxCallRows = 0, totalRows = 0;
+  const finishSlice = () => {
+    longest = Math.max(longest, queries - sinceYield);
+    longestRows = Math.max(longestRows, sliceRows);
+    sinceYield = queries;
+    sliceRows = 0;
+  };
   const prepare = db.prepare.bind(db);
-  db.prepare = (sql) => { const st = prepare(sql); if (!/^SELECT DISTINCT round_id/.test(sql)) return st; return { all: (...a) => { queries += 1; now += 1; return st.all(...a); } }; };
-  let sinceYield = 0, longest = 0;
-  const p = (await import('../src/transcript-prune.js')).readUsedRoundsSliced(db, {
-    page: 500, sliceMs: 5, clock: () => now,
-    yieldNow: async () => { yields += 1; longest = Math.max(longest, queries - sinceYield); sinceYield = queries; },
+  db.prepare = (sql) => {
+    const st = prepare(sql);
+    if (!/^SELECT (?:DISTINCT )?round_id\b/.test(sql)) return st;
+    return {
+      all: (...a) => {
+        const rows = st.all(...a);
+        queries += 1;
+        now += 1;
+        maxCallRows = Math.max(maxCallRows, rows.length);
+        sliceRows += rows.length;
+        totalRows += rows.length;
+        return rows;
+      },
+      iterate: (...a) => {
+        queries += 1;
+        now += 1;
+        let n = 0;
+        return (function* () {
+          for (const row of st.iterate(...a)) {
+            n += 1;
+            maxCallRows = Math.max(maxCallRows, n);
+            sliceRows += 1;
+            totalRows += 1;
+            yield row;
+          }
+        })();
+      },
+    };
+  };
+  const sliced = await readUsedRoundsSliced(db, {
+    page, sliceMs, clock: () => now,
+    yieldNow: async () => { yields += 1; if (sliceRows > 0) yieldsWithRows += 1; finishSlice(); },
   });
-  const sliced = await p;
+  finishSlice();
   db.prepare = prepare;
   assert.equal(sliced.ids.size, once.ids.size, 'the same number of used ids');
   for (const k of once.ids) assert.ok(sliced.ids.has(k), 'every id of the one read is in the sliced read');
   assert.equal(sliced.tables, once.tables);
-  assert.ok(yields >= Math.floor(N / 500 / 5), `the loop is given back between slices (${yields} times)`);
-  assert.ok(longest <= 6, `no slice runs more than its bound of queries (${longest})`);
-  // A MARK MADE WHILE THE SLICES RUN IS KEPT: a round marked between two slices stays at the next pass
+  assert.ok(totalRows >= once.ids.size, `the stub saw the read rows (${totalRows} of ${once.ids.size})`);
+  assert.ok(maxCallRows <= page, `no call reads more than its page bound (${maxCallRows})`);
+  assert.ok(yieldsWithRows >= Math.floor(N / page / sliceMs), `the loop is given back between row-bearing slices (${yieldsWithRows} of ${yields} yields)`);
+  assert.ok(longest <= sliceMs + 1, `no slice runs more than its bound of queries (${longest})`);
+  assert.ok(longestRows <= sliceMs * page, `no slice reads more than its bound of rows between yields (${longestRows})`);
+  // A mark after `entries` (index 0) is already scanned still lands in the temp trigger and stays at the next pass.
   db.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 5), Buffer.from([5]));
   db.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 6), Buffer.from([6]));
-  let marked = false;
-  const used = await readUsedRoundsSliced(db, { page: 500, sliceMs: 0, clock: () => 0, yieldNow: async () => {
-    if (!marked) { marked = true; db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(900002), id(N + 5), Buffer.from([5])); }
+  let marked = false, markYields = 0;
+  const used = await readUsedRoundsSliced(db, { page, sliceMs: 0, clock: () => 0, yieldNow: async () => {
+    markYields += 1;
+    if (!marked && markYields === 5) { marked = true; db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(900002), id(N + 5), Buffer.from([5])); }
   } });
+  assert.ok(marked, 'the mark was made during a yield');
   const r = pruneUnusedRounds({ db, nowMs: 2000, afterRowid: 0, goesAt: () => 1000, used });
   const left = db.prepare('SELECT round_id FROM rounds').all().map((x) => Buffer.from(x.round_id).readUInt32BE(0));
   assert.ok(left.includes(N + 5), 'the round marked during the read stays');
