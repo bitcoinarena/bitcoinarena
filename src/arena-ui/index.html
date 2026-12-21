@@ -7778,7 +7778,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         threshold: committee.length === 7 ? 5 : committee.length === 2 ? 2 : Math.floor((2 * committee.length) / 3) + 1,
         name: (window.ARENA_IDENTITY && window.ARENA_IDENTITY.name) || '', expiresMs: lastMs + 3600000 });
     };
-    window.ARENA_EXCHANGE_INTO = async ({ to, toInvite, needMsat, nodes, committee = [], seed, LockClient, onStep = () => {} }) => {
+    window.ARENA_EXCHANGE_INTO = async ({ to, toInvite, needMsat, nodes, committee = [], seed, LockClient, ahead = false, onStep = () => {} }) => {
       const t0 = Date.now();
       const vault = () => window.ARENA_BROWSER_STORE();
       const openW = async (fid, invite) => (window.ARENA_WALLETS && window.ARENA_WALLETS.get(fid))
@@ -7813,6 +7813,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             if (ARENACLIENT.forgetPhraseWallets) ARENACLIENT.forgetPhraseWallets(h16);
           } });
         for (const r of said) console.log(`[arena] exchange kept since ${r.key.slice(21)}: ${r.ok ? `${r.msat} msat received` : r.why}`);
+      }
+      // A MOVE MADE AHEAD IS NOT MADE AGAIN WHILE THE ONE BEFORE IS ON ITS WAY (kanban #6052, play test 2026-12-21 20:04-20:23Z: 105 sat left the wallet
+      // four times, no press, for a federation whose wallet did not open in 180 s - its balance stayed 0, so every pass moved the stake once more).
+      // The kept exchanges were moved on just above; one into `to` still unfinished, or one that came in only now, ends this pass, and the
+      // target wallet is open before anything leaves. A join the player pressed goes on as before
+      if (ahead) {
+        const unfinished = keptKeys.some((k) => { const x = ARENACLIENT.readEcashTransfer(vault(), k); return !!x && x.to === to && (!x.fromKey || x.fromKey === phrase16) && !['short', 'refused', 'unreadable'].includes(x.state); });
+        if (unfinished) return { ok: false, pending: true, why: 'an earlier move into federation ' + to.slice(0, 8) + ' is not finished: nothing more is moved' };
+        if (keptKeys.some((k) => !ARENACLIENT.readEcashTransfer(vault(), k))) return { ok: false, why: 'the earlier exchanges were finished in this pass: what is held is counted first' };
+        try { await openW(to, toInvite); } catch (e) { return { ok: false, why: 'nothing was moved: ' + (e && e.message ? e.message : e) }; }
       }
       const spendable = (p) => BigInt(Math.max(0, Number(p.sats) - Number(p.merging || 0) - Number(p.arriving || 0) - Number(p.moving || 0))) * 1000n;
       const parts = ((window.ARENA_WALLET_BALANCE && window.ARENA_WALLET_BALANCE.parts) || []).filter((p) => /^[0-9a-f]{64}$/.test(p.federation) && p.federation !== to);
@@ -7859,7 +7869,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (st.busy || Date.now() - (st.lastMs || 0) < 60000 || Date.now() < (window.ARENA_ORDER_BUSY_UNTIL || 0)) return;
       if (!window.sessionStorage.getItem('arena.player.seed')) return;
       const fedOf = (r) => { const c = r.contract || (r.raw && r.raw.contract); return c && c.federationId instanceof Uint8Array ? ARENACLIENT.toHex(c.federationId) : null; };
-      const rows = (window.ARENA_LOBBY_ROWS || []).filter((r) => !r.free && r.joinable && fedOf(r) && Number((r.contract || r.raw.contract).stakeMsat || 0) > 0)
+      // kanban #6052: nothing is moved for a round this page does not offer (a version its census does not list, #6051)
+      const takesStake = (r) => !ARENACLIENT.versionTakesStake || ARENACLIENT.versionTakesStake(ARENACLIENT.toHex((r.contract || r.raw.contract).gameId));
+      const rows = (window.ARENA_LOBBY_ROWS || []).filter((r) => !r.free && r.joinable && fedOf(r) && Number((r.contract || r.raw.contract).stakeMsat || 0) > 0 && takesStake(r))
         .sort((a, b) => Number(a.entryCloseMs || 0) - Number(b.entryCloseMs || 0));
       if (!rows.length) return;
       const parts = ((window.ARENA_WALLET_BALANCE && window.ARENA_WALLET_BALANCE.parts) || []).filter((p) => /^[0-9a-f]{64}$/.test(p.federation));
@@ -7869,6 +7881,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const same = rows.filter((r) => Number(r.entryCloseMs || 0) === Number(first.entryCloseMs || 0));
       if (same.some((r) => spendable(fedOf(r)) >= need)) return;
       const to = fedOf(first);
+      { const p = parts.find((x) => x.federation === to);   // kanban #6052: what is still arriving there covers it: not moved again
+        if (p && spendable(to) + BigInt(Number(p.arriving || 0) + Number(p.moving || 0)) * 1000n >= need) return; }
       if (!parts.some((p) => p.federation !== to && spendable(p.federation) >= need - spendable(to))) return;
       st.busy = true; st.lastMs = Date.now();
       try {
@@ -7882,7 +7896,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // notes to, and without it every minute said "no seat of the round's committee (nor one this site names) to exchange at"
         const nodes = window.ARENA_ROW_NODES(first.id);
         const committee = window.ARENA_COMMITTEE_SEATS ? await window.ARENA_COMMITTEE_SEATS(first.id, first.contract || first.raw.contract, nodes) : [];
-        const r = await window.ARENA_EXCHANGE_INTO({ to, toInvite, needMsat: need - spendable(to), nodes, committee, seed, LockClient: wasm.LockClient });
+        const r = await window.ARENA_EXCHANGE_INTO({ to, toInvite, needMsat: need - spendable(to), nodes, committee, seed, LockClient: wasm.LockClient, ahead: true });
         window.ARENA_PREPARED = r;
         console.log(`[arena] money moved ahead into ${to.slice(0, 8)}: ${r.ok ? `${r.msat} msat from ${String(r.from).slice(0, 8)} in ${r.ms} ms` : r.why}`);
       } catch (e) { console.warn('[arena] money moved ahead: ' + e.message); }
