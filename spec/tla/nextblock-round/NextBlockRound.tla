@@ -20,7 +20,12 @@ CONSTANTS
   LockTimes,       \* tap -> stake lock made
   AcceptTimes,     \* lock made -> guardians accepted it
   HandTimes,       \* entry in -> the page leaves for the hoster
+  FileTimes,       \* tap -> all files of the round are loaded (v15: before any stake)
   Loads,           \* navigation -> the game can record its first tick
+  Loads2,          \* the same at the next hoster after a failover
+  LoadsR,          \* the same after a reload of the tab
+  LockWait,        \* how long the page waits for Q seats to hold the lock
+  BackTime,        \* how long a hoster of the fault "stopback" is gone
   Detect,          \* hoster silent -> the tab has left for the next rank
   HandoverWaits,   \* TRUE: the page waits for Q seats to hold the lock
   ProbeAll,        \* TRUE: runBegunOf - every seat asked, nothing begins before Q of them answered
@@ -88,7 +93,15 @@ Turn(s) == Alike => \A o \in 2..(s - 1) : ~Twin(o, s)
 \* index.html PLAY; late-join.js entryOpenUntilMs
 Tap(d) ==
   /\ pc = "idle" /\ now <= Start + OfferUntil
-  /\ pc' = "locking" /\ timer' = now + d
+  /\ pc' = "files" /\ timer' = now + d
+  /\ UNCHANGED <<now, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store, net, budget, faulted>>
+
+\* game-prefetch.js loadRound, index.html "THE GAME FIRST, THEN THE STAKE": no stake before every file is here; a round
+\* that can no longer be offered by then is left without one
+FilesDue == pc = "files" /\ now >= timer
+FilesIn(d) ==
+  /\ FilesDue
+  /\ IF now <= Start + OfferUntil THEN pc' = "locking" /\ timer' = now + d ELSE pc' = "nextround" /\ timer' = timer
   /\ UNCHANGED <<now, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store, net, budget, faulted>>
 
 \* index.html lateJoinTick(.., HOSTED_JOIN_LEAD_MS) then ARENA_HOSTED_GO -> client.js join;
@@ -116,7 +129,7 @@ RelayEntry(s) ==
 \* rest; round.js putStakeSeen + #lateStakeVoid
 LockDue(s) ==
   /\ entry[s] /\ stake[s] = None /\ res[s] = "none"
-  /\ \/ pc = "page" /\ now >= tAccept /\ Reach(s)
+  /\ \/ pc \in {"page", "gaveup"} /\ now >= tAccept /\ now < tEntry + 24 /\ Reach(s)   \* LOCK_HAND_MS
      \/ Up(s) /\ \E o \in Seats : stake[o] # None /\ Up(o)
 TakeLock(s) ==
   /\ Least(s, LockDue)
@@ -130,6 +143,10 @@ FirstRank(from) ==
   IN IF ok = {} THEN 0 ELSE CHOOSE s \in ok : \A o \in ok : s <= o
 LeaveDue == /\ pc = "page" /\ now >= timer
             /\ HandoverWaits => Count(LAMBDA s : stake[s] # None) >= Q
+\* index.html ARENA_HOSTED_GO: "the round's seats did not take this entry's stake lock" - the entry is in, the page stays
+GiveUpDue == pc = "page" /\ now >= tEntry + LockWait /\ ~LeaveDue
+GiveUp == /\ GiveUpDue /\ pc' = "gaveup"
+          /\ UNCHANGED <<now, timer, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store, net, budget, faulted>>
 Leave(l) ==
   /\ LeaveDue
   /\ hoster' = FirstRank(1)
@@ -235,6 +252,17 @@ HosterStop(l) ==
      ELSE \* before the game is up its files are asked without a failover: shell.js fromHoster, `stop`
           /\ pc = "loading" /\ pc' = "stuck"
           /\ UNCHANGED <<now, timer, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store>>
+\* the hoster's machine is gone for BackTime and comes back; before the game is up the shell stops, as above
+HosterStopBack(l) ==
+  /\ Spend("stopback") /\ hoster # 0 /\ Up(hoster) /\ down' = [down EXCEPT ![hoster] = now + BackTime]
+  /\ UNCHANGED <<blind, link>>
+  /\ IF GameUp THEN MoveOn(l)
+     ELSE /\ pc = "loading" /\ pc' = "stuck"
+          /\ UNCHANGED <<now, timer, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store>>
+\* the hoster's web door does not answer while the game loads; its seat goes on
+DoorSilent ==
+  /\ Spend("doorload") /\ pc = "loading" /\ ~GameUp /\ pc' = "stuck"
+  /\ UNCHANGED <<now, timer, J, tEntry, tAccept, hoster, pos, marked, forked, delivered, store, net>>
 \* the player reloads the hosted tab: shell.js replaceState took the handoff out of the address
 Reload(l) ==
   /\ Spend("reload") /\ GameUp /\ UNCHANGED net
@@ -260,7 +288,7 @@ Link(s, k) ==
 \* Time moves only when nothing due is left undone.  A door sweep may run in the unit its door
 \* opens and has run by the end of the next one.
 Urgent ==
-  \/ EnterDue \/ LeaveDue \/ BootDue \/ MarkDue
+  \/ FilesDue \/ GiveUpDue \/ EnterDue \/ LeaveDue \/ BootDue \/ MarkDue
   \/ \E s \in Seats : \/ RelayEntryDue(s) \/ LockDue(s) \/ CloseOk(s) \/ PastOk(s)
                       \/ DoorOk(s) /\ now > DoorAt
 Tick ==
@@ -269,9 +297,13 @@ Tick ==
   /\ UNCHANGED <<pc, timer, J, tEntry, tAccept, hoster, marked, forked, delivered, store, net, budget, faulted>>
 
 Next ==
-  \/ \E d \in LockTimes : Tap(d)
+  \/ \E d \in FileTimes : Tap(d)
+  \/ \E d \in LockTimes : FilesIn(d)
+  \/ GiveUp \/ DoorSilent
   \/ \E a \in AcceptTimes, h \in HandTimes : Enter(a, h)
-  \/ \E l \in Loads : Leave(l) \/ HosterBlip(l) \/ HosterStop(l) \/ Reload(l)
+  \/ \E l \in Loads : Leave(l)
+  \/ \E l \in Loads2 : HosterBlip(l) \/ HosterStop(l) \/ HosterStopBack(l)
+  \/ \E l \in LoadsR : Reload(l)
   \/ Boot \/ Mark
   \/ \E s \in Seats : RelayEntry(s) \/ TakeLock(s) \/ Door(s) \/ Close(s) \/ Past(s) \/ Restart(s)
   \/ \E s \in Seats, k \in StallTimes : Stall(s, k) \/ Link(s, k)
@@ -289,7 +321,7 @@ Counted    == Cardinality({s \in Seats : stake[s] # None}) >= Q
 Taken      == Counted /\ (Signed("FORFEIT") \/ Signed("FAILED") \/ NoQuorumForfeit)
 
 TypeOK == /\ now \in 0..Done /\ budget \in 0..MaxFaults
-          /\ pc \in {"idle","locking","page","loading","run","ended","stuck","refused"}
+          /\ pc \in {"idle","files","nextround","gaveup","locking","page","loading","run","ended","stuck","refused"}
 \* no two different threshold-signed results
 OneResult == \A a, b \in Outcomes : Signed(a) /\ Signed(b) => a = b
 \* no entry both played and forfeited
@@ -304,6 +336,8 @@ StartedIsPlayed == Over /\ Cardinality({s \in Seats : first[s]}) >= Q /\ pc = "e
 StartedNeverForfeit == Over /\ Cardinality({s \in Seats : first[s]}) >= Q => ~Signed("FORFEIT") /\ ~NoQuorumForfeit
 \* no stake lock is made for an entry the seats then refuse as too late (it comes back only at its expiry)
 LockIsEntered == Over /\ faulted = {} => pc # "refused"
+\* v15: no stake for a round whose files were not all here
+NoStakeUnloaded == pc \in {"files", "nextround"} => tEntry = None /\ \A s \in Seats : stake[s] = None
 \* every accepted stake ends in a result or a return: every seat that holds the entry has spoken
 StakeEnds == Over => \A s \in Seats : entry[s] /\ Up(s) => res[s] # "none" \/ nq[s] # "none"
 \* reachability, each expected violated: a played run although a seat failed; a counted stake that nobody signed for

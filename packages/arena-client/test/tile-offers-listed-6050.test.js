@@ -1,27 +1,36 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// kanban #6050, from the TLC traces H2_P2_as_the_code_is and H3_P3_as_the_code_is of spec/tla/protocol-activation.
-//   P2: a tile offers the newest version with live rounds, listed or not (games.js oneTilePerGame) - over an older listed one with rounds
-//   P3 (kanban #6052): the join moves e-cash into the round's federation before it asks whether the round's game may take a stake (index.html)
+// kanban #6050, from the TLC traces H2, H3 and K1 of spec/tla/protocol-activation, against the page as #6051 and #6052 left it: its own statements, run.
+//   P2: of the open rounds of a game, only those of a version its census lists are offered for a stake
+//   P3b: money is moved ahead, with no press, only for a round the page offers
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { oneTilePerGame } from '../src/games.js';
+import { versionTakesStake } from '../src/handoff.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
-const version = (v, listed, rounds) => ({ id: String(v).padStart(64, '0'), name: 'nextblock', devKey: 'ab'.repeat(32), title: 'Next Block', titleAgreed: true, listed, known: listed, live: { rounds, players: 0 }, manifest: { version: v } });
+const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+const cut = (from, to) => { const a = PAGE.indexOf(from), b = PAGE.indexOf(to, a); assert.ok(a > 0 && b > a, from.slice(0, 50)); return PAGE.slice(a, b + to.length); };
+const V12 = '12'.repeat(32), V15 = '15'.repeat(32), FED = 'aa'.repeat(32);
+const row = (gid, inMs) => ({ id: gid, joinable: true, free: false, entryCloseMs: Date.now() + inMs, contract: { gameId: fromHex(gid), federationId: fromHex(FED), stakeMsat: 100000n } });
+const listing = (listed) => ({ toHex, versionTakesStake: (id) => versionTakesStake(id, { listed: listed.includes(id) }) });
 
-test('#6050 P2: with a listed version that has open rounds, the tile offers a listed one', () => {
-  const [tile] = oneTilePerGame([version(12, true, 40), version(14, false, 8)]);
-  console.log(`  the tile offers v${tile.manifest.version} (listed: ${tile.listed}); v12 is listed and has 40 rounds`);
-  assert.equal(tile.listed, true, `the tile offers v${tile.manifest.version}, which the page refuses for a stake, over the listed v12 with open rounds`);
+test('#6050 P2: an unlisted newer version is not offered, the listed one with open rounds is; listed, both are', () => {
+  const src = cut('const openRows = () =>', '// kanban #6051: an unlisted version is never offered for a stake').replace(/\/\/[^\n]*$/, '');
+  const open = (C) => new Function('window', 'ARENACLIENT', 'ids', 'id', 'rowHosted', 'tileFrames', 'framesOf', 'freeOffered', `${src}\nreturn openRows();`)(
+    { ARENA_LOBBY_ROWS: [row(V15, 60000), row(V12, 60000)] }, C, new Set([V12, V15]), V15, () => true, false, () => true, false).map((r) => r.id);
+  assert.deepEqual(open(listing([V12])), [V12]);
+  assert.deepEqual(open(listing([V12, V15])), [V15, V12]);
 });
 
-test('#6050 P3: the paid join asks whether the game may take a stake before any money moves', () => {
-  const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  const join = page.slice(page.indexOf('const named = await ARENACLIENT.joinFromQuery(location.search);'));
-  const money = join.indexOf('await window.ARENA_EXCHANGE_INTO({ to: here'), dealt = join.indexOf('await ARENACLIENT.stakeFor(');
-  assert.ok(money > 0 && dealt > 0, 'the two steps are found in the join');
-  const before = join.slice(0, money).split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
-  const asked = /gameIsKnownGood\(|listingOf\(|\.unlisted\b|stakeFor\(/.test(before);
-  console.log(`  in the join: the exchange at +${money}, stakeFor (its first gameIsKnownGood) at +${dealt}; a listing check before the exchange: ${asked}`);
-  assert.ok(asked, 'nothing before the exchange asks whether this round\'s game is listed: the stake moves, then stakeFor refuses it');
+test('#6050 P3b: with only an unlisted version\'s rounds open, no money is moved ahead', async () => {
+  const from = PAGE.indexOf('    window.ARENA_PREPARE_FUNDS = async () => {'), src = PAGE.slice(from, PAGE.indexOf('    window.ARENA_PAINT_CONFIRMED', from));
+  const run = async (C) => {
+    const moved = [];
+    const w = { sessionStorage: { getItem: () => 'x' }, ARENA_LOBBY_ROWS: [row(V15, 60000)], ARENA_WALLET_BALANCE: { parts: [{ federation: 'bb'.repeat(32), sats: 3000 }] }, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }),
+      ARENA_INVITE_OF: () => 'inv', ARENA_ROW_NODES: () => [], ARENA_COMMITTEE_SEATS: async () => [], ARENA_EXCHANGE_INTO: async (o) => { moved.push(o.to); return { ok: true, msat: 1n, from: 'b', ms: 1 }; } };
+    new Function('window', 'ARENACLIENT', 'console', src)(w, { ...C, tabSeed: () => new Uint8Array(32) }, { log() {}, warn() {} });
+    await w.ARENA_PREPARE_FUNDS(); return moved;
+  };
+  assert.deepEqual(await run(listing([])), [], 'nothing moves for a round the page refuses');
+  assert.deepEqual(await run(listing([V15])), [FED], 'control: it moves for one it offers');
 });

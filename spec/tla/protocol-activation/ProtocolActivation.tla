@@ -23,6 +23,7 @@ CONSTANTS
   MSpeaks,         \* TRUE: the M adverts name protocol 42 from the start
   PostRule,        \* "template" (as the code is), "written": also listed in the census of the written protocol
   TileRule,        \* "newest" (as the code is), "listed"
+  PrepareRule,     \* what ARENA_PREPARE_FUNDS moves money for: "none", "any" (before #6052), "offered" (v15 page)
   JoinRule,        \* "money" (as the code is: money, then the check), "check"
   FedRule          \* "any" (as the code is), "paying": status read on the paying round's census
 
@@ -38,9 +39,10 @@ VARIABLES
   pushes,
   short,     \* the seats' view of its census ends at the census height
   tookFree, tookPaid,
-  wallet, join, tapped, moved
+  wallet, join, tapped, moved,
+  ahead      \* what money was moved ahead for: "no", "playable", "refused"
 gvars == <<grid, pubH, pushed, pushes, short, tookFree, tookPaid>>
-pvars == <<wallet, join, tapped, moved>>
+pvars == <<wallet, join, tapped, moved, ahead>>
 vars  == <<tip, hL, hM, gvars, pvars>>
 
 Bond(s)      == IF s \in L THEN BondL ELSE BondM
@@ -69,7 +71,7 @@ Init ==
   /\ hM = (IF MSpeaks THEN 0 ELSE NotYet)
   /\ grid = NoGrid /\ pubH = NotYet /\ pushed = 0 /\ pushes = 0 /\ short = TRUE
   /\ tookFree = FALSE /\ tookPaid = FALSE
-  /\ wallet = "none" /\ join = "idle" /\ tapped = 0 /\ moved = FALSE
+  /\ wallet = "none" /\ join = "idle" /\ tapped = 0 /\ moved = FALSE /\ ahead = "no"
 
 \* duty-day.js newestFields -> duty-guard.js pickTemplateVersion: listed in the census read with the HELD template's
 \* protocol (duty-poster.js censusEntriesAt = censusFor(contractAt(..))), then duty-poster.js openGrid ->
@@ -126,12 +128,12 @@ NewMoney(C) == IF Verified("B", C) THEN "B" ELSE "A"
 
 Deposit ==
   /\ wallet = "none" /\ \E C \in Bases : wallet' = NewMoney(C)
-  /\ UNCHANGED <<tip, hL, hM, gvars, join, tapped, moved>>
+  /\ UNCHANGED <<tip, hL, hM, gvars, join, tapped, moved, ahead>>
 
 \* index.html: ARENA_EXCHANGE_INTO moves the stake into the round's federation (A here), and only then stakeFor /
 \* entryFor ask known-game.js gameIsKnownGood
 Tap == /\ join = "idle" /\ wallet # "none" /\ join' = "tapped" /\ tapped' = Tile.v
-       /\ UNCHANGED <<tip, hL, hM, gvars, wallet, moved>>
+       /\ UNCHANGED <<tip, hL, hM, gvars, wallet, moved, ahead>>
 Known == Listed(tapped, PageH, PageP)
 JoinStep ==
   /\ join = "tapped"
@@ -139,9 +141,15 @@ JoinStep ==
      THEN join' = "refused" /\ UNCHANGED <<moved, wallet>>
      ELSE /\ moved' = (wallet # "A") /\ wallet' = "A"
           /\ join' = IF Known THEN "entered" ELSE "refused"
-  /\ UNCHANGED <<tip, hL, hM, gvars, tapped>>
+  /\ UNCHANGED <<tip, hL, hM, gvars, tapped, ahead>>
+\* index.html ARENA_PREPARE_FUNDS: with no press, the stake is moved ahead into the federation of the soonest paid round it takes
+Prepare ==
+  /\ PrepareRule # "none" /\ wallet = "B" /\ join = "idle"
+  /\ \E g \in Grids : /\ PrepareRule = "offered" => Playable(g)
+                      /\ ahead' = IF Playable(g) THEN "playable" ELSE "refused"
+  /\ wallet' = "A" /\ UNCHANGED <<tip, hL, hM, gvars, join, tapped, moved>>
 
-Next == Post \/ Push \/ Block \/ Deposit \/ Tap \/ JoinStep
+Next == Prepare \/ Post \/ Push \/ Block \/ Deposit \/ Tap \/ JoinStep
 Spec == Init /\ [][Next]_vars
 
 ---------------------------------------------------------------------------
@@ -152,6 +160,8 @@ P1_ListedInOwnCensus == Posted => Listed(grid.v, grid.c, grid.p)
 P2_TilePlayable == (\E g \in Grids : Playable(g)) => Playable(Tile)
 \* (P3) no money leaves the wallet for an entry the page then refuses
 P3_NoMoneyBeforeRefusal == ~(join = "refused" /\ moved)
+\* (P3b, #6052) and none leaves without a press for a round the page would refuse
+P3b_NothingAheadForRefused == ahead # "refused"
 \* (P4, #6048) the federation new money goes to is verified on the census of the round the tile offers
 P4_NewMoneyVerified == \A C \in Bases : Verified(NewMoney(C), Census(Tile.c, Tile.p))
 \* (P5, #6043) a line pushed after its posting confirmed is taken by the seats

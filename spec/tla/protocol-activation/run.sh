@@ -3,8 +3,8 @@
 # Every run gets its own -metadir and a cap of 600 s; exit 124 is the cap, not a pass.
 cd "$(dirname "$0")" || exit 1
 TO=$(command -v gtimeout || command -v timeout)
-M=$(ls *.tla | grep -v _TTrace_ | head -1)
-[ $# -gt 0 ] || set -- $(ls *.cfg | sed 's/\.cfg$//')
+M=${MODULE:-$(ls *.tla | grep -v _TTrace_ | head -1)}
+[ $# -gt 0 ] || set -- $(ls *.cfg | grep -v "^R[0-9]" | sed 's/\.cfg$//')
 mkdir -p "$OUT"
 for s in "$@"; do
   t0=$(date +%s)

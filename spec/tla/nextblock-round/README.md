@@ -4,6 +4,23 @@ Kanban #5969, #6050 step 4. Mirrors the seats, the client library and the hosted
 join lead of the page line at `6ee870168c` (at `3f59030eb` the page still has the old 3 s lead). Paths below are short:
 `node/` = `packages/arena-node/src/`, `client/` = `packages/arena-client/src/`, `protocol/` = `packages/arena-protocol/src/`.
 
+## Next Block v15
+
+The table below names lines of `3f59030eb`. The parts that v15 changed, at `f8ddff3c7d` (page, shell, client; the seats at
+`b6ac4a2a07` changed nothing this model mirrors):
+
+| In the model | Code | What is mirrored |
+|---|---|---|
+| `Tap`, `FilesIn`, `NoStakeUnloaded` | `client/game-prefetch.js:117`; `src/arena-ui/index.html:10853` | every file of the round that is joined is loaded before any stake |
+| `LockTimes` with `AcceptTimes = {0}` (V21, V22) | `index.html:5041` (`lockBeforeEntry`) | the lock is accepted, then the join tick (`:6159`) and the entry are made |
+| `AcceptTimes` above 0 (V05 to V07) | the page before `4261c0f151` | the acceptance behind the entry |
+| `LockWait`, `GiveUp` | `index.html:7754` | 60 s for five seats to hold the lock, then no hand-over |
+| `Loads`, `Loads2`, `LoadsR` | `game-prefetch.js:107, 117`; `shell.js:338, 467, 469` | big files: none again (`?files=`); scripts again at another hoster: ~52, 17, 10 s at 100, 300, 500 KB/s; and the game's own start |
+| `ProbeAll`, `KeptReload` | `shell.js:281, 314, 570` | every seat asked with the player's signature; the tab keeps the handoff |
+| `DoorSilent`, `HosterStopBack` | `shell.js:467`; `index.html:3441` | before the game is up there is no failover, and the lobby does not send the player on |
+
+The game's own start is taken as 10 to 20 s: an assumption, it was never measured alone.
+
 ## Action to code
 
 | Action | Code | What is mirrored |
@@ -39,6 +56,8 @@ join lead of the page line at `6ee870168c` (at `3f59030eb` the page still has th
 
 ## Assumptions (not taken from code)
 
+- A seat that is up answers the resume check. The first version of the shell asked unsigned and every seat refused (#4093); the model
+  did not see it, because it took the answer for granted.
 - The game asks its hoster for a file while a run is on (`HosterBlip` / `HosterStop` move the tab). Seen live in #5971; which
   file and how often is not known.
 - The seats' and the player's clocks agree.
@@ -64,38 +83,55 @@ invariant. The results are from TLC 2026.12.16, 2 workers.
 
 ## Results
 
+A to D: the code before v15. E: the first v15 shell. V: v15.
+
 | Scenario | Result | States | Distinct | Time | Meaning |
 |---|---|---|---|---|---|
-| `A1_old_join_rule_5968` | violates `HonestNeverLoses` | 33701 | 13479 | 3 s | the fault of #5968, with the old join lead |
-| `A2_live_join_rule` | holds | 5859 | 4689 | 3 s | the live lead, loads up to 40 s: no FORFEIT, every entry is played |
-| `A3_live_slow_load` | violates `HonestNeverLoses` | 87593 | 43651 | 13 s | from 45 s of load after a 5 s hand-over, or 50 s after none: at the limit of the door |
-| `A4_slow_lock_5173` | violates `LockIsEntered` | 769 | 679 | 2 s | a lock that takes 70 s is made for an entry the seats refuse (#5173) |
-| `B1_lock_handed_after_page_left` | violates `EntryIsPlayed` | 7959 | 6342 | 2 s | the page leaves before the guardians accept the lock: no seat ever holds the stake, the run cannot count (known, fix 840d144611 not on this line) |
-| `B2_page_waits_for_lock` | holds | 6909 | 4392 | 3 s | the page waits for five seats |
-| `C1_hoster_silent_5971` | violates `HonestNeverLoses` | 74447 | 31917 | 5 s | #5971: the second load lands past the door; the live lead does not help |
-| `C2_hoster_stops_mid_run` | violates `NotBoth` | 47645 | 42055 | 6 s | NEW: rank 1 dies in a run, rank 2 begins the run again, FORFEIT for two marks at one tick |
-| `C3_same_all_seats_probed` | holds | 58904 | 53314 | 7 s | the same with every seat asked whether a run began |
-| `C4_long_reload_all_probed` | violates `StartedIsPlayed` | 75612 | 33082 | 5 s | a resumed run is 40 s behind, every later mark is past the lag bound: FAILED |
-| `C5_player_reloads_tab` | violates `HonestNeverLoses` | 144912 | 60871 | 8 s | NEW: the reloaded tab cannot play |
-| `C6_short_failover` | violates `HonestNeverLoses` | 63507 | 53822 | 9 s | an entry made early (join tick 0): even a 20 s failover at the start is past the door |
-| `D1_seat_stall` | holds | 481841 | 420392 | 39 s | one seat silent for 5, 15 or 30 s |
-| `D2_seat_restart` | holds | 252332 | 226317 | 21 s | one seat restarts, blind for 30 s more |
-| `D3_message_loss` | holds | 469432 | 385939 | 34 s | the player cannot reach one seat for 5, 15 or 30 s |
-| `D4_two_seat_faults` | holds | 3851460 | 3549516 | 339 s | any two of them, entries from start + 20 s on |
-| `W1_witness_played` | violates `WitnessPlayed` | 205761 | 179746 | 21 s | expected: a played run although a seat failed is reachable |
-| `W2_witness_returned` | violates `WitnessReturned` | 46415 | 43062 | 8 s | expected: a counted stake that is returned is reachable |
-
-With the v15 shell (`ProbeAll`, `KeptReload`; run on its branch, line numbers above are of `3f59030eb`):
-
-| Scenario | Result | Distinct | Time | Meaning |
-|---|---|---|---|---|
-| `E1_fixed_hoster_stops` | holds | 104172 | 11 s | rank 1 dies or is silent in a run, second load up to 15 s: played |
-| `E2_fixed_reload` | holds | 70142 | 8 s | the tab is reloaded in a run, load up to 20 s: played |
-| `E3_fixed_slow_second_load` | holds | 437833 | 49 s | second load 20, 35 or 40 s: a run with a carried first mark is never FORFEIT |
-| `E4_fixed_slow_is_failed` | violates `StartedIsPlayed` | 232905 | 28 s | expected: the same loads can end FAILED, past the 25 s lag bound every later mark is refused |
-| `E5_fixed_two_faults` | holds | 2984570 | 306 s | two of: hoster dies, reload, one seat silent 15 s; entries from start + 25 s: never FORFEIT once a first mark is carried |
-
-A second load before the first mark (C1, C6: #5971) is still past the start door: the shell cannot change that.
+| `A1_old_join_rule_5968` | violates `HonestNeverLoses` | 33750 | 13528 | 3 s | the fault of #5968, with the old join lead |
+| `A2_live_join_rule` | holds | 5874 | 4704 | 3 s | the live lead, loads up to 40 s: no FORFEIT, every entry is played |
+| `A3_live_slow_load` | violates `HonestNeverLoses` | 87890 | 43948 | 7 s | from 45 s of load after a 5 s hand-over, or 50 s after none: at the limit of the door |
+| `A4_slow_lock_5173` | violates `LockIsEntered` | 777 | 687 | 2 s | a lock that takes 70 s is made for an entry the seats refuse (#5173) |
+| `B1_lock_handed_after_page_left` | violates `EntryIsPlayed` | 7962 | 6345 | 3 s | the page leaves before the guardians accept the lock: no seat ever holds the stake, the run cannot count (known, fix 840d144611 not on this line) |
+| `B2_page_waits_for_lock` | holds | 6924 | 4407 | 3 s | the page waits for five seats |
+| `C1_hoster_silent_5971` | violates `HonestNeverLoses` | 74500 | 31970 | 6 s | #5971: the second load lands past the door; the live lead does not help |
+| `C2_hoster_stops_mid_run` | violates `NotBoth` | 47880 | 42290 | 6 s | NEW: rank 1 dies in a run, rank 2 begins the run again, FORFEIT for two marks at one tick |
+| `C3_same_all_seats_probed` | holds | 58919 | 53329 | 7 s | the same with every seat asked whether a run began |
+| `C4_long_reload_all_probed` | violates `StartedIsPlayed` | 75683 | 33153 | 5 s | a resumed run is 40 s behind, every later mark is past the lag bound: FAILED |
+| `C5_player_reloads_tab` | violates `HonestNeverLoses` | 145546 | 60072 | 7 s | NEW: the reloaded tab cannot play |
+| `C6_short_failover` | violates `HonestNeverLoses` | 62633 | 52948 | 7 s | an entry made early (join tick 0): even a 20 s failover at the start is past the door |
+| `D1_seat_stall` | holds | 482328 | 420789 | 36 s | one seat silent for 5, 15 or 30 s |
+| `D2_seat_restart` | holds | 252617 | 226572 | 22 s | one seat restarts, blind for 30 s more |
+| `D3_message_loss` | holds | 469919 | 386336 | 40 s | the player cannot reach one seat for 5, 15 or 30 s |
+| `D4_two_seat_faults` | holds | 3852815 | 3550309 | 336 s | any two of them, entries from start + 20 s on |
+| `E1_fixed_hoster_stops` | holds | 118307 | 104187 | 14 s | v15 shell: rank 1 dies or is silent in a run, second load up to 15 s: played |
+| `E2_fixed_reload` | holds | 82691 | 70157 | 10 s | v15 shell: reload in a run, load up to 20 s: played |
+| `E3_fixed_slow_second_load` | holds | 790109 | 437848 | 78 s | v15 shell: second load 20 to 40 s, a run with a carried first mark is never FORFEIT |
+| `E4_fixed_slow_is_failed` | violates `StartedIsPlayed` | 404721 | 233794 | 56 s | the same loads can end FAILED (25 s lag bound) |
+| `E5_fixed_two_faults` | holds | 3339112 | 2984698 | 436 s | two of: hoster dies, reload, one seat silent 15 s; entries from start + 25 s: never FORFEIT after the first mark |
+| `V01_v15_no_fault` | holds | 9278 | 6831 | 3 s | v15, no fault: every entry is played |
+| `V02_other_hoster_500` | holds | 9278 | 6831 | 4 s | handed to another hoster than the scripts came from, 500 KB/s |
+| `V03_other_hoster_300` | holds | 5190 | 4005 | 3 s | the same at 300 KB/s |
+| `V04_other_hoster_100` | violates `HonestNeverLoses` | 67931 | 19864 | 6 s | the same at 100 KB/s: FORFEIT |
+| `V05_lock_accepted_up_to_20s` | holds | 13306 | 9597 | 5 s | the acceptance behind the entry, up to 20 s |
+| `V06_lock_accepted_25_to_55s` | violates `HonestNeverLoses` | 164444 | 78940 | 14 s | the same, 25 to 55 s: FORFEIT (fixed by the lock first) |
+| `V07_lock_later_than_the_wait` | violates `HonestNeverLoses` | 124088 | 43982 | 9 s | accepted after the page gave up waiting: FORFEIT with no play (fixed by the lock first) |
+| `V08_hoster_dies_in_load` | holds | 49278 | 45185 | 11 s | the hoster stays gone: the stake is returned |
+| `V09_hoster_back_after_30s` | violates `HonestNeverLoses` | 263473 | 108787 | 23 s | it comes back after 30 s: FORFEIT |
+| `V10_hoster_door_silent_in_load` | violates `HonestNeverLoses` | 67966 | 20041 | 8 s | only its web door is silent: FORFEIT |
+| `V11_failover_in_run_fast` | violates `StartedIsPlayed` | 181540 | 137718 | 22 s | failover in a run, second load 10 to 20 s: at 20 s FAILED |
+| `V12_failover_in_run_500` | violates `StartedIsPlayed` | 281734 | 165676 | 24 s | failover in a run at 500 KB/s: FAILED |
+| `V13_failover_slow_never_forfeit` | holds | 503947 | 283494 | 34 s | failover in a run, any speed: never FORFEIT |
+| `V14_failover_before_first_mark` | violates `HonestNeverLoses` | 112388 | 73080 | 13 s | failover before the first mark: FORFEIT possible |
+| `V15_reload_cached` | holds | 65738 | 56151 | 10 s | reload in a run, scripts cached: played |
+| `V16_reload_scripts_300` | violates `StartedIsPlayed` | 228593 | 117049 | 17 s | reload, scripts loaded again at 300 KB/s: FAILED |
+| `V17_reload_slow_never_forfeit` | holds | 353803 | 162956 | 25 s | reload in a run, any speed: never FORFEIT |
+| `V18_reload_before_first_mark` | violates `HonestNeverLoses` | 64652 | 55065 | 10 s | reload before the first mark: FORFEIT possible |
+| `V19_browser_keeps_nothing` | holds | 5190 | 4005 | 4 s | a browser that keeps nothing, within the page's 20 s limit |
+| `V20_seat_faults` | holds | 1222078 | 1024479 | 120 s | one seat stalled, restarted or out of reach |
+| `V21_lock_accepted_before_the_entry` | holds | 5742 | 4512 | 4 s | the lock first, accepted after up to 90 s: played or no entry |
+| `V22_lock_first_other_hoster_300` | holds | 5296 | 4096 | 4 s | the lock first and another hoster at 300 KB/s |
+| `W1_witness_played` | violates `WitnessPlayed` | 205428 | 179383 | 25 s | expected: a played run although a seat failed is reachable |
+| `W2_witness_returned` | violates `WitnessReturned` | 43372 | 40042 | 9 s | expected: a counted stake that is returned is reachable |
 
 `D*` use `Alike`: seats in one state stand for one another, which is sound there because no hoster fault is injected.
 

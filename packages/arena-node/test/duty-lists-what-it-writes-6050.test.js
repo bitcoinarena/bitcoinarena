@@ -25,7 +25,7 @@ const seat = (i, most, bondSats, hosts) => ({ pubkey: new Uint8Array(32).fill(0x
 const NODES = [...Array.from({ length: 7 }, (_, i) => seat(i, 42, 5_000_000n, i < 6 ? [V12, V14] : [V12])), ...Array.from({ length: 7 }, (_, i) => seat(7 + i, 41, 1_000_000n, [V12, V14]))];
 const censusOf = (protocolVersion) => NODES.filter((e) => e.advert.protocolVersions.includes(protocolVersion));   // census.js: the newest advert must name the round's version
 
-test('#6050 P1: a version the duty writes is listed in the census of the protocol it is written at', async () => {
+test('#6050 P1: a version unlisted in the census of the protocol it is written at is caught before its upgrade grid is posted', async () => {
   const games = [version(V12, 12), version(V14, 14)];
   const held = { networkId: NETWORK_ID_TESTNET4, protocolVersion: 41 };                 // the held day's template (duty-poster.js dayTemplate)
   const base = createGridBase({ chainCall: async (m) => (m === 'getblockcount' ? 2000 : 'aa'.repeat(32)), censusEntriesAt: async () => censusOf(held.protocolVersion), contractAt: () => held,
@@ -39,5 +39,9 @@ test('#6050 P1: a version the duty writes is listed in the census of the protoco
     capitalAt: async (v) => capitalListing(censusOf(27), v) });
   const own = gameListing(censusOf(w.version), f.id);
   console.log(`  posts v${f.version} at protocol ${w.version}; checked at ${held.protocolVersion}: ${gameListing(censusOf(held.protocolVersion), f.id).why}; in its own census: ${own.why}`);
-  assert.equal(own.listed, true, `v${f.version} is written at protocol ${w.version}, and in that census it is ${own.why}: every page refuses its paid entries`);
+  assert.equal(own.listed, false, 'the case of 2026-12-21: listed where it is asked, not where it is written');
+  // the grid's own check (kanban #6051): an upgrade grid of it is not posted, a grid of a listed version is
+  const grid = (gid, stakeMsat = 100000n) => guard.gridListed({ entries: censusOf(w.version), templates: [{ gameId: fromHex(gid), stakeMsat }] });
+  assert.equal(grid(f.id).ok, false); assert.match(grid(f.id).why, /hosted by 6 nodes/);
+  assert.equal(grid(V12).ok, true); assert.equal(grid(f.id, 0n).ok, true, 'a free grid takes no stake');
 });
