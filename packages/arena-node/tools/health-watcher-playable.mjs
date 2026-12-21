@@ -28,6 +28,8 @@ const bestOf = (bodies) => (bodies || []).filter(Boolean).slice().sort((a, b) =>
 const checks = (d) => (d.days || []).reduce((n, x) => n + ((x && x.clientCheck) || []).length, 0);
 
 /** Per day and game: { covers, period, game, series: [..], unreadable: [..], firstStartMs, protocols, clients }. */
+// the play test's lines (kanban #5112, #6044): an alert for one of them stays open while a run does not test it
+export const PLAYTEST_LINES = ['rps-paid', 'updown-paid', 'nextblock-paid', 'opr-free'];
 export function playableOf(dutyBodies) {
   const d = bestOf(dutyBodies);
   const out = [];
@@ -135,13 +137,18 @@ export function playableProblems(f, { problems, streak, confirm = 2, nowMs = f.n
   // the daily play test (kanban #5112): its last run's failures, once per run; no run for 26 h
   if (f.playtest && f.playtest.kind === 'playtest-5112') {
     const t = f.playtest, at = Number(t.atMs);
-    if (!t.ok) {
-      const key = `playtest:${t.atMs}`;
+    // ONE ALERT PER LINE, NOT PER RUN (kanban #6044): keyed by the run, every new run made the last one RESOLVED while its line was red
+    // again (12-21: nextblock-paid red at 13:20, 14:31 and 15:23Z, each said RESOLVED). A line is resolved only once a later run passed
+    // it; a line the newest run did not test is still seen (alert false), so its alert stays open.
+    const tested = new Set((t.steps || []).map((x) => String(x.name)));
+    for (const x of t.failed || []) {
+      const key = `playtest:${x.name}`;
       streak(key, true);
-      problems.push({ key, ticket: '5112', title: `daily play test FAILED (${t.trigger}, ${hm(at)}Z): ${(t.failed || []).map((x) => x.name).join(', ')}`,
-        lines: (t.failed || []).slice(0, 4).map((x) => `${x.name} at ${x.step}: ${String(x.why || '?').slice(0, 200)}${x.shot ? ` (shot ${x.shot})` : ''}`),
+      problems.push({ key, ticket: '5112', title: `daily play test FAILED: ${x.name} (${t.trigger}, ${hm(at)}Z)`,
+        lines: [`${x.name} at ${x.step}: ${String(x.why || '?').slice(0, 200)}${x.shot ? ` (shot ${x.shot})` : ''}`],
         tried: ['nothing (read-only)'], needs: 'the failing game checked as a player (the step and the screenshot on the test laptop)', alert: true });
     }
+    for (const name of PLAYTEST_LINES) if (!tested.has(name)) problems.push({ key: `playtest:${name}`, ticket: '5112', title: `play test: ${name} not in the newest run`, alert: false });
     if (nowMs - Number(t.endMs || at) > 26 * 3600000) {
       const key = 'playtest-stale';
       const n = streak(key, true);
