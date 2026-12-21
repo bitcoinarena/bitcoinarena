@@ -39,16 +39,18 @@ const RETRY_MS = 3000;
 const LOADS = new Map();
 
 /**
- * Load a game's start files from one fixed seat into the browser cache, one at a time. One load per game and page; it ends only when every file is
- * there: no overall limit, a stall or a failure is asked again. Answers the load: { gameId, bytes, total, files, count, ready, tries, promise }.
- * @param {{ seat: string, gameId: string, fetcher?: typeof fetch, astc?: boolean, loads?: Map, stallMs?: number, retryMs?: number }} o
+ * Load a game's start files from one seat into the browser cache, one at a time. `listFrom` (the lobby's own seat) answers the client whose list of
+ * files is read: another seat's GET /hosting/client is not readable from here. One load per game, seat and kind; a moving file is never cut, a stall
+ * or a failure is asked again - `giveUp` tries in a row without a byte end it `dead` (that seat is down: the caller takes another).
+ * Answers { gameId, seat, bytes, total, files, count, ready, dead, tries, promise }.
+ * @param {{ seat: string, gameId: string, listFrom?: string, scriptsOnly?: boolean, astc?: boolean, fetcher?: typeof fetch, loads?: Map, stallMs?: number, retryMs?: number, giveUp?: number }} o
  */
-export function loadGame({ seat, gameId, fetcher = globalThis.fetch, astc = false, scriptsOnly = false, loads = LOADS, stallMs = LOAD_STALL_MS, retryMs = RETRY_MS }) {
-  const origin = String(seat || '').replace(/\/+$/, ''), id = String(gameId || '').toLowerCase();
-  if (!/^https?:\/\//.test(origin) || !/^[0-9a-f]{64}$/.test(id)) return null;
-  const held = scriptsOnly ? `${id}@${origin}` : id;
+export function loadGame({ seat, gameId, listFrom = seat, fetcher = globalThis.fetch, astc = false, scriptsOnly = false, loads = LOADS, stallMs = LOAD_STALL_MS, retryMs = RETRY_MS, giveUp = Infinity }) {
+  const clean = (x) => String(x || '').replace(/\/+$/, ''), origin = clean(seat), list0 = clean(listFrom), id = String(gameId || '').toLowerCase();
+  if (!/^https?:\/\//.test(origin) || !/^https?:\/\//.test(list0) || !/^[0-9a-f]{64}$/.test(id)) return null;
+  const held = `${id}@${origin}${scriptsOnly ? '#scripts' : ''}`;
   if (loads.has(held)) return loads.get(held);
-  const load = { gameId: id, bytes: 0, total: 0, files: 0, count: 0, ready: false, tries: 0, promise: null };
+  const load = { gameId: id, seat: origin, bytes: 0, total: 0, files: 0, count: 0, ready: false, dead: false, tries: 0, promise: null };
   loads.set(held, load);
   // one read, whole: the bytes counted as they come, cut only when none comes for stallMs
   const read = async (url, onBytes) => {
@@ -56,24 +58,32 @@ export function loadGame({ seat, gameId, fetcher = globalThis.fetch, astc = fals
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), stallMs); };
     try {
       arm();
-      const r = await fetcher(url, { mode: 'cors', cache: 'force-cache', signal: stop.signal });
+      const r = await fetcher(url, { mode: 'cors', cache: 'force-cache', credentials: 'omit', signal: stop.signal });
       if (!r.ok) throw new Error(`${r.status}`);
       const size = Number(r.headers.get('content-length')) || 0, parts = [], body = r.body.getReader();
       for (;;) { arm(); const { done, value } = await body.read(); if (done) break; parts.push(value); seen += value.byteLength; onBytes(seen, size); }
       return parts;
     } finally { clearTimeout(timer); }
   };
-  const untilRead = async (url, onBytes) => {
-    for (;;) { try { return await read(url, onBytes); } catch { load.tries += 1; onBytes(0, 0); await new Promise((ok) => setTimeout(ok, retryMs)); } }
+  const untilRead = async (url, onBytes, most = Infinity) => {
+    for (let dry = 0; ;) {
+      let moved = false;
+      try { return await read(url, (seen, size) => { moved = true; onBytes(seen, size); }); } catch {
+        load.tries += 1; onBytes(0, 0); dry = moved ? 0 : dry + 1;
+        if (dry >= most) return null;
+        await new Promise((ok) => setTimeout(ok, retryMs));
+      }
+    }
   };
   load.promise = (async () => {
-    const html = new TextDecoder().decode(await new Blob(await untilRead(`${origin}/hosting/client?game=${id}`, () => {})).arrayBuffer());
-    // the framework is in both: Unity fetches it (from the lobby's seat) and runs it (from the hoster's)
+    const html = new TextDecoder().decode(await new Blob(await untilRead(`${list0}/hosting/client?game=${id}`, () => {})).arrayBuffer());
+    // the framework is in both: Unity fetches it (from the files' seat) and runs it (from the hoster's)
     const own = scriptsOf(html), list = scriptsOnly ? nearOf(html) : prefetchListOf(html, { astc }).filter((x) => !own.includes(x)); load.count = list.length;
     let before = 0;
     for (const p of list) {
       let last = 0;
-      await untilRead(origin + p, (seen, size) => { load.bytes = before + seen; load.total = Math.max(load.total, before + Math.max(size, seen)); last = seen; });
+      const got = await untilRead(origin + p, (seen, size) => { load.bytes = before + seen; load.total = Math.max(load.total, before + Math.max(size, seen)); last = seen; }, giveUp);
+      if (!got) { load.dead = true; loads.delete(held); return load; }
       before += last; load.bytes = before; load.files += 1;
     }
     load.total = before; load.ready = true;
@@ -90,22 +100,50 @@ export function nearOf(html) {
   return [...new Set([...scriptsOf(html), ...(f ? [f[1]] : [])])];
 }
 
-const NEAR = new Map();
+/** Tries without a byte after which a seat counts as down for the load, and the time a second read of kept files may take. */
+export const SEAT_TRIES = 3;
+export const KEPT_MS = 5000;
+/** A browser that keeps nothing (private window, full storage) is let in only when loading it all again takes no longer than this. */
+export const AGAIN_MS = 20000;
+const ROUNDS = new Map();
+
 /**
- * The scripts of a round's first hoster, loaded under that seat's own address before the stake. `hosters()` answers the ranked hosters
- * ({ origin }) and may fail while the committee is not drawn: asked again by the next call. One state per round: { ready, load }.
+ * ALL OF A ROUND'S FILES BEFORE ITS STAKE (kanban #6029). The play page may ask the round's own seats only (§25B.3, its connect-src), so the big files
+ * come from one of them: a seat they were loaded from before, else the lobby's own seat, else the hosters by rank; the scripts come from the first
+ * hoster that answers, the page runs scripts of its own address only. A seat that is down is left for the next. `hosters()` answers the ranked hosters
+ * ({ origin }) and may fail while the committee is not drawn: the next call asks again. One state per round:
+ * { ready, load (the running one), filesFrom, why }.
  */
-export function loadHosterScripts({ roundId, gameId, here, hosters, rounds = NEAR, ...rest }) {
-  let st = rounds.get(roundId);
-  if (st) return st;
-  st = { ready: false, load: null, count: 0, files: 0, bytes: 0 };
+export function loadRound({ roundId, gameId, here, hosters, astc = false, rounds = ROUNDS, loads = LOADS, now = () => Date.now(), giveUp = SEAT_TRIES, ...rest }) {
+  const held = rounds.get(roundId);
+  if (held) return held;
+  const st = { ready: false, load: null, filesFrom: null, why: '' };
   rounds.set(roundId, st);
   st.promise = (async () => {
     try {
-      const first = ((await hosters()) || []).find((h) => h && h.origin);
-      if (!first) throw new Error('no hoster with an address');
-      if (first.origin !== here) { st.load = loadGame({ seat: first.origin, gameId, scriptsOnly: true, ...rest }); if (!st.load) throw new Error('no such seat'); await st.load.promise; }
-      st.ready = true;
+      const at = [...new Set(((await hosters()) || []).map((h) => h && h.origin).filter(Boolean))];
+      const id = String(gameId).toLowerCase(), have = (o) => { const l = loads.get(`${id}@${o}`); return !!(l && l.ready); };
+      const order = [...at.filter(have), ...(at.includes(here) ? [here] : []), ...at].filter((o, i, a) => a.indexOf(o) === i);
+      const from = async (list, scriptsOnly) => {
+        for (const seat of list) {
+          const t0 = now(); st.load = loadGame({ seat, gameId, listFrom: here, scriptsOnly, astc, loads, giveUp, ...rest });
+          if (!st.load) continue;
+          const fresh = !st.load.ready; await st.load.promise;
+          if (st.load.dead) continue;
+          return { seat, ms: fresh ? now() - t0 : 0, bytes: st.load.bytes };
+        }
+        throw new Error('no seat of the round gave the files');
+      };
+      const big = await from(order, false);
+      const js = await from(at, true);
+      // KEPT, NOT ONLY LOADED: read again; a browser that keeps nothing downloads it all after the stake, so it must be fast enough for that
+      if (big.ms > KEPT_MS) {
+        const t0 = now(), again = new Map();
+        const l = loadGame({ seat: big.seat, gameId, listFrom: here, astc, loads: again, giveUp, ...rest }); await Promise.race([l.promise, new Promise((ok) => setTimeout(ok, KEPT_MS))]);
+        if (!l.ready && big.ms + js.ms > AGAIN_MS) { st.why = 'This browser does not keep the game\'s files (a private window, or its storage is full), and your connection is too slow to load them again in time. Open the game in a normal window.'; return st; }
+        st.keptMs = now() - t0;
+      }
+      st.filesFrom = big.seat; st.load = null; st.ready = true;
     } catch { if (rounds.get(roundId) === st) rounds.delete(roundId); }
     return st;
   })();
@@ -114,8 +152,18 @@ export function loadHosterScripts({ roundId, gameId, here, hosters, rounds = NEA
 
 /** What the card says while a stake waits for the game's files. */
 export function loadWords(load) {
-  if (!load || load.ready) return '';
+  if (load && load.ready) return '';
+  if (!load) return 'Loading the game (starting). You join and pay when it is ready.';
   const mb = (n) => (n / 1e6).toFixed(1);
   const part = load.count ? `file ${Math.min(load.files + 1, load.count)} of ${load.count}, ${mb(load.bytes)} MB` : 'starting';
   return `Loading the game (${part}). You join and pay when it is ready.`;
+}
+
+/** Whether the play page will take the ASTC textures: the game shell's own rule (tools/hosted-nextblock/shell.js), so the right data file is loaded. */
+export function takesAstc(doc = globalThis.document) {
+  try {
+    const g = doc.createElement('canvas').getContext('webgl2'); if (!g) return false;
+    const ex = g.getSupportedExtensions() || [], lose = g.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+    return ex.includes('WEBGL_compressed_texture_astc') && !ex.some((e) => /s3tc/i.test(e));
+  } catch { return false; }
 }

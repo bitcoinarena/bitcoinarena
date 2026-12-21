@@ -3384,7 +3384,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const handed = isNextBlock ? handoffCommitteeWithDoors(hosters, o.committee, 16) : handoffCommitteeHosted(hosters, window.ARENA_PUBLIC_ENDPOINT || null);
         const h = C.handoffMake({ roundId: o.roundIdHex, entryId: o.entryIdHex || null, gameId: o.gameId, clientHash: pick.hoster.client || o.clientHash, sessionKeyPkcs8: o.sessionKeyPkcs8,
           committee: handed, name: o.name || '', hoster: pick.hoster, expiresMs: o.expiresMs, back: C.handoffBackOf(location) });
-        const url = C.handoffPlayUrl(pick.hoster.origin, h);
+        // kanban #6029: the seat of the round the big files were loaded from - the play page asks it first, under the address the browser holds them by
+        const ff = window.ARENA_FILES_FROM, files = ff && ff.round === o.roundIdHex && hosters.some((x) => x.origin === ff.origin) ? ff.origin : null;
+        const url = C.handoffPlayUrl(pick.hoster.origin, h).replace('#', files ? '?files=' + encodeURIComponent(files) + '#' : '#');
         // KEPT BEFORE THE NAVIGATION (§25B.5): that the player is in this round and where he was sent - for the result page and the confirmation page
         const was = C.handoffRecordOf(store(), o.roundIdHex);
         C.handoffRemember(store(), { round: o.roundIdHex, game: h.game, entry: h.entry, session: o.sessionPubHex || null, name: h.name, drawn: o.committee.map((c) => String(c.node).toLowerCase()), threshold: o.threshold,
@@ -10804,21 +10806,22 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         }
         // kanban #5118: a paid round its stake cannot reach in time (a move across federations) is not joined - the next table's round is, said here
         const go = () => {
-          // THE GAME FIRST, THEN THE STAKE (kanban #6029, owner 2026-12-21: "Es darf nicht an der Bandbreite scheitern und an timeouts"): a version whose
-          // client reads the lobby's files is joined, by a tap, a retry or the end of a wait, only once they are all here; the wait has no end of its
-          // own, so a slow link waits longer and never pays for a round it cannot start
-          const gid = ARENACLIENT.loadsFirst ? ARENACLIENT.toHex(r.contract.gameId) : null, full = gid && (window.ARENA_GAMES_FULL || []).find((x) => x && String(x.id).toLowerCase() === gid), gm = full && full.manifest;
-          if (gm && ARENACLIENT.loadsFirst({ name: gm.gameName, version: Number(gm.version) })) {
-            const load = ARENACLIENT.loadGame({ seat: location.origin, gameId: gid });
-            if (load && !load.ready) { const why = ARENACLIENT.loadWords(load); wait = { stakeSats, since: Date.now(), after: false, why }; notes.set(stakeSats, why); return; }
-            // AND ITS SCRIPTS, from the seat that hosts this round (its page runs scripts of its own address only): 5 MB, once per seat, before the stake too
-            const c0 = (r.raw && r.raw.contract) || r.contract, nodes0 = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(r.id) : null) || window.ARENA_NODES || [];
-            const near = ARENACLIENT.loadHosterScripts({ roundId: r.id, gameId: gid, here: location.origin,
-              hosters: async () => window.ARENA_HOSTERS_OF({ roundIdHex: r.id, committee: await window.ARENA_HOSTED_COMMITTEE(r.id, c0, nodes0) }) });
-            if (!near.ready) { const why = ARENACLIENT.loadWords(near.load || near); wait = { stakeSats, since: Date.now(), after: false, why }; notes.set(stakeSats, why); return; }
-          }
           const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: entersInGame ? 30000 : 0 }) : { id: r.id, why: '' };
           const fitRow = (fit && fit.id && openRows().find((x) => x.id === fit.id)) || r;
+          // THE GAME FIRST, THEN THE STAKE (kanban #6029, owner 2026-12-21: "Es darf nicht an der Bandbreite scheitern und an timeouts"): the round that is
+          // really joined (`fit`, not the one tapped) is joined, by a tap, a retry or the end of a wait, only once all its files are here. The wait has no
+          // end of its own: a slow link waits longer and never pays for a round it cannot start
+          const c0 = (fitRow.raw && fitRow.raw.contract) || fitRow.contract, gid = ARENACLIENT.loadsFirst && c0 && c0.gameId ? ARENACLIENT.toHex(c0.gameId) : null;
+          const full = gid && (window.ARENA_GAMES_FULL || []).find((x) => x && String(x.id).toLowerCase() === gid), gm = full && full.manifest;
+          if (fit && fit.id && gm && ARENACLIENT.loadsFirst({ name: gm.gameName, version: Number(gm.version) })) {
+            if (window.ARENA_TAKES_ASTC === undefined) window.ARENA_TAKES_ASTC = ARENACLIENT.takesAstc();
+            const nodes0 = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(fitRow.id) : null) || window.ARENA_NODES || [];
+            const files = ARENACLIENT.loadRound({ roundId: fitRow.id, gameId: gid, here: location.origin, astc: window.ARENA_TAKES_ASTC,
+              hosters: async () => window.ARENA_HOSTERS_OF({ roundIdHex: fitRow.id, committee: await window.ARENA_HOSTED_COMMITTEE(fitRow.id, c0, nodes0) }) });
+            if (files.why) { wait = null; notes.set(stakeSats, files.why); return; }
+            if (!files.ready) { const why = ARENACLIENT.loadWords(files.load); wait = { stakeSats, since: Date.now(), after: false, why }; notes.set(stakeSats, why); return; }
+            window.ARENA_FILES_FROM = { round: fitRow.id, origin: files.filesFrom };
+          }
           const ready = !force && Number(stakeSats) > 0 && window.ARENA_HOSTED_READY ? window.ARENA_HOSTED_READY(fit, fitRow, { marginMs: 20000 + (entersInGame ? 30000 : 0) }) : { go: true, why: '' };
           if (!ready.go) {
             if (!wait || wait.stakeSats !== stakeSats) wait = { stakeSats, since: Date.now(), after: false, why: '' };

@@ -146,6 +146,8 @@
   function lobbyOriginOf(o) {
     var here = String((o && o.here) || '');
     var cands = [];
+    // the lobby's own word first (?files=<origin>): a seat of this round, the only ones this page's policy lets it ask
+    try { var f = new URL(here).searchParams.get('files'); if (f) cands.push(f); } catch (e) { /* the page's address says none */ }
     var anc = o && o.ancestors; if (anc && anc.length) cands.push(String(anc[0]));
     if (o && o.referrer) cands.push(String(o.referrer));
     for (var i = 0; i < cands.length; i++) {

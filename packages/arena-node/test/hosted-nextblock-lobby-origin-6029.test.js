@@ -42,3 +42,13 @@ test('#6029 lobbyFirst: the lobby`s pinned bytes are used; a miss, a refusal, a 
   assert.equal(await lobbyFirst(L, P, H, async () => { throw new TypeError('Failed to fetch'); }, sha), null, 'CORS refused / offline: the hoster');
   assert.equal(await lobbyFirst(null, P, H, answer(good), sha), null, 'no lobby known: the hoster');
 });
+
+test('#6029 the seat the lobby names in the address goes before the page it came from; anything but another https origin is ignored', () => {
+  const { lobbyOriginOf } = shell();
+  const at = (q) => lobbyOriginOf({ here: `https://seat5.example/play/ab${q}`, referrer: 'https://seat3.example/' });
+  assert.equal(at('?files=https%3A%2F%2Fseat6.example'), 'https://seat6.example');
+  assert.equal(at(''), 'https://seat3.example');
+  assert.equal(at('?files=http%3A%2F%2Fseat6.example'), 'https://seat3.example');
+  assert.equal(at('?files=https%3A%2F%2Fseat5.example'), 'https://seat3.example');
+  assert.equal(at('?files=%00'), 'https://seat3.example');
+});
