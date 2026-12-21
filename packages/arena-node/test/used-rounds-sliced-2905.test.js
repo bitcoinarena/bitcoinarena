@@ -26,10 +26,9 @@ test('the used ids are read in slices: the same ids as one read, the loop given 
   const once = readUsedRounds(db);
   const page = 500, sliceMs = 5;
   let now = 0, yields = 0, yieldsWithRows = 0, queries = 0, sinceYield = 0, longest = 0;
-  let sliceRows = 0, longestRows = 0, maxCallRows = 0, totalRows = 0;
+  let sliceRows = 0, maxCallRows = 0, totalRows = 0;
   const finishSlice = () => {
     longest = Math.max(longest, queries - sinceYield);
-    longestRows = Math.max(longestRows, sliceRows);
     sinceYield = queries;
     sliceRows = 0;
   };
@@ -81,11 +80,13 @@ test('the used ids are read in slices: the same ids as one read, the loop given 
   assert.ok(maxCallRows <= page, `no call reads more than its page bound (${maxCallRows})`);
   assert.ok(yieldsWithRows >= Math.floor(N / page / sliceMs), `the loop is given back between row-bearing slices (${yieldsWithRows} of ${yields} yields)`);
   assert.ok(longest <= sliceMs, `no slice runs more than its bound of queries (${longest})`);
-  assert.ok(longestRows <= sliceMs * page, `no slice reads more than its bound of rows between yields (${longestRows})`);
   // A fresh store ensures readUsedRounds above did not pre-create the temp triggers on this connection.
   const markDb = openStore(':memory:');
   markDb.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 5), Buffer.from([5]));
   markDb.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 6), Buffer.from([6]));
+  markDb.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 7), Buffer.from([7]));
+  markDb.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 8), Buffer.from([8]));
+  markDb.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(900003), id(N + 8), Buffer.from([8]));
   let marked = false, entriesScanned = false;
   const markPrepare = markDb.prepare.bind(markDb);
   markDb.prepare = (sql) => {
@@ -101,15 +102,17 @@ test('the used ids are read in slices: the same ids as one read, the loop given 
     if (entriesScanned && !marked) {
       marked = true;
       markDb.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(900002), id(N + 5), Buffer.from([5]));
+      markDb.prepare('UPDATE entries SET round_id = ? WHERE entry_id = ?').run(id(N + 7), id(900003));
     }
   } });
   markDb.prepare = markPrepare;
-  assert.ok(entriesScanned, 'the non-null entries scan was observed');
   assert.ok(marked, 'the mark was made during a yield after entries was read');
-  assert.ok(!used.ids.has(idKey(id(N + 5))), 'the mark came after its table was read: only the trigger holds it');
+  assert.ok(!used.ids.has(idKey(id(N + 5))), 'the insert mark came after its table was read: only the trigger holds it');
+  assert.ok(!used.ids.has(idKey(id(N + 7))), 'the update mark came after its table was read: only the trigger holds it');
   const r = pruneUnusedRounds({ db: markDb, nowMs: 2000, afterRowid: 0, goesAt: () => 1000, used });
   const left = markDb.prepare('SELECT round_id FROM rounds').all().map((x) => Buffer.from(x.round_id).readUInt32BE(0));
-  assert.ok(left.includes(N + 5), 'the round marked during the read stays');
+  assert.ok(left.includes(N + 5), 'the round marked by insert during the read stays');
+  assert.ok(left.includes(N + 7), 'the round marked by update during the read stays');
   assert.ok(!left.includes(N + 6), 'the unmarked one goes');
   assert.equal(r.deleted, 1);
 });
@@ -121,4 +124,31 @@ test('the seat\'s unused-round pass reads the used ids in slices, never in one h
   assert.ok(pass.length > 0, 'the pass is found');
   assert.ok(/readUsedRoundsSliced\(db\)/.test(pass), 'the pass starts the sliced read');
   assert.ok(!/readUsedRounds\(db\)/.test(pass), 'and never the one-hold read');
+});
+
+test('called with its defaults, as the seat calls it: one page a call, and the event loop turns between slices', async (t) => {
+  const { readUsedRoundsSliced, USED_PAGE, USED_SLICE_MS } = await import('../src/transcript-prune.js');
+  const db = openStore(':memory:');
+  const ins = db.prepare('INSERT INTO head_to_head_decisions (round_id, decision) VALUES (?, ?)');
+  db.exec('BEGIN');
+  for (let n = 1; n <= 3 * USED_PAGE; n++) ins.run(id(n), '{"results":[],"reveals":[]}');
+  db.exec('COMMIT');
+  // Every query takes a whole slice, so no two may run in one turn of the loop.
+  let now = 0, turn = 0, reading = true;
+  t.mock.method(performance, 'now', () => now);
+  const tick = () => { turn += 1; if (reading) setImmediate(tick); };
+  setImmediate(tick);
+  const calls = [];
+  const prepare = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    const st = prepare(sql);
+    if (!/^SELECT round_id FROM head_to_head_decisions\b/.test(sql)) return st;
+    return { all: (...a) => { const rows = st.all(...a); now += USED_SLICE_MS; calls.push({ turn, rows: rows.length }); return rows; } };
+  };
+  const used = await readUsedRoundsSliced(db);
+  reading = false;
+  db.prepare = prepare;
+  assert.equal(used.ids.size, 3 * USED_PAGE);
+  assert.ok(calls.every((c) => c.rows <= USED_PAGE), `no call reads more than a page (${calls.map((c) => c.rows)})`);
+  assert.equal(new Set(calls.map((c) => c.turn)).size, calls.length, `each slice has its own turn of the loop (${calls.map((c) => c.turn)})`);
 });
