@@ -52,6 +52,16 @@
    * the census) and one per address (two seats behind one host are one source), three at most. `keyOf(entry)` the node key its advert names.
    * -> [{ rank, at (the member's http(s) origin), entry }]
    */
+  // A CENSUS ENTRY AS THE BOND ANSWER bondProvider reads (kanban #6025): its bond with its merkle branch AND the newest advertisement update
+  // the census holds beside it. Without the update the door was the bond's first endpoint, never the one the seat moved to by update (#5538
+  // fixed the library; the shell dropped the census's update, devnet 2026-12-21: bonds at ws://, updates at the wss fronts, every session
+  // "Failed to fetch" against the play page's CSP). The update is proved against the chain by the library, never taken on a seat's word.
+  function bondBodyOf(e) {
+    var body = { hex: String(e.transaction), merkle: e.branch, pos: Number(e.position) | 0 };
+    var u = e && e.update;
+    if (u && u.transaction && Array.isArray(u.branch)) body.update = { hex: String(u.transaction), merkle: u.branch, pos: Number(u.position) | 0 };
+    return body;
+  }
   function bondEntriesOf(entries, committee, keyOf, most) {
     var keys = (committee || []).map(function (c) { return String(c && c.node || '').toLowerCase(); });
     var first = {};
@@ -217,7 +227,7 @@
     return n > 0 ? n : null;
   }
 
-  W.NB_HOSTED = { runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
+  W.NB_HOSTED = { runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
     joinAt: joinAt, lobbyOf: lobbyOf, outsideOf: outsideOf, klinesOf: klinesOf, tickerOf: tickerOf, headerOf: headerOf, heightsOf: heightsOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
@@ -431,7 +441,7 @@
       // each named by its member's own address: the bridge counts one provider per source - one per seat and per address (kanban #4708)
       var keyOf = function (e) { var a = C.advertInTransaction(C.fromHex(String(e.transaction))); return a && a.nodePubkey ? C.toHex(a.nodePubkey) : null; };
       return bondEntriesOf((j && j.entries) || [], h.committee, keyOf, 3).map(function (x) {
-        return C.bondProvider(x.at + '/bond', { body: { hex: String(x.entry.transaction), merkle: x.entry.branch, pos: Number(x.entry.position) | 0 } });
+        return C.bondProvider(x.at + '/bond', { body: bondBodyOf(x.entry) });
       });
     });
   };
