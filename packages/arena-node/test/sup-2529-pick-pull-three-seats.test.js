@@ -75,11 +75,15 @@ test('#2529 (three seats) #1489 a44-refute-83-s2-1 a seat does not pull a pool p
       const u = new URL(req.url, 'http://127.0.0.1');
       if (u.pathname === '/order-locks' && u.searchParams.get('entry') === optHex) peerAsks[i] += 1;
     }));
+    // kanban #6039: the other seats ask only the honest seat at the close, so every ask counted at a peer is the honest seat's
+    const ownPeers = peers.map((d) => d.verifier.peers);
+    for (const d of peers) d.verifier.peers = d.verifier.peers.filter((u) => new URL(u).port === String(honest.port));
     await closeRound(w);
     let after = false;
     for (const stop = Date.now() + 20000; Date.now() < stop && !after && honest.pickPulls(w.rid).runs <= pulls0; await wait(250)) after = !!honest.round.stakeSeen(opt.eid);
     after = after || !!honest.round.stakeSeen(opt.eid);
     const closeAsks = [...peerAsks];
+    peers.forEach((d, i) => { d.verifier.peers = ownPeers[i]; });
     const pulled = honest.pickPulls(w.rid).runs;
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2]))));
@@ -93,9 +97,9 @@ test('#2529 (three seats) #1489 a44-refute-83-s2-1 a seat does not pull a pool p
     }
     const optKey = toHex(refundKeyOf(opt.entry.playerPubkey));
     const paid = ((got.moved && got.moved.payouts) || []).filter((p) => String(p.pk) === optKey).map((p) => String(p.msat));
-    console.log('  FACTS a44-refute-83-s2-1:', JSON.stringify({ said, peerAsks, honestSeenBefore: before, honestSeenAfterResumedClose: after,
+    console.log('  FACTS a44-refute-83-s2-1:', JSON.stringify({ said, closeAsks, honestSeenBefore: before, honestSeenAfterResumedClose: after,
       settlement: got.state, paidToLatePick: paid }));
-    assert.deepEqual(closeAsks.map((n) => n > 0), peers.map(() => true), `the close pull did not ask every peer of the honest seat: ${JSON.stringify(peerAsks)}`);
+    assert.deepEqual(closeAsks.map((n) => n > 0), peers.map(() => true), `the close pull did not ask every peer of the honest seat: ${JSON.stringify(closeAsks)}`);
     assert.equal(after, false, `the honest seat (its door refused them) pulled a pick's locks handed after the close + grace from a peer: ${JSON.stringify(said)}; paid ${JSON.stringify(paid)}`);
   } finally { await w.close(); }
 });

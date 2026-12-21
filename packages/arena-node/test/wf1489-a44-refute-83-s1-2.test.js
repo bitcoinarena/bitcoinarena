@@ -86,7 +86,7 @@ test('#1489 a44-refute-83-2 a seat does not pull a pool pick\'s late locks from 
     }
     const optKey = toHex(refundKeyOf(opt.entry.playerPubkey));
     const paid = ((got.moved && got.moved.payouts) || []).filter((p) => String(p.pk) === optKey).map((p) => String(p.msat));
-    console.log('  FACTS a44-refute-83-2:', JSON.stringify({ said, peerAsks, honestSeenBefore: before, honestSeenAfterResumedClose: after,
+    console.log('  FACTS a44-refute-83-2:', JSON.stringify({ said, closeAsks, honestSeenBefore: before, honestSeenAfterResumedClose: after,
       settlement: got.state, paidToLatePick: paid }));
     assert.ok(closeAsks > 0, `the close pull did not ask the peer for ${optHex}`);
     assert.equal(after, false, `the honest seat (its door refused them) pulled a pick's locks handed after the close + grace from a peer: ${JSON.stringify(said)}; paid ${JSON.stringify(paid)}`);
