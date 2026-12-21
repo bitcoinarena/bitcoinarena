@@ -65,6 +65,13 @@ test('#1489 a44-refute-83-s2-1 a seat does not pull a pool pick\'s late locks fr
     // the round closes (or a restarted honest seat resumes its close): it pulls the pick's locks from its peer (pullPickLocks, kanban #1790)
     // kanban #5839: no fixed 20 s - the honest seat's close pull is waited for until it has run (pickPulls), then what it took is read
     const pulls0 = honest.pickPulls(w.rid).runs;
+    const optHex = toHex(opt.eid);
+    let peerAsks = 0;
+    lax.http.on('request', (req) => {
+      if (req.method !== 'GET' || !req.url) return;
+      const u = new URL(req.url, 'http://127.0.0.1');
+      if (u.pathname === '/order-locks' && u.searchParams.get('entry') === optHex) peerAsks += 1;
+    });
     await closeRound(w);
     let after = false;
     for (const stop = Date.now() + 20000; Date.now() < stop && !after && honest.pickPulls(w.rid).runs <= pulls0; await wait(250)) after = !!honest.round.stakeSeen(opt.eid);
@@ -82,8 +89,9 @@ test('#1489 a44-refute-83-s2-1 a seat does not pull a pool pick\'s late locks fr
     }
     const optKey = toHex(refundKeyOf(opt.entry.playerPubkey));
     const paid = ((got.moved && got.moved.payouts) || []).filter((p) => String(p.pk) === optKey).map((p) => String(p.msat));
-    console.log('  FACTS a44-refute-83-s2-1:', JSON.stringify({ said, honestSeenBefore: before, honestSeenAfterResumedClose: after,
+    console.log('  FACTS a44-refute-83-s2-1:', JSON.stringify({ said, peerAsks, honestSeenBefore: before, honestSeenAfterResumedClose: after,
       settlement: got.state, paidToLatePick: paid }));
+    assert.ok(peerAsks > 0, `the close pull did not ask the peer for ${optHex}`);
     assert.equal(after, false, `the honest seat (its door refused them) pulled a pick's locks handed after the close + grace from a peer: ${JSON.stringify(said)}; paid ${JSON.stringify(paid)}`);
   } finally { await w.close(); }
 });
