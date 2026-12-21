@@ -26,27 +26,64 @@ export function prefetchListOf(html, { astc = false } = {}) {
 }
 
 /**
- * Fetch a game's start files from one fixed seat into the browser cache, one at a time, low priority; at most once per page for a game.
- * Never throws: a prefetch that fails costs nothing but the try (the play page fetches and checks every file itself).
- * @param {{ seat: string, gameId: string, fetcher?: typeof fetch, astc?: boolean, done?: Set<string> }} o
- * @returns {Promise<{ files: number, bytes: number } | null>}
+ * THE GAMES WHOSE STAKE WAITS FOR THEIR FILES, from this version on (kanban #6029, owner 2026-12-21: "Es darf nicht an der Bandbreite scheitern und an
+ * timeouts"): the client of such a version asks the lobby's seat for its files first, so what is loaded here is loaded for the play page. An older
+ * version fetches them again from its hoster: waiting here would only load twice.
  */
-export async function prefetchGame({ seat, gameId, fetcher = globalThis.fetch, astc = false, done = PREFETCHED }) {
-  const origin = String(seat || '').replace(/\/+$/, '');
-  if (!/^https?:\/\//.test(origin) || !/^[0-9a-f]{64}$/.test(String(gameId)) || done.has(gameId)) return null;
-  done.add(gameId);
-  try {
-    const r = await fetcher(`${origin}/hosting/client?game=${gameId}`, { mode: 'cors', cache: 'force-cache', priority: 'low' });
-    if (!r.ok) return null;
-    const list = prefetchListOf(await r.text(), { astc });
-    let files = 0, bytes = 0;
+export const LOAD_FIRST_FROM = Object.freeze({ nextblock: 15 });
+export const loadsFirst = ({ name, version } = {}) => Object.prototype.hasOwnProperty.call(LOAD_FIRST_FROM, name) && Number(version) >= LOAD_FIRST_FROM[name];
+
+/** A file is asked again when no byte came for this long; a slow file that still moves is never cut. */
+export const LOAD_STALL_MS = 30000;
+const RETRY_MS = 3000;
+const LOADS = new Map();
+
+/**
+ * Load a game's start files from one fixed seat into the browser cache, one at a time. One load per game and page; it ends only when every file is
+ * there: no overall limit, a stall or a failure is asked again. Answers the load: { gameId, bytes, total, files, count, ready, tries, promise }.
+ * @param {{ seat: string, gameId: string, fetcher?: typeof fetch, astc?: boolean, loads?: Map, stallMs?: number, retryMs?: number }} o
+ */
+export function loadGame({ seat, gameId, fetcher = globalThis.fetch, astc = false, loads = LOADS, stallMs = LOAD_STALL_MS, retryMs = RETRY_MS }) {
+  const origin = String(seat || '').replace(/\/+$/, ''), id = String(gameId || '').toLowerCase();
+  if (!/^https?:\/\//.test(origin) || !/^[0-9a-f]{64}$/.test(id)) return null;
+  if (loads.has(id)) return loads.get(id);
+  const load = { gameId: id, bytes: 0, total: 0, files: 0, count: 0, ready: false, tries: 0, promise: null };
+  loads.set(id, load);
+  // one read, whole: the bytes counted as they come, cut only when none comes for stallMs
+  const read = async (url, onBytes) => {
+    const stop = new AbortController(); let timer = null, seen = 0;
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), stallMs); };
+    try {
+      arm();
+      const r = await fetcher(url, { mode: 'cors', cache: 'force-cache', signal: stop.signal });
+      if (!r.ok) throw new Error(`${r.status}`);
+      const size = Number(r.headers.get('content-length')) || 0, parts = [], body = r.body.getReader();
+      for (;;) { arm(); const { done, value } = await body.read(); if (done) break; parts.push(value); seen += value.byteLength; onBytes(seen, size); }
+      return parts;
+    } finally { clearTimeout(timer); }
+  };
+  const untilRead = async (url, onBytes) => {
+    for (;;) { try { return await read(url, onBytes); } catch { load.tries += 1; onBytes(0, 0); await new Promise((ok) => setTimeout(ok, retryMs)); } }
+  };
+  load.promise = (async () => {
+    const html = new TextDecoder().decode(await new Blob(await untilRead(`${origin}/hosting/client?game=${id}`, () => {})).arrayBuffer());
+    const list = prefetchListOf(html, { astc }); load.count = list.length;
+    let before = 0;
     for (const p of list) {
-      try {
-        const a = await fetcher(origin + p, { mode: 'cors', cache: 'force-cache', priority: 'low' });
-        if (a.ok) { bytes += (await a.arrayBuffer()).byteLength; files++; }
-      } catch { /* the play page asks again */ }
+      let last = 0;
+      await untilRead(origin + p, (seen, size) => { load.bytes = before + seen; load.total = Math.max(load.total, before + Math.max(size, seen)); last = seen; });
+      before += last; load.bytes = before; load.files += 1;
     }
-    return { files, bytes };
-  } catch { return null; }
+    load.total = before; load.ready = true;
+    return load;
+  })();
+  return load;
 }
-const PREFETCHED = new Set();
+
+/** What the card says while a stake waits for the game's files. */
+export function loadWords(load) {
+  if (!load || load.ready) return '';
+  const mb = (n) => (n / 1e6).toFixed(1);
+  const part = load.count ? `file ${Math.min(load.files + 1, load.count)} of ${load.count}, ${mb(load.bytes)} MB` : 'starting';
+  return `Loading the game (${part}). You join and pay when it is ready.`;
+}

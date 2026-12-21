@@ -10558,8 +10558,6 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         }
       }
       if (!game) return null;
-      // kanban #6029: the chosen game's start files fetched from this seat now, before its round is seated - one cached copy every seat's play page reads
-      try { if (game.id && ARENACLIENT.prefetchGame) ARENACLIENT.prefetchGame({ seat: location.origin, gameId: game.id }); } catch { /* the play page fetches them itself */ }
       window.ARENA_GAME_CHOSEN = game;
       // THE WALLET'S CODE BEFORE THE FIRST PRESS (2026-10-18 playtest; measured on the test host: the lock client's download and start were
       // 5.6 s of an empty wallet's wait for the deposit): fetched and started now, while the player looks at the game
@@ -10780,7 +10778,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           return;
         }
         // kanban #5118: a paid round its stake cannot reach in time (a move across federations) is not joined - the next table's round is, said here
-        const go = () => { const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: entersInGame ? 30000 : 0 }) : { id: r.id, why: '' };
+        const go = () => {
+          // THE GAME FIRST, THEN THE STAKE (kanban #6029, owner 2026-12-21: "Es darf nicht an der Bandbreite scheitern und an timeouts"): a version whose
+          // client reads the lobby's files is joined, by a tap, a retry or the end of a wait, only once they are all here; the wait has no end of its
+          // own, so a slow link waits longer and never pays for a round it cannot start
+          const gid = ARENACLIENT.loadsFirst ? ARENACLIENT.toHex(r.contract.gameId) : null, full = gid && (window.ARENA_GAMES_FULL || []).find((x) => x && String(x.id).toLowerCase() === gid), gm = full && full.manifest;
+          if (gm && ARENACLIENT.loadsFirst({ name: gm.gameName, version: Number(gm.version) })) {
+            const load = ARENACLIENT.loadGame({ seat: location.origin, gameId: gid });
+            if (load && !load.ready) { const why = ARENACLIENT.loadWords(load); wait = { stakeSats, since: Date.now(), after: false, why }; notes.set(stakeSats, why); return; }
+          }
+          const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(r.id, { leadMs: entersInGame ? 30000 : 0 }) : { id: r.id, why: '' };
           const fitRow = (fit && fit.id && openRows().find((x) => x.id === fit.id)) || r;
           const ready = !force && Number(stakeSats) > 0 && window.ARENA_HOSTED_READY ? window.ARENA_HOSTED_READY(fit, fitRow, { marginMs: 20000 + (entersInGame ? 30000 : 0) }) : { go: true, why: '' };
           if (!ready.go) {
