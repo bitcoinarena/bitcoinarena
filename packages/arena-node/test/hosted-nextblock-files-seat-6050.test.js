@@ -71,7 +71,7 @@ async function load({ search = '', referrer = '', rank, gone = [], hash, tab, pa
   const W = { ARENACLIENT: C, ARENA_CURVE: { verify: () => true }, location, history, sessionStorage: tab, addEventListener() {}, innerWidth: 1, innerHeight: 1, fetch: fetchFake, WebSocket: WS, crypto: webcrypto, ...(prices ? { ARENA_PRICES: prices } : {}) };
   const every = (f, ms) => { const t = setInterval(f, ms); t.unref(); timers.add(t); return t; };
   runInNewContext(SHELL, { window: W, globalThis: W, document: { getElementById: el, createElement: () => ({ getContext: () => null }), referrer }, location, history, sessionStorage: tab, navigator: page ? { locks: page.locks } : {},
-    XMLHttpRequest: XHR, HTMLScriptElement: Script, ProgressEvent: class {}, Response, URL: Url, AbortSignal, AbortController, crypto: webcrypto, atob, btoa, Uint8Array, console: { log() {}, error() {}, warn() {} },
+    XMLHttpRequest: XHR, HTMLScriptElement: Script, ProgressEvent: class {}, Response, URL: Url, AbortSignal, AbortController, crypto: webcrypto, atob, btoa, Uint8Array, TextEncoder, console: { log() {}, error() {}, warn() {} },
     createUnityInstance: () => new Promise(() => {}), setInterval: every, clearInterval, setTimeout, clearTimeout });
   for (const until = Date.now() + waitMs; Date.now() < until && !['handed', 'stopped'].includes(W.NB_HOSTED.state.step);) await new Promise((r) => setTimeout(r, 10));
   for (const t of timers) clearInterval(t);
