@@ -172,6 +172,28 @@
         return r.arrayBuffer().then(function (b) { return sha256hex(b).then(function (h) { return h === hash ? { b: b, type: r.headers.get('content-type') } : null; }); });
       }).then(null, function () { return null; });
   }
+  /**
+   * ONE PINNED FILE FROM ANY SEAT OF THE ROUND, FOR A GAME THAT IS UP: { b, type, at } or null (nobody gave it within `mostMs`). `origins` in order, the
+   * next one asked `hedgeMs` after the last or at once when that one failed; the earlier asks go on, the first right bytes win. The hash says what is
+   * right, so it does not matter who sends them.
+   * Live 2026-12-21 22:32Z: one file the hoster did not answer within 3 s moved a running tab to the next seat; everything loaded again and the stake
+   * was forfeit (round 654b2b30). A slow seat is no reason to leave a running game.
+   */
+  function anySeatFile(origins, path, hash, fetcher, sha256hex, hedgeMs, mostMs) {
+    return new Promise(function (done) {
+      var at = 0, open = 0, over = false, next = null, end = function (x) { if (over) return; over = true; clearTimeout(next); clearTimeout(most); done(x); };
+      var most = setTimeout(function () { end(null); }, mostMs);
+      var ask = function () {
+        clearTimeout(next);
+        if (over) return;
+        if (at >= origins.length) { if (!open) end(null); return; }
+        var o = origins[at++]; open++;
+        next = setTimeout(ask, hedgeMs);
+        lobbyFirst(o, path, hash, fetcher, sha256hex).then(function (got) { open--; if (got) end({ b: got.b, type: got.type, at: o }); else ask(); });
+      };
+      ask();
+    });
+  }
   function clock(ms) { var s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
   /** The lobby Unity draws while the run is held (DailyLobby.LobbyState): no rows - the lobby is the login page's - only this join. */
   function lobbyOf(join, h, seats) {
@@ -319,7 +341,7 @@
     } catch (e) { return null; }
   }
 
-  W.NB_HOSTED = { runBegunOf: runBegunOf, inOrderOf: inOrderOf, keepHandoff: keepHandoff, forgetHandoff: forgetHandoff, keptHandoff: keptHandoff, lobbyOriginOf: lobbyOriginOf, lobbyFirst: lobbyFirst, runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, servedLocally: servedLocally, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
+  W.NB_HOSTED = { runBegunOf: runBegunOf, inOrderOf: inOrderOf, keepHandoff: keepHandoff, forgetHandoff: forgetHandoff, keptHandoff: keptHandoff, lobbyOriginOf: lobbyOriginOf, lobbyFirst: lobbyFirst, anySeatFile: anySeatFile, runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, servedLocally: servedLocally, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
     joinAt: joinAt, lobbyOf: lobbyOf, outsideOf: outsideOf, klinesOf: klinesOf, tickerOf: tickerOf, headerOf: headerOf, heightsOf: heightsOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
@@ -463,8 +485,18 @@
   // under that URL; every byte is still hashed against the pin below, and a miss, a refusal or a wrong hash falls back to the hoster
   var LOBBY = null; try { LOBBY = lobbyOriginOf({ here: location.href, ancestors: location.ancestorOrigins, referrer: document.referrer }); } catch (e) { LOBBY = null; }
   var sha256hex = function (b) { return crypto.subtle.digest('SHA-256', b).then(hexOf); };
-  var fromHoster = function (path) {
+  var fromHoster = function (path, hash) {
     if (!W.unityInstance) return realFetch(path, { cache: 'force-cache' });
+    // THE GAME IS UP: this seat, the seat the lobby loaded from, then the round's other seats; only when none of them has the file, the rule of §25B.5
+    var from = [location.origin].concat(LOBBY || [], seats.map(function (x) { try { return new URL(x).origin; } catch (e) { return null; } }))
+      .filter(function (o, i, all) { return o && all.indexOf(o) === i; });
+    return anySeatFile(from, path, hash, realFetch, sha256hex, 3000, 30000).then(function (got) {
+      if (!got) return moveOn(path);
+      if (got.at !== location.origin) console.log('[hosted] a game file came from ' + got.at.replace(/^https?:\/\//, '') + ': this seat was slow with it');
+      return new Response(got.b, { status: 200, headers: { 'content-type': got.type || 'application/octet-stream' } });
+    });
+  };
+  var moveOn = function (path) {
     return C.handoffHosterFetch(path, { handoff: h, origin: location.origin, verify: verify, fetcher: realFetch,
       assign: function (u) { step('moved', { to: u.replace(/#.*/, '') }); location.assign(u.indexOf('?') < 0 ? u.replace('#', (location.search || '') + '#') : u); },   // the next hoster's page asks the same seat for the files
       onMove: function (m) { console.log('[hosted] the hoster did not answer (' + m.why + '): ' + (m.failover.ok ? 'to rank ' + m.failover.handoff.rank : m.failover.why)); } });
@@ -479,7 +511,7 @@
     return lobbyFirst(W.unityInstance ? null : LOBBY, r.asset, r.hash, realFetch, sha256hex).then(function (got) {
       if (got) { W.NB_HOSTED.fetched[r.hash] = got.b.byteLength; W.NB_HOSTED.fromLobby = (W.NB_HOSTED.fromLobby || 0) + 1;
         return new Response(got.b, { status: 200, headers: { 'content-type': got.type || 'application/octet-stream' } }); }
-      return fromHoster(r.asset).then(function (res) {
+      return fromHoster(r.asset, r.hash).then(function (res) {
       if (!res.ok) throw new Error(r.asset + ': the hoster answered ' + res.status);
       return res.arrayBuffer().then(function (b) {
         return crypto.subtle.digest('SHA-256', b).then(function (dg) {
