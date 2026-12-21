@@ -57,22 +57,23 @@ const PROBE = { 'x-test-probe': '1' };
 
 // executions, not prepares: a statement prepared before the probe (in a constructor, or kept by store.js's cache) counts too
 async function measureProposalWork(d, fn) {
+  const mine = {};
   const { get, all, iterate } = StatementSync.prototype;
   const origLocks = { stakeLock: d.round.stakeLock, feeLock: d.round.feeLock };
   let rowsReturned = 0;
   let entriesQueries = 0;
   let lockReads = 0;
-  const record = (stmt) => { if (probing.getStore() && /\bentries\b/i.test(stmt.sourceSQL)) entriesQueries++; };
+  const record = (stmt) => { if ((probing.getStore() === mine) && /\bentries\b/i.test(stmt.sourceSQL)) entriesQueries++; };
   Object.assign(StatementSync.prototype, {
-    get(...args) { record(this); const row = get.apply(this, args); if (row !== undefined && probing.getStore()) rowsReturned++; return row; },
-    all(...args) { record(this); const rows = all.apply(this, args); if (probing.getStore()) rowsReturned += rows.length; return rows; },
-    *iterate(...args) { record(this); for (const row of iterate.apply(this, args)) { if (probing.getStore()) rowsReturned++; yield row; } },
+    get(...args) { record(this); const row = get.apply(this, args); if (row !== undefined && (probing.getStore() === mine)) rowsReturned++; return row; },
+    all(...args) { record(this); const rows = all.apply(this, args); if ((probing.getStore() === mine)) rowsReturned += rows.length; return rows; },
+    *iterate(...args) { record(this); for (const row of iterate.apply(this, args)) { if ((probing.getStore() === mine)) rowsReturned++; yield row; } },
   });
   for (const name of Object.keys(origLocks)) {
-    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { if (probing.getStore()) lockReads++; return origLocks[name].apply(this, args); };
+    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { if ((probing.getStore() === mine)) lockReads++; return origLocks[name].apply(this, args); };
   }
   const { emit } = d.http;
-  d.http.emit = (event, req, ...rest) => probing.run(req?.headers?.['x-test-probe'], () => emit.call(d.http, event, req, ...rest));
+  d.http.emit = (event, req, ...rest) => probing.run(req?.headers?.['x-test-probe'] ? mine : undefined, () => emit.call(d.http, event, req, ...rest));
   let result;
   try {
     result = await fn();

@@ -60,6 +60,7 @@ const PROBE = { 'x-test-probe': '1' };
 
 // executions, not prepares: a statement prepared before the probe (in a constructor, or kept by store.js's cache) counts too
 async function measureDoor(d, fn) {
+  const mine = {};
   const { run, get, all, iterate } = StatementSync.prototype;
   const origLocks = { stakeLock: d.round.stakeLock, stakeSeen: d.round.stakeSeen, feeLock: d.round.feeLock };
   const entryQueries = new Map();
@@ -67,7 +68,7 @@ async function measureDoor(d, fn) {
   let rowsReturned = 0;
   let lockReads = 0;
   const record = (stmt, args, isRead) => {
-    if (!probing.getStore()) return;
+    if (!(probing.getStore() === mine)) return;
     const sql = stmt.sourceSQL;
     if (!/\bentries\b/i.test(sql)) return;
     if (isRead) entryReads++;
@@ -75,15 +76,15 @@ async function measureDoor(d, fn) {
   };
   Object.assign(StatementSync.prototype, {
     run(...args) { record(this, args, false); return run.apply(this, args); },
-    get(...args) { record(this, args, true); const row = get.apply(this, args); if (row !== undefined && probing.getStore()) rowsReturned++; return row; },
-    all(...args) { record(this, args, true); const rows = all.apply(this, args); if (probing.getStore()) rowsReturned += rows.length; return rows; },
-    *iterate(...args) { record(this, args, true); for (const row of iterate.apply(this, args)) { if (probing.getStore()) rowsReturned++; yield row; } },
+    get(...args) { record(this, args, true); const row = get.apply(this, args); if (row !== undefined && (probing.getStore() === mine)) rowsReturned++; return row; },
+    all(...args) { record(this, args, true); const rows = all.apply(this, args); if ((probing.getStore() === mine)) rowsReturned += rows.length; return rows; },
+    *iterate(...args) { record(this, args, true); for (const row of iterate.apply(this, args)) { if ((probing.getStore() === mine)) rowsReturned++; yield row; } },
   });
   for (const name of Object.keys(origLocks)) {
-    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { if (probing.getStore()) lockReads++; return origLocks[name].apply(this, args); };
+    if (typeof origLocks[name] === 'function') d.round[name] = function (...args) { if ((probing.getStore() === mine)) lockReads++; return origLocks[name].apply(this, args); };
   }
   const { emit } = d.http;
-  d.http.emit = (event, req, ...rest) => probing.run(req?.headers?.['x-test-probe'], () => emit.call(d.http, event, req, ...rest));
+  d.http.emit = (event, req, ...rest) => probing.run(req?.headers?.['x-test-probe'] ? mine : undefined, () => emit.call(d.http, event, req, ...rest));
   let status;
   try {
     status = await fn();
@@ -97,14 +98,19 @@ async function measureDoor(d, fn) {
   return { status, entryReads, rowsReturned, lockReads, entryPlans };
 }
 
-// a search of entries that only round_id narrows visits the whole round, whichever index serves it
-const wholeRoundScan = (statements) => statements.flatMap(({ sql, plan }) => {
-  // the plan names the table by the alias the statement gives it
-  const aliases = [...sql.matchAll(/(?:\bFROM\b|\bJOIN\b|,)\s*entries\s+(?:AS\s+)?(\w+)/gi)].map((m) => m[1]);
-  const names = ['entries', ...aliases].join('|');
-  const whole = new RegExp(`\\bSCAN\\s+(?:${names})\\b|\\bSEARCH\\s+(?:${names})\\b.*\\(round_id=\\?\\)`, 'i');
-  return plan.filter((line) => whole.test(line));
-});
+// a plan line visits the whole round when it scans entries, or searches them narrowed by round_id alone; the line names entries by the
+// statement's alias (quoted or not) or by one of entries' indexes, whatever their names
+const wholeRoundScan = (db, statements) => {
+  const indexes = db.prepare("SELECT name FROM pragma_index_list('entries')").all().map((r) => r.name);
+  const viaIndex = new RegExp(String.raw`\bINDEX\s+(?:${indexes.join('|') || '(?!)'})\b`, 'i');
+  return statements.flatMap(({ sql, plan }) => {
+    const aliases = [...sql.matchAll(/(?:\bFROM\b|\bJOIN\b|,)\s*["`[]?entries["`\]]?\s+(?:AS\s+)?["`[]?(\w+)/gi)].map((m) => m[1]);
+    const byName = new RegExp(String.raw`\b(?:SCAN|SEARCH)\s+(?:${['entries', ...aliases].join('|')})\b`, 'i');
+    const onEntries = (line) => byName.test(line) || viaIndex.test(line);
+    const whole = (line) => /\bSCAN\b/i.test(line) || /\(round_id=\?\)\s*$/.test(line);
+    return plan.filter((line) => onEntries(line) && whole(line));
+  });
+};
 
 test('#1489 q92 outsider-entry-1: free lockless entries in a paid game round do not make each later POST /entry scan the round', async () => {
   const w = await lockRound({ n: 2, endMs: testNow() + 1800000 });
@@ -122,8 +128,8 @@ test('#1489 q92 outsider-entry-1: free lockless entries in a paid game round do 
     const handoutWork = await measureDoor(d0, () => postDoor(d0, '/handout', probe.handout, PROBE));
     const entryWork = await measureDoor(d0, () => postDoor(d0, '/entry', probe.entry, PROBE));
     const handouts = d0.round.handoutCount(w.rid);
-    const handoutScans = wholeRoundScan(handoutWork.entryPlans);
-    const entryScans = wholeRoundScan(entryWork.entryPlans);
+    const handoutScans = wholeRoundScan(d0.round.db, handoutWork.entryPlans);
+    const entryScans = wholeRoundScan(d0.round.db, entryWork.entryPlans);
     console.log('  FACTS (q92 outsider-entry-1):', JSON.stringify({
       N, counts, stored, handouts,
       handoutStatus: handoutWork.status, handoutRows: handoutWork.rowsReturned, handoutLocks: handoutWork.lockReads, handoutScans,
