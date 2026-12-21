@@ -701,7 +701,9 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       notPosted.delete(game); }
     // LISTED BY THE CENSUS ITS ROUNDS COMMIT TO, OR NOTHING IS POSTED (kanban #6051): a page takes no stake on an unlisted version
     { const l = guard.gridListed({ entries: census.entries, templates: built.templates });
-      if (!l.ok) {
+      // an upgrade grid only: the day has its older version's rounds, which it would hide. A day's own grid goes out and is said - no day without rounds
+      if (!l.ok && !kind.upgrade) say({ dutyDay: 'POSTED THOUGH NOT LISTED', game, why: l.why, protocol: protocolVersion, censusHeight: Number(kind.fields.censusHeight) });
+      else if (!l.ok) {
         say({ dutyDay: 'NOT POSTED', game, why: l.why, protocol: protocolVersion, censusHeight: Number(kind.fields.censusHeight) });
         notPosted.set(game, { atMs: now(), game, why: l.why, protocol: protocolVersion });
         return { ok: false, why: `NOT POSTED: ${l.why}` };

@@ -32,3 +32,8 @@ test('openGrid asks it with the census of its last build, before anything is sen
   assert.ok(sent > at); assert.equal(src.slice(at, sent).includes('built = buildGrid('), false);
   assert.match(src.slice(at, sent), /return \{ ok: false, why: `NOT POSTED/);
 });
+test('only an upgrade grid is held back: a day keeps its rounds, the poster says it (owner 2026-12-16: never a day without rounds)', () => {
+  const src = readFileSync(new URL('../src/duty-poster.js', import.meta.url), 'utf8'), day = readFileSync(new URL('../src/duty-day.js', import.meta.url), 'utf8');
+  assert.match(src, /if \(!l\.ok && !kind\.upgrade\) say\(\{ dutyDay: 'POSTED THOUGH NOT LISTED'/);
+  assert.match(day, /const kind = \{ \.\.\.creator, \.\.\.\(upgrade \? \{ upgrade: true \} : \{\}\), fields:/);
+});

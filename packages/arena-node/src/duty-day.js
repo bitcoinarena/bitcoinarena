@@ -473,7 +473,7 @@ export function createDayDuty(o) {
     const dayRound = !!tpl && tpl.kind === DUTY_KIND.DAY;
     const tableFields = dayRound ? tpl.stakesSat.map((k) => ({ donationSetId: base.donationSetId, federationId: fromHex(postFeds[0]), stakeMsat: BigInt(k) * 1000n }))
       : tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
-    const kind = { ...creator, fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
+    const kind = { ...creator, ...(upgrade ? { upgrade: true } : {}), fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
       base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
     const gridAsk = (withHosting) => openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(withHosting && hostingOut ? [hostingOut] : [])], waitBeacon: false,
       slots: times.slots, windowMs: BigInt(shape.periodMs), entryAfterStartMs: BigInt(shape.entryAfterStartMs), firstCloseMs: BigInt(times.firstStartMs + shape.entryAfterStartMs) });
