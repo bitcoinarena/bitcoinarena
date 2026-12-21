@@ -209,3 +209,21 @@ test('#5831 a contract write-in that keeps root, height and version leaves the c
   s.db.prepare('UPDATE rounds SET contract = ? WHERE round_id = ?').run(makeContract(3, 2, H - 3).bytes, r1.rid);
   assert.equal(writes(), 1, 'a write-in that changes the root rewrites its census row');
 });
+
+test('#5831 a write-in that changes only the census height or only the version is re-indexed', () => {
+  const s = setup(1);
+  const r1 = makeContract(1, 1, H - 3);
+  s.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 0)').run(r1.rid, r1.bytes);
+  fillRoundCensusAll(s.db);
+  const listed = () => roundsOfRoot(s.db, s.rootHex).map((r) => [r.n, toHex(r.round_id), r.height]);
+  assert.deepEqual(listed(), [[1, r1.ridHex, H - 3]]);
+
+  s.db.prepare('UPDATE rounds SET contract = ? WHERE round_id = ?').run(makeContract(1, 1, H - 1).bytes, r1.rid);
+  assert.deepEqual(listed(), [[1, r1.ridHex, H - 1]], 'a new census height is what the census lists');
+
+  const unspoken = Uint8Array.from(r1.bytes); unspoken[1] = 0xff; unspoken[2] = 0xff;
+  s.db.prepare('UPDATE rounds SET contract = ? WHERE round_id = ?').run(unspoken, r1.rid);
+  assert.deepEqual(listed(), [], 'a version this build does not speak leaves the census');
+  s.db.prepare('UPDATE rounds SET contract = ? WHERE round_id = ?').run(r1.bytes, r1.rid);
+  assert.deepEqual(listed(), [[1, r1.ridHex, H - 3]], 'and the version back brings the round back');
+});
