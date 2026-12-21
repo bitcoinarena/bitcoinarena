@@ -34,8 +34,8 @@ export const POCKET_ROUNDS_READ = 8;
  * THE POCKET ONLY WHERE ITS ROUNDS ARE (kanban #5412, decision (a1) 2026-12-18): the seats sign a pocket ticket only on rounds of protocol 42
  * or later, and a day's rounds keep the protocol of their grid - so during a roll, and on the day after it, a node offers 41 rounds only. With
  * the pocket on, such a node's tab holds no seed and no money of its own, and no paid entry could be made there. So the flag alone does not
- * decide: the pocket goes to the node only when one of its listed rounds (up to POCKET_ROUNDS_READ, within POCKET_LOOK_AHEAD_MS) runs
- * the pocket rule; else the seed is handed over as before the pocket. A round counts only by its contract read from the node, whose bytes
+ * decide: the pocket goes to the node only when every one of its listed rounds (up to POCKET_ROUNDS_READ, within POCKET_LOOK_AHEAD_MS)
+ * runs the pocket rule (kanban #6026: one 41 round among them keeps the seed); else the seed is handed over as before the pocket. A round counts only by its contract read from the node, whose bytes
  * must hash to the id it is listed under. `readJson(url)`, `readBytes(url)` the page's bounded readers. -> { on, why, round?, protocol? }
  */
 export async function pocketForNode({ base, readJson, readBytes, decode = decodeRoundContract, idOf = roundIdOf, most = POCKET_ROUNDS_READ }) {
@@ -47,8 +47,10 @@ export async function pocketForNode({ base, readJson, readBytes, decode = decode
     let c = null; try { c = b ? decode(b) : null; } catch { c = null; }
     return c && toHex(idOf(c)) === r.id ? { id: r.id, protocol: Number(c.protocolVersion) } : null;
   }));
-  const hit = read.find((x) => x && runsPocketRule(x.protocol));
-  if (hit) return { on: true, why: null, round: hit.id, protocol: hit.protocol };
+  // kanban #6026: EVERY round read must take the pocket. A node that lists today's 41 rounds beside the next day's 42 grid (posted a day
+  // ahead) keeps the seed hand-over: a pocket tab holds no seed and could pay none of today's rounds (12-21: every paid entry refused).
+  const all = read.length > 0 && read.every((x) => x && runsPocketRule(x.protocol));
+  if (all) return { on: true, why: null, round: read[0].id, protocol: read[0].protocol };
   const seen = read.filter(Boolean).map((x) => x.protocol);
   return { on: false, why: seen.length ? `the node's rounds run protocol ${[...new Set(seen)].join(', ')}` : 'no round of the node read' };
 }

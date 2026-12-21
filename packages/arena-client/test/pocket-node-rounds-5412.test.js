@@ -41,9 +41,9 @@ test('#5412 a node of protocol-41 rounds only: no pocket, the seed is handed ove
   assert.deepEqual(handoverWallet({ on: pf.on, seedHex: 'ab'.repeat(32) }), { seed: 'ab'.repeat(32) });
 });
 
-test('#5412 a node that offers a round of 42: the pocket', async () => {
+test('#5412 a node whose rounds all run 42: the pocket', async () => {
   const r42 = rowOf(contractAt(POCKET_VERSION, 3));
-  const pf = await pocketForNode({ base: 'https://seat.example', ...node([rowOf(contractAt(41, 1)), r42]) });
+  const pf = await pocketForNode({ base: 'https://seat.example', ...node([r42, rowOf(contractAt(POCKET_VERSION, 4))]) });
   assert.equal(pf.on, true);
   assert.equal(pf.round, r42.id);
   assert.equal(pf.protocol, POCKET_VERSION);
@@ -103,4 +103,14 @@ test('#5412 the login page gates the hand-over on the node\'s rounds (both the r
   assert.ok(go.indexOf('pocketForNode(') > 0 && go.indexOf('pocketForNode(') < go.indexOf('handoverWallet({ on: pocketOn'), 'decided before the hand-over is made');
   assert.ok(go.includes('...(pocket && pocketOn ? pocket.handover() : {})'), 'no frame fields without the pocket');
   assert.match(src, /wallet: \(pocket\.on && \(await pocketForNode\(/, 'the framed boot too');
+});
+
+test('#6026 a node that lists today\'s 41 rounds beside the next day\'s 42 grid keeps the seed: no pocket', async () => {
+  const pf = await pocketForNode({ base: 'https://seat.example', ...node([rowOf(contractAt(41, 1)), rowOf(contractAt(POCKET_VERSION, 3))]) });
+  assert.equal(pf.on, false, 'a pocket tab could pay none of the 41 rounds');
+  assert.match(pf.why, /protocol 41, 42/);
+  // one round that does not read also keeps the seed
+  const r42 = rowOf(contractAt(POCKET_VERSION, 5));
+  const half = await pocketForNode({ base: 'https://seat.example', ...node([r42], { list: { rounds: [{ id: r42.id }, { id: 'ab'.repeat(32) }] } }) });
+  assert.equal(half.on, false);
 });
