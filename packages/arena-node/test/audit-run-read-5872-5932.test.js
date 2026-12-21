@@ -90,6 +90,17 @@ const STALLS = {
     : Response.json({ reveals: [] })),
   'sends a first byte and then 2 KiB/s': seat(function* () { for (;;) yield Buffer.alloc(1024, ' '); }, () => 500),
 };
+// a seat that sends much at once and then nothing: left at the first-byte allowance after its last byte, not after its bytes at the rate
+const BURST = { bytes: 40 * MiB, fetcher: seat(() => padded(40 * MiB)) };
+const burstThenSilence = (fetcher) => async (url, init) => {
+  const r = await fetcher(url, init);
+  if (!String(url).includes('/audit-run')) return r;
+  const reader = r.body.getReader();
+  return new Response(new ReadableStream({
+    start(ctl) { init?.signal?.addEventListener('abort', () => ctl.error(init.signal.reason), { once: true }); },
+    async pull(ctl) { const { done, value } = await reader.read(); if (done) return new Promise(() => {}); ctl.enqueue(value); },
+  }));
+};
 
 describe('timing', { concurrency: true }, () => {
   for (const [who, read] of Object.entries(READERS)) {
@@ -100,6 +111,15 @@ describe('timing', { concurrency: true }, () => {
       const took = Date.now() - t0;
       console.log('  MEASURED:', JSON.stringify({ who, bytes: body.length, sent: sent.n, took, ceiling, deadline }));
       assert.equal(read60, rows.length, `every entry read (the read ended after ${took} ms and ${sent.n} of ${body.length} bytes)`);
+    });
+
+    test(`the ${who} leaves a seat that sends ${BURST.bytes / MiB} MiB at once and then nothing at its first-byte allowance`, { timeout: 30_000 }, async () => {
+      const first = FIRST_BYTE_MS[who], t0 = Date.now();
+      const got = await read(burstThenSilence(BURST.fetcher));
+      const took = Date.now() - t0;
+      console.log('  MEASURED:', JSON.stringify({ who, burst: BURST.bytes, took, first, byRate: first + Math.floor((BURST.bytes * 1000) / BUNDLE_MIN_RATE) }));
+      assert.equal(got, null, `no answer from the seat (after ${took} ms)`);
+      assert.ok(took < first + 3000, `left after ${took} ms, the first-byte allowance is ${first} ms`);
     });
 
     for (const [how, fetcher] of Object.entries(STALLS)) {
@@ -117,16 +137,22 @@ describe('timing', { concurrency: true }, () => {
   }
 });
 
-// the bytes already received never buy time past the deadline: a seat that sends a whole ceiling at once and then stalls
+// the bytes already received never buy time past the deadline: a seat that sends nearly a ceiling at once, then one space a second
 for (const [who, read] of Object.entries(READERS)) {
   test(`the ${who} leaves a seat at the deadline however much it has sent`, { timeout: 60_000 }, async (t) => {
     let stalled = false;
     const fetcher = async (url, init) => {
       if (!String(url).includes('/audit-run')) return Response.json({ reveals: [] });
-      const it = padded(ceiling);
+      const it = padded(ceiling - 1000);
       return new Response(new ReadableStream({
         start(ctl) { init.signal.addEventListener('abort', () => ctl.error(init.signal.reason), { once: true }); },
-        pull(ctl) { const { done, value } = it.next(); if (done) stalled = true; else ctl.enqueue(value); },
+        async pull(ctl) {
+          const { done, value } = it.next();
+          if (!done) return ctl.enqueue(value);
+          stalled = true;
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          ctl.enqueue(Buffer.from(' '));
+        },
       }));
     };
     mock.timers.enable({ apis: ['setTimeout'] });

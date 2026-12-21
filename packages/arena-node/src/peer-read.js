@@ -131,19 +131,25 @@ export function capAnswer(r, maxBytes = PEER_ANSWER_BYTES, pace) {
   return r;
 }
 // A SEAT THAT STOPS SENDING IS LEFT EARLY, however long its whole answer may take (kanban #5872): the signal aborts once the time passed is
-// over `firstByteMs` plus the bytes read so far at `bytesPerSec`, and at `totalMs` at the latest.
+// over `firstByteMs` plus the bytes read so far at `bytesPerSec`, once no byte came for `firstByteMs`, and at `totalMs` at the latest.
 function paceOf({ firstByteMs, bytesPerSec, totalMs }) {
   const gaveUp = new AbortController();
-  let got = 0, armedMs = 0, timer;
+  const quit = () => gaveUp.abort(new DOMException('the answer came too slowly', 'TimeoutError'));
+  let got = 0, armedMs = 0, timer, idle;
   const arm = () => {
     const allowedMs = Math.min(totalMs, firstByteMs + Math.floor((got * 1000) / bytesPerSec));
-    if (allowedMs <= armedMs) return gaveUp.abort(new DOMException('the answer came too slowly', 'TimeoutError'));
+    if (allowedMs <= armedMs) return quit();
     timer = setTimeout(arm, allowedMs - armedMs);
     timer.unref();
     armedMs = allowedMs;
   };
+  const sending = () => {
+    clearTimeout(idle);
+    idle = setTimeout(quit, firstByteMs);
+    idle.unref();
+  };
   arm();
-  return { signal: gaveUp.signal, received: (n) => { got = n; }, done: () => clearTimeout(timer) };
+  return { signal: gaveUp.signal, received: (n) => { got = n; sending(); }, done: () => { clearTimeout(timer); clearTimeout(idle); } };
 }
 
 // kanban #3107, #3108: and a peer's answer is its own - a call that names no `redirect` is made with redirect: 'error' (fetch-routes.js
