@@ -18095,10 +18095,12 @@ function depthRuleOf(contract, view) {
   // ends before it has not reached the census yet - and the arithmetic said so
   // by printing "-979 confirmations deep", which is not a depth and not an
   // answer.
+  // `beforeCensus` says so in a field: the one refusal here that a longer chain
+  // answers, so a caller can wait for the chain instead of reading the sentence.
   if (view.tipHeight < contract.censusHeight)
-    throw new Error(
+    throw Object.assign(new Error(
       `that chain ends at height ${view.tipHeight}, before this round's census `
-      + `height ${contract.censusHeight}`);
+      + `height ${contract.censusHeight}`), { beforeCensus: true });
 
   // AND A VIEW THAT BEGINS AFTER IT CARRIES NO BLOCK THE CENSUS IS ABOUT.
   // Measured: it returned ok, an empty census, and the reason "no such outpoint
@@ -19591,7 +19593,7 @@ function deriveCensus(views, { contract, candidates, resolve, verifyAdvert, bond
   try {
     scanned = scanCensus(chain, { contract, candidates });
   } catch (e) {
-    return { ok: false, why: `that census cannot be scanned: ${e.message}` };
+    return { ok: false, why: `that census cannot be scanned: ${e.message}`, ...(e.beforeCensus ? { beforeCensus: true } : {}) };
   }
 
   // THE CHAIN GOES DOWN WITH THEM. Derive holds the view it just scanned, so
