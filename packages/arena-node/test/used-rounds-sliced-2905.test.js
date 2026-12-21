@@ -65,7 +65,12 @@ test('the used ids are read in slices: the same ids as one read, the loop given 
   };
   const sliced = await readUsedRoundsSliced(db, {
     page, sliceMs, clock: () => now,
-    yieldNow: async () => { yields += 1; if (sliceRows > 0) yieldsWithRows += 1; finishSlice(); },
+    yieldNow: async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      yields += 1;
+      if (sliceRows > 0) yieldsWithRows += 1;
+      finishSlice();
+    },
   });
   finishSlice();
   db.prepare = prepare;
@@ -81,12 +86,26 @@ test('the used ids are read in slices: the same ids as one read, the loop given 
   const markDb = openStore(':memory:');
   markDb.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 5), Buffer.from([5]));
   markDb.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(id(N + 6), Buffer.from([6]));
-  let marked = false, markYields = 0;
+  let marked = false, entriesScanned = false;
+  const markPrepare = markDb.prepare.bind(markDb);
+  markDb.prepare = (sql) => {
+    const st = markPrepare(sql);
+    if (!/^SELECT (?:DISTINCT )?round_id FROM entries\b/.test(sql) || /\bIS NULL\b/.test(sql)) return st;
+    return {
+      all: (...a) => { const rows = st.all(...a); if (rows.length < page) entriesScanned = true; return rows; },
+      iterate: (...a) => (function* () { yield* st.iterate(...a); entriesScanned = true; })(),
+    };
+  };
   const used = await readUsedRoundsSliced(markDb, { page, sliceMs: 0, clock: () => 0, yieldNow: async () => {
-    markYields += 1;
-    if (!marked && markYields === 5) { marked = true; markDb.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(900002), id(N + 5), Buffer.from([5])); }
+    await new Promise((resolve) => setImmediate(resolve));
+    if (entriesScanned && !marked) {
+      marked = true;
+      markDb.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(900002), id(N + 5), Buffer.from([5]));
+    }
   } });
-  assert.ok(marked, 'the mark was made during a yield');
+  markDb.prepare = markPrepare;
+  assert.ok(entriesScanned, 'the non-null entries scan was observed');
+  assert.ok(marked, 'the mark was made during a yield after entries was read');
   assert.ok(!used.ids.has(idKey(id(N + 5))), 'the mark came after its table was read: only the trigger holds it');
   const r = pruneUnusedRounds({ db: markDb, nowMs: 2000, afterRowid: 0, goesAt: () => 1000, used });
   const left = markDb.prepare('SELECT round_id FROM rounds').all().map((x) => Buffer.from(x.round_id).readUInt32BE(0));
