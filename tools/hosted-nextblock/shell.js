@@ -30,6 +30,7 @@
 // THE HOSTER GONE (§25B.5): every file Unity asks for after the start is asked of the hoster with the 3 s rule (ARENACLIENT.handoffHosterFetch):
 // no answer, and the tab goes from this node's address to the next rank's /play/<round> with the same handoff - never through the frontend.
 // A tab that arrives where the run had already begun (that, or a reload) resumes it from the seats' transcript (ARENA_RESUME, as the page did).
+// Whether it had begun is what enough of the round's seats say (runBegunOf, kanban #6050); a reload finds its handoff in the tab (keptHandoff).
 //
 // The pure parts are on window.NB_HOSTED (tests read them in a sandbox, packages/arena-node/test/hosted-nextblock-3980.test.js).
 (function () {
@@ -265,7 +266,58 @@
     return n > 0 ? n : null;
   }
 
-  W.NB_HOSTED = { lobbyOriginOf: lobbyOriginOf, lobbyFirst: lobbyFirst, runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, servedLocally: servedLocally, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
+  /**
+   * WHETHER THIS ENTRY'S RUN HAS BEGUN, FROM WHAT EVERY SEAT OF THE ROUND SAYS (kanban #6050, TLC trace C2 of spec/tla/nextblock-round): the shell
+   * asked one seat, the first of the list - with the hoster of rank 1 gone that was the seat that was gone, its silence was read as "no run yet",
+   * and the next rank began the run again on the same entry: two marks at one tick, signed FORFEIT. `answers`: [{ node, at, first, ticks }], `ticks`
+   * a whole number or null (no answer), `first` the node's own address (a second door of a node only adds what it holds). A mark is stored only once
+   * `receipts` seats hold its inputs, so with `need` nodes heard no mark can sit at the silent ones alone; short of that nothing is decided.
+   * THE FURTHEST RUN ANY SEAT HOLDS IS THE RUN: going back to a shorter one held by more seats would sign its ticks a second time. The library takes
+   * a chain only batch by batch under the entry's session key, so a seat's unsigned count decides the order of asking and nothing else.
+   * -> { need, heard, known, begun, ticks, order: [node], at: [address] } - order and at: those that answered first, the furthest first.
+   */
+  function runBegunOf(answers, receipts) {
+    var nodes = [], heard = {}, most = {}, ticks = 0;
+    (answers || []).forEach(function (a) {
+      if (nodes.indexOf(a.node) < 0) { nodes.push(a.node); most[a.node] = -1; }
+      if (!Number.isInteger(a.ticks) || a.ticks < 0) return;
+      if (a.first) heard[a.node] = true;
+      most[a.node] = Math.max(most[a.node], a.ticks); ticks = Math.max(ticks, a.ticks);
+    });
+    var r = Math.max(1, Math.min(Number(receipts) || 1, nodes.length)), need = Math.max(r, nodes.length - r + 1), n = Object.keys(heard).length;
+    var of = function (a) { return Number.isInteger(a.ticks) && a.ticks >= 0 ? a.ticks : -1; };
+    return { need: need, heard: n, known: nodes.length > 0 && n >= need, begun: ticks > 0, ticks: ticks,
+      order: nodes.map(function (k, i) { return [k, i]; }).sort(function (a, b) { return most[b[0]] - most[a[0]] || a[1] - b[1]; }).map(function (x) { return x[0]; }),
+      at: (answers || []).map(function (a, i) { return [a, i]; }).sort(function (a, b) { return of(b[0]) - of(a[0]) || a[1] - b[1]; }).map(function (x) { return x[0].at; }) };
+  }
+  /** The addresses a list names, those of `at` first and in its order; the rest behind them as they came. */
+  function inOrderOf(list, at) {
+    var place = function (u) { var i = at.indexOf(httpOf(u)); return i < 0 ? at.length : i; };
+    return (list || []).map(function (u, i) { return [u, i]; }).sort(function (a, b) { return place(a[0]) - place(b[0]) || a[1] - b[1]; }).map(function (x) { return x[0]; });
+  }
+  /**
+   * THE HANDOFF ACROSS A RELOAD OF THE SAME TAB (kanban #6050, TLC trace C5): the first load takes it out of the address, so a reload had none and the
+   * run was lost. Kept in this tab's sessionStorage at this origin, by round, WITHOUT the session key: a handoff's one secret is the entry's session
+   * key, which signs this entry's inputs and marks and nothing else (no wallet, no identity). That key already lies in this storage, where the bridge
+   * reads it (arena.session.key.<round>), and the origin is the hoster's, which serves this script and could read the key anyway - so no secret
+   * goes anywhere it was not, and none is written twice.
+   */
+  function handoffSlot(round) { return 'arena.handoff.tab.' + round; }
+  function keepHandoff(tab, h) {
+    var o = {}; Object.keys(h).forEach(function (k) { if (k !== 'session') o[k] = h[k]; });
+    try { tab.setItem(handoffSlot(h.round), JSON.stringify(o)); return true; } catch (e) { return false; }
+  }
+  function forgetHandoff(tab, round) { try { tab.removeItem(handoffSlot(round)); } catch (e) { /* the tab's storage is gone */ } }
+  /** The handoff this tab kept for the round its address names, with the session key the bridge's slot holds - or null. */
+  function keptHandoff(tab, pathname) {
+    var m = /\/play\/([0-9a-f]{64})$/.exec(String(pathname || '')); if (!m) return null;
+    try {
+      var o = JSON.parse(tab.getItem(handoffSlot(m[1])) || 'null'), k = JSON.parse(tab.getItem('arena.session.key.' + m[1]) || 'null');
+      return o && o.round === m[1] && k && typeof k.pkcs8 === 'string' ? Object.assign({}, o, { session: k.pkcs8 }) : null;
+    } catch (e) { return null; }
+  }
+
+  W.NB_HOSTED = { runBegunOf: runBegunOf, inOrderOf: inOrderOf, keepHandoff: keepHandoff, forgetHandoff: forgetHandoff, keptHandoff: keptHandoff, lobbyOriginOf: lobbyOriginOf, lobbyFirst: lobbyFirst, runTicksOf: runTicksOf, httpOf: httpOf, admitProven: admitProven, bondEntriesOf: bondEntriesOf, bondBodyOf: bondBodyOf, servedLocally: servedLocally, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
     joinAt: joinAt, lobbyOf: lobbyOf, outsideOf: outsideOf, klinesOf: klinesOf, tickerOf: tickerOf, headerOf: headerOf, heightsOf: heightsOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
@@ -281,6 +333,13 @@
   // 1. THE HANDOFF, OUT OF THE ADDRESS FIRST
   var d = C.handoffDecode(location.hash);
   history.replaceState(null, '', location.pathname);
+  // A RELOAD OF THIS TAB (kanban #6050): the address carries no handoff any more, the tab does. Only where the browser can hold one tab to a run
+  // (navigator.locks, below): a duplicated tab is given a copy of this storage, and two tabs on one entry sign two runs
+  var locks = typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function' ? navigator.locks : null, reloaded = false;
+  if (!d.ok && !location.hash && locks) {
+    var back0 = keptHandoff(sessionStorage, location.pathname), c0 = back0 && C.handoffDecode('#' + C.handoffEncode(back0));
+    if (c0 && c0.ok) { d = c0; reloaded = true; } else if (back0) forgetHandoff(sessionStorage, back0.round);
+  }
   if (!d.ok) { stop(d.why); return; }
   var h = d.handoff;
   W.NB_HOSTED.round = h.round; W.NB_HOSTED.entry = h.entry; W.NB_HOSTED.hoster = h.hoster; W.NB_HOSTED.rank = h.rank;
@@ -288,6 +347,13 @@
   var seats = seatsOf(h);
   var verify = function (sig, msg, key) { try { return !!W.ARENA_CURVE.verify(sig, msg, key); } catch (e) { return false; } };
   say('Hosted by node ' + h.hoster.slice(0, 8) + ' at ' + location.host + ' (rank ' + h.rank + ') · loading Next Block …');
+  if (reloaded) console.log('[hosted] this tab was reloaded: its handoff taken back from the tab');
+  // ONE TAB AT A TIME PLAYS AN ENTRY: held until this page is gone (a reload lets it go before the next load asks, given 5 s for it)
+  var alone = !locks ? Promise.resolve() : new Promise(function (ok, no) {
+    var wait = new AbortController(), t = setTimeout(function () { wait.abort(); }, 5000);
+    locks.request('arena.run.' + h.entry, { signal: wait.signal }, function () { clearTimeout(t); ok(); return new Promise(function () {}); })
+      .catch(function () { no(new Error('this round is open in another tab of this browser: play it there')); });
+  });
   // THE SESSION'S CLIENT, AS THE PAGE'S WRAPPER OF Client.at MADE IT: the bridge proves one seat; every other seat of the committee is where
   // else each batch and checkpoint is delivered (§11: play frames to all seats - none through the hoster), and signatures are the curve's
   // (the bridge hands Ed25519). Without the committee as delivery addresses only the proven seat held the run.
@@ -465,28 +531,82 @@
   var pkcs8 = C.fromHex(h.session);
   var pub = crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, true, ['sign'])
     .then(function (k) { return crypto.subtle.exportKey('jwk', k); })
-    .then(function (j) { var b = atob(j.x.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (j.x.length % 4)) % 4)); return Uint8Array.from(b, function (c) { return c.charCodeAt(0); }); });
-  var entryAt = function (i) {
-    if (i >= seats.length) return Promise.resolve(null);
-    return realFetch(seats[i] + '/entry?id=' + h.entry, { signal: AbortSignal.timeout(6000) })
-      .then(function (r) { return r.ok ? r.arrayBuffer().then(function (b) { return C.decodeEntryContract(new Uint8Array(b)); }) : null; })
-      .catch(function () { return null; })
-      .then(function (e) { return e || entryAt(i + 1); });
+    .then(function (j) { var b = atob(j.x.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (j.x.length % 4)) % 4)); return Uint8Array.from(b, function (c) { return c.charCodeAt(0); }); })
+    // both slots as soon as the key is read, so a reload while the round is still being read finds them (the storage refused: said below)
+    .then(function (raw) { try { sessionStorage.setItem('arena.session.key.' + h.round, JSON.stringify({ pkcs8: h.session, raw: C.toHex(raw) })); keepHandoff(sessionStorage, h); } catch (e) { /* below */ } return raw; });
+  // EVERY SEAT AT ONCE (kanban #6050): asked one after another, a hoster that is gone cost 6 s here and 8 s at the census - of the 25 s a run may
+  // fall behind the round's clock. The first answer that is the handoff's entry (its id) stands, else the first of the list, which is refused by name
+  var entryOf = function () {
+    return new Promise(function (done) {
+      var got = seats.map(function () { return null; }), left = seats.length;
+      if (!left) { done(null); return; }
+      seats.forEach(function (at, i) {
+        realFetch(at + '/entry?id=' + h.entry, { signal: AbortSignal.timeout(6000) })
+          .then(function (r) { return r.ok ? r.arrayBuffer().then(function (b) { return C.decodeEntryContract(new Uint8Array(b)); }) : null; })
+          .then(function (e) { if (e && C.toHex(C.entryId(e)) === h.entry) done(e); got[i] = e; })
+          .catch(function () { /* that seat says nothing */ })
+          .then(function () { if (--left === 0) done(got.filter(Boolean)[0] || null); });
+      });
+    });
   };
+  // HOW FAR THE RUN IS AT EVERY SEAT (runBegunOf): asked at once, now and until enough of them answered. A seat that is gone is not waited for once the
+  // needed ones were heard and 700 ms passed
+  var firstDoor = {}, doors = [];
+  h.committee.forEach(function (c) { var o = httpOf(c && c.endpoint); if (!o || doors.some(function (x) { return x.at === o; })) return; doors.push({ node: c.node, at: o, first: !firstDoor[c.node] }); firstDoor[c.node] = true; });
+  var askRun = function (receipts) {
+    return new Promise(function (done) {
+      var said = doors.map(function (x) { return Object.assign({ ticks: null }, x); }), left = said.length, soon = null;
+      var end = function () { clearTimeout(soon); done(runBegunOf(said, receipts)); };
+      if (!left) { end(); return; }
+      said.forEach(function (x) {
+        realFetch(x.at + '/transcript?round=' + h.round + '&entry=' + h.entry, { signal: AbortSignal.timeout(6000), cache: 'no-store' }).then(function (r) {
+          var n = r.ok ? r.headers.get('x-ticks') : null; if (r.body && r.body.cancel) r.body.cancel().catch(function () {});
+          if (n !== null && /^\d+$/.test(n)) x.ticks = Number(n);
+        }).catch(function () { /* no answer */ }).then(function () {
+          if (--left === 0) end(); else if (!soon && runBegunOf(said, receipts).known) soon = setTimeout(end, 700);
+        });
+      });
+    });
+  };
+  var runState = function (receipts, untilMs) {
+    return askRun(receipts).then(function (run) {
+      if (run.known) return run;
+      if (Date.now() >= untilMs) throw new Error('too few of the round\'s nodes answered to say whether your run had begun (' + run.heard + ' of ' + run.need + '), and the round is over');
+      say('Asking the round\'s nodes how far your run is: ' + run.heard + ' of ' + run.need + ' answered … it goes on as soon as they do');
+      return new Promise(function (r) { setTimeout(r, 1000); }).then(function () { return runState(receipts, untilMs); });
+    });
+  };
+  // THE CORE CAUGHT UP AS THE SEATS REPLAY IT (kanban #6050). The bridge's catch-up steps the round's core through the transcript - but this page's
+  // prices.js holds every sample and tape the game hands the core, and so held the transcript's own: the core stood in another state than the one its
+  // marks came from. They go through here. And a late joiner's run is the round's less the ticks before it (the bridge says so for a new run only), so
+  // that its core ends when the seats' does; a run nobody holds a tick of stands at its join tick, not at 0
+  if (typeof C.catchUpCore === 'function') {
+    var catchUp = C.catchUpCore;
+    C.catchUpCore = function (core, st, transcript) {
+      var P = W.ARENA_PRICES, was = P ? [P.active, P.heard] : null, join = W.ARENA_ENTRY && Number.isInteger(W.ARENA_ENTRY.joinTick) ? W.ARENA_ENTRY.joinTick : 0;
+      if (st && join > 0 && W.ARENA_ROUND && Number.isInteger(W.ARENA_ROUND.blockTicks)) st.runTicks = C.runTicksForEntry(join, W.ARENA_ROUND.blockTicks);
+      if (P) { P.active = false; P.heard = true; }
+      try { var at = catchUp(core, st, transcript); return transcript.batches.length ? at : join; } finally { if (P) { P.active = was[0]; P.heard = was[1]; } }
+    };
+  }
   // THE COMMITTEE'S BONDS AS THE ROUND'S CENSUS CARRIES THEM (§5A.6: every bond with its merkle branch), each a bond provider the bridge's
   // discovery proves into the agreed chain - the handoff's committee in rank order, three at most. A seat's own /bond is only its own bond
   // and some seats serve none; the census holds every member's. Nothing is taken on a seat's word: the proof is checked against the chain.
-  var bondsOfCommittee = function () {
+  // THE SEATS THAT ANSWERED FIRST (kanban #6050): the first proven bond is the session's home seat, and a bond is proven without its seat - rank 1's,
+  // gone, was the home seat of every session after it
+  var bondsOfCommittee = function (run) {
+    var from = inOrderOf(seats, run.at), ranked = h.committee.map(function (c, i) { return [c, i]; })
+      .sort(function (a, b) { return run.order.indexOf(a[0].node) - run.order.indexOf(b[0].node) || a[1] - b[1]; }).map(function (x) { return x[0]; });
     var ask = function (i) {
-      if (i >= seats.length) return Promise.resolve(null);
-      return realFetch(seats[i] + '/census?round=' + h.round, { signal: AbortSignal.timeout(8000) })
+      if (i >= from.length) return Promise.resolve(null);
+      return realFetch(from[i] + '/census?round=' + h.round, { signal: AbortSignal.timeout(8000) })
         .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
         .then(function (j) { return j && Array.isArray(j.entries) ? j : ask(i + 1); });
     };
     return ask(0).then(function (j) {
       // each named by its member's own address: the bridge counts one provider per source - one per seat and per address (kanban #4708)
       var keyOf = function (e) { var a = C.advertInTransaction(C.fromHex(String(e.transaction))); return a && a.nodePubkey ? C.toHex(a.nodePubkey) : null; };
-      return bondEntriesOf((j && j.entries) || [], h.committee, keyOf, 3).map(function (x) {
+      return bondEntriesOf((j && j.entries) || [], ranked, keyOf, 3).map(function (x) {
         return C.bondProvider(x.at + '/bond', { body: bondBodyOf(x.entry) });
       });
     });
@@ -497,7 +617,7 @@
   var games = C.fetchGames({ nodes: seats }).then(function (g) {
     if (!(g && g.games || []).some(function (x) { return x.id === h.game; })) throw new Error('no seat of the round serves the game the handoff names, signed by its developer');
   });
-  Promise.all([pub, games.then(function () { return C.joinFromQuery(joinSearchOf(h)); }), entryAt(0)]).then(function (got) {
+  Promise.all([pub, games.then(function () { return C.joinFromQuery(joinSearchOf(h)); }), entryOf(), alone]).then(function (got) {
     var raw = got[0], named = got[1], entry = got[2], pubHex = C.toHex(raw);
     if (!named || C.toHex(C.roundId(named.round)) !== h.round) throw new Error('the committee did not hand over the round the handoff names');
     var bad = entryRefusal(entry, h, pubHex, C);
@@ -506,6 +626,8 @@
     if (core !== FILES.core) throw new Error('that round runs core ' + core.slice(0, 16) + ', and this client carries ' + FILES.core.slice(0, 16));
     // THE SESSION KEY WHERE THE BRIDGE KEEPS A ROUND'S KEY (arena.jslib sessionKeyFor: "kept from before the reload")
     try { sessionStorage.setItem('arena.session.key.' + h.round, JSON.stringify({ pkcs8: h.session, raw: pubHex })); } catch (e) { throw new Error('this tab keeps no session storage, so the bridge cannot take the session key'); }
+    var endMs = C.roundEndMs ? Number(C.roundEndMs(round)) : h.expires;
+    if (reloaded && Date.now() >= endMs) { forgetHandoff(sessionStorage, h.round); throw new Error('the round is over'); }
     // 5. WHAT THE LOGIN PAGE USED TO HAND UNITY IN-PAGE
     W.BLWP = W.NEXTBLOCK_CORE; W.ARENA_ROUND_CORE = core;
     // THE COMMITTEE'S PRICE (prices.js): read from the round's seats from now on, applied to the round's core at its ticks (kanban #4009)
@@ -530,6 +652,7 @@
     W.ARENA_RUN_OVER = function (word, ended) {
       W.ARENA_CHAIN = undefined; W.ARENA_ADVERT = undefined;
       if (over) return;
+      forgetHandoff(sessionStorage, h.round);
       var M = W.unityInstance && W.unityInstance.Module, n = M && (M.arenaRunNet || M.arenaNet);
       var finalTick = runTicksOf(n && n.client);   // the run's ticks as the seats count them (kanban #6013), not the round's tick
       over = { word: String(word || ''), finalTick: finalTick };
@@ -547,11 +670,13 @@
       })();
     };
     // A RUN ALREADY BEGUN (a reload, or the next rank after the hoster went): resumed from the seats' transcript, as the page did
-    return realFetch(seats[0] + '/transcript?round=' + h.round + '&entry=' + h.entry, { signal: AbortSignal.timeout(6000) })
-      .then(function (r) { return r.ok ? Number(r.headers.get('x-ticks') || 0) : 0; }, function () { return 0; })
-      .then(function (ticks) {
-        if (ticks > 0) { W.ARENA_RESUME = { roundIdHex: h.round, entryIdHex: h.entry, closeMs: Number(round.entryCloseMs) || 0, caughtUp: false }; console.log('[hosted] the run began before this load: resumed from the seats (' + ticks + ' ticks held)'); }
-        return bondsOfCommittee().then(function (bonds) {
+    // - said by the round's seats together, never by one (runBegunOf); too few of them heard, they are asked again: nothing begins meanwhile
+    return runState(C.sharesNeededFor ? C.sharesNeededFor(round) : 5, endMs).then(function (run) {
+        var ticks = run.ticks;
+        if (run.begun) { W.ARENA_RESUME = { roundIdHex: h.round, entryIdHex: h.entry, closeMs: Number(round.entryCloseMs) || 0, caughtUp: false }; console.log('[hosted] the run began before this load: resumed from the seats (' + ticks + ' ticks held, ' + run.heard + ' nodes heard)'); }
+        // the furthest first: the library goes on from the first longer chain it reads, home seat, then this list
+        W.ARENA_NODES = inOrderOf(named.nodes, run.at);
+        return bondsOfCommittee(run).then(function (bonds) {
         // THE CHAIN LAST: it is what tells the bridge there is a session to open (arena.jslib arenaDiscovery)
         W.ARENA_ADVERT = named.advert; W.ARENA_CHAIN = { headers: named.chain.headers, bonds: bonds.length ? bonds : named.chain.bonds };
         console.log('[hosted] the committee\'s bonds from the round\'s census: ' + bonds.length + (bonds.length ? '' : ' (the seats\' own /bond, as the page reads them)'));

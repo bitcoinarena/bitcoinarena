@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // kanban #6050, from the TLC trace C2_hoster_stops_mid_run of spec/tla/nextblock-round. The rig is wf1489-020-reload-1732.test.js's: a real
-// seat, a real Client, real marks. What the bridge does on an entry whose run has begun when the hosted shell did not name ARENA_RESUME
-// (packages/arena-node/test/hosted-nextblock-resume-6050.test.js): a new Client, setRound, record, drain, markNow - a second run on one entry.
+// seat, a real Client, real marks. A tab opened again on an entry whose run has begun asks the seats as the hosted shell does (its runBegunOf) and then
+// does what the bridge does (arena.jslib net.opened): resumed when the shell names a run, a new run when it does not. The second part keeps what the
+// old shell led to - the first seat gone, its silence read as no run - as the control.
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
 import { test } from 'node:test';
@@ -32,6 +33,8 @@ import {
   joinSignedReceipt, SIGNED_RECEIPT_BYTES,
 } from '../../arena-protocol/src/receipt.js';
 import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 // The node fee is 27A.7's 2% of the stake, and the door checks it now
 // (M3.3 item 20) - so a fixture carries the RULE rather than a number.
@@ -162,7 +165,29 @@ async function rig() {
 
 
 
-test('#6050 (TLC C2): a tab opened again on a run that has begun, told of no run, never signs a second mark at a tick the seat holds', async () => {
+const NB = {}; runInNewContext(readFileSync(new URL('../../../tools/hosted-nextblock/shell.js', import.meta.url), 'utf8'), { window: NB, URL, btoa, globalThis: NB });
+
+/** The second load on the entry: `begun` as the shell found it; 180 more ticks played as the bridge plays them. Answers the seat's fork proof. */
+async function secondLoad({ node, client, rid, eid, begun }) {
+  const again = new Client({ base: `http://127.0.0.1:${node.port}`, core, sign, verify });
+  again.nodes = client.nodes; again.gameVerifySlots = client.gameVerifySlots;
+  await again.connect();
+  let st = core.init(7), at = 0;
+  if (begun) { const r = await again.resumeAfterReload({ roundId: rid, entryId: eid, blockTicks: BLOCK_TICKS }); at = catchUpCore(core, st, r.transcript); }
+  else again.setRound({ roundId: rid, entryId: eid, blockTicks: BLOCK_TICKS });
+  let marks = 0;
+  for (let t = at + 1; t <= at + 180; t++) {
+    core.step(st, 20000, 9000, 0, 0); again.record([20000, 9000, 0, 0, 0]);
+    if (t % 6 === 0) { const d = again.drain(); if (d && d.catch) await d.catch(() => {}); await again.recovering; }
+    if (t % 60 === 0) { const m = again.markNow(core.hash(st), t); if (m && m.then) { const r = await m.catch((e) => ({ answer: e.message })); if (r.receipt) { marks++; carry(again, r); again.pendingLink = null; } console.log(`  mark at ${t}: ${r.answer.slice(0, 90)}`); } }
+  }
+  const held = node.round.handOver(rid, eid).ticks;
+  again.close?.();
+  return { fork: node.round.provenFork(rid, eid), marks, from: at, held };
+}
+
+for (const fixed of [true, false]) test(fixed ? '#6050 (TLC C2): a tab opened again on a run that has begun, its first seat gone, never signs a second mark at a tick the seat holds'
+  : '#6050 control: the same tab told of no run signs one (the old shell, one seat asked)', async () => {
   const { node, client, rid, eid } = await rig();
   try {
     await inputs(client, rid, eid);
@@ -170,20 +195,16 @@ test('#6050 (TLC C2): a tab opened again on a run that has begun, told of no run
     await gossipCarry(client, first); carry(client, first);
     client.close?.();
     assert.equal(node.round.provenFork(rid, eid), null, 'before: one chain');
-    // THE SECOND LOAD, as arena.jslib net.opened does without ARENA_RESUME: the same entry and session key, recording from the join tick
-    const again = new Client({ base: `http://127.0.0.1:${node.port}`, core, sign, verify });
-    again.nodes = client.nodes; again.gameVerifySlots = client.gameVerifySlots;
-    await again.connect();
-    again.setRound({ roundId: rid, entryId: eid, blockTicks: BLOCK_TICKS });
-    const st = core.init(7);
-    for (let t = 1; t <= 180; t++) {                       // the player drives, now with other inputs
-      core.step(st, 20000, 9000, 0, 0); again.record([20000, 9000, 0, 0, 0]);
-      if (t % 6 === 0) { const d = again.drain(); if (d && d.catch) await d.catch(() => {}); await again.recovering; }
-      if (t % 60 === 0) { const m = again.markNow(core.hash(st), t); if (m && m.then) { const r = await m.catch((e) => ({ answer: e.message })); console.log(`  mark at ${t}: ${r.answer} ${(r.refused || []).join('; ').slice(0, 160)}`); } }
-    }
-    const fork = node.round.provenFork(rid, eid);
-    console.log(`  the seat's fork proof: ${JSON.stringify(fork)}; the second run ${again.ended ? 'ended ' + again.endingReason : 'goes on'}`);
-    again.close?.();
-    assert.equal(fork, null, 'the seat holds two marks of this honest player at one tick: the close signs FORFEIT (§13B)');
+    const r = await fetch(`http://127.0.0.1:${node.port}/transcript?round=${toHex(rid)}&entry=${toHex(eid)}`);
+    const ticks = Number(r.headers.get('x-ticks')); await r.arrayBuffer();
+    // seven seats: the first gone, the other six this seat's answer (the rig's one real seat)
+    const said = Array.from({ length: 7 }, (_, i) => ({ node: String(i), at: `s${i}`, first: true, ticks: i === 0 ? null : ticks }));
+    const run = NB.NB_HOSTED.runBegunOf(said, 5);
+    assert.deepEqual([run.known, run.begun, run.ticks], [true, true, 600]);
+    const got = await secondLoad({ node, client, rid, eid, begun: fixed ? run.begun : false });
+    console.log(`  ${JSON.stringify(got)}`);
+    if (!fixed) { assert.equal(got.fork && got.fork.how, 'two marks at one tick'); return; }
+    assert.equal(got.fork, null, 'the seat holds two marks of this honest player at one tick: the close signs FORFEIT (§13B)');
+    assert.equal(got.from, 600, 'on from the tick the seats are owed'); assert.equal(got.held, 780, 'and the seat takes the rest of the run'); assert.equal(got.marks, 3, 'and its marks');
   } finally { await node.close(); }
 });
