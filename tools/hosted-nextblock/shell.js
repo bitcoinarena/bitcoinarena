@@ -377,6 +377,13 @@
   W.NB_HOSTED.fetched = {};
   // ONCE THE GAME IS UP, the hoster is asked with the 3 s rule (§25B.5 "if it needs the hoster again"); gone, the tab moves to the next rank with
   // the same handoff. The first load is not timed so: the browser queues a page's parallel downloads to one host, and a queued ask is no silence
+  // kanban #6029: THE FIRST LOAD ASKS THE LOBBY'S SEAT FIRST - the lobby fetched these files there on the tile tap, so the browser has them
+  // under that URL; every byte is still hashed against the pin below, and a miss, a refusal or a wrong hash falls back to the hoster
+  var LOBBY = null; try { LOBBY = lobbyOriginOf({ here: location.href, ancestors: location.ancestorOrigins, referrer: document.referrer }); } catch (e) { LOBBY = null; }
+  var fromLobby = function (path) {
+    if (!LOBBY || W.unityInstance) return Promise.resolve(null);
+    return realFetch(LOBBY + path, { mode: 'cors', cache: 'force-cache', credentials: 'omit' }).then(function (r) { return r.ok ? r : null; }, function () { return null; });
+  };
   var fromHoster = function (path) {
     if (!W.unityInstance) return realFetch(path, { cache: 'force-cache' });
     return C.handoffHosterFetch(path, { handoff: h, origin: location.origin, verify: verify, fetcher: realFetch,
@@ -390,7 +397,14 @@
     var r = routeOf(url, location.href, FILES.paths);
     if (r === null) return realFetch(input, init);
     if (r.refused) { console.error('[hosted] refused: ' + r.refused); return Promise.reject(new Error(r.refused)); }
-    return fromHoster(r.asset).then(function (res) {
+    var pinned = function (b) { return crypto.subtle.digest('SHA-256', b).then(function (dg) { return hexOf(dg) === r.hash; }); };
+    return fromLobby(r.asset).then(function (lr) {
+      if (!lr) return null;
+      return lr.arrayBuffer().then(function (b) { return pinned(b).then(function (ok) { return ok ? { b: b, type: lr.headers.get('content-type') } : null; }); }, function () { return null; });
+    }).then(function (got) {
+      if (got) { W.NB_HOSTED.fetched[r.hash] = got.b.byteLength; W.NB_HOSTED.fromLobby = (W.NB_HOSTED.fromLobby || 0) + 1;
+        return new Response(got.b, { status: 200, headers: { 'content-type': got.type || 'application/octet-stream' } }); }
+      return fromHoster(r.asset).then(function (res) {
       if (!res.ok) throw new Error(r.asset + ': the hoster answered ' + res.status);
       return res.arrayBuffer().then(function (b) {
         return crypto.subtle.digest('SHA-256', b).then(function (dg) {
@@ -399,6 +413,7 @@
           return new Response(b, { status: 200, headers: { 'content-type': res.headers.get('content-type') || 'application/octet-stream' } });
         });
       });
+    });
     });
   };
   // A SCRIPT OF THIS ORIGIN'S /asset/ CARRIES ITS INTEGRITY: the hash in its name is the sha256 the browser checks before it runs a byte
