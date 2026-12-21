@@ -118,6 +118,7 @@ test('#6015: core-supervisor confirms shutdown only after every child exit event
   const w = new Worker(new URL('../src/core-supervisor.js', import.meta.url), {
     env: {}, workerData: { arenaCoreSupervisor: true, coreProcess: 'auto' }, execArgv: [],
   });
+  t.after(() => w.terminate());
   const { port1: r1, port2: r2 } = new MessageChannel();
   const { port1: c1, port2: c2 } = new MessageChannel();
   const ctrl = new Int32Array(new SharedArrayBuffer(8 * 4));
