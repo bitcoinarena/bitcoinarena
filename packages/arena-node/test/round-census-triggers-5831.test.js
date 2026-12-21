@@ -186,3 +186,26 @@ test('#5831 indexRoundCensus replaces an existing row for n even when root diffe
   assert.deepEqual(roundsOfRoot(db, toHex(rootBytes(9))), []);
   assert.deepEqual(roundsOfRoot(db, toHex(rootBytes(1))).map((r) => [r.n, toHex(r.round_id), r.height]), [[1, r1.ridHex, H - 3]]);
 });
+
+test('#5831 a contract write-in that keeps root, height and version leaves the census row and the stall cache alone', async () => {
+  const s = setup(1);
+  const r1 = makeContract(1, 1, H - 3);
+  const same = makeContract(2, 1, H - 3);
+  s.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 0)').run(r1.rid, r1.bytes);
+  fillRoundCensusAll(s.db);
+  s.duty.add(r1.ridHex);
+  s.db.exec(`CREATE TEMP TABLE census_writes (n INTEGER);
+    CREATE TEMP TRIGGER census_write_seen AFTER DELETE ON main.round_census BEGIN INSERT INTO census_writes VALUES (OLD.n); END;`);
+  const writes = () => s.db.prepare('SELECT count(*) AS k FROM census_writes').get().k;
+
+  const book = s.makeBook();
+  const want = { root: s.rootHex, roundId: r1.ridHex, h3: H - 4 };
+  assert.deepEqual(await s.carriedOf(book), want);
+
+  s.db.prepare('UPDATE rounds SET contract = ? WHERE round_id = ?').run(same.bytes, r1.rid);
+  assert.equal(writes(), 0, 'a write-in that keeps the census fields rewrites no census row');
+  assert.deepEqual(await s.carriedOf(book), want);
+
+  s.db.prepare('UPDATE rounds SET contract = ? WHERE round_id = ?').run(makeContract(3, 2, H - 3).bytes, r1.rid);
+  assert.equal(writes(), 1, 'a write-in that changes the root rewrites its census row');
+});

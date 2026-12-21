@@ -2082,7 +2082,9 @@ export function openStore(path = ':memory:') {
       PRIMARY KEY (root, n)) WITHOUT ROWID;
     CREATE UNIQUE INDEX IF NOT EXISTS round_census_by_n ON round_census (n);
     CREATE TABLE IF NOT EXISTS round_census_fill (k INTEGER PRIMARY KEY CHECK (k = 0), done_to INTEGER NOT NULL);
-    CREATE TRIGGER IF NOT EXISTS round_census_update AFTER UPDATE OF contract ON rounds BEGIN
+    CREATE TRIGGER IF NOT EXISTS round_census_update AFTER UPDATE OF contract ON rounds
+      WHEN substr(OLD.contract, 238, 32) IS NOT substr(NEW.contract, 238, 32) OR substr(OLD.contract, 230, 4) IS NOT substr(NEW.contract, 230, 4)
+        OR substr(OLD.contract, 2, 2) IS NOT substr(NEW.contract, 2, 2) BEGIN
       DELETE FROM round_census WHERE n = OLD.rowid;
       INSERT INTO round_census (root, n, round_id, height, version)
         VALUES (substr(NEW.contract, 238, 32), NEW.rowid, NEW.round_id, substr(NEW.contract, 230, 4), substr(NEW.contract, 2, 2));
