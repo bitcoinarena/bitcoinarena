@@ -10319,9 +10319,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     if (!peers.length || relayedRound(rid)) return false;   // a relayed round's members have their own way (membersKnown)
     let taken = false;
-    try { return taken = await pullPickLocksOnce(rid, passes); } finally { notePickPull(rid, taken); }
+    try { return taken = await pullPickLocksOnce(rid, passes, peers); } finally { notePickPull(rid, taken); }
   };
-  const pullPickLocksOnce = async (rid, passes) => {
+  const pullPickLocksOnce = async (rid, passes, peers) => {   // kanban #6034 #6038: the round's peers, not serve()'s own option
     let taken = false;
     for (let pass = 0; pass < passes && !shuttingDown; pass++) {
       if (pass) await new Promise((go) => { const t = setTimeout(go, 2000 * pass); if (t.unref) t.unref(); });
