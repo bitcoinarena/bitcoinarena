@@ -292,3 +292,62 @@ test('#5943 keepSig skips verifyJustification for a held identical row, still ke
   assert.equal(verifies, 8, 'changed justification bytes are re-verified and stop at BAD_VERIFIES_PER_BATCH');
   assert.ok(logs.some((l) => /8 signatures from http:\/\/seat-1 do not verify/.test(l)), logs.join('\n'));
 });
+
+test('#5943 keepSig re-verifies a held identical justification when the draw order changes or after a restart', async () => {
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion: 22 };
+  const bytes = encodeRoundContract(c), rid = roundIdOf(c), rh = toHex(rid);
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
+  db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid, bytes);
+  const S = [0, 1, 2, 4, 5, 6, 7].map((i) => nodes[i].pubkey);
+  const T = [0, 1, 2, 3, 4, 5, 6].map((i) => nodes[i].pubkey);
+  const jBytes = encodeJustification({ of: S, seated: T, member: nodes[2].pubkey, signature: signSeatingBound({ roundId: rid, role: ROLE, seated: T }, signer(nodes[2])), bound: justificationHash(null) });
+  const sig1 = signSeatingBound({ roundId: rid, role: ROLE, seated: T }, signer(nodes[1]), jBytes);
+  const seen1 = { present: hx([0, 1, 2, 3, 4, 5, 6]), leftOut: [], signature: toHex(signSeen({ roundId: rid, role: ROLE, seating: seatingIdFn({ roundId: rid, role: ROLE, seated: T }), present: T, leftOut: [] }, signer(nodes[1]))) };
+  const presents = [0, 1, 2, 3, 4, 5, 6].map((k) => ({ role: ROLE, node: toHex(nodes[k].pubkey), present: toHex(signPresent({ roundId: rid, role: ROLE, nodePubkey: nodes[k].pubkey }, signer(nodes[k]))) }));
+  const sigMsg = (seen = null) => ({ node: toHex(nodes[1].pubkey), seated: T.map(toHex), signature: toHex(sig1), justification: toHex(jBytes), ...(seen ? { seen } : {}) });
+  let now = CLOSE - 50000, verifies = 0, sendSeen = false;
+  let drawIdx = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const makeAgent = () => seatingAgent({
+    round: { db, pubkey: nodes[0].pubkey, get: (id) => (toHex(id) === rh ? { contract: bytes } : null) },
+    roster: { committeeFor: () => ({ ok: true, drawn: drawIdx.map((i) => ({ pubkey: nodes[i].pubkey, advert: { endpoint: nodes[i].endpoint } })) }) },
+    sign: signer(nodes[0]), nowMs: () => now,
+    verify: (s, m, k) => { verifies++; try { return schnorr.verify(s, m, k); } catch { return false; } },
+    fetcher: async (url) => {
+      const u = new URL(url);
+      const i = nodes.findIndex((n) => n.endpoint === `${u.protocol}//${u.host}`);
+      if (u.pathname !== '/seating-batch') return new Response(JSON.stringify({ rounds: {} }), { status: 200 });
+      const body = { presents, sig: { game: i === 1 && now >= CLOSE ? sigMsg(sendSeen ? seen1 : null) : null, settlement: null }, cert: { game: null, settlement: null } };
+      return new Response(JSON.stringify({ rounds: { [rh]: body } }), { status: 200 });
+    },
+  });
+
+  // First receipt without SEEN under the original draw stores the row and remembers the draw
+  let agent = makeAgent();
+  await agent.tick(); if (agent.settled) await agent.settled();
+  now = CLOSE + 1000; verifies = 0;
+  await agent.tick(); if (agent.settled) await agent.settled();
+  assert.equal(verifies, 2);
+  assert.equal(db.prepare('SELECT 1 FROM seat_seen WHERE round_id = ? AND role = ? AND node = ?').get(rid, ROLE, toHex(nodes[1].pubkey)), undefined);
+
+  // Swap draw positions 6 and 7: same justification bytes with valid SEEN must be re-checked, refused, not stored, and not relayed
+  drawIdx = [0, 1, 2, 3, 4, 5, 7, 6, 8];
+  sendSeen = true; now = CLOSE + 3000; verifies = 0;
+  await agent.tick(); if (agent.settled) await agent.settled();
+  assert.equal(verifies, 0, 'verifyJustification rejects the out-of-order seated list under the swapped draw before signing');
+  assert.equal(db.prepare('SELECT 1 FROM seat_seen WHERE round_id = ? AND role = ? AND node = ?').get(rid, ROLE, toHex(nodes[1].pubkey)), undefined, 'SEEN is not stored under the swapped draw');
+  const relayAfterSwap = JSON.parse(agent.batchJsonOf([rh])).rounds[rh].relay?.game || [];
+  assert.ok(!relayAfterSwap.some((x) => x.node === toHex(nodes[1].pubkey) && x.seen), 'SEEN is not relayed under the swapped draw');
+
+  // Restore original draw and restart (fresh in-memory draw map): first message is checked once, the next skips re-verification
+  drawIdx = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  sendSeen = false;
+  agent = makeAgent();
+  now = CLOSE + 5000; verifies = 0;
+  await agent.tick(); if (agent.settled) await agent.settled();
+  assert.equal(verifies, 1, 'after restart the held justification is verified once');
+  sendSeen = true; now = CLOSE + 7000; verifies = 0;
+  await agent.tick(); if (agent.settled) await agent.settled();
+  assert.equal(verifies, 1, 'the next receipt under the same draw skips verifyJustification and only verifies SEEN');
+  assert.ok(db.prepare('SELECT 1 FROM seat_seen WHERE round_id = ? AND role = ? AND node = ?').get(rid, ROLE, toHex(nodes[1].pubkey)), 'SEEN is stored once the draw matches again');
+});
