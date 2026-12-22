@@ -274,7 +274,7 @@ import { bondCliFrom } from './add-bond-wallet.js';
 import { createHoldWatch, holdsOfOwnBond } from './hold-return.js';
 import { createSlashStarter } from './slash-start-run.js';
 import { createProofJudge } from './proof-judge.js';
-import { coreForRound, settledEntries, slashLosses } from './arbiter.js';
+import { coreForRound, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
 import { createSlashRelease } from './slash-release-run.js';
 import { slashHoldsOnDoubleSign, OFFENCES, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
 import { lockActions as lockActionsOf, CLAIM as CLAIM_ACTION } from '../../arena-protocol/src/lock-action.js';
@@ -5405,6 +5405,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the drawn attestor's words and starts in the seat's database (kanban #1376; drawn-attestor.js drawnStoreOf)
   const drawnStore = drawnHosted ? drawnStoreOf(round.db) : null;
   const drawnDelivered = new Map();   // round hex -> the seats' base URLs that took its combined attestation (200/201, kanban #1989)
+  // kanban #6095: how long past a round's deadline it is looked at for a shortfall - past the hand-on grace, so that read of its state
+  // never cuts off a late hand-on still asking its peers (2 s)
+  const SHORTFALL_AFTER_MS = DEADLINE_VOID_GRACE_MS + 30000;
   // THE DRAWN ROUNDS' ROWS, ONE PAGE A TURN UNTIL CAUGHT UP (kanban #4784, rows-catch-up.js): a start's first pass read every row of the last
   // 40 days (the whole rounds table on a testnet4 seat, contracts included) in one .all() - ~30 s of the seat's thread on seat 1 (the seat host)
   // (2026-12-14). It starts at the first row opened in the band (the opened_ms index); `+opened_ms` keeps SQLite on the rowid order
@@ -5425,12 +5428,27 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // a one-off market runs on no grid: its window is entry close to the moment its round names
         if (plugin && plugin.manifest.source && plugin.manifest.roundPeriodMs === 0n && c.event) drawnContracts.set(r.h, { c, window: { startMs: c.entryCloseMs, endMs: c.event.resolveAtMs }, source: plugin.manifest.source, outcomes: c.event.outcomes, openedMs: Number(r.at) });
         else if (plugin && isDrawnAttest(plugin.manifest)) { const w = marketWindowOf(c, plugin.manifest); if (w.ok && w.window) drawnContracts.set(r.h, { c, window: w.window, ...(plugin.manifest.source ? { source: plugin.manifest.source, outcomes: plugin.manifest.outcomes } : {}), openedMs: Number(r.at) }); }
+        const d = drawnContracts.get(r.h), deadlineMs = d ? marketDeadlineOf(plugin.manifest, d.c) : null;
+        if (d && deadlineMs !== null && isDrawnAttest(plugin.manifest)) drawnAttestor.awaitEnd({ roundId: fromHex(r.h), game: plugin.name, endMs: Number(d.window.endMs), judgeAtMs: Number(deadlineMs) + SHORTFALL_AFTER_MS, sourced: !!d.source });
       } catch { /* not a drawn round */ }
     }
   } });
   const drawnRows = rowsCatchUp(drawnPage);
   const drawnAttestor = drawnHosted ? new DrawnAttestor({
     store: drawnStore,
+    now: () => Number(round.now()),
+    live: () => !shuttingDown,
+    // kanban #6095: the seats `hold` below hands the attestation to - the drawn attestors and the settlement committee. marketStateOf
+    // persists the deadline VOID, after which holdOutcome keeps an attestation as evidence only
+    unattested: (rid) => {
+      const c = round.contractOf(rid), plugin = c ? attestedOf(c) : null;
+      if (!plugin) return false;
+      const self = toHex(round.pubkey), drawn = roster.attestorsFor(rid), settle = roster.committeeFor(rid, 'settlement');
+      if (![...(drawn.ok ? drawn.attestors : []), ...(settle.ok ? settle.committee : [])].some((e) => toHex(e.pubkey) === self)) return drawn.ok && settle.ok ? false : null;
+      const st = marketStateOf(round, rid, { contract: c, manifest: plugin.manifest, nowMs: round.now() });
+      return st.voided && st.reason === 'deadline';
+    },
+    peerOf: (rid, key) => { const got = roster.attestorsFor(rid); return (got.ok && peerEndpointsOf(got.attestors.filter((e) => toHex(e.pubkey) === key), round.pubkey)[0]) || null; },
     readPrice: () => prices.readPrice(), selfKey: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret),
     // kanban #5112 (second fix): this seat's own newest feed reading (its 5 s reads of the same venue), taken when a drawn read fails or hangs
     readLatest: () => { let best = null; for (const v of (prices.readings && prices.readings.values ? prices.readings.values() : [])) if (v && (!best || v.atMs > best.atMs)) best = v; return best; },
@@ -8257,19 +8275,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     for (const role of ['game', 'settlement']) { const chosen = roster.committeeFor(rid, role, { posted: contract }); if (chosen.ok) for (const c of chosen.drawn || chosen.committee) keys.add(toHex(c.pubkey || c)); }
     return [...keys];
   };
-  /** HOW THE ROUND SETTLED, read from every one of its seats that answers (GET /audit-run), each entry and signature checked by settledEntries: the union, so a seat can hold back and cannot add */
+  /** HOW THE ROUND SETTLED, read from every one of its seats that answers (GET /audit-run), each answer parsed by readAuditRun before it joins the others: the union, so a seat can hold back and cannot add */
   const settledRunOf = async (contract, rid) => {
     const ridHex = toHex(rid), byEntry = new Map();
-    const take = (run, maxResults = Infinity) => {
+    const take = (answer, maxResults = Infinity) => {
       const seen = new Set();
-      for (const e of (run && run.entries) || []) {
-        if (!e || seen.has(e.id)) continue;
+      for (const e of readAuditRun(answer, rid)?.entries || []) {
+        if (seen.has(e.id)) continue;
         seen.add(e.id);
-        const had = byEntry.get(e.id) || { id: e.id, entry: e.entry, results: [], reruns: [], finals: [] };
-        for (const k of ['results', 'reruns', 'finals']) {
-          const list = k === 'results' ? (Array.isArray(e[k]) ? e[k] : []).slice(0, maxResults) : (e[k] || []);
-          for (const x of list) if (!had[k].includes(x)) had[k].push(x);
-        }
+        const had = byEntry.get(e.id) || { id: e.id, entry: e.entry, results: new Set(), reruns: new Set(), finals: new Set() };
+        for (const k of ['results', 'reruns', 'finals']) for (const x of k === 'results' ? e[k].slice(0, maxResults) : e[k]) had[k].add(x);
         byEntry.set(e.id, had);
       }
     };
@@ -8286,7 +8301,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (round.get(Buffer.from(rid))) take({ entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
       results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
       finals: round.entryFinalSigs(Buffer.from(rid), e.entryId).map((r) => toHex(r)) })) });
-    return { round: ridHex, entries: [...byEntry.values()].sort((a, b) => (a.id < b.id ? -1 : 1)) };
+    const union = [...byEntry.values()].map((e) => ({ ...e, results: [...e.results], reruns: [...e.reruns], finals: [...e.finals] }));
+    return { round: ridHex, entries: union.sort((a, b) => (a.id < b.id ? -1 : 1)) };
   };
   // OFFENCE (b)'S ROUND, SETTLED OR NOT (RULED 2026-11-06, kanban #1146 B): every stake lock F′ claims is gone at its federation (claimed, or refunded) or run out.
   // Settled once is settled for good; a lock whose federation this seat cannot read is not settled
@@ -13880,7 +13896,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/duty') {
         if (!duty) return claimJson(404, { ok: false, why: 'this node runs no round poster' });
         // kanban #5110: and the rounds this seat refused because their game's pinned client cannot read them (the health watcher alerts on any)
-        return claimJson(200, { ...duty.status(), clientRefusals: clientGateOf.refusals() });
+        // kanban #6095: and the drawn rounds that ended VOID short of words (drawn-attestor.js; from memory, at most 20, kept across a restart),
+        // and how many markets with a source of their own ended VOID with no word from any drawn seat heard, more than half of them heard -
+        // counted by this seat since its process started, not stored - so an empty list is not read as "all were attested"
+        return claimJson(200, { ...duty.status(), clientRefusals: clientGateOf.refusals(), attestShortfalls: drawnAttestor ? drawnAttestor.shortfalls : [],
+          attestMarketsWithoutWord: drawnAttestor ? drawnAttestor.marketsWithoutWord : 0 });
       }
       if (req.method === 'GET' && url.pathname === '/liquidity-claim') {
         // an installed node that became a provider from its owner page (kanban #567) serves its home's claim before its next restart

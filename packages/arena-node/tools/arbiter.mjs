@@ -34,7 +34,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { bitcoindRpc, blocksOver, blockCache } from '../src/chain-rpc.js';
-import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, settledEntries, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats } from '../src/arbiter.js';
+import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, readAuditRun, settledEntries, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats } from '../src/arbiter.js';
 import { wsClientConfig } from '../src/federation-endpoints.js';
 import { createTrustedGuardianKeys, recordInviteSource } from '../../arena-protocol/src/trusted-guardian-keys.js';
 import { createLiquidationClaims, payOutLiquidation, escrowCoverageMsat } from '../src/liquidation-claims.js';
@@ -183,7 +183,8 @@ async function handle(seat, s) {
   const core = double || falseTable ? null : coreForRound(contract, rid, hostedPlugins(await loadApps()));
   // THE ROUND'S ENTRIES AND RESULTS, OFF THE SEAT'S GET /audit-run, checked against their own entry ids: a slash pays whoever the
   // false result harmed, and that takes the whole field (kanban #975)
-  const run = await get(`${seat}/audit-run?round=${s.round}`);
+  const run = readAuditRun(await get(`${seat}/audit-run?round=${s.round}`).catch((e) => { if (e instanceof SyntaxError) return null; throw e; }), rid);
+  if (!run || run.left) return { done: false, why: `that seat's answer on how the round settled (GET /audit-run) is not usable${run ? `, ${run.left} of its rows left out` : ''}` };
   // AS THE ROUND SETTLED (§5A.3's real loss): each entry's run off the signatures
   const entries = settledEntries({ run, roundId: rid, contract, committee, finalAfterMs: windowsOf(contract).finalAfterMs });
   const playerKeys = new Set(entries.map((e) => toHex(e.playerPubkey)));
@@ -228,7 +229,7 @@ async function handle(seat, s) {
   // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the seat's results for the entry
   let signed = verdict.signed;
   if (audit) {
-    for (const r of (run.entries || []).find((e) => e.id === s.entry)?.results || []) {
+    for (const r of run.entries.find((e) => e.id === s.entry)?.results || []) {
       try { const b = decodePlayerResult(splitSignedResult(fromHex(r)).body); if (toHex(runId(b)) === toHex(verdict.proof.contradictedRunId)) signed = { outcome: b.outcome, score: b.score }; } catch { /* not a result */ }
     }
   }

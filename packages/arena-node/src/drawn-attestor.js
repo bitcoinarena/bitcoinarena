@@ -20,15 +20,17 @@
 //
 // Honest seats whose readings agree sign the same bytes. Seats that read a near tie differently sign different bodies; only 5 over
 // ONE body make an attestation, and a round with none by its deadline is refunded as any unattested market is.
-import { attestationBodyId } from '../../arena-protocol/src/attested.js';
+import { attestationBodyId, decodeAttestation } from '../../arena-protocol/src/attested.js';
 import { upDownOutcome, UP_DOWN_AVERAGE_MS } from '../../arena-protocol/src/up-down.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { combine, wordToJson, wordFromJson } from '../../arena-attestor/src/attestor.js';
 import { MARKET_RULE } from '../../arena-protocol/src/manifest.js';
 import { outcomeIndex } from '../../arena-protocol/src/market-rule.js';
 import { jsonUpTo } from './body-read.js';
 // the most of one drawn seat's GET /attestation-word answer that is read (kanban #2458)
 const WORD_ANSWER_MAX = 16 * 1024;
+// and of its GET /outcome: a FINAL round's answer carries its payout table beside the attestation (kanban #6095)
+const OUTCOME_ANSWER_MAX = 4 * 1024 * 1024;
 
 export const READ_MS = 10000;
 // HOW LONG A ROUND IS DUE AFTER ITS WINDOW ENDED (server.js due() lists a drawn round until then; kanban #2186): one constant, so the
@@ -67,6 +69,12 @@ export const NO_OUTCOME_RETRY_MS = 5 * 60 * 1000;
 // of the last two days, not by uptime. In memory, `held` and `starts` keep at most MEMORY_ROUNDS rounds not due (the store keeps the rest).
 export const STORE_KEEP_MS = 2 * KEEP_MS;
 export const MEMORY_ROUNDS = 512;
+// kanban #6095: how many rounds that ended VOID short of words are kept for GET /duty (attestShortfalls), newest first
+export const SHORTFALLS_KEPT = 20;
+// and how many ended rounds are looked at together, how soon one is looked at again, and for how long after the first look
+const JUDGE_AT_ONCE = 8;
+const LOOK_AGAIN_MS = 60 * 1000;
+const LOOK_FOR_MS = 30 * 60 * 1000;
 
 const gapText = (ms) => (ms % 1000n === 0n ? `${ms / 1000n} s gap` : `${ms} ms gap`);
 
@@ -100,10 +108,12 @@ export function windowRead(samples, window, gapMs = BigInt(READ_GAP_MS)) {
 
 /**
  * THE DRAWN ATTESTOR'S STORE in the seat's database (kanban #1376, server.js; kanban #1844): the words it signed and a "rises" market's
- * start value, each kept once (INSERT OR IGNORE: the first stands), read back after a restart.
+ * start value, each kept once (INSERT OR IGNORE: the first stands), read back after a restart; and the newest SHORTFALLS_KEPT rounds
+ * that ended short of words (kanban #6095).
  */
 export function drawnStoreOf(db) {
   db.exec('CREATE TABLE IF NOT EXISTS drawn_words (round TEXT PRIMARY KEY, word TEXT NOT NULL); CREATE TABLE IF NOT EXISTS drawn_starts (round TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  db.exec('CREATE TABLE IF NOT EXISTS drawn_shortfalls (round TEXT PRIMARY KEY, ended_ms INTEGER NOT NULL, entry TEXT NOT NULL)');
   // kanban #4561 (gap in #4290): each row carries when it was kept (kept_ms), so prune() lets go of rounds long past their due time -
   // the tables grew by a row per drawn round for the seat's whole life. A row from before this column is dated to the first start
   // with it, so it goes STORE_KEEP_MS later.
@@ -116,6 +126,11 @@ export function drawnStoreOf(db) {
   const atOf = (atMs) => (Number.isFinite(Number(atMs)) ? Math.floor(Number(atMs)) : Date.now());
   return {
     word: wordOf,
+    shortfalls: () => db.prepare('SELECT entry FROM drawn_shortfalls ORDER BY ended_ms DESC').all().map((r) => JSON.parse(r.entry)),
+    keepShortfall: (e) => {
+      db.prepare('INSERT OR REPLACE INTO drawn_shortfalls (round, ended_ms, entry) VALUES (?, ?, ?)').run(e.round, e.endedAtMs, JSON.stringify(e));
+      db.prepare('DELETE FROM drawn_shortfalls WHERE round NOT IN (SELECT round FROM drawn_shortfalls ORDER BY ended_ms DESC LIMIT ?)').run(SHORTFALLS_KEPT);
+    },
     keepWord: (id, json, atMs) => { db.prepare('INSERT OR IGNORE INTO drawn_words (round, word, kept_ms) VALUES (?, ?, ?)').run(id, JSON.stringify(json), atOf(atMs)); return wordOf(id); },
     start: (id) => { const r = db.prepare('SELECT value FROM drawn_starts WHERE round = ?').get(id); return r ? JSON.parse(r.value, unbig) : undefined; },
     keepStart: (id, v, atMs) => { db.prepare('INSERT OR IGNORE INTO drawn_starts (round, value, kept_ms) VALUES (?, ?, ?)').run(id, JSON.stringify(v, big), atOf(atMs)); },
@@ -133,13 +148,17 @@ export class DrawnAttestor {
   /**
    * `readPrice()` cents or null; `selfKey` this seat's node key (hex); `sign(digest)` its BIP-340 signature (bytes);
    * `attestorsFor(roundIdBytes)` the round's 7 drawn keys (hex) or null; `peersFor(roundIdBytes)` the drawn attestors' base URLs
-   * (this seat's left out); `due()` the rounds to attest now, [{ roundId (bytes), window { startMs, endMs } }]; `hold(bytes, roundId)`
+   * (this seat's left out), `peerOf(roundIdBytes, key)` one drawn seat's or null; `due()` the rounds to attest now,
+   * [{ roundId (bytes), window { startMs, endMs } }]; `hold(bytes, roundId)`
    * takes a combined attestation (this seat's intake, then every seat): true held here and taken by every seat, false not held,
    * { held: true, delivered: false } held here but some seat has not taken it yet (asked again each pass while due, kanban #1989); `threshold` 5. A due round with `source` and `outcomes` is a market with its own source:
    * `runSource(source, market)` answers { ok, out }, and `opening()` names the source rounds whose window has just opened.
+   * `unattested(roundIdBytes)` true when this seat would have been handed the round's attestation and its record holds the round VOID
+   * for want of one - asked only once no word can count any more (awaitEnd, kanban #6095); null when it cannot tell yet. `live()` false
+   * once the node is closed.
    */
-  constructor({ readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold = 5, fetcher = (u, o) => fetch(u, o), now = () => Date.now(), runSource = null, opening = () => [], store = null, db = null,
-    readLatest = null, readDeadlineMs = READ_DEADLINE_MS, readRecent = null, log = () => {}, drawFor = null }) {
+  constructor({ readPrice, selfKey, sign, verify, attestorsFor, peersFor, peerOf = () => null, due, hold, threshold = 5, fetcher = (u, o) => fetch(u, o), now = () => Date.now(), runSource = null, opening = () => [], store = null, db = null,
+    readLatest = null, readDeadlineMs = READ_DEADLINE_MS, readRecent = null, log = () => {}, drawFor = null, unattested = () => false, live = () => true }) {
     // kanban #5112: `readLatest()` this seat's own newest feed reading { cents, atMs } or null - the fallback when a read fails or hangs
     // kanban #5958: `readRecent()` every reading this seat's own feed still holds [{ cents, atMs }] (its reader thread's, the last ~10 min) -
     // what fills a hole the seat's thread left in these readings (#fill)
@@ -149,7 +168,13 @@ export class DrawnAttestor {
     // `db` the seat's store (node:sqlite), where the readings are kept across a restart (kanban #1844)
     // (a `db` with no `store` keeps its words there too: drawnStoreOf, as server.js builds it)
     if (!store && db) store = drawnStoreOf(db);
-    Object.assign(this, { readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold, fetcher, now, runSource, opening, store, db, readLatest, readDeadlineMs, readRecent, log, drawFor });
+    Object.assign(this, { readPrice, selfKey, sign, verify, attestorsFor, peersFor, peerOf, due, hold, threshold, fetcher, now, runSource, opening, store, db, readLatest, readDeadlineMs, readRecent, log, drawFor, unattested, live });
+    this.ending = new Map();    // round hex -> a drawn round not yet looked at for a shortfall (kanban #6095, awaitEnd)
+    this.bornMs = now();
+    this.judging = null;        // the look at ended rounds now running beside the passes, or null
+    let kept = []; try { kept = store && store.shortfalls ? store.shortfalls().slice(0, SHORTFALLS_KEPT) : []; } catch { kept = []; }
+    this.shortfalls = kept;     // [{ round, game, held, needed, endedAtMs, owed, unknown }], newest first
+    this.marketsWithoutWord = 0; // source markets VOID with no word from any drawn seat heard, counted since this process started (kanban #6095)
     this.starts = new Map();    // round hex -> a "rises" market's value when its window opened
     this.samples = [];          // [{ atMs, price }] BigInt, this seat's own readings
     this.words = new Map();     // round hex -> this seat's word
@@ -379,6 +404,123 @@ export class DrawnAttestor {
   /** GET /attestation-word's answer for a round, or null. */
   served(roundId) { const w = this.#kept(toHex(roundId)); return w ? wordToJson(w) : null; }
 
+  /**
+   * A drawn round to look at once no word can count any more (`judgeAtMs`, kanban #6095). Only one whose window ends while this seat
+   * runs: a seat that was down past the end may have missed the attestation, so its VOID says nothing about the words.
+   */
+  awaitEnd({ roundId, game, endMs, judgeAtMs, sourced = false }) {
+    // kept in memory only, accepted: a restart loses the looks not finished (up to LOOK_FOR_MS of them), whose windows ended before the new start
+    if (endMs >= this.bornMs) this.ending.set(toHex(roundId), { roundId, game, endMs, judgeAtMs, sourced });
+  }
+
+  /** Starts the look at the ended rounds now due. Beside the passes, never awaited by one: seats that are down answer only at ASK_MS. */
+  #judgeEnded() {
+    if (this.judging || !this.live()) return;
+    const ready = [...this.ending].filter(([, r]) => this.now() >= r.judgeAtMs).slice(0, JUDGE_AT_ONCE);
+    if (!ready.length) return;
+    this.judging = Promise.all(ready.map(async ([id, r]) => {
+      let again = false;
+      try { again = await this.#lookAt(id, r); }
+      catch (e) { this.log(`[attest] ${id.slice(0, 16)}: shortfall not judged (${e && e.message ? e.message : e})`); }
+      this.ending.delete(id);
+      // put back at the end, so rounds waiting to be looked at again never keep new ones out of the batch
+      if (again) this.ending.set(id, { ...r, judgeAtMs: this.now() + LOOK_AGAIN_MS });
+    })).finally(() => { this.judging = null; });
+  }
+
+  /**
+   * One look at an ended round; true: not sure yet, look again. A drawn seat is heard when its own address answers with a word under
+   * its key, or 404: it holds none. The round is surely short when the words heard and the seats not heard cannot make the threshold.
+   * Until then it is looked at for LOOK_FOR_MS; then it counts as short when more than half of the drawn seats were heard (this seat
+   * was connected), so a seat cut off from the others writes nothing. Never when a heard seat holds the round's attestation. The
+   * deadline VOID is stored before the first look and never changes, so a seat heard without a word had none that could count: what
+   * was heard stands, and only the other seats are asked again.
+   */
+  async #lookAt(id, r) {
+    const { roundId, game, endMs, sourced } = r;
+    r.firstMs ??= this.now();
+    const notJudged = (why) => { this.log(`[attest] ${id.slice(0, 16)}: shortfall not judged: ${why}`); return false; };
+    const later = (why) => this.now() - r.firstMs < LOOK_FOR_MS || notJudged(why);
+    // a seat lets its words go STORE_KEEP_MS after signing them (a market's deadline can be days later), and then answers 404
+    if (this.now() - endMs > STORE_KEEP_MS) return notJudged('the seats may no longer hold their words');
+    const drawn = this.attestorsFor(roundId);
+    const mine = drawn ? this.unattested(roundId) : null;
+    if (mine === null) return later("the round's draw or committee is not available here");
+    if (!mine) return false;
+    r.heard ??= new Map(drawn.includes(this.selfKey) ? [[this.selfKey, Boolean(this.#kept(id))]] : []);   // key -> it holds a word
+    await Promise.all(drawn.filter((k) => !r.heard.has(k)).map(async (key) => {
+      const base = this.peerOf(roundId, key);
+      const w = base ? await this.#ask(base, id) : undefined;
+      if (w === null) r.heard.set(key, false);
+      else if (w && w.key === key && combine([w], { attestors: drawn, threshold: 1, verify: this.verify, roundId })) r.heard.set(key, true);
+    }));
+    if (!this.live()) return false;
+    const held = drawn.filter((k) => r.heard.get(k)).length, unknown = drawn.filter((k) => !r.heard.has(k));
+    // 5 or more that did not agree on one body: VOID too, but nobody owed a word
+    if (held >= this.threshold) return false;
+    // a market with a source of its own and no word at all: the source was silent, not the seats - sure only once every seat said so
+    const silent = sourced && !held;
+    const unsure = held + unknown.length >= this.threshold || (silent && unknown.length > 0);
+    const open = `${held} words seen, ${unknown.length} drawn seats not reached`;
+    if (unsure) {
+      if (this.now() - r.firstMs < LOOK_FOR_MS) return true;
+      if (r.heard.size * 2 <= drawn.length) return notJudged(open);
+    }
+    const said = await Promise.all(drawn.filter((k) => k !== this.selfKey && r.heard.has(k)).map((k) => this.#holdsAttestation(this.peerOf(roundId, k), id, drawn, roundId)));
+    if (!this.live()) return false;
+    if (said.includes(true)) { this.log(`[attest] ${id.slice(0, 16)}: not short: a seat of the round holds its attestation`); return false; }
+    // not sure by the words and no heard seat answers now: this seat cannot tell that the round is not FINAL elsewhere
+    if (unsure && !said.includes(false)) return notJudged(open);
+    if (silent) { this.marketsWithoutWord++; return false; }
+    const entry = { round: id, game, held, needed: this.threshold, endedAtMs: endMs, owed: drawn.filter((k) => r.heard.get(k) === false), unknown };
+    this.shortfalls = [entry, ...this.shortfalls].sort((a, b) => b.endedAtMs - a.endedAtMs).slice(0, SHORTFALLS_KEPT);
+    if (this.store && this.store.keepShortfall) try { this.store.keepShortfall(entry); } catch { /* memory only */ }
+    const short = (keys) => keys.map((k) => k.slice(0, 8)).join(', ');
+    const seats = [entry.owed.length && `none from ${short(entry.owed)}`, unknown.length && `not reached ${short(unknown)}`].filter(Boolean);
+    this.log(`[attest] ${id.slice(0, 16)}: VOID with ${held} of ${entry.needed} words; ${seats.join('; ')}`);
+    return false;
+  }
+
+  /**
+   * Does the seat at `base` hold 5 drawn words on this round: its GET /outcome carries the attestation's bytes, or both of a dispute's.
+   * The signatures are checked here, so no seat's word is taken for it. true, false, or undefined when it did not answer.
+   */
+  async #holdsAttestation(base, id, drawn, roundId) {
+    if (!base) return undefined;
+    let o;
+    try {
+      const res = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/outcome?round=${id}`, { signal: AbortSignal.timeout(ASK_MS) });
+      if (res.status !== 200 && res.status !== 404) return undefined;   // a proxy's 502 is no answer
+      o = res.status === 200 ? await jsonUpTo(res, OUTCOME_ANSWER_MAX) : {};
+    } catch { return undefined; }
+    return [o?.attestation, ...(Array.isArray(o?.proof) ? o.proof : [])].slice(0, 3).some((hex) => {
+      try {
+        const a = decodeAttestation(fromHex(hex));
+        // kanban #1546: a list longer than the drawn set is refused before a signature is checked
+        if (a.signatures.length > drawn.length) return false;
+        const body = { roundId: a.roundId, outcome: a.outcome, observedAtMs: a.observedAtMs };
+        const words = a.signatures.map((s) => ({ body, key: toHex(s.key), signature: toHex(s.signature) }));
+        return combine(words, { attestors: drawn, threshold: this.threshold, verify: this.verify, roundId }) !== null;
+      } catch { return false; }
+    });
+  }
+
+  /** One seat's GET /attestation-word: its word, null when it holds none (404), undefined when it did not answer so. */
+  async #ask(base, id) {
+    try {
+      const res = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/attestation-word?round=${id}`, { signal: AbortSignal.timeout(ASK_MS) });
+      if (res.status === 404) return null;
+      // kanban #2458: a word is under 1 kB - an answer past WORD_ANSWER_MAX counts as none
+      return res.status === 200 ? wordFromJson(await jsonUpTo(res, WORD_ANSWER_MAX)) ?? undefined : undefined;
+    } catch { return undefined; }
+  }
+
+  /** The words of the round's other drawn attestors, null for one that answered none. */
+  #theirWords(roundId) {
+    const id = toHex(roundId);
+    return Promise.all((this.peersFor(roundId) || []).map(async (base) => (await this.#ask(base, id)) ?? null));
+  }
+
   /** One pass: every due round's word made, the others' asked for, and an attestation of 5 held. */
   async pass() {
     const done = [];
@@ -413,6 +555,7 @@ export class DrawnAttestor {
       clearTimeout(t);
     }
     this.#flush(due);
+    this.#judgeEnded();
     // a round still due keeps its word in memory (kanban #1376); the store keeps every one
     for (const id of [...this.words.keys()].filter((k) => !due.has(k)).slice(0, Math.max(0, this.words.size - 512))) this.words.delete(id);
     for (const id of [...this.delivering.keys()].slice(0, Math.max(0, this.delivering.size - 512))) this.delivering.delete(id);
@@ -439,13 +582,7 @@ export class DrawnAttestor {
       const mine = r.source ? await this.wordForSource(r) : this.wordFor(r.roundId, r.window);
       if (!mine) return;
       const drawn = this.attestorsFor(r.roundId) || [];
-      const theirs = await Promise.all((this.peersFor(r.roundId) || []).map(async (base) => {
-        try {
-          const res = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/attestation-word?round=${id}`, { signal: AbortSignal.timeout(ASK_MS) });
-          // kanban #2458: a word is under 1 kB - an answer past WORD_ANSWER_MAX counts as no word, like a 404
-          return res.status === 200 ? wordFromJson(await jsonUpTo(res, WORD_ANSWER_MAX)) : null;
-        } catch { return null; }
-      }));
+      const theirs = await this.#theirWords(r.roundId);
       // each word checked with the drawn attestors' scheme (BIP-340, kanban #1487): a junk signature counts for nothing and never replaces a good one
       const got = combine([mine, ...theirs], { attestors: drawn, threshold: this.threshold, verify: this.verify });
       if (!got) return;

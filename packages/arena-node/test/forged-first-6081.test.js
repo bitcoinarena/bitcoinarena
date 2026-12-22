@@ -12,7 +12,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { verifiedFinal, runId } from '../src/verdict.js';
 import { agreedRunsOf } from '../src/audit-seat.js';
 import { auditorNet, auditRunFetch } from '../src/round-auditor.js';
-import { settledEntries } from '../src/arbiter.js';
+import { readAuditRun, settledEntries } from '../src/arbiter.js';
 import { h2hAuditorNet } from '../src/h2h-auditor.js';
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { encodePlayerResult, decodePlayerResult, splitSignedResult, resultId, joinSignedResult, RESULT_BYTES, FRONT_MODE } from '../../arena-protocol/src/result.js';
@@ -315,8 +315,8 @@ const settledRunOfFromServer = (answerOf) => {
     return new Response(JSON.stringify({ entries: answerOf(i) }), { status: 200 });
   };
   const round = { pubkey: fill(77), get: () => null };
-  return new Function('toHex', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfKey', 'auditEntries',
-    `${src.slice(i0, i1)}\nreturn settledRunOf;`)(toHex, () => keysHex, auditRunFetch, fetcher, round, urlOfKey, () => []);
+  return new Function('toHex', 'readAuditRun', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfKey', 'auditEntries',
+    `${src.slice(i0, i1)}\nreturn settledRunOf;`)(toHex, readAuditRun, () => keysHex, auditRunFetch, fetcher, round, urlOfKey, () => []);
 };
 
 const RIGHT_RUN = toHex(runId(resultOf(SEATS[0])));
@@ -352,11 +352,16 @@ test('settledRunOf and settledEntries give the honest run when the first seat se
 });
 
 test('settledRunOf caps each seat to committee.length results across repeated entry rows', async () => {
-  const eidHex = toHex(EID);
+  const e = {
+    roundId: RID, playerPubkey: fill(5), sessionPubkey: fill(4), stakeCommitment: fill(3), stakeMsat: 1000n, feeMsat: 0n, donationMsat: 0n, joinTick: 0,
+    worldSecret: fill(2), vssSharesRef: fill(0), stakePoint: new Uint8Array(33), feePreimage: fill(0), stakeLockOutpoint: { txid: fill(0), outIdx: 0n },
+    feeLockOutpoint: { txid: fill(0), outIdx: 0n }, claimKeyAttestationRef: fill(0),
+  };
+  const eidHex = toHex(entryId(e)), entryHex = toHex(encodeEntryContract(e));
   const good = SEATS.map((s) => signFor(s, 7)).map(toHex);
   const dupRowsFor = (seatIdx) => Array.from({ length: 7 }, (_, r) => ({
     id: eidHex,
-    entry: eidHex,
+    entry: entryHex,
     results: Array.from({ length: 7 }, (_, k) => toHex(flipSigBit(signFor(SEATS[k], 6000 + seatIdx * 100 + r * 7 + k)))),
   }));
   const runSettled = async (answerOf) => {
@@ -366,12 +371,12 @@ test('settledRunOf caps each seat to committee.length results across repeated en
   };
 
   assert.equal(
-    await runSettled((i) => (i === 0 ? dupRowsFor(0) : [{ id: eidHex, entry: eidHex, results: good }])),
+    await runSettled((i) => (i === 0 ? dupRowsFor(0) : [{ id: eidHex, entry: entryHex, results: good }])),
     COMMITTEE.length * 2,
     'one dishonest seat with 7 duplicate rows should add at most committee.length results',
   );
   assert.equal(
-    await runSettled((i) => [{ id: eidHex, entry: eidHex, results: i === 0 ? dupRowsFor(0).flatMap((r) => r.results) : good }]),
+    await runSettled((i) => [{ id: eidHex, entry: entryHex, results: i === 0 ? dupRowsFor(0).flatMap((r) => r.results) : good }]),
     COMMITTEE.length * 2,
     'one dishonest seat with 49 results in one row should be capped at committee.length',
   );
