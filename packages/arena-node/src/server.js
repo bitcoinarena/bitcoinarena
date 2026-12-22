@@ -7231,7 +7231,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // committee drawn again - held each node's loop 60-80 s at a time over 43 such rounds, so neither node answered the
     // other's GET /final-sig and none of them ever became FINAL. A FINAL that lands still runs it (`turned`).
     // §13C's VOID OR FORFEIT WAITS FOR NO POSTING (kanban #6022: 8 rounds closed days ago ran the whole close every minute): a seat past the re-run
-    // window's grace reads it and writes nothing. Only its peers are asked again, below: one not reached yet may hold the agreed re-run.
+    // window's grace reads it and writes nothing. Its peers are still asked, below: one not reached yet may hold the agreed re-run.
     const ruled = (f) => f.state === 'VOID' || f.state === 'FORFEIT';
     const postingShort = () => stored.some((r) => {
       if (decidedHere(r.entryId)) return false;
@@ -7303,6 +7303,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return;
       }
       let turned = false;
+      const ruledRuns = [];
       for (const r of short) {
         await breathe();
         let g;
@@ -7330,13 +7331,22 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         try { standing = resultFinality(round, roundIdBytes, r.entryId); was = standing.state; } catch { continue; }
         if (was === FINAL) { try { await fileLateObjection(roundIdBytes, r.entryId, standing); } catch (e) { console.error(`[slash] ${e.message}`); } continue; }
         try { if (await gatherFinal(roundIdBytes, r.entryId)) turned = true; } catch (e) { console.error(`[final] ${e.message}`); }
-        if (pastWindow && isFinal(r.entryId) && ruled(standing) && standing.published !== true) {
-          try { await rerunAndFile(roundIdBytes, r.entryId); } catch (e) { console.error(`[rerun] ${e.message}`); }
-        }
+        if (pastWindow && isFinal(r.entryId) && ruled(standing) && standing.published !== true) ruledRuns.push(r.entryId);
       }
       if (shuttingDown) return;
-      if (turned || windowDue() || finalSince() || unposted() || suspendedShort() || pendingShort()
-        || (pastWindow && postingShort())) {
+      const closeDue = turned || windowDue() || finalSince() || unposted() || suspendedShort() || pendingShort()
+        || (pastWindow && postingShort());
+      // A RULED RUN'S PEERS ARE ASKED HERE ONLY WHEN NO CLOSE RUNS, which asks them itself, and after every other run's FINAL check above. One call can
+      // take the agreed re-run and its FINAL signatures at once, or write §13C's outcome: then the close follows in this pass, as for any turn.
+      if (!closeDue) {
+        for (const eid of ruledRuns) {
+          await breathe();
+          try { await rerunAndFile(roundIdBytes, eid); } catch (e) { console.error(`[rerun] ${e.message}`); }
+          if (!ruled(resultFinality(round, roundIdBytes, eid)) || decidedHere(eid)) turned = true;
+        }
+        if (shuttingDown) return;
+      }
+      if (closeDue || turned) {
         for (const k of dueNow()) dueDone.add(k);
         stakes = settleTheStakes(roundIdBytes, { replayed: closed.replayed, gathered })
           .catch((e) => { console.error(`[verify] ${e.message}`); return { ok: false, why: e.message }; });
