@@ -4,7 +4,8 @@
  * THE HEALTH WATCHER'S "A ROUND ENDED SHORT OF ATTESTOR WORDS" CHECK (kanban #6095). A seat that took part in a drawn round lists it in
  * GET /duty attestShortfalls once it is VOID and short of words (drawn-attestor.js has the rule), so every answering seat is asked.
  * Each round is said once, the rounds new in one pass in one message, with the drawn seats that owed a word and those not reached;
- * never repeated and never "resolved" (the round leaving a list of 20 changes nothing).
+ * never repeated and never "resolved" (the round leaving a list of 20 changes nothing). A `late` entry (kanban #6169) is a VOID round
+ * whose words agree by now: it names no seat.
  */
 const HEX32 = /^[0-9a-f]{64}$/;
 // a round that ended longer ago than this is not news, and may be forgotten without being said again. Above the longest market deadline
@@ -26,17 +27,19 @@ export async function gatherShortfalls(io, cfg, f) {
 function entryOf(e, nowMs) {
   const count = (n) => Number.isInteger(n) && n >= 0 && n <= 16;
   const hex = (x) => typeof x === 'string' && HEX32.test(x);
-  if (!e || !hex(e.round) || !count(e.held) || !count(e.needed) || e.needed < 1 || e.held >= e.needed) return null;
+  if (!e || !hex(e.round) || !count(e.held) || !count(e.needed) || e.needed < 1 || (e.held >= e.needed) !== (e.late === true)) return null;
   if (!Number.isFinite(e.endedAtMs) || e.endedAtMs > nowMs || nowMs - e.endedAtMs > SHORTFALL_NEWS_MS || !Array.isArray(e.owed)) return null;
   const keys = (list) => (Array.isArray(list) ? list.filter(hex).slice(0, 16) : []);
-  const owed = keys(e.owed), unknown = keys(e.unknown);
-  if (!owed.length && !unknown.length) return null;   // a seat lists a short round with at least one seat without a word
+  const late = e.late === true, owed = late ? [] : keys(e.owed), unknown = late ? [] : keys(e.unknown);
+  if (!late && !owed.length && !unknown.length) return null;   // a seat lists a short round with at least one seat without a word
   return { round: e.round, game: typeof e.game === 'string' ? e.game.replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 40) : '', held: e.held, needed: e.needed,
-    endedAtMs: e.endedAtMs, owed, unknown };
+    endedAtMs: e.endedAtMs, owed, unknown, late };
 }
 
 // two seats' lists of one round: a seat in neither `owed` nor `unknown` of a list gave that list's writer a word, and owes nothing
 function merged(a, b) {
+  // one seat saw the words agree: the other's missing words were not missing for good, so no seat is named
+  if (a.late || b.late) return { ...a, held: Math.max(a.held, b.held), owed: [], unknown: [], late: true };
   const lacks = (e, k) => e.owed.includes(k) || e.unknown.includes(k);
   return { ...a, held: Math.max(a.held, b.held), owed: [...new Set([...a.owed, ...b.owed])].filter((k) => lacks(a, k) && lacks(b, k)),
     unknown: a.unknown.filter((k) => b.unknown.includes(k)) };
@@ -57,6 +60,7 @@ export function shortfallProblems(f, st, { problems, nowMs, seatName, appName })
   const all = [...rounds.values()].sort((a, b) => b.endedAtMs - a.endedAtMs);
   // a seat not reached is not blamed: its own line, never among those without a word
   const seatsOf = (e) => {
+    if (e.late) return ['signed late or not gathered in time: the words agree now, no seat is named'];
     const said = [e.owed.length && `no word from: ${names(e.owed)}`, e.unknown.length && `not reached: ${names(e.unknown)}`].filter(Boolean);
     return said.length ? said : ['no seat lacks a word in every list'];
   };
@@ -67,6 +71,6 @@ export function shortfallProblems(f, st, { problems, nowMs, seatName, appName })
     : [...all.slice(0, ROUNDS_SHOWN).map((e) => `${e.round.slice(0, 8)} (${appName(e.game)}) ${counted(e)}, ${seatsOf(e).join('; ')}`),
       ...(all.length > ROUNDS_SHOWN ? [`and ${all.length - ROUNDS_SHOWN} more rounds, in GET /duty of the seats`] : [])];
   problems.push({ key: one ? `shortfall:${first.round}` : 'shortfalls', once: Object.fromEntries(all.map((e) => [`shortfall:${e.round}`, e.endedAtMs])), ticket: '6095',
-    title: one ? `round ${first.round.slice(0, 8)} (${appName(first.game)}) VOID: ${counted(first)} attestor words${first.unknown.length ? ' seen' : ''}` : `${all.length} rounds VOID short of attestor words`,
+    title: one ? `round ${first.round.slice(0, 8)} (${appName(first.game)}) VOID: ${counted(first)} attestor words${first.late ? ', signed late' : first.unknown.length ? ' seen' : ''}` : `${all.length} rounds VOID short of attestor words`,
     lines, tried: ['nothing (read-only)'], needs: 'the [attest] lines of those seats read, see #6095', alert: true });
 }

@@ -23,7 +23,8 @@
  *              - a drop matched by the same e-cash arriving at another of ours (same federation, neighbouring readings) or announced in
  *              HW_GATEWAY_MOVES (ops/gateway-moves.json) is our own move: a plain "moved ... gw-c -> gw-b" line, not red (2026-11-21)
  *              - a receive that first netted the receiver's own open drop is matched by its whole amount; that drop is judged again (#4039)
- *           h. a drawn round VOID with fewer attestor words than it needs (the seats' GET /duty attestShortfalls, kanban #6095,
+ *           h. a drawn round VOID with fewer attestor words than it needs, or whose words agree only by now ("signed late", #6169)
+ *              (the seats' GET /duty attestShortfalls, kanban #6095,
  *              tools/health-watcher-shortfall.mjs): each round once, a pass's new rounds in one message, with the seats that owed a word
  *   FIX     what has a safe runbook, each behind guards and a rate limit, and rechecked on the next pass before it is ever done again:
  *           - a test host seat down two passes: restart that one unit (load1 < 12, :03-:08 of a quarter only - never across a seating,

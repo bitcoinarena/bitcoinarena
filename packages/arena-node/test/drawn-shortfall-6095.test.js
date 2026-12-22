@@ -13,6 +13,7 @@ import { openStore } from '../src/store.js';
 import { Roster } from '../src/roster.js';
 import { DrawnAttestor, drawnStoreOf, drawnTimers, READ_MS, SHORTFALLS_KEPT, STORE_KEEP_MS } from '../src/drawn-attestor.js';
 import { DatabaseSync } from 'node:sqlite';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { contractFor, b32, opts } from './window-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
 import { HOSTED } from './plugins/hosted.js';
@@ -47,7 +48,7 @@ function drawnSeat(i) {
   return createServer((req, res) => {
     if (offline) return req.socket.destroy();
     const rid = new URL(req.url, 'http://x').searchParams.get('round');
-    if (i >= SIGNING || !/^[0-9a-f]{64}$/.test(rid || '')) { res.writeHead(404); return res.end(); }
+    if (i >= SIGNING || !/^[0-9a-f]{64}$/.test(rid || '')) { res.writeHead(404); return res.end('this seat holds no word on that round\n'); }
     const body = { roundId: fromHex(rid), outcome: 0, observedAtMs: BigInt(testNow()) };
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(wordToJson({ body, key: OTHERS[i], signature: toHex(schnorr.sign(attestationBodyId(body), secretOf(i))) })));
@@ -55,6 +56,7 @@ function drawnSeat(i) {
 }
 
 const duty = { status: () => ({ ok: true, days: [] }), attach() {}, stop() {} };
+const noWord = () => new Response('this seat holds no word on that round\n', { status: 404 });
 
 test('#6095 a drawn round VOID with 3 of 5 words: listed in GET /duty once no word can count, and after a restart', { timeout: 150000 }, async () => {
   const fakes = OTHERS.map((_, i) => drawnSeat(i));
@@ -154,7 +156,7 @@ function observer({ words = [], down = new Set(), holds = [], bad = new Set(), i
       if (down.has(i)) throw new Error('connection refused');
       if (bad.has(i)) return new Response('bad gateway', { status: 502 });
       if (u.includes('/outcome?')) return new Response(JSON.stringify(holds[i] ? { state: 'ATTESTED', attestation: holds[i] } : { state: 'VOID' }));
-      return words[i] === undefined ? new Response('', { status: 404 }) : new Response(JSON.stringify(wordOf(i, rid, words[i]))); }, ...over });
+      return words[i] === undefined ? noWord() : new Response(JSON.stringify(wordOf(i, rid, words[i]))); }, ...over });
   const look = async (ms) => { at.ms = ms; await seat.pass(); await seat.judging; };
   const judge = async (rid = RID, endMs = ENDED) => { seat.awaitEnd({ roundId: rid, game: 'g', endMs, judgeAtMs: endMs + 660000, sourced }); await look(endMs + 660000); };
   return { seat, at, judge, look };
@@ -163,7 +165,7 @@ const FIRST = ENDED + 660000, MIN = 60000;
 const own = (seat, rid = RID) => seat.words.set(toHex(rid), wordFromJson(wordOf(0, rid)));
 const brief = (seat) => seat.shortfalls.map((e) => ({ held: e.held, owed: e.owed.map((k) => KEYS.indexOf(k)), unknown: e.unknown.map((k) => KEYS.indexOf(k)) }));
 
-test('#6095 words that come late, but before no word can count, leave no entry', async () => {
+test('#6095 no look while words can still count', async () => {
   const words = [];
   const { seat, at } = observer({ words });
   seat.awaitEnd({ roundId: RID, game: 'g', endMs: ENDED, judgeAtMs: ENDED + 660000 });
@@ -175,13 +177,114 @@ test('#6095 words that come late, but before no word can count, leave no entry',
   await seat.pass();
   await seat.judging;
   assert.equal(at.asked, 1);
+});
+
+const late = (held) => ({ round: toHex(RID), game: 'g', held, needed: 5, endedAtMs: ENDED, owed: [], unknown: [], late: true });
+
+test('#6169 five words that agree on a VOID round are listed as late, naming nobody', async () => {
+  const lines = [], db = new DatabaseSync(':memory:');
+  const { seat, judge } = observer({ words: [undefined, 0, 0, 0, 0, 0], store: drawnStoreOf(db), log: (l) => lines.push(l) });
+  await judge();
+  assert.deepEqual(seat.shortfalls, [late(5)]);
+  assert.deepEqual(drawnStoreOf(db).shortfalls(), [late(5)]);
+  assert.deepEqual(lines, [`[attest] ${toHex(RID).slice(0, 16)}: VOID here, yet 5 words agree on one body now: signed late, or not gathered in time`]);
+});
+
+test('#6169 `held` counts the words over the agreed body, this seat\'s own with them', async () => {
+  const { seat, judge } = observer({ words: [undefined, 0, 0, 0, 0, 1] });
+  own(seat);
+  await judge();
+  assert.deepEqual(seat.shortfalls, [late(5)]);
+});
+
+test('#6169 five words and no seat that answers what it holds: asked again, listed once one does', async () => {
+  const lines = [], holds = new Set([1, 2, 3, 4, 5, 6]);
+  const words = [undefined, 0, 0, 0, 0, 0];
+  const answer = observer({ words }).seat.fetcher;
+  const { seat, judge, look } = observer({ log: (l) => lines.push(l),
+    fetcher: async (u) => (u.includes('/outcome?') && holds.has(Number(/seat(\d)/.exec(u)[1])) ? new Response('bad gateway', { status: 502 }) : answer(u)) });
+  await judge();
+  assert.deepEqual([seat.shortfalls, lines], [[], []]);
+  holds.clear();
+  await look(FIRST + MIN);
+  assert.deepEqual(seat.shortfalls, [late(5)]);
+});
+
+test('#6169 five words and a seat that holds the attestation: not listed', async () => {
+  const holds = [];
+  holds[6] = attestation([1, 2, 3, 4, 5]);
+  const { seat, judge } = observer({ words: [undefined, 0, 0, 0, 0, 0], holds });
+  await judge();
   assert.deepEqual(seat.shortfalls, []);
+});
+
+test('#6169 a dispute proof is read from a seat\'s answer, attestation or none', async () => {
+  for (const proof of [['00', attestation([1, 2, 3, 4, 5])], [attestation([1, 2, 3, 4, 5])]]) {
+    const answer = observer({ words: [undefined, 0, 0] }).seat.fetcher;
+    const { seat, judge } = observer({ fetcher: async (u) => (u.includes('/outcome?') ? Response.json({ state: 'DISPUTED', proof }) : answer(u)) });
+    await judge();
+    assert.deepEqual(seat.shortfalls, [], `${proof.length} proofs`);
+  }
+});
+
+test('#6169 a 404 that is not the seat\'s own is no answer: the seat is not reached, not "no word"', async () => {
+  for (const [body, listed] of [
+    ['404 page not found\n', [{ held: 2, owed: [0, 3], unknown: [4, 5, 6] }]],
+    ['this seat holds no word of its own on that round\n', [{ held: 2, owed: [0, 3, 4, 5, 6], unknown: [] }]],   // an older seat's
+  ]) {
+    const answer = observer({ words: [undefined, 0, 0] }).seat.fetcher;
+    const { seat, judge, look } = observer({ fetcher: async (u) => (/seat[456]\/attestation-word/.test(u) ? new Response(body, { status: 404 }) : answer(u)) });
+    await judge();
+    await to30(look);
+    assert.deepEqual(brief(seat), listed, body);
+  }
+});
+
+test('#6169 a tunnel\'s 404 or page to GET /outcome does not say the seat holds no attestation', async () => {
+  for (const [status, body] of [[404, '404 page not found\n'], [200, '<html>sign in</html>']]) {
+    const answer = observer({ words: [undefined, 0, 0] }).seat.fetcher;
+    const { seat, judge, look } = observer({ fetcher: async (u) => {
+      if (u.includes('/outcome?')) return new Response(body, { status });
+      if (/seat[456]\//.test(u)) throw new Error('connection refused');
+      return answer(u);
+    } });
+    await judge();
+    await to30(look);
+    assert.deepEqual(seat.shortfalls, [], `${status}`);
+  }
+});
+
+test('#6169 16 answers of 4 MB hold the loop under 50 ms in one piece', async () => {
+  // what costs JSON.parse most per byte: many small arrays
+  const big = `{"state":"VOID","pad":[${'[[]],'.repeat(830000)}0]}`;
+  assert.ok(big.length > 4_000_000 && big.length <= 4 * 1024 * 1024);
+  const answer = observer({ words: [undefined, 0, 0] }).seat.fetcher, bytes = Buffer.from(big);
+  let sent = 0;
+  // each on its own turn of the loop, as answers from the network come
+  const { seat, at } = observer({ fetcher: async (u) => {
+    if (!/seat[12]\/outcome/.test(u)) return answer(u);
+    await new Promise((ok) => setTimeout(ok, 20 * ++sent));
+    return new Response(bytes);
+  } });
+  for (let i = 0; i < 8; i++) seat.awaitEnd({ roundId: new Uint8Array(32).fill(i + 1), game: 'g', endMs: ENDED, judgeAtMs: ENDED + 660000 });
+  const delay = monitorEventLoopDelay({ resolution: 1 });
+  at.ms = ENDED + 660000;
+  delay.enable();
+  await seat.pass();
+  await seat.judging;
+  delay.disable();
+  assert.deepEqual([sent, seat.shortfalls.length], [16, 8]);
+  assert.ok(delay.max / 1e6 < 50, `held ${Math.round(delay.max / 1e6)} ms`);
 });
 
 test('#6095 no entry for 5 words that disagree, a round this record does not hold VOID, or one that ended before this seat started', async () => {
   const split = observer({ words: [undefined, 0, 0, 1, 1, 1] });
   await split.judge();
   assert.deepEqual([split.at.asked, split.seat.shortfalls], [1, []]);
+  const said = [];
+  const loud = observer({ words: [undefined, 0, 0, 1, 1, 1], log: (l) => said.push(l) });
+  await loud.judge();
+  assert.deepEqual(said, [`[attest] ${toHex(RID).slice(0, 16)}: not short: 5 words seen, no 5 of them over one body`]);
   const stands = observer({ isVoid: false });
   await stands.judge();
   assert.deepEqual([stands.at.asked, stands.seat.shortfalls], [1, []]);
@@ -222,7 +325,7 @@ test('#6095 seats that never answer about an ended round do not delay the next w
 test('#6095 rounds that ended together are asked together, at most 8 at a time', async () => {
   let release, asked = new Set();
   const gate = new Promise((ok) => { release = ok; });
-  const { seat, at } = observer({ fetcher: (u) => { asked.add(u.split('round=')[1]); return gate.then(() => new Response('', { status: 404 })); } });
+  const { seat, at } = observer({ fetcher: (u) => { asked.add(u.split('round=')[1]); return gate.then(noWord); } });
   for (let i = 0; i < 10; i++) seat.awaitEnd({ roundId: new Uint8Array(32).fill(i + 1), game: 'g', endMs: ENDED, judgeAtMs: ENDED + 660000 });
   at.ms = ENDED + 660000;
   await seat.pass();
@@ -239,7 +342,7 @@ test('#6095 a seat closed while it asks writes nothing more', async () => {
   let release, open = true;
   const gate = new Promise((ok) => { release = ok; }), written = [];
   const store = { word: () => null, shortfalls: () => [], keepShortfall: (e) => written.push(e) };
-  const { seat, at } = observer({ store, live: () => open, fetcher: () => gate.then(() => new Response('', { status: 404 })) });
+  const { seat, at } = observer({ store, live: () => open, fetcher: () => gate.then(noWord) });
   seat.awaitEnd({ roundId: RID, game: 'g', endMs: ENDED, judgeAtMs: ENDED + 660000 });
   at.ms = ENDED + 660000;
   await seat.pass();
@@ -273,7 +376,7 @@ test('#6095 this seat cut off from the others writes nothing; reachable again, t
   }
 });
 
-test('#6095 five signed and one of them down at the look: not "4 of 5", and no entry once it answers', async () => {
+test('#6095 five signed and one of them down at the look: not "4 of 5", and listed as late once it answers', async () => {
   const down = new Set([4]);
   const { seat, at, judge, look } = observer({ words: [undefined, 0, 0, 0, 0], down });
   own(seat);
@@ -282,7 +385,7 @@ test('#6095 five signed and one of them down at the look: not "4 of 5", and no e
   down.clear();
   at.fetched.length = 0;
   await look(FIRST + MIN);
-  assert.deepEqual([at.fetched, seat.shortfalls], [[4], []], 'only the seat not heard from is asked again');
+  assert.deepEqual([at.fetched, seat.shortfalls], [[4], [late(5)]], 'only the seat not heard from is asked again');
 });
 
 test('#6095 short with seats down when their words could not make 5: listed at once, those seats as unknown', async () => {

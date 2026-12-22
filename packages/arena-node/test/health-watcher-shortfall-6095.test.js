@@ -120,3 +120,32 @@ test('#6095 a round with no seat heard without a word blames none: it names thos
     '• not reached: seat 4, seat 5, seat 6',
     'Tried: nothing (read-only)']]);
 });
+
+const lateEntry = (over = {}) => entry({ held: 5, owed: [], unknown: [], late: true, ...over });
+
+test('#6169 a round signed late is said, naming no seat', async () => {
+  const w = world({ 0: [lateEntry()] });
+  await run(w, {});
+  assert.deepEqual(w.posts.map((p) => p.split('\n').slice(0, 3)), [[
+    '[health-watcher] #6095 @owner PROBLEM: round abababab (Up/Down) VOID: 5 of 5 attestor words, signed late',
+    '• signed late or not gathered in time: the words agree now, no seat is named',
+    'Tried: nothing (read-only)']]);
+});
+
+test('#6169 one list says late, another short: one message that names no seat', async () => {
+  for (const lists of [{ 0: [lateEntry()], 1: [entry()] }, { 0: [entry()], 1: [lateEntry()] }]) {
+    const w = world(lists);
+    await run(w, {});
+    assert.equal(w.posts.length, 1);
+    assert.match(w.posts[0], /5 of 5 attestor words, signed late\n• signed late/);
+    assert.doesNotMatch(w.posts[0], /seat \d|node ee/);
+  }
+});
+
+test('#6169 `late` and the count must agree; a late entry\'s names are not read', async () => {
+  const w = world({ 0: [lateEntry({ round: hexOf(1), held: 4 }), entry({ round: hexOf(2), held: 5 }), lateEntry({ round: hexOf(3), owed: [keyOf(2)] })] });
+  await run(w, {});
+  assert.equal(w.posts.length, 1);
+  assert.match(w.posts[0], /round 03030303/);
+  assert.doesNotMatch(w.posts[0], /seat 3/);
+});
