@@ -29,24 +29,35 @@ export function handoverWallet({ on, seedHex, nwc = null }) {
 /** How far ahead, and how many of the chosen node's rounds, the login page reads to decide the pocket (kanban #5412). */
 export const POCKET_LOOK_AHEAD_MS = 36 * 3600 * 1000;
 export const POCKET_ROUNDS_READ = 8;
+/** At most this many listed rounds decide the pocket; a node that lists more keeps the seed hand-over (kanban #6065). */
+export const POCKET_ROUNDS_MOST = 64;
 
 /**
  * THE POCKET ONLY WHERE ITS ROUNDS ARE (kanban #5412, decision (a1) 2026-12-18): the seats sign a pocket ticket only on rounds of protocol 42
  * or later, and a day's rounds keep the protocol of their grid - so during a roll, and on the day after it, a node offers 41 rounds only. With
  * the pocket on, such a node's tab holds no seed and no money of its own, and no paid entry could be made there. So the flag alone does not
- * decide: the pocket goes to the node only when every one of its listed rounds (up to POCKET_ROUNDS_READ, within POCKET_LOOK_AHEAD_MS)
+ * decide: the pocket goes to the node only when every one of its listed rounds (within POCKET_LOOK_AHEAD_MS; read POCKET_ROUNDS_READ at a time, kanban #6065)
  * runs the pocket rule (kanban #6026: one 41 round among them keeps the seed); else the seed is handed over as before the pocket. A round counts only by its contract read from the node, whose bytes
  * must hash to the id it is listed under. `readJson(url)`, `readBytes(url)` the page's bounded readers. -> { on, why, round?, protocol? }
  */
 export async function pocketForNode({ base, readJson, readBytes, decode = decodeRoundContract, idOf = roundIdOf, most = POCKET_ROUNDS_READ }) {
   let listed = null; try { listed = await readJson(`${base}/rounds?next=1&ahead=${POCKET_LOOK_AHEAD_MS}`); } catch { listed = null; }
-  const rows = ((listed && Array.isArray(listed.rounds)) ? listed.rounds : []).filter((r) => r && /^[0-9a-f]{64}$/.test(String(r.id))).slice(0, most);
+  const rows = ((listed && Array.isArray(listed.rounds)) ? listed.rounds : []).filter((r) => r && /^[0-9a-f]{64}$/.test(String(r.id)));
   if (!rows.length) return { on: false, why: 'the node lists no round' };
-  const read = await Promise.all(rows.map(async (r) => {
+  if (rows.length > POCKET_ROUNDS_MOST) return { on: false, why: `the node lists ${rows.length} rounds, more than are read` };
+  const readOne = async (r) => {
     let b = null; try { b = await readBytes(`${base}/round?id=${r.id}`); } catch { b = null; }
     let c = null; try { c = b ? decode(b) : null; } catch { c = null; }
     return c && toHex(idOf(c)) === r.id ? { id: r.id, protocol: Number(c.protocolVersion) } : null;
-  }));
+  };
+  // kanban #6065: EVERY LISTED ROUND, not the first `most`. The list is sorted by start: once Next Block and Rock Paper Scissors run at 42 all day,
+  // the first 8 can all be theirs while Up or Down (41) and Orange Pill Run (40) stand behind them - the pocket went on and could pay neither.
+  // `most` at a time, and no more once one is found that takes no pocket.
+  const read = [];
+  for (let i = 0; i < rows.length; i += most) {
+    read.push(...await Promise.all(rows.slice(i, i + most).map(readOne)));
+    if (!read.every((x) => x && runsPocketRule(x.protocol))) break;
+  }
   // kanban #6026: EVERY round read must take the pocket. A node that lists today's 41 rounds beside the next day's 42 grid (posted a day
   // ahead) keeps the seed hand-over: a pocket tab holds no seed and could pay none of today's rounds (12-21: every paid entry refused).
   const all = read.length > 0 && read.every((x) => x && runsPocketRule(x.protocol));

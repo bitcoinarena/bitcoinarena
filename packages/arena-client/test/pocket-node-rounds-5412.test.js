@@ -9,7 +9,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { pocketForNode, handoverWallet, POCKET_ROUNDS_READ } from '../src/verify-pocket.js';
+import * as verifyPocket from '../src/verify-pocket.js';
+const { pocketForNode, handoverWallet, POCKET_ROUNDS_READ, POCKET_ROUNDS_MOST = 64 } = verifyPocket;   // POCKET_ROUNDS_MOST: kanban #6065
 import { pocketLobby, pocketPaysRound } from '../src/pocket-lobby.js';
 import { encodeRoundContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -68,6 +69,22 @@ test('#5412 at most POCKET_ROUNDS_READ rounds are read', async () => {
   const n = node(rows);
   await pocketForNode({ base: 'https://seat.example', ...n });
   assert.equal(n.asked.filter((u) => u.includes('/round?id=')).length, POCKET_ROUNDS_READ);
+});
+
+test('#6065 one 41 round behind the first eight 42 rounds keeps the seed: every listed round decides', async () => {
+  // the lists of 2026-12-23: Next Block and Rock Paper Scissors at 42 come first, Up or Down (41) and Orange Pill Run stand behind them
+  const front = Array.from({ length: POCKET_ROUNDS_READ }, (_, i) => rowOf(contractAt(POCKET_VERSION, i)));
+  const pf = await pocketForNode({ base: 'https://seat.example', ...node([...front, rowOf(contractAt(41, 90))]) });
+  assert.equal(pf.on, false);
+  assert.match(pf.why, /protocol 42, 41/);
+  // and three full reads of 42 rounds alone are the pocket
+  const all42 = await pocketForNode({ base: 'https://seat.example', ...node(Array.from({ length: 3 * POCKET_ROUNDS_READ }, (_, i) => rowOf(contractAt(POCKET_VERSION, i)))) });
+  assert.equal(all42.on, true);
+});
+
+test('#6065 a node that lists more rounds than are read keeps the seed', async () => {
+  const n = node(Array.from({ length: POCKET_ROUNDS_MOST + 1 }, (_, i) => rowOf(contractAt(POCKET_VERSION, i))));
+  assert.equal((await pocketForNode({ base: 'https://seat.example', ...n })).on, false);
 });
 
 test('#5412 the lobby\'s pocket does not ask the frame for a round below 42, and says why', async () => {
