@@ -55,6 +55,7 @@ import { transcriptHash, transcriptHashFor, decodeTranscript } from '../../arena
 import { checkObjectionBundle } from './objection-check.js';
 import { resultOfAnother, runId, verifiedFinal } from './verdict.js';
 import { entryForSlash } from './slash-owing.js';
+import { MAX_ENTRIES } from './round-auditor.js';
 import { REMAINDER_FEE_MARGIN_MSAT } from './liquidation-claims.js';
 import { tweakPoint, combine, pointFromScalar } from './curve.js';
 import { keyedPay, payoutOf, PAYOUT, runPayouts } from './keyed-payout.js';
@@ -303,24 +304,27 @@ const isHexText = (s) => typeof s === 'string' && s.length % 2 === 0 && !/[^0-9a
 const isHexList = (a) => Array.isArray(a) && a.every(isHexText);
 
 /**
- * ONE SEAT'S GET /audit-run, PARSED BEFORE IT MEETS ANOTHER'S (kanban #6096). Null when any part of it is not of the type a seat writes: that seat gave no answer.
+ * ONE SEAT'S GET /audit-run, PARSED BEFORE IT MEETS ANOTHER'S (kanban #6096). Null when any part of it is not of the type a seat writes, or it has more than
+ * `mostRows` rows: that seat gave no answer.
  * A row whose bytes are not the entry of its id in this round, or are an entry nothing can be computed from (they do not encode again, or the fee and the donation
- * are above the stake), is not taken, and is counted in `left`, so it cannot stand in for that entry or stop the reading.
+ * are above the stake), is not taken, and is counted in `left`, so it cannot stand in for that entry or stop the reading. So is a row of an id already taken.
  */
-export function readAuditRun(answer, roundId) {
-  if (!answer || !Array.isArray(answer.entries)) return null;
-  const rid = toHex(roundId), entries = [];
+export function readAuditRun(answer, roundId, mostRows = MAX_ENTRIES) {
+  if (!answer || !Array.isArray(answer.entries) || answer.entries.length > mostRows) return null;
+  const rid = toHex(roundId), entries = [], taken = new Set();
   let left = 0;
   for (const e of answer.entries) {
     if (!e) return null;
     const { id, entry, results = [], reruns = [], finals = [] } = e;
     if (!isHexText(id) || !isHexText(entry) || !isHexList(results) || !isHexList(reruns) || !isHexList(finals)) return null;
+    if (taken.has(id)) { left++; continue; }
     let contract, owed;
     try {
       contract = decodeEntryContract(fromHex(entry));
       if (toHex(entryIdOf(contract)) !== id || toHex(contract.roundId) !== rid) { left++; continue; }
       owed = entryForSlash(contract);
     } catch { left++; continue; }
+    taken.add(id);
     entries.push({ id, contract, owed, entry, results, reruns, finals });
   }
   return { entries, left };
@@ -334,7 +338,8 @@ export function readAuditRun(answer, roundId) {
  */
 export function settledEntries({ run, roundId, contract, committee, finalAfterMs }) {
   const out = [];
-  for (const e of readAuditRun(run, roundId)?.entries || []) {
+  // `run` may join several seats' answers, so the row cap on one answer does not hold for it
+  for (const e of readAuditRun(run, roundId, Infinity)?.entries || []) {
     const x = e.contract, eid = fromHex(e.id);
     const results = new Map();    // run hex -> { outcome, score }
     const records = e.results.map(fromHex).filter((r) => !resultOfAnother(r, roundId, x.playerPubkey));

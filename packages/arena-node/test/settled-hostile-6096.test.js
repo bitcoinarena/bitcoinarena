@@ -136,3 +136,23 @@ test('changed entry bytes filed under their own new id never stop the reading or
   const honest = count(HONEST), ids = new Set(honest.map((e) => e.entryId));
   assert.deepEqual(count({ entries: [...made, rowA, rowB] }).filter((e) => ids.has(e.entryId)), honest);
 });
+
+test('a second row of an entry id is left out and counted, and the first row taken stays', () => {
+  const got = arbiter.readAuditRun({ entries: [{ ...rowA, entry: '00' }, rowA, rowB, { ...rowA, results: [] }] }, ROUND);
+  assert.equal(got.left, 2);
+  assert.deepEqual(got.entries.map((e) => e.id), [rowA.id, rowB.id]);
+  assert.deepEqual(got.entries[0].results, rowA.results);
+});
+
+test('an answer of more than 4096 rows is no answer, and none of its rows is read', () => {
+  assert.equal(arbiter.readAuditRun({ entries: Array(4096).fill(rowA) }, ROUND).left, 4095);
+  const rows = Array(4097).fill(rowA);
+  Object.defineProperty(rows, 0, { get: () => assert.fail('a row was read') });
+  assert.equal(arbiter.readAuditRun({ entries: rows }, ROUND), null);
+});
+
+test('the rows of several seats together may pass 4096: every one is counted', async () => {
+  const run = await read({ entries: Array.from({ length: 4096 }, (_, i) => row({ ...entry(0x0c), joinTick: i })) }, 1);
+  assert.equal(run.length, 4096 + 2);
+  assert.deepEqual(run.filter((e) => e.entryId === rowA.id || e.entryId === rowB.id), count(HONEST));
+});
