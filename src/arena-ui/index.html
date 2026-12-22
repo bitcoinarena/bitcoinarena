@@ -8162,7 +8162,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         }
       };
       const takeBack = async (round, index, closeMs) => {
-        const k = round + ':' + index, done = new Set(), sent = new Set(), sure = new Set(), seats = roundSeats(round), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
+        const k = round + ':' + index, done = new Set(), sent = new Set(), sure = new Set(); let closedAt = closeMs; const seats = roundSeats(round), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
         const made = () => (window.ARENA_ORDER_MADE || {})[k] || { entries: [], nodes: [] };
         taken.set(k, closeMs);
         const joins = () => { const j = window.ARENA_JOIN; return !!(j && j.round === round && j.state === 'joining'); };   // its join may still make an entry
@@ -8177,6 +8177,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               sent.add(e);
               const got = await window.ARENA_ORDER_ACTS.cancel(e, { entryIdHex: e, roundIdHex: round, nodes: made().nodes, order: { index, sessionKeyPkcs8: made().key || null } }).catch((x) => ({ ok: false, why: x && x.message }));
               const shut = !!got && (got.seats || []).filter((r) => /the market closed/.test(String(r.why || ''))).length >= 2;   // nothing trades any more: what it holds is read once
+              if (shut) closedAt = Math.min(closedAt, Date.now());
               if (!shut && (!got || !got.ok)) continue;
               if (!shut) console.log('[arena] #6086 order ' + e.slice(0, 16) + ' was not placed: its cancel is with the seats');
               // THE CANCEL COUNTS WITH ITS BATCH, and an order that traded before that keeps what it bought. The seats' books are read until more than half of those that
@@ -8199,7 +8200,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         } finally { back.delete(k); going.delete(k); }
         // THE CLOSE CAME FIRST: what no two books have settled is looked at once more after the last batch can have been signed, so an order that traded in the last
         // seconds is not left as "not placed"
-        lastLook(round, () => made().entries.filter((e) => !sure.has(e)), seats.length ? seats : made().nodes, closeMs).catch((e) => console.error('[arena] #6086 ' + (e && e.message ? e.message : e)));
+        lastLook(round, () => made().entries.filter((e) => !sure.has(e)), seats.length ? seats : made().nodes, closedAt).catch((e) => console.error('[arena] #6086 ' + (e && e.message ? e.message : e)));
       };
       return {
           seatsOf, takeBack,
