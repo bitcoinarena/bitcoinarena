@@ -14776,6 +14776,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!look) return '';
         const pay = big(look.payoutMsat), stake = big(look.stakeMsat), refund = big(look.refundMsat), got = big(creditedMsat);
         const st = look.stake || {}, po = look.payout || {};
+        // kanban #6050: the stake comes back some seconds before the winnings - "No payout" is said only once the payout is decided as none
+        const open = !!po.state && !['none', 'gone', 'lost'].includes(po.state), none = open ? '' : 'No payout this round: ';
+        const your = open && !st.refused ? 'Your ' : 'your ';
         let what;
         if (pay > 0n) what = 'You won: ' + sats(pay) + ' payout' + (stake > 0n ? ' and your ' + sats(stake) + ' stake back' : '');
         // kanban #2913 (feedback #178): what came back is named as what it was - the fee lock (look.stake.fee: the round's 4 % node fee locked
@@ -14797,10 +14800,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // kanban #3667 (feedback #457): "your 99 sat stake came back · +100 sat into your wallet" - the stake lock (the order less its fee lock)
         // and everything credited for the round in one sentence. When more than the stake came back (stake + fee lock), the whole order is said:
         // one amount, the one the wallet history shows
-        else if (stake > 0n && got > stake) { back = got; what = (st.refused ? 'Your entry was not taken: ' : 'No payout this round: ')
-          + (t && got < big(t.entryMsat) && got === both ? split : 'your ' + sats(got) + ' order came back in full'); }
-        else if (stake > 0n) { back = stake; what = (st.refused ? 'Your entry was not taken: ' : 'No payout this round: ')
-          + (stake === both ? split : 'your ' + sats(stake) + ' stake came back'); }
+        else if (stake > 0n && got > stake) { back = got; what = (st.refused ? 'Your entry was not taken: ' : none)
+          + (t && got < big(t.entryMsat) && got === both ? your + split.slice(5) : your + sats(got) + ' order came back in full'); }
+        else if (stake > 0n) { back = stake; what = (st.refused ? 'Your entry was not taken: ' : none)
+          + (stake === both ? your + split.slice(5) : your + sats(stake) + ' stake came back'); }
         else if (refund > 0n) { back = refund; what = 'Your ' + sats(refund) + ' lock came back after its expiry'; }
         else if (look.final && st.state === 'lost' && (!po.state || po.state === 'none')) what = 'You lost this round: no payout, the stake went to the round\u2019s pool';
         else return '';
@@ -14818,7 +14821,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           let taken = null; try { taken = window.ARENA_ENTRY_TAKEN(rec); } catch { taken = null; }   // kanban #3805
           const line = window.ARENA_ROUND_RESULT_LINE(look, creditedMsat, taken);
           if (!line) return;
-          const key = rec.roundIdHex.slice(0, 16) + '.' + (rec.order || 0) + '.' + String(creditedMsat || 0);
+          // a win is its own line: with two players at one stake the winnings are the same sum as the stake that came back (kanban #6050)
+          const key = rec.roundIdHex.slice(0, 16) + '.' + (rec.order || 0) + '.' + String(creditedMsat || 0) + (big(look.payoutMsat) > 0n ? '.won' : '');
           if (said.has(key)) return;
           said.add(key);
           try { window.ARENA_BROWSER_STORE().setItem('arena.result.said', JSON.stringify([...said].slice(-60))); } catch { /* said again after a reload */ }
