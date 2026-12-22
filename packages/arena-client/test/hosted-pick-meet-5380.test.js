@@ -47,6 +47,6 @@ test('#5380 the hosted lobby gives a head-to-head kind one lead for every player
 });
 
 test('#5380 the lobby hands the rounds a player waits in to the pick', () => {
-  const line = PAGE.split('\n').find((l) => l.includes('const pickOf = (rows, stakeSats) =>'));
+  const line = PAGE.split('\n').find((l) => l.includes('const pickOf = (rows, stakeSats, older = false) =>'));
   assert.ok(line && /waiting/.test(line), 'pickOf passes the waiting rounds to hostedPick');
 });

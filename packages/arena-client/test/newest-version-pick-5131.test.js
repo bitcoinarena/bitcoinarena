@@ -13,11 +13,11 @@ const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.met
 test('#5131 a kind\'s round is picked among the tile\'s own version first', () => {
   const from = PAGE.indexOf('function hostedGameLobby(game) {');
   const body = PAGE.slice(from, PAGE.indexOf('window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;', from));
-  const m = /const pickOf = \(rows, stakeSats\) => \{([^\n]*)\};/.exec(body);
+  const m = /const pickOf = \(rows, stakeSats, older = false\) => \{([^\n]*)\};/.exec(body);
   assert.ok(m, 'one pick for the join and the warmed committee');
   assert.match(m[1], /ARENACLIENT\.toHex\(r\.contract\.gameId\) === id/);
-  assert.match(m[1], /ARENACLIENT\.hostedPick\(own, \{ stakeSats, minLeftMs: minLeft, waiting, skip \}\) \|\| ARENACLIENT\.hostedPick\(rows, \{ stakeSats, minLeftMs: minLeft, waiting, skip \}\)/);   // kanban #5380: and the rounds where a player waits; #5381: and the rounds whose seats hold no day
-  assert.match(body, /const r = pickOf\(openRows\(\), stakeSats\);/);
+  assert.match(m[1], /ARENACLIENT\.hostedPick\(own, \{ stakeSats, minLeftMs: minLeft, waiting, skip \}\) \|\| ARENACLIENT\.hostedPick\(wide, \{ stakeSats, minLeftMs: minLeft, waiting, skip \}\)/);   // kanban #5380: and the rounds where a player waits; #5381: and the rounds whose seats hold no day
+  assert.match(body, /const r = pickOf\(openRows\(\), stakeSats, force\);/);
   assert.match(body, /const r = pickOf\(open, k\.stakeSats\);/);
   assert.doesNotMatch(body.replace(m[0], ''), /ARENACLIENT\.hostedPick\(/);
 });

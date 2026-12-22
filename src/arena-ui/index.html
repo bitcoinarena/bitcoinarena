@@ -10845,8 +10845,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         fetch(window.ARENA_OPPONENT_URL, { signal: AbortSignal.timeout(3000) }).then((x) => x.json())
           .then((j) => { waitingSeen.ids = new Set(((j && j.wants) || []).filter((w) => w && w.tapped).map((w) => String(w.round || ''))); }).catch(() => {});
       };
+      // A STAKE GOES INTO THE TILE'S OWN VERSION (kanban #6050, devnet 2026-12-22 01:11Z: the Next Block v15 tile, tapped 13 s after it opened, found no
+      // v15 round in its list yet and staked 100 sat in a v12 round beside it): while that version takes stakes and has rounds - the seats count some
+      // (live.rounds), or this page has listed one - a paid tap waits for its next round (#5379) and never falls back to an older version; only when
+      // the wait ran out (`older`). A version without rounds, or one that takes no stake, is played in the family's others, as before
+      let ownSeen = false;
+      const ownPlays = () => (!ARENACLIENT.versionTakesStake || ARENACLIENT.versionTakesStake(id)) && (ownSeen || (window.ARENA_GAMES_FULL || []).some((g) => g && String(g.id).toLowerCase() === id && Number(g.live && g.live.rounds) > 0));
       const leadFor = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return Number(stakeSats) > 0 && (headToHead || !b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0) ? Math.max(minLeftMs, 120000) : Math.max(minLeftMs, typeof ARENACLIENT !== 'undefined' && ARENACLIENT.hostedEntryLead ? ARENACLIENT.hostedEntryLead({ stakeSats, headToHead, entersInGame: typeof entersInGame !== 'undefined' && entersInGame }) : 0); };
-      const pickOf = (rows, stakeSats) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); const minLeft = leadFor(stakeSats), waiting = waitingSeen.ids; const pick = (skip) => ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs: minLeft, waiting, skip }) || ARENACLIENT.hostedPick(rows, { stakeSats, minLeftMs: minLeft, waiting, skip }); return pick(noDay) || pick(null); };
+      const pickOf = (rows, stakeSats, older = false) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); if (own.length) ownSeen = true; const wide = Number(stakeSats) > 0 && !older && ownPlays() ? own : rows; const minLeft = leadFor(stakeSats), waiting = waitingSeen.ids; const pick = (skip) => ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs: minLeft, waiting, skip }) || ARENACLIENT.hostedPick(wide, { stakeSats, minLeftMs: minLeft, waiting, skip }); return pick(noDay) || pick(null); };
       // ONE MORE JOIN WHEN A NEW WALLET'S FIRST STAKE CAME TOO LATE (kanban #5369, daily play test 2026-12-17 15:59Z, 16:52Z, 17:23Z, 17:34Z: a
       // fresh wallet's first Next Block PLAY - its welcome sats in another federation than the round's - was refused with "the round's entry
       // closed ... before the deposit arrived: nothing was taken", even with 98 s left; a second PLAY 1 s later reached the game in 12 s, the sats
@@ -10879,7 +10885,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const stakeLead = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return ARENACLIENT.hostedEntryLead ? ARENACLIENT.hostedEntryLead({ stakeSats, headToHead, entersInGame, coming: !b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0 || Number(b.moving || 0) > 0 }) : 0; };
       const join = (stakeSats, { auto = false, force = false } = {}) => {
         if (!auto) { autoLeft = 1; wait = null; }
-        const r = pickOf(openRows(), stakeSats);
+        const r = pickOf(openRows(), stakeSats, force);
         if (!r) {
           if (!wait && !auto) { wait = { stakeSats, since: Date.now(), after: false, why: NO_ROUND_WAIT }; notes.set(stakeSats, NO_ROUND_WAIT); console.log('[arena] #5379 waiting: no round of ' + stakeSats + ' sat open - joining the next one'); }
           else if (!wait) notes.set(stakeSats, 'No round of this kind is open right now - try again in a moment.');

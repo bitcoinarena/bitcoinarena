@@ -40,9 +40,9 @@ test('#5381 the refusals that mean "its seats hold no day" are known', () => {
 });
 
 test('#5381 the hosted lobby skips a free round whose seats hold no day and joins the next, each round once', () => {
-  const pick = PAGE.split('\n').find((l) => l.includes('const pickOf = (rows, stakeSats) =>'));
+  const pick = PAGE.split('\n').find((l) => l.includes('const pickOf = (rows, stakeSats, older = false) =>'));
   assert.ok(pick, 'the lobby has its pickOf');
-  const at = PAGE.indexOf('const pickOf = (rows, stakeSats) =>');
+  const at = PAGE.indexOf('const pickOf = (rows, stakeSats, older = false) =>');
   const body = PAGE.slice(at, at + 1200);
   assert.match(body, /skip/, 'pickOf hands the skipped rounds to hostedPick');
   assert.match(PAGE, /const retryNoDay = \(j, t, tappedId\) =>[^\n]*\n[^\n]*hostedNoDay/, 'a refusal for no day is recognised');

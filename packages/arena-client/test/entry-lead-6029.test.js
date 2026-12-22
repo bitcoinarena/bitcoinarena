@@ -10,16 +10,17 @@ import * as H from '../src/handoff.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const from = PAGE.indexOf('function hostedGameLobby(game) {'), body = PAGE.slice(from, PAGE.indexOf('window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;', from));
-const picks = /( {6}const leadFor = [^\n]*\n {6}const pickOf = [^\n]*\n)/.exec(body)[1];
+const cut = body.indexOf('      const leadFor = '), own = body.indexOf('      let ownSeen = false;');
+const picks = body.slice(own > 0 ? own : cut, body.indexOf('\n', body.indexOf('      const pickOf = ', cut)) + 1);
 const join = body.slice(body.indexOf('      const stakeLead = '), body.indexOf('      window.ARENA_HOSTED_PLAY = join;'));
 
 /** The page's join over `rounds` [seconds until entry closes]; answers the joined round's index or null, and the words on the card. */
-function tap(rounds, { bal = { sats: 3000 }, stakeSats = 100, headToHead = false, entersInGame = false, force = false } = {}) {
-  const now = Date.now(), rows = rounds.map((s, i) => ({ id: 'r' + i, free: stakeSats === 0, stakeSats, contract: { gameId: 'aa', stakeMsat: BigInt(stakeSats) * 1000n }, entryCloseMs: now + s * 1000 }));
+function tap(rounds, { bal = { sats: 3000 }, stakeSats = 100, versions = null, live = 0, takes = true, headToHead = false, entersInGame = false, force = false } = {}) {
+  const now = Date.now(), rows = rounds.map((s, i) => ({ id: 'r' + i, free: stakeSats === 0, stakeSats, contract: { gameId: versions ? versions[i] : 'aa', stakeMsat: BigInt(stakeSats) * 1000n }, entryCloseMs: now + s * 1000 }));
   const joined = [], notes = new Map();
-  const ctx = { window: { ARENA_WALLET_BALANCE: bal, ARENA_HOSTED_READY: () => ({ go: true, why: '' }), ARENA_LOBBY_ACT: { join: (r) => joined.push(r) }, ARENA_GAMES_FULL: [] }, id: 'aa', headToHead, entersInGame,
+  const ctx = { window: { ARENA_WALLET_BALANCE: bal, ARENA_HOSTED_READY: () => ({ go: true, why: '' }), ARENA_LOBBY_ACT: { join: (r) => joined.push(r) }, ARENA_GAMES_FULL: [{ id: 'aa', live: { rounds: live } }] }, id: 'aa', headToHead, entersInGame,
     minLeftMs: entersInGame ? 45000 : 20000, waitingSeen: { ids: null }, noDay: new Set(), notes, wait: null, autoLeft: 0, tapped: null, NO_ROUND_WAIT: 'none', openRows: () => rows, Number, Math, Date, console: { log() {} },
-    ARENACLIENT: { ...H, toHex: (x) => x }, location: { origin: 'x' } };
+    ARENACLIENT: { ...H, toHex: (x) => x, versionTakesStake: (g) => g !== 'aa' || takes }, location: { origin: 'x' } };
   vm.createContext(ctx); vm.runInContext(picks + join + ';join(' + stakeSats + ',{force:' + force + '});', ctx);
   return { joined: joined.length ? Number(joined[0].slice(1)) : null, note: notes.get(stakeSats) };
 }
@@ -35,4 +36,13 @@ test('the next round is taken as soon as it is long enough', () => {
 test('free, head-to-head and stakes made in the game keep their own rules; the end of the wait joins what there is', () => {
   assert.equal(tap([25], { stakeSats: 0 }).joined, 0); assert.equal(tap([25], { headToHead: true }).joined, 0); assert.equal(tap([25], { entersInGame: true }).joined, 0);
   assert.equal(tap([30], { force: true }).joined, 0);
+});
+
+test('#6050 a stake goes into the tile\'s own version: no round of it listed yet - it waits, and does not join an older one', () => {
+  const t = tap([100], { versions: ['v12'], live: 4 }); assert.equal(t.joined, null, 'staked in the older version'); assert.equal(t.note, 'none');
+  assert.equal(tap([60, 100], { versions: ['v12', 'aa'], live: 4 }).joined, 1, 'its own round is taken, though the older one is sooner');
+  assert.equal(tap([100], { versions: ['v12'], live: 4, force: true }).joined, 0, 'at the end of the wait the family\'s other version');
+  assert.equal(tap([100], { versions: ['v12'], live: 0 }).joined, 0, 'a version without rounds: the older one, as before');
+  assert.equal(tap([100], { versions: ['v12'], live: 4, takes: false }).joined, 0, 'a version that takes no stake (unlisted): the older one');
+  assert.equal(tap([100], { versions: ['v12'], live: 4, stakeSats: 0 }).joined, 0, 'free rounds as before');
 });
