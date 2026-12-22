@@ -5442,10 +5442,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const c = round.contractOf(rid), plugin = c ? attestedOf(c) : null;
       if (!plugin) return false;
       const self = toHex(round.pubkey), drawn = roster.attestorsFor(rid), settle = roster.committeeFor(rid, 'settlement');
-      if (![...(drawn.ok ? drawn.attestors : []), ...(settle.ok ? settle.committee : [])].some((e) => toHex(e.pubkey) === self)) return false;
+      if (![...(drawn.ok ? drawn.attestors : []), ...(settle.ok ? settle.committee : [])].some((e) => toHex(e.pubkey) === self)) return drawn.ok && settle.ok ? false : null;
       const st = marketStateOf(round, rid, { contract: c, manifest: plugin.manifest, nowMs: round.now() });
       return st.voided && st.reason === 'deadline';
     },
+    peerOf: (rid, key) => { const got = roster.attestorsFor(rid); return (got.ok && peerEndpointsOf(got.attestors.filter((e) => toHex(e.pubkey) === key), round.pubkey)[0]) || null; },
     readPrice: () => prices.readPrice(), selfKey: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret),
     // kanban #5112 (second fix): this seat's own newest feed reading (its 5 s reads of the same venue), taken when a drawn read fails or hangs
     readLatest: () => { let best = null; for (const v of (prices.readings && prices.readings.values ? prices.readings.values() : [])) if (v && (!best || v.atMs > best.atMs)) best = v; return best; },
@@ -13875,8 +13876,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/duty') {
         if (!duty) return claimJson(404, { ok: false, why: 'this node runs no round poster' });
         // kanban #5110: and the rounds this seat refused because their game's pinned client cannot read them (the health watcher alerts on any)
-        // kanban #6095: and the drawn rounds that ended VOID short of words (drawn-attestor.js; from memory, at most 20, kept across a restart)
-        return claimJson(200, { ...duty.status(), clientRefusals: clientGateOf.refusals(), attestShortfalls: drawnAttestor ? drawnAttestor.shortfalls : [] });
+        // kanban #6095: and the drawn rounds that ended VOID short of words (drawn-attestor.js; from memory, at most 20, kept across a restart),
+        // and how many markets with a source of their own ended VOID with no word from any of their drawn seats - counted by this seat
+        // since its process started, not stored - so an empty list is not read as "all were attested"
+        return claimJson(200, { ...duty.status(), clientRefusals: clientGateOf.refusals(), attestShortfalls: drawnAttestor ? drawnAttestor.shortfalls : [],
+          attestMarketsWithoutWord: drawnAttestor ? drawnAttestor.marketsWithoutWord : 0 });
       }
       if (req.method === 'GET' && url.pathname === '/liquidity-claim') {
         // an installed node that became a provider from its owner page (kanban #567) serves its home's claim before its next restart

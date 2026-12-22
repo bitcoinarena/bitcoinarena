@@ -4,7 +4,7 @@
 // seats that owed a word.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { config, pass } from '../tools/health-watcher.mjs';
+import { config, pass, appName } from '../tools/health-watcher.mjs';
 
 const NOW = Date.UTC(2026, 11, 22, 12, 5, 50);
 const CFG = config({ HW_STATE: '/nonexistent/hw.json' }, []);
@@ -64,4 +64,50 @@ test('#6095 a failed post is tried again; an old round and a malformed entry rai
   await run(w, st);
   assert.equal(w.posts.length, 1, w.posts.join('\n---\n'));
   assert.match(w.posts[0], /round abababab/);
+});
+
+const hexOf = (n) => n.toString(16).padStart(2, '0').repeat(32);
+
+test('#6095 rounds that are new in one pass make one message, also after a lost state file', async () => {
+  const list = (from) => Array.from({ length: 20 }, (_, i) => entry({ round: hexOf(from + i), endedAtMs: NOW - (from + i) * 60000 - 11 * 60000 }));
+  const w = world({ 0: list(1), 1: list(21) });
+  let st = await run(w, {});
+  st = await run(w, st);
+  assert.equal(w.posts.length, 1, w.posts.join('\n---\n'));
+  const lines = w.posts[0].split('\n');
+  assert.equal(lines[0], '[health-watcher] #6095 @owner PROBLEM: 40 rounds VOID short of attestor words');
+  assert.equal(lines[1], '• 01010101 (Up/Down) 3 of 5, no word from: seat 3, second-host seat 2, node eeeeeeee');
+  assert.equal(lines[21], '• and 20 more rounds, in GET /duty of the seats');
+  await run(w, {});
+  assert.equal(w.posts.length, 2);
+});
+
+test('#6095 seats not reached are named apart, and a seat one list heard from owes nothing', async () => {
+  const w = world({
+    0: [entry({ held: 2, owed: [keyOf(2), keyOf(8)], unknown: [keyOf(3), keyOf(4)] })],
+    1: [entry({ held: 2, owed: [keyOf(2), keyOf(3)], unknown: [keyOf(4)] })],
+  });
+  await run(w, {});
+  assert.deepEqual(w.posts[0].split('\n').slice(0, 3), [
+    '[health-watcher] #6095 @owner PROBLEM: round abababab (Up/Down) VOID: 2 of 5 attestor words seen',
+    '• no word from: seat 3, seat 4',
+    '• not reached: seat 5']);
+});
+
+test('#6095 lists that share no owing seat say so', async () => {
+  const w = world({ 0: [entry({ held: 4, owed: [keyOf(2)] })], 1: [entry({ held: 4, owed: [keyOf(8)] })] });
+  await run(w, {});
+  assert.equal(w.posts[0].split('\n')[1], '• no seat lacks a word in every list');
+});
+
+test('#6095 entries of the wrong shape raise nothing and do not stop the pass', async () => {
+  const bad = [
+    entry({ round: [hexOf(1)] }), entry({ round: hexOf(2), owed: [[keyOf(2)]] }), entry({ round: hexOf(3), held: 9 }),
+    entry({ round: hexOf(4), held: 5 }), entry({ round: hexOf(5), held: 0, needed: 0 }), entry({ round: hexOf(6), endedAtMs: NOW + 3600000 }),
+  ];
+  const w = world({ 0: [...bad, entry({ round: hexOf(7), game: { toString: 1 } })] });
+  await run(w, {});
+  assert.equal(w.posts.length, 1, w.posts.join('\n---\n'));
+  assert.match(w.posts[0], /PROBLEM: round 07070707 \(\) VOID: 3 of 5 attestor words\n/);
+  assert.deepEqual(['constructor', 'toString', '__proto__', 'nextblock'].map(appName), ['constructor', 'toString', '__proto__', 'Next Block']);
 });

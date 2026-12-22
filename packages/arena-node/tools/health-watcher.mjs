@@ -24,7 +24,7 @@
  *              HW_GATEWAY_MOVES (ops/gateway-moves.json) is our own move: a plain "moved ... gw-c -> gw-b" line, not red (2026-11-21)
  *              - a receive that first netted the receiver's own open drop is matched by its whole amount; that drop is judged again (#4039)
  *           h. a drawn round VOID with fewer attestor words than it needs (the seats' GET /duty attestShortfalls, kanban #6095,
- *              tools/health-watcher-shortfall.mjs): once per round, with the seats that owed a word
+ *              tools/health-watcher-shortfall.mjs): each round once, a pass's new rounds in one message, with the seats that owed a word
  *   FIX     what has a safe runbook, each behind guards and a rate limit, and rechecked on the next pass before it is ever done again:
  *           - a test host seat down two passes: restart that one unit (load1 < 12, :03-:08 of a quarter only - never across a seating,
  *             memory seat-roll-seating-window -, one seat per 10 min, the same seat once per hour; kanban #3551: never while the host is
@@ -455,7 +455,7 @@ export function postedApps(duty, period) {
 
 const APPS = { 'rock-paper-scissors': 'RPS', nextblock: 'Next Block', 'btc-updown-15m': 'Up/Down' };
 /** An app's short name for the chat. */
-export const appName = (name) => APPS[name] || name;
+export const appName = (name) => (Object.hasOwn(APPS, name) ? APPS[name] : name);
 /** A seat by its number, as the operators say it: test host port 31211 + 10 N is "seat N", macOS port 6211 + 10 N "second-host seat N". */
 export const seatName = (base) => { const p = Number((/:(\d+)(\/|$)/.exec(String(base)) || [])[1]) || 0;
   return p > 31211 && (p - 31211) % 10 === 0 && p < 31300 ? `seat ${(p - 31211) / 10}` : p > 6211 && (p - 6211) % 10 === 0 && p < 6300 ? `second-host seat ${(p - 6211) / 10}` : short(base); };
@@ -528,7 +528,7 @@ export function markAlerted(st, a, problems, nowMs) {
   if (a.kind === 'resolved') { delete st.alerts[a.key]; return; }
   const p = problems.find((x) => x.key === a.key);
   // a thing that happened once (kanban #6095): remembered as told, never said again or "resolved"
-  if (p.once) { st.told[a.key] = p.once; return; }
+  if (p.once) { Object.assign(st.told, p.once); return; }
   st.alerts[a.key] = { ...(st.alerts[a.key] || { firstMs: nowMs }), lastMs: nowMs, title: p.title, ticket: p.ticket, absent: 0 };
 }
 
