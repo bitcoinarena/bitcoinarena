@@ -6338,6 +6338,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const secs = (ms) => (ms / 1000).toFixed(2).replace(/\.?0+$/, (m) => (m.startsWith('.') ? '' : m)) + ' s';
         let submittedAt = null;
         try { if (window.ARENA_MADE_ENTRY) window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))); } catch { /* the pick still goes */ }   // kanban #2035
+        // AND KEPT PER ORDER FOR THE CONFIRMATION (kanban #5979, as #5858 keeps a stake's): an order's join that ran past its wait is looked up on
+        // the seats by this entry - by the order's own number, so an earlier order of the same round is never reported for it (kanban #5410)
+        if (chosen.limitPrice) { try { const made = window.ARENA_ORDER_MADE = window.ARENA_ORDER_MADE || {}; const k = named.roundIdHex + ':' + (Number(chosen.orderIndex) || 0);
+          const r = made[k] = made[k] || { entries: [], nodes: [] }; r.entries = r.entries.concat(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))).slice(-8); r.nodes = (named.nodes || []).slice(); r.expiryMs = Number(chosen.orderExpiryMs) || 0; r.key = sessionKeyPkcs8;
+          const ks = Object.keys(made); if (ks.length > 64) delete made[ks[0]]; } catch { /* the order still goes */ } }
         // THE SUBMITTED NOTE ENDS ON EVERY EXIT (kanban #3778, feedback #505: "Order submitted in 1.54 s · placing …" stayed into the next
         // window after the lock was refused - the note had no hide timer and the refused path never touched it): a throw or a refusal after it
         // replaces it with "Order not placed", hidden after 6 s like the placed note
@@ -6346,7 +6351,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // kanban #3824: the entry proof, by the key that made this entry's session key (a kept entry: only an order's, made again from the seed)
         let proof = null;
         try { if (typeof window.ARENA_ENTRY_PROOF === 'function' && ARENACLIENT.toHex(entry.sessionPubkey) === ARENACLIENT.toHex(sessionPubkey)) proof = await window.ARENA_ENTRY_PROOF(entry, sessionKeyPkcs8 || sessionPriv); } catch { proof = null; }
-        try { sent = await ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, handedOut: window.ARENA_HANDED_OUT, proof, onSubmitted: (x) => {
+        try { sent = await ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, handedOut: window.ARENA_HANDED_OUT, proof, placedSeats: chosen.limitPrice ? ARENACLIENT.orderPlacedSeats(named.nodes.length) : 1, onSubmitted: (x) => {
           early = x.entryId;
           // AN ORDER STILL PLACING AFTER 10 s KEEPS ITS LOG TOO (playtest 2026-10-24 21:26Z: "It's stuck at placing" - 0f975760's entry at six
           // seats, no lock at any, and no log kept: only a placed order kept one): the slow tx row and its Copy log, without waiting for the end
@@ -6388,6 +6393,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         window.ARENA_ORDER_BUSY_UNTIL = 0;
         if (sent.ok && window.ARENA_NOTE_ORDER_TIME) window.ARENA_NOTE_ORDER_TIME(named.roundIdHex + ':' + (Number(chosen.orderIndex) || 0), 'placedMs', performance.now() - (window.ARENA_ORDER_PRESSED_AT || t0));
         rememberPick(recordOf(sent.entryId, sent.ok ? 'placed' : 'submitted'));
+        // kanban #6087: placed once enough seats hold its locks, also when that comes later
+        if (!sent.ok && sent.placing) sent.placing.then((held) => { if (!held) return;
+          placedIds.add(sent.entryId); rememberPick(recordOf(sent.entryId, 'placed')); const p = window.ARENA_PICKED;
+          if (p && p.entryIdHex === sent.entryId) window.ARENA_PICKED = Object.assign({}, p, { state: 'placed' }); });
         if (sessionKeyPkcs8 && window.ARENA_TX_TIMING_POST) {
           const txKey = named.roundIdHex + ':' + (Number(chosen.orderIndex) || 0), txSteps = (window.ARENA_TX_STEPS || []).slice();
           // the press, as a time, taken now: the second hand-over comes after the next order's press may have moved ARENA_ORDER_PRESSED_AT
@@ -8090,9 +8099,31 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         try { if (window.sessionStorage.getItem('arena.player.seed')) seed = ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)) }); } catch { seed = null; }
         return seed ? (await window.ARENA_ORDER_SESSION_KEY(seed, x.roundIdHex, Number(x.order.index) || 0)).pkcs8Hex : null;
       };
+      // AN ORDER SAID TO BE NOT PLACED IS TAKEN BACK (kanban #6086): the federation can take its lock a moment after the page gave up, and the order then traded
+      // beside the player's next one. Every entry made under that order's number is cancelled at the round's seats, again until more than half of them took it (or
+      // hold no such entry); until then no new order of the round is taken (`takingBack`) and the tab asks before it is closed. `made` ARENA_ORDER_MADE's row
+      const back = new Set();
+      const takeBack = async (round, index, closeMs) => {
+        const k = round + ':' + index, done = new Set(), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
+        const made = () => (window.ARENA_ORDER_MADE || {})[k] || { entries: [], nodes: [] };
+        const joins = () => { const j = window.ARENA_JOIN; return !!(j && j.round === round && j.state === 'joining'); };   // its join may still make an entry
+        if (!made().entries.length && !joins()) { going.delete(k); return; }
+        back.add(k); going.add(k);
+        try {
+          while ((joins() || made().entries.some((e) => !done.has(e))) && Date.now() < closeMs) {
+            for (const e of made().entries) {
+              if (done.has(e)) continue;
+              const got = await window.ARENA_ORDER_ACTS.cancel(e, { entryIdHex: e, roundIdHex: round, nodes: made().nodes, order: { index, sessionKeyPkcs8: made().key || null } }).catch((x) => ({ ok: false, why: x && x.message }));
+              if (got && got.ok) { done.add(e); console.log('[arena] #6086 order ' + e.slice(0, 16) + ' was not placed: its cancel is with the seats'); }
+            }
+            if (joins() || made().entries.some((e) => !done.has(e))) await new Promise((r) => setTimeout(r, 2000));
+          }
+        } finally { back.delete(k); going.delete(k); }
+      };
       return {
-          cancel: async (entryIdHex) => {
-            const x = readPicks().find((p) => p.entryIdHex === entryIdHex && p.order);
+          takeBack, takingBack: (round) => [...back].some((k) => k.startsWith(round + ':')),
+          cancel: async (entryIdHex, made = null) => {
+            const x = readPicks().find((p) => p.entryIdHex === entryIdHex && p.order) || made;
             if (!x) return { ok: false, why: 'this tab placed no such order' };
             // A RESTORED ORDER: read back from the seats, without the session key it is cancelled with
             const pk8 = await orderKeyOf(x);
@@ -8103,7 +8134,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             // honest seat's 200 was never read and the order never marked cancelled; each seat now has 15 s, its answer's body read inside them
             // A CANCEL A BATCH ALREADY CARRIES IS DONE (kanban #3276): the seats answer 409 "that cancel is already carried by batch N" to a
             // second tap - the order is cancelled, not refused
-            const cancelTaken = (r) => (r.status >= 200 && r.status < 300) || (r.status === 409 && /already carried by batch/.test(String(r.why || '')));
+            // kanban #6086: for an order taken back, a seat that holds no such entry has nothing to cancel
+            const cancelTaken = (r) => (r.status >= 200 && r.status < 300) || (r.status === 409 && /already carried by batch/.test(String(r.why || ''))) || (!!made && r.status === 404);
             const seats = await Promise.all(x.nodes.map((n) => fetch(String(n).replace(/\/+$/, '') + '/cancel?entry=' + entryIdHex, { method: 'POST', body: sig, signal: AbortSignal.timeout(15000) })
               .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
             // NOT ON ONE SEAT'S WORD (kanban #3880, audit r40-client-93): any one 2xx marked the order cancelled for good, so a seat that
@@ -8122,7 +8154,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             // it filled in every honest book. The cancel stands when more than half of the round's hosts took it (on a one-host list, more than
             // half of its addresses); otherwise the order stays open and the next tap posts it again
             const ok = took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2);
-            if (ok) { x.order.cancelled = true; rememberPick(x); }
+            if (ok && x !== made) { x.order.cancelled = true; rememberPick(x); }
             return { ok, seats };
           },
           // SELL SHARES AN ORDER OF THIS TAB HOLDS (Polymarket's Sell, 2026-10-23: "wir brauchen bid und asks und auch die UI
@@ -8170,19 +8202,34 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const fit = window.ARENA_PAID_PICK ? window.ARENA_PAID_PICK(req.round, { leadMs: 0 }) : null;
           return fit && fit.id !== req.round && !fit.fallback ? fit.said + ' Nothing was moved or locked - ' + (fit.id ? 'join round ' + String(fit.id).slice(0, 8) + ' from the lobby instead.' : 'no round of this stake closes late enough yet; try again in a minute.') : null; },
         () => (window.ARENA_STAKE_MADE || {})[req.round] || null),   // kanban #5858: this page's own entries of the round, looked up after a timeout or "round full"
-      order: (req, rec) => { let mine = 0; return confirmJoin(req.round, () => {
+      order: (req, rec) => { let mine = null; const k = () => req.round + ':' + mine, closeMs = () => { const r = (window.ARENA_LOBBY_ROWS || []).find((x) => x && x.id === req.round); return Number(r && r.entryCloseMs) || Date.now() + 900000; };
+        // kanban #6086, #6087: placed is said once enough seats hold the order; not placed, and what was made of it is taken back
+        return confirmJoin(req.round, () => {
         let orderIndex = 0;
         try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
-        window.ARENA_PICKED = null; mine = orderIndex;
+        window.ARENA_PICKED = null; mine = orderIndex; (window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set()).add(k());
         const lifeMs = Number(req.expiry) > 0 ? Number(req.expiry) - Date.now() : 0;   // kanban #4901
         window.ARENA_PICK_CHOSEN = { round: req.round, pick: req.side, label: String(req.side), gameId: rec.game, confirmed: true, limitPrice: req.price, orderExpiryMs: req.expiry, orderIndex,
           orderLifeMs: lifeMs > 0 ? lifeMs : 0, stakeMsat: String((req.costSats || ARENACLIENT.confirmOrderMost({ size: req.size, price: req.price })) * 1000) };
       // kanban #5410: the entry of THIS order's number - an earlier order's join of the same round that finished late (its lock retried) set
       // ARENA_PICKED for the round too, and the order placed again after a cancel was reported under that cancelled entry, never on the book
       }, () => { const p = window.ARENA_PICKED;
-        return p && p.round === req.round && p.entryIdHex && (p.orderIndex === undefined || Number(p.orderIndex) === mine) ? { ok: true, result: { entry: p.entryIdHex } } : null; }, 180000, rec && rec.game,   // kanban #4901: a lock across federations took 77 s
+        return p && p.round === req.round && p.entryIdHex && p.state !== 'submitted' && (p.orderIndex === undefined || Number(p.orderIndex) === mine) ? { ok: true, result: { entry: p.entryIdHex } } : null; }, 180000, rec && rec.game,   // kanban #4901: a lock across federations took 77 s
         // kanban #4901: confirmed after its expiry - said here, before anything is locked, instead of by every seat after the lock
-        () => (Number(req.expiry) > 0 && Number(req.expiry) <= Date.now() ? 'that order\'s expiry passed before it was confirmed - nothing was locked; tap again for a new order' : null)); },
+        // kanban #5217: an earlier order of this page in this round whose join still runs (it sends its entry to the slower seats, or tries its lock again) - the
+        // lobby answers a second join "already-joining" and starts none, so this order would be waited for in vain for 180 s. Said at once, nothing is set or locked.
+        // Only after an earlier order here: the join of the tile's own tap is no order
+        () => { if (Number(req.expiry) > 0 && Number(req.expiry) <= Date.now()) return 'that order\'s expiry passed before it was confirmed - nothing was locked; tap again for a new order';
+          if (window.ARENA_ORDER_ACTS && window.ARENA_ORDER_ACTS.takingBack && window.ARENA_ORDER_ACTS.takingBack(req.round)) return 'your last order was not placed, and its cancel is not with the round\'s nodes yet - nothing was locked for this one; tap again in a moment';   // kanban #6086
+          let earlier = 0; try { earlier = Number(window.sessionStorage.getItem('arena.order.next.' + req.round)) || 0; } catch { earlier = 0; }
+          const g = window.ARENA_JOIN; return earlier > 0 && g && g.state === 'joining' && g.round === req.round && !g.finding ? 'your last order in this round is still going in - nothing was locked for this one; tap again in a moment' : null; },
+        // kanban #5979: this order's own entries (by its number), looked up on the seats after a timeout or "round full" (#5858)
+        () => (window.ARENA_ORDER_MADE || {})[req.round + ':' + mine] || null).then((r) => {
+          if (mine === null) return r;   // refused before anything was asked
+          if (!r.ok) { if (window.ARENA_ORDER_ACTS && window.ARENA_ORDER_ACTS.takeBack) window.ARENA_ORDER_ACTS.takeBack(req.round, mine, closeMs()).catch((e) => console.error('[arena] #6086 ' + (e && e.message ? e.message : e))); else window.ARENA_ORDERS_GOING.delete(k()); return r; }
+          window.ARENA_ORDERS_GOING.delete(k());
+          const made = (window.ARENA_ORDER_MADE || {})[k()];   // until when the order lives, counted by this page (kanban #4901)
+          return made && made.expiryMs ? { ok: true, result: Object.assign({}, r.result, { expiry: made.expiryMs }) } : r; }); },
       // kanban #5121b, #5126: a cancel or a sell of an order this tab placed in that round, signed with the order's key
       cancel: async (req) => { const x = readPicks().find((p) => p.entryIdHex === req.entry && p.order);
         if (!x || x.roundIdHex !== req.round) return { ok: false, why: 'this page placed no such order in that round' };
@@ -9222,7 +9269,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // sessionStorage): while a Withdraw runs, or money is in the tab, the browser asks first.
     window.addEventListener('beforeunload', (e) => {
       const inTab = typeof window.ARENA_WITHDRAWABLE === 'bigint' && window.ARENA_WITHDRAWABLE > 0n;
-      if (window.ARENA_WITHDRAWING || inTab) { e.preventDefault(); e.returnValue = ''; }
+      // kanban #6087: an order going in, until enough seats hold it - or, not placed, until its cancel is with them
+      if (window.ARENA_WITHDRAWING || inTab || (window.ARENA_ORDERS_GOING && window.ARENA_ORDERS_GOING.size)) { e.preventDefault(); e.returnValue = ''; }
     });
 
     // THE CONSOLE'S STATE: closed by default, the player's choice kept in this browser (a blocked store: closed)

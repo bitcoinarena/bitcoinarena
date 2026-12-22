@@ -145,7 +145,10 @@ export function pickSheet({ market, contract = null, stakeMsat = contract ? cont
 // `onSubmitted({ entryId, node })` (kanban #601): once, as soon as the first seat took the entry - the order is the player's from then on
 // `handedOut` (postHandout's `posted`): a seat's entry is posted once that seat answered its handout - one slow seat is not waited on by the others
 // `proof` (kanban #3824): the entry proof as hex - the session key's signature over entryProofDigest(entry id) - sent beside the entry to every seat
-export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null }) {
+// `placedSeats` (kanban #6087): how many seats must hold the entry and both locks before it is placed. An order: orderPlacedSeats - with one of seven it never
+// traded, and when the tab was closed then its stake waited for its lock's expiry. Fewer so far: ok false, `placing` says later whether it came to that many
+export const orderPlacedSeats = (nodes) => Math.floor((Math.max(1, nodes) - 1) / 3) + 1;   // f + 1: one of them is honest
+export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null, placedSeats = 1 }) {
   const eid = entryId(entry);
   const bytes = encodeEntryContract(entry);
   // EVERY SEAT AT ONCE; what each answered kept as it comes (`entriesNow`), all of them in `entriesAll`
@@ -216,7 +219,10 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
       committedSaid = true;
       try { stakeLock.onCommitted(eid); } catch { /* the page's bookkeeping, not the seats' */ }
     }
+    if (nodes.filter(holds).length >= placedSeats) enough(true);
   };
+  let enough = () => {};
+  const enoughHeld = new Promise((r) => { enough = r; });
   const holds = (n) => kinds.every((k) => tookLock.get(k.door).has(n));
   // PLACED ONCE ONE SEAT HOLDS IT (2026-10-23 ~19:15Z, "Ja, nach 1 Seat"; "Der lock wird immernoch refunded wenn es keine 5
   // bestätigen"): the order counts as placed as soon as the federation accepted its lock and the first seat holds its entry and its
@@ -241,11 +247,7 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
       }
     })();
   }
-  const first = await new Promise((res) => {
-    let left = chains.length;
-    for (const c of chains) c.then((n) => { if (n) res(n); else if (--left === 0) res(null); });
-    if (!left) res(null);
-  });
+  const first = await Promise.race([enoughHeld, Promise.all(chains)]).then(() => (nodes.filter(holds).length >= placedSeats ? nodes.find(holds) : null));
   let refusedWhy = null;
   try { await accepted; } catch (e) { refusedWhy = `the stake lock was not accepted: ${e.message}`; }
   const handing = (async () => {
@@ -264,7 +266,8 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
     const entries = await entriesAll;
     if (!entries.some((x) => x.status === 201)) return { ok: false, entryId: toHex(eid), entries, why: entries.map((x) => `${x.node}: ${x.why}`).join('; ') };
     return { ok: false, entryId: toHex(eid), entries, lock: said.lock || null, feeLock: said['fee-lock'] || null, handing,
-      why: 'no seat holds the order\'s locks yet: they are handed again in the background' };
+      placing: Promise.race([enoughHeld, handing]).then(() => nodes.filter(holds).length >= placedSeats, () => false),
+      why: `${nodes.filter(holds).length || 'no'} seat${nodes.filter(holds).length > 1 ? 's hold' : ' holds'} the order's locks yet: they are handed again in the background` };
   }
   return { ok: true, entryId: toHex(eid), entries: entriesNow.slice(), first, lock: said.lock || null, feeLock: said['fee-lock'] || null, handing, entriesAll };
 }
