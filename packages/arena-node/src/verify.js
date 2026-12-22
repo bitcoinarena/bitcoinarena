@@ -687,6 +687,11 @@ export class Verifier {
     // signer node that stays down): no transcript a down signer node holds can unmake it.
     if (down && !this.round.provenTwoFirstMarks(roundIdBytes, entryId) && (noMarkHere ? !this.round.entryVoid(entryId)
       : this.#mightGrow(roundIdBytes, entryId, down))) {
+      // SIGNED HERE ALREADY, AT THE DOOR (kanban #6076, devnet round 457eebfb): a player who never started is signed FORFEIT soon after the start. With one
+      // signer node down at the close he was answered `waiting`, so the close asked no seat for its result of him and the finality watch never did either: six
+      // living seats held one signature each, no quorum, and the winner's money stayed. This seat signs nothing more; what it signed goes the usual way
+      const own = this.#ownSigned(roundIdBytes, entryId);
+      if (own) return own;
       const why = `waiting on ${down} signer node(s): ${(carried && carried.down.length ? carried.down.join('; ') : 'none of them answered').slice(0, 160)}`
         + `${noCanonical ? ` - ${noCanonical}` : ''}`;
       // PAST THE RESULT WINDOW, still unable to retrieve the transcript: §13C decides (07:49).
@@ -2082,6 +2087,18 @@ export class Verifier {
       playerPubkey: entry.playerPubkey, stakeMsat: entry.stakeMsat,
       // the fee and the donation too: 23.2's table is over NET stakes (22A)
       feeMsat: entry.feeMsat, donationMsat: entry.donationMsat };
+  }
+
+  /** The result this seat has signed for an entry, as a close answers one it signs - or null (kanban #6076). */
+  #ownSigned(roundIdBytes, entryIdBytes) {
+    try {
+      const held = this.round.heldResult(roundIdBytes, entryIdBytes, this.round.pubkey);
+      const mine = held && this.round.entriesOf(roundIdBytes).find((e) => hex(e.entryId) === hex(entryIdBytes));
+      if (!mine) return null;
+      const result = decodePlayerResult(splitSignedResult(held.bytes).body), { entry } = mine;
+      return { entryId: entryIdBytes, stored: true, resultId: held.resultId, outcome: result.outcome, score: result.score, playerPubkey: entry.playerPubkey,
+        stakeMsat: entry.stakeMsat, feeMsat: entry.feeMsat, donationMsat: entry.donationMsat };
+    } catch { return null; }
   }
 
   /**
