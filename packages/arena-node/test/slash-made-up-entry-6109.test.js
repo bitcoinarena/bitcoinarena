@@ -433,7 +433,9 @@ const searched = async (seed) => {
     // EVERY SET OF THE UNSURE ENTRIES gives the table that was built, not only the one that is true in this round
     const unsure = spy.read.filter((e) => e.unsure).slice(0, 6), listOf = (n) => { const l = spy.read.filter((e) => !e.unsure || (unsure.indexOf(e) >= 0 && n & (1 << unsure.indexOf(e)))); return [...l.filter((e) => e.outcome), ...l.filter((e) => !e.outcome)]; };
     const of = (n) => { const o = arbiter.slashLosses({ ...spy.asked, entries: listOf(n) }); return o.ok ? [...o.losses].sort().join() : o.why; };
-    for (let n = 1; n < 1 << unsure.length; n++) if (of(n) !== of(0)) faults.push([`a set of ${unsure.length} unsure entries`, w.held.offence, of(0), of(n)]);
+    // without the named player's entry there is no table at all: no other one, where no player is owed
+    const built = JSON.parse(a).losses.map(([k, v]) => `${k},${v}`).join(), refused = 'that proof names a player the round has no entry for';
+    for (let n = 0; n < 1 << unsure.length; n++) if (of(n) !== built && !(of(n) === refused && !arbiter.canOwe(w.held))) faults.push([`a set of ${unsure.length} unsure entries`, w.held.offence, built, of(n)]);
   }
   const b = await read(0, 'y', other, make((i) => telling.answer(i)));
   if (a && b && a !== b) faults.push(['two signers', w.held.offence, a, b]);
