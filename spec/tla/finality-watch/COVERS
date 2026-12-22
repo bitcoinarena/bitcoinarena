@@ -1,4 +1,4 @@
-sync d6be3e05b8
+sync 7ebe936f01
 packages/arena-node/src/server.js function openReading(round, rid, eid) {
 packages/arena-node/src/server.js const CLOSE_AGAIN_MS = 30 * 60000;
 packages/arena-node/src/server.js export const settleWaitsOn
@@ -10,7 +10,7 @@ packages/arena-node/src/server.js function closeLogic(roundIdBytes) {
 packages/arena-node/src/server.js function closeAgain(roundIdBytes) {
 packages/arena-node/src/server.js function closeFailed(rid, e) {
 packages/arena-node/src/server.js function mayRunAgain() {
-packages/arena-node/src/server.js const tryClose = 
+packages/arena-node/src/server.js const tryClose =
 packages/arena-node/src/server.js async function settleTheStakes(roundIdBytes, closed) {
 packages/arena-node/src/finality.js function noQuorumWindow({
 packages/arena-node/src/finality.js function computeFinality(

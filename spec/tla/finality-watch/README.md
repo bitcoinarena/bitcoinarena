@@ -1,6 +1,6 @@
 # The finality watch: the loop that closes and settles a finished round at one server
 
-Kanban #5969, #6022, #6059, #6116, #6124. Mirrors commit `@SYNC@`, the rule `guarded`. `merged` is the code before it, from `e96a93c8b0` (PR #590) on.
+Kanban #5969, #6022, #6059, #6116, #6124. Mirrors commit `7ebe936f01`, the rule `guarded`. `merged` is the code before it, from `e96a93c8b0` (PR #590) on.
 `node/` = `packages/arena-node/src/`, `protocol/` = `packages/arena-protocol/src/`.
 
 When a round ends, each server closes it once and then starts a watch, also when that close threw. Every few seconds the watch looks at the round's runs
@@ -101,7 +101,7 @@ enough there. Before its end time the base's watch does not look for such a chan
 | `Shutdown`, `AfterShutdown` | `node/server.js:22214` `shuttingDown` | what the step that was awaiting still does |
 
 `Rule` switches the watch between the code versions: `base` `250556847f`, `r1` `8702c413a9`, `r2` `5c40073a50`, `r3` `91388363d8`,
-`r4` `8acd2e6302`, `r5` `69c049b7c6`, `merged` `e96a93c8b0`, `guarded` `@SYNC@`. The names are the review rounds of #6022, and so are HOLD 1 to 4.
+`r4` `8acd2e6302`, `r5` `69c049b7c6`, `merged` `e96a93c8b0`, `guarded` `7ebe936f01`. The names are the review rounds of #6022, and so are HOLD 1 to 4.
 
 ## Bounds
 
