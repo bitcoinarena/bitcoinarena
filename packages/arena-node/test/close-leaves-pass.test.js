@@ -4,7 +4,8 @@
 // the close logic run again for each of them every minute). §13C rules such an entry VOID by the clock, and a seat that looks after the
 // re-run window's grace writes nothing: the watch read it as a run still short of its posting and ran the whole close logic on every pass.
 // Its peers are still asked for their re-runs once on every pass, so a seat that could not reach one takes its agreed re-run later.
-// Whoever moves such a run afterwards (that ask, a peer's POST during an ask or between two passes) the close runs on it.
+// THE CLOSE RUNS AGAIN when a run it left open reads otherwise, whoever moved it and whenever; when it threw or could not decide yet; and, called
+// for by nothing, 30 minutes after it last ran.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -12,21 +13,25 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 
 import { openStore } from '../src/store.js';
+import { Verifier } from '../src/verify.js';
 import { serve } from '../src/server.js';
 import { resultFinality, NO_RUN } from '../src/finality.js';
 import { assumeAssigned } from './assignment.js';
-import { rand, WINDOW_MS, WINNER, contractFor, presentDay, say, opts, wait } from './window-fixture.js';
+import { rand, WINDOW_MS, WINNER, contractFor, presentDay, say, opts, wait, object } from './window-fixture.js';
+import { seven, win, stateOf, signRun, results, rerunsIn } from './no-quorum-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { encodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
-import { decodePlayerResult, splitSignedResult, resultId } from '../../arena-protocol/src/result.js';
-import { encodeRerunResult, rerunResultId, joinSignedRerun, runOf } from '../../arena-protocol/src/rerun.js';
-import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
+import { decodePlayerResult, splitSignedResult, resultId, encodePlayerResult, joinSignedResult } from '../../arena-protocol/src/result.js';
+import { encodeRerunResult, rerunResultId, joinSignedRerun, runOf, decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
+import { signFinalSig, decodeFinalSig, splitSignedFinalSig } from '../../arena-protocol/src/final-sig.js';
+import { encodeTranscriptPosting, transcriptPostingId, joinSignedPosting } from '../../arena-protocol/src/posting.js';
 import { NO_QUORUM_RERUN_VERSION } from '../../arena-protocol/src/constants.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { HOSTED } from './plugins/hosted.js';
 
+process.env.ARENA_POCKET_GOSSIP_MS = '3600000';   // close() leaves that timer running, and a shutdown test here closes the store under it
 const LATE_MS = 7200000;   // past the re-run window's grace; the block clock mines a block a second, so no days
 const THIRD = 'https://third.invalid';   // a drawn seat with no daemon
 const lines = [];
@@ -36,6 +41,7 @@ const asked = [];
 const inPass = new AsyncLocalStorage();
 let passes = 0;
 let between = null;   // run once, when one pass has ended and before the next starts
+let onMoney = null;   // run once, inside the next close that prints a [money] line: after it read its runs, before it returns
 const realTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...rest) => (fn.name === 'tick'
   ? realTimeout(async () => { const run = between; between = null; if (run) await run(); inPass.run(++passes, fn); }, ms, ...rest)
@@ -44,7 +50,12 @@ const log = console.log;
 console.log = (...a) => {
   const text = a.join(' ');
   lines.push(text);
-  if (text.startsWith('[money] ')) money.push({ text, pass: inPass.getStore() });
+  if (text.startsWith('[money] ')) {
+    money.push({ text, pass: inPass.getStore() });
+    const run = onMoney;
+    onMoney = null;
+    run?.();
+  }
   log(...a);
 };
 const realFetch = globalThis.fetch;
@@ -198,6 +209,30 @@ function rerunsBy(w, seats, eid) {
   }));
 }
 
+/** The entry's re-run and a FINAL signature, answered by the two other drawn seats (`late` rounds): one ask takes it to FINAL. */
+function answerToFinal(w, eid) {
+  const [, ...others] = w.seats;   // two of the three drawn, not this seat: a re-run and FINAL from each
+  const signed = rerunsBy(w, others, eid);
+  const runId = runOf(decodePlayerResult(splitSignedResult(w.a.round.results(w.rid, eid)[0].bytes).body));
+  for (const [i, door] of [w.peer, THIRD].entries())
+    answers.set(`${door}/final-sig?round=${toHex(w.rid)}&entry=${toHex(eid)}`, () => new Response(finalSigBy(w, others[i], eid, runId)));
+  answers.set(w.at('reruns', eid), () => new Response(signed));
+}
+
+/** The next close throws as it reads the round's entries, as on a locked store. Returns whether it has. */
+function failNextClose(w) {
+  const { round } = w.a;
+  const real = round.entriesOf;
+  let threw = false;
+  round.entriesOf = function (...args) {
+    if (!threw && new Error().stack.split('\n')[2].includes('settleTheStakes')) { threw = true; throw new Error('database is locked'); }
+    return real.apply(this, args);
+  };
+  return () => threw;
+}
+
+const closesOf = (w) => money.filter((m) => m.text.startsWith(`[money] ${toHex(w.rid).slice(0, 8)}`)).length;
+
 test('a FORFEIT round past its re-run window is closed at a start, and not again on later passes', { timeout: 60000 }, async (t) => {
   const w = await forfeitReopened(t);
   const [mine] = w.a.round.results(w.rid, w.eids[0]);
@@ -226,12 +261,7 @@ test('an agreed re-run that goes straight to FINAL, its signatures in the same c
   await wait(1500);
   assert.ok(ruledHereUnwritten(w));
   assert.equal(resultFinality(w.a.round, w.rid, w.eids[0]).askFinalOn, undefined, 'no run to ask FINAL signatures for before the re-runs');
-  const [, ...others] = w.seats;   // two of the three drawn, not this seat: a re-run and FINAL from each
-  const signed = rerunsBy(w, others, w.eids[0]);
-  const runId = runOf(decodePlayerResult(splitSignedResult(w.a.round.results(w.rid, w.eids[0])[0].bytes).body));
-  for (const [i, door] of [w.peer, THIRD].entries())
-    answers.set(`${door}/final-sig`, () => new Response(finalSigBy(w, others[i], w.eids[0], runId)));
-  answers.set(`${w.peer}/reruns`, () => new Response(signed));
+  answerToFinal(w, w.eids[0]);
   const settled = () => lines.some((l) => l.startsWith(`[money] ${toHex(w.rid).slice(0, 8)}`) && l.includes('live=FINAL settle=final'));
   assert.ok(await until(() => stateAt(w) === 'FINAL'), resultFinality(w.a.round, w.rid, w.eids[0]).why);
   assert.ok(await until(settled, 5000), 'the close logic ran on the FINAL run');
@@ -322,4 +352,119 @@ test('a shutdown between two ruled runs asks for no other', { timeout: 60000 }, 
   assert.ok(await until(() => stoppedIn !== undefined, 5000), 'the shutdown began between the two');
   await wait(500);
   assert.equal(asked.filter((q) => q.pass === stoppedIn && q.url === w.at('reruns', second)).length, 0);
+});
+
+test('a FINAL pushed between two passes on the only run open runs the close before the watch ends', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t, { third: true });
+  await wait(1500);
+  between = () => pushFinal(w, w.eids[0]);
+  assert.ok(await until(() => paidFinal(w, w.eids[0]), 5000), 'the close logic ran on the pushed FINAL');
+});
+
+test('a run that turns FINAL while the close that read it still runs is closed on again', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t, { third: true });
+  await wait(1500);
+  onMoney = () => {
+    const runId = resultFinality(w.a.round, w.rid, w.eids[0]).askFinalOn;
+    for (const seat of w.seats.slice(1)) {
+      const bytes = finalSigBy(w, seat, w.eids[0], runId);
+      w.a.round.putFinalSig(w.rid, w.eids[0], decodeFinalSig(splitSignedFinalSig(bytes).body), bytes, null, w.a.round.now());
+    }
+  };
+  await w.restartA();
+  assert.equal(stateAt(w), 'FINAL');
+  assert.ok(await until(() => paidFinal(w, w.eids[0]), 5000), 'the close logic ran again');
+});
+
+test('a close that threw runs again, and the other run, taken to FINAL by one ask later, is closed too', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t, { players: 2, third: true, late: true });
+  await wait(1500);
+  const [first, second] = w.eids;
+  const threw = failNextClose(w);
+  answerToFinal(w, first);
+  assert.ok(await until(() => paidFinal(w, first), 5000), 'the close that threw ran again');
+  assert.ok(threw());
+  answerToFinal(w, second);
+  assert.ok(await until(() => paidFinal(w, second), 5000), 'and the next move runs it');
+});
+
+test('a close that threw runs again, and a FINAL pushed later is closed while a third run keeps the watch', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t, { players: 3, third: true });
+  await wait(1500);
+  const [first, , third] = w.eids;
+  const threw = failNextClose(w);
+  await pushFinal(w, third);
+  assert.ok(await until(() => paidFinal(w, third), 5000), 'the close that threw ran again');
+  assert.ok(threw());
+  await pushFinal(w, first);
+  assert.ok(await until(() => paidFinal(w, first), 5000), 'and the next move runs it');
+});
+
+test('a close that waits for a no-quorum decision runs until it is written', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t);
+  const real = Verifier.prototype.settleRound;
+  t.after(() => { Verifier.prototype.settleRound = real; });
+  Verifier.prototype.settleRound = async () => ({ replayed: [{ entryId: w.eids[0], stored: false, noQuorumPending: true }], gathered: [] });
+  await w.restartA();
+  let last = w.a.stakes();
+  assert.match((await last).why, /still to decide/);
+  for (let i = 0; i < 2; i++) {
+    assert.ok(await until(() => w.a.stakes() !== last, 5000), 'it ran again');
+    last = w.a.stakes();
+  }
+  w.a.round.putNoQuorum({ entryId: w.eids[0], roundId: w.rid, outcome: 'FORFEIT', why: 'equivocation' });
+  assert.ok(await until(() => closesOf(w) && money.at(-1).text.includes('live=FORFEIT settle=final'), 5000), 'the close took the decision');
+});
+
+test('a round with nothing new is closed once, 30 minutes after its last close', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t);
+  await passesCloseNothing(w);
+  const had = closesOf(w);
+  skipTo(testNow() + 30 * 60000);
+  assert.ok(await until(() => closesOf(w) > had, 5000), 'the close logic ran');
+  await passesCloseNothing(w);
+  assert.equal(closesOf(w), had + 1);
+});
+
+test('a waiting run is closed when its window closes, and again when a second objection then turns it VOID', { timeout: 90000 }, async (t) => {
+  const w = await seven({ finality: { everyMs: 100, maxEveryMs: 200, windowMs: 500, rerunMs: 60000 } });
+  t.after(() => w.close());
+  const { round } = w.holder;
+  signRun(w, 'agrees', () => ({}));
+  const eid = results(w, 'dissents', 3);   // 4 of 7 in time: no quorum, so the entry goes to the re-run window
+  const at = win(w);
+  skipTo(at.finalAfterMs + 50);
+  // a fifth result, late: the run has its quorum (so the close lists it) but not in time
+  const mine = round.results(w.rid, eid).find((r) => toHex(r.nodePubkey) === toHex(round.pubkey));
+  const late = { ...decodePlayerResult(splitSignedResult(mine.bytes).body), nodePubkey: schnorr.getPublicKey(w.others[3]) };
+  round.putResult(w.rid, eid, late.nodePubkey, resultId(late), joinSignedResult(encodePlayerResult(late), schnorr.sign(resultId(late), w.others[3])));
+  await w.finalBy('agrees', 5);
+  assert.ok(await until(() => round.reruns(w.rid, eid).length === 1), 'the holder re-ran');
+  rerunsIn(w, 4, { keys: w.others.slice(1), over: { score: 77 } });
+  rerunsIn(w, 1, { over: { score: 77 } });
+  const other = round.reruns(w.rid, eid).find((r) => toHex(r.signerNodePubkey) !== toHex(round.pubkey));
+  const { result } = decodeRerunResult(splitSignedRerun(other.bytes).body);
+  for (const secret of w.others.slice(0, 5)) {
+    const signerNodePubkey = schnorr.getPublicKey(secret);
+    const p = { roundId: w.rid, playerPubkey: result.playerPubkey, transcriptHash: result.transcriptHash, signerNodePubkey, blockHash: new Uint8Array(32).fill(7) };
+    round.putPosting(w.rid, eid, signerNodePubkey, joinSignedPosting(encodeTranscriptPosting(p), schnorr.sign(transcriptPostingId(p), secret)));
+  }
+  assert.equal(stateOf(w, eid).state, 'PROVISIONALLY_FINAL', stateOf(w, eid).why);
+  const linesOn = (state) => money.filter((m) => m.text.startsWith(`[money] ${toHex(w.rid).slice(0, 8)}`)
+    && m.text.includes(`${toHex(eid).slice(0, 8)} FAILED agreed=y live=${state}`)).length;
+  assert.ok(await until(() => linesOn('PROVISIONALLY_FINAL') > 0), 'the close lists it waiting');
+  await wait(1500);
+  const had = closesOf(w);
+  await wait(1500);
+  assert.equal(closesOf(w), had, 'nothing moved: no close');
+  skipTo(at.ownCloseMs + 1000);
+  assert.ok(await until(() => closesOf(w) > had, 5000), 'the close logic ran when the window closed');
+  await wait(1200);
+  assert.equal(closesOf(w), had + 1, 'once');
+  skipTo(at.ownCloseMs + 2000);
+  const said = await object(w, eid);
+  assert.equal(said.status, 201, await said.clone().text());
+  assert.equal(stateOf(w, eid).state, 'VOID', stateOf(w, eid).why);
+  assert.equal(round.noQuorum(eid), null, 'unwritten');
+  assert.ok(await until(() => linesOn('VOID') > 0, 5000), 'the close logic ran on the VOID');
 });
