@@ -535,17 +535,19 @@ export function bondMinCanonical(values, b) {
 export const identityProofDigest = (nonce) => taggedHash('ARENA/v1/NodeIdentityProof', nonce);
 // AND AT THE ADDRESS ASKED (kanban #3800, protocol 34): beside it the seat signs identityBoundDigest(nonce, at), `at` the Host it was asked at
 // (arena-protocol identity-proof.js) - a relay reaching the seat by the seat's own name gets a proof of the seat's host, never of its own
-// whether the seat at `base` signs for `key` (64 hex) over a fresh nonce - false on any other answer, or none in `ms`
-export async function provesNodeKey(base, key, { fetch: f = fetch, ms = 8000 } = {}) {
+// the key (64 hex) the seat at `base` signs for over a fresh nonce - null on any other answer, or none in `ms`
+async function provenNodeKey(base, { fetch: f = fetch, ms = 8000 } = {}) {
   try {
     const nonce = randomBytes(32);
     const r = await f(`${base}/identity?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(ms) });
-    if (!r.ok) return false;
+    if (!r.ok) return null;
     const j = JSON.parse(await readTextCapped(r, 4096));
-    if (!j || String(j.node).toLowerCase() !== key || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return false;
-    return schnorr.verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key));
-  } catch { return false; }
+    const key = String(j?.node).toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return null;
+    return schnorr.verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key)) ? key : null;
+  } catch { return null; }
 }
+export const provesNodeKey = async (base, key, options) => { const got = await provenNodeKey(base, options); return got !== null && got === key; };
 
 export function presenceSource(req) {
   const a = askerAddress(req);
@@ -5821,6 +5823,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     for (const role of ['game', 'settlement']) for (const u of committeePeers(rid, role).peers) out.add(u);   // kept at seating when the roster cannot say (kanban #735)
     return [...out];
   }
+  // WHICH SIGNER NODE EACH ANSWERING ADDRESS IS (kanban #6091): the one whose census or announced address it is; else - the operator's own list
+  // may reach a seat elsewhere - the key it proves at /identity, and that only while the key's own address gave no answer: a box can pass the
+  // question on to a seat (#3585)
+  async function auditVoters(rid, bases) {
+    const at = bases.map((u) => committeeKeyAt(rid, 'settlement', u) || committeeKeyAt(rid, 'game', u));
+    const heard = new Set(at);
+    return Promise.all(at.map(async (key, i) => {
+      if (key) return key;
+      const proven = await provenNodeKey(bases[i]);
+      return heard.has(proven) ? null : proven;
+    }));
+  }
   // THE ENTRIES AN AUDIT IS OVER: every entry of the round but one void at the door (§15), which has no run to agree on
   const auditEntries = (rid) => round.entriesOf(rid).filter((e) => !round.entryVoid(e.entryId));
   const auditTickCache = new Map();   // round:t -> Promise(tick hash) (kanban #1383)
@@ -6030,7 +6044,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return out;
   };
   const auditEarned = new Map();      // round hex -> msat this node was paid as its auditor, read once (kanban #1002)
-  const auditNet = auditorNet({ seatsFor: auditSeats, committeeFor: committeeOfRound, contractOf: contractOfRound, secret: round.identity.secret,
+  const auditNet = auditorNet({ seatsFor: auditSeats, votersFor: auditVoters, committeeFor: committeeOfRound, contractOf: contractOfRound, secret: round.identity.secret,
       check: (rid, eid, bundle, signed, given) => verifier.checkObjection(rid, eid, bundle, signed, given),
       buildBundle: buildObjectionBundle, decodeEntry: decodeEntryContract, entryIdOf: entryIdOfContract, agreedRunsOf,
       decodeResult: (b) => { const r = decodePlayerResult(splitSignedResult(b).body); return { result: r, runId: runIdOf(r) }; },

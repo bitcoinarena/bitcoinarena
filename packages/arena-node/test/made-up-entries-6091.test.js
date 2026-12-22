@@ -138,7 +138,10 @@ test('three made-up entry listers are not a majority and not few: nothing is dec
 
 test('an entry three seats list with four results waits, although four answer without it', async () => {
   const pending = () => [...honest(), row(C, range(4).map((i) => signed(C, i)))];
-  assert.equal(await read((i) => (i < 3 ? pending() : honest())), null);
+  const { net, seen } = netOf((i) => (i < 3 ? pending() : honest()));
+  assert.equal(await net.entriesFor(RID), null);
+  assert.deepEqual(seen.log, [`[audit] ${toHex(RID).slice(0, 16)}: not decided: entry ${C.slice(0, 16)} has no run that 4 of the round's seats name and the committee signed`
+    + ' - lacking it or its run: http://seat3, http://seat4, http://seat5, http://seat6']);
   assert.deepEqual(await read((i) => (i < 2 ? pending() : honest())), truth(ROUND), 'two that list it are as many as can be dishonest');
 });
 
@@ -147,7 +150,7 @@ test('three seats silent and one dishonest: not decided, said once with the sile
   assert.equal(await net.entriesFor(RID), null);
   assert.equal(await net.entriesFor(RID), null);
   assert.equal(seen.log.length, 1, seen.log.join('\n'));
-  assert.match(seen.log[0], /not decided: .* - no answer from http:\/\/seat4, http:\/\/seat5, http:\/\/seat6$/);
+  assert.match(seen.log[0], /not decided: entry [0-9a-f]{16} .* - lacking it or its run: http:\/\/seat0 - no answer from http:\/\/seat4, http:\/\/seat5, http:\/\/seat6$/);
   assert.doesNotMatch(seen.log[0], /wrong/);
 });
 
