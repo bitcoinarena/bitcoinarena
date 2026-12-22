@@ -274,7 +274,7 @@ import { bondCliFrom } from './add-bond-wallet.js';
 import { createHoldWatch, holdsOfOwnBond } from './hold-return.js';
 import { createSlashStarter } from './slash-start-run.js';
 import { createProofJudge } from './proof-judge.js';
-import { coreForRound, joinAuditRuns, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
+import { canOwe, coreForRound, joinAuditRuns, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
 import { createSlashRelease } from './slash-release-run.js';
 import { slashHoldsOnDoubleSign, OFFENCES, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
 import { lockActions as lockActionsOf, CLAIM as CLAIM_ACTION } from '../../arena-protocol/src/lock-action.js';
@@ -8292,14 +8292,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   // OFFENCE (b)'S ROUND, SETTLED OR NOT (RULED 2026-11-06, kanban #1146 B): every stake lock F′ claims is gone at its federation (claimed, or refunded) or run out.
   // A lock once gone is gone for good, and is not asked for again; the round has no such memory: an entry may come to count later, with a lock of its own.
-  // A lock whose federation this seat cannot read is not settled
+  // A lock whose federation this seat cannot read is not settled. An entry with no stake has no lock, whatever outpoint it names
   const locksGone = new Set();
   const namedLossSaid = new Set();
   const namedRoundSettled = async (contract, rid, run, entries, held, payoutShares) => {
     const ridHex = toHex(rid);
     let h; try { h = lockActionsOf({ roundId: rid, entries: withGoneStakes(entries, new Set([toHex(held.playerPubkey)])), minScore: contract.minScore, payoutShares }); } catch (e) { return { settled: false, why: e.message }; }
     for (const { action, entry: e } of h.actions) {
-      if (action !== CLAIM_ACTION || locksGone.has(`${ridHex}:${e.entryId}`)) continue;
+      if (action !== CLAIM_ACTION || e.netStakeMsat === 0n || locksGone.has(`${ridHex}:${e.entryId}`)) continue;
       const row = run.entries.find((x) => x.id === e.entryId);
       let x; try { x = decodeEntryContract(fromHex(row.entry)); } catch { return { settled: false, why: 'an entry F′ claims is not shown' }; }
       const fed = entryFederation(contract, x);
@@ -8321,7 +8321,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // never taken as absent. One that can move money either way may be hidden by another, so the table waits for each of them: it has a run, or the proof's rows
     // or claims name its player, or it could be the lost entry itself. The rest are compared below. A player may have two entries: one with a run goes first
     const inOrder = (list) => [...list.filter((e) => e.outcome), ...list.filter((e) => !e.outcome)];
-    const entries = inOrder(read.filter((e) => !e.unsure)), unsure = read.filter((e) => e.unsure);
+    // an offence that pays no player asks for none of this: its table is empty whatever the entries are
+    const unsure = canOwe(held) ? read.filter((e) => e.unsure) : [], entries = inOrder(unsure.length ? read.filter((e) => !e.unsure) : read);
     const waitsOn = (e) => ({ ok: false, why: `the losses depend on an entry few of the round's seats list - ${e.unsure}` });
     const playerOf = (e) => toHex(e.playerPubkey), playersOf = (list) => new Set(list.map(playerOf));
     const truth = new Set((held.truth || []).map((t) => toHex(t.pubkey))), claimed = new Set((held.spends || []).filter((s) => s.kind === 'claim').map((s) => String(s.lock.refund_pk).toLowerCase()));

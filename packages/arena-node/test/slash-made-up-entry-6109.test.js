@@ -300,6 +300,27 @@ test('the held lock of a loser few seats list is waited for, now and once every 
   assert.match((await two(FOURTH)).why || '', /remaining locks are not settled yet/);
 });
 
+test('a forfeit asks for no lock of an entry with no stake, though it names one that is held', async () => {
+  const lost = settledRow(LOST, 0), forfeit = { offence: FORFEIT_OF_LOST_ENTRY, playerPubkey: LOST.playerPubkey }, stored = (o) => o.outIdx === 7n;
+  for (const [what, e] of [['no stake', entry(7, 0n, 7)], ['a fee that is all of it', { ...entry(7, 1000n, 7), feeMsat: 1_000_000n }]]) {
+    const at = (held, rows) => signer((i) => (i >= 7 ? [] : rows), { stored: held })(forfeit), rows = [...ROWS, lost, settledRow(e, 0)];
+    const free = await at(() => false, rows);
+    assert.ok(free.losses.length, free.why);
+    assert.deepEqual(await at(stored, rows), free, what);
+  }
+  assert.match((await signer((i) => (i >= 7 ? [] : [...ROWS, lost, settledRow(entry(7, 1n, 7), 0)]), { stored })(forfeit)).why || '', /remaining locks are not settled yet/, 'with a stake it does');
+});
+
+test('an offence that pays no player builds its empty table at once, whatever entry few seats list', async () => {
+  const pays = [REPLAY_CONTRADICTS, AUDIT_CONTRADICTED, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY], none = OFFENCES.filter((o) => !pays.includes(o));
+  assert.equal(none.length, 6);
+  const played = row(entry(4), { results: range(5).map((k) => result(4, 99, k)) });
+  // C, the player a proof names, at two seats alone: the doubled result's proof still finds its entry
+  for (const [what, few, rest] of [['another player\'s', [...ROWS, played], ROWS], ['the named player\'s', ROWS, ROWS.slice(0, 2)]])
+    for (const offence of none) assert.deepEqual(await signer(seats(0, 0, null, (i) => (i < 2 ? few : rest)))(HELD[offence]), { losses: [] }, `${offence}, ${what}`);
+  for (const offence of pays) assert.match((await signer(seats(0, 0, null, (i) => (i < 2 ? [...ROWS, played] : ROWS)))(HELD[offence])).why || '', /few of the round's seats list/, offence);
+});
+
 test('a player\'s second entry with no run, at two seats: the table names the same entry at every signer', async () => {
   for (let n = 1; n <= 8; n++) {
     const second = row(entry(1, 1000n, n)), at = (holders) => signer((i) => (i >= 7 ? [] : i < holders ? [...ROWS, second] : ROWS))(HELD[REPLAY_CONTRADICTS]);

@@ -439,6 +439,10 @@ export function buildSlash({ verdict, bond, advert, contract, roundId, slashHeig
   return spend.ok ? { ...spend, distribution, truth: owed.truth } : spend;
 }
 
+const isNamedClaim = (verdict) => verdict.offence === OFF_TABLE_CLAIM || verdict.offence === FORFEIT_OF_LOST_ENTRY;
+/** Whether the round as it settled can show a loss at all (kanban #6109): a named claim's, or that of a run a replay contradicts. Every other offence pays no player. */
+export const canOwe = (verdict) => isNamedClaim(verdict) || (verdict.offence !== TWO_RESULTS && !!verdict.replayed);
+
 /**
  * WHO A JUDGED PROOF HARMED, AND BY HOW MUCH (§5A.3 real loss): the entries the offence names, against the round as it settled, with the truth the replay gave where the round
  * settled on the false run. Shared by path B here and a template-3 release or fallback (slash-release-run.js), so both pay one loss the same way. Answers { ok, losses (Map key hex ->
@@ -447,14 +451,14 @@ export function buildSlash({ verdict, bond, advert, contract, roundId, slashHeig
 export function slashLosses({ verdict, entries, contract, roundId, signed = verdict.signed, truth = [], payoutShares = null, settled = true }) {
   // THE NAMED CLAIM'S ROWS (a) AND (b) (RULED 2026-11-06, kanban #1146 B): #976's rule on what the judge read of the transaction - one function for path B,
   // a template-3 release and its fallback. `settled` false: (b)'s round still has unsettled locks at the cap, each read as gone back to its player
-  if (verdict.offence === OFF_TABLE_CLAIM || verdict.offence === FORFEIT_OF_LOST_ENTRY) {
+  if (isNamedClaim(verdict)) {
     let got; try { got = namedClaimLosses({ held: verdict, entries, roundId, minScore: contract.minScore, payoutShares, settled, protocolVersion: contract.protocolVersion }); } catch (e) { return { ok: false, why: e.message }; }
     return got.ok ? { ok: true, losses: got.losses, truth: [], level: got.level } : got;
   }
   const harmed = affectedEntries({ offence: verdict.offence, playerPubkey: verdict.playerPubkey, entries, signed, replayed: verdict.replayed });
   if (!harmed.ok) return { ok: false, why: harmed.why };
   const named = entries.find((e) => toHex(e.playerPubkey) === toHex(verdict.playerPubkey));
-  const settledOnFalse = !!(named && named.finalProven && named.runId === verdict.contradictedRunId && verdict.offence !== TWO_RESULTS && verdict.replayed);
+  const settledOnFalse = !!(canOwe(verdict) && named && named.finalProven && named.runId === verdict.contradictedRunId);
   const correct = [...truth.filter((t) => toHex(t.pubkey) !== toHex(verdict.playerPubkey)), ...(settledOnFalse ? [{ pubkey: verdict.playerPubkey, outcome: verdict.replayed.outcome, score: verdict.replayed.score }] : [])];
   try { return { ok: true, losses: realLosses({ roundId, entries, truth: correct, affected: harmed.affected, minScore: contract.minScore, payoutShares, protocolVersion: contract.protocolVersion }), truth: correct }; }
   catch (e) { return { ok: false, why: e.message }; }
