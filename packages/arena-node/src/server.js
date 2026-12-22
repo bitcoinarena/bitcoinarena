@@ -10629,6 +10629,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // it is assigned or ten minutes past its committee time (then it is the 409 a late post gets). A restart forgets the set;
   // the opener posts what it holds again.
   const BEACON_NOT_YET = /no beacon|no chain view|no block in this view is after|is \d+ deep and this round asks for|not yet/i;
+  // AND A ROUND WHOSE CENSUS HEIGHT THIS SEAT'S CHAIN HAS NOT REACHED (kanban #5936): the census says so in a field (census.js
+  // `beforeCensus`). Its sentence is not in the list above, so the answer was 202 while the view was unread and 409 once it was
+  // read - stored, not kept here, and assigned only after a restart.
+  const notYetAssignable = (assigned) => assigned.beforeCensus || BEACON_NOT_YET.test(assigned.why || '');
   const awaitingBeacon = new Set();
   // AND THE ONES POSTED BEFORE A RESTART (ORDER-2116, measured on the free pair 2026-10-01): the set lived in memory only, so
   // every round the opener had posted ahead of a node's restart stayed stored, unassigned and unjoinable for good. Refilled
@@ -15784,7 +15788,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // A ROUND POSTED AHEAD OF ITS BEACON (2026-10-01, the free grid gapless across a restart: "publish each round
           // as soon as it is drafted; the block clock names the beacon later"): stored, and its signer nodes assigned by the
           // sweep below once the block past its committee time is on this node's chain. 202, the round's id.
-          if (!assigned.ok && BigInt(contract.committeeTimeMs) + 600000n > BigInt(round.now()) && BEACON_NOT_YET.test(assigned.why || '')) {
+          if (!assigned.ok && BigInt(contract.committeeTimeMs) + 600000n > BigInt(round.now()) && notYetAssignable(assigned)) {
             awaitingBeacon.add(toHex(new Uint8Array(id)));
             return bytes(res, 202, id);
           }
