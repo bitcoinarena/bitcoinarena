@@ -143,7 +143,7 @@ const wordOf = (i, rid, outcome = 0) => {
 
 // seat 0 of the 7, its clock in `at.ms`; `words[i]` what seat i serves, `down` the seats that do not answer, `at.asked` the rounds whose
 // VOID was looked up, `at.fetched` the seats asked for a word, `at.checked` those asked what they hold of the round: `holds[i]` seat i's
-function observer({ words = [], down = new Set(), holds = [], isVoid = true, born = ENDED - 1000, store = null, sourced = false, ...over } = {}) {
+function observer({ words = [], down = new Set(), holds = [], bad = new Set(), isVoid = true, born = ENDED - 1000, store = null, sourced = false, ...over } = {}) {
   const at = { ms: born, asked: 0, fetched: [], checked: [] };
   const seat = new DrawnAttestor({ selfKey: KEYS[0], verify: (sg, m, k) => schnorr.verify(sg, m, k), sign: () => { throw new Error('no window read'); },
     attestorsFor: () => KEYS, peersFor: () => KEYS.slice(1).map((_, i) => `http://seat${i + 1}`), due: () => [], hold: async () => false, now: () => at.ms, store,
@@ -152,6 +152,7 @@ function observer({ words = [], down = new Set(), holds = [], isVoid = true, bor
     fetcher: async (u) => { const i = Number(/seat(\d)/.exec(u)[1]), rid = fromHex(u.split('round=')[1]);
       (u.includes('/outcome?') ? at.checked : at.fetched).push(i);
       if (down.has(i)) throw new Error('connection refused');
+      if (bad.has(i)) return new Response('bad gateway', { status: 502 });
       if (u.includes('/outcome?')) return new Response(JSON.stringify(holds[i] ? { state: 'ATTESTED', attestation: holds[i] } : { state: 'VOID' }));
       return words[i] === undefined ? new Response('', { status: 404 }) : new Response(JSON.stringify(wordOf(i, rid, words[i]))); }, ...over });
   const look = async (ms) => { at.ms = ms; await seat.pass(); await seat.judging; };
@@ -342,12 +343,14 @@ test('#6095 bytes that carry no 5 drawn signatures of this round prove nothing',
 });
 
 test('#6095 heard at the first look, cut off at the last one: nothing says the round is not FINAL elsewhere', async () => {
-  const down = new Set([4, 5, 6]);
-  const { seat, judge, look } = observer({ words: [undefined, 0, 0], down });
-  await judge();
-  for (const i of [1, 2, 3]) down.add(i);
-  await to30(look);
-  assert.deepEqual(seat.shortfalls, []);
+  for (const how of ['down', 'bad']) {   // no connection, or an error page from a proxy
+    const sets = { down: new Set([4, 5, 6]), bad: new Set() };
+    const { seat, judge, look } = observer({ words: [undefined, 0, 0], ...sets });
+    await judge();
+    for (const i of [1, 2, 3]) sets[how].add(i);
+    await to30(look);
+    assert.deepEqual(seat.shortfalls, [], how);
+  }
 });
 
 test('#6095 fewer than half heard: this seat was cut off, no entry; one unsure round asks at most 186 times', async () => {

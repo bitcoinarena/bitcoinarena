@@ -490,6 +490,7 @@ export class DrawnAttestor {
     let o;
     try {
       const res = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/outcome?round=${id}`, { signal: AbortSignal.timeout(ASK_MS) });
+      if (res.status !== 200 && res.status !== 404) return undefined;   // a proxy's 502 is no answer
       o = res.status === 200 ? await jsonUpTo(res, OUTCOME_ANSWER_MAX) : {};
     } catch { return undefined; }
     return [o?.attestation, ...(Array.isArray(o?.proof) ? o.proof : [])].slice(0, 3).some((hex) => {
