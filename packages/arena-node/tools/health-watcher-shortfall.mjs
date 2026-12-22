@@ -2,9 +2,9 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 /**
  * THE HEALTH WATCHER'S "A ROUND ENDED SHORT OF ATTESTOR WORDS" CHECK (kanban #6095). A seat that took part in a drawn round lists it in
- * GET /duty attestShortfalls once it is VOID and surely short of words, so every answering seat is asked. Each round is said once, the
- * rounds new in one pass in one message, with the drawn seats that owed a word and those not reached; never repeated and never
- * "resolved" (the round leaving a list of 20 changes nothing).
+ * GET /duty attestShortfalls once it is VOID and short of words (drawn-attestor.js has the rule), so every answering seat is asked.
+ * Each round is said once, the rounds new in one pass in one message, with the drawn seats that owed a word and those not reached;
+ * never repeated and never "resolved" (the round leaving a list of 20 changes nothing).
  */
 const HEX32 = /^[0-9a-f]{64}$/;
 // a round that ended longer ago than this is not news, and may be forgotten without being said again. Above the longest market deadline
@@ -29,10 +29,10 @@ function entryOf(e, nowMs) {
   if (!e || !hex(e.round) || !count(e.held) || !count(e.needed) || e.needed < 1 || e.held >= e.needed) return null;
   if (!Number.isFinite(e.endedAtMs) || e.endedAtMs > nowMs || nowMs - e.endedAtMs > SHORTFALL_NEWS_MS || !Array.isArray(e.owed)) return null;
   const keys = (list) => (Array.isArray(list) ? list.filter(hex).slice(0, 16) : []);
-  const owed = keys(e.owed);
-  if (!owed.length) return null;   // a seat lists a round only with 3 drawn seats or more that answered without a word
+  const owed = keys(e.owed), unknown = keys(e.unknown);
+  if (!owed.length && !unknown.length) return null;   // a seat lists a short round with at least one seat without a word
   return { round: e.round, game: typeof e.game === 'string' ? e.game.replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 40) : '', held: e.held, needed: e.needed,
-    endedAtMs: e.endedAtMs, owed, unknown: keys(e.unknown) };
+    endedAtMs: e.endedAtMs, owed, unknown };
 }
 
 // two seats' lists of one round: a seat in neither `owed` nor `unknown` of a list gave that list's writer a word, and owes nothing
@@ -55,12 +55,16 @@ export function shortfallProblems(f, st, { problems, nowMs, seatName, appName })
   const nameOf = (key) => { const s = f.seats.find((x) => x.key === key); return s ? seatName(s.base) : `node ${key.slice(0, 8)}`; };
   const names = (keys) => keys.map(nameOf).join(', ');
   const all = [...rounds.values()].sort((a, b) => b.endedAtMs - a.endedAtMs);
-  const noWord = (e) => (e.owed.length ? `no word from: ${names(e.owed)}` : 'no seat lacks a word in every list');
+  // a seat not reached is not blamed: its own line, never among those without a word
+  const seatsOf = (e) => {
+    const said = [e.owed.length && `no word from: ${names(e.owed)}`, e.unknown.length && `not reached: ${names(e.unknown)}`].filter(Boolean);
+    return said.length ? said : ['no seat lacks a word in every list'];
+  };
   const counted = (e) => `${e.held} of ${e.needed}`;
   const [first] = all;
   const one = all.length === 1;
-  const lines = one ? [noWord(first), ...(first.unknown.length ? [`not reached: ${names(first.unknown)}`] : [])]
-    : [...all.slice(0, ROUNDS_SHOWN).map((e) => `${e.round.slice(0, 8)} (${appName(e.game)}) ${counted(e)}, ${noWord(e)}${e.unknown.length ? `; not reached: ${names(e.unknown)}` : ''}`),
+  const lines = one ? seatsOf(first)
+    : [...all.slice(0, ROUNDS_SHOWN).map((e) => `${e.round.slice(0, 8)} (${appName(e.game)}) ${counted(e)}, ${seatsOf(e).join('; ')}`),
       ...(all.length > ROUNDS_SHOWN ? [`and ${all.length - ROUNDS_SHOWN} more rounds, in GET /duty of the seats`] : [])];
   problems.push({ key: one ? `shortfall:${first.round}` : 'shortfalls', once: Object.fromEntries(all.map((e) => [`shortfall:${e.round}`, e.endedAtMs])), ticket: '6095',
     title: one ? `round ${first.round.slice(0, 8)} (${appName(first.game)}) VOID: ${counted(first)} attestor words${first.unknown.length ? ' seen' : ''}` : `${all.length} rounds VOID short of attestor words`,

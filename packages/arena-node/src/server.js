@@ -13877,8 +13877,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!duty) return claimJson(404, { ok: false, why: 'this node runs no round poster' });
         // kanban #5110: and the rounds this seat refused because their game's pinned client cannot read them (the health watcher alerts on any)
         // kanban #6095: and the drawn rounds that ended VOID short of words (drawn-attestor.js; from memory, at most 20, kept across a restart),
-        // and how many markets with a source of their own ended VOID with no word from any of their drawn seats - counted by this seat
-        // since its process started, not stored - so an empty list is not read as "all were attested"
+        // and how many markets with a source of their own ended VOID with no word from any drawn seat heard, more than half of them heard -
+        // counted by this seat since its process started, not stored - so an empty list is not read as "all were attested"
         return claimJson(200, { ...duty.status(), clientRefusals: clientGateOf.refusals(), attestShortfalls: drawnAttestor ? drawnAttestor.shortfalls : [],
           attestMarketsWithoutWord: drawnAttestor ? drawnAttestor.marketsWithoutWord : 0 });
       }

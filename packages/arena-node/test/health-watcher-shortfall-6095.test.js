@@ -111,3 +111,12 @@ test('#6095 entries of the wrong shape raise nothing and do not stop the pass', 
   assert.match(w.posts[0], /PROBLEM: round 07070707 \(\) VOID: 3 of 5 attestor words\n/);
   assert.deepEqual(['constructor', 'toString', '__proto__', 'nextblock'].map(appName), ['constructor', 'toString', '__proto__', 'Next Block']);
 });
+
+test('#6095 a round with no seat heard without a word blames none: it names those not reached', async () => {
+  const w = world({ 0: [entry({ held: 4, owed: [], unknown: [keyOf(3), keyOf(4), keyOf(5)] })] });
+  await run(w, {});
+  assert.deepEqual(w.posts.map((p) => p.split('\n').slice(0, 3)), [[
+    '[health-watcher] #6095 @owner PROBLEM: round abababab (Up/Down) VOID: 4 of 5 attestor words seen',
+    '• not reached: seat 4, seat 5, seat 6',
+    'Tried: nothing (read-only)']]);
+});

@@ -22,7 +22,7 @@ import { gameIdOf, RESULT_TYPE, PAYOUT_RULE, NO_PARENT } from '../../arena-proto
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { attestationBodyId } from '../../arena-protocol/src/attested.js';
-import { wordToJson, wordFromJson } from '../../arena-attestor/src/attestor.js';
+import { wordToJson, wordFromJson, combine } from '../../arena-attestor/src/attestor.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 const PERIOD = 900000n;
@@ -73,7 +73,9 @@ test('#6095 a drawn round VOID with 3 of 5 words: listed in GET /duty once no wo
   const close = BigInt(now + 20000) - (BigInt(now + 20000) % PERIOD) + PERIOD;   // the window's end, while the seat runs
   const c = { ...contractFor([b32(0x31), b32(0x32)], 600000n), gameId: DRAWN.gameId, simCoreHash: b32(0), configHash: b32(0), stakeMsat: 0n,
     committeeTimeMs: close - PERIOD - 600000n, startTimeMs: close - PERIOD, entryCloseMs: close };
-  db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)').run(roundId(c), encodeRoundContract(c), now);
+  const final = { ...c, ...contractFor([b32(0x33), b32(0x34)], 600000n), gameId: c.gameId, simCoreHash: c.simCoreHash, configHash: c.configHash, stakeMsat: 0n,
+    committeeTimeMs: c.committeeTimeMs, startTimeMs: c.startTimeMs, entryCloseMs: close };   // a second round of the window, attested
+  for (const r of [c, final]) db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)').run(roundId(r), encodeRoundContract(r), now);
   const serveOpts = { plugins: [...HOSTED, DRAWN], port: 0, ...opts };
   let seat = await serve(db, { ...serveOpts, duty });
   const get = async (p) => { const r = await fetch(`http://127.0.0.1:${seat.port}${p}`); return { status: r.status, text: await r.text() }; };
@@ -81,6 +83,23 @@ test('#6095 a drawn round VOID with 3 of 5 words: listed in GET /duty once no wo
   const aPassAfter = async () => { const n = passes; while (passes < n + 2) await new Promise((ok) => setTimeout(ok, 250)); };
   try {
     self = toHex(new Uint8Array(await (await fetch(`http://127.0.0.1:${seat.port}/identity`)).arrayBuffer()));
+    skipTo(Number(close) + 10000);
+    const body = { roundId: roundId(final), outcome: 0, observedAtMs: close };
+    const words = [0, 1, 2, 3, 4].map((i) => ({ body, key: OTHERS[i], signature: toHex(schnorr.sign(attestationBodyId(body), secretOf(i))) }));
+    const verify = (sg, m, k) => schnorr.verify(sg, m, k);
+    const posted = await fetch(`http://127.0.0.1:${seat.port}/outcome?round=${toHex(roundId(final))}`, { method: 'POST', body: combine(words, { attestors: OTHERS, threshold: 5, verify }).bytes });
+    assert.equal(posted.status, 201, await posted.text());
+    // a seat that heard no word asks this one what it holds: the real GET /outcome answer proves the round was not short
+    const lines = [];
+    let clock = Number(close) - 1000;
+    const other = new DrawnAttestor({ selfKey: OTHERS[5], sign: () => null, verify, attestorsFor: () => [self, ...OTHERS], peersFor: () => [], peerOf: () => `http://127.0.0.1:${seat.port}`,
+      due: () => [], hold: async () => false, unattested: () => true, now: () => clock, log: (l) => lines.push(l) });
+    other.awaitEnd({ roundId: roundId(final), game: 'shortfall-updown', endMs: Number(close), judgeAtMs: Number(close) });
+    clock = Number(close);
+    await other.pass();
+    await other.judging;
+    assert.deepEqual([other.shortfalls, lines], [[], [`[attest] ${toHex(roundId(final)).slice(0, 16)}: not short: a seat of the round holds its attestation`]]);
+
     skipTo(Number(close) + DEADLINE + 5000);
     await aPassAfter();
     assert.deepEqual(await listed(), [], 'inside the hand-on grace a word can still count: nothing is written');
@@ -123,16 +142,17 @@ const wordOf = (i, rid, outcome = 0) => {
 };
 
 // seat 0 of the 7, its clock in `at.ms`; `words[i]` what seat i serves, `down` the seats that do not answer, `at.asked` the rounds whose
-// VOID was looked up, `at.fetched` the seats asked for a word
-function observer({ words = [], down = new Set(), isVoid = true, born = ENDED - 1000, store = null, sourced = false, ...over } = {}) {
-  const at = { ms: born, asked: 0, fetched: [] };
+// VOID was looked up, `at.fetched` the seats asked for a word, `at.checked` those asked what they hold of the round: `holds[i]` seat i's
+function observer({ words = [], down = new Set(), holds = [], isVoid = true, born = ENDED - 1000, store = null, sourced = false, ...over } = {}) {
+  const at = { ms: born, asked: 0, fetched: [], checked: [] };
   const seat = new DrawnAttestor({ selfKey: KEYS[0], verify: (sg, m, k) => schnorr.verify(sg, m, k), sign: () => { throw new Error('no window read'); },
     attestorsFor: () => KEYS, peersFor: () => KEYS.slice(1).map((_, i) => `http://seat${i + 1}`), due: () => [], hold: async () => false, now: () => at.ms, store,
     peerOf: (_, key) => `http://seat${KEYS.indexOf(key)}`,
     unattested: () => { at.asked++; return isVoid; },
     fetcher: async (u) => { const i = Number(/seat(\d)/.exec(u)[1]), rid = fromHex(u.split('round=')[1]);
-      at.fetched.push(i);
+      (u.includes('/outcome?') ? at.checked : at.fetched).push(i);
       if (down.has(i)) throw new Error('connection refused');
+      if (u.includes('/outcome?')) return new Response(JSON.stringify(holds[i] ? { state: 'ATTESTED', attestation: holds[i] } : { state: 'VOID' }));
       return words[i] === undefined ? new Response('', { status: 404 }) : new Response(JSON.stringify(wordOf(i, rid, words[i]))); }, ...over });
   const look = async (ms) => { at.ms = ms; await seat.pass(); await seat.judging; };
   const judge = async (rid = RID, endMs = ENDED) => { seat.awaitEnd({ roundId: rid, game: 'g', endMs, judgeAtMs: endMs + 660000, sourced }); await look(endMs + 660000); };
@@ -281,17 +301,68 @@ test('#6095 what a seat answered at one look stands at the next', async () => {
   assert.deepEqual(brief(seat), [{ held: 3, owed: [0, 4, 6], unknown: [5] }]);
 });
 
-test('#6095 seats not reached for 30 min after the first look: one log line, no entry, no more asking', async () => {
+const to30 = async (look) => { for (let m = 1; m <= 30; m++) await look(FIRST + m * MIN); };
+// the round's attestation as a seat holds it: `signers`' words combined
+const attestation = (signers, rid = RID) => toHex(combine(signers.map((i) => wordFromJson(wordOf(i, rid, 0))), { attestors: KEYS, threshold: 5,
+  verify: (sg, m, k) => schnorr.verify(sg, m, k) }).bytes);
+
+test('#6095 three seats down and four words: listed 30 min after the first look, those three as not reached', async () => {
   const lines = [];
-  const { seat, at, judge, look } = observer({ words: [undefined, 0, 0, 0], down: new Set([4, 5]), log: (l) => lines.push(l) });
+  const { seat, judge, look } = observer({ words: [undefined, 0, 0, 0], down: new Set([4, 5, 6]), log: (l) => lines.push(l) });
+  own(seat);
   await judge();
   for (let m = 1; m < 30; m++) await look(FIRST + m * MIN);
-  assert.deepEqual(lines, []);
+  assert.deepEqual([seat.shortfalls, lines], [[], []], 'the seats may still answer');
   await look(FIRST + 30 * MIN);
-  const fetched = at.fetched.length;
-  await look(FIRST + 40 * MIN);
-  assert.deepEqual([seat.shortfalls, at.fetched.length - fetched], [[], 0]);
-  assert.deepEqual(lines, [`[attest] ${toHex(RID).slice(0, 16)}: shortfall not judged: 3 words seen, 2 drawn seats not reached`]);
+  assert.deepEqual(brief(seat), [{ held: 4, owed: [], unknown: [4, 5, 6] }]);
+  assert.deepEqual(lines, [`[attest] ${toHex(RID).slice(0, 16)}: VOID with 4 of 5 words; not reached ${[4, 5, 6].map((i) => KEYS[i].slice(0, 8)).join(', ')}`]);
+});
+
+test('#6095 a heard seat that holds the attestation proves the round was not short: no entry, one line', async () => {
+  for (const [name, set, ends] of [
+    ['seats down, listed at the end otherwise', { words: [undefined, 0, 0, 0], down: new Set([4, 5, 6]) }, true],
+    ['short by the words, listed at once otherwise', { words: [undefined, 0, 0] }, false],
+    ['a source market with no word, counted otherwise', { sourced: true }, false],
+  ]) {
+    const lines = [], holds = [];
+    holds[2] = attestation([1, 2, 3, 4, 5]);
+    const { seat, judge, look } = observer({ ...set, holds, log: (l) => lines.push(l) });
+    await judge();
+    if (ends) await to30(look);
+    assert.deepEqual([seat.shortfalls, seat.marketsWithoutWord], [[], 0], name);
+    assert.deepEqual(lines, [`[attest] ${toHex(RID).slice(0, 16)}: not short: a seat of the round holds its attestation`], name);
+  }
+});
+
+test('#6095 bytes that carry no 5 drawn signatures of this round prove nothing', async () => {
+  const other = new Uint8Array(32).fill(0x33);
+  const { seat, judge } = observer({ words: [undefined, 0, 0], holds: [undefined, attestation([1, 2, 3, 4, 5], other), 'ff'.repeat(80)] });
+  await judge();
+  assert.equal(seat.shortfalls.length, 1);
+});
+
+test('#6095 heard at the first look, cut off at the last one: nothing says the round is not FINAL elsewhere', async () => {
+  const down = new Set([4, 5, 6]);
+  const { seat, judge, look } = observer({ words: [undefined, 0, 0], down });
+  await judge();
+  for (const i of [1, 2, 3]) down.add(i);
+  await to30(look);
+  assert.deepEqual(seat.shortfalls, []);
+});
+
+test('#6095 fewer than half heard: this seat was cut off, no entry; one unsure round asks at most 186 times', async () => {
+  for (const [name, set, asks] of [
+    ['none reached', { down: new Set([1, 2, 3, 4, 5, 6]) }, 186],
+    ['three heard with this one', { words: [undefined, 0, 0], down: new Set([3, 4, 5, 6]) }, 126],
+  ]) {
+    const lines = [];
+    const { seat, at, judge, look } = observer({ ...set, log: (l) => lines.push(l) });
+    await judge();
+    await to30(look);
+    await look(FIRST + 40 * MIN);
+    assert.deepEqual([seat.shortfalls, at.fetched.length + at.checked.length, lines.length], [[], asks, 1], name);
+    assert.match(lines[0], /shortfall not judged: [02] words seen, [46] drawn seats not reached$/, name);
+  }
 });
 
 test('#6095 a draw or a settlement committee not available at the look is looked at again', async () => {
@@ -313,13 +384,20 @@ test('#6095 a market judged after the seats may have let their words go is not l
   assert.deepEqual([seat.shortfalls, lines.length], [[], 1]);
 });
 
-test('#6095 a market with its own source and no word is counted only once every drawn seat has said so', async () => {
+test('#6095 a market with its own source and no word: counted once every drawn seat said so, or after 30 min with more than half heard', async () => {
   const down = new Set([6]);
-  const { seat, judge, look } = observer({ sourced: true, down });
-  await judge();
-  assert.deepEqual([seat.marketsWithoutWord, seat.shortfalls], [0, []]);
+  const back = observer({ sourced: true, down });
+  await back.judge();
+  assert.deepEqual([back.seat.marketsWithoutWord, back.seat.shortfalls], [0, []]);
   down.clear();
-  await look(FIRST + MIN);
-  await look(FIRST + 2 * MIN);
-  assert.deepEqual([seat.marketsWithoutWord, seat.shortfalls], [1, []]);
+  await back.look(FIRST + MIN);
+  await back.look(FIRST + 2 * MIN);
+  assert.deepEqual([back.seat.marketsWithoutWord, back.seat.shortfalls], [1, []]);
+  for (const [dead, counted] of [[[6], 1], [[3, 4, 5, 6], 0]]) {
+    const one = observer({ sourced: true, down: new Set(dead) });
+    await one.judge();
+    assert.equal(one.seat.marketsWithoutWord, 0);
+    await to30(one.look);
+    assert.deepEqual([one.seat.marketsWithoutWord, one.seat.shortfalls], [counted, []], `${dead.length} dead`);
+  }
 });
