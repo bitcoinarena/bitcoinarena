@@ -8635,9 +8635,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // all"; measured 14.2 s from the tap to the modal): the box opens on the tap with what it waits for, drawn by React (kanban #564,
     // DepositWait), on top of the games screen (2026-10-13 08:5x: out of #boot's stacking context, to the page itself) and as wide as the
     // window it becomes (the owner's 17:46 screenshot). `say(line)` - why there is no deposit - only while this wait is still shown.
+    // THE DEPOSIT WINDOW'S PLACE, MADE AGAIN WHEN IT IS GONE (kanban #6058, devnet 2026-12-22): it is written inside the loading screen, and a game's lobby
+    // takes that screen away - Deposit and Play with 0 sat then showed no window and said nothing
+    function depositPlace() {
+      let el = document.getElementById('arena-deposit');
+      if (!el) { el = document.createElement('div'); el.id = 'arena-deposit'; document.body.appendChild(el); }
+      return el;
+    }
     function depositWait(title, line) {
-      const el = document.getElementById('arena-deposit');
-      if (!el) return null;
+      const el = depositPlace();
       if (el.parentElement !== document.body) document.body.appendChild(el);
       if (el._deposit) { try { el._deposit.unmount(); } catch { /* its host was cleared */ } el._deposit = null; }
       el.textContent = ''; el.className = 'deposit-modal over-settings'; el.style.width = 'min(92vw, 420px)';
@@ -8654,8 +8660,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // reload, which offer's window this is, and the rules it hands over - the whole notes a deposit is (ARENACLIENT.ceilNote), the QR, why a
     // round's deposit is what it is, the wallet link kept in this browser (arena.nwc) and the Nostr module, WebLN, and its probes
     function showDepositOffer(offer, { message = '', title = 'Deposit', overSettings = false, faucetNow = false } = {}) {
-      const el = document.getElementById('arena-deposit');
-      if (!el) return;
+      const el = depositPlace();
       // over the games screen too: never inside #boot's stacking context once the games screen is up
       if (el.parentElement !== document.body && document.body.classList.contains('arena-picking')) document.body.appendChild(el);
       // one window at a time, in a host of its own: the page clears #arena-deposit by hand in places, React's root never sits on it
@@ -8700,8 +8705,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // "Get 300 sats" was drawn where no one sees it, the tap "did nothing"): out of #boot's stacking context to the page itself, as the deposit's wait goes.
     // `link` { href, label }: what to do, as a link beside Close
     window.ARENA_SHOW_NOTICE = (title, text, link) => {
-      const el = document.getElementById('arena-deposit');
-      if (!el) return;
+      const el = depositPlace();
       if (el.parentElement !== document.body) document.body.appendChild(el);
       if (el._deposit) { try { el._deposit.unmount(); } catch { /* cleared */ } el._deposit = null; }
       el.textContent = ''; el.className = 'deposit-modal';
