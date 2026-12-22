@@ -137,7 +137,7 @@ export class DrawnAttestor {
    * `runSource(source, market)` answers { ok, out }, and `opening()` names the source rounds whose window has just opened.
    */
   constructor({ readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold = 5, fetcher = (u, o) => fetch(u, o), now = () => Date.now(), runSource = null, opening = () => [], store = null, db = null,
-    readLatest = null, readDeadlineMs = READ_DEADLINE_MS, readRecent = null, log = () => {}, attestorsWhy = null }) {
+    readLatest = null, readDeadlineMs = READ_DEADLINE_MS, readRecent = null, log = () => {}, drawFor = null }) {
     // kanban #5112: `readLatest()` this seat's own newest feed reading { cents, atMs } or null - the fallback when a read fails or hangs
     // kanban #5958: `readRecent()` every reading this seat's own feed still holds [{ cents, atMs }] (its reader thread's, the last ~10 min) -
     // what fills a hole the seat's thread left in these readings (#fill)
@@ -147,7 +147,7 @@ export class DrawnAttestor {
     // `db` the seat's store (node:sqlite), where the readings are kept across a restart (kanban #1844)
     // (a `db` with no `store` keeps its words there too: drawnStoreOf, as server.js builds it)
     if (!store && db) store = drawnStoreOf(db);
-    Object.assign(this, { readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold, fetcher, now, runSource, opening, store, db, readLatest, readDeadlineMs, readRecent, log, attestorsWhy });
+    Object.assign(this, { readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold, fetcher, now, runSource, opening, store, db, readLatest, readDeadlineMs, readRecent, log, drawFor });
     this.starts = new Map();    // round hex -> a "rises" market's value when its window opened
     this.samples = [];          // [{ atMs, price }] BigInt, this seat's own readings
     this.words = new Map();     // round hex -> this seat's word
@@ -186,10 +186,21 @@ export class DrawnAttestor {
     this.unsigned.delete(id);
     return word;
   }
-  #drawReason(roundId) {
-    let why = null;
-    if (typeof this.attestorsWhy === 'function') try { why = this.attestorsWhy(roundId); } catch { why = null; }
-    return why ? `no draw: ${why}` : 'no draw';
+  #note(id, roundId, reason) { this.unsigned.set(id, { roundId, reason }); }
+  #flush(due) {
+    for (const [id, entry] of this.unsigned) {
+      if (due.has(id) || this.sourcing.has(id)) continue;
+      this.unsigned.delete(id);
+      if (this.held.has(id) || this.#kept(id)) continue;
+      let keys = null, why = null;
+      try {
+        const got = typeof this.drawFor === 'function' ? this.drawFor(entry.roundId) : { keys: this.attestorsFor(entry.roundId), why: null };
+        keys = got && Array.isArray(got.keys) ? got.keys : null;
+        why = got && got.why ? got.why : null;
+      } catch (e) { why = e && e.message ? e.message : String(e); }
+      if (!keys) this.log(`[attest] ${id.slice(0, 16)}: no word signed (${why ? `no draw: ${why}` : 'no draw'})`);
+      else if (keys.includes(this.selfKey)) this.log(`[attest] ${id.slice(0, 16)}: no word signed (${entry.reason || 'source not asked'})`);
+    }
   }
   #start(id) {
     if (this.starts.has(id)) return this.starts.get(id);
@@ -310,16 +321,15 @@ export class DrawnAttestor {
     const id = toHex(r.roundId);
     { const k = this.#kept(id); if (k !== undefined) return k; }
     const drawn = this.attestorsFor(r.roundId);
-    if (!drawn) { if (BigInt(this.now()) >= r.window.endMs + BigInt(SETTLE_MS)) this.unsigned.set(id, this.#drawReason(r.roundId)); return null; }
-    if (!drawn.includes(this.selfKey)) { this.unsigned.delete(id); return null; }
+    if (!drawn || !drawn.includes(this.selfKey)) return null;
     if (BigInt(this.now()) < r.window.endMs + BigInt(SETTLE_MS)) return null;
-    if (r.source.rule === MARKET_RULE.RISES && this.#start(id) === undefined) { this.unsigned.set(id, 'no opening value'); return null; }
+    if (r.source.rule === MARKET_RULE.RISES && this.#start(id) === undefined) { this.#note(id, r.roundId, 'no opening value'); return null; }
     const got = await this.runSource(r.source, { outcomes: r.outcomes, start: this.#start(id) }, r.listed);
-    if (!got || !got.ok) { this.unsigned.set(id, got && got.why ? `source gave no answer: ${got.why}` : 'source gave no answer'); return null; }
+    if (!got || !got.ok) { this.#note(id, r.roundId, got && got.why ? `source gave no answer: ${got.why}` : 'source gave no answer'); return null; }
     const outcome = outcomeIndex(got.out, r.outcomes);
     // kanban #4734: an answer naming no outcome is noted, so pass() runs this source again only after NO_OUTCOME_RETRY_MS - a hostile
     // market's source is not rerun on every pass for the whole due time (a failed read is still tried on the next pass)
-    if (outcome === null) { this.unanswered.set(id, this.now()); this.unsigned.set(id, 'source names no outcome'); return null; }
+    if (outcome === null) { this.unanswered.set(id, this.now()); this.#note(id, r.roundId, 'source names no outcome'); return null; }
     const body = { roundId: r.roundId, outcome, observedAtMs: r.window.endMs };
     const word = { body, key: this.selfKey, signature: toHex(this.sign(attestationBodyId(body))) };
     return this.#keep(id, word);
@@ -342,17 +352,16 @@ export class DrawnAttestor {
     const id = toHex(roundId);
     { const k = this.#kept(id); if (k !== undefined) return k; }
     const drawn = this.attestorsFor(roundId);
-    if (!drawn) { if (BigInt(this.now()) >= window.endMs + BigInt(SETTLE_MS)) this.unsigned.set(id, this.#drawReason(roundId)); return null; }
-    if (!drawn.includes(this.selfKey)) { this.unsigned.delete(id); return null; }
+    if (!drawn || !drawn.includes(this.selfKey)) return null;
     if (BigInt(this.now()) < window.endMs + BigInt(SETTLE_MS)) return null;
     // kanban #2461: only a window this seat read is signed - never its end price from a reading before a downtime
     // kanban #5958: the feed's readings of a hole taken first; and a window not read is asked again on the next pass (not kept as no
     // word): after a held thread the timers run before the reader thread's readings are taken off its channel
     this.#fill();
     const hole = windowReadGap(this.samples, window);
-    if (hole) { this.unsigned.set(id, `window not read (${hole})`); return null; }
+    if (hole) { this.#note(id, roundId, `window not read (${hole})`); return null; }
     const out = upDownOutcome(this.samples, window);
-    if (!out.ok) { this.words.set(id, null); this.unsigned.set(id, `outcome rule: ${out.why}`); return null; }
+    if (!out.ok) { this.words.set(id, null); this.#note(id, roundId, `outcome rule: ${out.why}`); return null; }
     const body = { roundId, outcome: out.outcome, observedAtMs: window.endMs };
     const word = { body, key: this.selfKey, signature: toHex(this.sign(attestationBodyId(body))), priceToBeat: out.priceToBeat, endPrice: out.endPrice, label: out.label };
     return this.#keep(id, word);
@@ -370,18 +379,11 @@ export class DrawnAttestor {
     // one in flight per round, carried over to the next pass when still running), and the pass waits for them at most SOURCE_PASS_MS
     const sourcing = [];
     for (const r of dueNow) {
-      if (!r.source) continue;
+      if (!r.source || this.sourcing.size >= SOURCES_AT_ONCE) continue;
       const id = toHex(r.roundId);
       if (this.sourcing.has(id) || this.held.has(id)) continue;
       if (this.unanswered.has(id) && this.now() - this.unanswered.get(id) < NO_OUTCOME_RETRY_MS) continue;
-      if (this.sourcing.size >= SOURCES_AT_ONCE) {
-        if (!this.unsigned.has(id) && !this.#kept(id) && BigInt(this.now()) >= r.window.endMs + BigInt(SETTLE_MS)) {
-          const drawn = this.attestorsFor(r.roundId);
-          if (!drawn || drawn.includes(this.selfKey)) this.unsigned.set(id, drawn ? 'source slot full' : this.#drawReason(r.roundId));
-        }
-        continue;
-      }
-      const p = this.#round(r, done).catch((e) => { this.unsigned.set(id, `source round failed: ${e && e.message ? e.message : e}`); }).finally(() => this.sourcing.delete(id));
+      const p = this.#round(r, done).catch((e) => { this.#note(id, r.roundId, `source round failed: ${e && e.message ? e.message : e}`); }).finally(() => this.sourcing.delete(id));
       this.sourcing.set(id, p); sourcing.push(p);
     }
     for (const r of dueNow) if (!r.source) await this.#round(r, done);
@@ -392,11 +394,8 @@ export class DrawnAttestor {
     }
     // a round still due keeps its word in memory (kanban #1376); the store keeps every one
     const due = new Set(dueNow.map((r) => toHex(r.roundId)));
-    for (const [id, reason] of this.unsigned) {
-      if (due.has(id) || this.sourcing.has(id)) continue;
-      this.unsigned.delete(id);
-      if (!this.held.has(id) && !this.#kept(id)) this.log(`[attest] ${id.slice(0, 16)}: no word signed (${reason})`);
-    }
+    for (const r of dueNow) { const id = toHex(r.roundId); if (!this.unsigned.has(id) && !this.held.has(id) && !this.#kept(id)) this.unsigned.set(id, { roundId: r.roundId, reason: null }); }
+    this.#flush(due);
     for (const id of [...this.words.keys()].filter((k) => !due.has(k)).slice(0, Math.max(0, this.words.size - 512))) this.words.delete(id);
     for (const id of [...this.delivering.keys()].slice(0, Math.max(0, this.delivering.size - 512))) this.delivering.delete(id);
     for (const id of [...this.unanswered.keys()]) if (!due.has(id)) this.unanswered.delete(id);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #5962: when a drawn round leaves due() without this seat's word, log one line with the short round id and reason;
-// never one per tick, none when signed, and throws from sign/runSource propagate as before.
+// kanban #5962: when a drawn round leaves due() without this seat's word, look up the draw once and log one line with the short
+// round id and reason; never one per tick, none when signed or not drawn, and throws from sign/runSource propagate as before.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -41,10 +41,15 @@ async function runUntilDropped(seat, round, passes = 3) {
   await seat.pass();
 }
 
-test('#5962 no draw logs reason from attestorsWhy', async () => {
+test('#5962 no draw logs reason from drawFor', async () => {
   const rid = ridOf(0x11);
-  const { seat, logs } = makeSeat({ attestorsFor: () => null, attestorsWhy: () => 'no census yet' });
+  let drawCalls = 0;
+  const { seat, logs } = makeSeat({
+    attestorsFor: () => null,
+    drawFor: () => { drawCalls++; return { keys: null, why: 'no census yet' }; },
+  });
   await runUntilDropped(seat, { roundId: rid, window: WINDOW });
+  assert.equal(drawCalls, 1, 'drawFor called once when leaving due()');
   assert.equal(logs.length, 1);
   assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(rid)}: no word signed \\(no draw: no census yet\\)`));
 });
@@ -61,6 +66,20 @@ test('#5962 window not read reports average and gap length (or no reading in for
   await runUntilDropped(none.seat, { roundId: ridNone, window: WINDOW });
   assert.equal(none.logs.length, 1);
   assert.match(none.logs[0], new RegExp(`\\[attest\\] ${shortOf(ridNone)}: no word signed \\(window not read \\(start average: no reading in force\\)\\)`));
+});
+
+test('#5962 window not read logs the last reason when it changes between passes', async () => {
+  const rid = ridOf(0x18);
+  const { seat, logs } = makeSeat();
+  seat.samples = fullSamples().filter((s) => !(s.atMs > BigInt(S - 55_000) && s.atMs < BigInt(S - 10_000)));
+  seat.due = () => [{ roundId: rid, window: WINDOW }];
+  await seat.pass();
+  seat.samples = fullSamples().filter((s) => !(s.atMs > BigInt(E - 55_000) && s.atMs < BigInt(E - 10_000)));
+  await seat.pass();
+  seat.due = () => [];
+  await seat.pass();
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(rid)}: no word signed \\(window not read \\(end average: 50 s gap\\)\\)`));
 });
 
 test('#5962 no opening value logs once', async () => {
@@ -121,6 +140,39 @@ test('#5962 signed round and not-drawn round log nothing; silent round logs once
   assert.equal(seat.unsigned.size, 0, 'memory cleared after leaving due()');
 });
 
+test('#5962 draw missing on first pass only: drawn logs real reason, not-drawn logs nothing', async () => {
+  const ridDrawn = ridOf(0x28), ridNotDrawn = ridOf(0x29);
+  let ready = false;
+  const { seat, logs } = makeSeat({
+    attestorsFor: (rid) => (!ready ? null : toHex(rid) === toHex(ridNotDrawn) ? KEYS.slice(1) : KEYS),
+  });
+  seat.due = () => [{ roundId: ridDrawn, window: WINDOW }, { roundId: ridNotDrawn, window: WINDOW }];
+  await seat.pass();
+  ready = true;
+  await seat.pass();
+  seat.due = () => [];
+  await seat.pass();
+  assert.equal(logs.length, 1, `expected 1 line, got ${JSON.stringify(logs)}`);
+  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(ridDrawn)}: no word signed \\(window not read \\(start average: no reading in force\\)\\)`));
+});
+
+test('#5962 draw lookup throwing on a departing round does not prevent a due plain round from signing', async () => {
+  const ridGone = ridOf(0x2a), ridGood = ridOf(0x2b);
+  const { seat, logs } = makeSeat({
+    attestorsFor: (rid) => (toHex(rid) === toHex(ridGone) ? null : KEYS),
+    drawFor: (rid) => { if (toHex(rid) === toHex(ridGone)) throw new Error('roster down'); return { keys: KEYS, why: null }; },
+  });
+  seat.samples = fullSamples();
+  seat.due = () => [{ roundId: ridGone, window: WINDOW }];
+  await seat.pass();
+  assert.equal(seat.served(ridGone), null, 'departing round was not signed');
+  seat.due = () => [{ roundId: ridGood, window: WINDOW }];
+  await seat.pass();
+  assert.ok(seat.served(ridGood), 'the plain round was still signed');
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(ridGone)}: no word signed \\(no draw: roster down\\)`));
+});
+
 test('#5962 a throwing sign propagates as at the base', async () => {
   const rid = ridOf(0x24);
   const { seat, logs } = makeSeat({ sign: () => { throw new Error('key locked'); } });
@@ -144,21 +196,6 @@ test('#5962 a round that fails first and is signed later logs nothing', async ()
   seat.due = () => [];
   await seat.pass();
   assert.deepEqual(logs, []);
-});
-
-test('#5962 the last reason is logged, not the first', async () => {
-  const rid = ridOf(0x26);
-  let answer = { ok: false, why: 'first error' };
-  const { seat, logs } = makeSeat({ runSource: async () => answer });
-  const r = { roundId: rid, window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] };
-  seat.due = () => [r];
-  await seat.pass();
-  answer = { ok: false, why: 'second error' };
-  await seat.pass();
-  seat.due = () => [];
-  await seat.pass();
-  assert.equal(logs.length, 1);
-  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(rid)}: no word signed \\(source gave no answer: second error\\)`));
 });
 
 test('#5962 a throwing source round sets its reason and replaces an older one', async () => {
@@ -191,5 +228,5 @@ test('#5962 nine source rounds with a dead source log nine lines', async () => {
   assert.equal(logs.length, 9, `expected 9 log lines, got ${logs.length}: ${JSON.stringify(logs)}`);
   for (const r of rounds) assert.ok(logs.some((l) => l.includes(`[attest] ${shortOf(r.roundId)}: no word signed (`)), `missing line for ${shortOf(r.roundId)}`);
   assert.ok(logs.some((l) => l.includes('source gave no answer: dead')));
-  assert.ok(logs.some((l) => l.includes('source slot full')));
+  assert.ok(logs.some((l) => l.includes('source not asked')));
 });
