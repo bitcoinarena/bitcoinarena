@@ -298,6 +298,36 @@ export function judgeReleaseProof({ evidence, panels, holdBlocks, proofChecks, a
   return { slashed: true, offence: held.offence, bond: held.bond, proof: got.proof, why: held.why };
 }
 
+// hex as a seat writes it (toHex): whole bytes, lower case
+const isHexText = (s) => typeof s === 'string' && s.length % 2 === 0 && !/[^0-9a-f]/.test(s);
+const isHexList = (a) => Array.isArray(a) && a.every(isHexText);
+
+/**
+ * ONE SEAT'S GET /audit-run, PARSED BEFORE IT MEETS ANOTHER'S (kanban #6096). Null when any part of it is not of the type a seat writes: that seat gave no answer.
+ * A row whose bytes are not the entry of its id in this round, or are an entry nothing can be computed from (they do not encode again, or the fee and the donation
+ * are above the stake), is not taken, and is counted in `left`, so it cannot stand in for that entry or stop the reading. So is a row of an id already taken.
+ */
+export function readAuditRun(answer, roundId) {
+  if (!answer || !Array.isArray(answer.entries)) return null;
+  const rid = toHex(roundId), entries = [], taken = new Set();
+  let left = 0;
+  for (const e of answer.entries) {
+    if (!e) return null;
+    const { id, entry, results = [], reruns = [], finals = [] } = e;
+    if (!isHexText(id) || !isHexText(entry) || !isHexList(results) || !isHexList(reruns) || !isHexList(finals)) return null;
+    if (taken.has(id)) { left++; continue; }
+    let contract, owed;
+    try {
+      contract = decodeEntryContract(fromHex(entry));
+      if (toHex(entryIdOf(contract)) !== id || toHex(contract.roundId) !== rid) { left++; continue; }
+      owed = entryForSlash(contract);
+    } catch { left++; continue; }
+    taken.add(id);
+    entries.push({ id, contract, owed, entry, results, reruns, finals });
+  }
+  return { entries, left };
+}
+
 /**
  * THE ROUND AS IT SETTLED, FROM A SEAT'S GET /audit-run, believed for nothing: each entry checked against its id, and each entry's run read off the
  * signatures. The run five seats signed FINAL is the one the round settled on (§13A: "FINAL takes 5 of 7 such signatures", and a settlement waits for it),
@@ -306,19 +336,16 @@ export function judgeReleaseProof({ evidence, panels, holdBlocks, proofChecks, a
  */
 export function settledEntries({ run, roundId, contract, committee, finalAfterMs }) {
   const out = [];
-  for (const e of (run && run.entries) || []) {
-    let x;
-    try { x = decodeEntryContract(fromHex(e.entry)); } catch { continue; }
-    if (toHex(entryIdOf(x)) !== e.id) continue;
-    const eid = fromHex(e.id);
+  for (const e of readAuditRun(run, roundId)?.entries || []) {
+    const x = e.contract, eid = fromHex(e.id);
     const results = new Map();    // run hex -> { outcome, score }
-    const records = (e.results || []).map(fromHex).filter((r) => !resultOfAnother(r, roundId, x.playerPubkey));
+    const records = e.results.map(fromHex).filter((r) => !resultOfAnother(r, roundId, x.playerPubkey));
     for (const r of records) { try { const b = decodePlayerResult(splitSignedResult(r).body); results.set(toHex(runId(b)), { outcome: b.outcome, score: b.score }); } catch { /* not a result */ } }
-    for (const r of e.reruns || []) { try { const b = decodeRerunResult(splitSignedRerun(fromHex(r)).body).result; results.set(toHex(runId(b)), { outcome: b.outcome, score: b.score }); } catch { /* not a re-run */ } }
+    for (const r of e.reruns) { try { const b = decodeRerunResult(splitSignedRerun(fromHex(r)).body).result; results.set(toHex(runId(b)), { outcome: b.outcome, score: b.score }); } catch { /* not a re-run */ } }
     // WHEN A SEAT HELD A SIGNATURE IS ITS OWN WORD, so a FINAL counts here on its signed time alone: signed after the window's final_after
     const byRun = new Map();
-    for (const f of e.finals || []) {
-      try { const bytes = fromHex(f); const d = decodeFinalSig(splitSignedFinalSig(bytes).body); const k = toHex(d.runId); byRun.set(k, [...(byRun.get(k) || []), { bytes, seenMs: d.signedAtMs }]); } catch { /* not a signature */ }
+    for (const f of e.finals) {
+      try { const bytes = fromHex(f); const d = decodeFinalSig(splitSignedFinalSig(bytes).body); const k = toHex(d.runId); if (!byRun.has(k)) byRun.set(k, []); byRun.get(k).push({ bytes, seenMs: d.signedAtMs }); } catch { /* not a signature */ }
     }
     let settled = null, finalProven = false;
     for (const [k, list] of byRun) {
@@ -327,7 +354,7 @@ export function settledEntries({ run, roundId, contract, committee, finalAfterMs
     }
     if (!settled) { const seen = verifiedFinal(records, { contract, signerNodes: committee }); if (seen.ok && seen.final) settled = seen.runId; }
     const fed = entryFederation(contract, x);
-    out.push({ ...entryForSlash(x), entryId: e.id, federation: fed.ok ? toHex(fed.federationId) : null, runId: settled, finalProven, ...(settled && results.has(settled) ? results.get(settled) : {}) });
+    out.push({ ...e.owed, entryId: e.id, federation: fed.ok ? toHex(fed.federationId) : null, runId: settled, finalProven, ...(settled && results.has(settled) ? results.get(settled) : {}) });
   }
   return out;
 }
