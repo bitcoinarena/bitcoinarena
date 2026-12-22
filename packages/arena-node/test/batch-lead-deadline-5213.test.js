@@ -11,6 +11,7 @@ import { skipTo, testNow } from './test-clock.js';
 import { bookBatchId } from '../../arena-protocol/src/order-book.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { setOf, lastSlot, slowed, is, leadAndCheck, onceEach, fourSigned, slowProposals } from './batch-last-slot-fixture.js';
+import { simulateLeads } from './lead-sim-5213.js';
 
 const skipRow = (d, rid, k) => d.round.db.prepare('SELECT 1 FROM market_batch_skips WHERE round_id = ? AND k = ?').get(rid, k);
 
@@ -30,13 +31,15 @@ test('#5213 (deadline 1): two pending batches, k-2 short of one signature in the
     skipTo(k * B + 30);
     const prev = setOf(w, k - 1, Lp, [O1]);
     for (const d of [Lp, s1]) sign(prev, d);
-    slowed(s, async (url, o, n) => {
-      if (is(L2, url, 'proposal')) {
-        if (n === 0) { await wait(140); for (const d of [Lk, slow]) sign(prior, d); await wait(250); } else await wait(30);
-      }
-      if (is(slow, url, 'void-ask')) await wait(820);
+    await simulateLeads(s, async (fixture) => {
+      slowed(s, async (url, o, n) => {
+        if (is(L2, url, 'proposal')) {
+          if (n === 0) { await wait(140); for (const d of [Lk, slow]) sign(prior, d); await wait(250); } else await wait(30);
+        }
+        if (is(slow, url, 'void-ask')) await wait(820);
+      });
+      await leadAndCheck(fixture, 'two pending', [k - 2, k - 1]);
     });
-    await leadAndCheck(s, 'two pending', [k - 2, k - 1]);
   } finally { await w.close(); }
 });
 
@@ -48,15 +51,17 @@ test('#5213 (deadline 2): k-1\'s leader fails the first ask and five seats sign 
   try {
     skipTo(k * B + 30);
     const prev = setOf(w, k - 1, Lp, [O1]);
-    slowed(s, async (url, o, n) => {
-      if (is(Lp, url, 'proposal')) {
-        if (n === 0) { await wait(670); throw new Error('offline'); }
-        if (n === 1) for (const d of [Lp, s1, s2, L2, s3]) sign(prev, d);
-        await wait(730);
-      }
-      if (is(slow, url, 'void-ask')) await wait(750);
+    await simulateLeads(s, async (fixture) => {
+      slowed(s, async (url, o, n) => {
+        if (is(Lp, url, 'proposal')) {
+          if (n === 0) { await wait(670); throw new Error('offline'); }
+          if (n === 1) for (const d of [Lp, s1, s2, L2, s3]) sign(prev, d);
+          await wait(730);
+        }
+        if (is(slow, url, 'void-ask')) await wait(750);
+      });
+      await leadAndCheck(fixture, 'poll', [k - 1]);
     });
-    await leadAndCheck(s, 'poll', [k - 1]);
   } finally { await w.close(); }
 });
 
@@ -74,12 +79,14 @@ test('#5213 (deadline 3): a slow certificate of k-2 ahead of a seat\'s void ask 
     skipTo(k * B + 30);
     const prev = setOf(w, k - 1, Lp, [O1]);
     for (const d of [Lp, s1, L2]) sign(prev, d);
-    slowed(s, async (url, o, n) => {
-      if (is(slow, url, 'proposal')) await wait(n === 0 ? 400 : 40);
-      if (is(slow, url, 'certificate') && n === 0) await wait(820);
-      if (is(slow, url, 'void-ask')) await wait(850);
+    await simulateLeads(s, async (fixture) => {
+      slowed(s, async (url, o, n) => {
+        if (is(slow, url, 'proposal')) await wait(n === 0 ? 400 : 40);
+        if (is(slow, url, 'certificate') && n === 0) await wait(820);
+        if (is(slow, url, 'void-ask')) await wait(850);
+      });
+      await leadAndCheck(fixture, 'queued', [k - 2, k - 1]);
     });
-    await leadAndCheck(s, 'queued', [k - 2, k - 1]);
   } finally { await w.close(); }
 });
 
@@ -92,11 +99,13 @@ test('#5213 (deadline 4): one seat 955 ms on the first proposal and 980 ms on th
     skipTo(k * B + 30);
     const prev = setOf(w, k - 1, Lp, [O1]);
     for (const d of [Lp, s1, L2]) sign(prev, d);
-    slowed(s, async (url, o, n) => {
-      if (is(slow, url, 'proposal')) await wait(n === 0 ? 955 : 40);
-      if (is(slow, url, 'void-ask')) await wait(980);
+    await simulateLeads(s, async (fixture) => {
+      slowed(s, async (url, o, n) => {
+        if (is(slow, url, 'proposal')) await wait(n === 0 ? 955 : 40);
+        if (is(slow, url, 'void-ask')) await wait(980);
+      });
+      await leadAndCheck(fixture, 'first proposal', [k - 1]);
     });
-    await leadAndCheck(s, 'first proposal', [k - 1]);
   } finally { await w.close(); }
 });
 
@@ -117,15 +126,17 @@ test('#5213 (deadline 5): lead(j) of a j its own leader holds DECLINED, j-1\'s l
     const x = await L.orderBook.voidAsk(w.rid, j, { ...leaderOf(j + 1).orderBook.voidAskFor(w.rid, j, record), record: carried, sigs: [] });
     assert.ok(x.ok && x.declined, `setup: j's leader declines j: ${JSON.stringify(x).slice(0, 200)}`);
     assert.equal(L.orderBook.batchState(w.rid, j), 'DECLINED');
-    const orig = L.orderBook.fetcher;
-    L.orderBook.fetcher = async (u, o) => { if (String(u).includes(`:${down.port}/`)) throw new Error('unreachable'); return orig(u, o); };
     assert.ok(testNow() - L.orderBook.cutoffOf(j - 1) < L.orderBook.maxLagMs, 'setup: still inside j-1\'s maxLag');
-    const got = await L.orderBook.lead(w.rid, j);
-    console.log('  MEASURED #5213 deadline declined:', JSON.stringify({ ok: got.ok, state: got.state, why: got.why }));
-    assert.equal(got.state, 'DECLINED', `lead(j) answered ${got.state}: ${got.why}`);
-    assert.equal(got.ok, false);
-    assert.equal(L.orderBook.batchState(w.rid, j), 'DECLINED');
-    assert.ok(!skipRow(L, rid, j), 'a skip row was written for a declined j');
+    await simulateLeads(s, async () => {
+      const orig = L.orderBook.fetcher;
+      L.orderBook.fetcher = async (u, o) => { if (String(u).includes(`:${down.port}/`)) throw new Error('unreachable'); return orig(u, o); };
+      const got = await L.orderBook.lead(w.rid, j);
+      console.log('  MEASURED #5213 deadline declined:', JSON.stringify({ ok: got.ok, state: got.state, why: got.why }));
+      assert.equal(got.state, 'DECLINED', `lead(j) answered ${got.state}: ${got.why}`);
+      assert.equal(got.ok, false);
+      assert.equal(L.orderBook.batchState(w.rid, j), 'DECLINED');
+      assert.ok(!skipRow(L, rid, j), 'a skip row was written for a declined j');
+    });
   } finally { await w.close(); }
 });
 
@@ -135,8 +146,10 @@ test('#5213 (deadline 6): k-1 signed by four seats and its leader 900 ms on ever
   const s = await lastSlot();
   try {
     fourSigned(s);
-    slowProposals(s, () => 900);
-    await leadAndCheck(s, 'starve', [s.k - 1]);
+    await simulateLeads(s, async (fixture) => {
+      slowProposals(s, () => 900);
+      await leadAndCheck(fixture, 'starve', [s.k - 1]);
+    });
   } finally { await s.w.close(); }
 });
 
@@ -148,8 +161,10 @@ for (const [start, ms, name] of [[1780, () => 100, 'late 1780'], [1760, (n) => (
     const s = await lastSlot();
     try {
       fourSigned(s);
-      slowProposals(s, ms);
-      await leadAndCheck(s, name, [s.k - 1], { start, settle: true });
+      await simulateLeads(s, async (fixture) => {
+        slowProposals(s, ms);
+        await leadAndCheck(fixture, name, [s.k - 1], { start, settle: true });
+      });
     } finally { await s.w.close(); }
   });
 }
@@ -158,37 +173,38 @@ for (const [start, ms, name] of [[1780, () => 100, 'late 1780'], [1760, (n) => (
 // 965 ms (`slowCerts` seats), and k's set waits behind it in that seat's lane. lead() waited for that lane: back at +2128 (one slow certificate) and
 // +2094 (three). It now stops waiting for k's signatures at its limit and certifies from those in: with one, k certifies there with six and the last
 // seat certifies it from the certificate that follows; with three, only four seats could sign k in time, and k is left signed for its recovery.
-async function queued(name, pick) {
+async function queued(name, pick, check) {
   const s = await lastSlot();
-  const { w, k, B, Lk, Lp, states, since, at } = s;
+  const { w, k, B, Lk, Lp, states } = s;
   try {
     fourSigned(s);
-    const slowCerts = pick(s), certMs = 965;
-    slowed(s, async (url, o, n) => {
-      if (is(Lp, url, 'proposal')) await wait(n === 0 ? 950 : 10);
-      if (slowCerts.some((d) => is(d, url, 'certificate')) && JSON.parse(o.body).record.k === String(k - 1)) await wait(certMs);
+    await simulateLeads(s, async ({ at, since }) => {
+      const slowCerts = pick(s), certMs = 965;
+      slowed(s, async (url, o, n) => {
+        if (is(Lp, url, 'proposal')) await wait(n === 0 ? 950 : 10);
+        if (slowCerts.some((d) => is(d, url, 'certificate')) && JSON.parse(o.body).record.k === String(k - 1)) await wait(certMs);
+      });
+      const limitMs = Math.min(Lk.orderBook.maxLagMs, w.nodes.length * B);
+      await at((k + 1) * B + limitMs - certMs + Math.floor(B / 10));
+      const got = await Lk.orderBook.lead(w.rid, k);
+      const endedMs = since(), held = states(k);
+      console.log(`  MEASURED #5213 deadline ${name}:`, JSON.stringify({ B, ok: got.ok, why: got.why, endedMs, limitMs, heldBy: got.heldBy, certified: got.certified,
+        timings: got.timings, decided: (got.decided || []).map((d) => `${d.k}:${d.state}`), k: held.join(',') }));
+      assert.ok(endedMs < limitMs, `lead(k) ended ${endedMs} ms after k's cutoff, past its limit ${limitMs} ms`);
+      assert.equal(got.ok, true, `batch ${k}: ${got.why}`);
+      assert.deepEqual(got.orderIds, [toHex(s.O2.eid)]);
+      const late = w.nodes.map((d) => slowCerts.includes(d));
+      held.forEach((st, i) => { if (late[i]) assert.equal(st, 'ABSENT', `seat ${i}, behind a slow certificate, holds k ${st} at k's return`); });
+      for (let t = 0; t < 300 && !states(k - 1).every((x) => x === 'CERTIFIED'); t++) await wait(10);
+      assert.deepEqual(states(k - 1), Array(7).fill('CERTIFIED'), `batch ${k - 1} is not certified at every seat: ${states(k - 1).join(',')}`);
+      await check({ s, got, held, late });
     });
-    const limitMs = Math.min(Lk.orderBook.maxLagMs, w.nodes.length * B);
-    await at((k + 1) * B + limitMs - certMs + Math.floor(B / 10));
-    const got = await Lk.orderBook.lead(w.rid, k);
-    const endedMs = since(), held = states(k);
-    console.log(`  MEASURED #5213 deadline ${name}:`, JSON.stringify({ B, ok: got.ok, why: got.why, endedMs, limitMs, heldBy: got.heldBy, certified: got.certified,
-      timings: got.timings, decided: (got.decided || []).map((d) => `${d.k}:${d.state}`), k: held.join(',') }));
-    assert.ok(endedMs < limitMs, `lead(k) ended ${endedMs} ms after k's cutoff, past its limit ${limitMs} ms`);
-    assert.equal(got.ok, true, `batch ${k}: ${got.why}`);
-    assert.deepEqual(got.orderIds, [toHex(s.O2.eid)]);
-    const late = w.nodes.map((d) => slowCerts.includes(d));
-    held.forEach((st, i) => { if (late[i]) assert.equal(st, 'ABSENT', `seat ${i}, behind a slow certificate, holds k ${st} at k's return`); });
-    for (let t = 0; t < 300 && !states(k - 1).every((x) => x === 'CERTIFIED'); t++) await wait(10);
-    assert.deepEqual(states(k - 1), Array(7).fill('CERTIFIED'), `batch ${k - 1} is not certified at every seat: ${states(k - 1).join(',')}`);
-    return { s, got, held, late };
-  } catch (e) { await w.close(); throw e; }
+  } finally { await w.close(); }
 }
 
 test('#5213 (deadline 8, one slow certificate): k signed by six by its limit certifies there, and the seat behind the certificate certifies k after it', { timeout: 170000 }, async () => {
-  const { s, got, held, late } = await queued('queued one', (x) => [x.Lp]);
-  const { w, k, Lk, states, certifiedWith } = s;
-  try {
+  await queued('queued one', (x) => [x.Lp], async ({ s, got, held, late }) => {
+    const { w, k, Lk, states, certifiedWith } = s;
     assert.equal(got.certified, true, `k was not certified: ${(got.refused || []).join(' | ')}`);
     assert.equal(got.heldBy, 6);
     assert.equal(held[w.nodes.indexOf(Lk)], 'CERTIFIED');
@@ -197,31 +213,33 @@ test('#5213 (deadline 8, one slow certificate): k signed by six by its limit cer
     certifiedWith(got, k, [toHex(s.O2.eid)]);
     assert.deepEqual(states(k), Array(7).fill('CERTIFIED'), `batch ${k} is not certified at every seat after the certificate: ${states(k).join(',')}`);
     onceEach(w);
-  } finally { await w.close(); }
+  });
 });
 
 test('#5213 (deadline 8, three slow certificates): lead() is back before k\'s limit with the four signatures in, k signed at those four', { timeout: 170000 }, async () => {
-  const { s, got, held, late } = await queued('queued three', (x) => [x.Lp, x.s1, x.L2]);
-  const { w } = s;
-  try {
+  await queued('queued three', (x) => [x.Lp, x.s1, x.L2], ({ s, got, held, late }) => {
+    const { w } = s;
     assert.equal(got.certified, false);
     assert.equal(got.heldBy, 4);
     held.forEach((st, i) => { if (!late[i]) assert.equal(st, 'SIGNED', `seat ${i} holds k ${st} at k's return`); });
     onceEach(w);
-  } finally { await w.close(); }
+  });
 });
 
 // THE RE-REVIEW OF w3v7 (kanban #5213): a fixed split of k's window cut a wait short that nothing after it needed the time of, or let an optional wait
 // spend the time of a needed one. k-1 led by nobody: its leader answers at once that it leads nothing of it, so k carries O1 and O2.
-const slowGets = (s, ms) => { skipTo(s.k * s.B + 30); slowed(s, async (url) => { if ([s.slow, s.s2, s.s3].some((d) => is(d, url, 'proposal'))) await wait(ms); }); };
+const slowGets = (s, ms) => slowed(s, async (url) => { if ([s.slow, s.s2, s.s3].some((d) => is(d, url, 'proposal'))) await wait(ms); });
 
 // 9: GATHER. Three seats answer k's first ask in 480 ms, so the threshold of proposals is in only with one of them. Nothing is pending below k, yet the
 // first round ended at its gathering mark (+1500) with four proposals: k was empty at +1507, O1 and O2 in no batch. The parent certified at +1681.
 test('#5213 (deadline 9, gather): three seats 480 ms on the first proposal, nothing pending: k waits for them and certifies O1 and O2', { timeout: 170000 }, async () => {
   const s = await lastSlot();
   try {
-    slowGets(s, 480);
-    await leadAndCheck(s, 'gather', [], { start: 1100, want: [s.O1, s.O2] });
+    skipTo(s.k * s.B + 30);
+    await simulateLeads(s, async (fixture) => {
+      slowGets(s, 480);
+      await leadAndCheck(fixture, 'gather', [], { start: 1100, want: [s.O1, s.O2] });
+    });
   } finally { await s.w.close(); }
 });
 
@@ -229,8 +247,11 @@ test('#5213 (deadline 9, gather): three seats 480 ms on the first proposal, noth
 test('#5213 (deadline 10, late gather): begun at +1780, three seats 62 ms on the first proposal: k certifies O1 and O2 before its limit', { timeout: 170000 }, async () => {
   const s = await lastSlot();
   try {
-    slowGets(s, 62);
-    await leadAndCheck(s, 'late gather', [], { start: 1780, settle: true, want: [s.O1, s.O2] });
+    skipTo(s.k * s.B + 30);
+    await simulateLeads(s, async (fixture) => {
+      slowGets(s, 62);
+      await leadAndCheck(fixture, 'late gather', [], { start: 1780, settle: true, want: [s.O1, s.O2] });
+    });
   } finally { await s.w.close(); }
 });
 
@@ -240,11 +261,13 @@ test('#5213 (deadline 11, refresh): a slow seat that could sign k-1 and 340 ms v
   const s = await lastSlot();
   try {
     fourSigned(s);
-    slowed(s, async (url) => {
-      if (is(s.slow, url, 'proposal')) await wait(900);
-      if ([s.slow, s.s2, s.s3].some((d) => is(d, url, 'void-ask'))) await wait(340);
+    await simulateLeads(s, async (fixture) => {
+      slowed(s, async (url) => {
+        if (is(s.slow, url, 'proposal')) await wait(900);
+        if ([s.slow, s.s2, s.s3].some((d) => is(d, url, 'void-ask'))) await wait(340);
+      });
+      await leadAndCheck(fixture, 'refresh', [s.k - 1]);
     });
-    await leadAndCheck(s, 'refresh', [s.k - 1]);
   } finally { await s.w.close(); }
 });
 
@@ -254,20 +277,22 @@ test('#5213 (deadline 11, refresh): a slow seat that could sign k-1 and 340 ms v
 // lead() is back before k's limit, and k-1's decision goes on without it.
 test('#5213 (deadline 12, expired): begun at +1960, lead() is back before k\'s limit and k-1 is still decided after it', { timeout: 170000 }, async () => {
   const s = await lastSlot();
-  const { w, k, B, Lk, states, since, at } = s;
+  const { w, k, B, Lk, states } = s;
   try {
     fourSigned(s);
-    slowProposals(s, () => 300);
-    const limitMs = Math.min(Lk.orderBook.maxLagMs, w.nodes.length * B);
-    await at((k + 1) * B + 1960);
-    const got = await Lk.orderBook.lead(w.rid, k);
-    const endedMs = since();
-    console.log('  MEASURED #5213 deadline expired:', JSON.stringify({ B, ok: got.ok, why: got.why, endedMs, limitMs, k: states(k).join(',') }));
-    assert.ok(endedMs < limitMs, `lead(k) ended ${endedMs} ms after k's cutoff, past its limit ${limitMs} ms`);
-    assert.equal(got.ok, false);
-    assert.deepEqual(states(k), Array(7).fill('ABSENT'), 'a seat holds something of k, begun past its limit');
-    for (let t = 0; t < 300 && !states(k - 1).every((x) => x === 'CERTIFIED'); t++) await wait(10);
-    assert.deepEqual(states(k - 1), Array(7).fill('CERTIFIED'), `batch ${k - 1} is not certified at every seat after the lead: ${states(k - 1).join(',')}`);
-    onceEach(w);
+    await simulateLeads(s, async ({ at, since }) => {
+      slowProposals(s, () => 300);
+      const limitMs = Math.min(Lk.orderBook.maxLagMs, w.nodes.length * B);
+      await at((k + 1) * B + 1960);
+      const got = await Lk.orderBook.lead(w.rid, k);
+      const endedMs = since();
+      console.log('  MEASURED #5213 deadline expired:', JSON.stringify({ B, ok: got.ok, why: got.why, endedMs, limitMs, k: states(k).join(',') }));
+      assert.ok(endedMs < limitMs, `lead(k) ended ${endedMs} ms after k's cutoff, past its limit ${limitMs} ms`);
+      assert.equal(got.ok, false);
+      assert.deepEqual(states(k), Array(7).fill('ABSENT'), 'a seat holds something of k, begun past its limit');
+      for (let t = 0; t < 300 && !states(k - 1).every((x) => x === 'CERTIFIED'); t++) await wait(10);
+      assert.deepEqual(states(k - 1), Array(7).fill('CERTIFIED'), `batch ${k - 1} is not certified at every seat after the lead: ${states(k - 1).join(',')}`);
+      onceEach(w);
+    });
   } finally { await w.close(); }
 });
