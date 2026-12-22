@@ -145,10 +145,15 @@ test('called with its defaults, as the seat calls it: one page a call, and the e
     if (!/^SELECT round_id FROM head_to_head_decisions\b/.test(sql)) return st;
     return { all: (...a) => { const rows = st.all(...a); now += USED_SLICE_MS; calls.push({ turn, rows: rows.length }); return rows; } };
   };
-  const used = await readUsedRoundsSliced(db);
-  reading = false;
-  db.prepare = prepare;
+  let used;
+  try {
+    used = await readUsedRoundsSliced(db);
+  } finally {
+    reading = false;
+    db.prepare = prepare;
+  }
   assert.equal(used.ids.size, 3 * USED_PAGE);
+  assert.ok(calls.reduce((n, c) => n + c.rows, 0) >= 3 * USED_PAGE, 'all fixture rows observed');
   assert.ok(calls.every((c) => c.rows <= USED_PAGE), `no call reads more than a page (${calls.map((c) => c.rows)})`);
   assert.equal(new Set(calls.map((c) => c.turn)).size, calls.length, `each slice has its own turn of the loop (${calls.map((c) => c.turn)})`);
 });
