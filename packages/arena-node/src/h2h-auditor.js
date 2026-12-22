@@ -19,7 +19,7 @@ import { certifiesLockSet, certifiedSeats, lockSetCertificateStands } from '../.
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { VOID } from '../../arena-protocol/src/payout.js';
 import { peerJsonUpTo } from './peer-body.js';
-import { auditRunFetch, breather, fewOf } from './round-auditor.js';
+import { auditRunFetch, breather, readSeats } from './round-auditor.js';
 import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { SALT_BYTES } from '../../arena-protocol/src/head-to-head.js';
@@ -225,7 +225,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
       if (maxWaitMs <= 0) quit();
       else { timer = setTimeout(quit, Math.ceil(maxWaitMs)); timer.unref?.(); }
     }
-    try { ({ read, left } = await readSeats(all, committee, skip, (seat, i, stop) => answerOf(roundId, c, committee, game, seat, i, stop, cutoff?.signal))); }
+    try { ({ answers: read, left } = await readSeats(all, committee.length, timeoutMs, (seat, i, stop) => answerOf(roundId, c, committee, game, seat, i, stop, cutoff?.signal), skip)); }
     finally { clearTimeout(timer); }
     const answers = read.filter((a) => a?.check);
     const every = new Set();
@@ -234,31 +234,6 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     // its ids are distinct (#5389) and all in `every`: all of them
     const found = answers.find((a) => a.seat >= first && a.check.entries.length === every.size);
     return found ? { ...found, left } : null;
-  }
-  // A SLOW SEAT DOES NOT COST THE AUDIT (kanban #5872: a seat may send for as long as it keeps the minimum rate): every seat is waited for
-  // `timeoutMs`; after that the reads still running are stopped once more than half of the round's seats have listed the round, agreed or not,
-  // AND the seats still sending are no more than can be dishonest. A stopped seat is a silent one (`left`), is not asked again for this round in
-  // the pass (`skip`), and counts as still sending there
-  async function readSeats(all, committee, skip, answer) {
-    const stop = new AbortController(), running = new Set(all), left = new Set(skip);
-    const seats = Math.min(all.length, committee.length);
-    let listed = 0, waited = false;
-    const enough = () => {
-      if (!waited || listed <= seats / 2 || running.size + skip.size > fewOf(seats)) return;
-      for (const seat of running) left.add(seat);
-      stop.abort(new DOMException('the other seats answered', 'TimeoutError'));
-    };
-    const allowance = setTimeout(() => { waited = true; enough(); }, timeoutMs);
-    try {
-      const read = await Promise.all(all.map(async (seat, i) => {
-        const a = skip.has(seat) ? null : await answer(seat, i, stop.signal);
-        running.delete(seat);
-        if (a) listed++;
-        enough();
-        return a;
-      }));
-      return { read, left };
-    } finally { clearTimeout(allowance); }
   }
   // the round as this seat lists it; {} when it listed the round and its answer gives no check (not all agreed yet); null when it is silent
   async function answerOf(roundId, c, committee, game, seat, i, stop, cutoff) {
