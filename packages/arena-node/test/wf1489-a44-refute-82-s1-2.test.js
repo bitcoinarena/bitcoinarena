@@ -40,12 +40,26 @@ test("#1489 a44-refute-82-s1-2 the seat holding the locks unreachable for 15 s a
     w.a.verifier.peers = peers;
     // seat a down for a restart across the close: its /order-locks answers nobody for 15 s (the pull runs 4 passes over ~12 s, once per close)
     const downUntil = Date.now() + 15000;
-    globalThis.fetch = (u, ...r) => (String(u).includes('/order-locks') && Date.now() < downUntil ? Promise.reject(new Error('ECONNREFUSED (seat restarting)')) : realFetch(u, ...r));
+    const lateHex = toHex(late.eid);
+    const aLocks = `http://127.0.0.1:${w.a.port}/order-locks`;
+    let askedClose = 0;
+    let askedAfter = 0;
+    globalThis.fetch = (u, ...r) => {
+      const url = String(u);
+      if (url.startsWith(aLocks) && new URL(url).searchParams.get('entry') === lateHex) askedClose += 1;
+      return url.includes('/order-locks') && Date.now() < downUntil ? Promise.reject(new Error('ECONNREFUSED (seat restarting)')) : realFetch(u, ...r);
+    };
     const pulls0 = w.nodes.map((d) => d.pickPulls(w.rid).runs);
     await closeRound(w);
     // kanban #5839: seat a stays unreachable until every seat's close pull has run (all four passes), not a fixed 16 s
     for (const stop = Date.now() + 20000; Date.now() < stop && w.nodes.some((d, i) => d.pickPulls(w.rid).runs <= pulls0[i]); await wait(250));
     assert.ok(w.nodes.every((d, i) => d.pickPulls(w.rid).runs > pulls0[i]), 'a seat\'s close pull did not run');
+    assert.ok(askedClose > 0, `seat b's close pull never asked seat a for ${lateHex}`);
+    w.a.http.on('request', (req) => {
+      if (req.method !== 'GET' || !req.url) return;
+      const u = new URL(req.url, 'http://127.0.0.1');
+      if (u.pathname === '/order-locks' && u.searchParams.get('entry') === lateHex) askedAfter += 1;
+    });
     globalThis.fetch = realFetch;
     const pulled = w.b.pickPulls(w.rid).runs;
     const at = w.c.entryCloseMs + 1n;
@@ -57,8 +71,9 @@ test("#1489 a44-refute-82-s1-2 the seat holding the locks unreachable for 15 s a
       if (got.state === 'ACCEPTED') break;
       if (w.b.pickPulls(w.rid).runs > pulled) break;   // kanban #5839: the settlement's own pull ran again (bookResync) and took nothing new
     }
-    const facts = { seenAtA: !!w.a.round.stakeSeen(late.eid), seenAtB: !!w.b.round.stakeSeen(late.eid), state: got.state, why: String(got.why || '').slice(0, 200) };
+    const facts = { seenAtA: !!w.a.round.stakeSeen(late.eid), seenAtB: !!w.b.round.stakeSeen(late.eid), askedClose, askedAfter, state: got.state, why: String(got.why || '').slice(0, 200) };
     console.log('  FACTS:', JSON.stringify(facts));
+    if (w.b.pickPulls(w.rid).runs > pulled) assert.ok(askedAfter > 0, `seat b's settlement pull never asked seat a for ${lateHex}`);
     // DECIDED 2026-11-14 (kanban #2529, "each seat verifies itself"): seat b never verified the pick's locks before its own door closed, so it
     // does not take them on seat a's word - it does not hold the pick as staked. (Left open: with 2 seats and the pick held at one, the two
     // tables differ and this market does not settle by 2-of-2 - the cost of never taking one seat's word.)

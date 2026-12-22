@@ -131,17 +131,18 @@ test('#6047 signatures moved from one of a player\'s entries to another are not 
   const ahead = mineBad((from, onto) => moved(from, onto).row.results);
   const BOTH = 'audited, the honest hash', NONE = 'no answer yet, nothing posted';
   // name: [the honest round, what one dishonest seat lists and reveals, what a pass ends with when only such seats answer]
+  // A seat's row is cut to one result per signer before the binding (kanban #6081): a row with both entries' signatures loses its own
   const rows = {
     '1A all VOID, three entries of one player': [mine, answer(ahead, []), NONE],
     '1A paid, the certificate at the honest seats only': [mine, answer(ahead, []), NONE, { contract: PAID }, certificateOf([A, second])],
     '1B all VOID, two players with an unseated entry each': [[A, B, A2, B2], answer([moved(A2, A), moved(B2, B), A2, B2], []), NONE],
     '1C one of three seated entries VOID': [[A, B, C, A2], answer([moved(A2, A), B, C, A2], [B, C]), NONE, { game: oneWins }],
-    '1D two entries of one player, swapped': [[A, second], answer([moved(second, A), moved(A, second)]), BOTH],
+    '1D two entries of one player, swapped': [[A, second], answer([moved(second, A), moved(A, second)]), NONE],
     '1E players sharing a session key': [[A, B, E, F], answer([moved(E, A), moved(F, B), E, F], []), NONE],
     'between the real ones': [mine, answer(mineBad((from, onto) => from.row.results.flatMap((r, i) => [r, onto.row.results[i]])), []), NONE],
     'behind the real ones': [mine, answer(mineBad((from, onto) => [...onto.row.results, ...from.row.results]), []), NONE],
     'from fewer than a quorum of signers': [mine, answer(mineBad((from, onto) => [...from.row.results.slice(0, 2), ...onto.row.results]), []), NONE],
-    'a DELIVERED ahead of a real VOID': [[A, B, A2], answer([A, B, moved(A, A2)]), BOTH],
+    'a DELIVERED ahead of a real VOID': [[A, B, A2], answer([A, B, moved(A, A2)]), NONE],
   };
   const got = {}, want = {};
   for (const [name, [entries, bad, alone, round = {}, certificate]] of Object.entries(rows)) {

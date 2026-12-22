@@ -174,14 +174,14 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   // ran, and every drawn auditor signed a hash the honest seats refuse. Now an entry's id is the id of its bytes (`entryIdOf(decoded, bytes)`, the
   // server's contracts.js entryId), an entry of another round is refused, and a signed result counts only when it is of this round and names this
   // entry's player (or session) key. A seat whose rows are not bound gave no answer: the next seat is asked.
-  function boundEntry(roundId, x) {
+  function boundEntry(roundId, x, maxResults = Infinity) {
     const bytes = fromHex(x.entry), entryId = fromHex(x.id);
     const entry = decodeEntry(bytes);
     if (!entry || entryId.length !== 32) throw new Error('no entry');
     if (typeof entryIdOf === 'function' && toHex(entryIdOf(entry, bytes)) !== toHex(entryId)) throw new Error('an entry\'s id is not the id of its bytes');
     if (entry.roundId instanceof Uint8Array && toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
     const keys = new Set([entry.playerPubkey, entry.sessionPubkey].filter((k) => k instanceof Uint8Array).map(toHex));
-    const results = (x.results || []).map(fromHex).filter((b) => {
+    const results = (x.results || []).slice(0, maxResults).map(fromHex).filter((b) => {
       try { const r = decodePlayerResult(splitSignedResult(b).body); return toHex(r.roundId) === toHex(roundId) && keys.has(toHex(r.playerPubkey)); } catch { return false; }
     });
     return { entryId, entry, results };
@@ -256,7 +256,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     try {
       const answers = (await Promise.all(all.map((seat, i) => answerOf(roundId, c, committee, game, seat, i, stop?.signal)))).filter(Boolean);
       const records = recordsOf(answers);
-      // a signed result can decode and not encode (a price front with no mode), and verifiedFinal throws on it: that seat alone is out (#6047)
+      // a throw over one seat's answer puts out that seat only (#6047)
       const counted = answers.map((a) => { try { return countedOf({ roundId, c, committee, game }, a, records); } catch { return null; } }).filter(Boolean);
       const every = new Set(counted.flatMap((d) => d.check.entries.map((e) => toHex(e.entryId))));
       const first = Math.max(0, Number(from) || 0);
@@ -276,7 +276,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
           orLeave(async () => {
             const r = await auditRunFetch(fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`, { signal });
             const run = r.ok ? await r.json() : null;
-            const entries = run.entries.map((x) => boundEntry(roundId, x));   // kanban #4540: every row bound to this round and the entry it names
+            const entries = run.entries.map((x) => boundEntry(roundId, x, committee.length));   // kanban #4540: every row bound to this round and the entry it names
             // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
             // check, which threw 'two entries share an id' and ended the audit as 'no answer' for good, so one seat first in order stopped them all
             if (new Set(entries.map((e) => toHex(e.entryId))).size !== entries.length) throw new Error('an entry is named twice');
