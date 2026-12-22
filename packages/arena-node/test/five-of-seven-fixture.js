@@ -33,6 +33,7 @@ import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { HOSTED } from './plugins/hosted.js';
+import { untilEverySeatHolds } from './lock-round-fixture.js';
 export const WINDOW = 800;
 export const NEEDED = 5;
 export const PAST = PLANTED_FIRST_MARK_DEADLINE + 100;          // past the round's start line
@@ -78,7 +79,7 @@ export async function sevenSignerNodes(custody, { endIn = null } = {}) {
       assert.equal(r.status, 201, await r.text());
       assumeAssigned(d.round, rid, c.nodes);
     }
-    if (custody === 'lock') for (let pass = 0; pass < 2; pass++) for (const d of signerNodes) await d.dkg.run(c.nodes);
+    if (custody === 'lock') await untilEverySeatHolds(signerNodes, (d) => d.dkg.signerNodeFor(c.nodes), async () => { for (const d of signerNodes) await d.dkg.run(c.nodes); }, 'the round\'s claim key');
     return {
       signerNodes, locks, c, rid, up, randomness: beacon ? beacon.hash : RANDOMNESS,
       async down(...is) { for (const i of is) { await signerNodes[i].close(); up.delete(i); } },
