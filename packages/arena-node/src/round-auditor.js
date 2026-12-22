@@ -24,7 +24,7 @@ export class RoundAuditor {
    * `selfKey` this node's key (32 bytes); `prove(alpha)` its VRF proof (81 bytes) and `outputOf(pi)` the proof's output (beta);
    * `sign(digest)` its BIP-340 signature; `due()` the rounds whose window is open, [{ roundId (bytes), closeMs }];
    * `eligibleFor(roundId)` { eligible: Map(keyHex -> weight), total } or null; `entriesFor(roundId)` [{ entryId (bytes), runId (bytes) }],
-   * the run each entry's committee signed, or null while they are not all signed; `replay(roundId, entryId)` the run id (bytes) this node
+   * the run each entry's committee signed, or null while that is not decided for every entry; `replay(roundId, entryId)` the run id (bytes) this node
    * replays that entry to, or null; `object(roundId, entryId)` posts the objection, true once a seat took it; `post(bytes, signature,
    * roundId)` hands the AUDIT to the round's seats, the number that took it.
    */
@@ -149,11 +149,12 @@ export const auditRunFetch = (fetchFn, committeeSize, firstByteMs) => fetchUpTo(
  * that check refuses a bundle claiming the signed run ("the replay agrees"); differing, it names the run the replay gives, and the
  * objection then claims that run - the bundle every seat checks again on its own.
  *
- * `seatsFor(rid)` the round's seats (base URLs), `committeeFor(rid)` its signer node keys, `contractOf(rid)` its contract, `check(rid, eid,
+ * `seatsFor(rid)` the addresses asked (base URLs), `votersFor(rid, urls)` the signer node key (hex) each of them is, or null (with none, every
+ * address is a seat of its own), `committeeFor(rid)` its signer node keys, `contractOf(rid)` its contract, `check(rid, eid,
  * bundle, signedRunId, { entry, committee })` the seat's objection check, `secret` this node's key (it signs the bundle as the objector),
  * `decodeResult(bytes)` { result, runId } of one signed result.
  */
-export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, buildBundle, decodeEntry, entryIdOf, agreedRunsOf, decodeResult,
+export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractOf, check, secret, buildBundle, decodeEntry, entryIdOf, agreedRunsOf, decodeResult,
   fetcher: seatFetch = fetch, now = () => Date.now(), log = () => {} }) {
   const fetcher = answersUpTo(seatFetch);
   const overCeiling = (e) => e && e.code === 'ANSWER_TOO_LARGE';
@@ -174,11 +175,31 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
 
   // EVERY ANSWERING SEAT, NOT THE FIRST (kanban #4645): one seat listed first (the same order for every drawn auditor) that stripped an entry's
   // signed results held the round as "not all agreed yet" until it was late, and one that left an entry out had the auditor audit a subset
-  // every honest seat refuses. The auditor now reads GET /audit-run at every seat and takes the union (as settledRunOf does at the arbiter):
-  // an entry's results are signatures, counted by agreedRunsOf against the committee, so a seat can hold back and cannot add a run. An entry
-  // with no agreed run that only one of several answering seats lists is that seat's word and is left out; any other entry with no agreed
-  // run still waits for the next pass. Bounded: at most MAX_ENTRIES entries and committee.length results per seat and entry.
+  // every honest seat refuses. The auditor reads GET /audit-run at every seat.
+  // THE SEATS' MAJORITY SAYS WHOSE ENTRY A RUN IS (kanban #6091, the owner side's rule; a seat is a signer node key, however many addresses it
+  // answers at, and an address that is none has no vote): a signed result names the round and the player and no
+  // entry, and an entry id is the hash of bytes anyone can write, so five committee signatures alone do not tie a run to an entry. A run
+  // counts for an entry when more than half of the ROUND's seats name it there, and five of the committee signed it, over all answers. An
+  // entry is left out when no more seats list it than can be dishonest (2 of 7) AND more than half of the round's seats answer without it.
+  // Anything else is not decided: the pass waits, and no missing answer ever counts for or against a run or an entry. A made-up entry that
+  // no majority names costs no signature check.
+  // Bounded: at most MAX_ENTRIES entries a seat, and committee.length results per seat and entry.
   const MAX_ENTRIES = 4096, AUDIT_RUN_FIRST_BYTE_MS = 8000;
+  // A PASS HOLDS THE LOOP IN SHORT PIECES (kanban #6091): 4,096 rows a seat are read in one answer
+  let pieceAt = 0;
+  const breathe = async () => {
+    if (performance.now() - pieceAt < 50) return;
+    await new Promise((r) => setImmediate(r));
+    pieceAt = performance.now();
+  };
+  const said = new Set();
+  const sayOnce = (roundId, reason, line) => {
+    const k = `${toHex(roundId)} ${reason}`;
+    if (said.has(k)) return;
+    said.add(k);
+    if (said.size > 1024) said.delete(said.values().next().value);
+    log(`[audit] ${toHex(roundId).slice(0, 16)}: ${line}`);
+  };
   async function entriesFor(roundId) {
     const contract = contractOf(roundId), committee = committeeFor(roundId);
     if (!contract || !committee || !committee.length) return null;
@@ -196,6 +217,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
       const rows = [];
       try {
         for (const x of (j && Array.isArray(j.entries) ? j.entries : []).slice(0, MAX_ENTRIES)) {
+          await breathe();
           const entry = decodeEntry(fromHexStr(x.entry));
           if (toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
           const results = (Array.isArray(x.results) ? x.results : []).slice(0, committee.length).map(String)
@@ -206,30 +228,70 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
       } catch (e) { log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} hands an entry that does not read: ${e.message}`); return null; }
       return { seat, rows };
     }));
-    const byEntry = new Map();   // entry hex -> { entryId, entry, results: Set(hex), seats: [] }; the first readable entry bytes kept
-    let answered = 0;
+    const silent = seats.filter((_, i) => !answers[i]);
+    // ONE VOTE A SIGNER NODE KEY (kanban #6091): what another address hands is read, and counts for no seat
+    const heard = seats.filter((_, i) => answers[i]);
+    const keys = votersFor ? await votersFor(roundId, heard) : heard;
+    const seatKeys = votersFor ? new Set(committee.map(toHex)) : null;
+    const voterAt = new Map();
+    for (const [i, url] of heard.entries()) {
+      if (keys[i] && (!seatKeys || seatKeys.has(keys[i]))) voterAt.set(url, keys[i]);
+      else sayOnce(roundId, `no vote ${url}`, `${url} answers and adds no vote: no signer node of the round announces it, and GET /identity there proves none that is still unheard`);
+    }
+    const unheard = silent.length ? ` - no answer from ${silent.join(', ')}` : '';
+    const undecided = (why) => { sayOnce(roundId, `not decided${unheard ? ', seats unheard' : ''}`, `not decided: ${why}${unheard}`); return null; };
+    const runNamedBy = (record) => { try { return toHex(decodeResult(fromHexStr(record)).runId); } catch { return null; } };
+    const byEntry = new Map();   // entry hex -> { entryId, entry, seats: [] addresses listing it, voters: Set, records: Map(hex -> { run, voters }) }; the first readable entry bytes kept
     for (const a of answers) {
       if (!a) continue;
-      answered++;
+      const voter = voterAt.get(a.seat);
       for (const row of a.rows) {
+        await breathe();
         const k = toHex(row.entryId);
-        if (!byEntry.has(k) && byEntry.size >= MAX_ENTRIES) continue;
-        const had = byEntry.get(k) || { entryId: row.entryId, entry: row.entry, results: new Set(), seats: [] };
-        for (const x of row.results) if (had.results.size < committee.length * seats.length) had.results.add(x);
-        if (!had.seats.includes(a.seat)) had.seats.push(a.seat);
-        byEntry.set(k, had);
+        const u = byEntry.get(k) || { entryId: row.entryId, entry: row.entry, seats: [], voters: new Set(), records: new Map() };
+        byEntry.set(k, u);
+        u.seats.push(a.seat);
+        if (voter) u.voters.add(voter);
+        for (const x of row.results) {
+          const record = u.records.get(x) || { run: runNamedBy(x), voters: new Set() };
+          if (voter) record.voters.add(voter);
+          u.records.set(x, record);
+        }
       }
     }
-    if (!byEntry.size) return null;
-    const asRow = (u) => ({ entryId: u.entryId, entry: u.entry, results: [...u.results].map(fromHexStr), seats: u.seats });
+    const majority = Math.floor(committee.length / 2) + 1, answered = new Set(voterAt.values()).size;
+    const few = Math.max(1, Math.floor((committee.length - 1) / 3));   // one seat's lone entry at any size (kanban #4645)
     const rows = [], runs = [];   // each entry's agreed run, counted once
+    let leftOut = 0;
     for (const [, u] of [...byEntry].sort(([a], [b]) => (a < b ? -1 : 1))) {
-      const row = asRow(u), agreed = agreedRunsOf({ contract, committee, entries: [row] });
-      if (agreed.ok) { rows.push(row); runs.push(agreed.runs[0]); continue; }
-      if (answered > 1 && u.seats.length === 1) { log(`[audit] ${toHex(roundId).slice(0, 16)}: entry ${toHex(u.entryId).slice(0, 16)} only ${u.seats[0]} lists, with no agreed run - left out`); continue; }
-      return null;          // an entry not all agreed yet: the next pass asks again
+      await breathe();
+      if (u.voters.size <= few && answered - u.voters.size >= majority) { leftOut++; continue; }
+      const namers = new Map();   // run -> the seats naming it for this entry
+      for (const { run, voters: by } of u.records.values()) if (run) namers.set(run, new Set([...(namers.get(run) || []), ...by]));
+      const agreed = [];
+      for (const [run, by] of namers) {
+        if (by.size < majority) continue;
+        const records = [...u.records].filter(([, r]) => r.run === run);
+        const count = (list) => {
+          const row = { entryId: u.entryId, entry: u.entry, results: list.map(([x]) => fromHexStr(x)), seats: u.seats };
+          return { row, ...agreedRunsOf({ contract, committee, entries: [row] }) };
+        };
+        // the records a majority hands first: a minority's forged ones are then never checked
+        let c = count(records.filter(([, r]) => r.voters.size >= majority));
+        if (!c.ok) c = count(records);
+        if (c.ok) agreed.push(c);
+      }
+      if (agreed.length !== 1) {
+        // named: the answering seats that lack the entry, or the run most seats name for it
+        const best = [...namers.values()].sort((a, b) => b.size - a.size)[0] || new Set();
+        const lack = [...voterAt].filter(([, key]) => !best.has(key)).map(([url]) => url);
+        return undecided(`entry ${toHex(u.entryId).slice(0, 16)} has no run that ${majority} of the round's seats name and the committee signed`
+          + (lack.length ? ` - lacking it or its run: ${lack.join(', ')}` : ''));
+      }
+      rows.push(agreed[0].row); runs.push(agreed[0].runs[0]);
     }
-    if (!rows.length) return null;
+    if (leftOut) sayOnce(roundId, 'left out', `${leftOut} entries left out: at most ${few} seats list each and ${majority} answer without it`);
+    if (!rows.length) return undecided('no seat\'s answer gives an entry to audit');
     const entries = new Map();
     for (const [i, run] of runs.entries()) {
       const signed = rows[i].results.map((b) => { try { return decodeResult(b); } catch { return null; } })

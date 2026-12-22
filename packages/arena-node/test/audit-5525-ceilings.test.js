@@ -33,6 +33,7 @@ import { assumeAssigned } from './assignment.js';
 import { HOSTED } from './plugins/hosted.js';
 
 const MiB = 1048576, U16_MAX = 0xffff;
+const RUN = new Uint8Array(32).fill(0x11);   // the one run every signer's record of an entry names
 const roundId = new Uint8Array(32).fill(0x35);
 const committee = Array.from({ length: LOCK_SET_MAX_SIGS }, (_, i) => new Uint8Array(32).fill(0x60 + i));
 const enc = new TextEncoder();
@@ -72,14 +73,17 @@ function streamed(pieces, sent) {
   }));
 }
 
-function netFor({ blockTicks = U16_MAX, signers = committee, seats = ['https://seat.example'], answer, buildBundle = buildObjectionBundle, check }) {
+// a run counts when a majority of the round's seats name it (kanban #6091): one seat's answer at five addresses, a majority of nine
+const addresses = (host) => ['', '/.', '/./.', '/././.', '/./././.'].map((dots) => `${host}${dots}`);
+
+function netFor({ blockTicks = U16_MAX, signers = committee, seats = addresses('https://seat.example'), answer, buildBundle = buildObjectionBundle, decodeEntry = decodeEntryContract, check }) {
   const logs = [];
   const net = auditorNet({
     seatsFor: () => seats, committeeFor: () => signers, contractOf: () => ({ protocolVersion: 40, blockTicks }), secret: new Uint8Array(32).fill(1),
-    buildBundle, decodeEntry: decodeEntryContract, entryIdOf: entryId,
+    buildBundle, decodeEntry, entryIdOf: entryId,
     check: check ?? (async (_r, _e, _b, signedRunId) => ({ replayedRunId: toHex(signedRunId), replayed: {} })),
-    agreedRunsOf: ({ entries: rows }) => ({ ok: true, runs: rows.map((x) => ({ entryId: x.entryId, runId: x.results[0].subarray(0, 32) })) }),
-    decodeResult: (b) => ({ result: { outcome: 'DELIVERED', score: 1 }, runId: b.subarray(0, 32) }),
+    agreedRunsOf: ({ entries: rows }) => ({ ok: true, runs: rows.map((x) => ({ entryId: x.entryId, runId: RUN })) }),
+    decodeResult: () => ({ result: { outcome: 'DELIVERED', score: 1 }, runId: RUN }),
     fetcher: async (url, init = {}) => answer(new URL(url), init) ?? new Response('not here', { status: 404 }), log: (m) => logs.push(m) });
   return { net, logs };
 }
@@ -89,15 +93,17 @@ test('kanban #5525: the widest honest /audit-run (256 entries of 4,096 donation 
   const ceiling = auditRunMaxBytes(LOCK_SET_MAX_SIGS);
   for (const past of [0, 1]) {
     const sent = { n: 0 };
-    const { net, logs } = netFor({ answer: (u) => (u.pathname === '/audit-run' ? streamed(auditRun(LOCK_SET_MAX_ENTRIES, past), sent) : null) });
-    const runs = await net.entriesFor(roundId);
-    console.log('  MEASURED:', JSON.stringify({ past, ceiling, sentMiB: +(sent.n / MiB).toFixed(2), runs: runs ? runs.length : null }));
+    let read = 0;
+    const { net, logs } = netFor({ seats: ['https://seat.example'], decodeEntry: (b) => { read++; return decodeEntryContract(b); },
+      answer: (u) => (u.pathname === '/audit-run' ? streamed(auditRun(LOCK_SET_MAX_ENTRIES, past), sent) : null) });
+    await net.entriesFor(roundId);
+    console.log('  MEASURED:', JSON.stringify({ past, ceiling, sentMiB: +(sent.n / MiB).toFixed(2), read }));
     if (!past) {
       assert.equal(sent.n, ceiling, 'the widest honest answer is exactly the derived ceiling');
-      assert.equal(runs && runs.length, LOCK_SET_MAX_ENTRIES, 'every entry of the widest honest answer read');
+      assert.equal(read, LOCK_SET_MAX_ENTRIES, 'every entry of the widest honest answer read');
       assert.deepEqual(over(logs), []);
     } else {
-      assert.equal(runs, null, 'one byte past the ceiling: no answer');
+      assert.equal(read, 0, 'one byte past the ceiling: no answer');
       assert.equal(over(logs).length, 1, 'logged as over the largest honest size');
     }
   }
@@ -148,7 +154,7 @@ test('kanban #5525: each bundle part is read up to its ceiling for the round, an
       const got = await net.replay(roundId, id).then(() => 'read', (e) => e.code);
       console.log('  MEASURED:', JSON.stringify({ path, ceiling, past, got, sent: sent.n }));
       assert.equal(got, past ? 'ANSWER_TOO_LARGE' : 'read', `${path} at its ceiling + ${past}`);
-      assert.equal(over(logs).length, past, `${path}: logged as over the largest honest size`);
+      assert.equal(over(logs).length, 5 * past, `${path}: logged as over the largest honest size at each address`);
     }
   }
 });
@@ -165,7 +171,7 @@ async function timedReplay(net, id) {
 
 test('kanban #5525: a seat that drips a bundle part is left at its deadline and the next seat hands it', { timeout: 60000 }, async () => {
   const blockTicks = 100, { id } = small(), deadline = deadlineOf(receiptsMaxBytes(blockTicks, LOCK_SET_MAX_SIGS));
-  const { net } = netFor({ blockTicks, seats: ['https://slow.example', 'https://quick.example'], buildBundle: readsReceipts,
+  const { net } = netFor({ blockTicks, seats: ['https://slow.example', ...addresses('https://quick.example').slice(0, 4)], buildBundle: readsReceipts,
     answer: (u, init) => {
       if (u.pathname === '/audit-run') return streamed(oneEntry(), { n: 0 });
       if (u.host !== 'slow.example') return new Response(new Uint8Array(8));
@@ -250,7 +256,7 @@ test('kanban #5525: a 3-tick round has 4 marks (the genesis at tick 0) and its 2
     const got = await net.replay(roundId, small().id).then(() => 'read', (e) => e.code);
     console.log('  MEASURED:', JSON.stringify({ bytes: held.length + past, ceiling: receiptsMaxBytes(3, nodes.length), got }));
     assert.equal(got, past ? 'ANSWER_TOO_LARGE' : 'read');
-    assert.equal(over(logs).length, past);
+    assert.equal(over(logs).length, 5 * past);
   }
   assert.equal(held.length, receiptsMaxBytes(3, nodes.length), 'the honest answer is exactly the ceiling');
 });
