@@ -13,6 +13,7 @@ import { dutyDrawOrder, dayStartMs, itemTag } from '../../arena-protocol/src/dut
 import { medianTimePast } from '../../arena-protocol/src/beacon.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { createDayDuty } from '../src/duty-day.js';
+import { belowInForce } from '../src/duty-poster.js';
 
 const H = 3600000, MIN = 60000, SLOT = 20802, T0 = dayStartMs(SLOT), T1 = T0 + 24 * H;   // SLOT: the duty day 2026-12-15, its target 2026-12-16
 const KEYS = [1, 2, 3, 4, 5].map((n) => new Uint8Array(32).fill(n));
@@ -89,4 +90,17 @@ test('#6066 one version alone, unlisted: it goes out', async () => {
   const w = world({ nowMs: NOW, listed: [], versions: [NEW] }), d = createDayDuty(w.opts);
   await d.look();
   assert.deepEqual(w.did.published.map((p) => p.gameId), [NEW], JSON.stringify(d.state().error));
+});
+test('#6066 a grid below the version in force is not posted; the most a game speaks is its measure; not known is not judged', () => {
+  assert.equal(belowInForce({ version: 27, inForce: 42 }), true);
+  assert.equal(belowInForce({ version: 42, inForce: 42 }), false);
+  assert.equal(belowInForce({ version: 40, inForce: 42, most: 40 }), false, 'Orange Pill Run v3 speaks up to 40');
+  assert.equal(belowInForce({ version: 27, inForce: 42, most: 40 }), true);
+  assert.equal(belowInForce({ version: 27, inForce: null }), false);
+});
+test('#6066 openGrid asks it of the finished grid: after the raise to the version in force, before anything is sent', () => {
+  const src = readFileSync(new URL('../src/duty-poster.js', import.meta.url), 'utf8');
+  const raise = src.indexOf("dutyDay: 'RAISED TO THE VERSION IN FORCE'"), ask = src.indexOf('if (belowInForce({ version: protocolVersion'), sent = src.indexOf('await publishGridTx({ outs: built.outs');
+  assert.ok(raise > 0 && ask > raise && sent > ask);
+  assert.equal(src.slice(ask, sent).includes('built = buildGrid('), false);
 });

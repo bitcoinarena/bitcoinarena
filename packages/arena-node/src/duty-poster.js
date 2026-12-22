@@ -217,6 +217,11 @@ export function raiseToInForce({ written, inForce, most = null, required = 0 }) 
  */
 // `most` (kanban #4502, ruling 13892): the highest version the game version speaks (game-protocol-most.js) - a ceiling over the version in force,
 // the floor and 41; null: none
+/**
+ * A GRID NO SEAT CAN TAKE (kanban #6066, devnet 2026-12-22: two duties fell back to protocol 27 while 42 was in force, every seat refused the lines): written
+ * below the version in force at its census height. A game whose client speaks less (`most`) is measured by that. `inForce` null: not known, not judged here.
+ */
+export const belowInForce = ({ version, inForce, most = null }) => Number.isInteger(inForce) && version < (Number.isInteger(most) ? Math.min(inForce, most) : inForce);
 export async function gridProtocolOf({ templateVersion, required, floor, drawableAt, capitalAt = null, speaks: speaksAll = SUPPORTED_PROTOCOL_VERSIONS, inForce: inForceAll = null, most = null }) {
   const capped = Number.isInteger(most) && most >= Number(required || 0);
   const speaks = capped ? speaksAll.filter((v) => v <= most) : speaksAll;
@@ -672,7 +677,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     if (picked.why) say({ dutyDay: 'PROTOCOL FLOOR NOT DRAWABLE', game, posts: picked.version, why: picked.why });
     // A TEMPLATE DAY IS 2.0's (kanban #3921, #3970): never written at 40 where the census does not take 40 - nothing posted, said
     if (base.template && picked.why) return { ok: false, why: `nothing posted: ${picked.why}` };
-    let protocolVersion = picked.version;
+    let protocolVersion = picked.version, forceKnown = Number.isInteger(inForce) ? inForce : null;
     let contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
     let census = await censusFor({ ...contract, ...kind.fields });
     // FROM PROTOCOL 22 LESS THE ABSENT (§5A.3, kanban #727): nodes that seating certificates prove drawn and not present at 3 seatings of
@@ -698,6 +703,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       let w = null;
       try { w = await seat.versionInForceAt(seriesRound(built.templates[0], 0), Number(kind.fields.censusHeight)); } catch { w = null; }
       if (w && w.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
+      if (Number.isInteger(w)) forceKnown = w;
       // NEVER PAST THE GAME'S CLIENT (kanban #4912, #4502 ruling 13892): raised to the version in force only up to the most the game version speaks
       const most = mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields }));   // kanban #5111: and the pinned client's
       const r = raiseToInForce({ written: protocolVersion, inForce: w, most, required: base.requiredProtocol });
@@ -731,6 +737,12 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
         return { ok: false, why: `NOT POSTED: ${no.text}` };
       }
       notPosted.delete(game); }
+    // NEVER BELOW THE VERSION IN FORCE (kanban #6066), asked of the finished grid: the raise above and the write-down to the client come first
+    if (belowInForce({ version: protocolVersion, inForce: forceKnown, most: mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields })) })) {
+      const why = `protocol ${protocolVersion} is below ${forceKnown}, the version in force at census height ${kind.fields.censusHeight}: no seat takes it${picked.why ? ` (${picked.why})` : ''}`;
+      say({ dutyDay: 'NOT POSTED', game, why });
+      return { ok: false, why: `NOT POSTED: ${why}` };
+    }
     // LISTED BY THE CENSUS ITS ROUNDS COMMIT TO, OR NOTHING IS POSTED (kanban #6051): a page takes no stake on an unlisted version
     { const l = guard.gridListed({ entries: census.entries, templates: built.templates });
       // A DAY'S OWN GRID AND AN EMERGENCY GRID are answered `unlisted`, and the day duty asks again with the next older version (kanban #6066); only when
