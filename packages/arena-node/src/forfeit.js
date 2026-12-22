@@ -65,10 +65,13 @@ const partialScalar = (bytes) => BigInt('0x' + (Buffer.from(bytes).toString('hex
  * back to its own player, read off this seat's own record - so the filer files none of them and the judge holds none of them. In a game round they are:
  *  - ENTRY_VOID (§16, §23.2): the outage refund, whatever a seat signed before the void;
  *  - NOBODY WON (nobodyWonReturn, 2026-10-03): no entry of the round qualifies, so no loser's lock is anyone else's - every one but a walk-away's
- *    (FORFEIT, never a refund) comes back at settlement. Read off the entries' FINAL results, not the settlement. Measured 2026-11-05 on s28a, round b94a4863: the one entry FAILED, five seats forfeited its stake
+ *    (FORFEIT, never a refund) comes back at settlement. A winner is read off the entries' FINAL results, not the settlement. Measured 2026-11-05 on s28a, round b94a4863: the one entry FAILED, five seats forfeited its stake
  *    back as ruled, and six seats filed it as offence (b) - five honest bonds started.
  * The other forfeit doors name no entry signed lost: a refused round's lock (no entry, no result), and a market's order and refund doors (no run, no result).
- * Answers { allowed: true, why }, { allowed: false }, or { allowed: null, why } where this seat cannot read it yet (an entry not final here): the filer then waits, and the judge cannot say. `finalityOf` / `settledOf`: finality.js's, injected by tests.
+ * NOBODY WON IS ANSWERED ONLY BY A SEAT THAT CAN KNOW IT (kanban #6777): the entries it holds show a winner where it holds one, never that there is none - a seat
+ * with the contract alone, or without the winner's entry, found no winner and judged a true offence false (run on 184ccadaf9). Nothing in the contract names the
+ * round's entries, so this seat knows it from its own settlement: ACCEPTED, and no winner's share in it - what nobodyWonReturn requires before it signs.
+ * Answers { allowed: true, why }, { allowed: false }, or { allowed: null, why } where this seat cannot say (an entry not final here, or no such settlement): the filer then waits, and the judge cannot say. `finalityOf` / `settledOf`: finality.js's, injected by tests.
  */
 export function lostForfeitAllowed(round, roundIdBytes, entryIdBytes, { finalityOf = resultFinality, settledOf = settledResult, rerunOf = agreedRerunOf } = {}) {
   if (round.entryVoid && round.entryVoid(entryIdBytes)) return { allowed: true, why: 'the entry is ENTRY_VOID here: its stake comes back as the outage refund' };
@@ -94,7 +97,17 @@ export function lostForfeitAllowed(round, roundIdBytes, entryIdBytes, { finality
   const own = settled.get(toHex(entryIdBytes));
   if (own && own.outcome === FORFEIT_OUTCOME) return { allowed: false };
   if ([...settled.values()].some((r) => isQualifier(r, contract.minScore))) return { allowed: false };
+  if (!settlementPaidNobody(round, roundIdBytes)) return { allowed: null, why: 'this seat holds no accepted settlement of the round that paid no winner, so it cannot say that it holds every entry and nobody won' };
   return { allowed: true, why: 'nobody won: no entry of the round qualifies, so a lost entry\'s stake is nobody else\'s and comes back (nobodyWonReturn)' };
+}
+
+// The kept shares count only as the landed transaction's: a row made ACCEPTED on another txid than this seat's history holds keeps this seat's own moves (round.js putLockSettlement)
+function settlementPaidNobody(round, roundIdBytes) {
+  if (stateOf(round, roundIdBytes) !== 'ACCEPTED') return false;
+  const row = round.lockSettlement ? round.lockSettlement(roundIdBytes) : null;
+  if (row && round.lockSettlementMoves?.(roundIdBytes)?.txid !== row.txid) return false;
+  const shares = round.lockSettlementShares?.(roundIdBytes);
+  return !!shares && !shares.length;
 }
 
 export const encodeNamedForfeit = (signature, signers) => Uint8Array.from([...signature, signers.length, ...signers]);
