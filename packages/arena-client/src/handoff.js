@@ -845,6 +845,19 @@ export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0,
 }
 
 /**
+ * HOW MUCH OF A PAID ROUND'S ENTRY TIME MUST BE LEFT BEFORE ITS STAKE IS MADE (kanban #6029, live 2026-12-22 00:13:17Z: Play 50 s before the close while
+ * the welcome sats were still merging; the lock took 54 s and every seat refused the entry, 5 s late). hostedPick falls back to the round that closes
+ * last when none has its lead, and the join then took it. Such a tap waits for the next round instead: these rounds come every 90 s and are listed
+ * about 122 s ahead, so the wait is under a minute. 80 s while sats are arriving, 45 s otherwise. 0 for a free round, for a head-to-head round (its
+ * own meeting rule) and for a game whose stake is made inside it.
+ */
+export function hostedEntryLead({ stakeSats, coming = false, headToHead = false, entersInGame = false } = {}) {
+  if (!(Number(stakeSats) > 0) || headToHead || entersInGame) return 0;
+  return coming ? 80000 : 45000;
+}
+export const HOSTED_LATE_WORDS = 'The round that is open now closes too soon for your stake - you join the next one by yourself.';
+
+/**
  * WHETHER A VERSION'S ROUNDS ARE OFFERED FOR A STAKE (kanban #6051, live 2026-12-21: Next Block v14's grid was drawn from a census where 6 nodes named
  * v14, one short of listed (game-listing.js). The tile offered v14 over the listed v12, moved the stake's e-cash and only then refused the entry "not
  * listed by the census" - for every player). A version the newest checked census does not list is not offered, so the family's newest listed one is.

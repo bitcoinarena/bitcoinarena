@@ -10841,7 +10841,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         fetch(window.ARENA_OPPONENT_URL, { signal: AbortSignal.timeout(3000) }).then((x) => x.json())
           .then((j) => { waitingSeen.ids = new Set(((j && j.wants) || []).filter((w) => w && w.tapped).map((w) => String(w.round || ''))); }).catch(() => {});
       };
-      const leadFor = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return Number(stakeSats) > 0 && (headToHead || !b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0) ? Math.max(minLeftMs, 120000) : minLeftMs; };
+      const leadFor = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return Number(stakeSats) > 0 && (headToHead || !b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0) ? Math.max(minLeftMs, 120000) : Math.max(minLeftMs, typeof ARENACLIENT !== 'undefined' && ARENACLIENT.hostedEntryLead ? ARENACLIENT.hostedEntryLead({ stakeSats, headToHead, entersInGame: typeof entersInGame !== 'undefined' && entersInGame }) : 0); };
       const pickOf = (rows, stakeSats) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); const minLeft = leadFor(stakeSats), waiting = waitingSeen.ids; const pick = (skip) => ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs: minLeft, waiting, skip }) || ARENACLIENT.hostedPick(rows, { stakeSats, minLeftMs: minLeft, waiting, skip }); return pick(noDay) || pick(null); };
       // ONE MORE JOIN WHEN A NEW WALLET'S FIRST STAKE CAME TOO LATE (kanban #5369, daily play test 2026-12-17 15:59Z, 16:52Z, 17:23Z, 17:34Z: a
       // fresh wallet's first Next Block PLAY - its welcome sats in another federation than the round's - was refused with "the round's entry
@@ -10871,6 +10871,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // WAIT_MS the card says there is none. Every hosted game. Its card stays while it waits, though no round of the kind is listed
       const NO_ROUND_WAIT = 'No round of this kind is open right now - waiting for the next one, you join it as soon as it opens.';
       const keepWaited = (kinds) => (wait && !kinds.some((k) => Number(k.stakeSats) === Number(wait.stakeSats)) ? [...kinds, { stakeSats: Number(wait.stakeSats) }].sort((a, b) => a.stakeSats - b.stakeSats) : kinds);
+      // kanban #6029: the time a paid round must still be open when its stake is made - asked by the pick and, once more, right before the join
+      const stakeLead = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return ARENACLIENT.hostedEntryLead ? ARENACLIENT.hostedEntryLead({ stakeSats, headToHead, entersInGame, coming: !b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0 || Number(b.moving || 0) > 0 }) : 0; };
       const join = (stakeSats, { auto = false, force = false } = {}) => {
         if (!auto) { autoLeft = 1; wait = null; }
         const r = pickOf(openRows(), stakeSats);
@@ -10897,7 +10899,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             if (!files.ready) { const why = ARENACLIENT.loadWords(files.load); wait = { stakeSats, since: Date.now(), after: false, why }; notes.set(stakeSats, why); return; }
             window.ARENA_FILES_FROM = { round: fitRow.id, origin: files.filesFrom };
           }
-          const ready = !force && Number(stakeSats) > 0 && window.ARENA_HOSTED_READY ? window.ARENA_HOSTED_READY(fit, fitRow, { marginMs: 20000 + (entersInGame ? 30000 : 0) }) : { go: true, why: '' };
+          let ready = !force && Number(stakeSats) > 0 && window.ARENA_HOSTED_READY ? window.ARENA_HOSTED_READY(fit, fitRow, { marginMs: 20000 + (entersInGame ? 30000 : 0) }) : { go: true, why: '' };
+          if (ready.go && !force && fit && fit.id && stakeLead(stakeSats) > 0 && Number(fitRow.entryCloseMs) - Date.now() < stakeLead(stakeSats)) ready = { go: false, why: ARENACLIENT.HOSTED_LATE_WORDS };
           if (!ready.go) {
             if (!wait || wait.stakeSats !== stakeSats) wait = { stakeSats, since: Date.now(), after: false, why: '' };
             if (wait.why !== ready.why && !(ready.restoring && /being restored/.test(wait.why))) console.log('[arena] #5369 waiting: ' + ready.why);
