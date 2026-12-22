@@ -27,16 +27,17 @@ import { combine, wordToJson, wordFromJson } from '../../arena-attestor/src/atte
 import { MARKET_RULE } from '../../arena-protocol/src/manifest.js';
 import { outcomeIndex } from '../../arena-protocol/src/market-rule.js';
 import { jsonUpTo } from './body-read.js';
-import { textHead, textUpTo } from './peer-read.js';
+import { textHead } from './peer-read.js';
 // the most of one drawn seat's GET /attestation-word answer that is read (kanban #2458)
 const WORD_ANSWER_MAX = 16 * 1024;
-// and of its GET /outcome: a FINAL round's answer carries its payout table beside the attestation (kanban #6095)
-const OUTCOME_ANSWER_MAX = 4 * 1024 * 1024;
+// and of its GET /outcome, from the start (kanban #6169): the seat's door writes the attestation, or a dispute's proofs, before the
+// payout table, and everything before them is bounded (16 labels of 64, a 280 byte question: about 10 KB). The table is not bounded
+const OUTCOME_HEAD_BYTES = 64 * 1024;
 // a 404 counts only in the seat's own words: a tunnel or proxy with no seat behind it answers 404 too (kanban #6169). Older seats say
 // "no word of its own on that round"
 const SEAT_HAS_NO_WORD = /^this seat holds no word /, SEAT_HAS_NO_ROUND = /^this node holds no such round/;
-// the attestation and a dispute's first two proofs, picked out of the answer's text: JSON.parse of a 4 MB answer held the seat's
-// thread (kanban #6169). Seven signatures are under 2048 hex digits
+// the attestation and a dispute's first two proofs, picked out of that text, which may be cut anywhere after them: JSON.parse of a
+// 4 MB answer held the seat's thread (kanban #6169). Seven signatures are under 2048 hex digits
 const ATTESTATION_HEX = /"attestation":"([0-9a-f]{1,2048})"/, PROOF_HEX = /"proof":\["([0-9a-f]{1,2048})"(?:,"([0-9a-f]{1,2048})")?/;
 
 export const READ_MS = 10000;
@@ -180,7 +181,7 @@ export class DrawnAttestor {
     this.bornMs = now();
     this.judging = null;        // the look at ended rounds now running beside the passes, or null
     let kept = []; try { kept = store && store.shortfalls ? store.shortfalls().slice(0, SHORTFALLS_KEPT) : []; } catch { kept = []; }
-    this.shortfalls = kept;     // [{ round, game, held, needed, endedAtMs, owed, unknown, late? }], newest first
+    this.shortfalls = kept;     // [{ round, game, held, needed, endedAtMs, owed, unknown, late?, sourced? }], newest first
     this.marketsWithoutWord = 0; // source markets VOID with no word from any drawn seat heard, counted since this process started (kanban #6095)
     this.starts = new Map();    // round hex -> a "rises" market's value when its window opened
     this.samples = [];          // [{ atMs, price }] BigInt, this seat's own readings
@@ -464,7 +465,9 @@ export class DrawnAttestor {
     }));
     if (!this.live()) return false;
     const words = drawn.map((k) => r.heard.get(k)).filter(Boolean), held = words.length, unknown = drawn.filter((k) => !r.heard.has(k));
-    const late = held >= this.threshold ? combine(words, { attestors: drawn, threshold: this.threshold, verify: this.verify, roundId }) : null;
+    // combined again only when a new word came: a look repeated for GET /outcome checks no signature twice
+    if (held >= this.threshold && r.combined?.of !== held) r.combined = { of: held, got: combine(words, { attestors: drawn, threshold: this.threshold, verify: this.verify, roundId }) };
+    const late = held >= this.threshold ? r.combined.got : null;
     // 5 or more that did not agree on one body: VOID too, but nobody owed a word
     if (held >= this.threshold && !late) {
       this.log(`[attest] ${id.slice(0, 16)}: not short: ${held} words seen, no ${this.threshold} of them over one body`);
@@ -485,12 +488,13 @@ export class DrawnAttestor {
     if ((unsure || late) && !said.includes(false)) return later(open);
     if (silent) { this.marketsWithoutWord++; return false; }
     const about = { round: id, game, held, needed: this.threshold, endedAtMs: endMs };
-    const entry = late ? { ...about, held: late.signers, owed: [], unknown: [], late: true }
+    const entry = late ? { ...about, held: late.signers, owed: [], unknown: [], late: true, ...(sourced && { sourced: true }) }
       : { ...about, owed: drawn.filter((k) => r.heard.get(k) === false), unknown };
     this.shortfalls = [entry, ...this.shortfalls].sort((a, b) => b.endedAtMs - a.endedAtMs).slice(0, SHORTFALLS_KEPT);
     if (this.store && this.store.keepShortfall) try { this.store.keepShortfall(entry); } catch { /* memory only */ }
     if (late) {
-      this.log(`[attest] ${id.slice(0, 16)}: VOID here, yet ${entry.held} words agree on one body now: signed late, or not gathered in time`);
+      const why = sourced ? 'its market has a source of its own, which may have answered late' : 'signed late, or not gathered in time';
+      this.log(`[attest] ${id.slice(0, 16)}: VOID here, yet ${entry.held} words agree on one body now: ${why}`);
       return false;
     }
     const short = (keys) => keys.map((k) => k.slice(0, 8)).join(', ');
@@ -510,7 +514,7 @@ export class DrawnAttestor {
       const res = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/outcome?round=${id}`, { signal: AbortSignal.timeout(ASK_MS) });
       if (res.status === 404) return SEAT_HAS_NO_ROUND.test(await textHead(res, 64)) ? false : undefined;
       if (res.status !== 200) return undefined;   // a proxy's 502 is no answer
-      const text = await textUpTo(res, OUTCOME_ANSWER_MAX);
+      const text = await textHead(res, OUTCOME_HEAD_BYTES);
       if (!/"state":"[A-Z]+"/.test(text)) return undefined;
       hex = [ATTESTATION_HEX.exec(text)?.[1], ...(PROOF_HEX.exec(text)?.slice(1) ?? [])].filter(Boolean);
     } catch { return undefined; }

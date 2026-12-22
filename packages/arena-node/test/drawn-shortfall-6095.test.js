@@ -13,7 +13,6 @@ import { openStore } from '../src/store.js';
 import { Roster } from '../src/roster.js';
 import { DrawnAttestor, drawnStoreOf, drawnTimers, READ_MS, SHORTFALLS_KEPT, STORE_KEEP_MS } from '../src/drawn-attestor.js';
 import { DatabaseSync } from 'node:sqlite';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { contractFor, b32, opts } from './window-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
 import { HOSTED } from './plugins/hosted.js';
@@ -201,12 +200,16 @@ test('#6169 five words and no seat that answers what it holds: asked again, list
   const lines = [], holds = new Set([1, 2, 3, 4, 5, 6]);
   const words = [undefined, 0, 0, 0, 0, 0];
   const answer = observer({ words }).seat.fetcher;
-  const { seat, judge, look } = observer({ log: (l) => lines.push(l),
+  let checked = 0;
+  const { seat, judge, look } = observer({ log: (l) => lines.push(l), verify: (sg, m, k) => { checked++; return schnorr.verify(sg, m, k); },
     fetcher: async (u) => (u.includes('/outcome?') && holds.has(Number(/seat(\d)/.exec(u)[1])) ? new Response('bad gateway', { status: 502 }) : answer(u)) });
   await judge();
   assert.deepEqual([seat.shortfalls, lines], [[], []]);
-  holds.clear();
+  const atFirst = checked;
   await look(FIRST + MIN);
+  assert.equal(checked, atFirst, 'the words are not checked again');
+  holds.clear();
+  await look(FIRST + 2 * MIN);
   assert.deepEqual(seat.shortfalls, [late(5)]);
 });
 
@@ -254,27 +257,40 @@ test('#6169 a tunnel\'s 404 or page to GET /outcome does not say the seat holds 
   }
 });
 
-test('#6169 16 answers of 4 MB hold the loop under 50 ms in one piece', async () => {
-  // what costs JSON.parse most per byte: many small arrays
-  const big = `{"state":"VOID","pad":[${'[[]],'.repeat(830000)}0]}`;
-  assert.ok(big.length > 4_000_000 && big.length <= 4 * 1024 * 1024);
-  const answer = observer({ words: [undefined, 0, 0] }).seat.fetcher, bytes = Buffer.from(big);
-  let sent = 0;
-  // each on its own turn of the loop, as answers from the network come
-  const { seat, at } = observer({ fetcher: async (u) => {
-    if (!/seat[12]\/outcome/.test(u)) return answer(u);
-    await new Promise((ok) => setTimeout(ok, 20 * ++sent));
-    return new Response(bytes);
-  } });
-  for (let i = 0; i < 8; i++) seat.awaitEnd({ roundId: new Uint8Array(32).fill(i + 1), game: 'g', endMs: ENDED, judgeAtMs: ENDED + 660000 });
-  const delay = monitorEventLoopDelay({ resolution: 1 });
-  at.ms = ENDED + 660000;
-  delay.enable();
-  await seat.pass();
-  await seat.judging;
-  delay.disable();
-  assert.deepEqual([sent, seat.shortfalls.length], [16, 8]);
-  assert.ok(delay.max / 1e6 < 50, `held ${Math.round(delay.max / 1e6)} ms`);
+test('#6169 of a GET /outcome answer at most 64 KB are read, however much a seat sends', async () => {
+  // the text scan's worst case: a run of hex that ends in no quote, again and again
+  const piece = Buffer.from(`"attestation":"${'a'.repeat(2048)}g`.repeat(8)).subarray(0, 16384);
+  const answer = observer({ words: [undefined, 0, 0] }).seat.fetcher;
+  const read = [];
+  const endless = () => {
+    const at = read.push(0) - 1;
+    return new ReadableStream({ pull(c) {
+      if (read[at] >= 4 * 1048576) return c.close();
+      c.enqueue(read[at] ? piece : Buffer.from('{"state":"VOID",'));
+      read[at] += piece.length;
+    } }, { highWaterMark: 0 });
+  };
+  const { seat, judge } = observer({ fetcher: async (u) => (/seat[12]\/outcome/.test(u) ? new Response(endless()) : answer(u)) });
+  await judge();
+  assert.deepEqual([read.length, seat.shortfalls.length], [2, 1]);
+  assert.ok(read.every((n) => n <= 64 * 1024 + piece.length), `read ${read.join(', ')}`);
+});
+
+test('#6169 the attestation of a FINAL answer over 4 MB is found: the payout table comes after it', async () => {
+  const final = JSON.stringify({ round: toHex(RID), state: 'ATTESTED', outcomes: Array(16).fill('\u0001'.repeat(64)), question: '\u0001'.repeat(280),
+    attestation: attestation([1, 2, 3, 4, 5]), table: 'x'.repeat(5 * 1048576) });
+  const answer = observer({ words: [undefined, 0, 0] }).seat.fetcher;
+  const { seat, judge } = observer({ fetcher: async (u) => (u.includes('seat1/outcome') ? new Response(final) : answer(u)) });
+  await judge();
+  assert.deepEqual(seat.shortfalls, []);
+});
+
+test('#6169 a market with a source of its own: the late entry says so', async () => {
+  const lines = [];
+  const { seat, judge } = observer({ words: [undefined, 0, 0, 0, 0, 0], sourced: true, log: (l) => lines.push(l) });
+  await judge();
+  assert.deepEqual(seat.shortfalls, [{ ...late(5), sourced: true }]);
+  assert.match(lines[0], /source of its own, which may have answered late$/);
 });
 
 test('#6095 no entry for 5 words that disagree, a round this record does not hold VOID, or one that ended before this seat started', async () => {
@@ -364,10 +380,15 @@ test('#6095 a market with a source of its own is not listed when no seat held a 
 });
 
 test('#6095 this seat cut off from the others writes nothing; reachable again, their words decide', async () => {
-  for (const [signers, listed] of [[[1, 2, 3, 4, 5, 6], []], [[1, 2], [{ held: 2, owed: [0, 3, 4, 5, 6], unknown: [] }]]]) {
-    const words = [], down = new Set([1, 2, 3, 4, 5, 6]);
+  const six = [1, 2, 3, 4, 5, 6];
+  for (const [signers, holds, listed] of [
+    [six, [], [{ held: 6, owed: [], unknown: [] }]],   // VOID here with six words that agree: listed as late (kanban #6169)
+    [six, [undefined, attestation(six)], []],   // and a seat holds their attestation: not short
+    [[1, 2], [], [{ held: 2, owed: [0, 3, 4, 5, 6], unknown: [] }]],
+  ]) {
+    const words = [], down = new Set(six);
     for (const i of signers) words[i] = 0;
-    const { seat, judge, look } = observer({ words, down });
+    const { seat, judge, look } = observer({ words, down, holds });
     await judge();
     assert.deepEqual(seat.shortfalls, [], 'no seat reached: none is known to be without a word');
     down.clear();
