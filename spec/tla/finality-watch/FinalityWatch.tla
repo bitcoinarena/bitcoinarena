@@ -13,6 +13,7 @@ CONSTANTS
   N,          \* runs of the round, 1..N in the order the watch takes them
   Rule,       \* the code version: "base", "r1", "r2", "r3", "r4", "r5", "merged"
   Kinds,      \* what a run may be at the start: "posted", "short", "lateq", "objected"
+  FirstKinds, \* the same for run 1: a large scenario is split by it
   StartAt,    \* phases of the clock in which the round's first close may run
   OwnUntil,   \* phase in which a watch that waits on a re-run's own window passes its end time
   Arrivals,   \* how many pieces of evidence may arrive, in any order
@@ -20,7 +21,8 @@ CONSTANTS
   HalfHours,  \* TRUE: 30 minutes may pass since the last close
   Throws,     \* TRUE: a close may throw, any number of times
   FirstThrows,\* TRUE: the round's first close may throw too
-  Shutdowns   \* TRUE: the server may be closed at any time
+  Shutdowns,  \* TRUE: the server may be closed at any time
+  StoreErrors \* TRUE: a read of the store may fail in the pass itself, outside every try
 
 Runs == 1..N
 Awaits == {"idle", "breathe", "final", "ask", "asking", "gather", "settle"}
@@ -58,8 +60,8 @@ ghost == <<owed, closed, peerOwed, bad>>
 vars == <<world, down, pc, i, first, watch, ghost>>
 
 \* ---- HOW A RUN READS NOW: resultFinality, computeFinality, noQuorumWindow (finality.js) ----
-V(s, closes, holds, pub, rerun) ==
-  [s |-> s, closes |-> closes, passed |-> closes # 0 /\ t >= closes, holds |-> holds, pub |-> pub, rerun |-> rerun]
+V(s, closes, holds, pub, rerun) == [s |-> s, closes |-> closes, passed |-> closes # 0 /\ t >= closes, holds |-> holds,
+  pub |-> pub, rerun |-> rerun, pend |-> FALSE]
 YesNo(b) == IF b THEN "yes" ELSE "no"
 \* a run with no quorum in time, or one short of its postings, goes to the re-run window (noQuorumWindow)
 NoQuorum(e) == ~e.obj /\ t >= FinalAfter /\ e.post # "intime"
@@ -81,23 +83,31 @@ ObjectedView(e) ==
          IF t < OwnFinal THEN V("PROVISIONAL", OwnClose, FALSE, "undefined", TRUE)   \* this answer has no `published`
          ELSE IF e.rpost = "none" THEN V("SUSPENDED", OwnClose, FALSE, "no", TRUE)
          ELSE V("PROVISIONAL", OwnClose, FALSE, "yes", TRUE)
-View(r) == LET e == ev[r] IN
+Evidence(e) ==      \* computeFinality: what the evidence says, whatever is still being checked
   CASE e.fin -> V("FINAL", 0, FALSE, "yes", FALSE)
     [] e.wr -> V("DECIDED", 0, FALSE, "undefined", FALSE)       \* §13C's outcome is written (round.noQuorum)
     [] ~e.fin /\ ~e.wr /\ e.obj -> ObjectedView(e)
     [] ~e.fin /\ ~e.wr /\ NoQuorum(e) -> NoQuorumView(e)
     [] OTHER -> V("PROVISIONAL", Close, FALSE, YesNo(e.post # "none"), FALSE)
+\* finalityStep: while an objection that came in time is being checked, a run that is FINAL or may be signed FINAL reads SUSPENDED
+View(r) == LET e == ev[r] v == Evidence(e) IN
+  IF e.chk /\ (e.fin \/ (v.s = "PROVISIONAL" /\ t >= (IF v.rerun THEN OwnFinal ELSE FinalAfter) /\ e.rr # "late"))
+  THEN [V("SUSPENDED", IF e.fin THEN (IF e.rr = "none" THEN Close ELSE OwnClose) ELSE v.closes, v.holds, "yes", v.rerun) EXCEPT !.pend = TRUE]
+  ELSE v
 Open(v) == v.s \notin {"FINAL", "DECIDED"}
 \* gatherFinal has a run to ask FINAL signatures for (`signable` or `askFinalOn`)
 Askable(r) == LET e == ev[r] IN
-  IF e.obj THEN t >= OwnFinal /\ View(r).s = "PROVISIONAL"
+  IF View(r).pend THEN ~e.fin /\ e.kind = "quorum" /\ NoQuorum(e)
+  ELSE IF e.obj THEN t >= OwnFinal /\ View(r).s = "PROVISIONAL"
   ELSE t >= FinalAfter /\ (e.kind # "lateq" \/ e.rr = "late" \/ (t >= OwnFinal /\ View(r).s = "PROVISIONAL"))
 
 \* ---- WHAT THE SETTLEMENT READS: settleWaitsOn, entriesOnRecord ----
 Blocks(v) == (v.s = "PROVISIONAL" /\ ~v.rerun) \/ v.holds
 Table == [r \in Runs |-> LET s == View(r).s IN
   IF s = "FINAL" THEN "final" ELSE IF s \in {"VOID", "DECIDED"} THEN "void" ELSE "out"]
-CanSettle == \A r \in Runs : ~Blocks(View(r))
+\* settleWaitsOn lets a run through whose objection is being checked; the settlement itself refuses it
+Refused == \E r \in Runs : View(r).pend
+CanSettle == ~Refused /\ \A r \in Runs : ~Blocks(View(r))
 \* the round can settle, and no attempt was made on the runs as they are
 Missed == CanSettle /\ done # Table
 
@@ -137,7 +147,7 @@ Stop == pc' = "ended" /\ UNCHANGED <<i, first, watch, owed, closed, peerOwed>>
 EndPass(b) ==       \* setTimeout(tick, every)
   /\ pc' = "idle" /\ i' = 0
   /\ bad' = b \cup (IF owed /\ ~closed THEN {"no close"} ELSE {})
-              \cup (IF \E r \in peerOwed : ev[r].rr = "none" /\ Open(View(r)) THEN {"peer not asked"} ELSE {})
+              \cup (IF \E r \in peerOwed : ev[r].peer /\ ev[r].rr = "none" THEN {"peer not asked"} ELSE {})
   /\ owed' = FALSE /\ closed' = FALSE /\ peerOwed' = {}
 StartClose ==       \* settleTheStakes, up to its first await
   /\ pc' = "gather" /\ i' = 0 /\ closed' = TRUE /\ old' = FALSE
@@ -212,6 +222,10 @@ PeersAsked ==       \* rerunAndFile returned
                      /\ IF due THEN StartClose ELSE EndPass(bad) /\ UNCHANGED <<asked, dueDone, old>>
   /\ UNCHANGED <<world, down, first, until, past, latest, done>>
 
+PassThrows ==       \* decidedHere(), notFinalYet() or moved() throws: ticked rejects before it sets the next timer
+  /\ StoreErrors /\ ~down /\ pc \in {"idle", "breathe", "final", "asking"} /\ asked = {}
+  /\ Stop /\ UNCHANGED <<world, down, bad>>
+
 \* ---- THE CLOSE (settleTheStakes) ----
 WatchStarts ==      \* watchFinality, called once the first close has returned
   until' = (CASE t = 0 -> FinalAfter [] t = Close -> RerunClose [] t \in {FinalAfter, RerunClose} -> t + 2
@@ -221,7 +235,8 @@ CloseReturns(b) ==
 CloseReads ==       \* the postings and re-runs are gathered: `read`, `waiting`, `suspended`, then settle()
   /\ pc = "gather" /\ ~down /\ asked = {}
   /\ latest' = [ok |-> TRUE, rd |-> Snapshot]
-  /\ IF CanSettle THEN done' = Table /\ pc' = "settle" /\ UNCHANGED <<i, first, until, ghost>>
+  /\ IF \A r \in Runs : ~Blocks(View(r))
+     THEN done' = (IF Refused THEN done ELSE Table) /\ pc' = "settle" /\ UNCHANGED <<i, first, until, ghost>>
      ELSE CloseReturns(bad) /\ UNCHANGED done
   /\ UNCHANGED <<world, down, past, turned, q, asked, dueDone, old>>
 CloseThrows ==
@@ -248,24 +263,33 @@ AfterShutdown ==
 
 \* ---- WHAT ARRIVES, at any await or between two passes ----
 Nothing == [kind |-> "quorum", post |-> "none", obj |-> FALSE, rr |-> "none", rpost |-> "none", obj2 |-> FALSE,
-  fin |-> FALSE, wr |-> FALSE, peer |-> FALSE]
+  chk |-> FALSE, fin |-> FALSE, wr |-> FALSE, peer |-> FALSE]
+OnlyFinal(e) == [Nothing EXCEPT !.fin = TRUE, !.rr = IF e.rr = "late" THEN "late" ELSE "none"]
+\* once a run is on a re-run, a late posting of the first run is read no more: held or not is one state
+WithRerun(e, rr) == [e EXCEPT !.rr = rr, !.peer = FALSE, !.post = IF e.post = "none" /\ ~e.obj THEN "late" ELSE @]
 Arrive(r, e) == ev' = [ev EXCEPT ![r] = e] /\ left' = left - 1
-Can(r) == left > 0 /\ ~down /\ (pc \in ArriveAt \/ (pc = "ended" /\ "idle" \in ArriveAt)) /\ ~ev[r].fin /\ ~ev[r].wr
+Now(r) == ~down /\ (pc \in ArriveAt \/ (pc = "ended" /\ "idle" \in ArriveAt)) /\ ~ev[r].wr
+Can(r) == left > 0 /\ Now(r) /\ ~ev[r].fin
 Rest == UNCHANGED <<t, down, pc, i, first, watch, ghost>>
 FinalSigned(r) ==   \* the threshold of FINAL signatures is held: POST /final-sig, or a peer's answer
   /\ Can(r) /\ LET e == ev[r] IN
      (IF e.obj \/ e.kind = "lateq" THEN e.rr # "none" /\ ~e.obj2 /\ t >= OwnFinal ELSE t >= FinalAfter)
-  /\ Arrive(r, [Nothing EXCEPT !.fin = TRUE, !.rr = IF ev[r].rr = "late" THEN "late" ELSE "none"]) /\ Rest
-Objected(r) ==
-  /\ Can(r) /\ t < FinalAfter /\ ~ev[r].obj /\ ev[r].kind # "lateq"
-  /\ Arrive(r, [Nothing EXCEPT !.obj = TRUE]) /\ Rest
+  /\ Arrive(r, IF ev[r].chk THEN [ev[r] EXCEPT !.fin = TRUE, !.peer = FALSE] ELSE OnlyFinal(ev[r])) /\ Rest
+ObjectionComes(r) == \* POST /objection: its arrival is kept, then its check runs (withPendingObjection)
+  /\ Can(r) /\ ~ev[r].chk /\ ~ev[r].obj2
+  /\ IF ev[r].rr # "none" THEN t < OwnFinal ELSE t < FinalAfter /\ ~ev[r].obj /\ ev[r].kind # "lateq"
+  /\ Arrive(r, [ev[r] EXCEPT !.chk = TRUE]) /\ Rest
+\* its check answers, whenever that is: refused, or taken against the run (Objected) or the agreed re-run (ObjectedAgain)
+Answers(r, e) == Now(r) /\ ev[r].chk /\ ev' = [ev EXCEPT ![r] = e] /\ left' = left /\ Rest
+Refuse(r) == Answers(r, IF ev[r].fin THEN OnlyFinal(ev[r]) ELSE [ev[r] EXCEPT !.chk = FALSE])
+Objected(r) == ev[r].rr = "none" /\ ~ev[r].obj /\ Answers(r, [Nothing EXCEPT !.obj = TRUE])
+ObjectedAgain(r) ==
+  ev[r].rr # "none" /\ Evidence(ev[r]).s = "PROVISIONAL" /\ Answers(r, [ev[r] EXCEPT !.obj2 = TRUE, !.chk = FALSE])
 RerunAgreed(r) ==   \* taken by the re-run watch or a close, up to the end of the grace; later only by an ask (TakeRerun)
   /\ Can(r) /\ ev[r].rr = "none" /\ (IF ev[r].obj THEN t < Deadline ELSE NoQuorum(ev[r]) /\ t < GraceEnd)
-  /\ Arrive(r, [ev[r] EXCEPT !.rr = IF t < Deadline THEN "intime" ELSE "late", !.peer = FALSE]) /\ Rest
-ObjectedAgain(r) ==
-  /\ Can(r) /\ ev[r].rr # "none" /\ t < OwnFinal /\ View(r).s = "PROVISIONAL"
-  /\ Arrive(r, [ev[r] EXCEPT !.obj2 = TRUE]) /\ Rest
-OutcomeWritten(r) == \* putNoQuorum: a no-quorum run only inside its grace; a posted run short of FINAL at the deadline
+  /\ Arrive(r, WithRerun(ev[r], IF t < Deadline THEN "intime" ELSE "late")) /\ Rest
+OutcomeWritten(r) == \* putNoQuorum, by the re-run watch or by any read that decides (computeFinality): a no-quorum run only
+                     \* inside its grace; a posted run short of FINAL at the deadline
   /\ Can(r) /\ t >= Deadline /\ ~ev[r].obj2
   /\ LET v == View(r) IN (v.s = "VOID" /\ (NoQuorum(ev[r]) => t < GraceEnd)) \/ (v.s = "PROVISIONAL" /\ ~v.rerun)
   /\ Arrive(r, [Nothing EXCEPT !.wr = TRUE]) /\ Rest
@@ -281,7 +305,7 @@ PeerBack(r) ==      \* a peer that holds the agreed re-run answers from now on
   /\ Arrive(r, [ev[r] EXCEPT !.peer = TRUE]) /\ Rest
 TakeRerun(r) ==
   /\ pc \in {"asking", "gather"} /\ ~down /\ r \in asked /\ asked' = asked \ {r}
-  /\ ev' = (IF ev[r].peer /\ ev[r].rr = "none" THEN [ev EXCEPT ![r].rr = "late", ![r].peer = FALSE] ELSE ev)
+  /\ ev' = (IF ev[r].peer /\ ev[r].rr = "none" THEN [ev EXCEPT ![r] = WithRerun(ev[r], "late")] ELSE ev)
   /\ UNCHANGED <<t, left, down, pc, i, first, until, past, turned, q, latest, dueDone, old, done, ghost>>
 ClockMoves == t < Last /\ ~down /\ t' = t + 1 /\ UNCHANGED <<ev, left, down, pc, i, first, watch, ghost>>
 HalfHour ==         \* CLOSE_AGAIN_MS
@@ -293,15 +317,15 @@ NewRun(k) == [Nothing EXCEPT !.kind = IF k = "lateq" THEN "lateq" ELSE "quorum",
   !.obj = k = "objected"]
 Init ==
   /\ t \in StartAt /\ left = Arrivals /\ down = FALSE
-  /\ \E k \in [Runs -> Kinds] : ((\E r \in Runs : k[r] = "lateq") => t >= FinalAfter) /\ ev = [r \in Runs |-> NewRun(k[r])]
+  /\ \E k \in {x \in [Runs -> Kinds \cup FirstKinds] : \A r \in Runs : x[r] \in (IF r = 1 THEN FirstKinds ELSE Kinds)} : ((\E r \in Runs : k[r] = "lateq") => t >= FinalAfter) /\ ev = [r \in Runs |-> NewRun(k[r])]
   /\ pc = "gather" /\ i = 0 /\ first = TRUE /\ until = 0 /\ past = FALSE /\ turned = FALSE /\ q = {} /\ asked = {}
   /\ latest = Unread
   /\ dueDone = {} /\ old = FALSE /\ done = [r \in Runs |-> "none"]
   /\ owed = FALSE /\ closed = FALSE /\ peerOwed = {} /\ bad = {}
 Next ==
-  \/ Tick \/ Breathed \/ FinalGathered \/ AskPeers \/ PeersAsked \/ CloseReads \/ CloseThrows \/ SettleDone
+  \/ Tick \/ Breathed \/ FinalGathered \/ AskPeers \/ PeersAsked \/ CloseReads \/ CloseThrows \/ SettleDone \/ PassThrows
   \/ AfterShutdown \/ ClockMoves \/ HalfHour \/ Shutdown
-  \/ \E r \in Runs : FinalSigned(r) \/ Objected(r) \/ RerunAgreed(r) \/ ObjectedAgain(r) \/ OutcomeWritten(r)
+  \/ \E r \in Runs : FinalSigned(r) \/ ObjectionComes(r) \/ Refuse(r) \/ Objected(r) \/ RerunAgreed(r) \/ ObjectedAgain(r) \/ OutcomeWritten(r)
                      \/ Posted(r) \/ PeerBack(r) \/ TakeRerun(r)
 Spec == Init /\ [][Next]_vars
 
@@ -337,8 +361,10 @@ P3_PassNotRejected == "pass rejected" \notin bad
 \* #6059: the watch does not end on a run its last close listed SUSPENDED and that is FINAL now.
 Q6059_SuspendedThenFinal == pc = "ended" /\ ~down /\ Missed /\ latest.ok
   => \A r \in Runs : View(r).s = "FINAL" => latest.rd[r].s # "SUSPENDED"
-\* Witnesses, each expected to be violated: the state is reached.
+\* Witnesses, each expected to be violated: the state is reached. W_NeverPaidAndEnded runs with the constants of every merged scenario.
 W_NeverSettledOnLateRerun == ~(pc = "idle" /\ \E r \in Runs : ev[r].rr = "late" /\ done[r] = "final")
+W_NeverPaidAndEnded == ~(pc = "ended" /\ \E r \in Runs : done[r] = "final")
+W_NeverRefusedAgain == ~(pc = "idle" /\ latest.ok /\ \E r \in Runs : latest.rd[r].pend /\ View(r).s = "PROVISIONAL")
 W_NeverQuiet == ~(pc = "asking" /\ Same /\ Quiet)
 TypeOK == t \in 0..Last /\ pc \in Awaits \cup {"ended"} /\ q \subseteq Runs /\ asked \subseteq Runs /\ left \in 0..Arrivals
 =============================================================================
