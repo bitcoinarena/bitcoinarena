@@ -13,7 +13,7 @@ import { h2hResultsHash, decodeH2hAudit } from '../../arena-protocol/src/h2h-aud
 import { auditResultsHash, decodeAudit } from '../../arena-protocol/src/auditor.js';
 import { encodePlayerResult, decodePlayerResult, splitSignedResult, resultId, joinSignedResult } from '../../arena-protocol/src/result.js';
 import { headToHeadCommit, VERDICT } from '../../arena-protocol/src/head-to-head.js';
-import { DELIVERED, FAILED } from '../../arena-protocol/src/payout.js';
+import { DELIVERED, FAILED, VOID } from '../../arena-protocol/src/payout.js';
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { transcriptBytesHash } from '../../arena-protocol/src/posting.js';
 
@@ -261,6 +261,44 @@ describe('two seats that work together, one wrong at once and one slow', { concu
       await assertPass(roundAuditorOf([roundSeat({ rows }), roundSeat({ slow }), ...wide]), audited(), 14_000);
     });
   }
+});
+
+// THE SEATS STILL SENDING MAY BE THE ONES THAT HOLD WHAT MATTERS: four of seven answer at once without it, three honest ones are slow. Three is
+// more than can be dishonest, so the auditor waits for them
+describe('what only three slow honest seats of seven hold', { concurrency: true }, () => {
+  // a third entry the committee agreed VOID: no reveal, no certificate
+  const voided = played('a', 3, 0, VOID, 0);
+  const THREE = { ...A, two: [...A.two, voided], run: { entries: [...A.run.entries, voided.row] },
+    truth: toHex(h2hResultsHash([...A.two, voided].map((e) => ({ entryId: e.player, outcome: e.outcome, score: e.score })))) };
+  const four = (seat) => [seat, seat, seat, seat];
+  const slowHonest = [0, 1, 2].map(() => h2hSeat({ wide: 4500 }));
+
+  test('head-to-head: an agreed VOID entry: its hash is the honest one', { timeout: 40_000 }, async () => {
+    const lacks = (_round, path) => (path === '/reveals' ? Response.json(A.reveals) : Response.json(A.run));
+    await assertPass(h2hAuditorOf([THREE], [...four(lacks), ...slowHonest]), [AUDITED], 12_000);
+  });
+  test('head-to-head: the correct reveal times: not found to differ', { timeout: 60_000 }, async () => {
+    // each of the four first seats' reveals differ, and the next is read after each: the slow ones are read five times
+    await assertPass(h2hAuditorOf([A], [...four(h2hSeat({ late: true })), ...slowHonest]), [AUDITED], 45_000);
+  });
+  test('round auditor: an entry: not decided, as 3 of 7 is neither a majority nor few enough to leave out', { timeout: 40_000 }, async () => {
+    const lacks = roundSeat({ rows: ROUND.slice(0, 2) });
+    await assertPass(roundAuditorOf([...four(lacks), ...[0, 1, 2].map(() => roundSeat({ wide: 6500 }))]), { rounds: ['not yet, nothing posted'], objected: 0 }, 14_000);
+  });
+});
+
+describe('one slow seat and one that lists a made-up entry', { concurrency: true }, () => {
+  const slow = 'sends spaces steadily';
+  test('head-to-head: audited once the allowance is over', { timeout: 40_000 }, async () => {
+    const made = toHex(h('made-up', 'h2h'));
+    const lister = h2hSeat();
+    const adds = (round, path, signal) => (path === '/reveals' ? lister(round, path, signal)
+      : Response.json({ entries: [...round.run.entries, { id: made, entry: made, results: round.two[0].row.results.slice(0, 2) }] }));
+    await assertPass(h2hAuditorOf([A], seven(adds, h2hSeat({ slow }))), [AUDITED]);
+  });
+  test('round auditor: audited once the allowance is over', { timeout: 40_000 }, async () => {
+    await assertPass(roundAuditorOf(sevenRound(roundSeat({ rows: [...ROUND, row(MADE_UP, ROUND[0].results)] }), roundSeat({ slow }))), audited(), 9000);
+  });
 });
 
 test('head-to-head: a seat\'s 6,000 made-up rows are read in short pieces', async () => {

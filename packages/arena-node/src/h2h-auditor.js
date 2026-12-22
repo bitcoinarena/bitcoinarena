@@ -19,7 +19,7 @@ import { certifiesLockSet, certifiedSeats, lockSetCertificateStands } from '../.
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { VOID } from '../../arena-protocol/src/payout.js';
 import { peerJsonUpTo } from './peer-body.js';
-import { auditRunFetch, breather } from './round-auditor.js';
+import { auditRunFetch, breather, fewOf } from './round-auditor.js';
 import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { SALT_BYTES } from '../../arena-protocol/src/head-to-head.js';
@@ -215,13 +215,15 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     return found ? { ...found, left } : null;
   }
   // A SLOW SEAT DOES NOT COST THE AUDIT (kanban #5872: a seat may send for as long as it keeps the minimum rate): every seat is waited for
-  // `timeoutMs`; after that the reads still running are stopped once more than half of the round's seats have listed the round, agreed or not.
-  // A stopped seat is a silent one (`left`), and is not asked again for this round in the pass (`skip`)
+  // `timeoutMs`; after that the reads still running are stopped once more than half of the round's seats have listed the round, agreed or not,
+  // AND the seats still sending are no more than can be dishonest. A stopped seat is a silent one (`left`), is not asked again for this round in
+  // the pass (`skip`), and counts as still sending there
   async function readSeats(all, committee, skip, answer) {
     const stop = new AbortController(), running = new Set(all), left = new Set(skip);
+    const seats = Math.min(all.length, committee.length);
     let listed = 0, waited = false;
     const enough = () => {
-      if (!waited || listed <= Math.min(all.length, committee.length) / 2) return;
+      if (!waited || listed <= seats / 2 || running.size + skip.size > fewOf(seats)) return;
       for (const seat of running) left.add(seat);
       stop.abort(new DOMException('the other seats answered', 'TimeoutError'));
     };
@@ -230,7 +232,8 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
       const read = await Promise.all(all.map(async (seat, i) => {
         const a = skip.has(seat) ? null : await answer(seat, i, stop.signal);
         running.delete(seat);
-        if (a) { listed++; enough(); }
+        if (a) listed++;
+        enough();
         return a;
       }));
       return { read, left };
