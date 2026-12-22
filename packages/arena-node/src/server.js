@@ -274,7 +274,7 @@ import { bondCliFrom } from './add-bond-wallet.js';
 import { createHoldWatch, holdsOfOwnBond } from './hold-return.js';
 import { createSlashStarter } from './slash-start-run.js';
 import { createProofJudge } from './proof-judge.js';
-import { coreForRound, settledEntries, slashLosses } from './arbiter.js';
+import { coreForRound, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
 import { createSlashRelease } from './slash-release-run.js';
 import { slashHoldsOnDoubleSign, OFFENCES, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
 import { lockActions as lockActionsOf, CLAIM as CLAIM_ACTION } from '../../arena-protocol/src/lock-action.js';
@@ -8223,19 +8223,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     for (const role of ['game', 'settlement']) { const chosen = roster.committeeFor(rid, role, { posted: contract }); if (chosen.ok) for (const c of chosen.drawn || chosen.committee) keys.add(toHex(c.pubkey || c)); }
     return [...keys];
   };
-  /** HOW THE ROUND SETTLED, read from every one of its seats that answers (GET /audit-run), each entry and signature checked by settledEntries: the union, so a seat can hold back and cannot add */
+  /** HOW THE ROUND SETTLED, read from every one of its seats that answers (GET /audit-run), each answer parsed by readAuditRun before it joins the others: the union, so a seat can hold back and cannot add */
   const settledRunOf = async (contract, rid) => {
     const ridHex = toHex(rid), byEntry = new Map();
-    const take = (run, maxResults = Infinity) => {
+    const take = (answer, maxResults = Infinity) => {
       const seen = new Set();
-      for (const e of (run && run.entries) || []) {
-        if (!e || seen.has(e.id)) continue;
+      for (const e of readAuditRun(answer, rid)?.entries || []) {
+        if (seen.has(e.id)) continue;
         seen.add(e.id);
-        const had = byEntry.get(e.id) || { id: e.id, entry: e.entry, results: [], reruns: [], finals: [] };
-        for (const k of ['results', 'reruns', 'finals']) {
-          const list = k === 'results' ? (Array.isArray(e[k]) ? e[k] : []).slice(0, maxResults) : (e[k] || []);
-          for (const x of list) if (!had[k].includes(x)) had[k].push(x);
-        }
+        const had = byEntry.get(e.id) || { id: e.id, entry: e.entry, results: new Set(), reruns: new Set(), finals: new Set() };
+        for (const k of ['results', 'reruns', 'finals']) for (const x of k === 'results' ? e[k].slice(0, maxResults) : e[k]) had[k].add(x);
         byEntry.set(e.id, had);
       }
     };
@@ -8252,7 +8249,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (round.get(Buffer.from(rid))) take({ entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
       results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
       finals: round.entryFinalSigs(Buffer.from(rid), e.entryId).map((r) => toHex(r)) })) });
-    return { round: ridHex, entries: [...byEntry.values()].sort((a, b) => (a.id < b.id ? -1 : 1)) };
+    const union = [...byEntry.values()].map((e) => ({ ...e, results: [...e.results], reruns: [...e.reruns], finals: [...e.finals] }));
+    return { round: ridHex, entries: union.sort((a, b) => (a.id < b.id ? -1 : 1)) };
   };
   // OFFENCE (b)'S ROUND, SETTLED OR NOT (RULED 2026-11-06, kanban #1146 B): every stake lock F′ claims is gone at its federation (claimed, or refunded) or run out.
   // Settled once is settled for good; a lock whose federation this seat cannot read is not settled
