@@ -75,14 +75,14 @@ const netOver = (answers, { contract = FREE, game = decide } = {}) => h2hAuditor
 });
 
 /** What one drawn auditor does with these seats' answers: the posted hash (or none), and how the round ended for it. */
-async function auditOf(answers, truth, round, passes = 1) {
+async function auditOf(answers, truth, round) {
   const posted = [];
   const auditor = new H2hAuditor({
     selfKey: node(99).pubkey, prove: () => new Uint8Array(81), outputOf: () => fill(0), sign: () => new Uint8Array(64),
     due: () => [{ roundId: RID, closeMs: Date.now() + 60_000 }], eligibleFor: () => ({ eligible: new Map([[toHex(node(99).pubkey), 1n]]), total: 1n }),
     dataFor: netOver(answers, round).dataFor, post: async (bytes) => { posted.push(toHex(decodeH2hAudit(bytes).resultsHash)); return 1; },
   });
-  for (let i = 0; i < passes; i++) await auditor.pass();
+  await auditor.pass();
   const done = auditor.done.get(toHex(RID)) || 'no answer yet';
   return `${done}, ${posted.length ? (posted.length === 1 && posted[0] === truth ? 'the honest hash' : 'A WRONG HASH') : 'nothing posted'}`;
 }
@@ -176,17 +176,19 @@ test('#6047 an error while one seat\'s answer is handled puts out that seat only
   const withheld = answer(round, [B]);
   let asked = 0;
   const failsOnce = (moves) => { if (!asked++) throw new Error('the core gave no answer'); return decide(moves); };
-  // another seat serves A's reveal and calls it late: its own answer is counted, and does not give the committee's results
-  const late = { run: honest.run, rev: { reveals: honest.rev.reveals.map((r, i) => (i ? r : { ...r, receivedMs: Number(CLOSE + 999_000n) })) } };
-  const silent = { run: { entries: [] }, rev: { reveals: [] } };
   const got = {
-    'a seat before the one that differs answers only on the next pass': await auditOf([inTurn(silent, honest), late], truth, {}, 2),
     'on the first read': await auditOf([poisoned, honest, honest], truth),
     'when the next seats are read': await auditOf([inTurn(withheld, poisoned), honest, honest], truth),
     'a decide that fails over the next seat': await auditOf([withheld, honest, honest], truth, { game: failsOnce }),
   };
   assert.deepEqual(got, Object.fromEntries(Object.keys(got).map((name) => [name, 'audited, the honest hash'])));
   assert.equal(asked, 2);
+});
+
+test('#6047 with seat 0 silent, results the moves do not give are found to differ in one pass', async () => {
+  const wrong = answer([played(entryOf(1, 1), FAILED, 0, true), played(entryOf(2, 0), DELIVERED, 2, true)]);
+  const silent = { run: { entries: [] }, rev: { reveals: [] } };
+  assert.equal(await auditOf([silent, wrong, wrong], null), 'differs, nothing posted');
 });
 
 test('#6047 what honest seats send is still audited', async () => {
