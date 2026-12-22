@@ -733,7 +733,9 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       notPosted.delete(game); }
     // LISTED BY THE CENSUS ITS ROUNDS COMMIT TO, OR NOTHING IS POSTED (kanban #6051): a page takes no stake on an unlisted version
     { const l = guard.gridListed({ entries: census.entries, templates: built.templates });
-      // an upgrade grid only: the day has its older version's rounds, which it would hide. A day's own grid goes out and is said - no day without rounds
+      // A DAY'S OWN GRID AND AN EMERGENCY GRID are answered `unlisted`, and the day duty asks again with the next older version (kanban #6066); only when
+      // there is none (kind.postUnlisted) the newest goes out and is said - no day without rounds. An upgrade grid is never posted unlisted
+      if (!l.ok && !kind.upgrade && !kind.postUnlisted) return { ok: false, unlisted: l.gameId.toLowerCase(), why: `NOT LISTED: ${l.why}` };
       if (!l.ok && !kind.upgrade) say({ dutyDay: 'POSTED THOUGH NOT LISTED', game, why: l.why, protocol: protocolVersion, censusHeight: Number(kind.fields.censusHeight) });
       else if (!l.ok) {
         say({ dutyDay: 'NOT POSTED', game, why: l.why, protocol: protocolVersion, censusHeight: Number(kind.fields.censusHeight) });
@@ -1022,7 +1024,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       const lastClose = Math.max(0, ...covering.map((c) => Number(c.lastCloseMs) || 0));
       const firstClose = Math.max(committee + Math.max(45 * 60000, WANT_SEED_WAIT_MS) + tpl.entryAfterStartMs + 1000, lastClose > now() ? lastClose + tpl.periodMs : 0);
       const tableFields = tpl.stakesSat.map((k) => ({ donationSetId: base.donationSetId, federationId: fromHex(feds[0]), stakeMsat: BigInt(k) * 1000n }));
-      const kind = { creatorSecret: nodeSecret, fields: { ...base.fields, ...extraOf(game, base), censusHeight: base.censusHeight }, tableFields, mustDraw: true, base };
+      const kind = { creatorSecret: nodeSecret, fields: { ...base.fields, ...extraOf(game, base), censusHeight: base.censusHeight }, tableFields, mustDraw: true, base, postUnlisted: true };   // as before #6066: this path asks for no older version
       say({ h2hWant: 'publishing', game, rank: rank + 1, wantAt: new Date(wantAtMs).toISOString(), stakesSat: tpl.stakesSat.map(String), slots: WANT_SLOTS, firstClose: new Date(firstClose).toISOString() });
       let got; try {
         got = await openGrid(game)(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(committee), extraOutputs: [], waitBeacon: false, slots: WANT_SLOTS,

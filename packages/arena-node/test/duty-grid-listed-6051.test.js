@@ -32,8 +32,9 @@ test('openGrid asks it with the census of its last build, before anything is sen
   assert.ok(sent > at); assert.equal(src.slice(at, sent).includes('built = buildGrid('), false);
   assert.match(src.slice(at, sent), /return \{ ok: false, why: `NOT POSTED/);
 });
-test('only an upgrade grid is held back: a day keeps its rounds, the poster says it (owner 2026-12-16: never a day without rounds)', () => {
+test('a day keeps its rounds (owner 2026-12-16): unlisted goes back to the day duty, and out only when it says there is no older version (kanban #6066)', () => {
   const src = readFileSync(new URL('../src/duty-poster.js', import.meta.url), 'utf8'), day = readFileSync(new URL('../src/duty-day.js', import.meta.url), 'utf8');
+  assert.match(src, /if \(!l\.ok && !kind\.upgrade && !kind\.postUnlisted\) return \{ ok: false, unlisted: /);
   assert.match(src, /if \(!l\.ok && !kind\.upgrade\) say\(\{ dutyDay: 'POSTED THOUGH NOT LISTED'/);
-  assert.match(day, /const kind = \{ \.\.\.creator, \.\.\.\(upgrade \? \{ upgrade: true \} : \{\}\), fields:/);
+  assert.match(day, /const kind = \{ \.\.\.creator, \.\.\.\(upgrade \? \{ upgrade: true \} : \{\}\), \.\.\.\(unlisted\.length && !older \? \{ postUnlisted: true \} : \{\}\), fields:/);
 });

@@ -187,9 +187,11 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
     if (!got.ok) got = agreementOf(hash, await seatChains(true));   // asked again once: the seats move
     return got;
   };
-  async function newestFields(game, { censusHeight, slot }) {
+  // `without` (kanban #6066): game ids the grid's own census does not list - the next older version is taken instead
+  async function newestFields(game, { censusHeight, slot, without = [] }) {
     let cat = null, entries = null, why = '';
     try { cat = await seatCatalog(); } catch { cat = null; }
+    if (cat && without.length) cat = new Map([...cat].filter(([id]) => !without.includes(String(id).toLowerCase())));
     try { entries = await censusEntriesAt(censusHeight, game); } catch (e) { why = e.message; }
     if (!entries && !why) why = `no census at ${censusHeight}`;
     const contract = await contractAt(game, censusHeight);
@@ -238,14 +240,14 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
     const id = use.gameId ? toHex(use.gameId) : null;
     return { ok: true, fields: use.fields, periodMs: use.periodMs, marketTerms: use.marketTerms, version: id && cat && cat.get(id) ? cat.get(id).version : null, id, fallback: true };
   }
-  async function gridBase(game, slot = daySlotOf(now()), { depth = censusDepth } = {}) {
+  async function gridBase(game, slot = daySlotOf(now()), { depth = censusDepth, without = [] } = {}) {
     const tip = Number(await chainCall('getblockcount', []));
     const censusHeight = tip - depth;
     if (prepare) await prepare(censusHeight);
     const censusHash = String(await chainCall('getblockhash', [censusHeight]));
     const agreed = await censusAgreed(censusHash);
     if (!agreed.ok) return { ok: false, why: `census ${censusHeight} (${censusHash.slice(0, 16)}): ${agreed.why}` };
-    const v = await newestFields(game, { censusHeight, slot });
+    const v = await newestFields(game, { censusHeight, slot, without });
     if (!v.ok) return v;
     say({ dutyVersion: v.fallback ? 'fallback' : v.template ? 'template' : 'newest', game, version: v.version, ...(v.template ? { stakesSat: v.template.stakesSat.map(String), perDay: v.template.perDay } : {}), gameId: v.id ? v.id.slice(0, 16) : null, hosts: v.hosts, censusHeight, seatsOnChain: `${agreed.agree}/${agreed.of}` });
     return { ...v, censusHeight, censusHash, seatsOnChain: `${agreed.agree}/${agreed.of}`, donationSetId: await donationSetAt(censusHeight) };
@@ -431,11 +433,16 @@ export function createDayDuty(o) {
   /** ONE GRID FOR THE DAY SLOT `slot` POSTS: the whole next day at the day's timeline - or, `emergency` given, a grid of the rest of it. */
   // `late` (kanban #4911): a testnet4 late day's plan (duty-guard.js lateDayPlan) - one day round from its start to the day's end, under the
   // day's LATE marker (<item>-late: it is not the day's primary - the day's own posting and its dead-primary repost are left as they are)
-  const publish = async (slot, emergency = null, late = null) => {
+  // `unlisted` (kanban #6066): the versions this day's own census was found not to list, newest first
+  const publish = async (slot, emergency = null, late = null, unlisted = []) => {
     const postFeds = await fedsNow();
     if (!postFeds.length) throw new Error('no federation to post the day in');
     const { startMs, endMs } = targetDay(slot);
-    const base = await gridBase(game, slot, backup ? { depth: DUTY_BACKUP_CENSUS_DEPTH } : {});
+    const depth = backup ? { depth: DUTY_BACKUP_CENSUS_DEPTH } : {};
+    let base = await gridBase(game, slot, unlisted.length ? { ...depth, without: unlisted } : depth);
+    // NO OLDER VERSION TO POST INSTEAD: the newest goes out although no page takes a stake on it - a day keeps its rounds (owner 2026-12-16)
+    const older = unlisted.length > 0 && base.ok && !!base.id && !unlisted.includes(String(base.id).toLowerCase());
+    if (unlisted.length && !older) base = await gridBase(game, slot, depth);
     if (!base.ok) throw new Error(`nothing published: ${base.why}`);
     // AN UPGRADE DAY'S GRID (kanban #5131) is of the newest version or it is not posted: the census drawing only an older one posts no second day of it
     const upgrade = !!(emergency && emergency.upgradeIds);
@@ -473,7 +480,7 @@ export function createDayDuty(o) {
     const dayRound = !!tpl && tpl.kind === DUTY_KIND.DAY;
     const tableFields = dayRound ? tpl.stakesSat.map((k) => ({ donationSetId: base.donationSetId, federationId: fromHex(postFeds[0]), stakeMsat: BigInt(k) * 1000n }))
       : tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
-    const kind = { ...creator, ...(upgrade ? { upgrade: true } : {}), fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
+    const kind = { ...creator, ...(upgrade ? { upgrade: true } : {}), ...(unlisted.length && !older ? { postUnlisted: true } : {}), fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
       base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
     const gridAsk = (withHosting) => openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(withHosting && hostingOut ? [hostingOut] : [])], waitBeacon: false,
       slots: times.slots, windowMs: BigInt(shape.periodMs), entryAfterStartMs: BigInt(shape.entryAfterStartMs), firstCloseMs: BigInt(times.firstStartMs + shape.entryAfterStartMs) });
@@ -486,6 +493,12 @@ export function createDayDuty(o) {
     }
     if (got.dry) { say({ dutyDay: 'grid dry', item, slot, emergency: !!plan, version: base.version, accepted: got.accepted, reject: got.reject, rounds: got.rounds, bytes: got.bytes, feeSat: got.feeSat,
       series: (got.series || []).length, firstStart: got.firstStart, lastClose: got.lastClose, committeeTime: got.committeeTime }); return null; }
+    // ITS OWN CENSUS DOES NOT LIST THAT VERSION (kanban #6066, the state of 2026-12-21: 6 of 7 nodes at 42 named v14, no page took a stake, and v12 was
+    // listed): nothing was sent; the day is built again with the next older version. Each version is asked once, so this ends
+    if (!got.ok && got.unlisted && !upgrade && !unlisted.includes(got.unlisted)) {
+      say({ dutyDay: 'NOT LISTED, OLDER VERSION ASKED', item, slot, version: base.version, why: got.why });
+      return publish(slot, emergency, late, [...unlisted, got.unlisted]);
+    }
     if (!got.ok) throw new Error(got.why || 'the grid was not published');
     const n = plan || late ? keptOf(slot).filter((k) => k.emergency).length + 1 : 0;
     // the dead primary this one posts again (kanban #4900 Q2): moved aside, kept as this node's own - after the new record is written (kanban #5105)
