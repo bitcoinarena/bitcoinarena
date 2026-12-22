@@ -8151,8 +8151,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         window.ARENA_HOSTED_SAY('Your order did go in', ['The order that was said to be not placed has bought shares.' + (shown ? ' They stand in the game under My shares' + (cancelled ? '.' : ', and you can sell them there.') : '')
           + (cancelled || !shown ? ' You are paid for them when the window closes, if your side wins; what it did not spend comes back.' : ''), 'Another order now is a second bet.']);
       };
+      const lastLook = async (round, open, seats, closeMs) => {
+        if (!open().length) return;
+        await new Promise((r) => setTimeout(r, Math.max(0, closeMs + 12000 - Date.now())));
+        for (const e of open()) for (let i = 0; i < 5; i++) {
+          const { books, held } = await booksOf(round, e, seats);
+          if (held >= Math.min(2, seats.length)) { wentIn(round, e, true); break; }
+          if (books.length * 2 > seats.length) break;
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+      };
       const takeBack = async (round, index, closeMs) => {
-        const k = round + ':' + index, done = new Set(), sent = new Set(), seats = roundSeats(round), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
+        const k = round + ':' + index, done = new Set(), sent = new Set(), sure = new Set(), seats = roundSeats(round), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
         const made = () => (window.ARENA_ORDER_MADE || {})[k] || { entries: [], nodes: [] };
         taken.set(k, closeMs);
         const joins = () => { const j = window.ARENA_JOIN; return !!(j && j.round === round && j.state === 'joining'); };   // its join may still make an entry
@@ -8163,7 +8173,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             for (const e of made().entries) {
               if (done.has(e)) continue;
               // it traded already: then it is his one bet, with its Sell, and nothing is cancelled
-              const own = seats.length ? seats : made().nodes; if (!sent.has(e) && (await booksOf(round, e, own, 2000)).held >= ARENACLIENT.orderPlacedSeats(own.length)) { done.add(e); wentIn(round, e, false); continue; }
+              const own = seats.length ? seats : made().nodes; if (!sent.has(e) && (await booksOf(round, e, own, 2000)).held >= ARENACLIENT.orderPlacedSeats(own.length)) { done.add(e); sure.add(e); wentIn(round, e, false); continue; }
               sent.add(e);
               const got = await window.ARENA_ORDER_ACTS.cancel(e, { entryIdHex: e, roundIdHex: round, nodes: made().nodes, order: { index, sessionKeyPkcs8: made().key || null } }).catch((x) => ({ ok: false, why: x && x.message }));
               const shut = !!got && (got.seats || []).filter((r) => /the market closed/.test(String(r.why || ''))).length >= 2;   // nothing trades any more: what it holds is read once
@@ -8174,17 +8184,22 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               const from = Date.now(); let held = 0, over = false;
               while (!over && (shut || Date.now() < closeMs)) {
                 const { books, rows, held: h } = await booksOf(round, e, own); held = h;
-                over = shut || rows.filter((p) => p.cancelled).length * 2 > books.length || (books.length > 0 && !rows.length && Date.now() - from > 12000);
+                const gone = rows.filter((p) => p.cancelled).length, enough = Math.min(2, own.length);   // never on one book's word
+                over = shut || (gone >= enough && gone * 2 > books.length && held !== 1) || (books.length >= enough && !rows.length && Date.now() - from > 12000);
+                if (over && !shut) sure.add(e);
                 if (!over) { await new Promise((r) => setTimeout(r, 1000)); if (rows.length && Date.now() - from > 4000) break; }
               }
               if (!over && Date.now() < closeMs) continue;   // its cancel again
               done.add(e);
-              if (held >= 2) { console.log('[arena] #6086 order ' + e.slice(0, 16) + ' had traded before its cancel');
+              if (held >= 2) { sure.add(e); console.log('[arena] #6086 order ' + e.slice(0, 16) + ' had traded before its cancel');
                 wentIn(round, e, true); }
             }
             if (joins() || made().entries.some((e) => !done.has(e))) await new Promise((r) => setTimeout(r, 2000));
           }
         } finally { back.delete(k); going.delete(k); }
+        // THE CLOSE CAME FIRST: what no two books have settled is looked at once more after the last batch can have been signed, so an order that traded in the last
+        // seconds is not left as "not placed"
+        lastLook(round, () => made().entries.filter((e) => !sure.has(e)), seats.length ? seats : made().nodes, closeMs).catch((e) => console.error('[arena] #6086 ' + (e && e.message ? e.message : e)));
       };
       return {
           seatsOf, takeBack,
@@ -8205,7 +8220,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             // A CANCEL A BATCH ALREADY CARRIES IS DONE (kanban #3276): the seats answer 409 "that cancel is already carried by batch N" to a
             // second tap - the order is cancelled, not refused
             const cancelTaken = (r) => (r.status >= 200 && r.status < 300) || (r.status === 409 && /already carried by batch/.test(String(r.why || '')));
-            const seats = await Promise.all(all.map((n) => fetch(String(n).replace(/\/+$/, '') + '/cancel?entry=' + entryIdHex, { method: 'POST', body: sig, signal: AbortSignal.timeout(15000) })
+            const seats = await Promise.all(all.map((n) => fetch(String(n).replace(/\/+$/, '') + '/cancel?entry=' + entryIdHex, { method: 'POST', body: sig, signal: AbortSignal.timeout(made ? 5000 : 15000) })
               .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
             // NOT ON ONE SEAT'S WORD (kanban #3880, audit r40-client-93): any one 2xx marked the order cancelled for good, so a seat that
             // answered 200 and kept nothing while the book seats were busy (503) or slow left the order resting - and filling - in every honest

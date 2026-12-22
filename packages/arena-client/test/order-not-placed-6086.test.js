@@ -111,3 +111,14 @@ test('#6086 the word that the order traded waits until no request is open on the
   new Function('window', 'document', 'card', 'close', 'setTimeout', PAGE.slice(a, b))(window, { getElementById: () => ({ classList: { contains: () => open } }) }, (t) => shown.push(t), () => {}, (f) => setTimeout(f, 20));
   window.ARENA_HOSTED_SAY('traded', []); await sleep(60); assert.deepEqual(shown, []); open = false; await sleep(60); assert.deepEqual(shown, ['traded']);
 });
+test('#6086 the close comes before the cancel is settled, or before anything is asked: the books are read once more after it, and an order that traded is said', async () => {
+  for (const left of [2500, -100]) {   // a seat that hangs holds the cancel back past the close; a refusal that comes after the close
+    const w = page(); said(w); w.end = 'refused'; w.cancelled = false; w.shares = 0; w.speed = 4; const f = w.fetch; w.fetch = (u, o) => (u.startsWith(SEATS[0]) ? new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 1000)) : f(u, o));
+    const p = w.order(); w.ARENA_LOBBY_ROWS[0].entryCloseMs = w.Date.now() + 2800 + left; await p; w.shares = 165000; await sleep(200); assert.ok(w.told.length <= 1);
+    await sleep(6500); assert.equal(w.told.length, 1, `${left}: he was not told`); assert.match(w.told[0], /did go in/); assert.equal(w.asks(), false);
+  }
+});
+test('#6086 one book alone settles nothing', async () => {
+  const w = page(); said(w); w.end = 'refused'; const f = w.fetch; let up = 1; w.shares = 0; w.fetch = (u, o) => (u.includes('/book') && SEATS.findIndex((s) => u.startsWith(s)) >= up ? Promise.reject(new Error('timeout')) : f(u, o));
+  await w.order(); w.shares = 165000; w.end = 'placed'; await sleep(1500); assert.equal(w.told.length, 0); assert.equal((await w.order()).ok, false, 'settled on one book'); up = 7; await sleep(2500); assert.equal(w.told.length, 1);
+});
