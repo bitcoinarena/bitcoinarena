@@ -16,6 +16,7 @@
 // kanban #3133: every connection this process opens checks where a name resolves
 import { dialConnect, nativeGlobalAgent } from './dial-guard.js';
 import { windowCounts } from './peer-dial.js';   // kanban #4064
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 export function parseRoutes(text) {
   return String(text || '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => {
@@ -135,6 +136,9 @@ export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 
     const done = await take(lane, opts.signal);
     try {
       const d = dispatcher && !opts.dispatcher ? await dispatcher() : null;
+      // kanban #6041: after the loop was held, a peer's close can still be unread, and the request would go out on that closed connection.
+      // Two turns always include one read of the sockets. One is not enough on every Node: undici 7.30 adds a turn of its own, 7.8 and 7.16 none
+      await nextTurn(); await nextTurn();
       return await inner(typeof input === 'string' || input instanceof URL ? url : new Request(url, input), d ? { ...opts, dispatcher: d } : opts);
     } catch (e) {
       report.add(lane, opts.signal && opts.signal.aborted ? 'aborted' : 'failed');   // kanban #4064
