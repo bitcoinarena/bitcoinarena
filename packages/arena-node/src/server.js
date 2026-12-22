@@ -831,6 +831,7 @@ export const NOTHING_IS_FUNDED = () => false;
  * except one with no quorum, which holds the round until it is decided (§13A, RULED 2026-11-02, kanban #1047).
  */
 export const settleWaitsOn = (standing) => standing.filter((x) => (x.state === PROVISIONALLY_FINAL && !x.rerun) || x.holdsRound);
+const ruled = (state) => state === 'VOID' || state === 'FORFEIT';   // §13C's two outcomes (module scope: a close can run while serve() is still setting up)
 
 /**
  * AN OBJECTION'S CHECK, WRITTEN AHEAD (kanban #1173): its arrival kept as pending before `check` runs (its replay), and dropped once `check` answered -
@@ -7232,12 +7233,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // other's GET /final-sig and none of them ever became FINAL. A FINAL that lands still runs it (`turned`).
     // §13C's VOID OR FORFEIT WAITS FOR NO POSTING (kanban #6022: 8 rounds closed days ago ran the whole close every minute): a seat past the re-run
     // window's grace reads it and writes nothing. Its peers are still asked, below: one not reached yet may hold the agreed re-run.
-    const ruled = (f) => f.state === 'VOID' || f.state === 'FORFEIT';
     const postingShort = () => stored.some((r) => {
       if (decidedHere(r.entryId)) return false;
       const f = resultFinality(round, roundIdBytes, r.entryId);
-      return f.state !== 'FINAL' && !ruled(f) && f.published !== true;
+      return f.state !== 'FINAL' && !ruled(f.state) && f.published !== true;
     });
+    // A RUN THE LAST CLOSE READ AS §13C'S, UNWRITTEN, THAT READS OTHERWISE NOW runs the close, whoever moved it: this watch's ask, a POST from a peer
+    // during another run's ask or between two passes, the re-run watch (kanban #6022). That close reads it again, so each move runs it once.
+    const ruledMoved = () => ((latest && latest.ruledUnwritten) || []).some(({ entryId, state }) =>
+      decidedHere(entryId) || resultFinality(round, roundIdBytes, entryId).state !== state);
     // closesAtMs is on the round's clock and `until` on this watch's, so the
     // distance is carried across rather than the number.
     const stretch = () => {
@@ -7331,22 +7335,22 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         try { standing = resultFinality(round, roundIdBytes, r.entryId); was = standing.state; } catch { continue; }
         if (was === FINAL) { try { await fileLateObjection(roundIdBytes, r.entryId, standing); } catch (e) { console.error(`[slash] ${e.message}`); } continue; }
         try { if (await gatherFinal(roundIdBytes, r.entryId)) turned = true; } catch (e) { console.error(`[final] ${e.message}`); }
-        if (pastWindow && isFinal(r.entryId) && ruled(standing) && standing.published !== true) ruledRuns.push(r.entryId);
+        if (pastWindow && isFinal(r.entryId) && ruled(was) && standing.published !== true) ruledRuns.push(r.entryId);
       }
       if (shuttingDown) return;
-      const closeDue = turned || windowDue() || finalSince() || unposted() || suspendedShort() || pendingShort()
+      let closeDue = turned || ruledMoved() || windowDue() || finalSince() || unposted() || suspendedShort() || pendingShort()
         || (pastWindow && postingShort());
-      // A RULED RUN'S PEERS ARE ASKED HERE ONLY WHEN NO CLOSE RUNS, which asks them itself, and after every other run's FINAL check above. One call can
-      // take the agreed re-run and its FINAL signatures at once, or write §13C's outcome: then the close follows in this pass, as for any turn.
+      // A RULED RUN'S PEERS ARE ASKED HERE ONLY WHEN NO CLOSE RUNS, which asks them itself, and after every other run's FINAL check above
       if (!closeDue) {
         for (const eid of ruledRuns) {
           await breathe();
+          if (shuttingDown) return;
           try { await rerunAndFile(roundIdBytes, eid); } catch (e) { console.error(`[rerun] ${e.message}`); }
-          if (!ruled(resultFinality(round, roundIdBytes, eid)) || decidedHere(eid)) turned = true;
+          if (shuttingDown) return;
         }
-        if (shuttingDown) return;
+        closeDue = ruledMoved();
       }
-      if (closeDue || turned) {
+      if (closeDue) {
         for (const k of dueNow()) dueDone.add(k);
         stakes = settleTheStakes(roundIdBytes, { replayed: closed.replayed, gathered })
           .catch((e) => { console.error(`[verify] ${e.message}`); return { ok: false, why: e.message }; });
@@ -7517,6 +7521,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const stateOf = (entryId) => (standing.get(toHex(entryId)) || {}).state;
     // A no-quorum FORFEIT is final on its own record (written only after the window).
     const isFinal = (entryId) => stateOf(entryId) === FINAL || noQuorumForfeits.has(toHex(entryId));
+    // WHAT THE FINALITY WATCH COMPARES AGAINST (kanban #6022): the runs this close reads as §13C's VOID or FORFEIT with no outcome written
+    const ruledUnwritten = [];
     // ONE LINE PER SETTLE PASS, so a stake that does not move says why on the pass it did not move on.
     // §13A means nothing is final AT the close, and this is where that shows: `agreed` is the close's own
     // gather, `live` is what this node's store says right now, and when the two disagree the money is
@@ -7527,6 +7533,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const per = entries.map((e) => {
         const k = toHex(e.entryId);
         const live = resultFinality(round, roundIdBytes, e.entryId).state;
+        if (ruled(live) && !round.noQuorum(e.entryId)) ruledUnwritten.push({ entryId: e.entryId, state: live });
         // (No hold= here: a hold invoice's state was the withdrawn Lightning custody's - cut 2b, RULED 2026-09-25.)
         return `${k.slice(0, 8)} ${e.outcome} agreed=${agreed.has(k) ? 'y' : 'n'} live=${live || '-'} `
           + `settle=${isFinal(e.entryId) ? 'final' : 'not-final'}`;
@@ -7567,7 +7574,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // `ok: false` IS THE FINALITY WATCH'S SIGNAL TO KEEP GOING, as it always was on this path - a
     // lock round is settled by `settlements.settle` above, in its federation, not by this return.
     return { ok: false, why: 'a round settles in its federation: this node holds no invoice to act on',
-      waiting, suspended, lockSettled };
+      waiting, suspended, lockSettled, ruledUnwritten };
   }
 
   // NO POOL PAYOUT TO RECONCILE OR SWEEP ON START (§23.6; RULED 2026-09-25). A committee pool output on chain, its

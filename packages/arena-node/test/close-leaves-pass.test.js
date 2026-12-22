@@ -3,8 +3,8 @@
 // A CLOSED ROUND LEAVES THE CLOSE PASS (kanban #6022, #5976; measured on a live seat: 8 FORFEIT rounds closed 23 h to 2.3 days earlier,
 // the close logic run again for each of them every minute). §13C rules such an entry VOID by the clock, and a seat that looks after the
 // re-run window's grace writes nothing: the watch read it as a run still short of its posting and ran the whole close logic on every pass.
-// Its peers are still asked for their re-runs once on every pass, so a seat that could not reach one takes its agreed re-run later,
-// and what that one call turns (FINAL, or §13C's outcome written) runs the close in the same pass.
+// Its peers are still asked for their re-runs once on every pass, so a seat that could not reach one takes its agreed re-run later.
+// Whoever moves such a run afterwards (that ask, a peer's POST during an ask or between two passes) the close runs on it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -30,15 +30,23 @@ import { HOSTED } from './plugins/hosted.js';
 const LATE_MS = 7200000;   // past the re-run window's grace; the block clock mines a block a second, so no days
 const THIRD = 'https://third.invalid';   // a drawn seat with no daemon
 const lines = [];
+const money = [];   // the [money] lines, each with the pass that printed it
 const asked = [];
-const log = console.log;
-console.log = (...a) => { lines.push(a.join(' ')); log(...a); };
 // EACH PASS OF A FINALITY WATCH IS NUMBERED, and every request says which one made it: the watch's timer runs its `tick`.
 const inPass = new AsyncLocalStorage();
 let passes = 0;
+let between = null;   // run once, when one pass has ended and before the next starts
 const realTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...rest) => (fn.name === 'tick'
-  ? realTimeout(() => inPass.run(++passes, fn), ms, ...rest) : realTimeout(fn, ms, ...rest));
+  ? realTimeout(async () => { const run = between; between = null; if (run) await run(); inPass.run(++passes, fn); }, ms, ...rest)
+  : realTimeout(fn, ms, ...rest));
+const log = console.log;
+console.log = (...a) => {
+  const text = a.join(' ');
+  lines.push(text);
+  if (text.startsWith('[money] ')) money.push({ text, pass: inPass.getStore() });
+  log(...a);
+};
 const realFetch = globalThis.fetch;
 const answers = new Map();   // URL prefix -> the answer given in the peer's place, the longest prefix first
 globalThis.fetch = (url, o) => {
@@ -53,10 +61,10 @@ const until = async (ok, ms = 20000) => { for (const stop = Date.now() + ms; Dat
 
 /**
  * A walk-away FORFEIT per player that seats A and B signed and A never saw published, A reopened hours later and B gone: the
- * start picks the round up and closes it, and A reads §13C's VOID that it never writes. `third` draws a seat that only has a key,
- * and B's result reaches A after the window: A held no quorum in time, so it has no run to ask FINAL signatures for.
+ * start picks the round up and closes it, and A reads §13C's VOID that it never writes. `third` draws a seat that only has a key.
+ * `late` has B's result reach A after the window: A held no quorum in time, so it has no run to ask FINAL signatures for.
  */
-async function forfeitReopened(t, { players = 1, third = false } = {}) {
+async function forfeitReopened(t, { players = 1, third = false, late = false } = {}) {
   const dbA = openStore(':memory:');
   const dbB = openStore(':memory:');
   const mk = (db, port = 0, more = {}) => serve(db, { plugins: HOSTED, port, ...opts, finality: { everyMs: 100, maxEveryMs: 200, windowMs: 500 }, ...more });
@@ -101,15 +109,15 @@ async function forfeitReopened(t, { players = 1, third = false } = {}) {
   for (const d of [w.a, w.b]) await d.stakes();
   assert.ok(await until(() => eids.every((eid) => w.a.round.results(rid, eid).length === 2)), 'both seats signed the walk-away');
   const seats = [w.a.round.identity, w.b.round.identity, ...spare];
-  const late = third ? eids.flatMap((eid) => w.a.round.results(rid, eid).filter((r) => toHex(r.nodePubkey) !== toHex(w.a.round.pubkey))
+  const held = late ? eids.flatMap((eid) => w.a.round.results(rid, eid).filter((r) => toHex(r.nodePubkey) !== toHex(w.a.round.pubkey))
     .map((r) => ({ eid, bytes: r.bytes }))) : [];
-  for (const { eid } of late) w.a.round.db.prepare('DELETE FROM results WHERE entry_id = ? AND node_pubkey != ?').run(eid, w.a.round.pubkey);
+  for (const { eid } of held) w.a.round.db.prepare('DELETE FROM results WHERE entry_id = ? AND node_pubkey != ?').run(eid, w.a.round.pubkey);
   await w.a.close();
   await w.b.close();
   w.b = null;
   answers.set(`${peer}/receipts`, nothing);   // a walk-away is closed only with every seat heard: B holds no receipt
   skipTo(Number(roundEndMs(c)) + LATE_MS);
-  for (const { eid, bytes } of late) {
+  for (const { eid, bytes } of held) {
     const result = decodePlayerResult(splitSignedResult(bytes).body);
     w.a.round.putResult(rid, eid, result.nodePubkey, resultId(result), bytes);
   }
@@ -129,6 +137,35 @@ async function forfeitReopened(t, { players = 1, third = false } = {}) {
   return { c, rid, eids, seats, peer, at,
     get a() { return w.a; },
     async restartA() { await w.a.close(); await openA(); } };
+}
+
+/** `seat`'s FINAL signature on the entry's run, signed now. */
+const finalSigBy = (w, seat, eid, runId) => signFinalSig({ roundId: w.rid, entryId: eid, runId, signerPubkey: seat.pubkey, signedAtMs: BigInt(testNow()) },
+  (d) => schnorr.sign(d, seat.secret));
+
+/** The two other drawn seats' FINAL signatures on the entry's run, POSTed to A as a seat pushes its own. */
+async function pushFinal(w, eid) {
+  const runId = resultFinality(w.a.round, w.rid, eid).askFinalOn;
+  assert.ok(runId, 'the run takes FINAL signatures');
+  for (const seat of w.seats.slice(1)) {
+    const res = await realFetch(`http://127.0.0.1:${w.a.port}/final-sig?round=${toHex(w.rid)}&entry=${toHex(eid)}`,
+      { method: 'POST', body: finalSigBy(w, seat, eid, runId) });
+    assert.equal(res.status, 201, await res.text());
+  }
+  assert.equal(stateAt(w, eid), 'FINAL');
+}
+
+/** The first close that paid on the entry's FINAL run, with its pass. */
+const paidFinal = (w, eid) => money.find((m) => m.text.startsWith(`[money] ${toHex(w.rid).slice(0, 8)}`)
+  && m.text.includes(`${toHex(eid).slice(0, 8)} FORFEIT agreed=y live=FINAL settle=final`));
+
+/** The two ruled entries in the order one pass asks for their re-runs. */
+async function askOrder(w) {
+  const next = passes + 1;
+  assert.ok(await until(() => passes > next), 'the watch passes over the round');
+  const order = asked.filter((q) => q.pass === next).flatMap((q) => w.eids.filter((eid) => q.url === w.at('reruns', eid)));
+  assert.equal(order.length, 2, 'one pass asks for both');
+  return order;
 }
 
 const stateAt = (w, eid = w.eids[0]) => resultFinality(w.a.round, w.rid, eid).state;
@@ -184,7 +221,7 @@ test('a peer it cannot reach is asked on every pass, and its agreed re-run, take
 });
 
 test('an agreed re-run that goes straight to FINAL, its signatures in the same call, settles that pass', { timeout: 60000 }, async (t) => {
-  const w = await forfeitReopened(t, { third: true });
+  const w = await forfeitReopened(t, { third: true, late: true });
   answers.set(`${w.peer}/reruns`, unreachable);
   await wait(1500);
   assert.ok(ruledHereUnwritten(w));
@@ -193,8 +230,7 @@ test('an agreed re-run that goes straight to FINAL, its signatures in the same c
   const signed = rerunsBy(w, others, w.eids[0]);
   const runId = runOf(decodePlayerResult(splitSignedResult(w.a.round.results(w.rid, w.eids[0])[0].bytes).body));
   for (const [i, door] of [w.peer, THIRD].entries())
-    answers.set(`${door}/final-sig`, () => new Response(signFinalSig({ roundId: w.rid, entryId: w.eids[0], runId, signerPubkey: others[i].pubkey,
-      signedAtMs: BigInt(testNow()) }, (d) => schnorr.sign(d, others[i].secret))));
+    answers.set(`${door}/final-sig`, () => new Response(finalSigBy(w, others[i], w.eids[0], runId)));
   answers.set(`${w.peer}/reruns`, () => new Response(signed));
   const settled = () => lines.some((l) => l.startsWith(`[money] ${toHex(w.rid).slice(0, 8)}`) && l.includes('live=FINAL settle=final'));
   assert.ok(await until(() => stateAt(w) === 'FINAL'), resultFinality(w.a.round, w.rid, w.eids[0]).why);
@@ -223,4 +259,67 @@ test('a ruled entry beside one still waiting is asked for once per pass', { time
   await wait(1500);
   assert.ok(ruledHereUnwritten(w));
   assert.deepEqual(await nextPasses(w, 3), Array(3).fill({ reruns: 1, postings: 1 }));
+});
+
+test('a FINAL pushed while another ruled run is asked runs the close in that pass', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t, { players: 2, third: true });
+  await wait(1500);
+  const [first, second] = await askOrder(w);
+  let pushedIn;
+  answers.set(w.at('reruns', second), async () => {
+    if (pushedIn === undefined) { pushedIn = inPass.getStore(); await pushFinal(w, first); }
+    return nothing();
+  });
+  assert.ok(await until(() => paidFinal(w, first), 5000), 'the close logic ran on the pushed FINAL');
+  assert.equal(paidFinal(w, first).pass, pushedIn, 'in the pass it was pushed in');
+});
+
+test('a FINAL pushed between two passes runs the close on the next', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t, { players: 2, third: true });
+  await wait(1500);
+  let next;
+  between = async () => { await pushFinal(w, w.eids[0]); next = passes + 1; };
+  assert.ok(await until(() => paidFinal(w, w.eids[0]), 5000), 'the close logic ran on the pushed FINAL');
+  assert.equal(paidFinal(w, w.eids[0]).pass, next, 'on the next pass');
+  assert.equal(asked.filter((q) => q.pass === next && q.url === w.at('reruns', w.eids[1])).length, 1, 'whose close alone asks for the other run');
+});
+
+test('a shutdown while a ruled run is asked: that pass reads the closed store no more', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t);
+  await wait(1500);
+  const rejected = [];
+  const note = (e) => rejected.push(e.message);
+  process.on('unhandledRejection', note);
+  t.after(() => process.off('unhandledRejection', note));
+  const asking = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  answers.set(w.at('reruns', w.eids[0]), () => { asking.resolve(); return answer.promise; });
+  await asking.promise;
+  const store = w.a.round.db;
+  await w.a.close();
+  store.close();
+  answer.resolve(nothing());
+  await wait(500);
+  assert.deepEqual(rejected, []);
+});
+
+test('a shutdown between two ruled runs asks for no other', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t, { players: 2 });
+  await wait(1500);
+  const [first, second] = await askOrder(w);
+  const realImmediate = globalThis.setImmediate;
+  t.after(() => { globalThis.setImmediate = realImmediate; });
+  let stoppedIn;
+  // the pass's next breather after its first ask: the shutdown begins while it waits there
+  answers.set(w.at('reruns', first), () => {
+    const pass = inPass.getStore();
+    if (stoppedIn === undefined) globalThis.setImmediate = (fn, ...rest) => {
+      if (inPass.getStore() === pass) { globalThis.setImmediate = realImmediate; stoppedIn = pass; w.a.close(); }
+      return realImmediate(fn, ...rest);
+    };
+    return nothing();
+  });
+  assert.ok(await until(() => stoppedIn !== undefined, 5000), 'the shutdown began between the two');
+  await wait(500);
+  assert.equal(asked.filter((q) => q.pass === stoppedIn && q.url === w.at('reruns', second)).length, 0);
 });
