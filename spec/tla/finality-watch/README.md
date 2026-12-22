@@ -1,9 +1,9 @@
 # The finality watch: the loop that closes and settles a finished round at one server
 
-Kanban #5969, #6022, #6059. Mirrors commit `31d452b6b6`; the watch and the close are unchanged since `e96a93c8b0` (PR #590).
+Kanban #5969, #6022, #6059, #6116, #6124. Mirrors commit `@SYNC@`, the rule `guarded`. `merged` is the code before it, from `e96a93c8b0` (PR #590) on.
 `node/` = `packages/arena-node/src/`, `protocol/` = `packages/arena-protocol/src/`.
 
-When a round ends, each server closes it once and then starts a watch. Every few seconds the watch looks at the round's runs
+When a round ends, each server closes it once and then starts a watch, also when that close threw. Every few seconds the watch looks at the round's runs
 again, asks its peers for what is missing, and runs the close again when something changed. The close is what settles the round,
 so a change the watch overlooks is a payout that comes late or not at all. A close too many is not free either: it holds the
 server's loop, and players' pages wait.
@@ -34,12 +34,15 @@ Weaker forms, used where the full one is known to fail:
 
 ## Result
 
-**The payout properties hold for the merged code** with one, two and three runs, in every order within the bounds, provided the
+**The payout properties hold for the guarded code** (`G1`, `G2`), also when any close throws, the first one included, and when any store read of a
+pass fails. A pass that failed owes no close; the next one does.
+
+**They hold for the merged code** with one, two and three runs, in every order within the bounds, provided the
 round's first close does not throw (N2) and no store read fails in the pass itself (N4). That includes an objection whose check
 is still running: the run stops being waited for, and is waited for again if the check refuses the objection (`W3`). Every known
 fault of the earlier versions is found.
 
-Four findings in the merged code. Each one was reproduced on the real code, at `31d452b6b6` and at `250556847f`, so none came
+Four findings in the merged code. N2, N3 and N4 are fixed in `guarded` (kanban #6116, #6124), N1 is open. The lines below are those of `31d452b6b6`. Each one was reproduced on the real code, at `31d452b6b6` and at `250556847f`, so none came
 with #6022.
 
 - **N1, a quiet round that is not quiet.** Objected run, agreed re-run, transcript posted, watch past its end time: the close runs
@@ -73,29 +76,29 @@ enough there. Before its end time the base's watch does not look for such a chan
 | `Evidence`, `ObjectedView` | `node/finality.js:273` `computeFinality`, read through `:240` `resultFinality` | state, `published`, `closesAtMs`, `holdsRound` of a run |
 | `View`: `pend` | `node/finality.js:186` `finalityStep`, `:211` `pendingObjectionAt` | SUSPENDED while an objection that came in time is being checked, with the closing time of the run's own window |
 | `NoQuorumView` | `node/finality.js:87` `noQuorumWindow` | the same for a run without a quorum, or short of its postings |
-| `Blocks`, `CanSettle` | `node/server.js:834` `settleWaitsOn` | which runs the settlement waits on |
+| `Blocks`, `CanSettle` | `node/server.js:836` `settleWaitsOn` | which runs the settlement waits on |
 | `Table`, `Refused` | `node/settlement.js:462` `entriesOnRecord`, `:500` | what a settlement is made on, and its refusal while a check runs |
-| `Reading`, `Moved` | `node/server.js:841` `openReading`; `:7219` `moved` | how a run is compared with the last close's reading |
-| `Unposted`, `SuspendedShort`, `NotFinalYet`, `PostingShort` | `node/server.js:7222`, `:7224`, `:7233`, `:7242` | the watch's other questions |
-| `Tick` | `node/server.js:7264` `ticked` to its first await; `:7249` `stretch` | the watch's end time, its two ways to end, `pastWindow` |
-| `Breathed`, `FinalGathered` | `node/server.js:7329-7338`; `:7042` `gatherFinal` | one run after the other; the VOID runs are kept for later |
-| `CloseDue`, `AfterRuns` | `node/server.js:7340` `closeDue` | when the close is due |
-| `AskPeers`, `PeersAsked` | `node/server.js:7343-7351`; `:6398` `rerunAndFile` | a VOID run's peers are asked when no close runs |
-| `StartClose`, `CloseReads` | `node/server.js:7435` `settleTheStakes`; `:7504` `read` | re-runs are gathered, then every run is read in one step |
-| `SettleDone` | `node/server.js:7569`; `node/settlement.js:3472` `settle` | the await in which more may arrive |
-| `PassThrows` | `node/server.js:7254` `tick`; `:7291-7294`, `:7330`, `:7340`, `:7350` | a store error in the pass itself |
-| `CloseThrows` | `node/server.js:7355` | a close that throws leaves no reading |
-| `WatchStarts` | `node/server.js:7403` `closeLogic` | the watch starts after the first close |
-| `HalfHour` | `node/server.js:847` `CLOSE_AGAIN_MS` | the close that runs whatever changed |
-| `FinalSigned` | `node/server.js:20648` POST `/final-sig`; `gatherFinal` | the FINAL signatures reach their threshold |
-| `ObjectionComes`, `Refuse`, `Objected`, `ObjectedAgain` | `node/server.js:20745` POST `/objection`; `:853` `withPendingObjection`; `:859` `objectionIntake` | the arrival is kept, the check runs, and its answer comes at any later await |
-| `RerunAgreed` | `node/server.js:7121` `watchRerun` | the re-run's own watch, which runs beside this one |
-| `OutcomeWritten` | `node/server.js:6414`, `:6461`; `node/finality.js:470`, `:507`, `:557` | §13C's outcome, written by the re-run watch or by any read that decides |
+| `Reading`, `Moved` | `node/server.js:843` `openReading`; `:7261` `moved` | how a run is compared with the last close's reading |
+| `Unposted`, `SuspendedShort`, `NotFinalYet`, `PostingShort` | `node/server.js:7264`, `:7266`, `:7275`, `:7284` | the watch's other questions |
+| `Tick` | `node/server.js:7317` `ticked` to its first await; `:7291` `stretch` | the watch's end time, its two ways to end, `pastWindow` |
+| `Breathed`, `FinalGathered` | `node/server.js:7383-7394`; `:7074` `gatherFinal` | one run after the other; the VOID runs are kept for later |
+| `CloseDue`, `AfterRuns` | `node/server.js:7396` `closeDue` | when the close is due |
+| `AskPeers`, `PeersAsked` | `node/server.js:7399-7407`; `:6430` `rerunAndFile` | a VOID run's peers are asked when no close runs |
+| `StartClose`, `CloseReads` | `node/server.js:7514` `settleTheStakes`; `:7583` `read` | re-runs are gathered, then every run is read in one step |
+| `SettleDone` | `node/server.js:7648`; `node/settlement.js:3472` `settle` | the await in which more may arrive |
+| `PassThrows` | `node/server.js:7298` `tick`; `:7320`, `:7345-7348`, `:7385`, `:7396`, `:7406` | a store error in the pass itself: `tick` catches it and sets the next timer |
+| `CloseThrows` | `node/server.js:7219` `tryClose` | a close that throws leaves no reading |
+| `WatchStarts` | `node/server.js:7467` `closeLogic`; `:7449` `closeAgain` | the watch starts after the first close, returned or thrown |
+| `HalfHour` | `node/server.js:849` `CLOSE_AGAIN_MS` | the close that runs whatever changed |
+| `FinalSigned` | `node/server.js:20757` POST `/final-sig`; `gatherFinal` | the FINAL signatures reach their threshold |
+| `ObjectionComes`, `Refuse`, `Objected`, `ObjectedAgain` | `node/server.js:20854` POST `/objection`; `:855` `withPendingObjection`; `:861` `objectionIntake` | the arrival is kept, the check runs, and its answer comes at any later await |
+| `RerunAgreed` | `node/server.js:7153` `watchRerun` | the re-run's own watch, which runs beside this one |
+| `OutcomeWritten` | `node/server.js:6446`, `:6493`; `node/finality.js:470`, `:507`, `:557` | §13C's outcome, written by the re-run watch or by any read that decides |
 | `Posted`, `PeerBack` | the server's other handlers | what a player or a peer sends |
-| `Shutdown`, `AfterShutdown` | `node/server.js:22062` `shuttingDown` | what the step that was awaiting still does |
+| `Shutdown`, `AfterShutdown` | `node/server.js:22171` `shuttingDown` | what the step that was awaiting still does |
 
 `Rule` switches the watch between the code versions: `base` `250556847f`, `r1` `8702c413a9`, `r2` `5c40073a50`, `r3` `91388363d8`,
-`r4` `8acd2e6302`, `r5` `69c049b7c6`, `merged` `e96a93c8b0`. The names are the review rounds of #6022, and so are HOLD 1 to 4.
+`r4` `8acd2e6302`, `r5` `69c049b7c6`, `merged` `e96a93c8b0`, `guarded` `@SYNC@`. The names are the review rounds of #6022, and so are HOLD 1 to 4.
 
 ## Bounds
 
@@ -103,7 +106,7 @@ enough there. Before its end time the base's watch does not look for such a chan
 - The clock has 9 phases: only the order of the windows' ends counts, not their length. Any number of passes fits in a phase.
 - `Arrivals` limits how many pieces of evidence come, 6 with one run, 3 or 4 with more. Their order and the await they fall into are
   free. The answer of an objection's check is not counted.
-- A close may throw any number of times (`Throws`), but not in `M2c`. The first one only in `N2`. A read in the pass fails only in `N4`.
+- A close may throw any number of times (`Throws`), but not in `M2c`. The first one only in `N2`, `G1` and `G2`. A read in the pass fails only in `N4`, `G1` and `G2`.
 - The large two-run scenarios are split by the kind of run 1 (`FirstKinds`).
 
 ## Assumptions
@@ -119,6 +122,10 @@ enough there. Before its end time the base's watch does not look for such a chan
 - FINAL is never taken back, and the evidence a FINAL run no longer reads is dropped.
 - The watch's end time is a phase (`OwnUntil`), the last one for a 10-minute window and an earlier one for a 60 s window (`M1h`).
 
+- A close that throws before `settleTheStakes` (who is in the round, the replays), or a watch that fails as it starts, is run again from its start
+  by `closeAgain`. The model takes that for the watch's next pass: both close again, and nothing was settled before.
+- A pass that throws before its first await leaves `until` as it was. The next pass works it out again from the same last close.
+
 ## Not modelled
 
 - **`retryUnsettled`** (`node/settlement.js:3413`). It is a second way to a settlement, on a timer of its own: a round with stake
@@ -126,7 +133,8 @@ enough there. Before its end time the base's watch does not look for such a chan
   late. A model with it in would hide the watch's faults, so P1 speaks of the watch alone.
 - What `settle` does: the other signers, the federation, the transaction. An attempt counts as made, whether it is accepted or not.
 - A restart, which closes the round again and starts a new watch. The scenarios that start late stand for its first close.
-- What the process does after a rejected pass (N4).
+- What the process does after a rejected pass (N4, `merged` and before).
+- `turned`, a quorum of result signatures that a pass gathers and a later pass closes on. A node test holds it (`watch-fails.test.js`).
 - Late objections and slashing (`fileLateObjection`), and a result of FORFEIT, which the watch treats like VOID.
 - Liveness. The model does not show that a pass comes, only what a pass that starts does.
 
@@ -141,7 +149,7 @@ one of those pieces changes, the model is checked against it again.
 TLC 1.7.4 with 2 workers. Every "holds" is a complete search. "Steps" is the length of the shown bug path, or the depth of the
 complete search. Time is TLC's own. In a violated scenario the counts, and now and then the path, differ a little between two runs.
 M: the merged code. H: a known fault of an earlier version, with its control at the base. B: the fault #6022 was opened for.
-Q: #6059. N: a finding in the merged code. L: a limit by design. W: a witness, violated when the state it asks for is reached.
+Q: #6059. N: a finding in the merged code, and its `guarded` partner that holds. G: the guarded code with every failure switched on. L: a limit by design. W: a witness, violated when the state it asks for is reached.
 
 "Reached" beside a merged scenario has the same constants and must fail: a settlement is attempted on a FINAL run and the watch ends,
 so the scenario above it does not pass empty. Every merged scenario also reaches a quiet pass, a close that is due, a peer to ask and
@@ -195,11 +203,20 @@ runs, because the round starts after every window.
 | `Q2_merged_suspended_then_final_6059` | holds | 264,942 | 102,952 | 28 | 2 s | #6059 at the merged code |
 | `N1_merged_objected_rerun_closes_every_pass` | violates `P2_QuietStaysQuiet` | 11,181 | 5,530 | 12 | 1 s | finding N1: an objected run on its posted re-run runs the close on every pass past the watch's end time |
 | `N2_merged_first_close_throws` | violates `P1_WatchStays` | 57 | 40 | 3 | <1 s | finding N2: the round's first close throws, no watch starts |
+| `N2_guarded_first_close_throws` | holds | 154,760 | 58,239 | 29 | 2 s | the same constants at the guarded code: the watch starts and closes again |
+| `N2_guarded_reached` | violates `W_NeverPaidAndEnded` | 868 | 551 | 7 | <1 s | witness for it: a settlement is attempted with a FINAL run and the watch ends |
 | `N3_merged_any_read_after_shutdown` | violates `P3_NoReadAfterShutdown` | 16 | 14 | 2 | <1 s | property 3 to the letter: the step that was awaiting reads the store once more, inside a try |
 | `N3_merged_shutdown_one_run` | holds | 1,247,647 | 715,562 | 33 | 7 s | with one run the merged code's pass is never rejected |
 | `N3_merged_shutdown_rejects_the_pass` | violates `P3_PassNotRejected` | 48 | 37 | 5 | <1 s | finding N3: closed while a pass awaits one run, the next run's decidedHere() reads the store outside a try |
+| `N3_guarded_shutdown_two_runs` | holds | 80 | 66 | 12 | <1 s | the same at the guarded code: `shuttingDown` is read after every await |
 | `N4_base_store_error_in_the_pass` | violates `P1_WatchStays` | 126 | 90 | 4 | <1 s | finding N4 at the base |
 | `N4_merged_store_error_in_the_pass` | violates `P1_WatchStays` | 108 | 76 | 4 | <1 s | finding N4: a store read fails in the pass itself, outside every try: the pass rejects and the watch ends |
+| `N4_guarded_store_error_in_the_pass` | holds | 110,061 | 38,146 | 26 | 2 s | the same constants at the guarded code: the next pass comes |
+| `N4_guarded_reached` | violates `W_NeverPaidAndEnded` | 557 | 305 | 7 | <1 s | witness for it: a settlement is attempted with a FINAL run and the watch ends |
+| `G1_guarded_one_run` | holds | 7,223,792 | 3,283,774 | 34 | 71 s | the guarded code, one run: any close throws, any read of a pass fails, the server may be closed (1 worker) |
+| `G1_reached` | violates `W_NeverPaidAndEnded` | 4,506 | 2,773 | 5 | <1 s | witness for G1: a settlement is attempted with a FINAL run and the watch ends |
+| `G2_guarded_two_runs` | holds | 5,848,154 | 1,491,321 | 35 | 62 s | the guarded code, two runs, closed at the round's end: any close throws, any read of a pass fails (1 worker) |
+| `G2_reached` | violates `W_NeverPaidAndEnded` | 21,339 | 8,789 | 8 | 1 s | witness for G2: a settlement is attempted with a FINAL run and the watch ends |
 | `L1_merged_not_quiet_by_design` | violates `P2_Literal` | 72 | 57 | 3 | <1 s | by design: a SUSPENDED or unposted run closes on every pass |
 | `W1_witness_settled_after_late_rerun` | violates `W_NeverSettledOnLateRerun` | 111 | 75 | 12 | <1 s | expected: a round settles on a re-run that arrived after the grace |
 | `W2_witness_quiet` | violates `W_NeverQuiet` | 33 | 20 | 7 | <1 s | expected: a pass over a quiet round asks the peers and runs no close |

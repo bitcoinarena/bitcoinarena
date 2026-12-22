@@ -7201,12 +7201,22 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (noQuorumWatched.has(key) || round.noQuorum(entryId) || round.entryVoid(entryId)) continue;
       const f = resultFinality(round, rid, entryId);
       if (!f.noQuorumRerun) continue;
-      noQuorumWatched.add(key);
-      if (noQuorumWatched.size > 4096) noQuorumWatched.delete(noQuorumWatched.values().next().value);
-      console.log(`[close] ${key.slice(0, 16)} ${f.state}: ${String(f.why).slice(0, 200)}`);
       watchRerun(rid, entryId, { everyMs: finality.everyMs ?? 10000 });
+      noQuorumWatched.add(key);   // after it: a store read that throws in there leaves the entry to the next pass (kanban #6124)
+      console.log(`[close] ${key.slice(0, 16)} ${f.state}: ${String(f.why).slice(0, 200)}`);
+      if (noQuorumWatched.size > 4096) noQuorumWatched.delete(noQuorumWatched.values().next().value);
     }
   }
+  // A CLOSE OR A PASS THAT FAILS EVERY TIME IS SAID ONCE per round and reason (kanban #6124)
+  const failuresSaid = new Set();
+  const sayFailed = (rid, e) => {
+    const line = `[verify] ${toHex(rid).slice(0, 16)} ${e.message}`;
+    if (failuresSaid.has(line)) return;
+    failuresSaid.add(line);
+    if (failuresSaid.size > 4096) failuresSaid.delete(failuresSaid.values().next().value);
+    console.error(line);
+  };
+  const tryClose = (rid, closed) => settleTheStakes(rid, closed).catch((e) => { sayFailed(rid, e); return { ok: false, why: e.message }; });
   function watchFinality(roundIdBytes, closed, money) {
     const row = round.get(roundIdBytes);
     if (!row) return;
@@ -7283,7 +7293,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (w.closesAtMs !== null) until = Math.max(until, Date.now() + (w.closesAtMs - round.now()) + windowMs);
     };
     let timer = null;
-    const tick = async () => timed(`finality ${toHex(roundIdBytes).slice(0, 8)}`, () => ticked(), { over: 100 });
+    let turned = false;   // a run gathered FINAL that no close has read yet: kept when a pass fails before its close
+    // THE WATCH ENDS ONLY WHERE `ticked` SAYS SO (kanban #6124): one store read that threw in a pass ended the watch, and the process with it
+    const tick = async () => {
+      finalityTimers.delete(timer);
+      let over = false;
+      try { over = await timed(`finality ${toHex(roundIdBytes).slice(0, 8)}`, () => ticked(), { over: 100 }); }
+      catch (e) { if (!shuttingDown) sayFailed(roundIdBytes, e); }
+      if (over || shuttingDown) return;
+      timer = setTimeout(tick, every);
+      finalityTimers.add(timer);
+    };
 
     // ONE ENTRY, THEN LET THE SERVER BREATHE (2026-09-18 22:5x, measured on the Daily). Each entry's close work
     // holds the loop for its own synchronous share - 381 ms at the median, 1318 ms at the worst - and this watch ran
@@ -7293,8 +7313,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // a queued request gets its turn between entries.
     const breathe = () => new Promise((go) => setImmediate(go));
 
+    /** One pass. True once nothing is left to watch. */
     const ticked = async () => {
-      finalityTimers.delete(timer);
       if (shuttingDown) return;
       stretch();
       watchNoQuorum(roundIdBytes);
@@ -7303,27 +7323,29 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let r;
         try { r = await verifier.retryClose(roundIdBytes, u.entryId); } catch (e) { r = { stored: false, why: e.message }; }
         if (shuttingDown) return;
+        // OFF THE LIST BEFORE THE HOLD IS WRITTEN, which may throw: signed here, the run is never answered `stored` again (kanban #6124)
+        if (r && (r.decided || r.stored)) unsigned.splice(unsigned.indexOf(u), 1);
+        if (r && r.stored && !r.decided) {
+          stored.push(r);
+          const at = closed.replayed.findIndex((x) => x && toHex(x.entryId) === toHex(u.entryId));
+          if (at >= 0) closed.replayed[at] = r;
+        }
         const s = holding(roundIdBytes, u.entryId, { why: r && r.stored ? `signed ${r.outcome}/${r.score}` : r && r.why,
           tried: true, signed: !!(r && r.stored), decided: r && r.decided ? r.decided : null });
         if (r && r.decided) {
           // §13C, AFTER THE RESULT WINDOW: no quorum, and the outcome is decided
           // here (VOID, or FORFEIT on proven equivocation) - asked no more.
-          unsigned.splice(unsigned.indexOf(u), 1);
           console.log(`[close] ${toHex(u.entryId).slice(0, 16)} ${r.decided} after ${s.attempts} attempt(s): ${String(r.why).slice(0, 140)}`);
         } else if (r && r.stored) {
-          unsigned.splice(unsigned.indexOf(u), 1);
-          stored.push(r);
-          const at = closed.replayed.findIndex((x) => x && toHex(x.entryId) === toHex(u.entryId));
-          if (at >= 0) closed.replayed[at] = r;
           console.log(`[close] ${toHex(u.entryId).slice(0, 16)} signed ${r.outcome}/${r.score} after ${s.attempts} attempt(s)`);
         } else if (s.attempts === 1 || s.attempts % 30 === 0) {
           console.log(`[close] ${toHex(u.entryId).slice(0, 16)} HOLDING (attempt ${s.attempts}): ${String(r && r.why).slice(0, 140)}`);
         }
       }
       const short = stored.filter((r) => !isFinal(r.entryId) && !decidedHere(r.entryId));
-      if (!short.length && !unsigned.length && !waitingOn().length && !suspendedShort()
-        && !notFinalYet() && !moved()) return;
-      if (Date.now() >= until && (unsigned.length || short.length || notFinalYet() || moved())) {
+      if (!turned && !short.length && !unsigned.length && !waitingOn().length && !suspendedShort()
+        && !notFinalYet() && !moved()) return true;
+      if (Date.now() >= until && (turned || unsigned.length || short.length || notFinalYet() || moved())) {
         // THE WINDOW IS FOR OBJECTIONS, NOT FOR ABANDONING 2 OF 2 (M3.3-34).
         // Measured before: the watch stopped here, and a signer node whose peer came
         // back after it never signed and never gathered - stuck at 1 of 2. A
@@ -7338,12 +7360,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         console.log(`[verify] ${toHex(roundIdBytes).slice(0, 16)} the objection window passed with `
           + `${short.length} run(s) short of final`
           + `${waitingOn().length ? ' and a run still inside its objection window' : ''}`);
-        return;
+        return true;
       }
-      let turned = false;
       const ruledRuns = [];
       for (const r of short) {
         await breathe();
+        if (shuttingDown) return;
         let g;
         try { g = await verifier.gather(roundIdBytes, r.entryId); } catch { continue; }
         const at = gathered.findIndex((x) => x && toHex(x.entryId) === toHex(r.entryId));
@@ -7359,8 +7381,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       // AND THE SEATS' FINAL SIGNATURES (§13A, WINDOW-10-SPEC): every signed run not FINAL here yet, once this seat may sign.
       for (const r of stored) {
+        if (shuttingDown) return;
         if (decidedHere(r.entryId)) continue;
         await breathe();
+        if (shuttingDown) return;
         let was = null;
         let standing = null;
         try { standing = resultFinality(round, roundIdBytes, r.entryId); was = standing.state; } catch { continue; }
@@ -7383,13 +7407,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       if (closeDue) {
         closedAtMs = round.now();
-        stakes = settleTheStakes(roundIdBytes, { replayed: closed.replayed, gathered })
-          .catch((e) => { console.error(`[verify] ${e.message}`); return { ok: false, why: e.message }; });
+        turned = false;
+        stakes = tryClose(roundIdBytes, { replayed: closed.replayed, gathered });
         latest = await stakes;
       }
-      if (shuttingDown) return;
-      timer = setTimeout(tick, every);
-      finalityTimers.add(timer);
     };
     timer = setTimeout(tick, everyMs);
     finalityTimers.add(timer);
@@ -7422,6 +7443,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // any measured (the measured spread: 2.7 s against a 2 s lead, 1.35x): a handout is taken only with more than H2H_HANDOUT_LEAD_MS left. This is the guard
   // that stands for a player whose clock runs slow - every page guard reads the player's own Date.now(), this one the seat's clock.
   const H2H_HANDOUT_LEAD_MS = Math.ceil(Number(h2hHandoutLeadMs) * 3 / 2);
+  // A CLOSE THAT THREW BEFORE ITS WATCH STOOD IS RUN AGAIN FROM ITS START (kanban #6116), as a restart would run it: one result per seat and entry is
+  // kept, and nothing is settled before `settleTheStakes`, whose own throw leaves the round to the watch. Backs off as the watch does.
+  const closeAgainMs = new Map();   // round hex -> the next wait
+  function closeAgain(roundIdBytes) {
+    if (shuttingDown) return;
+    const key = toHex(roundIdBytes);
+    const waitMs = closeAgainMs.get(key) ?? finality.everyMs ?? 2000;
+    closeAgainMs.set(key, Math.min(waitMs * 2, finality.maxEveryMs ?? 60000));
+    const timer = setTimeout(() => { finalityTimers.delete(timer); afterClose(roundIdBytes); }, waitMs);
+    finalityTimers.add(timer);
+  }
   function afterClose(roundIdBytes) {
     const key = toHex(roundIdBytes);
     const running = closingNow.get(key);
@@ -7447,21 +7479,36 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // memory, so a seat that restarted before it ran never handed them; this runs at every close, a resumed one too
     pullPickLocks(roundIdBytes).catch((e) => console.error(`[entry] ${e.message}`));
     // A HEAD-TO-HEAD SEAT FIRST LEARNS WHO IS IN THE ROUND (kanban #1071), and with a wait that ran out it signs nothing
-    // - and with a throw too (kanban #1755): members not known is never 'known', so this seat never decides the round alone
-    const h2h = headToHeadReady ? headToHeadRound(roundIdBytes) : null;
-    return (h2h ? membersKnown(roundIdBytes, h2h).catch((e) => { console.error(`[entry] ${e.message}`); return false; }) : Promise.resolve(true))
-      .then((known) => { if (h2h && known === true) membersSettled.add(toHex(roundIdBytes)); return known; })
+    // - and with a throw too (kanban #1755): members not known is never 'known', so this seat never decides the round alone; it asks again
+    // until the result window ends (kanban #6116)
+    return Promise.resolve().then(async () => {
+      const h2h = headToHeadReady ? headToHeadRound(roundIdBytes) : null;
+      if (!h2h) return true;
+      const known = await membersKnown(roundIdBytes, h2h).catch((e) => {
+        if (BigInt(round.now()) < BigInt(windowsOf(h2h).finalAfterMs)) throw e;
+        console.error(`[entry] ${e.message}`);
+        return false;
+      });
+      if (known === true) membersSettled.add(toHex(roundIdBytes));
+      return known;
+    })
       .then((known) => (known ? timed(`close ${toHex(roundIdBytes).slice(0, 8)} settleRound`, () => verifier.settleRound(roundIdBytes)) : null))
       .then(async (closed) => {
         if (!closed) return { ok: false, why: 'this seat could not learn who is in the round: it signs nothing for it' };
         // A daemon taken away while it replayed acts on nothing afterwards.
         if (shuttingDown) return { ok: false, why: 'this node was shut down before its close logic ran' };
         const money = await timed(`close ${toHex(roundIdBytes).slice(0, 8)} settleTheStakes`,
-          () => settleTheStakes(roundIdBytes, closed));
+          () => tryClose(roundIdBytes, closed));
+        if (shuttingDown) return money;
         watchFinality(roundIdBytes, closed, money);
         return money;
       })
-      .catch((e) => { console.error(`[verify] ${e.message}`); return { ok: false, why: e.message }; });
+      .then((money) => { closeAgainMs.delete(toHex(roundIdBytes)); return money; })
+      .catch((e) => {
+        if (!shuttingDown) sayFailed(roundIdBytes, e);
+        closeAgain(roundIdBytes);
+        return { ok: false, why: e.message };
+      });
   }
 
   async function settleTheStakes(roundIdBytes, closed) {

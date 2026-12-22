@@ -11,7 +11,7 @@ EXTENDS Integers, FiniteSets, TLC
 
 CONSTANTS
   N,          \* runs of the round, 1..N in the order the watch takes them
-  Rule,       \* the code version: "base", "r1", "r2", "r3", "r4", "r5", "merged"
+  Rule,       \* the code version: "base", "r1", "r2", "r3", "r4", "r5", "merged", "guarded"
   Kinds,      \* what a run may be at the start: "posted", "short", "lateq", "objected"
   FirstKinds, \* the same for run 1: a large scenario is split by it
   StartAt,    \* phases of the clock in which the round's first close may run
@@ -26,9 +26,9 @@ CONSTANTS
 
 Runs == 1..N
 Awaits == {"idle", "breathe", "final", "ask", "asking", "gather", "settle"}
-ASSUME Rule \in {"base", "r1", "r2", "r3", "r4", "r5", "merged"} /\ ArriveAt \subseteq Awaits
+ASSUME Rule \in {"base", "r1", "r2", "r3", "r4", "r5", "merged", "guarded"} /\ ArriveAt \subseteq Awaits
 Ver == CASE Rule = "base" -> 0 [] Rule = "r1" -> 1 [] Rule = "r2" -> 2 [] Rule = "r3" -> 3
-         [] Rule = "r4" -> 4 [] Rule = "r5" -> 5 [] Rule = "merged" -> 6
+         [] Rule = "r4" -> 4 [] Rule = "r5" -> 5 [] Rule = "merged" -> 6 [] Rule = "guarded" -> 7
 
 \* THE ROUND'S CLOCK (windowsOf): phase k begins at the k-th of these instants. W is the window's length.
 Close == 1        \* end + W: the first objection window closes
@@ -222,12 +222,15 @@ PeersAsked ==       \* rerunAndFile returned
                      /\ IF due THEN StartClose ELSE EndPass(bad) /\ UNCHANGED <<asked, dueDone, old>>
   /\ UNCHANGED <<world, down, first, until, past, latest, done>>
 
-PassThrows ==       \* decidedHere(), notFinalYet() or moved() throws: ticked rejects before it sets the next timer
+PassThrows ==       \* decidedHere(), notFinalYet() or moved() throws: ticked rejects. Up to "merged" that is before it sets the next timer;
+                    \* "guarded": tick sets it whatever ticked did, and the pass that failed owes nothing
   /\ StoreErrors /\ ~down /\ pc \in {"idle", "breathe", "final", "asking"} /\ asked = {}
-  /\ Stop /\ UNCHANGED <<world, down, bad>>
+  /\ IF Ver >= 7 THEN pc' = "idle" /\ i' = 0 /\ owed' = FALSE /\ closed' = FALSE /\ peerOwed' = {} /\ UNCHANGED <<first, watch>>
+     ELSE Stop
+  /\ UNCHANGED <<world, down, bad>>
 
 \* ---- THE CLOSE (settleTheStakes) ----
-WatchStarts ==      \* watchFinality, called once the first close has returned
+WatchStarts ==      \* watchFinality, called once the first close has returned; "guarded": or has thrown
   until' = (CASE t = 0 -> FinalAfter [] t = Close -> RerunClose [] t \in {FinalAfter, RerunClose} -> t + 2
               [] t = Deadline -> OwnFinal [] OTHER -> Last)
 CloseReturns(b) ==
@@ -242,7 +245,7 @@ CloseReads ==       \* the postings and re-runs are gathered: `read`, `waiting`,
 CloseThrows ==
   /\ Throws /\ pc = "gather" /\ ~down /\ asked = {} /\ (first => FirstThrows)
   /\ latest' = Unread
-  /\ IF first THEN pc' = "ended" /\ UNCHANGED <<i, first, until, ghost>> ELSE CloseReturns(bad)
+  /\ IF first /\ Ver < 7 THEN pc' = "ended" /\ UNCHANGED <<i, first, until, ghost>> ELSE CloseReturns(bad)
   /\ UNCHANGED <<world, down, past, turned, q, asked, dueDone, old, done>>
 SettleDone ==
   /\ pc = "settle" /\ ~down /\ CloseReturns(bad)
@@ -253,12 +256,14 @@ Reject == bad' = bad \cup {"read after shutdown", "pass rejected"}
 ReadsLate == bad' = bad \cup {"read after shutdown"}
 AfterShutdown ==
   /\ down /\ pc \notin {"idle", "ended"}
-  /\ CASE pc \in {"breathe", "final"} ->      \* the next run's decidedHere() stands outside every try
+  /\ CASE Ver >= 7 /\ pc = "breathe" -> UNCHANGED bad     \* shuttingDown is read after every await
+       [] Ver >= 7 /\ pc = "final" -> ReadsLate           \* gatherFinal's own read, inside a try
+       [] Ver < 7 /\ pc \in {"breathe", "final"} ->      \* the next run's decidedHere() stands outside every try
             IF \E x \in Runs : x > i THEN Reject ELSE ReadsLate
        [] pc = "ask" -> IF Ver >= 3 THEN UNCHANGED bad ELSE Reject
        [] pc = "asking" -> IF Ver >= 3 \/ (Ver = 1 /\ i = N) THEN ReadsLate ELSE Reject
        [] pc = "gather" -> ReadsLate
-       [] pc = "settle" -> IF first THEN ReadsLate ELSE UNCHANGED bad
+       [] pc = "settle" -> IF first /\ Ver < 7 THEN ReadsLate ELSE UNCHANGED bad
   /\ Stop /\ UNCHANGED <<world, down>>
 
 \* ---- WHAT ARRIVES, at any await or between two passes ----
