@@ -47,6 +47,7 @@ const LOST = entry(6);
 const ROWS = [A, B, C].map((e) => settledRow(e, SCORE[e.playerPubkey[0]]));
 const runOf = (e) => toHex(runId(body(e.playerPubkey[0], SCORE[e.playerPubkey[0]], 0)));
 const claim = (e) => ({ kind: 'claim', lock: { refund_pk: toHex(refundKeyOf(e.playerPubkey)), amount_msat: 1_000_000 }, outputs: [{ refund_pk: toHex(refundKeyOf(C.playerPubkey)), amount_msat: 3_000_000 }] });
+const feeClaim = (e) => { const c = claim(e); return { ...c, lock: { ...c.lock, payment_image: { hash: '00' } }, outputs: [] }; };
 const HELD = {
   ...Object.fromEntries(OFFENCES.map((offence) => [offence, { offence, playerPubkey: C.playerPubkey }])),
   [TWO_RESULTS]: { offence: TWO_RESULTS, playerPubkey: C.playerPubkey },
@@ -63,7 +64,7 @@ const cut = src.slice(src.indexOf('  const roundSeatKeys = ('), src.indexOf('  /
 const signer = (answer, { drawn = { game: range(9), settlement: range(9) }, round = contract, stored = () => false, tip = null, capAt = null, spy = {} } = {}) => {
   const urls = new Map(nodeHex.map((k, i) => [k, `http://node${i}`]));
   let also = null;
-  const env = { ...arbiter, settledEntries: (x) => (spy.read = arbiter.settledEntries(x)), slashLosses: (x) => { spy.asked = x; return arbiter.slashLosses(x); }, toHex, fromHex, auditRunFetch, slotsForRole, decodeEntryContract, decodePlayerResult, splitSignedResult, entryFederation, withGoneStakes, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, AUDIT_CONTRADICTED,
+  const env = { ...arbiter, settledEntries: (x) => (spy.read = arbiter.settledEntries(x)), slashLosses: (x) => { spy.asked = x; return arbiter.slashLosses(x); }, toHex, fromHex, auditRunFetch, slotsForRole, decodeEntryContract, decodePlayerResult, splitSignedResult, entryFederation, withGoneStakes, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, AUDIT_CONTRADICTED, refundKeyOf,
     runIdOf: runId, CLAIM_ACTION: CLAIM, urlOfKey: urls, urlOfSeat: (k) => urls.get(k), hosted: new Map(), console: { log: () => {} },
     roster: { committeeFor: (rid, role) => ({ ok: true, drawn: drawn[role].map((i) => ({ pubkey: nodes[i] })), committee: drawn[role].slice(0, 7).map((i) => ({ pubkey: nodes[i] })) }) },
     round: { pubkey: b32(77), get: () => null }, auditEntries: () => [], windowsOf: () => ({ finalAfterMs: FINAL_AFTER }), payoutRuleOfRound: () => ({ ok: true, payoutShares: null }),
@@ -311,6 +312,37 @@ test('a player\'s second entry with no run, at two seats: the table names the sa
   }
 });
 
+test('entries with no run that hide each other: a loss some of them would change waits, though with all of them it is the same as with none', async () => {
+  const byId = (list) => [...list].sort((a, b) => (a.id < b.id ? -1 : 1));
+  // `few` at seats 0 and 1, `lies` at seat 6: every seat holding `few` gives another table than none, and `few` with `lies` gives the same as none
+  const hidden = async (what, held, rows, few, lies) => {
+    const at = (answer) => signer((i) => (i >= 7 ? [] : byId(answer(i))))(held);
+    const none = await at(() => rows), honestly = await at(() => [...rows, ...few]), both = await at(() => [...rows, ...few, ...lies]);
+    const money = (r) => (r.losses ? r.losses.map(([k, v]) => `${k} ${v}`).join() : r.why);
+    assert.ok(none.losses && honestly.losses, `${what}: ${none.why} ${honestly.why}`);
+    assert.notEqual(money(honestly), money(none), what);
+    assert.equal(money(both), money(none), what);
+    assert.match((await at((i) => [...rows, ...(i < 2 ? few : []), ...(i === 6 ? lies : [])])).why || '', /few of the round's seats list/, what);
+  };
+  // the lost player's stake is read off its first entry, and none of its entries has a run
+  const lostOnes = range(40).map((n) => row(entry(1, 500n, 100 + n))), big = range(40).map((n) => row(entry(1, 1000n, 100 + n)));
+  const counted = byId(lostOnes).at(-1), few = byId(big).find((e) => e.id < counted.id && e.id > byId(lostOnes)[0].id);
+  await hidden('the lost player', { offence: FORFEIT_OF_LOST_ENTRY, playerPubkey: b32(1) }, [counted, ...ROWS.slice(1)], [few], [byId(lostOnes)[0]]);
+  // one winner takes the lost stake with every entry settled, and with one that is not; its own second entry with no stake would take it away
+  await hidden('a second entry with no stake', { offence: FORFEIT_OF_LOST_ENTRY, playerPubkey: LOST.playerPubkey }, [ROWS[0], settledRow(LOST, 0)], [row(entry(1, 0n, 70))], [row(entry(4))]);
+  // C's fee lock alone was claimed: what C is owed is read off its last entry's stake
+  const cs = (sats) => byId(range(9).map((n) => row(entry(3, sats, 70 + n))));
+  await hidden('a claimed fee lock', { offence: OFF_TABLE_CLAIM, spends: [feeClaim(C)], truth: [{ pubkey: B.playerPubkey, outcome: DELIVERED, score: 10 }] }, [...ROWS, settledRow(LOST, 0)], [cs(1n)[0]], [cs(1000n).at(-1)]);
+  // 2 msat split over the locks claimed: each share is under one, so who gets them turns on how many share
+  const locks = { 1: 40, 2: 5, 4: 80, 5: 60 }, spends = Object.entries(locks).map(([p, msat]) => { const c = claim(entry(Number(p))); return { ...c, lock: { ...c.lock, amount_msat: msat } }; });
+  await hidden('a split of 2 msat', { offence: OFF_TABLE_CLAIM, spends, leftMsat: 2n }, ROWS.slice(0, 2), [row(entry(4))], [row(entry(5))]);
+  // the lost player's own entry has a run and another player's has none at any seat: made-up ones of the lost player hold nothing up
+  const rows = [...ROWS, settledRow(LOST, 0), row(entry(4))], held = { offence: FORFEIT_OF_LOST_ENTRY, playerPubkey: LOST.playerPubkey };
+  const want = await signer(seats(0, 0, null, () => rows))(held);
+  assert.ok(want.losses.length, want.why);
+  assert.deepEqual(await signer(seats(3, 0, () => [madeUp(6, 5000n, 70), madeUp(6, 0n, 71), ...rows], () => rows))(held), want);
+});
+
 test('thousands of entries with no run change no loss a result makes, at one seat or at all; a forfeit is split alike at every signer', async () => {
   const junk = range(5000).map((n) => row({ ...entry(200, 1000n, n), playerPubkey: Uint8Array.from([n & 255, n >> 8, ...b32(7).slice(2)]) }));
   const everywhere = (i) => (i >= 7 ? [] : [...junk, ...ROWS]), atOne = (i) => (i >= 7 ? [] : i === 6 ? [...junk, ...ROWS] : ROWS);
@@ -354,7 +386,7 @@ const worldOf = (seed) => {
   const base = { offence, playerPubkey: pub }, signed = { outcome: accused.score ? DELIVERED : FAILED, score: accused.score }, replayed = accused.score ? { outcome: FAILED, score: 0 } : { outcome: DELIVERED, score: 25 };
   const contradictedRunId = toHex(runId(body(accused.player, accused.score, 0, accused.run)));
   const held = offence === REPLAY_CONTRADICTS ? { ...base, signed, replayed, contradictedRunId } : offence === AUDIT_CONTRADICTED ? { ...base, proof: { entryId: entryId(accused.e) }, replayed, contradictedRunId }
-    : offence !== OFF_TABLE_CLAIM ? base : { offence, spends: some(reals, 1).map((x) => claim(x.e)), ...(rnd(2) ? { leftMsat: BigInt(pick([1, 7, 1_500_000])) }
+    : offence !== OFF_TABLE_CLAIM ? base : { offence, spends: some(reals, 1).map((x) => (rnd(4) ? claim(x.e) : feeClaim(x.e))), ...(rnd(2) ? { leftMsat: BigInt(pick([1, 7, 1_500_000])) }
       : { truth: some(reals, 1).map((x) => ({ pubkey: x.e.playerPubkey, outcome: x.score ? DELIVERED : FAILED, score: x.score })) }) };
   const late = rnd(3) === 0 ? { tip: 10, capAt: 5 } : { tip: 1, capAt: 5 };
   return { seed, round, held, reals, liars, late, tells, full: (t) => (i) => (i < 7 ? reals.map((x) => x.rowAt(t)) : []), stored: (t) => (o) => o.outIdx >= 50n || reals.some((x) => x.e.stakeLockOutpoint.outIdx === o.outIdx && x.held > t) };

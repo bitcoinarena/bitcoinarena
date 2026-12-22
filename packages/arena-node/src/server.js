@@ -8318,17 +8318,25 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!run.entries.length) return { ok: false, why: 'no seat of that round answers how it settled' };
     let read; try { read = settledEntries({ run, roundId: rid, contract, committee, finalAfterMs: windowsOf(contract).finalAfterMs }); } catch (e) { return { ok: false, why: e.message }; }
     // THE READING HANDED TO THE TABLE (kanban #6109), here and nowhere else: `entries` count, `unsure` ones may be an honest player's that few seats hold and are
-    // never taken as absent. One with a run, or whose player the proof's rows name, can move money, and another can hide that it does: the table waits. The
-    // others are compared below. A player may have two entries: one with a run goes before one without, so an entry without never stands in for it
+    // never taken as absent. One that can move money either way may be hidden by another, so the table waits for each of them: it has a run, or the proof's rows
+    // or claims name its player, or it could be the lost entry itself. The rest are compared below. A player may have two entries: one with a run goes first
     const inOrder = (list) => [...list.filter((e) => e.outcome), ...list.filter((e) => !e.outcome)];
     const entries = inOrder(read.filter((e) => !e.unsure)), unsure = read.filter((e) => e.unsure);
     const waitsOn = (e) => ({ ok: false, why: `the losses depend on an entry few of the round's seats list - ${e.unsure}` });
-    const named = new Set((held.truth || []).map((t) => toHex(t.pubkey)));
-    const open = unsure.find((e) => e.runId || named.has(toHex(e.playerPubkey)));
+    const playerOf = (e) => toHex(e.playerPubkey), playersOf = (list) => new Set(list.map(playerOf));
+    const truth = new Set((held.truth || []).map((t) => toHex(t.pubkey))), claimed = new Set((held.spends || []).filter((s) => s.kind === 'claim').map((s) => String(s.lock.refund_pk).toLowerCase()));
+    const paying = playersOf(entries.filter((e) => e.activated)), withRun = playersOf(entries.filter((e) => e.outcome));
+    const lost = held.offence === FORFEIT_OF_LOST_ENTRY ? toHex(held.playerPubkey) : null;
+    const canMove = (e) => {
+      const player = playerOf(e);
+      if (e.runId || truth.has(player) || (player === lost && !withRun.has(player))) return true;
+      return claimed.has(toHex(refundKeyOf(e.playerPubkey))) && (truth.size > 0 || !paying.has(player));
+    };
+    const open = unsure.find(canMove);
     if (open) return waitsOn(open);
     // (b) WAITS FOR THE ROUND: its loss is F - F′ once the round's remaining locks are settled or run out; from the cap on, an unsettled lock counts as gone back to its player
     let settled = true;
-    if (held.offence === FORFEIT_OF_LOST_ENTRY && entries.every((e) => !e.activated || e.outcome)) {
+    if (lost !== null && entries.every((e) => !e.activated || e.outcome)) {
       const r = payoutRuleOfRound(contract, hosted);
       if (!r.ok) return { ok: false, why: r.why };
       const st = await namedRoundSettled(contract, rid, run, entries, held, r.payoutShares);
@@ -8346,9 +8354,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const owedOf = (list) => slashLosses({ verdict: held, entries: list, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled });
     const owed = owedOf(entries);
     const entryIdsOf = (list) => new Map([...list].sort((a, b) => !!a.outcome - !!b.outcome).map((e) => [toHex(e.playerPubkey), e.entryId]));
-    if (unsure.length) {
-      const all = inOrder(read), rowsOf = (o, ids) => (o.ok ? [...o.losses].map(([k, v]) => `${k} ${v} ${ids.get(k)}`).sort().join() : o.why);
-      if (rowsOf(owedOf(all), entryIdsOf(all)) !== rowsOf(owed, entryIdsOf(entries))) return waitsOn(unsure[0]);
+    // One with a stake turns a forfeit's rule, whichever it is; one without only takes from its own player. So these two readings stand for every other
+    const rowsOf = (o, list) => { const ids = entryIdsOf(list); return o.ok ? [...o.losses].map(([k, v]) => `${k} ${v} ${ids.get(k)}`).sort().join() : o.why; };
+    for (const more of unsure.length ? [unsure.filter((e) => !e.activated), unsure] : []) {
+      const list = inOrder(read.filter((e) => !e.unsure || more.includes(e)));
+      if (rowsOf(owedOf(list), list) !== rowsOf(owed, entries)) return waitsOn(more[0]);
     }
     if (!owed.ok) return owed;
     const said = `${toHex(rid)}:${held.offence}:${owed.level}:${settled}:${[...owed.losses].join(',')}`;
