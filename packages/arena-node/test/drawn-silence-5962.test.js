@@ -274,3 +274,96 @@ test('#5962 nine source rounds with a dead source log nine lines', async () => {
   assert.ok(logs.some((l) => l.includes('source gave no answer: dead')));
   assert.ok(logs.some((l) => l.includes('not tried while due')));
 });
+
+test('#5962 not-drawn round stays silent when final draw lookup fails (plain and source)', async () => {
+  for (const r of [
+    { roundId: ridOf(0x41), window: WINDOW },
+    { roundId: ridOf(0x42), window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] },
+  ]) {
+    let seenWhileDue = 0, flushed = 0, sourceRan = 0;
+    const { seat, logs } = makeSeat({
+      attestorsFor: () => { seenWhileDue++; return KEYS.slice(1); },
+      drawFor: () => { flushed++; return { keys: null, why: 'no chain view' }; },
+      runSource: async () => { sourceRan++; return { ok: false, why: 'should not run' }; },
+    });
+    await runUntilDropped(seat, r, 1);
+    assert.ok(seenWhileDue > 0 && flushed === 1 && sourceRan === 0);
+    assert.deepEqual(logs, []);
+  }
+});
+
+test('#5962 not-drawn round stays silent when final or later draw lookup throws', async () => {
+  let plainSeen = 0, plainFlushed = 0;
+  const plain = makeSeat({
+    attestorsFor: () => { plainSeen++; return KEYS.slice(1); },
+    drawFor: () => { plainFlushed++; throw new Error('roster down'); },
+  });
+  await runUntilDropped(plain.seat, { roundId: ridOf(0x43), window: WINDOW }, 1);
+  assert.ok(plainSeen > 0 && plainFlushed === 1);
+  assert.deepEqual(plain.logs, []);
+
+  let srcCalls = 0, srcFlushed = 0;
+  const src = makeSeat({
+    attestorsFor: () => { srcCalls++; if (srcCalls === 1) return KEYS.slice(1); throw new Error('roster down'); },
+    drawFor: () => { srcFlushed++; throw new Error('roster down'); },
+    runSource: async () => ({ ok: false, why: 'should not run' }),
+  });
+  await runUntilDropped(src.seat, { roundId: ridOf(0x44), window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] }, 2);
+  assert.ok(srcCalls >= 2 && srcFlushed === 1);
+  assert.deepEqual(src.logs, []);
+});
+
+test('#5962 a later lookup that includes this seat overrides an earlier not-drawn lookup', async () => {
+  const ridFlush = ridOf(0x45), ridDue = ridOf(0x46);
+  const onFlush = makeSeat({
+    attestorsFor: () => KEYS.slice(1),
+    drawFor: () => ({ keys: KEYS, why: null }),
+  });
+  await runUntilDropped(onFlush.seat, { roundId: ridFlush, window: WINDOW }, 1);
+  assert.equal(onFlush.logs.length, 1);
+  assert.match(onFlush.logs[0], new RegExp(`\\[attest\\] ${shortOf(ridFlush)}: no word signed \\(not tried while due\\)`));
+
+  let step = 0, clock = E + 6000;
+  const whileDue = makeSeat({
+    now: () => clock,
+    attestorsFor: () => (step++ === 0 ? KEYS.slice(1) : KEYS),
+    drawFor: () => ({ keys: null, why: 'no chain view' }),
+  });
+  whileDue.seat.due = () => [{ roundId: ridDue, window: WINDOW }];
+  await whileDue.seat.pass();
+  clock = E + 1000;
+  await whileDue.seat.pass();
+  whileDue.seat.due = () => [];
+  await whileDue.seat.pass();
+  assert.equal(whileDue.logs.length, 1);
+  assert.match(whileDue.logs[0], new RegExp(`\\[attest\\] ${shortOf(ridDue)}: no word signed \\(no draw: no chain view\\)`));
+});
+
+test('#5962 multiline and overlong reasons log one bounded physical line', async () => {
+  const ridSrc = ridOf(0x47), ridDraw = ridOf(0x48);
+  const src = makeSeat({
+    runSource: async () => ({ ok: false, why: `line1\nline2\r\nline3\u2028line4\u2029line5\x00${'x'.repeat(300)}` }),
+  });
+  await runUntilDropped(src.seat, { roundId: ridSrc, window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] }, 1);
+  assert.equal(src.logs.length, 1);
+  assert.doesNotMatch(src.logs[0], /[\p{Cc}\u2028\u2029]/u);
+  const m = src.logs[0].match(/no word signed \((.*)\)$/);
+  assert.ok(m && m[1].length <= 200, `expected bounded reason, got ${m && m[1].length}`);
+
+  const draw = makeSeat({
+    attestorsFor: () => null,
+    drawFor: () => ({ keys: null, why: 'bad\nview\u2028here\r\nend' }),
+  });
+  await runUntilDropped(draw.seat, { roundId: ridDraw, window: WINDOW }, 1);
+  assert.equal(draw.logs.length, 1);
+  assert.doesNotMatch(draw.logs[0], /[\p{Cc}\u2028\u2029]/u);
+});
+
+test('#5962 a 30001 ms gap does not read 30 s gap', async () => {
+  const rid = ridOf(0x49);
+  const { seat, logs } = makeSeat();
+  seat.samples = [...fullSamples(S - 120_000, E - 40_000), { atMs: BigInt(E - 30_001), price: 4_700_000n }];
+  await runUntilDropped(seat, { roundId: rid, window: WINDOW }, 1);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(rid)}: no word signed \\(window not read \\(end average: 30001 ms gap\\)\\)`));
+});

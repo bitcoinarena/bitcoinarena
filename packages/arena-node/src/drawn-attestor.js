@@ -75,6 +75,8 @@ export const MEMORY_ROUNDS = 512;
  * READ_GAP_MS before the average's first moment, no gap over READ_GAP_MS between readings inside it, and one at most READ_GAP_MS
  * before its last moment. A window not read is signed by nobody here - as before #1844 for a seat without the readings.
  */
+const gapText = (ms) => (ms % 1000n === 0n ? `${ms / 1000n} s gap` : `${ms} ms gap`);
+
 function windowReadGap(samples, { startMs, endMs }, gapMs = BigInt(READ_GAP_MS)) {
   const at = samples.map((x) => x.atMs).filter((t) => typeof t === 'bigint').sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const [which, to] of [['start', startMs], ['end', endMs]]) {
@@ -82,12 +84,12 @@ function windowReadGap(samples, { startMs, endMs }, gapMs = BigInt(READ_GAP_MS))
     const inForce = at.filter((t) => t <= from);
     let last = inForce.length ? inForce[inForce.length - 1] : null;
     if (last === null) return `${which} average: no reading in force`;
-    if (from - last > gapMs) return `${which} average: ${Math.round(Number(from - last) / 1000)} s gap`;
+    if (from - last > gapMs) return `${which} average: ${gapText(from - last)}`;
     for (const t of at.filter((y) => y > from && y < to)) {
-      if (t - last > gapMs) return `${which} average: ${Math.round(Number(t - last) / 1000)} s gap`;
+      if (t - last > gapMs) return `${which} average: ${gapText(t - last)}`;
       last = t;
     }
-    if (to - last > gapMs) return `${which} average: ${Math.round(Number(to - last) / 1000)} s gap`;
+    if (to - last > gapMs) return `${which} average: ${gapText(to - last)}`;
   }
   return null;
 }
@@ -186,6 +188,13 @@ export class DrawnAttestor {
     this.unsigned.delete(id);
     return word;
   }
+  #drawn(id, roundId) {
+    const drawn = this.attestorsFor(roundId);
+    if (!drawn) return false;
+    if (!drawn.includes(this.selfKey)) { this.unsigned.set(id, { roundId, reason: null, notOurs: true }); return false; }
+    if (this.unsigned.get(id)?.notOurs) this.unsigned.delete(id);
+    return true;
+  }
   #note(id, roundId, reason) { this.unsigned.set(id, { roundId, reason }); }
   #flush(due) {
     for (const [id, entry] of this.unsigned) {
@@ -198,8 +207,10 @@ export class DrawnAttestor {
         keys = got && Array.isArray(got.keys) ? got.keys : null;
         why = got && got.why ? got.why : null;
       } catch (e) { why = e && e.message ? e.message : String(e); }
-      if (!keys && !entry.reason) this.log(`[attest] ${id.slice(0, 16)}: no word signed (${why ? `no draw: ${why}` : 'no draw'})`);
-      else if (!keys || keys.includes(this.selfKey)) this.log(`[attest] ${id.slice(0, 16)}: no word signed (${entry.reason || 'not tried while due'})`);
+      if (keys && !keys.includes(this.selfKey)) continue;
+      if (!keys && entry.notOurs) continue;
+      const reason = !keys && !entry.reason ? (why ? `no draw: ${why}` : 'no draw') : (entry.reason || 'not tried while due');
+      this.log(`[attest] ${id.slice(0, 16)}: no word signed (${String(reason).replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').slice(0, 200)})`);
     }
   }
   #start(id) {
@@ -320,8 +331,7 @@ export class DrawnAttestor {
   async wordForSource(r) {
     const id = toHex(r.roundId);
     { const k = this.#kept(id); if (k !== undefined) return k; }
-    const drawn = this.attestorsFor(r.roundId);
-    if (!drawn || !drawn.includes(this.selfKey)) return null;
+    if (!this.#drawn(id, r.roundId)) return null;
     if (BigInt(this.now()) < r.window.endMs + BigInt(SETTLE_MS)) return null;
     if (r.source.rule === MARKET_RULE.RISES && this.#start(id) === undefined) { this.#note(id, r.roundId, 'no opening value'); return null; }
     const got = await this.runSource(r.source, { outcomes: r.outcomes, start: this.#start(id) }, r.listed);
@@ -351,8 +361,7 @@ export class DrawnAttestor {
   wordFor(roundId, window) {
     const id = toHex(roundId);
     { const k = this.#kept(id); if (k !== undefined) return k; }
-    const drawn = this.attestorsFor(roundId);
-    if (!drawn || !drawn.includes(this.selfKey)) return null;
+    if (!this.#drawn(id, roundId)) return null;
     if (BigInt(this.now()) < window.endMs + BigInt(SETTLE_MS)) return null;
     // kanban #2461: only a window this seat read is signed - never its end price from a reading before a downtime
     // kanban #5958: the feed's readings of a hole taken first; and a window not read is asked again on the next pass (not kept as no
@@ -383,7 +392,7 @@ export class DrawnAttestor {
       const id = toHex(r.roundId);
       if (this.sourcing.has(id) || this.held.has(id)) continue;
       if (this.unanswered.has(id) && this.now() - this.unanswered.get(id) < NO_OUTCOME_RETRY_MS) continue;
-      const p = this.#round(r, done).catch((e) => { this.#note(id, r.roundId, `source round failed: ${e && e.message ? e.message : e}`); }).finally(() => this.sourcing.delete(id));
+      const p = this.#round(r, done).catch((e) => { if (!this.unsigned.get(id)?.notOurs) this.#note(id, r.roundId, `source round failed: ${e && e.message ? e.message : e}`); }).finally(() => this.sourcing.delete(id));
       this.sourcing.set(id, p); sourcing.push(p);
     }
     for (const r of dueNow) if (!r.source) await this.#round(r, done);
