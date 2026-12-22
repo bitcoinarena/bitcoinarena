@@ -20,7 +20,7 @@ function lobby() {
     const g = w.ARENA_JOIN; if (g && g.state === 'joining' && g.round === round) return true;
     if (w.refuse) { w.ARENA_JOIN = { state: 'refused', round, why: w.refuse }; w.ARENA_JOIN_REFUSED = w.refuse; return true; }
     const at = Number(w.ARENA_PICK_CHOSEN.orderIndex), entry = ['aa', 'bb', 'cc'][w.n++], j = w.ARENA_JOIN = { state: 'joining', round };
-    setTimeout(() => { w.ARENA_PICKED = { round, entryIdHex: entry, orderIndex: at }; }, 30); setTimeout(() => { w.ARENA_PICKED = { round, entryIdHex: entry, orderIndex: at }; j.state = 'picked'; }, w.slowMs);
+    setTimeout(() => { w.ARENA_PICKED = { round, entryIdHex: entry, orderIndex: at, state: 'placed' }; }, 30); setTimeout(() => { w.ARENA_PICKED = { round, entryIdHex: entry, orderIndex: at, state: 'placed' }; j.state = 'picked'; }, w.slowMs);
     return true; } };
   vm.createContext(w); vm.runInContext(PAGE.slice(a, b), w);
   w.order = () => Promise.race([w.ARENA_CONFIRM_ACTS.order({ kind: 'order', round: R, side: 0, price: 50000, size: 100, expiry: 0 }, { round: R, game: 'g' }).then((x) => JSON.parse(JSON.stringify(x))), sleep(3000).then(() => ({ waits: true }))]);

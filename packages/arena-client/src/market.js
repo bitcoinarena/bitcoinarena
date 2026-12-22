@@ -148,7 +148,7 @@ export function pickSheet({ market, contract = null, stakeMsat = contract ? cont
 // `placedSeats` (kanban #6087): how many seats must hold the entry and both locks before it is placed. An order: orderPlacedSeats - with one of seven it never
 // traded, and when the tab was closed then its stake waited for its lock's expiry. Fewer so far: ok false, `placing` says later whether it came to that many
 export const orderPlacedSeats = (nodes) => Math.floor((Math.max(1, nodes) - 1) / 3) + 1;   // f + 1: one of them is honest
-export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null, placedSeats = 1 }) {
+export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null, placedSeats = 1, onHolding = null, seatKey = null }) {
   const eid = entryId(entry);
   const bytes = encodeEntryContract(entry);
   // EVERY SEAT AT ONCE; what each answered kept as it comes (`entriesNow`), all of them in `entriesAll`
@@ -219,8 +219,11 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
       committedSaid = true;
       try { stakeLock.onCommitted(eid); } catch { /* the page's bookkeeping, not the seats' */ }
     }
-    if (nodes.filter(holds).length >= placedSeats) enough(true);
+    if (onHolding) { try { onHolding(held()); } catch { /* the caller's own fault */ } }
+    if (held() >= placedSeats) enough(true);
   };
+  // `seatKey(node)`: which seat of the round an address is, null when it runs another round's - only those count, each once
+  const held = () => (seatKey ? new Set(nodes.filter(holds).map(seatKey).filter(Boolean)).size : nodes.filter(holds).length);
   let enough = () => {};
   const enoughHeld = new Promise((r) => { enough = r; });
   const holds = (n) => kinds.every((k) => tookLock.get(k.door).has(n));
@@ -247,7 +250,7 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
       }
     })();
   }
-  const first = await Promise.race([enoughHeld, Promise.all(chains)]).then(() => (nodes.filter(holds).length >= placedSeats ? nodes.find(holds) : null));
+  const first = await Promise.race([enoughHeld, Promise.all(chains)]).then(() => (held() >= placedSeats ? nodes.find(holds) : null));
   let refusedWhy = null;
   try { await accepted; } catch (e) { refusedWhy = `the stake lock was not accepted: ${e.message}`; }
   const handing = (async () => {
@@ -266,8 +269,8 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
     const entries = await entriesAll;
     if (!entries.some((x) => x.status === 201)) return { ok: false, entryId: toHex(eid), entries, why: entries.map((x) => `${x.node}: ${x.why}`).join('; ') };
     return { ok: false, entryId: toHex(eid), entries, lock: said.lock || null, feeLock: said['fee-lock'] || null, handing,
-      placing: Promise.race([enoughHeld, handing]).then(() => nodes.filter(holds).length >= placedSeats, () => false),
-      why: `${nodes.filter(holds).length || 'no'} seat${nodes.filter(holds).length > 1 ? 's hold' : ' holds'} the order's locks yet: they are handed again in the background` };
+      placing: Promise.race([enoughHeld, handing]).then(() => held() >= placedSeats, () => false),
+      why: `${held() || 'no'} seat${held() > 1 ? 's hold' : ' holds'} the order's locks yet: they are handed again in the background` };
   }
   return { ok: true, entryId: toHex(eid), entries: entriesNow.slice(), first, lock: said.lock || null, feeLock: said['fee-lock'] || null, handing, entriesAll };
 }
