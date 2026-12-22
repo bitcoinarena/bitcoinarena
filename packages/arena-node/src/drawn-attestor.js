@@ -68,6 +68,8 @@ export const NO_OUTCOME_RETRY_MS = 5 * 60 * 1000;
 export const STORE_KEEP_MS = 2 * KEEP_MS;
 export const MEMORY_ROUNDS = 512;
 
+const gapText = (ms) => (ms % 1000n === 0n ? `${ms / 1000n} s gap` : `${ms} ms gap`);
+
 /**
  * WAS THE WINDOW READ (kanban #2461, state audit 2026-11-12): upDownPrices takes each reading as in force until the next, so a seat
  * that was down over the window's end and came back with the readings from before its downtime (#1844 restores them) would sign the
@@ -75,8 +77,6 @@ export const MEMORY_ROUNDS = 512;
  * READ_GAP_MS before the average's first moment, no gap over READ_GAP_MS between readings inside it, and one at most READ_GAP_MS
  * before its last moment. A window not read is signed by nobody here - as before #1844 for a seat without the readings.
  */
-const gapText = (ms) => (ms % 1000n === 0n ? `${ms / 1000n} s gap` : `${ms} ms gap`);
-
 function windowReadGap(samples, { startMs, endMs }, gapMs = BigInt(READ_GAP_MS)) {
   const at = samples.map((x) => x.atMs).filter((t) => typeof t === 'bigint').sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const [which, to] of [['start', startMs], ['end', endMs]]) {
@@ -192,7 +192,7 @@ export class DrawnAttestor {
     const drawn = this.attestorsFor(roundId);
     if (!drawn) return false;
     if (!drawn.includes(this.selfKey)) { this.unsigned.set(id, { roundId, reason: null, notOurs: true }); return false; }
-    if (this.unsigned.get(id)?.notOurs) this.unsigned.delete(id);
+    if (this.unsigned.get(id)?.notOurs) this.unsigned.set(id, { roundId, reason: null });
     return true;
   }
   #note(id, roundId, reason) { this.unsigned.set(id, { roundId, reason }); }
@@ -383,6 +383,13 @@ export class DrawnAttestor {
   async pass() {
     const done = [];
     const dueNow = this.due();
+    const due = new Set();
+    for (const r of dueNow) {
+      const id = toHex(r.roundId);
+      due.add(id);
+      if (!this.unsigned.has(id) && !this.held.has(id)) this.unsigned.set(id, { roundId: r.roundId, reason: null });
+    }
+    const fail = (id, roundId, e) => { if (!this.unsigned.get(id)?.notOurs) this.#note(id, roundId, `round failed: ${e && e.message ? e.message : e}`); };
     // kanban #4734: walked in line, one market whose source stalls (a socket held 30 s, three reads, every due round of it) held back
     // every other round's word, combine and hand-on of the pass. Source rounds now run beside the plain ones (at most SOURCES_AT_ONCE,
     // one in flight per round, carried over to the next pass when still running), and the pass waits for them at most SOURCE_PASS_MS
@@ -392,19 +399,21 @@ export class DrawnAttestor {
       const id = toHex(r.roundId);
       if (this.sourcing.has(id) || this.held.has(id)) continue;
       if (this.unanswered.has(id) && this.now() - this.unanswered.get(id) < NO_OUTCOME_RETRY_MS) continue;
-      const p = this.#round(r, done).catch((e) => { if (!this.unsigned.get(id)?.notOurs) this.#note(id, r.roundId, `source round failed: ${e && e.message ? e.message : e}`); }).finally(() => this.sourcing.delete(id));
+      const p = this.#round(r, done).catch((e) => fail(id, r.roundId, e)).finally(() => this.sourcing.delete(id));
       this.sourcing.set(id, p); sourcing.push(p);
     }
-    for (const r of dueNow) if (!r.source) await this.#round(r, done);
+    for (const r of dueNow) {
+      if (r.source) continue;
+      const id = toHex(r.roundId);
+      try { await this.#round(r, done); } catch (e) { fail(id, r.roundId, e); throw e; }
+    }
     if (sourcing.length) {
       let t;
       await Promise.race([Promise.all(sourcing), new Promise((res) => { t = setTimeout(res, SOURCE_PASS_MS); if (t.unref) t.unref(); })]);
       clearTimeout(t);
     }
-    // a round still due keeps its word in memory (kanban #1376); the store keeps every one
-    const due = new Set(dueNow.map((r) => toHex(r.roundId)));
-    for (const r of dueNow) { const id = toHex(r.roundId); if (!this.unsigned.has(id) && !this.held.has(id) && !this.#kept(id)) this.unsigned.set(id, { roundId: r.roundId, reason: null }); }
     this.#flush(due);
+    // a round still due keeps its word in memory (kanban #1376); the store keeps every one
     for (const id of [...this.words.keys()].filter((k) => !due.has(k)).slice(0, Math.max(0, this.words.size - 512))) this.words.delete(id);
     for (const id of [...this.delivering.keys()].slice(0, Math.max(0, this.delivering.size - 512))) this.delivering.delete(id);
     for (const id of [...this.unanswered.keys()]) if (!due.has(id)) this.unanswered.delete(id);

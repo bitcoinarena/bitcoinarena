@@ -171,6 +171,37 @@ test('#5962 draw lookup throwing on a departing round does not prevent a due pla
   assert.ok(seat.served(ridGood), 'the plain round was still signed');
   assert.equal(logs.length, 1);
   assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(ridGone)}: no word signed \\(no draw: roster down\\)`));
+
+  const ridPlainThrow = ridOf(0x2e), ridAfter = ridOf(0x20);
+  const plainThrow = makeSeat({
+    attestorsFor: (rid) => { if (toHex(rid) === toHex(ridPlainThrow)) throw new Error('chain read failed'); return KEYS; },
+    drawFor: (rid) => { if (toHex(rid) === toHex(ridPlainThrow)) throw new Error('departure read failed'); return { keys: KEYS, why: null }; },
+  });
+  plainThrow.seat.samples = fullSamples();
+  plainThrow.seat.due = () => [{ roundId: ridPlainThrow, window: WINDOW }, { roundId: ridAfter, window: WINDOW }];
+  await assert.rejects(() => plainThrow.seat.pass(), /chain read failed/);
+  assert.deepEqual(plainThrow.logs, []);
+  plainThrow.seat.due = () => [];
+  await plainThrow.seat.pass();
+  assert.equal(plainThrow.logs.length, 2);
+  assert.ok(plainThrow.logs.some((l) => l.includes(`[attest] ${shortOf(ridPlainThrow)}: no word signed (round failed: chain read failed)`)));
+  assert.ok(plainThrow.logs.some((l) => l.includes(`[attest] ${shortOf(ridAfter)}: no word signed (not tried while due)`)));
+
+  const ridSrcThrow = ridOf(0x2f);
+  let srcCalls = 0;
+  const srcThrow = makeSeat({
+    attestorsFor: () => { throw new Error('chain read failed'); },
+    drawFor: () => ({ keys: KEYS, why: null }),
+    runSource: async () => { srcCalls++; return { ok: false, why: 'should not run' }; },
+  });
+  srcThrow.seat.due = () => [{ roundId: ridSrcThrow, window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] }];
+  await srcThrow.seat.pass();
+  assert.equal(srcCalls, 0, 'source was not asked when draw lookup threw');
+  assert.deepEqual(srcThrow.logs, []);
+  srcThrow.seat.due = () => [];
+  await srcThrow.seat.pass();
+  assert.equal(srcThrow.logs.length, 1);
+  assert.match(srcThrow.logs[0], new RegExp(`\\[attest\\] ${shortOf(ridSrcThrow)}: no word signed \\(round failed: chain read failed\\)`));
 });
 
 test('#5962 a throwing sign propagates as at the base', async () => {
@@ -180,6 +211,10 @@ test('#5962 a throwing sign propagates as at the base', async () => {
   seat.due = () => [{ roundId: rid, window: WINDOW }];
   await assert.rejects(() => seat.pass(), /key locked/);
   assert.deepEqual(logs, []);
+  seat.due = () => [];
+  await seat.pass();
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(rid)}: no word signed \\(round failed: key locked\\)`));
 });
 
 test('#5962 a round that fails first and is signed later logs nothing', async () => {
@@ -256,7 +291,7 @@ test('#5962 a throwing source round sets its reason and replaces an older one', 
   seat.due = () => [];
   await seat.pass();
   assert.equal(logs.length, 1);
-  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(rid)}: no word signed \\(source round failed: boom\\)`));
+  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(rid)}: no word signed \\(round failed: boom\\)`));
 });
 
 test('#5962 nine source rounds with a dead source log nine lines', async () => {
@@ -295,11 +330,15 @@ test('#5962 not-drawn round stays silent when final draw lookup fails (plain and
 test('#5962 not-drawn round stays silent when final or later draw lookup throws', async () => {
   let plainSeen = 0, plainFlushed = 0;
   const plain = makeSeat({
-    attestorsFor: () => { plainSeen++; return KEYS.slice(1); },
+    attestorsFor: () => { plainSeen++; if (plainSeen === 1) return KEYS.slice(1); throw new Error('roster down'); },
     drawFor: () => { plainFlushed++; throw new Error('roster down'); },
   });
-  await runUntilDropped(plain.seat, { roundId: ridOf(0x43), window: WINDOW }, 1);
-  assert.ok(plainSeen > 0 && plainFlushed === 1);
+  plain.seat.due = () => [{ roundId: ridOf(0x43), window: WINDOW }];
+  await plain.seat.pass();
+  await assert.rejects(() => plain.seat.pass(), /roster down/);
+  plain.seat.due = () => [];
+  await plain.seat.pass();
+  assert.ok(plainSeen >= 2 && plainFlushed === 1);
   assert.deepEqual(plain.logs, []);
 
   let srcCalls = 0, srcFlushed = 0;
