@@ -101,11 +101,12 @@ export function lostForfeitAllowed(round, roundIdBytes, entryIdBytes, { finality
   return { allowed: true, why: 'nobody won: no entry of the round qualifies, so a lost entry\'s stake is nobody else\'s and comes back (nobodyWonReturn)' };
 }
 
-// The kept shares count only as the landed transaction's: a row made ACCEPTED on another txid than this seat's history holds keeps this seat's own moves (round.js putLockSettlement)
+// The kept shares count only as the landed transaction's: a row made ACCEPTED on another txid than this seat's history holds keeps this seat's own moves (round.js putLockSettlement).
+// A round that takes any federation keeps no row of its own (settlement-state.js), so nothing says whose shares those are: cannot say
 function settlementPaidNobody(round, roundIdBytes) {
   if (stateOf(round, roundIdBytes) !== 'ACCEPTED') return false;
-  const row = round.lockSettlement ? round.lockSettlement(roundIdBytes) : null;
-  if (row && round.lockSettlementMoves?.(roundIdBytes)?.txid !== row.txid) return false;
+  const row = round.lockSettlement ? round.lockSettlement(roundIdBytes) : undefined;   // undefined: a round store without the method (a test's stub)
+  if (row === null || (row && round.lockSettlementMoves?.(roundIdBytes)?.txid !== row.txid)) return false;
   const shares = round.lockSettlementShares?.(roundIdBytes);
   return !!shares && !shares.length;
 }

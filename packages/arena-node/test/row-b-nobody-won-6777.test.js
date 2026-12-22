@@ -74,6 +74,17 @@ test('#6777 only an accepted settlement that paid no winner, its shares of the l
   assert.equal(ask(seat([LOSER], { movesTxid: OTHER })).allowed, null, 'the shares kept are another transaction\'s than the one accepted');
 });
 
+test('#6777 a round settled by federation has no row to hold its shares against: cannot say', () => {
+  const round = seat([LOSER]);
+  const federation = toHex(TEST_FEDERATION_ID);
+  round.putFedLockSplit(RID, [federation]);
+  round.putFedLockSettlement({ roundId: RID, federation, txid: TXID, message: b32(5), signature: new Uint8Array(64), state: 'ACCEPTED', why: '' });
+  round.putLockSettlementMoves({ roundId: RID, txid: 'federations', claims: [], payouts: 0 });
+  round.putLockSettlementShares(RID, []);
+  assert.equal(round.settlementState(RID), 'ACCEPTED');
+  assert.equal(ask(round).allowed, null);
+});
+
 test('#6777 a round nobody won is still allowed at a seat of it that holds its entries and the accepted settlement', () => {
   const said = ask(seat([LOSER], {}));
   assert.equal(said.allowed, true, said.why);
