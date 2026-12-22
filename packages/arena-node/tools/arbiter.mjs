@@ -5,11 +5,14 @@
 //
 // Every ARENA_ARBITER_EVERY_MS (60 s) it asks each seat named in ARENA_ARBITER_SEATS for the slash proofs it filed (GET
 // /slashes) and, for each one not handled yet:
-//   - takes its evidence (GET /slash-proofs), the objection that held (GET /objection-bundle), the round (GET /round) and
-//     the entry (GET /entry) - from the seat, believed for nothing;
+//   - takes the complete proof by its hash (GET /slash/<hash>) from whichever listing seat hands it: the evidence, the objection
+//     that held, the round and the entry are in it, and nothing the listing says beside the hash is used (kanban #6136);
 //   - reads its own chain (its bitcoind): the round's beacon off the headers, the round's census and its committee
-//     (deriveCensus + selectCommittee as a seat does, the census checked against the round's census_root), and the
+//     (deriveCensus + drawCommittee as a seat does, the census checked against the round's census_root), and the
 //     accused's bond output itself;
+//   - reads how the round settled from every node drawn for it (GET /audit-run, at the address its census entry or its own
+//     signed announcement names) and counts by node key (arbiter.js settledEntries): it waits while too few answer, and a slash
+//     that can pay players waits for an entry few of them list;
 //   - judges the proof (arbiter.js judgeProof: the objection REPLAYED here under the round's core), builds path B at
 //     slash_height = the tip, has 5 of its 7 members sign on their own, and posts it only after testmempoolaccept;
 //   - pays it (§5A.3, rule v2): the proofs in ascending proof id, each loss once, the rest to the protocol reserves of the
@@ -34,7 +37,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { bitcoindRpc, blocksOver, blockCache } from '../src/chain-rpc.js';
-import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, readAuditRun, settledEntries, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats } from '../src/arbiter.js';
+import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, readAuditRun, joinAuditRuns, settledEntries, canOwe, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats } from '../src/arbiter.js';
 import { wsClientConfig } from '../src/federation-endpoints.js';
 import { createTrustedGuardianKeys, recordInviteSource } from '../../arena-protocol/src/trusted-guardian-keys.js';
 import { createLiquidationClaims, payOutLiquidation, escrowCoverageMsat } from '../src/liquidation-claims.js';
@@ -50,8 +53,10 @@ import { windowsOf } from '../../arena-protocol/src/window.js';
 
 import { bondSetFor } from '../src/curve.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { decodeRoundContract, decodeEntryContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
+import { decodeRoundContract, decodeEntryContract, entryId as entryIdOf, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { splitTableSlashEvidence, fraudProofHash, decodeFraudProof, readEvidence } from '../../arena-protocol/src/slash.js';
+import { checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
+import { peerEndpointRefusal } from '../src/address-book.js';
 import { decodeSettlementTable } from '../../arena-protocol/src/settlement-ack.js';
 import { takesAnyFederation } from '../../arena-protocol/src/constants.js';
 import { stakeLockPort } from '../src/stake-lock-port.js';
@@ -68,7 +73,7 @@ import { readInvite } from '../src/invite.js';
 import { abandonedSlashPoint } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { beaconFromChain, committeeSeedFromBeacon } from '../../arena-protocol/src/beacon.js';
-import { selectCommittee } from '../../arena-protocol/src/sortition.js';
+import { drawCommittee, slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 
 const env = process.env;
@@ -88,6 +93,7 @@ const cache = blockCache();
 // THE AUDITORS' VRF (§13A.1): a proof against a contradicted AUDIT is judged on the AUDIT's own VRF proof (kanban #724, #725)
 const auditVrf = makeVrf({ Point: secp256k1.Point, suite: SUITE_SECP256K1_TAI });
 const LOOKBACK = Number(env.ARENA_ARBITER_LOOKBACK || 2100);
+const verifySig = (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } };
 
 const get = async (url, as = 'json') => { const r = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(`${url} answered ${r.status}`); return as === 'json' ? r.json() : new Uint8Array(await r.arrayBuffer()); };
 
@@ -150,22 +156,71 @@ async function handleAbandoned(seat, s) {
   return sent.ok ? { done: true, posted: sent.txid, ...kept } : { done: false, why: sent.why };
 }
 
-async function handle(seat, s) {
-  const rid = fromHex(s.round), eid = fromHex(s.entry);
-  // A PROOF AGAINST A CONTRADICTED AUDIT (kanban #724, #725): its own record (GET /audit-slash-proofs), judged by judgeAuditProof
-  const audit = s.kind === 'audit';
-  // A PROOF OF TWO RESULTS (kanban #986): its own record (GET /double-slash-proofs), judged by judgeDoubleProof on the signatures alone
-  const double = s.kind === 'double';
-  // A PROOF OF A FALSE TABLE (kanban #1040): its own record (GET /table-slash-proofs), judged by judgeTableProof
-  const falseTable = s.kind === 'table';
-  // THE COMPLETE PROOF BY ITS HASH (kanban #1065): the bytes that hash to the name the seat listed are the proof, whoever hands them. Everything the seat could say about the round is in them
-  const proofBytes = await get(`${seat}/slash/${s.proof}`, 'bytes');
-  if (toHex(fraudProofHash(proofBytes)) !== s.proof) return { done: false, why: 'the seat lists that proof and hands other bytes' };
+// WHERE EACH DRAWN NODE SAYS IT IS, over its census endpoint: its newest announcement under its own signature, as any seat hands it
+async function announcedFor(keys) {
+  const announced = new Map();
+  await Promise.all(seats.map(async (seat) => {
+    try {
+      const rows = (await get(`${seat}/address-announcements`)).announcements;
+      // a seat's address book holds one row a node, so only the first for each is checked: a long list costs one signature a node
+      for (const key of keys) {
+        const a = rows.find((x) => x && x.node === key);
+        if (a && checkAddressAnnouncement(a, { verify: verifySig }).ok) announced.set(key, newerAnnouncement(announced.get(key), a));
+      }
+    } catch { /* that seat hands none */ }
+  }));
+  return announced;
+}
+
+// HOW THE ROUND SETTLED, AS EVERY NODE DRAWN FOR IT SAYS (kanban #6136), as a seat reads it for its own table: each node key is asked once, at the
+// address the chain or its own signature names, so one node is one voice however many addresses answer as it
+async function settledRunOf(contract, rid, census, drawn, seated) {
+  const announced = await announcedFor(drawn);
+  const answers = new Map(await Promise.all(drawn.map(async (key) => {
+    try {
+      const at = endpointOf(dialEntryOf(census, key), announced);
+      if (!at || peerEndpointRefusal(at, { localOk: network === 'regtest' })) return [key, null];
+      const url = at.replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '').replace(/\/guardian$/, '');
+      return [key, readAuditRun(await get(`${url}/audit-run?round=${toHex(rid)}`), rid)];
+    } catch { return [key, null]; }
+  })));
+  return joinAuditRuns({ answers, seats: seated, roundId: rid, maxResults: drawn.length });
+}
+
+/** The complete proof named `name`, from whichever of the seats that list it hands the bytes that hash to it. */
+async function proofOf(name, listers) {
+  let why;
+  for (const [seat, row] of listers) {
+    try {
+      const bytes = await get(`${seat}/slash/${name}`, 'bytes');
+      if (toHex(fraudProofHash(bytes)) === name) return { bytes, row };
+      why = 'the seat lists that proof and hands other bytes';
+    } catch (e) { why = e.message; }
+  }
+  return { why };
+}
+
+async function handle(name, listers) {
+  // THE COMPLETE PROOF BY ITS HASH (kanban #1065): the bytes that hash to the name a seat listed are the proof, whoever hands them. Everything a seat could say about the round is in them
+  const { bytes: proofBytes, row, why } = await proofOf(name, listers);
+  if (!proofBytes) return { done: false, why };
   const { evidence, contract: contractBytes, entry: entryBytes, bundle } = decodeFraudProof(proofBytes);
-  if (toHex(readEvidence(evidence).proof.nodePubkey) !== s.node) return { done: false, why: 'that proof names another node than the seat listed' };
+  // WHAT THE PROOF IS ABOUT IS READ OFF ITS BYTES (kanban #6136): the list a seat names it in, and the fields beside it, are that seat's word
+  const { kind, proof } = readEvidence(evidence);
+  const node = toHex(proof.nodePubkey);
   const contract = decodeRoundContract(contractBytes);
-  if (toHex(roundIdOf(contract)) !== s.round) return { done: false, why: 'the contract in that proof is not the round the seat listed' };
+  const rid = roundIdOf(contract), round = toHex(rid);
+  if (toHex(proof.roundId) !== round) return { done: false, why: 'the contract in that proof is not the round it accuses in' };
+  // A PROOF AGAINST A CONTRADICTED AUDIT (kanban #724, #725): its own record (GET /audit-slash-proofs), judged by judgeAuditProof
+  const audit = kind === 'audit';
+  // A PROOF OF TWO RESULTS (kanban #986): its own record (GET /double-slash-proofs), judged by judgeDoubleProof on the signatures alone
+  const double = kind === 'double';
+  // A PROOF OF A FALSE TABLE (kanban #1040): its own record (GET /table-slash-proofs), judged by judgeTableProof
+  const falseTable = kind === 'table';
   const entry = falseTable || double || !entryBytes.length ? null : decodeEntryContract(entryBytes);
+  const eid = entry ? entryIdOf(entry) : null;
+  // the entry the slash is told under; a proof of two results or of a false table carries none, so the listing's is kept
+  const toldEntry = audit ? toHex(proof.entryId) : eid ? toHex(eid) : String(row.entry);
   // THE ROUND'S CENSUS AND COMMITTEE, FROM THIS ARBITER'S OWN CHAIN
   const census = await censusAt(contract, contract.censusHeight);
   if (!census.ok) return { done: false, why: `no census: ${census.why}` };
@@ -176,18 +231,28 @@ async function handle(seat, s) {
   if (!beacon.ok) return { done: false, why: `no beacon: ${beacon.why}` };
   const seeded = committeeSeedFromBeacon(contract, { roundId: rid, randomness: beacon.hash, height: beacon.height, timeMs: beacon.timeMs });
   if (!seeded.ok) return { done: false, why: seeded.why };
-  const committee = [...new Map([...selectCommittee({ entries: census.entries, contract, role: 'game', committeeSeed: seeded.seed }),
-    ...selectCommittee({ entries: census.entries, contract, role: 'settlement', committeeSeed: seeded.seed })].map((e) => [toHex(e.pubkey), e.pubkey])).values()];
-  const accused = census.entries.find((e) => toHex(e.pubkey) === s.node);
+  // every node drawn for the round, and those of them the draw seats
+  const drawn = new Set(), sitting = new Set();
+  for (const role of ['game', 'settlement']) {
+    drawCommittee({ entries: census.entries, contract, role, committeeSeed: seeded.seed }).forEach((e, i) => {
+      drawn.add(toHex(e.pubkey));
+      if (i < slotsForRole(contract, role)) sitting.add(toHex(e.pubkey));
+    });
+  }
+  const committee = [...sitting].map(fromHex);
+  const accused = census.entries.find((e) => toHex(e.pubkey) === node);
   if (!accused) return { done: true, why: 'the accused is not in the round\'s census' };
   const core = double || falseTable ? null : coreForRound(contract, rid, hostedPlugins(await loadApps()));
-  // THE ROUND'S ENTRIES AND RESULTS, OFF THE SEAT'S GET /audit-run, checked against their own entry ids: a slash pays whoever the
+  // THE ROUND'S ENTRIES AND RESULTS, OFF EVERY DRAWN NODE'S GET /audit-run, checked against their own entry ids: a slash pays whoever the
   // false result harmed, and that takes the whole field (kanban #975)
-  const run = readAuditRun(await get(`${seat}/audit-run?round=${s.round}`).catch((e) => { if (e instanceof SyntaxError) return null; throw e; }), rid);
-  if (!run || run.left) return { done: false, why: `that seat's answer on how the round settled (GET /audit-run) is not usable${run ? `, ${run.left} of its rows left out` : ''}` };
+  const run = await settledRunOf(contract, rid, census.entries, [...drawn], sitting.size);
+  if (!run.entries.length) return { done: false, why: `0 of the round's seats answer with its entries, ${run.seats.needed} are needed` };
   // AS THE ROUND SETTLED (§5A.3's real loss): each entry's run off the signatures
-  const entries = settledEntries({ run, roundId: rid, contract, committee, finalAfterMs: windowsOf(contract).finalAfterMs });
-  const playerKeys = new Set(entries.map((e) => toHex(e.playerPubkey)));
+  const read = settledEntries({ run, roundId: rid, contract, committee: [...drawn].map(fromHex), finalAfterMs: windowsOf(contract).finalAfterMs });
+  // a player with two entries is read by the one that has a run, as a seat's table reads it
+  const entries = [...read.filter((e) => e.outcome), ...read.filter((e) => !e.outcome)];
+  // an entry few nodes list makes nobody a player: it would take the accused auditor out of the eligible set and close its proof for good
+  const playerKeys = new Set(entries.filter((e) => !e.unsure).map((e) => toHex(e.playerPubkey)));
   let verdict;
   if (falseTable) {
     const found = pluginForRound(contract, hostedPlugins(await loadApps()));
@@ -226,18 +291,22 @@ async function handle(seat, s) {
   const out = await rpc('gettxout', [toHex([...accused.txid].reverse()), accused.vout, false]);
   if (!out) return { done: true, why: 'the bond is spent already' };
   const bond = { txid: accused.txid, vout: accused.vout, value: BigInt(Math.round(out.value * 1e8)), script: fromHex(out.scriptPubKey.hex) };
-  // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the seat's results for the entry
+  // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the round's results for the entry
   let signed = verdict.signed;
   if (audit) {
-    for (const r of run.entries.find((e) => e.id === s.entry)?.results || []) {
+    for (const r of run.entries.find((e) => e.id === toldEntry)?.results || []) {
       try { const b = decodePlayerResult(splitSignedResult(fromHex(r)).body); if (toHex(runId(b)) === toHex(verdict.proof.contradictedRunId)) signed = { outcome: b.outcome, score: b.score }; } catch { /* not a result */ }
     }
   }
   // ONE LOSS, ONCE (§5A.3): what the earlier proofs of this round paid and corrected
-  const before = Object.values(state.handled).filter((v) => v.round === s.round && v.posted);
+  const before = Object.values(state.handled).filter((v) => v.round === round && v.posted);
   const paid = new Map();
   for (const v of before) for (const p of v.players || []) paid.set(p.key, (paid.get(p.key) || 0n) + BigInt(p.paidMsat ?? p.msat ?? 0));
   const truth = before.flatMap((v) => (v.truth || []).map((t) => ({ pubkey: fromHex(t.key), outcome: t.outcome, score: t.score })));
+  // AN ENTRY FEW NODES LIST MAY BE MADE UP OR AN HONEST PLAYER'S, so a slash that can pay players waits for it (kanban #6136): an offence that
+  // shows a loss, or any that follows a correction an earlier proof made
+  const unsure = (canOwe(verdict) || truth.length) && entries.find((e) => e.unsure);
+  if (unsure) return { done: false, why: unsure.unsure };
   const rule = payoutRuleOfRound(contract, hostedPlugins(await loadApps()));
   if (!rule.ok) return { done: false, why: rule.why };
   const slash = buildSlash({ verdict, bond, advert: accused.advert, contract, roundId: rid, slashHeight: census.tip, tipHeight: census.tip,
@@ -248,19 +317,19 @@ async function handle(seat, s) {
   const tx = assemble({ slash, signatures, set });
   if (!tx.ok) return { done: false, why: tx.why };
   // WHAT THE ESCROW OWES, kept with the slash: the step after (payOut) pays it through the federations
-  const byKey = new Map(entries.map((e) => [toHex(e.playerPubkey), e]));
+  const byKey = new Map([...entries].reverse().map((e) => [toHex(e.playerPubkey), e]));
   const players = [...slash.distribution.players].map(([key, msat]) => ({ key, msat: String(msat), entry: byKey.get(key).entryId, federation: byKey.get(key).federation }));
   // THE SLASH IS RECORDED BEFORE IT IS BROADCAST (kanban #1232, audit 3 #1210 CRASH-1): a lost answer (bitcoind restarted, the unit stopped)
   // left nothing kept, and once the slash confirmed the next pass read the spent bond as "nothing to do" - its escrow never paid out. The
   // intent names its txid; a pass that finds that transaction on the chain or in the mempool takes it as posted.
-  const kept = { offence: verdict.offence, slashHeight: census.tip, signers: tx.signers, node: s.node, round: s.round, entry: s.entry,
+  const kept = { offence: verdict.offence, slashHeight: census.tip, signers: tx.signers, node, round, entry: toldEntry,
     bondSats: String(bond.value), escrowSats: String(slash.built.amounts.escrow), players,
     playersMsat: String(slash.distribution.playersMsat), reservesMsat: String(slash.distribution.reservesMsat), shortMsat: String(slash.distribution.shortMsat),
     truth: slash.truth.map((t) => ({ key: toHex(t.pubkey), outcome: t.outcome, score: t.score })) };
   let intentTxid = null; try { intentTxid = (await rpc('decoderawtransaction', [tx.hex])).txid; } catch { intentTxid = null; }
   // ITS BYTES AND THE BOND IT SPENDS KEPT TOO (kanban #1357, audit 4 fixesA-3): a pass whose node lost the slash sends these bytes again - built
   // anew at a later tip it had another locktime and txid, the first one confirmed from the peers' mempools, and its escrow was never paid out
-  if (intentTxid) { state.intents[s.proof] = { txid: intentTxid, hex: tx.hex, bond: { txid: toHex([...accused.txid].reverse()), vout: accused.vout }, ...kept, atMs: Date.now() }; keep(); }
+  if (intentTxid) { state.intents[name] = { txid: intentTxid, hex: tx.hex, bond: { txid: toHex([...accused.txid].reverse()), vout: accused.vout }, ...kept, atMs: Date.now() }; keep(); }
   const sent = await post(rpc, tx.hex);
   return sent.ok ? { done: true, posted: sent.txid, ...kept } : { done: false, why: sent.why };
 }
@@ -688,13 +757,21 @@ async function pass() {
   await learnCarrierPayouts().catch((e) => say({ carrierPayoutsError: e.message }));
   await learnTheftMarks().catch((e) => say({ theftMarksError: e.message }));
   // THE PROOFS OF A ROUND IN ASCENDING PROOF ID (§5A.3): the first pays each loss, a later one only what is still owed
+  // every seat that lists a proof is kept beside it: one that then hands nothing usable does not stand in for the rest (kanban #6136)
   const found = new Map(), abandoned = [];
+  const hasProofName = (s) => !!s && /^[0-9a-f]{64}$/.test(s.proof);
   for (const seat of seats) {
-    let list; try { list = await get(`${seat}/slashes`); } catch (e) { say({ seat, refused: e.message }); continue; }
-    for (const s of [...(list.slashes || []), ...(list.auditSlashes || []).map((x) => ({ ...x, kind: 'audit' })), ...(list.doubleSlashes || []).map((x) => ({ ...x, kind: 'double' })), ...(list.tableSlashes || []).map((x) => ({ ...x, kind: 'table' }))]) if (!state.handled[s.proof] && !found.has(s.proof)) found.set(s.proof, { seat, s });
-    // AN OUTPUT AN ABANDONED ROW LEFT (kanban #1059): each seat's own listing, so one seat's false row cannot stand in for another's true one; its node gets no release meanwhile
-    // and a row from before the network's point moves no money, so it holds no release either (kanban #1062)
-    for (const s of list.abandonedSlashes || []) { if (abandonedFrom === null || !(s.since >= abandonedFrom)) continue; open.add(s.node); if (!state.handled[s.proof]) abandoned.push({ seat, s }); }
+    try {
+      const list = await get(`${seat}/slashes`);
+      for (const s of [...(list.slashes || []), ...(list.auditSlashes || []), ...(list.doubleSlashes || []), ...(list.tableSlashes || [])].filter(hasProofName)) {
+        if (state.handled[s.proof]) continue;
+        const listers = found.get(s.proof) || found.set(s.proof, new Map()).get(s.proof);
+        listers.set(seat, s);
+      }
+      // AN OUTPUT AN ABANDONED ROW LEFT (kanban #1059): each seat's own listing, so one seat's false row cannot stand in for another's true one; its node gets no release meanwhile
+      // and a row from before the network's point moves no money, so it holds no release either (kanban #1062)
+      for (const s of (list.abandonedSlashes || []).filter((x) => hasProofName(x) && typeof x.node === 'string' && typeof x.proofRef === 'string')) { if (abandonedFrom === null || !(s.since >= abandonedFrom)) continue; open.add(s.node); if (!state.handled[s.proof]) abandoned.push({ seat, s }); }
+    } catch (e) { say({ seat, refused: e.message }); }
   }
   for (const { seat, s } of abandoned.sort((a, b) => (a.s.proof < b.s.proof ? -1 : 1))) {
     if (state.handled[s.proof]) continue;
@@ -703,13 +780,14 @@ async function pass() {
     say({ seat, proof: s.proof.slice(0, 16), node: s.node.slice(0, 16), abandoned: s.proofRef.slice(0, 16), ...r });
     if (r.done) { state.handled[s.proof] = { at: Date.now(), ...r }; delete state.intents[s.proof]; keep(); }
   }
-  for (const { seat, s } of [...found.values()].sort((a, b) => (a.s.proof < b.s.proof ? -1 : 1))) {
+  for (const [name, listers] of [...found].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const [seat, s] = listers.entries().next().value;
     // A SLASH RECORDED BEFORE ITS BROADCAST AND FOUND ON THE CHAIN OR IN THE MEMPOOL IS POSTED (kanban #1232)
     if (await resumeKept(seat, s, 'slash')) continue;
-    let r; try { r = await handle(seat, s); } catch (e) { r = { done: false, why: e.message }; }
-    say({ seat, proof: s.proof.slice(0, 16), node: s.node.slice(0, 16), ...r });
+    let r; try { r = await handle(name, listers); } catch (e) { r = { done: false, why: e.message }; }
+    say({ seat, proof: name.slice(0, 16), node: String(r.node || s.node).slice(0, 16), ...r });
     // the offence the published event names (kanban #1000, #986): what the judgement found, in `r`, never read off the list a proof came from
-    if (r.done) { state.handled[s.proof] = { at: Date.now(), ...r }; delete state.intents[s.proof]; keep(); }
+    if (r.done) { state.handled[name] = { at: Date.now(), ...r }; delete state.intents[name]; keep(); }
   }
   for (const [proof, v] of Object.entries(state.handled)) {
     if (!v.posted || !v.escrowSats || v.settled || v.heldFor) continue;
@@ -735,7 +813,6 @@ const liqClocks = clocksFor(network === 'testnet4' ? 'testnet4' : network).clock
 // THE FEDERATION'S OWN GUARDIAN KEYS (kanban #2617, #2609): the config a threshold of its guardians answer alike at the endpoints its id commits
 // to (trusted-guardian-keys.js), kept in the state once agreed - a halted federation may no longer answer, so they are learned each pass while
 // it still does (learnGuardianKeys) and the kept ones are read after
-const verifyInviteSig = (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } };
 const trustedKeys = createTrustedGuardianKeys({ fetcher: (url) => wsClientConfig(url, { timeoutMs: 6000 }), timeoutMs: 6500 });
 async function guardianKeysFor(fid, invites = []) {
   state.guardianKeys = state.guardianKeys || {};
@@ -756,7 +833,7 @@ async function learnGuardianKeys() {
         if (String(f.federation || '').toLowerCase() !== fid || typeof f.record !== 'string') continue;
         // with the node keys whose signatures over the record verify (kanban #2618, feedback #047): the fetch bounds record invites per signer
         // and evicts one that fails the id check - never the first 8 for good
-        try { const src = recordInviteSource(fromHex(f.record), verifyInviteSig); if (src && !invites.has(src.invite)) invites.set(src.invite, src); } catch { /* not a record */ }
+        try { const src = recordInviteSource(fromHex(f.record), verifySig); if (src && !invites.has(src.invite)) invites.set(src.invite, src); } catch { /* not a record */ }
       }
     }
     const k = await guardianKeysFor(fid, [...invites.values()]);

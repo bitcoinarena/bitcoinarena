@@ -394,7 +394,7 @@ export const opts = { funded: () => true, randomnessFor: beaconFor, windowChain:
 // window is read on the wall clock; left out, the round sits in 1970 as it always did, its windows long closed.
 // `peers` (test-only): where the holder asks its peers, as serve's `peers` - a counting fake in that test.
 // `round`: contract fields over the fixture's (a protocol version); `serveOpts`: more of the holder's serve options (kanban #725's `audit`).
-export async function sevenSignerNodes(windowMs, relays, { storedBeforeTheRule = false, finality = null, play = {}, endMs = null, peers = null, round = {}, serveOpts = {} } = {}) {
+export async function sevenSignerNodes(windowMs, relays, { storedBeforeTheRule = false, finality = null, play = {}, endMs = null, peers = null, round = {}, serveOpts = {}, coinbase = null } = {}) {
   // EVERY SIGNER NODE'S ADVERTISEMENT, as a census would give it: each names its own
   // bond outpoint, which a slash proof must name (5A.3B). Filled once the keys exist.
   const adverts = new Map();
@@ -406,6 +406,7 @@ export async function sevenSignerNodes(windowMs, relays, { storedBeforeTheRule =
   // chain; the round's beacon is that chain's). Six of the seven are keys no daemon stands behind, so the claim key is
   // handed - never a DKG toward a key that is not there.
   const slot = bondedChainSlot(lockPort());
+  slot.coinbase = coinbase;
   const port = slot.port;
   const holder = await serve(openStore(':memory:'), { plugins: HOSTED, 
     port: 0, ...opts, stakeLocks: port, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor,
