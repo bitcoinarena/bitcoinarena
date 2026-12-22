@@ -833,13 +833,13 @@ export const NOTHING_IS_FUNDED = () => false;
 export const settleWaitsOn = (standing) => standing.filter((x) => (x.state === PROVISIONALLY_FINAL && !x.rerun) || x.holdsRound);
 
 /**
- * HOW AN OPEN RUN READS (kanban #6022): its state, and whether the window that state names has closed; null once nothing can move it (§13C's
+ * HOW AN OPEN RUN READS (kanban #6022): its state, the window that state names and whether it has closed; null once nothing can move it (§13C's
  * outcome written, or FINAL, which is kept). A close returns one per open run, and its finality watch reads them again.
  */
 function openReading(round, rid, eid) {
   if (round.noQuorum(eid)) return null;
   const f = resultFinality(round, rid, eid, { lookOnly: true });   // comparing decides nothing
-  return f.state === FINAL ? null : `${f.state} ${round.now() >= Number(f.closesAtMs ?? Infinity)}`;
+  return f.state === FINAL ? null : `${f.state} ${f.closesAtMs} ${round.now() >= Number(f.closesAtMs ?? Infinity)}`;
 }
 /** A finality watch runs its close again this long after the last, called for or not (kanban #6022): a move nothing else sees is settled late, not never. */
 const CLOSE_AGAIN_MS = 30 * 60000;
@@ -7212,7 +7212,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // signatures POSTed between ticks or while the close ran, §13C's outcome written, a second objection, its window closed (once: ORDER-2116).
     // A close that did not get to read the runs - it threw, or the no-quorum rule is still to decide one (path 3: measured, the watch stopped
     // with "still to decide", no signer node settled) - is due again.
-    const moved = () => !latest.read || latest.read.some((x) => openReading(round, roundIdBytes, x.entryId) !== x.was);
+    const moved = () => !latest?.read || latest.read.some((x) => openReading(round, roundIdBytes, x.entryId) !== x.was);
     // A run whose transcript is not posted yet: the close logic runs again,
     // which posts and gathers the signer nodes' postings (P2).
     const unposted = () => waitingOn().some((w) => w.published === false);
@@ -7330,13 +7330,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         try { standing = resultFinality(round, roundIdBytes, r.entryId); was = standing.state; } catch { continue; }
         if (was === FINAL) { try { await fileLateObjection(roundIdBytes, r.entryId, standing); } catch (e) { console.error(`[slash] ${e.message}`); } continue; }
         try { await gatherFinal(roundIdBytes, r.entryId); } catch (e) { console.error(`[final] ${e.message}`); }
-        if (pastWindow && isFinal(r.entryId) && ruled(was) && standing.published !== true) ruledRuns.push(r.entryId);
+        if (pastWindow && isFinal(r.entryId) && ruled(was)) ruledRuns.push(r.entryId);
       }
       if (shuttingDown) return;
       let closeDue = turned || moved() || unposted() || suspendedShort() || (pastWindow && postingShort())
         || round.now() - closedAtMs >= CLOSE_AGAIN_MS;
       // A RULED RUN'S PEERS ARE ASKED HERE ONLY WHEN NO CLOSE RUNS, which asks them itself, and after every other run's FINAL check above
-      if (!closeDue) {
+      if (!closeDue && ruledRuns.length) {
         for (const eid of ruledRuns) {
           await breathe();
           if (shuttingDown) return;

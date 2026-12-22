@@ -219,6 +219,15 @@ function answerToFinal(w, eid) {
   answers.set(w.at('reruns', eid), () => new Response(signed));
 }
 
+/** Seats A's and B's postings of the entry's transcript, held here only now: past their deadline, so it still reads VOID, and published. */
+function postLate(w, eid) {
+  const { playerPubkey, transcriptHash } = decodePlayerResult(splitSignedResult(w.a.round.results(w.rid, eid)[0].bytes).body);
+  for (const seat of w.seats.slice(0, 2)) {
+    const p = { roundId: w.rid, playerPubkey, transcriptHash, signerNodePubkey: seat.pubkey, blockHash: new Uint8Array(32).fill(7) };
+    w.a.round.putPosting(w.rid, eid, seat.pubkey, joinSignedPosting(encodeTranscriptPosting(p), schnorr.sign(transcriptPostingId(p), seat.secret)));
+  }
+}
+
 /** The next close throws as it reads the round's entries, as on a locked store. Returns whether it has. */
 function failNextClose(w) {
   const { round } = w.a;
@@ -253,6 +262,20 @@ test('a peer it cannot reach is asked on every pass, and its agreed re-run, take
   answers.set(`${w.peer}/reruns`, () => new Response(signed));
   assert.ok(await until(() => stateAt(w) === 'PROVISIONALLY_FINAL'), resultFinality(w.a.round, w.rid, w.eids[0]).why);
   assert.ok(await until(() => w.a.stakes() !== last), 'the close logic ran on the run it took');
+});
+
+test('a ruled run whose postings arrived late, beside a quiet one, is asked on every pass and closed on the re-run it takes', { timeout: 60000 }, async (t) => {
+  const w = await forfeitReopened(t, { players: 2, third: true });
+  const [late] = w.eids;
+  postLate(w, late);
+  assert.ok(ruledHereUnwritten(w));
+  assert.equal(resultFinality(w.a.round, w.rid, late).published, true);
+  await passesCloseNothing(w);
+  const last = w.a.stakes();
+  const signed = rerunsBy(w, w.seats.slice(1), late);
+  answers.set(w.at('reruns', late), () => new Response(signed));
+  assert.ok(await until(() => stateAt(w) === 'PROVISIONALLY_FINAL', 5000), resultFinality(w.a.round, w.rid, late).why);
+  assert.ok(await until(() => w.a.stakes() !== last, 5000), 'the close logic ran on the run it took');
 });
 
 test('an agreed re-run that goes straight to FINAL, its signatures in the same call, settles that pass', { timeout: 60000 }, async (t) => {
@@ -467,4 +490,33 @@ test('a waiting run is closed when its window closes, and again when a second ob
   assert.equal(stateOf(w, eid).state, 'VOID', stateOf(w, eid).why);
   assert.equal(round.noQuorum(eid), null, 'unwritten');
   assert.ok(await until(() => linesOn('VOID') > 0, 5000), 'the close logic ran on the VOID');
+});
+
+test('every run objected and re-run between two passes: the round stops waiting once their first window has closed', { timeout: 90000 }, async (t) => {
+  const w = await seven({ finality: { everyMs: 100, maxEveryMs: 200, windowMs: 500 } });
+  t.after(() => w.close());
+  const { round, settlements } = w.holder;
+  const names = ['agrees', 'dissents'];
+  for (const name of names) signRun(w, name, () => ({}));
+  const listed = (name) => money.some((m) => m.text.includes(`${toHex(w.runs[name].eid).slice(0, 8)} FAILED agreed=y live=PROVISIONALLY_FINAL`));
+  const at = win(w);
+  skipTo(at.openMs + 50);
+  assert.ok(await until(() => names.every(listed)), 'the close lists them waiting');
+  let settled = 0;
+  const settle = settlements.settle.bind(settlements);
+  settlements.settle = (...args) => { settled++; return settle(...args); };
+  await wait(1500);
+  assert.equal(settled, 0, 'the round waits on their first window');
+  await new Promise((done) => {
+    between = () => {
+      for (const name of names) {
+        round.object(w.rid, w.runs[name].eid, null, new Uint8Array([1]), testNow());
+        w.rerunBy(name, 6);
+      }
+      done();
+    };
+  });
+  for (const name of names) assert.ok(stateOf(w, w.runs[name].eid).rerun.runId, `${name} is on its re-run`);
+  skipTo(at.closeMs + 1000);
+  assert.ok(await until(() => settled > 0, 5000), 'the round settles without them');
 });
