@@ -144,8 +144,10 @@ test('a second row of an entry id is left out and counted, and the first row tak
   assert.deepEqual(got.entries[0].results, rowA.results);
 });
 
-test('the rows of several seats together may pass 4096: every one is counted', async () => {
-  const run = await read({ entries: Array.from({ length: 4096 }, (_, i) => row({ ...entry(0x0c), joinTick: i })) }, 1);
-  assert.equal(run.length, 4096 + 2);
+// a seat lists every entry it holds that is not void, and a stranger can have it hold one without a lock: an honest answer has no fixed number of rows
+test('honest seats that hold 4097 entries are read in full, and the round settles as it did', async () => {
+  const stored = Array.from({ length: 4095 }, (_, i) => row({ ...entry(0x0c), joinTick: i }));
+  const run = await read({ round: HONEST.round, entries: [...HONEST.entries, ...stored] }, keysHex.length);
+  assert.equal(run.length, 4097);
   assert.deepEqual(run.filter((e) => e.entryId === rowA.id || e.entryId === rowB.id), count(HONEST));
 });

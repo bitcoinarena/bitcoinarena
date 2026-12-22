@@ -29,7 +29,7 @@ import { serve } from '../src/server.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { assumeAssigned } from './assignment.js';
 import { lockPort, bondedChainSlot, bondedChainFor } from './lock-fixture.js';
-import { lnurl, nameAddress, closeRound as closeRoundLive } from './lock-round-fixture.js';
+import { lnurl, nameAddress, closeRound as closeRoundLive, untilEverySeatHolds } from './lock-round-fixture.js';
 import { testNow } from './test-clock.js';
 import { presentDay } from './window-fixture.js';
 import { b32, rand, RANDOMNESS, STAKE, WINDOW_MS, WINNER, LOSER, GENESIS_HASH, wordsAt, playFor, warmPlay, contractFor, say, secretScalar, opts, wait } from './window-fixture.js';
@@ -90,7 +90,7 @@ async function lockRound({ minScore = 1 } = {}) {
       assert.equal(r.status, 201, await r.text());
       assumeAssigned(d.round, rid, c.nodes);
     }
-    for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
+    await untilEverySeatHolds([a, b], (d) => d.dkg.signerNodeFor(c.nodes), async () => { for (const d of [a, b]) await d.dkg.run(c.nodes); }, 'the round\'s claim key');
     const held = a.dkg.signerNodeFor(c.nodes);
     assert.equal(held.ok, true, held.why);
     const beacon = slot.randomnessFor({ contract: c });

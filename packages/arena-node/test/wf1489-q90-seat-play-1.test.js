@@ -19,6 +19,7 @@ import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { CLOCK } from './block-clock.js';
 import { test } from 'node:test';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
+import { untilEverySeatHolds } from './lock-round-fixture.js';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
@@ -96,7 +97,7 @@ async function signerNodes({ endIn = 9000, lagB = 0 } = {}) {
       { const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) }); assert.equal(r.status, 201, await r.text()); }
       assumeAssigned(d.round, rid, c.nodes);
     }
-    for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
+    await untilEverySeatHolds([a, b], (d) => d.dkg.signerNodeFor(c.nodes), async () => { for (const d of [a, b]) await d.dkg.run(c.nodes); }, 'the round\'s claim key');
     return {
       get a() { return a; }, get b() { return b; }, c, rid, port, hiddenFromB, randomness, claimPk: a.dkg.signerNodeFor(c.nodes).pool.groupPublicKey,
       async downB() { await b.close(); },
