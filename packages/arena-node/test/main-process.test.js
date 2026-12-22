@@ -650,13 +650,13 @@ function byHashHeight(view, hash) {
   return view.blocks.findIndex((b) => toHex(Uint8Array.from(blockHashOf(b.header)).reverse()) === String(hash));
 }
 
-// (k) A FAILED TIP READ IS NOT KEPT (kanban #5936, from its review: the shared tip kept a rejected answer 5 s, so one failed
-// getblockcount failed every waiting view and each rested a minute). Eight views wait, four at a time (the read queue): the four
-// asking the one tip read that fails rest, the four behind them ask again and are read.
+// (k) A FAILED TIP READ FAILS NO VIEW AND IS NOT KEPT (kanban #5936, from its review: the shared tip kept a rejected answer 5 s,
+// so one failed getblockcount failed every waiting view and each rested a minute). Eight views wait on one tip read that fails:
+// all are read. Then the chain reorganises and one view's check of it meets a failed tip read: the next view's asks again.
 async function tipReadFails() {
   const f = chainFixture('main-tip-fails-', { committeePast: true });
   const btc = await fakeBitcoind(f.build(), '__cookie__:s3cret');
-  // the background readers of the tip are kept out, as in (c): only the eight views ask it while it is held
+  // the background readers of the tip with a switch are off, as in (c), so that the failures below meet the views' asks
   const child = startMain(f.store, { ...f.env(btc), ARENA_DUTY_POST: 'off', ARENA_CENSUS_KEY_FIRST_HEIGHT: 'off', ARENA_DEPARTURE_SCAN: '0', ARENA_BALLOT_EVERY_MS: '3600000' });
   try {
     const port = await child.up;
@@ -668,14 +668,33 @@ async function tipReadFails() {
     assert.match((await postRound(port, { ...f.contract, gameId: b32(7) })).text, /does not host game/);
     const release = btc.holdBlocks('getblockcount');
     const rounds = Array.from({ length: 8 }, (_, i) => ({ ...f.contract, censusHeight: f.CENSUS - 1 - i }));
-    for (const c of rounds) assert.equal((await postRound(port, c)).status, 202);
-    assert.equal(btc.heldAsks, 1, 'the views being read wait on one tip read');
+    const posting = Promise.all(rounds.map((c) => postRound(port, c)));
+    await until('the views ask the tip', 20000, async () => btc.heldAsks > 0);
+    // a post that reads the version floor's tip again (more than 5 s on) is answered only once released: not waited for
+    await Promise.race([posting, new Promise((r) => setTimeout(r, 3000))]);
     btc.failTips = 1;
     release();
+    await posting;
     const failures = () => child.err.match(/did not read: .*the fake fails a tip read/g)?.length ?? 0;
     const unread = async (c) => /no chain view/.test(await (await fetch(`http://127.0.0.1:${port}/committee?round=${toHex(roundId(c))}`)).text());
     await until('every view read or failed', 20000, async () => (await Promise.all(rounds.map(unread))).filter((x) => x).length === failures());
-    assert.equal(failures(), 4, 'the views that waited on the failed read, and no others');
+    assert.equal(failures(), 0, 'no view failed with the shared tip read');
+    assert.equal(btc.failTips, 0, 'the failed tip read was answered');
+    // THE FAILURE IS NOT KEPT FOR THE NEXT ASK: 10 s after their read the complete views are checked against the chain again, here
+    // another branch from block 30. The first view's check meets a failed tip read and leaves it; the others, asked within the same
+    // 5 s, read the tip again and one of them sees the branch.
+    const ask = (c) => fetch(`http://127.0.0.1:${port}/committee?round=${toHex(roundId(c))}`);
+    await new Promise((r) => setTimeout(r, 10100));
+    // the node's own timers check views too: the failure is armed once no tip was read for 5 s, so the first view's check reads it
+    await until('the shared tip old', 30000, async () => Date.now() - btc.calls.findLast((c) => c.method === 'getblockcount').atMs > 5100);
+    btc.serve(f.build({ length: 62, branchFrom: 30 }));
+    btc.failTips = 1;
+    await ask(rounds[0]);
+    await until('the first view\'s check asked the tip', 2000, async () => btc.failTips === 0);
+    await new Promise((r) => setTimeout(r, 500));   // the node has the failure before the others ask
+    await Promise.all(rounds.slice(1).map(ask));
+    await until('a view asked after the failed read sees the reorganisation', 4000, async () => /is another on the chain now/.test(child.out));
+    assert.doesNotMatch(child.out, new RegExp(`view ${rounds[0].censusHeight}:\\d+:\\d+: block \\d+ is another`), 'the failed read was the first view\'s');
     child.kill('SIGTERM');
     assert.equal((await child.exited).code, 0);
   } finally { child.kill('SIGKILL'); await btc.close(); }
@@ -697,7 +716,7 @@ test('main.js as the units run it', { concurrency: true }, async (t) => {
     t.test('(h) a census above the tip: 202 posted before the view and after it; grown to 38 and then 61, both rounds assigned; another census root still 409', censusAboveTip),
     t.test('(i) a tip below the first block the census reads: 202 posted before the seat looked at its chain and after; grown past the census, both rounds assigned', tipBelowFirstBlock),
     t.test('(j) a chain that drops below the first block while its view is read (shared tip 984, exact tip 983): the round posted after is 202; grown past the census, both rounds assigned', tipDropsBelowFirstBlock),
-    t.test('(k) one failed tip read with eight views waiting: the four asking it rest, the four behind them are read', tipReadFails),
+    t.test('(k) one failed tip read: eight views waiting on it are all read, and a view\'s reorg check after it asks again', tipReadFails),
     t.test('(g) the departure-anchor scan: its reads labelled \'departure\', 64 blocks at most a pass', departureScan),
   ]);
   t.diagnostic(`grow: the beacon named ${took.grow} ms after the chain grew; failed read: the next read ${took.fail} ms after the failure, then assigned by ${took.failBy}; failed re-read: assigned ${took.reread} ms after it`);

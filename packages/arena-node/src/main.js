@@ -555,7 +555,7 @@ if (url) {
   const VIEW_REREAD_MS = 10000;
   const VIEW_RECHECK_MS = VIEW_REREAD_MS;   // kanban #4147: a complete view's last block compared with the chain's, at most this often
   // ...and the tip asked once for all views at most every 5 s (kanban #4147: one getblockcount per view per pass would scale with the views)
-  // A FAILED ASK IS NOT KEPT (kanban #5936): kept 5 s, one failure of bitcoind failed every view that waited its turn in the read queue
+  // A FAILED ASK IS NOT KEPT (kanban #5936): kept 5 s, one failure of bitcoind was every view's answer for those 5 s
   let tipSeen = null;
   const sharedTip = () => {
     if (tipSeen && Date.now() - tipSeen.atMs < 5000) return tipSeen.p;
@@ -573,7 +573,8 @@ if (url) {
     // yet either (kanban #5936 round 3, from its review: shared tip 984, then 983, gave the same view of no blocks)
     const first = censusFirstBlock(contract.censusHeight, networkOf(contract.networkId));
     const notYet = () => Object.assign(new Error('this chain has not reached the first block that census reads'), { notYet: true });
-    if (await sharedTip() < first) throw notYet();
+    // a failed shared ask fails no view: "not known to be too low", the exact tip is asked below
+    if (await sharedTip().catch(() => Infinity) < first) throw notYet();
     const seen = await beacon.refresh(contract);
     const tip = Number(await call('getblockcount'));
     if (tip < first) throw notYet();
