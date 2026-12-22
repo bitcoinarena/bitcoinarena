@@ -192,7 +192,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   // A certificate the seat serves (GET /lock-set) that stands against the committee gives the seats exactly (certifiedSeats); without one, an entry
   // no seat served a reveal for and that the committee agreed VOID 0 is taken as unseated. Every entry that revealed stays seated, so a committee
   // that VOIDs a seated forfeiter leaves its opponent fewer than `players` - VOID for all here too - and its WIN still differs from that.
-  async function seatedOf({ base, roundId, c, committee, game, entries, agreed, revealOf, cutoff }) {
+  async function certifiedOf({ base, roundId, c, committee, game, cutoff }) {
     if (typeof verify === 'function' && certifiesLockSet(c, true)) {
       try {
         const signal = cutoff ? AbortSignal.any([cutoff, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
@@ -203,31 +203,38 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
           const st = lockSetCertificateStands(fromHex(ls.certificate), { roundId, committee, threshold, entryCloseMs: c.entryCloseMs, verify });
           if (st.ok) return new Set(certifiedSeats(st.entries, c, game.players));
         }
-      } catch { /* no certificate from this seat: the agreed VOIDs below */ }
+      } catch { /* no certificate from this seat: the agreed VOIDs (countedOf) */ }
     }
-    const voidOf = new Set(agreed.results.filter((x) => x.outcome === VOID && x.score === 0).map((x) => toHex(x.entryId)));
-    return new Set(entries.map((e) => toHex(e.entryId)).filter((h) => revealOf.has(h) || !voidOf.has(h)));
+    return null;
   }
   // A RESULT COUNTS ONLY WHERE ITS TRANSCRIPT NAMES THE ENTRY (kanban #6047): a PlayerResult carries no entry id, so a seat hung a player's real
-  // signatures on a made-up entry of their key, beside the real one or in its place. A head-to-head result signs the hash of its entry's reveal
-  // record (verify.js #revealRecord: entry id || move || salt, or entry id || 0xff), which no other entry's equals. A reveal any seat served
-  // counts: a seat may lack one the committee signed over. An answer with an entry no agreed result names is no answer
+  // signatures on a made-up entry of their key, beside the real one or in its place, or on the player's other entry. A head-to-head result signs
+  // the hash of its entry's reveal record (verify.js #revealRecord: entry id || move || salt, or entry id || 0xff), which no other entry's equals.
+  // A reveal any seat served counts: a seat may lack one the committee signed over. So every seat is read before any answer is counted
   const recordHash = (entryId, reveal) => toHex(transcriptBytesHash(Uint8Array.of(...entryId, ...(reveal ? [reveal.move, ...reveal.salt] : [0xff]))));
-  function namingAnswers(read, contract, committee) {
+  function recordsOf(answers) {
     const records = new Map();
-    for (const a of read) for (const { entryId, reveal } of a ? a.check.entries : []) {
+    for (const { entryId } of answers.flatMap((a) => a.entries)) {
       const id = toHex(entryId);
-      if (!records.has(id)) records.set(id, new Set([recordHash(entryId, null)]));
-      if (reveal) records.get(id).add(recordHash(entryId, reveal));
+      if (!records.has(id)) records.set(id, new Set([null, ...answers.map((a) => a.revealOf.get(id))].map((reveal) => recordHash(entryId, reveal))));
     }
-    const named = ({ entryId, results }) => ({ entryId,
-      results: results.filter((b) => records.get(toHex(entryId)).has(toHex(decodePlayerResult(splitSignedResult(b).body).transcriptHash))) });
-    return read.map((a) => {
-      if (!a) return null;
-      const entries = a.rows.map(named);   // nothing dropped: the agreed results its read counted stand
-      const whole = entries.every((e, k) => e.results.length === a.rows[k].results.length);
-      return whole || h2hAgreedResultsOf({ contract, committee, entries }).ok ? a : null;
-    });
+    return records;
+  }
+  // one seat's answer counted over the results that name their entry; null while one of its entries has no agreed result among them
+  function countedOf({ roundId, c, committee, game }, { entries: rows, revealOf, certified, seat }, records) {
+    const entries = rows.map((e) => ({ ...e,
+      results: e.results.filter((b) => records.get(toHex(e.entryId)).has(toHex(decodePlayerResult(splitSignedResult(b).body).transcriptHash))) }));
+    const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
+    if (!agreed.ok) return null;
+    let seated = certified;
+    if (!seated) {
+      const voidOf = new Set(agreed.results.filter((x) => x.outcome === VOID && x.score === 0).map((x) => toHex(x.entryId)));
+      seated = new Set(entries.map((e) => toHex(e.entryId)).filter((h) => revealOf.has(h) || !voidOf.has(h)));
+    }
+    const check = { roundId, decide: game.decide, config: game.config, moveCount: game.moveCount, players: game.players, seated,
+      entryCloseMs: c.entryCloseMs, revealWindowMs: revealWindowOf(c),
+      entries: entries.map((e) => ({ entryId: e.entryId, entryKey: e.entry.sessionPubkey, commit: e.entry.commit, reveal: revealOf.get(toHex(e.entryId)) || null })) };
+    return { check, agreedHash: agreed.resultsHash, seat };
   }
   // `from` the index of the first seat asked (kanban #4512: the auditor reads the next seats when one seat's reveals differ); the answer names
   // the seat it came from (`seat`)
@@ -247,14 +254,13 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
       else { timer = setTimeout(quit, Math.ceil(maxWaitMs)); timer.unref?.(); }
     }
     try {
-      const read = namingAnswers(await Promise.all(all.map((seat, i) => answerOf(roundId, c, committee, game, seat, i, stop?.signal))), c, committee);
-      const every = new Set();
-      for (const a of read) if (a) for (const e of a.check.entries) every.add(toHex(e.entryId));
-      for (let i = Math.max(0, Number(from) || 0); i < read.length; i++) {
-        const a = read[i];
-        if (a && a.check.entries.length === every.size) return a;   // its ids are distinct (#5389) and all in `every`: all of them
-      }
-      return null;
+      const answers = (await Promise.all(all.map((seat, i) => answerOf(roundId, c, committee, game, seat, i, stop?.signal)))).filter(Boolean);
+      const records = recordsOf(answers);
+      const counted = answers.map((a) => countedOf({ roundId, c, committee, game }, a, records)).filter(Boolean);
+      const every = new Set(counted.flatMap((d) => d.check.entries.map((e) => toHex(e.entryId))));
+      const first = Math.max(0, Number(from) || 0);
+      // its ids are distinct (#5389) and all in `every`: all of them
+      return counted.find((d) => d.seat >= first && d.check.entries.length === every.size) || null;
     } finally { clearTimeout(timer); }
   }
   async function answerOf(roundId, c, committee, game, seat, i, cutoff) {
@@ -273,9 +279,10 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
             // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
             // check, which threw 'two entries share an id' and ended the audit as 'no answer' for good, so one seat first in order stopped them all
             if (new Set(entries.map((e) => toHex(e.entryId))).size !== entries.length) throw new Error('an entry is named twice');
-            const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
-            if (!agreed.ok) throw new Error(agreed.why);   // kanban #4513: one seat's short /audit-run does not stop the next seat being asked
-            return { entries, agreed };
+            // kanban #4513: one seat's short /audit-run does not stop the next seat being asked. An early way out only: countedOf counts again
+            const early = h2hAgreedResultsOf({ contract: c, committee, entries });
+            if (!early.ok) throw new Error(early.why);
+            return entries;
           }),
           orLeave(async () => {
             const r = await fetcher(`${base}/reveals?round=${toHex(roundId)}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
@@ -283,12 +290,9 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
           }),
         ];
         await Promise.allSettled(reads);   // no read runs on into the next pass
-        const [{ entries, agreed }, revealOf] = await Promise.all(reads);
-        const seated = await seatedOf({ base, roundId, c, committee, game, entries, agreed, revealOf, cutoff });   // kanban #4563
-        const check = { roundId, decide: game.decide, config: game.config, moveCount: game.moveCount, players: game.players, seated,
-          entryCloseMs: c.entryCloseMs, revealWindowMs: revealWindowOf(c),
-          entries: entries.map((e) => ({ entryId: e.entryId, entryKey: e.entry.sessionPubkey, commit: e.entry.commit, reveal: revealOf.get(toHex(e.entryId)) || null })) };
-        return { check, rows: entries, agreedHash: agreed.resultsHash, seat: i };
+        const [entries, revealOf] = await Promise.all(reads);
+        const certified = await certifiedOf({ base, roundId, c, committee, game, cutoff });   // kanban #4563
+        return { entries, revealOf, certified, seat: i };
       } catch { /* no answer from this seat */ }
     return null;
   }

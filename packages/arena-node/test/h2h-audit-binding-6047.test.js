@@ -13,6 +13,7 @@ import { headToHeadCommit, VERDICT } from '../../arena-protocol/src/head-to-head
 import { h2hResultsHash, h2hCheck, decodeH2hAudit } from '../../arena-protocol/src/h2h-audit.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { encodePlayerResult, resultId, joinSignedResult } from '../../arena-protocol/src/result.js';
+import { lockSetOf, lockSetId, lockSetSignatureId, encodeLockSetCertificate, lockSetCertificateStands } from '../../arena-protocol/src/lock-set.js';
 import { transcriptBytesHash } from '../../arena-protocol/src/posting.js';
 import { DELIVERED, FAILED, FORFEIT, VOID } from '../../arena-protocol/src/payout.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
@@ -35,9 +36,11 @@ const decide = (moves) => {
   return Object.fromEntries(moves.map((m) => [m.key, VERDICT.LOSS]));
 };
 
-function entryOf(n, move, { commit = true, world = n } = {}) {
-  const player = taggedHash('test/6047-key', Uint8Array.of(n)), salt = taggedHash('test/6047-salt', Uint8Array.of(n));
-  const contract = { roundId: RID, playerPubkey: player, sessionPubkey: player, stakeCommitment: fill(3), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
+const keyOf = (n) => taggedHash('test/6047-key', Uint8Array.of(n));
+/** `player` is the key its results name: the session key, `sessionOf` another player's when the two share one. */
+function entryOf(n, move, { commit = true, world = n, sessionOf = n } = {}) {
+  const player = keyOf(sessionOf), salt = taggedHash('test/6047-salt', Uint8Array.of(n));
+  const contract = { roundId: RID, playerPubkey: keyOf(n), sessionPubkey: player, stakeCommitment: fill(3), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
     joinTick: 0, worldSecret: fill(world), vssSharesRef: fill(3), stakePoint: fromHex('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'),
     feePreimage: fill(3), stakeLockOutpoint: { txid: fill(1), outIdx: 1n }, feeLockOutpoint: { txid: fill(2), outIdx: 2n }, claimKeyAttestationRef: fill(3),
     ...(commit ? { commit: headToHeadCommit({ roundId: RID, entryKey: player, move, salt }) } : {}) };
@@ -56,20 +59,27 @@ const played = (e, outcome, score, revealed) => ({ e, outcome, score, revealed,
 const answer = (entries, reveals = entries.filter((x) => x.revealed)) => ({ run: { entries: entries.map((x) => x.row) }, rev: { reveals: reveals.map((x) => reveal(x.e)) } });
 const truthOf = (entries) => toHex(h2hResultsHash(entries.map((x) => ({ entryId: x.e.id, outcome: x.outcome, score: x.score }))));
 
-const netOver = (answers) => h2hAuditorNet({
+const FREE = { gameVerifySlots: 7, entryCloseMs: CLOSE };
+const PAID = { ...FREE, protocolVersion: 40, stakeMsat: 1000n };
+const netOver = (answers, { contract = FREE, game = decide } = {}) => h2hAuditorNet({
   seatsFor: () => answers.map((_, i) => `http://seat-${i}`), committeeFor: () => SEATS.map((s) => s.pubkey),
-  contractOf: () => ({ gameVerifySlots: 7, entryCloseMs: CLOSE }), decodeEntry: decodeEntryContract, entryIdOf: entryId,
-  decideFor: () => ({ decide, config: null, moveCount: 3, players: 2 }), revealWindowOf: () => 10_000n,
-  fetcher: async (url) => { const a = answers[Number(url.match(/seat-(\d+)/)[1])]; return Response.json(url.includes('/reveals') ? a.rev : a.run); },
+  contractOf: () => contract, decodeEntry: decodeEntryContract, entryIdOf: entryId,
+  decideFor: () => ({ decide: game, config: null, moveCount: 3, players: 2 }), revealWindowOf: () => 10_000n,
+  verify: (signature, digest, key) => schnorr.verify(signature, digest, key),
+  fetcher: async (url) => {
+    const a = answers[Number(url.match(/seat-(\d+)/)[1])];
+    if (url.includes('/lock-set')) return a.certificate ? Response.json({ certificate: a.certificate }) : new Response('', { status: 404 });
+    return Response.json(url.includes('/reveals') ? a.rev : a.run);
+  },
 });
 
 /** What one drawn auditor does with these seats' answers: the posted hash (or none), and how the round ended for it. */
-async function auditOf(answers, truth) {
+async function auditOf(answers, truth, round) {
   const posted = [];
   const auditor = new H2hAuditor({
     selfKey: node(99).pubkey, prove: () => new Uint8Array(81), outputOf: () => fill(0), sign: () => new Uint8Array(64),
     due: () => [{ roundId: RID, closeMs: Date.now() + 60_000 }], eligibleFor: () => ({ eligible: new Map([[toHex(node(99).pubkey), 1n]]), total: 1n }),
-    dataFor: netOver(answers).dataFor, post: async (bytes) => { posted.push(toHex(decodeH2hAudit(bytes).resultsHash)); return 1; },
+    dataFor: netOver(answers, round).dataFor, post: async (bytes) => { posted.push(toHex(decodeH2hAudit(bytes).resultsHash)); return 1; },
   });
   await auditor.pass();
   const done = auditor.done.get(toHex(RID)) || 'no answer yet';
@@ -94,6 +104,52 @@ test('#6047 a made-up entry carrying a real player\'s signatures: the honest sea
         want[name] = ['audited, the honest hash', 'no answer yet, nothing posted'];
       }
     }
+  }
+  assert.deepEqual(got, want);
+});
+
+/** `onto` as one seat lists it, `results` in place of its own. */
+const listing = (onto, results) => ({ ...onto, row: { ...onto.row, results } });
+/** `from`'s signatures moved onto `onto`'s row, ahead of its own: each signer's first record is the one counted. */
+const moved = (from, onto) => listing(onto, [...from.row.results, ...onto.row.results]);
+function certificateOf(entries) {
+  const set = lockSetOf({ roundId: RID, entries: entries.map((x) => x.e.id) });
+  const atMs = CLOSE + 100n, digest = lockSetSignatureId({ setId: lockSetId(set), atMs });
+  return toHex(encodeLockSetCertificate({ set, sigs: SEATS.slice(0, 5).map((s) => ({ key: s.pubkey, atMs, sig: schnorr.sign(digest, s.secret) }))
+    .sort((a, b) => (toHex(a.key) < toHex(b.key) ? -1 : 1)) }));
+}
+
+test('#6047 signatures moved from one of a player\'s entries to another are not counted: no wrong hash and no false "differs"', async () => {
+  const A = played(entryOf(1, 1), DELIVERED, 2, true), B = played(entryOf(2, 0), FAILED, 0, true), C = played(entryOf(3, 2), FAILED, 0, true);
+  const A2 = played(entryOf(1, 0, { world: 50 }), VOID, 0, false), B2 = played(entryOf(2, 1, { world: 51 }), VOID, 0, false);
+  const second = played(entryOf(1, 0, { world: 52 }), FAILED, 0, true);
+  // two other players whose entries share the session keys of A and B
+  const E = played(entryOf(4, 0, { sessionOf: 1 }), VOID, 0, false), F = played(entryOf(5, 1, { sessionOf: 2 }), VOID, 0, false);
+  const oneWins = (moves) => Object.fromEntries(moves.map((m) => [m.key, m.move === 1 ? VERDICT.WIN : VERDICT.LOSS]));
+  const mine = [A, second, A2], mineBad = (mix) => [listing(A, mix(A2, A)), listing(second, mix(A2, second)), A2];
+  const ahead = mineBad((from, onto) => moved(from, onto).row.results);
+  const BOTH = 'audited, the honest hash', NONE = 'no answer yet, nothing posted';
+  // name: [the honest round, what one dishonest seat lists and reveals, what a pass ends with when only such seats answer]
+  const rows = {
+    '1A all VOID, three entries of one player': [mine, answer(ahead, []), NONE],
+    '1A paid, the certificate at the honest seats only': [mine, answer(ahead, []), NONE, { contract: PAID }, certificateOf([A, second])],
+    '1B all VOID, two players with an unseated entry each': [[A, B, A2, B2], answer([moved(A2, A), moved(B2, B), A2, B2], []), NONE],
+    '1C one of three seated entries VOID': [[A, B, C, A2], answer([moved(A2, A), B, C, A2], [B, C]), NONE, { game: oneWins }],
+    '1D two entries of one player, swapped': [[A, second], answer([moved(second, A), moved(A, second)]), BOTH],
+    '1E players sharing a session key': [[A, B, E, F], answer([moved(E, A), moved(F, B), E, F], []), NONE],
+    'between the real ones': [mine, answer(mineBad((from, onto) => from.row.results.flatMap((r, i) => [r, onto.row.results[i]])), []), NONE],
+    'behind the real ones': [mine, answer(mineBad((from, onto) => [...onto.row.results, ...from.row.results]), []), NONE],
+    'from fewer than a quorum of signers': [mine, answer(mineBad((from, onto) => [...from.row.results.slice(0, 2), ...onto.row.results]), []), NONE],
+    'a DELIVERED ahead of a real VOID': [[A, B, A2], answer([A, B, moved(A, A2)]), BOTH],
+  };
+  const got = {}, want = {};
+  for (const [name, [entries, bad, alone, round = {}, certificate]] of Object.entries(rows)) {
+    if (certificate) assert.ok(lockSetCertificateStands(fromHex(certificate), { roundId: RID, committee: SEATS.map((s) => s.pubkey), threshold: 5,
+      entryCloseMs: CLOSE, verify: (signature, digest, key) => schnorr.verify(signature, digest, key) }).ok);
+    const honest = { ...answer(entries), certificate }, truth = truthOf(entries);
+    got[name] = [];
+    for (const dishonest of [1, 2, 7]) got[name].push(await auditOf([...Array(dishonest).fill(bad), ...Array(7 - dishonest).fill(honest)], truth, round));
+    want[name] = [BOTH, BOTH, alone];
   }
   assert.deepEqual(got, want);
 });

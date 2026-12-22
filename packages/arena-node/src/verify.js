@@ -1136,7 +1136,7 @@ export class Verifier {
    * A HEAD-TO-HEAD ROUND'S CLOSE: the other seats' reveals first (so every seat decides from the same moves),
    * then the game's decide over all of them (head-to-head.js headToHeadResults: WIN / DRAW / LOSS onto the payout rule,
    * FORFEIT for no reveal), then one signed result per entry through #sign - its transcript hash the digest of the entry's
-   * reveal (32 zero bytes for none), its core the round's decide adapter. One promise per entry, as a replayed close.
+   * reveal (entry id || 0xff for none, #revealRecord), its core the round's decide adapter. One promise per entry, as a replayed close.
    */
   #headToHeadClose(roundIdBytes, contract, found, only = null) {
     // AN ENTRY BELOW THE ROUND'S THRESHOLD IS NO MEMBER (§17, kanban #1071): it is not decided, played against or signed for
