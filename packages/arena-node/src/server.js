@@ -8246,11 +8246,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   /** HOW THE ROUND SETTLED, read from every one of its seats that answers (GET /audit-run), each entry and signature checked by settledEntries: the union, so a seat can hold back and cannot add */
   const settledRunOf = async (contract, rid) => {
     const ridHex = toHex(rid), byEntry = new Map();
-    const take = (run) => { for (const e of (run && run.entries) || []) {
-      const had = byEntry.get(e.id) || { id: e.id, entry: e.entry, results: [], reruns: [], finals: [] };
-      for (const k of ['results', 'reruns', 'finals']) for (const x of e[k] || []) if (!had[k].includes(x)) had[k].push(x);
-      byEntry.set(e.id, had);
-    } };
+    const take = (run, maxResults = Infinity) => {
+      const seen = new Set();
+      for (const e of (run && run.entries) || []) {
+        if (!e || seen.has(e.id)) continue;
+        seen.add(e.id);
+        const had = byEntry.get(e.id) || { id: e.id, entry: e.entry, results: [], reruns: [], finals: [] };
+        for (const k of ['results', 'reruns', 'finals']) {
+          const list = k === 'results' ? (Array.isArray(e[k]) ? e[k] : []).slice(0, maxResults) : (e[k] || []);
+          for (const x of list) if (!had[k].includes(x)) had[k].push(x);
+        }
+        byEntry.set(e.id, had);
+      }
+    };
     // each answer read up to the largest an honest seat sends for this round (kanban #5870, #5525's ceiling): the 8 MiB peer cap cut an honest
     // wide round, and past the ceiling the seat counts as no answer (the ceiling replaces the door's 8 MiB on these answers, capAnswer)
     const keys = roundSeatKeys(contract, rid), runFetch = auditRunFetch(fetch, keys.length);
@@ -8258,7 +8266,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (k === toHex(round.pubkey)) return;
       const u = urlOfKey.get(k);
       if (!u) return;
-      try { const r = await runFetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); if (r.ok) take(await r.json()); }
+      try { const r = await runFetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); if (r.ok) take(await r.json(), keys.length); }
       catch (e) { if (e && e.code === 'ANSWER_TOO_LARGE') console.log(`#5870 [slash] ${ridHex.slice(0, 16)}: ${u} /audit-run: answer over the protocol's largest honest size (${e.message}) - no answer`); }
     }));
     if (round.get(Buffer.from(rid))) take({ entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),

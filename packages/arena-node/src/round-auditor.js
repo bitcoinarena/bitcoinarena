@@ -15,6 +15,7 @@
 import { auditAlpha, isAuditor, auditResultsHash, encodeAudit, auditId, AUDIT_LEAD_MS, auditTickHash } from '../../arena-protocol/src/auditor.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { auditsBlindOn } from './test-dissent.js';
+import { resultOfAnother } from './verdict.js';
 import { answersUpTo, textHead, PEER_WAIT_MS } from './peer-read.js';
 import { auditRunMaxBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes, BUNDLE_MIN_RATE } from '../../arena-protocol/src/audit-answers.js';
 
@@ -166,8 +167,8 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
   // every honest seat refuses. The auditor now reads GET /audit-run at every seat and takes the union (as settledRunOf does at the arbiter):
   // an entry's results are signatures, counted by agreedRunsOf against the committee, so a seat can hold back and cannot add a run. An entry
   // with no agreed run that only one of several answering seats lists is that seat's word and is left out; any other entry with no agreed
-  // run still waits for the next pass. Bounded: at most MAX_ENTRIES entries and MAX_RESULTS results an entry.
-  const MAX_ENTRIES = 4096, MAX_RESULTS = 64;
+  // run still waits for the next pass. Bounded: at most MAX_ENTRIES entries and committee.length results per seat and entry.
+  const MAX_ENTRIES = 4096;
   async function entriesFor(roundId) {
     const contract = contractOf(roundId), committee = committeeFor(roundId);
     if (!contract || !committee || !committee.length) return null;
@@ -187,8 +188,11 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
         for (const x of (j && Array.isArray(j.entries) ? j.entries : []).slice(0, MAX_ENTRIES)) {
           const entry = decodeEntry(fromHexStr(x.entry));
           if (toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
-          rows.push({ entryId: entryIdOf(entry), entry, results: (Array.isArray(x.results) ? x.results : []).slice(0, MAX_RESULTS).map(String) });
+          const results = (Array.isArray(x.results) ? x.results : []).slice(0, committee.length).map(String)
+            .filter((s) => !resultOfAnother(fromHexStr(s), roundId, entry.playerPubkey));
+          rows.push({ entryId: entryIdOf(entry), entry, results });
         }
+        if (new Set(rows.map((r) => toHex(r.entryId))).size !== rows.length) throw new Error('two rows share an entry id');
       } catch (e) { log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} hands an entry that does not read: ${e.message}`); return null; }
       return { seat, rows };
     }));
@@ -201,7 +205,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
         const k = toHex(row.entryId);
         if (!byEntry.has(k) && byEntry.size >= MAX_ENTRIES) continue;
         const had = byEntry.get(k) || { entryId: row.entryId, entry: row.entry, results: new Set(), seats: [] };
-        for (const x of row.results) if (had.results.size < MAX_RESULTS * seats.length) had.results.add(x);
+        for (const x of row.results) if (had.results.size < committee.length * seats.length) had.results.add(x);
         if (!had.seats.includes(a.seat)) had.seats.push(a.seat);
         byEntry.set(k, had);
       }
