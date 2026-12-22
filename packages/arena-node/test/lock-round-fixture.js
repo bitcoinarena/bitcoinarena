@@ -25,8 +25,11 @@ import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
 // the claim key's lead before a paying round's entry close (ruling #4055 (5): 30 s) and 30 s for the members' runs themselves - seven members'
 // runs took over 10 s in a full parallel run (load 39 on the test machine, h2h-lock-set-2561)
 const KEY_LEAD_MS = DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 30000;
-// the most a paying round whose key is still to be made starts after its entry close: its DKG deadline (start - 90 s) is then 60 s before the close
+// the most a future round starts after its entry close: for a key still to be made, its DKG deadline (start - 90 s) is then 60 s before the close
 const START_AFTER_CLOSE_MS = 30000;
+// the least time a later round whose key is already held keeps from now to its entry close (kanban #5829); 20 s keeps three back-to-back
+// head-to-head closes inside MATCH_CONTINUE_MS (60 s)
+const HELD_CLOSE_LEAD_MS = 20000;
 import { resultFinality } from '../src/finality.js';
 import { PROVISIONALLY_FINAL } from '../../arena-protocol/src/objection.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
@@ -139,7 +142,7 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
 // landed after the members' last run had returned, and the test's first step met "this node has no share of that committee's key yet".
 // `run` runs the members once; it is run, a short pause apart, until `holds(seat)` is ok at every seat, for at most KEY_SHARED_MS.
 const KEY_SHARED_MS = 60000;
-async function untilEverySeatHolds(nodes, holds, run, what) {
+export async function untilEverySeatHolds(nodes, holds, run, what) {
   const short = () => nodes.map((d, i) => [i, holds(d)]).filter(([, h]) => !h.ok).map(([i, h]) => `seat ${i}: ${h.why}`);
   const stop = Date.now() + KEY_SHARED_MS;
   for (let first = true; short().length && Date.now() < stop; first = false) { if (!first) await wait(100); await run(); }
@@ -167,7 +170,8 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
   // and attest no key for it ("this signer node holds no claim key for that round"). The fixtures' rounds close their entries a few seconds
   // after they are built - a lead the ruling leaves no room for - so a paying round is moved later by what it lacks: a key still to be made
   // (just below) forms at least KEY_LEAD_MS before its entry close, a key the committee already holds (a second round on the same nodes)
-  // formed 30 s before it. Every interval of the round is kept; `endMs` (w.endMs) moves with it. Not moved: a test that already gives that
+  // formed 30 s before it and keeps at least HELD_CLOSE_LEAD_MS (20 s) from now to its entry close (kanban #5829). Every interval of the
+  // round is kept; `endMs` (w.endMs) moves with it. Not moved: a test that already gives that
   // lead, a round in 1970 (`endMs: null`), and a round whose entries closed before it was built (the fixture's default) - such a round is
   // never VOID for its key (server.js claimKeyVoid), and its tests post entries at once.
   // RULED #4454 (comment 13606): a round of protocol 40+ runs the #4095 attempt clock with no date read, free rounds too (ruling #4055 (5)
@@ -178,16 +182,17 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
     const held = a.dkg.signerNodeFor(drafted.nodes).ok;
     if (drafted.stakeMsat > 0n) {
       const formedAt = held ? a.dkg.formedAtMs(drafted.nodes) : testNow() + KEY_LEAD_MS - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
-      const lacking = formedAt === null ? 0n : BigInt(formedAt + DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 1) - drafted.entryCloseMs;
+      const from = Math.max(formedAt === null ? 0 : formedAt + DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 1, testNow() + HELD_CLOSE_LEAD_MS);
+      const lacking = BigInt(from) - drafted.entryCloseMs;
       if (lacking > 0n) { endMs = Number(BigInt(endMs) + lacking); drafted = presentDay(first, endMs); }
     }
-    // AND ITS KEY CAN FORM IN TIME (kanban #3919): no attempt is signed before the DKG deadline, the seating close + 30 s = start - 90 s
+    // AND ITS KEY CAN FORM IN TIME (kanban #3919, #5829): no attempt is signed before the DKG deadline, the seating close + 30 s = start - 90 s
     // (server.js claimKeyTiming), nor from 30 s before the entry close. The template closes the entries 58.5 s before the start, which
-    // leaves the members 1.5 s between the two - at load 30 on the test machine their runs took longer and the key never stood. A round whose key
-    // is still to be made starts at most 30 s after its close here (the deadline 60 s before the close), and its committee time stays the
-    // protocol's 60 s (MIN_ENTRY_WINDOW_MS) before the start - its entries open earlier; its end follows the start.
+    // leaves only 1.5 s between committee time and entry close - under load a handout or key run misses it even when the key is already held.
+    // Every round whose entries are still to come starts at most 30 s after its close here, and its committee time stays the protocol's 60 s
+    // (MIN_ENTRY_WINDOW_MS) before the start - its entries open earlier; its end follows the start.
     const roomy = drafted.entryCloseMs + BigInt(START_AFTER_CLOSE_MS);
-    if (!held && drafted.startTimeMs > roomy) {
+    if (drafted.startTimeMs > roomy) {
       const committee = drafted.committeeTimeMs < roomy - MIN_ENTRY_WINDOW_MS ? drafted.committeeTimeMs : roomy - MIN_ENTRY_WINDOW_MS;
       drafted = { ...drafted, startTimeMs: roomy, committeeTimeMs: committee };
       endMs = Number(roundEndMs(drafted));

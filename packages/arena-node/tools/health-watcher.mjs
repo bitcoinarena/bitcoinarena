@@ -88,7 +88,7 @@ export function config(env = process.env, argv = []) {
     // two passes; such an app alerts only after this many passes (about 9 min). Nothing listed at all still alerts after HW_CONFIRM_PASSES.
     unseatedPasses: n('HW_UNSEATED_PASSES', 3),
     repeatMs: n('HW_REPEAT_MIN', 60) * 60000,           // the same alert again at most this often
-    seatDownAlertMs: n('HW_SEAT_DOWN_ALERT_MIN', 10) * 60000,   // kanban #2773: and a 30 s check fails too (pass)
+    seatDownAlertMs: n('HW_SEAT_DOWN_ALERT_MIN', 5) * 60000,    // kanban #2773: and a 30 s check fails too (pass); #6007: 5 min (was 10), also in a planned window
     seatRecheckMs: n('HW_SEAT_RECHECK_S', 30) * 1000,
     restartGapMs: n('HW_RESTART_GAP_MIN', 10) * 60000,  // one seat restart in this long, any seat
     restartSameMs: n('HW_RESTART_SAME_MIN', 60) * 60000,// the same seat at most once in this long

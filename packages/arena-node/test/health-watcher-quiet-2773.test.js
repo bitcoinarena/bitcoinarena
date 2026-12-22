@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #2773 (the owner 2026-11-21 22:01 CET: "Warnungen minimieren ausser sie sind wirklich akkurat und wichtig"): the watcher posted
 // four "seat N not answering · down 3 min (no answer in 8 s)" alerts for a stall at load 12.9; all seven seats answered right after.
-// Now: a seat is alerted only after 10 min down AND a failed 30 s check, all seats in one message; every seat down at once; a
+// Now: a seat is alerted only after 5 min down (#6007 owner 2026-12-20; was 10) AND a failed 30 s check, all seats in one message; every seat down at once; a
 // "resolved" only for what was posted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,14 +27,14 @@ function world({ down = [], answersSlow = false } = {}) {
 }
 const seatPosts = (w) => w.posts.filter((t) => /not answering|every seat/.test(t));
 
-test('#2773 a one-pass stall and a few-pass stall (6 min) are logged, never posted, and nothing is "resolved"', async () => {
+test('#2773 a one-pass stall and a few-pass stall (3 min) are logged, never posted, and nothing is "resolved"', async () => {
   const w = world({ down: STALL });
   const r = await w.pass();
   assert.ok(r.problems.some((p) => p.key === `seat-down:${seat(2)}`) || true);
   w.down.clear();
   for (let i = 0; i < 3; i++) await w.pass();
   for (const s of STALL) w.down.add(s);
-  for (let i = 0; i < 3; i++) await w.pass();      // down at +0, +3, +6 min
+  for (let i = 0; i < 2; i++) await w.pass();      // down at +0, +3 min (#6007: 5 min alerts)
   assert.ok(w.r.problems.some((p) => p.key === `seat-down:${seat(6)}` && !p.alert), 'in the log');
   w.down.clear();
   for (let i = 0; i < 3; i++) await w.pass();
@@ -42,13 +42,13 @@ test('#2773 a one-pass stall and a few-pass stall (6 min) are logged, never post
   assert.equal(w.posts.filter((t) => /RESOLVED/.test(t)).length, 0);
 });
 
-test('#2773 a 10-min outage of four seats: posted once, as one message; resolved once when they answer', async () => {
+test('#2773 a 6-min outage of four seats (#6007: 5 min, was 10): posted once, as one message; resolved once when they answer', async () => {
   const w = world({ down: STALL });
-  for (let i = 0; i < 4; i++) await w.pass();      // +0 .. +9 min: not yet
+  for (let i = 0; i < 2; i++) await w.pass();      // +0 .. +3 min: not yet
   assert.deepEqual(seatPosts(w), []);
-  await w.pass();                                  // +12 min
+  await w.pass();                                  // +6 min
   assert.equal(seatPosts(w).length, 1, w.posts.join('\n---\n'));
-  assert.match(seatPosts(w)[0], /^\[health-watcher\] #759 @\S+ PROBLEM: seats 2, 5, 6, 7 not answering for 12 min\n• seat 2: down 12 min \(no answer in 8 s\), unit active, 0 restarts\n• seat 5: /);
+  assert.match(seatPosts(w)[0], /^\[health-watcher\] #759 @\S+ PROBLEM: seats 2, 5, 6, 7 not answering for 6 min\n• seat 2: down 6 min \(no answer in 8 s\), unit active, 0 restarts\n• seat 5: /);
   assert.ok(w.asked.some(([b, t]) => b === seat(2) && t === 30000), 'a second, 30 s check');
   for (let i = 0; i < 5; i++) await w.pass();
   assert.equal(seatPosts(w).length, 1, 'not again within the hour, not one per seat');

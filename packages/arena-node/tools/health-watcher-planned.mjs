@@ -6,7 +6,8 @@
 // roll*.mjs, restart*.sh process makes a "seats" window while it runs and HW_PLANNED_AUTO_GRACE_MIN (10) after.
 // During a window the "down" problems of the targets it covers stay in the log, titled "planned: ...", with no alert, no Signal and
 // no seat restart by the watcher; past untilMs + HW_PLANNED_GRACE_MIN (5) they alert as usual. Money at risk, the load, a failed fix
-// and the tip are never covered.
+// and the tip are never covered. Kanban #6007 (owner 2026-12-20): a seat not answering for HW_SEAT_DOWN_ALERT_MIN (5) alerts inside a
+// window too; the window then only holds the watcher's restart of it.
 //
 // what: "seat 3" (a test-host seat), "mac seat 3" / "fed2 seat 3" (a second-host seat), "seats" (every seat and what the seats
 // answer: rounds, duty, seating), "host" or "seat-host" (the test-host seats), "fed2" or "mac" (the second-host seats), a gateway's name
@@ -57,6 +58,10 @@ export function applyPlanned(problems, fixes, windows, cfg = {}) {
   for (const p of problems) {
     const w = find(p.key);
     if (!w) continue;
+    // kanban #6007 (owner 2026-12-20): a seat not answering for HW_SEAT_DOWN_ALERT_MIN (5) alerts in #health also inside a window - a
+    // roll's seat that never came back (M5 18:21-18:49Z, 28 min "planned") is an outage. assess() sets alert only past that time; the
+    // window still holds the watcher's own restart (below) and mutes the first minutes.
+    if (/^seat-down:/.test(p.key) && p.alert) { p.planned = w; p.title += ` (during planned ${w.what}${w.why ? `, ${w.why}` : ''})`; covered.push(p); continue; }
     p.alert = false; p.planned = w;
     p.title = `planned: ${p.title} (${w.what}${w.why ? `, ${w.why}` : ''}, until ${hm(w.untilMs)} UTC)`;
     covered.push(p);

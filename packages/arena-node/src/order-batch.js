@@ -357,9 +357,11 @@ export class OrderBook {
     // AND ONLY THOSE WITH A STAKE LOCK HERE (kanban #4183, audit #4138 q90-outsider-entry-1): a lockless order never reaches market_orders, so every
     // proposal, #check, sell and lock decoded each one again and read its locks - a stranger's free orders grew every seat's batch work without bound.
     // The rows are read from the round's stake locks (stake_locks_by_round), which cost sats; an order without one is not tradable anyway.
-    const fresh = this.db.prepare('SELECT e.entry_id AS entry_id, e.contract AS contract FROM stake_locks s JOIN entries e ON e.entry_id = s.entry_id '
+    // CROSS JOIN keeps that order (kanban #5821: without ANALYZE SQLite drove a plain JOIN from entries, every lockless one included), and
+    // NOT EXISTS skips an order already in the book at its lock, before its entry is read.
+    const fresh = this.db.prepare('SELECT e.entry_id AS entry_id, e.contract AS contract FROM stake_locks s CROSS JOIN entries e ON e.entry_id = s.entry_id '
       + 'WHERE s.round_id = ? AND e.round_id = ? AND e.entry_id NOT IN (SELECT entry_id FROM market_cancels) '
-      + 'AND lower(hex(e.entry_id)) NOT IN (SELECT order_id FROM market_orders WHERE round_id = ?) ORDER BY e.entry_id')
+      + 'AND NOT EXISTS (SELECT 1 FROM market_orders m WHERE m.order_id = lower(hex(s.entry_id)) AND m.round_id = ?) ORDER BY e.entry_id')
       .all(Buffer.from(roundIdBytes), Buffer.from(roundIdBytes), Buffer.from(roundIdBytes));
     // A MARKET ROUND'S GROSS UNDER §5A.10's CEILING (§0A.7b RULED 2026-11-07, kanban #1293/#1329): an order whose stake would take the round's
     // tradable volume past max_round_pool of its census is not tradable here - in entry id order, as every seat holding the same entries reads them
@@ -548,9 +550,13 @@ export class OrderBook {
     this.#syncTradable(roundIdBytes);
     const cutoff = this.cutoffOf(k);
     const rid = Buffer.from(roundIdBytes);
+    // THE ROUND READ ONCE PER ANSWER (kanban #5950, profiled 2026-12-19 on a test seat: round.get and its contract decode ran twice per
+    // GET /batch-proposal, for the close and for the events rule): null when the round is not held or its contract does not read
+    let contract = null;
+    try { const row = this.round.get(roundIdBytes); contract = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { contract = null; }
     // an order tradable here only after the market closed is in no batch (kanban #1150: a late lock filled against resting orders)
     const orders = this.db.prepare('SELECT order_id FROM market_orders WHERE round_id = ? AND batch IS NULL AND received_ms < ? ORDER BY order_id')
-      .all(rid, Math.min(cutoff, this.#closeOf(roundIdBytes))).map((r) => r.order_id);
+      .all(rid, Math.min(cutoff, contract ? Number(contract.entryCloseMs) : Infinity)).map((r) => r.order_id);
     // A CANCEL IS PROPOSED ONLY ONCE ITS ORDER IS IN THE BOOK HERE (kanban #1798, skeptic of #1489 fix:attest:2 791ecbbab): lead() leaves
     // out a cancel whose order neither the book nor its set holds, so a stranger's cancel of a lockless order (no sat spent, tradable at no
     // seat) stayed in every seat's proposal of every batch until the close, verified again per proposal at every lead - 250 of them made
@@ -574,7 +580,7 @@ export class OrderBook {
     // the cutoff and the cancelled order filled against a colluder. The proposal names their ids; a batch omitting one the threshold of the carried
     // proposals name is refused (#reportsShown), as an omitted order is (#4361).
     let eventIds = null;
-    try { const row = this.round.get(roundIdBytes); if (row && proposesEvents(decodeRoundContract(new Uint8Array(row.contract)))) eventIds = this.#idsOf(roundIdBytes, { orders: [], cancels, sells }); } catch { eventIds = null; }
+    try { if (contract && proposesEvents(contract)) eventIds = this.#idsOf(roundIdBytes, { orders: [], cancels, sells }); } catch { eventIds = null; }
     if (eventIds && this.now() >= cutoff && eventIds.length) {
       this.db.exec('CREATE TABLE IF NOT EXISTS market_reported_events (round_id BLOB NOT NULL, k INTEGER NOT NULL, PRIMARY KEY (round_id, k))');
       this.db.prepare('INSERT OR IGNORE INTO market_reported_events (round_id, k) VALUES (?, ?)').run(rid, Number(k));
@@ -583,13 +589,6 @@ export class OrderBook {
     const ridHex = toHex(roundIdBytes);
     const leading = [...this.leadingNow].filter((x) => x.startsWith(`${ridHex}:`)).map((x) => x.slice(ridHex.length + 1));   // kanban #4087
     return { seat: toHex(this.round.pubkey), k: String(k), orders, ...(eventIds ? { events: eventIds } : {}), cancels, sells, pending, signature, leading };
-  }
-
-  /** The round's entry close (ms), or Infinity when its contract cannot be read here. */
-  #closeOf(roundIdBytes) {
-    const row = this.round.get(roundIdBytes);
-    if (!row) return Infinity;
-    try { return Number(decodeRoundContract(new Uint8Array(row.contract)).entryCloseMs); } catch { return Infinity; }
   }
 
   /**
@@ -1931,7 +1930,12 @@ export class OrderBook {
     // A CLOSED MARKET ASKS NOBODY (kanban #576, measured 2026-10-23 02:1xZ on test host seat 1: 2,346 batch-proposal requests a minute,
     // every one for one of the 23 book rounds it held - all closed, none with an undecided batch): nothing trades after the close
     // (#check refuses such a batch), so only a batch still pending here is decided; the seats holding one pending lead it in turn
-    if (BigInt(this.cutoffOf(k)) > m.contract.entryCloseMs + BigInt(this.intervalMs) && !this.pending(roundIdBytes).length) return { ok: true, empty: true, decided: [] };
+    // ... AND A LAPSED BATCH PAST G DOES NOT HOLD IT OPEN (kanban #5950, measured 2026-12-19 on the test seats: ~1,000 GET /batch-proposal and
+    // ~1,000 POST /batch-void-ask a minute per seat, for rounds closed 57 days, each with a batch one seat signed and nobody certified or voided -
+    // a lapse is never a void, so pending() names it for good). Past G a certificate of a lapsed batch is not taken any more (#5245), and no
+    // seat signs it late (#lateSign): no answer to an ask moves it. Before G it is asked as before (a late certificate still counts then).
+    if (BigInt(this.cutoffOf(k)) > m.contract.entryCloseMs + BigInt(this.intervalMs)
+      && !this.pending(roundIdBytes, { lapsedOut: pastG(m.contract, this.now()) }).length) return { ok: true, empty: true, decided: [] };
     const rid = toHex(roundIdBytes);
     const t0 = this.now();
     const peers = this.peersFor(roundIdBytes);
