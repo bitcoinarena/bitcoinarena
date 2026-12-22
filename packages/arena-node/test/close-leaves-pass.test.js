@@ -27,7 +27,7 @@ import { decodePlayerResult, splitSignedResult, resultId, encodePlayerResult, jo
 import { encodeRerunResult, rerunResultId, joinSignedRerun, runOf, decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
 import { signFinalSig, decodeFinalSig, splitSignedFinalSig } from '../../arena-protocol/src/final-sig.js';
 import { encodeTranscriptPosting, transcriptPostingId, joinSignedPosting } from '../../arena-protocol/src/posting.js';
-import { NO_QUORUM_RERUN_VERSION } from '../../arena-protocol/src/constants.js';
+import { NO_QUORUM_RERUN_VERSION, NO_QUORUM_FINAL_GRACE_MS } from '../../arena-protocol/src/constants.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { HOSTED } from './plugins/hosted.js';
 
@@ -449,7 +449,8 @@ test('a round with nothing new is closed once, 30 minutes after its last close',
   assert.equal(closesOf(w), had + 1);
 });
 
-test('a waiting run is closed when its window closes, and again when a second objection then turns it VOID', { timeout: 90000 }, async (t) => {
+/** Seven seats, and a run whose re-run agreed and is posted: it waits, PROVISIONALLY_FINAL, for FINAL signatures that nobody sends here. */
+async function waitingRerun(t) {
   const w = await seven({ finality: { everyMs: 100, maxEveryMs: 200, windowMs: 500, rerunMs: 60000 } });
   t.after(() => w.close());
   const { round } = w.holder;
@@ -476,6 +477,12 @@ test('a waiting run is closed when its window closes, and again when a second ob
   const linesOn = (state) => money.filter((m) => m.text.startsWith(`[money] ${toHex(w.rid).slice(0, 8)}`)
     && m.text.includes(`${toHex(eid).slice(0, 8)} FAILED agreed=y live=${state}`)).length;
   assert.ok(await until(() => linesOn('PROVISIONALLY_FINAL') > 0), 'the close lists it waiting');
+  return { w, eid, at, linesOn };
+}
+
+test('a waiting run is closed when its window closes, and again when a second objection then turns it VOID', { timeout: 90000 }, async (t) => {
+  const { w, eid, at, linesOn } = await waitingRerun(t);
+  const { round } = w.holder;
   await wait(1500);
   const had = closesOf(w);
   await wait(1500);
@@ -490,6 +497,37 @@ test('a waiting run is closed when its window closes, and again when a second ob
   assert.equal(stateOf(w, eid).state, 'VOID', stateOf(w, eid).why);
   assert.equal(round.noQuorum(eid), null, 'unwritten');
   assert.ok(await until(() => linesOn('VOID') > 0, 5000), 'the close logic ran on the VOID');
+});
+
+test('the no-quorum grace ends on a waiting run whose window has closed: the next pass closes and asks for the settlement', { timeout: 90000 }, async (t) => {
+  const { w, eid, at } = await waitingRerun(t);
+  const { settlements } = w.holder;
+  settlements.retryUnsettled = async () => [];   // the finality watch alone: this asks for unsettled rounds on its own, by the clock
+  let settled = 0;
+  const settle = settlements.settle.bind(settlements);
+  settlements.settle = (...args) => { settled++; return settle(...args); };
+  // no close is still running: the last one is over, and two passes later it is still the last
+  const atRest = async () => {
+    for (const stop = Date.now() + 10000; Date.now() < stop;) {
+      const last = w.holder.stakes();
+      await last;
+      const from = passes;
+      await until(() => passes > from + 2);
+      if (w.holder.stakes() === last) return true;
+    }
+    return false;
+  };
+  const first = closesOf(w);
+  skipTo(at.ownCloseMs + 1000);
+  assert.ok(await until(() => closesOf(w) > first, 5000) && await atRest(), 'the close on its closed window is over');
+  assert.equal(stateOf(w, eid).holdsRound, true, 'the round waits out the grace');
+  assert.equal(settled, 0);
+  const had = closesOf(w);
+  skipTo(at.ownFinalAfterMs + Number(NO_QUORUM_FINAL_GRACE_MS) + 1000);
+  assert.ok(await until(() => settled > 0, 5000), 'the settlement is asked for');
+  assert.equal(stateOf(w, eid).state, 'PROVISIONALLY_FINAL', 'with the run still waiting');
+  assert.ok(await atRest());
+  assert.equal(closesOf(w), had + 1, 'one more close');
 });
 
 test('every run objected and re-run between two passes: the round stops waiting once their first window has closed', { timeout: 90000 }, async (t) => {

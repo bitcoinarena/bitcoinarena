@@ -833,13 +833,14 @@ export const NOTHING_IS_FUNDED = () => false;
 export const settleWaitsOn = (standing) => standing.filter((x) => (x.state === PROVISIONALLY_FINAL && !x.rerun) || x.holdsRound);
 
 /**
- * HOW AN OPEN RUN READS (kanban #6022): its state, the window that state names and whether it has closed; null once nothing can move it (§13C's
- * outcome written, or FINAL, which is kept). A close returns one per open run, and its finality watch reads them again.
+ * HOW AN OPEN RUN READS (kanban #6022): its state, the window that state names, whether it has closed and whether it holds the round's settlement
+ * (§13A: no quorum); null once nothing can move it (§13C's outcome written, or FINAL, which is kept). A close returns one per open run, and its
+ * finality watch reads them again.
  */
 function openReading(round, rid, eid) {
   if (round.noQuorum(eid)) return null;
   const f = resultFinality(round, rid, eid, { lookOnly: true });   // comparing decides nothing
-  return f.state === FINAL ? null : `${f.state} ${f.closesAtMs} ${round.now() >= Number(f.closesAtMs ?? Infinity)}`;
+  return f.state === FINAL ? null : `${f.state} ${f.closesAtMs} ${round.now() >= Number(f.closesAtMs ?? Infinity)} ${f.holdsRound}`;
 }
 /** A finality watch runs its close again this long after the last, called for or not (kanban #6022): a move nothing else sees is settled late, not never. */
 const CLOSE_AGAIN_MS = 30 * 60000;
