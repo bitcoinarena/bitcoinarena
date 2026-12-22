@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// Regression tests for kanban #6081: a forged or non-encodable PlayerResult
-// placed ahead of real records must not spend a signer's vote or throw, and
-// byte-identical copies of an already-checked record are dropped before any
-// signature check.
+// Regression tests for kanban #6081: a PlayerResult that is forged, non-encodable,
+// or of another round or player, placed ahead of real records, must not spend a
+// signer's vote or throw, and byte-identical copies of an already-checked record
+// are dropped before any signature check.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -12,11 +12,13 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { verifiedFinal, runId } from '../src/verdict.js';
 import { agreedRunsOf } from '../src/audit-seat.js';
 import { auditorNet, auditRunFetch } from '../src/round-auditor.js';
+import { settledEntries } from '../src/arbiter.js';
 import { h2hAuditorNet } from '../src/h2h-auditor.js';
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { encodePlayerResult, resultId, joinSignedResult, RESULT_BYTES, FRONT_MODE } from '../../arena-protocol/src/result.js';
 import { TYPE_RESULT_FRONT } from '../../arena-protocol/src/constants.js';
 import { DELIVERED } from '../../arena-protocol/src/payout.js';
+import { encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 
 const fill = (n) => new Uint8Array(32).fill(n);
 const RID = fill(9);
@@ -39,10 +41,8 @@ const resultOf = (s, score = 7) => ({
   simCoreHash: fill(7),
   nodePubkey: s.pubkey,
 });
-const signFor = (s, score = 7) => {
-  const r = resultOf(s, score);
-  return joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret));
-};
+const signed = (s, r) => joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret));
+const signFor = (s, score = 7) => signed(s, resultOf(s, score));
 const flipSigBit = (bytes, at = bytes.length - 1, mask = 1) => {
   const c = bytes.slice();
   c[at] ^= mask;
@@ -296,12 +296,55 @@ test('auditorNet.entriesFor drops a seat that lists the same entry twice', async
   assert.equal(resultsSeen, COMMITTEE.length);
 });
 
-test('settledRunOf caps each seat to committee.length results across repeated entry rows', async () => {
+const settledRunOfFromServer = (answerOf) => {
   const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
   const i0 = src.indexOf('const settledRunOf = async');
   const i1 = src.indexOf("  // OFFENCE (b)'S ROUND");
   assert.ok(i0 > 0 && i1 > i0, 'settledRunOf found in server.js');
   const keysHex = COMMITTEE.map(toHex);
+  const urlOfKey = new Map(keysHex.map((k, i) => [k, URLS[i]]));
+  const fetcher = async (u) => {
+    const i = URLS.findIndex((x) => u.startsWith(`${x}/`));
+    return new Response(JSON.stringify({ entries: answerOf(i) }), { status: 200 });
+  };
+  const round = { pubkey: fill(77), get: () => null };
+  return new Function('toHex', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfKey', 'auditEntries',
+    `${src.slice(i0, i1)}\nreturn settledRunOf;`)(toHex, () => keysHex, auditRunFetch, fetcher, round, urlOfKey, () => []);
+};
+
+const RIGHT_RUN = toHex(runId(resultOf(SEATS[0])));
+const realOfAnother = (over) => SEATS.map((s) => signed(s, { ...resultOf(s), ...over }));
+const FOREIGN = [
+  ['7 real results of another round', realOfAnother({ roundId: fill(10) })],
+  ['7 real results of another player', realOfAnother({ playerPubkey: fill(11) })],
+  ['3 real results of another player', realOfAnother({ playerPubkey: fill(11) }).slice(0, 3)],
+];
+
+test('auditorNet.entriesFor gives the honest run when the first seat sends real results of another round or player', async () => {
+  const good = SEATS.map((s) => signFor(s));
+  for (const [name, foreign] of FOREIGN) {
+    const got = await runEntriesFor(foreign, good);
+    assert.equal(got && toHex(got[0].runId), RIGHT_RUN, name);
+  }
+});
+
+test('settledRunOf and settledEntries give the honest run when the first seat sends real results of another round or player', async () => {
+  const e = {
+    roundId: RID, playerPubkey: fill(5), sessionPubkey: fill(4), stakeCommitment: fill(3), stakeMsat: 1000n, feeMsat: 0n, donationMsat: 0n, joinTick: 0,
+    worldSecret: fill(2), vssSharesRef: fill(0), stakePoint: new Uint8Array(33), feePreimage: fill(0), stakeLockOutpoint: { txid: fill(0), outIdx: 0n },
+    feeLockOutpoint: { txid: fill(0), outIdx: 0n }, claimKeyAttestationRef: fill(0),
+  };
+  const contract = { ...CONTRACT, settlementSlots: 7, federationId: fill(1) };
+  const good = SEATS.map((s) => toHex(signFor(s)));
+  for (const [name, foreign] of FOREIGN) {
+    const settledRunOf = settledRunOfFromServer((i) => [{ id: toHex(entryId(e)), entry: toHex(encodeEntryContract(e)), results: i === 0 ? foreign.map(toHex) : good }]);
+    const run = await settledRunOf(contract, RID);
+    const [got] = settledEntries({ run, roundId: RID, contract, committee: COMMITTEE, finalAfterMs: 0n });
+    assert.equal(got.runId, RIGHT_RUN, name);
+  }
+});
+
+test('settledRunOf caps each seat to committee.length results across repeated entry rows', async () => {
   const eidHex = toHex(EID);
   const good = SEATS.map((s) => signFor(s, 7)).map(toHex);
   const dupRowsFor = (seatIdx) => Array.from({ length: 7 }, (_, r) => ({
@@ -310,14 +353,7 @@ test('settledRunOf caps each seat to committee.length results across repeated en
     results: Array.from({ length: 7 }, (_, k) => toHex(flipSigBit(signFor(SEATS[k], 6000 + seatIdx * 100 + r * 7 + k)))),
   }));
   const runSettled = async (answerOf) => {
-    const urlOfKey = new Map(keysHex.map((k, i) => [k, URLS[i]]));
-    const fetcher = async (u) => {
-      const i = URLS.findIndex((x) => u.startsWith(`${x}/`));
-      return new Response(JSON.stringify({ entries: answerOf(i) }), { status: 200 });
-    };
-    const round = { pubkey: fill(77), get: () => null };
-    const settledRunOf = new Function('toHex', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfKey', 'auditEntries',
-      `${src.slice(i0, i1)}\nreturn settledRunOf;`)(toHex, () => keysHex, auditRunFetch, fetcher, round, urlOfKey, () => []);
+    const settledRunOf = settledRunOfFromServer(answerOf);
     const run = await settledRunOf(CONTRACT, RID);
     return run.entries.find((x) => x.id === eidHex).results.length;
   };

@@ -110,6 +110,17 @@ export function resultFrom({ answer, contract, entry, transcript, entryId, nodeP
 const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /**
+ * WHETHER A SIGNED RESULT IS OF ANOTHER ROUND OR ANOTHER PLAYER than the two asked about (kanban #6081). A reader of another seat's answer drops such
+ * a record before the count: a committee signer's real result about something else would otherwise take that signer's one vote in verifiedFinal.
+ * Bytes that do not read as a result are not of another: verifiedFinal refuses them and they take no vote. No signature is checked here.
+ */
+export function resultOfAnother(bytes, roundId, playerPubkey) {
+  let r;
+  try { r = decodePlayerResult(splitSignedResult(bytes).body); } catch { return false; }
+  return !same(r.roundId, roundId) || !same(r.playerPubkey, playerPubkey);
+}
+
+/**
  * The signature sits BESIDE the result, over its id, the way every signature
  * in this protocol does - so signing cannot move an id and two nodes signing
  * the same run produce the same id to sign.

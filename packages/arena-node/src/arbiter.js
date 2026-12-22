@@ -53,7 +53,7 @@ import { bondOutputKey, bondInternalKey, slashLeaf, tapLeafHash, controlBlockFor
 import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
 import { transcriptHash, transcriptHashFor, decodeTranscript } from '../../arena-protocol/src/transcript.js';
 import { checkObjectionBundle } from './objection-check.js';
-import { runId, verifiedFinal } from './verdict.js';
+import { resultOfAnother, runId, verifiedFinal } from './verdict.js';
 import { entryForSlash } from './slash-owing.js';
 import { REMAINDER_FEE_MARGIN_MSAT } from './liquidation-claims.js';
 import { tweakPoint, combine, pointFromScalar } from './curve.js';
@@ -312,7 +312,7 @@ export function settledEntries({ run, roundId, contract, committee, finalAfterMs
     if (toHex(entryIdOf(x)) !== e.id) continue;
     const eid = fromHex(e.id);
     const results = new Map();    // run hex -> { outcome, score }
-    const records = (e.results || []).map(fromHex);
+    const records = (e.results || []).map(fromHex).filter((r) => !resultOfAnother(r, roundId, x.playerPubkey));
     for (const r of records) { try { const b = decodePlayerResult(splitSignedResult(r).body); results.set(toHex(runId(b)), { outcome: b.outcome, score: b.score }); } catch { /* not a result */ } }
     for (const r of e.reruns || []) { try { const b = decodeRerunResult(splitSignedRerun(fromHex(r)).body).result; results.set(toHex(runId(b)), { outcome: b.outcome, score: b.score }); } catch { /* not a re-run */ } }
     // WHEN A SEAT HELD A SIGNATURE IS ITS OWN WORD, so a FINAL counts here on its signed time alone: signed after the window's final_after

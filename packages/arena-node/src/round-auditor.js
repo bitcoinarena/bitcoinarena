@@ -15,6 +15,7 @@
 import { auditAlpha, isAuditor, auditResultsHash, encodeAudit, auditId, AUDIT_LEAD_MS, auditTickHash } from '../../arena-protocol/src/auditor.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { auditsBlindOn } from './test-dissent.js';
+import { resultOfAnother } from './verdict.js';
 import { answersUpTo, textHead, PEER_WAIT_MS } from './peer-read.js';
 import { auditRunMaxBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes, BUNDLE_MIN_RATE } from '../../arena-protocol/src/audit-answers.js';
 
@@ -187,7 +188,9 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
         for (const x of (j && Array.isArray(j.entries) ? j.entries : []).slice(0, MAX_ENTRIES)) {
           const entry = decodeEntry(fromHexStr(x.entry));
           if (toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
-          rows.push({ entryId: entryIdOf(entry), entry, results: (Array.isArray(x.results) ? x.results : []).slice(0, committee.length).map(String) });
+          const results = (Array.isArray(x.results) ? x.results : []).slice(0, committee.length).map(String)
+            .filter((s) => !resultOfAnother(fromHexStr(s), roundId, entry.playerPubkey));
+          rows.push({ entryId: entryIdOf(entry), entry, results });
         }
         if (new Set(rows.map((r) => toHex(r.entryId))).size !== rows.length) throw new Error('two rows share an entry id');
       } catch (e) { log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} hands an entry that does not read: ${e.message}`); return null; }
