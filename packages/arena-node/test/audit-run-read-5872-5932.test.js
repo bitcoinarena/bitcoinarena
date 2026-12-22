@@ -265,8 +265,11 @@ for (const [failing, shapes] of Object.entries(UNUSABLE)) for (const [how, answe
       if (!url.startsWith('https://bad.example')) return Promise.resolve(Response.json(HONEST[path]));
       return path === failing ? answer() : slowly(HONEST[path], init.signal);
     };
+    const t0 = Date.now();
     const { done, posted } = await auditPass(fetcher, ['https://one.example', 'https://two.example', 'https://bad.example']);
     assert.ok(cancelled, 'the slow read is cancelled, and over when the pass returns');
+    // and at once: the posting cutoff, 1 s on, cancels it too
+    assert.ok(Date.now() - t0 < 500, `the pass took ${Date.now() - t0} ms`);
     assert.equal(done, 'audited');
     assert.deepEqual(posted, AGREED);
   });

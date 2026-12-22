@@ -111,16 +111,18 @@ for (const [name, lie] of Object.entries(LIES)) {
   });
 }
 
-// the honest rows from a seat whose answer is cut: too large by its own word, or first sent after the first-byte allowance (kanban #5872)
+// the honest rows from a seat that gives no answer: too large by its own word, first sent after the first-byte allowance (kanban #5872), or with
+// one of them twice
 const CUT = {
-  'too large': () => new Response(JSON.stringify({ entries: honest() }), { headers: { 'content-length': String(auditRunMaxBytes(SIGNERS.length) + 1) } }),
-  'too slow': ({ signal }) => new Promise((resolve, reject) => {
+  'is too large': () => new Response(JSON.stringify({ entries: honest() }), { headers: { 'content-length': String(auditRunMaxBytes(SIGNERS.length) + 1) } }),
+  'is too slow': ({ signal }) => new Promise((resolve, reject) => {
     const late = setTimeout(() => resolve(Response.json({ entries: honest() })), 10_000);
     signal.addEventListener('abort', () => { clearTimeout(late); reject(signal.reason); }, { once: true });
   }),
+  'names an entry twice': () => Response.json({ entries: [...honest(), honest()[0]] }),
 };
 for (const [how, cut] of Object.entries(CUT)) {
-  test(`a seat whose answer is ${how} is a silent seat for the majority`, { timeout: 30_000 }, async () => {
+  test(`a seat whose answer ${how} is a silent seat for the majority`, { timeout: 30_000 }, async () => {
     for (const name of ['a made-up entry with a player\'s genuine results', 'every entry left out']) {
       const got = await Promise.all(range(4).map(async (f) => (await Promise.all(range(4).map(async (n) => {
         const r = await read((i) => (i < f ? LIES[name]() : i >= 7 - n ? cut : honest()));
@@ -131,6 +133,13 @@ for (const [how, cut] of Object.entries(CUT)) {
     }
   });
 }
+
+test('another player\'s or another round\'s genuine results count for no entry, however many seats hand them', async () => {
+  const elsewhere = range(7).map((i) => { const r = { ...resultOf(A, i), roundId: h('another round') };
+    return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), SIGNERS[i].secret))); });
+  for (const [whose, results] of [['another player\'s', all(B)], ['another round\'s', elsewhere]])
+    assert.equal(await read(() => [row(A, results), row(A2), row(B)]), null, `${whose} results gave the entry a run`);
+});
 
 test('seeded rounds: with three seats at most dishonest or silent the honest round is read, past that it is read or waits', async () => {
   let x = 6091;

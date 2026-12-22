@@ -12,14 +12,14 @@
 //
 // Nothing waits in the round's own clock for it: commit, reveal and decide are unchanged (the owner: "the audit runs in the background").
 import { auditAlpha } from '../../arena-protocol/src/auditor.js';
-import { isH2hAuditor, h2hCheck, encodeH2hAudit, h2hAuditId } from '../../arena-protocol/src/h2h-audit.js';
+import { isH2hAuditor, h2hCheck, encodeH2hAudit, h2hAuditId, h2hResultsHash } from '../../arena-protocol/src/h2h-audit.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { h2hAgreedResultsOf, h2hAuditLeadMs } from './h2h-audit-desk.js';
 import { certifiesLockSet, certifiedSeats, lockSetCertificateStands } from '../../arena-protocol/src/lock-set.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { VOID } from '../../arena-protocol/src/payout.js';
 import { peerJsonUpTo } from './peer-body.js';
-import { auditRunFetch } from './round-auditor.js';
+import { auditRunFetch, breather } from './round-auditor.js';
 import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { SALT_BYTES } from '../../arena-protocol/src/head-to-head.js';
@@ -52,8 +52,9 @@ export class H2hAuditor {
   /**
    * `selfKey` this node's key; `prove(alpha)` its VRF proof and `outputOf(pi)` the proof's output; `sign(digest)` its BIP-340 signature; `due()` the
    * head-to-head rounds whose short window is open, [{ roundId, closeMs, leadMs }] (none posted later than
-   * closeMs - leadMs, kanban #4559); `eligibleFor(roundId)` { eligible, total } or null; `dataFor(roundId)` the
-   * check's inputs and the committee's agreed hash ({ check: h2hCheck's arguments, agreedHash } or null while not every entry is agreed);
+   * closeMs - leadMs, kanban #4559); `eligibleFor(roundId)` { eligible, total } or null; `dataFor(roundId, from, skip)` the
+   * check's inputs from seat `from` on, the seats in `skip` not asked, and the committee's agreed hash ({ check: h2hCheck's arguments, agreedHash,
+   * seat, left: the seats it stopped reading } or null while not every entry is agreed);
    * `post(bytes, signature, roundId)` the number of seats that took it.
    */
   constructor({ selfKey, prove, outputOf, sign, due, eligibleFor, dataFor, post, now = () => Date.now(), log = () => {} }) {
@@ -95,7 +96,7 @@ export class H2hAuditor {
       // ONE SEAT'S REVEAL TIMES DO NOT DECIDE (kanban #4512): receivedMs is the answering seat's own word - the next seats' reveals are read
       // before the round is found to differ; it differs only when no seat's reveals give the committee's results
       for (let from = data.seat; toHex(mine.resultsHash) !== toHex(data.agreedHash) && Number.isInteger(from); ) {
-        let next = null; try { next = await this.dataFor(r.roundId, from + 1); } catch { next = null; }
+        let next = null; try { next = await this.dataFor(r.roundId, from + 1, data.left); } catch { next = null; }
         if (!next) break;
         let m2; try { m2 = await h2hCheckAsync(next.check); } catch (e) { if (e instanceof DecideFailed) break; from = next.seat; continue; }   // kanban #4701
         if (toHex(m2.resultsHash) === toHex(next.agreedHash)) { data = next; mine = m2; break; }
@@ -155,6 +156,7 @@ function revealsById(answer, moveCount, entryCloseMs) {
   return byId;
 }
 export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry, decideFor, revealWindowOf, fetcher = (u, o) => fetch(u, o), timeoutMs = 6000, verify = null, entryIdOf = null }) {
+  const breathe = breather();
   // A SEAT'S ROWS BOUND TO THE ENTRY THEY NAME (kanban #4540): a seat swapped two entries under each other's ids - entry bytes, reveal and the
   // committee's signed results together - so its agreed hash and the auditor's own check gave the same swapped hash, the #4512 next-seat loop never
   // ran, and every drawn auditor signed a hash the honest seats refuse. Now an entry's id is the id of its bytes (`entryIdOf(decoded, bytes)`, the
@@ -178,10 +180,10 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   // A certificate the seat serves (GET /lock-set) that stands against the committee gives the seats exactly (certifiedSeats); without one, an entry
   // no seat served a reveal for and that the committee agreed VOID 0 is taken as unseated. Every entry that revealed stays seated, so a committee
   // that VOIDs a seated forfeiter leaves its opponent fewer than `players` - VOID for all here too - and its WIN still differs from that.
-  async function seatedOf({ base, roundId, c, committee, game, entries, agreed, revealOf }) {
+  async function seatedOf({ base, roundId, c, committee, game, entries, agreed, revealOf, stop }) {
     if (typeof verify === 'function' && certifiesLockSet(c, true)) {
       try {
-        const r = await fetcher(`${base}/lock-set?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(timeoutMs) });
+        const r = await fetcher(`${base}/lock-set?round=${toHex(roundId)}`, { signal: AbortSignal.any([stop, AbortSignal.timeout(timeoutMs)]) });
         const ls = await seatJsonUpTo(r, H2H_AUDIT_LOCK_SET_MAX_BYTES);   // kanban #4621: capped (the views and signatures beside the certificate)
         if (ls && typeof ls.certificate === 'string' && !ls.contested && ls.certificate.length <= 2 * 65536) {
           let threshold; try { threshold = receiptsNeeded(committee.length); } catch { threshold = Math.floor(committee.length / 2) + 1; }
@@ -199,52 +201,99 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   // auditor's own check, so the #4512 loop never ran and every drawn auditor signed a hash the honest seats (auditEntries: every entry) refuse.
   // Every seat is read; an entry counts when its row is bound (#4540) and the committee's results for it are agreed - a seat cannot add one the
   // committee did not sign. Only a seat whose entries are all those entries gives the answer; while none does, no answer (the next pass).
-  async function dataFor(roundId, from = 0) {
+  async function dataFor(roundId, from = 0, skip = new Set()) {
     const c = contractOf(roundId), committee = committeeFor(roundId), game = decideFor(roundId);
     if (!c || !committee || !game) return null;
     const all = seatsFor(roundId);
-    const read = await Promise.all(all.map((seat, i) => answerOf(roundId, c, committee, game, seat, i)));
+    const { read, left } = await readSeats(all, committee, skip, (seat, i, stop) => answerOf(roundId, c, committee, game, seat, i, stop));
+    const answers = read.filter((a) => a?.check);
     const every = new Set();
-    for (const a of read) if (a) for (const e of a.check.entries) every.add(toHex(e.entryId));
-    for (let i = Math.max(0, Number(from) || 0); i < read.length; i++) {
-      const a = read[i];
-      if (a && a.check.entries.length === every.size) return a;   // its ids are distinct (#5389) and all in `every`: all of them
-    }
-    return null;
+    for (const a of answers) for (const e of a.check.entries) every.add(toHex(e.entryId));
+    const first = Math.max(0, Number(from) || 0);
+    // its ids are distinct (#5389) and all in `every`: all of them
+    const found = answers.find((a) => a.seat >= first && a.check.entries.length === every.size);
+    return found ? { ...found, left } : null;
   }
-  async function answerOf(roundId, c, committee, game, seat, i) {
+  // A SLOW SEAT DOES NOT COST THE AUDIT (kanban #5872: a seat may send for as long as it keeps the minimum rate): every seat is waited for
+  // `timeoutMs`; after that the reads still running are stopped once more than half of the round's seats have listed the round, agreed or not.
+  // A stopped seat is a silent one (`left`), and is not asked again for this round in the pass (`skip`)
+  async function readSeats(all, committee, skip, answer) {
+    const stop = new AbortController(), running = new Set(all), left = new Set(skip);
+    let listed = 0, waited = false;
+    const enough = () => {
+      if (!waited || listed <= Math.min(all.length, committee.length) / 2) return;
+      for (const seat of running) left.add(seat);
+      stop.abort(new DOMException('the other seats answered', 'TimeoutError'));
+    };
+    const allowance = setTimeout(() => { waited = true; enough(); }, timeoutMs);
+    try {
+      const read = await Promise.all(all.map(async (seat, i) => {
+        const a = skip.has(seat) ? null : await answer(seat, i, stop.signal);
+        running.delete(seat);
+        if (a) { listed++; enough(); }
+        return a;
+      }));
+      return { read, left };
+    } finally { clearTimeout(allowance); }
+  }
+  // the round as this seat lists it; {} when it listed the round and its answer gives no check (not all agreed yet); null when it is silent
+  async function answerOf(roundId, c, committee, game, seat, i, stop) {
     const base = String(seat).replace(/(?<!\/)\/+$/, '');
+    let listed = false;
       try {
         // EACH READ DECIDES BY ITSELF WHETHER ITS ANSWER IS USABLE (kanban #5932): an unusable one puts the seat out and cancels the other at once,
         // or waiting for that one could make the audit late. So each read parses what the seat sent, and only the parsed values are read after both
         const out = new AbortController();
+        const signal = AbortSignal.any([out.signal, stop]);
         const orLeave = async (read) => { try { return await read(); } catch (e) { out.abort(); throw e; } };   // a fetcher that throws at once included
         const reads = [   // capped (kanban #4621)
           orLeave(async () => {
-            const r = await auditRunFetch(fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`, { signal: out.signal });
+            const r = await auditRunFetch(fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`, { signal });
             const run = r.ok ? await r.json() : null;
-            const entries = run.entries.map((x) => boundEntry(roundId, x, committee.length));   // kanban #4540: every row bound to this round and the entry it names
+            const entries = [];
+            for (const x of run.entries) {
+              await breathe();
+              signal.throwIfAborted();
+              entries.push(boundEntry(roundId, x, committee.length));   // kanban #4540: every row bound to this round and the entry it names
+            }
             // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
             // check, which threw 'two entries share an id' and ended the audit as 'no answer' for good, so one seat first in order stopped them all
             if (new Set(entries.map((e) => toHex(e.entryId))).size !== entries.length) throw new Error('an entry is named twice');
-            const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
+            listed = true;
+            const agreed = await agreedOf(c, committee, entries, signal);
             if (!agreed.ok) throw new Error(agreed.why);   // kanban #4513: one seat's short /audit-run does not stop the next seat being asked
             return { entries, agreed };
           }),
           orLeave(async () => {
-            const r = await fetcher(`${base}/reveals?round=${toHex(roundId)}`, { signal: AbortSignal.any([out.signal, AbortSignal.timeout(timeoutMs)]) });
+            const r = await fetcher(`${base}/reveals?round=${toHex(roundId)}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
             return revealsById(await seatJsonUpTo(r, H2H_AUDIT_REVEALS_MAX_BYTES), game.moveCount, c.entryCloseMs);
           }),
         ];
         await Promise.allSettled(reads);   // no read runs on into the next pass
         const [{ entries, agreed }, revealOf] = await Promise.all(reads);
-        const seated = await seatedOf({ base, roundId, c, committee, game, entries, agreed, revealOf });   // kanban #4563
+        const seated = await seatedOf({ base, roundId, c, committee, game, entries, agreed, revealOf, stop });   // kanban #4563
+        if (stop.aborted) return null;   // its certificate read was stopped
         const check = { roundId, decide: game.decide, config: game.config, moveCount: game.moveCount, players: game.players, seated,
           entryCloseMs: c.entryCloseMs, revealWindowMs: revealWindowOf(c),
           entries: entries.map((e) => ({ entryId: e.entryId, entryKey: e.entry.sessionPubkey, commit: e.entry.commit, reveal: revealOf.get(toHex(e.entryId)) || null })) };
         return { check, agreedHash: agreed.resultsHash, seat: i };
-      } catch { /* no answer from this seat */ }
-    return null;
+      } catch { /* this seat gives no check */ }
+    return listed && !stop.aborted ? {} : null;
+  }
+  // h2hAgreedResultsOf an entry at a time, so a long list does not hold the loop
+  async function agreedOf(contract, committee, entries, signal) {
+    const results = [];
+    for (const e of entries) {
+      await breathe();
+      signal.throwIfAborted();
+      const one = h2hAgreedResultsOf({ contract, committee, entries: [e] });
+      if (!one.ok) return one;
+      results.push(...one.results);
+    }
+    if (!results.length) return h2hAgreedResultsOf({ contract, committee, entries });
+    // handed over in entry id order: h2hResultsHash sorts by the id's hex, converted at every comparison, in one piece
+    const inOrder = results.map((x) => [toHex(x.entryId), x]).sort(([a], [b]) => (a < b ? -1 : 1)).map(([, x]) => x);
+    return { ok: true, results: inOrder, resultsHash: h2hResultsHash(inOrder) };
   }
   async function post(bytes, signature, roundId) {
     const body = new Uint8Array(bytes.length + 64); body.set(bytes); body.set(signature, bytes.length);

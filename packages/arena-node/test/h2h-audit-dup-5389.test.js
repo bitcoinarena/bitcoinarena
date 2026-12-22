@@ -38,11 +38,13 @@ const entryIdOf = (_e, bytes) => bytes;
 const decodeEntry = (bytes) => { const e = E.find((x) => toHex(x.entryId) === toHex(bytes)); return { sessionPubkey: e.entryKey, commit: e.commit, playerPubkey: e.entryKey }; };
 const row = (e) => ({ id: toHex(e.entryId), entry: toHex(e.entryId), results: e.results });
 const honestRun = { entries: E.map(row) };
-const dupRun = { entries: [row(A), row(B), row(A)] };   // the first seat's one change: A's row twice
+// the first seat's one change: A's row once more, or in place of B's (as many rows as the round has entries)
+const DUPS = { 'once more': [row(A), row(B), row(A)], 'in place of the other entry\'s': [row(A), row(A)] };
 const rev = { reveals: E.map((e) => ({ entry: toHex(e.entryId), move: e.move, salt: toHex(e.salt), receivedMs: Number(CLOSE + 500n) })) };
 const TRUE_HASH = h2hResultsHash(E.map((e) => ({ entryId: e.entryId, outcome: e.outcome, score: e.score })));
 
-test('r41-h2h-1: one seat\'s duplicated /audit-run row must not end the audit of the round for every drawn auditor', async () => {
+for (const [how, rows] of Object.entries(DUPS)) test(`r41-h2h-1: one seat\'s row ${how} must not end the audit of the round for every drawn auditor`, async () => {
+  const dupRun = { entries: rows };
   const fetcher = async (u) => {
     const bad = u.startsWith('http://seat-bad');
     return { ok: true, json: async () => (u.includes('/audit-run') ? (bad ? dupRun : honestRun) : rev) };
