@@ -157,6 +157,7 @@ export function verifiedFinal(records, { contract, signerNodes: joined }) {
 
   const signerNodes = new Set(joined.map(hex));
   const seen = new Set();
+  const looked = new Set();
   const byRun = new Map();
   let forged = 0, doubled = 0, strangers = 0;
 
@@ -176,11 +177,15 @@ export function verifiedFinal(records, { contract, signerNodes: joined }) {
     const who = hex(result.nodePubkey);
     if (!signerNodes.has(who)) { strangers++; continue; }
     if (seen.has(who)) { doubled++; continue; }
-    seen.add(who);
+    const raw = Buffer.from(bytes).toString('hex');
+    if (looked.has(raw)) continue;
+    looked.add(raw);
 
-    let ok = false;
-    ok = verifyKept(signature, resultId(result), result.nodePubkey);
-    if (!ok) { forged++; continue; }
+    let id;
+    try { id = resultId(result); } catch { forged++; continue; }
+    if (!verifyKept(signature, id, result.nodePubkey)) { forged++; continue; }
+    // mark after verify so a forged record cannot spend this signer's vote
+    seen.add(who);
 
     const run = hex(runId(result));
     byRun.set(run, (byRun.get(run) || 0) + 1);
@@ -205,7 +210,7 @@ export function verifiedFinal(records, { contract, signerNodes: joined }) {
     runId: final ? reached[0] : null,
     agreed: best ? best.count : 0,
     needed,
-    verified: seen.size - doubled - forged >= 0 ? [...seen].length : 0,
+    verified: seen.size,
     forged,
     doubled,
     strangers,

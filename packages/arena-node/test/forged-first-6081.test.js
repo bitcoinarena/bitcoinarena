@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// Regression tests for kanban #6081: a forged or non-encodable PlayerResult
+// placed ahead of real records must not spend a signer's vote or throw, and
+// byte-identical copies of an already-checked record are dropped before any
+// signature check.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { verifiedFinal, runId } from '../src/verdict.js';
+import { agreedRunsOf } from '../src/audit-seat.js';
+import { auditorNet } from '../src/round-auditor.js';
+import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
+import { encodePlayerResult, resultId, joinSignedResult, RESULT_BYTES, FRONT_MODE } from '../../arena-protocol/src/result.js';
+import { TYPE_RESULT_FRONT } from '../../arena-protocol/src/constants.js';
+import { DELIVERED } from '../../arena-protocol/src/payout.js';
+
+const fill = (n) => new Uint8Array(32).fill(n);
+const RID = fill(9);
+const EID = fill(8);
+const CONTRACT = { gameVerifySlots: 7, protocolVersion: 39 };
+const seat = (i) => {
+  const secret = taggedHash('test/forged-first-6081/seat', Uint8Array.of(i));
+  return { secret, pubkey: schnorr.getPublicKey(secret) };
+};
+const SEATS = Array.from({ length: 7 }, (_, i) => seat(i));
+const COMMITTEE = SEATS.map((s) => s.pubkey);
+const URLS = SEATS.map((_, i) => `http://seat${i}`);
+
+const resultOf = (s, score = 7) => ({
+  roundId: RID,
+  playerPubkey: fill(5),
+  outcome: DELIVERED,
+  score,
+  transcriptHash: fill(6),
+  simCoreHash: fill(7),
+  nodePubkey: s.pubkey,
+});
+const signFor = (s, score = 7) => {
+  const r = resultOf(s, score);
+  return joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret));
+};
+const flipSigBit = (bytes, at = bytes.length - 1, mask = 1) => {
+  const c = bytes.slice();
+  c[at] ^= mask;
+  return c;
+};
+const nonEncodableMode0 = (good) =>
+  Uint8Array.of(TYPE_RESULT_FRONT, ...good.subarray(1, RESULT_BYTES), ...new Uint8Array(10), ...good.subarray(RESULT_BYTES));
+const nonEncodableMismatchedFront = (good) => {
+  const front = Uint8Array.of(3, 0, 0, 0, 100, 0, 0, 0, 200, FRONT_MODE.LIVE); // FLAT (3) with open 100 != close 200
+  return Uint8Array.of(TYPE_RESULT_FRONT, ...good.subarray(1, RESULT_BYTES), ...front, ...good.subarray(RESULT_BYTES));
+};
+
+const runEntriesFor = async (firstSeatResults, allGood) => {
+  const fetcher = async (u) => {
+    const i = URLS.findIndex((x) => u.startsWith(`${x}/`));
+    const results = (i === 0 ? firstSeatResults : allGood).map(toHex);
+    return new Response(JSON.stringify({ entries: [{ id: toHex(EID), entry: '00', results }] }), { status: 200 });
+  };
+  const net = auditorNet({
+    seatsFor: () => URLS,
+    committeeFor: () => COMMITTEE,
+    contractOf: () => CONTRACT,
+    decodeEntry: () => ({ roundId: RID, playerPubkey: fill(5) }),
+    entryIdOf: () => EID,
+    agreedRunsOf,
+    decodeResult: () => null,
+    fetcher,
+    log: () => {},
+    now: () => 0,
+  });
+  return net.entriesFor(RID);
+};
+
+test('forged records placed in front of real ones do not use up a signer vote', () => {
+  const good = SEATS.map((s) => signFor(s, 7));
+  const bad = good.map((b) => flipSigBit(b));
+
+  const out = verifiedFinal([...bad, ...good], { contract: CONTRACT, signerNodes: COMMITTEE });
+  assert.equal(out.ok, true, out.why);
+  assert.equal(out.final, true, out.why);
+  assert.equal(out.agreed, 7);
+  assert.equal(out.forged, 7);
+  assert.equal(out.doubled, 0);
+  assert.equal(out.verified, 7);
+  assert.equal(out.runId, toHex(runId(resultOf(SEATS[0], 7))));
+
+  const three = verifiedFinal([...bad.slice(0, 3), ...good], { contract: CONTRACT, signerNodes: COMMITTEE });
+  assert.equal(three.ok, true, three.why);
+  assert.equal(three.final, true, three.why);
+  assert.equal(three.agreed, 7);
+  assert.equal(three.forged, 3);
+  assert.equal(three.verified, 7);
+});
+
+test('a record that decodes but fails resultId encoding is counted as forged and does not throw', () => {
+  const good = SEATS.map((s) => signFor(s, 7));
+  const mode0 = nonEncodableMode0(good[0]);
+  const mismatch = nonEncodableMismatchedFront(good[1]);
+
+  const out = verifiedFinal([mode0, mismatch, ...good], { contract: CONTRACT, signerNodes: COMMITTEE });
+  assert.equal(out.ok, true, out.why);
+  assert.equal(out.final, true, out.why);
+  assert.equal(out.agreed, 7);
+  assert.equal(out.forged, 2);
+  assert.equal(out.verified, 7);
+});
+
+test('auditorNet.entriesFor agrees despite a dishonest first seat sending forged or non-encodable records', async () => {
+  const good = SEATS.map((s) => signFor(s, 7));
+  const bad = good.map((b) => flipSigBit(b));
+
+  const with7Bad = await runEntriesFor(bad, good);
+  assert.ok(with7Bad, '7 forged records from seat 0 stalled entriesFor');
+  assert.equal(with7Bad.length, 1);
+
+  const with3Bad = await runEntriesFor(bad.slice(0, 3), good);
+  assert.ok(with3Bad, '3 forged records from seat 0 stalled entriesFor');
+  assert.equal(with3Bad.length, 1);
+
+  const withNoEncode = await runEntriesFor([nonEncodableMode0(good[0])], good);
+  assert.ok(withNoEncode, 'a non-encodable record from seat 0 stalled entriesFor');
+  assert.equal(withNoEncode.length, 1);
+});
+
+test('one signer with two really signed different results keeps one vote, the first, in every order', () => {
+  const goodA = SEATS.map((s) => signFor(s, 7));
+  const altB = signFor(SEATS[0], 8);
+  const forged = flipSigBit(goodA[0], goodA[0].length - 1, 2);
+  const restA = goodA.slice(1, 5); // 4 votes for A; seat 0's single vote decides finality for A
+  const runA = toHex(runId(resultOf(SEATS[0], 7)));
+
+  const cases = [
+    { name: '[A, B]', list: [goodA[0], altB], wantA: true, forged: 0, doubled: 1 },
+    { name: '[B, A]', list: [altB, goodA[0]], wantA: false, forged: 0, doubled: 1 },
+    { name: '[forged, A, B]', list: [forged, goodA[0], altB], wantA: true, forged: 1, doubled: 1 },
+    { name: '[forged, B, A]', list: [forged, altB, goodA[0]], wantA: false, forged: 1, doubled: 1 },
+    { name: '[A, forged, B]', list: [goodA[0], forged, altB], wantA: true, forged: 0, doubled: 2 },
+    { name: '[B, forged, A]', list: [altB, forged, goodA[0]], wantA: false, forged: 0, doubled: 2 },
+    { name: '[A, B, forged]', list: [goodA[0], altB, forged], wantA: true, forged: 0, doubled: 2 },
+    { name: '[B, A, forged]', list: [altB, goodA[0], forged], wantA: false, forged: 0, doubled: 2 },
+  ];
+
+  for (const c of cases) {
+    const out = verifiedFinal([...c.list, ...restA], { contract: CONTRACT, signerNodes: COMMITTEE });
+    assert.equal(out.ok, true, `${c.name}: ${out.why}`);
+    assert.equal(out.final, c.wantA, `${c.name}: wrong finality`);
+    assert.equal(out.agreed, c.wantA ? 5 : 4, `${c.name}: wrong agreed count`);
+    assert.equal(out.runId, c.wantA ? runA : null, `${c.name}: wrong runId`);
+    assert.equal(out.verified, 5, `${c.name}: wrong verified count`);
+    assert.equal(out.forged, c.forged, `${c.name}: wrong forged count`);
+    assert.equal(out.doubled, c.doubled, `${c.name}: wrong doubled count`);
+  }
+});
+
+test('many byte-identical forged copies are dropped after the first check', () => {
+  const good = SEATS.map((s) => signFor(s, 91));
+  const oneForged = flipSigBit(good[0], good[0].length - 1, 0x10);
+  const copies = Array.from({ length: 2000 }, () => oneForged);
+
+  const t0 = performance.now();
+  const out = verifiedFinal([...copies, ...good], { contract: CONTRACT, signerNodes: COMMITTEE });
+  const elapsedMs = performance.now() - t0;
+
+  console.log(`  MEASURED #6081 2000 byte-identical forged copies: ${elapsedMs.toFixed(2)} ms (forged=${out.forged}, verified=${out.verified})`);
+  assert.equal(out.ok, true, out.why);
+  assert.equal(out.final, true, out.why);
+  assert.equal(out.agreed, 7);
+  assert.equal(out.forged, 1, 'byte-identical forged copies were checked/counted more than once');
+  assert.equal(out.doubled, 0);
+  assert.equal(out.verified, 7);
+});
+
+test('64 distinct forged records from seat 0 in entriesFor still reach agreement and time is reported', async () => {
+  const good = SEATS.map((s) => signFor(s, 105));
+  // Unique score + bad sig per record so verifyKept has a cold cache entry for every one of the 64 records.
+  const distinctForged = Array.from({ length: 64 }, (_, k) => flipSigBit(signFor(SEATS[0], 1000 + k), good[0].length - 1, 0x20));
+
+  const t0 = performance.now();
+  const got = await runEntriesFor(distinctForged, good);
+  const entryMs = performance.now() - t0;
+
+  console.log(`  MEASURED #6081 64 distinct forged records via entriesFor: ${entryMs.toFixed(2)} ms/entry, ${(entryMs * 16).toFixed(2)} ms for 16 entries (reckoned)`);
+  assert.ok(got, '64 distinct forged records from seat 0 stalled entriesFor');
+  assert.equal(got.length, 1);
+
+  // Also check verifiedFinal directly with 64 fresh distinct forged records (forged > verified).
+  const freshForged = Array.from({ length: 64 }, (_, k) => flipSigBit(signFor(SEATS[0], 2000 + k), good[0].length - 1, 0x40));
+  const t1 = performance.now();
+  const direct = verifiedFinal([...freshForged, ...good], { contract: CONTRACT, signerNodes: COMMITTEE });
+  const directMs = performance.now() - t1;
+
+  console.log(`  MEASURED #6081 64 distinct forged records via verifiedFinal: ${directMs.toFixed(2)} ms/entry, ${(directMs * 16).toFixed(2)} ms for 16 entries (reckoned)`);
+  assert.equal(direct.ok, true, direct.why);
+  assert.equal(direct.final, true, direct.why);
+  assert.equal(direct.agreed, 7);
+  assert.equal(direct.forged, 64);
+  assert.equal(direct.verified, 7, 'verified must equal distinct verified signers even when forged > verified');
+});
