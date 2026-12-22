@@ -271,6 +271,7 @@ test('the arbitration service, run whole: a true pair is judged, posted and publ
         for (spoil of [{ results: ['zz'] }, { entry: '00' }, null]) {
           const ran = await service(`http://127.0.0.1:${liar.address().port}`, join(dir, `liar-${spoiled}.json`));
           assert.ok(ran.out.includes('that seat\'s answer on how the round settled (GET /audit-run) is not usable'), `${ran.out}\n${ran.errOut}`);
+          if (spoil && spoil.entry) assert.match(ran.out, /is not usable, [1-9]\d* of its rows left out/);
         }
       } finally { liar.close(); }
       assert.ok(spoiled >= 3, 'the service asked for the round');

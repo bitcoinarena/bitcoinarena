@@ -10,11 +10,11 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import * as arbiter from '../src/arbiter.js';
 import { auditRunFetch } from '../src/round-auditor.js';
 import { runId } from '../src/verdict.js';
-import { encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
+import { encodeEntryContract, decodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { encodePlayerResult, joinSignedResult, resultId } from '../../arena-protocol/src/result.js';
 import { encodeRerunResult, joinSignedRerun, rerunResultId } from '../../arena-protocol/src/rerun.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const ROUND = b32(1), FINAL_AFTER = 1000n;
@@ -83,8 +83,16 @@ const WRONG_SHAPE = {
   'an answer that is null': null,
   'an answer that is not JSON': '{"entries":[',
 };
-// well-typed rows that are not the entry they are filed under: left out, the next seat's row is used
+// entry bytes that decode and that nothing can be computed from: a net stake under zero, and an order that does not encode again (limit price 0)
+const overspent = row({ ...entry(0x0c), stakeMsat: 1n, feeMsat: 2n });
+const order = row({ ...entry(0x0c), pick: 1, limitPrice: 1, orderExpiryMs: 0n });
+const unwritable = { ...order, entry: order.entry.replace(/a900000001(?=0{16}$)/, 'a900000000') };
+assert.equal(decodeEntryContract(fromHex(unwritable.entry)).limitPrice, 0);
+
+// well-typed rows that are not an entry of this round under that id: left out, the next seat's row is used
 const WRONG_ROW = {
+  'an entry whose fee is above its stake, under its own id': { entries: [overspent, rowA, rowB] },
+  'entry bytes that decode and do not encode again': { entries: [unwritable, rowA, rowB] },
   'the right id with the entry bytes "00"': { entries: [{ ...rowA, entry: '00' }, rowB] },
   'a row with no lists': { entries: [{ id: rowA.id, entry: rowA.entry }, rowB] },
   'the right id with no entry bytes': { entries: [{ ...rowA, entry: '' }, rowB] },
@@ -106,3 +114,25 @@ for (const [name, answer] of Object.entries({ ...WRONG_SHAPE, ...WRONG_ROW })) {
     if (typeof answer !== 'string') assert.doesNotThrow(() => count(answer), 'read straight by settledEntries');
   });
 }
+
+test('changed entry bytes filed under their own new id never stop the reading or change an honest entry', async () => {
+  let seed = 6096;
+  const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+  const tails = [{}, { pick: 1 }, { pick: 1, limitPrice: 5, orderExpiryMs: 9n }, { commit: b32(3) }, { items: [{ itemId: 'a', purchaseId: b32(1), ownerSig: new Uint8Array(64) }] }, { attempt: 1, bot: true }, { federationId: b32(9) }];
+  const made = [], tried = { overspent: 0, unwritable: 0, taken: 0 };
+  for (let n = 0; n < 4000; n++) {
+    const bytes = encodeEntryContract({ ...entry(0x0c), stakeMsat: 1000n, feeMsat: 10n, donationMsat: 10n, ...tails[rnd(tails.length)] });
+    // aimed at the stake, fee and donation (after 3 bytes of head and four 32-byte fields), at the last bytes (an order's price), or anywhere
+    bytes[[131 + rnd(24), bytes.length - 1 - rnd(16), rnd(bytes.length)][rnd(3)]] = rnd(2) ? 0 : rnd(256);
+    let id = rowA.id;
+    try {
+      const x = decodeEntryContract(bytes);
+      if (x.feeMsat + x.donationMsat > x.stakeMsat) tried.overspent++;
+      try { id = toHex(entryId(x)); tried.taken++; } catch { tried.unwritable++; }
+    } catch { /* does not decode */ }
+    made.push({ id, entry: toHex(bytes), results: rowA.results, reruns: rowA.reruns, finals: [] });
+  }
+  for (const [kind, n] of Object.entries(tried)) assert.ok(n > 0, `${kind} was tried`);
+  const honest = count(HONEST), ids = new Set(honest.map((e) => e.entryId));
+  assert.deepEqual(count({ entries: [...made, rowA, rowB] }).filter((e) => ids.has(e.entryId)), honest);
+});
