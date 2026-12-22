@@ -8,11 +8,15 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { stat } from 'node:fs/promises';
 import { createServer, connect } from 'node:net';
+import { setImmediate as turn } from 'node:timers/promises';
+import { Worker } from 'node:worker_threads';
 import { cappedFetch } from '../src/fetch-routes.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 
 const HOLD_MS = 10000;
+const SHORT_HOLD_MS = 2000;   // about the shortest that can lose a request
+const hold = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const CALLER = `
 import { stat } from 'node:fs/promises';
 import { installFetchRoutes } from ${JSON.stringify(new URL('../src/fetch-routes.js', import.meta.url).href)};
@@ -45,21 +49,61 @@ test('#6041 the first GET and POST to a seat after a 10 s hold are answered', as
   } finally { await seat.close(); }
 });
 
-test('#6041 a request goes out only after a close that already arrived is read', async () => {
+// A connection whose far end the test closes; `read()` says whether this end has seen the close
+async function connection(t) {
   let theirs;
   const server = createServer((s) => { theirs = s; });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const mine = connect(server.address().port, '127.0.0.1');
-  try {
-    await Promise.all([once(server, 'connection'), once(mine, 'connect')]);
-    let read = false;
-    mine.on('end', () => { read = true; }).resume();
-    const f = cappedFetch(async () => read);
-    await stat('.');
-    theirs.destroy();
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    assert.equal(read, false, 'the close is still unread when the request is made');
-    assert.equal(await f('http://peer.example/'), true);
-  } finally { mine.destroy(); server.close(); }
+  t.after(() => { mine.destroy(); server.close(); });
+  await Promise.all([once(server, 'connection'), once(mine, 'connect')]);
+  let read = false;
+  mine.on('end', () => { read = true; }).resume();
+  return { close: () => theirs.destroy(), read: () => read };
+}
+
+test('#6041 a request goes out only after a close that arrived during a hold is read', async (t) => {
+  const peer = await connection(t);
+  const f = cappedFetch(async () => peer.read());
+  await stat('.');
+  peer.close();
+  hold(SHORT_HOLD_MS);
+  assert.equal(peer.read(), false, 'the close is still unread when the request is made');
+  assert.equal(await f('http://peer.example/'), true);
+});
+
+test('#6041 a request already waiting also waits out a second hold', async (t) => {
+  const peer = await connection(t);
+  const f = cappedFetch(async () => peer.read());
+  await stat('.');
+  const second = stat('.').then(() => { peer.close(); hold(SHORT_HOLD_MS); });   // runs between the two turns of the first wait
+  hold(SHORT_HOLD_MS);
+  const read = await f('http://peer.example/');
+  await second;
+  assert.equal(read, true);
+});
+
+test('#6041 a busy loop that was not held does not delay a request: a short deadline holds on a warm connection', async (t) => {
+  const peer = new Worker(`
+    const { parentPort } = require('node:worker_threads');
+    let connections = 0;
+    const server = require('node:http').createServer((req, res) => res.end(String(connections)));
+    server.on('connection', () => { connections++; });
+    server.listen(0, '127.0.0.1', () => parentPort.postMessage(server.address().port));
+  `, { eval: true });
+  t.after(() => peer.terminate());
+  const [port] = await once(peer, 'message');
+  const f = cappedFetch(fetch);
+  const ask = () => f(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) }).then((r) => r.text(), (e) => e.name);
+  assert.equal(await ask(), '1');
+  await turn(); await turn();
+  hold(800);   // a long turn has just ended
+  const busy = (async () => {
+    for (let i = 0; i < 8; i++) await null;   // the first long turn is queued behind whatever the request queued
+    await turn(); hold(800);
+    await turn(); hold(800);
+  })();
+  assert.equal(await ask(), '1', 'answered in time, on the warm connection');
+  await busy;
 });
