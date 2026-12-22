@@ -144,7 +144,9 @@ export function assetIndex(gamesOf) {
         if (checked.size > 8192) checked.delete(checked.keys().next().value);
       }
       if (!c.ok) return { ok: false, status: 503, why: 'that asset changed on this node\'s disk: not served' };
-      return { ok: true, abs, size: st.size, type: contentTypeOf(`a.${assetTypeOf(claims, c.head, dest) || a.type}`) };
+      // kanban #6029: the answer hangs on Sec-Fetch-Dest only when two games claim two types for these bytes. Said for every file, a script the lobby
+      // fetched ahead (dest empty) was no cache hit for the play page's <script> (dest script): 5 MB again, after the stake
+      return { ok: true, varies: claims.size > 1, abs, size: st.size, type: contentTypeOf(`a.${assetTypeOf(claims, c.head, dest) || a.type}`) };
     },
   };
 }

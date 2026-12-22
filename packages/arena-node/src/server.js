@@ -381,7 +381,8 @@ import { bookSettlement } from '../../arena-protocol/src/book-ledger.js';
 import { outageOutcome } from '../../arena-protocol/src/entry-void.js';
 import { ENTRY_VOID, netStakeMsat, withGoneStakes } from '../../arena-protocol/src/payout.js';
 import { FINAL, PROVISIONALLY_FINAL, SUSPENDED } from '../../arena-protocol/src/objection.js';
-import { transcriptBytesHash, SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } from '../../arena-protocol/src/posting.js';
+import { SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } from '../../arena-protocol/src/posting.js';
+import { carriesName } from './published-transcript.js';
 import { decodeTranscript, checkTranscript, transcriptHash as hashOfTranscriptObj } from '../../arena-protocol/src/transcript.js';   // the relay door's check (kanban #1532, #2242)
 import { federationIsBonded } from '../../arena-protocol/src/federation.js';
 import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, noteRunLength, setDayLevelSource } from './plugins.js';
@@ -13657,8 +13658,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const signed = servedHeader({ kind: SERVED_KIND.ASSET, subject: fromHex(m[1]), bodyHash: fromHex(m[1]), time: Math.floor(Date.now() / 1000),
           nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
         res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': ASSET_CSP,
-          'cache-control': 'public, max-age=31536000, immutable, no-transform', vary: 'sec-fetch-dest', etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
-          'cross-origin-resource-policy': 'cross-origin' });
+          'cache-control': 'public, max-age=31536000, immutable, no-transform', ...(f.varies ? { vary: 'sec-fetch-dest' } : {}), etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
+          'cross-origin-resource-policy': 'cross-origin', 'access-control-allow-origin': '*' });   // kanban #6029: hash-named and checked by every reader, so any seat's page may read it (one cached copy for all seats)
         if (req.method === 'HEAD') return res.end();
         const st = createReadStream(f.abs);
         st.on('error', () => res.destroy());
@@ -20455,7 +20456,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const relayed = /^\/transcript\/([0-9a-f]{64})$/.exec(url.pathname);
       if (relayed && req.method === 'PUT') {
         const bytes = await read(req);
-        if (toHex(transcriptBytesHash(new Uint8Array(bytes))) !== relayed[1])
+        // by the rule of the transcript's own round (published-transcript.js): from version 40 the name does not cover the marks' signatures
+        const namedFor = (() => {
+          try {
+            const t = decodeTranscript(new Uint8Array(bytes)), row = round.get(t.roundId), raw = round.entry(t.entryId);
+            return { protocolVersion: row ? decodeRoundContract(new Uint8Array(row.contract)).protocolVersion : null, sessionPubkey: raw ? decodeEntryContract(raw).sessionPubkey : null };
+          } catch { return { protocolVersion: null, sessionPubkey: null }; }
+        })();
+        if (!carriesName(new Uint8Array(bytes), relayed[1], namedFor))
           return text(res, 409, 'those bytes are not the transcript that hash names');
         // THE SAME BYTES AGAIN ARE KEPT ALREADY (kanban #2347): a retry (a lost 201, a publish() rerun after a failed tip or read-back) was
         // counted against its own stored copy and refused 422; before #2242 it was 201 (relayPut is INSERT OR IGNORE). The hash is checked above.
