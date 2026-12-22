@@ -5238,13 +5238,25 @@ export async function landPendingCredits({ client, storage, federationId, wallet
   return wrote;
 }
 
+/**
+ * THE WALLET A COLLECT PAYS INTO (kanban #5949, protocol-42 devnet, Up or Down round 5dcab6d9: the winner's 100,980 msat payout was never
+ * collected - the wallet frame, the only holder of a framed entry's round key, collects from the round's decoded contract, which carries no
+ * marketTerms, and every ask ended "no stake is locked to this round: that round names stake_expiry_blocks 496 where §23.1 rules 144"). A
+ * collect makes no lock: the lock-span rule a stake is held to (paysIntoALock) is not asked of it. It is the player wallet of the round's
+ * federation - the same open wallet playerWallet gives (one per seed and federation) - opened by that federation alone.
+ */
+function collectWallet({ round, invite, seed, LockClient, storage }) {
+  if (!round || !roundLocks(round)) throw new Error('this round names no federation, so nothing of it is collected into a wallet');
+  return openPlayerWallet({ federationId: round.federationId, invite, seed, LockClient, storage });
+}
+
 export async function collectIntoPlayerWallet({ look, round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher, order = 0 } = {}) {
   // kanban #3783: rows waiting for their notes are looked at on every pass, also after the round owes nothing more
   if (storage && round && round.federationId instanceof Uint8Array && pendingCreditKeys(storage, round.federationId).length) {
-    try { await landPendingCredits({ client: await playerWallet({ round, invite, seed, LockClient, storage }), storage, federationId: round.federationId, wallet: walletTagOf(seed, round.federationId) }); } catch { /* the next pass */ }
+    try { await landPendingCredits({ client: await collectWallet({ round, invite, seed, LockClient, storage }), storage, federationId: round.federationId, wallet: walletTagOf(seed, round.federationId) }); } catch { /* the next pass */ }
   }
   if (!look || !(look.payoutMsat > 0n || look.stakeMsat > 0n || look.refundMsat > 0n)) return { collected: false, creditedMsat: 0n };
-  const client = await playerWallet({ round, invite, seed, LockClient, storage });
+  const client = await collectWallet({ round, invite, seed, LockClient, storage });
   const got = await collectOwed({ look, client, round, roundId, invite, seed, curve, LockClient, storage, nodes, order, ...(fetcher ? { fetcher } : {}) });
   // WHAT THE REDEEMS BROUGHT, NOT WHAT THE WALLET GREW WHILE THEY RAN (kanban #2350, #2038): the page locks the next stake from this same wallet meanwhile
   const brought = collectBrought(got);
