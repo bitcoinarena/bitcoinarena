@@ -19,7 +19,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { decodeRoundContract, decodeEntryContract, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { encodePlayerResult, decodePlayerResult, joinSignedResult, splitSignedResult, resultId } from '../../arena-protocol/src/result.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
-import { encodeSlashProof, orderedResultIds, joinDoubleSlashEvidence, readEvidence, decodeFraudProof, fraudProofHash } from '../../arena-protocol/src/slash.js';
+import { encodeSlashProof, encodeFraudProof, orderedResultIds, joinDoubleSlashEvidence, readEvidence, decodeFraudProof, fraudProofHash } from '../../arena-protocol/src/slash.js';
 import { auditEligible } from '../../arena-protocol/src/auditor.js';
 import { checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
 import { peerEndpointRefusal } from '../src/address-book.js';
@@ -34,7 +34,7 @@ import { runId } from '../src/verdict.js';
 
 // ARBITER_TOOL: the same cases against another copy of the service (the base of a change)
 const TOOL = process.env.ARBITER_TOOL || fileURLToPath(new URL('../tools/arbiter.mjs', import.meta.url));
-let w, rows, players, proofId, listing, doubled, view, contract, dir, runs = 0;
+let w, rows, players, proofId, listing, doubled, rival, unjudged, view, contract, dir, runs = 0;
 const proofs = new Map();   // proof name -> its bytes, off the holder
 
 before(async () => {
@@ -84,18 +84,32 @@ before(async () => {
   rows.stranger = settled({ ...other(0xee), stakeMsat: 100_000_000n }, 'DELIVERED', contract.minScore + 50, w.others.slice(0, 2));
   players = Object.fromEntries([['A', A], ['B', B], ['C', C]].map(([name, e]) => [toHex(e.playerPubkey), name]));
 
-  // AN OFFENCE THAT PAYS NO PLAYER: a sixth signer signed two results about one transcript (5A.3 row 1)
-  const twice = w.others[5], key = schnorr.getPublicKey(twice), advert = w.adverts.get(toHex(key));
-  const one = { ...shape, nodePubkey: key }, two = { ...one, score: one.score + 7 };
-  const signed = (r) => joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), twice));
-  const { named, other: second } = orderedResultIds(resultId(one), resultId(two));
-  const [low, high] = toHex(resultId(one)) === toHex(named) ? [one, two] : [two, one];
-  const record = joinDoubleSlashEvidence(encodeSlashProof({ roundId: rid, playerPubkey: one.playerPubkey, nodePubkey: key, transcriptHash: second, signedResultId: named, bondTxid: advert.bondTxid, bondVout: advert.bondVout }), signed(low), signed(high));
-  w.holder.round.putDoubleResult(rid, eid, key, signed(one), signed(two));
-  const filed = w.holder.round.fraudProof(rid, null, record);
-  assert.equal(w.holder.round.fileDoubleResult(rid, eid, key, filed.id, record), 1);
-  doubled = toHex(filed.id);
+  // two results one signer signed about one transcript (5A.3 row 1), the second scored `more` higher: the pair and its proof's record
+  const doubleBy = (secret, more) => {
+    const key = schnorr.getPublicKey(secret), advert = w.adverts.get(toHex(key));
+    const one = { ...shape, nodePubkey: key }, two = { ...one, score: one.score + more };
+    const signed = (r) => joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), secret));
+    const { named, other: second } = orderedResultIds(resultId(one), resultId(two));
+    const [low, high] = toHex(resultId(one)) === toHex(named) ? [one, two] : [two, one];
+    const record = joinDoubleSlashEvidence(encodeSlashProof({ roundId: rid, playerPubkey: one.playerPubkey, nodePubkey: key, transcriptHash: second, signedResultId: named, bondTxid: advert.bondTxid, bondVout: advert.bondVout }), signed(low), signed(high));
+    return { key, pair: [signed(one), signed(two)], record, filed: w.holder.round.fraudProof(rid, null, record) };
+  };
+  // AN OFFENCE THAT PAYS NO PLAYER: a sixth signer
+  const sixth = doubleBy(w.others[5], 7);
+  w.holder.round.putDoubleResult(rid, eid, sixth.key, ...sixth.pair);
+  assert.equal(w.holder.round.fileDoubleResult(rid, eid, sixth.key, sixth.filed.id, sixth.record), 1);
+  doubled = toHex(sixth.filed.id);
   await serve(doubled);
+  // THE SAME BY THE NODE THE FIRST PROOF ACCUSES, its id below that proof's, so ascending ids look at it first
+  const accused = w.others.find((secret) => toHex(schnorr.getPublicKey(secret)) === listing.node);
+  for (let more = 1; !rival || rival > proofId; more++) {
+    const { filed } = doubleBy(accused, more);
+    rival = toHex(filed.id); if (rival < proofId) proofs.set(rival, filed.bytes);
+  }
+  // the first proof less its objection: it hashes to its own name, and the judge refuses it
+  const { evidence, contract: bytes, entry } = decodeFraudProof(proofs.get(proofId));
+  const bare = encodeFraudProof({ evidence, contract: bytes, entry });
+  unjudged = toHex(fraudProofHash(bare)); proofs.set(unjudged, bare);
 });
 after(async () => { await w.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -106,11 +120,11 @@ const json = (value) => [200, JSON.stringify(value)];
  * The service run once. `lies[i]` overrides seat i's doors: rows (its GET /audit-run entries), audit, slashes, proof, announcements
  * (each the whole [status, body], null for no answer).
  */
-async function service(lies = {}, { slashes = { slashes: [listing] }, name = proofId, handled = {}, aliases = () => [], routes = () => [], spent = false } = {}) {
+async function service(lies = {}, { slashes = { slashes: [listing] }, name = proofId, handled = {}, intents = {}, aliases = () => [], routes = () => [], spent = false } = {}) {
   const doors = await seatDoors(w, async (i, path, announcements) => {
     const lie = lies[i] || {};
     if (path === '/slashes') return 'slashes' in lie ? lie.slashes : json(slashes);
-    if (path === `/slash/${name}`) return 'proof' in lie ? lie.proof : [200, Buffer.from(proofs.get(name))];
+    if (path.startsWith('/slash/') && proofs.has(path.slice(7))) return 'proof' in lie ? lie.proof : [200, Buffer.from(proofs.get(path.slice(7)))];
     if (path === '/address-announcements') return 'announcements' in lie ? lie.announcements : json({ announcements });
     if (path.startsWith('/audit-run')) return 'audit' in lie ? lie.audit : json({ entries: lie.rows ? lie.rows(honestRows()) : honestRows() });
     return [404, ''];
@@ -118,7 +132,7 @@ async function service(lies = {}, { slashes = { slashes: [listing] }, name = pro
   // a bond large enough that no loss here is cut to it
   const chain = await stubBitcoind(view, view.firstHeight + 20, Math.floor(Number(contract.committeeTimeMs) / 1000), { unspentSats: 1_000_000n, spent });
   const state = join(dir, `state-${runs++}.json`);
-  writeFileSync(state, JSON.stringify({ handled }));
+  writeFileSync(state, JSON.stringify({ handled, intents }));
   try {
     const ran = await new Promise((done) => execFile(process.execPath, [TOOL, '--once'], { timeout: 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: [...doors.bases, ...aliases(doors.bases)].join(','),
       ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'), ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state, ARENA_ARBITER_LOOKBACK: '20', ARENA_ROUTE_MAP: routes(doors.bases).join(','),
@@ -129,7 +143,7 @@ async function service(lies = {}, { slashes = { slashes: [listing] }, name = pro
       // a spent bond is the one end that closes a proof with nothing posted
       if (spent) return { closed: kept?.why || ran.out };
       assert.equal(kept, undefined, `a proof that posted nothing is closed:\n${ran.out}`);
-      return { why: ran.out.split('\n').find((l) => l.includes('"why"')) || ran.out };
+      return { why: ran.out.split('\n').find((l) => l.includes('"why"')) || ran.out, out: ran.out };
     }
     assert.equal(chain.sent.length, 1, ran.out);
     const tx = parseTransaction(fromHex(chain.sent[0]));
@@ -327,12 +341,34 @@ test('an offence that pays no player does not wait for an entry few seats list, 
   });
 });
 
+test('a slash that pays nobody is held off the bond a paying one needs', { concurrency: true, timeout: 120000 }, async (t) => {
+  const want = await honest();
+  const both = (paying) => ({ slashes: [{ ...listing, proof: paying }], doubleSlashes: [{ ...listing, proof: rival }] });
+  const lineOf = (got) => got.out?.split('\n').find((l) => l.includes(rival.slice(0, 16)) && l.includes('"why"'));
+  await t.test('the paying proof waits for the round: nothing is posted, and the log says held', async () => {
+    const got = await pooled(() => service(dishonest(7, { audit: [503, ''] }), { slashes: both(proofId) }));
+    assert.match(lineOf(got) || JSON.stringify(got), /held: this node has a slash that can pay players/);
+  });
+  await t.test('the paying proof is ready: it is posted, and nothing else', async () => {
+    assert.deepEqual(await pooled(() => service({}, { slashes: both(proofId) })), want);
+  });
+  await t.test('an intent kept for a paying slash that no seat lists holds it too', async () => {
+    const intents = { ['ff'.repeat(32)]: { node: listing.node, players: [{}] } };
+    const got = await pooled(() => service({}, { slashes: { doubleSlashes: both(proofId).doubleSlashes }, name: rival, intents }));
+    assert.match(lineOf(got) || JSON.stringify(got), /held: this node has a slash that can pay players/);
+  });
+  await t.test('a proof the judge refuses holds nothing', async () => {
+    const got = await pooled(() => service({}, { slashes: both(unjudged), name: rival }));
+    assert.deepEqual([got.paid, got.kept?.offence], [{}, 'TWO_RESULTS'], got.why);
+  });
+});
+
 // THE READING ALONE, cut from the service, for a draw the seven-node census cannot make: nine drawn, seven seated. An AUDIT's proof, whose
 // round is read before the judge
 const source = readFileSync(TOOL, 'utf8');
 const reading = source.slice(source.indexOf('async function announcedFor('), source.indexOf('// WHERE A SLASH\'S RESERVES MAY GO'));
 /** `handle` over nine drawn nodes, the last two reserves with no entry; `answers(i)` node i's /audit-run entries, null none. */
-async function judged(kind, answers, { endpoint = (i) => `ws://node${i}`, accused = 0 } = {}) {
+async function judged(kind, answers, { endpoint = (i) => `ws://node${i}`, accused = 0, over = {} } = {}) {
   const secrets = Array.from({ length: 9 }, (_, i) => b32(0x40 + i)), keys = secrets.map((s) => schnorr.getPublicKey(s));
   const census = keys.map((pubkey, i) => ({ pubkey, nodeSigned: false, roles: ['audit'], bondSats: 100000n, operatorId: `o${i}`, txid: b32(i), vout: 0, advert: { endpoint: endpoint(i) } }));
   const { rid } = w, asked = [];
@@ -356,7 +392,7 @@ async function judged(kind, answers, { endpoint = (i) => `ws://node${i}`, accuse
     beaconFromChain: () => ({ ok: true, hash: b32(5) }), committeeSeedFromBeacon: () => ({ ok: true, seed: b32(5) }), drawCommittee: () => census, slotsForRole: () => 7,
     coreForRound: () => null, hostedPlugins: () => [], loadApps: async () => [], windowsOf: () => ({ finalAfterMs: 0 }), auditEligible, auditVrf: null,
     judgeProof: async () => ({ slashed: false, why: 'judged' }),
-    judgeAuditProof: async (x) => { eligible = x.eligible; return { slashed: false, why: 'judged' }; } };
+    judgeAuditProof: async (x) => { eligible = x.eligible; return { slashed: false, why: 'judged' }; }, ...over };
   const handle = new Function(...Object.keys(env), `${reading}\nreturn handle;`)(...Object.values(env));
   const got = await handle(toHex(b32(1)), new Map([['http://configured', { entry: '' }]])).catch((e) => ({ why: e.message }));
   return { why: got.why, asked: asked.sort(), eligible: eligible && [...eligible.keys()], keys: keys.map(toHex) };
@@ -382,4 +418,13 @@ test('an entry one seat makes up for the accused auditor does not take it out of
   const got = await judged('audit', (i) => (i >= 7 ? [] : i === 0 ? [...audited(), made] : audited()), { accused });
   assert.equal(got.why, 'not slashed: judged');
   assert.ok(got.eligible.includes(toHex(keyOf)));
+});
+
+test('an empty list from every node after an earlier correction of the round is waited on: no slash is built', async () => {
+  let built = false;
+  const earlier = { round: toHex(w.rid), posted: 'ab'.repeat(32), players: [], truth: [{ key: '11'.repeat(32), outcome: 'FAILED', score: 0 }] };
+  // a false table, the offence that needs no entry: with none listed its slash would pay nobody
+  const got = await judged('result', () => [], { over: { state: { handled: { earlier } }, judgeProof: async () => ({ slashed: true, offence: 'TABLE_IS_NOT_F' }),
+    payoutRuleOfRound: () => ({ ok: true }), set: {}, PATH_B_FEE_SATS: 1n, buildSlash: () => { built = true; return { ok: false, why: 'built' }; } } });
+  assert.deepEqual([built, /an earlier proof of the round corrected one/.test(got.why)], [false, true], got.why);
 });
