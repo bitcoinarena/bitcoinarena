@@ -23,6 +23,8 @@
  *              - a drop matched by the same e-cash arriving at another of ours (same federation, neighbouring readings) or announced in
  *              HW_GATEWAY_MOVES (ops/gateway-moves.json) is our own move: a plain "moved ... gw-c -> gw-b" line, not red (2026-11-21)
  *              - a receive that first netted the receiver's own open drop is matched by its whole amount; that drop is judged again (#4039)
+ *           h. a drawn round VOID with fewer attestor words than it needs (the seats' GET /duty attestShortfalls, kanban #6095,
+ *              tools/health-watcher-shortfall.mjs): once per round, with the seats that owed a word
  *   FIX     what has a safe runbook, each behind guards and a rate limit, and rechecked on the next pass before it is ever done again:
  *           - a test host seat down two passes: restart that one unit (load1 < 12, :03-:08 of a quarter only - never across a seating,
  *             memory seat-roll-seating-window -, one seat per 10 min, the same seat once per hour; kanban #3551: never while the host is
@@ -50,6 +52,7 @@ import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
 import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
 import { playableProblems, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
+import { gatherShortfalls, shortfallProblems } from './health-watcher-shortfall.mjs';   // kanban #6095
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
 
 const H = process.env.HOME || '/home/arena';
@@ -160,6 +163,7 @@ export async function gather(io, cfg, state, nowMs) {
   for (const b of cfg.listSeats) { const a = await io.get(b, NOW_ROUNDS, 30000); f.lists.push(a.ok ? a.body : null); if (a.ok) for (const g of a.body.games || []) f.games.push(g); }
   // c. who posted each day: the seat that has seen the most postings
   for (const b of cfg.dutySeats) { const a = await io.get(b, '/duty', 15000); if (a.ok) f.duty.push(a.body); }
+  f.shortfalls = await gatherShortfalls(io, cfg, f);
   // d. our pending transactions and the tip
   for (const b of cfg.pendingSeats) { const a = await io.get(b, '/pending', 20000); if (a.ok) f.pending.push(a.body); }
   // the drawn nodes that answer: our seats' keys, and - only while some app's next hour looks bad - the census nodes' /owner/version
@@ -349,6 +353,9 @@ export function assess(f, prev, cfg) {
   // clientCheck, #5111), the day's first round seated 30 min before its start, no grid held back and no round refused for its client
   playableProblems(f, { problems, streak, confirm: cfg.confirm, nowMs });
 
+  // c3. ROUNDS THAT ENDED VOID SHORT OF ATTESTOR WORDS (kanban #6095, the seats' GET /duty attestShortfalls)
+  shortfallProblems(f, st, { problems, nowMs, seatName, appName });
+
   // d. PENDING TRANSACTIONS AND MINER C
   // f. the round publications first: their mempool ones join the pending txs for miner C
   if (f.chains) assessPubs(f, st, cfg.pubs, problems, fixes, nowMs);
@@ -520,6 +527,8 @@ export function alertText(p, cfg, was) {
 export function markAlerted(st, a, problems, nowMs) {
   if (a.kind === 'resolved') { delete st.alerts[a.key]; return; }
   const p = problems.find((x) => x.key === a.key);
+  // a thing that happened once (kanban #6095): remembered as told, never said again or "resolved"
+  if (p.once) { st.told[a.key] = p.once; return; }
   st.alerts[a.key] = { ...(st.alerts[a.key] || { firstMs: nowMs }), lastMs: nowMs, title: p.title, ticket: p.ticket, absent: 0 };
 }
 

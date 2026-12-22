@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// kanban #6095: a drawn round that ended VOID with fewer words than it needs is listed in GET /duty (attestShortfalls), written only
+// once no word can count any more, and still listed after a restart.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync } from 'node:fs';
+import { join } from 'node:path';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { serve } from '../src/server.js';
+import { openStore } from '../src/store.js';
+import { Roster } from '../src/roster.js';
+import { DrawnAttestor, drawnStoreOf, SHORTFALLS_KEPT } from '../src/drawn-attestor.js';
+import { DatabaseSync } from 'node:sqlite';
+import { contractFor, b32, opts } from './window-fixture.js';
+import { testNow, skipTo } from './test-clock.js';
+import { HOSTED } from './plugins/hosted.js';
+import { testDevKey, testDonationSet } from './plugins/sign.js';
+import { signManifest } from '../../arena-donor/src/manifest-sign.js';
+import { gameIdOf, RESULT_TYPE, PAYOUT_RULE, NO_PARENT } from '../../arena-protocol/src/manifest.js';
+import { donationSetId } from '../../arena-protocol/src/donation.js';
+import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
+import { attestationBodyId } from '../../arena-protocol/src/attested.js';
+import { wordToJson } from '../../arena-attestor/src/attestor.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+
+const PERIOD = 900000n;
+const DEADLINE = 600000;
+const dev = testDevKey('shortfall drawn updown');
+const donationSet = testDonationSet('shortfall drawn updown');
+const manifest = signManifest({
+  gameName: 'shortfall-updown', gameDevPubkey: dev.pubkey, version: 1, parentManifestId: NO_PARENT, resultType: RESULT_TYPE.ATTESTED,
+  cores: [], runTicksMax: 0, roundPeriodMs: PERIOD, payoutRule: PAYOUT_RULE.PARI_MUTUEL, rankNumerator: 0, rankDenominator: 0, minScore: 0,
+  clients: [], gameDonationSetId: donationSetId(donationSet), outcomes: ['Up', 'Down'], attestors: [], attestThreshold: 0,
+  attestDraw: { count: 7, threshold: 5 },
+  marketTerms: { nodeFeeBps: 40, donationBps: 60, question: 'Up or down?', resolveAfterCloseMs: 0n, deadlineAfterResolveMs: BigInt(DEADLINE), sourceRule: 'median' },
+}, dev);
+const DRAWN = Object.freeze({ name: 'shortfall-updown', manifest, gameId: gameIdOf(manifest), cores: new Map(), donationSet });
+const secretOf = (i) => { const s = new Uint8Array(32); s[31] = i + 1; return s; };
+const OTHERS = Array.from({ length: 6 }, (_, i) => toHex(schnorr.getPublicKey(secretOf(i))));
+const SIGNING = 3;   // the first three of the others serve a word
+
+// one of the other six drawn seats: its signed word, or 404
+function drawnSeat(i) {
+  return createServer((req, res) => {
+    const rid = new URL(req.url, 'http://x').searchParams.get('round');
+    if (i >= SIGNING || !/^[0-9a-f]{64}$/.test(rid || '')) { res.writeHead(404); return res.end(); }
+    const body = { roundId: fromHex(rid), outcome: 0, observedAtMs: BigInt(testNow()) };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(wordToJson({ body, key: OTHERS[i], signature: toHex(schnorr.sign(attestationBodyId(body), secretOf(i))) })));
+  });
+}
+
+const duty = { status: () => ({ ok: true, days: [] }), attach() {}, stop() {} };
+
+test('#6095 a drawn round VOID with 3 of 5 words: listed in GET /duty once no word can count, and after a restart', { timeout: 150000 }, async () => {
+  const fakes = OTHERS.map((_, i) => drawnSeat(i));
+  for (const s of fakes) await new Promise((ok) => s.listen(0, '127.0.0.1', ok));
+  let self = null, passes = 0;
+  const orig = { attestorsFor: Roster.prototype.attestorsFor, readSample: DrawnAttestor.prototype.readSample, pass: DrawnAttestor.prototype.pass };
+  DrawnAttestor.prototype.readSample = async function () { return { ok: true, from: 'read' }; };
+  DrawnAttestor.prototype.pass = async function () { const got = await orig.pass.call(this); passes++; return got; };
+  Roster.prototype.attestorsFor = () => ({ ok: true, attestors: [
+    { pubkey: fromHex(self), advert: null },
+    ...OTHERS.map((k, i) => ({ pubkey: fromHex(k), advert: { endpoint: `http://127.0.0.1:${fakes[i].address().port}` } })),
+  ] });
+  const path = join(mkdtempSync(join(process.env.TMPDIR || '.', 'shortfall-6095-')), 'node.db');
+  const db = openStore(path);
+  const now = testNow();
+  const close = BigInt(now + 20000) - (BigInt(now + 20000) % PERIOD) + PERIOD;   // the window's end, while the seat runs
+  const c = { ...contractFor([b32(0x31), b32(0x32)], 600000n), gameId: DRAWN.gameId, simCoreHash: b32(0), configHash: b32(0), stakeMsat: 0n,
+    committeeTimeMs: close - PERIOD - 600000n, startTimeMs: close - PERIOD, entryCloseMs: close };
+  db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)').run(roundId(c), encodeRoundContract(c), now);
+  const serveOpts = { plugins: [...HOSTED, DRAWN], port: 0, ...opts };
+  let seat = await serve(db, { ...serveOpts, duty });
+  const get = async (p) => { const r = await fetch(`http://127.0.0.1:${seat.port}${p}`); return { status: r.status, text: await r.text() }; };
+  const listed = async () => JSON.parse((await get('/duty')).text).attestShortfalls;
+  const aPassAfter = async () => { const n = passes; while (passes < n + 2) await new Promise((ok) => setTimeout(ok, 250)); };
+  try {
+    self = toHex(new Uint8Array(await (await fetch(`http://127.0.0.1:${seat.port}/identity`)).arrayBuffer()));
+    skipTo(Number(close) + DEADLINE + 5000);
+    await aPassAfter();
+    assert.deepEqual(await listed(), [], 'inside the hand-on grace a word can still count: nothing is written');
+
+    skipTo(Number(close) + DEADLINE + 61000);
+    await aPassAfter();
+    const entry = { round: toHex(roundId(c)), game: 'shortfall-updown', held: SIGNING, needed: 5, endedAtMs: Number(close), owed: [self, ...OTHERS.slice(SIGNING)] };
+    assert.deepEqual(await listed(), [entry]);
+    assert.equal(JSON.parse((await get(`/outcome?round=${toHex(roundId(c))}`)).text).state, 'VOID');
+
+    await seat.close();
+    seat = await serve(openStore(path), { ...serveOpts, duty });
+    assert.deepEqual(await listed(), [entry], 'still listed after a restart');
+
+    await seat.close();
+    seat = await serve(openStore(path), serveOpts);
+    assert.deepEqual(await get('/duty'), { status: 404, text: JSON.stringify({ ok: false, why: 'this node runs no round poster' }) });
+  } finally {
+    Roster.prototype.attestorsFor = orig.attestorsFor;
+    DrawnAttestor.prototype.readSample = orig.readSample;
+    DrawnAttestor.prototype.pass = orig.pass;
+    await seat.close();
+    for (const s of fakes) { s.closeAllConnections(); s.close(); }
+  }
+});
+
+const ENDED = 1_797_721_200_000;
+const KEYS = Array.from({ length: 7 }, (_, i) => toHex(schnorr.getPublicKey(secretOf(i))));
+const RID = new Uint8Array(32).fill(0x21);
+const wordOf = (i, rid, outcome = 0) => {
+  const body = { roundId: rid, outcome, observedAtMs: BigInt(ENDED) };
+  return wordToJson({ body, key: KEYS[i], signature: toHex(schnorr.sign(attestationBodyId(body), secretOf(i))) });
+};
+
+// seat 0 of the 7, its clock in `at.ms`; `words[i]` what seat i serves, `at.asked` the rounds whose VOID was looked up
+function observer({ words = [], isVoid = true, born = ENDED - 1000, store = null } = {}) {
+  const at = { ms: born, asked: 0 };
+  const seat = new DrawnAttestor({ selfKey: KEYS[0], verify: (sg, m, k) => schnorr.verify(sg, m, k), sign: () => { throw new Error('no window read'); },
+    attestorsFor: () => KEYS, peersFor: () => KEYS.slice(1).map((_, i) => `http://seat${i + 1}`), due: () => [], hold: async () => false, now: () => at.ms, store,
+    unattested: () => { at.asked++; return isVoid; },
+    fetcher: async (u) => { const i = Number(/seat(\d)/.exec(u)[1]), rid = fromHex(u.split('round=')[1]);
+      return words[i] === undefined ? new Response('', { status: 404 }) : new Response(JSON.stringify(wordOf(i, rid, words[i]))); } });
+  const judge = async (rid = RID, endMs = ENDED) => { seat.awaitEnd({ roundId: rid, game: 'g', endMs, judgeAtMs: endMs + 660000 }); at.ms = endMs + 660000; await seat.pass(); };
+  return { seat, at, judge };
+}
+
+test('#6095 words that come late, but before no word can count, leave no entry', async () => {
+  const words = [];
+  const { seat, at } = observer({ words });
+  seat.awaitEnd({ roundId: RID, game: 'g', endMs: ENDED, judgeAtMs: ENDED + 660000 });
+  at.ms = ENDED + 659999;
+  await seat.pass();
+  assert.equal(at.asked, 0, 'not looked at while words can still arrive');
+  for (let i = 1; i <= 5; i++) words[i] = 0;
+  at.ms = ENDED + 660000;
+  await seat.pass();
+  assert.equal(at.asked, 1);
+  assert.deepEqual(seat.shortfalls, []);
+});
+
+test('#6095 no entry for 5 words that disagree, a round this record does not hold VOID, or one that ended before this seat started', async () => {
+  const split = observer({ words: [undefined, 0, 0, 1, 1, 1] });
+  await split.judge();
+  assert.deepEqual([split.at.asked, split.seat.shortfalls], [1, []]);
+  const stands = observer({ isVoid: false });
+  await stands.judge();
+  assert.deepEqual([stands.at.asked, stands.seat.shortfalls], [1, []]);
+  const back = observer({ born: ENDED + 1 });
+  await back.judge();
+  assert.deepEqual([back.at.asked, back.seat.shortfalls], [0, []]);
+});
+
+test('#6095 the newest rounds are kept, in memory and in the store', async () => {
+  const db = new DatabaseSync(':memory:');
+  const { seat, judge } = observer({ store: drawnStoreOf(db) });
+  for (let i = 0; i <= SHORTFALLS_KEPT; i++) await judge(new Uint8Array(32).fill(i + 1), ENDED + i * 900000);
+  const ends = Array.from({ length: SHORTFALLS_KEPT }, (_, i) => ENDED + (SHORTFALLS_KEPT - i) * 900000);
+  assert.deepEqual(seat.shortfalls.map((e) => e.endedAtMs), ends);
+  assert.deepEqual(drawnStoreOf(db).shortfalls(), seat.shortfalls);
+});
