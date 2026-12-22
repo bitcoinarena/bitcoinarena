@@ -274,7 +274,7 @@ import { bondCliFrom } from './add-bond-wallet.js';
 import { createHoldWatch, holdsOfOwnBond } from './hold-return.js';
 import { createSlashStarter } from './slash-start-run.js';
 import { createProofJudge } from './proof-judge.js';
-import { coreForRound, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
+import { canOwe, coreForRound, joinAuditRuns, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
 import { createSlashRelease } from './slash-release-run.js';
 import { slashHoldsOnDoubleSign, OFFENCES, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
 import { lockActions as lockActionsOf, CLAIM as CLAIM_ACTION } from '../../arena-protocol/src/lock-action.js';
@@ -8270,61 +8270,63 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (entries) for (const e of entries) if (e.advert && e.advert.endpoint) urlOfKey.set(toHex(e.pubkey), e.advert.endpoint.replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '').replace(/\/guardian$/, ''));
     return entries;
   };
-  const roundSeatKeys = (contract, rid) => {
+  // A SEAT THE CENSUS AT THE TIP DOES NOT NAME IS ASKED AT ITS ANNOUNCED ADDRESS (kanban #972, measured 11-04 on the slash-release regtest: the
+  // panels are drawn from the round's census, the addresses were read from the census key's census at the tip, and the 7 guardian seats, whose bonds name
+  // no version the key's census reads, had none - their release signatures were never gathered and panel B stood at 3 of 5). Every seat announces where it is
+  const urlOfSeat = (k) => {
+    const known = urlOfKey.get(k);
+    if (known) return known;
+    let at = null; try { at = addressBook.endpointOf({ pubkey: fromHex(k) }); } catch { at = null; }
+    return at ? String(at).replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '') : null;
+  };
+  // every key drawn for the round, or with `sitting` as many of them as sit: who of the nine sat is not known to a signer outside the round
+  const roundSeatKeys = (contract, rid, { sitting = false } = {}) => {
     const keys = new Set();
-    for (const role of ['game', 'settlement']) { const chosen = roster.committeeFor(rid, role, { posted: contract }); if (chosen.ok) for (const c of chosen.drawn || chosen.committee) keys.add(toHex(c.pubkey || c)); }
+    for (const role of ['game', 'settlement']) {
+      const chosen = roster.committeeFor(rid, role, { posted: contract });
+      if (!chosen.ok) continue;
+      const drawn = chosen.drawn || chosen.committee;
+      for (const c of sitting ? drawn.slice(0, slotsForRole(contract, role)) : drawn) keys.add(toHex(c.pubkey || c));
+    }
     return [...keys];
   };
-  /** HOW THE ROUND SETTLED, read from every one of its seats that answers (GET /audit-run), each answer parsed by readAuditRun before it joins the others: the union, so a seat can hold back and cannot add */
+  /** HOW THE ROUND SETTLED, asked of every key drawn for it (GET /audit-run), each answer parsed by readAuditRun and joined with who said what: settledEntries counts it */
   const settledRunOf = async (contract, rid) => {
-    const ridHex = toHex(rid), byEntry = new Map();
-    const take = (answer, maxResults = Infinity) => {
-      const seen = new Set();
-      for (const e of readAuditRun(answer, rid)?.entries || []) {
-        if (seen.has(e.id)) continue;
-        seen.add(e.id);
-        const had = byEntry.get(e.id) || { id: e.id, entry: e.entry, results: new Set(), reruns: new Set(), finals: new Set() };
-        for (const k of ['results', 'reruns', 'finals']) for (const x of k === 'results' ? e[k].slice(0, maxResults) : e[k]) had[k].add(x);
-        byEntry.set(e.id, had);
-      }
-    };
+    const ridHex = toHex(rid);
     // each answer read up to the largest an honest seat sends for this round (kanban #5870, #5525's ceiling): the 8 MiB peer cap cut an honest
     // wide round, and past the ceiling the seat counts as no answer (the ceiling replaces the door's 8 MiB on these answers, capAnswer)
     const keys = roundSeatKeys(contract, rid), runFetch = auditRunFetch(fetch, keys.length);
-    await Promise.all(keys.map(async (k) => {
-      if (k === toHex(round.pubkey)) return;
-      const u = urlOfKey.get(k);
-      if (!u) return;
-      try { const r = await runFetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); if (r.ok) take(await r.json(), keys.length); }
-      catch (e) { if (e && e.code === 'ANSWER_TOO_LARGE') console.log(`#5870 [slash] ${ridHex.slice(0, 16)}: ${u} /audit-run: answer over the protocol's largest honest size (${e.message}) - no answer`); }
-    }));
-    if (round.get(Buffer.from(rid))) take({ entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
-      results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
-      finals: round.entryFinalSigs(Buffer.from(rid), e.entryId).map((r) => toHex(r)) })) });
-    const union = [...byEntry.values()].map((e) => ({ ...e, results: [...e.results], reruns: [...e.reruns], finals: [...e.finals] }));
-    return { round: ridHex, entries: union.sort((a, b) => (a.id < b.id ? -1 : 1)) };
+    const answerOf = async (k) => {
+      if (k === toHex(round.pubkey)) return !round.get(Buffer.from(rid)) ? null : { entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
+        results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
+        finals: round.entryFinalSigs(Buffer.from(rid), e.entryId).map((r) => toHex(r)) })) };
+      const u = urlOfSeat(k);
+      if (!u) return null;
+      try { const r = await runFetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); return r.ok ? await r.json() : null; }
+      catch (e) { if (e && e.code === 'ANSWER_TOO_LARGE') console.log(`#5870 [slash] ${ridHex.slice(0, 16)}: ${u} /audit-run: answer over the protocol's largest honest size (${e.message}) - no answer`); return null; }
+    };
+    const answers = new Map(await Promise.all(keys.map(async (k) => [k, readAuditRun(await answerOf(k), rid)])));
+    return joinAuditRuns({ answers, seats: roundSeatKeys(contract, rid, { sitting: true }).length, roundId: rid, maxResults: keys.length });
   };
   // OFFENCE (b)'S ROUND, SETTLED OR NOT (RULED 2026-11-06, kanban #1146 B): every stake lock F′ claims is gone at its federation (claimed, or refunded) or run out.
-  // Settled once is settled for good; a lock whose federation this seat cannot read is not settled
-  const namedRoundSettledKept = new Set();
+  // A lock once gone is gone for good, and is not asked for again; the round has no such memory: an entry may come to count later, with a lock of its own.
+  // A lock whose federation this seat cannot read is not settled. An entry with no stake has no lock, whatever outpoint it names
+  const locksGone = new Set();
   const namedLossSaid = new Set();
   const namedRoundSettled = async (contract, rid, run, entries, held, payoutShares) => {
     const ridHex = toHex(rid);
-    if (namedRoundSettledKept.has(ridHex)) return { settled: true };
     let h; try { h = lockActionsOf({ roundId: rid, entries: withGoneStakes(entries, new Set([toHex(held.playerPubkey)])), minScore: contract.minScore, payoutShares }); } catch (e) { return { settled: false, why: e.message }; }
-    const byKey = new Map(entries.map((e) => [toHex(e.playerPubkey), e]));
-    for (const a of h.actions) {
-      if (a.action !== CLAIM_ACTION) continue;
-      const e = byKey.get(toHex(a.entry.pubkey));
-      const row = e && run.entries.find((x) => x.id === e.entryId);
+    for (const { action, entry: e } of h.actions) {
+      if (action !== CLAIM_ACTION || e.netStakeMsat === 0n || locksGone.has(`${ridHex}:${e.entryId}`)) continue;
+      const row = run.entries.find((x) => x.id === e.entryId);
       let x; try { x = decodeEntryContract(fromHex(row.entry)); } catch { return { settled: false, why: 'an entry F′ claims is not shown' }; }
       const fed = entryFederation(contract, x);
       let st;
       try { const port = await settlements.portForFederation(toHex(fed.ok ? fed.federationId : contract.federationId)); st = port && typeof port.arenaStatus === 'function' ? await port.arenaStatus(x.stakeLockOutpoint) : await port.status(x.stakeLockOutpoint); }
       catch (err) { return { settled: false, why: `the federation did not answer: ${String(err && err.message).slice(0, 120)}` }; }
       if (st && st.stored && Number(st.stored.blocksLeft) > 0) return { settled: false, why: `the stake lock of entry ${e.entryId.slice(0, 16)} is still held, ${st.stored.blocksLeft} blocks left` };
+      locksGone.add(`${ridHex}:${e.entryId}`);
     }
-    namedRoundSettledKept.add(ridHex);
     return { settled: true };
   };
   const slashLossesFor = async ({ contract, rid, held, tip = null, capAt = null }) => {
@@ -8332,10 +8334,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const committee = roundSeatKeys(contract, rid).map(fromHex);
     const run = await settledRunOf(contract, rid);
     if (!run.entries.length) return { ok: false, why: 'no seat of that round answers how it settled' };
-    let entries; try { entries = settledEntries({ run, roundId: rid, contract, committee, finalAfterMs: windowsOf(contract).finalAfterMs }); } catch (e) { return { ok: false, why: e.message }; }
+    let read; try { read = settledEntries({ run, roundId: rid, contract, committee, finalAfterMs: windowsOf(contract).finalAfterMs }); } catch (e) { return { ok: false, why: e.message }; }
+    // THE READING HANDED TO THE TABLE (kanban #6109), here and nowhere else: `entries` count, `unsure` ones may be an honest player's that few seats hold and are
+    // never taken as absent. One that can move money either way may be hidden by another, so the table waits for each of them: it has a run, or the proof's rows
+    // or claims name its player, or it could be the lost entry itself. The rest are compared below. A player may have two entries: one with a run goes first
+    const inOrder = (list) => [...list.filter((e) => e.outcome), ...list.filter((e) => !e.outcome)];
+    // an offence that pays no player asks for none of this: its table is empty whatever the entries are
+    const unsure = canOwe(held) ? read.filter((e) => e.unsure) : [], entries = inOrder(unsure.length ? read.filter((e) => !e.unsure) : read);
+    const waitsOn = (e) => ({ ok: false, why: `the losses depend on an entry few of the round's seats list - ${e.unsure}` });
+    const playerOf = (e) => toHex(e.playerPubkey), playersOf = (list) => new Set(list.map(playerOf));
+    const truth = new Set((held.truth || []).map((t) => toHex(t.pubkey))), claimed = new Set((held.spends || []).filter((s) => s.kind === 'claim').map((s) => String(s.lock.refund_pk).toLowerCase()));
+    const paying = playersOf(entries.filter((e) => e.activated)), withRun = playersOf(entries.filter((e) => e.outcome));
+    const lost = held.offence === FORFEIT_OF_LOST_ENTRY ? toHex(held.playerPubkey) : null;
+    const canMove = (e) => {
+      const player = playerOf(e);
+      if (e.runId || truth.has(player) || (player === lost && !withRun.has(player))) return true;
+      return claimed.has(toHex(refundKeyOf(e.playerPubkey))) && (truth.size > 0 || !paying.has(player));
+    };
+    const open = unsure.find(canMove);
+    if (open) return waitsOn(open);
     // (b) WAITS FOR THE ROUND: its loss is F - F′ once the round's remaining locks are settled or run out; from the cap on, an unsettled lock counts as gone back to its player
     let settled = true;
-    if (held.offence === FORFEIT_OF_LOST_ENTRY && entries.every((e) => !e.activated || e.outcome)) {
+    if (lost !== null && entries.every((e) => !e.activated || e.outcome)) {
       const r = payoutRuleOfRound(contract, hosted);
       if (!r.ok) return { ok: false, why: r.why };
       const st = await namedRoundSettled(contract, rid, run, entries, held, r.payoutShares);
@@ -8350,11 +8370,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     const rule = payoutRuleOfRound(contract, hosted);
     if (!rule.ok) return { ok: false, why: rule.why };
-    const owed = slashLosses({ verdict: held, entries, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled });
+    const owedOf = (list) => slashLosses({ verdict: held, entries: list, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled });
+    const owed = owedOf(entries);
+    const entryIdsOf = (list) => new Map([...list].sort((a, b) => !!a.outcome - !!b.outcome).map((e) => [toHex(e.playerPubkey), e.entryId]));
+    // One with a stake turns a forfeit's rule, whichever it is; one without only takes from its own player. So these two readings stand for every other
+    const rowsOf = (o, list) => { const ids = entryIdsOf(list); return o.ok ? [...o.losses].map(([k, v]) => `${k} ${v} ${ids.get(k)}`).sort().join() : o.why; };
+    for (const more of unsure.length ? [unsure.filter((e) => !e.activated), unsure] : []) {
+      const list = inOrder(read.filter((e) => !e.unsure || more.includes(e)));
+      if (rowsOf(owedOf(list), list) !== rowsOf(owed, entries)) return waitsOn(more[0]);
+    }
     if (!owed.ok) return owed;
     const said = `${toHex(rid)}:${held.offence}:${owed.level}:${settled}:${[...owed.losses].join(',')}`;
     if ((held.offence === FORFEIT_OF_LOST_ENTRY || held.offence === 'OFF_TABLE_CLAIM') && !namedLossSaid.has(said) && namedLossSaid.add(said)) console.log(`#1044 [slash] ${toHex(rid).slice(0, 16)} ${held.offence} level ${owed.level}${settled ? '' : ' (unsettled at the cap)'}: ${[...owed.losses].map(([k, v]) => `${k.slice(0, 12)} ${v} msat`).join(', ') || 'no loss'}`);
-    return { ok: true, losses: owed.losses, entryIds: new Map(entries.map((e) => [toHex(e.playerPubkey), fromHex(e.entryId)])) };
+    return { ok: true, losses: owed.losses, entryIds: new Map([...entryIdsOf(entries)].map(([k, id]) => [k, fromHex(id)])) };
   };
   // A FEDERATION WHOSE GUARDIAN SEATS STAND HAS A RESERVE KEY, read here or not yet (kanban #1129): reserveKeyFor answers null for both, a table must not
   const reserveKeyStands = (fedHex) => { try { const g = reserveGuardians()[fedHex]; return !!g && reserveNeeded(g.members.length) !== null; } catch { return false; } };
@@ -8403,15 +8431,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     fetchProof: (id) => proofBytesFetched(id), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
     lossesFor: slashLossesFor, handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     portFor: (fid) => portOfFederation(fromHex(fid)), scriptOf: (address) => addressScript(address, HRP_OF[censusKey.network] || 'tb'),
-    reserveKeyOf: (fid) => reserveKeyFor(fid), keepReserveRow: (row) => round.putDonationOutputs([row]), urlOf: (k) => {
-      // A PANEL MEMBER THE CENSUS AT THE TIP DOES NOT NAME IS ASKED AT ITS ANNOUNCED ADDRESS (kanban #972, measured 11-04 on the slash-release regtest: the
-      // panels are drawn from the round's census, the addresses were read from the census key's census at the tip, and the 7 guardian seats, whose bonds name
-      // no version the key's census reads, had none - their release signatures were never gathered and panel B stood at 3 of 5). Every seat announces where it is
-      const known = urlOfKey.get(k);
-      if (known) return known;
-      let at = null; try { at = addressBook.endpointOf({ pubkey: fromHex(k) }); } catch { at = null; }
-      return at ? String(at).replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '') : null;
-    },
+    reserveKeyOf: (fid) => reserveKeyFor(fid), keepReserveRow: (row) => round.putDonationOutputs([row]), urlOf: urlOfSeat,
     heldKey: (k) => new CensusKeyStore(round.db).held(k), thresholdOf: censusKey.scan.thresholdOf, holdersOf: (k, h) => censusKey.scan.holdersAt(k, h), signer: () => (slashStarter ? slashStarter.signer : null),
     send: (hex) => chainSend(hex), stepMs: Number(process.env.ARENA_SLASH_FILE_STEP_MS || 600000), log: (l) => console.log(l), federationsAt: slashFederationsAt, claimsOf: liquidationLedger,
     txOut: async (txid, vout) => { if (typeof chainTxOut !== 'function') return null; const o = await chainTxOut(txid, vout).catch(() => null); return o ? { sats: o.sats, script: String(o.script).toLowerCase(), confirmations: o.confirmations } : null; } }) : null;
