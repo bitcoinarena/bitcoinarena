@@ -60,14 +60,20 @@ test('#6086 a list with seven seats that do not run the round: their 404 is no c
   w.seat = (at) => (OTHERS.includes(at) ? 404 : SEATS.indexOf(at) < 4 ? 202 : 503); await sleep(2300); assert.equal((await w.order()).ok, true);
   w.picks = [{ entryIdHex: E2, roundIdHex: R, nodes: w.list, order: { index: 1, sessionKeyPkcs8: PK8 } }]; assert.equal((await w.ARENA_ORDER_ACTS.cancel(E2)).ok, true, 'the player\'s own Cancel, taken by four of the seven');
 });
-test('#6086 the order had traded before its cancel: the player is told so once, before he buys again', async () => {
+const said = (w) => { w.told = []; w.handed = []; w.ARENA_HOSTED_SAY = (t, l) => w.told.push([t, ...l].join(' ')); w.ARENA_PLAY_FRAME_ORDER = (o) => { w.handed.push(o); return true; }; w.picks = [{ entryIdHex: E1, roundIdHex: R, pick: 0, stakeMsat: '100000', notPlaced: 'x', nodes: SEATS, order: { index: 0, limitPrice: 60000, orderExpiryMs: '0', sessionKeyPkcs8: PK8 } }]; };
+test('#6086 the order has traded already: it stays his one bet, nothing is cancelled, the game gets it and the player is told', async () => {
+  const w = page(); said(w); w.end = 'refused'; w.shares = 165000; w.cancelled = false; await w.order(); await sleep(300); assert.equal(w.cancels.length, 0);
+  assert.equal(w.told.length, 1); assert.match(w.told[0], /did go in .*you can sell them there\. Another order now is a second bet/); assert.deepEqual([w.handed[0].entry, w.handed[0].cancelled, w.handed[0].stakeMsat], [E1, false, 100000]);
+  assert.equal(w.picks[0].notPlaced, undefined); assert.equal(w.asks(), false);
+});
+test('#6086 a page that can tell nobody: the next order is refused once with the reason', async () => {
   const w = page(); w.end = 'refused'; w.shares = 165000; await w.order(); await sleep(300); w.end = 'placed';
   const two = await w.order(); assert.equal(two.ok, false); assert.match(two.why, /did trade before it could be taken back, so you hold its shares/); assert.equal((await w.order()).ok, true);
 });
 test('#6086 the order trades in the batch before its cancel: no new order until the seats\' books show the cancel', async () => {
-  const w = page(); w.end = 'refused'; let at = 0; const late = () => at > 0 && Date.now() - at > 1500; w.shares = () => (late() ? 165000 : 0); w.cancelled = late;
+  const w = page(); said(w); w.end = 'refused'; let at = 0; const late = () => at > 0 && Date.now() - at > 1500; w.shares = () => (late() ? 165000 : 0); w.cancelled = late;
   await w.order(); at = Date.now(); w.end = 'placed'; await sleep(300); assert.match((await w.order()).why, /its cancel is not with the round's nodes yet/);
-  await sleep(2700); assert.match((await w.order()).why, /did trade before it could be taken back/); assert.equal(w.n, 1);
+  await sleep(2700); assert.equal(w.told.length, 1); assert.match(w.told[0], /My shares\. You are paid for them when the window closes/); assert.equal(w.handed[0].cancelled, true); assert.equal(w.n, 1);
 });
 test('#6087 the round closed meanwhile: its row is gone from the lobby, and the tab stops asking', async () => {
   const w = page(); w.end = 'refused'; w.seat = () => 409; w.why = 'the market closed at 05:00: no cancel after it'; const p = w.order(); await sleep(200); w.ARENA_LOBBY_ROWS = []; await p; await sleep(400); assert.equal(w.asks(), false);

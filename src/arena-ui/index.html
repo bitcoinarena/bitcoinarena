@@ -3317,7 +3317,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const f = document.createElement('iframe'); f.id = 'arena-play-frame';
         const tall = frameScrollsOf(h); let wrap = null;
         f.setAttribute('allow', 'fullscreen; autoplay; clipboard-write'); f.referrerPolicy = 'no-referrer'; f.title = 'Your game';
-        const done = () => { window.removeEventListener('message', onMsg); (wrap || f).remove(); document.documentElement.classList.remove('arena-playing'); window.ARENA_PLAY_FRAME_AT = null; close(); };
+        const done = () => { window.removeEventListener('message', onMsg); window.ARENA_PLAY_FRAME_ORDER = null; (wrap || f).remove(); document.documentElement.classList.remove('arena-playing'); window.ARENA_PLAY_FRAME_AT = null; close(); };
         const onMsg = (event) => {
           // kanban #5126: a framed market that says its content height (FRAME_SIZE) gets it, at least the screen
           const sized = wrap && C.frameSizeOf(event, { win: f.contentWindow, origin: hoster, round: h.round });
@@ -3332,6 +3332,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           history.replaceState(null, '', location.pathname + m.search);
           returned(h.round).catch((e) => console.error('[arena] #5121 the way back from the frame: ' + (e && e.message ? e.message : e)));
         };
+        // kanban #6086: an order of the player the game does not know of (it traded after the page had said it was not placed): handed to a client that takes it, which
+        // lists it with its Cancel and Sell. false: this frame cannot
+        window.ARENA_PLAY_FRAME_ORDER = (o) => { const g = gameOfHandoff(h); if (!g || g.name !== 'btc-updown-15m' || !(g.version >= 35) || o.round !== h.round) return false; try { f.contentWindow.postMessage({ type: 'arena-order-in', v: 1, ...o }, hoster); return true; } catch { return false; } };
         // its window exists from here on: the listeners below take it as the only sender
         if (tall) { wrap = document.createElement('div'); wrap.id = 'arena-play-wrap'; wrap.appendChild(f); document.body.appendChild(wrap); } else document.body.appendChild(f);
         window.addEventListener('message', onMsg);
@@ -8132,8 +8135,24 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         } catch { /* what is known so far */ }
         return { of: (u) => at.get(key(u)) || null, n };
       };
+      // what the seats' books hold of an entry: { books, rows, held: at how many of them it has bought shares }
+      const booksOf = async (round, e, seats, ms = 6000) => {
+        const books = (await Promise.all(seats.map((n) => fetch(String(n).replace(/\/+$/, '') + '/book?round=' + round, { signal: AbortSignal.timeout(ms) })
+          .then((r) => (r.ok ? r.json() : null)).catch(() => null)))).filter((b) => b && Array.isArray(b.positions)), rows = books.map((b) => b.positions.find((x) => x && x.entry === e)).filter(Boolean);
+        return { books, rows, held: rows.filter((p) => (p.shares || []).some((x) => Number(x) > 0)).length };
+      };
+      // AN ORDER SAID TO BE NOT PLACED THAT DID TRADE: the page's record says so again, the game lists it, and the player is told at once. `cancelled`: it traded in the
+      // moment before its cancel - the seats let a cancelled order sell nothing more, so its shares are paid at the close
+      const wentIn = (round, e, cancelled) => {
+        const p = readPicks().find((x) => x.entryIdHex === e && x.order);
+        if (p) { const { notPlaced: _n, ...rest } = p; rememberPick({ ...rest, order: { ...p.order, state: 'placed', cancelled } }); }
+        const shown = !!p && !!window.ARENA_PLAY_FRAME_ORDER && window.ARENA_PLAY_FRAME_ORDER({ round, entry: e, pick: Number(p.pick), limitPrice: Number(p.order.limitPrice), expiry: Number(p.order.orderExpiryMs) || 0, stakeMsat: Number(p.stakeMsat), cancelled });
+        if (!window.ARENA_HOSTED_SAY) { traded.add(round); return; }
+        window.ARENA_HOSTED_SAY('Your order did go in', ['The order that was said to be not placed has bought shares.' + (shown ? ' They stand in the game under My shares' + (cancelled ? '.' : ', and you can sell them there.') : '')
+          + (cancelled || !shown ? ' You are paid for them when the window closes, if your side wins; what it did not spend comes back.' : ''), 'Another order now is a second bet.']);
+      };
       const takeBack = async (round, index, closeMs) => {
-        const k = round + ':' + index, done = new Set(), seats = roundSeats(round), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
+        const k = round + ':' + index, done = new Set(), sent = new Set(), seats = roundSeats(round), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
         const made = () => (window.ARENA_ORDER_MADE || {})[k] || { entries: [], nodes: [] };
         taken.set(k, closeMs);
         const joins = () => { const j = window.ARENA_JOIN; return !!(j && j.round === round && j.state === 'joining'); };   // its join may still make an entry
@@ -8143,6 +8162,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           while ((joins() || made().entries.some((e) => !done.has(e))) && Date.now() < closeMs) {
             for (const e of made().entries) {
               if (done.has(e)) continue;
+              // it traded already: then it is his one bet, with its Sell, and nothing is cancelled
+              const own = seats.length ? seats : made().nodes; if (!sent.has(e) && (await booksOf(round, e, own, 2000)).held >= ARENACLIENT.orderPlacedSeats(own.length)) { done.add(e); wentIn(round, e, false); continue; }
+              sent.add(e);
               const got = await window.ARENA_ORDER_ACTS.cancel(e, { entryIdHex: e, roundIdHex: round, nodes: made().nodes, order: { index, sessionKeyPkcs8: made().key || null } }).catch((x) => ({ ok: false, why: x && x.message }));
               const shut = !!got && (got.seats || []).filter((r) => /the market closed/.test(String(r.why || ''))).length >= 2;   // nothing trades any more: what it holds is read once
               if (!shut && (!got || !got.ok)) continue;
@@ -8151,17 +8173,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               // answer show the cancel; an order in no book: until no batch cut before the cancel can still be signed (they lapse after 10 s). An order a book shows without its cancel is live: the cancel goes out again
               const from = Date.now(); let held = 0, over = false;
               while (!over && (shut || Date.now() < closeMs)) {
-                const books = (await Promise.all((seats.length ? seats : made().nodes).map((n) => fetch(String(n).replace(/\/+$/, '') + '/book?round=' + round, { signal: AbortSignal.timeout(6000) })
-                  .then((r) => (r.ok ? r.json() : null)).catch(() => null)))).filter((b) => b && Array.isArray(b.positions)), rows = books.map((b) => b.positions.find((x) => x && x.entry === e)).filter(Boolean);
-                held = rows.filter((p) => (p.shares || []).some((x) => Number(x) > 0)).length;
+                const { books, rows, held: h } = await booksOf(round, e, own); held = h;
                 over = shut || rows.filter((p) => p.cancelled).length * 2 > books.length || (books.length > 0 && !rows.length && Date.now() - from > 12000);
                 if (!over) { await new Promise((r) => setTimeout(r, 1000)); if (rows.length && Date.now() - from > 4000) break; }
               }
               if (!over && Date.now() < closeMs) continue;   // its cancel again
               done.add(e);
               if (held >= 2) { console.log('[arena] #6086 order ' + e.slice(0, 16) + ' had traded before its cancel');
-                const p = readPicks().find((x) => x.entryIdHex === e && x.order); if (p) { const { notPlaced: _n, ...rest } = p; rememberPick({ ...rest, order: { ...p.order, state: 'placed' } }); }
-                if (window.ARENA_HOSTED_SAY) window.ARENA_HOSTED_SAY('Your order did go in', ['The order that was said to be not placed had bought shares before it could be taken back. You hold them until the window closes; what it did not spend comes back. Another order now is a second bet.']); else traded.add(round); }
+                wentIn(round, e, true); }
             }
             if (joins() || made().entries.some((e) => !done.has(e))) await new Promise((r) => setTimeout(r, 2000));
           }
