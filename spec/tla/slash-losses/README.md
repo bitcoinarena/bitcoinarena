@@ -1,6 +1,6 @@
 # The losses of a slash: several signers read one round and must sign one table
 
-Kanban #6109. Mirrors commit `579a11499e`. `node/` = `packages/arena-node/src/`.
+Kanban #6109. Mirrors commit `17e6a27171`. `node/` = `packages/arena-node/src/`.
 
 When a server is slashed, each signer asks the round's seats how the round settled (GET /audit-run), computes who lost what,
 builds the payout table and signs it. A signature given is served for good. A seat may be dishonest: it may list entries that
@@ -62,6 +62,11 @@ settled; `code` is the code.
 - The two seats held in reserve. They hold no entries and are not heard, but they may vote: at the real sizes four dishonest keys of
   the nine drawn are enough, not four of the seven that sat.
 - The panels' thresholds, the peg-ins, the fallback and the return of the hold. The model asks only what each signer signs.
+- What else a FINAL decides. Here it only makes an entry count. In the code it also decides whether a contradicted result cost anything (only a
+  run that settled can have), and whether a corrected run replaces the first.
+- An entry with no stake. `N3`'s constants with `Played = FALSE` stand for one: no run, no money, and a lock that is asked for. They break
+  `P6_LockWaited`. The code asks for no lock of an entry with no stake, and no honest seat holds such an entry in a paid round.
+- The offences that pay no player (`canOwe` in `node/arbiter.js`). Their table is empty whatever the entries are, so they wait for no entry.
 - The height from which a held lock counts as gone back to its player.
 - The payout rule itself, which entry id a table names, and which entries can hide which. The seeded search in
   `packages/arena-node/test/slash-made-up-entry-6109.test.js` runs the real code over these (`SLASH_SEARCH=20000` for a long run).
