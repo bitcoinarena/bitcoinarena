@@ -84,7 +84,7 @@ test('#5854 no late first signature once the start lead has ended (the round sta
   assert.equal(f.mine(), null, 'nothing signed after the start:\n' + trail(f));
 });
 
-// THE 12-19 CASE REPLAYED: nine rounds (OPR day round, Up/Down 00:15 x2, five 00:00Z rounds - here nine rounds of one start), nine drawn seats, threshold
+// THE 12-19 CASE REPLAYED: nine rounds (OPR day round, Up/Down 00:15 x2, five 00:00Z rounds - here two rounds of one start; each shows the bug by itself), nine drawn seats, threshold
 // 5 of 7. As measured: the blind seat (2fca, 4th in the draw - here node 3) signs its PRESENTs early and the others read them, but from then on it
 // reads nobody and nobody's PRESENT reaches it until `back` after the close; one seat (ba8f - node 5) cannot reach it at all and leaves it out (#979),
 // so it signs the seating with the reserve in; one drawn seat (fefa - node 8) is down. Before the fix the blind seat signed the seating of 1 in every
