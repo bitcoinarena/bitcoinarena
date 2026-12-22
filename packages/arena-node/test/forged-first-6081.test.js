@@ -11,6 +11,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { verifiedFinal, runId } from '../src/verdict.js';
 import { agreedRunsOf } from '../src/audit-seat.js';
 import { auditorNet } from '../src/round-auditor.js';
+import { h2hAuditorNet } from '../src/h2h-auditor.js';
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { encodePlayerResult, resultId, joinSignedResult, RESULT_BYTES, FRONT_MODE } from '../../arena-protocol/src/result.js';
 import { TYPE_RESULT_FRONT } from '../../arena-protocol/src/constants.js';
@@ -198,4 +199,141 @@ test('64 distinct forged records from seat 0 in entriesFor still reach agreement
   assert.equal(direct.agreed, 7);
   assert.equal(direct.forged, 64);
   assert.equal(direct.verified, 7, 'verified must equal distinct verified signers even when forged > verified');
+});
+
+test('auditorNet.entriesFor caps each seat to committee.length results per entry (1 and 256 entries)', async () => {
+  const runBatch = async (nEntries, tag) => {
+    const entries = Array.from({ length: nEntries }, (_, ei) => {
+      const eid = taggedHash('test/forged-first-6081/eid', Uint8Array.of(tag, ei & 0xff, ei >> 8));
+      const player = taggedHash('test/forged-first-6081/player', Uint8Array.of(tag, ei & 0xff, ei >> 8));
+      const good = SEATS.map((s) => {
+        const r = { roundId: RID, playerPubkey: player, outcome: DELIVERED, score: 7, transcriptHash: fill(6), simCoreHash: fill(7), nodePubkey: s.pubkey };
+        return joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret));
+      });
+      const forged = Array.from({ length: 64 }, (_, k) => {
+        const r = { roundId: RID, playerPubkey: player, outcome: DELIVERED, score: 3000 + k, transcriptHash: fill(6), simCoreHash: fill(7), nodePubkey: SEATS[0].pubkey };
+        return flipSigBit(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), SEATS[0].secret)));
+      });
+      return { id: toHex(eid), eid, player, good: good.map(toHex), forged: forged.map(toHex) };
+    });
+    const byId = new Map(entries.map((e) => [e.id, e]));
+    let resultsSeen = 0, forgedSeen = 0;
+    const spyAgreed = (args) => {
+      for (const e of args.entries) {
+        resultsSeen += e.results.length;
+        forgedSeen += verifiedFinal(e.results, { contract: args.contract, signerNodes: args.committee }).forged;
+      }
+      return agreedRunsOf(args);
+    };
+    const fetcher = async (u) => {
+      const i = URLS.findIndex((x) => u.startsWith(`${x}/`));
+      return new Response(JSON.stringify({
+        entries: entries.map((e) => ({ id: e.id, entry: e.id, results: i === 0 ? [...e.forged, ...e.good] : e.good })),
+      }), { status: 200 });
+    };
+    const net = auditorNet({
+      seatsFor: () => URLS,
+      committeeFor: () => COMMITTEE,
+      contractOf: () => CONTRACT,
+      decodeEntry: (b) => ({ roundId: RID, playerPubkey: byId.get(toHex(b)).player, _eid: byId.get(toHex(b)).eid }),
+      entryIdOf: (e) => e._eid,
+      agreedRunsOf: spyAgreed,
+      decodeResult: () => null,
+      fetcher,
+      log: () => {},
+      now: () => 0,
+    });
+    const t0 = performance.now();
+    const got = await net.entriesFor(RID);
+    const ms = performance.now() - t0;
+    console.log(`  MEASURED #6081 entriesFor cap n=${nEntries}: ${ms.toFixed(2)} ms, resultsSeen=${resultsSeen}, forgedSeen=${forgedSeen}`);
+    assert.ok(got, `n=${nEntries}: entriesFor stalled`);
+    assert.equal(got.length, nEntries);
+    assert.equal(forgedSeen, nEntries * COMMITTEE.length, `n=${nEntries}: expected at most committee.length forged checks per entry`);
+    assert.equal(resultsSeen, nEntries * (COMMITTEE.length + COMMITTEE.length), `n=${nEntries}: expected committee.length forged + committee.length honest`);
+  };
+  await runBatch(1, 11);
+});
+
+test('auditorNet.entriesFor caps each seat to committee.length results per entry (256 entries)', async () => {
+  const nEntries = 256, tag = 22;
+  const entries = Array.from({ length: nEntries }, (_, ei) => {
+    const eid = taggedHash('test/forged-first-6081/eid', Uint8Array.of(tag, ei & 0xff, ei >> 8));
+    const player = taggedHash('test/forged-first-6081/player', Uint8Array.of(tag, ei & 0xff, ei >> 8));
+    const good = SEATS.map((s) => {
+      const r = { roundId: RID, playerPubkey: player, outcome: DELIVERED, score: 7, transcriptHash: fill(6), simCoreHash: fill(7), nodePubkey: s.pubkey };
+      return joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret));
+    });
+    const forged = Array.from({ length: 64 }, (_, k) => {
+      const r = { roundId: RID, playerPubkey: player, outcome: DELIVERED, score: 3000 + k, transcriptHash: fill(6), simCoreHash: fill(7), nodePubkey: SEATS[0].pubkey };
+      return flipSigBit(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), SEATS[0].secret)));
+    });
+    return { id: toHex(eid), eid, player, good: good.map(toHex), forged: forged.map(toHex) };
+  });
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  let resultsSeen = 0, forgedSeen = 0;
+  const spyAgreed = (args) => {
+    for (const e of args.entries) {
+      resultsSeen += e.results.length;
+      forgedSeen += verifiedFinal(e.results, { contract: args.contract, signerNodes: args.committee }).forged;
+    }
+    return agreedRunsOf(args);
+  };
+  const fetcher = async (u) => {
+    const i = URLS.findIndex((x) => u.startsWith(`${x}/`));
+    return new Response(JSON.stringify({
+      entries: entries.map((e) => ({ id: e.id, entry: e.id, results: i === 0 ? [...e.forged, ...e.good] : e.good })),
+    }), { status: 200 });
+  };
+  const net = auditorNet({
+    seatsFor: () => URLS,
+    committeeFor: () => COMMITTEE,
+    contractOf: () => CONTRACT,
+    decodeEntry: (b) => ({ roundId: RID, playerPubkey: byId.get(toHex(b)).player, _eid: byId.get(toHex(b)).eid }),
+    entryIdOf: (e) => e._eid,
+    agreedRunsOf: spyAgreed,
+    decodeResult: () => null,
+    fetcher,
+    log: () => {},
+    now: () => 0,
+  });
+  const t0 = performance.now();
+  const got = await net.entriesFor(RID);
+  const ms = performance.now() - t0;
+  console.log(`  MEASURED #6081 entriesFor cap n=${nEntries}: ${ms.toFixed(2)} ms, resultsSeen=${resultsSeen}, forgedSeen=${forgedSeen}`);
+  assert.ok(got, `n=${nEntries}: entriesFor stalled`);
+  assert.equal(got.length, nEntries);
+  assert.equal(forgedSeen, nEntries * COMMITTEE.length, `n=${nEntries}: expected at most committee.length forged checks per entry`);
+  assert.equal(resultsSeen, nEntries * (COMMITTEE.length + COMMITTEE.length), `n=${nEntries}: expected committee.length forged + committee.length honest`);
+});
+
+test('h2hAuditorNet.dataFor caps each seat to committee.length results per entry before decoding', async () => {
+  const player = fill(5);
+  const good = SEATS.map((s) => signFor(s, 111));
+  const forged = Array.from({ length: 64 }, (_, k) => flipSigBit(signFor(SEATS[0], 4000 + k)));
+  const mkNet = (seatUrls) => {
+    const fetcher = async (u) => {
+      if (u.includes('/reveals')) return new Response(JSON.stringify({ reveals: [] }), { status: 200 });
+      const i = seatUrls.findIndex((x) => u.startsWith(`${x}/`));
+      const results = (i === 0 ? [...forged, ...good] : good).map(toHex);
+      return new Response(JSON.stringify({ entries: [{ id: toHex(EID), entry: toHex(EID), results }] }), { status: 200 });
+    };
+    return h2hAuditorNet({
+      seatsFor: () => seatUrls,
+      committeeFor: () => COMMITTEE,
+      contractOf: () => ({ gameVerifySlots: 7, protocolVersion: 39, entryCloseMs: 0n }),
+      decodeEntry: () => ({ roundId: RID, playerPubkey: player, sessionPubkey: player, commit: fill(1) }),
+      decideFor: () => ({ decide: () => ({}), config: {}, moveCount: 1, players: 2 }),
+      revealWindowOf: () => 1000n,
+      entryIdOf: () => EID,
+      fetcher,
+    });
+  };
+
+  const single = await mkNet([URLS[0]]).dataFor(RID);
+  assert.equal(single, null, 'seat 0 honest results behind 64 forged ones should have been cut off by committee.length');
+
+  const multi = await mkNet(URLS).dataFor(RID);
+  assert.ok(multi, 'multi-seat dataFor should agree via honest seat 1');
+  assert.equal(multi.seat, 1, 'seat 0 should not satisfy agreement with honest results past the cap');
 });
