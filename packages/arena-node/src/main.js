@@ -555,8 +555,14 @@ if (url) {
   const VIEW_REREAD_MS = 10000;
   const VIEW_RECHECK_MS = VIEW_REREAD_MS;   // kanban #4147: a complete view's last block compared with the chain's, at most this often
   // ...and the tip asked once for all views at most every 5 s (kanban #4147: one getblockcount per view per pass would scale with the views)
-  let tipSeen = { atMs: 0, p: null };
-  const sharedTip = () => { if (!tipSeen.p || Date.now() - tipSeen.atMs >= 5000) tipSeen = { atMs: Date.now(), p: call('getblockcount').then(Number) }; return tipSeen.p; };
+  // A FAILED ASK IS NOT KEPT (kanban #5936): kept 5 s, one failure of bitcoind failed every view that waited its turn in the read queue
+  let tipSeen = null;
+  const sharedTip = () => {
+    if (tipSeen && Date.now() - tipSeen.atMs < 5000) return tipSeen.p;
+    const seen = tipSeen = { atMs: Date.now(), p: call('getblockcount').then(Number) };
+    seen.p.catch(() => { if (tipSeen === seen) tipSeen = null; });   // an older ask's failure leaves a newer one
+    return seen.p;
+  };
   const toHexMain = (b) => Buffer.from(b).toString('hex');
   const viewOf = async (contract) => {
     // A TIP BELOW THE FIRST BLOCK THIS CENSUS READS IS NO VIEW YET (kanban #5936 round 2, a seat still syncing): for the testnet4
