@@ -129,3 +129,67 @@ test('#5962 a throwing sign propagates as at the base', async () => {
   await assert.rejects(() => seat.pass(), /key locked/);
   assert.deepEqual(logs, []);
 });
+
+test('#5962 a round that fails first and is signed later logs nothing', async () => {
+  const rid = ridOf(0x25);
+  let answer = { ok: false, why: 'temporary outage' };
+  const { seat, logs } = makeSeat({ runSource: async () => answer });
+  const r = { roundId: rid, window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] };
+  seat.due = () => [r];
+  await seat.pass();
+  assert.equal(seat.served(rid), null, 'first pass failed');
+  answer = { ok: true, out: 'Yes' };
+  await seat.pass();
+  assert.ok(seat.served(rid), 'second pass signed');
+  seat.due = () => [];
+  await seat.pass();
+  assert.deepEqual(logs, []);
+});
+
+test('#5962 the last reason is logged, not the first', async () => {
+  const rid = ridOf(0x26);
+  let answer = { ok: false, why: 'first error' };
+  const { seat, logs } = makeSeat({ runSource: async () => answer });
+  const r = { roundId: rid, window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] };
+  seat.due = () => [r];
+  await seat.pass();
+  answer = { ok: false, why: 'second error' };
+  await seat.pass();
+  seat.due = () => [];
+  await seat.pass();
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(rid)}: no word signed \\(source gave no answer: second error\\)`));
+});
+
+test('#5962 a throwing source round sets its reason and replaces an older one', async () => {
+  const rid = ridOf(0x27);
+  let mode = 'fail';
+  const { seat, logs } = makeSeat({
+    runSource: async () => { if (mode === 'fail') return { ok: false, why: 'old reason' }; throw new Error('boom'); },
+  });
+  const r = { roundId: rid, window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] };
+  seat.due = () => [r];
+  await seat.pass();
+  mode = 'throw';
+  await seat.pass();
+  seat.due = () => [];
+  await seat.pass();
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(rid)}: no word signed \\(source round failed: boom\\)`));
+});
+
+test('#5962 nine source rounds with a dead source log nine lines', async () => {
+  const rounds = Array.from({ length: 9 }, (_, i) => ({
+    roundId: ridOf(0x30 + i), window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'],
+  }));
+  const { seat, logs } = makeSeat({ runSource: async () => ({ ok: false, why: 'dead' }) });
+  seat.due = () => rounds;
+  await seat.pass();
+  await seat.pass();
+  seat.due = () => [];
+  await seat.pass();
+  assert.equal(logs.length, 9, `expected 9 log lines, got ${logs.length}: ${JSON.stringify(logs)}`);
+  for (const r of rounds) assert.ok(logs.some((l) => l.includes(`[attest] ${shortOf(r.roundId)}: no word signed (`)), `missing line for ${shortOf(r.roundId)}`);
+  assert.ok(logs.some((l) => l.includes('source gave no answer: dead')));
+  assert.ok(logs.some((l) => l.includes('source slot full')));
+});

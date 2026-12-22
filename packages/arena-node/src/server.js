@@ -5389,6 +5389,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the drawn attestor's words and starts in the seat's database (kanban #1376; drawn-attestor.js drawnStoreOf)
   const drawnStore = drawnHosted ? drawnStoreOf(round.db) : null;
   const drawnDelivered = new Map();   // round hex -> the seats' base URLs that took its combined attestation (200/201, kanban #1989)
+  let lastDrawn = null;
   // THE DRAWN ROUNDS' ROWS, ONE PAGE A TURN UNTIL CAUGHT UP (kanban #4784, rows-catch-up.js): a start's first pass read every row of the last
   // 40 days (the whole rounds table on a testnet4 seat, contracts included) in one .all() - ~30 s of the seat's thread on seat 1 (the seat host)
   // (2026-12-14). It starts at the first row opened in the band (the opened_ms index); `+opened_ms` keeps SQLite on the rowid order
@@ -5422,8 +5423,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     readRecent: () => [...(prices.readings && prices.readings.values ? prices.readings.values() : [])],
     verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },   // kanban #1487: every peer's word checked before it counts
     db: round.db,   // kanban #1844: its readings kept in the seat's store across a restart (its words through `store`)
-    attestorsFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? got.attestors.map((e) => toHex(e.pubkey)) : null; },
-    attestorsWhy: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? null : got.why; },
+    attestorsFor: (rid) => { const got = roster.attestorsFor(rid); lastDrawn = got.ok ? null : { id: toHex(rid), why: got.why }; return got.ok ? got.attestors.map((e) => toHex(e.pubkey)) : null; },
+    attestorsWhy: (rid) => (lastDrawn && lastDrawn.id === toHex(rid) ? lastDrawn.why : null),
     log: (m) => console.log(m),
     peersFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? peerEndpointsOf(got.attestors, round.pubkey) : []; },
     runSource: sourceHosted ? (source, market, listed) => runSourceOnce(source, market, listed) : null,

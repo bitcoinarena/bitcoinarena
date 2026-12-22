@@ -370,11 +370,18 @@ export class DrawnAttestor {
     // one in flight per round, carried over to the next pass when still running), and the pass waits for them at most SOURCE_PASS_MS
     const sourcing = [];
     for (const r of dueNow) {
-      if (!r.source || this.sourcing.size >= SOURCES_AT_ONCE) continue;
+      if (!r.source) continue;
       const id = toHex(r.roundId);
       if (this.sourcing.has(id) || this.held.has(id)) continue;
       if (this.unanswered.has(id) && this.now() - this.unanswered.get(id) < NO_OUTCOME_RETRY_MS) continue;
-      const p = this.#round(r, done).catch(() => { /* asked again next pass */ }).finally(() => this.sourcing.delete(id));
+      if (this.sourcing.size >= SOURCES_AT_ONCE) {
+        if (!this.unsigned.has(id) && !this.#kept(id) && BigInt(this.now()) >= r.window.endMs + BigInt(SETTLE_MS)) {
+          const drawn = this.attestorsFor(r.roundId);
+          if (!drawn || drawn.includes(this.selfKey)) this.unsigned.set(id, drawn ? 'source slot full' : this.#drawReason(r.roundId));
+        }
+        continue;
+      }
+      const p = this.#round(r, done).catch((e) => { this.unsigned.set(id, `source round failed: ${e && e.message ? e.message : e}`); }).finally(() => this.sourcing.delete(id));
       this.sourcing.set(id, p); sourcing.push(p);
     }
     for (const r of dueNow) if (!r.source) await this.#round(r, done);
