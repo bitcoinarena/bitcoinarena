@@ -222,6 +222,13 @@ export function raiseToInForce({ written, inForce, most = null, required = 0 }) 
  * below the version in force at its census height. A game whose client speaks less (`most`) is measured by that. `inForce` null: not known, not judged here.
  */
 export const belowInForce = ({ version, inForce, most = null }) => Number.isInteger(inForce) && version < (Number.isInteger(most) ? Math.min(inForce, most) : inForce);
+/**
+ * THE VERSION IN FORCE IS NOT KNOWN HERE (kanban #6066, devnet 2026-12-22: 4 and 7 blocks after the last advert update two duties wrote a day at 40 while 42
+ * was in force - they had no answer to compare with): the posting waits, at most FORCE_UNKNOWN_MS from the first such pass; then it goes out as before, so a
+ * seat that never learns it does not leave a day without rounds. `since` the first pass without an answer, kept by the caller.
+ */
+export const FORCE_UNKNOWN_MS = 20 * 60000;
+export const forceStillUnknown = ({ asked, forceKnown, sinceMs, nowMs }) => !!asked && !Number.isInteger(forceKnown) && !(Number.isFinite(sinceMs) && nowMs - sinceMs >= FORCE_UNKNOWN_MS);
 export async function gridProtocolOf({ templateVersion, required, floor, drawableAt, capitalAt = null, speaks: speaksAll = SUPPORTED_PROTOCOL_VERSIONS, inForce: inForceAll = null, most = null }) {
   const capped = Number.isInteger(most) && most >= Number(required || 0);
   const speaks = capped ? speaksAll.filter((v) => v <= most) : speaksAll;
@@ -633,6 +640,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     return c;
   };
   // ONE GRID BUILT, FUNDED FROM THIS NODE'S WALLET, SENT AND ANNOUNCED - the node's openGrid (waitBeacon false: the engine posts the series)
+  const forceUnknownSince = new Map();   // game -> the first pass that had no answer about the version in force (forceStillUnknown)
   const openGrid = (game) => async (kind, opts) => {
     const base = kind.base || {};
     const t = templates.get(game);
@@ -737,6 +745,16 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
         return { ok: false, why: `NOT POSTED: ${no.text}` };
       }
       notPosted.delete(game); }
+    { const asked = !!(seat && typeof seat.versionInForceAt === 'function') && protocolVersion >= TWO_ZERO_VERSION && protocolVersion < Math.max(...SUPPORTED_PROTOCOL_VERSIONS);
+      if (Number.isInteger(forceKnown) || !asked) forceUnknownSince.delete(game);
+      else {
+        if (!forceUnknownSince.has(game)) forceUnknownSince.set(game, now());
+        if (forceStillUnknown({ asked, forceKnown, sinceMs: forceUnknownSince.get(game), nowMs: now() })) {
+          const why = `the version in force at census height ${kind.fields.censusHeight} is not known here yet, the grid would be written at ${protocolVersion}`;
+          say({ dutyDay: 'WAITS FOR THE VERSION IN FORCE', game, why });
+          return { ok: false, why };
+        }
+      } }
     // NEVER BELOW THE VERSION IN FORCE (kanban #6066), asked of the finished grid: the raise above and the write-down to the client come first
     if (belowInForce({ version: protocolVersion, inForce: forceKnown, most: mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields })) })) {
       const why = `protocol ${protocolVersion} is below ${forceKnown}, the version in force at census height ${kind.fields.censusHeight}: no seat takes it${picked.why ? ` (${picked.why})` : ''}`;

@@ -13,7 +13,7 @@ import { dutyDrawOrder, dayStartMs, itemTag } from '../../arena-protocol/src/dut
 import { medianTimePast } from '../../arena-protocol/src/beacon.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { createDayDuty } from '../src/duty-day.js';
-import { belowInForce } from '../src/duty-poster.js';
+import { belowInForce, forceStillUnknown, FORCE_UNKNOWN_MS } from '../src/duty-poster.js';
 
 const H = 3600000, MIN = 60000, SLOT = 20802, T0 = dayStartMs(SLOT), T1 = T0 + 24 * H;   // SLOT: the duty day 2026-12-15, its target 2026-12-16
 const KEYS = [1, 2, 3, 4, 5].map((n) => new Uint8Array(32).fill(n));
@@ -103,4 +103,13 @@ test('#6066 openGrid asks it of the finished grid: after the raise to the versio
   const raise = src.indexOf("dutyDay: 'RAISED TO THE VERSION IN FORCE'"), ask = src.indexOf('if (belowInForce({ version: protocolVersion'), sent = src.indexOf('await publishGridTx({ outs: built.outs');
   assert.ok(raise > 0 && ask > raise && sent > ask);
   assert.equal(src.slice(ask, sent).includes('built = buildGrid('), false);
+});
+test('#6066 no answer about the version in force: the posting waits, but not for ever', () => {
+  const t0 = 1_000_000;
+  assert.equal(forceStillUnknown({ asked: true, forceKnown: null, sinceMs: t0, nowMs: t0 }), true);
+  assert.equal(forceStillUnknown({ asked: true, forceKnown: null, sinceMs: t0, nowMs: t0 + FORCE_UNKNOWN_MS }), false, 'a day keeps its rounds');
+  assert.equal(forceStillUnknown({ asked: true, forceKnown: 42, sinceMs: t0, nowMs: t0 }), false);
+  assert.equal(forceStillUnknown({ asked: false, forceKnown: null, sinceMs: t0, nowMs: t0 }), false, 'a seat without that read posts as before');
+  const src = readFileSync(new URL('../src/duty-poster.js', import.meta.url), 'utf8'), wait = src.indexOf('if (forceStillUnknown({'), sent = src.indexOf('await publishGridTx({ outs: built.outs');
+  assert.ok(wait > src.indexOf("dutyDay: 'RAISED TO THE VERSION IN FORCE'") && wait < sent);
 });
