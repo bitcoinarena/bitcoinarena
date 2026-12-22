@@ -730,10 +730,70 @@ const notOpenedIn = (ms, recoveryRunning) => Object.assign(new Error(`the federa
 // kanban #6018: ONE RECOVERY AT A TIME IN A TAB; the turn passes on when it settles, or after RECOVERY_TURN_MS so one that never ends holds no other for good
 const RECOVERY_TURN_MS = 600000;
 let recoveryTurn = Promise.resolve();
+// HOW FAR A RECOVERY IS, READ FROM ITS OWN CHECKPOINT (kanban #6019, play tests 2026-12-21: 4 runs gave a recovery up at 180 s that was still reading;
+// measured on the shipped lock client: 1,626,251 items in slices of 10,000, about 1.1 MB each). Fedimint's mintv2 recovery writes its state row into
+// this page's store after every slice it scanned - module key ff<instance>21, value: next item and total, each a BigSize. Only that row counts as
+// progress: the client writes others (the guardians' addresses) whether or not anything of the history arrives.
+const RECOVERY_ROW = /^ff(?:[0-9a-f]{2}|fd[0-9a-f]{4})21$/i;
+export function recoveryCheckpoint(keyHex, valueHex) {
+  if (!RECOVERY_ROW.test(String(keyHex || ''))) return null;
+  const v = String(valueHex || '');
+  let at = 0;
+  const next = () => {
+    const first = parseInt(v.slice(at, at + 2), 16), len = first < 0xfd ? 0 : first === 0xfd ? 4 : first === 0xfe ? 8 : 16;
+    const hex = len ? v.slice(at + 2, at + 2 + len) : v.slice(at, at + 2);
+    if (Number.isNaN(first) || hex.length < (len || 2) || !/^[0-9a-f]+$/i.test(hex)) throw new Error('short');
+    at += 2 + len;
+    return Number(BigInt('0x' + hex));
+  };
+  try { const done = next(), total = next(); return done <= total ? { done, total } : null; } catch { return null; }
+}
+const recoveries = new Map();   // `<federation>:<secret print>` -> { federation, done, total, running, atMs } of this tab
+let recoveryMovedMs = 0;        // when any recovery of this tab last read on: one waiting for its turn waits as long as the one before it moves
+/** Resolves as `p` does; rejects by name once no recovery of this tab has read anything for `stillMs` (a page that slept starts the wait again). */
+function untilStandstill(p, stillMs) {
+  let since = Date.now(), timer = null;
+  return new Promise((ok, no) => {
+    const look = () => {
+      const left = Math.max(since, recoveryMovedMs) + stillMs - Date.now();
+      if (left <= 0) { no(notOpenedIn(stillMs, true)); return; }
+      const due = Date.now() + left;
+      timer = setTimeout(() => { if (Date.now() - due > 5000) since = Date.now(); look(); }, left);
+    };
+    look();
+    p.then(ok, no);
+  }).finally(() => clearTimeout(timer));
+}
+const percentOf = (r) => (r && r.total > 0 ? Math.floor(100 * r.done / r.total) : null);
+/** The recovery running in this tab, for the page to say: { federation, done, total, percent }; null when none runs. */
+export function recoveryNow() {
+  const r = [...recoveries.values()].filter((x) => x.running).sort((a, b) => b.atMs - a.atMs)[0];
+  return r ? { federation: r.federation, done: r.done, total: r.total, percent: percentOf(r) } : null;
+}
+/**
+ * WHETHER THIS SEED'S WALLET IN `federationId` STILL HAS TO BE RECOVERED HERE (kanban #6019): null when it is open for use; else
+ * { running, done, total, percent } - so no stake or order is started for a round before the wallet that pays it is there.
+ */
+export function walletRestoring(storage, seed, federationId) {
+  try {
+    if (!storage || !(seed instanceof Uint8Array)) return null;
+    const fed = toHex(federationId), secret = walletSecretFor(seed, federationId), print = toHex(sha256(secret)).slice(0, 16);
+    const r = recoveries.get(`${fed}:${print}`);
+    const begun = storage.getItem(`arena.wallet.recovering.${fed.slice(0, 16)}.${print}`) === '1';
+    const due = !begun && seedRecovers(storage, seed) && storage.getItem(`arena.wallet.recovered.${fed.slice(0, 16)}.${print}`) === null && !pendingDeposits(storage, federationId).length;
+    if (!begun && !due) return null;
+    return { running: !!(r && r.running), done: r ? r.done : 0, total: r ? r.total : 0, percent: percentOf(r) };
+  } catch { return null; }
+}
+/** The same in a player's words. */
+export const restoringWords = (r) => 'Your wallet is being restored on this device' + (r && r.percent !== null && r.percent !== undefined ? ': ' + r.percent + ' % read' : '') + '. Your sats are safe; you can play as soon as it is done.';
 function oneRecoveryAtATime(fn) {
   const run = recoveryTurn.then(fn, fn);
   let passed = null;
-  const turn = new Promise((r) => { passed = setTimeout(r, RECOVERY_TURN_MS); if (passed.unref) passed.unref(); run.then(r, r); }).finally(() => clearTimeout(passed));
+  // kanban #6019: the turn passes on after that long WITHOUT PROGRESS - on a slow link a recovery that reads on takes longer than 10 min
+  const turn = new Promise((r) => { const from = Date.now();
+    const look = () => { const left = Math.max(from, recoveryMovedMs) + RECOVERY_TURN_MS - Date.now(); if (left <= 0) { r(); return; } passed = setTimeout(look, left); if (passed.unref) passed.unref(); };
+    look(); run.then(r, r); }).finally(() => clearTimeout(passed));
   recoveryTurn = turn;
   return run;
 }
@@ -801,13 +861,13 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     // 12 of them in 25 min, ~245 connections, the whole link). The running one is waited for again, cut by name after joinWaitMs, and left running.
     const kept = open.get(key);
     onStep('the player wallet is still being recovered from the federation - the same recovery, waited for');
-    let cut = null;
-    try { const v = await Promise.race([kept, new Promise((_, no) => { cut = setTimeout(() => no(notOpenedIn(joinWaitMs, true)), joinWaitMs); })]); onStep('the player wallet is open'); return v; }
+    // kanban #6019: cut only once nothing more has arrived for joinWaitMs, not that long after the open
+    try { const v = await untilStandstill(kept, joinWaitMs); onStep('the player wallet is open'); return v; }
     catch (e) {
       if (e && e.recoveryRunning) throw e;
       if (open.get(key) === kept) open.delete(key);
       onStep(`the player wallet was not recovered (${e && e.message ? e.message : e}) - joining the federation again`);
-    } finally { clearTimeout(cut); }
+    }
   }
   if (open && open.has(key)) {
     const kept = open.get(key);
@@ -846,11 +906,24 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
   onStep(kept ? 'reopening the player wallet this tab keeps for this federation'
     : again ? 'this wallet was joined empty here before - recovering it from the federation once'
     : recover ? 'recovering the player wallet of this seed from the federation' : 'joining the federation with the player wallet');
+  // kanban #6019: THE RECOVERY'S CHECKPOINTS READ AS THEY ARE WRITTEN - said each 5 %, and what the wait below is measured from
+  const progress = { federation: toHex(round.federationId), done: 0, total: 0, running: false, atMs: Date.now() };
+  let saidAt = -5;
+  const watched = (st) => (heavy || again ? { ...st, put(k, v) {
+    st.put(k, v);
+    const c = recoveryCheckpoint(k, v);
+    if (!c) return;
+    if (c.done > progress.done || !progress.total) { progress.atMs = Date.now(); recoveryMovedMs = Date.now(); }
+    Object.assign(progress, c);
+    const pct = percentOf(progress);
+    if (pct !== null && pct >= saidAt + 5) { saidAt = pct; onStep(`the player wallet is being recovered from the federation: ${pct} % read`); }
+  } } : st);
+  if (heavy && !ancestor) recoveries.set(`${toHex(round.federationId)}:${toHex(sha256(secret)).slice(0, 16)}`, progress);
   // AND A JOIN THAT NEVER ANSWERS IS REFUSED BY NAME after `joinWaitMs`, so PLAY can be pressed again
   let timer = null;
   // A CONFIG NO GUARDIAN OF THE INVITE GAVE (one guardian down): once more, with an invite naming every guardian this client has seen named
   // for the federation (guardian-invites.js)
-  const enter = (inv, st = store, how = recover ? LockClient.recover : LockClient.join) => how.call(LockClient, inv, toHex(round.federationId), toHex(secret), st);
+  const enter = (inv, st = store, how = recover ? LockClient.recover : LockClient.join) => how.call(LockClient, inv, toHex(round.federationId), toHex(secret), watched(st));
   const joinOnce = (st = store, how = undefined) => enter(invite, st, how).catch((e) => {
     const whole = /download client config/i.test(String((e && e.message) || e)) ? wholeInvite(invite) : null;
     if (!whole) throw e;
@@ -882,11 +955,12 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
   noteInvite(invite);
   // kanban #6018: one recovery of this tab at a time - two federations' recoveries side by side each got half the link, and a slice that is not
   // in within Fedimint's slice timeout is dropped and downloaded again
-  const opening = (heavy ? oneRecoveryAtATime(() => joinOnce()) : joinOnce()).then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh) : c));
+  const opening = (heavy ? oneRecoveryAtATime(() => { progress.running = true; progress.atMs = recoveryMovedMs = Date.now(); return joinOnce().finally(() => { progress.running = false; }); }) : joinOnce()).then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh) : c));
   if (heavy && storage) opening.then(() => { try { storage.removeItem(recoveringKey); } catch { /* opened as a recovery again: cheap once it is done */ } }, () => {});
-  const joining = Promise.race([
+  // kanban #6019: A RECOVERY IS WAITED FOR AS LONG AS IT READS ON - the federation's whole history, minutes on a slow link; cut after joinWaitMs without any
+  const joining = heavy ? untilStandstill(opening, joinWaitMs) : Promise.race([
     opening,
-    new Promise((_, no) => { timer = setTimeout(() => no(notOpenedIn(joinWaitMs, heavy)), joinWaitMs); }),
+    new Promise((_, no) => { timer = setTimeout(() => no(notOpenedIn(joinWaitMs, false)), joinWaitMs); }),
   ]).finally(() => clearTimeout(timer));
   joining.then((c) => noteClientFederation(c, toHex(round.federationId)), () => {});
   // kanban #4904: a wallet recovered here (or of a seed not marked to recover, joined) is never recovered again by the step above

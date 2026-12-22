@@ -4331,6 +4331,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     function lastBalance(b) { const k = lastKey(); if (!k) return; try { vault().setItem(k, JSON.stringify({ sats: b.sats, parts: b.parts, federation: b.federation, atMs: Date.now() })); } catch { /* not kept */ } }
     // a game's own header (Unity's, the leaderboard's, the shop's) shows the same balance - painted by the wallet bar each second, and here
     // at once when this wallet's last balance is known
+    // A WALLET BEING RESTORED ON THIS DEVICE SAYS HOW FAR IT IS (kanban #6019), instead of "– sat"
+    window.ARENA_RESTORING_SHORT = () => { const r = typeof ARENACLIENT !== 'undefined' && ARENACLIENT.recoveryNow ? ARENACLIENT.recoveryNow() : null;
+      return r ? 'Restoring' + (r.percent !== null ? ' ' + r.percent + ' %' : ' \u2026') : ''; };
     function paintHeaderBalance() {
       const hb = window.ARENA_WALLET_BALANCE; const he = document.getElementById('arena-hdr-sats');
       // MERGING, AS AN ICON (2026-10-20 19:4xZ: "200 merging won't fit on all displays, display an icon instead"): the total already holds
@@ -4341,7 +4344,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const mergeTip = [hIn ? hIn.toLocaleString('en-US') + ' sat of it merging in from your other wallets in this browser' : '',
         hHeld ? hHeld.toLocaleString('en-US') + ' sat of it held in this browser\'s other tab' : '',
         hb && hb.moving ? Number(hb.moving).toLocaleString('en-US') + ' sat of it moving between your federations' : ''].filter(Boolean).join('; ');   // kanban #3561
-      if (he) { const t = (hb ? Number(hb.sats || 0).toLocaleString('en-US') + ' sat' : '– sat') + (mergeTip ? ' \u21c4' : ''); if (he.textContent !== t) window.ArenaText.say(he, t); he.title = mergeTip; }
+      if (he) { const t = (hb ? Number(hb.sats || 0).toLocaleString('en-US') + ' sat' : (window.ARENA_RESTORING_SHORT ? window.ARENA_RESTORING_SHORT() : '') || '– sat') + (mergeTip ? ' \u21c4' : ''); if (he.textContent !== t) window.ArenaText.say(he, t); he.title = mergeTip; }
     }
     try { const k = lastKey(); const was = k && JSON.parse(vault().getItem(k) || 'null');
       if (was && !window.ARENA_WALLET_BALANCE) { window.ARENA_WALLET_BALANCE = { sats: Number(was.sats) || 0, pending: 0, arriving: 0, merging: 0, parts: was.parts || [], federation: was.federation || '', last: was.atMs };
@@ -5694,7 +5697,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const needMsat = BigInt(named.round.stakeMsat) + BigInt(donation.donationMsat || 0n);
             const c = window.ARENA_WALLETS && window.ARENA_WALLETS.get(here);
             let have = 0n; try { have = c ? BigInt(await c.balanceMsat()) : 0n; } catch { have = 0n; }
-            if (have < needMsat && window.ARENA_EXCHANGE_INTO) {
+            // kanban #6019: not for a join dropped or a round closed while the wallet opened
+            const closedNow = !!thisJoin && (thisJoin.cancelled || (ARENACLIENT.entryOpenUntilMs && Date.now() > Number(ARENACLIENT.entryOpenUntilMs(named.round))));
+            if (have < needMsat && window.ARENA_EXCHANGE_INTO && !closedNow) {
               const committee = window.ARENA_COMMITTEE_SEATS ? await window.ARENA_COMMITTEE_SEATS(named.roundIdHex, named.round, named.nodes || []) : [];   // kanban #3968
               moveT0 = Date.now();
               const r = await window.ARENA_EXCHANGE_INTO({ to: here, toInvite: named.federation, needMsat: needMsat - have, nodes: named.nodes || [], committee, seed, LockClient: wasm.LockClient, onStep });
@@ -8056,11 +8061,36 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // { go: false, why } waits (the lobby bounds the wait) - the wallet or the round federation's invite not known yet; no round of the stake
     // that the move can reach (#5119's fallback); sats still arriving, the round's federation not holding the stake, and its entry closing sooner
     // than the move takes. `fit` is ARENA_PAID_PICK's answer, `row` its round.
+    // THE WALLET OF A FEDERATION STILL BEING RESTORED HERE (kanban #6019): null, or { percent, words }. Its open is started if none runs - a join
+    // refused for it must not wait for something nobody does - and not again within 15 s of one that failed
+    window.ARENA_WALLET_RESTORING = (fedHex) => {
+      const fed = String(fedHex || '').toLowerCase();
+      if (window.ARENA_POCKET || !ARENACLIENT.walletRestoring || !/^[0-9a-f]{64}$/.test(fed) || (window.ARENA_WALLETS && window.ARENA_WALLETS.has(fed))) return null;
+      const seed = typeof walletSeed === 'function' ? walletSeed() : null, store = window.ARENA_BROWSER_STORE();
+      const r = seed ? ARENACLIENT.walletRestoring(store, seed, ARENACLIENT.fromHex(fed)) : null;
+      if (!r) return null;
+      const opens = (window.ARENA_RESTORE_OPENS = window.ARENA_RESTORE_OPENS || new Map());
+      const invite = (window.ARENA_INVITE_OF && window.ARENA_INVITE_OF(fed)) || (ARENACLIENT.rememberedInvite ? ARENACLIENT.rememberedInvite(store, fed) : null);
+      if (invite && !(opens.get(fed) > Date.now())) {
+        opens.set(fed, Infinity);
+        (async () => {
+          const wasm = await window.ARENA_LOCK_WASM(); await wasm.default();
+          const c = await ARENACLIENT.openPlayerWallet({ federationId: ARENACLIENT.fromHex(fed), invite, seed, LockClient: wasm.LockClient, storage: store });
+          if (window.ARENA_KEEP_WALLET) window.ARENA_KEEP_WALLET(fed, c);
+          if (window.ARENA_SUM_BALANCES) await window.ARENA_SUM_BALANCES();
+          opens.delete(fed);
+        })().catch((e) => { opens.set(fed, Date.now() + 15000); console.log('[arena] #6019 the wallet in federation ' + fed.slice(0, 8) + ' is not restored yet: ' + (e && e.message ? e.message : e)); });
+      }
+      return { ...r, words: ARENACLIENT.restoringWords(r) };
+    };
     window.ARENA_HOSTED_READY = (fit, row, { nowMs = Date.now(), bal = window.ARENA_WALLET_BALANCE, moveMs = null, marginMs = MOVE_MARGIN_MS } = {}) => {
       const hex = (u) => (u && typeof u === 'object' && ArrayBuffer.isView(u) ? Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('') : String(u || '').toLowerCase());
       const c = (row && (row.contract || (row.raw && row.raw.contract))) || {};
       let stake = 0n; try { stake = row && !row.free ? BigInt(c.stakeMsat || 0) : 0n; } catch { stake = 0n; }
       if (stake <= 0n) return { go: true, why: '' };
+      // kanban #6019: no round is joined before the wallet that pays it is restored; `restoring` keeps the lobby waiting however long that takes
+      const back = window.ARENA_WALLET_RESTORING ? window.ARENA_WALLET_RESTORING(hex(c.federationId)) : null;
+      if (back) return { go: false, restoring: true, why: back.words };
       if (!bal) return { go: false, why: 'Your wallet is still opening - you join as soon as it is ready.' };
       const fed = hex(c.federationId);
       if (window.ARENA_INVITE_OF && /^[0-9a-f]{64}$/.test(fed) && !window.ARENA_INVITE_OF(fed)) return { go: false, why: 'Your wallet is still reading the round’s federation - you join as soon as it is ready.' };
@@ -8176,6 +8206,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               if (!pastWait) { pastWait = true; console.log('[arena] #5979 round ' + String(round).slice(0, 8) + ': ' + Math.round(ms / 1000) + ' s passed, its join is still going - waiting for its result'); }
               return;
             }
+            // SAID NO, SO IT IS NOT PLACED LATER (kanban #6019, #5979): a join still before its lock (its wallet opening, its deposit) is dropped with this
+            // answer - it checks `cancelled` right before it locks; one that is locking is looked up on the seats, as before
+            if (j && j.round === round && j.state === 'joining' && !j.locking) Object.assign(j, { cancelled: true, state: 'refused', stage: '', held: false, loaded: false, why: 'the round closed before your entry was ready - nothing was placed' });
             clearInterval(tick); fail('no seat took the entry in ' + Math.round(ms / 1000) + ' s', true);
           }
         }, 200);
@@ -8542,7 +8575,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const noWallet = !!start && getComputedStyle(start).display !== 'none' && start.getBoundingClientRect().height > 0;
       window.ArenaText.say(document.getElementById('arena-wb-sats'), bal ? Number(bal.sats || 0).toLocaleString('en-US') + ' sat'
         : window.ARENA_NEW_WALLET ? '0 sat'   // kanban #926: a wallet made a moment ago holds nothing yet, there is nothing to load
-        : !noWallet && window.ARENA_STILL_LOADING && window.ARENA_STILL_LOADING('ARENA_BALANCE_TRIED') ? walletStepLine() : '– sat');
+        : (window.ARENA_RESTORING_SHORT ? window.ARENA_RESTORING_SHORT() : '') || (!noWallet && window.ARENA_STILL_LOADING && window.ARENA_STILL_LOADING('ARENA_BALANCE_TRIED') ? walletStepLine() : '– sat'));
       { const parts = [bal && bal.arriving ? Number(bal.arriving).toLocaleString('en-US') + ' arriving' + (bal.merging ? ' \u21c4' : '') : (bal && bal.merging ? '\u21c4' : ''),
           bal && bal.moving ? Number(bal.moving).toLocaleString('en-US') + ' moving' : '',   // kanban #3561: "2,961 sat · 2,806 moving"
           bal && bal.pending ? Number(bal.pending).toLocaleString('en-US') + ' pending' : ''].filter(Boolean);
@@ -10867,7 +10900,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const ready = !force && Number(stakeSats) > 0 && window.ARENA_HOSTED_READY ? window.ARENA_HOSTED_READY(fit, fitRow, { marginMs: 20000 + (entersInGame ? 30000 : 0) }) : { go: true, why: '' };
           if (!ready.go) {
             if (!wait || wait.stakeSats !== stakeSats) wait = { stakeSats, since: Date.now(), after: false, why: '' };
-            if (wait.why !== ready.why) console.log('[arena] #5369 waiting: ' + ready.why);
+            if (wait.why !== ready.why && !(ready.restoring && /being restored/.test(wait.why))) console.log('[arena] #5369 waiting: ' + ready.why);
+            if (ready.restoring) wait.since = Date.now();   // kanban #6019
             wait.why = ready.why; notes.set(stakeSats, ready.why); return;
           }
           if (wait) console.log('[arena] #5369 round ' + String(fit.id).slice(0, 8) + ' can be made - joined after ' + Math.round((Date.now() - wait.since) / 1000) + ' s waiting');
@@ -13563,6 +13597,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               }).catch((e) => { if (window.ARENA_JOIN === look) { look.state = 'refused'; look.stage = ''; look.why = e && e.message ? e.message : String(e); } });
               return answer(true, 'hosted-look');
             } }
+          // NOT BEFORE ITS WALLET IS RESTORED (kanban #6019; #5979: an order said "not asked" and was placed after all): refused before anything of it
+          // starts, so nothing is locked or placed later for a round that closed meanwhile. A round link's own reload (`link`) goes on: it may hold its lock
+          if (!link && (!r.free || pickFor(id)) && window.ARENA_WALLET_RESTORING) {
+            const c = (r.raw && r.raw.contract) || r.contract || null;
+            const back = c && c.federationId ? window.ARENA_WALLET_RESTORING(ARENACLIENT.toHex(c.federationId)) : null;
+            if (back) {
+              const still = window.ARENA_JOIN;
+              if (!(still && still.state === 'joining' && still.round !== id)) window.ARENA_JOIN = { state: 'refused', stage: '', round: id, kindKnown: true, free: !!r.free, stakeSats: Number(r.stakeSats) || 0, why: back.words + ' Nothing was placed.' };
+              return answer(false, back.words + ' Nothing was placed.', { code: 'wallet-restoring' });
+            }
+          }
           // ANOTHER TAB OF THIS BROWSER IS IN A PAID RUN: this paid join is refused by name (see ARENA_PAID_RUN_ELSEWHERE)
           if (!r.free && window.ARENA_PAID_RUN_ELSEWHERE) {
             const there = window.ARENA_PAID_RUN_ELSEWHERE();
