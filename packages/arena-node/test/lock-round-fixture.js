@@ -181,13 +181,13 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
       const lacking = formedAt === null ? 0n : BigInt(formedAt + DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 1) - drafted.entryCloseMs;
       if (lacking > 0n) { endMs = Number(BigInt(endMs) + lacking); drafted = presentDay(first, endMs); }
     }
-    // AND ITS KEY CAN FORM IN TIME (kanban #3919): no attempt is signed before the DKG deadline, the seating close + 30 s = start - 90 s
+    // AND ITS KEY CAN FORM IN TIME (kanban #3919, #5829): no attempt is signed before the DKG deadline, the seating close + 30 s = start - 90 s
     // (server.js claimKeyTiming), nor from 30 s before the entry close. The template closes the entries 58.5 s before the start, which
-    // leaves the members 1.5 s between the two - at load 30 on the test machine their runs took longer and the key never stood. A round whose key
-    // is still to be made starts at most 30 s after its close here (the deadline 60 s before the close), and its committee time stays the
-    // protocol's 60 s (MIN_ENTRY_WINDOW_MS) before the start - its entries open earlier; its end follows the start.
+    // leaves only 1.5 s between committee time and entry close - under load a handout or key run misses it even when the key is already held.
+    // Every round whose entries are still to come starts at most 30 s after its close here, and its committee time stays the protocol's 60 s
+    // (MIN_ENTRY_WINDOW_MS) before the start - its entries open earlier; its end follows the start.
     const roomy = drafted.entryCloseMs + BigInt(START_AFTER_CLOSE_MS);
-    if (!held && drafted.startTimeMs > roomy) {
+    if (drafted.startTimeMs > roomy) {
       const committee = drafted.committeeTimeMs < roomy - MIN_ENTRY_WINDOW_MS ? drafted.committeeTimeMs : roomy - MIN_ENTRY_WINDOW_MS;
       drafted = { ...drafted, startTimeMs: roomy, committeeTimeMs: committee };
       endMs = Number(roundEndMs(drafted));
