@@ -189,6 +189,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
           if (toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
           rows.push({ entryId: entryIdOf(entry), entry, results: (Array.isArray(x.results) ? x.results : []).slice(0, committee.length).map(String) });
         }
+        if (new Set(rows.map((r) => toHex(r.entryId))).size !== rows.length) throw new Error('two rows share an entry id');
       } catch (e) { log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} hands an entry that does not read: ${e.message}`); return null; }
       return { seat, rows };
     }));

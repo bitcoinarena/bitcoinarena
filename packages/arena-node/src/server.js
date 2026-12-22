@@ -8226,14 +8226,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   /** HOW THE ROUND SETTLED, read from every one of its seats that answers (GET /audit-run), each entry and signature checked by settledEntries: the union, so a seat can hold back and cannot add */
   const settledRunOf = async (contract, rid) => {
     const ridHex = toHex(rid), byEntry = new Map();
-    const take = (run, maxResults = Infinity) => { for (const e of (run && run.entries) || []) {
-      const had = byEntry.get(e.id) || { id: e.id, entry: e.entry, results: [], reruns: [], finals: [] };
-      for (const k of ['results', 'reruns', 'finals']) {
-        const list = k === 'results' ? (Array.isArray(e[k]) ? e[k] : []).slice(0, maxResults) : (e[k] || []);
-        for (const x of list) if (!had[k].includes(x)) had[k].push(x);
+    const take = (run, maxResults = Infinity) => {
+      const seen = new Set();
+      for (const e of (run && run.entries) || []) {
+        if (!e || seen.has(e.id)) continue;
+        seen.add(e.id);
+        const had = byEntry.get(e.id) || { id: e.id, entry: e.entry, results: [], reruns: [], finals: [] };
+        for (const k of ['results', 'reruns', 'finals']) {
+          const list = k === 'results' ? (Array.isArray(e[k]) ? e[k] : []).slice(0, maxResults) : (e[k] || []);
+          for (const x of list) if (!had[k].includes(x)) had[k].push(x);
+        }
+        byEntry.set(e.id, had);
       }
-      byEntry.set(e.id, had);
-    } };
+    };
     // each answer read up to the largest an honest seat sends for this round (kanban #5870, #5525's ceiling): the 8 MiB peer cap cut an honest
     // wide round, and past the ceiling the seat counts as no answer (the ceiling replaces the door's 8 MiB on these answers, capAnswer)
     const keys = roundSeatKeys(contract, rid), runFetch = auditRunFetch(fetch, keys.length);
