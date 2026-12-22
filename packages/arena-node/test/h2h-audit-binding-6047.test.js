@@ -12,7 +12,8 @@ import { encodeEntryContract, decodeEntryContract, decodeRoundContract, entryId 
 import { headToHeadCommit, VERDICT } from '../../arena-protocol/src/head-to-head.js';
 import { h2hResultsHash, h2hCheck, decodeH2hAudit } from '../../arena-protocol/src/h2h-audit.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { encodePlayerResult, resultId, joinSignedResult } from '../../arena-protocol/src/result.js';
+import { encodePlayerResult, resultId, joinSignedResult, RESULT_BYTES } from '../../arena-protocol/src/result.js';
+import { TYPE_RESULT_FRONT } from '../../arena-protocol/src/constants.js';
 import { lockSetOf, lockSetId, lockSetSignatureId, encodeLockSetCertificate, lockSetCertificateStands } from '../../arena-protocol/src/lock-set.js';
 import { transcriptBytesHash } from '../../arena-protocol/src/posting.js';
 import { DELIVERED, FAILED, FORFEIT, VOID } from '../../arena-protocol/src/payout.js';
@@ -74,14 +75,14 @@ const netOver = (answers, { contract = FREE, game = decide } = {}) => h2hAuditor
 });
 
 /** What one drawn auditor does with these seats' answers: the posted hash (or none), and how the round ended for it. */
-async function auditOf(answers, truth, round) {
+async function auditOf(answers, truth, round, passes = 1) {
   const posted = [];
   const auditor = new H2hAuditor({
     selfKey: node(99).pubkey, prove: () => new Uint8Array(81), outputOf: () => fill(0), sign: () => new Uint8Array(64),
     due: () => [{ roundId: RID, closeMs: Date.now() + 60_000 }], eligibleFor: () => ({ eligible: new Map([[toHex(node(99).pubkey), 1n]]), total: 1n }),
     dataFor: netOver(answers, round).dataFor, post: async (bytes) => { posted.push(toHex(decodeH2hAudit(bytes).resultsHash)); return 1; },
   });
-  await auditor.pass();
+  for (let i = 0; i < passes; i++) await auditor.pass();
   const done = auditor.done.get(toHex(RID)) || 'no answer yet';
   return `${done}, ${posted.length ? (posted.length === 1 && posted[0] === truth ? 'the honest hash' : 'A WRONG HASH') : 'nothing posted'}`;
 }
@@ -152,6 +153,40 @@ test('#6047 signatures moved from one of a player\'s entries to another are not 
     want[name] = [BOTH, BOTH, alone];
   }
   assert.deepEqual(got, want);
+});
+
+/** A seat that answers `first` to the first read and `later` to every read after it. */
+function inTurn(first, later) {
+  let runs = 0, revs = 0;
+  return { get run() { return (runs++ ? later : first).run; }, get rev() { return (revs++ ? later : first).rev; } };
+}
+/** `signed` as a price round's result with no front mode: it decodes, and encodePlayerResult refuses it. */
+function unencodable(signed) {
+  const b = fromHex(signed);
+  return toHex(Uint8Array.of(TYPE_RESULT_FRONT, ...b.subarray(1, RESULT_BYTES), ...new Uint8Array(10), ...b.subarray(RESULT_BYTES)));
+}
+
+test('#6047 an error while one seat\'s answer is handled puts out that seat only', async () => {
+  const A = played(entryOf(1, 1), DELIVERED, 2, true), B = played(entryOf(2, 0), FAILED, 0, true);
+  const round = [A, B], honest = answer(round), truth = truthOf(round);
+  // the early count meets the sixth signer's result for another entry first and skips its second one; the binding drops the first, so the
+  // count over bound results meets the one no encoder takes
+  const another = sign(SEATS[5], entryOf(1, 1, { world: 99 }), DELIVERED, 2, false);
+  const poisoned = answer([listing(A, [another, unencodable(sign(SEATS[5], A.e, DELIVERED, 2, true)), ...A.row.results]), B]);
+  const withheld = answer(round, [B]);
+  let asked = 0;
+  const failsOnce = (moves) => { if (!asked++) throw new Error('the core gave no answer'); return decide(moves); };
+  // another seat serves A's reveal and calls it late: its own answer is counted, and does not give the committee's results
+  const late = { run: honest.run, rev: { reveals: honest.rev.reveals.map((r, i) => (i ? r : { ...r, receivedMs: Number(CLOSE + 999_000n) })) } };
+  const silent = { run: { entries: [] }, rev: { reveals: [] } };
+  const got = {
+    'a seat before the one that differs answers only on the next pass': await auditOf([inTurn(silent, honest), late], truth, {}, 2),
+    'on the first read': await auditOf([poisoned, honest, honest], truth),
+    'when the next seats are read': await auditOf([inTurn(withheld, poisoned), honest, honest], truth),
+    'a decide that fails over the next seat': await auditOf([withheld, honest, honest], truth, { game: failsOnce }),
+  };
+  assert.deepEqual(got, Object.fromEntries(Object.keys(got).map((name) => [name, 'audited, the honest hash'])));
+  assert.equal(asked, 2);
 });
 
 test('#6047 what honest seats send is still audited', async () => {

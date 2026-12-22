@@ -109,8 +109,12 @@ export class H2hAuditor {
         const leftMs = readMs();
         if (leftMs <= 0) { this.done.set(id, 'late'); data = null; break; }
         let next = null; try { next = await this.dataFor(r.roundId, from + 1, leftMs); } catch { next = null; }
-        if (!next) { if (readMs() <= 0) { this.done.set(id, 'late'); data = null; } break; }
-        let m2; try { m2 = await h2hCheckAsync(next.check); } catch (e) { if (e instanceof DecideFailed) break; from = next.seat; continue; }   // kanban #4701
+        if (!next) {
+          if (readMs() <= 0) { this.done.set(id, 'late'); data = null; }
+          else if (data.seat > 0) data = null;   // a seat before it gave no answer and may on the next pass: no difference yet (#6047)
+          break;
+        }
+        let m2; try { m2 = await h2hCheckAsync(next.check); } catch { from = next.seat; continue; }   // that seat only: the next is asked
         if (toHex(m2.resultsHash) === toHex(next.agreedHash)) { data = next; mine = m2; break; }
         from = next.seat;
       }
@@ -256,7 +260,8 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     try {
       const answers = (await Promise.all(all.map((seat, i) => answerOf(roundId, c, committee, game, seat, i, stop?.signal)))).filter(Boolean);
       const records = recordsOf(answers);
-      const counted = answers.map((a) => countedOf({ roundId, c, committee, game }, a, records)).filter(Boolean);
+      // a signed result can decode and not encode (a price front with no mode), and verifiedFinal throws on it: that seat alone is out (#6047)
+      const counted = answers.map((a) => { try { return countedOf({ roundId, c, committee, game }, a, records); } catch { return null; } }).filter(Boolean);
       const every = new Set(counted.flatMap((d) => d.check.entries.map((e) => toHex(e.entryId))));
       const first = Math.max(0, Number(from) || 0);
       // its ids are distinct (#5389) and all in `every`: all of them
