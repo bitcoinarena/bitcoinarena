@@ -139,7 +139,7 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
 // landed after the members' last run had returned, and the test's first step met "this node has no share of that committee's key yet".
 // `run` runs the members once; it is run, a short pause apart, until `holds(seat)` is ok at every seat, for at most KEY_SHARED_MS.
 const KEY_SHARED_MS = 60000;
-async function untilEverySeatHolds(nodes, holds, run, what) {
+export async function untilEverySeatHolds(nodes, holds, run, what) {
   const short = () => nodes.map((d, i) => [i, holds(d)]).filter(([, h]) => !h.ok).map(([i, h]) => `seat ${i}: ${h.why}`);
   const stop = Date.now() + KEY_SHARED_MS;
   for (let first = true; short().length && Date.now() < stop; first = false) { if (!first) await wait(100); await run(); }
