@@ -253,11 +253,31 @@ test('the arbitration service, run whole: a true pair is judged, posted and publ
     const dir = mkdtempSync(join(tmpdir(), 'arbiter-986-'));
     try {
       writeFileSync(join(dir, 'cookie'), 'u:p');
-      const state = join(dir, 'state.json');
-      const ran = await new Promise((done) => execFile(process.execPath, [new URL('../tools/arbiter.mjs', import.meta.url).pathname, '--once'],
-        { timeout: 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: base, ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'),
+      const service = (seat, state) => new Promise((done) => execFile(process.execPath, [new URL('../tools/arbiter.mjs', import.meta.url).pathname, '--once'],
+        { timeout: 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: seat, ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'),
           ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state, ARENA_ARBITER_LOOKBACK: '20', ARENA_ARBITER_PUBLISH: peer.url, ARENA_APPS: new URL('../../nextblock/plugin/nextblock.js', import.meta.url).href } },
         (err, out, errOut) => done({ err, out: String(out), errOut: String(errOut) })));
+
+      // kanban #6096: the same seat with its GET /audit-run spoiled, by type, by entry bytes and as no JSON
+      let spoil, spoiled = 0;
+      const liar = createServer(async (req, res) => {
+        const r = await fetch(`${base}${req.url}`);
+        let answer = Buffer.from(await r.arrayBuffer());
+        if (req.url.startsWith('/audit-run')) { spoiled++; answer = spoil ? JSON.stringify({ entries: JSON.parse(answer).entries.map((x) => ({ ...x, ...spoil })) }) : '{'; }
+        res.writeHead(r.status).end(answer);
+      });
+      await new Promise((done) => liar.listen(0, '127.0.0.1', done));
+      try {
+        for (spoil of [{ results: ['zz'] }, { entry: '00' }, null]) {
+          const ran = await service(`http://127.0.0.1:${liar.address().port}`, join(dir, `liar-${spoiled}.json`));
+          assert.ok(ran.out.includes('that seat\'s answer on how the round settled (GET /audit-run) is not usable'), `${ran.out}\n${ran.errOut}`);
+        }
+      } finally { liar.close(); }
+      assert.ok(spoiled >= 3, 'the service asked for the round');
+      assert.equal(chain.sent.length, 0, 'nothing posted on an answer that does not read');
+
+      const state = join(dir, 'state.json');
+      const ran = await service(base, state);
       assert.equal(ran.err, null, `${ran.out}\n${ran.errOut}`);
       assert.ok(existsSync(state), `the service kept nothing:\n${ran.out}\n${ran.errOut}`);
       const handled = JSON.parse(readFileSync(state, 'utf8')).handled;
