@@ -68,10 +68,10 @@ export const laneOf = (u) => { const x = new URL(u); if (x.protocol !== 'https:'
 export const CHAIN_MAX_IN_FLIGHT = 8;
 
 // A HELD LOOP LEAVES A PEER'S CLOSE UNREAD (kanban #6041), and the next request would go out on the closed connection. undici drops an idle
-// connection 2 s before the time its peer names, so only a longer hold can leave one in the pool (measured: 2.1 s against a peer that
-// closes at the 5 s it names, 3.1 s against a seat, which closes at 6 s). A busy seat's turns reach about 1 s and must not count.
-const HELD_MS = 1500;
-const LOOK_MS = 250;
+// connection 2 s before the time its peer names, so only a hold of 2 s or more can lose a request (3 s against a seat). The gap seen is at
+// least the hold and at most two loop turns plus LOOK_MS: turns of about 950 ms, all their callbacks together, never count.
+const HELD_MS = 2000;
+const LOOK_MS = 100;
 
 /** Returns a function that answers the wait for those closes to be read, or null when there is nothing to wait for. */
 function holdWatch() {

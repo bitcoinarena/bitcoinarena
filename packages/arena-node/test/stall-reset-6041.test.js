@@ -8,14 +8,14 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { stat } from 'node:fs/promises';
 import { createServer, connect } from 'node:net';
-import { setImmediate as turn } from 'node:timers/promises';
+import { setImmediate as turn, setTimeout as after } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import { cappedFetch } from '../src/fetch-routes.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 
 const HOLD_MS = 10000;
-const SHORT_HOLD_MS = 2000;   // about the shortest that can lose a request
+const SHORT_HOLD_MS = 2100;   // about the shortest that can lose a request
 const hold = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const CALLER = `
 import { stat } from 'node:fs/promises';
@@ -97,8 +97,8 @@ test('#6041 a busy loop that was not held does not delay a request: a short dead
   const f = cappedFetch(fetch);
   const ask = () => f(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) }).then((r) => r.text(), (e) => e.name);
   assert.equal(await ask(), '1');
-  await turn(); await turn();
-  hold(800);   // a long turn has just ended
+  // two long turns in a row: a timer's, then the check phase after the next poll. No timer phase is between, so no look falls there
+  await after(10); hold(800); await turn(); hold(800);
   const busy = (async () => {
     for (let i = 0; i < 8; i++) await null;   // the first long turn is queued behind whatever the request queued
     await turn(); hold(800);
