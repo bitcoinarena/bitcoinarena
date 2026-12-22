@@ -11,7 +11,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { serve } from '../src/server.js';
 import { openStore } from '../src/store.js';
 import { Roster } from '../src/roster.js';
-import { DrawnAttestor, drawnStoreOf, SHORTFALLS_KEPT } from '../src/drawn-attestor.js';
+import { DrawnAttestor, drawnStoreOf, drawnTimers, READ_MS, SHORTFALLS_KEPT } from '../src/drawn-attestor.js';
 import { DatabaseSync } from 'node:sqlite';
 import { contractFor, b32, opts } from './window-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
@@ -114,14 +114,14 @@ const wordOf = (i, rid, outcome = 0) => {
 };
 
 // seat 0 of the 7, its clock in `at.ms`; `words[i]` what seat i serves, `at.asked` the rounds whose VOID was looked up
-function observer({ words = [], isVoid = true, born = ENDED - 1000, store = null } = {}) {
+function observer({ words = [], isVoid = true, born = ENDED - 1000, store = null, sourced = false, ...over } = {}) {
   const at = { ms: born, asked: 0 };
   const seat = new DrawnAttestor({ selfKey: KEYS[0], verify: (sg, m, k) => schnorr.verify(sg, m, k), sign: () => { throw new Error('no window read'); },
     attestorsFor: () => KEYS, peersFor: () => KEYS.slice(1).map((_, i) => `http://seat${i + 1}`), due: () => [], hold: async () => false, now: () => at.ms, store,
     unattested: () => { at.asked++; return isVoid; },
     fetcher: async (u) => { const i = Number(/seat(\d)/.exec(u)[1]), rid = fromHex(u.split('round=')[1]);
-      return words[i] === undefined ? new Response('', { status: 404 }) : new Response(JSON.stringify(wordOf(i, rid, words[i]))); } });
-  const judge = async (rid = RID, endMs = ENDED) => { seat.awaitEnd({ roundId: rid, game: 'g', endMs, judgeAtMs: endMs + 660000 }); at.ms = endMs + 660000; await seat.pass(); };
+      return words[i] === undefined ? new Response('', { status: 404 }) : new Response(JSON.stringify(wordOf(i, rid, words[i]))); }, ...over });
+  const judge = async (rid = RID, endMs = ENDED) => { seat.awaitEnd({ roundId: rid, game: 'g', endMs, judgeAtMs: endMs + 660000, sourced }); at.ms = endMs + 660000; await seat.pass(); await seat.judging; };
   return { seat, at, judge };
 }
 
@@ -135,6 +135,7 @@ test('#6095 words that come late, but before no word can count, leave no entry',
   for (let i = 1; i <= 5; i++) words[i] = 0;
   at.ms = ENDED + 660000;
   await seat.pass();
+  await seat.judging;
   assert.equal(at.asked, 1);
   assert.deepEqual(seat.shortfalls, []);
 });
@@ -158,4 +159,65 @@ test('#6095 the newest rounds are kept, in memory and in the store', async () =>
   const ends = Array.from({ length: SHORTFALLS_KEPT }, (_, i) => ENDED + (SHORTFALLS_KEPT - i) * 900000);
   assert.deepEqual(seat.shortfalls.map((e) => e.endedAtMs), ends);
   assert.deepEqual(drawnStoreOf(db).shortfalls(), seat.shortfalls);
+});
+
+const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) await new Promise((r) => setTimeout(r, 5)); };
+const silent = () => new Promise(() => {});
+
+test('#6095 seats that never answer about an ended round do not delay the next word this seat signs', async () => {
+  const next = new Uint8Array(32).fill(0x22), end = ENDED + 900000;
+  let asked = 0, due = [];
+  const { seat, at } = observer({ sign: (d) => schnorr.sign(d, secretOf(0)), due: () => due, readPrice: async () => null, fetcher: () => { asked++; return silent(); } });
+  for (let t = ENDED - 120000; t <= end; t += READ_MS) seat.samples.push({ atMs: BigInt(t), price: BigInt(4_700_000 + (t - ENDED) / 1000) });
+  seat.awaitEnd({ roundId: RID, game: 'g', endMs: ENDED, judgeAtMs: ENDED + 660000 });
+  at.ms = end + 6000;
+  const timers = drawnTimers(seat, { everyMs: 5 });
+  try {
+    await until(() => asked > 0);
+    assert.equal(asked, 6, 'the six other seats are asked about the ended round');
+    due = [{ roundId: next, window: { startMs: BigInt(ENDED), endMs: BigInt(end) } }];
+    await until(() => seat.served(next));
+    assert.ok(seat.served(next), 'the next window is signed while the silent seats are still being asked');
+  } finally { timers.stop(); }
+});
+
+test('#6095 rounds that ended together are asked together, at most 8 at a time', async () => {
+  let release, asked = new Set();
+  const gate = new Promise((ok) => { release = ok; });
+  const { seat, at } = observer({ fetcher: (u) => { asked.add(u.split('round=')[1]); return gate.then(() => new Response('', { status: 404 })); } });
+  for (let i = 0; i < 10; i++) seat.awaitEnd({ roundId: new Uint8Array(32).fill(i + 1), game: 'g', endMs: ENDED, judgeAtMs: ENDED + 660000 });
+  at.ms = ENDED + 660000;
+  await seat.pass();
+  await seat.pass();
+  assert.equal(asked.size, 8);
+  release();
+  await seat.judging;
+  await seat.pass();
+  await seat.judging;
+  assert.deepEqual([asked.size, seat.shortfalls.length], [10, 10]);
+});
+
+test('#6095 a seat closed while it asks writes nothing more', async () => {
+  let release, open = true;
+  const gate = new Promise((ok) => { release = ok; }), written = [];
+  const store = { word: () => null, shortfalls: () => [], keepShortfall: (e) => written.push(e) };
+  const { seat, at } = observer({ store, live: () => open, fetcher: () => gate.then(() => new Response('', { status: 404 })) });
+  seat.awaitEnd({ roundId: RID, game: 'g', endMs: ENDED, judgeAtMs: ENDED + 660000 });
+  at.ms = ENDED + 660000;
+  await seat.pass();
+  const asking = seat.judging;
+  assert.ok(asking, 'the seats are being asked');
+  open = false;
+  release();
+  await asking;
+  assert.deepEqual([written, seat.shortfalls], [[], []]);
+});
+
+test('#6095 a market with a source of its own is not listed when no seat held a word (the source was silent), and listed with one', async () => {
+  for (const [words, held] of [[[], []], [[undefined, 0], [1]]]) {
+    const { seat, at, judge } = observer({ words, sourced: true });
+    await judge();
+    assert.equal(at.asked, 1);
+    assert.deepEqual(seat.shortfalls.map((e) => e.held), held);
+  }
 });

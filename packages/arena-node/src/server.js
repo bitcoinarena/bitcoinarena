@@ -5427,7 +5427,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (plugin && plugin.manifest.source && plugin.manifest.roundPeriodMs === 0n && c.event) drawnContracts.set(r.h, { c, window: { startMs: c.entryCloseMs, endMs: c.event.resolveAtMs }, source: plugin.manifest.source, outcomes: c.event.outcomes, openedMs: Number(r.at) });
         else if (plugin && isDrawnAttest(plugin.manifest)) { const w = marketWindowOf(c, plugin.manifest); if (w.ok && w.window) drawnContracts.set(r.h, { c, window: w.window, ...(plugin.manifest.source ? { source: plugin.manifest.source, outcomes: plugin.manifest.outcomes } : {}), openedMs: Number(r.at) }); }
         const d = drawnContracts.get(r.h), deadlineMs = d ? marketDeadlineOf(plugin.manifest, d.c) : null;
-        if (d && deadlineMs !== null && isDrawnAttest(plugin.manifest)) drawnAttestor.awaitEnd({ roundId: fromHex(r.h), game: plugin.name, endMs: Number(d.window.endMs), judgeAtMs: Number(deadlineMs) + SHORTFALL_AFTER_MS });
+        if (d && deadlineMs !== null && isDrawnAttest(plugin.manifest)) drawnAttestor.awaitEnd({ roundId: fromHex(r.h), game: plugin.name, endMs: Number(d.window.endMs), judgeAtMs: Number(deadlineMs) + SHORTFALL_AFTER_MS, sourced: !!d.source });
       } catch { /* not a drawn round */ }
     }
   } });
@@ -5435,6 +5435,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const drawnAttestor = drawnHosted ? new DrawnAttestor({
     store: drawnStore,
     now: () => Number(round.now()),
+    live: () => !shuttingDown,
     // kanban #6095: the seats `hold` below hands the attestation to - the drawn attestors and the settlement committee. marketStateOf
     // persists the deadline VOID, after which holdOutcome keeps an attestation as evidence only
     unattested: (rid) => {
