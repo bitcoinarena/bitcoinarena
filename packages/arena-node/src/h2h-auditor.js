@@ -256,7 +256,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     try {
       const answers = (await Promise.all(all.map((seat, i) => answerOf(roundId, c, committee, game, seat, i, stop?.signal)))).filter(Boolean);
       const records = recordsOf(answers);
-      // a throw over one seat's answer puts out that seat only (#6047)
+      // a throw over one seat's answer puts out that seat only (#6047). No input is known to throw here since #597 (kanban #6081)
       const counted = answers.map((a) => { try { return countedOf({ roundId, c, committee, game }, a, records); } catch { return null; } }).filter(Boolean);
       const every = new Set(counted.flatMap((d) => d.check.entries.map((e) => toHex(e.entryId))));
       const first = Math.max(0, Number(from) || 0);
