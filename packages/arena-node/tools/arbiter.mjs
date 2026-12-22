@@ -184,7 +184,7 @@ async function handle(seat, s) {
   // THE ROUND'S ENTRIES AND RESULTS, OFF THE SEAT'S GET /audit-run, checked against their own entry ids: a slash pays whoever the
   // false result harmed, and that takes the whole field (kanban #975)
   const run = readAuditRun(await get(`${seat}/audit-run?round=${s.round}`).catch((e) => { if (e instanceof SyntaxError) return null; throw e; }), rid);
-  if (!run || run.left) return { done: false, why: 'that seat\'s answer on how the round settled (GET /audit-run) is not usable' };
+  if (!run || run.left) return { done: false, why: `that seat's answer on how the round settled (GET /audit-run) is not usable${run ? `, ${run.left} of its rows left out` : ''}` };
   // AS THE ROUND SETTLED (§5A.3's real loss): each entry's run off the signatures
   const entries = settledEntries({ run, roundId: rid, contract, committee, finalAfterMs: windowsOf(contract).finalAfterMs });
   const playerKeys = new Set(entries.map((e) => toHex(e.playerPubkey)));

@@ -304,7 +304,8 @@ const isHexList = (a) => Array.isArray(a) && a.every(isHexText);
 
 /**
  * ONE SEAT'S GET /audit-run, PARSED BEFORE IT MEETS ANOTHER'S (kanban #6096). Null when any part of it is not of the type a seat writes: that seat gave no answer.
- * A row whose bytes are not the entry of its id in this round is not taken, and is counted in `left`, so it cannot stand in for that entry.
+ * A row whose bytes are not the entry of its id in this round, or are an entry nothing can be computed from (they do not encode again, or the fee and the donation
+ * are above the stake), is not taken, and is counted in `left`, so it cannot stand in for that entry or stop the reading.
  */
 export function readAuditRun(answer, roundId) {
   if (!answer || !Array.isArray(answer.entries)) return null;
@@ -314,10 +315,13 @@ export function readAuditRun(answer, roundId) {
     if (!e) return null;
     const { id, entry, results = [], reruns = [], finals = [] } = e;
     if (!isHexText(id) || !isHexText(entry) || !isHexList(results) || !isHexList(reruns) || !isHexList(finals)) return null;
-    let contract;
-    try { contract = decodeEntryContract(fromHex(entry)); } catch { left++; continue; }
-    if (toHex(entryIdOf(contract)) !== id || toHex(contract.roundId) !== rid) { left++; continue; }
-    entries.push({ id, contract, entry, results, reruns, finals });
+    let contract, owed;
+    try {
+      contract = decodeEntryContract(fromHex(entry));
+      if (toHex(entryIdOf(contract)) !== id || toHex(contract.roundId) !== rid) { left++; continue; }
+      owed = entryForSlash(contract);
+    } catch { left++; continue; }
+    entries.push({ id, contract, owed, entry, results, reruns, finals });
   }
   return { entries, left };
 }
@@ -348,7 +352,7 @@ export function settledEntries({ run, roundId, contract, committee, finalAfterMs
     }
     if (!settled) { const seen = verifiedFinal(records, { contract, signerNodes: committee }); if (seen.ok && seen.final) settled = seen.runId; }
     const fed = entryFederation(contract, x);
-    out.push({ ...entryForSlash(x), entryId: e.id, federation: fed.ok ? toHex(fed.federationId) : null, runId: settled, finalProven, ...(settled && results.has(settled) ? results.get(settled) : {}) });
+    out.push({ ...e.owed, entryId: e.id, federation: fed.ok ? toHex(fed.federationId) : null, runId: settled, finalProven, ...(settled && results.has(settled) ? results.get(settled) : {}) });
   }
   return out;
 }
