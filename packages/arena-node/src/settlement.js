@@ -24,6 +24,7 @@
 import { feeBpsOf, donationBpsOf, donationInFee } from '../../arena-protocol/src/fee.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';
 import { verifyEd25519Compat } from './ed25519.js';
+import { createHash } from 'node:crypto';
 import { schnorr } from './schnorr.js';
 
 import { decodeRoundContract, decodeEntryContract, entryFederation, entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
@@ -37,7 +38,9 @@ const DECODED_KEPT = new Map();
 export const DECODED_KEPT_MAX = 16384;
 export function decodedContract(bytes) {
   const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const key = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('base64');
+  // kanban #5867 (heap snapshot of a 42c seat on a store copy: this map 66.8 MB): keyed by the contract's SHA-256, not its whole bytes in
+  // base64 (~1.4 KB a key for a 1 KB contract) - still one key per byte string
+  const key = createHash('sha256').update(raw).digest('latin1');
   let c = DECODED_KEPT.get(key);
   if (c === undefined) {
     c = decodeRoundContract(new Uint8Array(raw));

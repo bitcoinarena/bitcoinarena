@@ -143,6 +143,21 @@ export function pickTemplateVersion({ name, dev, catalog, entries, contract, sha
 }
 
 /**
+ * WHETHER A BUILT GRID'S PAID ROUNDS ARE LISTED BY THEIR OWN CENSUS (kanban #6051, live 2026-12-21). `entries` the census the rounds commit to (at the
+ * grid's protocol, less the absent), `templates` the grid's first contracts. pickTemplateVersion reads the whole census of that height; the Next Block
+ * v14 grid was then raised to protocol 42, whose census held 7 of the 14 nodes, 6 of them naming v14: seats took it, every page refused every stake.
+ * -> { ok: true } | { ok: false, gameId, nodes, bps, why }
+ */
+export function gridListed({ entries, templates }) {
+  for (const t of templates || []) {
+    if (!t || !(BigInt(t.stakeMsat || 0) > 0n)) continue;
+    const l = gameListing(entries || [], t.gameId);
+    if (l.listed !== true) return { ok: false, gameId: toHex(t.gameId), nodes: l.nodes, bps: l.bps, why: `its own census does not list game ${toHex(t.gameId).slice(0, 16)}: ${l.why}` };
+  }
+  return { ok: true };
+}
+
+/**
  * THE STAKES A SHAPE POSTS THAT DAY (ruling 12016: "a stake above the bracket the census allows at the duty day's census height (§5A.10) is
  * skipped by the poster that day, not an error; 0 is always allowed"). A test network refuses nothing (census-health.js), so it skips none.
  * -> { stakesSat: [BigInt sat], skipped: [{ stakeSat, why }] }

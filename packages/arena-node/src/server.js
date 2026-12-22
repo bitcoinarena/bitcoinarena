@@ -33,7 +33,8 @@ import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-ra
 import { servedNodes, mergeServedRounds, servedFinalFacts, servedNodesOfFacts, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX, undrawnRootTaken } from '../../arena-protocol/src/served-nodes.js';
 import { decodePurchase, purchaseSigned } from '../../arena-protocol/src/purchase.js';
 import { itemOf } from '../../arena-protocol/src/items.js';
-import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';   // kanban #1540, #1723
+import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';
+import { fillListedGaps } from './listed-no-gap.js';   // kanban #5952   // kanban #1540, #1723
 // EVERY PEER ANSWER THIS MODULE READS IS READ UP TO A BOUND (kanban #2637, a bypass of #1469): `fetch` in server.js is the process's fetch
 // (looked up at each call, so main.js's routed fetch and a test's stand-in both still apply) with its answers capped at PEER_ANSWER_BYTES
 // (8 MiB, peer-read.js answersUpTo) - a bare r.json() / r.text() / r.arrayBuffer() on another seat's answer can no longer hold it whole.
@@ -380,7 +381,8 @@ import { bookSettlement } from '../../arena-protocol/src/book-ledger.js';
 import { outageOutcome } from '../../arena-protocol/src/entry-void.js';
 import { ENTRY_VOID, netStakeMsat, withGoneStakes } from '../../arena-protocol/src/payout.js';
 import { FINAL, PROVISIONALLY_FINAL, SUSPENDED } from '../../arena-protocol/src/objection.js';
-import { transcriptBytesHash, SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } from '../../arena-protocol/src/posting.js';
+import { SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } from '../../arena-protocol/src/posting.js';
+import { carriesName } from './published-transcript.js';
 import { decodeTranscript, checkTranscript, transcriptHash as hashOfTranscriptObj } from '../../arena-protocol/src/transcript.js';   // the relay door's check (kanban #1532, #2242)
 import { federationIsBonded } from '../../arena-protocol/src/federation.js';
 import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, noteRunLength, setDayLevelSource } from './plugins.js';
@@ -1187,7 +1189,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // this seat's settled rounds and closed weekly boards (off by default: none awarded, the doors say so), published with the
   // results to ARENA_NOSTR_PUBLISH. Their images are named under ARENA_BADGE_IMAGE_BASE, else the first stable public address.
   nostrBadgesOn = badgesOn(), badgeImageBase = imageBaseOf(process.env.ARENA_BADGE_IMAGE_BASE) || replayPublic[0] || null,
-  nostrBadgesTickMs = 60000 } = {}) {
+  nostrBadgesTickMs = 60000,
+  // kanban #5953: told once when the start is over (the donation backfill below); main.js gives the seat's memory release
+  onStartDone = null } = {}) {
   // A standalone harness can serve without a chain. main always checks, including an unnamed network.
   if (chain || process.env.ARENA_DONATION_NETWORK) checkRuleSwitches(process.env, chain);
   // a seasonFetch handed in (a test's seats, a harness) reads its answers through the same bound as `fetch` (kanban #2637, #1469)
@@ -2231,6 +2235,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       let idle;
       try { idle = idleVersions(round.db, older, { seriesGameIds: named }).idle; } catch { idle = new Set(); }   // unreadable: every older one stays listed
       for (const id of older) if (!idle.has(id)) listed.add(id);
+      fillListedGaps(fams, listed);   // kanban #5952: no gap inside a family, or the page splits it into two tiles
     }
     listedKept = { at: now, size: hosted.size, ids: new Set(hosted.keys()), listed };
     return listed;
@@ -5414,6 +5419,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     readPrice: () => prices.readPrice(), selfKey: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret),
     // kanban #5112 (second fix): this seat's own newest feed reading (its 5 s reads of the same venue), taken when a drawn read fails or hangs
     readLatest: () => { let best = null; for (const v of (prices.readings && prices.readings.values ? prices.readings.values() : [])) if (v && (!best || v.atMs > best.atMs)) best = v; return best; },
+    // kanban #5958: and every reading the feed still holds (its reader thread reads through a held seat thread), to fill a hole in the drawn readings
+    readRecent: () => [...(prices.readings && prices.readings.values ? prices.readings.values() : [])],
     verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },   // kanban #1487: every peer's word checked before it counts
     db: round.db,   // kanban #1844: its readings kept in the seat's store across a restart (its words through `store`)
     attestorsFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? got.attestors.map((e) => toHex(e.pubkey)) : null; },
@@ -7765,10 +7772,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   settleRecoverTimer.unref();
   // THE BACKFILL, ONCE PER START (2026-10-07): recovered settlements whose donation-key outputs were never
   // indexed, by the same matched rebuild - two minutes in (after the start's catch-up and the recoveries above), paced.
+  // THE START IS OVER HERE (kanban #5953): the start's walk ("[close] the start's walk read ..."), the settlement recovery after it and this
+  // backfill have run - onStartDone (main.js: one memory-reducing GC, then hourly) is told once, after the backfill or without one
+  const startDone = () => { if (shuttingDown || typeof onStartDone !== 'function') return; try { onStartDone(); } catch (e) { console.error(`[memory] ${e.message}`); } };
   const donationBackfillTimer = setTimeout(() => {
-    if (shuttingDown || typeof settlements.backfillDonationKeys !== 'function') return;
+    if (shuttingDown) return;
+    if (typeof settlements.backfillDonationKeys !== 'function') { recoveringSettlements.then(startDone, startDone); return; }
     recoveringSettlements.then(() => settlements.backfillDonationKeys()).catch((e) => console.error(`[settle] donation-key backfill: ${e.message}`))
-      .then(() => settlements.backfillMarketReserves()).catch((e) => console.error(`[settle] market reserve backfill: ${e.message}`));
+      .then(() => settlements.backfillMarketReserves()).catch((e) => console.error(`[settle] market reserve backfill: ${e.message}`))
+      .then(startDone);
   }, 120000);
   donationBackfillTimer.unref();
   // AND AGAIN ON A SLOW CLOCK: a recovered round whose plan could not be rebuilt yet is left unmarked; this
@@ -10306,9 +10318,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     if (!peers.length || relayedRound(rid)) return false;   // a relayed round's members have their own way (membersKnown)
     let taken = false;
-    try { return taken = await pullPickLocksOnce(rid, passes); } finally { notePickPull(rid, taken); }
+    try { return taken = await pullPickLocksOnce(rid, passes, peers); } finally { notePickPull(rid, taken); }
   };
-  const pullPickLocksOnce = async (rid, passes) => {
+  const pullPickLocksOnce = async (rid, passes, peers) => {
     let taken = false;
     for (let pass = 0; pass < passes && !shuttingDown; pass++) {
       if (pass) await new Promise((go) => { const t = setTimeout(go, 2000 * pass); if (t.unref) t.unref(); });
@@ -13650,8 +13662,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const signed = servedHeader({ kind: SERVED_KIND.ASSET, subject: fromHex(m[1]), bodyHash: fromHex(m[1]), time: Math.floor(Date.now() / 1000),
           nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
         res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': ASSET_CSP,
-          'cache-control': 'public, max-age=31536000, immutable, no-transform', vary: 'sec-fetch-dest', etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
-          'cross-origin-resource-policy': 'cross-origin' });
+          'cache-control': 'public, max-age=31536000, immutable, no-transform', ...(f.varies ? { vary: 'sec-fetch-dest' } : {}), etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
+          'cross-origin-resource-policy': 'cross-origin', 'access-control-allow-origin': '*' });   // kanban #6029: hash-named and checked by every reader, so any seat's page may read it (one cached copy for all seats)
         if (req.method === 'HEAD') return res.end();
         const st = createReadStream(f.abs);
         st.on('error', () => res.destroy());
@@ -20448,7 +20460,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const relayed = /^\/transcript\/([0-9a-f]{64})$/.exec(url.pathname);
       if (relayed && req.method === 'PUT') {
         const bytes = await read(req);
-        if (toHex(transcriptBytesHash(new Uint8Array(bytes))) !== relayed[1])
+        // by the rule of the transcript's own round (published-transcript.js): from version 40 the name does not cover the marks' signatures
+        const namedFor = (() => {
+          try {
+            const t = decodeTranscript(new Uint8Array(bytes)), row = round.get(t.roundId), raw = round.entry(t.entryId);
+            return { protocolVersion: row ? decodeRoundContract(new Uint8Array(row.contract)).protocolVersion : null, sessionPubkey: raw ? decodeEntryContract(raw).sessionPubkey : null };
+          } catch { return { protocolVersion: null, sessionPubkey: null }; }
+        })();
+        if (!carriesName(new Uint8Array(bytes), relayed[1], namedFor))
           return text(res, 409, 'those bytes are not the transcript that hash names');
         // THE SAME BYTES AGAIN ARE KEPT ALREADY (kanban #2347): a retry (a lost 201, a publish() rerun after a failed tip or read-back) was
         // counted against its own stored copy and refused 422; before #2242 it was 201 (relayPut is INSERT OR IGNORE). The hash is checked above.

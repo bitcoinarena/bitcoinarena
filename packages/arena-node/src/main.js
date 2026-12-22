@@ -58,6 +58,7 @@ import { resolve as resolvePath } from 'node:path';
 import { hostsFromEnv, hostsReader } from './hosts.js';
 import { statSync, readFileSync, existsSync, writeFileSync, rmSync, renameSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { syncCreatesPerDay } from './sync-service.js';   // kanban #6053
 import { oprfKeyPair } from '../../arena-client/src/sync-crypto.js';   // kanban #3994
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { readAdvertUpdate } from '../../arena-protocol/src/advert-update.js';
@@ -90,6 +91,7 @@ import { viewReadQueue, viewReadsAtOnce } from './view-read-queue.js';
 import { readDurableJson, writeDurableJson } from './durable-json.js';
 import { serviceLog } from './log-level.js';
 import { defaultDbPath } from './db-path.js';
+import { createMemoryRelease } from './memory-release.js';
 // THE SEAT'S OWN FETCHES ROUTED AND CAPPED, before anything is asked of a peer (fetch-routes.js)
 { const f = installFetchRoutes(process.env); console.log(`[fetch] ${f.routes} route(s), at most ${f.maxPerOrigin} request(s) in flight per origin (${f.chainMax} to each of ${f.chainLanes} chain source(s)), ${f.timeoutMs} ms timeout, idle connections kept ${f.keepAliveMs} ms`); }
 // HOW MUCH THE SEAT LOGS (kanban #693, 2026-10-26: "add a --debug and --verbose flag that shows more info on what its doing, what is going
@@ -223,7 +225,7 @@ const syncOption = (() => {
     if (!existsSync(keyFile)) writeFileSync(keyFile, Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString('hex') + '\n', { mode: 0o600, flag: 'wx' });
     const seed = String(readFileSync(keyFile, 'utf8')).trim();
     if (!/^[0-9a-f]{64}$/.test(seed)) throw new Error(`${keyFile} is not 32 bytes hex`);
-    return { oprf: oprfKeyPair({ seed: new Uint8Array(Buffer.from(seed, 'hex')) }) };
+    return { oprf: oprfKeyPair({ seed: new Uint8Array(Buffer.from(seed, 'hex')) }), limits: { createsPerAddressDay: syncCreatesPerDay(process.env.ARENA_SYNC_CREATES_PER_DAY, process.env.ARENA_DONATION_NETWORK) } };
   } catch (e) { console.error(`[sync] no sync service: ${e.message}`); return null; }
 })();
 const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
@@ -978,6 +980,9 @@ if (tlsFiles) {
 // THE GUARDIAN'S OWN BITCOIN CORE (kanban #635): while an installer node reads the chain through its Electrum bridge (its Bitcoin Core
 // still syncing), its guardian reads that Core directly - ARENA_GUARDIAN_BITCOIND_URL / _COOKIE, else the node's own chain
 const gUrl = process.env.ARENA_GUARDIAN_BITCOIND_URL || ownChain.url, gCookie = process.env.ARENA_GUARDIAN_BITCOIND_COOKIE || ownChain.cookiePath;
+// V8'S KEPT PAGES GIVEN BACK (kanban #5953, memory-release.js): one memory-reducing GC when the start is over, then hourly; ARENA_MEMORY_RELEASE=0 stops it
+const memoryRelease = process.env.ARENA_MEMORY_RELEASE === '0' ? null : createMemoryRelease();
+if (memoryRelease) options.onStartDone = () => { memoryRelease.startDone(); };
 const node = await startNode({ db, path }, options,
   { bitcoindUrl: gUrl, cookiePath: gCookie, call: gUrl ? bitcoindRpc({ url: gUrl, cookiePath: gCookie }) : null });
 // AND STOPS WITH IT: a signal closes the node, and its close() stops its guardian - never one without the other.
@@ -986,6 +991,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     if (stopping) return;
     stopping = true;
+    if (memoryRelease) memoryRelease.close();
     await node.close().catch(() => {});
     process.exit(0);
   });

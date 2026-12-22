@@ -143,9 +143,16 @@ export function unusedRoundGoesAt(contract, endMs) {
   return Number(endMs) + Number(contract.objectionWindowMs) + days * DAY_MS;
 }
 
-/** The tables that mark a round used: every table with a round_id column outside the committee, seating and transcript tables. */
+// AN INDEX OF THE ROUNDS TABLE ITSELF IS NO MARK OF USE (kanban #5867). round_census (store.js, kanban #5836) keeps a row for EVERY round - its
+// census root by the rounds rowid - and names the round in a round_id column, so it counted as a marker table: every round was used and none
+// was pruned any more, and the sweep's read of it (no index of it leads with round_id) was one query answering a row object for each round the
+// seat holds - 966,568 at once on a copy of a seat's store, 7.2 s on the loop; seats at their heap limit died in that call. Its rows stay when
+// their round goes (store.js), so it is no committee table either: the prune neither reads nor deletes it.
+export const ROUND_INDEX_TABLES = Object.freeze(['round_census']);
+
+/** The tables that mark a round used: every table with a round_id column outside the committee, seating and transcript tables and the rounds table's own indexes. */
 export function usedMarkerTables(db) {
-  const skip = new Set([...COMMITTEE_TABLES, ...TRANSCRIPT_TABLES]);
+  const skip = new Set([...COMMITTEE_TABLES, ...TRANSCRIPT_TABLES, ...ROUND_INDEX_TABLES]);
   return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
     .filter((t) => !skip.has(t) && /^[a-z_0-9]+$/.test(t) && db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'round_id'));
 }
@@ -154,7 +161,40 @@ export function usedMarkerTables(db) {
 // (kanban #3236, a heap snapshot of a seat: the used ids of a sweep, 83 MB) - one key per byte string either way, half the length, and one
 // flat string (a 'b' joined on would be a second string object beside it).
 const blobKey = (v) => { const k = Buffer.allocUnsafe(v.byteLength + 1); k[0] = 0x62; k.set(v, 1); return k.latin1Slice(); };
-export const idKey = (v) => (typeof v === 'string' ? `s${v}` : v instanceof Uint8Array ? blobKey(v) : `o${String(v)}`);
+// kanban #5867 (heap snapshot of a 42c seat copy: the used ids of a sweep 70 MB, ~900k ids live; sampled on live seat L3: 70 MB of the
+// 156 MB still held after 10 min came from readUsedRoundsSliced, 37.8 MB of it idKey strings): a blob id of 6 bytes or more is keyed by
+// a 53-bit hash of all its bytes as one number (two FNV-1a passes: ids that differ in any byte - test ids differ only in their last
+// bytes - get different keys but by chance), and the ids of a read are kept in one sorted Float64Array - 8 bytes an id instead of a
+// ~50-byte string and its Set entry. Two ids that share a key (~1 in 10^15 a pair): a round is then kept as used one sweep longer, never
+// deleted while used - the safe side, as a mark deleted after the read.
+const prefixKey = (v) => {
+  let a = 0x811c9dc5, b = 0x050c5d1f;
+  for (let i = 0; i < v.length; i++) { a = Math.imul(a ^ v[i], 0x01000193); b = Math.imul(b ^ v[i], 0x01000193) ^ (b >>> 15); }
+  return (a >>> 0) * 2097152 + ((b >>> 0) & 0x1fffff);
+};
+export const idKey = (v) => (typeof v === 'string' ? `s${v}` : v instanceof Uint8Array ? (v.byteLength >= 6 ? prefixKey(v) : blobKey(v)) : `o${String(v)}`);
+/** A set of idKey keys: the numbers of a read in one sorted array (sealed), later adds and the string keys in a small Set beside it. */
+export class UsedIds {
+  constructor() { this.pending = []; this.sorted = new Float64Array(0); this.other = new Set(); }
+  add(k) {
+    if (typeof k === 'number' && this.pending) this.pending.push(k);
+    else if (!(typeof k === 'number' && this.#inSorted(k))) this.other.add(k);
+    return this;
+  }
+  /** Ends the read: the numbers added so far go into the sorted array, once each. */
+  seal() {
+    if (!this.pending) return this;
+    const a = Float64Array.from(this.pending).sort(); this.pending = null;
+    let n = 0; for (let i = 0; i < a.length; i++) if (i === 0 || a[i] !== a[i - 1]) a[n++] = a[i];
+    this.sorted = n === a.length ? a : a.slice(0, n);
+    for (const k of this.other) if (typeof k === 'number' && this.#inSorted(k)) this.other.delete(k);
+    return this;
+  }
+  #inSorted(k) { const a = this.sorted; let lo = 0, hi = a.length - 1; while (lo <= hi) { const m = (lo + hi) >>> 1; if (a[m] === k) return true; if (a[m] < k) lo = m + 1; else hi = m - 1; } return false; }
+  has(k) { if (this.pending) this.seal(); return (typeof k === 'number' && this.#inSorted(k)) || this.other.has(k); }
+  get size() { if (this.pending) this.seal(); return this.sorted.length + this.other.size; }
+  *[Symbol.iterator]() { if (this.pending) this.seal(); yield* this.sorted; yield* this.other; }
+}
 const MARKS = 'arena_round_marks';
 /**
  * THE USED IDS READ ONCE PER SWEEP, NOT ONCE PER PASS (kanban #2859, CDP profile of testnet4 seat 7 2026-11-15: rebuilding them on every
@@ -175,9 +215,9 @@ export function readUsedRounds(db, { nowMs = Date.now() } = {}) {
   }
   // the marks folded so far are in what is read now (one synchronous step: nothing writes between)
   db.exec(`DELETE FROM temp.${MARKS}`);
-  const ids = new Set();
+  const ids = new UsedIds();
   for (const t of tables) for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)}`).iterate()) ids.add(idKey(u.round_id));
-  return { ids, tables: tables.join(','), builtMs: Number(nowMs) };
+  return { ids: ids.seal(), tables: tables.join(','), builtMs: Number(nowMs) };
 }
 
 /** One slice of the sliced read: at most this long on the loop before it is given back. */
@@ -190,9 +230,11 @@ export const USED_PAGE = 2000;
  * the loop 13.9 s - head_to_head_decisions alone holds a row for every grid round closed before #3915, 863,304 of the 890,906 ids - and the
  * seats' 2-14 s holds at a round's close cost the 3 s lock-set window: the paid RPS rounds VOID). The same ids as readUsedRounds: the temp
  * triggers are made and the marks emptied first, in one synchronous step, so a mark made while the slices run lands in the marks and is folded
- * in by the next pass. Each marker table is read in pages: by round_id where an index leads with it (the next page starts after the last id
- * read, so no cursor stays open while the loop runs other work), else in one query (the small tables). `yieldNow` gives the loop back
- * (default setImmediate); `sliceMs` bounds each slice. Answers the same { ids, tables, builtMs } as readUsedRounds.
+ * in by the next pass. Each marker table is read by round_id where an index leads with it, at most `page` index rows a call (kanban #5961,
+ * #5967: the next call starts after the last id read, so no cursor stays open while the loop runs other work and no call walks a table),
+ * else in one query (the small tables). `yieldNow` gives the loop back (default setImmediate); `sliceMs` bounds each slice; `page` caps the
+ * rows of one call. Answers the same
+ * { ids, tables, builtMs } as readUsedRounds.
  */
 export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = USED_SLICE_MS, page = USED_PAGE,
   yieldNow = () => new Promise((r) => setImmediate(r)), clock = () => performance.now() } = {}) {
@@ -203,30 +245,43 @@ export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = U
     db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_u AFTER UPDATE OF round_id ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
   }
   db.exec(`DELETE FROM temp.${MARKS}`);
-  const ids = new Set();
+  const ids = new UsedIds();
   let started = clock();
   const breathe = async () => { if (clock() - started >= sliceMs) { await yieldNow(); started = clock(); } };
   for (const t of tables) {
     const led = db.prepare(`PRAGMA index_list(${t})`).all()
       .some((i) => { const cols = db.prepare(`PRAGMA index_info(${JSON.stringify(i.name)})`).all(); return cols.length && cols.sort((a, b) => a.seqno - b.seqno)[0].name === 'round_id'; });
     if (!led) {
-      for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)}`).all()) ids.add(idKey(u.round_id));
+      // kanban #5867: row by row, never one array of every row - no await inside, so the cursor is done before the loop is given back
+      for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)}`).iterate()) ids.add(idKey(u.round_id));
       await breathe();
       continue;
     }
-    const first = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)} ORDER BY round_id LIMIT ?`);
-    const next = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE round_id > ? AND ${markWhere(t)} ORDER BY round_id LIMIT ?`);
+    // AT MOST `page` INDEX ROWS A CALL, A SEEK PAST EACH LAST ID (kanban #5961, #5967). #5961 (live 2026-12-20: each seat's loop frozen
+    // 33-73 s about every 10 min in pread64): a page of DISTINCT ids walks every row of every round in it - market_reported holds 7-11M rows
+    // for ~322 rounds, so one page was the whole covering index (1+ GB) in one call. Its fix, one LIMIT 1 seek per id, made every indexed
+    // table one query per id (#5967, live after the 42h roll: the seats unresponsive 1-4 min in every 10, bunched holds ~190/h on one seat
+    // from 10-22/h; measured on a seat store copy: ~1.1M queries a read, head_to_head_decisions alone 925,065, 7.2 s against 2.1 s).
+    // Now each call answers at most `page` rows of the index in order, not DISTINCT - a table of one row per id gives `page` ids a call as
+    // before, a table of many rows per id at most `page` of them - and the next call starts after the last id read, one seek past the rest
+    // of its rows. The same ids: a NULL id is asked for on its own (it sorts first and no `>` reaches it), the rest in SQLite's own order.
+    const nulls = db.prepare(`SELECT round_id FROM ${t} WHERE round_id IS NULL AND ${markWhere(t)} LIMIT 1`);
+    const first = db.prepare(`SELECT round_id FROM ${t} WHERE round_id IS NOT NULL AND ${markWhere(t)} ORDER BY round_id LIMIT ?`);
+    const next = db.prepare(`SELECT round_id FROM ${t} WHERE round_id > ? AND ${markWhere(t)} ORDER BY round_id LIMIT ?`);
+    if (nulls.all().length) ids.add(idKey(null));
+    await breathe();
     let rows = first.all(page);
     while (rows.length) {
-      for (const u of rows) ids.add(idKey(u.round_id));
+      let lastKey;
+      for (const u of rows) { const k = idKey(u.round_id); if (k !== lastKey) { lastKey = k; ids.add(k); } }
       const last = rows[rows.length - 1].round_id;
-      if (rows.length < page || last === null || last === undefined) break;
+      if (rows.length < page) break;
       await breathe();
       rows = next.all(last, page);
     }
     await breathe();
   }
-  return { ids, tables: tables.join(','), builtMs: Number(nowMs) };
+  return { ids: ids.seal(), tables: tables.join(','), builtMs: Number(nowMs) };
 }
 
 /**

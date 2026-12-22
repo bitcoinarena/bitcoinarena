@@ -1106,17 +1106,7 @@ export class Round {
     // `node_fee_bps`, and `genesis.js` writes that into the genesis parameters
     // - so a round naming a config has already committed to the rate, and a
     // second copy here would be a second place for it to drift.
-    // AN ORDER IN A PAID MARKET ROUND STAKES ITS OWN AMOUNT (order-book.js MIN_ORDER_MSAT .. MAX_ORDER_MSAT); every
-    // other entry stakes exactly the round's
-    const ownAmount = contract.limitPrice !== undefined && contract.limitPrice !== null && asks.stakeMsat > 0n
-      && (() => { const g = pluginForRound(asks, this.plugins); return g.ok && !!g.attested; })();
-    if (ownAmount) {
-      if (typeof contract.stakeMsat !== 'bigint' || contract.stakeMsat < MIN_ORDER_MSAT || contract.stakeMsat > MAX_ORDER_MSAT)
-        throw new Error(`an order stakes ${MIN_ORDER_MSAT} to ${MAX_ORDER_MSAT} msat, and that one names ${contract.stakeMsat}`);
-    } else if (contract.stakeMsat !== asks.stakeMsat)
-      throw new Error(
-        `that round asks a stake of ${asks.stakeMsat} msat and that entry names `
-        + `${contract.stakeMsat}`);
+    const ownAmount = this.#checkStake(contract, asks);
     // THE ROUND'S GAME'S RATE: a market's own fee from its manifest - 0.5 % by default - and a game's the
     // network's; and a market's donation no more than its manifest's rate (0.5 % by default)
     const feeGame = pluginForRound(asks, this.plugins);
@@ -1189,6 +1179,21 @@ export class Round {
     return id;
   }
 
+  // AN ORDER IN A PAID MARKET ROUND STAKES ITS OWN AMOUNT (order-book.js MIN_ORDER_MSAT .. MAX_ORDER_MSAT); every
+  // other entry stakes exactly the round's. Answers whether the stake is the entry's own amount; throws when the round does not take it.
+  #checkStake(contract, asks) {
+    const ownAmount = contract.limitPrice !== undefined && contract.limitPrice !== null && asks.stakeMsat > 0n
+      && (() => { const g = pluginForRound(asks, this.plugins); return g.ok && !!g.attested; })();
+    if (ownAmount) {
+      if (typeof contract.stakeMsat !== 'bigint' || contract.stakeMsat < MIN_ORDER_MSAT || contract.stakeMsat > MAX_ORDER_MSAT)
+        throw new Error(`an order stakes ${MIN_ORDER_MSAT} to ${MAX_ORDER_MSAT} msat, and that one names ${contract.stakeMsat}`);
+    } else if (contract.stakeMsat !== asks.stakeMsat)
+      throw new Error(
+        `that round asks a stake of ${asks.stakeMsat} msat and that entry names `
+        + `${contract.stakeMsat}`);
+    return ownAmount;
+  }
+
   // kanban #3824: the proof this round needs, or null for a round of an earlier version (taken as before). Throws with code ENTRY_PROOF when it is missing or wrong.
   #entryProven(contract, roundRow, proof) {
     const asks = decodeRoundContract(new Uint8Array(roundRow.contract));
@@ -1223,7 +1228,9 @@ export class Round {
     const roundRow = this.get(contract.roundId);
     if (!roundRow) throw new Error('no such round');
     const proven = this.#entryProven(contract, roundRow, proof);   // kanban #3824: a peer's copy of an entry of a new-version round carries its proof too
-    { const why = entryIdentityRefusal(contract, decodeRoundContract(new Uint8Array(roundRow.contract))); if (why) throw new Error(why); }   // kanban #4281
+    const asks = decodeRoundContract(new Uint8Array(roundRow.contract));
+    { const why = entryIdentityRefusal(contract, asks); if (why) throw new Error(why); }   // kanban #4281
+    this.#checkStake(contract, asks);   // kanban #5941
     const joined = this.now();
     const put = this.db.prepare('INSERT OR IGNORE INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)')
       .run(id, contract.roundId, encodeEntryContract(contract), joined);

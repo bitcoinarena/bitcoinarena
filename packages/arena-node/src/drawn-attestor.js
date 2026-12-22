@@ -129,15 +129,17 @@ export class DrawnAttestor {
    * `runSource(source, market)` answers { ok, out }, and `opening()` names the source rounds whose window has just opened.
    */
   constructor({ readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold = 5, fetcher = (u, o) => fetch(u, o), now = () => Date.now(), runSource = null, opening = () => [], store = null, db = null,
-    readLatest = null, readDeadlineMs = READ_DEADLINE_MS }) {
+    readLatest = null, readDeadlineMs = READ_DEADLINE_MS, readRecent = null }) {
     // kanban #5112: `readLatest()` this seat's own newest feed reading { cents, atMs } or null - the fallback when a read fails or hangs
+    // kanban #5958: `readRecent()` every reading this seat's own feed still holds [{ cents, atMs }] (its reader thread's, the last ~10 min) -
+    // what fills a hole the seat's thread left in these readings (#fill)
     if (typeof verify !== 'function') throw new Error('a drawn attestor needs verify(signature, bodyId, key): the drawn keys\' BIP-340 check (kanban #1487)');
     // `store` (kanban #1376, audit 2 #1204 MKT-3): { word(id), keepWord(id, json) -> the json now kept, start(id), keepStart(id, value) } - the seat's
     // database, so a restart serves the word it signed and never signs another from a later read of the source
     // `db` the seat's store (node:sqlite), where the readings are kept across a restart (kanban #1844)
     // (a `db` with no `store` keeps its words there too: drawnStoreOf, as server.js builds it)
     if (!store && db) store = drawnStoreOf(db);
-    Object.assign(this, { readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold, fetcher, now, runSource, opening, store, db, readLatest, readDeadlineMs });
+    Object.assign(this, { readPrice, selfKey, sign, verify, attestorsFor, peersFor, due, hold, threshold, fetcher, now, runSource, opening, store, db, readLatest, readDeadlineMs, readRecent });
     this.starts = new Map();    // round hex -> a "rises" market's value when its window opened
     this.samples = [];          // [{ atMs, price }] BigInt, this seat's own readings
     this.words = new Map();     // round hex -> this seat's word
@@ -194,6 +196,7 @@ export class DrawnAttestor {
    * { ok: false, why }. The samples stay in time order: a fallback older than the newest sample is not added.
    */
   async readSample() {
+    this.#fill();
     let cents = null, why = null, t;
     try {
       cents = await Promise.race([Promise.resolve().then(() => this.readPrice()),
@@ -217,6 +220,43 @@ export class DrawnAttestor {
     if (this.db) try { this.db.prepare('INSERT OR REPLACE INTO drawn_samples (at_ms, price) VALUES (?, ?)').run(at, String(s.price)); } catch { /* memory still holds it */ }
     this.#prune(this.now());
     return { ok: true, from, why };
+  }
+
+  /**
+   * A HOLE IN THESE READINGS FILLED FROM THE SEAT'S OWN READER THREAD (kanban #5958). Live 2026-12-19 23:00Z (Up or Down 7970a6c2): the
+   * seat's thread was held 39-50 s ("waiting for the machine") inside an average's minute on 3 of the 7 drawn seats. No read timer fires
+   * while the thread is held, so each had a gap over READ_GAP_MS there, signed nothing, 4 of 5 words, VOID - while the same seats' price
+   * feed, read on its own thread (price-reader-thread.js, kanban #5170), read the venue at every 5 s mark through the hold. Those readings
+   * are this seat's own reads of the same venue, each at the time it was made, so a reading of the feed that lies in a hole of these (at
+   * least READ_MS from the readings beside it) is kept as one of them. A seat that was down has no feed readings of its downtime either:
+   * the rule of #2461 (a window is signed only when this seat read it) is unchanged. Answers how many readings were added.
+   */
+  #fill() {
+    if (typeof this.readRecent !== 'function') return 0;
+    let list;
+    try { list = this.readRecent(); } catch { return 0; }
+    if (!list || typeof list[Symbol.iterator] !== 'function') return 0;
+    const now = BigInt(Math.floor(Number(this.now()))), step = BigInt(READ_MS);
+    const got = [];
+    for (const v of list) {
+      const at = v && Number.isFinite(Number(v.atMs)) ? BigInt(Math.floor(Number(v.atMs))) : null;
+      if (at === null || at > now || !(Number(v.cents) > 0)) continue;
+      got.push({ atMs: at, price: BigInt(Math.round(Number(v.cents))) });
+    }
+    got.sort((a, b) => (a.atMs < b.atMs ? -1 : a.atMs > b.atMs ? 1 : 0));
+    let added = 0;
+    for (const s of got) {
+      // the readings beside it: the last at or before it, the first after it (binary search; the samples stay in time order)
+      let lo = 0, hi = this.samples.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (this.samples[mid].atMs <= s.atMs) lo = mid + 1; else hi = mid; }
+      const prev = lo > 0 ? this.samples[lo - 1].atMs : null, next = lo < this.samples.length ? this.samples[lo].atMs : null;
+      // only into a hole: a feed reading next to one of these by less than READ_MS adds nothing (the table does not grow while all is well)
+      if (prev === null || s.atMs - prev < step || (next !== null && next - s.atMs < step)) continue;
+      this.samples.splice(lo, 0, s);
+      added++;
+      if (this.db) try { this.db.prepare('INSERT OR IGNORE INTO drawn_samples (at_ms, price) VALUES (?, ?)').run(Number(s.atMs), String(s.price)); } catch { /* memory still holds it */ }
+    }
+    return added;
   }
 
   #prune(at) {
@@ -289,7 +329,11 @@ export class DrawnAttestor {
     if (!drawn || !drawn.includes(this.selfKey)) return null;
     if (BigInt(this.now()) < window.endMs + BigInt(SETTLE_MS)) return null;
     // kanban #2461: only a window this seat read is signed - never its end price from a reading before a downtime
-    const out = windowRead(this.samples, window) ? upDownOutcome(this.samples, window) : { ok: false };
+    // kanban #5958: the feed's readings of a hole taken first; and a window not read is asked again on the next pass (not kept as no
+    // word): after a held thread the timers run before the reader thread's readings are taken off its channel
+    this.#fill();
+    if (!windowRead(this.samples, window)) return null;
+    const out = upDownOutcome(this.samples, window);
     if (!out.ok) { this.words.set(id, null); return null; }
     const body = { roundId, outcome: out.outcome, observedAtMs: window.endMs };
     const word = { body, key: this.selfKey, signature: toHex(this.sign(attestationBodyId(body))), priceToBeat: out.priceToBeat, endPrice: out.endPrice, label: out.label };
