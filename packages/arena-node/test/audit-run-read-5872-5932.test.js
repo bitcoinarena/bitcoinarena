@@ -44,12 +44,16 @@ function wideRow(i) {
 const rows = Array.from({ length: 60 }, (_, i) => wideRow(i));
 const answerOf = (n) => Buffer.from(JSON.stringify({ round: toHex(roundId), entries: rows.slice(0, n) }) + '\n');
 
-// each auditor's read of one seat: the number of entries it read, null when the seat gave no answer
+// each auditor's read of one seat: the number of entries it read, null when the seat gave no answer. One seat of seven names no majority
+// (kanban #6091), so the round auditor's read is counted at the entries it decodes
 const net = { seatsFor: () => ['https://seat.example'], committeeFor: () => committee, contractOf: () => ({ gameVerifySlots: 7, entryCloseMs: 1000n }) };
 const READERS = {
-  'round auditor': async (fetcher) => (await auditorNet({ ...net, fetcher, decodeEntry: decodeEntryContract, entryIdOf: entryId,
-    agreedRunsOf: ({ entries }) => ({ ok: true, runs: entries.map((x) => ({ entryId: x.entryId, runId: b32 })) }),
-    decodeResult: () => ({ result: {}, runId: b32 }) }).entriesFor(roundId))?.length ?? null,
+  'round auditor': async (fetcher) => {
+    let read = 0;
+    await auditorNet({ ...net, fetcher, decodeEntry: (b) => { read++; return decodeEntryContract(b); }, entryIdOf: entryId,
+      decodeResult: () => ({ result: {}, runId: b32 }) }).entriesFor(roundId);
+    return read || null;
+  },
   'head-to-head auditor': async (fetcher, timeoutMs) => (await h2hAuditorNet({ ...net, fetcher, timeoutMs, decodeEntry: decodeEntryContract, entryIdOf: entryId,
     decideFor: () => ({ decide: () => ({}), config: null, moveCount: 3, players: H2H_PLAYERS_MAX }), revealWindowOf: () => 10_000n,
   }).dataFor(roundId))?.check.entries.length ?? null,
