@@ -6,7 +6,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { signAddressAnnouncement } from '../../arena-protocol/src/address-announcement.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
-/** `door(i, path)` answers [status, body] for seat i's GET; null never answers. */
+/** `door(i, path)` answers [status, body, headers] for seat i's GET; null never answers. */
 export async function seatDoors(w, door) {
   const secrets = [w.holder.round.identity.secret, ...w.others];
   let announcements = [];
@@ -15,7 +15,7 @@ export async function seatDoors(w, door) {
     if (seat === undefined) { res.writeHead(404); return res.end(); }
     const said = await door(Number(seat), path, announcements);
     if (!said) return;
-    res.writeHead(said[0]); res.end(said[1]);
+    res.writeHead(said[0], said[2]); res.end(said[1]);
   });
   server.keepAliveTimeout = 120000;
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

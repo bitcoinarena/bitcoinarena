@@ -23,6 +23,8 @@ import { encodeSlashProof, orderedResultIds, joinDoubleSlashEvidence, readEviden
 import { auditEligible } from '../../arena-protocol/src/auditor.js';
 import { checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
 import { peerEndpointRefusal } from '../src/address-book.js';
+import { parseRoutes, routed } from '../src/fetch-routes.js';
+import { auditRunMaxBytes } from '../../arena-protocol/src/audit-answers.js';
 import * as arbiter from '../src/arbiter.js';
 import { signAddressAnnouncement } from '../../arena-protocol/src/address-announcement.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
@@ -65,19 +67,21 @@ before(async () => {
   const body = (hex) => decodePlayerResult(splitSignedResult(fromHex(hex)).body);
   const shape = body(held[0]);
   const signers = w.others.slice(0, 5);
-  const final = (entry, result) => signers.map((secret) => toHex(signFinalSig({ roundId: rid, entryId: entryId(entry), runId: runId(result), signerPubkey: schnorr.getPublicKey(secret),
+  const final = (entry, result, by = signers) => by.map((secret) => toHex(signFinalSig({ roundId: rid, entryId: entryId(entry), runId: runId(result), signerPubkey: schnorr.getPublicKey(secret),
     signedAtMs: BigInt(windowsOf(contract).finalAfterMs) + 1000n }, (m) => schnorr.sign(m, secret))));
   const row = (entry, results, finals) => ({ id: toHex(entryId(entry)), entry: toHex(encodeEntryContract(entry)), results, reruns: [], finals });
   const real = new Uint8Array(w.holder.round.entry(eid)), C = decodeEntryContract(real);
   const other = (n) => ({ ...C, playerPubkey: schnorr.getPublicKey(b32(n)), stakeLockOutpoint: { txid: b32(n), outIdx: 0n }, feeLockOutpoint: { txid: b32(n), outIdx: 1n } });
-  const settled = (entry, outcome, score) => {
-    const results = signers.map((secret) => { const r = { ...shape, playerPubkey: entry.playerPubkey, outcome, score, transcriptHash: entry.playerPubkey, nodePubkey: schnorr.getPublicKey(secret) };
+  const settled = (entry, outcome, score, by = signers) => {
+    const results = by.map((secret) => { const r = { ...shape, playerPubkey: entry.playerPubkey, outcome, score, transcriptHash: entry.playerPubkey, nodePubkey: schnorr.getPublicKey(secret) };
       return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), secret))); });
-    return row(entry, results, final(entry, body(results[0])));
+    return row(entry, results, final(entry, body(results[0]), by));
   };
   const A = other(0x11), B = other(0x22);
   const falseRun = held.map(body).find((r) => r.outcome === 'DELIVERED');
   rows = { A: settled(A, 'DELIVERED', contract.minScore + 10), B: settled(B, 'FAILED', 0), C: row(C, held, final(C, falseRun)) };
+  // a stranger's entry with a large stake, its result and FINAL signed by the two dishonest seats' own keys and no other
+  rows.stranger = settled({ ...other(0xee), stakeMsat: 100_000_000n }, 'DELIVERED', contract.minScore + 50, w.others.slice(0, 2));
   players = Object.fromEntries([['A', A], ['B', B], ['C', C]].map(([name, e]) => [toHex(e.playerPubkey), name]));
 
   // AN OFFENCE THAT PAYS NO PLAYER: a sixth signer signed two results about one transcript (5A.3 row 1)
@@ -102,7 +106,7 @@ const json = (value) => [200, JSON.stringify(value)];
  * The service run once. `lies[i]` overrides seat i's doors: rows (its GET /audit-run entries), audit, slashes, proof, announcements
  * (each the whole [status, body], null for no answer).
  */
-async function service(lies = {}, { slashes = { slashes: [listing] }, name = proofId, handled = {}, aliases = () => [] } = {}) {
+async function service(lies = {}, { slashes = { slashes: [listing] }, name = proofId, handled = {}, aliases = () => [], routes = () => [] } = {}) {
   const doors = await seatDoors(w, async (i, path, announcements) => {
     const lie = lies[i] || {};
     if (path === '/slashes') return 'slashes' in lie ? lie.slashes : json(slashes);
@@ -117,7 +121,7 @@ async function service(lies = {}, { slashes = { slashes: [listing] }, name = pro
   writeFileSync(state, JSON.stringify({ handled }));
   try {
     const ran = await new Promise((done) => execFile(process.execPath, [TOOL, '--once'], { timeout: 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: [...doors.bases, ...aliases(doors.bases)].join(','),
-      ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'), ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state, ARENA_ARBITER_LOOKBACK: '20',
+      ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'), ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state, ARENA_ARBITER_LOOKBACK: '20', ARENA_ROUTE_MAP: routes(doors.bases).join(','),
       ARENA_APPS: new URL('../../nextblock/plugin/nextblock.js', import.meta.url).href } }, (err, out, errOut) => done({ err, out: String(out), errOut: String(errOut) })));
     assert.equal(ran.err, null, `${ran.out}\n${ran.errOut}`);
     const kept = JSON.parse(readFileSync(state, 'utf8')).handled[name];
@@ -159,6 +163,10 @@ const FORMS = {
   'a made-up entry of the loser': { rows: (r) => [...r, madeUp(rows.B, 1)], waits: true },
   'a made-up entry of the winner': { rows: (r) => [...r, madeUp(rows.A, 2)], waits: true },
   'every entry left out': { rows: () => [] },
+  'a made-up entry of a stranger, signed by two': { rows: (r) => [...r, rows.stranger], waits: true },
+  'entries of the wrong type': { rows: (r) => r.map((x) => ({ ...x, results: ['zz'] })) },
+  'entry bytes that are no entry': { rows: (r) => r.map((x) => ({ ...x, entry: '00' })) },
+  'no JSON': { audit: [200, '{'] },
   'no answer': { audit: [503, ''] },
   'a slow answer': { audit: null },
 };
@@ -193,6 +201,7 @@ test('one seat that lists the proof and hands nothing usable beside it does not 
     'a slow proof': { proof: null },
     'a listing that is no list': { slashes: json({ slashes: 5 }) },
     'a listing of junk rows': { slashes: json({ slashes: [null, 7, { proof: 7 }, { proof: '../x' }], abandonedSlashes: [null, { proof: proofId, since: 1e9 }] }) },
+    'a listing that is null': { slashes: [200, 'null'] },
     'another node, round and entry in the listing': { slashes: listed({ node: '11'.repeat(32), round: '22'.repeat(32), entry: '33'.repeat(32) }) },
     'the proof listed as two results': { slashes: json({ doubleSlashes: [listing] }) },
     'the proof listed as a false table': { slashes: json({ tableSlashes: [listing] }) },
@@ -203,6 +212,44 @@ test('one seat that lists the proof and hands nothing usable beside it does not 
   await Promise.all(Object.entries(cases).map(([name, lie]) => t.test(name, async () => {
     assert.deepEqual(await pooled(() => service({ 0: lie })), want);
   })));
+});
+
+// ROWS OF EACH HOSTILE FORM IN FRONT OF THE TRUE PROOF: seat 0 names a made-up proof with a lower id and the true one, every other field of
+// that form; seat 1 a row whose proof field is of it too
+const HOSTILE = { 'an object with a toString of its own': { toString: 1, valueOf: 1 }, 'a number': 5, 'a long string': 'x'.repeat(100000), 'null': null };
+const rowOf = (h, proof) => ({ proof, node: h, entry: h, round: h, proofRef: h, since: h });
+const listingOf = (...list) => ({ slashes: json({ slashes: list, abandonedSlashes: list }) });
+const hostile = (h, name) => ({ 0: listingOf(rowOf(h, '00'.repeat(32)), rowOf(h, name)), 1: listingOf(null, rowOf(h, h)) });
+
+test('one listed row of a hostile form neither stops the pass nor blocks the true proof behind it', { concurrency: true, timeout: 120000 }, async (t) => {
+  const want = await honest();
+  await Promise.all(Object.entries(HOSTILE).map(([form, h]) => t.test(form, async () => {
+    assert.deepEqual(await pooled(() => service(hostile(h, proofId))), want);
+  })));
+});
+
+test('a seat whose answer is a redirect, or larger than any honest one, is not heard', { concurrency: true, timeout: 120000 }, async (t) => {
+  const silent = dishonest(3, { audit: [503, ''] });
+  const cases = { 'a redirect to a seat that answers': [302, '', { location: '/s4/audit-run' }],
+    'the honest entries, padded past the largest honest answer': json({ entries: honestRows(), pad: 'x'.repeat(auditRunMaxBytes(9)) }) };
+  for (const [name, audit] of Object.entries(cases)) await t.test(name, async () => {
+    const got = await pooled(() => service({ ...silent, 3: { audit } }));
+    assert.match(got.why || JSON.stringify(got), /3 of the round's seats answer with its entries, 4 are needed/);
+  });
+});
+
+test('a seat is heard where this machine routes its census address, and a moved seat where it says it is', { concurrency: true, timeout: 120000 }, async (t) => {
+  const want = await honest();
+  const all = (announcements) => Object.fromEntries(Array.from({ length: 7 }, (_, i) => [i, { announcements: json({ announcements }) }]));
+  await t.test('ARENA_ROUTE_MAP routes each census address', async () => {
+    const routes = (bases) => bases.map((b, i) => `http://${i ? `node${i}` : `127.0.0.1:${w.holder.port}`}=${b}`);
+    assert.deepEqual(await pooled(() => service(all([]), { routes })), want);
+  });
+  await t.test('six seats moved and signed their new address', async () => {
+    const moved = w.others.map((secret, i) => signAddressAnnouncement({ node: toHex(schnorr.getPublicKey(secret)), endpoint: `ws://moved${i + 1}`, atMs: Date.now() }, (m) => schnorr.sign(m, secret)));
+    const routes = (bases) => bases.slice(1).map((b, i) => `http://moved${i + 1}=${b}`);
+    assert.deepEqual(await pooled(() => service(all(moved), { routes })), want);
+  });
 });
 
 test('a second entry of the winner that has no run changes nothing, although its id sorts first', { timeout: 120000 }, async () => {
@@ -245,6 +292,11 @@ test('an offence that pays no player does not wait for an entry few seats list, 
     const got = await ask({});
     assert.deepEqual([got.paid, got.kept?.offence], [{}, 'TWO_RESULTS'], got.why);
   });
+  await t.test('the same, its entry listed as an object by the seat heard first', async () => {
+    const got = await pooled(() => service({ 0: { slashes: json({ doubleSlashes: [{ ...listing, proof: doubled, entry: { toString: 1, valueOf: 1 } }] }) } },
+      { slashes: { doubleSlashes: [{ ...listing, proof: doubled }] }, name: doubled }));
+    assert.deepEqual([got.paid, got.kept?.offence, got.kept?.entry], [{}, 'TWO_RESULTS', null], got.why);
+  });
   await t.test('the same after a slash of the round corrected the false run', async () => {
     const earlier = { round: toHex(w.rid), posted: 'ab'.repeat(32), done: true, settled: true, players: [], truth: [{ key: toHex(decodeEntryContract(new Uint8Array(w.holder.round.entry(w.runs.dissents.eid))).playerPubkey), outcome: 'FAILED', score: 0 }] };
     const got = await ask({ ['00'.repeat(32)]: earlier });
@@ -267,11 +319,15 @@ async function judged(kind, answers, { endpoint = (i) => `ws://node${i}`, accuse
     get: async (url) => {
       if (url.endsWith('/address-announcements')) return { announcements: [] };
       if (url.includes('/slash/')) return new Uint8Array(1);
+      throw new Error(`nothing at ${url}`);
+    },
+    auditRunFetch: () => async (url) => {
       asked.push(url.split('?')[0]);
       const entries = answers(Number(/node(\d)/.exec(url)[1]));
       if (!entries) throw new Error('no answer');
-      return { entries };
+      return { ok: true, json: async () => ({ entries }) };
     },
+    parseRoutes, routed, env: {}, fetch: null,
     censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }), rpc: null, LOOKBACK: 1, cache: null,
     beaconFromChain: () => ({ ok: true, hash: b32(5) }), committeeSeedFromBeacon: () => ({ ok: true, seed: b32(5) }), drawCommittee: () => census, slotsForRole: () => 7,
     coreForRound: () => null, hostedPlugins: () => [], loadApps: async () => [], windowsOf: () => ({ finalAfterMs: 0 }), auditEligible, auditVrf: null,

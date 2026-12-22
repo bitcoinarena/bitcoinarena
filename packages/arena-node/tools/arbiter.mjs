@@ -11,8 +11,8 @@
 //     (deriveCensus + drawCommittee as a seat does, the census checked against the round's census_root), and the
 //     accused's bond output itself;
 //   - reads how the round settled from every node drawn for it (GET /audit-run, at the address its census entry or its own
-//     signed announcement names) and counts by node key (arbiter.js settledEntries): it waits while too few answer, and a slash
-//     that can pay players waits for an entry few of them list;
+//     signed announcement names, routed by ARENA_ROUTE_MAP as a seat's) and counts by node key (arbiter.js settledEntries):
+//     it waits while too few answer, and a slash that can pay players waits for an entry few of them list;
 //   - judges the proof (arbiter.js judgeProof: the objection REPLAYED here under the round's core), builds path B at
 //     slash_height = the tip, has 5 of its 7 members sign on their own, and posts it only after testmempoolaccept;
 //   - pays it (§5A.3, rule v2): the proofs in ascending proof id, each loss once, the rest to the protocol reserves of the
@@ -57,6 +57,8 @@ import { decodeRoundContract, decodeEntryContract, entryId as entryIdOf, roundId
 import { splitTableSlashEvidence, fraudProofHash, decodeFraudProof, readEvidence } from '../../arena-protocol/src/slash.js';
 import { checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
 import { peerEndpointRefusal } from '../src/address-book.js';
+import { auditRunFetch } from '../src/round-auditor.js';
+import { parseRoutes, routed } from '../src/fetch-routes.js';
 import { decodeSettlementTable } from '../../arena-protocol/src/settlement-ack.js';
 import { takesAnyFederation } from '../../arena-protocol/src/constants.js';
 import { stakeLockPort } from '../src/stake-lock-port.js';
@@ -176,12 +178,15 @@ async function announcedFor(keys) {
 // address the chain or its own signature names, so one node is one voice however many addresses answer as it
 async function settledRunOf(contract, rid, census, drawn, seated) {
   const announced = await announcedFor(drawn);
+  // a drawn node names its own address, so it is read as a seat reads it: no further than the largest honest answer, and no redirect followed
+  const runFetch = auditRunFetch(fetch, drawn.length), routes = parseRoutes(env.ARENA_ROUTE_MAP);
   const answers = new Map(await Promise.all(drawn.map(async (key) => {
     try {
       const at = endpointOf(dialEntryOf(census, key), announced);
       if (!at || peerEndpointRefusal(at, { localOk: network === 'regtest' })) return [key, null];
       const url = at.replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '').replace(/\/guardian$/, '');
-      return [key, readAuditRun(await get(`${url}/audit-run?round=${toHex(rid)}`), rid)];
+      const r = await runFetch(routed(`${url}/audit-run?round=${toHex(rid)}`, routes), { signal: AbortSignal.timeout(20000) });
+      return [key, r.ok ? readAuditRun(await r.json(), rid) : null];
     } catch { return [key, null]; }
   })));
   return joinAuditRuns({ answers, seats: seated, roundId: rid, maxResults: drawn.length });
@@ -220,7 +225,7 @@ async function handle(name, listers) {
   const entry = falseTable || double || !entryBytes.length ? null : decodeEntryContract(entryBytes);
   const eid = entry ? entryIdOf(entry) : null;
   // the entry the slash is told under; a proof of two results or of a false table carries none, so the listing's is kept
-  const toldEntry = audit ? toHex(proof.entryId) : eid ? toHex(eid) : String(row.entry);
+  const toldEntry = audit ? toHex(proof.entryId) : eid ? toHex(eid) : row.entry || null;
   // THE ROUND'S CENSUS AND COMMITTEE, FROM THIS ARBITER'S OWN CHAIN
   const census = await censusAt(contract, contract.censusHeight);
   if (!census.ok) return { done: false, why: `no census: ${census.why}` };
@@ -751,6 +756,15 @@ async function resumeKept(seat, s, kind) {
   delete state.intents[s.proof]; keep();
   return false;
 }
+// A LISTING IS ITS SEAT'S WORD: a row is copied into its known form before anything reads or prints it (kanban #6136) - every hex field 64
+// characters or absent, `since` a whole number, and a row that names no proof is no row
+const HEX_FIELDS = ['proof', 'node', 'entry', 'proofRef'];
+const listedRows = (list) => (Array.isArray(list) ? list : []).flatMap((x) => {
+  const row = {};
+  for (const k of HEX_FIELDS) if (typeof x?.[k] === 'string' && /^[0-9a-f]{64}$/.test(x[k])) row[k] = x[k];
+  if (Number.isSafeInteger(x?.since)) row.since = x.since;
+  return row.proof ? [row] : [];
+});
 async function pass() {
   await learnGuardianKeys().catch((e) => say({ guardianKeysError: e.message }));
   await payLiquidations().catch((e) => say({ liquidationsError: e.message }));
@@ -759,18 +773,17 @@ async function pass() {
   // THE PROOFS OF A ROUND IN ASCENDING PROOF ID (§5A.3): the first pays each loss, a later one only what is still owed
   // every seat that lists a proof is kept beside it: one that then hands nothing usable does not stand in for the rest (kanban #6136)
   const found = new Map(), abandoned = [];
-  const hasProofName = (s) => !!s && /^[0-9a-f]{64}$/.test(s.proof);
   for (const seat of seats) {
     try {
       const list = await get(`${seat}/slashes`);
-      for (const s of [...(list.slashes || []), ...(list.auditSlashes || []), ...(list.doubleSlashes || []), ...(list.tableSlashes || [])].filter(hasProofName)) {
+      for (const s of [list.slashes, list.auditSlashes, list.doubleSlashes, list.tableSlashes].flatMap(listedRows)) {
         if (state.handled[s.proof]) continue;
         const listers = found.get(s.proof) || found.set(s.proof, new Map()).get(s.proof);
         listers.set(seat, s);
       }
       // AN OUTPUT AN ABANDONED ROW LEFT (kanban #1059): each seat's own listing, so one seat's false row cannot stand in for another's true one; its node gets no release meanwhile
       // and a row from before the network's point moves no money, so it holds no release either (kanban #1062)
-      for (const s of (list.abandonedSlashes || []).filter((x) => hasProofName(x) && typeof x.node === 'string' && typeof x.proofRef === 'string')) { if (abandonedFrom === null || !(s.since >= abandonedFrom)) continue; open.add(s.node); if (!state.handled[s.proof]) abandoned.push({ seat, s }); }
+      for (const s of listedRows(list.abandonedSlashes).filter((x) => x.node && x.proofRef)) { if (abandonedFrom === null || !(s.since >= abandonedFrom)) continue; open.add(s.node); if (!state.handled[s.proof]) abandoned.push({ seat, s }); }
     } catch (e) { say({ seat, refused: e.message }); }
   }
   for (const { seat, s } of abandoned.sort((a, b) => (a.s.proof < b.s.proof ? -1 : 1))) {
@@ -785,7 +798,7 @@ async function pass() {
     // A SLASH RECORDED BEFORE ITS BROADCAST AND FOUND ON THE CHAIN OR IN THE MEMPOOL IS POSTED (kanban #1232)
     if (await resumeKept(seat, s, 'slash')) continue;
     let r; try { r = await handle(name, listers); } catch (e) { r = { done: false, why: e.message }; }
-    say({ seat, proof: name.slice(0, 16), node: String(r.node || s.node).slice(0, 16), ...r });
+    say({ seat, proof: name.slice(0, 16), node: (r.node || s.node || '').slice(0, 16), ...r });
     // the offence the published event names (kanban #1000, #986): what the judgement found, in `r`, never read off the list a proof came from
     if (r.done) { state.handled[name] = { at: Date.now(), ...r }; delete state.intents[name]; keep(); }
   }
