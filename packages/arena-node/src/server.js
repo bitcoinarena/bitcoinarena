@@ -693,7 +693,8 @@ const bytes = (res, code, body) => {
 };
 const text = (res, code, msg) => {
   if (code >= 400) res.arenaWhy = msg;                 // the door's refusal, for its [steps] line (kanban #1068)
-  res.writeHead(code, { 'content-type': 'text/plain', ...CORS });
+  // A REFUSAL IS NOT KEPT (kanban #6050, devnet 2026-12-22: a browser kept one 429 and gave it back to every retry, the game never loaded)
+  res.writeHead(code, { 'content-type': 'text/plain', ...(code >= 400 ? { 'cache-control': 'no-store' } : {}), ...CORS });
   res.end(msg + '\n');
 };
 
@@ -9111,8 +9112,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const was = stall.probesOf(rid, k);
         if (was && (was.tries >= 3 || now - Number(was.last_ms) < 50000)) continue;
         const x = cm.committee.find((y) => toHex(y.pubkey) === k), base = x ? peerEndpointsOf([x], null).map(baseOf)[0] : null;
-        let answered = false;
-        if (base) { try { const res = await fetch(`${base}/hosting/ready?round=${ridHex}&nonce=${toHex(randomBytes(32))}`, { signal: AbortSignal.timeout(8000), redirect: 'error' }); answered = res.status === 200; } catch { answered = false; } }
+        let answered = false, busy = false;
+        if (base) { try { const res = await fetch(`${base}/hosting/ready?round=${ridHex}&nonce=${toHex(randomBytes(32))}`, { signal: AbortSignal.timeout(8000), redirect: 'error' }); answered = res.status === 200; busy = res.status === 429; } catch { answered = false; } }
+        // A SEAT THAT LIMITS US IS UP (kanban #6050): its 429 is no missed probe and no answer; it is asked again on the next pass
+        if (busy) continue;
         stall.probed(rid, k, answered, now);
         if (!answered) console.log(`#4407 [hosting] rank ${ranked.indexOf(k) + 1} ${k.slice(0, 16)} of round ${ridHex.slice(0, 16)} did not answer this seat's probe`);
       }
