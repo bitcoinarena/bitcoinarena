@@ -9,7 +9,7 @@ import { chainOf } from '../../arena-protocol/tools/chainview.js';
 export const COINBASE = fromHex(`01000000010000000000000000000000000000000000000000000000000000000000000000ffffffff0151ffffffff0100000000000000000151${'00'.repeat(4)}`);
 
 /** A bitcoind that answers what the service asks, off the fixture's own chain; its tip is the census height, so a LOOKBACK of 20 stays on that chain. */
-export async function stubBitcoind(seen, tip, committeeSec, { unspentSats = null } = {}) {
+export async function stubBitcoind(seen, tip, committeeSec, { unspentSats = null, spent = false } = {}) {
   // THE SAME BLOCKS, EACH WITH THE COINBASE A REAL ONE HAS: the fixture's are bare, and a block read off a bitcoind is refused without one.
   // A fixture mined with it (bondedChainSlot's `coinbase`) keeps its headers, so the beacon here is the one its players seeded their runs on
   const view = chainOf(seen.blocks.map((b) => ({ transactions: b.transactions[0] === COINBASE ? b.transactions : [COINBASE, ...b.transactions] })), seen.firstHeight, { timeOf: (at) => committeeSec + Math.max(0, at - 10) });
@@ -23,7 +23,7 @@ export async function stubBitcoind(seen, tip, committeeSec, { unspentSats = null
     getbestblockhash: () => hashAt(tip),
     getblockhash: ([h]) => hashAt(h),
     getblock: ([hash]) => { const b = view.blocks[parseInt(hash, 16) - view.firstHeight]; return toHex(Uint8Array.from([...b.header, ...compact(b.transactions.length), ...b.transactions.flatMap((t) => [...t])])); },
-    gettxout: ([txid, vout]) => { const o = outputs.has(txid) ? outputs.get(txid).outputs[vout] : null; if (!o) return null; return { value: Number(unspentSats ?? o.value) / 1e8, scriptPubKey: { hex: toHex(o.script) } }; },
+    gettxout: ([txid, vout]) => { const o = !spent && outputs.has(txid) ? outputs.get(txid).outputs[vout] : null; if (!o) return null; return { value: Number(unspentSats ?? o.value) / 1e8, scriptPubKey: { hex: toHex(o.script) } }; },
     testmempoolaccept: () => [{ allowed: true }],
     // the arbiter reads a transaction's txid off bitcoind before it records and broadcasts it (arbiter.js txidOf, since f15c4d73e, kanban #1232)
     decoderawtransaction: ([hex]) => { const t = parseTransaction(fromHex(hex)); return { txid: toHex([...t.txid].reverse()) }; },

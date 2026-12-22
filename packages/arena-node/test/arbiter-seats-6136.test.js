@@ -106,7 +106,7 @@ const json = (value) => [200, JSON.stringify(value)];
  * The service run once. `lies[i]` overrides seat i's doors: rows (its GET /audit-run entries), audit, slashes, proof, announcements
  * (each the whole [status, body], null for no answer).
  */
-async function service(lies = {}, { slashes = { slashes: [listing] }, name = proofId, handled = {}, aliases = () => [], routes = () => [] } = {}) {
+async function service(lies = {}, { slashes = { slashes: [listing] }, name = proofId, handled = {}, aliases = () => [], routes = () => [], spent = false } = {}) {
   const doors = await seatDoors(w, async (i, path, announcements) => {
     const lie = lies[i] || {};
     if (path === '/slashes') return 'slashes' in lie ? lie.slashes : json(slashes);
@@ -116,7 +116,7 @@ async function service(lies = {}, { slashes = { slashes: [listing] }, name = pro
     return [404, ''];
   });
   // a bond large enough that no loss here is cut to it
-  const chain = await stubBitcoind(view, view.firstHeight + 20, Math.floor(Number(contract.committeeTimeMs) / 1000), { unspentSats: 1_000_000n });
+  const chain = await stubBitcoind(view, view.firstHeight + 20, Math.floor(Number(contract.committeeTimeMs) / 1000), { unspentSats: 1_000_000n, spent });
   const state = join(dir, `state-${runs++}.json`);
   writeFileSync(state, JSON.stringify({ handled }));
   try {
@@ -126,6 +126,8 @@ async function service(lies = {}, { slashes = { slashes: [listing] }, name = pro
     assert.equal(ran.err, null, `${ran.out}\n${ran.errOut}`);
     const kept = JSON.parse(readFileSync(state, 'utf8')).handled[name];
     if (!chain.sent.length) {
+      // a spent bond is the one end that closes a proof with nothing posted
+      if (spent) return { closed: kept?.why || ran.out };
       assert.equal(kept, undefined, `a proof that posted nothing is closed:\n${ran.out}`);
       return { why: ran.out.split('\n').find((l) => l.includes('"why"')) || ran.out };
     }
@@ -260,6 +262,23 @@ test('a second entry of the winner that has no run changes nothing, although its
   assert.deepEqual(got, want);
 });
 
+test('a round every node answers with no entry is said by name and waits as with one seat\'s empty list; one silent node, and it is too few', { concurrency: true, timeout: 120000 }, async (t) => {
+  const none = dishonest(7, { rows: () => [] });
+  await t.test('all seven answer and none lists an entry', async () => {
+    const got = await pooled(() => service(none));
+    assert.match(got.why || JSON.stringify(got), /every node drawn for the round answers and none lists an entry: that proof names a player the round has no entry for/);
+  });
+  await t.test('six answer so and one is silent', async () => {
+    const got = await pooled(() => service({ ...none, 6: { audit: [503, ''] } }));
+    assert.match(got.why || JSON.stringify(got), /0 of the round's seats answer with its entries, 4 are needed/);
+  });
+});
+
+test('a proof whose bond is spent already is closed with no node answering', { timeout: 120000 }, async () => {
+  const got = await pooled(() => service(dishonest(7, { audit: [503, ''] }), { spent: true }));
+  assert.equal(got.closed, 'the bond is spent already');
+});
+
 test('too few seats answer: the service waits and says how many are missing', { concurrency: true, timeout: 120000 }, async (t) => {
   const silent = (f) => dishonest(f, { audit: [503, ''] });
   await t.test('three of seven answer', async () => {
@@ -288,6 +307,10 @@ test('too few seats answer: the service waits and says how many are missing', { 
 test('an offence that pays no player does not wait for an entry few seats list, until an earlier correction of the round makes it pay', { concurrency: true, timeout: 120000 }, async (t) => {
   const lie = { rows: (r) => [...r, madeUp(rows.A, 2)] };
   const ask = (handled) => pooled(() => service({ 0: lie }, { slashes: { doubleSlashes: [{ ...listing, proof: doubled }] }, name: doubled, handled }));
+  await t.test('no node answers how the round settled: it is posted all the same', async () => {
+    const got = await pooled(() => service(dishonest(7, { audit: [503, ''] }), { slashes: { doubleSlashes: [{ ...listing, proof: doubled }] }, name: doubled }));
+    assert.deepEqual([got.paid, got.kept?.offence], [{}, 'TWO_RESULTS'], got.why);
+  });
   await t.test('two results of one signer: its bond goes to the reserves', async () => {
     const got = await ask({});
     assert.deepEqual([got.paid, got.kept?.offence], [{}, 'TWO_RESULTS'], got.why);
@@ -304,13 +327,14 @@ test('an offence that pays no player does not wait for an entry few seats list, 
   });
 });
 
-// THE READING ALONE, cut from the service, for a draw the seven-node census cannot make: nine drawn, seven seated, and an AUDIT's proof
+// THE READING ALONE, cut from the service, for a draw the seven-node census cannot make: nine drawn, seven seated. An AUDIT's proof, whose
+// round is read before the judge
 const source = readFileSync(TOOL, 'utf8');
 const reading = source.slice(source.indexOf('async function announcedFor('), source.indexOf('// WHERE A SLASH\'S RESERVES MAY GO'));
 /** `handle` over nine drawn nodes, the last two reserves with no entry; `answers(i)` node i's /audit-run entries, null none. */
 async function judged(kind, answers, { endpoint = (i) => `ws://node${i}`, accused = 0 } = {}) {
   const secrets = Array.from({ length: 9 }, (_, i) => b32(0x40 + i)), keys = secrets.map((s) => schnorr.getPublicKey(s));
-  const census = keys.map((pubkey, i) => ({ pubkey, nodeSigned: false, roles: ['audit'], bondSats: 100000n, operatorId: `o${i}`, advert: { endpoint: endpoint(i) } }));
+  const census = keys.map((pubkey, i) => ({ pubkey, nodeSigned: false, roles: ['audit'], bondSats: 100000n, operatorId: `o${i}`, txid: b32(i), vout: 0, advert: { endpoint: endpoint(i) } }));
   const { rid } = w, asked = [];
   let eligible = null;
   const env = { ...arbiter, toHex, fromHex, decodeFraudProof: () => ({ evidence: null, contract: null, entry: new Uint8Array(0), bundle: null }), fraudProofHash: () => b32(1),
@@ -328,26 +352,26 @@ async function judged(kind, answers, { endpoint = (i) => `ws://node${i}`, accuse
       return { ok: true, json: async () => ({ entries }) };
     },
     parseRoutes, routed, env: {}, fetch: null,
-    censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }), rpc: null, LOOKBACK: 1, cache: null,
+    censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }), rpc: async () => ({ value: 0.001, scriptPubKey: { hex: '00' } }), LOOKBACK: 1, cache: null,
     beaconFromChain: () => ({ ok: true, hash: b32(5) }), committeeSeedFromBeacon: () => ({ ok: true, seed: b32(5) }), drawCommittee: () => census, slotsForRole: () => 7,
     coreForRound: () => null, hostedPlugins: () => [], loadApps: async () => [], windowsOf: () => ({ finalAfterMs: 0 }), auditEligible, auditVrf: null,
     judgeProof: async () => ({ slashed: false, why: 'judged' }),
     judgeAuditProof: async (x) => { eligible = x.eligible; return { slashed: false, why: 'judged' }; } };
   const handle = new Function(...Object.keys(env), `${reading}\nreturn handle;`)(...Object.values(env));
-  const got = await handle(toHex(b32(1)), new Map([['http://configured', { entry: '' }]]));
+  const got = await handle(toHex(b32(1)), new Map([['http://configured', { entry: '' }]])).catch((e) => ({ why: e.message }));
   return { why: got.why, asked: asked.sort(), eligible: eligible && [...eligible.keys()], keys: keys.map(toHex) };
 }
 const audited = () => [rows.A, rows.B, rows.C];
 
 test('reserves are asked and hold nothing: a majority is of the seven seated, not the nine drawn', async () => {
   const some = (i) => (i >= 7 ? [] : i >= 4 ? null : audited());
-  const got = await judged('result', some);
+  const got = await judged('audit', some);
   assert.equal(got.asked.length, 9);
   assert.doesNotMatch(got.why, /are needed/);
 });
 
 test('an address is asked as the census writes it, less a guardian path; one with a deeper path is not asked', async () => {
-  const got = await judged('result', () => null, { endpoint: (i) => (i === 0 ? 'wss://node0/guardian' : i === 1 ? 'ws://node1/a/b' : `ws://node${i}/`) });
+  const got = await judged('audit', () => null, { endpoint: (i) => (i === 0 ? 'wss://node0/guardian' : i === 1 ? 'ws://node1/a/b' : `ws://node${i}/`) });
   assert.deepEqual(got.asked, ['https://node0/audit-run', ...[2, 3, 4, 5, 6, 7, 8].map((i) => `http://node${i}/audit-run`)].sort());
 });
 

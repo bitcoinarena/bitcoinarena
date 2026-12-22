@@ -12,7 +12,8 @@
 //     accused's bond output itself;
 //   - reads how the round settled from every node drawn for it (GET /audit-run, at the address its census entry or its own
 //     signed announcement names, routed by ARENA_ROUTE_MAP as a seat's) and counts by node key (arbiter.js settledEntries):
-//     it waits while too few answer, and a slash that can pay players waits for an entry few of them list;
+//     it waits while too few answer, and a slash that can pay players waits for an entry few of them list. No node is asked where the
+//     slash reads nothing of the round: a bond already spent, or an offence that pays no player with no correction to follow;
 //   - judges the proof (arbiter.js judgeProof: the objection REPLAYED here under the round's core), builds path B at
 //     slash_height = the tip, has 5 of its 7 members sign on their own, and posts it only after testmempoolaccept;
 //   - pays it (§5A.3, rule v2): the proofs in ascending proof id, each loss once, the rest to the protocol reserves of the
@@ -189,7 +190,8 @@ async function settledRunOf(contract, rid, census, drawn, seated) {
       return [key, r.ok ? readAuditRun(await r.json(), rid) : null];
     } catch { return [key, null]; }
   })));
-  return joinAuditRuns({ answers, seats: seated, roundId: rid, maxResults: drawn.length });
+  // `empty`: every node drawn answers and none lists an entry, so that is the round and not silence
+  return { ...joinAuditRuns({ answers, seats: seated, roundId: rid, maxResults: drawn.length }), empty: [...answers.values()].every((a) => a && !a.entries.length && !a.left) };
 }
 
 /** The complete proof named `name`, from whichever of the seats that list it hands the bytes that hash to it. */
@@ -247,17 +249,22 @@ async function handle(name, listers) {
   const committee = [...sitting].map(fromHex);
   const accused = census.entries.find((e) => toHex(e.pubkey) === node);
   if (!accused) return { done: true, why: 'the accused is not in the round\'s census' };
+  // THE BOND AS THE CHAIN HOLDS IT NOW, read before any node is asked: a spent one ends the proof
+  const out = await rpc('gettxout', [toHex([...accused.txid].reverse()), accused.vout, false]);
+  if (!out) return { done: true, why: 'the bond is spent already' };
   const core = double || falseTable ? null : coreForRound(contract, rid, hostedPlugins(await loadApps()));
   // THE ROUND'S ENTRIES AND RESULTS, OFF EVERY DRAWN NODE'S GET /audit-run, checked against their own entry ids: a slash pays whoever the
   // false result harmed, and that takes the whole field (kanban #975)
-  const run = await settledRunOf(contract, rid, census.entries, [...drawn], sitting.size);
-  if (!run.entries.length) return { done: false, why: `0 of the round's seats answer with its entries, ${run.seats.needed} are needed` };
-  // AS THE ROUND SETTLED (§5A.3's real loss): each entry's run off the signatures
-  const read = settledEntries({ run, roundId: rid, contract, committee: [...drawn].map(fromHex), finalAfterMs: windowsOf(contract).finalAfterMs });
-  // a player with two entries is read by the one that has a run, as a seat's table reads it
-  const entries = [...read.filter((e) => e.outcome), ...read.filter((e) => !e.outcome)];
-  // an entry few nodes list makes nobody a player: it would take the accused auditor out of the eligible set and close its proof for good
-  const playerKeys = new Set(entries.filter((e) => !e.unsure).map((e) => toHex(e.playerPubkey)));
+  const readRound = async () => {
+    const run = await settledRunOf(contract, rid, census.entries, [...drawn], sitting.size);
+    if (!run.entries.length && !run.empty) throw new Error(`0 of the round's seats answer with its entries, ${run.seats.needed} are needed`);
+    // AS THE ROUND SETTLED (§5A.3's real loss): each entry's run off the signatures
+    const read = settledEntries({ run, roundId: rid, contract, committee: [...drawn].map(fromHex), finalAfterMs: windowsOf(contract).finalAfterMs });
+    // a player with two entries is read by the one that has a run, as a seat's table reads it
+    return { run, entries: [...read.filter((e) => e.outcome), ...read.filter((e) => !e.outcome)] };
+  };
+  // an AUDIT is judged against who played, so its round is read before the judge
+  let heard = audit ? await readRound() : null;
   let verdict;
   if (falseTable) {
     const found = pluginForRound(contract, hostedPlugins(await loadApps()));
@@ -283,6 +290,8 @@ async function handle(name, listers) {
     // WHO COULD AUDIT THE ROUND, FROM THIS ARBITER'S OWN CENSUS (§13A.1): its census less every node drawn for its roles; its players'
     // keys out of the eligible set and still in W, as a seat's door takes them
     const set = auditEligible({ entries: census.entries, bondMinSats: BigInt(contract.bondMinSats || 50000n), drawn: committee.map(toHex) });
+    // an entry few nodes list makes nobody a player: it would take the accused auditor out of the eligible set and close its proof for good
+    const playerKeys = new Set(heard.entries.filter((e) => !e.unsure).map((e) => toHex(e.playerPubkey)));
     const eligible = new Map([...set.eligible].filter(([key]) => !playerKeys.has(key)));
     verdict = await judgeAuditProof({ evidence, bundle, entry, contract, committee, advert: accused.advert,
       bondOutpoint: { txid: accused.txid, vout: accused.vout }, core, roundRandomness: beacon.hash, eligible, total: set.total, vrf: auditVrf });
@@ -292,14 +301,11 @@ async function handle(name, listers) {
   }
   if (!verdict.slashed) return { done: true, why: `not slashed: ${verdict.why}` };
   verdict.proofId = fraudProofHash(proofBytes);
-  // THE BOND AS THE CHAIN HOLDS IT NOW
-  const out = await rpc('gettxout', [toHex([...accused.txid].reverse()), accused.vout, false]);
-  if (!out) return { done: true, why: 'the bond is spent already' };
   const bond = { txid: accused.txid, vout: accused.vout, value: BigInt(Math.round(out.value * 1e8)), script: fromHex(out.scriptPubKey.hex) };
   // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the round's results for the entry
   let signed = verdict.signed;
   if (audit) {
-    for (const r of run.entries.find((e) => e.id === toldEntry)?.results || []) {
+    for (const r of heard.run.entries.find((e) => e.id === toldEntry)?.results || []) {
       try { const b = decodePlayerResult(splitSignedResult(fromHex(r)).body); if (toHex(runId(b)) === toHex(verdict.proof.contradictedRunId)) signed = { outcome: b.outcome, score: b.score }; } catch { /* not a result */ }
     }
   }
@@ -308,15 +314,20 @@ async function handle(name, listers) {
   const paid = new Map();
   for (const v of before) for (const p of v.players || []) paid.set(p.key, (paid.get(p.key) || 0n) + BigInt(p.paidMsat ?? p.msat ?? 0));
   const truth = before.flatMap((v) => (v.truth || []).map((t) => ({ pubkey: fromHex(t.key), outcome: t.outcome, score: t.score })));
+  // AN OFFENCE THAT PAYS NO PLAYER, with no correction of the round to follow, waits for no node: all the slash asks of the entries is one of the
+  // accused's player, which is handed to it as the judge named it (kanban #6136)
+  const pays = canOwe(verdict) || truth.length;
+  if (pays) heard ||= await readRound();
+  const entries = pays ? heard.entries : [{ playerPubkey: verdict.playerPubkey }];
   // AN ENTRY FEW NODES LIST MAY BE MADE UP OR AN HONEST PLAYER'S, so a slash that can pay players waits for it (kanban #6136): an offence that
   // shows a loss, or any that follows a correction an earlier proof made
-  const unsure = (canOwe(verdict) || truth.length) && entries.find((e) => e.unsure);
+  const unsure = pays && entries.find((e) => e.unsure);
   if (unsure) return { done: false, why: unsure.unsure };
   const rule = payoutRuleOfRound(contract, hostedPlugins(await loadApps()));
   if (!rule.ok) return { done: false, why: rule.why };
   const slash = buildSlash({ verdict, bond, advert: accused.advert, contract, roundId: rid, slashHeight: census.tip, tipHeight: census.tip,
     entries, signed, truth, paid, payoutShares: rule.payoutShares, set, feeSats: PATH_B_FEE_SATS });
-  if (!slash.ok) return { done: false, why: slash.why };
+  if (!slash.ok) return { done: false, why: heard?.run.empty ? `every node drawn for the round answers and none lists an entry: ${slash.why}` : slash.why };
   // EACH MEMBER SIGNS ON ITS OWN; k OF THEM ARE ENOUGH, AND THE REST ARE NOT ASKED
   const signatures = set.members.slice(0, set.k).map((m) => ({ key: m.key, sig: memberSign(m, slash.sighash) }));
   const tx = assemble({ slash, signatures, set });

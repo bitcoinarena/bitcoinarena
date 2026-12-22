@@ -259,23 +259,12 @@ test('the arbitration service, run whole: a true pair is judged, posted and publ
           ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state, ARENA_ARBITER_LOOKBACK: '20', ARENA_ARBITER_PUBLISH: peer.url, ARENA_APPS: new URL('../../nextblock/plugin/nextblock.js', import.meta.url).href } },
         (err, out, errOut) => done({ err, out: String(out), errOut: String(errOut) })));
 
-      // kanban #6096: every drawn node's GET /audit-run spoiled, by type, by entry bytes and as no JSON
-      let spoil, spoiled = 0;
-      const doors = await holderDoors(w, { audit: (body) => { spoiled++; return spoil ? JSON.stringify({ entries: spoil(JSON.parse(body).entries) }) : '{'; } });
-      try {
-        const each = (part) => (rows) => rows.map((x) => ({ ...x, ...part }));
-        for (const how of [each({ results: ['zz'] }), each({ entry: '00' }), null]) {
-          spoil = how;
-          const ran = await service(`${base},${doors.bases[0]}`, join(dir, `spoiled-${spoiled}.json`));
-          assert.ok(ran.out.includes('0 of the round\'s seats answer with its entries, 4 are needed'), `${ran.out}\n${ran.errOut}`);
-        }
-      } finally { await doors.close(); }
-      assert.ok(spoiled >= 21, 'the service asked every drawn node');
-      assert.equal(chain.sent.length, 0, 'nothing posted on answers that do not read');
-
+      // kanban #6136: a pair pays no player, so no node is asked how the round settled, and one that spoils GET /audit-run holds nothing up
+      let asked = 0;
+      const doors = await holderDoors(w, { audit: () => { asked++; return '{'; } });
       const state = join(dir, 'state.json');
-      const honest = await holderDoors(w);
-      const ran = await service(`${base},${honest.bases[0]}`, state).finally(() => honest.close());
+      const ran = await service(`${base},${doors.bases[0]}`, state).finally(() => doors.close());
+      assert.equal(asked, 0, ran.out);
       assert.equal(ran.err, null, `${ran.out}\n${ran.errOut}`);
       assert.ok(existsSync(state), `the service kept nothing:\n${ran.out}\n${ran.errOut}`);
       const handled = JSON.parse(readFileSync(state, 'utf8')).handled;
