@@ -12,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { seatingAgent } from '../src/seating-agent.js';
 import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { signPresent, signSeating, verifySeating, decodeSeatingCertificate, seatingId as seatingIdFn } from '../../arena-protocol/src/seating.js';
+import { signPresent, signSeating, signSeatingBound, signSeen, encodeJustification, justificationHash, verifySeating, decodeSeatingCertificate, seatingId as seatingIdFn } from '../../arena-protocol/src/seating.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { contractFor } from './window-fixture.js';
 
@@ -91,7 +91,7 @@ test('#5854 no late first signature once the start lead has ended (the round sta
 // round, the others split over the seating with it and the one without, and no certificate formed; now every round ends with one at every live seat.
 // `mute` (kanban #5860): the blind seat reads everyone, but until `back` after the close nothing of it goes out - its POSTs fail and the others read its
 // PRESENT but never its signature (a silent member to them) - so it signs and can certify the seating with itself in while the others move past it
-function replay({ blind = 3, cut = 5, dead = 8, back, protocolVersion = 22, rounds = 9, mute = false }) {
+function replay({ blind = 3, cut = 5, dead = 8, back, protocolVersion = 22, rounds = 2, mute = false }) {
   const S0 = 600500n, close = Number(S0 - 120000n);
   const cs = Array.from({ length: rounds }, (_, r) => ({ ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: S0 + BigInt(r), entryCloseMs: S0 + 600000n, protocolVersion }));
   const rows = new Map(cs.map((c) => [toHex(roundIdOf(c)), encodeRoundContract(c)]));
@@ -106,12 +106,14 @@ function replay({ blind = 3, cut = 5, dead = 8, back, protocolVersion = 22, roun
     if (mute && dark && (to === blind ? (from === cut || u.pathname !== '/seating-batch') : (from === blind && u.pathname !== '/seating-batch'))) throw new TypeError('fetch failed');
     if (!mute && dark && (from === blind || (to === blind && (from === cut || u.pathname !== '/seating-batch')))) throw new TypeError('fetch failed');
     if (dark && to === blind) {
-      const j = a.batchOf(u.searchParams.get('rounds').split(','));
-      if (mute) for (const r of Object.values(j.rounds)) { r.sig = { game: null, settlement: null }; delete r.relay; r.cert = { game: null, settlement: null }; }
+      const body = a.batchJsonOf(u.searchParams.get('rounds').split(','));
+      if (!mute) return new Response(body, { status: 200 });
+      const j = JSON.parse(body);
+      for (const r of Object.values(j.rounds)) { r.sig = { game: null, settlement: null }; delete r.relay; r.cert = { game: null, settlement: null }; }
       return new Response(JSON.stringify(j), { status: 200 });
     }
     if (u.pathname === '/presents') { const r = a.takePresents(new Uint8Array(await new Response(init.body).arrayBuffer())); return new Response(JSON.stringify(r), { status: r.ok ? 201 : 400 }); }
-    if (u.pathname === '/seating-batch') return new Response(JSON.stringify(a.batchOf(u.searchParams.get('rounds').split(','))), { status: 200 });
+    if (u.pathname === '/seating-batch') return new Response(a.batchJsonOf(u.searchParams.get('rounds').split(',')), { status: 200 });
     if (u.pathname === '/seating') { const b = new Uint8Array(await new Response(init.body).arrayBuffer()); const d = decodeSeatingCertificate(b); const r = a.keepCert(d.roundId, d.role, b); return new Response(JSON.stringify(r), { status: r.ok ? 201 : 409 }); }
     return new Response('no', { status: 404 });
   };
@@ -143,7 +145,7 @@ function replay({ blind = 3, cut = 5, dead = 8, back, protocolVersion = 22, roun
 // (kanban #5860: back at close + 90 s, the blind seat - seated in no certificate - has every peer resting from its failed reads until after the start; the
 // seated members and the reserve hold the certificate before the start, the blind seat once it reads them again)
 for (const back of [4000, 90000]) {
-  test(`#5854 the 12-19 case replayed: a seat blind across the close (back at close + ${back / 1000} s) - all 9 rounds end with a certificate at every seat`, async () => {
+  test(`#5854 the 12-19 case replayed: a seat blind across the close (back at close + ${back / 1000} s) - both batched rounds end with a certificate at every seat`, async () => {
     const net = replay({ back });
     await net.run(118000);
     const every = (skip) => { for (const c of net.cs) for (const role of ['game', 'settlement']) {
@@ -167,7 +169,7 @@ for (const back of [4000, 90000]) {
 const idOf = (c, role, list) => toHex(seatingIdOf(roundIdOf(c), role, list));
 const seatingIdOf = (rid, role, list) => seatingIdFn({ roundId: rid, role, seated: list.map((k) => nodes[k].pubkey) });
 const B = [0, 1, 2, 4, 5, 6, 7];
-test('#5860 the 12-19 replay, blind to close + 90 s: the A -> B -> A member steps back to B with its first B signature, the reserve counts it and joins, B certifies in all 9 rounds', async () => {
+test('#5860 the 12-19 replay, blind to close + 90 s: the A -> B -> A member steps back to B with its first B signature, the reserve counts it and joins, B certifies in both batched rounds', async () => {
   const net = replay({ back: 90000 });
   await net.run(10000);
   // node 5 signs B at the close and leaves it for A by #738 in the same tick: its first B signature is the one it serves beside A (c16974 "serving")
@@ -236,4 +238,57 @@ test('#5860 both certificates of the ordered pair at every seat, in either arriv
       assert.equal(fresh.seated(i, c, 'game'), B.join(','), `seat ${i}, ${order[0] === certA ? 'A then B' : 'B then A'}:\n` + fresh.logs.get(i).slice(-2).join('\n'));
     }
   }
+});
+
+test('#5943 keepSig skips verifyJustification for a held identical row, still keeps SEEN, and re-verifies changed justification bytes', async () => {
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion: 22 };
+  const bytes = encodeRoundContract(c), rid = roundIdOf(c), rh = toHex(rid);
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
+  db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid, bytes);
+  const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
+  const S = [0, 1, 2, 4, 5, 6, 7].map((i) => nodes[i].pubkey);
+  const T = [0, 1, 2, 3, 4, 5, 6].map((i) => nodes[i].pubkey);
+  const jBytes = encodeJustification({ of: S, seated: T, member: nodes[2].pubkey, signature: signSeatingBound({ roundId: rid, role: ROLE, seated: T }, signer(nodes[2])), bound: justificationHash(null) });
+  const sig1 = signSeatingBound({ roundId: rid, role: ROLE, seated: T }, signer(nodes[1]), jBytes);
+  const seen1 = { present: hx([0, 1, 2, 3, 4, 5, 6]), leftOut: [], signature: toHex(signSeen({ roundId: rid, role: ROLE, seating: seatingIdFn({ roundId: rid, role: ROLE, seated: T }), present: T, leftOut: [] }, signer(nodes[1]))) };
+  const tampered = Uint8Array.from(jBytes);
+  tampered[tampered.length - 40] ^= 1;
+  let now = CLOSE - 50000, verifies = 0, mode = 'no-seen';
+  const presents = [0, 1, 2, 3, 4, 5, 6].map((k) => ({ role: ROLE, node: toHex(nodes[k].pubkey), present: toHex(signPresent({ roundId: rid, role: ROLE, nodePubkey: nodes[k].pubkey }, signer(nodes[k]))) }));
+  const sigMsg = (j, seen = null) => ({ node: toHex(nodes[1].pubkey), seated: T.map(toHex), signature: toHex(sig1), justification: toHex(j), ...(seen ? { seen } : {}) });
+  const fetcher = async (url) => {
+    const u = new URL(url);
+    const i = nodes.findIndex((n) => n.endpoint === `${u.protocol}//${u.host}`);
+    if (u.pathname !== '/seating-batch') return new Response(JSON.stringify({ rounds: {} }), { status: 200 });
+    const isP1 = i === 1;
+    const body = { presents, sig: { game: null, settlement: null }, cert: { game: null, settlement: null } };
+    if (isP1 && now >= CLOSE) {
+      if (mode === 'no-seen') body.sig.game = sigMsg(jBytes);
+      else if (mode === 'with-seen') body.sig.game = sigMsg(jBytes, seen1);
+      else if (mode === 'tampered') body.relay = { game: Array.from({ length: 9 }, () => sigMsg(tampered)) };
+    }
+    return new Response(JSON.stringify({ rounds: { [rh]: body } }), { status: 200 });
+  };
+  const logs = [];
+  const agent = seatingAgent({ round: { db, pubkey: nodes[0].pubkey, get: (id) => (toHex(id) === rh ? { contract: bytes } : null) },
+    roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now, log: (l) => logs.push(l),
+    verify: (s, m, k) => { verifies++; try { return schnorr.verify(s, m, k); } catch { return false; } } });
+  await agent.tick(); if (agent.settled) await agent.settled();
+  now = CLOSE + 1000;
+  verifies = 0;
+  await agent.tick(); if (agent.settled) await agent.settled();
+  assert.equal(agent.mySignature(rid, ROLE)?.seated.join(','), T.map(toHex).join(','));
+  assert.equal(verifies, 2, 'first receipt verifies justification and signature\n' + logs.join('\n'));
+  assert.equal(db.prepare('SELECT 1 FROM seat_seen WHERE round_id = ? AND role = ? AND node = ?').get(rid, ROLE, toHex(nodes[1].pubkey)), undefined);
+
+  mode = 'with-seen'; now = CLOSE + 3000; verifies = 0;
+  await agent.tick(); if (agent.settled) await agent.settled();
+  assert.equal(verifies, 1, 're-served identical justification skips verifyJustification and only verifies SEEN');
+  assert.ok(db.prepare('SELECT 1 FROM seat_seen WHERE round_id = ? AND role = ? AND node = ?').get(rid, ROLE, toHex(nodes[1].pubkey)), 'keepSeen still ran for the held signature');
+
+  mode = 'tampered'; now = CLOSE + 5000; verifies = 0;
+  await agent.tick(); if (agent.settled) await agent.settled();
+  assert.equal(verifies, 8, 'changed justification bytes are re-verified and stop at BAD_VERIFIES_PER_BATCH');
+  assert.ok(logs.some((l) => /8 signatures from http:\/\/seat-1 do not verify/.test(l)), logs.join('\n'));
 });

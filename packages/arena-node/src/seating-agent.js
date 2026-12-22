@@ -2212,17 +2212,22 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // the signature must bind it (kanban #746: one attached after the signing is refused with it). Below 22 a signature carries
     // none, and one carried is not read.
     const listsPresent = seatingListsPresent(w.t.contract);
+    const held = db.prepare('SELECT justification FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, node);
     let justification = null, leftIds = [];
     if (listsPresent && got.justification) {
-      let j; try { j = decodeJustification(fromHex(String(got.justification))); } catch { return; }
-      if (!verifyJustification(j, { roundId: w.t.rid, role: w.role, drawn: w.drawnKeys, slots: w.slots, verify, signer: fromHex(node), onto: list.map(fromHex) }).ok) return 'bad';
-      justification = fromHex(String(got.justification));
-      leftIds = leftOf(w, j);
+      let bytes; try { bytes = fromHex(String(got.justification)); } catch { return; }
+      const same = !!held && !!held.justification && Buffer.compare(Buffer.from(held.justification), Buffer.from(bytes)) === 0;
+      if (!same) {
+        let j; try { j = decodeJustification(bytes); } catch { return; }
+        if (!verifyJustification(j, { roundId: w.t.rid, role: w.role, drawn: w.drawnKeys, slots: w.slots, verify, signer: fromHex(node), onto: list.map(fromHex) }).ok) return 'bad';
+        justification = bytes;
+        leftIds = leftOf(w, j);
+      }
     }
     rememberSeating(w.t.rid, w.role, id, list);
     // its SEEN is kept once it is over this node's seating: a seat that signs that one too reads it on the next tick
     if (mine) keepSeen(w, id, { ...got, node });
-    if (db.prepare('SELECT 1 FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, node)) return;   // held already
+    if (held) return;   // held already
     // a node's signatures over other seatings, a few at most: an honest one signs one, or two (kanban #738)
     // (kanban #744: one for each step of its chain, at most JUSTIFICATION_DEPTH + 1)
     if (!mine && db.prepare('SELECT COUNT(*) AS n FROM seat_sigs WHERE round_id = ? AND role = ? AND node = ?').get(w.t.rid, w.role, node).n > JUSTIFICATION_DEPTH) return;
