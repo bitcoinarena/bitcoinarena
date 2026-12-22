@@ -867,6 +867,26 @@ export const HOSTED_LATE_WORDS = 'The round that is open now closes too soon for
  * No census checked yet: offered as before, the entry's own check (gameIsKnownGood) still stands.
  */
 export function versionTakesStake(gameId, listing = listingOf(gameId)) { return !!(listing && (listing.listed === true || listing.noCensus === true)); }
+/**
+ * THE SAME FOR ONE ROUND, BY ITS OWN CENSUS (kanban #6029, live 2026-12-22 07:36Z: Next Block v12 and v15 ran side by side; v15's rounds stand on a census where 13 nodes
+ * name it, the v12 rounds beside them on an older one where nobody does. The page had verified an older one, so v15 was offered to nobody who had - and as it
+ * verifies the census of a round it plays, it never would have been). `entries` the round's own verified census the seats seated it on (committee.js seatedCensusFor), which decides; none: the newest one this page checked, as above.
+ */
+export function roundTakesStake(contract, entries = null) {
+  const id = contract && contract.gameId instanceof Uint8Array ? toHex(contract.gameId) : String((contract && contract.gameId) || '');
+  return Array.isArray(entries) ? listingOf(id, { entries }).listed === true : versionTakesStake(id);
+}
+/**
+ * THE ROUND WHOSE OWN CENSUS IS TO BE VERIFIED NOW, or null: the soonest paid row of the tile's own version, when this page's newest census does not list that version and
+ * the round's own is not verified yet. `asked` a Map census root -> ms of the last try (once a minute); `entriesOf` seatedCensusFor.
+ */
+export function censusToVerify(rows, tileId, { entriesOf, asked, nowMs = Date.now(), everyMs = 60000, takes = versionTakesStake } = {}) {
+  if (takes(tileId)) return null;
+  const mine = (rows || []).filter((r) => r && !r.free && r.contract && r.contract.censusRoot instanceof Uint8Array && toHex(r.contract.gameId) === tileId && Number(r.entryCloseMs) > nowMs && !entriesOf(r.contract))
+    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs));
+  for (const r of mine) { const root = toHex(r.contract.censusRoot); if (nowMs - (asked.get(root) ?? -Infinity) >= everyMs) { asked.set(root, nowMs); return r; } }
+  return null;
+}
 
 /**
  * A DAY ROUND WHOSE SEATS HOLD NO DAY (kanban #5381, Orange Pill Run 12-18: round 67066f0d answered GET /day-board 409 "this seat holds no level of

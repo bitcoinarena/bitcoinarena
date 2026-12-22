@@ -925,6 +925,8 @@ export const tooOldFor = (contract) => keptTooOld.get(toHex(contract.censusRoot)
 /** The census this client checked for a round's census root (its entries, with their advertisements), or null. */
 // null for a contract naming no census root (the page hands this whole, and names no contract field itself: join.test.js)
 export const checkedCensusFor = (contract) => { if (!contract || !(contract.censusRoot instanceof Uint8Array)) return null; const c = keptChecked.get(toHex(contract.censusRoot)); return c ? c.entries : null; };
+/** The same, only when a checked seating certificate seated a round on it (kanban #4252: a census no seat stands on may be a hand-picked one) - what a version's listing may be read from. */
+export const seatedCensusFor = (contract) => (contract && contract.censusRoot instanceof Uint8Array && seatedRoots.has(toHex(contract.censusRoot)) ? checkedCensusFor(contract) : null);
 /**
  * THE NEWEST CENSUS THIS CLIENT CHECKED, and how many nodes it bonds (2026-10-12: "in the same settings
  * window show how many nodes the network currently has"): the census at the highest height among the rounds this page checked,

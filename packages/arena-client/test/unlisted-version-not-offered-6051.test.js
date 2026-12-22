@@ -25,9 +25,9 @@ test('the lobby offers for a stake only rounds of a version that takes one (#605
   const row = (g, id) => ({ id, joinable: true, free: false, contract: { gameId: g, stakeMsat: 100000n }, stakeSats: 100, entryCloseMs: Date.now() + 90000 });
   const window = { ARENA_LOBBY_ROWS: [row(V14, 'r14'), row(V12, 'r12')] };
   const rows = new Function('window', 'ARENACLIENT', 'ids', 'id', 'rowHosted', 'tileFrames', 'framesOf', 'freeOffered', `return ${src[1]}`);
-  const with6 = rows(window, { toHex: (x) => x, versionTakesStake: (g) => takes(census(6), g) }, new Set([V12, V14]), V14, () => true, false, () => true, false);
+  const with6 = rows(window, { toHex: (x) => x, seatedCensusFor: () => null, roundTakesStake: (c) => takes(census(6), c.gameId) }, new Set([V12, V14]), V14, () => true, false, () => true, false);
   assert.deepEqual(with6.map((r) => r.id), ['r12']);
-  const with7 = rows(window, { toHex: (x) => x, versionTakesStake: (g) => takes(census(7), g) }, new Set([V12, V14]), V14, () => true, false, () => true, false);
+  const with7 = rows(window, { toHex: (x) => x, seatedCensusFor: () => null, roundTakesStake: (c) => takes(census(7), c.gameId) }, new Set([V12, V14]), V14, () => true, false, () => true, false);
   assert.deepEqual(with7.map((r) => r.id), ['r14', 'r12']);
   assert.equal(typeof hostedPick, 'function');
 });

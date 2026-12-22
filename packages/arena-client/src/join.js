@@ -29,7 +29,7 @@ import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { isCompressedPoint } from '../../arena-protocol/src/point.js';
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { httpProvider, headerSources, HEADER_SOURCES_ASKED } from './headers.js';
-import { agreedChainFor } from './committee.js';   // kanban #4174: the beacon from the agreed headers (a call-time import: committee.js imports this file)
+import { agreedChainFor, seatedCensusFor } from './committee.js';   // kanban #4174: the beacon from the agreed headers (a call-time import: committee.js imports this file)
 import { beaconFromChain } from '../../arena-protocol/src/beacon.js';
 export { headerSources, HEADER_SOURCES_ASKED };
 import { seedHexFromInput } from './bip39.js';
@@ -45,11 +45,15 @@ import { worldSeedWord, worldIsShared, worldSlot, slotOfEntryId, WORLD_SLOTS } f
 import { playerSecretFor, refundFingerprint, identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: the identity an entry of 40 names
 import { gameIsKnownGood, sharedWorldOf } from '../../arena-protocol/src/known-game.js';
+import { listingOf } from '../../arena-protocol/src/game-registry.js';
 import { copiedRunApplies, copiedRunRuleHashFor } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612
 import { entryFeeMsat, feeMatchesEntry, NODE_FEE_BPS } from '../../arena-protocol/src/fee.js';
 import { feeOfKnownGame } from '../../arena-protocol/src/known-game.js';
 import { paysReserves, RESERVES_NODE_FEE_BPS, giftsInFeeLock, giftsFeeBps } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
+
+/** Whether the round's version is listed by the round's OWN verified census (kanban #6029: two versions side by side stand on two censuses); null: by the page's newest one. */
+const ownListing = (round) => { const entries = seatedCensusFor(round); return Array.isArray(entries) ? listingOf(round.gameId instanceof Uint8Array ? toHex(round.gameId) : round.gameId, { entries }) : null; };
 
 /**
  * THE ENTRY FEE A ROUND CHARGES, as this page knows it: the rate the page set on the round (an unpinned market the
@@ -1490,7 +1494,7 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
   }
   // A PAYING ROUND OF AN UNKNOWN GAME, OR ON A CORE ITS GAME DOES NOT LIST, IS REFUSED (§5, §0A.6): no override,
   // no flag. A free round risks nothing and is joined as before.
-  if (roundPays(round)) { const core = gameIsKnownGood(round.gameId, round.simCoreHash, round.configHash, { networkId: round.networkId, confirmed: confirmedGames, protocolVersion: round.protocolVersion }); if (!core.ok) throw new Error(core.why); }
+  if (roundPays(round)) { const core = gameIsKnownGood(round.gameId, round.simCoreHash, round.configHash, { networkId: round.networkId, confirmed: confirmedGames, protocolVersion: round.protocolVersion, listing: ownListing(round) }); if (!core.ok) throw new Error(core.why); }
   // A PICK IS AN OUTCOME INDEX (§0A.7a): the seats check it against the game's outcomes; here only its shape
   if (pick !== undefined && pick !== null && (!Number.isInteger(pick) || pick < 0 || pick > 255)) throw new Error('a pick is an outcome index, 0 to 255');
   const order = limitPrice !== undefined && limitPrice !== null;
@@ -1649,7 +1653,7 @@ export async function stakeFor(round, { signerNodes, curve, random, playerPubkey
   if (!round || !round.id) throw new Error('a stake is dealt for a round, and that is not one');
   // NO STAKE ON A CORE THIS CLIENT DOES NOT KNOW (§5). Refused before anything
   // is dealt, so a backdoored round gets no handout, no hold and no signer node.
-  { const core = gameIsKnownGood(round.gameId, round.simCoreHash, round.configHash, { networkId: round.networkId, confirmed: confirmedGames, protocolVersion: round.protocolVersion }); if (!core.ok) throw new Error(core.why); }
+  { const core = gameIsKnownGood(round.gameId, round.simCoreHash, round.configHash, { networkId: round.networkId, confirmed: confirmedGames, protocolVersion: round.protocolVersion, listing: ownListing(round) }); if (!core.ok) throw new Error(core.why); }
   // AT THE ROUND'S THRESHOLD, the one the node's door takes and its settle
   // opens at (M3.3-26). The default was a flat 5 whatever the round, and any
   // other number is a stake the door refuses - so it is refused here first.

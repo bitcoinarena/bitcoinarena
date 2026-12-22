@@ -12,7 +12,7 @@ const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.met
 const cut = (from, to) => { const a = PAGE.indexOf(from), b = PAGE.indexOf(to, a); assert.ok(a > 0 && b > a, from.slice(0, 50)); return PAGE.slice(a, b + to.length); };
 const V12 = '12'.repeat(32), V15 = '15'.repeat(32), FED = 'aa'.repeat(32);
 const row = (gid, inMs) => ({ id: gid, joinable: true, free: false, entryCloseMs: Date.now() + inMs, contract: { gameId: fromHex(gid), federationId: fromHex(FED), stakeMsat: 100000n } });
-const listing = (listed) => ({ toHex, versionTakesStake: (id) => versionTakesStake(id, { listed: listed.includes(id) }) });
+const listing = (listed) => ({ toHex, versionTakesStake: (id) => versionTakesStake(id, { listed: listed.includes(id) }), seatedCensusFor: () => null, roundTakesStake: (c) => versionTakesStake(toHex(c.gameId), { listed: listed.includes(toHex(c.gameId)) }) });
 
 test('#6050 P2: an unlisted newer version is not offered, the listed one with open rounds is; listed, both are', () => {
   const src = cut('const openRows = () =>', '// kanban #6051: an unlisted version is never offered for a stake').replace(/\/\/[^\n]*$/, '');

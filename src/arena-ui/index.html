@@ -7903,7 +7903,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (!window.sessionStorage.getItem('arena.player.seed')) return;
       const fedOf = (r) => { const c = r.contract || (r.raw && r.raw.contract); return c && c.federationId instanceof Uint8Array ? ARENACLIENT.toHex(c.federationId) : null; };
       // kanban #6052: nothing is moved for a round this page does not offer (a version its census does not list, #6051)
-      const takesStake = (r) => !ARENACLIENT.versionTakesStake || ARENACLIENT.versionTakesStake(ARENACLIENT.toHex((r.contract || r.raw.contract).gameId));
+      const takesStake = (r) => { const c = r.contract || r.raw.contract; return !ARENACLIENT.roundTakesStake || ARENACLIENT.roundTakesStake(c, ARENACLIENT.seatedCensusFor(c)); };
       const rows = (window.ARENA_LOBBY_ROWS || []).filter((r) => !r.free && r.joinable && fedOf(r) && Number((r.contract || r.raw.contract).stakeMsat || 0) > 0 && takesStake(r))
         .sort((a, b) => Number(a.entryCloseMs || 0) - Number(b.entryCloseMs || 0));
       if (!rows.length) return;
@@ -10829,7 +10829,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const tileFrames = framesOf(id);
       const openRows = () => (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000
         && (!tileFrames || framesOf(ARENACLIENT.toHex(r.contract.gameId))) && (freeOffered || !r.free)
-        && (r.free || !ARENACLIENT.versionTakesStake || ARENACLIENT.versionTakesStake(ARENACLIENT.toHex(r.contract.gameId))));   // kanban #6051: an unlisted version is never offered for a stake
+        && (r.free || !ARENACLIENT.roundTakesStake || ARENACLIENT.roundTakesStake(r.contract, ARENACLIENT.seatedCensusFor(r.contract))));   // kanban #6051: an unlisted version is never offered for a stake; #6029: by the round's own census
       // THE TILE'S OWN VERSION FIRST (kanban #5131, Chrome live 2026-12-16 02:40Z: the RPS tile plays v18, framed in this tab, but its 100 sat card
       // joined the soonest round of the family - a v17 one, 36 open beside 18 of v18 - and the tab left for the hoster): the family's other
       // versions only when the tile's has no round of that kind
@@ -10852,7 +10852,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // the wait ran out (`older`). A version without rounds, or one that takes no stake, is played in the family's others, as before
       function loadsAfter() { const g = (window.ARENA_GAMES_FULL || []).find((x) => x && String(x.id).toLowerCase() === id), m = g && g.manifest; return !!(m && m.gameName === 'nextblock' && ARENACLIENT.loadsFirst && !ARENACLIENT.loadsFirst({ name: m.gameName, version: Number(m.version) })); }
       let ownSeen = false;
-      const ownPlays = () => (!ARENACLIENT.versionTakesStake || ARENACLIENT.versionTakesStake(id)) && (ownSeen || (window.ARENA_GAMES_FULL || []).some((g) => g && String(g.id).toLowerCase() === id && Number(g.live && g.live.rounds) > 0));
+      // THE TILE'S NEWER VERSION BESIDE AN OLDER ONE (kanban #6029): this page's newest census is the older version's and does not list it - the newer round's own census is
+      // verified in the background, and from then on that version is offered. The stake waits for nothing: until then the older one is played
+      const censusAsked = new Map();
+      const verifyOwnCensus = () => {
+        const r = ARENACLIENT.censusToVerify && ARENACLIENT.censusToVerify(window.ARENA_LOBBY_ROWS, id, { entriesOf: ARENACLIENT.seatedCensusFor, asked: censusAsked });
+        if (!r) return;
+        const at = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(r.id) : null) || window.ARENA_NODES || [];
+        ARENACLIENT.clientCommittee(r.id, r.contract, at, { curve: window.ARENA_CURVE, compare: false }).catch(() => null).then(() => {
+          const e = ARENACLIENT.seatedCensusFor(r.contract); console.log('[arena] #6029 census of round ' + String(r.id).slice(0, 8) + (e ? ' verified: its version is ' + (ARENACLIENT.roundTakesStake(r.contract, e) ? '' : 'not ') + 'listed' : ' could not be verified, asked again in a minute'));
+        });
+      };
+      const ownPlays = () => (!ARENACLIENT.versionTakesStake || ARENACLIENT.versionTakesStake(id) || openRows().some((r) => !r.free && ARENACLIENT.toHex(r.contract.gameId) === id)) && (ownSeen || (window.ARENA_GAMES_FULL || []).some((g) => g && String(g.id).toLowerCase() === id && Number(g.live && g.live.rounds) > 0));
       const leadFor = (stakeSats) => { const b = window.ARENA_WALLET_BALANCE; return Number(stakeSats) > 0 && (headToHead || !b || Number(b.arriving || 0) > 0 || Number(b.pending || 0) > 0) ? Math.max(minLeftMs, 120000) : Math.max(minLeftMs, typeof ARENACLIENT !== 'undefined' && ARENACLIENT.hostedEntryLead ? ARENACLIENT.hostedEntryLead({ stakeSats, headToHead, entersInGame: typeof entersInGame !== 'undefined' && entersInGame, loadsAfter: typeof loadsAfter === 'function' && loadsAfter() }) : 0); };
       const pickOf = (rows, stakeSats, older = false) => { const own = rows.filter((r) => ARENACLIENT.toHex(r.contract.gameId) === id); if (own.length) ownSeen = true; const wide = Number(stakeSats) > 0 && !older && ownPlays() ? own : rows; const minLeft = leadFor(stakeSats), waiting = waitingSeen.ids; const pick = (skip) => ARENACLIENT.hostedPick(own, { stakeSats, minLeftMs: minLeft, waiting, skip }) || ARENACLIENT.hostedPick(wide, { stakeSats, minLeftMs: minLeft, waiting, skip }); return pick(noDay) || pick(null); };
       // ONE MORE JOIN WHEN A NEW WALLET'S FIRST STAKE CAME TOO LATE (kanban #5369, daily play test 2026-12-17 15:59Z, 16:52Z, 17:23Z, 17:34Z: a
@@ -11019,6 +11030,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const b = c.querySelector('.arena-hosted-join-btn'); if (b) { b.textContent = waiting ? 'Waiting…' : here && j.state !== 'refused' && words ? 'Starting…' : (here && usedUp ? 'Come back tomorrow' : here && j.state === 'refused' ? 'Try again' : 'Play'); b.disabled = !!(here && usedUp); }
         }
       };
+      verifyOwnCensus(); setInterval(verifyOwnCensus, 1000);   // kanban #6029
       paint(); setInterval(paint, 1000);
       console.log('[arena] #3981 ' + (game.name || id.slice(0, 8)) + ' is played at its nodes: the page picks its round');
       return new Promise(() => {});

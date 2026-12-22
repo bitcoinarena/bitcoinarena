@@ -19,7 +19,7 @@ function lobby({ listed = true } = {}) {
   Object.assign(r.window, { sessionStorage: globalThis.sessionStorage, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: null }), ARENA_ROW_NODES: () => [S1],
     ARENA_LOBBY_ROWS: [{ id: 'r1', joinable: true, free: false, entryCloseMs: 2000, contract }] });
   const html = readFileSync(PAGE, 'utf8'), a = html.indexOf('    window.ARENA_PREPARE_FUNDS = async');
-  const C = { toHex: (u) => Buffer.from(u).toString('hex'), tabSeed: () => null, rememberedInvite: () => 'inv', versionTakesStake: () => listed };
+  const C = { toHex: (u) => Buffer.from(u).toString('hex'), tabSeed: () => null, rememberedInvite: () => 'inv', versionTakesStake: () => listed, seatedCensusFor: () => null, roundTakesStake: () => listed };
   pageFunction(PAGE, ['window', 'ARENACLIENT', 'crypto', 'console'], [html.slice(a, html.indexOf('\n    };\n', a) + 7)], '')(r.window, C, { getRandomValues: (u) => u }, { log() {}, warn() {} });
   const pass = async () => { r.window.ARENA_PREPARE_FUNDS.lastMs = 0; await r.window.ARENA_PREPARE_FUNDS(); };   // the minute between two passes is over
   return { ...r, pass, sends: () => r.log.filter((x) => x[0] === 'send').map((x) => x[2]) };
