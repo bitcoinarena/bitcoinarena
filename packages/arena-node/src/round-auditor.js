@@ -134,8 +134,9 @@ const fetchUpTo = (fetchFn, ceiling, firstByteMs) => (url, init) => {
  *  also name `firstByteMs`, how long they wait on a seat that sends nothing. */
 export const auditRunFetch = (fetchFn, committeeSize, firstByteMs) => fetchUpTo(fetchFn, auditRunMaxBytes(committeeSize), firstByteMs);
 
-/** How many of `n` seats can be dishonest: 2 of 7. An auditor stops reading only when the seats still sending are too few to matter. */
-export const fewOf = (n) => Math.floor((n - 1) / 3);
+/** How many of `n` seats can be dishonest: 2 of 7, and one seat at any size (kanban #4645). A lone entry of no more seats is left out, and an
+ *  auditor stops reading only when the seats still sending are too few to matter. */
+export const fewOf = (n) => Math.max(1, Math.floor((n - 1) / 3));
 
 /** A long synchronous pass in short pieces: awaited between its steps, it lets the loop turn every 50 ms. */
 export function breather() {
@@ -269,7 +270,7 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
       }
     }
     const majority = Math.floor(committee.length / 2) + 1, answered = new Set(voterAt.values()).size;
-    const few = Math.max(1, fewOf(committee.length));   // one seat's lone entry at any size (kanban #4645)
+    const few = fewOf(committee.length);
     const rows = [], runs = [];   // each entry's agreed run, counted once
     let leftOut = 0, mostLeft = 0;
     for (const [, u] of [...byEntry].sort(([a], [b]) => (a < b ? -1 : 1))) {

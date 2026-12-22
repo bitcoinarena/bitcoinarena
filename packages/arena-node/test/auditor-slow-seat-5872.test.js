@@ -96,10 +96,10 @@ const h2hSeat = (how = {}) => (round, path, signal) => {
   return Response.json(run);
 };
 
-function h2hNetOf(rounds, seats, decoded = () => {}) {
+function h2hNetOf(rounds, seats, decoded = () => {}, n = 7) {
   const of = (rid) => rounds.find((r) => toHex(r.id) === toHex(rid)), all = rounds.flatMap((r) => r.two);
   return h2hAuditorNet({
-    seatsFor: () => URLS, committeeFor: () => committee, contractOf: () => ({ gameVerifySlots: 7, entryCloseMs: 1000n }),
+    seatsFor: () => URLS.slice(0, n), committeeFor: () => committee.slice(0, n), contractOf: () => ({ gameVerifySlots: n === 7 ? 7 : 3, entryCloseMs: 1000n }),
     // an id no round's player holds is a made-up entry of the first player
     decodeEntry: (b) => { decoded(); const e = all.find((x) => toHex(x.player) === toHex(b)) || all[0]; return { sessionPubkey: e.player, commit: e.commit }; },
     entryIdOf: (_entry, bytes) => bytes, decideFor: () => ({ decide, config: null, moveCount: 3, players: 2 }), revealWindowOf: () => 10_000n,
@@ -111,8 +111,8 @@ function h2hNetOf(rounds, seats, decoded = () => {}) {
     },
   });
 }
-function h2hAuditorOf(rounds, seats) {
-  const posts = new Map(), self = h('auditor'), closeMs = Date.now() + 60_000, net = h2hNetOf(rounds, seats);
+function h2hAuditorOf(rounds, seats, n = 7) {
+  const posts = new Map(), self = h('auditor'), closeMs = Date.now() + 60_000, net = h2hNetOf(rounds, seats, undefined, n);
   const auditor = new H2hAuditor({ selfKey: self, prove: () => new Uint8Array(81), outputOf: () => new Uint8Array(32), sign: () => new Uint8Array(64),
     due: () => rounds.map((r) => ({ roundId: r.id, closeMs, leadMs: 10_000 })), eligibleFor: () => ({ eligible: new Map([[toHex(self), 1n]]), total: 1n }),
     dataFor: net.dataFor, post: async (bytes, _signature, rid) => { posts.set(toHex(rid), toHex(decodeH2hAudit(bytes).resultsHash)); return 7; } });
@@ -160,11 +160,11 @@ const roundHonest = roundSeat();
 const sevenRound = (...first) => [...first, ...range(7 - first.length).map(() => roundHonest)];
 
 /** `rounds` due for one drawn round auditor: one pass, and how each stands after it */
-function roundAuditorOf(seats, rounds = [RID]) {
+function roundAuditorOf(seats, rounds = [RID], n = 7) {
   const posted = new Map(), objected = [], self = h('auditor'), closeMs = Date.now() + 600_000;
   const due = rounds.map((roundId) => ({ roundId, closeMs }));
   const net = auditorNet({
-    seatsFor: () => URLS, committeeFor: () => committee, contractOf: () => ({ gameVerifySlots: 7, protocolVersion: 39 }),
+    seatsFor: () => URLS.slice(0, n), committeeFor: () => committee.slice(0, n), contractOf: () => ({ gameVerifySlots: n === 7 ? 7 : 3, protocolVersion: 39 }),
     decodeEntry: (b) => ({ ...entries.get(toHex(b)), id: b }), entryIdOf: (e) => e.id, agreedRunsOf,
     decodeResult: (b) => { const r = decodePlayerResult(splitSignedResult(b).body); return { result: r, runId: runId(r) }; },
     buildBundle: async () => ({ bundle: new Uint8Array(1) }), check: async (_r, _e, _b, signedRunId) => ({ replayedRunId: toHex(signedRunId), replayed: {} }),
@@ -261,6 +261,17 @@ describe('two seats that work together, one wrong at once and one slow', { concu
       await assertPass(roundAuditorOf([roundSeat({ rows }), roundSeat({ slow }), ...wide]), audited(), 14_000);
     });
   }
+});
+
+// kanban #4645: one seat's lone word at any size, so one slow seat of three is not waited for either
+describe('a round of three seats, one slow', { concurrency: true }, () => {
+  const slow = 'sends spaces steadily';
+  test('head-to-head: audited once the allowance is over', { timeout: 40_000 }, async () => {
+    await assertPass(h2hAuditorOf([A], [h2hSeat({ slow }), honest, honest], 3), [AUDITED]);
+  });
+  test('round auditor: audited once the allowance is over', { timeout: 40_000 }, async () => {
+    await assertPass(roundAuditorOf([roundSeat({ slow }), roundHonest, roundHonest], [RID], 3), audited(), 9000);
+  });
 });
 
 // THE SEATS STILL SENDING MAY BE THE ONES THAT HOLD WHAT MATTERS: four of seven answer at once without it, three honest ones are slow. Three is
