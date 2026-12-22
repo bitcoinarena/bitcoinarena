@@ -191,163 +191,167 @@ function roundAuditorOf(seats, rounds = [RID], n = 7, decoded = () => {}) {
 }
 const audited = (n = 1) => ({ rounds: range(n).map(() => AUDITED), objected: 0 });
 
-describe('a slow seat does not cost an audit', { concurrency: true }, () => {
-  for (const how of Object.keys(SLOW)) {
-    for (const count of [1, 2]) {
-      const seats = range(count).map(() => ({ slow: how }));
-      test(`head-to-head: ${count} of seven ${how}: audited once the allowance is over`, { timeout: 40_000 }, async () => {
-        await assertPass(h2hAuditorOf([A], seven(...seats.map(h2hSeat))), [AUDITED]);
+// Every case has its own seats, clocks and auditor, and nearly all its time is waiting: they run side by side. The two after this block time the
+// event loop itself, so each of them runs alone
+describe('cases that wait on their own clocks', { concurrency: true }, () => {
+  describe('a slow seat does not cost an audit', { concurrency: true }, () => {
+    for (const how of Object.keys(SLOW)) {
+      for (const count of [1, 2]) {
+        const seats = range(count).map(() => ({ slow: how }));
+        test(`head-to-head: ${count} of seven ${how}: audited once the allowance is over`, { timeout: 40_000 }, async () => {
+          await assertPass(h2hAuditorOf([A], seven(...seats.map(h2hSeat))), [AUDITED]);
+        });
+        test(`round auditor: ${count} of seven ${how}: audited once the allowance is over`, { timeout: 40_000 }, async () => {
+          await assertPass(roundAuditorOf(sevenRound(...seats.map(roundSeat))), audited(), 9000);
+        });
+      }
+    }
+
+    test('head-to-head: a slow seat and honest seats that agree a second later: the next pass audits', { timeout: 40_000 }, async () => {
+      const agreedAt = Date.now() + 1000;
+      const pass = h2hAuditorOf([A], [h2hSeat({ slow: 'sends spaces steadily' }), ...range(6).map(() => h2hSeat({ agreedAt }))]);
+      await assertPass(pass, ['not yet, nothing posted']);
+      await assertPass(pass, [AUDITED]);
+    });
+
+    test('head-to-head: a first seat with false reveal times and a slow one: the slow one is not waited for twice', { timeout: 40_000 }, async () => {
+      await assertPass(h2hAuditorOf([A], seven(h2hSeat({ late: true }), h2hSeat({ slow: 'sends spaces steadily' }))), [AUDITED]);
+    });
+
+    test('head-to-head: one seat slow and with false reveal times', { timeout: 40_000 }, async () => {
+      await assertPass(h2hAuditorOf([A], seven(h2hSeat({ slow: 'pads its honest answer to 30 MiB', late: true }))), [AUDITED]);
+    });
+
+    test('head-to-head: a slow seat in one round does not cost the round after it', { timeout: 40_000 }, async () => {
+      const slow = h2hSeat({ slow: 'sends spaces steadily' });
+      const first = (round, path, signal) => (round === A ? slow : honest)(round, path, signal);
+      await assertPass(h2hAuditorOf([A, B], seven(first)), [AUDITED, AUDITED]);
+    });
+
+    test('round auditor: two rounds due, a slow seat in each: both audited', { timeout: 60_000 }, async () => {
+      await assertPass(roundAuditorOf(sevenRound(roundSeat({ slow: 'is silent for 5 s and then steady' })), [RID, RID2]), audited(2), 17_000);
+    });
+  });
+
+  describe('an honest wide round whose seats all take longer than the allowance', { concurrency: true }, () => {
+    test('head-to-head: audited', { timeout: 40_000 }, async () => {
+      await assertPass(h2hAuditorOf([A], range(7).map((i) => h2hSeat({ wide: 4500 + 200 * i }))), [AUDITED], 12_000);
+    });
+    test('round auditor: audited', { timeout: 40_000 }, async () => {
+      await assertPass(roundAuditorOf(range(7).map((i) => roundSeat({ wide: 6500 + 200 * i }))), audited(), 14_000);
+    });
+  });
+
+  describe('two seats that work together, one wrong at once and one slow', { concurrency: true }, () => {
+    const H2H_WRONG = { 'lists a short round': { short: true }, 'gives false reveal times': { late: true }, 'has two results an entry': { two: true } };
+    const ROUND_WRONG = {
+      'lists a short round': ROUND.slice(0, 1),
+      'adds a made-up entry with a player\'s genuine results': [...ROUND, row(MADE_UP, ROUND[0].results)],
+      'has two results of another run': [row(E1, range(2).map((i) => signed(E1, i, 900))), ...ROUND.slice(1)],
+    };
+    const slow = 'is silent for 5 s and then steady';
+    for (const [how, bad] of Object.entries(H2H_WRONG)) {
+      test(`head-to-head: one ${how}: audited as fast as with honest seats only`, { timeout: 40_000 }, async () => {
+        await assertPass(h2hAuditorOf([A], seven(h2hSeat(bad), h2hSeat({ slow }))), [AUDITED]);
       });
-      test(`round auditor: ${count} of seven ${how}: audited once the allowance is over`, { timeout: 40_000 }, async () => {
-        await assertPass(roundAuditorOf(sevenRound(...seats.map(roundSeat))), audited(), 9000);
+      test(`head-to-head: one ${how}, the honest round wide: audited`, { timeout: 40_000 }, async () => {
+        const wide = range(5).map((i) => h2hSeat({ wide: 4500 + 200 * i }));
+        // false reveal times of the first seat make it read a second time
+        await assertPass(h2hAuditorOf([A], [h2hSeat(bad), h2hSeat({ slow }), ...wide]), [AUDITED], bad.late ? 19_000 : 12_000);
       });
     }
-  }
-
-  test('head-to-head: a slow seat and honest seats that agree a second later: the next pass audits', { timeout: 40_000 }, async () => {
-    const agreedAt = Date.now() + 1000;
-    const pass = h2hAuditorOf([A], [h2hSeat({ slow: 'sends spaces steadily' }), ...range(6).map(() => h2hSeat({ agreedAt }))]);
-    await assertPass(pass, ['not yet, nothing posted']);
-    await assertPass(pass, [AUDITED]);
+    for (const [how, rows] of Object.entries(ROUND_WRONG)) {
+      test(`round auditor: one ${how}: audited, no objection`, { timeout: 40_000 }, async () => {
+        await assertPass(roundAuditorOf(sevenRound(roundSeat({ rows }), roundSeat({ slow }))), audited(), 9000);
+      });
+      test(`round auditor: one ${how}, the honest round wide: audited, no objection`, { timeout: 40_000 }, async () => {
+        const wide = range(5).map((i) => roundSeat({ wide: 6500 + 200 * i }));
+        await assertPass(roundAuditorOf([roundSeat({ rows }), roundSeat({ slow }), ...wide]), audited(), 14_000);
+      });
+    }
   });
 
-  test('head-to-head: a first seat with false reveal times and a slow one: the slow one is not waited for twice', { timeout: 40_000 }, async () => {
-    await assertPass(h2hAuditorOf([A], seven(h2hSeat({ late: true }), h2hSeat({ slow: 'sends spaces steadily' }))), [AUDITED]);
-  });
+  // AN UNDECIDED ROUND IS ORDINARY, THE NEXT PASS READS IT AGAIN: no slow seat is waited for to decide it
+  describe('the count after the stop is the pass\'s answer', { concurrency: true }, () => {
+    const slow = 'is silent for 5 s and then steady';
 
-  test('head-to-head: one seat slow and with false reveal times', { timeout: 40_000 }, async () => {
-    await assertPass(h2hAuditorOf([A], seven(h2hSeat({ slow: 'pads its honest answer to 30 MiB', late: true }))), [AUDITED]);
-  });
-
-  test('head-to-head: a slow seat in one round does not cost the round after it', { timeout: 40_000 }, async () => {
-    const slow = h2hSeat({ slow: 'sends spaces steadily' });
-    const first = (round, path, signal) => (round === A ? slow : honest)(round, path, signal);
-    await assertPass(h2hAuditorOf([A, B], seven(first)), [AUDITED, AUDITED]);
-  });
-
-  test('round auditor: two rounds due, a slow seat in each: both audited', { timeout: 60_000 }, async () => {
-    await assertPass(roundAuditorOf(sevenRound(roundSeat({ slow: 'is silent for 5 s and then steady' })), [RID, RID2]), audited(2), 17_000);
-  });
-});
-
-describe('an honest wide round whose seats all take longer than the allowance', { concurrency: true }, () => {
-  test('head-to-head: audited', { timeout: 40_000 }, async () => {
-    await assertPass(h2hAuditorOf([A], range(7).map((i) => h2hSeat({ wide: 4500 + 200 * i }))), [AUDITED], 12_000);
-  });
-  test('round auditor: audited', { timeout: 40_000 }, async () => {
-    await assertPass(roundAuditorOf(range(7).map((i) => roundSeat({ wide: 6500 + 200 * i }))), audited(), 14_000);
-  });
-});
-
-describe('two seats that work together, one wrong at once and one slow', { concurrency: true }, () => {
-  const H2H_WRONG = { 'lists a short round': { short: true }, 'gives false reveal times': { late: true }, 'has two results an entry': { two: true } };
-  const ROUND_WRONG = {
-    'lists a short round': ROUND.slice(0, 1),
-    'adds a made-up entry with a player\'s genuine results': [...ROUND, row(MADE_UP, ROUND[0].results)],
-    'has two results of another run': [row(E1, range(2).map((i) => signed(E1, i, 900))), ...ROUND.slice(1)],
-  };
-  const slow = 'is silent for 5 s and then steady';
-  for (const [how, bad] of Object.entries(H2H_WRONG)) {
-    test(`head-to-head: one ${how}: audited as fast as with honest seats only`, { timeout: 40_000 }, async () => {
-      await assertPass(h2hAuditorOf([A], seven(h2hSeat(bad), h2hSeat({ slow }))), [AUDITED]);
+    test('round auditor: two slow seats and an entry one honest seat alone lists: left out, audited', { timeout: 40_000 }, async () => {
+      const lone = roundSeat({ rows: [...ROUND, row(MADE_UP, [])] });
+      await assertPass(roundAuditorOf(sevenRound(roundSeat({ slow }), roundSeat({ slow }), lone)), audited(), 9000);
     });
-    test(`head-to-head: one ${how}, the honest round wide: audited`, { timeout: 40_000 }, async () => {
-      const wide = range(5).map((i) => h2hSeat({ wide: 4500 + 200 * i }));
-      // false reveal times of the first seat make it read a second time
-      await assertPass(h2hAuditorOf([A], [h2hSeat(bad), h2hSeat({ slow }), ...wide]), [AUDITED], bad.late ? 19_000 : 12_000);
+
+    test('round auditor: a slow seat, and the six others have all signed only 9 s on: the second pass audits', { timeout: 60_000 }, async () => {
+      const agreedAt = Date.now() + 9000;
+      const pass = roundAuditorOf([roundSeat({ slow }), ...range(6).map(() => roundSeat({ agreedAt }))]);
+      await assertPass(pass, { rounds: ['not yet, nothing posted'], objected: 0 }, 9000);
+      await sleep(Math.max(0, agreedAt + 500 - Date.now()));
+      await assertPass(pass, audited(), 9000);
     });
-  }
-  for (const [how, rows] of Object.entries(ROUND_WRONG)) {
-    test(`round auditor: one ${how}: audited, no objection`, { timeout: 40_000 }, async () => {
-      await assertPass(roundAuditorOf(sevenRound(roundSeat({ rows }), roundSeat({ slow }))), audited(), 9000);
+
+    // five answer at once with two results an entry, the two that hand the rest end just before the allowance: they are waited for
+    test('head-to-head: the full allowance is waited before a stop', { timeout: 40_000 }, async () => {
+      const two = h2hSeat({ two: true }), late = h2hSeat({ after: 5000 });
+      await assertPass(h2hAuditorOf([A], [two, two, two, two, two, late, late]), [AUDITED]);
     });
-    test(`round auditor: one ${how}, the honest round wide: audited, no objection`, { timeout: 40_000 }, async () => {
-      const wide = range(5).map((i) => roundSeat({ wide: 6500 + 200 * i }));
-      await assertPass(roundAuditorOf([roundSeat({ rows }), roundSeat({ slow }), ...wide]), audited(), 14_000);
+    test('round auditor: the full allowance is waited before a stop', { timeout: 40_000 }, async () => {
+      const two = roundSeat({ two: true }), late = roundSeat({ after: 7000 });
+      await assertPass(roundAuditorOf([two, two, two, two, two, late, late]), audited(), 9000);
     });
-  }
-});
 
-// AN UNDECIDED ROUND IS ORDINARY, THE NEXT PASS READS IT AGAIN: no slow seat is waited for to decide it
-describe('the count after the stop is the pass\'s answer', { concurrency: true }, () => {
-  const slow = 'is silent for 5 s and then steady';
-
-  test('round auditor: two slow seats and an entry one honest seat alone lists: left out, audited', { timeout: 40_000 }, async () => {
-    const lone = roundSeat({ rows: [...ROUND, row(MADE_UP, [])] });
-    await assertPass(roundAuditorOf(sevenRound(roundSeat({ slow }), roundSeat({ slow }), lone)), audited(), 9000);
+    test('head-to-head: six addresses of seven seats, two of them slow: audited once the allowance is over', { timeout: 40_000 }, async () => {
+      const s = h2hSeat({ slow: 'sends spaces steadily' });
+      await assertPass(h2hAuditorOf([A], [s, s, honest, honest, honest, honest], 7, 6), [AUDITED]);
+    });
   });
 
-  test('round auditor: a slow seat, and the six others have all signed only 9 s on: the second pass audits', { timeout: 60_000 }, async () => {
-    const agreedAt = Date.now() + 9000;
-    const pass = roundAuditorOf([roundSeat({ slow }), ...range(6).map(() => roundSeat({ agreedAt }))]);
-    await assertPass(pass, { rounds: ['not yet, nothing posted'], objected: 0 }, 9000);
-    await sleep(Math.max(0, agreedAt + 500 - Date.now()));
-    await assertPass(pass, audited(), 9000);
+  // kanban #4645: one seat's lone word at any size, so one slow seat of three is not waited for either
+  describe('a round of three seats, one slow', { concurrency: true }, () => {
+    const slow = 'sends spaces steadily';
+    test('head-to-head: audited once the allowance is over', { timeout: 40_000 }, async () => {
+      await assertPass(h2hAuditorOf([A], [h2hSeat({ slow }), honest, honest], 3), [AUDITED]);
+    });
+    test('round auditor: audited once the allowance is over', { timeout: 40_000 }, async () => {
+      await assertPass(roundAuditorOf([roundSeat({ slow }), roundHonest, roundHonest], [RID], 3), audited(), 9000);
+    });
   });
 
-  // five answer at once with two results an entry, the two that hand the rest end just before the allowance: they are waited for
-  test('head-to-head: the full allowance is waited before a stop', { timeout: 40_000 }, async () => {
-    const two = h2hSeat({ two: true }), late = h2hSeat({ after: 5000 });
-    await assertPass(h2hAuditorOf([A], [two, two, two, two, two, late, late]), [AUDITED]);
-  });
-  test('round auditor: the full allowance is waited before a stop', { timeout: 40_000 }, async () => {
-    const two = roundSeat({ two: true }), late = roundSeat({ after: 7000 });
-    await assertPass(roundAuditorOf([two, two, two, two, two, late, late]), audited(), 9000);
+  // THE SEATS STILL SENDING MAY BE THE ONES THAT HOLD WHAT MATTERS: four of seven answer at once without it, three honest ones are slow. Three is
+  // more than can be dishonest, so no read is stopped while all three still send
+  describe('what only three slow honest seats of seven hold', { concurrency: true }, () => {
+    // a third entry the committee agreed VOID: no reveal, no certificate
+    const voided = played('a', 3, 0, VOID, 0);
+    const THREE = { ...A, two: [...A.two, voided], run: { entries: [...A.run.entries, voided.row] },
+      truth: toHex(h2hResultsHash([...A.two, voided].map((e) => ({ entryId: e.player, outcome: e.outcome, score: e.score })))) };
+    const four = (seat) => [seat, seat, seat, seat];
+    const slowHonest = [0, 1, 2].map(() => h2hSeat({ wide: 4500 }));
+
+    test('head-to-head: an agreed VOID entry: its hash is the honest one', { timeout: 40_000 }, async () => {
+      const lacks = (_round, path) => (path === '/reveals' ? Response.json(A.reveals) : Response.json(A.run));
+      await assertPass(h2hAuditorOf([THREE], [...four(lacks), ...slowHonest]), [AUDITED], 12_000);
+    });
+    test('head-to-head: the correct reveal times: not found to differ', { timeout: 60_000 }, async () => {
+      // each of the four first seats' reveals differ, and the next is read after each: the slow ones are read five times
+      await assertPass(h2hAuditorOf([A], [...four(h2hSeat({ late: true })), ...slowHonest]), [AUDITED], 45_000);
+    });
+    // KNOWN LIMIT, as on 2.0: the stop comes with the first of the three, so its lone entry is left out; the seats refuse that hash
+    test('round auditor: an entry: left out as a lone one, the other four\'s hash posted, no objection', { timeout: 40_000 }, async () => {
+      const lacks = roundSeat({ rows: ROUND.slice(0, 2) });
+      await assertPass(roundAuditorOf([...four(lacks), ...[0, 1, 2].map(() => roundSeat({ wide: 6500 }))]), { rounds: ['audited, A WRONG HASH'], objected: 0 }, 14_000);
+    });
   });
 
-  test('head-to-head: six addresses of seven seats, two of them slow: audited once the allowance is over', { timeout: 40_000 }, async () => {
-    const s = h2hSeat({ slow: 'sends spaces steadily' });
-    await assertPass(h2hAuditorOf([A], [s, s, honest, honest, honest, honest], 7, 6), [AUDITED]);
-  });
-});
-
-// kanban #4645: one seat's lone word at any size, so one slow seat of three is not waited for either
-describe('a round of three seats, one slow', { concurrency: true }, () => {
-  const slow = 'sends spaces steadily';
-  test('head-to-head: audited once the allowance is over', { timeout: 40_000 }, async () => {
-    await assertPass(h2hAuditorOf([A], [h2hSeat({ slow }), honest, honest], 3), [AUDITED]);
-  });
-  test('round auditor: audited once the allowance is over', { timeout: 40_000 }, async () => {
-    await assertPass(roundAuditorOf([roundSeat({ slow }), roundHonest, roundHonest], [RID], 3), audited(), 9000);
-  });
-});
-
-// THE SEATS STILL SENDING MAY BE THE ONES THAT HOLD WHAT MATTERS: four of seven answer at once without it, three honest ones are slow. Three is
-// more than can be dishonest, so no read is stopped while all three still send
-describe('what only three slow honest seats of seven hold', { concurrency: true }, () => {
-  // a third entry the committee agreed VOID: no reveal, no certificate
-  const voided = played('a', 3, 0, VOID, 0);
-  const THREE = { ...A, two: [...A.two, voided], run: { entries: [...A.run.entries, voided.row] },
-    truth: toHex(h2hResultsHash([...A.two, voided].map((e) => ({ entryId: e.player, outcome: e.outcome, score: e.score })))) };
-  const four = (seat) => [seat, seat, seat, seat];
-  const slowHonest = [0, 1, 2].map(() => h2hSeat({ wide: 4500 }));
-
-  test('head-to-head: an agreed VOID entry: its hash is the honest one', { timeout: 40_000 }, async () => {
-    const lacks = (_round, path) => (path === '/reveals' ? Response.json(A.reveals) : Response.json(A.run));
-    await assertPass(h2hAuditorOf([THREE], [...four(lacks), ...slowHonest]), [AUDITED], 12_000);
-  });
-  test('head-to-head: the correct reveal times: not found to differ', { timeout: 60_000 }, async () => {
-    // each of the four first seats' reveals differ, and the next is read after each: the slow ones are read five times
-    await assertPass(h2hAuditorOf([A], [...four(h2hSeat({ late: true })), ...slowHonest]), [AUDITED], 45_000);
-  });
-  // KNOWN LIMIT, as on 2.0: the stop comes with the first of the three, so its lone entry is left out; the seats refuse that hash
-  test('round auditor: an entry: left out as a lone one, the other four\'s hash posted, no objection', { timeout: 40_000 }, async () => {
-    const lacks = roundSeat({ rows: ROUND.slice(0, 2) });
-    await assertPass(roundAuditorOf([...four(lacks), ...[0, 1, 2].map(() => roundSeat({ wide: 6500 }))]), { rounds: ['audited, A WRONG HASH'], objected: 0 }, 14_000);
-  });
-});
-
-describe('one slow seat and one that lists a made-up entry', { concurrency: true }, () => {
-  const slow = 'sends spaces steadily';
-  test('head-to-head: audited once the allowance is over', { timeout: 40_000 }, async () => {
-    const made = toHex(h('made-up', 'h2h'));
-    const lister = h2hSeat();
-    const adds = (round, path, signal) => (path === '/reveals' ? lister(round, path, signal)
-      : Response.json({ entries: [...round.run.entries, { id: made, entry: made, results: round.two[0].row.results.slice(0, 2) }] }));
-    await assertPass(h2hAuditorOf([A], seven(adds, h2hSeat({ slow }))), [AUDITED]);
-  });
-  test('round auditor: audited once the allowance is over', { timeout: 40_000 }, async () => {
-    await assertPass(roundAuditorOf(sevenRound(roundSeat({ rows: [...ROUND, row(MADE_UP, ROUND[0].results)] }), roundSeat({ slow }))), audited(), 9000);
+  describe('one slow seat and one that lists a made-up entry', { concurrency: true }, () => {
+    const slow = 'sends spaces steadily';
+    test('head-to-head: audited once the allowance is over', { timeout: 40_000 }, async () => {
+      const made = toHex(h('made-up', 'h2h'));
+      const lister = h2hSeat();
+      const adds = (round, path, signal) => (path === '/reveals' ? lister(round, path, signal)
+        : Response.json({ entries: [...round.run.entries, { id: made, entry: made, results: round.two[0].row.results.slice(0, 2) }] }));
+      await assertPass(h2hAuditorOf([A], seven(adds, h2hSeat({ slow }))), [AUDITED]);
+    });
+    test('round auditor: audited once the allowance is over', { timeout: 40_000 }, async () => {
+      await assertPass(roundAuditorOf(sevenRound(roundSeat({ rows: [...ROUND, row(MADE_UP, ROUND[0].results)] }), roundSeat({ slow }))), audited(), 9000);
+    });
   });
 });
 
