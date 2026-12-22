@@ -834,6 +834,19 @@ export const NOTHING_IS_FUNDED = () => false;
 export const settleWaitsOn = (standing) => standing.filter((x) => (x.state === PROVISIONALLY_FINAL && !x.rerun) || x.holdsRound);
 
 /**
+ * HOW AN OPEN RUN READS (kanban #6022): its state, the window that state names, whether it has closed and whether it holds the round's settlement
+ * (§13A: no quorum); null once nothing can move it (§13C's outcome written, or FINAL, which is kept). A close returns one per open run, and its
+ * finality watch reads them again.
+ */
+function openReading(round, rid, eid) {
+  if (round.noQuorum(eid)) return null;
+  const f = resultFinality(round, rid, eid, { lookOnly: true });   // comparing decides nothing
+  return f.state === FINAL ? null : `${f.state} ${f.closesAtMs} ${round.now() >= Number(f.closesAtMs ?? Infinity)} ${f.holdsRound}`;
+}
+/** A finality watch runs its close again this long after the last, called for or not (kanban #6022): a move nothing else sees is settled late, not never. */
+const CLOSE_AGAIN_MS = 30 * 60000;
+
+/**
  * AN OBJECTION'S CHECK, WRITTEN AHEAD (kanban #1173): its arrival kept as pending before `check` runs (its replay), and dropped once `check` answered -
  * taken or refused, or thrown. Answers what `check` answers.
  */
@@ -7198,27 +7211,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // seen paid - and all three read what the hold-invoice close used to return. A lock round's close
     // returns none of it: its money moves in the one settlement, which has its own recovery below.
     const waitingOn = () => (latest && latest.waiting) || [];
-    // A WINDOW THAT HAS CLOSED runs the close logic once for that run and that close, not on every tick after it
-    // (ORDER-2116: past the window a run short only of its peers' FINAL signatures kept it running each tick).
-    const dueDone = new Set();
-    const dueNow = () => waitingOn().filter((w) => w.closesAtMs !== null && round.now() >= w.closesAtMs)
-      .map((w) => `${w.entryId}:${w.closesAtMs}`);
-    const windowDue = () => dueNow().some((k) => !dueDone.has(k));
-    // A RUN THE LAST PASS LEFT WAITING THAT IS FINAL NOW - its FINAL signatures came in by POST between ticks, so no
-    // gather here turned it - runs the close logic, which settles it.
-    const finalSince = () => waitingOn().some((w) => {
-      try { return resultFinality(round, roundIdBytes, Uint8Array.from(Buffer.from(w.entryId, 'hex'))).state === FINAL; }
-      catch { return false; }
-    });
+    let closedAtMs = round.now();
+    // SOMETHING CHANGED SINCE THE LAST CLOSE, whoever moved it and whenever (kanban #6022): a run it left open reads otherwise now - FINAL by
+    // signatures POSTed between ticks or while the close ran, §13C's outcome written, a second objection, its window closed (once: ORDER-2116).
+    // A close that did not get to read the runs - it threw, or the no-quorum rule is still to decide one (path 3: measured, the watch stopped
+    // with "still to decide", no signer node settled) - is due again.
+    const moved = () => !latest?.read || latest.read.some((x) => openReading(round, roundIdBytes, x.entryId) !== x.was);
     // A run whose transcript is not posted yet: the close logic runs again,
     // which posts and gathers the signer nodes' postings (P2).
     const unposted = () => waitingOn().some((w) => w.published === false);
     // A SUSPENDED RUN: the close logic runs again, which re-runs and gathers (13A).
     const suspendedShort = () => !!(latest && (latest.suspended || []).length);
-    // A NO-QUORUM DECISION STILL TO COME (path 3): the money waits for it, so the
-    // watch keeps asking until it lands and the table can hold the FORFEIT.
-    // Measured before: the watch stopped with "still to decide", no signer node settled.
-    const pendingShort = () => !!(latest && latest.pendingNoQuorum && latest.pendingNoQuorum.length);
     // A RUN AGREED 2 OF 2 BUT NOT FINAL HERE YET - the other signer node's posting or
     // its window still pending - is short too, past the window as inside it
     // (M3.3-34). Measured: a signer node that signed after the window stopped here with
@@ -7232,11 +7235,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // 2026-10-01 on the free series pair). A run posted and signed FINAL here, short only of its peers' FINAL signatures,
     // is gathered by gatherFinal on every tick below; running the whole close for it again - its postings re-checked, its
     // committee drawn again - held each node's loop 60-80 s at a time over 43 such rounds, so neither node answered the
-    // other's GET /final-sig and none of them ever became FINAL. A FINAL that lands still runs it (`turned`).
+    // other's GET /final-sig and none of them ever became FINAL. A FINAL that lands still runs it (`moved`).
+    // §13C's VOID OR FORFEIT WAITS FOR NO POSTING (kanban #6022: 8 rounds closed days ago ran the whole close every minute): a seat past the re-run
+    // window's grace reads it and writes nothing. Its peers are still asked, below: one not reached yet may hold the agreed re-run.
+    const ruled = (state) => state === 'VOID' || state === 'FORFEIT';
     const postingShort = () => stored.some((r) => {
       if (decidedHere(r.entryId)) return false;
       const f = resultFinality(round, roundIdBytes, r.entryId);
-      return f.state !== 'FINAL' && f.published !== true;
+      return f.state !== 'FINAL' && !ruled(f.state) && f.published !== true;
     });
     // closesAtMs is on the round's clock and `until` on this watch's, so the
     // distance is carried across rather than the number.
@@ -7284,8 +7290,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       const short = stored.filter((r) => !isFinal(r.entryId) && !decidedHere(r.entryId));
       if (!short.length && !unsigned.length && !waitingOn().length && !suspendedShort()
-        && !notFinalYet() && !pendingShort()) return;
-      if (Date.now() >= until && (unsigned.length || short.length || notFinalYet() || pendingShort())) {
+        && !notFinalYet() && !moved()) return;
+      if (Date.now() >= until && (unsigned.length || short.length || notFinalYet() || moved())) {
         // THE WINDOW IS FOR OBJECTIONS, NOT FOR ABANDONING 2 OF 2 (M3.3-34).
         // Measured before: the watch stopped here, and a signer node whose peer came
         // back after it never signed and never gathered - stuck at 1 of 2. A
@@ -7303,6 +7309,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return;
       }
       let turned = false;
+      const ruledRuns = [];
       for (const r of short) {
         await breathe();
         let g;
@@ -7315,10 +7322,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         else if (g && g.ok) {
           let d = null;
           try { d = await verifier.shortPastWindow(roundIdBytes, r.entryId, g); } catch { d = null; }
-          if (d && d.decided) {
-            turned = true;
-            console.log(`[close] ${toHex(r.entryId).slice(0, 16)} ${d.decided}: ${String(d.why).slice(0, 160)}`);
-          }
+          if (d && d.decided) console.log(`[close] ${toHex(r.entryId).slice(0, 16)} ${d.decided}: ${String(d.why).slice(0, 160)}`);
         }
       }
       // AND THE SEATS' FINAL SIGNATURES (§13A, WINDOW-10-SPEC): every signed run not FINAL here yet, once this seat may sign.
@@ -7329,12 +7333,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let standing = null;
         try { standing = resultFinality(round, roundIdBytes, r.entryId); was = standing.state; } catch { continue; }
         if (was === FINAL) { try { await fileLateObjection(roundIdBytes, r.entryId, standing); } catch (e) { console.error(`[slash] ${e.message}`); } continue; }
-        try { if (await gatherFinal(roundIdBytes, r.entryId)) turned = true; } catch (e) { console.error(`[final] ${e.message}`); }
+        try { await gatherFinal(roundIdBytes, r.entryId); } catch (e) { console.error(`[final] ${e.message}`); }
+        if (pastWindow && isFinal(r.entryId) && ruled(was)) ruledRuns.push(r.entryId);
       }
       if (shuttingDown) return;
-      if (turned || windowDue() || finalSince() || unposted() || suspendedShort() || pendingShort()
-        || (pastWindow && postingShort())) {
-        for (const k of dueNow()) dueDone.add(k);
+      let closeDue = turned || moved() || unposted() || suspendedShort() || (pastWindow && postingShort())
+        || round.now() - closedAtMs >= CLOSE_AGAIN_MS;
+      // A RULED RUN'S PEERS ARE ASKED HERE ONLY WHEN NO CLOSE RUNS, which asks them itself, and after every other run's FINAL check above
+      if (!closeDue && ruledRuns.length) {
+        for (const eid of ruledRuns) {
+          await breathe();
+          if (shuttingDown) return;
+          try { await rerunAndFile(roundIdBytes, eid); } catch (e) { console.error(`[rerun] ${e.message}`); }
+          if (shuttingDown) return;
+        }
+        closeDue = moved();
+      }
+      if (closeDue) {
+        closedAtMs = round.now();
         stakes = settleTheStakes(roundIdBytes, { replayed: closed.replayed, gathered })
           .catch((e) => { console.error(`[verify] ${e.message}`); return { ok: false, why: e.message }; });
         latest = await stakes;
@@ -7484,7 +7500,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (pendingNoQuorum.length)
       return { ok: false, why: `no stake moves while the no-quorum rule is still to decide ${pendingNoQuorum.length} entry(ies)`,
         waiting: [], suspended: [], pendingNoQuorum };
-    if (!entries.length) return { ok: true, actions: [], why: 'that round produced no result to pay on' };
+    // WHAT THE FINALITY WATCH COMPARES AGAINST (kanban #6022): every run of the round still open, read BEFORE anything is decided on it below
+    const read = round.entriesOf(roundIdBytes).map(({ entryId }) => ({ entryId, was: openReading(round, roundIdBytes, entryId) })).filter((x) => x.was);
+    if (!entries.length) return { ok: true, actions: [], why: 'that round produced no result to pay on', read };
 
     // ONE PLACE DECIDES WHETHER A RUN IS FINAL, and the same answer is both
     // handed down and reported. Two - a predicate for the money and a list for
@@ -7554,7 +7572,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // `ok: false` IS THE FINALITY WATCH'S SIGNAL TO KEEP GOING, as it always was on this path - a
     // lock round is settled by `settlements.settle` above, in its federation, not by this return.
     return { ok: false, why: 'a round settles in its federation: this node holds no invoice to act on',
-      waiting, suspended, lockSettled };
+      waiting, suspended, lockSettled, read };
   }
 
   // NO POOL PAYOUT TO RECONCILE OR SWEEP ON START (§23.6; RULED 2026-09-25). A committee pool output on chain, its
