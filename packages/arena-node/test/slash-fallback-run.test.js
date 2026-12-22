@@ -71,10 +71,10 @@ const entries = [{ pubkey: accused.key, txid: bond.txid, vout: bond.vout, bondSa
 
 /**
  * The holders of `LAYOUT`, each a seat of its own: its run (createSlashRelease) and its census signer, which hands a `kind: fallback` ask to that run's checkFallback, as
- * slash-start-run.js does. `down` answers nothing at its door; `deviant` reads the player's loss otherwise, so it builds another table (the loads no longer would: a fallback
+ * slash-start-run.js does. `down` answers nothing at its door; `unread` cannot read the losses; `deviant` reads the player's loss otherwise, so it builds another table (the loads no longer would: a fallback
  * opens past the reserve key's cap, so its reserves' part is all in the escrow, kanban #1130).
  */
-function world({ down = [], deviant = [], tip = START_HEIGHT + clocks.fallbackBlocks - 1, refusal = 'txn-already-in-mempool' } = {}) {
+function world({ down = [], deviant = [], unread = [], tip = START_HEIGHT + clocks.fallbackBlocks - 1, refusal = 'txn-already-in-mempool' } = {}) {
   const urlOf = (k) => `http://seat-${k}`;
   const seats = new Map(), sent = [], dbs = new Map();
   const holders = LAYOUT.map(([p, xs]) => ({ key: p.hex, shares: xs.length }));
@@ -108,7 +108,7 @@ function world({ down = [], deviant = [], tip = START_HEIGHT + clocks.fallbackBl
     s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db, tweakPoint, tipHeight: async () => tip, entriesAtTip: async () => entries, rawTx,
       unspent: async () => true, fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract }) }),
       panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => [seat.hex],
-      lossesFor: async () => ({ ok: true, losses: new Map([[player.hex, deviant.includes(p.hex) ? LOSS - 1000n : LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) }),
+      lossesFor: async () => (unread.includes(p.hex) ? { ok: false, why: 'no seat answers' } : { ok: true, losses: new Map([[player.hex, deviant.includes(p.hex) ? LOSS - 1000n : LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) }),
       federations: async () => (deviant.includes(p.hex) ? federations.map((f) => ({ ...f, reserveSats: '0' })) : federations), portFor: async () => port,
       scriptOf: (address) => fromHex(`5120${toHex(taggedHash('ARENA/test/Address', new TextEncoder().encode(address)))}`), reserveKeyOf: async (fid) => reserveKey(fid), urlOf,
       heldKey: (k) => (toHex(k) === census.hex ? shares : null), thresholdOf: (k) => (k === census.hex ? THRESHOLD : null), holdersOf: async (k) => (k === census.hex ? holders : []),
@@ -214,6 +214,16 @@ test('fewer than t shares answer: no spend, and a holder asked before the clock 
   assert.deepEqual(await early.passOf(others[0]), undefined, 'a holder files nothing before the fallback opens');
   const said = await early.seats.get(others[1].hex).signer.takeCommit({ kind: 'fallback', start: startHex, proof: toHex(proofBytes), tableId: '00'.repeat(32) });
   assert.equal(said.why, 'that hold\'s fallback has not opened yet');
+});
+
+test('#6109: a holder that cannot read the losses files and signs no fallback, and files it once it can', async () => {
+  const unread = LAYOUT.map(([p]) => p.hex), w = world({ unread });
+  for (const p of others) assert.match((await w.passOf(p)).why, /^the losses cannot be read yet: no seat answers$/);
+  assert.equal(w.sent.length, 0, 'nothing sent');
+  unread.splice(0, unread.length, others[3].hex);
+  for (const p of others) await w.passOf(p);
+  assert.equal(w.sent.length, 1, 'it goes out without the one that still cannot');
+  checkSent(w.sent[0].hex);
 });
 
 test('kanban #1201: a copy with another witness, refused as txn-same-nonwitness-data-in-mempool, counts as sent and is not filed again', async () => {

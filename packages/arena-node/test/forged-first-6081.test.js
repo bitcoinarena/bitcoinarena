@@ -12,7 +12,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { verifiedFinal, runId } from '../src/verdict.js';
 import { agreedRunsOf } from '../src/audit-seat.js';
 import { auditorNet, auditRunFetch } from '../src/round-auditor.js';
-import { readAuditRun, settledEntries } from '../src/arbiter.js';
+import { joinAuditRuns, readAuditRun, settledEntries } from '../src/arbiter.js';
 import { h2hAuditorNet } from '../src/h2h-auditor.js';
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { encodePlayerResult, decodePlayerResult, splitSignedResult, resultId, joinSignedResult, RESULT_BYTES, FRONT_MODE } from '../../arena-protocol/src/result.js';
@@ -314,8 +314,8 @@ const settledRunOfFromServer = (answerOf) => {
     return new Response(JSON.stringify({ entries: answerOf(i) }), { status: 200 });
   };
   const round = { pubkey: fill(77), get: () => null };
-  return new Function('toHex', 'readAuditRun', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfKey', 'auditEntries',
-    `${src.slice(i0, i1)}\nreturn settledRunOf;`)(toHex, readAuditRun, () => keysHex, auditRunFetch, fetcher, round, urlOfKey, () => []);
+  return new Function('toHex', 'readAuditRun', 'joinAuditRuns', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfSeat', 'auditEntries',
+    `${src.slice(i0, i1)}\nreturn settledRunOf;`)(toHex, readAuditRun, joinAuditRuns, () => keysHex, auditRunFetch, fetcher, round, (k) => urlOfKey.get(k), () => []);
 };
 
 const RIGHT_RUN = toHex(runId(resultOf(SEATS[0])));

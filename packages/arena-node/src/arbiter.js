@@ -327,18 +327,66 @@ export function readAuditRun(answer, roundId) {
 }
 
 /**
+ * THE SEATS' ANSWERS AS ONE ROUND (kanban #6109): `answers` Map(seat key hex -> readAuditRun's, or null), `seats` how many sit in the round, `maxResults`
+ * taken of one seat for one entry. The union of what they hand, and beside it who handed what, for settledEntries to count. A seat that lists no entry
+ * at all is not heard: a reserve holds the round's contract and none of its entries.
+ */
+export function joinAuditRuns({ answers, seats, roundId, maxResults = Infinity }) {
+  const rows = new Map(), votes = new Map();
+  for (const [seat, answer] of answers) {
+    for (const e of answer?.entries || []) {
+      const vote = votes.get(e.id) || { listed: new Set(), results: new Map() };
+      if (vote.listed.has(seat)) continue;
+      const row = rows.get(e.id) || { id: e.id, entry: e.entry, results: new Set(), reruns: new Set(), finals: new Set() };
+      rows.set(e.id, row); votes.set(e.id, vote);
+      vote.listed.add(seat);
+      for (const r of e.results.slice(0, maxResults)) { row.results.add(r); vote.results.set(r, (vote.results.get(r) || new Set()).add(seat)); }
+      for (const k of ['reruns', 'finals']) for (const x of e[k]) row[k].add(x);
+    }
+  }
+  const heard = [...answers].filter(([, a]) => a && a.entries.length).map(([seat]) => seat);
+  return { round: toHex(roundId), entries: [...rows.values()].map((e) => ({ ...e, results: [...e.results], reruns: [...e.reruns], finals: [...e.finals] })).sort((a, b) => (a.id < b.id ? -1 : 1)),
+    seats: { needed: Math.floor(seats / 2) + 1, heard, silent: [...answers.keys()].filter((k) => !heard.includes(k)), votes } };
+}
+
+/**
  * THE ROUND AS IT SETTLED, FROM A SEAT'S GET /audit-run, believed for nothing: each entry checked against its id, and each entry's run read off the
  * signatures. The run five seats signed FINAL is the one the round settled on (§13A: "FINAL takes 5 of 7 such signatures", and a settlement waits for it),
  * so a seat cannot say a run settled by saying so; with no FINAL shown it is the agreed first run, marked `finalProven: false`.
- * Answers [{ ...entryForSlash, entryId, federation, runId, outcome, score, finalProven }]; an entry with no agreed run has no outcome.
+ *
+ * WHOSE ENTRY IT IS, AND WHICH RUN IS ITS (kanban #6109): an entry id is the hash of bytes anyone can write and a signed result names no entry, so `run`
+ * may be all the seats' answers (joinAuditRuns). An entry counts when more than half of the round's seats list it, or when five signed its run FINAL
+ * (that signature names the entry); a run with no FINAL counts when more than half name it there and five signed it. An entry more than half answer
+ * without is `unsure`, the text says why: a made-up one and an honest one few seats hold look the same here, so it is handed on and never dropped. Its
+ * run goes with it when five signed that run and no entry that counts accounts for it: seats that lie cannot make such a run. Without it they show a
+ * run of the player's real entry. An entry that counts, its only such run named by few, is unsure too. Throws while too few seats answer to say.
+ * Answers [{ ...entryForSlash, entryId, federation, runId, outcome, score, finalProven, unsure }]; an entry with no agreed run has no outcome.
  */
 export function settledEntries({ run, roundId, contract, committee, finalAfterMs }) {
-  const out = [];
-  for (const e of readAuditRun(run, roundId)?.entries || []) {
-    const x = e.contract, eid = fromHex(e.id);
+  const { entries, seats } = run && run.seats ? run : joinAuditRuns({ answers: new Map([['', readAuditRun(run, roundId)]]), seats: 1, roundId });
+  if (!entries.length) return [];
+  const { needed, heard, silent, votes } = seats;
+  const names = (keys) => [...keys].map((k) => k.slice(0, 16)).join(', ') || 'none';
+  if (heard.length < needed) throw new Error(`${heard.length} of the round's seats answer with its entries, ${needed} are needed: no answer from ${names(silent)}`);
+  // true, false, or null while the silent seats could still tip it
+  const counts = (by) => (by.size >= needed ? true : heard.length - by.size >= needed ? false : null);
+  const told = (id, by, what) => `entry ${id.slice(0, 16)}: ${by.size} seats ${what}, ${needed} are needed - with it ${names(by)}; without it ${names(heard.filter((k) => !by.has(k)))}; no answer from ${names(silent)}`;
+  const read = readAuditRun({ entries }, roundId).entries.map((e) => {
+    const x = e.contract, eid = fromHex(e.id), vote = votes.get(e.id);
     const results = new Map();    // run hex -> { outcome, score }
-    const records = e.results.map(fromHex).filter((r) => !resultOfAnother(r, roundId, x.playerPubkey));
-    for (const r of records) { try { const b = decodePlayerResult(splitSignedResult(r).body); results.set(toHex(runId(b)), { outcome: b.outcome, score: b.score }); } catch { /* not a result */ } }
+    const named = new Map();      // run hex -> { by: the seats naming it, records }, of the first runs alone
+    for (const [hex, by] of vote.results) {
+      const r = fromHex(hex);
+      if (resultOfAnother(r, roundId, x.playerPubkey)) continue;
+      try {
+        const b = decodePlayerResult(splitSignedResult(r).body), k = toHex(runId(b));
+        results.set(k, { outcome: b.outcome, score: b.score });
+        const n = named.get(k) || { by: new Set(), records: [] };
+        named.set(k, n);
+        n.records.push(r);
+        for (const seat of by) n.by.add(seat);
+      } catch { /* not a result */ }
+    }
     for (const r of e.reruns) { try { const b = decodeRerunResult(splitSignedRerun(fromHex(r)).body).result; results.set(toHex(runId(b)), { outcome: b.outcome, score: b.score }); } catch { /* not a re-run */ } }
     // WHEN A SEAT HELD A SIGNATURE IS ITS OWN WORD, so a FINAL counts here on its signed time alone: signed after the window's final_after
     const byRun = new Map();
@@ -350,11 +398,26 @@ export function settledEntries({ run, roundId, contract, committee, finalAfterMs
       if (!results.has(k)) continue;
       if (finalSigned({ roundId, entryId: eid, runId: fromHex(k), records: list, committee, slots: contract.settlementSlots, finalAfterMs, verify: verifySchnorr }).ok) { settled = k; finalProven = true; }
     }
-    if (!settled) { const seen = verifiedFinal(records, { contract, signerNodes: committee }); if (seen.ok && seen.final) settled = seen.runId; }
+    const listed = finalProven || counts(vote.listed);
+    if (listed === null) throw new Error(told(e.id, vote.listed, 'list it'));
+    return { e, x, player: toHex(x.playerPubkey), vote, results, named, settled, finalProven, listed };
+  });
+  const accounted = new Set(read.filter((r) => r.listed).flatMap((r) => [r.settled, ...[...r.named].filter(([, n]) => counts(n.by)).map(([k]) => k)].map((k) => `${r.player}:${k}`)));
+  return read.map(({ e, x, player, vote, results, named, finalProven, listed, ...r }) => {
+    let settled = r.settled, contested = null;
+    for (const [k, { by, records }] of finalProven ? [] : named) {
+      const said = listed && counts(by);
+      if (said === false && accounted.has(`${player}:${k}`)) continue;
+      if (!verifiedFinal(records, { contract, signerNodes: committee }).final) continue;
+      const why = told(e.id, by, `name its run ${k.slice(0, 16)}`);
+      if (said === null || (said && settled)) throw new Error(why);
+      if (said) settled = k; else contested = { k, why };
+    }
+    const unsure = !listed ? told(e.id, vote.listed, 'list it') : !settled && contested ? contested.why : null;
+    if (unsure && contested) settled = contested.k;
     const fed = entryFederation(contract, x);
-    out.push({ ...e.owed, entryId: e.id, federation: fed.ok ? toHex(fed.federationId) : null, runId: settled, finalProven, ...(settled && results.has(settled) ? results.get(settled) : {}) });
-  }
-  return out;
+    return { ...e.owed, entryId: e.id, federation: fed.ok ? toHex(fed.federationId) : null, runId: settled, finalProven, unsure, ...(settled && results.has(settled) ? results.get(settled) : {}) };
+  });
 }
 
 /**
@@ -384,7 +447,7 @@ export function slashLosses({ verdict, entries, contract, roundId, signed = verd
   // THE NAMED CLAIM'S ROWS (a) AND (b) (RULED 2026-11-06, kanban #1146 B): #976's rule on what the judge read of the transaction - one function for path B,
   // a template-3 release and its fallback. `settled` false: (b)'s round still has unsettled locks at the cap, each read as gone back to its player
   if (verdict.offence === OFF_TABLE_CLAIM || verdict.offence === FORFEIT_OF_LOST_ENTRY) {
-    const got = namedClaimLosses({ held: verdict, entries, roundId, minScore: contract.minScore, payoutShares, settled, protocolVersion: contract.protocolVersion });
+    let got; try { got = namedClaimLosses({ held: verdict, entries, roundId, minScore: contract.minScore, payoutShares, settled, protocolVersion: contract.protocolVersion }); } catch (e) { return { ok: false, why: e.message }; }
     return got.ok ? { ok: true, losses: got.losses, truth: [], level: got.level } : got;
   }
   const harmed = affectedEntries({ offence: verdict.offence, playerPubkey: verdict.playerPubkey, entries, signed, replayed: verdict.replayed });

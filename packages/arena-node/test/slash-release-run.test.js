@@ -161,7 +161,7 @@ function world({ lossesOk = true, federationsOf = async () => federations, tip =
     runs.set(p.hex, createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db: dbs.get(p.hex), tweakPoint,
       tipHeight: async () => tip(), entriesAtTip: async () => entries, rawTx, unspent: async () => true,
       fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract }) }),
-      panelsOf: () => ({ ok: true, ...panels }), ...(handles ? { handles } : {}), ...(logs ? { log: (l) => logs.push(l) } : {}), lossesFor: async () => (lossReads++, lossesOk ? { ok: true, losses: new Map([[player.hex, LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) } : { ok: false, why: 'no seat answers' }),
+      panelsOf: () => ({ ok: true, ...panels }), ...(handles ? { handles } : {}), ...(logs ? { log: (l) => logs.push(l) } : {}), lossesFor: async () => (lossReads++, (typeof lossesOk === 'function' ? lossesOk(p.hex) : lossesOk) ? { ok: true, losses: new Map([[player.hex, LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) } : { ok: false, why: 'no seat answers' }),
       federations: federationsOf, portFor: async () => port, scriptOf: (address) => fromHex(`5120${toHex(taggedHash('ARENA/test/Address', new TextEncoder().encode(address)))}`),
       reserveKeyOf: async (fid) => reserveKey(fid), keepReserveRow: (row) => kept.push({ carrier: p.hex, row }), urlOf, send: async (hex) => { sent.push({ by: p.hex, hex }); if (hang(p.hex)) return new Promise(() => {}); return toHex([...parseTransaction(fromHex(hex)).txid].reverse()); }, fetchFn: fetchOf(p.hex) }));
   };
@@ -242,6 +242,25 @@ test('a member that cannot read the losses signs nothing, and a peg-in not signe
   const id = carrierPegInId({ networkId: NETWORK_ID_REGTEST, start: { txid: startTxid, vout: 0 }, federationId: fromHex(fedA), use: 'players', script: fromHex(peg.script) });
   assert.ok(verify(fromHex(peg.signature), id, A[0].key));
   assert.ok(!verify(fromHex(peg.signature), id, A[1].key));
+});
+
+test('#6109: losses that cannot be read hold a slash past the reserve key\'s cap, nothing signed; it goes out once enough signers read them', async () => {
+  let height = START_HEIGHT + 1;
+  const reads = new Set(), w = world({ tip: () => height, lossesOk: (k) => reads.has(k) });
+  const passAll = async () => { const said = []; for (const p of w.members) said.push(...(await w.runs.get(p.hex).pass())); return said; };
+  const proposals = () => w.members.filter((p) => w.runs.get(p.hex).served(startHex).release).length;
+  for (const at of [START_HEIGHT + 1, START_HEIGHT + clocks.fallbackBlocks / 4, START_HEIGHT + clocks.fallbackBlocks - 2]) {
+    height = at;
+    assert.ok((await passAll()).some((r) => r.path === 'release' && r.why === 'the losses cannot be read yet: no seat answers'), `at ${at} the wait says why`);
+    assert.equal(proposals() + w.sent.length, 0, `at ${at} nothing is signed`);
+  }
+  for (const p of [...A.slice(0, 3), ...B.slice(0, 2)]) reads.add(p.hex);
+  await passAll(); await passAll();
+  assert.equal(w.sent.length, 0, 'two of panel B are too few');
+  reads.add(B[2].hex);
+  await passAll(); await passAll();
+  assert.equal(proposals(), 6, 'the two that still cannot read them sign nothing');
+  assert.equal(new Set(w.sent.map((s) => toHex(parseTransaction(fromHex(s.hex)).txid))).size, 1, 'one release');
 });
 
 // ---- RULED 2026-11-04, kanban #1130: THE PROPOSAL NAMES ITS CARRIERS; A RESERVE KEY'S WAIT HAS A CAP ----

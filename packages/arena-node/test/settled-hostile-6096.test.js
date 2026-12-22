@@ -51,8 +51,8 @@ async function read(answer, liars) {
     return new Response(JSON.stringify(HONEST));
   };
   const urlOfKey = new Map(keysHex.map((k, i) => [k, `http://seat${i}`]));
-  const settledRunOf = new Function('toHex', 'readAuditRun', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfKey', 'auditEntries', `${cut}\nreturn settledRunOf;`)(
-    toHex, arbiter.readAuditRun, () => keysHex, auditRunFetch, fetcher, { pubkey: b32(77), get: () => null }, urlOfKey, () => []);
+  const settledRunOf = new Function('toHex', 'readAuditRun', 'joinAuditRuns', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfSeat', 'auditEntries', `${cut}\nreturn settledRunOf;`)(
+    toHex, arbiter.readAuditRun, arbiter.joinAuditRuns, () => keysHex, auditRunFetch, fetcher, { pubkey: b32(77), get: () => null }, (k) => urlOfKey.get(k), () => []);
   const run = await settledRunOf(contract, ROUND);
   assert.equal(asked, liars, 'the dishonest seats were asked');
   return count(run);
