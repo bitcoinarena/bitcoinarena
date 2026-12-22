@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #6029: a game's files are content-addressed (/asset/<sha256>) and every reader checks the bytes against the hash, so another seat's
 // page may read them. Without access-control-allow-origin a page at one seat cannot fetch a file from a fixed seat, and every seat it meets
 // is a new download of the whole client (Next Block ~29 MB). The answer carries the open CORS header; bytes, etag and caching are unchanged.
