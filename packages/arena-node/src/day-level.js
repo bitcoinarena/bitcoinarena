@@ -293,6 +293,8 @@ export class DayLevel {
   /** Whether this seat may take an entry of the round now: entries open at start_time + 600 s, and only once the level is held. */
   entryOpen(rid, now = this.now()) {
     const c = this.#contract(rid); if (!c.ok) return c;
+    // kanban #5529: beat() reads no level outside the committee, so a seat there without one must not call the round VOID
+    if (!c.keys.includes(this.#me()) && !this.levelHeld(rid)) return refuse('this seat is not in that day round\'s committee, so it takes no entry of it');
     if (now < c.startMs + ENTRY_OPEN_AFTER_MS) return refuse('the day round takes entries from start_time + 600 s');
     if (!this.levelHeld(rid)) return refuse(this.voided(rid, now) ? 'the day round is VOID: no attested level by start_time + 3,600 s' : 'this seat does not hold the day\'s attested level yet', 503);
     return { ok: true };

@@ -19,7 +19,7 @@
 //
 // MEASURED BEFORE (tools/outage-before.mjs, 3300558): (b) nothing recorded, no
 // result, forfeit 409, a silent refund at expiry; (b') DELIVERED at both.
-import { closeRound as closeRoundLive } from './lock-round-fixture.js';
+import { closeRound as closeRoundLive, untilEverySeatHolds } from './lock-round-fixture.js';
 import { testNow } from './test-clock.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { test } from 'node:test';
@@ -90,7 +90,7 @@ async function signerNodes({ endIn = 9000 } = {}) {
       assert.equal(r.status, 201, await r.text());
       assumeAssigned(d.round, rid, c.nodes);
     }
-    for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
+    await untilEverySeatHolds([a, b], (d) => d.dkg.signerNodeFor(c.nodes), async () => { for (const d of [a, b]) await d.dkg.run(c.nodes); }, 'the round\'s claim key');
     return {
       a, get b() { return b; }, c, rid, port, randomness, claimPk: a.dkg.signerNodeFor(c.nodes).pool.groupPublicKey,
       async downB() { await b.close(); },

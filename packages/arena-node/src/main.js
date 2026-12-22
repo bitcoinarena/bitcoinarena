@@ -58,6 +58,7 @@ import { resolve as resolvePath } from 'node:path';
 import { hostsFromEnv, hostsReader } from './hosts.js';
 import { statSync, readFileSync, existsSync, writeFileSync, rmSync, renameSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { syncCreatesPerDay } from './sync-service.js';   // kanban #6053
 import { oprfKeyPair } from '../../arena-client/src/sync-crypto.js';   // kanban #3994
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { readAdvertUpdate } from '../../arena-protocol/src/advert-update.js';
@@ -224,7 +225,7 @@ const syncOption = (() => {
     if (!existsSync(keyFile)) writeFileSync(keyFile, Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString('hex') + '\n', { mode: 0o600, flag: 'wx' });
     const seed = String(readFileSync(keyFile, 'utf8')).trim();
     if (!/^[0-9a-f]{64}$/.test(seed)) throw new Error(`${keyFile} is not 32 bytes hex`);
-    return { oprf: oprfKeyPair({ seed: new Uint8Array(Buffer.from(seed, 'hex')) }) };
+    return { oprf: oprfKeyPair({ seed: new Uint8Array(Buffer.from(seed, 'hex')) }), limits: { createsPerAddressDay: syncCreatesPerDay(process.env.ARENA_SYNC_CREATES_PER_DAY, process.env.ARENA_DONATION_NETWORK) } };
   } catch (e) { console.error(`[sync] no sync service: ${e.message}`); return null; }
 })();
 const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
@@ -554,12 +555,29 @@ if (url) {
   const VIEW_REREAD_MS = 10000;
   const VIEW_RECHECK_MS = VIEW_REREAD_MS;   // kanban #4147: a complete view's last block compared with the chain's, at most this often
   // ...and the tip asked once for all views at most every 5 s (kanban #4147: one getblockcount per view per pass would scale with the views)
-  let tipSeen = { atMs: 0, p: null };
-  const sharedTip = () => { if (!tipSeen.p || Date.now() - tipSeen.atMs >= 5000) tipSeen = { atMs: Date.now(), p: call('getblockcount').then(Number) }; return tipSeen.p; };
+  // A FAILED ASK IS NOT KEPT (kanban #5936): kept 5 s, one failure of bitcoind was every view's answer for those 5 s
+  let tipSeen = null;
+  const sharedTip = () => {
+    if (tipSeen && Date.now() - tipSeen.atMs < 5000) return tipSeen.p;
+    const seen = tipSeen = { atMs: Date.now(), p: call('getblockcount').then(Number) };
+    seen.p.catch(() => { if (tipSeen === seen) tipSeen = null; });   // an older ask's failure leaves a newer one
+    return seen.p;
+  };
   const toHexMain = (b) => Buffer.from(b).toString('hex');
   const viewOf = async (contract) => {
+    // A TIP BELOW THE FIRST BLOCK THIS CENSUS READS IS NO VIEW YET (kanban #5936 round 2, a seat still syncing): for the testnet4
+    // census 158226 at tip 156035 the read ran 156036..156035 and gave a view of no blocks, kept as the round's view - "a chain
+    // view is at least one block", a 409, and a view no later read could extend (it links new blocks to its last one). No view
+    // is kept, the round has "no chain view" (the 202 of a round posted ahead), and the next ask reads again.
+    // The exact tip is asked again after the beacon's refresh: a chain that dropped below the first block in between is no view
+    // yet either (kanban #5936 round 3, from its review: shared tip 984, then 983, gave the same view of no blocks)
+    const first = censusFirstBlock(contract.censusHeight, networkOf(contract.networkId));
+    const notYet = () => Object.assign(new Error('this chain has not reached the first block that census reads'), { notYet: true });
+    // a failed shared ask fails no view: "not known to be too low", the exact tip is asked below
+    if (await sharedTip().catch(() => Infinity) < first) throw notYet();
     const seen = await beacon.refresh(contract);
     const tip = Number(await call('getblockcount'));
+    if (tip < first) throw notYet();
     const deep = seen.ok ? seen.height + contract.censusConfirmations - 1 : 0;
     const to = Math.min(tip, Math.max(contract.censusHeight, deep));
     // a view that does not link - a kept hash from a branch the chain left - is read once more with fresh hashes (kanban #576)
@@ -569,8 +587,11 @@ if (url) {
     // SHORT OF THE BEACON'S DEPTH, a view is read again later (ORDER-2116, measured on the free pair 2026-10-01: a round
     // posted 15 min ahead was read before its beacon existed, kept for good, and never drew a committee - "no block in
     // this view is after this round's committee time"; no free round posted ahead was joinable).
+    // AND SHORT OF THE CENSUS HEIGHT (kanban #5936): a view that reached its beacon's depth below the census height was kept
+    // as complete, so its round's census could never be read - "that chain ends at height 38, before this round's census
+    // height 40" until a restart.
     if (view && typeof view === 'object') {
-      Object.defineProperty(view, 'shortOfBeacon', { value: !(seen.ok && tip >= deep), enumerable: false });
+      Object.defineProperty(view, 'shortOfBeacon', { value: !(seen.ok && tip >= deep) || tip < contract.censusHeight, enumerable: false });
       Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
       Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });
     }
@@ -776,7 +797,7 @@ if (url) {
             const links = !more.blocks.length || toHexMain(more.blocks[0].header.subarray(4, 36)) === toHexMain(blockHashOf(had.blocks[had.blocks.length - 1].header));
             if (!links) { views.set(key, await viewOf(contract)); return; }
             const view = { ...had, blocks: [...had.blocks, ...more.blocks] };
-            Object.defineProperty(view, 'shortOfBeacon', { value: false, enumerable: false });
+            Object.defineProperty(view, 'shortOfBeacon', { value: tip < contract.censusHeight, enumerable: false });
             Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
             Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });
             views.set(key, view);
@@ -810,6 +831,7 @@ if (url) {
       if (contract && !reading.has(key))
         reading.set(key, viewReads.run(() => viewOf(contract), Number(contract.committeeTimeMs)).then((v) => { views.set(key, v); viewFailed.delete(key); })
           .catch((e) => {
+            if (e && e.notYet) return;   // not a failed read: nothing is said, and no block read rests for it
             const why = String((e && e.message) || e);
             if (!failed || failed.why !== why) console.error(`[chain] view ${key} did not read: ${why}`);
             viewFailed.set(key, { atMs: Date.now(), why }); blocksFailedAtMs = Date.now();

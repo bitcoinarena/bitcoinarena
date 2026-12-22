@@ -110,6 +110,17 @@ export function resultFrom({ answer, contract, entry, transcript, entryId, nodeP
 const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /**
+ * WHETHER A SIGNED RESULT IS OF ANOTHER ROUND OR ANOTHER PLAYER than the two asked about (kanban #6081). A reader of another seat's answer drops such
+ * a record before the count: a committee signer's real result about something else would otherwise take that signer's one vote in verifiedFinal.
+ * Bytes that do not read as a result are not of another: verifiedFinal refuses them and they take no vote. No signature is checked here.
+ */
+export function resultOfAnother(bytes, roundId, playerPubkey) {
+  let r;
+  try { r = decodePlayerResult(splitSignedResult(bytes).body); } catch { return false; }
+  return !same(r.roundId, roundId) || !same(r.playerPubkey, playerPubkey);
+}
+
+/**
  * The signature sits BESIDE the result, over its id, the way every signature
  * in this protocol does - so signing cannot move an id and two nodes signing
  * the same run produce the same id to sign.
@@ -157,6 +168,7 @@ export function verifiedFinal(records, { contract, signerNodes: joined }) {
 
   const signerNodes = new Set(joined.map(hex));
   const seen = new Set();
+  const looked = new Set();
   const byRun = new Map();
   let forged = 0, doubled = 0, strangers = 0;
 
@@ -176,11 +188,15 @@ export function verifiedFinal(records, { contract, signerNodes: joined }) {
     const who = hex(result.nodePubkey);
     if (!signerNodes.has(who)) { strangers++; continue; }
     if (seen.has(who)) { doubled++; continue; }
-    seen.add(who);
+    const raw = Buffer.from(bytes).toString('hex');
+    if (looked.has(raw)) continue;
+    looked.add(raw);
 
-    let ok = false;
-    ok = verifyKept(signature, resultId(result), result.nodePubkey);
-    if (!ok) { forged++; continue; }
+    let id;
+    try { id = resultId(result); } catch { forged++; continue; }
+    if (!verifyKept(signature, id, result.nodePubkey)) { forged++; continue; }
+    // mark after verify so a forged record cannot spend this signer's vote
+    seen.add(who);
 
     const run = hex(runId(result));
     byRun.set(run, (byRun.get(run) || 0) + 1);
@@ -205,7 +221,7 @@ export function verifiedFinal(records, { contract, signerNodes: joined }) {
     runId: final ? reached[0] : null,
     agreed: best ? best.count : 0,
     needed,
-    verified: seen.size - doubled - forged >= 0 ? [...seen].length : 0,
+    verified: seen.size,
     forged,
     doubled,
     strangers,
