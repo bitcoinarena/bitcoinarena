@@ -1649,6 +1649,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (sweeping) return;
       sweeping = true;
       try {
+      // THE CHAIN IS READ BEFORE THE ROUNDS (kanban #5959): while a sweep runs, settleAttestedSoon starts no other, so a pass that ends the
+      // sweep must not have waited after its id query - a round arriving in that wait would be missed. The one wait below, settle(), comes
+      // only once anyWaiting is set.
+      let anyWaiting = false, tipNow = NaN;
+      try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : NaN; } catch { tipNow = NaN; }
       // AND THE MARKETS ON GAMES HOLDING A SOURCE RESULT THAT PAYS AN OUTCOME (feature 6) - not one held VOID: nothing
       // of it is settled, every stake comes back by the return door on the seat's own record
       const ids = round.db.prepare(`SELECT DISTINCT round_id FROM outcome_attestations UNION SELECT DISTINCT round_id FROM game_outcomes WHERE outcome <> ${GAME_MARKET_REFUND}`)
@@ -1657,8 +1662,6 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const openKeys = new Set(open.map(({ k }) => k));
       attestedWait.keep(openKeys);
       handOnDeadline.keep(openKeys);   // kanban #4890
-      let anyWaiting = false, tipNow = NaN;
-      try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : NaN; } catch { tipNow = NaN; }
       for (const { rid, k } of open) {
         // THE HAND-ON DUTY SURVIVES A RESTART (kanban #2423): while a market is inside the grace past its deadline, each attestation it took
         // in time is handed on again to the peers that do not hold it yet (handOutcomeOn: once done, it posts nothing more)
@@ -1669,7 +1672,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (handOnDue)
           for (const r of (round.outcomeAttestations ? round.outcomeAttestations(rid) : []).filter((x) => Number(x.received_ms) < D))
             handOutcomeOn(rid, new Uint8Array(r.bytes), D + ATTEST_HANDON_GRACE_MS, { fresh: false }).catch(() => null);
-        if (attestedVoid.has(k)) { if (handOnDue) anyWaiting = true; else attestedDone.add(k); continue; }
+        if (attestedVoid.has(k)) { if (handOnDue) anyWaiting = true; else { attestedDone.add(k); attestedVoid.delete(k); } continue; }
         const turnAt = attestedTurnAt.get(k);
         if (turnAt !== undefined) { if (!(tipNow >= turnAt)) { anyWaiting = true; continue; } attestedTurnAt.delete(k); }
         if (!attestedWait.due(k)) { anyWaiting = true; continue; }
