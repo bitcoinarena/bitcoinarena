@@ -850,10 +850,13 @@ export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0,
  * last when none has its lead, and the join then took it. Such a tap waits for the next round instead: these rounds come every 90 s and are listed
  * about 122 s ahead, so the wait is under a minute. 80 s while sats are arriving, 45 s otherwise. 0 for a free round, for a head-to-head round (its
  * own meeting rule) and for a game whose stake is made inside it.
+ * `loadsAfter`: a version that loads its game after the stake (Next Block before v15) needs that time too: live 2026-12-22 02:05Z a v12 round was joined 22 s
+ * before its start, the game was up 23 s after it, the seats' start door closes at 20 s, and a run played to its end was signed FORFEIT. 75 s, or 95 s while
+ * sats are arriving: a round is that long open for a third of the time at the least, so the wait stays about a minute.
  */
-export function hostedEntryLead({ stakeSats, coming = false, headToHead = false, entersInGame = false } = {}) {
+export function hostedEntryLead({ stakeSats, coming = false, headToHead = false, entersInGame = false, loadsAfter = false } = {}) {
   if (!(Number(stakeSats) > 0) || headToHead || entersInGame) return 0;
-  return coming ? 80000 : 45000;
+  return (coming ? 80000 : 45000) + (loadsAfter ? (coming ? 15000 : 30000) : 0);
 }
 export const HOSTED_LATE_WORDS = 'The round that is open now closes too soon for your stake - you join the next one by yourself.';
 
