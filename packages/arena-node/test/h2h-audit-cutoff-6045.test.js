@@ -15,6 +15,7 @@ import { headToHeadCommit, VERDICT } from '../../arena-protocol/src/head-to-head
 import { DELIVERED, FAILED } from '../../arena-protocol/src/payout.js';
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
+import { transcriptBytesHash } from '../../arena-protocol/src/posting.js';
 
 const roundId = new Uint8Array(32).fill(0x60);
 const b32 = new Uint8Array(32).fill(7);
@@ -28,7 +29,7 @@ const contract = { gameVerifySlots: 7, entryCloseMs: 1000n };
 function played(n, move, outcome, score) {
   const player = new Uint8Array(32).fill(n), id = toHex(player), salt = new Uint8Array(32).fill(n + 10);
   const results = seats.slice(0, 5).map((s) => {
-    const r = { roundId, playerPubkey: player, outcome, score, transcriptHash: b32, simCoreHash: b32, nodePubkey: s.pubkey };
+    const r = { roundId, playerPubkey: player, outcome, score, transcriptHash: transcriptBytesHash(Uint8Array.of(...player, 0xff)), simCoreHash: b32, nodePubkey: s.pubkey };
     return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret)));
   });
   return {

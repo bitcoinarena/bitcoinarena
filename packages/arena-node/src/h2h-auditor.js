@@ -23,6 +23,7 @@ import { auditRunFetch } from './round-auditor.js';
 import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { SALT_BYTES } from '../../arena-protocol/src/head-to-head.js';
+import { transcriptBytesHash } from '../../arena-protocol/src/posting.js';
 
 // THE GAME'S DECIDE ASKED WITHOUT BLOCKING, WITH THE SEATS' KEYS (kanban #4701, a way around #3556): the auditor asked decide through the blocking
 // box.call with the entries' session keys, the seats through callAsync with their entry ids - a game that spins only on a ground session key
@@ -207,6 +208,27 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     const voidOf = new Set(agreed.results.filter((x) => x.outcome === VOID && x.score === 0).map((x) => toHex(x.entryId)));
     return new Set(entries.map((e) => toHex(e.entryId)).filter((h) => revealOf.has(h) || !voidOf.has(h)));
   }
+  // A RESULT COUNTS ONLY WHERE ITS TRANSCRIPT NAMES THE ENTRY (kanban #6047): a PlayerResult carries no entry id, so a seat hung a player's real
+  // signatures on a made-up entry of their key, beside the real one or in its place. A head-to-head result signs the hash of its entry's reveal
+  // record (verify.js #revealRecord: entry id || move || salt, or entry id || 0xff), which no other entry's equals. A reveal any seat served
+  // counts: a seat may lack one the committee signed over. An answer with an entry no agreed result names is no answer
+  const recordHash = (entryId, reveal) => toHex(transcriptBytesHash(Uint8Array.of(...entryId, ...(reveal ? [reveal.move, ...reveal.salt] : [0xff]))));
+  function namingAnswers(read, contract, committee) {
+    const records = new Map();
+    for (const a of read) for (const { entryId, reveal } of a ? a.check.entries : []) {
+      const id = toHex(entryId);
+      if (!records.has(id)) records.set(id, new Set([recordHash(entryId, null)]));
+      if (reveal) records.get(id).add(recordHash(entryId, reveal));
+    }
+    const named = ({ entryId, results }) => ({ entryId,
+      results: results.filter((b) => records.get(toHex(entryId)).has(toHex(decodePlayerResult(splitSignedResult(b).body).transcriptHash))) });
+    return read.map((a) => {
+      if (!a) return null;
+      const entries = a.rows.map(named);   // nothing dropped: the agreed results its read counted stand
+      const whole = entries.every((e, k) => e.results.length === a.rows[k].results.length);
+      return whole || h2hAgreedResultsOf({ contract, committee, entries }).ok ? a : null;
+    });
+  }
   // `from` the index of the first seat asked (kanban #4512: the auditor reads the next seats when one seat's reveals differ); the answer names
   // the seat it came from (`seat`)
   // EVERY ENTRY OF THE ROUND (kanban #5390): a seat that left an entry out of /audit-run and /reveals gave a subset whose agreed hash matched the
@@ -225,7 +247,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
       else { timer = setTimeout(quit, Math.ceil(maxWaitMs)); timer.unref?.(); }
     }
     try {
-      const read = await Promise.all(all.map((seat, i) => answerOf(roundId, c, committee, game, seat, i, stop?.signal)));
+      const read = namingAnswers(await Promise.all(all.map((seat, i) => answerOf(roundId, c, committee, game, seat, i, stop?.signal))), c, committee);
       const every = new Set();
       for (const a of read) if (a) for (const e of a.check.entries) every.add(toHex(e.entryId));
       for (let i = Math.max(0, Number(from) || 0); i < read.length; i++) {
@@ -266,7 +288,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
         const check = { roundId, decide: game.decide, config: game.config, moveCount: game.moveCount, players: game.players, seated,
           entryCloseMs: c.entryCloseMs, revealWindowMs: revealWindowOf(c),
           entries: entries.map((e) => ({ entryId: e.entryId, entryKey: e.entry.sessionPubkey, commit: e.entry.commit, reveal: revealOf.get(toHex(e.entryId)) || null })) };
-        return { check, agreedHash: agreed.resultsHash, seat: i };
+        return { check, rows: entries, agreedHash: agreed.resultsHash, seat: i };
       } catch { /* no answer from this seat */ }
     return null;
   }

@@ -19,6 +19,7 @@ import { headToHeadCommit, VERDICT } from '../../arena-protocol/src/head-to-head
 import { DELIVERED, FAILED } from '../../arena-protocol/src/payout.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
+import { transcriptBytesHash } from '../../arena-protocol/src/posting.js';
 
 const MiB = 1048576;
 const roundId = new Uint8Array(32).fill(0x58);
@@ -36,7 +37,7 @@ function wideRow(i) {
     joinTick: 0, worldSecret: b32, vssSharesRef: b32, stakePoint: point, feePreimage: b32, stakeLockOutpoint: outpoints[0], feeLockOutpoint: outpoints[1],
     claimKeyAttestationRef: b32, donationOutpoints: outpoints, commit: b32 };
   const results = seats.slice(0, 5).map((s) => {
-    const r = { roundId, playerPubkey: player, outcome: DELIVERED, score: 1, transcriptHash: b32, simCoreHash: b32, nodePubkey: s.pubkey };
+    const r = { roundId, playerPubkey: player, outcome: DELIVERED, score: 1, transcriptHash: transcriptBytesHash(Uint8Array.of(...entryId(entry), 0xff)), simCoreHash: b32, nodePubkey: s.pubkey };
     return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret)));
   });
   return { id: toHex(entryId(entry)), entry: toHex(encodeEntryContract(entry)), results, reruns: [], finals: [] };
@@ -184,7 +185,7 @@ test('the head-to-head auditor reads 13 wide rows, a table the protocol allows',
 const played = (n, move, outcome, score) => {
   const player = new Uint8Array(32).fill(n), id = toHex(player), salt = new Uint8Array(32).fill(n + 10);
   const results = seats.slice(0, 5).map((s) => {
-    const r = { roundId, playerPubkey: player, outcome, score, transcriptHash: b32, simCoreHash: b32, nodePubkey: s.pubkey };
+    const r = { roundId, playerPubkey: player, outcome, score, transcriptHash: transcriptBytesHash(Uint8Array.of(...player, 0xff)), simCoreHash: b32, nodePubkey: s.pubkey };
     return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret)));
   });
   return { player, outcome, score, row: { id, entry: id, results }, reveal: { entry: id, move, salt: toHex(salt), receivedMs: 1500 },
