@@ -8271,26 +8271,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return joinAuditRuns({ answers, seats: roundSeatKeys(contract, rid, { sitting: true }).length, roundId: rid, maxResults: keys.length });
   };
   // OFFENCE (b)'S ROUND, SETTLED OR NOT (RULED 2026-11-06, kanban #1146 B): every stake lock F′ claims is gone at its federation (claimed, or refunded) or run out.
-  // Settled once is settled for good; a lock whose federation this seat cannot read is not settled
-  const namedRoundSettledKept = new Set();
+  // A lock once gone is gone for good, and is not asked for again; the round has no such memory: an entry may come to count later, with a lock of its own.
+  // A lock whose federation this seat cannot read is not settled
+  const locksGone = new Set();
   const namedLossSaid = new Set();
   const namedRoundSettled = async (contract, rid, run, entries, held, payoutShares) => {
     const ridHex = toHex(rid);
-    if (namedRoundSettledKept.has(ridHex)) return { settled: true };
     let h; try { h = lockActionsOf({ roundId: rid, entries: withGoneStakes(entries, new Set([toHex(held.playerPubkey)])), minScore: contract.minScore, payoutShares }); } catch (e) { return { settled: false, why: e.message }; }
-    const byKey = new Map(entries.map((e) => [toHex(e.playerPubkey), e]));
-    for (const a of h.actions) {
-      if (a.action !== CLAIM_ACTION) continue;
-      const e = byKey.get(toHex(a.entry.pubkey));
-      const row = e && run.entries.find((x) => x.id === e.entryId);
+    for (const { action, entry: e } of h.actions) {
+      if (action !== CLAIM_ACTION || locksGone.has(`${ridHex}:${e.entryId}`)) continue;
+      const row = run.entries.find((x) => x.id === e.entryId);
       let x; try { x = decodeEntryContract(fromHex(row.entry)); } catch { return { settled: false, why: 'an entry F′ claims is not shown' }; }
       const fed = entryFederation(contract, x);
       let st;
       try { const port = await settlements.portForFederation(toHex(fed.ok ? fed.federationId : contract.federationId)); st = port && typeof port.arenaStatus === 'function' ? await port.arenaStatus(x.stakeLockOutpoint) : await port.status(x.stakeLockOutpoint); }
       catch (err) { return { settled: false, why: `the federation did not answer: ${String(err && err.message).slice(0, 120)}` }; }
       if (st && st.stored && Number(st.stored.blocksLeft) > 0) return { settled: false, why: `the stake lock of entry ${e.entryId.slice(0, 16)} is still held, ${st.stored.blocksLeft} blocks left` };
+      locksGone.add(`${ridHex}:${e.entryId}`);
     }
-    namedRoundSettledKept.add(ridHex);
     return { settled: true };
   };
   const slashLossesFor = async ({ contract, rid, held, tip = null, capAt = null }) => {
@@ -8299,7 +8297,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const run = await settledRunOf(contract, rid);
     if (!run.entries.length) return { ok: false, why: 'no seat of that round answers how it settled' };
     let read; try { read = settledEntries({ run, roundId: rid, contract, committee, finalAfterMs: windowsOf(contract).finalAfterMs }); } catch (e) { return { ok: false, why: e.message }; }
-    const entries = read.filter((e) => !e.unsure), unsure = read.filter((e) => e.unsure);
+    // THE READING HANDED TO THE TABLE (kanban #6109), here and nowhere else: `entries` count, `unsure` ones may be an honest player's that few seats hold and are
+    // never taken as absent. One with a run, or whose player the proof's rows name, can move money, and another can hide that it does: the table waits. The
+    // others are compared below. A player may have two entries: one with a run goes before one without, so an entry without never stands in for it
+    const inOrder = (list) => [...list.filter((e) => e.outcome), ...list.filter((e) => !e.outcome)];
+    const entries = inOrder(read.filter((e) => !e.unsure)), unsure = read.filter((e) => e.unsure);
+    const waitsOn = (e) => ({ ok: false, why: `the losses depend on an entry few of the round's seats list - ${e.unsure}` });
+    const named = new Set((held.truth || []).map((t) => toHex(t.pubkey)));
+    const open = unsure.find((e) => e.runId || named.has(toHex(e.playerPubkey)));
+    if (open) return waitsOn(open);
     // (b) WAITS FOR THE ROUND: its loss is F - F′ once the round's remaining locks are settled or run out; from the cap on, an unsettled lock counts as gone back to its player
     let settled = true;
     if (held.offence === FORFEIT_OF_LOST_ENTRY && entries.every((e) => !e.activated || e.outcome)) {
@@ -8319,15 +8325,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!rule.ok) return { ok: false, why: rule.why };
     const owedOf = (list) => slashLosses({ verdict: held, entries: list, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled });
     const owed = owedOf(entries);
-    // AN ENTRY FEW SEATS LIST IS NEVER TAKEN AS ABSENT (kanban #6109): it may be an honest player's. The table stands only where it is the same with and without it
+    const entryIdsOf = (list) => new Map([...list].sort((a, b) => !!a.outcome - !!b.outcome).map((e) => [toHex(e.playerPubkey), e.entryId]));
     if (unsure.length) {
-      const amounts = (o) => (o.ok ? [...o.losses].map(([k, v]) => `${k} ${v}`).sort().join() : o.why);
-      if (amounts(owedOf([...entries, ...unsure])) !== amounts(owed)) return { ok: false, why: `the losses depend on ${unsure.length} entr${unsure.length === 1 ? 'y' : 'ies'} few of the round's seats list - ${unsure[0].unsure}` };
+      const all = inOrder(read), rowsOf = (o, ids) => (o.ok ? [...o.losses].map(([k, v]) => `${k} ${v} ${ids.get(k)}`).sort().join() : o.why);
+      if (rowsOf(owedOf(all), entryIdsOf(all)) !== rowsOf(owed, entryIdsOf(entries))) return waitsOn(unsure[0]);
     }
     if (!owed.ok) return owed;
     const said = `${toHex(rid)}:${held.offence}:${owed.level}:${settled}:${[...owed.losses].join(',')}`;
     if ((held.offence === FORFEIT_OF_LOST_ENTRY || held.offence === 'OFF_TABLE_CLAIM') && !namedLossSaid.has(said) && namedLossSaid.add(said)) console.log(`#1044 [slash] ${toHex(rid).slice(0, 16)} ${held.offence} level ${owed.level}${settled ? '' : ' (unsettled at the cap)'}: ${[...owed.losses].map(([k, v]) => `${k.slice(0, 12)} ${v} msat`).join(', ') || 'no loss'}`);
-    return { ok: true, losses: owed.losses, entryIds: new Map(entries.map((e) => [toHex(e.playerPubkey), fromHex(e.entryId)])) };
+    return { ok: true, losses: owed.losses, entryIds: new Map([...entryIdsOf(entries)].map(([k, id]) => [k, fromHex(id)])) };
   };
   // A FEDERATION WHOSE GUARDIAN SEATS STAND HAS A RESERVE KEY, read here or not yet (kanban #1129): reserveKeyFor answers null for both, a table must not
   const reserveKeyStands = (fedHex) => { try { const g = reserveGuardians()[fedHex]; return !!g && reserveNeeded(g.members.length) !== null; } catch { return false; } };

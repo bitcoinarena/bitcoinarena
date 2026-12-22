@@ -55,7 +55,6 @@ import { transcriptHash, transcriptHashFor, decodeTranscript } from '../../arena
 import { checkObjectionBundle } from './objection-check.js';
 import { resultOfAnother, runId, verifiedFinal } from './verdict.js';
 import { entryForSlash } from './slash-owing.js';
-import { MAX_ENTRIES } from './round-auditor.js';
 import { REMAINDER_FEE_MARGIN_MSAT } from './liquidation-claims.js';
 import { tweakPoint, combine, pointFromScalar } from './curve.js';
 import { keyedPay, payoutOf, PAYOUT, runPayouts } from './keyed-payout.js';
@@ -304,13 +303,12 @@ const isHexText = (s) => typeof s === 'string' && s.length % 2 === 0 && !/[^0-9a
 const isHexList = (a) => Array.isArray(a) && a.every(isHexText);
 
 /**
- * ONE SEAT'S GET /audit-run, PARSED BEFORE IT MEETS ANOTHER'S (kanban #6096). Null when any part of it is not of the type a seat writes, or it has more than
- * `mostRows` rows: that seat gave no answer.
+ * ONE SEAT'S GET /audit-run, PARSED BEFORE IT MEETS ANOTHER'S (kanban #6096). Null when any part of it is not of the type a seat writes: that seat gave no answer.
  * A row whose bytes are not the entry of its id in this round, or are an entry nothing can be computed from (they do not encode again, or the fee and the donation
  * are above the stake), is not taken, and is counted in `left`, so it cannot stand in for that entry or stop the reading. So is a row of an id already taken.
  */
-export function readAuditRun(answer, roundId, mostRows = MAX_ENTRIES) {
-  if (!answer || !Array.isArray(answer.entries) || answer.entries.length > mostRows) return null;
+export function readAuditRun(answer, roundId) {
+  if (!answer || !Array.isArray(answer.entries)) return null;
   const rid = toHex(roundId), entries = [], taken = new Set();
   let left = 0;
   for (const e of answer.entries) {
@@ -359,14 +357,14 @@ export function joinAuditRuns({ answers, seats, roundId, maxResults = Infinity }
  *
  * WHOSE ENTRY IT IS, AND WHICH RUN IS ITS (kanban #6109): an entry id is the hash of bytes anyone can write and a signed result names no entry, so `run`
  * may be all the seats' answers (joinAuditRuns). An entry counts when more than half of the round's seats list it, or when five signed its run FINAL
- * (that signature names the entry); a run with no FINAL counts when more than half name it there and five signed it. An entry more than half answer
- * without is `unsure`, the text says why: a made-up one and an honest one few seats hold look the same here, so it is handed on and never dropped. Its
- * run goes with it when five signed that run and no entry that counts accounts for it: seats that lie cannot make such a run. Without it they show a
- * run of the player's real entry. An entry that counts, its only such run named by few, is unsure too. Throws while too few seats answer to say.
+ * (that signature names the entry); a run with no FINAL counts when more than half name it there and five signed it. Any other entry is `unsure`, the
+ * text says why: a made-up one and an honest one few seats hold look the same here, so it is handed on and never dropped. Its run goes with it when
+ * five signed that run and no entry that counts accounts for it: seats that lie cannot make such a run. Without it they show a run of the player's real
+ * entry. An entry that counts with a run the seats do not settle is unsure too. Throws while no majority answers.
  * Answers [{ ...entryForSlash, entryId, federation, runId, outcome, score, finalProven, unsure }]; an entry with no agreed run has no outcome.
  */
 export function settledEntries({ run, roundId, contract, committee, finalAfterMs }) {
-  const { entries, seats } = run && run.seats ? run : joinAuditRuns({ answers: new Map([['', readAuditRun(run, roundId, Infinity)]]), seats: 1, roundId });
+  const { entries, seats } = run && run.seats ? run : joinAuditRuns({ answers: new Map([['', readAuditRun(run, roundId)]]), seats: 1, roundId });
   if (!entries.length) return [];
   const { needed, heard, silent, votes } = seats;
   const names = (keys) => [...keys].map((k) => k.slice(0, 16)).join(', ') || 'none';
@@ -374,8 +372,7 @@ export function settledEntries({ run, roundId, contract, committee, finalAfterMs
   // true, false, or null while the silent seats could still tip it
   const counts = (by) => (by.size >= needed ? true : heard.length - by.size >= needed ? false : null);
   const told = (id, by, what) => `entry ${id.slice(0, 16)}: ${by.size} seats ${what}, ${needed} are needed - with it ${names(by)}; without it ${names(heard.filter((k) => !by.has(k)))}; no answer from ${names(silent)}`;
-  // the rows of every seat together: the row cap on one answer does not hold for them
-  const read = readAuditRun({ entries }, roundId, Infinity).entries.map((e) => {
+  const read = readAuditRun({ entries }, roundId).entries.map((e) => {
     const x = e.contract, eid = fromHex(e.id), vote = votes.get(e.id);
     const results = new Map();    // run hex -> { outcome, score }
     const named = new Map();      // run hex -> { by: the seats naming it, records }, of the first runs alone
@@ -402,23 +399,23 @@ export function settledEntries({ run, roundId, contract, committee, finalAfterMs
       if (!results.has(k)) continue;
       if (finalSigned({ roundId, entryId: eid, runId: fromHex(k), records: list, committee, slots: contract.settlementSlots, finalAfterMs, verify: verifySchnorr }).ok) { settled = k; finalProven = true; }
     }
-    const listed = finalProven || counts(vote.listed);
-    if (listed === null) throw new Error(told(e.id, vote.listed, 'list it'));
+    const listed = finalProven || counts(vote.listed) === true;
     return { e, x, player: toHex(x.playerPubkey), vote, results, named, settled, finalProven, listed };
   });
   const accounted = new Set(read.filter((r) => r.listed).flatMap((r) => [r.settled, ...[...r.named].filter(([, n]) => counts(n.by)).map(([k]) => k)].map((k) => `${r.player}:${k}`)));
   return read.map(({ e, x, player, vote, results, named, finalProven, listed, ...r }) => {
-    let settled = r.settled, contested = null;
+    let settled = r.settled, contested = null, doubt = null;
     for (const [k, { by, records }] of finalProven ? [] : named) {
-      const said = listed && counts(by);
+      const said = listed ? counts(by) : false;
       if (said === false && accounted.has(`${player}:${k}`)) continue;
       if (!verifiedFinal(records, { contract, signerNodes: committee }).final) continue;
       const why = told(e.id, by, `name its run ${k.slice(0, 16)}`);
-      if (said === null || (said && settled)) throw new Error(why);
-      if (said) settled = k; else contested = { k, why };
+      if (said && !settled) settled = k;
+      else if (said === false) contested = { k, why };
+      else doubt = { k, why };
     }
-    const unsure = !listed ? told(e.id, vote.listed, 'list it') : !settled && contested ? contested.why : null;
-    if (unsure && contested) settled = contested.k;
+    const unsure = !listed ? told(e.id, vote.listed, 'list it') : (doubt || (!settled && contested) || {}).why || null;
+    if (unsure) settled = (doubt || contested || {}).k || null;
     const fed = entryFederation(contract, x);
     return { ...e.owed, entryId: e.id, federation: fed.ok ? toHex(fed.federationId) : null, runId: settled, finalProven, unsure, ...(settled && results.has(settled) ? results.get(settled) : {}) };
   });

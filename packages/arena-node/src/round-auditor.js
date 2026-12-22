@@ -119,9 +119,6 @@ export class RoundAuditor {
   }
 }
 
-/** The most entry rows read from one seat's GET /audit-run. */
-export const MAX_ENTRIES = 4096;
-
 /** THE READER OF A SEAT'S GET /audit-run (kanban #5525, #5870): `fetchFn` with its answers read up to the largest /audit-run an honest seat
  *  sends for a round of `committeeSize` signers (audit-answers.js auditRunMaxBytes), and no further. Past it the read throws ANSWER_TOO_LARGE
  *  and the seat counts as no answer. The auditor and the arbiter's settledRunOf (server.js) both read through it. */
@@ -177,6 +174,7 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
   // Anything else is not decided: the pass waits, and no missing answer ever counts for or against a run or an entry. A made-up entry that
   // no majority names costs no signature check.
   // Bounded: at most MAX_ENTRIES entries a seat, and committee.length results per seat and entry.
+  const MAX_ENTRIES = 4096;
   // A PASS HOLDS THE LOOP IN SHORT PIECES (kanban #6091): 4,096 rows a seat are read in one answer
   let pieceAt = 0;
   const breathe = async () => {
