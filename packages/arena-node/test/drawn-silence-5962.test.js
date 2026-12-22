@@ -198,6 +198,50 @@ test('#5962 a round that fails first and is signed later logs nothing', async ()
   assert.deepEqual(logs, []);
 });
 
+test('#5962 the last reason is logged, not the first', async () => {
+  const rid = ridOf(0x26);
+  let answer = { ok: false, why: 'first error' };
+  const { seat, logs } = makeSeat({ runSource: async () => answer });
+  const r = { roundId: rid, window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] };
+  seat.due = () => [r];
+  await seat.pass();
+  answer = { ok: false, why: 'second error' };
+  await seat.pass();
+  seat.due = () => [];
+  await seat.pass();
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], new RegExp(`\\[attest\\] ${shortOf(rid)}: no word signed \\(source gave no answer: second error\\)`));
+});
+
+test('#5962 a failed or throwing last draw lookup keeps an already known reason', async () => {
+  const ridRefused = ridOf(0x2c), ridThrown = ridOf(0x2d);
+  let drawResult = { keys: KEYS, why: null };
+  const refused = makeSeat({
+    runSource: async () => ({ ok: false, why: 'known failure' }),
+    drawFor: () => drawResult,
+  });
+  const r1 = { roundId: ridRefused, window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] };
+  refused.seat.due = () => [r1];
+  await refused.seat.pass();
+  drawResult = { keys: null, why: 'late lookup failed' };
+  refused.seat.due = () => [];
+  await refused.seat.pass();
+  assert.equal(refused.logs.length, 1);
+  assert.match(refused.logs[0], new RegExp(`\\[attest\\] ${shortOf(ridRefused)}: no word signed \\(source gave no answer: known failure\\)`));
+
+  const thrown = makeSeat({
+    runSource: async () => ({ ok: false, why: 'known failure' }),
+    drawFor: () => { throw new Error('roster down'); },
+  });
+  const r2 = { roundId: ridThrown, window: WINDOW, source: { kind: 1, rule: MARKET_RULE.EQUALS }, outcomes: ['Yes', 'No'] };
+  thrown.seat.due = () => [r2];
+  await thrown.seat.pass();
+  thrown.seat.due = () => [];
+  await thrown.seat.pass();
+  assert.equal(thrown.logs.length, 1);
+  assert.match(thrown.logs[0], new RegExp(`\\[attest\\] ${shortOf(ridThrown)}: no word signed \\(source gave no answer: known failure\\)`));
+});
+
 test('#5962 a throwing source round sets its reason and replaces an older one', async () => {
   const rid = ridOf(0x27);
   let mode = 'fail';
@@ -228,5 +272,5 @@ test('#5962 nine source rounds with a dead source log nine lines', async () => {
   assert.equal(logs.length, 9, `expected 9 log lines, got ${logs.length}: ${JSON.stringify(logs)}`);
   for (const r of rounds) assert.ok(logs.some((l) => l.includes(`[attest] ${shortOf(r.roundId)}: no word signed (`)), `missing line for ${shortOf(r.roundId)}`);
   assert.ok(logs.some((l) => l.includes('source gave no answer: dead')));
-  assert.ok(logs.some((l) => l.includes('source not asked')));
+  assert.ok(logs.some((l) => l.includes('not tried while due')));
 });

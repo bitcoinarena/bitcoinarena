@@ -198,8 +198,8 @@ export class DrawnAttestor {
         keys = got && Array.isArray(got.keys) ? got.keys : null;
         why = got && got.why ? got.why : null;
       } catch (e) { why = e && e.message ? e.message : String(e); }
-      if (!keys) this.log(`[attest] ${id.slice(0, 16)}: no word signed (${why ? `no draw: ${why}` : 'no draw'})`);
-      else if (keys.includes(this.selfKey)) this.log(`[attest] ${id.slice(0, 16)}: no word signed (${entry.reason || 'source not asked'})`);
+      if (!keys && !entry.reason) this.log(`[attest] ${id.slice(0, 16)}: no word signed (${why ? `no draw: ${why}` : 'no draw'})`);
+      else if (!keys || keys.includes(this.selfKey)) this.log(`[attest] ${id.slice(0, 16)}: no word signed (${entry.reason || 'not tried while due'})`);
     }
   }
   #start(id) {
