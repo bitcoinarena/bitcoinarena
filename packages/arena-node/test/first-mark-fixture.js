@@ -3,7 +3,7 @@
 // THE FIRST-MARK FIXTURE: two in-process signer nodes of a lock round and the helpers first-mark.test.js and
 // first-mark-late.test.js share (split 2026-09-24 so each file stays inside the suite's 180 s: every round now waits
 // for its result window's end block on the chain). See first-mark.test.js for the rules they drive.
-import { closeRound as closeRoundLive } from './lock-round-fixture.js';
+import { closeRound as closeRoundLive, untilEverySeatHolds } from './lock-round-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import assert from 'node:assert/strict';
@@ -81,7 +81,7 @@ export async function signerNodes({ endIn = 9000, serveOpts = {} } = {}) {
       assert.equal(r.status, 201, await r.text());
       assumeAssigned(d.round, rid, c.nodes);
     }
-    for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
+    await untilEverySeatHolds([a, b], (d) => d.dkg.signerNodeFor(c.nodes), async () => { for (const d of [a, b]) await d.dkg.run(c.nodes); }, 'the round\'s claim key');
     return {
       get a() { return a; }, get b() { return b; }, c, rid, port, randomness: beacon && beacon.hash, claimPk: a.dkg.signerNodeFor(c.nodes).pool.groupPublicKey,
       async downA() { await a.close(); },

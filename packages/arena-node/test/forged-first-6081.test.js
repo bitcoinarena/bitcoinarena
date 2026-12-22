@@ -15,7 +15,7 @@ import { auditorNet, auditRunFetch } from '../src/round-auditor.js';
 import { readAuditRun, settledEntries } from '../src/arbiter.js';
 import { h2hAuditorNet } from '../src/h2h-auditor.js';
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
-import { encodePlayerResult, resultId, joinSignedResult, RESULT_BYTES, FRONT_MODE } from '../../arena-protocol/src/result.js';
+import { encodePlayerResult, decodePlayerResult, splitSignedResult, resultId, joinSignedResult, RESULT_BYTES, FRONT_MODE } from '../../arena-protocol/src/result.js';
 import { TYPE_RESULT_FRONT } from '../../arena-protocol/src/constants.js';
 import { DELIVERED } from '../../arena-protocol/src/payout.js';
 import { encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
@@ -55,6 +55,8 @@ const nonEncodableMismatchedFront = (good) => {
   return Uint8Array.of(TYPE_RESULT_FRONT, ...good.subarray(1, RESULT_BYTES), ...front, ...good.subarray(RESULT_BYTES));
 };
 
+const decodeResult = (b) => { const r = decodePlayerResult(splitSignedResult(b).body); return { result: r, runId: runId(r) }; };
+
 const runEntriesFor = async (firstSeatResults, allGood) => {
   const fetcher = async (u) => {
     const i = URLS.findIndex((x) => u.startsWith(`${x}/`));
@@ -68,7 +70,7 @@ const runEntriesFor = async (firstSeatResults, allGood) => {
     decodeEntry: () => ({ roundId: RID, playerPubkey: fill(5) }),
     entryIdOf: () => EID,
     agreedRunsOf,
-    decodeResult: () => null,
+    decodeResult,
     fetcher,
     log: () => {},
     now: () => 0,
@@ -203,6 +205,8 @@ test('64 distinct forged records from seat 0 in entriesFor still reach agreement
 });
 
 const runEntriesForCap = async (nEntries, tag) => {
+  // one signature over something else for every forged record: they are refused all the same, and 64 an entry are not signed
+  const elsewhere = schnorr.sign(taggedHash('test/forged-first-6081/elsewhere', Uint8Array.of(tag)), SEATS[0].secret);
   const entries = Array.from({ length: nEntries }, (_, ei) => {
     const eid = taggedHash('test/forged-first-6081/eid', Uint8Array.of(tag, ei & 0xff, ei >> 8));
     const player = taggedHash('test/forged-first-6081/player', Uint8Array.of(tag, ei & 0xff, ei >> 8));
@@ -212,12 +216,13 @@ const runEntriesForCap = async (nEntries, tag) => {
     });
     const forged = Array.from({ length: 64 }, (_, k) => {
       const r = { roundId: RID, playerPubkey: player, outcome: DELIVERED, score: 3000 + k, transcriptHash: fill(6), simCoreHash: fill(7), nodePubkey: SEATS[0].pubkey };
-      return flipSigBit(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), SEATS[0].secret)));
+      return joinSignedResult(encodePlayerResult(r), elsewhere);
     });
     return { id: toHex(eid), eid, player, good: good.map(toHex), forged: forged.map(toHex) };
   });
   const byId = new Map(entries.map((e) => [e.id, e]));
   let resultsSeen = 0, forgedSeen = 0;
+  const decoded = new Set();
   const spyAgreed = (args) => {
     for (const e of args.entries) {
       resultsSeen += e.results.length;
@@ -238,7 +243,7 @@ const runEntriesForCap = async (nEntries, tag) => {
     decodeEntry: (b) => ({ roundId: RID, playerPubkey: byId.get(toHex(b)).player, _eid: byId.get(toHex(b)).eid }),
     entryIdOf: (e) => e._eid,
     agreedRunsOf: spyAgreed,
-    decodeResult: () => null,
+    decodeResult: (b) => { decoded.add(toHex(b)); return decodeResult(b); },
     fetcher,
     log: () => {},
     now: () => 0,
@@ -249,8 +254,9 @@ const runEntriesForCap = async (nEntries, tag) => {
   console.log(`  MEASURED #6081 entriesFor cap n=${nEntries}: ${ms.toFixed(2)} ms, resultsSeen=${resultsSeen}, forgedSeen=${forgedSeen}`);
   assert.ok(got, `n=${nEntries}: entriesFor stalled`);
   assert.equal(got.length, nEntries);
-  assert.equal(forgedSeen, nEntries * COMMITTEE.length, `n=${nEntries}: expected at most committee.length forged checks per entry`);
-  assert.equal(resultsSeen, nEntries * (COMMITTEE.length + COMMITTEE.length), `n=${nEntries}: expected committee.length forged + committee.length honest`);
+  assert.equal(decoded.size, nEntries * (COMMITTEE.length + COMMITTEE.length), `n=${nEntries}: expected committee.length forged + committee.length honest records read`);
+  assert.equal(forgedSeen, 0, `n=${nEntries}: a forged record one seat hands was checked`);
+  assert.equal(resultsSeen, nEntries * COMMITTEE.length, `n=${nEntries}: only the records a majority hands counted`);
 };
 
 test('auditorNet.entriesFor caps each seat to committee.length results per entry (1 entry)', () => runEntriesForCap(1, 11));
@@ -284,7 +290,7 @@ test('auditorNet.entriesFor drops a seat that lists the same entry twice', async
     decodeEntry: () => ({ roundId: RID, playerPubkey: fill(5) }),
     entryIdOf: () => EID,
     agreedRunsOf: spyAgreed,
-    decodeResult: () => null,
+    decodeResult,
     fetcher,
     log: () => {},
     now: () => 0,
