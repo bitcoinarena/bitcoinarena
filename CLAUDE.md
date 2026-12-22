@@ -1,3 +1,27 @@
+# HARD (owner 2026-12-21): mandatory checks before a game release - no green, no release
+
+Incident 12-21: Next Block v14 passed its devnet proof and was unplayable live for everyone. Its grid's own census held 7 nodes, 6 naming v14, and a version needs 7 to be listed; the page refused every stake and the tile hid the working v12. The devnet proof had run on protocol 41, live ran 42. The same evening a page went live without its preview and stopped every new wallet's welcome for 31 minutes. Owner: "Fixe das, und mache tests und verpflichtende checks vor einem Spiel release und in tlc", "bau das devnet so aus, dass es viel realistischer wird und solche Fehler aufdeckt".
+
+A new game version, a day/upgrade grid at a new version, or a page swap goes live only when ALL of these are green, with the real output on its card. One missing or UNKNOWN counts as red. No exception for urgency.
+
+1. **Regression list** of the game (docs/regression/): every check green against the exact candidate; every new fault has its line and its check.
+2. **Live check "can a player play" (#6050)**, before posting: the newest adverts ON THE CHAIN make the version listed (7 nodes, 34 %) in the census the grid will use (tip - 6, at the grid's own protocol), and the federation new money goes to has its guardians in that census. After posting and after every swap or roll: every line, free and paid, today and tomorrow, plus what the tile offers.
+3. **Live-like devnet (#6050 step 3)**: all scenarios green at the SAME protocol, listing, grid path and link speed the live rounds will have. A pass at another protocol or with a hand-opened round is not a proof.
+4. **TLA+ (#5969)**: the round model and the activation model hold on the code being released; a run that hit its cap is not a pass.
+5. **Preview of the page** with a new wallet: login, welcome arrives, paid entry, played, signed result. login.html, lobby and hosted client come from one build.
+6. **After going live**: two play tests in a row green for the line, before the card says done.
+
+Learned in the night 12-21/22 (kanban #6050):
+- **A version on the seats' game list posts itself.** The seats' own duties posted v15 as emergency and day grids within hours, before all checks were green. So the six checks are finished BEFORE a version goes on the seats' list, not before "the posting". A page that refuses the version is built and dry-run beforehand as the quick way back.
+- **A signed or FINAL result is not a payout.** Proven means: a round with a loser, the winner's wallet before and after, and the words the winner reads.
+- **One seat dies at each step** (after the stake, while the game loads, in mid-run, at the round's close): the devnet runs all four. Each of three faults found that night needed only one dead seat.
+- **The live check judges a grid at its own protocol and its own census**, and the tile by the census a page really has.
+- A comment on a card is written after the check has printed, never beside it.
+
+When a test is red, the message the page shows is read first (it named the cause at 17:59Z, three hours before it was found); a cause is called a cause only when it was measured.
+
+English. Then Go.
+
 # HARD (owner 2026-12-21): a fixed version reaches players only through a grid - plan the grid, not the roll
 
 Incident 12-21: Next Block v14 (fix for the live v12 fault #6023) was on all 14 seats at 10:22Z, but the day's rounds were already posted at v12 (grids go out a day ahead), so players kept the broken game. The owner-approved upgrade grid was posted at 10:47Z, its posting stayed unconfirmed 2 h 20 min (fee bump), confirmed ~13:06Z, and the first v14 round could only start at 17:06Z (beacon 6 deep, committees drawn). Because it confirmed after its own census height (167518 > 167510), every seat refused its FREE line ("nobody has funded ... its view: blocks ..167510"); only the paid line ran. The next day's grid had also been posted at v12 before v14 was drawable.
@@ -69,9 +93,11 @@ Incident 12-18/19: Rock Paper Scissors had no free rounds for more than a day. T
 
 English. Then Go.
 
-# HARD (owner 2026-12-19): at most 2 tasks at once, and only broken games
+# HARD (owner 2026-12-21): at most 6 tasks at once, on the game (Next Block) and protocol 42
 
-- At most 2 tasks run at the same time (owner 2026-12-19, third word the same day: "Arbeit auf 2 Aufgaben reduzieren, nur noch kaputte Spiele"; was 4, before that 5): my own step plus running agents and runs, each on its own card; at most 2 of ours In Progress. If more are running when the limit drops, nothing is cut off: no new task starts until the count is back under the limit. At 2, I finish, park (Waiting with who/until when) or hand back a card before I take or start another.
+- Owner 2026-12-21 ~19:57Z: "Du darfst nun 4 Sachen gleichzeitig machen, konzentriert dich auf das Spiel und 42." At ~21:23Z the same day: "Bis zu 6 tasks gleichzeitig". The limit is 6 (own step + agents + runs, and cards In Progress); the work is Next Block and protocol 42 in force, with any red play test still first. Where a line below says 2 or 4, 6 holds. One browser run at a time on the test machine and the seat rules stay.
+
+- At most 6 tasks run at the same time (owner 2026-12-21; was 4, and 2 since 2026-12-19, third word the same day: "Arbeit auf 2 Aufgaben reduzieren, nur noch kaputte Spiele"; was 4, before that 5): my own step plus running agents and runs, each on its own card; at most 6 of ours In Progress. If more are running when the limit drops, nothing is cut off: no new task starts until the count is back under the limit. At 6, I finish, park (Waiting with who/until when) or hand back a card before I take or start another.
 - Until the owner lifts it, the only work is broken games: a game or a line of a game that does not run for players, a red play test, and what a fix for these needs to reach the seats. Everything else (backlog, reviews, tooling, cleanups, new versions that fix nothing a player sees) waits; chat answers, alerts and the daily grid checks go on. This overrides the limit of 10 below and the "take a card when idle" rules for all other cards.
 
 English. Then Go.
