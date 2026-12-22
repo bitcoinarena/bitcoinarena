@@ -5423,6 +5423,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },   // kanban #1487: every peer's word checked before it counts
     db: round.db,   // kanban #1844: its readings kept in the seat's store across a restart (its words through `store`)
     attestorsFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? got.attestors.map((e) => toHex(e.pubkey)) : null; },
+    attestorsWhy: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? null : got.why; },
+    log: (m) => console.log(m),
     peersFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? peerEndpointsOf(got.attestors, round.pubkey) : []; },
     runSource: sourceHosted ? (source, market, listed) => runSourceOnce(source, market, listed) : null,
     opening: () => { const now = round.now(), out = []; for (const [k, d] of drawnContracts) if (d.source && Number(d.window.startMs) <= now && Number(d.window.endMs) > now) out.push({ roundId: fromHex(k), window: d.window, source: d.source, outcomes: d.outcomes, listed: sourcesOfRound(d.c) }); return out; },   // window: kanban #4595, a start kept only at the opening
