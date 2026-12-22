@@ -8,6 +8,9 @@ packages/arena-node/src/server.js async function rerunAndFile(rid, eid) {
 packages/arena-node/src/server.js async function noQuorumStep(rid, eid, s) {
 packages/arena-node/src/server.js function closeLogic(roundIdBytes) {
 packages/arena-node/src/server.js function closeAgain(roundIdBytes) {
+packages/arena-node/src/server.js function closeFailed(rid, e) {
+packages/arena-node/src/server.js function mayRunAgain() {
+packages/arena-node/src/server.js const tryClose = 
 packages/arena-node/src/server.js async function settleTheStakes(roundIdBytes, closed) {
 packages/arena-node/src/finality.js function noQuorumWindow({
 packages/arena-node/src/finality.js function computeFinality(

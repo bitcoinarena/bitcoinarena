@@ -11,6 +11,7 @@ import { b32, wait, say as tell, WINNER, LOSER } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { once, money, asked, inPass, passes, answers, nothing, until, forfeitReopened, pushFinal, paidFinal, closesOf } from './close-leaves-pass-fixture.js';
 import { lockRound, lockAndPlay, closeRound, untilSettled } from './lock-round-fixture.js';
+import { seven, signRun } from './no-quorum-fixture.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
@@ -36,8 +37,27 @@ function failRead(method, at, times = 1) {
     }
     return real.apply(this, args);
   };
+  threwIn.heal = () => { Round.prototype[method] = real; };
   return threwIn;
 }
+/** Every store call of one seat goes through `fault(stack, name)` first: what it returns is thrown. The clock is no store read. */
+function onStore(d, fault) {
+  const names = new Set();
+  for (let p = d.round; p && p !== Object.prototype; p = Object.getPrototypeOf(p))
+    for (const n of Object.getOwnPropertyNames(p))
+      if (n !== 'constructor' && n !== 'now' && typeof Object.getOwnPropertyDescriptor(p, n).value === 'function') names.add(n);
+  for (const n of names) {
+    const real = d.round[n];
+    d.round[n] = function (...args) {
+      const e = fault(new Error().stack, n);
+      if (e) throw e;
+      return real.apply(this, args);
+    };
+  }
+}
+const from = (fn) => (stack) => new RegExp(`at (async )?([\\w$]+\\.)?${fn} \\(`).test(stack);
+const locked = () => new Error(LOCKED);
+const saidLocked = () => errors.filter((l) => l.includes(LOCKED)).length;
 const has = (frames, name) => frames.some((f) => f.startsWith(`at ${name} `));
 const top = (name) => (frames) => frames[0].startsWith(`at ${name} `);
 const nth = (n, at) => { let seen = 0; return (...a) => at(...a) && ++seen === n; };
@@ -165,15 +185,18 @@ CASES['a read that fails every time'] = async () => {
   const failing = await count();
   return { quiet, failing, threw: threwIn.length, said: errors.filter((e) => e.includes(LOCKED)).length };
 };
+/** The first close fails each time it runs, and the next start closes the round. */
 CASES['a first close that fails every time'] = async () => {
   const w = await forfeitReopened(t, { third: true });
   await wait(1200);
   const threwIn = failRead('entriesOf', top('settleTheStakes'), Infinity);
   await w.restartA();
-  await wait(1200);
-  const from = passes, had = threwIn.length;
-  await wait(2000);
-  return { passes: passes - from, tries: threwIn.length - had, said: errors.filter((e) => e.includes(LOCKED)).length };
+  await wait(2500);
+  const tries = threwIn.length, said = saidLocked();
+  threwIn.heal();
+  await w.restartA();
+  await pushFinal(w, w.eids[0]);
+  return { tries, said, paid: await until(() => !!paidFinal(w, w.eids[0]), 4000) };
 };
 
 /** The server is closed while a pass waits for one run's FINAL signatures, and its store with it; another run follows. */
@@ -199,10 +222,10 @@ CASES['a shutdown inside a pass'] = async () => {
 // ---- the first close of a paying round fails at every seat
 /** Two seats, two players, a stake lock each, a replayed game or (`rps`) a head-to-head one: what the federation took and paid once each seat's first close had failed. */
 const START = 300, TICKS = 600;
-const rpsRound = () => lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], finality: { everyMs: 100, maxEveryMs: 200 } }, minScore: 2, endMs: testNow() + Number(msForTicks(2 * START + TICKS).ms) + 6000,
+const rpsRound = () => lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], finality: { everyMs: 100, maxEveryMs: 200, closeAgainMaxMs: 200 } }, minScore: 2, endMs: testNow() + Number(msForTicks(2 * START + TICKS).ms) + 6000,
   round: { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: TICKS, startDeadlineTicks: START } });
-async function paidAfter(fail, { rps = false } = {}) {
-  const threw = fail();
+async function paidAfter(fail, { rps = false, arm = null } = {}) {
+  const threw = fail ? fail() : [];
   let replays = 0;
   const { settleRound } = Verifier.prototype;
   Verifier.prototype.settleRound = function (...args) { replays++; return settleRound.apply(this, args); };
@@ -224,6 +247,7 @@ async function paidAfter(fail, { rps = false } = {}) {
       await lockAndPlay(w, WINNER, { address: true });
       await lockAndPlay(w, LOSER);
     }
+    if (arm) for (const d of w.nodes) arm(d, () => threw.push(d));
     await closeRound(w);
     const got = await untilSettled(w, 15000, { every: true });
     await wait(1500);
@@ -242,6 +266,11 @@ CASES['close: its last read'] = () => paidAfter(() => failRead('get', (() => {
 CASES['close: the replays'] = () => paidAfter(() => failRead('get', (f) => /onRoundClosed/.test(f[0])), { rps: true });
 CASES['close: the watch\'s own start'] = () => paidAfter(() => failRead('get', top('watchFinality')), { rps: true });
 CASES['close: who is in the round'] = () => paidAfter(() => failRead('signerNodes', (f) => /membersKnown/.test(f[0])), { rps: true });
+CASES['close: the look for its game'] = () => paidAfter(null, { arm: (d, threw) => {
+  let armed = true;
+  // not decideOutage's own look, which has its own catch
+  onStore(d, (stack) => (armed && from('headToHeadRound')(stack) && !from('decideOutage')(stack) ? (armed = false, threw(), locked()) : null));
+} });
 /** Who is in the round is never learned: asked again until the result window ends, and no longer. */
 CASES['who is in the round, never learned'] = async () => {
   const w = await rpsRound();
@@ -256,6 +285,103 @@ CASES['who is in the round, never learned'] = async () => {
     await wait(2000);
     return { again: inside > w.nodes.length, after: threwIn.length - had };
   } finally { await w.close(); }
+};
+
+// ---- a paying round of two seats, a winner and a loser
+/** `arm(seat)` once both have played, `inside` in the objection window; `window: false` closes the round and waits for nothing. */
+async function paying(arm, { inside = null, window = true, finality = null } = {}) {
+  const w = await lockRound(finality ? { serveOpts: { finality } } : {});
+  for (const d of w.nodes) d.settlements.retryUnsettled = async () => [];
+  await lockAndPlay(w, WINNER, { address: true });
+  await lockAndPlay(w, LOSER);
+  for (const d of w.nodes) arm?.(d, w);
+  await closeRound(w, { window, inside: inside && (() => inside(w)) });
+  return w;
+}
+const paidOnce = async (w) => {
+  const got = await untilSettled(w, 45000);
+  const winner = toHex(refundKeyOf(WINNER.key));
+  return { state: got.state, settlements: w.port.settlements.length, winnersPaid: [...w.port.payouts.values()].filter((p) => toHex(p.payoutPk) === winner).length };
+};
+/** Each place a pass reads the store from fails once, one a pass: a place is the chain of server.js lines from `ticked` down to the read. */
+CASES['every place of a pass, one after the other'] = async () => {
+  const places = new Set(), failedIn = new Set();
+  const w = await paying(null, { inside: async (x) => {
+    for (const d of x.nodes) onStore(d, (stack) => {
+      const chain = stack.split('\n').slice(2), last = chain.findIndex((l) => /at ticked \(/.test(l)), pass = inPass.getStore();
+      if (last < 0 || pass === undefined || failedIn.has(pass)) return null;
+      const place = chain.slice(0, last + 1).map((l) => (/at (?:async )?([\w.#<>]+)[^\n]*server\.js:(\d+)/.exec(l) || []).slice(1).join(':')).filter(Boolean).join(' < ');
+      if (places.has(place)) return null;
+      places.add(place);
+      failedIn.add(pass);
+      return locked();
+    });
+    for (let had = -1; had < places.size; await wait(700)) had = places.size;
+  } });
+  const paid = await paidOnce(w);
+  await w.close();
+  console.log(`PLACES ${places.size}\n${[...places].join('\n')}`);
+  return { ...paid, reached: ['watchNoQuorum', 'decidedHere', 'moved'].map((fn) => [...places].some((p) => p.includes(`${fn}:`))) };
+};
+/** A pass fails at its first read, past the window: it backs off as any pass there. */
+CASES['a read that fails every time, past the window'] = async () => {
+  const w = await seven({ finality: { everyMs: 100, maxEveryMs: 800, windowMs: 500, rerunMs: 60000 } });
+  let tries = 0;
+  onStore(w.holder, (stack) => (from('watchNoQuorum')(stack) && from('ticked')(stack) ? (tries++, locked()) : null));
+  signRun(w, 'agrees', () => ({}));
+  assert.ok(await until(() => tries > 0, 10000), 'the watch stands');
+  await wait(3000);
+  const got = { tries };
+  await w.close();
+  return got;
+};
+
+// ---- a close that fails for good: before its watch stands (the replays), or in it (the settling)
+const PLACES = { 'before its watch': /at (async )?Verifier\.onRoundClosed /, 'in its watch': /at (async )?settleTheStakes / };
+/** Counts the closes that fail at `place` into `tries`, until `healed()`. */
+const failCloses = (place, tries, healed = () => false) => (d) => onStore(d, (stack) => {
+  if (healed() || !PLACES[place].test(stack.split('\n')[2])) return null;
+  tries.push(d);
+  return locked();
+});
+for (const place of Object.keys(PLACES)) {
+  CASES[`a close that fails for good, ${place}`] = async () => {
+    const tries = [];
+    const w = await paying(failCloses(place, tries), { window: false, finality: { everyMs: 100, maxEveryMs: 200, closeAgainMaxMs: 400, closeGiveUpMs: 2000 } });
+    await wait(4500);
+    const had = tries.length, said = saidLocked(), left = errors.filter((l) => l.endsWith('left to the next start')).length;
+    await wait(1500);
+    await w.close();
+    return { tries: had, after: tries.length - had, said, left };
+  };
+  CASES[`the hour's closes are used up, ${place}`] = async () => {
+    const tries = [];
+    const w = await paying(failCloses(place, tries), { window: false, finality: { everyMs: 100, maxEveryMs: 200, closeAgainMaxMs: 200, failedClosesAnHour: 3 } });
+    await wait(3000);
+    await w.close();
+    return { tries: tries.length };
+  };
+}
+CASES['a close that fails for three seconds'] = async () => {
+  const tries = [];
+  let healed = false, got = null;
+  const fail = failCloses('before its watch', tries, () => healed);
+  const w = await paying((d) => {
+    fail(d);
+    setTimeout(() => { if (!healed) { healed = true; got = { tries: tries.length, said: saidLocked() }; } }, 3000);
+  });
+  const paid = await paidOnce(w);
+  await w.close();
+  return { ...paid, ...got };
+};
+CASES['a shutdown while a close waits to run again'] = async () => {
+  const tries = [];
+  const w = await paying(failCloses('before its watch', tries), { window: false });
+  await wait(500);
+  await w.close();
+  const had = tries.length;
+  await wait(2000);
+  return { again: had > w.nodes.length, after: tries.length - had };
 };
 
 const result = await CASES[process.argv[2]]();
