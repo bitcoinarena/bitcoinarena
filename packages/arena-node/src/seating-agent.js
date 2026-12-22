@@ -2216,6 +2216,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     let justification = null, leftIds = [];
     if (listsPresent && got.justification) {
       let bytes; try { bytes = fromHex(String(got.justification)); } catch { return; }
+      // a held row's justification was verified before it was stored; the same bytes are not checked again (kanban #5943)
       const same = !!held && !!held.justification && Buffer.compare(Buffer.from(held.justification), Buffer.from(bytes)) === 0;
       if (!same) {
         let j; try { j = decodeJustification(bytes); } catch { return; }
