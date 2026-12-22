@@ -68,3 +68,31 @@ test('the lobby loads for the round it really joins, and joins only behind the l
   const fit = go.indexOf('const fitRow ='), load = go.indexOf('ARENACLIENT.loadRound({ roundId: fitRow.id'), held = go.indexOf('if (!files.ready)'), forced = go.indexOf('!force && Number(stakeSats)');
   assert.ok(fit > 0 && fit < load && load < held && held < forced);
 });
+test('#6050 a refusal the browser keeps is not asked of the browser again: the seat is asked, for the list and for a file', async () => {
+  for (const what of ['/hosting/client', '/asset/']) {
+    // a browser that keeps every answer under its address, a 429 too, and gives it back on `force-cache`; the seat refuses once
+    const kept = new Map(); let asked = 0, refused = false;
+    const fetcher = async (url, i) => {
+      if (i.cache === 'force-cache' && kept.has(url)) return kept.get(url)();
+      asked += 1;
+      const no = !refused && url.includes(what); if (no) refused = true;
+      const answer = no ? () => new Response('{}', { status: 429 }) : url.includes('/hosting/client') ? () => new Response(HTML) : () => new Response(new Uint8Array(4));
+      kept.set(url, answer); return answer();
+    };
+    const l = loadGame({ seat: HERE, gameId: G, loads: new Map(), retryMs: 1, fetcher });
+    await Promise.race([l.promise, new Promise((ok) => setTimeout(ok, 1500))]);
+    assert.equal(l.ready, true, `${what}: still loading after ${l.tries} tries, the seat was asked ${asked} times`);
+    assert.equal(l.tries, 1);
+    l.dead = true;
+  }
+});
+test('#6050 a file cut on its way is taken up again with what the browser holds of it', async () => {
+  const modes = []; let cut = true;
+  const fetcher = async (url, i) => {
+    if (url.includes('/hosting/client')) return new Response(HTML);
+    modes.push(i.cache); if (!cut) return new Response(new Uint8Array(4));
+    cut = false; return new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(2)); c.error(new TypeError('network')); } }));
+  };
+  const l = loadGame({ seat: HERE, gameId: G, loads: new Map(), retryMs: 1, fetcher }); await l.promise;
+  assert.equal(l.ready, true); assert.ok(modes.length > 1 && modes.every((m) => m === 'force-cache'));
+});

@@ -53,22 +53,25 @@ export function loadGame({ seat, gameId, listFrom = seat, fetcher = globalThis.f
   const load = { gameId: id, seat: origin, bytes: 0, total: 0, files: 0, count: 0, ready: false, dead: false, tries: 0, promise: null };
   loads.set(held, load);
   // one read, whole: the bytes counted as they come, cut only when none comes for stallMs
-  const read = async (url, onBytes) => {
+  // `anew`: a seat that REFUSED is asked itself again (kanban #6050, devnet 2026-12-22: one 429 was kept by the browser, `force-cache` gave it back
+  // every 3 s and no second request ever left - `Loading the game (starting)` for good). A file cut on its way keeps what the browser holds of it
+  const read = async (url, onBytes, anew) => {
     const stop = new AbortController(); let timer = null, seen = 0;
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), stallMs); };
     try {
       arm();
-      const r = await fetcher(url, { mode: 'cors', cache: 'force-cache', credentials: 'omit', signal: stop.signal });
-      if (!r.ok) throw new Error(`${r.status}`);
+      const r = await fetcher(url, { mode: 'cors', cache: anew ? 'reload' : 'force-cache', credentials: 'omit', signal: stop.signal });
+      if (!r.ok) throw Object.assign(new Error(`${r.status}`), { refused: true });
       const size = Number(r.headers.get('content-length')) || 0, parts = [], body = r.body.getReader();
       for (;;) { arm(); const { done, value } = await body.read(); if (done) break; parts.push(value); seen += value.byteLength; onBytes(seen, size); }
       return parts;
     } finally { clearTimeout(timer); }
   };
   const untilRead = async (url, onBytes, most = Infinity) => {
-    for (let dry = 0; ;) {
+    for (let dry = 0, anew = false; ;) {
       let moved = false;
-      try { return await read(url, (seen, size) => { moved = true; onBytes(seen, size); }); } catch {
+      try { return await read(url, (seen, size) => { moved = true; onBytes(seen, size); }, anew); } catch (e) {
+        anew = !!(e && e.refused);
         load.tries += 1; onBytes(0, 0); dry = moved ? 0 : dry + 1;
         if (dry >= most) return null;
         await new Promise((ok) => setTimeout(ok, retryMs));
