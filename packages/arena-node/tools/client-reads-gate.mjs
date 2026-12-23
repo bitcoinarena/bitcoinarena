@@ -8,6 +8,7 @@
  * its plugins dir - and for each one reads the version its rounds would be created at, max(its manifest's floor, min(the network's newest, the
  * most its pinned client reads)), and puts that to the client itself (src/client-reads.js, the seats' own check of #5110). It FAILS (exit 1) when
  *   - the newest version of a game cannot read the version its rounds would be created at (a bump left it without a readable version), or
+ *   - the newest version's client is past a limit on its version lists (client-reads.js, kanban #6147), so no seat reads it, or
  *   - apps.lock.json's protocolMost for a version says another most than its pinned client reads (the hand-kept pin drifted).
  * An older version of a game is reported, not failed (the duty posts only a family's newest). A game with no hosted client, or one whose
  * client names no list, is said and passed.
@@ -71,6 +72,10 @@ export function gate(regs, { network = Math.max(...SUPPORTED_PROTOCOL_VERSIONS) 
     const range = clientRangeOf(r);
     const required = Math.max(Number(m.requiredProtocolVersion || 0));
     const pin = Number.isInteger(m.maxProtocolVersion) ? null : protocolMostOf(m);
+    if (range.refused) {
+      rows.push({ ...row, client: range.client.slice(0, 8), level: isNewest ? 'fail' : 'warn', ok: !isNewest, why: range.why });
+      continue;
+    }
     if (!range.known) {
       rows.push({ ...row, client: range.client, level: 'skip', ok: true, why: range.client ? range.why : 'no hosted client (its rounds below 40 are played in the frontend)' });
       continue;
