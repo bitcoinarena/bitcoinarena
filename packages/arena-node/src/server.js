@@ -8866,7 +8866,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const fetchedRound = (c, rid) => {
     if (toHex(roundIdOf(c)) !== rid) return null;
     const past = c.seriesId instanceof Uint8Array ? pastSeries.get(toHex(c.seriesId)) : null;
-    return seriesRoundCheck(c, past ? [past] : series).ok ? (namesNoDraw(c) ? { ...c, nodes: [] } : c) : null;
+    return seriesRoundCheck(c, past ? [past] : series).ok ? c : null;
   };
   const roundOfTicket = async (P, t, sigs, seatBases) => {
     const rid = toHex(t.round), row = round.get(t.round);

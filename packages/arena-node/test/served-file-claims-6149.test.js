@@ -116,7 +116,7 @@ const censusOf = () => {
  * The slashed hoster's bond started on chain, and every seat of `s` a holder of the census key with the real release run over its own claims. A
  * holder asked for its share runs `check`, as on a seat. `asked[i]` what seat i answered each ask.
  */
-function holders(s, { nowOf = () => Date.now } = {}) {
+function holders(s, { nowOf = () => Date.now, sends = (ask) => ask } = {}) {
   const clocks = { holdBlocks: 1, returnBlocks: 36, fallbackBlocks: 24 };
   const census = censusOf(), censusHex = toHex(census.key);
   const BOND = 1_000_000n, MATURITY = 600, START_HEIGHT = 400;
@@ -149,7 +149,7 @@ function holders(s, { nowOf = () => Date.now } = {}) {
     const u = new URL(url), i = s.all.findIndex((x) => u.host === `holder-${x.hex}`);
     if (down.has(i)) throw new Error('connect ECONNREFUSED');
     if (u.pathname === '/slash-release') return answer(runs[i].served(u.searchParams.get('start')));
-    if (u.pathname === '/census-sign/commit') { const said = await signers[i].takeCommit(JSON.parse(init.body)); asked[i].push(said.ok ? 'signs' : said.why); return answer(said); }
+    if (u.pathname === '/census-sign/commit') { const said = await signers[i].takeCommit(sends(JSON.parse(init.body))); asked[i].push(said.ok ? 'signs' : said.why); return answer(said); }
     if (u.pathname === '/census-sign/share') return answer(await signers[i].takeShare(JSON.parse(init.body)));
     return { ok: false, status: 404, text: async () => 'no such door' };
   };
@@ -526,6 +526,27 @@ describe('the reads of a slash', { concurrency: true }, () => {
 });
 
 describe('what one request may make a holder do', { concurrency: true }, () => {
+  test('a holder signs neither a fallback nor a payout whose request names a ticket twice, though the outputs are its own', async () => {
+    const s = await seats(4);
+    try {
+      let twice = true;
+      const w = holders(s, { sends: (ask) => (twice && ask.claims ? { ...ask, claims: [...ask.claims, ...ask.claims] } : ask) });
+      const refused = () => [1, 2, 3].map((i) => w.asked[i].at(-1));
+      await s.post(0, s.tickets.open('a')(payToOf(1)));
+      await s.quiet();
+      assert.equal(await w.fallback(0), null);
+      assert.deepEqual(refused(), Array(3).fill('the request names a ticket twice'));
+      twice = false;
+      paid(await w.fallback(0), payToOf(1));
+      await s.post(0, s.tickets.open('b')(payToOf(2)));
+      await s.quiet();
+      twice = true;
+      w.clear();
+      assert.equal(await w.payout(0), null);
+      assert.deepEqual(refused(), Array(3).fill('the request names a ticket twice'));
+    } finally { await s.close(); }
+  });
+
   test('a claim the door already holds is answered without its ticket being read again; another payTo is read', async () => {
     const s = await seats(2);
     try {
@@ -597,6 +618,7 @@ describe('what one request may make a holder do', { concurrency: true }, () => {
         const t0 = performance.now();
         const took = await hooks.claims.take(PROOF, request);
         const first = performance.now() - t0;
+        await wait(20);   // the beat a hold delayed fires before it is stopped
         clearInterval(beat);
         console.log(`6149 measured: ${request.length} claims in a request, ${bytes} bytes; a holder that had none took ${took.asked.size} in ${Math.round(first)} ms, longest hold ${Math.round(worst)} ms (${took.why})`);
         const times = [];
