@@ -7558,6 +7558,103 @@
   "pathParams": []
  },
  {
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": [],
+  "method": "GET",
+  "path": "/slash-entry-proofs",
+  "params": "query round (hex 32), id (hex 32, optional)",
+  "auth": "none",
+  "returns": "200 JSON {round, closed, proofs:[{id, inTime}]}, with id {round, id, inTime, bytes}; 400/404",
+  "purpose": "A slash whose table could not settle every entry keeps a part in its escrow for 30 days. Until that close anyone may prove that an entry stood in the round. This lists the ids of the proofs this seat holds, 1024 at most, or shows one of them by its id. From the close until 6 blocks after it only the proofs this seat held at the close.",
+  "audience": "node-to-node",
+  "line": 20360,
+  "summary": "Entry proofs of a slashed round",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "type": "string",
+    "description": "Round id, 64 hex (32 bytes)."
+   },
+   {
+    "name": "id",
+    "required": false,
+    "type": "string",
+    "description": "Proof id, 64 hex: that proof with its bytes."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{round, closed (the round takes no more proofs), proofs:[{id, inTime (held at the close)}]}; with id: {round, id, inTime, bytes (hex)}."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Malformed round or proof id."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "This seat shows no proof with that id."
+   }
+  ]
+ },
+ {
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "none",
+  "pathParams": [],
+  "method": "POST",
+  "path": "/slash-entry-proofs",
+  "params": "query round (hex 32); body JSON {proof, toAll?}",
+  "auth": "none: the proof stands on the signatures in it",
+  "returns": "200 JSON {ok, kept}; 400/409/503",
+  "purpose": "A slash whose table could not settle every entry keeps a part in its escrow for 30 days. Until that close anyone may prove that an entry stood in the round. A proof is the entry's contract with five FINAL signatures on its run and that run's result, or with the round's lock-set certificate. It is checked, kept, and handed to the escrow's signers.",
+  "audience": "player/page",
+  "line": 20360,
+  "summary": "Prove an entry of a slashed round",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "type": "string",
+    "description": "Round id, 64 hex (32 bytes)."
+   }
+  ],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "{proof (hex), toAll (optional, true from a sender that hands it to every signer itself)}."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok:true, kept (false when it was held already)}."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Malformed round id or body."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "The proof does not stand, or the round takes no more proofs."
+   },
+   {
+    "status": "503",
+    "contentType": "text/plain",
+    "description": "This seat reads no escrow of that round that waits for proofs."
+   }
+  ]
+ },
+ {
   "method": "GET",
   "path": "/slashes",
   "params": "none",

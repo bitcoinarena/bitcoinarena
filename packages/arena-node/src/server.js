@@ -8450,7 +8450,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
     fetchProof: (id) => proofBytesFetched(id), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
     lossesFor: slashLossesFor, lossesOn: slashLossesOver, roundRules: (contract, rid) => { const f = pluginForRound(contract, hosted); return { committee: roundSeatKeys(contract, rid).map(fromHex), headToHead: f.ok && f.headToHead === true }; },
-    ownProofs: async (contract, rid) => entryProofsOf((ownAuditRun(rid) || { entries: [] }).entries, lockSets.certified(rid)), handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
+    spenderOf: chainSpenderOf, ownProofs: async (contract, rid) => entryProofsOf((ownAuditRun(rid) || { entries: [] }).entries, lockSets.certified(rid)), handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     portFor: (fid) => portOfFederation(fromHex(fid)), scriptOf: (address) => addressScript(address, HRP_OF[censusKey.network] || 'tb'),
     reserveKeyOf: (fid) => reserveKeyFor(fid), keepReserveRow: (row) => round.putDonationOutputs([row]), urlOf: urlOfSeat,
     heldKey: (k) => new CensusKeyStore(round.db).held(k), thresholdOf: censusKey.scan.thresholdOf, holdersOf: (k, h) => censusKey.scan.holdersAt(k, h), signer: () => (slashStarter ? slashStarter.signer : null),
@@ -20360,9 +20360,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (slashRelease && url.pathname === '/slash-entry-proofs' && (req.method === 'GET' || req.method === 'POST')) {
         const rid = String(url.searchParams.get('round') || '').toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(rid)) return text(res, 400, 'name a round: ?round=<its id>');
-        if (req.method === 'GET') return json(res, 200, await slashRelease.entryProofsOf(rid));
-        let proof; try { proof = fromHex(String(JSON.parse(Buffer.from(await read(req)).toString('utf8')).proof)); } catch (e) { refusedBody(e); return text(res, 400, 'an entry proof is JSON { proof } in hex'); }
-        const took = await slashRelease.takeEntryProof(rid, proof);
+        if (req.method === 'GET') {
+          const id = url.searchParams.has('id') ? String(url.searchParams.get('id')).toLowerCase() : null, shown = id !== null && !/^[0-9a-f]{64}$/.test(id) ? undefined : await slashRelease.entryProofsOf(rid, id);
+          return shown ? json(res, 200, shown) : text(res, shown === null ? 404 : 400, shown === null ? 'no proof with that id is shown here' : 'name a proof: &id=<its id>');
+        }
+        let proof, toAll; try { const said = JSON.parse(Buffer.from(await read(req)).toString('utf8')); proof = fromHex(String(said.proof)); toAll = said.toAll === true; } catch (e) { refusedBody(e); return text(res, 400, 'an entry proof is JSON { proof } in hex'); }
+        const took = await slashRelease.takeEntryProof(rid, proof, { toAll });
         return took.ok ? json(res, 200, took) : text(res, took.status, took.why);
       }
       const slashed = /^\/slash\/([0-9a-f]{64})$/.exec(url.pathname);

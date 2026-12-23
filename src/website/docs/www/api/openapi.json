@@ -15652,6 +15652,111 @@
     "x-changes-state": true
    }
   },
+  "/slash-entry-proofs": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Entry proofs of a slashed round",
+    "description": "A slash whose table could not settle every entry keeps a part in its escrow for 30 days. Until that close anyone may prove that an entry stood in the round. This lists the ids of the proofs this seat holds, 1024 at most, or shows one of them by its id. From the close until 6 blocks after it only the proofs this seat held at the close.\n\nAccess: none\n\nReturns: 200 JSON {round, closed, proofs:[{id, inTime}]}, with id {round, id, inTime, bytes}; 400/404\n\nSource: `packages/arena-node/src/server.js` line 20360.",
+    "operationId": "get_slash_entry_proofs",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "Round id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "id",
+      "in": "query",
+      "required": false,
+      "description": "Proof id, 64 hex: that proof with its bytes.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{round, closed (the round takes no more proofs), proofs:[{id, inTime (held at the close)}]}; with id: {round, id, inTime, bytes (hex)}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed round or proof id.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "404": {
+      "description": "This seat shows no proof with that id.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Prove an entry of a slashed round",
+    "description": "A slash whose table could not settle every entry keeps a part in its escrow for 30 days. Until that close anyone may prove that an entry stood in the round. A proof is the entry's contract with five FINAL signatures on its run and that run's result, or with the round's lock-set certificate. It is checked, kept, and handed to the escrow's signers.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none: the proof stands on the signatures in it\n\nReturns: 200 JSON {ok, kept}; 400/409/503\n\nSource: `packages/arena-node/src/server.js` line 20360.",
+    "operationId": "post_slash_entry_proofs",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "Round id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "description": "{proof (hex), toAll (optional, true from a sender that hands it to every signer itself)}.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{ok:true, kept (false when it was held already)}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed round id or body.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "The proof does not stand, or the round takes no more proofs.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "503": {
+      "description": "This seat reads no escrow of that round that waits for proofs.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
   "/slash-owing": {
    "get": {
     "tags": [

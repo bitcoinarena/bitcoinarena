@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
-import { holdSlashSpend } from '../../arena-protocol/src/arbitration-tx.js';
+import { arbitrationCommitment, holdReturnSpend, holdSlashSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { decodeSlashEscrowOutputs, encodeSlashEscrowOutputs, encodeSlashPayoutTable, slashEscrowOutputsId, slashPayoutTableId } from '../../arena-protocol/src/slash.js';
 import { escrowWitness, slashEscrowOutput, slashEscrowSpend } from '../../arena-protocol/src/slash-release.js';
@@ -32,13 +32,12 @@ import { compareBytes } from '../../arena-protocol/src/bytes.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { tweakPoint } from '../src/curve.js';
-import { PEER_ANSWER_BYTES } from '../src/peer-read.js';
 import { createCensusSigner } from '../src/census-sign.js';
 import { censusKeyWork } from '../src/census-key-work.js';
 import { createSlashRelease } from '../src/slash-release-run.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
-import { SLASH_CLOSE_SEC, entriesAsRead, entryProofsOf } from '../src/slash-held-run.js';
+import { PROOF_IDS_READ, SLASH_CLOSE_SEC, entriesAsRead, entryProofsOf } from '../src/slash-held-run.js';
 
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const tag = (n) => taggedHash('ARENA/test/HeldRun', Uint8Array.of(n));
@@ -108,18 +107,24 @@ function chain(tip, timeOf) {
         if (mempool.some((m) => m.spends.includes(name))) throw new Error('txn-mempool-conflict');
         if (!(i.sequence & 0x80000000) && c.tip + 1 - o.height < (i.sequence & 0xffff)) throw new Error('non-BIP68-final');
       }
-      mempool.push({ txid, tx, spends: tx.inputs.map((i) => `${display(i.previousTxid)}:${i.previousVout}`) });
+      mempool.push({ txid, tx, hex, spends: tx.inputs.map((i) => `${display(i.previousTxid)}:${i.previousVout}`) });
       return txid;
     },
     mine() {
       c.tip += 1;
       for (const m of mempool.splice(0)) {
+        m.took = m.spends.map((s) => [s, utxo.get(s)]); m.height = c.tip;
         for (const s of m.spends) utxo.delete(s);
         m.tx.outputs.forEach((o, i) => { if (o.script[0] !== 0x6a) utxo.set(`${m.txid}:${i}`, { sats: o.value, script: toHex(o.script), height: c.tip }); });
         c.mined.push(m);
       }
     },
     skip(to) { while (c.tip < to) c.mine(); },
+    /** A reorg that leaves a transaction out: what it spent is unspent again. */
+    undo(txid) { const [m] = c.mined.splice(c.mined.findIndex((x) => x.txid === txid), 1); for (const [s, o] of m.took) utxo.set(s, o); m.tx.outputs.forEach((_, i) => utxo.delete(`${txid}:${i}`)); return m; },
+    rawTx: async (txid) => { const m = c.mined.find((x) => x.txid === txid); return m ? fromHex(m.hex) : null; },
+    spenderOf: async (txid, vout, from, to) => { c.searched.push([from, to]); const m = c.mined.find((x) => x.spends.includes(`${txid}:${vout}`) && x.height >= from && x.height <= to); return m ? { txid: m.txid, height: m.height } : null; },
+    searched: [],
   };
   return c;
 }
@@ -129,7 +134,7 @@ const timeWith = (close) => (h) => (h < close ? T0 + (h - START) * 600 : CLOSE_S
 const escrowPanels = slashEscrowOutput({ ...panels, censusKey: dealt.publicKey, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
 const escrowBare = slashEscrowOutput({ censusKey: dealt.publicKey, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
 const LOSS = 101_000_000n;
-const counted = (n, score = null) => ({ entryId: entryId(entryOf(n)), runId: score === null ? NO_RUN : runOf(resultOf(n, score)) });
+const counted = (n, score = null, read = 'signatures') => ({ entryId: entryId(entryOf(n)), runId: score === null ? NO_RUN : runOf(resultOf(n, score)), read: score === null ? 'none' : read });
 /** What each player of an entry with a run is owed; the entries read are kept in `asked`. */
 const everyRunLoses = (asked = []) => async ({ entries, settled }) => {
   asked.push({ entries, settled });
@@ -148,7 +153,7 @@ function bondOf(n, { start = START, at = start + 2, over = {}, version = 2, spen
   return { n, start, at, spent, known, bare, path, hex, proofBytes, table, bytes, tableId: toHex(slashPayoutTableId(table)), script, spendTxid: display(parseTransaction(serializeSpend({ ...spend.tx, witnesses: [[new Uint8Array(64)]] })).txid), node: person(40 + n).hex };
 }
 
-function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, lossesOn = everyRunLoses(), federations = ROOMY, own = () => [], ports = true, holders = [] } = {}) {
+function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, lossesOn = everyRunLoses(), federations = ROOMY, own = () => [], ports = true, holders = [], started = [], unreadAt = null } = {}) {
   const c = chain(tip, timeWith(close)), urlOf = (k) => `http://seat-${k}`, made = new Map(), dbs = new Map(), logs = [], asked = [];
   for (const b of bonds) {
     if (!b.spent) c.add(b.hex, 0, BOND, b.script, b.start);
@@ -157,28 +162,32 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
   const answer = (body, status = 200) => ({ ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) });
   const live = { ports };
   const doors = new Map();                        // seat -> what stands in for its answers
-  const fetchFn = async (url, init = {}) => {
+  let asking = 0;
+  const fetchFn = async (url, init) => { asking++; try { return await answerTo(url, init); } finally { asking--; } };
+  /** What goes between the seats beside their passes has come to rest. */
+  const quiet = async () => { for (let idle = 0; idle < 50; idle = asking ? 0 : idle + 1) await new Promise((r) => { setImmediate(r); }); };
+  const answerTo = async (url, init = {}) => {
     const u = new URL(url), k = u.host.slice(5), s = made.get(k), body = init.body && JSON.parse(init.body);
     asked.push(`${init.method || 'GET'} ${u.pathname}`);
-    if (doors.has(k)) { const said = await doors.get(k)(u, body, init.method || 'GET'); if (said !== undefined) return said === null ? answer({}, 404) : answer(said); }
+    if (doors.has(k)) { const said = await doors.get(k)(u, body, init.method || 'GET', init.signal); if (said !== undefined) return said === null ? answer({}, 404) : answer(said); }
     if (!s) return answer({}, 404);
     if (u.pathname === '/census-sign/commit') return answer(await s.signer.takeCommit(body));
     if (u.pathname === '/census-sign/share') return answer(await s.signer.takeShare(body));
     if (u.pathname === '/slash-release') return answer(s.run.served(u.searchParams.get('start')));
-    if (u.pathname === '/slash-entry-proofs' && init.method === 'POST') { const t = await s.run.takeEntryProof(u.searchParams.get('round'), fromHex(body.proof)); return answer(t, t.ok ? 200 : t.status); }
-    if (u.pathname === '/slash-entry-proofs') return answer(await s.run.entryProofsOf(u.searchParams.get('round')));
+    if (u.pathname === '/slash-entry-proofs' && init.method === 'POST') { const t = await s.run.takeEntryProof(u.searchParams.get('round'), fromHex(body.proof), { toAll: body.toAll }); return answer(t, t.ok ? 200 : t.status); }
+    if (u.pathname === '/slash-entry-proofs') { const said = await s.run.entryProofsOf(u.searchParams.get('round'), u.searchParams.get('id')); return answer(said, said ? 200 : 404); }
     const carriers = /^\/slash\/([0-9a-f]{64})\/carriers$/.exec(u.pathname);
     if (carriers && init.method === 'POST') { const t = await s.run.takeCarrierPegIn(carriers[1], body); return answer(t, t.ok ? 200 : t.status); }
     return carriers ? answer(s.run.servedCarriers(carriers[1])) : answer({}, 404);
   };
-  const census = [...PANEL, ...HOLDERS.map(([p]) => p)].map((p, i) => ({ pubkey: p.key, txid: b32(10 + i), vout: 0, bondSats: String(5n * BOND), advert: {} }));
+  const census = [...PANEL, ...HOLDERS.map(([p]) => p)].map((p, i) => ({ pubkey: p.key, txid: b32(10 + i), vout: 0, bondSats: String(5n * BOND), advert: {} })).concat(started);
   const holderList = HOLDERS.map(([p, xs]) => ({ key: p.hex, shares: xs.length })), byProof = new Map(bonds.map((b) => [toHex(b.table.proofId), b]));
   const start = (p) => {
     const xs = (HOLDERS.find(([h]) => h.hex === p.hex) || [null, []])[1], shares = xs.length ? { shares: new Map(xs.map((x) => [x, dealt.share(x)])) } : null, db = dbs.get(p.hex) || new DatabaseSync(':memory:'), s = {};
-    s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db, tweakPoint, tipHeight: async () => c.tip, entriesAtTip: async () => census, rawTx: async () => null,
+    s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db, tweakPoint, tipHeight: async () => c.tip, entriesAtTip: async () => census, rawTx: c.rawTx, spenderOf: c.spenderOf,
       unspent: async (t, v) => !!(await c.txOut(t, v)), txOut: c.txOut, fetchProof: async (id) => { const b = byProof.get(toHex(id)); return b && b.known ? b.proofBytes : null; },
       judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId: ROUND, contract }) }), panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => [],
-      lossesFor: async () => ({ ok: false, why: 'no table is built here' }), federations: async () => federations, federationsAt: async () => federations, chainTimeAt: async (h) => c.timeOf(h) * 1000,
+      lossesFor: async () => ({ ok: false, why: 'no table is built here' }), federations: async () => federations, federationsAt: async (h) => { if (h === unreadAt) throw new Error('the records of that height do not read'); return federations; }, chainTimeAt: async (h) => c.timeOf(h) * 1000,
       lossesOn, roundRules: () => ({ committee: committee.map((s2) => s2.key), headToHead: true }), ownProofs: async () => own(p),
       portFor: async (fid) => (live.ports ? { peginAddress: async () => `addr-${p.hex}-${fid}` } : null), scriptOf: scriptOfAddress, reserveKeyOf: async (fid) => reserveKey(fid), keepReserveRow: () => {}, urlOf,
       heldKey: (k) => (shares && toHex(k) === censusHex ? shares : null), thresholdOf: () => THRESHOLD, holdersOf: async () => (holders.length ? holderList : []), signer: () => s.signer, send: c.send, stepMs: 0, fetchFn, log: (x) => logs.push(x) });
@@ -193,10 +202,12 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
   const who = holders.length ? holders : seats;
   for (const p of who) start(p);
   const run = (p) => made.get(p.hex).run;
-  const passAll = async (n = 1, list = who) => { let out = []; for (; n > 0; n--) out = (await Promise.all(list.map(async (p) => (await run(p).pass()).map((x) => ({ by: p.hex, ...x }))))).flat(); return out; };
-  const w = { c, live, run, passAll, start, doors, logs, asked, db: (p) => dbs.get(p.hex), bonds, who,
-    hand: (p, bytes) => run(p).takeEntryProof(RID, bytes),
+  const passAll = async (n = 1, list = who) => { let out = []; for (; n > 0; n--) out = (await Promise.all(list.map(async (p) => (await run(p).pass()).map((x) => ({ by: p.hex, ...x }))))).flat(); await quiet(); return out; };
+  const w = { c, live, run, passAll, quiet, start, doors, logs, asked, db: (p) => dbs.get(p.hex), bonds, who,
+    hand: async (p, bytes) => { const got = await run(p).takeEntryProof(RID, bytes); await quiet(); return got; },
+    late: (p, n, at) => dbs.get(p.hex).prepare('INSERT INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, ?, 0)').run(RID, pid(proofOf(n)), proofOf(n), at),
     has: async (p) => (await run(p).entryProofsOf(RID)).proofs.map((x) => x.id).sort(),
+    kept: (p) => dbs.get(p.hex).prepare('SELECT id FROM slash_entry_proofs ORDER BY id').all().map((x) => x.id),
     /** The escrow spends on the chain, read. */
     closings: () => c.mined.filter((m) => m.tx.outputs[0].script[0] === 0x6a).map((m) => {
       const row = [...dbs.values()].map((db) => db.prepare('SELECT outputs, start FROM slash_escrow_props WHERE txid = ?').get(m.txid)).find(Boolean);
@@ -223,7 +234,7 @@ test('E5, E6: a proof one signer held at the close is in the closing; before the
     assert.equal(w.c.mempool.length, 0, `block ${h}`);
     assert.ok(PANEL.every((p) => !w.db(p).prepare('SELECT 1 FROM slash_escrow_props').get()), `no signature at block ${h}: ${waits(said)}`);
   }
-  assert.deepEqual(await w.has(B[0]), [pid(proofOf(1))], 'read at A\'s door after the close');
+  assert.deepEqual(w.kept(B[0]), [pid(proofOf(1))], 'read at A\'s door after the close');
   w.c.skip(BUILT);
   await w.passAll(2);
   w.c.mine();
@@ -347,6 +358,282 @@ test('the census key\'s leaf closes an escrow with no panels: the request names 
   w.c.mine();
   const [x] = w.closings();
   assert.deepEqual([x.named, x.pays, x.locktime], [[pid(proofOf(1))], { [playerOf(1)]: LOSS }, CLOSE_SEC - 1]);
+});
+
+/** To the first block a closing of the first bond may be built at, a pass at each block of the window. */
+const toBuilt = async (w, close = CLOSE, list = undefined) => { for (let h = close; h <= close + 6; h++) { w.c.skip(h); await w.passAll(1, list); } };
+
+test('a panel member that serves junk at every door stops nobody: the closing goes out beside it', async () => {
+  const bad = B[3], honest = PANEL.filter((p) => p !== bad), p1 = pid(proofOf(1)), unknown = toHex(b32(0xee));
+  const closingOver = (b, ids) => toHex(encodeSlashEscrowOutputs({ version: 2, tableId: fromHex(b.tableId), loadHeight: BUILT - 2, marginMsat: 0n, marginOff: 'reserves', outputs: [{ value: 1n, script: scriptOfAddress('x'), pays: 'reserves' }], closing: { first: null, proofs: ids.map(fromHex), entries: [] } }));
+  const lists = { empty: { round: RID, closed: true, proofs: [] }, null: null, holes: { proofs: [null] }, number: { proofs: 5 }, 'an id that is none': { proofs: [{ id: 7, inTime: true }, { id: unknown, inTime: true }] } };
+  await Promise.all(Object.entries(lists).map(async ([name, list]) => {
+    const w = world(), b = w.bonds[0], like = { escrow: `${b.spendTxid}:2`, path: 'release', outputsId: unknown, loadHeight: BUILT - 2, outputs: closingOver(b, [p1, unknown].sort()) };
+    let read = 0;
+    w.doors.set(bad.hex, (u, body, method) => {
+      if (u.pathname === '/slash-entry-proofs' && method === 'GET') { read++; return u.searchParams.has('id') ? { id: unknown, bytes: 5, inTime: true } : list ?? {}; }
+      if (u.pathname.endsWith('/carriers')) return { carriers: 5 };
+      return u.pathname === '/slash-release' ? { release: { table: 'zz' }, escrow: { proposals: [null, 7, { ...like, outputs: 'zz' }, { ...like, signatures: 5 }, { ...like, outputsId: toHex(b32(0xed)), own: { node: A[0].hex, signature: null }, signatures: [null, { node: 5 }] }] } } : undefined;
+    });
+    await w.hand(A[0], proofOf(1));
+    await w.passAll(1, honest);
+    await toBuilt(w, CLOSE, honest);
+    await w.passAll(1, honest);
+    assert.ok(read > 1, `${name}: its list was read`);
+    assert.equal(w.c.mempool.length, 1, `${name}: closed`);
+  }));
+});
+
+test('one proposal that throws ends no pass, and a real signature beside junk counts', async () => {
+  const w = world({ unreadAt: BUILT - 2 }), b = w.bonds[0], bad = B[3], up = [A[0], A[1], A[2], B[0], B[1], bad];   // t of panel B needs the one that serves junk too
+  const closing = toHex(encodeSlashEscrowOutputs({ version: 2, tableId: fromHex(b.tableId), loadHeight: BUILT - 2, marginMsat: 0n, marginOff: 'reserves', outputs: [{ value: 1n, script: scriptOfAddress('x'), pays: 'reserves' }], closing: { first: null, proofs: [decodeSlashEntryProof(proofOf(1)).id], entries: [] } }));
+  w.doors.set(bad.hex, (u) => {
+    if (u.pathname !== '/slash-release') return undefined;
+    const said = w.run(bad).served(u.searchParams.get('start'));
+    if (said.escrow) said.escrow.proposals = [null, { escrow: `${b.spendTxid}:2`, path: 'release', outputs: 'zz', loadHeight: 1 }, { escrow: `${b.spendTxid}:2`, path: 'release', outputsId: 'ab'.repeat(32), loadHeight: BUILT - 2, outputs: closing }, ...said.escrow.proposals.map((p) => ({ ...p, signatures: [null, { node: A[3].hex, signature: 7 }, ...p.signatures] }))];
+    return said;
+  });
+  await w.hand(A[0], proofOf(1));
+  await w.passAll(1, up);
+  await toBuilt(w, CLOSE, up);
+  await w.passAll(1, up);
+  assert.equal(w.c.mempool.length, 1);
+  assert.ok(w.logs.some((l) => /is left out: the records of that height do not read/.test(l)));
+});
+
+test('a seat that lacks the confirmed table takes it from the next peer when the first serves none that reads', async () => {
+  const w = world(), late = A[1];
+  w.db(late).exec('DELETE FROM slash_spends');
+  let asked = 0;
+  w.doors.set(A[0].hex, (u) => { if (u.pathname !== '/slash-release') return undefined; asked++; return { release: { table: 'zz' }, fallback: { table: 7 } }; });
+  await w.passAll(1, [late]);
+  assert.ok(asked > 0 && w.db(late).prepare('SELECT 1 FROM slash_confirmed').get());
+});
+
+test('a door that lists a thousand proofs and shows none is left after the first eight', async () => {
+  const w = world(), bad = B[3], asks = [];
+  await w.passAll(1, [A[1]]);
+  w.doors.set(bad.hex, (u) => { if (u.pathname !== '/slash-entry-proofs') return undefined; asks.push(u.search); return u.searchParams.has('id') ? { bytes: 'ff' } : { closed: true, proofs: range(1000).map((i) => ({ id: `${i}`.padStart(64, '0'), inTime: true })) }; });
+  w.c.skip(CLOSE + 1);
+  await w.passAll(1, [A[1]]);
+  assert.equal(asks.length, 1 + 8);
+});
+
+test('E5: a proof another signer held at the close, taken in the 6 blocks after it, was held in time here too: no closing without it is signed', async () => {
+  const holders = HOLDERS.map(([p]) => p), w = world({ bonds: [bondOf(1, { bare: true })], holders });
+  await w.passAll();
+  w.c.skip(CLOSE - 1);
+  w.late(holders[0], 1, CLOSE - 1);
+  w.c.skip(CLOSE + 1); await w.passAll();
+  assert.deepEqual(w.kept(holders[1]), [pid(proofOf(1))]);
+  w.c.skip(BUILT + 1);
+  assert.match((await askHolder(w, holders[1], [])).why, /lacks the proof .* held in time/);
+});
+
+test('E4: from the close + 4 a dishonest signer shows one proof to two signers and another to a third: what it handed over is handed on by nobody, and all sign one closing', async () => {
+  const bad = B[3], honest = PANEL.filter((p) => p !== bad), w = world(), shows = new Map([[A[1].hex, 2], [B[1].hex, 2], [B[0].hex, 3]]), [p1, p2, p3] = [1, 2, 3].map((n) => pid(proofOf(n)));
+  let to = null;
+  w.doors.set(bad.hex, (u, body, method) => {
+    if (u.pathname !== '/slash-entry-proofs' || method !== 'GET' || !to) return null;
+    const n = shows.get(to), id = u.searchParams.get('id');
+    return id ? { id, bytes: toHex(proofOf(n)), inTime: true } : { round: RID, closed: true, proofs: n ? [{ id: pid(proofOf(n)), inTime: true }] : [] };
+  });
+  await w.hand(A[0], proofOf(1));
+  await w.passAll(1, honest);
+  for (let h = CLOSE; h < CLOSE + 4; h++) { w.c.skip(h); await w.passAll(1, honest); }
+  w.c.skip(CLOSE + 5);
+  for (const p of honest) { to = p.hex; await w.passAll(1, [p]); }
+  assert.deepEqual([w.kept(A[1]), w.kept(B[0])], [[p1, p2].sort(), [p1, p3].sort()]);
+  assert.deepEqual([await w.has(A[1]), await w.has(B[0])], [[p1], [p1]], 'in the window a door shows only what its seat held at the close itself');
+  await w.passAll(1, honest);
+  assert.deepEqual([w.kept(A[0]), w.kept(A[2])], [[p1], [p1]]);
+  w.c.skip(BUILT);
+  await w.passAll(3, honest);
+  assert.equal(w.c.mempool.length, 1);
+  w.c.mine();
+  const [x] = w.closings();
+  assert.deepEqual([x.named, x.pays], [[p1, p2, p3].sort(), Object.fromEntries([1, 2, 3].map((n) => [playerOf(n), LOSS]))]);
+  assert.deepEqual((await w.run(A[1]).entryProofsOf(RID)).proofs.find((p) => p.id === p2).inTime, false, 'shown after the close + 6, and not as held at the close');
+});
+
+test('a started bond in the census blocks a closing only where this seat has not read it, and then until its return + 6', async () => {
+  const hold = b32(0x3a); hold[0] = 0x3b;         // not the same read backwards
+  const started = [{ pubkey: person(60).key, txid: b32(0x3c), vout: 0, bondSats: String(BOND), advert: {}, hold: { txid: toHex(hold), vout: 0, height: START + 5 } }];
+  for (const read of [true, false]) {
+    const w = world({ started });
+    if (read) for (const p of PANEL) w.db(p).prepare("INSERT INTO slash_holds (start, height, round_id, proof_id, node, bond, seen_ms) VALUES (?, ?, ?, ?, ?, 'x:0', 0)").run(display(hold), START + 5, '77'.repeat(32), '78'.repeat(32), person(60).hex);
+    await w.hand(A[0], proofOf(1));
+    await w.passAll();
+    await toBuilt(w);
+    const said = await w.passAll();
+    assert.equal(w.c.mempool.length, read ? 1 : 0, read ? 'a bond of another round, read, blocks nothing' : 'unread');
+    if (read) continue;
+    assert.match(waits(said), /a started bond this seat has not read/);
+    w.c.skip(START + 5 + 36 + 6); await w.passAll(2);
+    assert.equal(w.c.mempool.length, 1);
+  }
+});
+
+// A SECOND BOND THAT STARTS 40 BLOCKS LATER, its return open from block 476, and a first close at block 500
+const LATE = { start: START + 40, spent: false }, LATE_CLOSE = 500;
+const spendOf = (b, sequence, extra = []) => {
+  const { tx } = holdReturnSpend({ hold: { txid: fromHex(b.hex).reverse(), vout: 0, value: BOND, script: b.script }, bondMaturity: 0, returnBlocks: sequence, toScript: scriptOfAddress('owner'), feeSats: 500n });
+  return toHex(serializeSpend({ ...tx, outputs: [...extra, ...tx.outputs], witnesses: [[new Uint8Array(64)]] }));
+};
+/** That bond spent in block 480, the first one's closing due at block 506. */
+async function lateSpent({ known = true, sequence = clocks.returnBlocks, table = false } = {}) {
+  const bond = bondOf(2, { ...LATE, known }), w = world({ bonds: [bondOf(1), bond], close: LATE_CLOSE, tip: 470 });
+  await w.hand(A[0], proofOf(1));
+  await w.passAll();
+  w.c.skip(479);
+  const txid = await w.c.send(spendOf(bond, sequence, table ? [arbitrationCommitment(bond.table.proofId, LATE.start, fromHex(bond.tableId))] : []));
+  w.c.mine();
+  assert.equal(await w.c.txOut(bond.hex, 0), null);
+  return { w, bond, txid };
+}
+
+test('a bond that went back to its owner blocks no closing, whether its fraud proof is read or not, and whatever its owner wrote into the return', async () => {
+  await Promise.all([{}, { known: false }, { table: true }, { known: false, table: true }].map(async (how) => {
+    const { w } = await lateSpent(how);
+    for (let h = 482; h < LATE_CLOSE; h += 3) { w.c.skip(h); await w.passAll(); }
+    await toBuilt(w, LATE_CLOSE);
+    const said = await w.passAll();
+    assert.equal(w.c.mempool.length, 1, `${JSON.stringify(how)}: ${waits(said)}`);
+  }));
+});
+
+test('what spent a hold is read 6 blocks deep and kept; a reorg that takes the spend back drops it, and the hold is looked at again', async () => {
+  const { w, bond, txid } = await lateSpent(), kept = () => { const r = w.db(A[0]).prepare('SELECT spent_txid AS t, spent_height AS h, spent_table AS n FROM slash_holds WHERE start = ?').get(bond.hex); return [r.t, r.h, r.n]; };
+  w.c.skip(484); await w.passAll();
+  assert.deepEqual(kept(), [null, null, null], '5 deep');
+  w.c.skip(485); await w.passAll();
+  assert.deepEqual(kept(), [txid, 480, 0]);
+  const read = w.c.searched.length;
+  await w.passAll();
+  assert.equal(w.c.searched.length, read, 'once a block');
+  assert.ok(w.c.searched.every(([from, to]) => to - from < 36));
+  // MINED AGAIN THREE BLOCKS LATER, then not at all
+  const again = w.c.undo(txid);
+  w.c.tip = 488; w.c.mempool.push(again); w.c.mine(); assert.equal(again.height, 489);
+  await w.passAll();
+  assert.deepEqual(kept(), [null, null, null]);
+  for (let h = 490; h < 497; h++) { w.c.skip(h); await w.passAll(); }
+  assert.deepEqual(kept(), [txid, 489, 0]);
+  w.c.undo(txid);
+  w.c.skip(498); await w.passAll();
+  assert.deepEqual(kept(), [null, null, null], 'unspent again');
+});
+
+test('a hold spent by a table this seat lacks: of this round it is waited for, of no known round for 31 days of block time after the spend', async () => {
+  for (const known of [true, false]) {
+    const { w } = await lateSpent({ known, sequence: clocks.holdBlocks, table: true });
+    for (let h = 482; h < LATE_CLOSE; h += 3) { w.c.skip(h); await w.passAll(); }
+    await toBuilt(w, LATE_CLOSE);
+    assert.match(waits(await w.passAll()), known ? /the table that spent the hold .* is not read here/ : /this seat cannot read its proof/);
+    const spentSec = w.c.timeOf(480), was = w.c.timeOf;
+    for (const [past, sent] of [[0, 0], [1, known ? 0 : 1]]) {
+      const tip = w.c.tip + 1;
+      w.c.timeOf = (h) => (h < tip ? was(h) : spentSec + 31 * 86400 + past);
+      w.c.mine(); await w.passAll(2);
+      assert.equal(w.c.mempool.length, sent, `known ${known}, 31 days and ${past} s`);
+    }
+  }
+});
+
+test('point 5: how the table read a run decides, and nothing a signer holds alone: with five FINALs at one signer for a run the table read by five signatures all build one closing', async () => {
+  const run = (n, score) => toHex(runOf(resultOf(n, score))), [low, high] = [700, 900].sort((a, b) => (run(1, a) < run(1, b) ? -1 : 1));
+  // counted run and how it was read, the proof one signer holds -> the run read
+  const cases = [['signatures', high, high, high], ['signatures', low, high, high], ['signatures', high, low, low], ['finals', low, high, low], ['finals', high, low, low]];
+  await Promise.all(cases.flatMap((c) => [[...c, CLOSE - 1], [...c, CLOSE + 9]]).map(async ([read, countedRun, provenRun, stands, seen]) => {
+    const asked = [], w = world({ bonds: [bondOf(1, { over: { counted: [counted(1, countedRun, read)] } })], lossesOn: everyRunLoses(asked) }), p = pid(proofOf(1, provenRun)), late = seen > CLOSE;
+    const name = `${read} ${countedRun === low ? 'low' : 'high'}, proof ${provenRun === low ? 'low' : 'high'}, seen at ${seen}`;
+    await w.passAll();
+    const hold = () => w.db(A[2]).prepare('INSERT INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, ?, 0)').run(RID, p, proofOf(1, provenRun), seen);
+    if (!late) hold();
+    w.c.skip(CLOSE + 5); await w.passAll();
+    if (late) hold();
+    w.c.skip(BUILT);
+    await w.passAll(1, [A[2]]);
+    assert.deepEqual([...new Set(asked.map((a) => a.entries[0].runId))], [run(1, stands)], name);
+    await w.passAll(2);
+    assert.deepEqual(new Set(asked.map((a) => a.entries[0].runId)), new Set(late ? [run(1, stands), run(1, countedRun)] : [run(1, stands)]), name);
+    const signed = PANEL.flatMap((s) => w.db(s).prepare('SELECT outputs FROM slash_escrow_props WHERE signature IS NOT NULL').all().map((r) => decodeSlashEscrowOutputs(new Uint8Array(r.outputs))));
+    const over = signed.filter((o) => o.closing.proofs.length), without = signed.filter((o) => !o.closing.proofs.length), ids = (list) => new Set(list.map((o) => toHex(slashEscrowOutputsId(o)))).size;
+    assert.deepEqual([over.length, ids(over), ids(without)], [8, 1, late ? 1 : 0], `${name}: every signer signed the closing over the proof, and one set of proofs is one closing`);
+    w.c.mine();
+    const [x] = w.closings();
+    assert.deepEqual(x.pays, { [playerOf(1)]: LOSS });
+    if (!late) assert.deepEqual(x.named, [p], name);
+  }));
+});
+
+test('a version 2 table that holds nothing back has no closing: its escrow is spent as one of version 1, and it closes no door and blocks no other bond', async () => {
+  const entry = { entryId: entryId(entryOf(1)), playerPubkey: b32(0xa1), lossMsat: LOSS }, w = world({ bonds: [bondOf(1, { over: { heldSats: 0n, entries: [entry] } })] });
+  assert.equal((await w.hand(A[0], proofOf(1))).status, 503);
+  w.c.skip(BUILT); await w.passAll(2); w.c.mine();
+  const [x] = w.closings();
+  assert.deepEqual([x.version, x.closing, x.locktime, x.outputs[0].pays], [2, null, 0, 'player_carrier']);
+});
+
+test('a signer that never answers holds up neither the pass that hands proofs in and takes them, nor any other signer', async () => {
+  const w = world({ own: (p) => (p === A[0] ? [1, 2, 3].map((n) => proofOf(n)) : []) }), slow = A[1];
+  let hung = 0;
+  w.doors.set(slow.hex, (u, body, method) => { if (u.pathname !== '/slash-entry-proofs') return undefined; hung++; return new Promise(() => {}); });
+  const others = PANEL.filter((p) => p !== slow), pass = (p) => Promise.race([w.run(p).pass(), new Promise((_, no) => { setTimeout(() => no(new Error('the pass waits')), 5000).unref(); })]);
+  const settle = () => new Promise((r) => { setTimeout(r, 300); });
+  for (const p of others) await pass(p);
+  await settle();
+  assert.ok(hung > 0);
+  for (const p of others) assert.equal(w.kept(p).length, 3, 'the others have them');
+  w.c.skip(CLOSE + 1);
+  for (const p of others) await pass(p);
+  await settle();
+  const asks = hung;
+  for (const p of others) await pass(p);
+  await settle();
+  assert.equal(hung, asks, 'one question at a time');
+});
+
+test('while a closing waits for the proofs it names, one signer\'s answers share one time limit', async () => {
+  const w = world(), bad = A[0], signals = new Set();
+  await w.passAll();
+  w.c.skip(CLOSE + 5); await w.passAll();
+  for (const n of [1, 2, 3]) w.late(bad, n, CLOSE + 9);
+  w.c.skip(BUILT);
+  await w.passAll(1, [bad]);
+  let asks = 0;
+  w.doors.set(bad.hex, (u, body, method, signal) => { if (u.pathname === '/slash-entry-proofs') { asks++; signals.add(signal); } return undefined; });
+  await w.passAll(1, [A[1]]);
+  assert.deepEqual([asks, signals.size, w.kept(A[1]).length], [4, 1, 3], 'the list and three proofs');
+});
+
+test('the largest round closes: 256 entries, each proven by the round\'s certificate and by its FINALs, handed in by one seat and signed by three holders', async () => {
+  const holders = HOLDERS.map(([p]) => p), ns = range(256), entries = ns.map((n) => ({ ...entryOf(1), playerPubkey: taggedHash('ARENA/test/Wide', Uint8Array.of(n)), worldSecret: taggedHash('ARENA/test/WideSecret', Uint8Array.of(n)) }));
+  const ids = entries.map((e) => entryId(e)), set = lockSetOf({ roundId: ROUND, entries: ids }), atMs = contract.entryCloseMs + 10n;
+  const certificate = encodeLockSetCertificate({ set, sigs: committee.slice(0, 5).sort((a, b) => compareBytes(a.key, b.key)).map((s) => ({ key: s.key, atMs, sig: schnorr.sign(lockSetSignatureId({ setId: lockSetId(set), atMs }), s.secret) })) });
+  const own = entries.flatMap((e, i) => {
+    const entry = encodeEntryContract(e), result = { ...resultOf(1), playerPubkey: e.playerPubkey }, finals = committee.slice(0, 5).map((s) => signFinalSig({ roundId: ROUND, entryId: ids[i], runId: runOf(result), signerPubkey: s.key, signedAtMs: windowsOf(contract).finalAfterMs + 1n }, (d) => schnorr.sign(d, s.secret)));
+    return [encodeSlashEntryProof({ kind: PROVEN_BY_LOCK_SET, entry, certificate }), encodeSlashEntryProof({ kind: PROVEN_BY_FINALS, entry, result: encodePlayerResult(result), finals })];
+  });
+  const byId = new Map(entries.map((e, i) => [toHex(ids[i]), toHex(e.playerPubkey)]));
+  const lossesOn = async ({ entries: read }) => ({ ok: true, losses: new Map(read.filter((e) => e.runId).map((e) => [byId.get(e.entryId), 1_000_000n])), entryIds: new Map(read.map((e) => [byId.get(e.entryId), fromHex(e.entryId)])) });
+  const w = world({ bonds: [bondOf(1, { bare: true })], holders, own: (p) => (p === holders[0] ? own : []), lossesOn });
+  const all = async (list) => { for (let i = 0; i < 1200 && !list.every((p) => w.kept(p).length === 512); i++) await new Promise((r) => { setTimeout(r, 50); }); return list.map((p) => w.kept(p).length); };
+  const t0 = Date.now(), posts = () => w.asked.filter((x) => x === 'POST /slash-entry-proofs').length;
+  await w.passAll();
+  assert.deepEqual(await all(holders), [512, 512, 512, 512]);
+  await w.quiet();
+  console.log(`  512 proofs handed to three signers in ${Date.now() - t0} ms, ${posts()} posts`);
+  w.db(holders[1]).exec('DELETE FROM slash_entry_proofs');   // it takes them all again after the close
+  w.c.skip(CLOSE); await w.passAll();
+  assert.deepEqual(await all([holders[1]]), [512]);
+  w.c.skip(CLOSE + 5); await w.passAll();
+  w.c.skip(BUILT + 1); await w.passAll(2);
+  assert.equal(w.c.mempool.length, 1);
+  w.c.mine();
+  const [x] = w.closings();
+  assert.deepEqual([x.named.length, Object.keys(x.pays).length, Object.values(x.pays).reduce((a, b) => a + b, 0n)], [512, 256, 256_000_000n]);
+  assert.equal(posts(), 512 * 3, 'each proof once to each signer');
 });
 
 test('E7: two bonds of one round pay 101,000 sat in all; the second closing names the first, and a proof after the first close counts for neither', async () => {
@@ -517,15 +804,18 @@ test('the door: a proof that does not stand is refused, one of another round fin
   assert.equal(posts(), then, 'each proof once to each signer');
 });
 
-test('the largest honest answer of the door, 256 entries with nine FINALs and a certificate each, fits what a seat reads of a peer', async () => {
+test('no answer of the door grows with the round\'s proofs: 256 entries by both kinds are a list of ids, and one id its bytes', async () => {
   const one = encodeSlashEntryProof({ kind: PROVEN_BY_FINALS, entry: encodeEntryContract(entryOf(1)), result: encodePlayerResult(resultOf(1)), finals: finalsOf(1, 900, committee) });
-  const all = encodeSlashEntryProof({ kind: PROVEN_BY_LOCK_SET, entry: encodeEntryContract(entryOf(1)), certificate: setCertificate(range(256)) }), w = world();
-  await w.hand(A[0], one);
-  for (const i of range(512)) w.db(A[0]).prepare('INSERT INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, 400, 0)').run(RID, `${i}`.padStart(64, '0'), i % 2 ? one : all);
-  const bytes = JSON.stringify(await w.run(A[0]).entryProofsOf(RID)).length;
-  console.log(`  a proof by nine FINALs: ${one.length} bytes, by a certificate of 256 entries: ${all.length}`);
-  console.log(`  the door's answer for 256 entries: ${bytes} bytes of ${PEER_ANSWER_BYTES}`);
-  assert.ok(bytes < PEER_ANSWER_BYTES);
+  const all = encodeSlashEntryProof({ kind: PROVEN_BY_LOCK_SET, entry: encodeEntryContract(entryOf(1)), certificate: setCertificate(range(256)) }), w = world(), id = (i) => `${i}`.padStart(64, '0');
+  const put = (from, to) => { for (let i = from; i < to; i++) w.db(A[0]).prepare('INSERT INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, 400, 0)').run(RID, id(i), i % 2 ? one : all); };
+  const size = async (...x) => JSON.stringify(await w.run(A[0]).entryProofsOf(RID, ...x)).length;
+  put(0, 512);
+  const list = await size(), bytes = await size(id(0));
+  console.log(`  the list of 512 proofs: ${list} bytes; the largest proof by its id: ${bytes}`);
+  assert.ok(list < 100 * 512 && bytes < 20_000);
+  assert.equal(await w.run(A[0]).entryProofsOf(RID, 'ab'.repeat(32)), null);
+  put(512, PROOF_IDS_READ + 200);
+  assert.equal((await w.run(A[0]).entryProofsOf(RID)).proofs.length, PROOF_IDS_READ);
 });
 
 test('what a seat\'s own rows prove: a run with FINALs, one a signer, and the certificate where it names the entry', () => {
@@ -557,6 +847,7 @@ test('GET and POST /slash-entry-proofs at a running seat: a round with no escrow
     const door = `/slash-entry-proofs?round=${RID}`;
     assert.deepEqual(await ask(door), [200, JSON.stringify({ round: RID, closed: false, proofs: [] })]);
     assert.equal((await ask('/slash-entry-proofs?round=zz'))[0], 400);
+    assert.deepEqual([(await ask(`${door}&id=zz`))[0], (await ask(`${door}&id=`))[0], (await ask(`${door}&id=${'ab'.repeat(32)}`))[0]], [400, 400, 404]);
     assert.match((await ask(door, JSON.stringify({ proof: toHex(proofOf(1)) }))).join(), /^503,this seat reads no escrow/);
     for (const body of ['not json', '{}', '{"proof":"zz"}']) assert.equal((await ask(door, body))[0], 400, body);
     assert.notDeepEqual(await ask('/slash-proofs'), await ask('/no-such-door'), 'the older door still answers');
@@ -593,6 +884,10 @@ test('A bitcoind (regtest) takes no closing before the block whose median time i
   const hex = spendWith(closeSec - 1), free = spendWith(0), empty = await raw('51');
   const verdict = async (h) => (await rpc('testmempoolaccept', [h]))[0];
   assert.equal((await verdict(free)).allowed, true, 'the same spend with no lock time would go out now: only the lock time holds it');
+  assert.equal((await verdict(hex))['reject-reason'], 'non-final', 'on the day of the start');
+  const off = `${hex.slice(0, -8)}00000000`;       // its lock time taken off, under the same signatures
+  assert.match((await verdict(off))['reject-reason'], /Schnorr/);
+  await assert.rejects(rpc('generateblock', empty, [off]), /Schnorr/);
   // THE MEDIAN TIME ONE SECOND BEFORE THE CLOSE: no mempool takes it, no block may carry it
   await rpc('setmocktime', closeSec - 1);
   await mine(6, empty);

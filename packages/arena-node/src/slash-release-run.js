@@ -31,7 +31,7 @@ import { fromHex, taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
-import { NAMED_OFFENCES, holdsRest } from './slash-held-run.js';
+import { NAMED_OFFENCES, holdsRest, ofHeldVersion } from './slash-held-run.js';
 import { createLiquidationEscrow } from './liquidation-escrow-run.js';
 import { createServedFilePayout } from './served-file-payout-run.js';   // kanban #4894
 import { fallbackClaims } from '../../arena-protocol/src/served-file-payout.js';
@@ -74,13 +74,13 @@ export const fallbackRank = (proofId, keys, me) => [...keys].sort((a, b) => (toH
  * `federations()` the reserves' view, [{ federation, status, reserveKey, reserveSats, exposureCapSats, reservePending }] (`reservePending`: its guardian seats stand, so it has a key, and this seat has not read it yet); `retired` hex; `portFor(fid hex)` a stake-lock port or null; `scriptOf(address)`;
  * `reserveKeyOf(fid hex)` 33 bytes or null, or a promise of them (the seat's is async); `keepReserveRow(row)`.
  * `urlOf(key hex)`; `heldKey(publicKey)` CensusKeyStore's; `thresholdOf(key hex)`; `holdersOf(key hex, height)` -> [{ key, shares }]; `signer()` this node's census signer or null.
- * `send(hex)`. `claimsOf(fid hex)` the one claims ledger of a liquidating federation, for a slash with no round (liquidation-escrow-run.js).
+ * `chainTimeAt`, `lossesOn`, `roundRules`, `ownProofs`, `spenderOf`: for an escrow that holds a part (slash-held-run.js). `send(hex)`. `claimsOf(fid hex)` the one claims ledger of a liquidating federation, for a slash with no round (liquidation-escrow-run.js).
  */
 export function createSlashRelease({ servedFilePayoutOf = () => null, asker = null, key, secret, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, rawTx, unspent, fetchProof, judge, panelsOf, seatsOf = () => [], lossesFor, handles = () => true,
   federations = async () => [], retired = [], portFor = async () => null, scriptOf, reserveKeyOf = () => null, keepReserveRow = () => {}, urlOf = () => null, heldKey = () => null,
   thresholdOf = () => null, holdersOf = async () => [], signer = () => null, send, claimsOf = async () => null, stepMs = 600000, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = async (txid, vout) => ((await unspent(txid, vout)) ? { confirmations: 1 } : null), federationsAt = async () => federations(), carrierMarginMsat = carrierMarginOf(networkId),
-  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs }) {
+  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null }) {
   // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
   // fetch the caller handed in (server.js hands none: the default fetch caps no body)
   fetchFn = answersUpTo(fetchFn);
@@ -163,7 +163,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   }
 
   // ---- WHAT A PEER SAYS AT ITS DOOR ----
-  const getJson = async (url) => { const r = await fetchFn(url, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 120)}`); return r.json(); };
+  const getJson = async (url, signal = AbortSignal.timeout(20000)) => { const r = await fetchFn(url, { signal }); if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 120)}`); return r.json(); };
 
   /** The hold output a start made, by the start's display txid: what a carrier's peg-in names (#1130). */
   const startOutpoint = (start) => ({ txid: fromHex(start).reverse(), vout: 0 });
@@ -234,13 +234,18 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     const earlier = byNode && me
       ? db.prepare('SELECT start, height, proof_id FROM slash_holds WHERE round_id = ? AND (height < ? OR (height = ? AND (lower(node) < ? OR (lower(node) = ? AND proof_id < ?))))').all(rid, info.height, info.height, me, me, mine)
       : db.prepare('SELECT start, height, proof_id FROM slash_holds WHERE round_id = ? AND (height < ? OR (height = ? AND proof_id < ?))').all(rid, info.height, info.height, mine);
+    // PAST ITS RETURN HEIGHT A HOLD GETS NO TABLE where another bond of the round holds a part (kanban #6134): that escrow's closing waits for this hold until 6 blocks after it and no longer
+    if (await tipHeight() >= info.height + clocks.returnBlocks) for (const r of db.prepare('SELECT start FROM slash_holds WHERE round_id = ? AND start <> ?').all(rid, info.start)) {
+      const conf = await confirmedOf(r.start);
+      if (conf && holdsRest(conf.table)) return undefined;
+    }
     const paid = new Map();
     const pays = (entries) => { for (const e of entries) { const k = toHex(e.playerPubkey); paid.set(k, (paid.get(k) || 0n) + e.lossMsat); } };
     for (const r of earlier) {
       // A TABLE THAT HOLDS A PART COUNTS ONCE THE CHAIN HAS IT, and its closing beside it (kanban #6134); what a peer says of one is no payment
       const conf = await confirmedOf(r.start);
-      if (conf && holdsRest(conf.table)) {
-        const closed = conf.table.outputs.some((o) => o.pays === 'escrow') ? await escrow.closedEntries(r.start) : [];
+      if (conf && ofHeldVersion(conf.table)) {
+        const closed = holdsRest(conf.table) ? await escrow.closedEntries(r.start, info.height) : [];
         if (!closed) return undefined;
         pays([...conf.table.entries, ...closed]);
         continue;
@@ -249,7 +254,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       let bytes = kept ? new Uint8Array(kept.tbl) : null;
       if (!bytes) {
         for (const k of peers.filter((k) => k !== me).slice(0, 32)) {
-          try { const s = await getJson(`${urlOf(k)}/slash-release?start=${r.start}`); const t = s.release || s.fallback; if (t && t.table && !holdsRest(decodeSlashPayoutTable(fromHex(t.table)))) { bytes = fromHex(t.table); break; } } catch { /* the next */ }
+          try { const s = await getJson(`${urlOf(k)}/slash-release?start=${r.start}`); const t = s.release || s.fallback; if (t && t.table && !ofHeldVersion(decodeSlashPayoutTable(fromHex(t.table)))) { bytes = fromHex(t.table); break; } } catch { /* the next */ }
         }
       }
       if (!bytes) return undefined;
@@ -589,6 +594,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       const built = holdSlashSpend({ path, hold: { txid: fromHex(start).reverse(), vout: 0, value: BigInt(h.hold_value), script: new Uint8Array(h.hold_script) }, proofId: fromHex(h.proof_id), slashHeight: h.slash_height, table, tableId, clocks });
       if (!built.ok) return null;
       const txid = display(toHex(parseTransaction(serializeSpend({ ...built.tx, witnesses: [[new Uint8Array(64)]] })).txid));
+      if (h.spent_txid === txid) return { path, txid, tableId: toHex(tableId), table, bytes, height: h.spent_height };   // the hold's spend as read off its block (slash-held-run.js): its outputs may be spent by now
       for (const [i, o] of table.outputs.entries()) {
         const got = await txOut(txid, i + 1).catch(() => null);
         if (got && got.confirmations > 0 && (got.script === undefined || got.script === toHex(o.script)) && (got.sats === undefined || BigInt(got.sats) === o.value)) return { path, txid, tableId: toHex(tableId), table, bytes, height: tip - got.confirmations + 1 };
@@ -602,7 +608,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       confirmedSeen.set(start, tip);
       for (const k of peers.filter((x) => x !== me).slice(0, 32)) {
         let s; try { s = await getJson(`${urlOf(k)}/slash-release?start=${start}`); } catch { continue; }
-        for (const path of ['release', 'fallback']) if (!found && s[path] && s[path].table) found = await atChain(path, fromHex(s[path].table));
+        for (const path of ['release', 'fallback']) if (!found && s && s[path] && s[path].table) { let bytes; try { bytes = fromHex(s[path].table); } catch { continue; } found = await atChain(path, bytes); }
         if (found) break;
       }
     }
@@ -749,7 +755,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     payoutFeeMsat: carrierPayoutFeeMsat });
   const escrow = createSlashEscrow({ asker, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf, signer, urlOf,
     fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, payOn,
-    chainTimeAt, lossesOn, roundRules, ownProofs });
+    chainTimeAt, lossesOn, roundRules, ownProofs, rawTx, spenderOf });
   // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
   const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
     payoutOf: servedFilePayoutOf, now, log, chainTimeAt });
