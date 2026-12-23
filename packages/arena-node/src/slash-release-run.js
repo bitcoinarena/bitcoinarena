@@ -31,7 +31,7 @@ import { fromHex, taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
-import { NAMED_OFFENCES, holdsRest, ofHeldVersion } from './slash-held-run.js';
+import { DEEP_BLOCKS, NAMED_OFFENCES, holdsRest, ofHeldVersion } from './slash-held-run.js';
 import { createLiquidationEscrow } from './liquidation-escrow-run.js';
 import { createServedFilePayout } from './served-file-payout-run.js';   // kanban #4894
 import { fallbackClaims } from '../../arena-protocol/src/served-file-payout.js';
@@ -58,6 +58,8 @@ const RELEASE_MOVES = Object.freeze({ [RELEASE.NONE]: [RELEASE.PROPOSED], [RELEA
  */
 export const RELEASE_BUILDS_PER_MEMBER = 2;
 export const RELEASE_PROPOSALS_PER_MEMBER = 4;
+/** The most proposals of one door read in search of a confirmed table: what a member of two panels of seven keeps at most, its own beside four of each other member. */
+const SERVED_PROPOSALS_READ = 13 * RELEASE_PROPOSALS_PER_MEMBER + 1;
 
 /** Which holder files a fallback first: a hash of the proof and the key, as a start's filer (slash-start-run.js filerRank), under its own tag. */
 export const fallbackRank = (proofId, keys, me) => [...keys].sort((a, b) => (toHex(taggedHash('ARENA/v1/SlashFallbackFiler', Uint8Array.from([...proofId, ...fromHex(a)])))
@@ -103,6 +105,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   // WHO HANDED A PROPOSAL ON, FOR ITS QUOTA; THE RELEASE'S OWN STATE (kanban #1192)
   try { db.exec('ALTER TABLE slash_release_props ADD COLUMN via TEXT'); } catch { /* there already */ }
   db.exec('CREATE TABLE IF NOT EXISTS slash_release_sent (start TEXT PRIMARY KEY, state TEXT NOT NULL, table_id TEXT, raw TEXT, txid TEXT, at_ms INTEGER NOT NULL)');
+  // THE FALLBACK TABLES THIS HOLDER GAVE A SHARE FOR: slash_spends keeps only the newest it built, and any of these may confirm (kanban #6134)
+  db.exec('CREATE TABLE IF NOT EXISTS slash_fallback_given (start TEXT NOT NULL, table_id TEXT NOT NULL, PRIMARY KEY (start, table_id))');
   const spendOf = (start, path) => db.prepare('SELECT * FROM slash_spends WHERE start = ? AND path = ?').get(start, path) || null;
   const keepSpend = (start, path, b, signature) => {
     const txid = display(toHex(parseTransaction(serializeSpend({ ...b.spend.tx, witnesses: [[new Uint8Array(64)]] })).txid));
@@ -164,6 +168,18 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
 
   // ---- WHAT A PEER SAYS AT ITS DOOR ----
   const getJson = async (url, signal = AbortSignal.timeout(20000)) => { const r = await fetchFn(url, { signal }); if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 120)}`); return r.json(); };
+
+  const PEERS_A_PASS = 32;
+  const nextPeer = new Map();                     // what is asked for -> where in the census the next asking starts
+  /** The first of the census' seats whose /slash-release for `start` gives `read` something: 32 a call, and the next 32 the next time where none of them did. */
+  async function askPeers(name, start, read) {
+    const others = peers.filter((k) => k !== me), from = nextPeer.get(name) || 0;
+    for (let i = 0; i < Math.min(PEERS_A_PASS, others.length); i++) {
+      try { const got = await read(await getJson(`${urlOf(others[(from + i) % others.length])}/slash-release?start=${start}`)); if (got) return got; } catch { /* the next */ }
+    }
+    nextPeer.set(name, others.length ? (from + PEERS_A_PASS) % others.length : 0);
+    return null;
+  }
 
   /** The hold output a start made, by the start's display txid: what a carrier's peg-in names (#1130). */
   const startOutpoint = (start) => ({ txid: fromHex(start).reverse(), vout: 0 });
@@ -245,6 +261,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       // A TABLE THAT HOLDS A PART COUNTS ONCE THE CHAIN HAS IT, and its closing beside it (kanban #6134); what a peer says of one is no payment
       const conf = await confirmedOf(r.start);
       if (conf && ofHeldVersion(conf.table)) {
+        if (!conf.deep) return undefined;
         const closed = holdsRest(conf.table) ? await escrow.closedEntries(r.start, info.height) : [];
         if (!closed) return undefined;
         pays([...conf.table.entries, ...closed]);
@@ -252,11 +269,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       }
       const kept = spendOf(r.start, 'release') || spendOf(r.start, 'fallback');
       let bytes = kept ? new Uint8Array(kept.tbl) : null;
-      if (!bytes) {
-        for (const k of peers.filter((k) => k !== me).slice(0, 32)) {
-          try { const s = await getJson(`${urlOf(k)}/slash-release?start=${r.start}`); const t = s.release || s.fallback; if (t && t.table && !ofHeldVersion(decodeSlashPayoutTable(fromHex(t.table)))) { bytes = fromHex(t.table); break; } } catch { /* the next */ }
-        }
-      }
+      if (!bytes) bytes = await askPeers(`paid:${r.start}`, r.start, (s) => { const t = s.release || s.fallback, b = t && t.table && fromHex(t.table); return b && !ofHeldVersion(decodeSlashPayoutTable(b)) ? b : null; });
       if (!bytes) return undefined;
       pays(decodeSlashPayoutTable(bytes).entries);
     }
@@ -571,6 +584,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     if (!b.ok) return b;
     if (toHex(b.tableId) !== String(request.tableId)) return { ok: false, why: `this seat's own table is ${toHex(b.tableId).slice(0, 16)}, not ${String(request.tableId).slice(0, 16)}` };
     keepSpend(info.start, 'fallback', b, null);
+    db.prepare('INSERT OR IGNORE INTO slash_fallback_given (start, table_id) VALUES (?, ?)').run(info.start, toHex(b.tableId));
     return { ok: true, digest: b.digest, publicKey: e.advert.censusKey };
   }
 
@@ -578,12 +592,20 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   /**
    * The release or fallback the chain holds for a start, read once and kept: this node's own when the chain holds it, else one a peer built, taken only when the transaction its
    * table makes (the hold's one input, the OP_RETURN naming H(proof), slash_height and that table's id, then its outputs) has the txid whose outputs the chain holds, confirmed.
-   * So the bytes hash to the table the chain carries; nothing is judged again, the panels' threshold or the census key did that. Answers { path, txid, tableId, table, bytes, height } or null.
+   * So the bytes hash to the table the chain carries; nothing is judged again, the panels' threshold or the census key did that. Answers { path, txid, tableId, table, bytes, height,
+   * deep } or null. It is kept once 6 blocks deep; until then every call reads it off the chain again, and a reorg to another table of the hold is seen.
    */
-  const confirmedSeen = new Map();
+  const confirmedSeen = new Map(), shallow = new Map();   // start -> the tip the peers were last asked at; the table last read there, less than 6 deep
+  /** Every table this seat signed for a hold: its senders may show it to nobody, and it may confirm all the same (kanban #6134). */
+  const signedTables = (start) => [...db.prepare('SELECT tbl FROM slash_release_props WHERE start = ? ORDER BY made_ms').all(start).map((r) => ['release', new Uint8Array(r.tbl)]),
+    ...db.prepare('SELECT t.bytes FROM slash_fallback_given g JOIN slash_tables t ON t.table_id = g.table_id WHERE g.start = ?').all(start).map((r) => ['fallback', new Uint8Array(r.bytes)])];
+  /** The tables a door names for a hold: the one it read confirmed, its own two, and those it signed for others. */
+  const tablesServed = (s) => [s.confirmed && [s.confirmed.path, s.confirmed.table], ...['release', 'fallback'].map((path) => s[path] && [path, s[path].table]),
+    ...(s.release && Array.isArray(s.release.proposals) ? s.release.proposals.slice(0, SERVED_PROPOSALS_READ).map((p) => p && ['release', p.table]) : [])]
+    .filter((x) => x && ['release', 'fallback'].includes(x[0])).map(([path, table]) => [path, fromHex(table)]);
   async function confirmedOf(start) {
     const kept = db.prepare('SELECT c.*, t.bytes FROM slash_confirmed c JOIN slash_tables t ON t.table_id = c.table_id WHERE c.start = ?').get(start);
-    if (kept) { const bytes = new Uint8Array(kept.bytes); return { path: kept.path, txid: kept.txid, tableId: kept.table_id, table: decodeSlashPayoutTable(bytes), bytes, height: kept.height }; }
+    if (kept) { const bytes = new Uint8Array(kept.bytes); return { path: kept.path, txid: kept.txid, tableId: kept.table_id, table: decodeSlashPayoutTable(bytes), bytes, height: kept.height, deep: true }; }
     const h = db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
     if (!h || !h.hold_script || !h.proof_id || h.slash_height === null || h.slash_height === undefined) return null;
     const tip = await tipHeight();
@@ -601,21 +623,22 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       }
       return null;
     };
-    let found = null;
-    for (const path of ['release', 'fallback']) { const s = spendOf(start, path); if (!found && s) found = await atChain(path, new Uint8Array(s.tbl)); }
+    const firstAt = async (list) => { for (const [path, bytes] of list) { const got = await atChain(path, bytes); if (got) return got; } return null; };
+    const had = shallow.get(start);
+    let found = await firstAt([...(had ? [[had.path, had.bytes]] : []), ...['release', 'fallback'].flatMap((path) => { const s = spendOf(start, path); return s ? [[path, new Uint8Array(s.tbl)]] : []; })]);
+    // ITS OUTPUTS ARE ALL SPENT BEFORE IT IS 6 DEEP: the block it was read in still says what spent the hold
+    if (!found && had && typeof spenderOf === 'function') { const by = await spenderOf(start, 0, had.height, had.height).catch(() => null); if (by && by.txid === had.txid) found = had; }
     // A PEER'S TABLE, ONCE THE HOLD IS GONE AND NONE OF THIS NODE'S OWN IS WHAT SPENT IT: a member whose own reading differed still carries the one that went out
     if (!found && !(await txOut(start, 0).catch(() => null)) && (confirmedSeen.get(start) || 0) < tip) {
       confirmedSeen.set(start, tip);
-      for (const k of peers.filter((x) => x !== me).slice(0, 32)) {
-        let s; try { s = await getJson(`${urlOf(k)}/slash-release?start=${start}`); } catch { continue; }
-        for (const path of ['release', 'fallback']) if (!found && s && s[path] && s[path].table) { let bytes; try { bytes = fromHex(s[path].table); } catch { continue; } found = await atChain(path, bytes); }
-        if (found) break;
-      }
+      found = await firstAt(signedTables(start)) || await askPeers(start, start, (s) => firstAt(tablesServed(s)));
     }
-    if (!found) return null;
+    if (!found) { shallow.delete(start); return null; }
+    if (tip - found.height + 1 < DEEP_BLOCKS) { shallow.set(start, found); return { ...found, deep: false }; }
+    shallow.delete(start);
     db.prepare('INSERT OR IGNORE INTO slash_tables (table_id, bytes) VALUES (?, ?)').run(found.tableId, found.bytes);
     db.prepare('INSERT OR IGNORE INTO slash_confirmed (start, path, table_id, txid, height) VALUES (?, ?, ?, ?, ?)').run(start, found.path, found.tableId, found.txid, found.height);
-    return found;
+    return { ...found, deep: true };
   }
 
   // ---- THE CARRIERS PAY ----
@@ -813,6 +836,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   /** GET /slash-release?start=: what this node built for that start, its own signature on the release and those it holds, and what it carried. */
   function served(start) {
     const out = { node: me, start };
+    const kept = db.prepare('SELECT c.path, t.bytes FROM slash_confirmed c JOIN slash_tables t ON t.table_id = c.table_id WHERE c.start = ?').get(start), read = kept || shallow.get(start);
+    if (read) out.confirmed = { path: read.path, table: toHex(new Uint8Array(read.bytes)) };
     for (const path of ['release', 'fallback']) {
       const s = spendOf(start, path);
       if (!s) continue;
@@ -824,7 +849,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     if (out.release) {
       const own = db.prepare('SELECT pegins FROM slash_release_props WHERE start = ? AND table_id = ?').get(start, out.release.tableId);
       if (own) out.release.pegins = JSON.parse(own.pegins);
-      out.release.proposals = db.prepare('SELECT table_id, tbl, pegins, signature FROM slash_release_props WHERE start = ? ORDER BY made_ms').all(start).map((r) => ({ tableId: r.table_id, table: toHex(new Uint8Array(r.tbl)),
+      // once one is kept as confirmed the others spend nothing any more
+      out.release.proposals = kept ? [] : db.prepare('SELECT table_id, tbl, pegins, signature FROM slash_release_props WHERE start = ? ORDER BY made_ms').all(start).map((r) => ({ tableId: r.table_id, table: toHex(new Uint8Array(r.tbl)),
         pegins: JSON.parse(r.pegins), signatures: [{ node: me, signature: toHex(new Uint8Array(r.signature)) }, ...db.prepare('SELECT node, signature FROM slash_spend_sigs WHERE start = ? AND table_id = ?').all(start, r.table_id)
           .map((x) => ({ node: x.node, signature: toHex(new Uint8Array(x.signature)) }))] }));
     }
@@ -832,6 +858,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     const pegins = heldPegIns(start);
     if (pegins.length) out.pegins = pegins;
     out.carried = db.prepare('SELECT path, out_index, state FROM slash_carried WHERE start = ?').all(start).map((r) => ({ path: r.path, index: r.out_index, ...JSON.parse(r.state) }));
+    const waits = escrow.waitsOf(start);
+    if (waits.length) out.waits = waits;
     const esc = escrow.served(start);
     if (esc) out.escrow = esc;
     // AND WHAT IT CARRIED OFF THIS START'S ESCROW (kept under `escrow:<outpoint>`, slash-escrow-run.js carry): a release whose table found no carrier sends the players'

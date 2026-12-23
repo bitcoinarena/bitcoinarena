@@ -5,7 +5,8 @@
 //
 //   THE CLOSE is the first block whose median time is at or past the median time of the start's block + 30 days. From the close of the round's first bond with an escrow on, no door
 //   takes a proof of that round. In the 6 blocks after it the signers hand each other what they held at the close themselves; what a signer then holds that way was held in time.
-//   THE CLOSING is built from the close + 6. Its lock time is one second before the close, so no block before the close can take it.
+//   THE CLOSING is built from the close + 6. Its lock time is one second before the close, so no block before the close can take it. All name one height for the reserves' load,
+//   whenever they build it (closingHeight), so a closing that waits for signers is one row at each, not one more an hour.
 //   THE ROUND'S FIRST CLOSING fixes what every later one reads. A closing pays each player its loss over those entries less what the round's tables and closings on the chain name.
 //
 // The proofs go between the seats beside the pass, each signer in a lane of its own: a slow or lying one holds up nothing but what it was asked for.
@@ -36,6 +37,15 @@ export const DEEP_BLOCKS = 6;
 export const NAMED_OFFENCES = [OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY];
 /** The closings one member's door can make this seat build in one pass: each reads the round's losses for a set of proofs. */
 export const CLOSINGS_PER_MEMBER = 2;
+/** A closing that still waits is built at a newer height once in so many blocks: at one height for good, a record of that height nobody reads would hold it for ever. */
+export const CLOSING_STEP_BLOCKS = 1008;
+/** The height a closing names, the same at every signer: 6 blocks after the close, or where its escrow confirmed if that came later, and on from there in whole steps. */
+export function closingHeight({ height, tip }, confHeight) {
+  const first = Math.max(height + DEEP_BLOCKS, confHeight);
+  return first + Math.floor((tip - first) / CLOSING_STEP_BLOCKS) * CLOSING_STEP_BLOCKS;
+}
+/** Blocks in a row at which what spent a hold could not be read, before the seat says so: one failed question is no reason to call a person. */
+const UNREAD_BLOCKS_SAID = 3;
 /** The most proof ids a door lists, a reader takes of a list and a closing names: each entry of the largest round (256) by both kinds of proof, twice over. */
 export const PROOF_IDS_READ = 1024;
 /** What one signer's answers may take in all while a closing waits for the proofs it names. */
@@ -247,11 +257,23 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     }
   }
 
+  const unreadable = new Map();                   // a hold's start -> { blocks, why } while this seat's node does not hand out the blocks that would show what spent it
+  function sayUnread(h, e) {
+    const u = unreadable.get(h.start) || { blocks: 0, why: null };
+    unreadable.set(h.start, u);
+    if (++u.blocks !== UNREAD_BLOCKS_SAID) return;
+    u.why = `This seat cannot see what spent the slashed bond's output ${h.start}:0, so it signs no closing of that round. Its Bitcoin node does not hand out the blocks from ${(h.unspent_height ?? h.height) + 1} on (${e.message}). `
+      + 'Connect this seat to a Bitcoin Core that still has them: a full node with prune=0, not a pruned one and not the installer\'s Electrum connection. It then goes on by itself.';
+    log(`[slash-escrow] ${u.why}`);
+  }
+  /** What a person has to do before a closing of that start's round can go on: for GET /slash-release. */
+  const waitsOf = (start) => { const { round_id: rid } = holdRow(start) || {}; return [...unreadable].filter(([s, u]) => { const h = u.why && holdRow(s); return h && rid && (!h.round_id || h.round_id === rid); }).map(([, u]) => u.why); };
+
   const readAt = new Map();                       // an escrow's start -> the tip its round's holds were last read at
   /** Every pass over an escrow that holds a part: hand in until the close, take what the others held in the 6 blocks after it, and read how the round's holds were left. */
   async function tend(ctx, fresh) {
     const tip = await tipHeight();
-    if (readAt.get(ctx.start) !== tip) for (const h of [...bondsOf(toHex(ctx.roundId)), ...roundless(ctx, tip)]) await readSpender(h, tip).catch((e) => log(`[slash-escrow] what spent the hold ${h.start.slice(0, 16)} is not read: ${e.message}`));
+    if (readAt.get(ctx.start) !== tip) for (const h of [...bondsOf(toHex(ctx.roundId)), ...roundless(ctx, tip)]) await readSpender(h, tip).then(() => unreadable.delete(h.start), (e) => sayUnread(h, e));
     readAt.set(ctx.start, tip);
     const door = await doorOf(toHex(ctx.roundId));
     if (!door) return;
@@ -263,23 +285,24 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   const holdRow = (start) => db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
   /** WHAT SPENT A HOLD THAT NO TABLE HERE SPENT, 6 deep: looked for a few blocks at a time, kept, and read again until it is 100 deep. A reorg that took it back drops it. */
   async function readSpender({ start }, tip) {
-    if (typeof spenderOf !== 'function') return;
     const h = holdRow(start), keep = (txid, height, table, clear) => db.prepare('UPDATE slash_holds SET spent_txid = ?, spent_height = ?, spent_table = ?, unspent_height = ? WHERE start = ?').run(txid, height, table, clear, start);
     if (await unspent(h)) { if (h.spent_txid || !(h.unspent_height >= tip - 2 * DEEP_BLOCKS)) keep(null, null, null, Math.max(h.height, tip - DEEP_BLOCKS)); return; }
+    if (h.spent_txid && tip - h.spent_height >= 100) return;
+    if (!h.spent_txid && await confirmedOf(start)) return;
+    if (typeof spenderOf !== 'function') throw new Error('it is not asked for whole blocks');
     if (h.spent_txid) {
-      if (tip - h.spent_height >= 100) return;
       const still = await spenderOf(start, 0, h.spent_height, h.spent_height);
       if (still && still.txid === h.spent_txid) return;
       keep(null, null, null, Math.max(h.height, h.spent_height - 2 * DEEP_BLOCKS));
       return;
     }
-    if (await confirmedOf(start)) return;
     const from = (h.unspent_height ?? h.height) + 1, to = Math.min(from + SPENDER_BLOCKS - 1, tip - DEEP_BLOCKS + 1);
     if (from > to) return;
     const by = await spenderOf(start, 0, from, to);
     if (!by) { keep(null, null, null, to); return; }
     const raw = await rawTx(by.txid, by.height);
-    if (raw) keep(by.txid, by.height, namesTable(parseTransaction(raw), start) ? 1 : 0, h.unspent_height);
+    if (!raw) throw new Error(`the transaction ${by.txid} is not handed out`);
+    keep(by.txid, by.height, namesTable(parseTransaction(raw), start) ? 1 : 0, h.unspent_height);
   }
   /** A spend by the owner's leaf waits for the return height, which no other leaf does; any other spend of a hold names its table. */
   function namesTable(tx, start) {
@@ -423,5 +446,5 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     return { ok: true, closing: { first: first ? first.id : null, proofs: names.map((id) => fromHex(id)), entriesFor }, lockTime: turn.close.sec - 1 };
   }
 
-  return { closeOf, takeEntryProof, proofsOf, tend, mayClose, closingOf };
+  return { closeOf, takeEntryProof, proofsOf, tend, waitsOf, mayClose, closingOf };
 }
