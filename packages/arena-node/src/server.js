@@ -8922,9 +8922,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         wire: { ticket: P.pocketTicketToJson(t), sigs: counted } };
     } catch { return null; }
   };
-  /** What a player's verified lock in the ticket's round holds (this seat's entries of that player). */
+  /** What a player's verified lock in the ticket's round holds (this seat's entries of that player, read by the key: a list asks once a claim). */
   const servedFileLockedMsat = (t) => {
-    try { return round.entriesOf(fromHex(t.round)).filter((e) => toHex(e.entry.playerPubkey) === String(t.player)).reduce((a, e) => a + BigInt(e.entry.stakeMsat || 0n), 0n); } catch { return 0n; }
+    try { return round.entriesOfKey(fromHex(t.round), fromHex(t.player)).reduce((a, e) => a + BigInt(e.entry.stakeMsat || 0n), 0n); } catch { return 0n; }
   };
   // kanban #5391: a claim's time is never the claimant's number - this seat's clock or a census seat's signed stamp (kanban #5247, takeSlashClaim)
   const takeSlashClaim = async (b) => {
@@ -9020,7 +9020,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
    */
   const slashList = (slash, asked, escrowMsat, paid, nowMs) => {
     const capped = slashCensus.rules(slash), dust = (msat, payTo) => msat / 1000n < payoutDustSats(String(payTo));
-    const lockedOf = new Map();
+    const lockedOf = new Map();   // the dust filter and the list ask the same
     const lockedMsat = (t) => { if (!lockedOf.has(t.id)) lockedOf.set(t.id, servedFileLockedMsat(t)); return lockedOf.get(t.id); };
     let claims = servedFileClaimsOf(slash.id, asked);
     if (capped) claims = claims.filter((c) => !dust(c.ticket.amountMsat - lockedMsat(c.ticket), c.payTo));

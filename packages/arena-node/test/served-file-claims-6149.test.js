@@ -22,7 +22,7 @@ import { holdOutputKey, slashStartLeaf } from '../../arena-protocol/src/bond-scr
 import { arbitrationCommitment } from '../../arena-protocol/src/arbitration-tx.js';
 import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
-import { encodeRoundContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
+import { encodeRoundContract, encodeEntryContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { contractFor } from './window-fixture.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { slashClaimDigest, slashClaimTimeDigest } from '../../arena-protocol/src/served-file.js';
@@ -576,6 +576,30 @@ describe('what one request may make a holder do', { concurrency: true }, () => {
       assert.deepEqual([many.refused, many.why], [true, 'the request carries more claims than a payout does']);
       const other = await hooks.claims.take(PROOF, [{ ...held, id: 'ff'.repeat(32), payTo: payToOf(3) }]);
       assert.equal(other.why && other.asked.size === 0, true, 'a claim is taken under its own ticket only');
+    } finally { await s.close(); }
+  });
+
+  test('a list reads each claimant\'s locked stake by its key: it comes off, and a round full of strangers\' entries does not hold the loop', async () => {
+    const s = await seats(1);
+    try {
+      const db = s.all[0].d.round.db, rid = Buffer.alloc(32, 0xcd), round = realRound('locked');
+      const columns = db.prepare('PRAGMA table_info(rounds)').all().filter((x) => x.notnull && x.dflt_value === null).map((x) => x.name);
+      const names = [...new Set(['round_id', 'contract', 'opened_ms', ...columns])];
+      db.prepare(`INSERT INTO rounds (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map((n) => ({ round_id: rid, contract: round.contract, opened_ms: T0 })[n] ?? 0));
+      const insert = db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)');
+      const enter = (n, player, stakeMsat) => insert.run(taggedHash('ARENA/test/Entry', new TextEncoder().encode(String(n))), rid, encodeEntryContract({ roundId: rid, playerPubkey: player, sessionPubkey: b32(4),
+        stakeMsat, feeMsat: 0n, donationMsat: 0n, joinTick: 0, stakeCommitment: b32(5), vssSharesRef: b32(6), worldSecret: b32(9), stakePoint: new Uint8Array(33), feePreimage: b32(0),
+        stakeLockOutpoint: { txid: b32(0), outIdx: 0n }, feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0) }), T0);
+      db.exec('BEGIN');
+      for (let n = 0; n < 3000; n++) enter(n, key(`stranger-${n % 50}`).pub, 0n);
+      enter('mine', key('player-mine').pub, 5_000_000n);
+      db.exec('COMMIT');
+      for (let n = 0; n < 200; n++) await s.post(0, s.tickets.open(`full-${n}`)(payToOf(n)));
+      await s.post(0, s.tickets.open('mine')(payToOf('mine')));
+      const t = performance.now(), list = s.all[0].d.servedFileHooks.payoutOf(PROOF, 100_000_000_000n, [], {}), ms = performance.now() - t;
+      console.log(`6149 measured: the list of 201 claims on a round of 3,001 entries built in ${Math.round(ms)} ms`);
+      assert.equal(list.due.find((d) => d.payTo === payToOf('mine')).msat, 15_000_000n);
+      assert.ok(ms < 100, `${Math.round(ms)} ms`);
     } finally { await s.close(); }
   });
 
