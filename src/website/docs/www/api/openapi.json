@@ -908,6 +908,51 @@
     }
    }
   },
+  "/batch-reports": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Signed proposals kept for batch k",
+    "description": "The seats' signed proposals this seat keeps beside its record of batch k, none when it keeps none (market order book).\n\nAccess: none\n\nReturns: 200 JSON {reports[]}; 400\n\nSource: `packages/arena-node/src/server.js` line 18160.",
+    "operationId": "get_batch_reports",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "Round id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "k",
+      "in": "query",
+      "required": true,
+      "description": "Batch number.",
+      "schema": {
+       "type": "integer"
+      },
+      "example": 0
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{reports[]}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed id or request.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
   "/batch-signatures": {
    "get": {
     "tags": [

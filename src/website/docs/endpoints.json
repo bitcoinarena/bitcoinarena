@@ -4857,6 +4857,49 @@
   "pathParams": []
  },
  {
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": [],
+  "method": "GET",
+  "path": "/batch-reports",
+  "params": "query round (hex 32), k (batch number)",
+  "auth": "none",
+  "returns": "200 JSON {reports[]}; 400",
+  "purpose": "The seats' signed proposals this seat keeps beside its record of batch k, none when it keeps none (market order book).",
+  "audience": "node-to-node",
+  "line": 18160,
+  "summary": "Signed proposals kept for batch k",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "type": "string",
+    "description": "Round id, 64 hex (32 bytes)."
+   },
+   {
+    "name": "k",
+    "required": true,
+    "type": "integer",
+    "description": "Batch number.",
+    "example": 0
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{reports[]}."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Malformed id or request."
+   }
+  ]
+ },
+ {
   "method": "GET",
   "path": "/book-certificates",
   "params": "query round (hex 32)",
