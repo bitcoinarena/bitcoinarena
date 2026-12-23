@@ -23,7 +23,8 @@
  *              - a drop matched by the same e-cash arriving at another of ours (same federation, neighbouring readings) or announced in
  *              HW_GATEWAY_MOVES (ops/gateway-moves.json) is our own move: a plain "moved ... gw-c -> gw-b" line, not red (2026-11-21)
  *              - a receive that first netted the receiver's own open drop is matched by its whole amount; that drop is judged again (#4039)
- *           h. a drawn round VOID with fewer attestor words than it needs (the seats' GET /duty attestShortfalls, kanban #6095,
+ *           h. a drawn round VOID with fewer attestor words than it needs, or whose words agree only by now ("signed late", #6169)
+ *              (the seats' GET /duty attestShortfalls, kanban #6095,
  *              tools/health-watcher-shortfall.mjs): each round once, a pass's new rounds in one message, with the seats that owed a word
  *   FIX     what has a safe runbook, each behind guards and a rate limit, and rechecked on the next pass before it is ever done again:
  *           - a test host seat down two passes: restart that one unit (load1 < 12, :03-:08 of a quarter only - never across a seating,
@@ -51,7 +52,7 @@ import { netMoves } from '../src/gateway-loss.js';
 import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
 import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
-import { playableProblems, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
+import { playableProblems, refusalHint, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
 import { gatherShortfalls, shortfallProblems } from './health-watcher-shortfall.mjs';   // kanban #6095
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
 
@@ -235,8 +236,9 @@ export function assess(f, prev, cfg) {
     const n = streak('seating', true);
     const counts = appCounts(f.lists, nowMs, f.answering);
     problems.push({ key: 'seating', ticket: '757', title: 'no joinable rounds (next hour)',
-      lines: bad.map(([name]) => { const x = counts.get(name);
+      lines: [...bad.map(([name]) => { const x = counts.get(name);
         return x ? `${appName(name)}: ${x.listed} listed, ${x.seated} seated${x.live ? ` (${x.live} drawn live)` : ''}` : `${appName(name)}: posted, none listed`; }),
+      ...bad.flatMap(([name]) => refusalHint(f.duty, name))],
       tried: ['nothing (no automatic emergency grid)'], needs: 'emergency grid on a clean census, see #757',
       // kanban #757 (2026-12-18): every bad app has rounds listed (none seated yet): wait HW_UNSEATED_PASSES (just-in-time seating)
       alert: n >= (bad.every(([name]) => { const x = counts.get(name); return x && x.listed > 0; }) ? cfg.unseatedPasses : cfg.confirm) });
@@ -261,7 +263,7 @@ export function assess(f, prev, cfg) {
     if (f.lists.every((x) => !x) || nowMs - since < cfg.noOpenMs) continue;
     seen.add(`no-open:${name}`);
     problems.push({ key: `no-open:${name}`, ticket: '3380', title: `${appName(name)}: posted, but no open round for ${mins(nowMs - since)} min`,
-      lines: [`no seat lists an open ${appName(name)} round since ${hm(since)}Z; check the seats' [series] lines (a refused config, a game not hosted)`],
+      lines: [`no seat lists an open ${appName(name)} round since ${hm(since)}Z; check the seats' [series] lines (a refused config, a game not hosted)`, ...refusalHint(f.duty, name)],
       tried: ['nothing (read-only)'], needs: 'the day\'s series checked, an emergency grid the seats take', alert: true, signal: true });
   }
   for (const name of Object.keys(st.openSeen)) if (!postedToday.has(name)) delete st.openSeen[name];
@@ -346,7 +348,7 @@ export function assess(f, prev, cfg) {
         if (!late) { streak(key, false); continue; }
         const n = streak(key, true);
         problems.push({ key, ticket: '759', title: `no posting ${day.period === 'today' ? 'today' : 'tomorrow'} (${day.covers.slice(5)}): ${appName(name)}`,
-          lines: [roles.map((r) => `${r.role} ${r.state}`).join(', ')],
+          lines: [roles.map((r) => `${r.role} ${r.state}`).join(', '), ...refusalHint(f.duty, name)],
           tried: ['nothing (no automatic emergency grid)'], needs: `emergency grid for ${day.covers.slice(5)}, see #757`, alert: n >= cfg.confirm });
       }
     }
