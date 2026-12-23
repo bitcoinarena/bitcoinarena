@@ -1,0 +1,12 @@
+sync ff6787cb7d
+packages/arena-node/src/seating-agent.js function canNeverStand(w, {
+packages/arena-node/src/seating-agent.js function resign(w) {
+packages/arena-node/src/seating-agent.js function resignPastSilent(w, signed, held, never) {
+packages/arena-node/src/seating-agent.js function signSeatingOf(w, seated, held, justification = null) {
+packages/arena-node/src/seating-agent.js function joinLate(w, got, {
+packages/arena-node/src/seating-agent.js function relayedOverMine(w, got) {
+packages/arena-node/src/seating-agent.js function keepSig(w, got) {
+packages/arena-node/src/seating-agent.js function keepSeen(w, id, got) {
+packages/arena-node/src/seating-agent.js async function certify(w) {
+packages/arena-node/src/seating-agent.js function relayOf(rid, role) {
+packages/arena-node/src/seating-agent.js const replaces = (a, b, drawn) => {
