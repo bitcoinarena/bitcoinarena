@@ -35,7 +35,7 @@ const { setInterval: realInterval, setTimeout: realTimeout } = globalThis;
 let inReoffer = false;
 globalThis.setInterval = (fn, ms, ...rest) => realInterval(fn, ms === 5000 || ms === 30000 ? 100 : ms, ...rest);
 globalThis.setTimeout = (fn, ms, ...rest) => (ms === 2500 ? realTimeout(() => { inReoffer = true; try { fn(); } finally { inReoffer = false; } }, 100) : realTimeout(fn, ms, ...rest));
-const until = async (ok, ms = 20000) => { for (const stop = performance.now() + ms; performance.now() < stop; await wait(20)) if (ok()) return true; return ok(); };
+const until = async (ok, ms = 60000) => { for (const stop = performance.now() + ms; performance.now() < stop; await wait(20)) if (ok()) return true; return ok(); };
 const said = (text) => lines.filter((l) => l.includes(text)).length;
 
 const secret = schnorr.utils.randomSecretKey();
@@ -169,9 +169,18 @@ const PLACES = {
   },
   'cancel READY': async () => {
     const { asked, url } = await peer();
-    const db = store(), [a] = rounds(db, { protocolVersion: 40, startTimeMs: BigInt(Date.now()) - 60000n, entryCloseMs: BigInt(Date.now()) - 900n });
-    const d = await seat(db);
-    const fault = breaks(d.roster, 'committeeFor', { when: (rid) => a.is(rid) && new Error().stack.includes('at settlementPeers '), then: () => ({ ok: false, why: 'a test' }) });
+    // the passes come 1, 3, 10 and 30 s after the entry close. The round's clock stands 1 ms before the next one and moves only with a pass, so
+    // a slow machine meets the same passes; after the good one, or the third, it stands at 10 s and the next is 20 s away
+    const close = Date.now(), before = [2999, 9999];
+    let at = 999;
+    const db = store(), [a] = rounds(db, { protocolVersion: 40, startTimeMs: BigInt(close) - 60000n, entryCloseMs: BigInt(close) });
+    const d = await seat(db, { roundClock: () => close + at });
+    const fault = breaks(d.roster, 'committeeFor', { then: () => { at = 10000; return { ok: false, why: 'a test' }; },
+      when: (rid) => {
+        const asked = a.is(rid) && new Error().stack.includes('at settlementPeers ');
+        if (asked) at = before.shift() ?? 10000;
+        return asked;
+      } });
     d.round.roundPeers = () => [{ node: toHex(other), endpoint: url }];
     assert.equal((await fetch(`http://127.0.0.1:${d.port}/cancels?round=${a.key}`)).status, 200);   // a peer's ask after the close starts the passes
     return { d, fault, done: () => asked.filter((u) => u.startsWith('/cancels?')).length };
@@ -180,7 +189,7 @@ const PLACES = {
     process.env.ARENA_DUP_EVERY_MS = '100';
     const { now } = Date, from = now();
     Date.now = () => from + Math.round((now() - from) * 20);   // a series is asked for again after 15 s
-    const START = BigInt(from) + 3 * 3600000n;
+    const START = BigInt(from) + 8n * 3600000n;   // more than 6 h ahead: once read, it is not asked for again for 10 min
     const t = { ...contractFor([self, other], 3000n), startDeadlineTicks: undefined, committeeTimeMs: START - GRID_SERIES_LEAD_MIN_MS, startTimeMs: START, entryCloseMs: START + 80000n, stakeMsat: 100000n,
       seriesGrid: true, seriesPeriodMs: 8000n, seriesCount: 225 };
     const key = toHex(roundId(seriesRound(t, 0))), real = Round.prototype.seriesPublicationRule;

@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 const run = (child, name) => new Promise((done) => {
   execFile(process.execPath, [fileURLToPath(new URL(child, import.meta.url)), name], { timeout: 100000, maxBuffer: 1 << 26 }, (e, out, err) => {
     const line = out.split('\n').find((l) => l.startsWith('RESULT '));
-    done({ exit: e ? e.code ?? e.signal : 0, ...(line ? JSON.parse(line.slice(7)) : { died: err.split('\n').filter((l) => /Error/.test(l)).slice(-1)[0] }) });
+    const said = err.split('\n'), last = said.findLastIndex((l) => /Error/.test(l));
+    done({ exit: e ? e.code ?? e.signal : 0, ...(line ? JSON.parse(line.slice(7)) : { died: said.slice(last, last + 3).join('\n') }) });   // the fault and where it was thrown
   });
 });
 
