@@ -2,7 +2,11 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // ONE CASE OF timer-fails.test.js IN A PROCESS OF ITS OWN (kanban #6881): `node timer-fails-child.js "<place>, once|for ever"`. What the seat
 // leaves unhandled ends this process, as it ends a seat's. The last line is `RESULT {json}`.
+import assert from 'node:assert/strict';
 import http from 'node:http';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 
 import { openStore, adoptIdentity, OPEN, CLOSED } from '../src/store.js';
@@ -12,7 +16,12 @@ import { Verifier } from '../src/verify.js';
 import { LockSettlement } from '../src/settlement.js';
 import { encodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { b32, contractFor, wait } from './window-fixture.js';
+import { SEATING_LEAD_MS } from '../../arena-protocol/src/seating.js';
+import { STAKE_NOT_SEEN } from '../../arena-protocol/src/constants.js';
+import { seriesId, seriesRound, GRID_SERIES_LEAD_MIN_MS } from '../../arena-protocol/src/series.js';
+import { seriesLineOf } from '../src/series-line.js';
+import { b32, contractFor, wait, say } from './window-fixture.js';
+import { signerNodes as twoSeats, joinAndBuild } from './first-mark-fixture.js';
 import { lockPort } from './lock-fixture.js';
 import { HOSTED } from './plugins/hosted.js';
 
@@ -21,9 +30,12 @@ const errors = [], lines = [];
 const { error, log } = console;
 console.error = (...a) => { errors.push(a.join(' ')); error(...a); };
 console.log = (...a) => { lines.push(a.join(' ')); log(...a); };
-const realInterval = globalThis.setInterval;
-globalThis.setInterval = (fn, ms, ...rest) => realInterval(fn, ms === 5000 ? 100 : ms, ...rest);   // the assigning of posted rounds has no knob
-const until = async (ok, ms = 20000) => { for (const stop = Date.now() + ms; Date.now() < stop; await wait(20)) if (ok()) return true; return ok(); };
+// three timers without a knob: the assigning of posted rounds (5 s), the return to the census (30 s), a first mark's re-offer (2.5 s)
+const { setInterval: realInterval, setTimeout: realTimeout } = globalThis;
+let inReoffer = false;
+globalThis.setInterval = (fn, ms, ...rest) => realInterval(fn, ms === 5000 || ms === 30000 ? 100 : ms, ...rest);
+globalThis.setTimeout = (fn, ms, ...rest) => (ms === 2500 ? realTimeout(() => { inReoffer = true; try { fn(); } finally { inReoffer = false; } }, 100) : realTimeout(fn, ms, ...rest));
+const until = async (ok, ms = 20000) => { for (const stop = performance.now() + ms; performance.now() < stop; await wait(20)) if (ok()) return true; return ok(); };
 const said = (text) => lines.filter((l) => l.includes(text)).length;
 
 const secret = schnorr.utils.randomSecretKey();
@@ -32,8 +44,8 @@ const [names, often] = process.argv[2].split(', ');
 const times = often === 'once' ? 1 : Infinity;
 
 /** A read of the store that throws `times` times where `when(...args)`, then answers as before, or as `then(...args)` says. */
-function breaks(object, method, { when = () => true, then = null } = {}) {
-  const real = object[method], fault = { threw: 0 };
+function breaks(object, method, { when = () => true, then = null, fault = { threw: 0 } } = {}) {
+  const real = object[method];
   object[method] = function (...args) {
     if (!when(...args)) return real.apply(this, args);
     if (fault.threw < times) { fault.threw++; throw new Error(LOCKED); }
@@ -41,12 +53,22 @@ function breaks(object, method, { when = () => true, then = null } = {}) {
   };
   return fault;
 }
+/** The same for the statements of a store that begin with `sql`. */
+function breaksQuery(db, sql, method, when) {
+  const { prepare } = db, fault = { threw: 0 };
+  db.prepare = function (text) {
+    const q = prepare.call(this, text);
+    if (text.startsWith(sql)) breaks(q, method, { when, fault });
+    return q;
+  };
+  return fault;
+}
 /** Two rounds, the first the one whose read fails, with an entry each when `entered`. */
-function rounds(db, { state = OPEN, entered = false, assigned = true, ...over } = {}) {
-  return [1, 2].map((n) => {
+function rounds(db, { state = OPEN, entered = false, assigned = true, openedMs = 1000, many = 2, ...over } = {}) {
+  return Array.from({ length: many }, (_, i) => i + 1).map((n) => {
     const contract = { ...contractFor([self, other], 3000n), stakeMsat: 0n, ...over, censusRoot: b32(n) };
     const rid = roundId(contract), key = toHex(rid);
-    db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms, closed_ms) VALUES (?, ?, ?, ?, ?)').run(rid, encodeRoundContract(contract), state, 1000 + n, state === CLOSED ? 5000 : null);
+    db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms, closed_ms) VALUES (?, ?, ?, ?, ?)').run(rid, encodeRoundContract(contract), state, openedMs + n, state === CLOSED ? 5000 : null);
     if (assigned) for (const k of [self, other]) db.prepare('INSERT INTO signer_nodes (round_id, pubkey) VALUES (?, ?)').run(rid, k);
     const entry = { roundId: rid, playerPubkey: b32(5), sessionPubkey: b32(6), stakeCommitment: b32(7), stakeMsat: contract.stakeMsat, feeMsat: 0n, donationMsat: 0n, joinTick: 0,
       worldSecret: b32(0x5e), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
@@ -69,7 +91,8 @@ async function peer() {
   const asked = [];
   const server = http.createServer((req, res) => { asked.push(req.url); req.resume(); res.end('{}'); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { asked, servedFileGiven: { peers: () => [{ base: `http://127.0.0.1:${server.address().port}`, node: 'ab'.repeat(32) }] } };
+  const url = `http://127.0.0.1:${server.address().port}`;
+  return { asked, url, servedFileGiven: { peers: () => [{ base: url, node: 'ab'.repeat(32) }] } };
 }
 
 // Each place: { d, fault, done, others }: the seat, the read that fails, how often the interrupted work was done, and the work beside it.
@@ -77,19 +100,13 @@ const PLACES = {
   'close sweep': async () => {
     const db = store(), [a, b] = rounds(db), closes = closesOf();
     const fault = breaks(Round.prototype, 'close', { when: a.is });
-    const d = await seat(db, { closeAtEnd: { everyMs: 100 } });
+    const d = await seat(db, { closeAtEnd: { everyMs: 100 }, finality: { everyMs: 100, closeTurnMs: 200 } });
     return { d, fault, done: () => closes(a), others: () => closes(b) };
   },
   'close sweep the entries of a round': async () => {
     const db = store(), [a, b] = rounds(db), closes = closesOf();
-    const { prepare } = db;
-    let fault;
-    db.prepare = function (sql) {
-      const q = prepare.call(this, sql);
-      if (sql === 'SELECT 1 FROM entries WHERE round_id = ? LIMIT 1') fault = breaks(q, 'get', { when: a.is });
-      return q;
-    };
-    const d = await seat(db, { closeAtEnd: { everyMs: 100 } });
+    const fault = breaksQuery(db, 'SELECT 1 FROM entries WHERE round_id = ? LIMIT 1', 'get', a.is);
+    const d = await seat(db, { closeAtEnd: { everyMs: 100 }, finality: { everyMs: 100, closeTurnMs: 200 } });
     return { d, fault, done: () => closes(a), others: () => closes(b) };
   },
   'door sweep': async () => {
@@ -110,17 +127,8 @@ const PLACES = {
     const fault = breaks(d.round, 'roundsWithUnpaidSends', { then: () => (sent ? [] : [b32(1)]) });
     return { d, fault, done: () => sent };
   },
-  'late winnings': async () => {
-    const sent = [], late = [1, 2].map((n) => ({ roundId: b32(9), entryId: b32(n) }));
-    const of = (n) => sent.filter((k) => k === toHex(b32(n))).length;
-    LockSettlement.prototype.sendLate = async (_, eid) => { sent.push(toHex(eid)); return []; };
-    const d = await seat(store(), { finality: { lateEveryMs: 100 } });
-    const fault = breaks(d.round, 'lateLockSettlement', { when: (_, eid) => toHex(eid) === toHex(b32(1)), then: () => ({ state: 'ACCEPTED' }) });
-    const { lateLockSettlement } = d.round;
-    d.round.lateLockSettlement = function (rid, eid) { return toHex(eid) === toHex(b32(2)) ? { state: 'ACCEPTED' } : lateLockSettlement.call(this, rid, eid); };
-    d.round.lateSettlementsWithUnpaidSends = () => late.filter((x) => !sent.includes(toHex(x.entryId)));
-    return { d, fault, done: () => of(1), others: () => of(2) };
-  },
+  'late winnings': () => late('lateSettlementsWithUnpaidSends', 'sendLate', 'ACCEPTED'),
+  'late settlement': () => late('lateSettlementCandidates', 'settleLate', 'SUBMITTING'),
   'settlement recovery': async () => {
     const d = await seat(store(), { finality: { maxEveryMs: 100 } });
     await wait(500);   // the start's own recovery is over
@@ -140,6 +148,50 @@ const PLACES = {
     const { settlementState } = Round.prototype;
     Round.prototype.settlementState = function (rid) { return toHex(rid) === toHex(b32(2)) ? (of(2) ? 'ACCEPTED' : null) : settlementState.call(this, rid); };
     return { d: await seat(db), fault, done: () => of(1), others: () => of(2) };
+  },
+  'return to the census': async () => {
+    const { asked, url } = await peer();
+    const db = store(), [a] = rounds(db, { openedMs: Date.now(), startTimeMs: BigInt(Date.now()) + SEATING_LEAD_MS + 30000n, entryCloseMs: BigInt(Date.now()) + SEATING_LEAD_MS + 150000n });
+    const fault = breaksQuery(db, 'INSERT OR IGNORE INTO presence_proofs', 'run');
+    const d = await seat(db, { peers: [url] });
+    db.prepare('INSERT INTO absent_claims (root, claim, kept_ms) VALUES (?, ?, ?)').run(toHex(d.round.contractOf(a.rid).censusRoot), JSON.stringify({ claims: [{ node: toHex(self), proofs: [] }] }), Date.now());
+    return { d, fault, done: () => asked.filter((u) => u === '/presence').length };
+  },
+  'first-mark re-offer': async () => {
+    const w = await twoSeats();
+    const run = await joinAndBuild(w), door = `http://127.0.0.1:${w.b.port}/first-mark`, { fetch } = globalThis;
+    let offers = 0;
+    globalThis.fetch = (url, o) => (String(url) !== door ? fetch(url, o)
+      : Promise.resolve(++offers === 1 ? Response.json({ why: `${STAKE_NOT_SEEN}a test` }, { status: 409 }) : Response.json({})));
+    const fault = breaks(w.a.round, 'get', { when: () => inReoffer });
+    for (const m of run.messages.slice(0, 2)) await say(w.a.port, m);
+    return { d: w.a, fault, done: () => Math.max(0, offers - 1) };
+  },
+  'cancel READY': async () => {
+    const { asked, url } = await peer();
+    const db = store(), [a] = rounds(db, { protocolVersion: 40, startTimeMs: BigInt(Date.now()) - 60000n, entryCloseMs: BigInt(Date.now()) - 900n });
+    const d = await seat(db);
+    const fault = breaks(d.roster, 'committeeFor', { when: (rid) => a.is(rid) && new Error().stack.includes('at settlementPeers '), then: () => ({ ok: false, why: 'a test' }) });
+    d.round.roundPeers = () => [{ node: toHex(other), endpoint: url }];
+    assert.equal((await fetch(`http://127.0.0.1:${d.port}/cancels?round=${a.key}`)).status, 200);   // a peer's ask after the close starts the passes
+    return { d, fault, done: () => asked.filter((u) => u.startsWith('/cancels?')).length };
+  },
+  'one posting a day': async () => {
+    process.env.ARENA_DUP_EVERY_MS = '100';
+    const { now } = Date, from = now();
+    Date.now = () => from + Math.round((now() - from) * 20);   // a series is asked for again after 15 s
+    const START = BigInt(from) + 3 * 3600000n;
+    const t = { ...contractFor([self, other], 3000n), startDeadlineTicks: undefined, committeeTimeMs: START - GRID_SERIES_LEAD_MIN_MS, startTimeMs: START, entryCloseMs: START + 80000n, stakeMsat: 100000n,
+      seriesGrid: true, seriesPeriodMs: 8000n, seriesCount: 225 };
+    const key = toHex(roundId(seriesRound(t, 0))), real = Round.prototype.seriesPublicationRule;
+    let read = 0;
+    const d = await seat(store(), { chainFor: () => ({ blocks: [], firstHeight: 0 }), gridSeriesFile: join(mkdtempSync(join(tmpdir(), 'timer-fails-')), 'grid') });
+    // the roster and the door of the series ask the same: only the pass itself is meant
+    const fault = breaks(d.round, 'seriesPublicationRule', { when: (c) => toHex(roundId(c)) === key && /server\.js/.test(new Error().stack.split('\n')[3]),
+      then: (c) => { read++; return real.call(d.round, c); } });
+    const took = await fetch(`http://127.0.0.1:${d.port}/series`, { method: 'POST', body: seriesLineOf(t, encodeRoundContract) });
+    assert.equal(took.status, 200, `series ${toHex(seriesId(t))}: ${await took.text()}`);
+    return { d, fault, done: () => read };
   },
   'served-file gossip': async () => {
     process.env.ARENA_SERVED_FILE_GOSSIP_MS = '100';
@@ -194,6 +246,32 @@ const PLACES = {
     return { d, fault, done: () => Math.max(pickedOf(a), pickedOf(b)), marked: () => (d.round.startMark('close-resume')?.picked || []).length };
   },
 };
+/** Two late entries in the late sweep's `list`, the first the one whose row fails; `method` of the settlement does the work, once for each. */
+async function late(list, method, state) {
+  const did = [], is = (n) => (_, eid) => toHex(eid) === toHex(b32(n)), of = (n) => did.filter((k) => k === toHex(b32(n))).length;
+  LockSettlement.prototype[method] = async (_, eid) => { did.push(toHex(eid)); return method === 'sendLate' ? [] : { ok: true, state: 'ACCEPTED', why: 'a test' }; };
+  const d = await seat(store(), { finality: { lateEveryMs: 100 } });
+  d.settlements.lockAfterSettlement = () => ({ why: 'claimed already' });
+  const fault = breaks(d.round, 'lateLockSettlement', { when: is(1), then: () => ({ state }) });
+  const { lateLockSettlement } = d.round;
+  d.round.lateLockSettlement = function (...args) { return is(2)(...args) ? { state } : lateLockSettlement.apply(this, args); };
+  d.round[list] = () => [1, 2].map((n) => ({ roundId: b32(9), entryId: b32(n) })).filter((x) => !did.includes(toHex(x.entryId)));
+  return { d, fault, done: () => of(1), others: () => of(2) };
+}
+/** 200 rounds that are over while the store is locked for two seconds: what the sweep costs meanwhile, and each closed once after it. */
+async function longLock() {
+  const db = store(), all = rounds(db, { many: 200 }), closes = closesOf(), { close } = Round.prototype;
+  let tries = 0, locked = true;
+  Round.prototype.close = function (rid) { if (!locked) return close.call(this, rid); tries++; throw new Error(LOCKED); };
+  const d = await seat(db, { closeAtEnd: { everyMs: 100 }, finality: { everyMs: 100, closeTurnMs: 500 } });
+  await wait(2000);
+  locked = false;
+  await until(() => all.every((r) => closes(r) > 0));
+  await wait(700);
+  const result = { tries, closed: all.map(closes).filter((n) => n === 1).length, said: errors.filter((l) => l.includes(LOCKED)).length };
+  await d.close();
+  return result;
+}
 /** A round posted ahead of its beacon, held in the store with no signer nodes; its key is held once a run was made. */
 async function postedAhead() {
   const now = BigInt(Date.now());
@@ -206,6 +284,10 @@ async function postedAhead() {
   return { a, d, ran: () => runs, keyOf: () => said('this signer node holds the round\'s key') };
 }
 
+if (names === 'a long lock') {
+  console.log(`RESULT ${JSON.stringify(await longLock())}`);
+  process.exit(0);
+}
 const { d, fault, done, others = () => 1, marked } = await PLACES[names]();
 await until(() => (times === 1 ? done() > 0 : fault.threw >= 3) && others() > 0);
 await wait(700);   // what would be done twice is done by now

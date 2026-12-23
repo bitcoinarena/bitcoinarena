@@ -8,8 +8,9 @@ import { eachInItsProcess } from './watch-fails-run.js';
 import { timerPasses } from '../src/timer-pass.js';
 import { LockSettlement } from '../src/settlement.js';
 
-const PLACES = ['close sweep', 'close sweep the entries of a round', 'door sweep', 'winnings', 'late winnings', 'settlement recovery', 'attested sweep', 'served-file gossip',
-  'pocket-ticket gossip', 'assign posted rounds', 'assign posted rounds the claim key', 'claim key run', 'series file'];
+const PLACES = ['close sweep', 'close sweep the entries of a round', 'door sweep', 'winnings', 'late winnings', 'late settlement', 'settlement recovery', 'attested sweep', 'served-file gossip',
+  'pocket-ticket gossip', 'assign posted rounds', 'assign posted rounds the claim key', 'claim key run', 'series file',
+  'return to the census', 'first-mark re-offer', 'cancel READY', 'one posting a day'];
 const lives = { exit: 0, others: 1, said: 1, alive: true, afterClose: 0 };
 const once = { ...lives, threw: 1, done: 1 }, forEver = { ...lives, threw: true, done: 0 };
 
@@ -18,6 +19,11 @@ eachInItsProcess('a seat outlives a timer\'s pass that fails', (check) => {
     check(`${place}, once`, (got) => assert.deepEqual(got, once));
     check(`${place}, for ever`, (got) => assert.deepEqual(got, forEver));
   }
+  // each round is tried twice, then one of them every half second: a sweep that tried them all every 100 ms made 4,000 tries
+  check('a long lock', ({ tries, ...got }) => {
+    assert.deepEqual(got, { exit: 0, closed: 200, said: 1 });
+    assert.ok(tries >= 400 && tries <= 410, `${tries} closes of 200 rounds in 2 s`);
+  });
   // `marked`: the round it threw at is kept for the next start too, and a list not read through keeps no mark
   check('the start\'s walk, once', (got) => assert.deepEqual(got, { ...once, marked: 2 }));
   check('the start\'s walk, for ever', (got) => assert.deepEqual(got, { ...forEver, marked: 2 }));

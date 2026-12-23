@@ -912,9 +912,10 @@ export function closesRunAgain(knobs = {}, say = (line) => console.error(line)) 
     return c;
   };
   return {
-    /** The close threw `e`: `run` is called when it is to run again. False: every try of a day threw, and it is left - never with `stays`. */
-    failed(key, e, { name, run, stays = false }) {
+    /** The close threw `e`: `run` is called when it is to run again. False: every try of a day threw, and it is left - never with `stays`. `quiet`: the caller logs it. */
+    failed(key, e, { name, run, stays = false, quiet = false }) {
       if (stopped) return true;
+      const tell = quiet ? () => {} : say;
       const now = Date.now(), fault = faultOf(e);
       const c = closes.get(key) ?? { sinceMs: now, tries: 0, firstFault: fault, fault, changedMs: -Infinity };
       if (!stays && now - c.sinceMs >= (knobs.closeGiveUpMs ?? DAY_MS)) {
@@ -928,14 +929,14 @@ export function closesRunAgain(knobs = {}, say = (line) => console.error(line)) 
       if (fault !== was) { leaveFault(c); c.fault = fault; }
       if (c.tries === 1) {
         c.dueMs = now + (knobs.everyMs ?? 2000);
-        say(`[verify] ${name} the close failed: ${e.message} - again in ${(c.dueMs - now) / 1000} s`);
+        tell(`[verify] ${name} the close failed: ${e.message} - again in ${(c.dueMs - now) / 1000} s`);
       } else {
         const f = faults.get(fault) ?? { sinceMs: now, dueMs: now + turnMs(), closes: new Set() };
         faults.set(fault, f);
         if (f.closes.has(c)) f.dueMs = Math.max(f.dueMs, now + waitOf(f));   // a minute from its end too: a close can take longer than that
         f.closes.add(c);
         const waiting = [...f.closes].filter((x) => x.waiting).length;
-        say(`[verify] ${name} the close failed: ${e.message} - try ${c.tries}; ${waiting} wait on this error, the next runs in ${Math.max(0, Math.ceil((f.dueMs - now) / 1000))} s`);
+        tell(`[verify] ${name} the close failed: ${e.message} - try ${c.tries}; ${waiting} wait on this error, the next runs in ${Math.max(0, Math.ceil((f.dueMs - now) / 1000))} s`);
       }
       // ONCE AN HOUR for each close: one that throws two errors in turn would let the others through at every try
       if (fault !== was && now - c.changedMs >= HOUR_MS) { c.changedMs = now; passed(was); }
@@ -9538,15 +9539,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // the rest are one line a minute with their count
     const hasEntry = round.db.prepare('SELECT 1 FROM entries WHERE round_id = ? LIMIT 1');
     let quietClosed = 0, quietSince = Date.now();
-    const closeIfOver = timerPass('close sweep', (roundId, nowMs) => {
-      const h = heldOf(roundId);
-      if (h.bad || h.endMs === null || nowMs < h.closeMs) return;
-      const entered = hasEntry.get(roundId);   // read before the close: a throw after it would leave the round closed and its close logic never run
-      if (!round.close(roundId)) return;
-      if (entered) console.log(`[close] ${toHex(roundId).slice(0, 16)} is over at ${h.endMs}: closed by this signer node`);
-      else quietClosed += 1;
+    // A ROUND THAT WOULD NOT CLOSE WAITS WITH THE CLOSES THAT THREW (kanban #6881): under one key with its close logic, whose end lets the next ones
+    // go. A lock leaves no thousand overdue rounds tried every 2 s, nor all of them closed in one pass once it is over.
+    // Answers whether the round is taken care of: its close logic runs, or it waits to be tried again.
+    const closeIfOver = (roundId, nowMs) => {
+      const key = hexId(roundId);
+      if (runAgain.waits(key)) return true;
+      try {
+        const h = heldOf(roundId);
+        if (h.bad || h.endMs === null || nowMs < h.closeMs) return false;
+        const entered = hasEntry.get(roundId);   // read before the close: a throw after it would leave the round closed and its close logic never run
+        if (!round.close(roundId)) return false;
+        if (entered) console.log(`[close] ${key.slice(0, 16)} is over at ${h.endMs}: closed by this signer node`);
+        else quietClosed += 1;
+      } catch (e) {
+        timerFailed('close sweep', e);
+        runAgain.failed(key, e, { name: key.slice(0, 16), stays: true, quiet: true,
+          run: () => { if (!closeIfOver(roundId, BigInt(round.now()))) runAgain.returned(key); } });
+        return true;
+      }
       afterClose(roundId);
-    });
+      return true;
+    };
     const sweep = timerPass('close sweep', () => timed('close sweep', () => {
       const nowMs = BigInt(round.now());
       for (const roundId of openHeld()) closeIfOver(roundId, nowMs);
@@ -22207,7 +22221,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           }
         }
         const handled = handle(data, isBinary);
-        if (firstMark) Promise.resolve(handled).catch(() => {}).finally(() => gatherOnProof(firstMark.c.roundId, firstMark.c.entryId));
+        if (firstMark) Promise.resolve(handled).finally(() => gatherOnProof(firstMark.c.roundId, firstMark.c.entryId));
         // A FIRST MARK THIS SIGNER NODE TOOK OR REFUSED GOES ON TO THE OTHER SIGNER NODES, after
         // the player has its answer: the player is never kept waiting on a peer,
         // and a peer that is down is named in the forward's record. A LATER mark
