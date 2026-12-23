@@ -410,8 +410,10 @@ test('kanban #738 (protocol 22): Byzantine members complete the seating seat 3 l
 
 test('kanban #738 (protocol 22): a second signature without its justification is not counted - one with it is, and below 22 none is asked', async () => {
   const strip = (from, to, sig) => { if (to !== 3) return sig; const { justification, ...rest } = sig; return rest; };
-  for (const [opts, counted] of [[{}, true], [{ sigOf: strip }, false]]) {
-    const net = await resignedAt22(opts);
+  // seat 3 lacks one SEEN: with all of them it certifies as it re-signs (kanban #6174), and the others take its certificate instead of its signature
+  const lacking = (then) => (from, to, sig) => { if (from !== 3 || to !== 5 || !sig) return then(from, to, sig); const { seen, ...rest } = sig; return rest; };
+  for (const [then, counted] of [[(from, to, sig) => sig, true], [strip, false]]) {
+    const net = await resignedAt22({ sigOf: lacking(then) });
     assert.ok(net.agents.get(3).mySignature(net.rid, 'game').justification);
     await net.tickAll(1, [0, 1, 2, 4, 5, 6]);                               // they read seat 3's second signature
     const row = sigRowAt(net, 0, 3, sevenId(net.rid));

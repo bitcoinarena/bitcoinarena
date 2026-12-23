@@ -1916,8 +1916,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // (20 s) does not hold the round - in a 22 round, where this node's own signed SEEN of that seating attests the member was present
     let close = null; try { close = closeOf(w); } catch { close = null; }
     if (seatingListsPresent(w.t.contract) && signed.seen && Number.isFinite(close) && nowMs() >= close + silentAfterMs) {
-      const silent = signed.seated.filter((k) => k !== me && !db.prepare('SELECT 1 FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, k)
-        && (signed.seen.present || []).includes(k));
+      // OR HANDED ITS SIGNATURE WITHOUT A SEEN A CERTIFICATE CAN CARRY (kanban #6174): certify() waits for both, so a member that withheld its SEEN alone
+      // was never silent, never complete, and the round stood without its seats
+      const holds = (table, k) => !!db.prepare(`SELECT 1 FROM ${table} WHERE round_id = ? AND role = ? AND seating = ? AND node = ?`).get(w.t.rid, w.role, id, k);
+      const silent = signed.seated.filter((k) => k !== me && !(holds('seat_sigs', k) && holds('seat_seen', k)) && (signed.seen.present || []).includes(k));
       if (silent.length) return { node: silent[0], silent, seating: id, seated: signed.seated };
     }
     // A MEMBER THAT WITHHOLDS ITS SIGNATURE (kanban #1509), below protocol 22
@@ -2089,7 +2091,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const did = signSeatingOf(w, list.map(fromHex), held, encodeJustification(j));
     if (!did) return;
     markMoved(w);
-    if (did !== 'again') log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: re-signed the seating of ${list.length} past ${never.silent.length} silent member(s) ${never.silent.map((k) => k.slice(0, 8)).join(', ')} (nothing signed by close + ${SILENT_AFTER_MS / 1000} s)`);
+    if (did !== 'again') log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: re-signed the seating of ${list.length} past ${never.silent.length} silent member(s) ${never.silent.map((k) => k.slice(0, 8)).join(', ')} (no signature with its SEEN by close + ${SILENT_AFTER_MS / 1000} s)`);
   }
 
   /**
@@ -2220,9 +2222,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       leftIds = leftOf(w, j);
     }
     rememberSeating(w.t.rid, w.role, id, list);
-    // its SEEN is kept once it is over this node's seating: a seat that signs that one too reads it on the next tick
-    if (mine) keepSeen(w, id, { ...got, node });
-    if (db.prepare('SELECT 1 FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, node)) return;   // held already
+    // ITS SEEN IS KEPT WITH IT, over another seating than this node's too (kanban #6174): a seat that moves there later would hold the signature alone and,
+    // not reaching its signer then, take an honest member for one that withholds its SEEN (canNeverStand)
+    if (db.prepare('SELECT 1 FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, node)) { keepSeen(w, id, { ...got, node }); return; }
     // a node's signatures over other seatings, a few at most: an honest one signs one, or two (kanban #738)
     // (kanban #744: one for each step of its chain, at most JUSTIFICATION_DEPTH + 1)
     if (!mine && db.prepare('SELECT COUNT(*) AS n FROM seat_sigs WHERE round_id = ? AND role = ? AND node = ?').get(w.t.rid, w.role, node).n > JUSTIFICATION_DEPTH) return;
@@ -2238,17 +2240,20 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     let good = false; try { good = verify(fromHex(got.signature), signedId, fromHex(node)); } catch { good = false; }
     if (!good) return 'bad';
     good = takePresigs(w.t.rid, w.t.contract, node, got.presigs);
-    if (good) db.prepare('INSERT OR IGNORE INTO seat_sigs (round_id, role, seating, node, signature, justification, seated) VALUES (?, ?, ?, ?, ?, ?, ?)').run(w.t.rid, w.role, id, node, fromHex(got.signature), justification, JSON.stringify(list));
+    if (!good) return;
+    db.prepare('INSERT OR IGNORE INTO seat_sigs (round_id, role, seating, node, signature, justification, seated) VALUES (?, ?, ?, ?, ?, ?, ?)').run(w.t.rid, w.role, id, node, fromHex(got.signature), justification, JSON.stringify(list));
+    keepSeen(w, id, { ...got, node });
   }
   /** The ids of the seatings a justification's chain leaves (kanban #744): its own, then the signer's steps before. */
   function leftOf(w, j) { return justificationChain(j).map((s) => toHex(seatingId({ roundId: w.t.rid, role: w.role, seated: s.of }))); }
-  /** A seated node's SEEN over the seating this node signed (a 22 round), kept when it verifies. */
+  /** A seated node's SEEN over the seating of a signature held here (a 22 round), kept when it verifies and a certificate can carry it. */
   function keepSeen(w, id, got) {
     if (!seatingListsPresent(w.t.contract) || !got.seen || !Array.isArray(got.seen.present) || !Array.isArray(got.seen.leftOut) || !got.seen.signature) return;
     if (db.prepare('SELECT 1 FROM seat_seen WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, got.node)) return;
     let present, leftOut;
     try { present = [...new Set(got.seen.present.map((k) => String(k).toLowerCase()))].sort(); leftOut = [...new Set(got.seen.leftOut.map((k) => String(k).toLowerCase()))].sort(); } catch { return; }
     if (present.length > 4096 || leftOut.length > 4096 || ![...present, ...leftOut].every((k) => /^[0-9a-f]{64}$/.test(k))) return;
+    if (leftOut.some((k) => rankOf(w).has(k))) return;   // verifySeating refuses a certificate that says the census left out a drawn node (kanban #6174)
     let good = false;
     try { good = verify(fromHex(got.seen.signature), seenId({ roundId: w.t.rid, role: w.role, seating: fromHex(id), present, leftOut }), fromHex(got.node)); } catch { good = false; }
     if (good) db.prepare('INSERT OR IGNORE INTO seat_seen (round_id, role, seating, node, present, left_out, signature) VALUES (?, ?, ?, ?, ?, ?, ?)')

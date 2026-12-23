@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { seatingAgent } from '../src/seating-agent.js';
 import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { signPresent, signSeating, signSeatingBound, seatingCloseMs, encodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
+import { signPresent, signSeating, signSeatingBound, seatingCloseMs, encodeSeatingCertificate, signSeen, seatingId } from '../../arena-protocol/src/seating.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { contractFor } from './window-fixture.js';
 
@@ -39,6 +39,9 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
     rounds[index] = { rid, contract, start, close: Number(seatingCloseMs(c)), present: [], lists: [] };
     rows.set(toHex(rid), rounds[index]);
   }
+  // a peer's SEEN, handed with its signature from protocol 22 (a member that withholds it is a silent one, kanban #6174)
+  const seenOf = (r, i, seated) => { const present = hex(r.present).sort();
+    return { present, leftOut: [], signature: toHex(signSeen({ roundId: r.rid, role, seating: seatingId({ roundId: r.rid, role, seated: keys(seated) }), present: present.map(fromHex), leftOut: [] }, signer(nodes[i]))) }; };
   const drawn = nodes.slice(0, drawnCount).map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
   let now = 0;
   const fetcher = async (url) => {
@@ -53,7 +56,7 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
         const list = r.lists.find((l) => l.by.includes(i));
         const sign = protocolVersion >= 22 ? signSeatingBound : signSeating;
         const sig = list ? { node: toHex(nodes[i].pubkey), seated: hex(list.seated),
-          signature: toHex(sign({ roundId: list.rid ?? r.rid, role, seated: keys(list.seated) }, signer(nodes[i]))) } : null;
+          signature: toHex(sign({ roundId: list.rid ?? r.rid, role, seated: keys(list.seated) }, signer(nodes[i]))), ...(protocolVersion >= 22 && { seen: seenOf(r, i, list.seated) }) } : null;
         out[h] = { presents, sig: { [role]: sig }, cert: r.cert ? { [role]: r.cert } : {}, ...(r.attempt ? { attempt: r.attempt } : {}) };
       }
     }
