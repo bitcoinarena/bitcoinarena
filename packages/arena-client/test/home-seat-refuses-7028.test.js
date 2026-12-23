@@ -44,9 +44,10 @@ let lobbies = 0;
 /**
  * Seven seats, asked in this order, the first the home seat. `how[i]`: undefined takes it; { slow: ms }; 'refuses'; { refuses: words };
  * 'silent'; 'keeps' (answers 201 and holds nothing); 'junk' (answers 201 with another id). `mirrors` are listed nodes that sit in no committee;
- * `twice` lists a seat under two paths; `noProof`: no /identity answers; `socketMs`: how long the first seat's play socket takes to open.
+ * `mirrorsSay` is what they answer to an entry; `twice` lists a seat under two paths; `proofs`: 'none' answers /identity 503, 'silent' never
+ * answers it; `socketMs`: how long the first seat's play socket takes to open.
  */
-function world(how = [], { mirrors = 0, twice = [], noProof = false, socketMs = 0 } = {}) {
+function world(how = [], { mirrors = 0, mirrorsSay = 'this node holds no such round', twice = [], proofs = 'given', socketMs = 0 } = {}) {
   const n = ++lobbies, stamp = Date.now() + n;
   const contract = contractOf(stamp), rid = roundId(contract);
   const urls = SECRETS.map((_, i) => `https://seat${i}.lobby${n}.example`);
@@ -56,10 +57,11 @@ function world(how = [], { mirrors = 0, twice = [], noProof = false, socketMs = 
   w.fetch = async (url, opts = {}) => {
     const u = new URL(url), i = urls.indexOf(u.origin), door = u.pathname.replace(/^\/b(?=\/)/, '');
     const answer = (status, body = '') => new Response(body, { status });
-    if (i < 0) return door === '/entry' ? (w.posts.push(sameUrl(u.origin)), answer(404, 'this node holds no such round')) : answer(404);
+    if (i < 0) return door === '/entry' ? (w.posts.push(sameUrl(u.origin)), answer(404, mirrorsSay)) : answer(404);
     if (door === '/identity') {
       w.identity.push(u.origin);
-      if (noProof) return answer(503);
+      if (proofs === 'none') return answer(503);
+      if (proofs === 'silent') return new Promise((_, no) => opts.signal?.addEventListener('abort', () => no(opts.signal.reason), { once: true }));
       const nonce = fromHex(u.searchParams.get('nonce'));
       return answer(200, JSON.stringify({ node: toHex(KEYS[i]), sig: toHex(schnorr.sign(identityProofDigest(nonce), SECRETS[i])),
         at: u.host, atSig: toHex(schnorr.sign(identityBoundDigest(nonce, u.host), SECRETS[i])) }));
@@ -230,11 +232,25 @@ test('#7028 what nodes of no seat say is no refusal of the round: the honest sea
 
 // no seat proves its key: every address is asked, and none is a seat of the round but the home seat
 test('#7028 no proof of any seat: the refusals of the other nodes end nothing, the honest seats\' answer is waited for', async () => {
-  const t = tab(world(['refuses', ...Array(6).fill({ slow: 500 })], { mirrors: 3, noProof: true }));
+  const t = tab(world(['refuses', ...Array(6).fill({ slow: 500 })], { mirrors: 3, proofs: 'none' }));
   await play(t);
   await stands(t, 2500);
   assert.equal(t.handedOff.length, 1);
   assert.equal(t.client.base, t.w.urls[0], 'an address that proved no seat never becomes the home seat');
+});
+
+test('#7028 an address of no proven seat is posted to once, whatever it answers', async () => {
+  const t = tab(world(['silent'], { mirrors: 3, mirrorsSay: 'that round is not seated yet' }));
+  await play(t);
+  await sleep(1500);   // three of a seat's tries again
+  assert.deepEqual(t.w.posts.filter((u) => u.includes('//mirror')).sort(), t.w.nodes.filter((u) => u.includes('//mirror')));
+});
+
+test('#7028 proofs that never come hold back nothing the home seat says', async () => {
+  const t = tab(world([{ slow: 3500 }], { proofs: 'silent' }));
+  await play(t);
+  assert.ok(Date.now() - t.w.t0 < 4500, `the join took ${Date.now() - t.w.t0} ms`);
+  assert.equal(t.handedOff.length, 1);
 });
 
 test('#7028 a 201 with another id is no answer: the other seats are asked, a slow honest home seat is still waited for', { concurrency: true }, async (s) => {
