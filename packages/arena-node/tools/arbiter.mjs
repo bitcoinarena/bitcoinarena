@@ -38,7 +38,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { bitcoindRpc, blocksOver, blockCache } from '../src/chain-rpc.js';
-import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, readAuditRun, joinAuditRuns, settledEntries, canOwe, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats } from '../src/arbiter.js';
+import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, readAuditRun, joinAuditRuns, settledEntries, slashLosses, tableReading, runsFirst, canOwe, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats } from '../src/arbiter.js';
 import { wsClientConfig } from '../src/federation-endpoints.js';
 import { createTrustedGuardianKeys, recordInviteSource } from '../../arena-protocol/src/trusted-guardian-keys.js';
 import { createLiquidationClaims, payOutLiquidation, escrowCoverageMsat } from '../src/liquidation-claims.js';
@@ -260,8 +260,7 @@ async function handle(name, listers) {
     if (!run.entries.length && !run.empty) throw new Error(`0 of the round's seats answer with its entries, ${run.seats.needed} are needed`);
     // AS THE ROUND SETTLED (§5A.3's real loss): each entry's run off the signatures
     const read = settledEntries({ run, roundId: rid, contract, committee: [...drawn].map(fromHex), finalAfterMs: windowsOf(contract).finalAfterMs });
-    // a player with two entries is read by the one that has a run, as a seat's table reads it
-    return { run, entries: [...read.filter((e) => e.outcome), ...read.filter((e) => !e.outcome)] };
+    return { run, entries: runsFirst(read) };
   };
   // an AUDIT is judged against who played, so its round is read before the judge
   let heard = audit ? await readRound() : null;
@@ -320,13 +319,17 @@ async function handle(name, listers) {
   if (pays) heard ||= await readRound();
   // AN EARLIER PROOF CORRECTED THE ROUND, so an empty list from every node is not the round: paying nobody waits for one that lists it
   if (truth.length && heard.run.empty) return { done: false, why: 'every node drawn for the round answers and none lists an entry, yet an earlier proof of the round corrected one' };
-  const entries = pays ? heard.entries : [{ playerPubkey: verdict.playerPubkey }];
-  // AN ENTRY FEW NODES LIST MAY BE MADE UP OR AN HONEST PLAYER'S, so a slash that can pay players waits for it (kanban #6136): an offence that
-  // shows a loss, or any that follows a correction an earlier proof made
-  const unsure = pays && entries.find((e) => e.unsure);
-  if (unsure) return { done: false, why: unsure.unsure };
   const rule = payoutRuleOfRound(contract, hostedPlugins(await loadApps()));
   if (!rule.ok) return { done: false, why: rule.why };
+  let entries = pays ? heard.entries : [{ playerPubkey: verdict.playerPubkey }], chosen = null;
+  // AN ENTRY FEW NODES LIST MAY BE MADE UP OR AN HONEST PLAYER'S (kanban #6136): it is waited for only where it could matter, as a seat's table does, by the
+  // first proof of a round and by a later one, whose losses are read with the results the earlier ones corrected
+  if (pays) {
+    const got = await tableReading({ verdict, read: entries, corrected: truth.length > 0, owedBy: () => ({ ok: true,
+      owedOf: (list) => slashLosses({ verdict, entries: list, contract, roundId: rid, signed, truth, payoutShares: rule.payoutShares }) }) });
+    if (!got.ok) return { done: false, why: `${got.why}; it could matter: ${got.because}` };
+    ({ entries, chosen } = got);
+  }
   const slash = buildSlash({ verdict, bond, advert: accused.advert, contract, roundId: rid, slashHeight: census.tip, tipHeight: census.tip,
     entries, signed, truth, paid, payoutShares: rule.payoutShares, set, feeSats: PATH_B_FEE_SATS });
   if (!slash.ok) return { done: false, why: heard?.run.empty ? `every node drawn for the round answers and none lists an entry: ${slash.why}` : slash.why };
@@ -335,7 +338,7 @@ async function handle(name, listers) {
   const tx = assemble({ slash, signatures, set });
   if (!tx.ok) return { done: false, why: tx.why };
   // WHAT THE ESCROW OWES, kept with the slash: the step after (payOut) pays it through the federations
-  const byKey = new Map([...entries].reverse().map((e) => [toHex(e.playerPubkey), e]));
+  const byKey = chosen || new Map([...entries].reverse().map((e) => [toHex(e.playerPubkey), e]));
   const players = [...slash.distribution.players].map(([key, msat]) => ({ key, msat: String(msat), entry: byKey.get(key).entryId, federation: byKey.get(key).federation }));
   // THE SLASH IS RECORDED BEFORE IT IS BROADCAST (kanban #1232, audit 3 #1210 CRASH-1): a lost answer (bitcoind restarted, the unit stopped)
   // left nothing kept, and once the slash confirmed the next pass read the spent bond as "nothing to do" - its escrow never paid out. The
