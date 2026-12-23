@@ -1,4 +1,4 @@
-sync 7ebe936f01
+sync 7b88a235a3
 packages/arena-node/src/server.js function openReading(round, rid, eid) {
 packages/arena-node/src/server.js const CLOSE_AGAIN_MS = 30 * 60000;
 packages/arena-node/src/server.js export const settleWaitsOn
@@ -7,9 +7,8 @@ packages/arena-node/src/server.js async function gatherFinal(rid, eid) {
 packages/arena-node/src/server.js async function rerunAndFile(rid, eid) {
 packages/arena-node/src/server.js async function noQuorumStep(rid, eid, s) {
 packages/arena-node/src/server.js function closeLogic(roundIdBytes) {
-packages/arena-node/src/server.js function closeAgain(roundIdBytes) {
-packages/arena-node/src/server.js function closeFailed(rid, e) {
-packages/arena-node/src/server.js function mayRunAgain() {
+packages/arena-node/src/server.js export function closesRunAgain(
+packages/arena-node/src/server.js function afterClose(roundIdBytes) {
 packages/arena-node/src/server.js const tryClose =
 packages/arena-node/src/server.js async function settleTheStakes(roundIdBytes, closed) {
 packages/arena-node/src/finality.js function noQuorumWindow({

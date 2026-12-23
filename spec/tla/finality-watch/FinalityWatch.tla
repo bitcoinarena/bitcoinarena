@@ -11,7 +11,7 @@ EXTENDS Integers, FiniteSets, TLC
 
 CONSTANTS
   N,          \* runs of the round, 1..N in the order the watch takes them
-  Rule,       \* the code version: "base", "r1", "r2", "r3", "r4", "r5", "merged", "guarded"
+  Rule,       \* the code version: "base", "r1", "r2", "r3", "r4", "r5", "merged", "guarded", "owned"
   Kinds,      \* what a run may be at the start: "posted", "short", "lateq", "objected"
   FirstKinds, \* the same for run 1: a large scenario is split by it
   StartAt,    \* phases of the clock in which the round's first close may run
@@ -26,9 +26,9 @@ CONSTANTS
 
 Runs == 1..N
 Awaits == {"idle", "breathe", "final", "ask", "asking", "gather", "settle"}
-ASSUME Rule \in {"base", "r1", "r2", "r3", "r4", "r5", "merged", "guarded"} /\ ArriveAt \subseteq Awaits
+ASSUME Rule \in {"base", "r1", "r2", "r3", "r4", "r5", "merged", "guarded", "owned"} /\ ArriveAt \subseteq Awaits
 Ver == CASE Rule = "base" -> 0 [] Rule = "r1" -> 1 [] Rule = "r2" -> 2 [] Rule = "r3" -> 3
-         [] Rule = "r4" -> 4 [] Rule = "r5" -> 5 [] Rule = "merged" -> 6 [] Rule = "guarded" -> 7
+         [] Rule = "r4" -> 4 [] Rule = "r5" -> 5 [] Rule = "merged" -> 6 [] Rule = "guarded" -> 7 [] Rule = "owned" -> 8
 
 \* THE ROUND'S CLOCK (windowsOf): phase k begins at the k-th of these instants. W is the window's length.
 Close == 1        \* end + W: the first objection window closes
@@ -53,11 +53,13 @@ VARIABLES
   dueDone,  \* base to r3: windows whose end already ran a close
   old,      \* 30 minutes have passed since the last close
   done,     \* the table of the last settlement attempt
-  owed, closed, peerOwed, bad   \* for the properties only
+  owed, closed, peerOwed, bad,  \* for the properties only
+  second, waits, armed, dead    \* a second close of the round beside its watch, see below; still in every scenario of Spec
 world == <<t, ev, left>>
 watch == <<until, past, turned, q, asked, latest, dueDone, old, done>>
 ghost == <<owed, closed, peerOwed, bad>>
 vars == <<world, down, pc, i, first, watch, ghost>>
+beside == <<second, waits, armed, dead>>
 
 \* ---- HOW A RUN READS NOW: resultFinality, computeFinality, noQuorumWindow (finality.js) ----
 V(s, closes, holds, pub, rerun) == [s |-> s, closes |-> closes, passed |-> closes # 0 /\ t >= closes, holds |-> holds,
@@ -158,9 +160,11 @@ StartClose ==       \* settleTheStakes, up to its first await
                 \cup (IF Same /\ Quiet /\ ~Unsaid THEN {"close on a quiet round, postings known"} ELSE {})
   /\ UNCHANGED <<owed, peerOwed>>
 \* after the last run's FINAL check: shuttingDown, then the close, the ruled runs' peers, or the end of the pass
-\* "guarded": a close that threw is run again only when its wait is over and the hour's count allows it. Neither has a clock here,
-\* so every pass after a throw may run it or leave it.
+\* "guarded": a close that threw is run again only when its turn has come. The turns have no clock here (close-turns.test.js has one), so every
+\* pass after a throw may run it or leave it.
 Threw == Ver >= 7 /\ ~latest.ok
+\* for the witnesses: a throw before any run was settled on as FINAL, so that a settlement seen later came after it
+Thrown == IF \E r \in Runs : done[r] = "final" THEN {} ELSE {"threw"}
 AfterRuns(tu, qq) ==
   /\ turned' = tu
   /\ \/ CloseDue(tu) /\ StartClose /\ q' = {}
@@ -229,7 +233,7 @@ PeersAsked ==       \* rerunAndFile returned
 PassThrows ==       \* decidedHere(), notFinalYet() or moved() throws: ticked rejects. Up to "merged" that is before it sets the next timer;
                     \* "guarded": tick sets it whatever ticked did, and the pass that failed owes nothing
   /\ StoreErrors /\ ~down /\ pc \in {"idle", "breathe", "final", "asking"} /\ asked = {}
-  /\ IF Ver >= 7 THEN pc' = "idle" /\ i' = 0 /\ owed' = FALSE /\ closed' = FALSE /\ peerOwed' = {} /\ bad' = bad \cup {"threw"}
+  /\ IF Ver >= 7 THEN pc' = "idle" /\ i' = 0 /\ owed' = FALSE /\ closed' = FALSE /\ peerOwed' = {} /\ bad' = bad \cup Thrown
           /\ UNCHANGED <<first, watch>>
      ELSE Stop /\ UNCHANGED bad
   /\ UNCHANGED <<world, down>>
@@ -251,11 +255,11 @@ CloseThrows ==
   /\ Throws /\ pc = "gather" /\ ~down /\ asked = {} /\ (first => FirstThrows)
   /\ latest' = Unread
   /\ IF Ver < 7 THEN IF first THEN pc' = "ended" /\ UNCHANGED <<i, first, until, ghost>> ELSE CloseReturns(bad)
-     ELSE \/ CloseReturns(bad \cup {"threw"})      \* settleTheStakes threw: the watch goes on, or starts, with no reading
-          \/ /\ first /\ pc' = "again" /\ bad' = bad \cup {"threw"}      \* a step before it threw, or the watch's own start
+     ELSE \/ CloseReturns(bad \cup Thrown)      \* settleTheStakes threw: the watch goes on, or starts, with no reading
+          \/ /\ first /\ pc' = "again" /\ bad' = bad \cup Thrown      \* a step before it threw, or the watch's own start
              /\ UNCHANGED <<i, first, until, owed, closed, peerOwed>>
   /\ UNCHANGED <<world, down, past, turned, q, asked, dueDone, old, done>>
-CloseAgain ==       \* closeAgain's timer: the round's close from its start
+CloseAgain ==       \* its turn has come: the round's close from its start
   /\ pc = "again" /\ ~down /\ pc' = "gather"
   /\ UNCHANGED <<world, down, i, first, watch, ghost>>
 SettleDone ==
@@ -343,7 +347,32 @@ Next ==
   \/ AfterShutdown \/ ClockMoves \/ HalfHour \/ Shutdown
   \/ \E r \in Runs : FinalSigned(r) \/ ObjectionComes(r) \/ Refuse(r) \/ Objected(r) \/ RerunAgreed(r) \/ ObjectedAgain(r) \/ OutcomeWritten(r)
                      \/ Posted(r) \/ PeerBack(r) \/ TakeRerun(r)
-Spec == Init /\ [][Next]_vars
+Still == second = "none" /\ waits = {} /\ armed = FALSE /\ dead = FALSE
+Spec == Init /\ Still /\ [][Next /\ UNCHANGED beside]_<<vars, beside>>
+
+\* ---- A SECOND CLOSE OF THE ROUND BESIDE ITS STANDING WATCH (Beside): the start's walk, a `close` on the socket ----
+\* `waits`: the closes that threw and are to run again. "guarded" kept one entry for the round, whoever threw, and a timer beside it (`armed`);
+\* "owned": each close has an entry of its own, and the one timer goes by the entries.
+OfWatch == IF Ver >= 8 THEN "watch" ELSE "round"
+OfSecond == IF Ver >= 8 THEN "second" ELSE "round"
+WatchClosed(from) == pc \in from /\ pc' \in {"idle", "ended"} /\ ~down
+WatchStep ==        \* a step of the watch, and what its close does to `waits`
+  /\ Next /\ UNCHANGED <<second, armed, dead>>
+  /\ waits' = IF WatchClosed({"gather", "settle"}) THEN (IF latest'.ok THEN waits \ {OfWatch} ELSE waits \cup {OfWatch}) ELSE waits
+WatchLeft ==        \* every close of the round threw for a day
+  /\ pc = "idle" /\ ~down /\ ~latest.ok /\ OfWatch \in waits /\ pc' = "ended" /\ waits' = waits \ {OfWatch}
+  /\ UNCHANGED <<world, down, i, first, watch, ghost, second, armed, dead>>
+SecondStep ==
+  /\ UNCHANGED vars
+  /\ \/ second = "none" /\ ~first /\ ~down /\ second' = "runs" /\ UNCHANGED <<waits, armed, dead>>
+     \/ second = "runs" /\ second' = "over" /\ waits' = (IF down THEN waits ELSE waits \ {OfSecond}) /\ UNCHANGED <<armed, dead>>   \* it returns, or is left after a day
+     \/ /\ second = "runs" /\ ~down /\ second' = "waits"             \* it throws before its watch
+        /\ waits' = waits \cup {OfSecond} /\ armed' = TRUE /\ UNCHANGED dead
+     \/ /\ armed /\ ~down /\ second = "waits"                         \* the timer
+        /\ IF Ver >= 8 THEN OfSecond \in waits /\ second' = "runs" /\ armed' = FALSE /\ UNCHANGED <<waits, dead>>
+           ELSE \/ second' = "runs" /\ armed' = FALSE /\ UNCHANGED <<waits, dead>>
+                \/ OfSecond \notin waits /\ dead' = TRUE /\ UNCHANGED <<second, waits, armed>>    \* held by the hour's count: reads the entry for its next wait
+Beside == Init /\ Still /\ [][~dead /\ (WatchStep \/ WatchLeft \/ SecondStep)]_<<vars, beside>>
 
 \* ---- ORDERS OF EVENTS, for a scenario that repeats a report's (CONSTRAINT in its .cfg) ----
 \* the review probes' set-up (a watch of 500 ms): everything arrives once the watch is past its end time
@@ -378,12 +407,20 @@ P3_PassNotRejected == "pass rejected" \notin bad
 \* #6059: the watch does not end on a run its last close listed SUSPENDED and that is FINAL now.
 Q6059_SuspendedThenFinal == pc = "ended" /\ ~down /\ Missed /\ latest.ok
   => \A r \in Runs : View(r).s = "FINAL" => latest.rd[r].s # "SUSPENDED"
+\* 4. (Beside) The timer never finds its entry gone, which ends the process ...
+P4_ProcessLives == ~dead
+\* ... a second close that threw is never forgotten ...
+P4_SecondRunsAgain == second = "waits" /\ ~down => armed /\ OfSecond \in waits
+\* ... and a watch whose own last close returned is not held by the other's throw.
+P4_WatchNotHeld == pc = "idle" /\ latest.ok => OfWatch \notin waits
 \* Witnesses, each expected to be violated: the state is reached. W_NeverPaidAndEnded runs with the constants of every merged scenario.
 W_NeverSettledOnLateRerun == ~(pc = "idle" /\ \E r \in Runs : ev[r].rr = "late" /\ done[r] = "final")
 W_NeverPaidAndEnded == ~(pc = "ended" /\ \E r \in Runs : done[r] = "final")
 \* for "guarded": a settlement is attempted on a FINAL run after a close or a pass threw
 W_NeverPaidAfterAThrow == ~(pc = "ended" /\ "threw" \in bad /\ \E r \in Runs : done[r] = "final")
+\* for Beside: the second close runs again after the watch's close returned, or the watch was left, while it waited
+W_NeverAgainAfterTheWatch == ~(second = "runs" /\ OfSecond \in waits /\ (pc = "ended" \/ latest.ok) /\ OfWatch \notin waits /\ "threw" \in bad)
 W_NeverRefusedAgain == ~(pc = "idle" /\ latest.ok /\ \E r \in Runs : latest.rd[r].pend /\ View(r).s = "PROVISIONAL")
 W_NeverQuiet == ~(pc = "asking" /\ Same /\ Quiet)
-TypeOK == t \in 0..Last /\ pc \in Awaits \cup {"ended", "again"} /\ q \subseteq Runs /\ asked \subseteq Runs /\ left \in 0..Arrivals
+TypeOK == t \in 0..Last /\ pc \in Awaits \cup {"ended", "again"} /\ second \in {"none", "runs", "waits", "over"} /\ q \subseteq Runs /\ asked \subseteq Runs /\ left \in 0..Arrivals
 =============================================================================
