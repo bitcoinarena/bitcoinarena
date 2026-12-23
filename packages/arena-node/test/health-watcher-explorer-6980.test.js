@@ -71,11 +71,24 @@ test('#6980 the read: its newest order, then each seat from just after it; an en
     return lists[base] ? { ok: true, body: { txs: lists[base] } } : { ok: false, why: 'no answer' };
   };
   const r = await readExplorer(get, CFG.explorer, ['s1', 's2', 's3', 's4'], NOW);
-  const since = Date.UTC(2026, 11, 23, 10, 0, 0);
-  assert.equal(calls[0], `https://x.example/api/recent?marked=1&kind=order&since=${since}&limit=1`);
+  const since = NOW - 4 * 60 * MIN;
+  assert.equal(calls[0], 'https://x.example/api/recent?marked=1&kind=order&since=14400&limit=1');
   assert.equal(calls[1], `s1/txs?since=${newest + 2 * MIN}&limit=500`);
   assert.deepEqual(r, { sinceMs: since, newestMs: newest, seatsRead: 3, entries: [NOW - 39 * MIN, NOW - 29 * MIN] });
   assert.deepEqual(await readExplorer(async () => ({ ok: false, why: 'HTTP 500' }), CFG.explorer, ['s1'], NOW), { error: 'HTTP 500' });
+});
+
+// as the explorer reads it (filterSql): `since` is how many seconds back, not a time - a time there filtered nothing and each pass counted every row
+test('#6980 the read asks for the last four hours only: an older row is not listed, and nothing in them is said as before them', async () => {
+  const rows = [{ id: 'old', storedMs: NOW - 12 * 24 * 60 * MIN }];
+  const get = async (base, path) => {
+    if (base !== 'https://x.example') return { ok: true, body: { txs: [] } };
+    const back = Number(new URL(path, base).searchParams.get('since'));
+    return { ok: true, body: { txs: rows.filter((r) => r.storedMs >= NOW - back * 1000) } };
+  };
+  const r = await readExplorer(get, CFG.explorer, ['s1', 's2'], NOW);
+  assert.equal(r.newestMs, null);
+  assert.equal(r.sinceMs, NOW - 4 * 60 * MIN);
 });
 
 test('#6980 gather reads it each pass, only with an address', async () => {

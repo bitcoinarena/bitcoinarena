@@ -17,15 +17,16 @@ export function explorerConfig(env = process.env) {
     minBehind: n(env.HW_EXPLORER_MIN_BEHIND, 2) };
 }
 
-const HOUR = 3600000;
+// how far back its list is asked: `since` there is SECONDS BACK, not a time (a time filtered nothing and each pass counted every row)
+const BACK_S = 4 * 3600;
 const SLACK_MS = 2 * 60000;   // the seats' stored times of one entry differ by this much at most
 const AGREE = 2;              // as the explorer stores one
 
 /** `get(base, path, ms)` -> { ok, body | why }, the watcher's own. `seats`: their base addresses. */
 export async function readExplorer(get, c, seats, nowMs) {
-  // from the hour three to four hours ago: the same address for an hour, so the explorer keeps one count for it and reads few rows
-  const sinceMs = Math.floor((nowMs - 3 * HOUR) / HOUR) * HOUR;
-  const list = await get(c.url, `/api/recent?marked=1&kind=order&since=${sinceMs}&limit=1`, 20000);
+  // always the same address, so the explorer keeps one count for it, over the last four hours' rows only
+  const sinceMs = nowMs - BACK_S * 1000;
+  const list = await get(c.url, `/api/recent?marked=1&kind=order&since=${BACK_S}&limit=1`, 20000);
   if (!list.ok || !Array.isArray(list.body && list.body.txs)) return { error: String((list && list.why) || 'no list in its answer').slice(0, 160) };
   const newestMs = Number(list.body.txs[0] && list.body.txs[0].storedMs) || null;
   // only what came after its newest one: a seat lists oldest first, so a long list cannot hide the newer ones
