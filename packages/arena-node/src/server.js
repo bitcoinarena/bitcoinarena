@@ -855,15 +855,17 @@ const faultOf = (e) => String(e?.message ?? e).replace(/\b[0-9a-f]*\d[0-9a-f]*\b
  *
  * A close's first try again comes after `everyMs`. From then on the closes that throw the same error wait together, and one of them is tried a minute:
  * a store that stays locked costs a try a minute, not one a round. When one returns, or throws something else, what they waited on is over: two more go
- * at once, and two more for each of those. A round in its first ten minutes (an objection window) goes before the old ones that never close, then
- * the one that waited longest. An error older than that shares its minute with the others as old: about 60 failing closes an hour, all together.
+ * at once, and two more for each of those. A round in its first ten minutes (an objection window) goes before the old ones that never close; among
+ * those as old, one that began with this error goes before one that came to it from another; then the one that waited longest. An error older than
+ * ten minutes shares its minute with the others as old: about 60 failing closes an hour, all together.
+ * The order cannot tell a round that would close now from one that never will when both throw the same text, first and last, and are as old.
  *
  * `knobs` is read at each use: everyMs, closeTurnMs, closeGiveUpMs. A close is known by its `key`.
  */
 export function closesRunAgain(knobs = {}, say = (line) => console.error(line)) {
   const FRESH_MS = 10 * 60000, HOUR_MS = 3600000;
   const turnMs = () => knobs.closeTurnMs ?? 60000;
-  const closes = new Map();   // key -> { name, run, sinceMs, tries, triedMs, fault, waiting, dueMs, changedMs }
+  const closes = new Map();   // key -> { name, run, sinceMs, tries, triedMs, firstFault, fault, waiting, dueMs, changedMs }
   const faults = new Map();   // fault -> { sinceMs, dueMs, closes }: from a close's second throw on
   let timer = null, stopped = false;
 
@@ -876,7 +878,11 @@ export function closesRunAgain(knobs = {}, say = (line) => console.error(line)) 
   };
   const old = (x, now = Date.now()) => now - x.sinceMs >= FRESH_MS;
   const first = (f) => {
-    const now = Date.now(), before = (a, b) => (old(a, now) === old(b, now) ? a.triedMs < b.triedMs : old(b, now));
+    const now = Date.now();
+    // a round that came from another error may be broken for that one: it goes last, for an hour at most, as those before it may never close
+    const own = (c) => c.firstFault === c.fault || now - c.triedMs >= HOUR_MS;
+    const rank = (c) => (old(c, now) ? 2 : 0) + (own(c) ? 0 : 1);
+    const before = (a, b) => (rank(a) - rank(b) || a.triedMs - b.triedMs) < 0;
     let found = null;
     for (const c of f.closes) if (c.waiting && (!found || before(c, found))) found = c;
     return found;
@@ -914,7 +920,7 @@ export function closesRunAgain(knobs = {}, say = (line) => console.error(line)) 
     failed(key, e, { name, run, stays = false }) {
       if (stopped) return true;
       const now = Date.now(), fault = faultOf(e);
-      const c = closes.get(key) ?? { sinceMs: now, tries: 0, fault, changedMs: -Infinity };
+      const c = closes.get(key) ?? { sinceMs: now, tries: 0, firstFault: fault, fault, changedMs: -Infinity };
       if (!stays && now - c.sinceMs >= (knobs.closeGiveUpMs ?? DAY_MS)) {
         forget(key);
         arm();

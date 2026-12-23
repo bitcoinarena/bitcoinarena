@@ -97,6 +97,29 @@ test('a store locked for half an hour, 43 broken rounds among 1,000: two minutes
   assert.ok(slowest(good, 90 * MIN) <= 120, `waited ${slowest(good, 90 * MIN)} s`);
 });
 
+test('one lock of any length, a few good rounds beside 43 that were broken before it', (t) => {
+  const slow = [];
+  for (const brokenAt of [0, 55 * MIN]) for (const goods of [1, 5, 50, 1000]) for (const minutes of [5, 11, 20, 30, 45, 59, 61, 90, 180]) {
+    const w = world(t), to = HOUR + minutes * MIN;
+    const good = many(goods, () => ({ at: HOUR, fault: lockedUntil(to) }));
+    w.add(...many(43, () => ({ at: brokenAt, fault: (now) => (now >= HOUR && now < to ? LOCKED : BROKEN) })), ...good);
+    w.to(to + 2 * MIN);
+    if (!(slowest(good, to) <= 62)) slow.push(`${goods} good, broken at ${brokenAt / MIN} min, locked for ${minutes} min: ${slowest(good, to)} s`);
+    w.again.stop();
+    t.mock.timers.reset();
+  }
+  assert.deepEqual(slow, []);
+});
+
+test('a round that came to an error from another one is not kept behind those that always throw it', (t) => {
+  const w = world(t);
+  const healed = 5 * HOUR;
+  const good = { fault: (now, r) => (r.tries === 1 ? 'peer said no' : lockedUntil(healed)(now)) };
+  w.add(...many(43, () => ({ fault: always(LOCKED) })), good);
+  w.to(8 * HOUR);
+  assert.ok(slowest([good], healed) <= 62 * 60, `waited ${slowest([good], healed)} s`);
+});
+
 test('rounds that never close cost about 60 failing closes an hour, all together, and a wake for each', (t) => {
   const got = {};
   for (const n of [43, 1000]) {
