@@ -9,7 +9,7 @@
 //   3. the beacon off the same headers, and the seat's own sortition.
 // The nodes' /committee answers are still read, and only compared: a seat naming another set is named in the answer.
 // Kept per census and committee time: every round of a series shares them, so a series' second join asks nothing new.
-import { verifySeating, seatingLater } from '../../arena-protocol/src/seating.js';
+import { verifySeating, seatingLater, seatingStanding } from '../../arena-protocol/src/seating.js';
 import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { committeeFromChain, absenceFromChain, censusKeyRecordFromEvidence, censusKeyRecordDueFromItem, evidenceNamesCensusKey } from '../../arena-protocol/src/client-committee.js';
 import { dropsAbsent } from '../../arena-protocol/src/presence.js';
@@ -689,7 +689,7 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
           if (!found || index > found.index || (index === found.index && seatingReplaces(v.seating.seated, found.seated, got.drawn[role])))
             found = { seated: v.seating.seated, from: u, index };
           { const hk = `${index}|${v.seating.seated.map((k) => toHex(k)).join(',')}`;
-            const e = handed.get(hk) || handed.set(hk, { seated: v.seating.seated, cert: v.seating, from: u, index, n: 0 }).get(hk); e.n++; }
+            const e = handed.get(hk) || handed.set(hk, { seated: v.seating.seated, cert: v.seating, copies: new Set(), from: u, index, n: 0 }).get(hk); e.n++; e.copies.add(v.seating); }
           continue;
         }
         if (/names another round/.test(String(v.why))) other.push(`${u}: ${v.why}`); else refused.push(`${u}: ${v.why}`);
@@ -698,7 +698,7 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     // NOT THE FIRST CERTIFICATE THAT CHECKS, THE LATEST (kanban #2537, wf1489 r13 census-1): one member that drove the honest seats on and then
     // signed the seating they left completes it with their old signatures (#1812); the seats refuse it as superseded, and the page took it
     // whenever that member came first in `nodes` - every honest seat then "named another committee" and was called a liar. A seating that comes
-    // before another standing one (the seats' own seatingLater: the steps its certificate carries, kanban #6477, else #738's order) is dropped from
+    // before another standing one (the seats' own rule, seating.js seatingStanding, kanban #6477: the steps, then #738's order) is dropped from
     // `handed`; two left at one index that are not ordered and neither replaces the other (#2564) are equivocation: the round is refused, naming the
     // signers they share.
     // ON A TABLE'S ROUND TOO (kanban #4119, audit #1489 r80-census-1): the step ran only for a round of no table, so two colluding seats handing
@@ -711,7 +711,11 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
       // ONLY BY ONE HANDED BY AT LEAST AS MANY SEATS (kanban #4230, audit #4138): a withholder that signed the first seating S late (after the seats
       // certified its replacement R, #1509) and served S alone had R - before S in #738 order, every honest seat's - dropped as superseded, and
       // the page took S, the seats' refused certificate, past the #2595 guard
-      const superseded = all.filter((x) => all.some((y) => y.e.index === x.e.index && seatingLater(drawnRank, y.e.cert, x.e.cert) && y.e.n >= x.e.n));
+      // WHAT A PAGE HOLDS IS EVERY COPY THE SEATS HANDED IT (kanban #6477): a step counts from any of them. A seat's certificate carries every step it holds
+      // to the seating it names, so where the seats that hold the same signatures name one, the page names it too; another copy can only add steps away
+      const standing = (index) => seatingStanding(drawnRank, all.filter((x) => x.e.index === index).flatMap((x) => [...x.e.copies]));
+      const later = (y, x) => (x.e.cert.seen ? y.e.copies.has(standing(x.e.index)) : seatingLater(drawnRank, y.e.cert, x.e.cert));
+      const superseded = all.filter((x) => all.some((y) => y !== x && y.e.index === x.e.index && later(y, x) && y.e.n >= x.e.n));
       for (const x of superseded) {
         (supersededOf[role] || (supersededOf[role] = new Set())).add([...x.hex].sort().join(','));
         handed.delete(x.hk);

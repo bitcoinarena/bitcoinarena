@@ -477,19 +477,79 @@ export function checkSeatingPresigs(certificate, plan, presigStands) {
 }
 function strictlyOrdered(list) { return list.every((x, i) => i === 0 || presigOrder(list[i - 1], x) < 0); }
 
-// ---- THE ORDER OF TWO CERTIFICATES (kanban #6477) ----
-/** How many of certificate `a`'s justifications leave `b`'s seating, less how many of `b`'s leave `a`'s: above 0, members went from `b` to `a`. */
-function seatingMoved(a, b) {
-  const left = (c, of) => (c.justifications || []).filter((x) => justificationChain(x.justification).some((s) => listOf(s.of) === of)).length;
-  return left(a, listOf(b.seated)) - left(b, listOf(a.seated));
+// ---- WHICH OF TWO COMPLETE SEATINGS STANDS (kanban #6477, RULED 2026-12-23) ----
+// BY THE SIGNATURES HELD, NOT BY ONE COPY: two certificates of one seating may carry two signatures of one member, one of them bound to a step and one
+// not. So a step counts from every certificate held (`held`), and seats that hold the same signatures name the same seating.
+/** The steps between seatings of `held` that the signatures in certificate `c` carry, each `node|to|from`: a chain holds the signer's signatures before too. */
+export function seatingSteps(c, held) {
+  const among = new Set(held.map((x) => listOf(x.seated))), out = new Set();
+  for (const x of c.justifications || []) {
+    const path = [listOf(c.seated), ...justificationChain(x.justification).map((s) => listOf(s.of))];
+    path.forEach((to, i) => { if (among.has(to)) for (const from of path.slice(i + 1)) if (from !== to && among.has(from)) out.add(`${toHex(x.nodePubkey)}|${to}|${from}`); });
+  }
+  return out;
+}
+/** Does certificate `c` say anything `held` does not: a seating none of them is of, or a step between their seatings none of them carries? */
+export function seatingBrings(c, held) {
+  if (!held.some((x) => listOf(x.seated) === listOf(c.seated))) return true;
+  const known = new Set(held.flatMap((x) => [...seatingSteps(x, held)]));
+  return [...seatingSteps(c, held)].some((s) => !known.has(s));
 }
 /**
- * IS `a` THE LATER OF TWO DECODED CERTIFICATES (`rank` as seatingBefore)? The one more members moved to: a silent step's seating comes after the one
- * it left whatever the draw's order says (§5A.7, #1314). With no step between them, the one the other comes before. The seats and the page ask here.
+ * WHICH WAY THE MEMBERS THAT BOTH SEATINGS SEAT WENT: 1 to `a`, -1 to `b`, 0 undecided. More than half of them stepped there, and not more than half back.
+ * One member's step decides nothing, also where the two share one member only (two seats of three drawn).
  */
-export function seatingLater(rank, a, b) {
-  const moved = seatingMoved(a, b);
-  return moved > 0 || (moved === 0 && seatingBefore(rank, b.seated.map(toHex), a.seated.map(toHex)));
+export function seatingMoved(a, b, held = [a, b]) {
+  const x = listOf(a.seated), y = listOf(b.seated), inB = new Set(b.seated.map(toHex));
+  const shared = a.seated.map(toHex).filter((k) => inB.has(k)), steps = new Set(held.flatMap((c) => [...seatingSteps(c, [a, b])]));
+  const went = (to, from) => { const n = shared.filter((k) => steps.has(`${k}|${to}|${from}`)).length; return n > 1 && 2 * n > shared.length; };
+  return Number(went(x, y)) - Number(went(y, x));
+}
+/**
+ * IS `a` THE LATER OF TWO DECODED CERTIFICATES (`rank` as seatingBefore)? The one its members stepped to; undecided, the one the other comes before; a pair
+ * not so ordered, or of which one list is a part of the other, the lower list hash. Of two different seatings exactly one is the later. Below protocol 22
+ * no signature binds a step and the order alone answers.
+ */
+export function seatingLater(rank, a, b, held = [a, b]) {
+  const x = a.seated.map(toHex), y = b.seated.map(toHex);
+  if (!a.seen || !b.seen) return seatingBefore(rank, y, x);
+  const moved = seatingMoved(a, b, held);
+  if (moved) return moved > 0;
+  const part = (p, q) => p.every((k) => q.includes(k));
+  if (!part(x, y) && !part(y, x) && (seatingBefore(rank, y, x) || seatingBefore(rank, x, y))) return seatingBefore(rank, y, x);
+  return seatingIdBelow(toHex(seatingId(a)), toHex(seatingId(b)));
+}
+/** THE SEATING THAT STANDS among the decoded 22 certificates `held`: the later of every pair; where three or more go round in a circle, the lowest list hash. */
+export function seatingStanding(rank, held) {
+  const one = [...new Map(held.map((c) => [listOf(c.seated), c])).values()];
+  return one.find((a) => one.every((b) => a === b || seatingLater(rank, a, b, held)))
+    || one.reduce((a, b) => (seatingIdBelow(toHex(seatingId(b)), toHex(seatingId(a))) ? b : a));
+}
+/**
+ * THE FEWEST CERTIFICATES THAT CARRY EVERY STEP `copies` (certificates of one seating, the first complete) do: the first of them with, for each member, its
+ * signature that carries the most steps between seatings of `held`; then those that carry a step it still lacks. Every signature binds its own
+ * justification, so a certificate stands with either. A copy without SEEN is a signature held loose: it is taken in, never answered.
+ */
+export function seatingCopies(copies, held) {
+  const [first] = copies, sigs = new Map(), why = new Map(), most = new Map();
+  for (const c of copies) {
+    const steps = [...seatingSteps(c, held)], justified = new Map((c.justifications || []).map((x) => [toHex(x.nodePubkey), x]));
+    for (const x of c.signatures) {
+      const k = toHex(x.nodePubkey), n = steps.filter((s) => s.startsWith(`${k}|`)).length;
+      if (most.has(k) && n <= most.get(k)) continue;
+      most.set(k, n); sigs.set(k, x);
+      if (justified.has(k)) why.set(k, justified.get(k)); else why.delete(k);
+    }
+  }
+  const whole = { ...first, signatures: [...sigs.values()], justifications: why.size ? [...why.values()] : null };
+  const known = seatingSteps(whole, held), more = [];
+  for (const c of copies) {
+    const lacks = [...seatingSteps(c, held)].filter((s) => !known.has(s));
+    if (!c.seen || !lacks.length) continue;
+    more.push(c);
+    for (const s of lacks) known.add(s);
+  }
+  return [whole, ...more];
 }
 
 // ---- WHAT A SEEN MAY NAME (kanban #6617) ----

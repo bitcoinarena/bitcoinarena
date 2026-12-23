@@ -8,7 +8,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { drawnForRole } from '../src/sortition.js';
 import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, encodeSeatingCertificate, verifySeating,
   seatingEquivocation, seatingCloseMs, seatedThreshold, seatingId, signSeen, decodeSeatingCertificate, seatingSignedTwice, verifyJustification,
-  encodeJustification, decodeJustification, signSeatingBound, seatingSignedId, justificationHash, seatingLater, listsOfRound, certificateLists } from '../src/seating.js';
+  encodeJustification, decodeJustification, signSeatingBound, seatingSignedId, justificationHash, seatingBrings, seatingCopies, seatingLater, seatingMoved, seatingStanding, listsOfRound, certificateLists } from '../src/seating.js';
 import { toHex } from '../src/hash.js';
 
 const nodes = Array.from({ length: 9 }, (_, i) => { const secret = new Uint8Array(32).fill(i + 1); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
@@ -353,6 +353,56 @@ test('kanban #6477: six sign S then S2 by the silent step, X completes S late - 
     const forged = cert22(S, [{ nodePubkey: drawn[0], justification: silent(S2, drawn[0], drawn[7]) }]);   // one step back does not outweigh the six
     assert.deepEqual([later(past, forged), later(forged, past)], [true, false]);
   }
+});
+
+// WHICH STANDS: E comes before L in the draw's order, neither is a part of the other, and they share 0, 1, 2, 5 and 8
+const rank22 = new Map(drawn.map((k, i) => [toHex(k), i])), E = at(0, 1, 2, 4, 5, 7, 8), L = at(0, 1, 2, 3, 5, 6, 8);
+const copyOf = (seated, who = [], from = null, member = null) => decodeSeatingCertificate(cert22(seated, who.length ? at(...who).map((k) => ({ nodePubkey: k, justification: silent(from, k, member) })) : null));
+const lowerOf = (a, b) => (toHex(seatingId(a)) < toHex(seatingId(b)) ? a : b);
+/** The seating that stands among `held`, asked in both orders, which must agree; a pair is asked by seatingLater as well. */
+const standing = (...held) => {
+  const s = seatingStanding(rank22, held);
+  assert.deepEqual(seatingStanding(rank22, [...held].reverse()).seated, s.seated);
+  for (const x of held) for (const y of held) if (hexes(x.seated).join() !== hexes(y.seated).join()) assert.notEqual(seatingLater(rank22, x, y, held), seatingLater(rank22, y, x, held), 'exactly one of two is the later');
+  return hexes(s.seated);
+};
+
+test('kanban #6477: the steps decide by more than half of the shared members, over every copy held; one member\'s decides nothing', () => {
+  const e = (...who) => copyOf(E, who, L, drawn[3]), l = (...who) => copyOf(L, who, E, drawn[4]);
+  assert.deepEqual(standing(e(), l()), hexes(L), 'no step: the draw\'s order');
+  assert.deepEqual(standing(e(0), l()), hexes(L), 'a lone step');
+  assert.deepEqual(standing(e(0, 1), l()), hexes(L), 'two of five');
+  assert.deepEqual(standing(e(0, 1, 2), l()), hexes(E), 'three of five');
+  assert.deepEqual(standing(e(0, 1), e(2), l()), hexes(E), 'the same three in two copies');
+  assert.deepEqual(standing(e(0, 1), e(1), l()), hexes(L), 'a member counts once');
+  assert.deepEqual(standing(e(1, 2, 5, 8), l(0, 1, 2, 5)), hexes(L), 'four each way: the draw\'s order');
+  assert.deepEqual([seatingMoved(e(0, 1, 2), l()), seatingMoved(l(), e(0, 1, 2)), seatingMoved(e(1, 2, 5), l(0, 1, 2))], [1, -1, 0]);
+});
+
+test('kanban #6477: a part of the other, or a pair the draw does not order - the lower list hash, unless the members stepped', () => {
+  const S = at(0, 1, 2, 3, 4, 5, 6), S2 = at(0, 1, 2, 4, 5, 6), want = hexes(lowerOf(copyOf(S), copyOf(S2)).seated);
+  assert.deepEqual([standing(copyOf(S), copyOf(S2)), standing(copyOf(S), copyOf(S2, [0], S, drawn[3]))], [want, want]);
+  assert.deepEqual(standing(copyOf(S), copyOf(S2, [0, 1, 2, 4], S, drawn[3])), hexes(S2));
+  const a = copyOf(at(0, 1, 2, 3, 6)), b = copyOf(at(0, 1, 2, 4, 5));
+  assert.deepEqual(standing(a, b), hexes(lowerOf(a, b).seated));
+});
+
+test('kanban #6477: a role of two seats - the one member both seatings share does not decide alone', () => {
+  const a = copyOf(at(0, 1)), b = copyOf(at(0, 2), [0], at(0, 1), drawn[1]);
+  assert.equal(seatingMoved(b, a), 0);
+  assert.deepEqual(standing(a, b), hexes(a.seated), 'a comes after b in the draw\'s order');
+});
+
+test('kanban #6477: one certificate carries every step to its seating, and stands; a copy that says nothing new is told', () => {
+  const l = copyOf(L), copies = [copyOf(E, [0], L, drawn[3]), copyOf(E), copyOf(E, [1, 2], L, drawn[3])], held = [l, ...copies];
+  const kept = seatingCopies(copies, held);
+  assert.equal(kept.length, 1);
+  const v = verifySeating(encodeSeatingCertificate(kept[0]), check22);
+  assert.equal(v.ok, true, v.why);
+  assert.deepEqual(hexes(v.seating.justifications.map((x) => x.nodePubkey)), hexes(at(0, 1, 2)));
+  assert.deepEqual(standing(l, ...kept), standing(...held));
+  assert.deepEqual([copies[0], copyOf(E), l].map((c) => seatingBrings(c, [l, ...kept])), [false, false, false]);
+  assert.deepEqual([seatingBrings(copyOf(E, [5], L, drawn[3]), [l, ...kept]), seatingBrings(copyOf(E), [l]), seatingBrings(copies[0], [copyOf(E)])], [true, true, false], 'a step, a seating, and a step from a seating nobody holds');
 });
 
 test('kanban #6477: two seatings neither of which comes before the other, signed with no justification, name who signed both', () => {
