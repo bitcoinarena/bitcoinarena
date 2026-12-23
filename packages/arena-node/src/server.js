@@ -360,7 +360,7 @@ import { requiresEntryProof, entryProofHolds, entryProofFromHeader, ENTRY_PROOF_
 import { createEntryRelay, RELAY_HEADER, lookAtMembers, seatView, LOCKS_MAX_BYTES } from './entry-relay.js';
 import { peerBody, peerJsonUpTo } from './peer-body.js';
 import { bytesUpTo } from './peer-read.js';
-import { seatingAgent, MAX_PRESENTS_PER_BATCH, PRESENT_BYTES } from './seating-agent.js';
+import { seatingAgent, MAX_PRESENTS_PER_BATCH, PRESENT_BYTES, SEATING_CERT_MOST } from './seating-agent.js';
 import { heartbeatAgent, MAX_HEARTBEATS_PER_BATCH } from './heartbeat-agent.js';
 import { HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_BYTES } from '../../arena-protocol/src/heartbeat.js';
 import { presenceBook, BAD_PROOFS_PER_BODY } from './presence-book.js';
@@ -602,10 +602,6 @@ const read = readRequestBody;
 // (413) or a full budget (503) - since #1911 the refused socket waits for that answer. Every such catch calls this first; the dispatch's catch
 // answers the refusal by name.
 const refusedBody = (e) => { if (e && (e.tooLarge || e.busy)) throw e; };
-// the largest seating certificate POST /seating takes (kanban #1711). In 1.9 a certificate is its body and signatures (9 seated: 1,192 bytes);
-// in 2.0 it also carries the SEEN groups (present and left-out lists), the justifications of second signatures and the bonds' presigs, so the
-// bound is 1 MiB - far above any committee's, and an eighth of the 8 MiB body a padded certificate came in under
-const SEATING_CERT_MOST = 1024 * 1024;
 // AND NO ONE PARTY FILLS IT FOR THE OTHERS (kanban #1725, #1795, refute of #1532: the cap was one pool, and one held entry filled it with
 // many different decodable transcripts - random marks the door does not check - so every honest transcript and slash proof got 507).
 // A transcript no held result or posting of its entry names (UNNAMED) may take at most RELAY_ENTRY_MOST bytes per entry (RELAY_MOST/32:

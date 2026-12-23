@@ -5,13 +5,19 @@
 // without its seats. It is now left at close + 75 s, as a member that hands nothing. Nine drawn, seven seats; seat 3 is the dishonest one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { seats, noSeen, certificateOf, hex, ROLE } from './seating-seen-fixture.js';
+import { seats, nodes, noSeen, certificateOf, hex, ROLE } from './seating-seen-fixture.js';
 
 const X = 3, FIRST = '0123456', PAST_X = '0124567';
 const GRACE_TICK = 76000;   // the seats tick every 2 s, the grace ends at close + 75 s
 const nothing = () => ({ sig: null });
 const bare = (e) => ({ ...e, sig: e.sig && noSeen(e.sig) });
 const seenWhen = (when) => (e) => (when(e) ? { sig: e.sig } : bare(e));
+
+// after `of` (2 seats), `present` (1), the member and the signature: the 32 bytes of `bound`
+const setUnused = (bytes) => { bytes[2 + 2 * 32 + 2 + 32 + 32 + 64] = 1; };
+// a present list of `n` keys, the last reserve among them
+const present = (n) => [...Array.from({ length: n - 1 }, (_, i) => Uint8Array.from({ length: 32 }, (_, b) => (b === 1 ? i >> 8 : b === 2 ? i & 255 : 0))), nodes[8].pubkey];
+const reboundOver = (n) => (net) => { let made; return (e) => ({ sig: e.sig && (made ??= net().rebound(X, e.sig, undefined, present(n))) }); };
 
 // form: [what seat 3 hands, the seating every honest seat ends on, by when]
 const forms = {
@@ -20,6 +26,11 @@ const forms = {
   'a SEEN whose signature does not verify': [() => (e) => ({ sig: e.sig && { ...e.sig, seen: { ...e.sig.seen, signature: '00'.repeat(64) } } }), PAST_X, GRACE_TICK],
   'a SEEN that is no lists': [() => (e) => ({ sig: e.sig && { ...e.sig, seen: { present: 'all', leftOut: null, signature: 7 } } }), PAST_X, GRACE_TICK],
   'a signed SEEN no certificate can carry (it says the census left out a drawn seat)': [(net) => (e) => ({ sig: e.sig && net().reseen(X, e.sig, { leftOut: [hex[8]] }) }), PAST_X, GRACE_TICK],
+  'a signature bound to a justification, as a certificate carries it': [(net) => (e) => ({ sig: e.sig && net().rebound(X, e.sig) }), FIRST, 2000],
+  'a signature bound to a justification no certificate can carry (a byte set in the field a silent step does not use)':
+    [(net) => (e) => ({ sig: e.sig && net().rebound(X, e.sig, setUnused) }), PAST_X, GRACE_TICK],
+  'a signature bound to a justification over the longest list a SEEN is kept with': [reboundOver(4096), FIRST, 2000],
+  'a signature bound to a justification larger than a certificate may be': [reboundOver(40000), PAST_X, GRACE_TICK],
   'its SEEN to three seats only': [() => seenWhen((e) => e.asker < 3), FIRST, 2000],
   'its SEEN to one seat at close + 74 s': [() => seenWhen((e) => e.asker === 0 && e.at >= 74000), FIRST, 74000],
   'its SEEN to one seat just after the others left it': [() => seenWhen((e) => e.asker === 0 && e.at >= 78000), PAST_X, GRACE_TICK],

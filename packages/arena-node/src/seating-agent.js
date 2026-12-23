@@ -70,6 +70,10 @@ export const MAX_PRESENTS_PER_BATCH = 4096;
 export const PRESENT_WINDOW_MS = 60000n;
 /** A PRESENT's length: type, version, round id, role, node key, signature (seating.js presentBody + 64). */
 export const PRESENT_BYTES = 1 + 2 + 32 + 1 + 32 + 64;
+// the largest seating certificate POST /seating takes (kanban #1711). In 1.9 a certificate is its body and signatures (9 seated: 1,192 bytes);
+// in 2.0 it also carries the SEEN groups (present and left-out lists), the justifications of second signatures and the bonds' presigs, so the
+// bound is 1 MiB - far above any committee's, and an eighth of the 8 MiB body a padded certificate came in under
+export const SEATING_CERT_MOST = 1024 * 1024;
 /** At most this many rounds in one GET /seating-batch. */
 export const BATCH_ROUNDS = 64;
 /** How long a node that runs no seating (its seating door: 404 "no such door") is left out of the exchange (kanban #791). */
@@ -1994,7 +1998,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       const id = toHex(seatingId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }));
       let good = false;
       try {
-        const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(g.justification ? fromHex(String(g.justification)) : null)) : fromHex(id);
+        const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(asCarried(g.justification))) : fromHex(id);
         good = verify(fromHex(g.signature), signedId, fromHex(node));
       } catch { good = false; }
       if (!good) continue;
@@ -2154,7 +2158,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // A 22 SIGNATURE BINDS ITS JUSTIFICATION (kanban #746): read over the seating and the hash of the one it carries (keepSig checks the justification itself)
       let good = false;
       try {
-        const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(g.justification ? fromHex(String(g.justification)) : null)) : fromHex(id);
+        const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(asCarried(g.justification))) : fromHex(id);
         good = verify(fromHex(g.signature), signedId, fromHex(node));
       } catch { good = false; }
       if (!good) continue;
@@ -2164,6 +2168,18 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (!best) return;
     signSeatingOf(w, best.list.map(fromHex), [...held]);
     log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: joined late - signed the seating of ${best.list.length} that ${best.n} seated member(s) signed (table's first round, started without its certificate)`);
+  }
+
+  /**
+   * A HANDED JUSTIFICATION AS A CERTIFICATE CARRIES IT (kanban #6174): its bytes written again from what they say, null for none; throws when no certificate can
+   * carry it. A signature is checked over these, never over the bytes handed: a silent step's unused `bound` field is not read, so a member that set a byte
+   * there and signed that handed a good signature no certificate could carry - neither silent nor complete, and the round stood without its seats. One past
+   * SEATING_CERT_MOST is not read: relayed, it took every honest seat's answer past PEER_ANSWER_BYTES, and no seat read another
+   */
+  function asCarried(hex) {
+    if (!hex) return null;
+    if (String(hex).length > 2 * SEATING_CERT_MOST) throw new Error('a justification larger than a certificate may be');
+    return encodeJustification(decodeJustification(fromHex(String(hex))));
   }
 
   /** A relayed signature an unsigned node counts (kanban #5860): by a drawn member of a seating that seats it and this node, in draw order, of a size that
@@ -2180,7 +2196,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     seen.add(key);
     let good = false;
     try {
-      const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(got.justification ? fromHex(String(got.justification)) : null))
+      const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(asCarried(got.justification)))
         : seatingId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) });
       good = verify(fromHex(String(got.signature)), signedId, fromHex(node));
     } catch { good = false; }
@@ -2216,9 +2232,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const listsPresent = seatingListsPresent(w.t.contract);
     let justification = null, leftIds = [];
     if (listsPresent && got.justification) {
-      let j; try { j = decodeJustification(fromHex(String(got.justification))); } catch { return; }
+      let j; try { justification = asCarried(got.justification); j = decodeJustification(justification); } catch { return; }
       if (!verifyJustification(j, { roundId: w.t.rid, role: w.role, drawn: w.drawnKeys, slots: w.slots, verify, signer: fromHex(node), onto: list.map(fromHex) }).ok) return 'bad';
-      justification = fromHex(String(got.justification));
       leftIds = leftOf(w, j);
     }
     rememberSeating(w.t.rid, w.role, id, list);

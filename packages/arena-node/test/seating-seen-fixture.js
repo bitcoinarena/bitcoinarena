@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { seatingAgent } from '../src/seating-agent.js';
 import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { decodeJustification, decodeSeatingCertificate, encodeSeatingCertificate, signSeen, seatingId, verifySeating } from '../../arena-protocol/src/seating.js';
+import { decodeJustification, decodeSeatingCertificate, encodeJustification, encodeSeatingCertificate, signSeatingBound, signSeen, seatingId, verifySeating } from '../../arena-protocol/src/seating.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { contractFor } from './window-fixture.js';
 
@@ -85,6 +85,14 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
   /** `sig` with another SEEN of the same seat over the same seating, validly signed. */
   net.reseen = (i, sig, { present = sig.seen.present, leftOut = sig.seen.leftOut }) => ({ ...sig, seen: { present, leftOut,
     signature: toHex(signSeen({ roundId: rid, role: ROLE, seating: seatingId({ roundId: rid, role: ROLE, seated: sig.seated.map(fromHex) }), present: present.map(fromHex), leftOut: leftOut.map(fromHex) }, signer(i))) } });
+  /** `sig` made again over its seating, bound to a silent step of the seat's own from a seating with the last reserve; `spoil(bytes)` changes the step first. */
+  net.rebound = (i, sig, spoil = () => {}, present = [nodes[8].pubkey]) => {
+    const of = [nodes[i].pubkey, nodes[8].pubkey];
+    const bytes = encodeJustification({ silent: true, of, present, leftOut: [], member: nodes[8].pubkey,
+      signature: signSeen({ roundId: rid, role: ROLE, seating: seatingId({ roundId: rid, role: ROLE, seated: of }), present, leftOut: [] }, signer(i)) });
+    spoil(bytes);
+    return { ...sig, signature: toHex(signSeatingBound({ roundId: rid, role: ROLE, seated: sig.seated.map(fromHex) }, signer(i), bytes)), justification: toHex(bytes) };
+  };
   net.trail = () => net.logs.map((l, i) => `seat ${i}: ` + l.filter((x) => /signed|back on|certificate|joined|followed|refused/.test(x)).map((x) => x.replace(/\[seating\] \w+ game: /, '')).join(' | ')).join('\n');
   return net;
 }
