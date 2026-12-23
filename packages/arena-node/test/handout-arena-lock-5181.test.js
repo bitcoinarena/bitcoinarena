@@ -18,10 +18,13 @@ import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
 import { refundKeyOf, lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
 import { arenaLockFieldsToJson, arenaLockContractId, namedClaims, namedClaimKeys } from '../../arena-protocol/src/arena-lock.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { encodeRoundContract, decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 
 const deal = (w, key) => { const e = rand(32); return dealHandout({ preimage: secretScalar(), signerNodes: w.c.nodes, roundId: w.rid, playerPubkey: key,
   ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e), coefficients: Array.from({ length: w.needed - 1 }, () => scalarFrom32(rand(32)) % FIELD),
   needed: w.needed, curve: feldmanGroup }); };
+// seat order is the encoded contract's (sorted nodes), which the page and the seat read; w.c.nodes is in the order the nodes started
+const seatsOf = (w) => namedClaimKeys(decodeRoundContract(encodeRoundContract(w.c)));
 
 test('kanban #5181: a handout re-posted with an Arena lock (claimKeys) on a refused round gets a named answer, never 400 TypeError', { timeout: 120000 }, async () => {
   const refusing = { why: null };
@@ -35,7 +38,7 @@ test('kanban #5181: a handout re-posted with an Arena lock (claimKeys) on a refu
     const outpoint = { txid: rand(32), outIdx: 0n };
     // the page's Arena lock: the round's seat keys and threshold in place of one claim key
     const arena = { paymentImage: { kind: 'point', bytes: dealt.handout.commitments[0] }, amountMsat: 98000n, expiration: w.port.height + 200,
-      fallbackAfter: w.port.height + 203, roundId: w.rid, claimKeys: w.c.nodes, threshold: w.needed, refundPk: refundKeyOf(key) };
+      fallbackAfter: w.port.height + 203, roundId: w.rid, claimKeys: seatsOf(w).seatKeys, threshold: w.needed, refundPk: refundKeyOf(key) };
     const shownArena = { [STAKE_LOCK_HEADER]: JSON.stringify({ outpoint: `${toHex(outpoint.txid)}:0`, fields: arenaLockFieldsToJson(arena) }) };
     refusing.why = 'test: this signer node refuses the round';
     for (const d of w.nodes) {
@@ -71,7 +74,7 @@ test('kanban #5181: on a round that locks to an Arena lock, the lock the federat
     assert.equal(dealt.ok, true, dealt.why);
     const body = encodeHandout(dealt.handout);
     const outpoint = { txid: rand(32), outIdx: 0n };
-    const { seatKeys, threshold } = namedClaimKeys(w.c);
+    const { seatKeys, threshold } = seatsOf(w);
     const arena = { paymentImage: { kind: 'point', bytes: dealt.handout.commitments[0] }, amountMsat: 98000n, expiration: w.port.height + 200,
       fallbackAfter: w.port.height + 203, roundId: w.rid, claimKeys: seatKeys, threshold, refundPk: refundKeyOf(key) };
     const shown = (f) => ({ [STAKE_LOCK_HEADER]: JSON.stringify({ outpoint: `${toHex(outpoint.txid)}:0`, fields: arenaLockFieldsToJson(f) }) });
