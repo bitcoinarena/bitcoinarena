@@ -1,6 +1,6 @@
 # The finality watch: the loop that closes and settles a finished round at one server
 
-Kanban #5969, #6022, #6059, #6116, #6124. Mirrors commit `7b88a235a3`, the rule `owned`. `merged` is the code before it, from `e96a93c8b0` (PR #590) on.
+Kanban #5969, #6022, #6059, #6116, #6124. Mirrors commit `7ed0bd5284`, the rule `owned`. `merged` is the code before it, from `e96a93c8b0` (PR #590) on.
 `node/` = `packages/arena-node/src/`, `protocol/` = `packages/arena-protocol/src/`.
 
 When a round ends, each server closes it once and then starts a watch, also when that close threw. Every few seconds the watch looks at the round's runs
@@ -86,30 +86,30 @@ each close an entry of its own and all entries one timer. In all the watch itsel
 | `NoQuorumView` | `node/finality.js:87` `noQuorumWindow` | the same for a run without a quorum, or short of its postings |
 | `Blocks`, `CanSettle` | `node/server.js:836` `settleWaitsOn` | which runs the settlement waits on |
 | `Table`, `Refused` | `node/settlement.js:462` `entriesOnRecord`, `:500` | what a settlement is made on, and its refusal while a check runs |
-| `Reading`, `Moved` | `node/server.js:843` `openReading`; `:7367` `moved` | how a run is compared with the last close's reading |
-| `Unposted`, `SuspendedShort`, `NotFinalYet`, `PostingShort` | `node/server.js:7370`, `:7372`, `:7381`, `:7390` | the watch's other questions |
-| `Tick` | `node/server.js:7439` `ticked` to its first await; `:7397` `stretch` | the watch's end time, its two ways to end, `pastWindow` |
-| `Breathed`, `FinalGathered` | `node/server.js:7505-7516`; `:7178` `gatherFinal` | one run after the other; the VOID runs are kept for later |
-| `CloseDue`, `AfterRuns` | `node/server.js:7518` `closeDue` | when the close is due |
-| `AskPeers`, `PeersAsked` | `node/server.js:7522-7530`; `:6534` `rerunAndFile` | a VOID run's peers are asked when no close runs |
-| `StartClose`, `CloseReads` | `node/server.js:7632` `settleTheStakes`; `:7701` `read` | re-runs are gathered, then every run is read in one step |
-| `SettleDone` | `node/server.js:7766`; `node/settlement.js:3472` `settle` | the await in which more may arrive |
-| `PassThrows` | `node/server.js:7414` `tick`; `:7442`, `:7467-7470`, `:7507`, `:7518`, `:7529` | a store error in the pass itself: `tick` catches it and sets the next timer |
-| `CloseThrows` | `node/server.js:7324` `tryClose`; `:7625` `closeLogic`'s catch | a close that throws leaves no reading; a first one may throw before its watch stands |
-| `CloseAgain` | `node/server.js:7627` `closeLogic`'s catch; `:7575` `afterClose` | such a first close runs again from its start |
-| `Threw` | `node/server.js:7520` `held`; `:863` `closesRunAgain` | after a throw a pass may leave the close to a later one |
-| `second`, `waits`, `SecondStep`, `WatchLeft` | `node/server.js:863` `closesRunAgain`; `:7627` | a close that threw keeps its own entry until it returns or its day is over |
-| `WatchStarts` | `node/server.js:7585` `closeLogic` | the watch starts after the first close, returned or thrown |
+| `Reading`, `Moved` | `node/server.js:843` `openReading`; `:7373` `moved` | how a run is compared with the last close's reading |
+| `Unposted`, `SuspendedShort`, `NotFinalYet`, `PostingShort` | `node/server.js:7376`, `:7378`, `:7387`, `:7396` | the watch's other questions |
+| `Tick` | `node/server.js:7445` `ticked` to its first await; `:7403` `stretch` | the watch's end time, its two ways to end, `pastWindow` |
+| `Breathed`, `FinalGathered` | `node/server.js:7511-7522`; `:7184` `gatherFinal` | one run after the other; the VOID runs are kept for later |
+| `CloseDue`, `AfterRuns` | `node/server.js:7524` `closeDue` | when the close is due |
+| `AskPeers`, `PeersAsked` | `node/server.js:7528-7536`; `:6540` `rerunAndFile` | a VOID run's peers are asked when no close runs |
+| `StartClose`, `CloseReads` | `node/server.js:7638` `settleTheStakes`; `:7707` `read` | re-runs are gathered, then every run is read in one step |
+| `SettleDone` | `node/server.js:7772`; `node/settlement.js:3472` `settle` | the await in which more may arrive |
+| `PassThrows` | `node/server.js:7420` `tick`; `:7448`, `:7473-7476`, `:7513`, `:7524`, `:7535` | a store error in the pass itself: `tick` catches it and sets the next timer |
+| `CloseThrows` | `node/server.js:7330` `tryClose`; `:7631` `closeLogic`'s catch | a close that throws leaves no reading; a first one may throw before its watch stands |
+| `CloseAgain` | `node/server.js:7633` `closeLogic`'s catch; `:7581` `afterClose` | such a first close runs again from its start |
+| `Threw` | `node/server.js:7526` `held`; `:865` `closesRunAgain` | after a throw a pass may leave the close to a later one |
+| `second`, `waits`, `SecondStep`, `WatchLeft` | `node/server.js:865` `closesRunAgain`; `:7633` | a close that threw keeps its own entry until it returns or its day is over |
+| `WatchStarts` | `node/server.js:7591` `closeLogic` | the watch starts after the first close, returned or thrown |
 | `HalfHour` | `node/server.js:849` `CLOSE_AGAIN_MS` | the close that runs whatever changed |
-| `FinalSigned` | `node/server.js:20875` POST `/final-sig`; `gatherFinal` | the FINAL signatures reach their threshold |
-| `ObjectionComes`, `Refuse`, `Objected`, `ObjectedAgain` | `node/server.js:20972` POST `/objection`; `:959` `withPendingObjection`; `:965` `objectionIntake` | the arrival is kept, the check runs, and its answer comes at any later await |
-| `RerunAgreed` | `node/server.js:7257` `watchRerun` | the re-run's own watch, which runs beside this one |
-| `OutcomeWritten` | `node/server.js:6550`, `:6597`; `node/finality.js:470`, `:507`, `:557` | §13C's outcome, written by the re-run watch or by any read that decides |
+| `FinalSigned` | `node/server.js:20881` POST `/final-sig`; `gatherFinal` | the FINAL signatures reach their threshold |
+| `ObjectionComes`, `Refuse`, `Objected`, `ObjectedAgain` | `node/server.js:20978` POST `/objection`; `:965` `withPendingObjection`; `:971` `objectionIntake` | the arrival is kept, the check runs, and its answer comes at any later await |
+| `RerunAgreed` | `node/server.js:7263` `watchRerun` | the re-run's own watch, which runs beside this one |
+| `OutcomeWritten` | `node/server.js:6556`, `:6603`; `node/finality.js:470`, `:507`, `:557` | §13C's outcome, written by the re-run watch or by any read that decides |
 | `Posted`, `PeerBack` | the server's other handlers | what a player or a peer sends |
-| `Shutdown`, `AfterShutdown` | `node/server.js:22289` `shuttingDown` | what the step that was awaiting still does |
+| `Shutdown`, `AfterShutdown` | `node/server.js:22295` `shuttingDown` | what the step that was awaiting still does |
 
 `Rule` switches the watch between the code versions: `base` `250556847f`, `r1` `8702c413a9`, `r2` `5c40073a50`, `r3` `91388363d8`,
-`r4` `8acd2e6302`, `r5` `69c049b7c6`, `merged` `e96a93c8b0`, `guarded` `c9ad85f262`, `owned` `7b88a235a3`. The names are the review rounds of #6022, and so are HOLD 1 to 4.
+`r4` `8acd2e6302`, `r5` `69c049b7c6`, `merged` `e96a93c8b0`, `guarded` `c9ad85f262`, `owned` `7ed0bd5284`. The names are the review rounds of #6022, and so are HOLD 1 to 4.
 
 ## Bounds
 

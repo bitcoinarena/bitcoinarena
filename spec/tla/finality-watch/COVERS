@@ -1,4 +1,4 @@
-sync 7b88a235a3
+sync 7ed0bd5284
 packages/arena-node/src/server.js function openReading(round, rid, eid) {
 packages/arena-node/src/server.js const CLOSE_AGAIN_MS = 30 * 60000;
 packages/arena-node/src/server.js export const settleWaitsOn
