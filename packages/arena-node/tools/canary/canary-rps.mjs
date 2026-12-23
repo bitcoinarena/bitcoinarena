@@ -98,6 +98,11 @@ try {
   rec.entryMs = Number(taken.match(/taken (\d+) ms after the press/)[1]);
   rec.round = (taken.match(/round ([0-9a-f]{16})/) || [])[1] || null;
   const r8 = rec.round ? rec.round.slice(0, 8) : '~';
+  // our own entries, for the explorer to leave out (kanban #6975): the page keeps every entry id it made; this profile is the canary's alone
+  try { const made = await p.evaluate(() => JSON.parse(localStorage.getItem('arena.made.entries') || '[]'));
+    const kept = `${DIR}/bot-keys.jsonl`, had = existsSync(kept) ? readFileSync(kept, 'utf8') : '';
+    for (const e of made) if (/^[0-9a-f]{64}$/i.test(String(e)) && !had.includes(String(e))) appendFileSync(kept, JSON.stringify({ at: T(), entry: String(e) }) + '\n');
+  } catch (e) { log.push(`bot-keys: ${e.message}`); }
   const hidden = await p.evaluate((rid) => { const A = window.ARENA_GAME; const h = A && A.hiddenAll ? A.hiddenAll().find((x) => x.roundIdHex.startsWith(rid)) : null; return h ? Number(h.entryCloseMs) : null; }, rec.round).catch(() => null);
   rec.closeAt = hidden ? new Date(hidden).toISOString() : null;
   // 4. the lock

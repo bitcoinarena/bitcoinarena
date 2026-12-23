@@ -19,6 +19,7 @@ import { encodePlayerResult, decodePlayerResult, splitSignedResult, resultId, jo
 import { TYPE_RESULT_FRONT } from '../../arena-protocol/src/constants.js';
 import { DELIVERED } from '../../arena-protocol/src/payout.js';
 import { encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
+import { transcriptBytesHash } from '../../arena-protocol/src/posting.js';
 
 const fill = (n) => new Uint8Array(32).fill(n);
 const RID = fill(9);
@@ -388,8 +389,11 @@ test('settledRunOf caps each seat to committee.length results across repeated en
 
 test('h2hAuditorNet.dataFor caps each seat to committee.length results per entry before decoding', async () => {
   const player = fill(5);
-  const good = SEATS.map((s) => signFor(s, 111));
-  const forged = Array.from({ length: 64 }, (_, k) => flipSigBit(signFor(SEATS[0], 4000 + k)));
+  // a head-to-head result counts only when it signs its entry's reveal record, here the one without a reveal (kanban #6047)
+  const transcriptHash = transcriptBytesHash(Uint8Array.of(...EID, 0xff));
+  const bound = (s, score) => signed(s, { ...resultOf(s, score), transcriptHash });
+  const good = SEATS.map((s) => bound(s, 111));
+  const forged = Array.from({ length: 64 }, (_, k) => flipSigBit(bound(SEATS[0], 4000 + k)));
   const mkNet = (seatUrls) => {
     const fetcher = async (u) => {
       if (u.includes('/reveals')) return new Response(JSON.stringify({ reveals: [] }), { status: 200 });
