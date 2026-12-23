@@ -1,4 +1,4 @@
-sync 71e9106af6
+sync d3cd9b4d90
 packages/arena-node/src/arbiter.js export function joinAuditRuns({
 packages/arena-node/src/arbiter.js export function settledEntries({
 packages/arena-node/src/arbiter.js export async function tableReading({
