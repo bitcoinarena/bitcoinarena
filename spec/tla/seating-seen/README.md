@@ -1,6 +1,6 @@
 # A seating and a member that holds back its SEEN
 
-Kanban #6174. Mirrors commit `de4b8addeb`. `node/` = `packages/arena-node/src/`. `COVERS` names the mirrored code.
+Kanban #6174. Mirrors commit `a48eccfdaf`. `node/` = `packages/arena-node/src/`. `COVERS` names the mirrored code.
 
 The drawn seats sign one seating S. From protocol 22 its certificate carries every member's signature and every member's SEEN (who it held a PRESENT of).
 A member may hand its signature and hold back its SEEN, from every seat or from some. After the silent grace (close + 75 s) a seat leaves the members it
@@ -50,8 +50,9 @@ member's signature alone, and left that member when a read failed. The code keep
 
 - What exactly a member hands that no certificate can carry. A seat checks and keeps a SEEN and a justification in the form a certificate carries, so
   whatever does not hold in that form counts as not handed. A member that gives its signature and never its SEEN (`GivesSeen` not taken) stands for a bad
-  SEEN and for one that names a drawn seat as left out; a member that gives nothing (`GivesSig` not taken) stands for a signature bound to a justification
-  no certificate can carry, or one larger than a certificate may be (`asCarried`).
+  SEEN, for one that names a drawn seat as left out and for one that lists keys of no node of the round (#6617); a member that gives nothing
+  (`GivesSig` not taken) stands for a signature bound to a justification no certificate can carry, one that lists such keys, or one larger than a
+  certificate may be (`asCarried`).
 - PRESENTs held by some seats only, the leading list (#4891), late first signatures (#5854), check-ins, attempts, slash_presigs, the cap on steps.
 - A restart: a tick keeps nothing but what it wrote, so it is a tick not made. `StopsBetween` is the one that loses something.
 - Two reserves taken in at once, and a dishonest reserve. Each reserve waits for every other member, so in 2.0 neither ends in a certificate.
