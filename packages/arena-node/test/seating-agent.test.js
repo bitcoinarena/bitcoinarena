@@ -382,7 +382,7 @@ const sigRowAt = (net, at, i, seating) => net.dbs.get(at).prepare('SELECT signat
   .get('game', seating, toHex(nodes[i].pubkey));
 const sevenId = (rid) => toHex(seatingId({ roundId: rid, role: 'game', seated: nodes.slice(0, 7).map((n) => n.pubkey) }));
 
-test('kanban #738 (protocol 22): Byzantine members complete the seating seat 3 left - the proof by both certificates names them, never seat 3', async () => {
+test('kanban #738, #6477 (protocol 22): Byzantine members complete the seating seat 3 left - it comes before the certified one: superseded, nobody named', async () => {
   const net = await resignedAt22();
   await net.tickAll(4);
   assert.ok(net.agents.get(5).certOf(net.rid, 'game'), 'the seating of 7 is certified');
@@ -399,13 +399,11 @@ test('kanban #738 (protocol 22): Byzantine members complete the seating seat 3 l
     seen: [{ present, leftOut: [], signatures: [...byz.map((i) => ({ nodePubkey: nodes[i].pubkey, signature: signSeen({ roundId: net.rid, role: 'game', seating: seatingId(five), present, leftOut: [] }, signer(nodes[i])) })),
       { nodePubkey: nodes[3].pubkey, signature: new Uint8Array(seen3.signature) }] }] });
   assert.deepEqual([JSON.parse(seen3.present), JSON.parse(seen3.left_out)], [present, []], 'seat 3 held the five at the close');
+  const seven = net.agents.get(5).certOf(net.rid, 'game');
   const k = net.agents.get(5).keepCert(net.rid, 'game', cert5);
-  assert.equal(k.ok, true, k.why); assert.equal(k.equivocation, true, 'two certificates: the round takes no entries');
-  assert.deepEqual([...k.signers].sort(), byz.map((i) => toHex(nodes[i].pubkey)).sort(), 'the proof names the four that signed both, not seat 3');
-  const [eq] = net.agents.get(5).equivocationOf(net.rid);
-  assert.deepEqual(eq.excused, [toHex(nodes[3].pubkey)], 'seat 3 is excused by its justification');
-  assert.ok(eq.signedTwice.length && eq.signedTwice.every((x) => byz.map((i) => toHex(nodes[i].pubkey)).includes(x.node) && x.certificate === 'b'),
-    'and the member its justification names is proved against by its seating of 7 and the certificate of 5');
+  assert.deepEqual([k.ok, k.superseded], [false, true], k.why);
+  assert.deepEqual(net.agents.get(5).equivocationOf(net.rid), []);
+  assert.equal(net.agents.get(5).certOf(net.rid, 'game'), seven);
 });
 
 test('kanban #738 (protocol 22): a second signature without its justification is not counted - one with it is, and below 22 none is asked', async () => {
@@ -513,7 +511,7 @@ function chainCert(seat, idx, justifications = []) {
 }
 const fromHexT = (h) => Uint8Array.from(Buffer.from(h, 'hex'));
 
-test('kanban #744 (protocol 22): a seat that signed S5, S6 and S7 carries its whole chain - and with a Byzantine completing S5 the proof names the Byzantine, never it', async () => {
+test('kanban #744, #6477 (protocol 22): a seat that signed S5, S6 and S7 carries its whole chain - and S5 completed by a Byzantine is superseded, nobody named', async () => {
   for (const citedByH of [true, false]) {
     const seat = chainSeat();
     await seat.run();
@@ -535,18 +533,14 @@ test('kanban #744 (protocol 22): a seat that signed S5, S6 and S7 carries its wh
     assert.deepEqual(k7, { ok: true, kept: true }, k7.why);
     // B signs S5 as well, and it completes with M's first signature
     const k5 = seat.agent.keepCert(seat.rid, 'game', chainCert(seat, upTo(5)));
-    assert.equal(k5.ok, true, k5.why); assert.equal(k5.equivocation, true, 'two certificates: the round takes no entries');
-    assert.deepEqual(k5.signers, [toHex(nodes[4].pubkey)], 'the proof names B alone');
-    const [eq] = seat.agent.equivocationOf(seat.rid);
-    assert.ok(eq.excused.includes(toHex(nodes[0].pubkey)), 'M is excused by its chain S5 -> S6 -> S7');
-    assert.equal(eq.unnamed, false);
+    assert.deepEqual([k5.ok, k5.superseded], [false, true], k5.why);
+    assert.deepEqual(seat.agent.equivocationOf(seat.rid), []);
   }
 });
 
 // A CERTIFIED SEATING IS NEVER REPLACED BY A SUBSET (kanban #4053, ruled 2026-12-01, protocol 22): a seating that leaves members of S
-// out comes after S only when S did not complete and exactly its non-signers are left out (#1314); who withheld is read from the
-// signatures. Two certificates where one seats a pure subset of the other are the equivocation question: every signer of both with
-// no chain between them is named, whichever came first; when every one carries its chain nobody is named and the later one stands.
+// out comes after S only when S did not complete and exactly its non-signers are left out (#1314), or by the step a signature binds (the
+// silent one). A pure subset comes before the larger one in the draw's order, so the pair names nobody, whichever came first (kanban #6477).
 // The certificates here are made whole - each signer's seating signature binding the justification the certificate carries for it.
 function certOf22(rid, idx, justified = {}) {
   const seating = { roundId: rid, role: 'game', seated: keysOf(idx) }, sid = seatingId(seating);
@@ -560,7 +554,7 @@ function certOf22(rid, idx, justified = {}) {
 const leftFor7 = (rid, by = 0, bound = H0) => ({ of: keysOf(upTo(5)), seated: keysOf(upTo(7)), member: nodes[by].pubkey,
   signature: signSeatingBound({ roundId: rid, role: 'game', seated: keysOf(upTo(7)) }, signer(nodes[by]), null), bound });
 
-test('kanban #4053 (protocol 22): S5 completed by members that also signed the certified S7 - equivocation naming them, seat 3 excused, whichever certificate came first', async () => {
+test('kanban #4053, #6477 (protocol 22): S5 completed by members that also signed the certified S7 - S7 stands whichever came first, nobody named', async () => {
   for (const fiveFirst of [false, true]) {
     const net = await seatingNet({ protocolVersion: 22 });
     const at = net.agents.get(5);
@@ -568,28 +562,22 @@ test('kanban #4053 (protocol 22): S5 completed by members that also signed the c
     const [first, second] = fiveFirst ? [cert5, cert7] : [cert7, cert5];
     assert.deepEqual(at.keepCert(net.rid, 'game', first), { ok: true, kept: true });
     const k = at.keepCert(net.rid, 'game', second);
-    assert.equal(k.ok, true, k.why); assert.equal(k.equivocation, true, `${fiveFirst ? 'S5 held, S7 shown' : 'S7 held, S5 shown'}: no replacement - two certificates`);
-    assert.deepEqual([...k.signers].sort(), [0, 1, 2, 4].map((i) => toHex(nodes[i].pubkey)).sort(), 'the four with no chain are named');
-    const [eq] = at.equivocationOf(net.rid);
-    assert.deepEqual(eq.excused, [toHex(nodes[3].pubkey)], 'seat 3 is excused by its chain S5 -> S7');
-    assert.ok(!net.logs.get(5).some((l) => /replaced the one held/.test(l)), 'S5 never counts as S7 less withheld members');
+    if (fiveFirst) assert.deepEqual(k, { ok: true, kept: true, replaced: true });
+    else assert.deepEqual([k.ok, k.superseded], [false, true], k.why);
+    assert.equal(at.certOf(net.rid, 'game'), toHex(cert7));
+    assert.deepEqual(at.equivocationOf(net.rid), []);
   }
 });
 
-// A chain needs a member of S5 that signed S7 before it: the first to leave S5 cites a signature over S7 that binds no step, so a pure
-// subset completed by its members always names that one - every member that carries its chain to S7 is excused (#744).
-test('kanban #4053 (protocol 22): S5 completed by signatures its members left with bound justifications - each with its chain excused, only the first leaver named', async () => {
+test('kanban #6477 (protocol 22): two unordered certificates with no step between them - the signers of both are named', async () => {
   const net = await seatingNet({ protocolVersion: 22 });
   const at = net.agents.get(5);
-  // 1, 2, 3 and 4 each signed S5 and left it for S7 once member 0 signed S7; 0 signed S7 binding nothing
-  const ju = Object.fromEntries([1, 2, 3, 4].map((i) => [i, leftFor7(net.rid)]));
-  const cert7 = certOf22(net.rid, upTo(7), ju), cert5 = certOf22(net.rid, upTo(5));
-  assert.deepEqual(at.keepCert(net.rid, 'game', cert7), { ok: true, kept: true });
-  const k = at.keepCert(net.rid, 'game', cert5);
+  // each takes in a node ranked above one the other keeps: neither comes before nor replaces the other
+  assert.deepEqual(at.keepCert(net.rid, 'game', certOf22(net.rid, [0, 1, 2, 3, 6])), { ok: true, kept: true });
+  const k = at.keepCert(net.rid, 'game', certOf22(net.rid, [0, 1, 2, 4, 5]));
   assert.equal(k.ok, true, k.why); assert.equal(k.equivocation, true);
-  assert.deepEqual(k.signers, [toHex(nodes[0].pubkey)], 'only 0, which signed both with no chain, is named');
-  const [eq] = at.equivocationOf(net.rid);
-  assert.deepEqual([...eq.excused].sort(), [1, 2, 3, 4].map((i) => toHex(nodes[i].pubkey)).sort(), 'every member with its chain is excused');
+  assert.deepEqual([...k.signers].sort(), [0, 1, 2].map((i) => toHex(nodes[i].pubkey)).sort());
+  assert.equal(at.equivocationOf(net.rid).length, 1);
 });
 
 test('kanban #4053 (protocol 22): S7 never completes (member 6 gave no signature) - S less 6 is certified and kept, nobody named', async () => {

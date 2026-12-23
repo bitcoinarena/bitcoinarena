@@ -32,7 +32,7 @@ import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, seriesRoundIdOf } from '../../arena-protocol/src/contracts.js';
 import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, seatingId, encodeSeatingCertificate, verifySeating,
-  seatingEquivocation, seatingCloseMs, decodeSeatingCertificate, SEATING_ROLES, signSeen, seenId, seatingListsPresent, seatingBefore as comesBefore,
+  seatingEquivocation, seatingCloseMs, decodeSeatingCertificate, SEATING_ROLES, signSeen, seenId, seatingListsPresent, seatingBefore as comesBefore, seatingLater,
   encodeJustification, decodeJustification, verifyJustification, justificationChain, justificationSteps, JUSTIFICATION_DEPTH, SILENT_AFTER_MS,
   SEATING_LEAD_MS, signSeatingBound, seatingSignedId, justificationHash, checkSeatingPresigs, seatingIdBelow, leadsSeating, seatedThreshold } from '../../arena-protocol/src/seating.js';
 import { transact } from './store.js';
@@ -578,6 +578,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (had) {
       const old = new Uint8Array(had.cert);
       if (toHex(old) === toHex(bytes)) return { ok: true, kept: false };
+      const heldCert = decodeSeatingCertificate(old), rank = new Map(check.drawn.map((k, i) => [toHex(k), i]));
       // THE SEATING MOST OF THE DRAWN SEATS HOLD REPLACES AN ORDERED ONE HELD HERE (kanban #2245, wf1489 a45 refute 5 of #1812 and #1707): the two
       // seatings of an honest move - forward in #738's order (#1812) or a withholder left out for the next reserve (#1509, #1707) - carry the same
       // members' signatures, so their certificates alone never say which one the honest seats moved to: a seat that held none (not drawn, or drawn and
@@ -586,10 +587,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // replaces the held one - no equivocation, since an ordered pair proves none. A pair that is not ordered still is (below).
       // ONLY TOWARD THE SEATING THE TWO CERTIFICATES THEMSELVES NAME (kanban #5860, RULED 2026-12-19 c16990 point 3): what the drawn seats hold is a view,
       // and a view may not decide - two seats holding the same two certificates always name the same one. So `supersede` moves a seat only forward in
-      // #738's order (the later stands, c16990 point 1) or to #1509's replacement (replaces); never back to the earlier seating of an ordered pair
+      // the order (seatingLater: the later stands, c16990 point 1) or to #1509's replacement (replaces); never back to the earlier seating of an ordered pair
       if (supersede && certs.get(key) !== null) {
-        const xs = decodeSeated(old), ys = v.seating.seated.map(seatedHexOf), w = { drawnKeys: check.drawn };
-        if (seatingBefore(w, xs, ys) || (leftOutPair(check.drawn, xs, ys) && replaces(ys, xs, check.drawn.map(toHex)))) {
+        const xs = decodeSeated(old), ys = v.seating.seated.map(seatedHexOf);
+        if (seatingLater(rank, v.seating, heldCert) || (leftOutPair(check.drawn, xs, ys) && replaces(ys, xs, check.drawn.map(toHex)))) {
           replaceCert(rid, role, bytes, ys, check.contract);
           log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: the seating most drawn seats hold replaces the one held here (kanban #2245)`);
           try { onSeated(rid, role, v.seating.seated, check.contract, { replaced: true }); } catch (e) { log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: ${e.message}`); }
@@ -631,8 +632,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // A CERTIFIED SEATING IS NEVER REPLACED BY A SUBSET (kanban #4053, ruled 2026-12-01, protocol 22): who withheld is read from the signatures, and a
       // certificate holds every member's - so of two bound certificates where one seats a pure subset of the other (no reserve in), nobody withheld what
       // the larger one needed and neither replaces the other (#1314's condition: a seating that did not complete, exactly its non-signers left out). The
-      // pair is the equivocation question (#738, #744), decided by the chain rule below; #1681 keeps its replacement of a seating that never completed.
-      const heldCert = decodeSeatingCertificate(old);
+      // pair is ordered (#6477), decided by seatingLater below; #1681 keeps its replacement of a seating that never completed.
       const pureSubset = (p, q) => p.length < q.length && p.every((k) => q.includes(k));
       const heldHex = heldCert.seated.map(toHex), newHex = v.seating.seated.map(toHex);
       const certifiedSubset = !!heldCert.seen && !!v.seating.seen && (pureSubset(newHex, heldHex) || pureSubset(heldHex, newHex));
@@ -661,10 +661,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // (seatingBefore), so a certificate for a seating that comes before the one held is made of signatures they gave up - one member that
       // read them (GET /seating-batch), drove the others on and then signed the old seating as well would otherwise void the round and name
       // the honest seats as equivocators. It is refused as superseded; only seatings that are not ordered prove equivocation.
-      // kanban #4053: a certified subset pair that names a signer of both with no chain between them (it signed the earlier seating after the later
-      // one) is equivocation, whichever came first; one that names nobody (every signer of both carries its chain) is ordered as below - the later stands
-      const provedSubset = certifiedSubset && !e.unnamed;
-      if (!provedSubset && comesBefore(new Map(check.drawn.map((k, i) => [toHex(k), i])), v.seating.seated.map(toHex), decodeSeated(old))) {   // 2.0: #738's order (seatingBefore)
+      // AFTER THE STEPS THE TWO CARRY, NOT THE DRAW ORDER ALONE (kanban #6477, RULED 2026-12-23): a silent step may lead to a smaller seating, and it stands
+      // as the later one, with or without a reserve, though the seating left was completed late (seatingLater, seating.js; a certified subset pair too)
+      if (seatingLater(rank, heldCert, v.seating)) {
         log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: a certificate for a seating before the one held refused (superseded)`);
         return { ok: false, superseded: true, why: 'superseded: that seating comes before the one certified here' };
       }
@@ -676,7 +675,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // the drawn seats hold it - a view: a seat that read too few of them kept the earlier one, and two seats holding the same pair named different ones
       // (the 12-19 replay with a muted seat). Now it replaces the held one at once, at every seat in either arrival order; money already on the table keeps
       // its committee as before (#2083)
-      if (!provedSubset && comesBefore(new Map(check.drawn.map((k, i) => [toHex(k), i])), decodeSeated(old), v.seating.seated.map(toHex))) {   // 2.0: #738's order (seatingBefore)
+      if (seatingLater(rank, v.seating, heldCert)) {
         if (seatsEntries(rid, role, check.contract)) {
           refusedLate.add(lateKey);
           if (refusedLate.size > 20000) refusedLate.delete(refusedLate.values().next().value);
@@ -685,7 +684,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         }
         const ys = v.seating.seated.map(seatedHexOf);
         replaceCert(rid, role, bytes, ys, check.contract);
-        log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: the certificate of a later seating in #738's order replaces the one held - the later stands (kanban #5860)`);
+        log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: the certificate of a later seating replaces the one held - the later stands (kanban #5860)`);
         try { onSeated(rid, role, v.seating.seated, check.contract, { replaced: true }); } catch (err) { log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: ${err.message}`); }
         return { ok: true, kept: true, replaced: true };
       }
@@ -694,7 +693,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // TWO SEATINGS AN HONEST #1509 MOVE MAKES (kanban #1707): one leaves members of the other out and takes in only nodes that rank below every member of
       // it (the next reserves). The honest seats sign exactly that pair when they leave a withholder, which can still sign the first seating late and complete
       // it with the signatures it read - so the pair is no proof against anyone. The certificate held stands and the other is refused; the round goes on.
-      if (!provedSubset && leftOutPair(check.drawn, decodeSeated(old), v.seating.seated.map(toHex))) return { ok: false, why: 'that seating differs from the one held only by members left out for withholding and the reserves after them (kanban #1509): the seating held stands' };
+      if (leftOutPair(check.drawn, decodeSeated(old), v.seating.seated.map(toHex))) return { ok: false, why: 'that seating differs from the one held only by members left out for withholding and the reserves after them (kanban #1509): the seating held stands' };
       // ONE CERTIFICATE STANDS (kanban #4891 rule 4, RULED 2026-12-14): two seatings of one round and role that each gathered every signature - the
       // certificate with the lower list hash is THE seating at every seat (and on the page), the other is ignored, no round is served under it. The pair
       // is still kept as the proof it is (GET /seating-equivocation, the signers named as before) - it no longer voids the round.

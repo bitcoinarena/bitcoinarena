@@ -8,7 +8,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { drawnForRole } from '../src/sortition.js';
 import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, encodeSeatingCertificate, verifySeating,
   seatingEquivocation, seatingCloseMs, seatedThreshold, seatingId, signSeen, decodeSeatingCertificate, seatingSignedTwice, verifyJustification,
-  encodeJustification, decodeJustification, signSeatingBound, seatingSignedId, justificationHash } from '../src/seating.js';
+  encodeJustification, decodeJustification, signSeatingBound, seatingSignedId, justificationHash, seatingLater } from '../src/seating.js';
 import { toHex } from '../src/hash.js';
 
 const nodes = Array.from({ length: 9 }, (_, i) => { const secret = new Uint8Array(32).fill(i + 1); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
@@ -57,12 +57,14 @@ test('a certificate stands only with every seated node\'s signature, in score or
   assert.match(verifySeating(cert(seated), { ...check, role: 'settlement' }).why, /for game, not settlement/);
 });
 
-test('two seatings for one round and role: proof of equivocation by the nodes that signed both', () => {
-  const a = cert(drawn.slice(0, 7));
-  const b = cert([drawn[0], drawn[1], drawn[2], drawn[3], drawn[4], drawn[7], drawn[8]]);
+test('two seatings for one round and role: proof of equivocation by the nodes that signed both, when neither comes before the other', () => {
+  const a = cert(drawn.slice(0, 5));
+  const b = cert([drawn[0], drawn[1], drawn[2], drawn[3], drawn[7], drawn[8]]);
   const e = seatingEquivocation(a, b, check);
   assert.equal(e.ok, true);
-  assert.equal(e.signers.length, 5, 'the five both seat signed both');
+  assert.equal(e.signers.length, 4, 'the four both seat signed both');
+  const later = seatingEquivocation(cert(drawn.slice(0, 7)), b, check);
+  assert.deepEqual([later.ok, later.signers, later.unnamed], [true, [], true], 'the seating of 6 comes before the seating of 7');
   assert.match(seatingEquivocation(a, a, check).why, /one seating twice/);
 });
 
@@ -89,25 +91,31 @@ const why = { of: S, seated: T, member: B, signature: byB, bound: justificationH
 const honestLeft = [0, 2, 4, 5].map((i) => drawn[i]);
 const check22 = { ...check, listsPresent: true };
 
-test('kanban #738 (protocol 22): B kills S with T and signs S too - the proof by S and S\' names B, never the honest seats that left S with B\'s T', () => {
+test('kanban #738, #6477 (protocol 22): B kills S with T and signs S too - T comes after S, so the pair names nobody', () => {
   const a = cert22(S), b = cert22(T, honestLeft.map((k) => ({ nodePubkey: k, justification: why })), new Map([[B, byB]]));
   assert.equal(verifySeating(a, check22).ok, true);
   const vb = verifySeating(b, check22);
   assert.equal(vb.ok, true, vb.why);
+  for (const [x, y] of [[a, b], [b, a]]) {
+    const e = seatingEquivocation(x, y, check22);
+    assert.deepEqual([e.ok, e.signers, e.signedTwice, e.unnamed], [true, [], [], true], e.why);
+    assert.deepEqual(e.excused.map(toHex).sort(), S.map(toHex).sort());
+  }
+  for (const [node, seated, justification] of [[B, T, null], [drawn[0], T, why]]) {
+    const r = seatingSignedTwice(a, { node, seated, signature: sigBound(seated, node, justification), justification }, check22);
+    assert.equal(r.ok, false); assert.match(r.why, /ordered/);
+  }
+});
+
+test('kanban #738, #6477 (protocol 22): B kills S with a seating unordered with it - the step names B for S and that one, never the honest seats that left S', () => {
+  const U = [0, 1, 2, 4, 6, 7].map((i) => drawn[i]);
+  const byU = sigBound(U, B), left = { of: S, seated: U, member: B, signature: byU, bound: justificationHash(null) };
+  const a = cert22(S), b = cert22(T, honestLeft.map((k) => ({ nodePubkey: k, justification: left })));
   const e = seatingEquivocation(a, b, check22);
-  assert.equal(e.ok, true, e.why);
-  assert.deepEqual(e.signers.map(toHex), [toHex(B)], 'the proof stands against B alone');
-  assert.deepEqual(e.excused.map(toHex).sort(), honestLeft.map(toHex).sort(), 'each honest seat\'s second signature binds B\'s T: excused');
-  assert.ok(e.signedTwice.some((x) => toHex(x.node) === toHex(B) && x.certificate === 'a' && x.seated.map(toHex).join() === T.map(toHex).join()), 'T and S: B\'s own equivocation');
-  // the same proof, T against S, on its own: B signed the certificate of S and T, with no reason
-  assert.equal(seatingSignedTwice(a, { node: B, seated: T, signature: byB }, check22).ok, true);
-  // and never against an honest seat: H's signature over T binds the justification
-  const H = drawn[0];
-  const r = seatingSignedTwice(a, { node: H, seated: T, signature: sigBound(T, H, why), justification: why }, check22);
-  assert.equal(r.ok, false); assert.match(r.why, /carries a justification/);
-  // the certificates' order does not matter
-  const e2 = seatingEquivocation(b, a, check22);
-  assert.deepEqual([e2.signers.map(toHex), e2.signedTwice[0].certificate], [[toHex(B)], 'b']);
+  assert.deepEqual(e.signers.map(toHex), [toHex(B)], e.why);
+  assert.deepEqual(e.excused.map(toHex).sort(), honestLeft.map(toHex).sort());
+  assert.deepEqual(e.signedTwice.map((x) => [toHex(x.node), x.certificate, x.seated.map(toHex).join()]), [[toHex(B), 'a', U.map(toHex).join()]]);
+  assert.equal(seatingSignedTwice(a, { node: B, seated: U, signature: byU }, check22).ok, true);
 });
 
 test('kanban #738 (protocol 22): a member whose own T was a second signature is excused by the justification its own signature binds - the chain ends at B', () => {
@@ -118,15 +126,15 @@ test('kanban #738 (protocol 22): a member whose own T was a second signature is 
   const b = cert22(T, ju, new Map([[B, byB], [M, byM]]));
   assert.equal(verifySeating(b, check22).ok, true);
   const e = seatingEquivocation(cert22(S), b, check22);
-  assert.deepEqual(e.signers.map(toHex), [toHex(B)]);
+  assert.deepEqual(e.signers, []);
   assert.ok(e.excused.some((k) => toHex(k) === toHex(M)));
   // M's justification is bound in its signature: a certificate that leaves it out does not stand
   const bare = cert22(T, [{ nodePubkey: drawn[0], justification: viaM }, ...[4, 5].map((i) => ({ nodePubkey: drawn[i], justification: why }))], new Map([[B, byB], [M, byM]]));
   assert.match(verifySeating(bare, check22).why, /does not verify with the justification it carries/);
-  // and a member that signed T first, with no reason, is the one proved against when H cites it
+  // and a member that signed T first, with no reason, is not named either when H cites it: T comes after S (#6477)
   const firstM = sigBound(T, M);
   const plain = cert22(T, [{ nodePubkey: drawn[0], justification: { ...viaM, signature: firstM, bound: hashOf(null) } }, ...[4, 5].map((i) => ({ nodePubkey: drawn[i], justification: why }))], new Map([[B, byB], [M, firstM]]));
-  assert.deepEqual(seatingEquivocation(cert22(S), plain, check22).signers.map(toHex).sort(), [toHex(B), toHex(M)].sort());
+  assert.deepEqual(seatingEquivocation(cert22(S), plain, check22).signers, []);
 });
 
 test('kanban #738 (protocol 22): a forged justification stands for nothing - not by a member of S, a T before S, a bad signature, an S\' not after S', () => {
@@ -186,28 +194,21 @@ const mChain = { ...step(S6, S7, N744), prior: { signature: sigBound(S6, M744, m
 const hViaM = step(S5, S7, M744, mChain);
 const byB5 = [2, 3].map((i) => ({ nodePubkey: drawn[i], justification: step(S5, S6, B744) }));
 
-test('kanban #744 (protocol 22): honest M on S5 -> S6 -> S7 and a Byzantine completing S5 - M is excused by its chain, the Byzantine named', () => {
+test('kanban #744, #6477 (protocol 22): honest M on S5 -> S6 -> S7 and a Byzantine completing S5 - S5 comes before S7, nobody is named', () => {
   const a = cert22(S5);
   const b = cert22(S7, [{ nodePubkey: M744, justification: mChain }, { nodePubkey: H744, justification: hViaM }, ...byB5]);
   const vb = verifySeating(b, check22);
   assert.equal(vb.ok, true, vb.why);
   const e = seatingEquivocation(a, b, check22);
   assert.equal(e.ok, true, e.why);
-  assert.deepEqual(e.signers.map(toHex), [toHex(B744)], 'the proof names the Byzantine alone');
+  assert.deepEqual([e.signers, e.signedTwice, e.unnamed], [[], [], true]);
   for (const k of [M744, H744, drawn[2], drawn[3]]) assert.ok(e.excused.some((x) => toHex(x) === toHex(k)), `${toHex(k).slice(0, 8)} excused`);
-  assert.ok(e.signedTwice.some((x) => toHex(x.node) === toHex(B744) && x.certificate === 'a' && x.seated.map(toHex).join() === S6.map(toHex).join()), 'B signed S5 and S6');
   assert.deepEqual(e.doubleSigned, [], 'nobody signed one seating twice');
-  assert.equal(e.unnamed, false);
-  // the excuse does not depend on which seating H cited: H citing B's S6 instead leaves M excused all the same
-  const viaB = cert22(S7, [{ nodePubkey: M744, justification: mChain }, { nodePubkey: H744, justification: step(S5, S6, B744) }, ...byB5]);
-  assert.deepEqual(seatingEquivocation(a, viaB, check22).signers.map(toHex), [toHex(B744)]);
   // M's chain is bound in its signature over S7: a certificate that leaves it out does not stand
   const bare = cert22(S7, [{ nodePubkey: H744, justification: hViaM }, ...byB5], new Map([[M744, sigBound(S7, M744, mChain)]]));
   assert.match(verifySeating(bare, check22).why, /does not verify with the justification it carries/);
-  // and the proof S5 against M's signature over S7 alone does not stand: its chain runs S5 -> S6 -> S7
   const r = seatingSignedTwice(a, { node: M744, seated: S7, signature: sigBound(S7, M744, mChain), justification: mChain }, check22);
-  assert.equal(r.ok, false); assert.match(r.why, /carries a justification/);
-  assert.equal(seatingSignedTwice(a, { node: M744, seated: S7, signature: sigBound(S7, M744, mChain), justificationHash: hashOf(mChain) }, check22).ok, true, 'with no chain presented it would');
+  assert.equal(r.ok, false); assert.match(r.why, /ordered/);
   // the chain rides on the wire with M's last signature
   const back = decodeJustification(encodeJustification(mChain));
   assert.deepEqual([back.of.length, back.prior.justification.of.length, toHex(back.prior.justification.member)], [6, 5, toHex(B744)]);
@@ -243,22 +244,19 @@ test('kanban #744 (protocol 22): a forged step - signed by a non-member of the s
   const on = { roundId, role: 'game', drawn, slots: 7, verify, signer: M744, onto: S7 };
   assert.match(verifyJustification(forged, on).why, /step before: the justification's member [0-9a-f]+ is not in the seating it says can never stand/);
   const a = cert22(S5);
-  assert.equal(seatingSignedTwice(a, { node: M744, seated: S7, signature: sigBound(S7, M744, forged), justification: forged }, check22).ok, true, 'S5 and S7 against M');
-  // the honest chain, presented the same way, excuses it
-  assert.equal(seatingSignedTwice(a, { node: M744, seated: S7, signature: sigBound(S7, M744, mChain), justification: mChain }, check22).ok, false);
   // a certificate carrying the forged one does not stand, so a forged chain never reaches a judge in one
   assert.match(verifySeating(cert22(S7, [{ nodePubkey: M744, justification: forged }]), check22).why, /justification does not stand/);
-  // H cites M's signature over S7 binding the forged chain, presented beside the certificates: M is named with the Byzantine
+  // H cites M's signature over S7 binding the forged chain, and M also signed S7 binding none: two over one seating, M is named
   const b = cert22(S7, [{ nodePubkey: H744, justification: step(S5, S7, M744, forged) }, ...byB5], new Map([[M744, sigBound(S7, M744)]]));
   const e = seatingEquivocation(a, b, check22, [{ nodePubkey: M744, seated: S7, signature: sigBound(S7, M744, forged), justification: forged }]);
   assert.equal(e.ok, true, e.why);
-  assert.deepEqual(e.signers.map(toHex).sort(), [toHex(B744), toHex(M744)].sort());
+  assert.deepEqual(e.signers.map(toHex), [toHex(M744)]);
 });
 
 // A JUSTIFICATION IS BOUND IN THE SIGNATURE IT EXCUSES (kanban #746, RULED 2026-10-28, option B). The #746 sequence on S = X and T:
 // 1. B signs T first, with no reason: its signature binds the empty string's hash. 2. H = 0 leaves X and signs T bound to B's T.
 // 3. B signs X too, and X completes. 4. B wants a chain X -> T.
-test('kanban #746 (protocol 22): B signed T first, unjustified - B is named, H excused; a justification B attaches afterwards is no step', () => {
+test('kanban #746 (protocol 22): B signed T first, unjustified - a justification B attaches afterwards is no step (T comes after X: nobody named, #6477)', () => {
   const H = drawn[0];
   const a = cert22(S);                                                                   // X, completed with B's signature
   const b = cert22(T, honestLeft.map((k) => ({ nodePubkey: k, justification: why })), new Map([[B, byB]]));
@@ -270,12 +268,10 @@ test('kanban #746 (protocol 22): B signed T first, unjustified - B is named, H e
   for (const presented of [[], [{ nodePubkey: B, seated: T, signature: byB, justification: jB }]]) {
     const e = seatingEquivocation(a, b, check22, presented);
     assert.equal(e.ok, true, e.why);
-    assert.deepEqual(e.signers.map(toHex), [toHex(B)], 'B named');
+    assert.deepEqual(e.signers, []);
     assert.ok(e.excused.some((k) => toHex(k) === toHex(H)), 'H excused');
-    assert.equal(e.unnamed, false);
   }
-  assert.equal(seatingSignedTwice(a, { node: B, seated: T, signature: byB, justification: jB }, check22).ok, false, 'attached afterwards: the signature does not bind it');
-  assert.equal(seatingSignedTwice(a, { node: B, seated: T, signature: byB }, check22).ok, true, 'the signature as made: B named');
+  assert.match(seatingSignedTwice(a, { node: B, seated: T, signature: byB, justification: jB }, check22).why, /not the node's over the second seating, binding that justification/);
   // in a certificate: B's signature over T with jB attached does not verify, and the certificate does not stand
   const attached = cert22(T, [...honestLeft.map((k) => ({ nodePubkey: k, justification: why })), { nodePubkey: B, justification: jB }], new Map([[B, byB]]));
   assert.match(verifySeating(attached, check22).why, /seated node [0-9a-f]+'s signature on that seating does not verify with the justification it carries/);
@@ -317,16 +313,75 @@ test('kanban #746 (protocol 22): two signatures by one member over one seating n
   const second = sigBound(S7, M744);
   const e = seatingEquivocation(a, b, check22, [{ nodePubkey: M744, seated: S7, signature: second }]);
   assert.equal(e.ok, true, e.why);
-  assert.deepEqual(e.signers.map(toHex).sort(), [toHex(B744), toHex(M744)].sort(), 'M named beside B');
+  assert.deepEqual(e.signers.map(toHex), [toHex(M744)], 'M named; B signed two ordered seatings (#6477)');
   assert.ok(!e.excused.some((k) => toHex(k) === toHex(M744)), 'its chain does not excuse it');
   assert.deepEqual(e.doubleSigned.map((d) => toHex(d.node)), [toHex(M744)]);
   const r = seatingSignedTwice(b, { node: M744, seated: S7, signature: second }, check22);
   assert.deepEqual([r.ok, r.double], [true, true], r.why);
   // the same signature again (the same hash) is one signature, not two
   const once = seatingEquivocation(a, b, check22, [{ nodePubkey: M744, seated: S7, signature: sigBound(S7, M744, mChain), justification: mChain }]);
-  assert.deepEqual(once.signers.map(toHex), [toHex(B744)]);
+  assert.deepEqual(once.signers, []);
   assert.deepEqual(once.doubleSigned, []);
   // below 22 nothing is signed twice over one seating: the certified seating is no second one
   const seated = drawn.slice(0, 7);
   assert.match(seatingSignedTwice(cert(seated), { node: drawn[0], seated, signature: sigOver(seated, drawn[0]) }, check).why, /not a second one/);
+});
+
+// WHO IS NAMED (kanban #6477, RULED 2026-12-23): a key with two signatures on two seatings of one round that are not ordered by the #738 order and are not
+// joined by a justified step. A silent step carries the signer's own SEEN of the seating it left, the silent member in it.
+const at = (...idx) => idx.map((i) => drawn[i]);
+const silent = (of, k, member) => ({ silent: true, of, present: drawn, leftOut: [], member,
+  signature: signSeen({ roundId, role: 'game', seating: seatingId({ roundId, role: 'game', seated: of }), present: drawn, leftOut: [] }, sign(nodeOf(k))) });
+const hexes = (keys) => keys.map(toHex).sort();
+const named = (a, b) => { const e = seatingEquivocation(a, b, check22); assert.equal(e.ok, true, e.why); return hexes(e.signers); };
+
+test('kanban #6477: six sign S then S2 by the silent step, X completes S late - nobody is named, with a reserve and without', () => {
+  const S = at(0, 1, 2, 3, 4, 5, 6), X = drawn[3];
+  for (const S2 of [at(0, 1, 2, 4, 5, 6, 7), at(0, 1, 2, 4, 5, 6)]) {
+    const moved = S2.filter((k) => S.includes(k));
+    const late = cert22(S), past = cert22(S2, moved.map((k) => ({ nodePubkey: k, justification: silent(S, k, X) })));
+    assert.equal(verifySeating(past, check22).ok, true, verifySeating(past, check22).why);
+    for (const [a, b] of [[late, past], [past, late]]) {
+      const e = seatingEquivocation(a, b, check22);
+      assert.deepEqual([e.signers, e.unnamed, e.signedTwice], [[], true, []], `seating of ${S2.length}`);
+      assert.deepEqual(hexes(e.excused), hexes(moved));
+    }
+    for (const k of moved) assert.equal(seatingSignedTwice(late, { node: k, seated: S2, signature: sigBound(S2, k, silent(S, k, X)), justification: silent(S, k, X) }, check22).ok, false);
+    const rank = new Map(drawn.map((k, i) => [toHex(k), i])), later = (a, b) => seatingLater(rank, decodeSeatingCertificate(a), decodeSeatingCertificate(b));
+    assert.deepEqual([later(past, late), later(late, past)], [true, false]);
+    if (!S2.includes(drawn[7])) continue;
+    const forged = cert22(S, [{ nodePubkey: drawn[0], justification: silent(S2, drawn[0], drawn[7]) }]);   // one step back does not outweigh the six
+    assert.deepEqual([later(past, forged), later(forged, past)], [true, false]);
+  }
+});
+
+test('kanban #6477: two seatings neither of which comes before the other, signed with no justification, name who signed both', () => {
+  const a = at(0, 1, 2, 3, 4), b = at(0, 1, 2, 3, 5, 6);
+  assert.deepEqual(named(cert22(a), cert22(b)), hexes(at(0, 1, 2, 3)));
+  assert.equal(seatingSignedTwice(cert22(a), { node: drawn[0], seated: b, signature: sigBound(b, drawn[0]) }, check22).ok, true);
+});
+
+test('kanban #6477: a #4891 switch names nobody - two first signatures, the leading list after or before the own one in the #738 order', () => {
+  for (const [own, leading] of [[at(0, 1, 2, 3, 4, 5, 7), at(0, 1, 2, 3, 4, 5, 6)], [at(0, 1, 2, 3, 4, 5, 6), at(0, 1, 2, 3, 4, 5)]]) {
+    assert.deepEqual(named(cert22(own), cert22(leading)), []);
+    const r = seatingSignedTwice(cert22(own), { node: drawn[4], seated: leading, signature: sigBound(leading, drawn[4]) }, check22);
+    assert.equal(r.ok, false); assert.match(r.why, /ordered/);
+  }
+});
+
+test('kanban #6477: a silent step joins the two seatings whatever their order, and so does a step back to a seating signed before (#5860)', () => {
+  const S = at(0, 1, 2, 3, 5, 6), onto = at(0, 1, 2, 3, 4), other = at(1, 2, 3, 4, 5, 6, 7), M = drawn[1];
+  // S -> onto past member 5: neither comes before the other in the draw's order
+  const past = silent(S, M, drawn[5]);
+  assert.equal(seatingSignedTwice(cert22(S), { node: M, seated: onto, signature: sigBound(onto, M, past), justification: past }, check22).ok, false);
+  // M went from S to onto, back to S (no new signature), and from S to `other` past member 0: onto and `other` are joined through S
+  const again = silent(S, M, drawn[0]);
+  const held = cert22(onto, [{ nodePubkey: M, justification: past }]);
+  assert.equal(seatingSignedTwice(held, { node: M, seated: other, signature: sigBound(other, M, again), justification: again }, check22).ok, false);
+  assert.equal(seatingSignedTwice(cert22(onto), { node: M, seated: other, signature: sigBound(other, M) }, check22).ok, true, 'the same two with no step');
+  const both = (k) => ({ nodePubkey: k, justification: silent(S, k, drawn[5]) });
+  assert.deepEqual([named(cert22(S), cert22(onto, onto.filter((k) => S.includes(k)).map(both))), named(cert22(S), cert22(onto))], [[], hexes(S.filter((k) => onto.includes(k)))], 'the two certificates, with the step and without');
+  // a silent step on another node's SEEN does not stand, and joins nothing
+  const forged = { ...past, signature: silent(S, drawn[2], drawn[5]).signature };
+  assert.equal(seatingSignedTwice(cert22(S), { node: M, seated: onto, signature: sigBound(onto, M, forged), justification: forged }, check22).ok, true);
 });
