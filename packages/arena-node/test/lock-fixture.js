@@ -80,6 +80,8 @@ export function bondedChainSlot(port = lockPort()) {
     // `slot.extra` (kanban #3982): more transactions by height - a duty posting's hosting marker below the census height
     for (let h = CENSUS_HEIGHT - 20; h <= CENSUS_HEIGHT + 10; h++) blocks.push({ transactions: [...(h === CENSUS_HEIGHT - 20 ? slot.bonds || [] : []), ...((slot.extra && slot.extra[h]) || [])] });
     if (contract) blocks[1] = { transactions: [publicationOf(contract)] };
+    // `slot.coinbase`: a transaction every block starts with, for a test whose chain is also read off a bitcoind (stub-bitcoind.js)
+    if (slot.coinbase) for (const b of blocks) b.transactions.unshift(slot.coinbase);
     // MINED AT THE ROUND'S OWN CLOCK: the first eleven blocks at its committee second, then one second a block - so the
     // view's earliest median time past is not after the committee time, and the beacon (the first block whose median time
     // reaches it) comes after the publication in block 1. The contract's times stand.

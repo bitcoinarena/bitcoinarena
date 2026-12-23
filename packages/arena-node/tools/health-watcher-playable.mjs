@@ -10,6 +10,8 @@
  *   - a grid a duty did not post, a round a seat refused for its client: alerted
  * and one status line per game in every pass ("Orange Pill Run 12-15: 1 series, protocol 40 readable (client 2f8e016e to 40), first 00:00Z,
  * seated yes"). Pure: facts in, lines and problems out.
+ * A client a seat refuses (`refused`, past a limit, kanban #6147) reads no protocol version: the alerts above never advise a replacement at its
+ * version. The watcher's alerts about an app with nothing to play keep their advice and name the refusal in one more line (refusalHint).
  */
 
 export const SEATED_BEFORE_MS = 30 * 60000;   // the first round of a day is seated 30 min before it starts
@@ -85,6 +87,27 @@ function gameLines(f) {
   });
 }
 
+// kanban #6147: a client past a list limit is read at no protocol version, so no replacement at a version helps
+const REFUSED_FIX = 'a game version whose pinned client is within the list limits (the line above names the limit); no other protocol version helps';
+
+/**
+ * One more line, or none, for an alert that finds nothing of app `name` to play: the latest refusal of a client of that name any seat still
+ * says. A hint, never the cause: a kept refusal can be of an older version or of another developer's game, so the alert's advice stays.
+ */
+export function refusalHint(dutyBodies, name) {
+  const bodies = (dutyBodies || []).filter(Boolean), days = bodies.flatMap((d) => d.days || []);
+  const keys = new Set([name, ...days.flatMap((x) => x.apps || []).filter((a) => a.name === name).map((a) => a.app)]);   // notPosted names the duty's key
+  const [last] = [
+    ...days.flatMap((x) => x.clientCheck || []).filter((x) => x.game === name),
+    ...bodies.flatMap((d) => d.notPosted || []).filter((x) => keys.has(x.game)),
+    ...bodies.flatMap((d) => d.clientRefusals || []).filter((x) => gameOfRefusal(x) === name),
+  ].filter((x) => x.refused).sort((a, b) => Number(b.atMs || 0) - Number(a.atMs || 0));
+  if (!last) return [];
+  const at = last.atMs ? `, last at ${new Date(Number(last.atMs)).toISOString().slice(5, 16).replace('T', ' ')}Z` : '';   // a held series has no time
+  return [`also seen: ${last.why} (refused${at})`];
+}
+const gameOfRefusal = (x) => String(x.game || '?').replace(/@\d+$/, '');
+
 /**
  * The problems of this check, pushed into `problems`; `streak(key, on)` the watcher's pass counter, `confirm` its passes before an alert.
  */
@@ -103,7 +126,7 @@ export function playableProblems(f, { problems, streak, confirm = 2, nowMs = f.n
       streak(key, true);
       problems.push({ key, ticket: '5114', title: `${nameOf(g.game)} ${md(day)}: posted round(s) its client cannot read`,
         lines: xs.slice(0, 3).map((x) => `series ${String(x.series).slice(0, 8)} at ${hm(x.startMs)}Z: ${x.why || `protocol ${x.protocol}`}`),
-        tried: ['nothing (read-only)'], needs: fix(g.game, day), alert: true });
+        tried: ['nothing (read-only)'], needs: xs.every((x) => x.refused) ? REFUSED_FIX : fix(g.game, day), alert: true });
     }
     // seated 30 min before the day's first round, until 10 min after it
     if (nowMs >= g.firstStartMs - SEATED_BEFORE_MS && nowMs < g.firstStartMs + SEATED_GRACE_MS) {
@@ -112,8 +135,10 @@ export function playableProblems(f, { problems, streak, confirm = 2, nowMs = f.n
       // kanban #5114: not listed any more once it started = started (the listing drops it), not a problem
       if (s === true || !(f.lists || []).some(Boolean) || (s === null && nowMs >= g.firstStartMs)) { streak(key, false); continue; }
       const n = streak(key, true), day = dayOf(g.firstStartMs);
+      const first = g.series.filter((x) => Number(x.startMs) === g.firstStartMs), refused = first.every((x) => x.refused);
       problems.push({ key, ticket: '5114', title: `${nameOf(g.game)} ${md(day)}: first round ${hm(g.firstStartMs)}Z ${s === false ? 'not seated' : 'not listed'} ${Math.round((g.firstStartMs - nowMs) / 60000)} min before start`,
-        lines: [`${g.series.length} series held, protocol ${g.protocols.join('/')}`], tried: ['nothing (read-only)'], needs: fix(g.game, day), alert: n >= confirm });
+        lines: [`${g.series.length} series held, protocol ${g.protocols.join('/')}`, ...(refused ? [first[0].why] : [])], tried: ['nothing (read-only)'],
+        needs: refused ? REFUSED_FIX : fix(g.game, day), alert: n >= confirm });
     }
   }
   // the grids a duty held back and the rounds a seat refused for their client (kanban #5110, #5111)
@@ -122,14 +147,15 @@ export function playableProblems(f, { problems, streak, confirm = 2, nowMs = f.n
       const key = `not-posted:${x.game}`;
       streak(key, true);
       problems.push({ key, ticket: '5114', title: `${nameOf(x.game)}: a grid was NOT POSTED - ${x.why}`, lines: [`at ${hm(x.atMs)}Z by ${String(d.node || '?').slice(0, 8)}`],
-        tried: ['nothing (the duty held it back)'], needs: fix(x.game, new Date(nowMs).toISOString().slice(0, 10)), alert: true });
+        tried: ['nothing (the duty held it back)'], needs: x.refused ? REFUSED_FIX : fix(x.game, new Date(nowMs).toISOString().slice(0, 10)), alert: true });
     }
     const recent = (d.clientRefusals || []).filter((x) => nowMs - Number(x.atMs) <= 3600000);
-    for (const [game, xs] of groupBy(recent, (x) => String(x.game || '?').replace(/@\d+$/, ''))) {
+    for (const [game, xs] of groupBy(recent, gameOfRefusal)) {
       const key = `client-refused:${game}`;
       streak(key, true);
       problems.push({ key, ticket: '5110', title: `${nameOf(game)}: ${xs.length} round(s) refused, the pinned client cannot read them`,
-        lines: xs.slice(0, 3).map((x) => `round ${String(x.round).slice(0, 8)}: ${x.why}`), tried: ['nothing (the seats refuse them)'], needs: fix(game, new Date(nowMs).toISOString().slice(0, 10)), alert: true });
+        lines: xs.slice(0, 3).map((x) => `round ${String(x.round).slice(0, 8)}: ${x.why}`), tried: ['nothing (the seats refuse them)'],
+        needs: xs.every((x) => x.refused) ? REFUSED_FIX : fix(game, new Date(nowMs).toISOString().slice(0, 10)), alert: true });
     }
   }
   // the daily play test (kanban #5112): its last run's failures, once per run; no run for 26 h
