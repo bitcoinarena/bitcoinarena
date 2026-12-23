@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// ONE CASE OF watch-fails.test.js IN A PROCESS OF ITS OWN (kanban #6116, #6124): `node watch-fails-child.js <case>`. No test runner is here, whose
+// ONE CASE OF watch-fails.test.js OR close-fails.test.js IN A PROCESS OF ITS OWN (kanban #6116, #6124): `node watch-fails-child.js <case>`. No test runner is here, whose
 // handler would hold a rejected promise: what the seat leaves unhandled ends this process, as it ends a seat's. The last line is `RESULT {json}`.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -373,6 +373,25 @@ CASES['a close that fails for three seconds'] = async () => {
   const paid = await paidOnce(w);
   await w.close();
   return { ...paid, ...got };
+};
+/** The start's walk may close a round again whose failed close still waits: one close, not two. */
+CASES['another close comes before the one that waits'] = async () => {
+  const tries = [];
+  let healed = false, replays = 0;
+  const w = await paying((d) => {
+    const { settleRound } = d.verifier;
+    d.verifier.settleRound = function (...args) { replays++; return settleRound.apply(this, args); };
+    failCloses('before its watch', tries, () => healed)(d);
+  }, { window: false, finality: { everyMs: 6000 } });
+  await until(() => tries.length === 2, 1500);   // each seat's next close waits 6 s, longer than a close takes
+  healed = true;
+  for (const d of w.nodes) {
+    d.round.db.prepare('UPDATE rounds SET state = 0 WHERE round_id = ?').run(w.rid);
+    await tell(d.port, `close ${toHex(w.rid)}`);
+  }
+  await wait(8000);
+  await w.close();
+  return { failed: tries.length, replays };
 };
 CASES['a shutdown while a close waits to run again'] = async () => {
   const tries = [];

@@ -36,7 +36,6 @@ Weaker forms, used where the full one is known to fail:
 
 **The payout properties hold for the guarded code** (`G1`, `G2`), also when any close throws, the first one included, and when any store read of a
 pass fails. A pass that failed owes no close; the next one does. After a close that threw, a pass may leave the close to a later one.
-That was found with the version before `CloseAgain` and `Threw` were in the model. The runs with them are still to come, see the results.
 
 **They hold for the merged code** with one, two and three runs, in every order within the bounds, provided the
 round's first close does not throw (N2) and no store read fails in the pass itself (N4). That includes an objection whose check
@@ -152,7 +151,7 @@ TLC 1.7.4 with 2 workers. Every "holds" is a complete search. "Steps" is the len
 complete search. Time is TLC's own. In a violated scenario the counts, and now and then the path, differ a little between two runs.
 M: the merged code. H: a known fault of an earlier version, with its control at the base. B: the fault #6022 was opened for.
 Q: #6059. N: a finding in the merged code, and its `guarded` partner that holds. G: the guarded code with every failure switched on.
-"To run": the model has changed since the last run of that scenario. L: a limit by design. W: a witness, violated when the state it asks for is reached.
+The guarded scenarios ran with 1 worker. L: a limit by design. W: a witness, violated when the state it asks for is reached.
 
 "Reached" beside a merged scenario has the same constants and must fail: a settlement is attempted on a FINAL run and the watch ends,
 so the scenario above it does not pass empty. Every merged scenario also reaches a quiet pass, a close that is due, a peer to ask and
@@ -206,20 +205,20 @@ runs, because the round starts after every window.
 | `Q2_merged_suspended_then_final_6059` | holds | 264,942 | 102,952 | 28 | 2 s | #6059 at the merged code |
 | `N1_merged_objected_rerun_closes_every_pass` | violates `P2_QuietStaysQuiet` | 11,181 | 5,530 | 12 | 1 s | finding N1: an objected run on its posted re-run runs the close on every pass past the watch's end time |
 | `N2_merged_first_close_throws` | violates `P1_WatchStays` | 57 | 40 | 3 | <1 s | finding N2: the round's first close throws, no watch starts |
-| `N2_guarded_first_close_throws` | to run, must hold | | | | | the same constants at the guarded code: the watch starts, or the close runs again from its start |
-| `N2_guarded_reached` | to run, must violate `W_NeverPaidAfterAThrow` | | | | | witness for it: a settlement is attempted on a FINAL run after a close or a pass threw |
+| `N2_guarded_first_close_throws` | holds | 269,529 | 92,884 | 29 | 8 s | the same constants at the guarded code: the watch starts, or the close runs again from its start |
+| `N2_guarded_reached` | violates `W_NeverPaidAfterAThrow` | 3,850 | 1,924 | 9 | <1 s | witness for it: a settlement is attempted on a FINAL run after a close or a pass threw |
 | `N3_merged_any_read_after_shutdown` | violates `P3_NoReadAfterShutdown` | 16 | 14 | 2 | <1 s | property 3 to the letter: the step that was awaiting reads the store once more, inside a try |
 | `N3_merged_shutdown_one_run` | holds | 1,247,647 | 715,562 | 33 | 7 s | with one run the merged code's pass is never rejected |
 | `N3_merged_shutdown_rejects_the_pass` | violates `P3_PassNotRejected` | 48 | 37 | 5 | <1 s | finding N3: closed while a pass awaits one run, the next run's decidedHere() reads the store outside a try |
-| `N3_guarded_shutdown_two_runs` | to run, must hold | | | | | the same at the guarded code: `shuttingDown` is read after every await |
+| `N3_guarded_shutdown_two_runs` | holds | 80 | 66 | 12 | <1 s | the same at the guarded code: `shuttingDown` is read after every await |
 | `N4_base_store_error_in_the_pass` | violates `P1_WatchStays` | 126 | 90 | 4 | <1 s | finding N4 at the base |
 | `N4_merged_store_error_in_the_pass` | violates `P1_WatchStays` | 108 | 76 | 4 | <1 s | finding N4: a store read fails in the pass itself, outside every try: the pass rejects and the watch ends |
-| `N4_guarded_store_error_in_the_pass` | to run, must hold | | | | | the same constants at the guarded code: the next pass comes |
-| `N4_guarded_reached` | to run, must violate `W_NeverPaidAfterAThrow` | | | | | witness for it: a settlement is attempted on a FINAL run after a close or a pass threw |
-| `G1_guarded_one_run` | to run, must hold | | | | | the guarded code, one run: any close throws, any read of a pass fails, the server may be closed (1 worker) |
-| `G1_reached` | to run, must violate `W_NeverPaidAfterAThrow` | | | | | witness for G1: a settlement is attempted on a FINAL run after a close or a pass threw |
-| `G2_guarded_two_runs` | to run, must hold | | | | | the guarded code, two runs, closed at the round's end: any close throws, any read of a pass fails (1 worker) |
-| `G2_reached` | to run, must violate `W_NeverPaidAfterAThrow` | | | | | witness for G2: a settlement is attempted on a FINAL run after a close or a pass threw |
+| `N4_guarded_store_error_in_the_pass` | holds | 228,370 | 74,351 | 27 | 3 s | the same constants at the guarded code: the next pass comes |
+| `N4_guarded_reached` | violates `W_NeverPaidAfterAThrow` | 1,677 | 864 | 8 | <1 s | witness for it: a settlement is attempted on a FINAL run after a close or a pass threw |
+| `G1_guarded_one_run` | holds | 12,917,332 | 5,361,373 | 35 | 156 s | the guarded code, one run: any close throws, any read of a pass fails, the server may be closed |
+| `G1_reached` | violates `W_NeverPaidAfterAThrow` | 16,330 | 8,976 | 6 | 1 s | witness for G1: a settlement is attempted on a FINAL run after a close or a pass threw |
+| `G2_guarded_two_runs` | holds | 11,127,659 | 2,469,341 | 37 | 138 s | the guarded code, two runs, closed at the round's end: any close throws, any read of a pass fails |
+| `G2_reached` | violates `W_NeverPaidAfterAThrow` | 66,661 | 25,628 | 9 | 3 s | witness for G2: a settlement is attempted on a FINAL run after a close or a pass threw |
 | `L1_merged_not_quiet_by_design` | violates `P2_Literal` | 72 | 57 | 3 | <1 s | by design: a SUSPENDED or unposted run closes on every pass |
 | `W1_witness_settled_after_late_rerun` | violates `W_NeverSettledOnLateRerun` | 111 | 75 | 12 | <1 s | expected: a round settles on a re-run that arrived after the grace |
 | `W2_witness_quiet` | violates `W_NeverQuiet` | 33 | 20 | 7 | <1 s | expected: a pass over a quiet round asks the peers and runs no close |
