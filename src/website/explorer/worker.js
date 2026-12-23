@@ -16,7 +16,8 @@
 //   GET /api/health       the Network health page's kept copy (kanban #686): every door that page asks, asked every minute (its own cron)
 //   GET /api/played       played rounds per day, week and month, per game, real players apart from the owner and our bots (kanban #1090)
 //   GET /api/totals       every round since the first one this explorer holds, per game: rounds, rounds settled, entries (kanban #1197; a count that only grows)
-//   POST /api/mark        entry keys that are the owner's or a bot's, with the admin code (kanban #1090); the owner's address is kept (kanban #1414)
+//   POST /api/mark        entry keys that are the owner's or a bot's, with the admin code (kanban #1090); the owner's address is kept (kanban #1414);
+//                         bot entries alone with the mark code (the setting MARK_SHA256, kanban #6975)
 //   GET  /api/admin-ip    { admin }: whether the caller's address sent the admin code within 48 hours (kanban #1414, #1420)
 //   POST /api/mark-ip     entry keys of a browser on an admin address, marked as the owner's without the code - only entries held here, never
 //                         over another mark, with the address recorded (kanban #1414, #1420)
@@ -766,9 +767,34 @@ async function markByIp(env, request) {
   if (took.length) await dropPlayed(env);   // kanban #1680: the counts after a mark are read fresh
   return json({ ok: true, marked: took.length, took, kind, by: 'address' });
 }
+// THE CODE THAT CAN ONLY MARK (kanban #6975, the owner 2026-12-23: our test players are filtered out). The jobs that tell the explorer our bots' entries hold a code
+// of their own, not the admin code. Its hash is the Worker's setting MARK_SHA256, never a constant here; with none set there is no such code. It opens this one door,
+// for kind 'bot' alone - 'owner' would keep the caller's address as the admin's, which then marks without any code and shows the admin's flag - and it changes no
+// mark that stands. The admin code does everything it did.
+const sameHex = (a, b) => { let d = a.length ^ b.length; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i % (b.length || 1)); return d === 0; };
+/** Which code is this: 'admin', 'mark' or null. */
+async function codeOf(env, code) {
+  if (typeof code !== 'string') return null;
+  const h = await sha256Hex(code.trim()), mark = String(env.MARK_SHA256 || '').trim().toLowerCase();
+  if (sameHex(h, env.ADMIN_SHA256 || ADMIN_SHA256)) return 'admin';
+  return /^[0-9a-f]{64}$/.test(mark) && sameHex(h, mark) ? 'mark' : null;
+}
+async function addMarks(env, keys, kind) {
+  const at = Date.now();
+  for (let i = 0; i < keys.length; i += 50)
+    await env.DB.batch(keys.slice(i, i + 50).map((k) => env.DB.prepare('INSERT INTO marked (key, kind, at_ms) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING').bind(k, kind, at)));
+  await dropPlayed(env);
+}
 async function mark(env, request) {
   let b; try { b = await request.json(); } catch { return json({ ok: false, why: 'a mark is JSON: { keys, kind, code }' }, { status: 400 }); }
-  if (!b || typeof b.code !== 'string' || await sha256Hex(b.code.trim()) !== (env.ADMIN_SHA256 || ADMIN_SHA256)) return json({ ok: false, why: 'not the admin code' }, { status: 403 });
+  const who = await codeOf(env, b && b.code);
+  if (!who) return json({ ok: false, why: 'not the admin code' }, { status: 403 });
+  if (who === 'mark') {
+    if (b.kind !== 'bot') return json({ ok: false, why: 'that code marks bots only' }, { status: 403 });
+    const keys = keysOf(b);
+    await addMarks(env, keys, 'bot');
+    return json({ ok: true, marked: keys.length, kind: 'bot' });
+  }
   if (!['owner', 'bot'].includes(b.kind)) return json({ ok: false, why: 'kind is owner or bot' }, { status: 400 });
   // entry ids (transaction ids) or player keys, 64 hex each
   const keys = keysOf(b);
