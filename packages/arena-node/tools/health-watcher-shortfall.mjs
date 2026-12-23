@@ -30,7 +30,7 @@ function entryOf(e, nowMs) {
   if (!e || !hex(e.round) || !count(e.held) || !count(e.needed) || e.needed < 1 || (e.held >= e.needed) !== (e.late === true)) return null;
   if (!Number.isFinite(e.endedAtMs) || e.endedAtMs > nowMs || nowMs - e.endedAtMs > SHORTFALL_NEWS_MS || !Array.isArray(e.owed)) return null;
   const keys = (list) => (Array.isArray(list) ? list.filter(hex).slice(0, 16) : []);
-  const late = e.late === true, owed = late ? [] : keys(e.owed), unknown = late ? [] : keys(e.unknown);
+  const late = e.late === true, owed = keys(e.owed), unknown = keys(e.unknown);
   if (!late && !owed.length && !unknown.length) return null;   // a seat lists a short round with at least one seat without a word
   return { round: e.round, game: typeof e.game === 'string' ? e.game.replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 40) : '', held: e.held, needed: e.needed,
     endedAtMs: e.endedAtMs, owed, unknown, late, sourced: late && e.sourced === true };

@@ -163,7 +163,7 @@ test('#6169 rounds in one message are titled by what they are', async () => {
   }
 });
 
-test('#6169 `late` and the count must agree; a late entry\'s names are not read', async () => {
+test('#6169 `late` and the count must agree; a late entry\'s names are not said', async () => {
   const w = world({ 0: [lateEntry({ round: hexOf(1), held: 4 }), entry({ round: hexOf(2), held: 5 }), lateEntry({ round: hexOf(3), owed: [keyOf(2)] })] });
   await run(w, {});
   assert.equal(w.posts.length, 1);
