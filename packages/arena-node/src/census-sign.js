@@ -97,7 +97,8 @@ export const rosterOfRecord = (publicKey, shares) => {
 };
 
 /**
- * THE HOLDER'S SIDE. `check(request)` -> { ok, digest, publicKey } or { ok: false, why }; `held(publicKey)` CensusKeyStore's. `work` the worker's job, as in a run.
+ * THE HOLDER'S SIDE. `check(request)` -> { ok, digest, publicKey[, epoch] } or { ok: false, why }; `held(publicKey, epoch)` CensusKeyStore's: the shares of the generation the check names,
+ * the newest where it names none. `work` the worker's job, as in a run.
  * `rosterOf(publicKey, held)` -> { total, threshold } this holder trusts for that key, by default its own record of it.
  */
 // `isAsker(nodeHex)` (sync or async): whether that node may sign asks - a census node; not given: every ask counted as one, as before (kanban #1386)
@@ -171,8 +172,8 @@ export function createCensusSigner({ key, check, held, work = censusKeyInWorker,
     checking += 1;
     try { checked = await check(request); } finally { checking -= 1; }
     if (!checked.ok) return checked;
-    const shares = held(checked.publicKey);
-    if (!shares) return { ok: false, why: 'this node holds no shares of that key' };
+    const shares = held(checked.publicKey, checked.epoch ?? null);
+    if (!shares) return { ok: false, why: `this node holds no shares of that key${checked.epoch === undefined ? '' : ` from epoch ${checked.epoch}`}` };
     const roster = rosterOf(checked.publicKey, shares);
     if (!roster || !Number.isInteger(roster.total) || !Number.isInteger(roster.threshold) || roster.threshold < 1 || roster.threshold > roster.total)
       return { ok: false, why: 'this node keeps no record of that key to sign by' };

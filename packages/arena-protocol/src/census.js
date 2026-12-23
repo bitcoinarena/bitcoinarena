@@ -922,12 +922,12 @@ function chainFactsRead(blocks, censusHeight) {
  * Answers { txid, vout, height }, the hold output, while it is unspent at the census height. Null for any other spend, and for a hold output already spent.
  */
 export function holdOfStart(facts, key, nodeKey) {
-  const txid = startOf(facts, key, nodeKey);
+  const txid = slashStartOf(facts, key, nodeKey);
   return txid && !facts.spentAt.has(`${txid}:0`) ? { txid, vout: 0, height: facts.spentAt.get(key) } : null;
 }
 
 /** The txid (hex) of the slash start that spent this bond, or null. */
-function startOf(facts, key, nodeKey) {
+export function slashStartOf(facts, key, nodeKey) {
   const tx = facts.spentIn.get(key);
   if (!tx || !(nodeKey instanceof Uint8Array)) return null;
   const input = tx.inputs[0], stack = tx.witnesses && tx.witnesses[0];
@@ -978,7 +978,7 @@ export function barredByMarks(blocks, censusHeight) {
  * output, which is what ends it (5A.3B). A guardian's row in a federation record reads this, so a seat needs no chain read of its own for it.
  */
 function bondEndOf(facts, key, nodeKey) {
-  const start = startOf(facts, key, nodeKey), at = start ? `${start}:0` : key;
+  const start = slashStartOf(facts, key, nodeKey), at = start ? `${start}:0` : key;
   const tx = facts.spentIn.get(at);
   return tx ? { txid: txidHexOf(tx), height: facts.spentAt.get(at) } : null;
 }

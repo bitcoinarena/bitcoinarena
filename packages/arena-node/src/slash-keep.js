@@ -4,7 +4,7 @@
 // each kind over what the chain says of the round's bonds; what drops a record asks it: the sweep below, and transcript-prune.js for the proofs and transcripts the store holds beside
 // other rounds'. A bond this seat cannot read keeps all of its round: a record goes only on what was read, 6 blocks deep, and a reorg that opens an escrow again keeps its round again.
 //
-// The census key and the holders' shares are not here: every node must read the same of them, also one that has no row of that slash (arena-protocol census.js censusKeysHeld).
+// The census key and the holders' shares are not here: every node must read the same of them, also one that has no row of that slash (arena-protocol census-key-held.js).
 import { roundlessRoundId } from '../../arena-protocol/src/liquidation-escrow.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 

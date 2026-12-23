@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// HOW LONG A SPENT HOLD NAMES ITS CENSUS KEY (kanban #6134, arena-protocol census-key-held.js): 31 days of median time, and while something its spend left under the key is unspent. Mined
+// headers and real transaction bytes; the witnesses carry the leaves and no signature, which a census leaves to Bitcoin.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { bondTransaction } from '../../arena-protocol/tools/bond.js';
+import { chainOf } from '../../arena-protocol/tools/chainview.js';
+import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
+import { fallbackLeaf, releaseLeaf, returnLeaf, slashStartLeaf } from '../../arena-protocol/src/bond-script.js';
+import { CENSUS_KEY_HELD_SEC, censusKeysHeld } from '../../arena-protocol/src/census-key-held.js';
+import { censusKeyPlan } from '../../arena-protocol/src/census-key.js';
+import { slashEscrowOutput } from '../../arena-protocol/src/slash-release.js';
+import { holdClocksOf } from '../../arena-protocol/src/slash-presig.js';
+import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
+import { parseTransaction } from '../../arena-protocol/src/tx.js';
+import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
+import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { openArenaIndex } from '../src/arena-index.js';
+import { tweakPoint } from '../src/curve.js';
+
+const b32 = (n) => new Uint8Array(32).fill(n);
+const clocks = holdClocksOf(NETWORK_ID_REGTEST), NODE = b32(0x11), OWNER = b32(0x22), KEY = b32(0x33), KEY_HEX = toHex(KEY), VALUE = 1_000_000n;
+const panels = { panelA: [1, 2, 3].map((n) => b32(0x40 + n)), panelB: [1, 2, 3].map((n) => b32(0x50 + n)) };
+const FIRST = 600, SPENT = 620, HALF_DAY = 43200;
+/** Half a day a block: the median time of a block is that of the one five below it, so a hold spent at SPENT is 31 days spent at LAST. */
+const LAST = SPENT + CENSUS_KEY_HELD_SEC / HALF_DAY;
+const taproot = (n) => fromHex(`5120${toHex(b32(n))}`);
+const underKey = slashEscrowOutput({ ...panels, censusKey: KEY, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint }).script;
+const underKeyAlone = slashEscrowOutput({ censusKey: KEY, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint }).script;
+const leaves = { release: releaseLeaf({ ...panels, holdBlocks: clocks.holdBlocks }), fallback: fallbackLeaf({ censusKey: KEY, fallbackBlocks: clocks.fallbackBlocks }),
+  return: returnLeaf({ ownerKey: OWNER, bondMaturity: 700, returnBlocks: clocks.returnBlocks }) };
+
+const txidOf = (raw) => parseTransaction(raw).txid;
+const spend = (from, vout, leaf, scripts, { version = 0xc0, value = 1000n } = {}) => serializeSpend({ inputs: [{ txid: txidOf(from), vout, sequence: 0xfffffffd }], outputs: scripts.map((script) => ({ value, script })),
+  witnesses: [[new Uint8Array(64), leaf, Uint8Array.from([version, ...b32(9)])]] });
+const plain = (n, script = taproot(0x60)) => serializeSpend({ inputs: [{ txid: b32(0xe0), vout: n, sequence: 0xffffffff }], outputs: [{ value: 5000n, script }], witnesses: [[new Uint8Array(64)]] });
+const bondOf = (n) => bondTransaction({ nodePubkey: NODE, operatorId: 'op', protocolVersions: [22], hostedGames: [NEXTBLOCK_GAME_ID], roles: ['game'], endpoint: 'ws://node', region: 'eu-west', capacityClass: 1, softwareHash: b32(2),
+  settlementCapabilities: 0, lightningCapabilities: 0, bondTxid: b32(0), bondVout: 0, bondScriptTemplateVersion: 3, bondMaturityHeight: 700, censusKey: KEY, ownerPubkey: OWNER, payoutPubkey: b32(3), guardianOf: [],
+  timestamp: 1788700000000n, guardianCapable: false, guardianEndpoint: '' }, { previousTxid: b32(n), value: Number(VALUE) });
+/** A slash as the chain has it: a bond, its start, and the spend of its hold by `path`, which pays the filer and `left`. */
+function slash(n, path, left = [], { startVersion = 0xc0 } = {}) {
+  const bond = bondOf(n), start = spend(bond, 0, slashStartLeaf(NODE, KEY), [taproot(0x70 + n)], { version: startVersion, value: VALUE }), ended = spend(start, 0, leaves[path], [taproot(0x61), ...left]);
+  return { bond, start, ended };
+}
+/** The chain with `at` { height: [transactions] }, a plain one in every block, up to `tip`. */
+const chain = (at, tip = LAST + 20) => chainOf(Array.from({ length: tip - FIRST + 1 }, (_, i) => ({ transactions: [plain(i), ...(at[FIRST + i] || [])] })), FIRST, { timeOf: (i) => 1_788_700_000 + i * HALF_DAY });
+const heldAt = (view, height) => censusKeysHeld(view, { height, network: 'regtest', clocks, tweakPoint })[KEY_HEX] || 0;
+const mined = ({ bond, start, ended }, more = {}) => chain({ [FIRST + 1]: [bond], [FIRST + 5]: [start], [SPENT]: [ended], ...more });
+
+test('a hold that left nothing under the key names it for 31 days of median time, to the block, and then the key is retired', () => {
+  const view = mined(slash(1, 'release', [taproot(0x62)]));
+  assert.deepEqual([SPENT - 1, SPENT, LAST - 1, LAST, LAST + 1].map((h) => heldAt(view, h)), [0, 1, 1, 1, 0], 'before its spend the hold output itself names the key');
+  const plan = (named) => censusKeyPlan({ keys: [{ named, heldNow: 7, threshold: 7, totalShares: 10 }] });
+  assert.equal(plan(heldAt(view, LAST)).reshare.named, 1, 'and is reshared while it is named');
+  assert.deepEqual([plan(heldAt(view, LAST + 1)).reshare, plan(heldAt(view, LAST + 1)).retired.length], [null, 1]);
+});
+
+test('an escrow names the key until its last output under it is spent, by whichever leaf the hold was spent', () => {
+  for (const [path, script] of [['release', underKey], ['fallback', underKeyAlone]]) {
+    const s = slash(1, path, [script]), again = spend(s.ended, 1, leaves.fallback, [taproot(0x63), script]), last = spend(again, 1, leaves.fallback, [taproot(0x64)]);
+    const view = mined(s, { [LAST + 3]: [again], [LAST + 7]: [last] });
+    assert.deepEqual([LAST, LAST + 1, LAST + 3, LAST + 6, LAST + 7].map((h) => heldAt(view, h)), [1, 1, 1, 1, 0], path);
+    assert.equal(heldAt(mined(s, { [SPENT + 1]: [again], [SPENT + 2]: [last] }), LAST), 1, `${path}: emptied early, it is kept the 31 days all the same`);
+  }
+});
+
+test('nobody but the key and the panels prolongs it: not a payment to the escrow\'s script, not the owner\'s return, not a start no signature was needed for', () => {
+  const stranger = { [SPENT + 1]: [plain(1000, underKey), plain(1001, underKeyAlone)] };
+  assert.equal(heldAt(mined(slash(1, 'release', [taproot(0x62)]), stranger), LAST + 1), 0, 'a payment from outside');
+  assert.equal(heldAt(mined(slash(1, 'return', [underKey, underKeyAlone])), LAST), 1);
+  assert.equal(heldAt(mined(slash(1, 'return', [underKey, underKeyAlone])), LAST + 1), 0, 'the owner pays the escrow\'s script out of its own return');
+  assert.equal(heldAt(mined(slash(1, 'release', [underKey], { startVersion: 0xc2 })), SPENT), 0, 'a leaf of a version Bitcoin does not run is no start');
+});
+
+test('two slashes under one key are two, and a chain without one names nothing', () => {
+  const a = slash(1, 'release', [underKey]), b = slash(2, 'release', [taproot(0x62)]);
+  const view = chain({ [FIRST + 1]: [a.bond, b.bond], [FIRST + 5]: [a.start, b.start], [SPENT]: [a.ended], [SPENT + 4]: [b.ended] });
+  assert.deepEqual([SPENT, SPENT + 4, LAST + 4, LAST + 5].map((h) => heldAt(view, h)), [1, 2, 2, 1]);
+  assert.deepEqual(censusKeysHeld(chain({}), { height: LAST, network: 'regtest', clocks, tweakPoint }), {});
+});
+
+test('a seat that reads its census from its index names the same keys at every height, through each spend of an escrow, two of them in one block', () => {
+  const s = slash(1, 'release', [underKey]), again = spend(s.ended, 1, leaves.fallback, [taproot(0x63), underKey]), third = spend(again, 1, leaves.fallback, [underKey]), last = spend(third, 0, leaves.fallback, [taproot(0x64)]);
+  const view = mined(s, { [LAST + 3]: [again, third], [LAST + 7]: [last] }), index = openArenaIndex({ network: 'regtest', firstHeight: FIRST });
+  view.blocks.forEach((b, i) => assert.equal(index.addBlock(FIRST + i, b).ok, true));
+  const tip = FIRST + view.blocks.length - 1, partial = index.viewOf(FIRST, tip);
+  for (let h = SPENT - 1; h <= tip; h++) assert.equal(heldAt(partial, h), heldAt(view, h), `height ${h}`);
+  assert.deepEqual([heldAt(partial, LAST + 6), heldAt(partial, LAST + 7)], [1, 0]);
+  assert.equal(index.range(FIRST, tip).transactions.length, 6, 'the bond and the five that spend on from it, nothing else');
+});

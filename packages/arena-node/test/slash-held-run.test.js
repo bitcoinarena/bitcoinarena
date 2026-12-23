@@ -43,12 +43,14 @@ const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const tag = (n) => taggedHash('ARENA/test/HeldRun', Uint8Array.of(n));
 const toScalar = (b) => BigInt(`0x${toHex(b)}`) % N;
 const THRESHOLD = 4;
-const dealt = (() => {
+/** The census key dealt over a polynomial of its own: a reshare deals the same key over another. */
+const dealtOver = (...rest) => {
   let a0 = toScalar(tag(1));
   if (secp256k1.getPublicKey(tag(1), true)[0] === 3) a0 = N - a0;
-  const co = [a0, toScalar(tag(2)), toScalar(tag(3)), toScalar(tag(4))];
+  const co = [a0, ...rest.map((n) => toScalar(tag(n)))];
   return { publicKey: schnorr.getPublicKey(tag(1)), share: (x) => co.reduce((sum, c, i) => (sum + c * BigInt(x) ** BigInt(i)) % N, 0n) };
-})();
+};
+const dealt = dealtOver(2, 3, 4);
 const censusHex = toHex(dealt.publicKey);
 const person = (n) => { const secret = tag(100 + n); return { secret, key: schnorr.getPublicKey(secret), hex: toHex(schnorr.getPublicKey(secret)) }; };
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -59,6 +61,10 @@ const clocks = { holdBlocks: 1, returnBlocks: 36, fallbackBlocks: 24 };
 const A = [1, 2, 3, 4].map(person), B = [5, 6, 7, 8].map(person), PANEL = [...A, ...B];
 const panels = { panelA: A.map((p) => p.key), panelB: B.map((p) => p.key) };
 const HOLDERS = [[person(50), [1, 2]], [person(51), [3, 4]], [person(52), [5]], [person(53), [6, 7]]];
+/** The key's generations, each from the height of its record: seven shares, other holders, another threshold. */
+const FIRST_DEAL = { epoch: 1, height: 0, holders: HOLDERS, threshold: THRESHOLD, share: dealt.share };
+const RESHARED = { epoch: 2, holders: [[person(52), [1, 2]], [person(54), [3]], [person(55), [4, 5]], [person(56), [6, 7]]], threshold: 5, share: dealtOver(12, 13, 14, 15).share };
+const RESHARED_AGAIN = { epoch: 3, holders: [[person(54), [1, 2]], [person(57), [3, 4]], [person(50), [5, 6, 7]]], threshold: 3, share: dealtOver(22, 23).share };
 const START = 400, CLOSE = 420, BUILT = CLOSE + 6, T0 = 1_800_000_000, CLOSE_SEC = T0 + SLASH_CLOSE_SEC;
 const BOND = 1_000_000n, ESCROW = 997_000n;
 const fedA = 'fa'.repeat(32), fedB = 'fb'.repeat(32);
@@ -153,14 +159,19 @@ function bondOf(n, { start = START, at = start + 2, over = {}, version = 2, spen
   return { n, start, at, spent, known, bare, path, hex, proofBytes, table, bytes, tableId: toHex(slashPayoutTableId(table)), script, spendTxid: display(parseTransaction(serializeSpend({ ...spend.tx, witnesses: [[new Uint8Array(64)]] })).txid), node: person(40 + n).hex };
 }
 
-function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, lossesOn = everyRunLoses(), federations = ROOMY, own = () => [], ports = true, holders = [], started = [], unreadAt = null, federationsAt = null } = {}) {
+function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, lossesOn = everyRunLoses(), federations = ROOMY, own = () => [], ports = true, holders = [], started = [], unreadAt = null, federationsAt = null, generations = null } = {}) {
   const c = chain(tip, timeWith(close)), urlOf = (k) => `http://seat-${k}`, made = new Map(), dbs = new Map(), logs = [], asked = [];
   for (const b of bonds) {
     if (!b.spent) c.add(b.hex, 0, BOND, b.script, b.start);
     else b.table.outputs.forEach((o, i) => c.add(b.spendTxid, i + 1, o.value, o.script, b.at));
   }
   const answer = (body, status = 200) => ({ ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) });
-  const live = { ports };
+  const live = { ports, oldest: 0 };              // `oldest`: the shares of the generations before this epoch are gone, as a seat drops them
+  const gens = generations || [FIRST_DEAL], genAt = (h) => gens.filter((g) => g.height <= h).at(-1), keyReads = [];
+  const sharesAt = (p, k, epoch = null) => {
+    const g = toHex(k) === censusHex && gens.filter((x) => x.epoch >= live.oldest && (epoch === null || x.epoch === epoch) && x.holders.some(([h]) => h.hex === p.hex)).at(-1);
+    return g ? { shares: new Map(g.holders.find(([h]) => h.hex === p.hex)[1].map((x) => [x, g.share(x)])), threshold: g.threshold } : null;
+  };
   const doors = new Map();                        // seat -> what stands in for its answers
   let asking = 0;
   const fetchFn = async (url, init) => { asking++; try { return await answerTo(url, init); } finally { asking--; } };
@@ -180,20 +191,22 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
     if (carriers && init.method === 'POST') { const t = await s.run.takeCarrierPegIn(carriers[1], body); return answer(t, t.ok ? 200 : t.status); }
     return carriers ? answer(s.run.servedCarriers(carriers[1])) : answer({}, 404);
   };
-  const census = [...PANEL, ...HOLDERS.map(([p]) => p)].map((p, i) => ({ pubkey: p.key, txid: b32(10 + i), vout: 0, bondSats: String(5n * BOND), advert: {} })).concat(started);
-  const holderList = HOLDERS.map(([p, xs]) => ({ key: p.hex, shares: xs.length })), byProof = new Map(bonds.map((b) => [toHex(b.table.proofId), b]));
+  const everyHolder = [...new Map(gens.flatMap((g) => g.holders).map(([p]) => [p.hex, p])).values()];
+  const census = [...PANEL, ...everyHolder].map((p, i) => ({ pubkey: p.key, txid: b32(10 + i), vout: 0, bondSats: String(5n * BOND), advert: {} })).concat(started);
+  const byProof = new Map(bonds.map((b) => [toHex(b.table.proofId), b]));
   const rowsIn = (db, b) => db.prepare('INSERT INTO slash_holds (start, height, round_id, proof_id, node, bond, seen_ms, census_key, rate, hold_value, hold_script, slash_height) VALUES (?, ?, ?, ?, ?, ?, 0, ?, 2, ?, ?, ?)')
     .run(b.hex, b.start, b.known ? RID : null, toHex(b.table.proofId), b.node, `b${b.n}`, censusHex, Number(BOND), b.script, b.start - 1);
   const start = (p) => {
-    const xs = (HOLDERS.find(([h]) => h.hex === p.hex) || [null, []])[1], shares = xs.length ? { shares: new Map(xs.map((x) => [x, dealt.share(x)])) } : null, db = dbs.get(p.hex) || new DatabaseSync(':memory:'), s = {};
+    const db = dbs.get(p.hex) || new DatabaseSync(':memory:'), s = {};
     s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db, tweakPoint, tipHeight: async () => c.tip, entriesAtTip: async () => census, rawTx: c.rawTx, spenderOf: c.spenderOf,
       unspent: async (t, v) => !!(await c.txOut(t, v)), txOut: c.txOut, fetchProof: async (id) => { const b = byProof.get(toHex(id)); return b && b.known ? b.proofBytes : null; },
       judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId: ROUND, contract }) }), panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => [],
       lossesFor: async () => ({ ok: false, why: 'no table is built here' }), federations: async () => federations, federationsAt: async (h) => { if (h === unreadAt) throw new Error('the records of that height do not read'); return federationsAt ? federationsAt(h) : federations; }, chainTimeAt: async (h) => c.timeOf(h) * 1000,
       lossesOn, roundRules: () => ({ committee: committee.map((s2) => s2.key), headToHead: true }), ownProofs: async () => own(p),
       portFor: async (fid) => (live.ports ? { peginAddress: async () => `addr-${p.hex}-${fid}` } : null), scriptOf: scriptOfAddress, reserveKeyOf: async (fid) => reserveKey(fid), keepReserveRow: () => {}, urlOf,
-      heldKey: (k) => (shares && toHex(k) === censusHex ? shares : null), thresholdOf: () => THRESHOLD, holdersOf: async () => (holders.length ? holderList : []), signer: () => s.signer, send: c.send, stepMs: 0, fetchFn, log: (x) => logs.push(x) });
-    s.signer = createCensusSigner({ key: p.key, work: censusKeyWork, held: (k) => (shares && toHex(k) === censusHex ? shares : null), rosterOf: () => ({ total: 7, threshold: THRESHOLD }), check: (r) => s.run.checkOther(r) });
+      heldKey: (k, epoch) => sharesAt(p, k, epoch), thresholdOf: (k, h) => { keyReads.push(['threshold', h]); return (h === undefined ? gens.at(-1) : genAt(h)).threshold; },
+      holdersOf: async (k, h) => { keyReads.push(['holders', h]); return holders.length ? genAt(h).holders.map(([x, xs]) => ({ key: x.hex, shares: xs.length })) : []; }, ...(generations ? { generationAt: (k, h) => genAt(h) } : {}), signer: () => s.signer, send: c.send, stepMs: 0, fetchFn, log: (x) => logs.push(x) });
+    s.signer = createCensusSigner({ key: p.key, work: censusKeyWork, held: (k, epoch) => sharesAt(p, k, epoch), rosterOf: (k, h) => ({ total: 7, threshold: h.threshold }), check: (r) => s.run.checkOther(r) });
     if (!dbs.has(p.hex)) for (const b of bonds) {
       rowsIn(db, b);
       if (b.spent) db.prepare("INSERT INTO slash_spends (start, path, table_id, tbl, txid, fee, made_ms) VALUES (?, ?, ?, ?, ?, 0, 0)").run(b.hex, b.path, b.tableId, b.bytes, b.spendTxid);
@@ -204,7 +217,7 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
   for (const p of who) start(p);
   const run = (p) => made.get(p.hex).run;
   const passAll = async (n = 1, list = who) => { let out = []; for (; n > 0; n--) out = (await Promise.all(list.map(async (p) => (await run(p).pass()).map((x) => ({ by: p.hex, ...x }))))).flat(); await quiet(); return out; };
-  const w = { c, live, run, passAll, quiet, start, doors, logs, asked, db: (p) => dbs.get(p.hex), bonds, who,
+  const w = { c, live, run, passAll, quiet, start, doors, logs, asked, keyReads, db: (p) => dbs.get(p.hex), bonds, who,
     hand: async (p, bytes) => { const got = await run(p).takeEntryProof(RID, bytes); await quiet(); return got; },
     late: (p, n, at) => dbs.get(p.hex).prepare('INSERT INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, ?, 0)').run(RID, pid(proofOf(n)), proofOf(n), at),
     has: async (p) => (await run(p).entryProofsOf(RID)).proofs.map((x) => x.id).sort(),
@@ -379,6 +392,56 @@ test('the census key\'s leaf closes an escrow with no panels: the request names 
   w.c.mine();
   const [x] = w.closings();
   assert.deepEqual([x.named, x.pays, x.locktime, x.loadHeight], [[pid(proofOf(1))], { [playerOf(1)]: LOSS }, CLOSE_SEC - 1, BUILT]);
+});
+
+/** The bond's escrow under the census key alone, the key dealt again at each of `heights`, and a proof at one of its newest holders. */
+async function reshared(heights) {
+  const generations = [FIRST_DEAL, ...[RESHARED, RESHARED_AGAIN].slice(0, heights.length).map((g, i) => ({ ...g, height: heights[i] }))];
+  const holders = [...new Map(generations.flatMap((g) => g.holders).map(([p]) => [p.hex, p])).values()], w = world({ bonds: [bondOf(1, { bare: true })], holders, generations });
+  await w.passAll();
+  assert.equal((await w.hand(generations.at(-1).holders[1][0], proofOf(1))).ok, true);
+  w.c.skip(CLOSE + 5); await w.passAll(2);
+  return { w, generations, newest: generations.at(-1), sentBy: async () => (await w.passAll(2)).find((r) => r.ok && r.path === 'escrow-fallback') };
+}
+const keysOf = (g) => g.holders.map(([p]) => p.hex);
+
+test('day 30 after one reshare and after two: the closing goes out under the same key, by the holders and the threshold that stand at the height it names', async () => {
+  for (const heights of [[410], [410, 418]]) {
+    const { w, newest, sentBy } = await reshared(heights);
+    w.live.oldest = newest.epoch;                 // the replaced shares are long gone
+    w.c.skip(BUILT);
+    const sent = await sentBy();
+    assert.ok(sent, `${heights.length} reshare(s): sent`);
+    assert.ok(sent.signers.every((k) => keysOf(newest).includes(k)), 'only holders of the newest generation signed');
+    w.c.mine();
+    const [x] = w.closings();
+    assert.deepEqual([x.loadHeight, x.named, x.pays], [BUILT, [pid(proofOf(1))], { [playerOf(1)]: LOSS }]);
+  }
+});
+
+test('a key dealt again after the height a closing names: the holders at that height sign with the shares of that time, and once those are gone the next week\'s closing goes to the new ones', async () => {
+  const before = await reshared([BUILT + 3]);
+  before.w.c.skip(BUILT + 10);
+  const sent = await before.sentBy();
+  assert.equal(sent.loadHeight, BUILT);
+  assert.ok(sent.signers.every((k) => keysOf(FIRST_DEAL).includes(k)), 'nobody mixes the shares of two generations');
+
+  const after = await reshared([BUILT + 3]);
+  after.w.live.oldest = 2;
+  after.w.c.skip(BUILT + CLOSING_STEP_BLOCKS - 1);
+  assert.equal(await after.sentBy(), undefined, 'the shares of the height it names are gone everywhere');
+  after.w.c.skip(BUILT + CLOSING_STEP_BLOCKS);
+  const next = await after.sentBy();
+  assert.equal(next.loadHeight, BUILT + CLOSING_STEP_BLOCKS);
+  assert.ok(next.signers.every((k) => keysOf(RESHARED).includes(k)));
+});
+
+test('an escrow of version 1 reads its holders at the start and the newest threshold, however often the key was dealt again', async () => {
+  const entry = { entryId: entryId(entryOf(1)), playerPubkey: b32(0xa1), lossMsat: LOSS }, generations = [FIRST_DEAL, { ...RESHARED, height: 410 }];
+  const w = world({ bonds: [bondOf(1, { bare: true, version: 1, over: { entries: [entry] } })], holders: HOLDERS.map(([p]) => p), generations, tip: 440 });
+  await w.passAll(2);
+  const of = (what) => [...new Set(w.keyReads.filter(([x]) => x === what).map(([, h]) => h))];
+  assert.deepEqual([of('holders'), of('threshold')], [[START], [undefined]]);
 });
 
 /** To the first block a closing of the first bond may be built at, a pass at each block of the window. */

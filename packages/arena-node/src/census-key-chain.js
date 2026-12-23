@@ -89,6 +89,15 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
   };
   const generationAt = (keyHex, height) => (generations.get(keyHex) || []).filter((g) => g.height <= height).pop() || null;
 
+  /** What says a key's counts at `height`, by default the newest: the record of that generation, genesis for key 0's first. Null for a key this node does not read. */
+  const countsAt = (keyHex, height = null) => {
+    const g = height === null ? (generations.get(keyHex) || []).at(-1) : generationAt(keyHex, height);
+    if (!g) return null;
+    if (g.censusHeight === null) return { threshold: censusKey0.threshold, totalShares: censusKey0Shares(censusKey0).total };
+    const row = store.anchors({ refused: 0 }).find((a) => a.stands && a.kind === 'K' && a.height === g.height && toHex(decodeCensusKeyBody(a.body).record.publicKey) === keyHex);
+    return row ? decodeCensusKeyBody(row.body).record : null;
+  };
+
   /**
    * WHAT AN EPOCH DOES ABOUT ITS KEYS, from the chain alone, so every node reads the same: the keys standing at its first block, each one's holders as its newest record there
    * names them, and that epoch's census. Answers { newKey, reshare } with `reshare` null or { publicKey, key, epoch, generation, holders, threshold, total }.
@@ -280,18 +289,12 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
       const shares = g.censusHeight === null ? censusKey0Shares(censusKey0) : (await sharesOf(g.epoch, g.censusHeight)).shares;
       return [...shares.holders].sort((a, b) => b.shares - a.shares || (a.key < b.key ? -1 : 1)).map((h) => ({ key: h.key, shares: h.shares }));
     },
-    /** The shares a key's signature takes, as its newest record or genesis says. Null for a key this node does not read. */
-    thresholdOf: (keyHex) => {
-      const rows = store.anchors({ refused: 0 }).filter((a) => a.stands && a.kind === 'K').map((a) => decodeCensusKeyBody(a.body).record).filter((r) => toHex(r.publicKey) === keyHex);
-      if (rows.length) return rows[rows.length - 1].threshold;
-      return censusKey0 && toHex(censusKey0.publicKey) === keyHex ? censusKey0.threshold : null;
-    },
-    /** The shares a key has, as its newest record or genesis says: what a holder reads a signing set's x against when it keeps no record (key 0, kanban #1155). Null for a key this node does not read. */
-    totalOf: (keyHex) => {
-      const rows = store.anchors({ refused: 0 }).filter((a) => a.stands && a.kind === 'K').map((a) => decodeCensusKeyBody(a.body).record).filter((r) => toHex(r.publicKey) === keyHex);
-      if (rows.length) return rows[rows.length - 1].totalShares;
-      return censusKey0 && toHex(censusKey0.publicKey) === keyHex ? censusKey0Shares(censusKey0).total : null;
-    },
+    /** The generation a key was in at a height, { epoch, censusHeight, height }, or null: a reshare's shares do not add up with those before it (kanban #6134). */
+    generationAt,
+    /** The shares a key's signature takes, at a height or by its newest record. Null for a key this node does not read. */
+    thresholdOf: (keyHex, height = null) => (countsAt(keyHex, height) || { threshold: null }).threshold,
+    /** The shares a key has, at a height or by its newest record: what a holder reads a signing set's x against when it keeps no record (key 0, kanban #1155). Null for a key this node does not read. */
+    totalOf: (keyHex, height = null) => (countsAt(keyHex, height) || { totalShares: null }).totalShares,
     /** The first valid list of a run: { height, present }, or null. */
     reshareList: (keyHex, run) => lists.get(`${keyHex}:${run}`) || null,
     status: () => ({ firstHeight, scannedTo: (store.scanTop() || { height: null }).height, failing, dead: deadKeys,

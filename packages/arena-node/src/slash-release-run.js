@@ -77,7 +77,7 @@ export const fallbackRank = (proofId, keys, me) => [...keys].sort((a, b) => (toH
  * the round's drawn keys (hex); `handles(held)` whether a loss rule reads that judged offence at all (false: the start is dropped once, kanban #1044); `lossesFor({ contract, rid, held, tip, capAt })` -> { ok, losses: Map key hex -> msat, entryIds: Map key hex -> bytes } or { ok: false, why }.
  * `federations()` the reserves' view, [{ federation, status, reserveKey, reserveSats, exposureCapSats, reservePending }] (`reservePending`: its guardian seats stand, so it has a key, and this seat has not read it yet); `retired` hex; `portFor(fid hex)` a stake-lock port or null; `scriptOf(address)`;
  * `reserveKeyOf(fid hex)` 33 bytes or null, or a promise of them (the seat's is async); `keepReserveRow(row)`.
- * `urlOf(key hex)`; `heldKey(publicKey)` CensusKeyStore's; `thresholdOf(key hex)`; `holdersOf(key hex, height)` -> [{ key, shares }]; `signer()` this node's census signer or null.
+ * `urlOf(key hex)`; `heldKey(publicKey, epoch)` CensusKeyStore's; `thresholdOf(key hex, height)`; `holdersOf(key hex, height)` -> [{ key, shares }]; `generationAt(key hex, height)` the scan's; `signer()` this node's census signer or null.
  * `entriesAt(height)` this seat's census of an earlier block, for a start it missed (slash-starts.js); null: starts are read at the tip alone.
  * `chainTimeAt`, `lossesOn`, `roundRules`, `ownProofs`, `spenderOf`: for an escrow that holds a part (slash-held-run.js). `send(hex)`. `claimsOf(fid hex)` the one claims ledger of a liquidating federation, for a slash with no round (liquidation-escrow-run.js).
  */
@@ -85,7 +85,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   federations = async () => [], retired = [], portFor = async () => null, scriptOf, reserveKeyOf = () => null, keepReserveRow = () => {}, urlOf = () => null, heldKey = () => null,
   thresholdOf = () => null, holdersOf = async () => [], signer = () => null, send, claimsOf = async () => null, stepMs = 600000, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = async (txid, vout) => ((await unspent(txid, vout)) ? { confirmations: 1 } : null), federationsAt = async () => federations(), carrierMarginMsat = carrierMarginOf(networkId),
-  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null, entriesAt = null }) {
+  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null, entriesAt = null, generationAt }) {
   // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
   // fetch the caller handed in (server.js hands none: the default fetch caps no body)
   fetchFn = answersUpTo(fetchFn);
@@ -784,7 +784,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     payoutFeeMsat: carrierPayoutFeeMsat });
   const escrow = createSlashEscrow({ asker, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf, signer, urlOf,
     fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, payOn,
-    chainTimeAt, lossesOn, roundRules, ownProofs, rawTx, spenderOf });
+    generationAt, chainTimeAt, lossesOn, roundRules, ownProofs, rawTx, spenderOf });
   // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
   const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
     payoutOf: servedFilePayoutOf, now, log, chainTimeAt });

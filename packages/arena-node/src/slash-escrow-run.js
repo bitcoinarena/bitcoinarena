@@ -29,7 +29,7 @@ import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { isStandardPegInScript } from './pegin-script.js';
 import { createSlashKeep } from './slash-keep.js';
-import { CLOSINGS_PER_MEMBER, DEEP_BLOCKS, PROOF_IDS_READ, closingHeight, closingIn, createSlashHeld, holdsRest, proofIdsIn } from './slash-held-run.js';
+import { CLOSINGS_PER_MEMBER, DEEP_BLOCKS, PROOF_IDS_READ, closingHeight, closingIn, createSlashHeld, holdsRest, ofHeldVersion, proofIdsIn } from './slash-held-run.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const display = (internalHex) => toHex(fromHex(internalHex).reverse());
@@ -63,7 +63,7 @@ const nameOf = (txidDisplay, vout) => `${txidDisplay}:${vout}`;
  */
 export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, rawTx = async () => null, spenderOf = null, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf,
   signer, urlOf, fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers, fallbackRank, getJson, payOn,
-  chainTimeAt = null, lossesOn = async () => ({ ok: false, why: 'this seat reads no losses' }), roundRules = () => ({ committee: [] }), ownProofs = async () => [] }) {
+  generationAt = () => null, chainTimeAt = null, lossesOn = async () => ({ ok: false, why: 'this seat reads no losses' }), roundRules = () => ({ committee: [] }), ownProofs = async () => [] }) {
   db.exec(`CREATE TABLE IF NOT EXISTS slash_escrow_chain (table_id TEXT NOT NULL, seq INTEGER NOT NULL, start TEXT NOT NULL, escrow_in TEXT NOT NULL, value INTEGER NOT NULL, path TEXT NOT NULL,
       outputs BLOB NOT NULL, txid TEXT NOT NULL, PRIMARY KEY (table_id, seq));
     CREATE TABLE IF NOT EXISTS slash_escrow_props (escrow TEXT NOT NULL, outputs_id TEXT NOT NULL, table_id TEXT NOT NULL, start TEXT NOT NULL, path TEXT NOT NULL, load_height INTEGER NOT NULL,
@@ -203,38 +203,47 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
   }
 
   // ---- WHO SIGNS AND WHO CARRIES ----
-  const holdersCache = new Map();
-  async function holdersFor(ctx) {
-    if (!holdersCache.has(ctx.start)) holdersCache.set(ctx.start, await holdersOf(toHex(ctx.censusKey), ctx.h.height));
-    return holdersCache.get(ctx.start) || [];
+  // THE CENSUS KEY'S HOLDERS, SHARES AND THRESHOLD ARE THOSE OF ONE GENERATION (kanban #6134): in version 2 the one at the height the spend names, since an escrow outlasts reshares
+  // and the shares of two generations add up to nothing. Version 1 reads its holders at the start's height, and the newest shares and threshold.
+  const generationOf = (ctx, height) => (ofHeldVersion(ctx.table) ? generationAt(toHex(ctx.censusKey), height) : null);
+  const thresholdFor = (ctx, height) => thresholdOf(toHex(ctx.censusKey), ...(ofHeldVersion(ctx.table) ? [height] : []));
+  const holdersCache = new Map();                 // start -> generation -> its holders
+  async function holdersFor(ctx, height) {
+    const g = generationOf(ctx, height), name = g ? `${g.epoch}:${g.height}` : '', known = holdersCache.get(ctx.start) || new Map();
+    if (!known.has(name)) holdersCache.set(ctx.start, known.set(name, (await holdersOf(toHex(ctx.censusKey), ofHeldVersion(ctx.table) ? height : ctx.h.height)) || []));
+    return known.get(name);
   }
+  /** The holders of every generation this seat has read for an escrow: one that left may still have what a closing needs. */
+  const holdersRead = (ctx) => [...(holdersCache.get(ctx.start) || new Map()).values()].flat();
   /** Whom a seat asks about an escrow: both panels, and the census key's holders. */
   function signersOf(ctx) {
     const keys = new Set(ctx.panels ? [...ctx.panels.panelA, ...ctx.panels.panelB].map(toHex) : []);
-    for (const h of holdersCache.get(ctx.start) || []) keys.add(h.key);
+    for (const h of holdersRead(ctx)) keys.add(h.key);
     return [...keys];
   }
-  /** The keys that may carry by `path`, in carrying order: panel A in score order, or the holders in descending shares less the accused and the round's seats. */
-  async function carrierKeys(ctx, path) {
+  const neverCarries = async (ctx) => new Set([ctx.h.node, ...(await seatsOf(ctx.contract, ctx.roundId))]);
+  /** The keys that may carry a spend that names `loadHeight` by `path`, in carrying order: panel A in score order, or the holders in descending shares less the accused and the round's seats. */
+  async function carrierKeys(ctx, path, loadHeight) {
     if (path === 'release') return ctx.panels.panelA.map(toHex);
-    const excluded = new Set([ctx.h.node, ...(await seatsOf(ctx.contract, ctx.roundId))]);
-    return [...await holdersFor(ctx)].sort((a, b) => b.shares - a.shares || (a.key < b.key ? -1 : 1)).map((x) => x.key).filter((k) => !excluded.has(k));
+    const excluded = await neverCarries(ctx);
+    return [...await holdersFor(ctx, loadHeight)].sort((a, b) => b.shares - a.shares || (a.key < b.key ? -1 : 1)).map((x) => x.key).filter((k) => !excluded.has(k));
   }
   /** Every key that may carry this escrow at all: what a CarrierPegIn is held to before a seat keeps it. */
   async function anyCarrier(ctx) {
-    const keys = new Set(ctx.panels ? await carrierKeys(ctx, 'release') : []);
-    for (const k of await carrierKeys(ctx, 'fallback')) keys.add(k);
+    await holdersFor(ctx, await tipHeight());
+    const keys = new Set(ctx.panels ? ctx.panels.panelA.map(toHex) : []), excluded = await neverCarries(ctx);
+    for (const h of holdersRead(ctx)) if (!excluded.has(h.key)) keys.add(h.key);
     return keys;
   }
 
   /** The carriers of a spend by `path` of the escrow `inName`: each published peg-in, in carrying order, its bond at the tip; a key out of the census skipped. */
-  async function carriersFor(ctx, path, inName) {
+  async function carriersFor(ctx, path, inName, loadHeight) {
     const entries = (await entriesAtTip()) || [];
     const bonds = new Map();
     for (const e of entries) bonds.set(toHex(e.pubkey), (bonds.get(toHex(e.pubkey)) || 0n) + BigInt(e.bondSats));
     const rows = db.prepare('SELECT * FROM slash_carrier_pegins WHERE table_id = ? AND escrow = ?').all(ctx.tableId, inName);
     const out = [];
-    for (const k of await carrierKeys(ctx, path)) {
+    for (const k of await carrierKeys(ctx, path, loadHeight)) {
       if (!bonds.has(k)) continue;
       const mine = rows.filter((r) => r.node === k && isStandardPegInScript(new Uint8Array(r.script)))   // kanban #4580: a row kept before the check
        .sort((a, b) => (a.federation === ctx.playersFed ? -1 : b.federation === ctx.playersFed ? 1 : a.federation < b.federation ? -1 : 1));
@@ -351,7 +360,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const gone = new Set((retired || []).map((x) => String(x).toLowerCase()));
     const unread = federations.filter((f) => f && f.status === 'OPEN' && !f.reserveKey && f.reservePending && !gone.has(String(f.federation).toLowerCase()) && BigInt(f.exposureCapSats || 0) > 0n);
     if (unread.length) return { ok: false, why: `the reserve key of federation ${unread.map((f) => String(f.federation).slice(0, 16)).join(', ')} is not read here yet: no escrow spend is built without its reserves' part`, wait: true };
-    const inputs = { ...spendInputs(ctx, w, path), loadHeight, carriers: await carriersFor(ctx, path, w.cur.name), federations };
+    const inputs = { ...spendInputs(ctx, w, path), loadHeight, carriers: await carriersFor(ctx, path, w.cur.name, loadHeight), federations };
     if (!closing) return slashEscrowSpend(inputs);
     const c = await held.closingOf(ctx, closing.turn, closing.proofIds, closing.from);
     if (!c.ok) return c;
@@ -463,18 +472,18 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const b = await buildAt(ctx, w, 'fallback', at, closes ? { turn, proofIds: null } : null);
     if (!b.ok) return turn && !turn.ok ? { ...b, why: turn.why } : b;
     const prop = keepProp(ctx, w, 'fallback', b, at);
-    const holders = (await holdersFor(ctx)).map((x) => x.key);
+    const holders = (await holdersFor(ctx, at)).map((x) => x.key);
     if (!fbSince.has(w.cur.name)) fbSince.set(w.cur.name, now());
     const rank = fallbackRank(ctx.proofId, holders, me);
     if (rank < 0 || now() - fbSince.get(w.cur.name) < rank * stepMs) return { ok: false, why: `not this holder's turn to file yet (rank ${rank})`, quiet: true };
     const keyHex = toHex(ctx.censusKey);
-    const threshold = thresholdOf(keyHex);
+    const threshold = thresholdFor(ctx, at);
     if (!threshold) return { ok: false, why: `this seat reads no threshold for key ${keyHex.slice(0, 16)}` };
     const request = { kind: 'escrow', start: ctx.start, tableId: ctx.tableId, escrow: w.cur.name, loadHeight: prop.load_height, outputsId: prop.outputs_id,
       ...(closes ? { proofs: b.outputs.closing.proofs.map(toHex) } : {}) };
-    const own = heldKey(ctx.censusKey) ? signer() : null;
+    const g = generationOf(ctx, at), mine = heldKey(ctx.censusKey, g ? g.epoch : null), own = mine ? signer() : null;
     if (own) giveShare(w, prop.outputs_id);
-    const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: ctx.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own, fetchFn });
+    const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: ctx.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own, commitments: g && mine ? mine.commitments : null, fetchFn });
     if (!got.ok) return got;
     const raw = serializeSpend({ ...b.spend.tx, witnesses: [escrowWitness({ escrow: ctx.output, path: 'fallback', signature: got.signature })] });
     const r = await sendRaw(raw, parseTransaction(raw).txid, 'escrow fallback');
@@ -492,11 +501,11 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const ctx = await contextOf(String(request.start || '').toLowerCase());
     if (!ctx) return { ok: false, why: 'this seat reads no confirmed escrow for that start' };
     if (ctx.tableId !== String(request.tableId).toLowerCase()) return { ok: false, why: 'that is not the table this seat reads confirmed' };
-    await holdersFor(ctx);
+    const tip = await tipHeight();
+    await holdersFor(ctx, tip);
     const w = await walk(ctx);
     if (!w.cur) return { ok: false, why: w.done ? 'that escrow is spent to the end' : w.wait };
     if (w.cur.name !== String(request.escrow).toLowerCase()) return { ok: false, why: `this seat's escrow is ${w.cur.name.slice(0, 16)}, not that one` };
-    const tip = await tipHeight();
     if (tip < w.cur.confHeight + clocks.fallbackBlocks - 1) return { ok: false, why: 'that escrow\'s fallback leaf has not opened yet' };
     const h = Number(request.loadHeight);
     if (!Number.isInteger(h) || h < w.cur.confHeight || h > tip) return { ok: false, why: `an escrow spend names a height from ${w.cur.confHeight} to ${tip}, not ${request.loadHeight}` };
@@ -509,7 +518,8 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     if (toHex(b.outputsId) !== String(request.outputsId).toLowerCase()) return { ok: false, why: `this seat's own outputs at ${h} are ${toHex(b.outputsId).slice(0, 16)}, not ${String(request.outputsId).slice(0, 16)}` };
     keepProp(ctx, w, 'fallback', b, h);
     giveShare(w, toHex(b.outputsId));
-    return { ok: true, digest: b.digest, publicKey: ctx.censusKey };
+    const g = generationOf(ctx, h);
+    return { ok: true, digest: b.digest, publicKey: ctx.censusKey, ...(g ? { epoch: g.epoch } : {}) };
   }
 
   // ---- ONE PASS: every escrow this seat reads, checked once per 6 blocks ----
@@ -521,7 +531,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     for (const h of db.prepare('SELECT start FROM slash_holds WHERE census_key IS NOT NULL ORDER BY height').all()) {
       let ctx; try { ctx = await contextOf(h.start); } catch (e) { done.push({ start: h.start, why: e.message }); continue; }
       if (!ctx) continue;
-      await holdersFor(ctx);
+      await holdersFor(ctx, tip);
       const w = await walk(ctx);
       if (w.done) held.ended(ctx.start);
       if (!w.cur) continue;

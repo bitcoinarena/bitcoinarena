@@ -1,6 +1,6 @@
 # The end of a slash: two bonds of one round, their tables, escrows and closings
 
-Kanban #6134. **Step 1 of four is seat code:** the escrow holds a part and closes. The tables, the hold-all and the signed answers are still a design. The design itself is in
+Kanban #6134. **Steps 1 and 2 of four are seat code:** the escrow holds a part and closes, and its records and keys last. The tables, the hold-all and the signed answers are still a design. The design itself is in
 `DESIGN.md`; this file says what the model checks and what it leaves out. `COVERS` names the functions of step 1 and those the later steps change.
 
 A slashed bond sits in a hold. At the cap signers pay the harmed players by a table and keep the rest in an escrow. If they cannot agree on
@@ -108,7 +108,10 @@ a is owed 1, and 2 more if c is there and u is not; b is owed 1 if a is not ther
   one, so the rule makes a signer wait and sets no amount. A test covers it.
 - A loss that cannot be read at a closing. `NoTable` has the case for a table.
 - The proof by a claimed lock in a round without runs. For the order of events it is one more `Third` entry.
-- Different holders for table and closing, a census key that is reshared or lost.
+- How long a seat keeps what a slash needs. Of the table "What a seat keeps" the model has the tables and closings (`TableRead`, and `E2` for a seat that has none) and the entry proofs a signer has or lacks (`Show`, `HandOn`, `inTime`, `pulled`).
+  It takes as given that the start row, the fraud proof, the transcripts, the census key and its shares are there as long as an escrow is open. `slash-keeps-6134.test.js` and `slash-held-run.test.js` check the rows and
+  proofs, `census-key-held-6134.test.js` and `census-key-run.test.js` the key.
+- Different holders for table and closing, a census key that is reshared or lost. The key's life has no order of events of its own: it is a function of the chain at one height, the same at every node.
 - A loss with unsettled locks where signers' clients disagree at the cap: then there is no table and the hold-all follows.
 - Limits of ruling 18640: a forfeit without FINALs, off-table level 2 with too few readers, too few signers before the return height.
 

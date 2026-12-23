@@ -1,6 +1,6 @@
 # How a slash ends
 
-Kanban #6134, version 4, with the rulings up to comment 18753 (2026-12-23). Step 1 of "Building" is seat code; nothing writes a version 2 table before step 4. The names in backticks like `B4` are scenarios of the model in this folder; `README.md` says which of them have run.
+Kanban #6134, version 4, with the rulings up to comment 18753 (2026-12-23). Steps 1 and 2 of "Building" are seat code; nothing writes a version 2 table before step 4. The names in backticks like `B4` are scenarios of the model in this folder; `README.md` says which of them have run.
 
 **Goal.** A slash always ends. Harmed players are paid at the cap what nobody can dispute by a proof, and the rest after 30 days. Nothing goes back to the offender because signers could not agree. A bond is taken only on proof that every signer can check.
 
@@ -103,6 +103,29 @@ An entry is proven by any one of these, checked by each signer itself:
 
 Holders and threshold are read for the key's generation at the height the spend names, not at the start's height.
 What the round has paid is never read from unspent outputs: they are gone once a carrier has moved them.
+
+### In the code (step 2)
+
+| What | Until when | Asked by | Whoever lacks it |
+|---|---|---|---|
+| Start row, fraud proof | `slash-keep.js` `keptUntil.start` | its `sweep`; `transcript-prune.js` through `slashNeeds` | `slash-starts.js` `readMissed`: named by a peer, then read from the own chain |
+| Entry proofs | `keptUntil.entryProofs` | `sweep` | the signers' doors (`slash-held-run.js`) |
+| Transcripts | `keptUntil.transcripts` | `transcript-prune.js` | step 3 fetches one by its hash |
+| Tables, closings | never dropped; `slash_ended` ties them to their round once the start row has gone | | `confirmedOf`, `findSpend` |
+| Census key | `arena-protocol/src/census-key-held.js` `censusKeysHeld`, one of the reads behind `censusNamedAt` | `census-key-chain.js` `planAt` | the chain |
+| Shares | with their key: each reshare deals them on | `dropReplacedShares`, as before | the next reshare |
+
+The first three rows are read 6 blocks deep.
+
+- **Key and shares are not the same question.** The key lives longer: it goes on being reshared. The shares a reshare replaced do not: they are dropped once its record is deeper than a reorg the scan follows (288 blocks), as before. They would open every bond and hold under that public key, not this escrow alone, to holders who have left and have nothing at stake. The escrow does not need them: the new holders sign for the same key, and a closing that names a height from before the reshare is signed with the shares of that time while they last, and at the next weekly height with the new ones.
+- **Every node must read the same key life**, or two of them plan different reshares. So it starts at one census height for all, `CENSUS_KEY_HELD_FROM` in `genesis.js`: 0 on regtest, not named yet on testnet4 and mainnet. Until it is named there, a key is retired as today once no bond and no hold output names it.
+- An output under the key too small to pay for its own spend keeps the key as any other does.
+- Version 1 escrows read their holders at the start's height and sign with the newest shares, as before.
+
+### Open, for the spec
+
+1. A bond that starts after the round's last escrow is closed and empty: its closing must read the proofs the round's first closing named, and by the table above nobody has them. It would wait for good. Nothing limits today how late a round's bond may start.
+2. The height for `CENSUS_KEY_HELD_FROM` on testnet4 and mainnet.
 
 ## Limits
 

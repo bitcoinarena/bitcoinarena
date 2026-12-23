@@ -76,7 +76,10 @@ import { createCensusKeyScan } from './census-key-chain.js';
 import { CensusKeyStore } from './census-key-store.js';
 import { createCensusKeyPoster, createFeeCoin } from './census-key-anchor.js';
 import { censusKeyContract, standingKeysName } from '../../arena-protocol/src/census-key.js';
-import { censusKeyFirstHeight, genesisFor } from '../../arena-protocol/src/genesis.js';
+import { censusKeyFirstHeight, censusKeyHeldFrom, genesisFor } from '../../arena-protocol/src/genesis.js';
+import { censusKeysHeld } from '../../arena-protocol/src/census-key-held.js';
+import { holdClocksOf } from '../../arena-protocol/src/slash-presig.js';
+import { tweakPoint } from './curve.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { censusFirstBlock, chainCensusContract } from '../../arena-protocol/src/census.js';
@@ -472,7 +475,8 @@ if (url) {
   // `hold` false (the duty poster, #702): read even within a minute of another failed block read - measured on seat 4 2026-10-26 11:43Z, old
   // rounds' views timing out every few seconds held every census read, so the day's anchor census was never read and the node had no duty
   // order. One census a day, read once and kept; a read that fails is said and asked again at the next pass
-  const chainCensusKept = async (kind, networkIdHex, height, contract, { hold = true, hosting = true } = {}) => {
+  // `also(view)`: what a kind keeps beside its census, read off the same view (kanban #6134: a second read of the window for it would cost what the first did)
+  const chainCensusKept = async (kind, networkIdHex, height, contract, { hold = true, hosting = true, also = null } = {}) => {
     const hash = String(await call('getblockhash', [height]));
     // the first block in the key (kanban #820): a census kept from the old window is not this one
     // AND THE CENSUS KEYS IT READS (kanban #1041 answer 4): a census kept before a key's anchor was read holds that key's bonds out. A key at or below this height is
@@ -492,7 +496,8 @@ if (url) {
         await warmCensusView(viewRead, networkOf(contract.networkId));   // kanban #4063: its blocks read in slices, not in the census's one hold
         return viewRead;
       };
-      const census = await censusWithFreshHashes({ read, derive: (view) => censusOfView(view, contract, { standingKeys, hosting: hosting ? hostingHolder : null }), cache: blocksKept });
+      const derive = (view) => { const c = censusOfView(view, contract, { standingKeys, hosting: hosting ? hostingHolder : null }); return c.ok && also ? { ...c, ...also(view) } : c; };
+      const census = await censusWithFreshHashes({ read, derive, cache: blocksKept });
       // A REORG DURING THE READ IS NOT KEPT UNDER THE KEY'S HASH (kanban #1841): the key's hash is read first, the walk takes minutes
       // and reads the top heights last - a chain that moved to another branch meanwhile derived that branch's census, and kept under
       // the old block's hash it was answered for three days once the chain went back to it. The census height is read again, and the
@@ -927,13 +932,19 @@ if (url) {
         negated: zero.held.negated, shares: new Map(zero.held.shares.map(([x, v]) => [x, BigInt(`0x${v}`)])), commitments: zero.held.commitments.map(fromHex) });
       const blockHashAt = async (height) => { try { return String(await call('getblockhash', [height])); } catch { return null; } };
       const tipHeight = async () => Number(await call('getblockcount'));
+      const heldFrom = censusKeyHeldFrom(net), clocks = holdClocksOf(networkId);
+      const keyCensusRead = (height) => {
+        const reads = heldFrom !== null && height >= heldFrom;   // from there a census keeps the keys its spent holds name too, under a kind of its own: one kept before has none
+        return chainCensusKept(reads ? 'censuskey-held' : 'censuskey', toHexMain(networkId), height, censusKeyContract({ networkId, network: net, height, censusConfirmations }),
+          { hold: false, also: reads ? (view) => ({ heldKeys: censusKeysHeld(view, { height, network: net, clocks, tweakPoint }) }) : null });
+      };
       const keyCensusAt = async (height) => {
-        const census = await chainCensusKept('censuskey', toHexMain(networkId), height, censusKeyContract({ networkId, network: net, height, censusConfirmations }), { hold: false });
+        const census = await keyCensusRead(height);
         if (!census.ok) console.error(`[census-key] no census at ${height}: ${census.why}`);
         return census.ok ? census : null;
       };
       const censusEntriesAt = async (height) => { const census = await keyCensusAt(height); return census ? census.entries : null; };
-      const censusNamedAt = async (height) => { const census = await keyCensusAt(height); return census ? census.namedKeys : null; };
+      const censusNamedAt = async (height) => { const census = await keyCensusAt(height); return census ? { ...census.heldKeys, ...census.namedKeys } : null; };
       censusKeyScan = createCensusKeyScan({ store: new CensusKeyStore(db), network: net, networkId, firstHeight: here, foundingWindow, censusConfirmations, censusKey0, tipHeight, blockHashAt,
         // THE VIEWS' BLOCKS, AND THEIR MINUTE AFTER A FAILED READ (kanban #925 part 2): the scan takes a block from blocksKept or reads it into it, and reads none
         // within a minute of a failed block read, as every census read holds (blocksFailedAtMs); since regtest's scan starts at block 0 (645f4f62a) it read every
@@ -949,7 +960,7 @@ if (url) {
       const censusEvidenceAt = async (height) => {
         const name = `${height}:${await blockHashAt(height)}:${standingKeysName(censusKeyScan.standing(), height)}`;
         if (evidenceKept.has(name)) return evidenceKept.get(name);
-        const census = await chainCensusKept('censuskey', toHexMain(networkId), height, censusKeyContract({ networkId, network: net, height, censusConfirmations }), { hold: false });
+        const census = await keyCensusRead(height);
         if (!census.ok) return census;
         const got = censusEvidenceOf(census, await censusBlocks(networkId, height, height));
         if (got.ok) { evidenceKept.set(name, got); if (evidenceKept.size > 8) evidenceKept.delete(evidenceKept.keys().next().value); }

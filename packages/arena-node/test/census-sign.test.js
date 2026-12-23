@@ -88,6 +88,15 @@ test('a holder with no shares of the key commits nothing; a bad share never leav
   assert.match(got.why, /do not add up/);
 });
 
+test('a holder signs with the shares of the generation its check names, and says so when those are gone; with none named, with its newest', async () => {
+  const asked = [], gone = (k, epoch) => { asked.push(epoch); return epoch === 3 ? null : { shares: new Map([[1, share(1)]]), record }; };
+  const naming = (epoch) => holder(1, [1], { held: gone, check: async () => ({ ok: true, digest, publicKey, ...epoch }) }).signer.takeCommit({});
+  assert.equal((await naming({ epoch: 2 })).ok, true);
+  assert.equal((await naming({ epoch: 3 })).why, 'this node holds no shares of that key from epoch 3');
+  assert.equal((await naming({})).ok, true);
+  assert.deepEqual(asked, [2, 3, null]);
+});
+
 // THE SIGNING SET IS BOUND (kanban #1155). Before: a holder took the xs of every signer from the wire as they came, checked none of them, and left them out of the binding factors.
 const commitAll = async (hs) => Promise.all(hs.map(async (h) => ({ h, c: await h.signer.takeCommit({}) })));
 const listOf = (got) => [...got].sort((a, b) => (a.c.node < b.c.node ? -1 : 1)).map(({ c }, i) => ({ id: i + 1, node: c.node, xs: c.xs, hiding: c.hiding, binding: c.binding }));
