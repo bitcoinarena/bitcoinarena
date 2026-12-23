@@ -26,6 +26,7 @@ import { cancelId } from '../../arena-protocol/src/order-book.js';
 import { verifyEd25519Compat } from './ed25519.js';
 import { createHash } from 'node:crypto';
 import { schnorr } from './schnorr.js';
+import { timerPasses } from './timer-pass.js';
 
 import { decodeRoundContract, decodeEntryContract, entryFederation, entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
 
@@ -371,6 +372,8 @@ export function ownClaimsOf(round, roundIdBytes) {
   }
   return out;
 }
+
+const { pass: timerPass } = timerPasses({ stopped: () => false });   // stop() clears the timers themselves
 
 export class LockSettlement {
   /**
@@ -4139,7 +4142,7 @@ export class LockSettlement {
     if (n > most) return;
     this.planRetries.set(key, n);
     this.planRetries.set(`${key}:pending`, 1);
-    const t = setTimeout(() => {
+    const t = setTimeout(timerPass('settlement asked of the federation', () => {
       this.retryTimers.delete(t);
       this.planRetries.delete(`${key}:pending`);
       const kept = this.round.lockSettlement(roundIdBytes);
@@ -4149,7 +4152,7 @@ export class LockSettlement {
       this.settle(roundIdBytes)
         .then((got) => console.log(`[settle] ${toHex(roundIdBytes).slice(0, 16)} asked the federation (${n}): ${got.state || (got.ok ? 'ok' : 'not yet')} - ${String(got.why || '').slice(0, 140)}`))
         .catch(() => {});
-    }, everyMs);
+    }, { threw: () => this.confirmSoon(roundIdBytes, { everyMs, most }) }), everyMs);
     if (t.unref) t.unref();
     this.retryTimers.add(t);
   }
