@@ -511,6 +511,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
       if (!ctx) continue;
       await holdersFor(ctx);
       const w = await walk(ctx);
+      if (w.done) held.ended(ctx.start);
       if (!w.cur) continue;
       const onPanel = !!ctx.panels && [...ctx.panels.panelA, ...ctx.panels.panelB].some((k) => toHex(k) === me);
       const holder = !!heldKey(ctx.censusKey);

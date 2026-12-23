@@ -870,6 +870,27 @@ test('a seat whose node hands out no old blocks says so once in its log and at i
   assert.equal(w.c.mempool.length, 1);
 });
 
+test('two escrows of one round count a block once for that warning; it stays while one of them is open and goes with the last', async () => {
+  const late = bondOf(3, LATE), w = world({ bonds: [bondOf(1), bondOf(2, { start: START + 1 }), late], close: LATE_CLOSE, tip: 470 }), spenderOf = w.c.spenderOf;
+  await w.hand(A[0], proofOf(1));
+  await w.passAll();
+  w.c.skip(479);
+  await w.c.send(spendOf(late, clocks.returnBlocks));
+  w.c.mine();
+  w.c.spenderOf = async () => { throw new Error('the chain bridge serves raw blocks only (verbosity 0)'); };
+  w.start(A[0]);
+  w.c.spenderOf = spenderOf;
+  const warned = () => w.bonds.slice(0, 2).map((b) => (w.run(A[0]).served(b.hex).waits || []).length);
+  for (const [h, n] of [[485, 0], [486, 0], [487, 1]]) { w.c.skip(h); await w.passAll(2); assert.deepEqual(warned(), [n, n], `block ${h}`); }
+  const seen = new Map();
+  for (let h = LATE_CLOSE; h < LATE_CLOSE + 30 && w.closings().length < 2; h++) {
+    w.c.skip(h); await w.passAll();
+    if (w.c.mempool.length) { w.c.mine(); h = w.c.tip; await w.passAll(); }
+    seen.set(w.closings().length, warned());
+  }
+  assert.deepEqual([...seen], [[0, [1, 1]], [1, [1, 1]], [2, [0, 0]]]);
+});
+
 test('E7: two bonds of one round pay 101,000 sat in all; the second closing names the first, and a proof after the first close counts for neither', async () => {
   const asked = [], w = world({ bonds: [bondOf(1), bondOf(2, { start: START + 1 })], lossesOn: everyRunLoses(asked) });
   await w.hand(A[0], proofOf(1));

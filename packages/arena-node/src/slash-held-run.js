@@ -257,23 +257,30 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     }
   }
 
-  const unreadable = new Map();                   // a hold's start -> { blocks, why } while this seat's node does not hand out the blocks that would show what spent it
-  function sayUnread(h, e) {
-    const u = unreadable.get(h.start) || { blocks: 0, why: null };
+  const unreadable = new Map();                   // a hold's start -> { blocks, tip: the last one counted, why } while this seat's node does not hand out the blocks that would show what spent it
+  function sayUnread(h, tip, e) {
+    const u = unreadable.get(h.start) || { blocks: 0, tip: null, why: null };
     unreadable.set(h.start, u);
+    if (u.tip === tip) return;                    // the round's other escrow counted this block
+    u.tip = tip;
     if (++u.blocks !== UNREAD_BLOCKS_SAID) return;
     u.why = `This seat cannot see what spent the slashed bond's output ${h.start}:0, so it signs no closing of that round. Its Bitcoin node does not hand out the blocks from ${(h.unspent_height ?? h.height) + 1} on (${e.message}). `
       + 'Connect this seat to a Bitcoin Core that still has them: a full node with prune=0, not a pruned one and not the installer\'s Electrum connection. It then goes on by itself.';
     log(`[slash-escrow] ${u.why}`);
   }
-  /** What a person has to do before a closing of that start's round can go on: for GET /slash-release. */
-  const waitsOf = (start) => { const { round_id: rid } = holdRow(start) || {}; return [...unreadable].filter(([s, u]) => { const h = u.why && holdRow(s); return h && rid && (!h.round_id || h.round_id === rid); }).map(([, u]) => u.why); };
-
-  const readAt = new Map();                       // an escrow's start -> the tip its round's holds were last read at
+  const readAt = new Map();                       // an open escrow's start -> the tip its round's holds were last read at
+  /** What a person has to do before a closing of that start's round can go on, while the round has an escrow open here: for GET /slash-release. */
+  function waitsOf(start) {
+    const { round_id: rid } = holdRow(start) || {};
+    if (!rid || ![...readAt.keys()].some((s) => holdRow(s)?.round_id === rid)) return [];
+    return [...unreadable].filter(([s, u]) => { const h = u.why && holdRow(s); return h && (!h.round_id || h.round_id === rid); }).map(([, u]) => u.why);
+  }
+  /** That start's escrow is spent to its end: nothing of it waits any more. */
+  const ended = (start) => { readAt.delete(start); };
   /** Every pass over an escrow that holds a part: hand in until the close, take what the others held in the 6 blocks after it, and read how the round's holds were left. */
   async function tend(ctx, fresh) {
     const tip = await tipHeight();
-    if (readAt.get(ctx.start) !== tip) for (const h of [...bondsOf(toHex(ctx.roundId)), ...roundless(ctx, tip)]) await readSpender(h, tip).then(() => unreadable.delete(h.start), (e) => sayUnread(h, e));
+    if (readAt.get(ctx.start) !== tip) for (const h of [...bondsOf(toHex(ctx.roundId)), ...roundless(ctx, tip)]) await readSpender(h, tip).then(() => unreadable.delete(h.start), (e) => sayUnread(h, tip, e));
     readAt.set(ctx.start, tip);
     const door = await doorOf(toHex(ctx.roundId));
     if (!door) return;
@@ -446,5 +453,5 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     return { ok: true, closing: { first: first ? first.id : null, proofs: names.map((id) => fromHex(id)), entriesFor }, lockTime: turn.close.sec - 1 };
   }
 
-  return { closeOf, takeEntryProof, proofsOf, tend, waitsOf, mayClose, closingOf };
+  return { closeOf, takeEntryProof, proofsOf, tend, ended, waitsOf, mayClose, closingOf };
 }
