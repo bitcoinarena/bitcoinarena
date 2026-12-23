@@ -263,3 +263,12 @@ test('#757 (12-18): posted but nothing listed still alerts on the second pass; H
   const b = await pass(w2.io, cfg2, a.state);
   assert.equal(b.problems.find((p) => p.key === 'seating').alert, true);
 });
+
+test('a day served by another posting is not "no posting" (kanban #6778): both of its own were missed, its series is held and its client reads it', () => {
+  const day = (clientCheck) => ({ days: [{ period: 'today', covers: '2026-10-28', order: [], clientCheck, apps: [{ name: 'btc-updown-15m', role: 'primary', state: 'missed' }, { name: 'btc-updown-15m', role: 'backup', state: 'missed' }] }] });
+  const said = (clientCheck) => assess({ nowMs: NOW, load: [1, 1, 1], seats: [], units: {}, lists: [HEALTHY], games: GAMES, duty: [day(clientCheck)], pending: [], answering: [], minerc: null }, {}, CFG).problems.filter((p) => p.key.startsWith('posting:')).map((p) => p.title);
+  const chk = (game, ok) => ({ series: 'ab'.repeat(32), game, version: 33, startMs: String(NOW), protocol: 41, ok });
+  assert.deepEqual(said([chk('btc-updown-15m', true)]), []);
+  // still said: nothing held, another game's series only, or one its client can not read
+  for (const c of [[], undefined, [chk('nextblock', true)], [chk('btc-updown-15m', false)]]) assert.equal(said(c).length, 1);
+});

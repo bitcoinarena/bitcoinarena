@@ -336,7 +336,10 @@ export function assess(f, prev, cfg) {
       const byApp = new Map();
       for (const a of day.apps || []) { if (!byApp.has(a.name)) byApp.set(a.name, []); byApp.get(a.name).push(a); }
       for (const [name, roles] of byApp) {
-        const posted = roles.some((r) => r.state === 'posted' || r.state === 'in mempool');
+        // kanban #6778 (2026-12-22): a day whose own primary and backup were missed can still be served by another posting (an emergency grid, another
+        // node's). The seat holds its series and its client reads them (clientCheck): nothing is missing then, and "no posting" was a false alarm
+        const held = (day.clientCheck || []).some((c) => c && c.ok && c.game === name);
+        const posted = held || roles.some((r) => r.state === 'posted' || r.state === 'in mempool');
         const missed = roles.some((r) => r.state === 'missed');
         const late = day.period === 'today' ? !posted : !posted && (missed || hour >= cfg.tomorrowByHour);
         const key = `posting:${day.covers}:${name}`;
