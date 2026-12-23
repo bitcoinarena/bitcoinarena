@@ -1279,6 +1279,8 @@ async function readJoin(named, fetcher) {
     federation: named.federation,
     chain: {
       headers: headerSources(named.chainFrom).map((u) => httpProvider(u.replace(/\/+$/, '') + '/headers', { tag: sourceKey(u) })),
+      // what picks the bonds below: a list naming other seats than the committee has them read again before a lock (seated-list.js, kanban #6990)
+      seatsRead: contract.nodes, bond: named.bond,
       // EVERY COMMITTEE SEAT FOUND, UP TO COMMITTEE_BONDS_ASKED, each with the /bond it answered; the named bond when none did
       bonds: await (async () => {
         const found = await committeeBonds({ bond: named.bond, nodes: named.nodes, committee: contract.nodes, fetcher, enough: COMMITTEE_BONDS_ASKED });
