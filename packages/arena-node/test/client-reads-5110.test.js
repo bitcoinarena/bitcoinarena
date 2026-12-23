@@ -105,3 +105,65 @@ test('#5110 every seat path goes through the gate: offerRefusal (list, entry, lo
   assert.match(src, /clientRefusals: clientGateOf\.refusals\(\)/);
   assert.equal((src.match(/gameMost = f\.ok \? gameMostOf\(f\.plugin\) : null/g) || []).length, 2, 'the version floor takes the client\'s own most');
 });
+
+// kanban #6147: the script is a game author's and is read on the seat's main thread. A new regex per listed name and an unbounded search for
+// each list's "]" held it 21 s on a 256 KiB script; past a limit a list is now refused by name, and the round with it
+const OPEN = 'SUPPORTED_PROTOCOL_VERSIONS=Object.freeze([';
+const script = (s) => supportedOfScript(Buffer.from(s, 'latin1'));
+const refusedFor = (s) => script(s)?.refused;
+
+test('#6147 the two hostile scripts of the card are refused at once, and so is the round', () => {
+  let names = OPEN;
+  for (let i = 0; names.length < 131072; i++) names += `a${i},`;
+  for (const [what, text, why] of [['unresolved names', `${names}])`, /list is longer than 4096 bytes/], ['unclosed lists', OPEN.repeat(6000), /list is longer than 4096 bytes/]]) {
+    const e = entry('hostile', 1, [lib(UP_TO_40), text]);
+    const t = performance.now();
+    const r = clientReadsRound(e, { protocolVersion: 40 });
+    const ms = performance.now() - t;
+    assert.equal(r.ok, false, `${what}: a version the library reads is refused too`);
+    assert.match(r.why, /^hostile@1's pinned client is not read: script [0-9a-f]{8} of client [0-9a-f]{8}: /);
+    assert.match(r.why, why);
+    assert.ok(ms < 1000, `${what}: ${ms.toFixed(0)} ms`);
+    assert.equal(clientReadsRound(e, { protocolVersion: 39 }).ok, true, 'below 40: played in the frontend');
+  }
+});
+
+test('#6147 the limit of one list\'s length: 4096 bytes through its ")", a byte more is refused; a short unclosed one is no list', () => {
+  const list = (bytes) => `${OPEN}${'40,'.padEnd(bytes - 2, ' ')}])`;
+  assert.deepEqual([...script(list(4096))], [40]);
+  assert.match(refusedFor(list(4097)), /longer than 4096 bytes/);
+  assert.match(refusedFor(`${OPEN}40]${' '.repeat(5000)})`), /longer than 4096 bytes/, 'the ")" counts');
+  assert.equal(script(`${OPEN}40,41`), null);
+  assert.equal(script(`${OPEN}40]; ${'x'.repeat(5000)}`), null, 'closed, but no ")": not a list');
+  assert.deepEqual([...script(`${OPEN}40]; ${OPEN}41])`)], [41]);
+});
+
+test('#6147 the limits of one script\'s lists: 16 of them, 8 constants', () => {
+  assert.deepEqual([...script(`${OPEN}40])\n`.repeat(16))], [40]);
+  assert.match(refusedFor(`${OPEN}40])\n`.repeat(17)), /more than 16 SUPPORTED_PROTOCOL_VERSIONS lists/);
+  const named = (n) => Array.from({ length: n }, (_, i) => `const V${i} = ${i};`).join('') + `${OPEN}${Array.from({ length: n }, (_, i) => `V${i}`)}])`;
+  assert.equal(script(named(8)).size, 8);
+  assert.match(refusedFor(named(9)), /name more than 8 constants/);
+});
+
+test('#6147 names are resolved as before: the first declaration wins, "$" names, one name the start of another, an undeclared one left out', () => {
+  const text = `var $a = 7;let V=40; const V_2 = 41, x = 0; const V = 99; const $$ = 3;${OPEN}V_2, V, $a, $$, nowhere, 2])`;
+  assert.deepEqual([...script(text)].sort((a, b) => a - b), [2, 3, 7, 40, 41]);
+});
+
+test('#6147 an honest client with room to grow: a list of 500 versions in a script of 8 MiB is read', () => {
+  const versions = Array.from({ length: 500 }, (_, i) => i + 1);
+  assert.equal(script(lib(['PROTOCOL_VERSION', ...versions.slice(1)]) + ' '.repeat(8 * 1048576)).size, 500);
+});
+
+test('#6147 the byte limit is per client: every script that names the list counts, together at most 12 MiB', () => {
+  const big = (tag, text) => `${text}//${tag}${' '.repeat(7 * 1048576)}`;
+  const one = entry('big', 1, [big('a', lib(UP_TO_40))]);
+  assert.equal(clientReadsRound(one, { protocolVersion: 40 }).ok, true);
+  for (const second of [lib(UP_TO_40), '// SUPPORTED_PROTOCOL_VERSIONS, no list here']) {
+    const two = entry('big', 2, [big('a', lib(UP_TO_40)), big('b', second)]);
+    assert.match(clientReadsRound(two, { protocolVersion: 40 }).why, /are more than 12582912 bytes together/);
+  }
+  const unnamed = entry('art', 1, [big('a', lib(UP_TO_40)), big('b', 'x'), big('c', 'y')]);
+  assert.equal(clientReadsRound(unnamed, { protocolVersion: 40 }).ok, true, 'files that do not name the list do not count');
+});
