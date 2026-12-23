@@ -857,7 +857,8 @@ const faultOf = (e) => String(e?.message ?? e).replace(/\b[0-9a-f]*\d[0-9a-f]*\b
  * a store that stays locked costs a try a minute, not one a round. When one returns, or throws something else, what they waited on is over: two more go
  * at once, and two more for each of those. A round in its first ten minutes (an objection window) goes before the old ones that never close; among
  * those as old, one that began with this error goes before one that came to it from another; then the one that waited longest. An error older than
- * ten minutes shares its minute with the others as old: about 60 failing closes an hour, all together.
+ * ten minutes takes turns with the others as old, one close a minute for all of them: about 60 failing closes an hour. The price: beside 43 broken
+ * rounds that throw 43 different errors, a round healed after a fault of 11 minutes waits up to 43 minutes.
  * The order cannot tell a round that would close now from one that never will when both throw the same text, first and last, and are as old.
  *
  * `knobs` is read at each use: everyMs, closeTurnMs, closeGiveUpMs. A close is known by its `key`.

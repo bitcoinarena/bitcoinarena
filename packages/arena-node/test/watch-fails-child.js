@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 
 import { Round } from '../src/round.js';
 import { Verifier } from '../src/verify.js';
+import { resultFinality } from '../src/finality.js';
 import { b32, wait, say as tell, WINNER, LOSER } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { once, money, asked, inPass, passes, answers, nothing, until, forfeitReopened, pushFinal, paidFinal, closesOf } from './close-leaves-pass-fixture.js';
@@ -224,6 +225,11 @@ CASES['a shutdown inside a pass'] = async () => {
 const START = 300, TICKS = 600;
 const rpsRound = () => lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], finality: { everyMs: 100, maxEveryMs: 200, closeTurnMs: 200 } }, minScore: 2, endMs: testNow() + Number(msForTicks(2 * START + TICKS).ms) + 6000,
   round: { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: TICKS, startDeadlineTicks: START } });
+/** Every run agreed and published at each seat, however slow the machine: a result that comes after the clock has skipped past the window counts for nothing. */
+const resultsHeld = async (w) => assert.ok(await until(() => w.nodes.every((d) => d.round.entriesOf(w.rid).every(({ entryId }) => {
+  const f = resultFinality(d.round, w.rid, entryId);
+  return f.state === 'PROVISIONALLY_FINAL' && f.published === true;
+})), 45000), 'every seat holds every result inside the window');
 async function paidAfter(fail, { rps = false, arm = null } = {}) {
   const threw = fail ? fail() : [];
   let replays = 0;
@@ -248,7 +254,7 @@ async function paidAfter(fail, { rps = false, arm = null } = {}) {
       await lockAndPlay(w, LOSER);
     }
     if (arm) for (const d of w.nodes) arm(d, () => threw.push(d));
-    await closeRound(w);
+    await closeRound(w, { inside: () => resultsHeld(w) });
     const got = await untilSettled(w, 15000, { every: true });
     await wait(1500);
     const seats = w.c.nodes.map((k) => toHex(refundKeyOf(k)));
@@ -295,7 +301,7 @@ async function paying(arm, { inside = null, window = true, finality = null } = {
   await lockAndPlay(w, WINNER, { address: true });
   await lockAndPlay(w, LOSER);
   for (const d of w.nodes) arm?.(d, w);
-  await closeRound(w, { window, inside: inside && (() => inside(w)) });
+  await closeRound(w, { window, inside: async () => { await resultsHeld(w); await inside?.(w); } });
   return w;
 }
 const paidOnce = async (w) => {
