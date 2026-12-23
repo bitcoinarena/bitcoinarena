@@ -12,7 +12,9 @@ import { lockPort } from './lock-fixture.js';
 import { feldmanGroup } from '../src/curve.js';
 import { STAKE_LOCK_HEADER } from '../src/server.js';
 import { rand, secretScalar } from './window-fixture.js';
-import { testNow } from './test-clock.js';
+import { testNow, skipTo } from './test-clock.js';
+import { msForTicks } from '../../arena-protocol/src/tick.js';
+import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 import { dealHandout, encodeHandout } from '../../arena-protocol/src/handout.js';
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
 import { refundKeyOf, lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
@@ -65,7 +67,10 @@ test('kanban #5181: on a round that locks to an Arena lock, the lock the federat
   const held = new Map();
   const port = lockPort(); port.moduleVersion = async () => ({ major: 1, minor: 100 });
   port.arenaStatus = async (o) => ({ blockCount: port.height, stored: held.get(`${toHex(o.txid)}:${o.outIdx}`) || null });
-  const w = await lockRound({ port, round: { protocolVersion: 40 }, endMs: testNow() + 600000, serveOpts: { refusedFor: () => refusing.why, unenteredGraceMs: 1e12 } });
+  // head-to-head, because its late-handout refusal is the one answer that says why a shown lock was not taken
+  const round = { protocolVersion: 40, gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: 600, startDeadlineTicks: 300 };
+  const w = await lockRound({ port, round, minScore: 2, endMs: testNow() + Number(msForTicks(2 * 300 + 600).ms) + 600000,
+    serveOpts: { plugins: [RPS], h2hHandoutLeadMs: 40000, refusedFor: () => refusing.why, unenteredGraceMs: 1e12 } });
   try {
     assert.equal(namedClaims(w.c), true, 'the round locks to an Arena lock (regtest, protocol 40)');
     const base = (d) => `http://127.0.0.1:${d.port}`;
@@ -84,8 +89,19 @@ test('kanban #5181: on a round that locks to an Arena lock, the lock the federat
     for (const [s, why] of await post(shown(arena))) { assert.equal(s, 409, why); assert.doesNotMatch(why, /Cannot read/); }
     // claim keys out of seat order: refused by name
     for (const [s, why] of await post(shown({ ...arena, claimKeys: [...seatKeys].reverse() }))) assert.equal(s, 409, why);
+    // held by the federation under the swapped order: still refused, by the claim-key check
+    const swapped = { ...arena, claimKeys: [...seatKeys].reverse() };
+    const holds = (f) => held.set(`${toHex(outpoint.txid)}:0`, { contractId: toHex(arenaLockContractId(f)), expiration: f.expiration, fallbackAfter: f.fallbackAfter });
+    holds(swapped);
+    refusing.why = null;
+    skipTo(Number(w.c.entryCloseMs) - 30000);   // inside the 60 s lead, 30 s before the close
+    for (const [s, why] of await post(shown(swapped))) {
+      assert.equal(s, 409, why);
+      assert.match(why, /the stake lock shown: that lock's claim keys are not this round's settlement seats in seat order/);
+    }
+    refusing.why = 'test: this signer node refuses the round';
     // the federation holds that very lock: taken back (kanban #2415's re-hand, in the Arena lock's form)
-    held.set(`${toHex(outpoint.txid)}:0`, { contractId: toHex(arenaLockContractId(arena)), expiration: arena.expiration, fallbackAfter: arena.fallbackAfter });
+    holds(arena);
     for (const [s, why] of await post(shown(arena))) assert.equal(s, 201, why);
   } finally { await w.close(); }
 });
