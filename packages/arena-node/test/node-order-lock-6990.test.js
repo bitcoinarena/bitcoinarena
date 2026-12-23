@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // ONE OR TWO DISHONEST SEATS CANNOT MAKE A PLAYER LOCK IN VAIN THROUGH THE ROUND'S `nodes` (kanban #6990). A version-40 round id leaves the
-// list out and the page keeps the first seat's answer. Here two of seven seats, asked first, serve a changed list: the page's own fetchRound
-// takes it, the page derives the committee from the chain, lockStake builds the Arena locks, and a seat's own check reads them against the
-// list it stored itself.
-import { test } from 'node:test';
+// list out and the page keeps the first seat's answer. Here two of seven seats, asked first among fourteen bonded nodes, serve a changed list:
+// the page's own join reads it and picks its bonds by it, derives the committee from the chain, locks, and then opens the session and joins as
+// the page does (Client.at, openRound, join). A seat's own check reads the locks against the list it stored itself.
+import { test, afterEach } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
@@ -17,10 +17,10 @@ import { arenaLockStands } from '../src/stake-lock-signer-node.js';
 import { chainOf, FIRST_TIME, SPACING, publicationOf } from '../../arena-protocol/tools/chainview.js';
 import { bondTransaction } from '../../arena-protocol/tools/bond.js';
 import { advertId } from '../../arena-protocol/src/advert.js';
-import { encodeRoundContract, decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { encodeRoundContract, decodeRoundContract, decodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { arenaLockContractId, namedClaims } from '../../arena-protocol/src/arena-lock.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { beaconFromChain } from '../../arena-protocol/src/beacon.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { deriveCensus } from '../../arena-protocol/src/census.js';
@@ -30,7 +30,9 @@ import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donatio
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
-import { fetchRound, forgetRounds } from '../../arena-client/src/join.js';
+import { joinFromQuery, forgetRounds, entryFor, playerFor } from '../../arena-client/src/join.js';
+import { advertInTransaction } from '../../arena-protocol/src/census.js';
+import { Client } from '../../arena-client/src/client.js';
 import { clientSettlementSignerNodes } from '../../arena-client/src/committee.js';
 import { takeSeatedList } from '../../arena-client/src/seated-list.js';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
@@ -41,19 +43,19 @@ import { HOSTED } from './plugins/hosted.js';
 const b32 = (n) => new Uint8Array(32).fill(n);
 const HEIGHT = 900000, FROM = HEIGHT - 20, TIP = HEIGHT + 10;
 const COMMITTEE_TIME = BigInt(FIRST_TIME + 15 * SPACING) * 1000n;
-const SEVEN = [1, 2, 3, 4, 5, 6, 7];
+const BONDED = Array.from({ length: 14 }, (_, i) => i + 1);
 const STRANGER = b32(0xee);
 
 // a node signs its own advertisement: from version 34 the draw counts no other (census.js nodeSigned)
 const bondOf = (n) => {
   const advert = {
     nodePubkey: keyFor(n), operatorId: 'operator', protocolVersions: [40], roles: ['game', 'verify', 'settlement'], hostedGames: [NEXTBLOCK_GAME_ID],
-    endpoint: `ws://node${n}`, region: 'eu-west', capacityClass: 1, softwareHash: b32(2), settlementCapabilities: 0, lightningCapabilities: 0,
+    endpoint: `wss://node${n}.example`, region: 'eu-west', capacityClass: 1, softwareHash: b32(2), settlementCapabilities: 0, lightningCapabilities: 0,
     bondTxid: new Uint8Array(32), bondVout: 0, bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf: [], timestamp: 1788700000000n,
   };
   return bondTransaction(advert, { previousTxid: b32(0xa0 + n), previousVout: 0, outputKey: bondFor(keyFor(n)), signature: schnorr.sign(advertId(advert), b32(n)) });
 };
-const BONDS = SEVEN.map(bondOf);
+const BONDS = BONDED.map(bondOf);
 
 const chainWith = (contract) => {
   const blocks = [];
@@ -101,28 +103,49 @@ function withNodes(bytes, keys) {
   return Uint8Array.from([...head, keys.length >> 8, keys.length & 0xff, ...keys.flatMap((k) => [...k])]);
 }
 
-const DISHONEST = ['https://liar-a.example', 'https://liar-b.example'];
-const HONEST = [1, 2, 3, 4, 5].map((n) => `https://seat-${n}.example`);
+let networks = 0;
 
-function seatsServing(w, served, { down = [] } = {}) {
+/**
+ * The lobby's nodes over one seat's round: every bonded node, the first `dishonest` seated ones asked first and the other seated ones last.
+ * Those first ones are the liars: they serve `served` for the round and, under `falseBond`, a /bond proof with a false branch.
+ */
+function network(w, served, dishonest = 2) {
   const view = chainWith(w.contract);
   const headers = Buffer.concat(view.blocks.map((b) => Buffer.from(b.header)));
-  const asked = [];
-  const fetcher = async (url) => {
-    const u = new URL(url);
-    const answer = (body) => new Response(body, { status: body ? 200 : 404 });
+  const bondOfKey = new Map(w.evidence.entries.map((e) => [toHex(advertInTransaction(fromHex(e.transaction)).nodePubkey), { hex: e.transaction, merkle: e.branch, pos: e.position }]));
+  assert.equal(bondOfKey.size, BONDED.length);
+  const seated = w.contract.nodes.map(toHex);
+  const unseated = [...bondOfKey.keys()].filter((k) => !seated.includes(k));
+  const host = `lobby${++networks}.example`;   // the client keeps joins and headers by address: every lobby has its own
+  const urlOf = (k) => `https://${k.slice(0, 12)}.${host}`;
+  const order = [...seated.slice(0, dishonest), ...unseated, ...seated.slice(dishonest)];
+  const keyAt = new Map(order.map((k) => [urlOf(k), k]));
+  const liars = seated.slice(0, dishonest).map(urlOf);
+  const net = { urlOf, seated, unseated, nodes: order.map(urlOf), liars, asked: [], falseBond: () => false, refusesRound: false, slowBondMs: 0, down: [],
+    anchorAt: { hash: blockHashOf(view.blocks[0].header), height: FROM }, proved: { ok: true, headers: view.blocks.map((b) => b.header) } };
+  const bytes = served ? withNodes(w.bytes, served(net).map(fromHex)) : w.bytes;
+  net.fetcher = async (url, opts = {}) => {
+    const u = new URL(url), liar = liars.includes(u.origin);
+    const answer = (body, status = body ? 200 : 404) => new Response(body, { status });
+    net.asked.push(`${opts.method || 'GET'} ${u.pathname} ${u.origin}`);
     if (u.pathname === '/round') {
-      asked.push(u.origin);
-      if (down.includes(u.origin)) return answer(null);
-      return answer(DISHONEST.includes(u.origin) ? served : w.bytes);
+      if (opts.method === 'POST') return net.refusesRound ? answer('error no', 500) : answer(w.rid, 201);
+      return net.down.includes(u.origin) ? answer(null) : answer(liar ? bytes : w.bytes);
+    }
+    if (u.pathname === '/entry') return answer(entryId(decodeEntryContract(new Uint8Array(opts.body))), 201);
+    if (u.pathname === '/bond') {
+      if (net.slowBondMs) await new Promise((r) => setTimeout(r, net.slowBondMs));
+      const bond = bondOfKey.get(keyAt.get(u.origin));
+      return answer(JSON.stringify(net.falseBond(u.origin) ? { ...bond, merkle: bond.merkle.map(() => 'ff'.repeat(32)) } : bond));
     }
     if (u.pathname === '/headers') return answer(headers);
     if (u.pathname === '/census') return answer(JSON.stringify(w.evidence));
     if (u.pathname === '/committee') return answer(Buffer.concat(w.roster.committeeFor(w.rid, u.searchParams.get('role')).committee.map((e) => Buffer.from(e.pubkey))));
     return answer(null);
   };
-  const anchorAt = { hash: blockHashOf(view.blocks[0].header), height: FROM };
-  return { fetcher, asked, anchorAt };
+  net.search = `?round=${w.rhex}&node=${net.nodes.join(',')}&bond=${net.nodes[0]}/bond`;
+  proved = net.proved;
+  return net;
 }
 
 /** The lock client's calls an Arena lock needs, building each lock from the fields it is handed, as the wasm does. */
@@ -146,22 +169,53 @@ class LockClient {
   async arenaLockAccepted() { return new Promise(() => {}); }
 }
 
-/** The page's join of a paid round: the round by its id, the committee it derives, the locks. */
-async function join(w, served, opts = {}) {
+// as the page wraps it (index.html): every session, the one behind the seats' list too, opens from the chain the page already proved
+let proved;
+const openSession = Client.at.bind(Client);
+Client.at = (discovery, opts) => openSession({ ...discovery, proved }, opts);
+
+const DUMMY = { core: { hash: () => b32(0) }, sign: async () => new Uint8Array(64), verify: pageCurve.verify, localOk: false };
+const session = (w, net, named) => Client.at({ headers: named.chain.headers, bonds: named.chain.bonds, committee: named.round.nodes,
+  nodes: named.nodes }, { ...DUMMY, contract: named.round, roundIdGiven: w.rid });
+
+/** A press of PLAY as the page runs it up to the lock: the join read, the session warmed, the committee, the seats' list, the locks. */
+async function press(w, net, { kept = false } = {}) {
   forgetRounds();
-  const seats = seatsServing(w, served, opts);
-  const nodes = [...DISHONEST, ...HONEST];
-  const { contract, from } = await fetchRound(w.rhex, nodes, { fetcher: seats.fetcher });
-  assert.equal(from, DISHONEST[0], 'the dishonest seat was asked first and its answer taken');
-  assert.equal(namedClaims(contract), true);
-  const derived = await clientSettlementSignerNodes(w.rhex, contract, nodes, { curve: pageCurve, fetcher: seats.fetcher, anchorAt: seats.anchorAt });
-  await takeSeatedList(w.rhex, contract, nodes, derived.signerNodes, { fetcher: seats.fetcher });   // as the join does, before the lock
-  const player = b32(0x61);
-  const stake = { stakePoint: Uint8Array.from([0x03, ...b32(0x5e)]) };
-  const lock = () => lockStake({ round: contract, roundId: w.rid, invite: 'fed11invite', seed: b32(0x51), stake, playerPubkey: player,
+  const named = await joinFromQuery(net.search, { fetcher: net.fetcher, kept });
+  assert.equal(namedClaims(named.round), true);
+  await session(w, net, named).then((c) => c.openRound(named.round)).catch(() => {});
+  const derived = await clientSettlementSignerNodes(w.rhex, named.round, named.nodes, { curve: pageCurve, fetcher: net.fetcher, anchorAt: net.anchorAt });
+  const before = net.asked.length;
+  await takeSeatedList(named, derived.signerNodes, { curve: pageCurve, fetcher: net.fetcher });
+  const askedByList = net.asked.slice(before);
+  const player = playerFor({ id: w.rid }, { seed: b32(0x51), curve: pageCurve });
+  const stake = { stakePoint: Uint8Array.from([0x03, ...b32(0x5e)]), stakeCommitment: b32(7), vssSharesRef: b32(8) };
+  const lock = () => lockStake({ round: named.round, roundId: w.rid, invite: 'fed11invite', seed: b32(0x51), stake, playerPubkey: player.pubkey,
     LockClient, storage: null, seating: derived.signerNodes });
-  return { lock, contract, player, stake, asked: seats.asked };
+  return { named, lock, player, stake, askedByList };
 }
+
+/** After the lock (index.html ARENA_HOSTED_GO): the session by the round's bonds, the round opened at its node, the entry handed in. */
+async function goes(w, net, { named, stake }, made) {
+  const entry = Object.assign(entryFor({ ...named.round, id: w.rid }, { seed: b32(0x51), curve: pageCurve, random: () => b32(0x33), stake,
+    claimKey: { ref: b32(9) }, stakeLock: made }), { roundId: w.rid, sessionPubkey: b32(0x44) });
+  const client = await session(w, net, named);
+  await client.openRound(named.round);
+  await client.join(entry);
+}
+
+/** The whole press: a lock is made, the honest seats take it, and the entry goes out. */
+async function playsThrough(w, net, opts) {
+  globalThis.fetch = net.fetcher;
+  const at = await press(w, net, opts);
+  const made = await at.lock();
+  await seatTakes(w, made, { player: at.player.pubkey, stake: at.stake });
+  await goes(w, net, at, made);
+  return at;
+}
+
+const fetchOfTheProcess = globalThis.fetch;
+afterEach(() => { globalThis.fetch = fetchOfTheProcess; });
 
 /** Does a seat holding the round take both locks, checked by its own code against the list it stored? */
 async function seatTakes(w, made, { player, stake }) {
@@ -176,49 +230,115 @@ async function seatTakes(w, made, { player, stake }) {
   }
 }
 
+const nine = (pick) => ({ seated }) => pick(seated);
 const CHANGED = {
-  'two seats swapped': ([a, b, ...rest]) => [b, a, ...rest],
-  'the list reversed': (keys) => [...keys].reverse(),
-  'one seat doubled over another': ([a, , ...rest]) => [a, a, ...rest],
-  'one seat doubled beside the seven': (keys) => [keys[0], ...keys],
-  'one seat left out': (keys) => keys.slice(1),
-  'every seat left out': () => [],
-  'a stranger added': (keys) => [...keys, STRANGER],
-  'a stranger in one seat\'s place': (keys) => [...keys.slice(1), STRANGER],
+  'two seats swapped': [nine(([a, b, ...rest]) => [b, a, ...rest])],
+  'the list reversed': [nine((keys) => [...keys].reverse())],
+  'one seat doubled over another': [nine(([a, , ...rest]) => [a, a, ...rest])],
+  'one seat doubled beside the seven': [nine((keys) => [keys[0], ...keys])],
+  'one seat left out': [nine((keys) => keys.slice(1))],
+  'every seat left out': [() => []],
+  'a stranger added': [nine((keys) => [...keys, toHex(STRANGER)])],
+  'a stranger in one seat\'s place': [nine((keys) => [...keys.slice(1), toHex(STRANGER)])],
+  'one unseated bonded node in a seat\'s place': [({ seated, unseated }) => [...seated.slice(1), unseated[0]], false, 1],
+  'seven bonded nodes that do not sit': [({ unseated }) => unseated],
+  'only the one liar, whose /bond has a false branch': [nine((keys) => keys.slice(0, 1)), true, 1],
+  'only the two liars, both /bond with a false branch': [nine((keys) => keys.slice(0, 2)), true],
 };
 
-test('two dishonest seats of seven, asked first, change the round\'s nodes: the player\'s locks stand at the honest seats', async (t) => {
+// first in the file: an opened round is remembered by the seat's advertised address, which every case here shares
+test('a seat that refuses the round: nothing is locked and the reason is named', async () => {
   const w = seatRound();
-  for (const [name, change] of Object.entries(CHANGED)) {
+  const net = network(w, ({ seated }) => seated.slice(1));
+  net.refusesRound = true;
+  globalThis.fetch = net.fetcher;
+  await assert.rejects(press(w, net), /the node refused the round/);
+});
+
+test('one or two dishonest seats of seven, asked first, change the round\'s nodes: the stake is locked and the entry goes out', async (t) => {
+  const w = seatRound();
+  for (const [name, [served, falseBonds, dishonest]] of Object.entries(CHANGED)) {
     await t.test(name, async () => {
-      const served = withNodes(w.bytes, change(w.contract.nodes));
-      assert.notDeepEqual(served, w.bytes, 'the served bytes are the honest ones');
-      const at = await join(w, served);
-      await seatTakes(w, await at.lock(), at);
+      const net = network(w, served, dishonest);
+      if (falseBonds) net.falseBond = (origin) => net.liars.includes(origin);
+      await playsThrough(w, net);
     });
   }
 });
 
-test('an honest round asks the seats for it once: the list kept is the seating', async () => {
+test('an honest join asks for the round once, and the seats\' list asks for nothing', async () => {
   const w = seatRound();
-  const at = await join(w, w.bytes);
-  assert.deepEqual(at.asked, [DISHONEST[0]]);
-  assert.deepEqual(at.contract.nodes, w.contract.nodes);
-  await seatTakes(w, await at.lock(), at);
+  const net = network(w);
+  const at = await playsThrough(w, net);
+  assert.deepEqual(at.askedByList, []);
+  assert.equal(net.asked.filter((x) => x.startsWith('GET /round ')).length, 1);
+  assert.deepEqual(at.named.round.nodes, w.contract.nodes);
+});
+
+test('a second PLAY takes the list and the bonds the first one set, and asks for neither', async () => {
+  const w = seatRound();
+  const net = network(w, ({ unseated }) => unseated);
+  await playsThrough(w, net, { kept: true });
+  const again = await playsThrough(w, net, { kept: true });
+  assert.deepEqual(again.askedByList, []);
+});
+
+// the kept join is read again behind a press once it is a minute old: that read picks its bonds by the list as served, while the press sets the list
+test('a PLAY that gets the join read again behind the one before takes the seats\' bonds', async (t) => {
+  const w = seatRound();
+  const net = network(w, ({ unseated }) => unseated);
+  net.search += '&chain=https://headers.example';
+  const now = Date.now.bind(Date);
+  let ahead = 0;
+  t.mock.method(Date, 'now', () => now() + ahead);
+  forgetRounds();
+  globalThis.fetch = net.fetcher;
+  await joinFromQuery(net.search, { fetcher: net.fetcher, kept: true });   // the lobby warms it
+  ahead = 61000;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  net.slowBondMs = 500;
+  const named = await joinFromQuery(net.search, { fetcher: net.fetcher, kept: true });
+  await wait(50);
+  net.slowBondMs = 0;   // the read behind waits for its bonds; the press has the list set long before it ends
+  const derived = await clientSettlementSignerNodes(w.rhex, named.round, named.nodes, { curve: pageCurve, fetcher: net.fetcher, anchorAt: net.anchorAt });
+  await takeSeatedList(named, derived.signerNodes, { curve: pageCurve, fetcher: net.fetcher });
+  let next = named;
+  for (let tries = 0; tries < 200 && next.chain === named.chain; tries++) {
+    await wait(50);
+    next = await joinFromQuery(net.search, { fetcher: net.fetcher, kept: true });
+  }
+  assert.notEqual(next.chain, named.chain, 'the answer read behind is the one handed out now');
+  await takeSeatedList(next, derived.signerNodes, { curve: pageCurve, fetcher: net.fetcher });
+  await session(w, net, next);
+});
+
+test('seats whose bonds cannot be proved: nothing is locked and the reason is named; once they prove, the same page plays', async () => {
+  const w = seatRound();
+  const net = network(w, ({ seated }) => seated.slice(1));
+  net.falseBond = () => true;
+  globalThis.fetch = net.fetcher;
+  await assert.rejects(press(w, net, { kept: true }), /no proven endpoint: no bond/);
+  net.falseBond = () => false;
+  await playsThrough(w, net, { kept: true });
 });
 
 test('a round below the Arena lock keeps the list it was served', async () => {
   const w = seatRound();
-  const contract = { ...w.contract, protocolVersion: 39, nodes: [...w.contract.nodes].reverse() };
-  const listed = contract.nodes;
-  await takeSeatedList(w.rhex, contract, HONEST, w.contract.nodes, {});
-  assert.equal(contract.nodes, listed);
+  const round = { ...w.contract, protocolVersion: 39, nodes: [...w.contract.nodes].reverse() };
+  const listed = round.nodes;
+  await takeSeatedList({ round, roundIdHex: w.rhex, nodes: [], chain: {} }, w.contract.nodes, {});
+  assert.equal(round.nodes, listed);
 });
 
 // fewer copies than the round's threshold name the seating: here four do (one honest seat is down), so no entry could stand and the list is left as served
 test('with fewer than five copies naming the derived seats, no lock is made', async () => {
   const w = seatRound();
-  const at = await join(w, withNodes(w.bytes, w.contract.nodes.slice(1)), { down: [HONEST[0]] });
+  const net = network(w, ({ seated }) => seated.slice(1));
+  net.nodes = [...net.liars, ...net.seated.slice(2).map(net.urlOf)];
+  net.search = `?round=${w.rhex}&node=${net.nodes.join(',')}&bond=${net.nodes[0]}/bond`;
+  net.down = [net.nodes[2]];
+  globalThis.fetch = net.fetcher;
+  const at = await press(w, net);
   await assert.rejects(at.lock(), /not the seating this page verified/);
 });
 
