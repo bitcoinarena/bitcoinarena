@@ -19,6 +19,7 @@ function makeFixture(t, { lock, placed = [], cloned = [] }) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'tools'), { recursive: true });
   copyFileSync(TEST_TMP_SRC, join(dir, 'tools/test-tmp.mjs'));
+  copyFileSync(join(REPO_ROOT, 'tools/test-keep-alive.mjs'), join(dir, 'tools/test-keep-alive.mjs'));
   writeFileSync(
     join(dir, 'tools/fetch-apps.mjs'),
     "console.error('STANDIN_FETCH_CALLED:' + process.argv.slice(2).join(','));\nsetTimeout(() => process.exit(2), 15_000);\n",

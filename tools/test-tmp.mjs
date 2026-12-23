@@ -52,7 +52,8 @@ const tidy = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 // kanban #3919: and a node home of its own - on a machine that runs a real node (~/.arena-node/arena.conf with instance=4) every test read
 // that node's instance and port offset, and 44 installer tests saw 'arena-node--4.service' where they expect 'arena-node.service'
 const home = join(dir, 'arena-home');
-const child = spawn(process.execPath, process.argv.slice(2), { stdio: 'inherit', env: { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir, ARENA_HOME: process.env.ARENA_HOME || home } });
+const NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./test-keep-alive.mjs', import.meta.url)}`;
+const child = spawn(process.execPath, process.argv.slice(2), { stdio: 'inherit', env: { ...process.env, NODE_OPTIONS, TMPDIR: dir, TMP: dir, TEMP: dir, ARENA_HOME: process.env.ARENA_HOME || home } });
 // Ctrl-C reaches the child through the terminal; a signal sent to this process alone is passed on, and the folder goes once node ends
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
 child.on('error', (e) => { tidy(); console.error(e.message); process.exit(1); });
