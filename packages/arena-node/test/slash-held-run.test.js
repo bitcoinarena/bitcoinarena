@@ -257,6 +257,20 @@ test('E6: a proof first shown from outside at the close + 3 is refused at every 
   assert.deepEqual(await w.has(A[2]), [pid(proofOf(1))]);
 });
 
+test('a reorg that moves the start two blocks on moves the close two blocks, at a seat that has read the escrow long before', async () => {
+  const w = world();
+  await w.hand(A[0], proofOf(1));
+  await w.passAll();
+  for (const p of PANEL) w.db(p).prepare('UPDATE slash_holds SET height = ?').run(START + 2);
+  w.c.skip(BUILT + 1);
+  assert.match(waits(await w.passAll(2)), new RegExp(`built from block ${BUILT + 2}`));
+  assert.equal(w.c.mempool.length, 0);
+  w.c.skip(BUILT + 2);
+  await w.passAll(2);
+  w.c.mine();
+  assert.deepEqual(w.closings().map((x) => x.locktime), [CLOSE_SEC + 2 * 600 - 1]);
+});
+
 test('E3: one valid proof more at one signer: all converge on it and the closing confirms', async () => {
   const w = world();
   await w.hand(A[0], proofOf(1));

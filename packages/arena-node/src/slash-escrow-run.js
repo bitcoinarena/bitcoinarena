@@ -77,14 +77,15 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
   const contexts = new Map();                     // start -> the escrow's context, once its release or fallback confirmed
   const deepContexts = new Set();                 // those whose table is 6 blocks deep: until then a reorg may put another in its place
   async function contextOf(start) {
-    if (deepContexts.has(start)) return contexts.get(start);
     const h = db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
-    if (!h || !h.census_key || h.rate === null || h.rate === undefined) return null;
+    if (!h) { contexts.delete(start); deepContexts.delete(start); return null; }
+    if (deepContexts.has(start)) { const ctx = contexts.get(start); return ctx && Object.assign(ctx, { h }); }   // a reorg may have moved the start since (slash-starts.js)
+    if (!h.census_key || h.rate === null || h.rate === undefined) return null;
     const conf = await confirmedOf(start), had = contexts.get(start);
     if (had && !(conf && conf.txid === had.conf.txid)) contexts.delete(start);
     if (!conf) return null;
     const keep = (ctx) => { contexts.set(start, ctx); if (conf.deep) deepContexts.add(start); return ctx; };
-    if (contexts.get(start)) return keep(Object.assign(had, { conf }));
+    if (contexts.get(start)) return keep(Object.assign(had, { conf, h }));
     const at = conf.table.outputs.findIndex((o) => o.pays === 'escrow');
     if (at < 0) return keep(null);
     const bytes = await fetchProof(fromHex(h.proof_id));

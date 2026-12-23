@@ -31,6 +31,7 @@ import { fromHex, taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
+import { createSlashStarts } from './slash-starts.js';
 import { DEEP_BLOCKS, NAMED_OFFENCES, holdsRest, ofHeldVersion } from './slash-held-run.js';
 import { createLiquidationEscrow } from './liquidation-escrow-run.js';
 import { createServedFilePayout } from './served-file-payout-run.js';   // kanban #4894
@@ -76,13 +77,14 @@ export const fallbackRank = (proofId, keys, me) => [...keys].sort((a, b) => (toH
  * `federations()` the reserves' view, [{ federation, status, reserveKey, reserveSats, exposureCapSats, reservePending }] (`reservePending`: its guardian seats stand, so it has a key, and this seat has not read it yet); `retired` hex; `portFor(fid hex)` a stake-lock port or null; `scriptOf(address)`;
  * `reserveKeyOf(fid hex)` 33 bytes or null, or a promise of them (the seat's is async); `keepReserveRow(row)`.
  * `urlOf(key hex)`; `heldKey(publicKey)` CensusKeyStore's; `thresholdOf(key hex)`; `holdersOf(key hex, height)` -> [{ key, shares }]; `signer()` this node's census signer or null.
+ * `entriesAt(height)` this seat's census of an earlier block, for a start it missed (slash-starts.js); null: starts are read at the tip alone.
  * `chainTimeAt`, `lossesOn`, `roundRules`, `ownProofs`, `spenderOf`: for an escrow that holds a part (slash-held-run.js). `send(hex)`. `claimsOf(fid hex)` the one claims ledger of a liquidating federation, for a slash with no round (liquidation-escrow-run.js).
  */
 export function createSlashRelease({ servedFilePayoutOf = () => null, asker = null, key, secret, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, rawTx, unspent, fetchProof, judge, panelsOf, seatsOf = () => [], lossesFor, handles = () => true,
   federations = async () => [], retired = [], portFor = async () => null, scriptOf, reserveKeyOf = () => null, keepReserveRow = () => {}, urlOf = () => null, heldKey = () => null,
   thresholdOf = () => null, holdersOf = async () => [], signer = () => null, send, claimsOf = async () => null, stepMs = 600000, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = async (txid, vout) => ((await unspent(txid, vout)) ? { confirmations: 1 } : null), federationsAt = async () => federations(), carrierMarginMsat = carrierMarginOf(networkId),
-  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null }) {
+  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null, entriesAt = null }) {
   // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
   // fetch the caller handed in (server.js hands none: the default fetch caps no body)
   fetchFn = answersUpTo(fetchFn);
@@ -122,6 +124,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   const starts = new Map();                       // start display hex -> what was read of it
   async function readStart(e) {
     const start = display(e.hold.txid);
+    startRows.place(start, e.hold.height);
     if (starts.has(start) && starts.get(start).bytes) return starts.get(start);
     const raw = await rawTx(start, e.hold.height);
     if (!raw) return null;
@@ -180,6 +183,9 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     nextPeer.set(name, others.length ? (from + PEERS_A_PASS) % others.length : 0);
     return null;
   }
+
+  const startRows = createSlashStarts({ me, db, tipHeight, txOut, rawTx, spenderOf, entriesAt, peers: () => peers, urlOf, getJson, readStart, log,
+    moved: (start, height) => { if (starts.has(start)) starts.get(start).height = height; }, gone: (start) => { starts.delete(start); } });
 
   /** The hold output a start made, by the start's display txid: what a carrier's peg-in names (#1130). */
   const startOutpoint = (start) => ({ txid: fromHex(start).reverse(), vout: 0 });
@@ -793,6 +799,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       if (!entries) return done;
       peers = [...new Set(entries.map((e) => toHex(e.pubkey)))];
       const started = entries.filter((e) => e.hold && e.advert && e.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3);
+      await startRows.follow(started, tip);
+      await startRows.readMissed(tip);
       const read = [];
       for (const e of started) { const info = await readStart(e).catch((x) => { log(`[slash] start ${display(e.hold.txid).slice(0, 16)} not read: ${x.message}`); return null; }); if (info && info.bytes) read.push({ e, info }); }
       read.sort((x, y) => x.info.height - y.info.height || (toHex(x.info.proofId) < toHex(y.info.proofId) ? -1 : 1));
@@ -880,5 +888,5 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   // A CarrierPegIn names a table: a round's escrow's, or a roundless one's (the liquidation's)
   const takeCarrierPegIn = async (tableId, rec) => { const r = await escrow.takeCarrierPegIn(tableId, rec); return r.ok || r.status !== 503 ? r : liquidation.takeCarrierPegIn(tableId, rec); };
   const servedCarriers = (tableId) => { const a = escrow.servedCarriers(tableId); return a.carriers.length ? a : liquidation.servedCarriers(tableId); };
-  return { pass, carry, checkFallback, checkEscrow: escrow.checkEscrow, checkOther, served, tableById, list, ownPegIn, confirmedOf, takeCarrierPegIn, servedCarriers, takeEntryProof: escrow.takeEntryProof, entryProofsOf: escrow.proofsOf, liquidation, servedFile };
+  return { pass, carry, startsNamed: startRows.named, checkFallback, checkEscrow: escrow.checkEscrow, checkOther, served, tableById, list, ownPegIn, confirmedOf, takeCarrierPegIn, servedCarriers, takeEntryProof: escrow.takeEntryProof, entryProofsOf: escrow.proofsOf, liquidation, servedFile };
 }

@@ -494,6 +494,20 @@ test('kanban #6134: a later table pays nothing an earlier bond\'s closing pays: 
   assert.deepEqual(decodeSlashPayoutTable(fromHex(seat.served(startHex).release.table)).entries.map((e) => [toHex(e.playerPubkey), e.lossMsat]), [[player.hex, 100_000_000n]], '300,000 sat lost, 200,000 paid by the closing');
 });
 
+test('kanban #6243: an earlier bond whose start a reorg took back pays nothing: the later table pays the whole loss, and waits for no table of it', async () => {
+  const bondTxid = 'b7'.repeat(32); let tip = START_HEIGHT + 1, back = false;
+  const w = world({ tip: () => tip, txOut: async (txid) => (txid === EARLIER.start ? (back ? null : { confirmations: tip - EARLIER.height + 1 }) : txid === bondTxid && !back ? null : { confirmations: 1 }) });
+  for (const db of w.dbs.values()) { putEarlier(db, false); db.prepare('UPDATE slash_holds SET bond = ? WHERE start = ?').run(`${bondTxid}:1`, EARLIER.start); }
+  const seat = w.runs.get(A[0].hex), db = w.dbs.get(A[0].hex), row = () => db.prepare('SELECT height FROM slash_holds WHERE start = ?').get(EARLIER.start);
+  await seat.pass();
+  assert.ok(!seat.served(startHex).release, 'its start stands: what it pays is not known yet');
+  assert.equal(row().height, EARLIER.height);
+  back = true; tip++;
+  await seat.pass();
+  assert.equal(row(), undefined);
+  assert.deepEqual(decodeSlashPayoutTable(fromHex(seat.served(startHex).release.table)).entries.map((e) => e.lossMsat), [LOSS]);
+});
+
 test('kanban #6134: while an earlier bond\'s closing is only signed or in the mempool: a bond that started after that close gets no table, one that started before it does, and none past its return height', async () => {
   const T0 = 1_800_000_000, closeAt = (h) => async (x) => (x < h ? T0 + x : T0 + EARLIER.height + SLASH_CLOSE_SEC + x) * 1000;
   for (const [name, close, tip, built] of [['started after the close', START_HEIGHT - 1, START_HEIGHT + 1, false], ['started in the block of the close', START_HEIGHT, START_HEIGHT + 1, true],

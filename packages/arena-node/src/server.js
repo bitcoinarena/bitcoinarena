@@ -8594,7 +8594,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   slashRelease = holdWatch ? createSlashRelease({ servedFilePayoutOf: (p, escrowMsat, paid, o) => servedFilePayoutDueHere(p, escrowMsat, paid, o),
     chainTimeAt: typeof blockTimeAt === 'function' ? blockTimeAt : null, asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
-    tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
+    tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, entriesAt: censusKey.censusEntriesAt, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
     fetchProof: (id) => proofBytesFetched(id), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
     lossesFor: slashLossesFor, lossesOn: slashLossesOver, roundRules: (contract, rid) => { const f = pluginForRound(contract, hosted); return { committee: roundSeatKeys(contract, rid).map(fromHex), headToHead: f.ok && f.headToHead === true }; },
     spenderOf: chainSpenderOf, ownProofs: async (contract, rid) => entryProofsOf((ownAuditRun(rid) || { entries: [] }).entries, lockSets.certified(rid)), handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
@@ -21232,7 +21232,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!/^[0-9a-f]{64}$/.test(start)) return text(res, 400, 'name a start: ?start=<its txid>');
         return json(res, 200, slashRelease.served(start));
       }
-      if (slashRelease && req.method === 'GET' && url.pathname === '/slash-releases') return json(res, 200, { node: toHex(round.pubkey), starts: slashRelease.list() });
+      if (slashRelease && req.method === 'GET' && url.pathname === '/slash-releases') return json(res, 200, { node: toHex(round.pubkey), starts: url.searchParams.get('names') === '1' ? slashRelease.startsNamed() : slashRelease.list() });
       if (slashRelease && req.method === 'GET' && url.pathname.startsWith('/slash-table/')) {
         const t = slashRelease.tableById(url.pathname.slice('/slash-table/'.length));
         if (!t) return text(res, 404, 'no such table here');

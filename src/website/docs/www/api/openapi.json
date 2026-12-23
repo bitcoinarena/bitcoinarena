@@ -16059,8 +16059,19 @@
      "Operators"
     ],
     "summary": "Every start this seat has read",
-    "description": "Every slash start this seat has read (the newest 64), each with what /slash-release answers for it.\n\nAccess: none\n\nReturns: 200 JSON { node, starts: [{ start, height, round_id, proof_id, node, bond, release?, fallback?, carried[] }] }\n\nSource: `packages/arena-node/src/server.js` line 20039.",
+    "description": "Every slash start this seat has read (the newest 64), each with what /slash-release answers for it. With `names=1` only the start and its height, for the newest 1024: a seat that missed one reads it off its own chain from there (kanban #6134).\n\nAccess: none\n\nReturns: 200 JSON { node, starts: [{ start, height, round_id, proof_id, node, bond, release?, fallback?, carried[] }] }, with names=1 { node, starts: [{ start, height }] }\n\nSource: `packages/arena-node/src/server.js` line 20039.",
     "operationId": "get_slash_releases",
+    "parameters": [
+     {
+      "name": "names",
+      "in": "query",
+      "required": false,
+      "description": "1: only each start and its height.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "The starts.",

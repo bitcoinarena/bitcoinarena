@@ -339,14 +339,15 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     }
     return out;
   }
-  const verdicts = new Map();                     // start -> what its proof held, once this seat judged it true
+  const verdicts = new Map();                     // start and its height -> what its proof held, once this seat judged it true there
   async function heldOf(ctx) {
-    if (!verdicts.has(ctx.start)) {
+    const name = `${ctx.start}:${ctx.h.height}`;
+    if (!verdicts.has(name)) {
       const bytes = await fetchProof(ctx.proofId);
       const v = bytes ? await judge(bytes, { startHeight: ctx.h.height }) : null;
-      if (v && v.verdict === true) verdicts.set(ctx.start, v.held);
+      if (v && v.verdict === true) verdicts.set(name, v.held);
     }
-    return verdicts.get(ctx.start) || null;
+    return verdicts.get(name) || null;
   }
 
   /**
