@@ -1,4 +1,4 @@
-sync 6349f1a614
+sync 2ca8482f44
 packages/arena-protocol/src/pocket.js export function pocketLockedStands
 packages/arena-protocol/src/entry-proof.js export function pocketEntryHolds
 packages/arena-node/src/round.js playerSigned(entryIdBytes, playerPubkey, proof =
