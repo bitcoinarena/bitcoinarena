@@ -78,13 +78,15 @@ export async function movingBitcoind(seen, committeeSec, { bondSats, mineOnSend 
   };
   const chain = {
     sent, watch: () => false,
-    /** `n` blocks, the first with what the mempool holds; `afterS`: how far the median time moves with the first */
-    mine(n = 1, { afterS = 0 } = {}) {
-      for (let i = 0; i < n; i++) { bodies.push([COINBASE, ...mempool.values()]); mempool.clear(); clock.push(clock.at(-1) + (i ? 0 : afterS)); }
+    /** `n` blocks, the first with `theirs` (another miner's) and what the mempool holds beside them; `afterS`: how far the median time moves with the first */
+    mine(n = 1, { afterS = 0, theirs = [] } = {}) {
+      const taken = new Set(theirs.flatMap((raw) => parseTransaction(raw).inputs.map(inputOf)));
+      for (const [id, raw] of mempool) if (parseTransaction(raw).inputs.some((x) => taken.has(inputOf(x)))) mempool.delete(id);
+      for (let i = 0; i < n; i++) { bodies.push([COINBASE, ...(i ? [] : theirs), ...mempool.values()]); mempool.clear(); clock.push(clock.at(-1) + (i ? 0 : afterS)); }
       read();
     },
-    /** what no block took is gone */
-    forget() { mempool.clear(); },
+    /** what no block took is gone from here; answers its bytes, which a peer may still hold */
+    forget() { const gone = [...mempool.values()]; mempool.clear(); return gone; },
     isSent: (txid) => sent.some((raw) => idOf(raw) === txid),
   };
   const answers = {

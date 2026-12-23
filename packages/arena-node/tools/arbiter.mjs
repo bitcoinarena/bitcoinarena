@@ -215,7 +215,7 @@ async function proofOf(name, listers) {
 // the second, once complete, pays its players from it as if it had spent the bond itself. `state.waiting`: proof -> the bond it waits on.
 const bondKey = (b) => `${b.txid}:${b.vout}`;
 let onChain = new Map();       // bondKey -> the slash of this set that spent that bond, as the last LOOKBACK blocks show it (slashesOnChain)
-const unsettled = new Map();   // a slash on the chain this state did not hold, not read again yet -> its round
+const unsettled = new Map();   // a slash that may pay players this state does not count yet, on the chain and not read again or recorded and not taken -> { round, spent: its escrow is }
 /** The slash this state holds that took `bond` and paid no player of its own: { name, v }, or null. */
 function slashOn(bond) {
   const key = bondKey(bond), seen = onChain.get(key);
@@ -278,11 +278,14 @@ async function handle(name, listers, last = false) {
   const bondAt = { txid: toHex([...accused.txid].reverse()), vout: accused.vout };
   const out = await rpc('gettxout', [bondAt.txid, bondAt.vout, false]);
   let taken = slashOn(bondAt);
-  // that slash is in no block and not in the mempool any more: the bond is free, and this proof takes it
+  // dropped since checkPosted looked: the bond is free, and this proof takes it
   if (taken && await rpc('gettxout', [bondAt.txid, bondAt.vout, true])) taken = null;
+  // spent by a block this pass has not read: a state lost with that slash in the mempool would close its proofs for good
+  if (!taken && !out && !onChain.has(bondKey(bondAt))) onChain = await slashesOnChain();
   const seen = taken || out ? null : onChain.get(bondKey(bondAt));
   const own = seen?.proof === name ? seen : null;
-  if (own) unsettled.set(name, round);
+  const ownSpent = !!own && !(await rpc('gettxout', [own.txid, 1, true]));
+  if (own) unsettled.set(name, { round, spent: ownSpent });
   if (seen && !own && !state.handled[seen.proof]) return { done: false, node, why: `the bond was taken by the slash of proof ${seen.proof}, which this state does not hold: that proof is read first` };
   if (!taken && !own && !out) return { done: true, why: 'the bond is spent already' };
   if (taken?.v.claim) return { done: true, why: `the bond is spent already: the escrow of slash ${taken.name.slice(0, 16)} pays the players of proof ${taken.v.claim.slice(0, 16)}` };
@@ -383,19 +386,19 @@ async function handle(name, listers, last = false) {
   const players = [...slash.distribution.players].map(([key, msat]) => ({ key, msat: String(msat), entry: byKey.get(key).entryId, federation: byKey.get(key).federation }));
   const corrections = slash.truth.map((t) => ({ key: toHex(t.pubkey), outcome: t.outcome, score: t.score }));
   const owes = { players, playersMsat: String(slash.distribution.playersMsat), reservesMsat: String(slash.distribution.reservesMsat), shortMsat: String(slash.distribution.shortMsat) };
-  if (taken) return payFrom(taken, { name, node, round, entry: toldEntry, offence: verdict.offence, owes, truth: corrections });
+  if (players.length && !taken?.v.gone && !ownSpent) {
+    // AFTER A LOST STATE FILE an escrow is spent and nobody here knows for whom: what the proofs on that bond owe is counted first, so no other escrow pays it again.
+    // This proof's own slash with its escrow unspent waits for the spent ones alone, or two such slashes would wait for each other
+    if (!last && (own || before.some((v) => v.gone))) return { later: true };
+    const open = [...unsettled].find(([id, x]) => id !== name && x.round === round && (!own || x.spent));
+    if (open) return { done: false, node, why: `slash ${open[0].slice(0, 16)} of the round is recorded and not settled here yet: what it pays is not known` };
+  }
   if (own) {
-    const unspent = await rpc('gettxout', [own.txid, 1, true]);
     return { done: true, posted: own.txid, offence: verdict.offence, slashHeight: own.slashHeight, signers: set.k, node, round, entry: toldEntry, bond: bondAt,
       bondSats: String(accused.bondSats), escrowSats: String(own.escrowSats), ...owes, truth: corrections,
-      ...(unspent ? {} : { gone: true, why: 'this state did not hold that slash, and its escrow is spent: its players are counted as paid' }) };
+      ...(!ownSpent ? {} : { gone: true, why: 'this state did not hold that slash, and its escrow is spent: its players are counted as paid' }) };
   }
-  if (players.length) {
-    // AFTER A LOST STATE FILE an escrow is spent and nobody here knows for whom: what the proofs on that bond owe is counted first, so no later bond pays it again
-    if (!last && before.some((v) => v.gone)) return { later: true };
-    const open = [...unsettled].find(([, r]) => r === round);
-    if (open) return { done: false, node, why: `slash ${open[0].slice(0, 16)} of the round is on the chain and not read again yet: what it paid is not known` };
-  }
+  if (taken) return payFrom(taken, { name, node, round, entry: toldEntry, offence: verdict.offence, owes, truth: corrections });
   // EACH MEMBER SIGNS ON ITS OWN; k OF THEM ARE ENOUGH, AND THE REST ARE NOT ASKED
   const signatures = set.members.slice(0, set.k).map((m) => ({ key: m.key, sig: memberSign(m, slash.sighash) }));
   const tx = assemble({ slash, signatures, set });
@@ -409,6 +412,7 @@ async function handle(name, listers, last = false) {
   // ITS BYTES AND THE BOND IT SPENDS KEPT TOO (kanban #1357, audit 4 fixesA-3): a pass whose node lost the slash sends these bytes again - built
   // anew at a later tip it had another locktime and txid, the first one confirmed from the peers' mempools, and its escrow was never paid out
   if (intentTxid) { state.intents[name] = { txid: intentTxid, hex: tx.hex, ...kept, atMs: Date.now() }; keep(); }
+  if (players.length) unsettled.set(name, { round, spent: false });
   const sent = await post(rpc, tx.hex);
   return sent.ok ? { done: true, posted: sent.txid, ...kept } : { done: false, why: sent.why };
 }
@@ -838,12 +842,13 @@ async function resumeKept(seat, s, kind) {
   };
   if (!(intent.hex && intent.bond)) return (await intentLanded(rpc, intent.txid, 1)) ? posted('its recorded slash is on the chain') : false;
   const r = await resumeSlashIntent(rpc, intent, { rebuildBlocks: INTENT_REBUILD_BLOCKS });
+  if (r.step !== 'wait') unsettled.delete(s.proof);
   if (r.step === 'posted') return posted(r.why);
   // ITS BOND SPENT BY ANOTHER, OR THE SLASH REORGED OUT (kanban #4820): never booked as posted; kept, and the operator told every pass
   // unless a slash that paid nobody took the bond, or this proof's own from before a lost state file: handled as such (kanban #6936)
   if (r.step === 'lost' && kind === 'slash' && (slashOn(intent.bond) || onChain.get(bondKey(intent.bond))?.proof === s.proof)) { delete state.intents[s.proof]; keep(); return false; }
   if (r.step === 'lost') { say({ seat, proof: s.proof.slice(0, 16), alert: `its recorded slash ${intent.txid.slice(0, 16)} is not on the chain: ${r.why}` }); return true; }
-  if (r.step === 'wait') { say({ seat, proof: s.proof.slice(0, 16), waiting: `its recorded slash ${intent.txid.slice(0, 16)} is not taken (${r.why}): sent again next pass` }); return true; }
+  if (r.step === 'wait') { if (intent.players?.length) unsettled.set(s.proof, { round: intent.round, spent: false }); say({ seat, proof: s.proof.slice(0, 16), waiting: `its recorded slash ${intent.txid.slice(0, 16)} is not taken (${r.why}): sent again next pass` }); return true; }
   delete state.intents[s.proof]; keep();
   return false;
 }
@@ -872,12 +877,34 @@ async function slashesOnChain() {
   view.blocks.forEach((b, i) => { if (!slashesIn.has(view.hashes[i])) slashesIn.set(view.hashes[i], b.transactions.flatMap(slashOf)); });
   return new Map(view.hashes.flatMap((h) => slashesIn.get(h)).map((x) => [bondKey(x.bond), x]));
 }
-// AN OLD STATE FILE: this arbiter records an escrow's spend before it sends it, so an escrow spent with no stage kept was spent by a later state than this one
+// WHAT THIS STATE HOLDS AS POSTED, HELD TO THE CHAIN (kanban #6936): a slash the mempool dropped may still confirm from a peer's, so the bond may go to another
+// slash of this set than the one kept, or to the same proof's other transaction. A row the chain does not bear out is taken back, and its proof is read again
+async function checkPosted() {
+  for (const [name, v] of Object.entries(state.handled)) {
+    if (!v.posted || !v.bond || v.heldFor || v.settled || v.gone || v.stages?.length) continue;
+    const seen = onChain.get(bondKey(v.bond));
+    if (seen?.txid === v.posted) continue;
+    if (seen?.proof === name) { Object.assign(v, { posted: seen.txid, slashHeight: seen.slashHeight, escrowSats: String(seen.escrowSats) }); keep(); continue; }
+    // a slash that pays its own players and is lost stays as it was before #6936: said by the pay-out each pass
+    const lost = (!v.players?.length || v.claim) && !(await rpc('gettxout', [v.posted, 1, true])) && await rpc('gettxout', [v.bond.txid, v.bond.vout, true]);
+    if (!seen && !lost) continue;
+    delete state.handled[name]; if (v.claim) delete state.handled[v.claim]; keep();
+    say({ proof: name.slice(0, 16), slash: v.posted, why: seen ? `slash ${seen.txid.slice(0, 16)} took that bond: this proof is read again` : 'in no block and not in the mempool, and its bond is free: this proof is read again' });
+  }
+}
+// AN OLD STATE FILE: this arbiter records an escrow's spend before it sends it, so an escrow spent with no stage kept was spent by a later state than this one. The slash
+// itself stands when its block is among the last LOOKBACK or its bond is spent: a held one may be older than those blocks
 let stateRead = false;
 async function markGone() {
-  const mined = new Set([...onChain.values()].map((x) => x.txid));
   for (const v of Object.values(state.handled)) {
-    if (!v.posted || v.heldFor || v.settled || v.gone || v.stages?.length || !mined.has(v.posted)) continue;
+    if (!v.posted || v.heldFor || v.settled || v.gone || v.stages?.length) continue;
+    const key = v.bond && bondKey(v.bond);
+    if (key && !onChain.has(key)) {
+      if (await rpc('gettxout', [v.bond.txid, v.bond.vout, false])) continue;
+      onChain = await slashesOnChain();
+    }
+    const seen = key ? onChain.get(key) : [...onChain.values()].find((x) => x.txid === v.posted);
+    if (seen ? seen.txid !== v.posted : !key) continue;
     if (!(await rpc('gettxout', [v.posted, 1, true]))) { v.gone = true; keep(); }
   }
 }
@@ -888,7 +915,9 @@ let escrowsHeld = [];
 async function holdOf(proof, v) {
   if (v.players?.length || v.stages?.length) return null;
   const waiting = [...Object.entries(state.waiting || {}).filter(([, w]) => v.bond && bondKey(w.bond) === bondKey(v.bond)), ...[...unread].filter(([, node]) => node === v.node)];
-  const by = [...new Set(waiting.map(([name]) => name))].filter((name) => !state.handled[name]).sort();
+  // another slash of the bond kept as posted: one of the two is not on the chain, and checkPosted has its proof read again
+  const rivals = Object.keys(state.handled).filter((name) => { const x = state.handled[name]; return name !== proof && x.posted && x.bond && v.bond && bondKey(x.bond) === bondKey(v.bond); });
+  const by = [...new Set([...waiting.map(([name]) => name).filter((name) => !state.handled[name]), ...rivals])].sort();
   if (!by.length) return null;
   const held = { slash: proof, sats: v.escrowSats, proofs: by.length, waitsFor: by.slice(0, 8) };
   try {
@@ -903,6 +932,12 @@ async function pass() {
   await payLiquidations().catch((e) => say({ liquidationsError: e.message }));
   await learnCarrierPayouts().catch((e) => say({ carrierPayoutsError: e.message }));
   await learnTheftMarks().catch((e) => say({ theftMarksError: e.message }));
+  // EVERY RECORDED SLASH BEFORE ANY PROOF IS READ (kanban #6936): one sent before a stop owes its players already, and a proof read ahead of it would pay them again
+  const resting = new Set(), recorded = Object.entries(state.intents).filter(([, x]) => !x.heldFor);
+  const unspent = () => Object.values(state.handled).some((v) => v.posted && !v.heldFor && !v.settled && !v.gone && !v.stages?.length);
+  if (recorded.length || unspent())
+    try { onChain = await slashesOnChain(); await checkPosted(); } catch (e) { say({ chain: e.message }); }
+  for (const [name, x] of recorded) if (await resumeKept(undefined, { proof: name, node: x.node }, 'slash')) resting.add(name);
   // THE PROOFS OF A ROUND IN ASCENDING PROOF ID (§5A.3): the first pays each loss, a later one only what is still owed
   // every seat that lists a proof is kept beside it: one that then hands nothing usable does not stand in for the rest (kanban #6136)
   const found = new Map(), abandoned = [];
@@ -927,7 +962,7 @@ async function pass() {
     if (r.done) { state.handled[s.proof] = { at: Date.now(), ...r }; delete state.intents[s.proof]; keep(); }
   }
   unread.clear();
-  if (found.size) try {
+  if (found.size || (!stateRead && unspent())) try {
     onChain = await slashesOnChain();
     if (!stateRead) { await markGone(); stateRead = true; }
   } catch (e) {
@@ -940,8 +975,7 @@ async function pass() {
   const queue = [...found].sort(([a], [b]) => sentAt(a) - sentAt(b) || (a < b ? -1 : 1));
   for (const [name, listers, last] of queue) {
     const [seat, s] = listers.entries().next().value;
-    // A SLASH RECORDED BEFORE ITS BROADCAST AND FOUND ON THE CHAIN OR IN THE MEMPOOL IS POSTED (kanban #1232)
-    if (await resumeKept(seat, s, 'slash')) continue;
+    if (resting.has(name)) continue;
     let r; try { r = await handle(name, listers, last); } catch (e) { r = { done: false, why: e.message }; }
     if (r.later) { queue.push([name, listers, true]); continue; }
     say({ seat, proof: name.slice(0, 16), node: (r.node || s.node || '').slice(0, 16), ...r });

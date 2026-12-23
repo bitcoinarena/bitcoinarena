@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // The seven seats of a sevenSignerNodes round as doors an arbiter run can ask: /s<i> is node i, announced under its own node key.
 import { createServer } from 'node:http';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { signAddressAnnouncement } from '../../arena-protocol/src/address-announcement.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import assert from 'node:assert/strict';
@@ -13,12 +13,18 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { decodeRoundContract, decodeEntryContract, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { encodePlayerResult, decodePlayerResult, joinSignedResult, splitSignedResult, resultId } from '../../arena-protocol/src/result.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
-import { encodeSlashProof, encodeFraudProof, joinSlashEvidence, orderedResultIds, joinDoubleSlashEvidence, fraudProofHash } from '../../arena-protocol/src/slash.js';
+import { encodeSlashProof, encodeFraudProof, decodeFraudProof, joinSlashEvidence, orderedResultIds, joinDoubleSlashEvidence, encodeAuditSlashProof, joinAuditSlashEvidence, fraudProofHash } from '../../arena-protocol/src/slash.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { deriveCensus } from '../../arena-protocol/src/census.js';
 import { bondSetFor } from '../src/curve.js';
 import { runId } from '../src/verdict.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { bondTransaction } from '../../arena-protocol/tools/bond.js';
+import { makeVrf, SUITE_SECP256K1_TAI } from '../../arena-protocol/src/vrf.js';
+import { auditAlpha, auditId, auditResultsHash, encodeAudit, vrfSecretFor } from '../../arena-protocol/src/auditor.js';
+import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
+import { bondFor } from './curve.js';
 import { init, step } from '../../nextblock/src/sim.js';
 import { hash as stateHash } from '../../nextblock/src/state.js';
 import { CORE } from '../../nextblock/src/adapter.js';
@@ -58,10 +64,16 @@ export const holderDoors = (w, { audit = (body) => body } = {}) => seatDoors(w, 
 /**
  * A round of seven seats that settled FINAL on a false run: C's claimed win, which took what A was owed (B lost). `w` its nodes; `rows` its entries as GET /audit-run
  * hands them; `players` key hex -> name; `allListed` the holder's five proofs against the false signers, by name; `proofs` name -> bytes; `doubleOf(secret)` and
- * `puppetOf(secret)` file two more kinds of proof against a signer, and answer the name.
+ * `puppetOf(secret)` file two more kinds of proof against a signer, and answer the name. With `auditor` (a secret) an eighth node is bonded to audit and nothing
+ * else, and `auditOf()` files two proofs against it: `pays` for vouching for the false run the round settled on, `free` for a run it did not settle on.
  */
-export async function falseRound() {
-  const w = await sevenSignerNodes(WINDOW_MS, undefined, { finality: { everyMs: 100, rerunMs: 30000 }, endMs: testNow() + 4000, coinbase: COINBASE });
+export async function falseRound({ auditor = null } = {}) {
+  const auditorKey = auditor && schnorr.getPublicKey(auditor);
+  const extraFor = auditor && ((c) => ({ 899985: [bondTransaction({ nodePubkey: auditorKey, operatorId: 'operator-audit', protocolVersions: Array.from({ length: c.protocolVersion || 1 }, (_, i) => i + 1), hostedGames: [NEXTBLOCK_GAME_ID], roles: ['audit'],
+    endpoint: 'ws://auditor', region: 'eu-west', capacityClass: 1, softwareHash: b32(2), settlementCapabilities: 0, lightningCapabilities: 0, bondTxid: new Uint8Array(32), bondVout: 0,
+    bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf: [{ federationId: c.federationId, guardianKey: Uint8Array.from([0x02, ...b32(0x7a)]) }], timestamp: 1788700000000n },
+  { previousTxid: b32(0xaf), previousVout: 0, outputKey: bondFor(auditorKey) })] }));
+  const w = await sevenSignerNodes(WINDOW_MS, undefined, { finality: { everyMs: 100, rerunMs: 30000 }, endMs: testNow() + 4000, coinbase: COINBASE, extraFor });
   w.sign('dissents', (r) => ({ outcome: 'DELIVERED', score: r.score + 1000 }));
   const eid = w.runs.dissents.eid, { rid } = w;
   const contract = decodeRoundContract(new Uint8Array(w.holder.round.get(rid).contract));
@@ -149,5 +161,24 @@ export async function falseRound() {
     const bytes = encodeFraudProof({ evidence, contract: new Uint8Array(w.holder.round.get(rid).contract), entry: encodeEntryContract(Z), bundle });
     return named(bytes);
   };
-  return { w, rows, players, allListed, view, contract, proofs, doubleOf, puppetOf };
+
+  // AN AUDITOR THAT VOUCHED FOR A FALSE RUN OF C'S (5A.3 row 3). `strayRun`: a run one seat signed and nobody settled on, so no player lost by it
+  const strayRun = { ...falseRun, score: falseRun.score + 500, nodePubkey: schnorr.getPublicKey(w.others[5]) };
+  if (auditor) rows.C.results.unshift(toHex(signedBy(w.others[5])(strayRun)));
+  const auditOf = async () => {
+    const vrf = makeVrf({ Point: secp256k1.Point, suite: SUITE_SECP256K1_TAI }), advert = w.adverts.get(toHex(auditorKey));
+    const told = decodeFraudProof(proofs.get(allListed[0].proof)), { objection: o, transcript, receipts, inputs } = decodeObjectionBundle(told.bundle);
+    const file = async (run) => {
+      const audited = { entryId: entryId(C), runId: runId(run) };
+      const a = { roundId: rid, resultsHash: auditResultsHash([{ entryId: audited.entryId, resultDigest: audited.runId }]), nodePubkey: auditorKey, atMs: contract.startTimeMs,
+        vrfProof: vrf.prove(vrfSecretFor(auditor, secp256k1.Point), auditAlpha(rid)) };
+      const { bundle, transcriptHash } = await buildObjectionBundle({ base: '', roundId: rid, entryId: audited.entryId, signedRunId: audited.runId, playerPubkey: C.playerPubkey,
+        claimed: { outcome: o.claimedOutcome, score: o.claimedScore }, transcript, receipts, inputs, protocolVersion: contract.protocolVersion });
+      const evidence = joinAuditSlashEvidence(encodeAuditSlashProof({ roundId: rid, entryId: audited.entryId, playerPubkey: C.playerPubkey, nodePubkey: auditorKey, auditId: auditId(a),
+        contradictedRunId: audited.runId, transcriptHash, bondTxid: advert.bondTxid, bondVout: advert.bondVout }), encodeAudit(a), schnorr.sign(auditId(a), auditor), [audited]);
+      return named(encodeFraudProof({ evidence, contract: told.contract, entry: told.entry, bundle }));
+    };
+    return { node: toHex(auditorKey), pays: await file(falseRun), free: await file(strayRun) };
+  };
+  return { w, rows, players, allListed, view, contract, proofs, doubleOf, puppetOf, auditOf };
 }
