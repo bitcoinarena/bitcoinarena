@@ -16,6 +16,7 @@ import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { compareBytes } from '../../arena-protocol/src/bytes.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { slashEntryBytes } from '../src/slash-keep.js';
 import { createSlashRelease } from '../src/slash-release-run.js';
 import { openStore } from '../src/store.js';
 import { tweakPoint } from '../src/curve.js';
@@ -40,12 +41,15 @@ function slash(db) {
     const entry = encodeEntryContract(e), result = { roundId: round, playerPubkey: e.playerPubkey, outcome: 'DELIVERED', score: 900, transcriptHash: id(), simCoreHash: id(), nodePubkey: nodes[0] };
     return [encodeSlashEntryProof({ kind: PROVEN_BY_LOCK_SET, entry, certificate }), encodeSlashEntryProof({ kind: PROVEN_BY_FINALS, entry, result: encodePlayerResult(result), finals: nodes.slice(0, 5).map((signerPubkey) => signFinalSig({ roundId: round, entryId: eid, runId: runOf(result), signerPubkey, signedAtMs: 1n }, () => zeros(64))) })];
   });
+  const read = proofs.map(decodeSlashEntryProof).filter((p) => p.runId);
   for (const bytes of proofs) db.prepare('INSERT INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, 1, 0)').run(rid, toHex(decodeSlashEntryProof(bytes).id), bytes);
   const start = hex(), proofId = id(), txid = hex(), byId = [...entries].sort((a, b) => compareBytes(a.id, b.id)), pays = byId.map((x) => ({ entryId: x.id, playerPubkey: x.e.playerPubkey, lossMsat: 1000n }));
   const table = { version: 2, networkId: NETWORK_ID_REGTEST, roundId: round, proofId, bondTxid: id(), bondVout: 0, entries: pays, reserves: [], marginMsat: 0n, marginOff: 'reserves', outputs: [{ value: 990000n, script: zeros(34), pays: 'escrow' }],
     counted: byId.map((x) => ({ entryId: x.id, runId: id(), read: 'finals' })), unsure: [], proofs: [], settled: true, heldSats: 990000n, holdAll: false };
   const closing = { version: 2, tableId: slashPayoutTableId(table), loadHeight: 1, marginMsat: 0n, marginOff: 'reserves', outputs: [{ value: 980000n, script: zeros(34), pays: 'player_carrier' }],
-    closing: { first: null, proofs: sorted(proofs.map((b) => decodeSlashEntryProof(b).id)), entries: pays } };
+    closing: { first: null, offence: id(), proofs: sorted(proofs.map((b) => decodeSlashEntryProof(b).id)), missing: [], entries: pays,
+      proven: read.map((p) => ({ entryId: p.entryId, runId: p.runId, read: 'finals' })).sort((a, b) => compareBytes(a.entryId, b.entryId)) } };
+  for (const p of read) slashEntryBytes(db).keep(rid, p);
   const tableId = toHex(slashPayoutTableId(table)), outputs = encodeSlashEscrowOutputs(closing);
   db.prepare('INSERT INTO slash_holds (start, height, round_id, proof_id, node, bond, seen_ms, census_key, rate, hold_value, hold_script, slash_height, spent_txid, spent_height, spent_table, unspent_height, placed_height) VALUES (?, 1, ?, ?, ?, ?, 1, ?, 2, 1000000, ?, 1, ?, 1, 1, 1, 1)').run(start, rid, toHex(proofId), hex(), `${hex()}:0`, hex(), zeros(34), txid);
   db.prepare('INSERT INTO slash_tables (table_id, bytes) VALUES (?, ?)').run(tableId, encodeSlashPayoutTable(table));
@@ -60,7 +64,7 @@ const transcript = (db, { round, entries }) => {
   db.exec('COMMIT');
 };
 const bytesOf = (db) => { db.exec('VACUUM'); return db.prepare('PRAGMA page_count').get().page_count * db.prepare('PRAGMA page_size').get().page_size; };
-const TABLES = ['slash_holds', 'slash_entry_proofs', 'slash_tables', 'slash_confirmed', 'slash_escrow_chain', 'slash_escrow_props', 'slash_ended', 'relayed', 'ticks'];
+const TABLES = ['slash_holds', 'slash_entry_proofs', 'slash_entry_bytes', 'slash_tables', 'slash_confirmed', 'slash_escrow_chain', 'slash_escrow_props', 'slash_ended', 'relayed', 'ticks'];
 const base = bytesOf(store());
 const say = (name, db) => console.log(`${name}: ${((bytesOf(db) - base) / 1024).toFixed(0)} KiB; ${TABLES.map((t) => [t, db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n]).filter(([, n]) => n).map(([t, n]) => `${t} ${n}`).join(', ') || 'no row'}`);
 

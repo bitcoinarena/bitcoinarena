@@ -277,7 +277,7 @@ export async function judgeNamedClaimProof({ evidence, roundIdBytes, contract, m
     extra.truth = [];
     for (const f of got.finals || []) { try { const b = decodePlayerResult(splitSignedResult(f.signedResult).body); extra.truth.push({ pubkey: f.entry.playerPubkey, outcome: b.outcome, score: b.score }); } catch { /* not a result */ } }
   } else if (got.row === NAMED_ROW_PAYEE && payees) {
-    extra.leftMsat = leftTheRound({ spends, entryKeys: entryPayeeKeys([...(ownEntries || []), ...got.entries]), payees }).msat;
+    Object.assign(extra, { payees, leftMsat: leftTheRound({ spends, entryKeys: entryPayeeKeys([...(ownEntries || []), ...got.entries]), payees }).msat });
   }
   return { slashed: true, offence: held.offence, bond: held.bond, proof: got.proof, playerPubkey: got.proof.playerPubkey, why: held.why, ...extra };
 }
@@ -442,6 +442,12 @@ export function buildSlash({ verdict, bond, advert, contract, roundId, slashHeig
 const isNamedClaim = (verdict) => verdict.offence === OFF_TABLE_CLAIM || verdict.offence === FORFEIT_OF_LOST_ENTRY;
 /** Whether the round as it settled can show a loss at all (kanban #6109): a named claim's, or that of a run a replay contradicts. Every other offence pays no player. */
 export const canOwe = (verdict) => isNamedClaim(verdict) || (verdict.offence !== TWO_RESULTS && !!verdict.replayed);
+
+/**
+ * A judged proof as an escrow's closing reads it, over `contracts`, those of the entries the round's first closing fixed, and of no others (spec ruling, #6134 comment 19744 A). What an
+ * off-table claim took out of the round depends on whose keys are players' there; the judge reads that with the entries in this seat's own store, which are not every signer's.
+ */
+export const overEntries = (verdict, contracts) => (verdict.payees ? { ...verdict, leftMsat: leftTheRound({ spends: verdict.spends, entryKeys: entryPayeeKeys(contracts), payees: verdict.payees }).msat } : verdict);
 
 /** A player may have two entries: one with a run goes first. */
 export const runsFirst = (list) => [...list.filter((e) => e.outcome), ...list.filter((e) => !e.outcome)];

@@ -15658,7 +15658,7 @@
      "Nodes"
     ],
     "summary": "Entry proofs of a slashed round",
-    "description": "A slash whose table could not settle every entry keeps a part in its escrow for 30 days. Until that close anyone may prove that an entry stood in the round. This lists the ids of the proofs this seat holds, 1024 at most, or shows one of them by its id. From the close until 6 blocks after it only the proofs this seat held at the close.\n\nAccess: none\n\nReturns: 200 JSON {round, closed, proofs:[{id, inTime}]}, with id {round, id, inTime, bytes}; 400/404\n\nSource: `packages/arena-node/src/server.js` line 20360.",
+    "description": "A slash whose table could not settle every entry keeps a part in its escrow for 30 days. Until that close anyone may prove that an entry stood in the round. This lists the ids of the proofs this seat holds, 1024 at most, or shows one of them by its id. From the close until 6 blocks after it only the proofs this seat held at the close. After the round's first closing, which names its entries by their hashes, `entry` shows an entry's contract and result.\n\nAccess: none\n\nReturns: 200 JSON {round, closed, proofs:[{id, inTime}]}, with id {round, id, inTime, bytes}, with entry {round, entry, bytes:[{run, contract, result}]}; 400/404\n\nSource: `packages/arena-node/src/server.js` line 20360.",
     "operationId": "get_slash_entry_proofs",
     "parameters": [
      {
@@ -15678,17 +15678,26 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "name": "entry",
+      "in": "query",
+      "required": false,
+      "description": "Entry id, 64 hex: that entry's contract and result.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
      "200": {
-      "description": "{round, closed (the round takes no more proofs), proofs:[{id, inTime (held at the close)}]}; with id: {round, id, inTime, bytes (hex)}.",
+      "description": "{round, closed (the round takes no more proofs), proofs:[{id, inTime (held at the close)}]}; with id: {round, id, inTime, bytes (hex)}; with entry: {round, entry, bytes:[{run (null: an entry without one), contract, result}] (hex)}, an empty list where this seat has none.",
       "content": {
        "application/json": {}
       }
      },
      "400": {
-      "description": "Malformed round or proof id.",
+      "description": "Malformed round, proof or entry id.",
       "content": {
        "text/plain": {}
       }
@@ -15706,7 +15715,7 @@
      "Players"
     ],
     "summary": "Prove an entry of a slashed round",
-    "description": "A slash whose table could not settle every entry keeps a part in its escrow for 30 days. Until that close anyone may prove that an entry stood in the round. A proof is the entry's contract with five FINAL signatures on its run and that run's result, or with the round's lock-set certificate. It is checked, kept, and handed to the escrow's signers.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none: the proof stands on the signatures in it\n\nReturns: 200 JSON {ok, kept}; 400/409/503\n\nSource: `packages/arena-node/src/server.js` line 20360.",
+    "description": "A slash whose table could not settle every entry keeps a part in its escrow for 30 days. Until that close anyone may prove that an entry stood in the round. A proof is the entry's contract with five FINAL signatures on its run and that run's result, or with the round's lock-set certificate. It is checked, kept, and handed to the escrow's signers. After the round's first closing no proof counts any more, but a later bond of the round may still need an entry's contract and result: hand in both, and they are kept where they are the bytes that closing names.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none: the proof stands on the signatures in it\n\nReturns: 200 JSON {ok, kept}; 400/409/503\n\nSource: `packages/arena-node/src/server.js` line 20360.",
     "operationId": "post_slash_entry_proofs",
     "parameters": [
      {
@@ -15721,7 +15730,7 @@
     ],
     "requestBody": {
      "required": true,
-     "description": "{proof (hex), toAll (optional, true from a sender that hands it to every signer itself)}.",
+     "description": "{proof (hex), toAll (optional, true from a sender that hands it to every signer itself)}, or {entry (the contract, hex), result (hex; left out for an entry without a run)}.",
      "content": {
       "application/json": {
        "schema": {}
@@ -15742,13 +15751,13 @@
       }
      },
      "409": {
-      "description": "The proof does not stand, or the round takes no more proofs.",
+      "description": "The proof does not stand, or the round takes no more proofs; or the bytes are not those the first closing names.",
       "content": {
        "text/plain": {}
       }
      },
      "503": {
-      "description": "This seat reads no escrow of that round that waits for proofs.",
+      "description": "This seat reads no escrow of that round that waits for proofs, or, for an entry's bytes, no first closing of it.",
       "content": {
        "text/plain": {}
       }

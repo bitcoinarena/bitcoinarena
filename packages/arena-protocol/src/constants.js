@@ -926,6 +926,7 @@ export const TAG = Object.freeze({
   slashPanel: 'ARENA/v1/SlashPanel',
   slashPayoutTable: 'ARENA/v1/SlashPayoutTable',
   slashEscrowOutputs: 'ARENA/v1/SlashEscrowOutputs',
+  slashOffence: 'ARENA/v1/SlashOffence',
   carrierEscrowPegIn: 'ARENA/v1/CarrierEscrowPegIn',
   // A LIQUIDATION ESCROW SPEND (kanban #1093 part 2, ruling #1111): the accepted claims it pays (claims_id), and its own outputs[] beside them
   liquidationClaims: 'ARENA/v1/LiquidationClaims',

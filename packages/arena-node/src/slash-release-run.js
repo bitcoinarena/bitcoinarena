@@ -888,5 +888,5 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   // A CarrierPegIn names a table: a round's escrow's, or a roundless one's (the liquidation's)
   const takeCarrierPegIn = async (tableId, rec) => { const r = await escrow.takeCarrierPegIn(tableId, rec); return r.ok || r.status !== 503 ? r : liquidation.takeCarrierPegIn(tableId, rec); };
   const servedCarriers = (tableId) => { const a = escrow.servedCarriers(tableId); return a.carriers.length ? a : liquidation.servedCarriers(tableId); };
-  return { pass, carry, startsNamed: startRows.named, checkFallback, checkEscrow: escrow.checkEscrow, checkOther, served, tableById, list, ownPegIn, confirmedOf, takeCarrierPegIn, servedCarriers, takeEntryProof: escrow.takeEntryProof, entryProofsOf: escrow.proofsOf, liquidation, servedFile };
+  return { pass, carry, startsNamed: startRows.named, checkFallback, checkEscrow: escrow.checkEscrow, checkOther, served, tableById, list, ownPegIn, confirmedOf, takeCarrierPegIn, servedCarriers, takeEntryProof: escrow.takeEntryProof, entryProofsOf: escrow.proofsOf, takeEntryBytes: escrow.takeEntryBytes, entryBytesOf: escrow.entryBytesOf, liquidation, servedFile };
 }

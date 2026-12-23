@@ -6,9 +6,16 @@
 //
 // The census key and the holders' shares are not here: every node must read the same of them, also one that has no row of that slash (arena-protocol census-key-held.js).
 import { roundlessRoundId } from '../../arena-protocol/src/liquidation-escrow.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { decodeSlashEntryProof } from '../../arena-protocol/src/slash-entry-proof.js';
+import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 
 const KEPT_AFTER_SPENT_SEC = 31 * 86400;
+/**
+ * THE TABLES NO CODE OF A SEAT EVER DELETES A ROW OF (spec ruling, #6134 comment 19744 B): a round's entries and what was signed for them, and the copies below. A bond of the round can
+ * be slashed for as long as it stands, so at no height is this over, and a later bond's closing for another offence reads each entry's contract and result again. Whoever adds a prune:
+ * slash-keeps-6134.test.js runs them all and reads the source.
+ */
+export const KEPT_FOR_GOOD = Object.freeze(['entries', 'results', 'reruns', 'slash_entry_bytes']);
 /**
  * `round`: the rows of one round's bonds, each `closed` (nothing more is proven for its escrow: the closing is on the chain, or its table held nothing back) and `emptied` (nothing is left
  * in its escrow, or it has none). `closing`: its closing is on the chain. `start`: one of them, `spentSec` the median time of the block that spent its hold, null while none did.
@@ -16,13 +23,29 @@ const KEPT_AFTER_SPENT_SEC = 31 * 86400;
 export const keptUntil = Object.freeze({
   /** The start row and its fraud proof. */
   start: (start, round, tipSec) => round.some((h) => !h.emptied) || start.spentSec === null || tipSec - start.spentSec <= KEPT_AFTER_SPENT_SEC,
-  /** A later bond's closing reads the round's first one, so only a round without any still needs them (spec ruling, #6134 comment 19724). */
-  entryProofs: (round) => !round.some((h) => h.closing) || round.some((h) => !h.emptied),
+  /** The round's first closing names what they proved, so none is read after it; the contract and the result each one carries stay (slashEntryBytes). */
+  entryProofs: (round) => !round.some((h) => h.closing),
   transcripts: (round) => round.some((h) => !h.closed),
 });
 /** A run a proof may rest its transcript on: this many seats signed it, and fewer than five FINALs name it, which would tie it to its entry without one. */
 const SHOWN_SIGNATURES = 3, FINALS_NAME_IT = 5;
 const byRound = (rows) => { const out = new Map(); for (const h of rows) { const k = h.round_id ?? h.start; out.set(k, [...(out.get(k) || []), h]); } return out; };
+
+/**
+ * THE CONTRACT AND THE RESULT OF A SLASHED ROUND'S ENTRIES, as this seat read them for a closing, had them with a proof, or was handed them: for a seat that was not drawn for the round
+ * or lost its rows. The two hashes that name them are the round's first closing's, so what is kept here was checked against them, or came with a proof that stood.
+ */
+export function slashEntryBytes(db) {
+  db.exec('CREATE TABLE IF NOT EXISTS slash_entry_bytes (round TEXT NOT NULL, entry TEXT NOT NULL, run TEXT NOT NULL, contract BLOB NOT NULL, result BLOB, PRIMARY KEY (round, entry, run))');
+  const bytes = (b) => (b ? new Uint8Array(b) : null);
+  return {
+    /** `runId` and `result` null for an entry read without a run. Answers whether it is new here. */
+    keep: (rid, { entryId, runId, entry, result }) => Number(db.prepare('INSERT OR IGNORE INTO slash_entry_bytes (round, entry, run, contract, result) VALUES (?, ?, ?, ?, ?)')
+      .run(rid, toHex(entryId), runId ? toHex(runId) : '', entry, runId ? result : null).changes) > 0,
+    of: (rid) => db.prepare('SELECT * FROM slash_entry_bytes WHERE round = ? ORDER BY entry, run').all(rid)
+      .map((r) => ({ entryId: fromHex(r.entry), runId: r.run ? fromHex(r.run) : null, entry: bytes(r.contract), result: bytes(r.result) })),
+  };
+}
 
 /** What a prune asks before it deletes: `proof(hash)` a fraud proof, `runsOf(round)` the entries (ids) whose transcripts stay. Nothing of either in a store without a slash. */
 export function slashNeeds(db) {
@@ -50,6 +73,7 @@ export const roundBonds = (db, rid) => [...db.prepare('SELECT * FROM slash_holds
 export function createSlashKeep({ db, secAt, readSpender, holdLeft, escrowLeft, log }) {
   for (const col of ['closed INTEGER', 'emptied INTEGER']) { try { db.exec(`ALTER TABLE slash_holds ADD COLUMN ${col}`); } catch { /* there already */ } }
   // A START WHOSE ROW HAS GONE: enough to find its table by its round, and to know it when a peer still names it
+  const entryBytes = slashEntryBytes(db);
   db.exec('CREATE TABLE IF NOT EXISTS slash_ended (start TEXT PRIMARY KEY, height INTEGER NOT NULL, round_id TEXT, proof_id TEXT, node TEXT NOT NULL)');
 
   /** What the chain says of a bond at `tip`: { spentAt, closed, emptied, closing }. */
@@ -77,7 +101,11 @@ export function createSlashKeep({ db, secAt, readSpender, holdLeft, escrowLeft, 
       db.prepare('UPDATE slash_holds SET closed = ?, emptied = ? WHERE start = ?').run(h.closed, h.emptied, h.start);
     }
     for (const round of byRound(rows).values()) {
-      if (round[0].round_id && !keptUntil.entryProofs(round)) db.prepare('DELETE FROM slash_entry_proofs WHERE round = ?').run(round[0].round_id);
+      const rid = round[0].round_id;
+      if (rid && !keptUntil.entryProofs(round)) {
+        for (const p of db.prepare('SELECT bytes FROM slash_entry_proofs WHERE round = ?').all(rid)) entryBytes.keep(rid, decodeSlashEntryProof(new Uint8Array(p.bytes)));
+        db.prepare('DELETE FROM slash_entry_proofs WHERE round = ?').run(rid);
+      }
       for (const h of round) if (!keptUntil.start(h, round, tipSec)) {
         db.prepare('INSERT OR IGNORE INTO slash_ended (start, height, round_id, proof_id, node) VALUES (?, ?, ?, ?, ?)').run(h.start, h.height, h.round_id, h.proof_id, h.node);
         db.prepare('DELETE FROM slash_holds WHERE start = ?').run(h.start);

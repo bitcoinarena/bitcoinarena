@@ -475,7 +475,7 @@ const heldTable = { networkId: NETWORK_ID_REGTEST, roundId, proofId: EARLIER.pro
   version: 2, counted: [], unsure: [], proofs: [], settled: true, heldSats: 990_000n, holdAll: false };
 const heldTableId = toHex(slashPayoutTableId(heldTable));
 const closingOutputs = encodeSlashEscrowOutputs({ version: 2, tableId: fromHex(heldTableId), loadHeight: 390, marginMsat: 0n, marginOff: 'reserves', outputs: [{ value: 980_000n, script: scriptOfKey(A[0].hex, fedA), pays: 'player_carrier' }],
-  closing: { first: null, proofs: [], entries: [{ entryId: b32(0x31), playerPubkey: player.key, lossMsat: 200_000_000n }] } });
+  closing: { first: null, offence: b32(0), proofs: [], proven: [], missing: [], entries: [{ entryId: b32(0x31), playerPubkey: player.key, lossMsat: 200_000_000n }] } });
 const putEarlier = (db, confirmed, closed = true) => {
   db.prepare('INSERT INTO slash_holds (start, height, round_id, proof_id, node, bond, seen_ms, census_key, rate) VALUES (?, ?, ?, ?, ?, ?, 0, ?, 2)').run(EARLIER.start, EARLIER.height, toHex(roundId), toHex(EARLIER.proofId), A[0].hex, 'b:1', census.hex);
   if (!confirmed) return;

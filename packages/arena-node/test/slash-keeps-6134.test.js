@@ -4,6 +4,7 @@
 // transactions on one chain whose blocks can be taken back; each seat has its own store and runs the pass the server runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { arbitrationCommitment } from '../../arena-protocol/src/arbitration-tx.js';
@@ -14,10 +15,10 @@ import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { tweakPoint } from '../src/curve.js';
 import { createSlashRelease } from '../src/slash-release-run.js';
-import { keptUntil } from '../src/slash-keep.js';
+import { KEPT_FOR_GOOD, keptUntil, slashEntryBytes } from '../src/slash-keep.js';
 import { askInTurn } from '../src/peer-read.js';
 import { openStore } from '../src/store.js';
-import { pruneRelayed, pruneTranscripts } from '../src/transcript-prune.js';
+import { pruneRelayed, pruneTranscripts, pruneUnusedRounds } from '../src/transcript-prune.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const person = (n) => { const secret = taggedHash('ARENA/test/SlashKeeps', Uint8Array.from([n])); return { secret, key: schnorr.getPublicKey(secret), hex: toHex(schnorr.getPublicKey(secret)) }; };
@@ -183,7 +184,7 @@ test('an older seat, which answers with all it built, names its starts just as w
 // ---- UNTIL WHEN (slash-keep.js; the closings' own moments: slash-held-run.test.js) ----
 test('the rule of each kind, from what the chain says of the round\'s bonds', () => {
   const DAY31 = 31 * 86400, h = (closed, emptied, spentSec, closing = false) => ({ closed, emptied, spentSec, closing }), open = h(0, 0, 100), closed = h(1, 0, 100, true), over = h(1, 1, 100, true), unspent = h(0, 0, null), returned = h(1, 1, 100);
-  for (const [round, transcripts, entryProofs, start] of [[[open], true, true, true], [[closed], false, true, true], [[over], false, false, false], [[over, unspent], true, true, true], [[over, closed], false, true, true],
+  for (const [round, transcripts, entryProofs, start] of [[[open], true, true, true], [[closed], false, false, true], [[over], false, false, false], [[over, unspent], true, false, true], [[over, closed], false, false, true],
     [[returned], false, true, false], [[returned, over], false, false, false]]) {
     assert.deepEqual([keptUntil.transcripts(round), keptUntil.entryProofs(round), keptUntil.start(round[0], round, 100 + DAY31 + 1)], [transcripts, entryProofs, start]);
   }
@@ -230,6 +231,27 @@ test('§34\'s exception: past the claim window the runs stay that three seats si
   db.exec('DELETE FROM slash_holds');
   prune();
   assert.deepEqual(left().proofs, []);
+});
+
+test('ruling B: whatever a seat prunes, and however long after, the entries of a round and what was signed for them stay, and so do the bytes it was handed', async () => {
+  const { db, w, prune } = slashedStore(), counts = () => KEPT_FOR_GOOD.map((t) => db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n);
+  await w.pass();
+  assert.equal(slashEntryBytes(db).keep(RID, { entryId: b32(1), runId: b32(80), entry: Uint8Array.of(1), result: Uint8Array.of(0) }), true);
+  const all = counts(), later = NOW + 100 * 365 * 86400000;
+  assert.ok(all.every((n) => n > 0), `${all}`);
+  const everyPrune = () => { prune(); pruneRelayed({ db, nowMs: later, keptUntil: () => NOW }); return pruneUnusedRounds({ db, nowMs: later, goesAt: () => 0 }); };
+  assert.equal(everyPrune().deleted, 0, 'both rounds have entries');
+  db.exec('UPDATE slash_holds SET closed = 1, emptied = 1');
+  everyPrune();
+  db.exec('DELETE FROM slash_holds');             // the slash itself is long over
+  assert.equal(everyPrune().deleted, 0);
+  await w.pass();
+  assert.deepEqual(counts(), all);
+  // AND NO OTHER CODE OF THE SEAT DOES: a delete added anywhere is read here
+  const src = new URL('../src/', import.meta.url), files = readdirSync(src, { recursive: true }).filter((f) => f.endsWith('.js'));
+  const deletes = new RegExp(`(DELETE\\s+FROM|DROP\\s+TABLE(\\s+IF\\s+EXISTS)?|REPLACE\\s+INTO)\\s+(main\\.)?(${KEPT_FOR_GOOD.join('|')})\\b`, 'i');
+  assert.ok(files.length > 100 && deletes.test('DELETE FROM entries WHERE 1'));
+  assert.deepEqual(files.filter((f) => deletes.test(readFileSync(new URL(f, src), 'utf8'))), []);
 });
 
 test('a store without a slash is pruned as before, also one that has no table of slashes', async () => {
