@@ -487,7 +487,7 @@ function stepsOf(to, j) {
 }
 /** Is a step one between two seatings of `lists`? */
 const between = (lists) => (s) => s.split('|').every((l) => lists.has(l));
-const within = (a, b) => [...a].every((x) => b.has(x));
+const holdsAll = (a, b) => [...a].every((x) => b.has(x));
 const listsOf = (held) => new Set(held.map((x) => listOf(x.seated)));
 /** The steps between seatings of `held` that the signatures in certificate `c` carry, each `node|to|from`. */
 export function seatingSteps(c, held) {
@@ -501,8 +501,8 @@ function signaturesOf(copies) {
     const justified = new Map((c.justifications || []).map((x) => [toHex(x.nodePubkey), x]));
     for (const x of c.signatures) {
       const k = toHex(x.nodePubkey), mine = out.get(k), why = justified.get(k) || null, steps = stepsOf(listOf(c.seated), why && why.justification);
-      if (!mine || mine.some((y) => within(steps, y.steps))) continue;
-      out.set(k, [...mine.filter((y) => !within(y.steps, steps)), { x, why, steps }]);
+      if (!mine || mine.some((y) => holdsAll(steps, y.steps))) continue;
+      out.set(k, [...mine.filter((y) => !holdsAll(y.steps, steps)), { x, why, steps }]);
     }
   }
   return out;
@@ -522,7 +522,7 @@ export function seatingBrings(c, held) {
   const known = new Set(held.flatMap((x) => [...seatingSteps(x, held)]));
   if ([...seatingSteps(c, held)].some((s) => !known.has(s))) return 2;
   const kept = signaturesOf(copies);
-  return [...signaturesOf([c])].some(([k, sigs]) => kept.get(k).length < SEATING_SIGNATURES_MOST && sigs.some((x) => !kept.get(k).some((y) => within(x.steps, y.steps)))) ? 1 : 0;
+  return [...signaturesOf([c])].some(([k, sigs]) => kept.get(k).length < SEATING_SIGNATURES_MOST && sigs.some((x) => !kept.get(k).some((y) => holdsAll(x.steps, y.steps)))) ? 1 : 0;
 }
 /**
  * WHICH WAY THE MEMBERS THAT BOTH SEATINGS SEAT WENT: 1 to `a`, -1 to `b`, 0 undecided. More than half of them stepped there, and not more than half back.
