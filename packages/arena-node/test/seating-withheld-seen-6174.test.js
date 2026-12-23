@@ -6,6 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seats, nodes, noSeen, certificateOf, hex, ROLE } from './seating-seen-fixture.js';
+import { decodeJustification } from '../../arena-protocol/src/seating.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
 
 const X = 3, FIRST = '0123456', PAST_X = '0124567';
 const GRACE_TICK = 76000;   // the seats tick every 2 s, the grace ends at close + 75 s
@@ -31,6 +33,9 @@ const forms = {
     [(net) => (e) => ({ sig: e.sig && net().rebound(X, e.sig, setUnused) }), PAST_X, GRACE_TICK],
   'a signature bound to a justification over the longest list a SEEN is kept with': [reboundOver(4096), FIRST, 2000],
   'a signature bound to a justification larger than a certificate may be': [reboundOver(40000), PAST_X, GRACE_TICK],
+  'the same good justification each tick, read once and then taken as held (#5943), with a SEEN no certificate can carry':
+    [(net) => (e) => ({ sig: e.sig && net().reseen(X, net().rebound(X, e.sig), { leftOut: [hex[8]] }) }), PAST_X, GRACE_TICK],
+  'a good justification, and from close + 20 s the same with a byte set': [(net) => (e) => ({ sig: e.sig && (e.at < 20000 ? noSeen : (x) => x)(net().rebound(X, e.sig, e.at < 20000 ? undefined : setUnused)) }), FIRST, 20000],
   'its SEEN to three seats only': [() => seenWhen((e) => e.asker < 3), FIRST, 2000],
   'its SEEN to one seat at close + 74 s': [() => seenWhen((e) => e.asker === 0 && e.at >= 74000), FIRST, 74000],
   'its SEEN to one seat just after the others left it': [() => seenWhen((e) => e.asker === 0 && e.at >= 78000), PAST_X, GRACE_TICK],
@@ -46,6 +51,23 @@ for (const [form, [answer, seated, by]] of Object.entries(forms)) {
     for (const i of net.honest) assert.equal(net.stands(i), true, `seat ${i}`);
   });
 }
+
+test('#6174 a justification held here is not checked again (#5943) until its member hands it for the seating past a silent one', async () => {
+  let net = null;
+  const checks = [];   // without a SEEN for the second seating no certificate of it is checked, so each check below is of the handed signature
+  const over = (e, seated) => net.reseen(5, net.rebound(5, { ...e.sig, seated: [...seated].map((i) => hex[i]) }), {});
+  net = seats({ dishonest: { [X]: nothing, 5: (e) => ({ sig: e.sig && (e.at <= GRACE_TICK ? over(e, FIRST) : noSeen(over(e, PAST_X))) }) }, onVerify: (seat, signature, at) => checks.push({ seat, signature: toHex(signature), at }) });
+  await net.run(82000);
+  const held = net.dbs.get(0).prepare('SELECT justification FROM seat_sigs WHERE node = ? AND justification IS NOT NULL').all(hex[5]);
+  assert.equal(held.length, 1, net.trail());
+  const step = toHex(decodeJustification(new Uint8Array(held[0].justification)).signature);
+  for (const i of net.honest.filter((n) => n < 7)) {
+    const at = checks.filter((c) => c.seat === i && c.signature === step).map((c) => c.at);
+    assert.ok(at.some((t) => t <= 2000), `seat ${i} at ${at}`);
+    assert.deepEqual(at.filter((t) => t > 2000 && t <= GRACE_TICK), [], `seat ${i} at ${at}`);
+    assert.ok(at.some((t) => t > GRACE_TICK), `seat ${i} at ${at}`);
+  }
+});
 
 test('#6174 all honest: the first seating stands at the first tick after the close, nobody is left', async () => {
   const net = seats({});

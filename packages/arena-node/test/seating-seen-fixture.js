@@ -15,7 +15,7 @@ export const hex = nodes.map((n) => toHex(n.pubkey));
 const START = 600500n;
 export const CLOSE = Number(START - 120000n);
 export const ROLE = 'game';
-const signer = (i) => (m) => schnorr.sign(m, nodes[i].secret);
+const signer = (i) => (m) => schnorr.sign(m, nodes[i].secret, new Uint8Array(32));   // the same bytes each time
 const verdicts = new Map();   // one check of a (signature, message, key) serves all nine seats
 const verify = (s, m, k) => {
   const key = `${toHex(s)}${toHex(m)}${toHex(k)}`;
@@ -25,9 +25,9 @@ const verify = (s, m, k) => {
 
 /**
  * dishonest: seat -> answer({ sig, relay, at, asker }) -> { sig, relay } as handed to `asker` at `at` ms after the close
- * down: seats that never run; cut(from, to, at): `from` does not reach `to`; agentOf(seat): the seat's build
+ * down: seats that never run; cut(from, to, at): `from` does not reach `to`; agentOf(seat): the seat's build; onVerify(seat, signature, at): each signature a seat checks
  */
-export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = () => seatingAgent, protocolVersion = 40 }) {
+export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = () => seatingAgent, protocolVersion = 40, onVerify = () => {} }) {
   const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion };
   const bytes = encodeRoundContract(c), rid = roundIdOf(c), h = toHex(rid);
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
@@ -62,7 +62,7 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
     }
     const round = { db, pubkey: nodes[i].pubkey, get: (id) => (toHex(id) === h ? { contract: bytes } : null) };
     const committeeFor = (_, role) => (role === ROLE ? { ok: true, drawn } : { ok: false });
-    net.agents.set(i, agentOf(i)({ round, roster: { committeeFor }, sign: signer(i), fetcher: fetcherOf(i), nowMs: () => CLOSE + net.at, verify, log: (l) => net.logs[i].push(`${net.at / 1000}s ${l}`) }));
+    net.agents.set(i, agentOf(i)({ round, roster: { committeeFor }, sign: signer(i), fetcher: fetcherOf(i), nowMs: () => CLOSE + net.at, verify: (s, m, k) => { onVerify(i, s, net.at); return verify(s, m, k); }, log: (l) => net.logs[i].push(`${net.at / 1000}s ${l}`) }));
   };
   nodes.forEach((_, i) => { if (!down.includes(i)) net.boot(i); });
   const listOf = (cert) => decodeSeatingCertificate(fromHex(cert)).seated.map((k) => hex.indexOf(toHex(k))).join('');
