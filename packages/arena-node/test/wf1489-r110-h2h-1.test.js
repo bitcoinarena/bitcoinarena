@@ -13,6 +13,7 @@ import { headToHeadCommit } from '../../arena-protocol/src/head-to-head.js';
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { encodePlayerResult, resultId, joinSignedResult } from '../../arena-protocol/src/result.js';
 import { DELIVERED, FAILED } from '../../arena-protocol/src/payout.js';
+import { transcriptBytesHash } from '../../arena-protocol/src/posting.js';
 
 const { schnorr } = await import('@noble/curves/secp256k1.js');
 const node = (i) => { const secret = taggedHash('test/r110-seat', Uint8Array.of(i)); return { secret, pubkey: schnorr.getPublicKey(secret) }; };
@@ -26,7 +27,7 @@ const mk = (n, move, outcome, score) => {
   const entryId = taggedHash('test/r110-entry', Uint8Array.of(n));
   const commit = headToHeadCommit({ roundId: RID, entryKey, move, salt });
   // five of the seven seats sign the same run for this entry
-  const results = SEATS.slice(0, 5).map((s) => { const r = { roundId: RID, playerPubkey: entryKey, outcome, score, transcriptHash: new Uint8Array(32).fill(n),
+  const results = SEATS.slice(0, 5).map((s) => { const r = { roundId: RID, playerPubkey: entryKey, outcome, score, transcriptHash: transcriptBytesHash(Uint8Array.of(...entryId, 0xff)),
     simCoreHash: new Uint8Array(32).fill(7), nodePubkey: s.pubkey };
     return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret))); });
   return { entryId, entryKey, commit, salt, move, results };

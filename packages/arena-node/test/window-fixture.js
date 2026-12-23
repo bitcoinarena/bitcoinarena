@@ -140,7 +140,7 @@ export const wordsAt = (t) => {
  * and the winner stopped delivering: nineteen tests read FAILED, score 0, "recorded inputs, another run's beacon". The
  * same driver, run closed-loop in the world the signer nodes will replay; the world secret's last byte counts up from
  * WINNER's to the first whose drive delivers with a score by `ticks` (measured under RANDOMNESS: about one byte in eight
- * does, 0.2 s each). Anyone else, or no beacon, plays the tape above unchanged. Harness only.
+ * does, 0.2 s each). The loser: `loserFor`. Anyone else, or no beacon, plays the tape above unchanged. Harness only.
  */
 const _beaconWinners = new Map();
 const sameBytes = (a, b) => a && b && a.length === b.length && a.every((x, i) => x === b[i]);
@@ -182,8 +182,26 @@ export async function qualifiersUnder(randomness, n, ticks = WINNER.ticks) {
   return out.sort((a, b) => b.score - a.score);
 }
 
+/**
+ * THE SCRIPTED LOSER LOSES UNDER ANY BEACON: in about one of 500 the tape above delivers in its world too, and then no stake is lost and nobody is
+ * paid from one. The world secret's last byte counts up from LOSER's to the first world where the tape does not deliver, nearly always LOSER's own.
+ */
+const _beaconLosers = new Map();
+function loserFor(who, randomness) {
+  const key = `${toHex(randomness)}:${who.ticks}`;
+  for (let n = 0; n < 256 && !_beaconLosers.has(key); n++) {
+    const worldSecret = Uint8Array.from(LOSER.worldSecret);
+    worldSecret[31] = (LOSER.worldSecret[31] + n) & 255;
+    const st = loaded(init(seedWordForEntry({ playerPubkey: who.key, worldSecret, joinTick: 0 }, randomness)));
+    for (let t = 0; t < who.ticks && !CORE.result(st).outcome; t++) step(st, ...wordsAt(t));
+    if (CORE.result(st).outcome !== 'DELIVERED') _beaconLosers.set(key, { worldSecret, words: wordsAt });
+  }
+  return _beaconLosers.get(key);
+}
+
 export function playFor(who, randomness) {
   const plain = { worldSecret: who.worldSecret, words: who.words || wordsAt };
+  if (randomness && !sameBytes(randomness, RANDOMNESS) && !who.words && sameBytes(who.key, LOSER.key) && sameBytes(who.worldSecret, LOSER.worldSecret)) return loserFor(who, randomness);
   if (!randomness || sameBytes(randomness, RANDOMNESS) || !sameBytes(who.key, WINNER.key) || !sameBytes(who.worldSecret, WINNER.worldSecret)) return plain;
   const key = `${Buffer.from(randomness).toString('hex')}:${who.ticks}`;
   if (_beaconWinners.has(key)) return _beaconWinners.get(key);

@@ -14,6 +14,7 @@ import { h2hResultsHash, decodeH2hAudit } from '../../arena-protocol/src/h2h-aud
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { encodePlayerResult, resultId, joinSignedResult } from '../../arena-protocol/src/result.js';
 import { DELIVERED, FAILED } from '../../arena-protocol/src/payout.js';
+import { transcriptBytesHash } from '../../arena-protocol/src/posting.js';
 
 const { schnorr } = await import('@noble/curves/secp256k1.js');
 const node = (i) => { const secret = taggedHash('test/r41-h2h-seat', Uint8Array.of(i)); return { secret, pubkey: schnorr.getPublicKey(secret) }; };
@@ -26,7 +27,7 @@ const mk = (n, move, outcome, score) => {
   const entryKey = taggedHash('test/r41-h2h-key', Uint8Array.of(n)), salt = taggedHash('test/r41-h2h-salt', Uint8Array.of(n));
   const entryId = taggedHash('test/r41-h2h-entry', Uint8Array.of(n));
   const commit = headToHeadCommit({ roundId: RID, entryKey, move, salt });
-  const results = SEATS.slice(0, 5).map((s) => { const r = { roundId: RID, playerPubkey: entryKey, outcome, score, transcriptHash: new Uint8Array(32).fill(n),
+  const results = SEATS.slice(0, 5).map((s) => { const r = { roundId: RID, playerPubkey: entryKey, outcome, score, transcriptHash: transcriptBytesHash(Uint8Array.of(...entryId, 0xff)),
     simCoreHash: new Uint8Array(32).fill(7), nodePubkey: s.pubkey };
     return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), s.secret))); });
   return { entryId, entryKey, commit, salt, move, results, outcome, score };
@@ -38,11 +39,13 @@ const entryIdOf = (_e, bytes) => bytes;
 const decodeEntry = (bytes) => { const e = E.find((x) => toHex(x.entryId) === toHex(bytes)); return { sessionPubkey: e.entryKey, commit: e.commit, playerPubkey: e.entryKey }; };
 const row = (e) => ({ id: toHex(e.entryId), entry: toHex(e.entryId), results: e.results });
 const honestRun = { entries: E.map(row) };
-const dupRun = { entries: [row(A), row(B), row(A)] };   // the first seat's one change: A's row twice
+// the first seat's one change: A's row once more, or in place of B's (as many rows as the round has entries)
+const DUPS = { 'once more': [row(A), row(B), row(A)], 'in place of the other entry\'s': [row(A), row(A)] };
 const rev = { reveals: E.map((e) => ({ entry: toHex(e.entryId), move: e.move, salt: toHex(e.salt), receivedMs: Number(CLOSE + 500n) })) };
 const TRUE_HASH = h2hResultsHash(E.map((e) => ({ entryId: e.entryId, outcome: e.outcome, score: e.score })));
 
-test('r41-h2h-1: one seat\'s duplicated /audit-run row must not end the audit of the round for every drawn auditor', async () => {
+for (const [how, rows] of Object.entries(DUPS)) test(`r41-h2h-1: one seat\'s row ${how} must not end the audit of the round for every drawn auditor`, async () => {
+  const dupRun = { entries: rows };
   const fetcher = async (u) => {
     const bad = u.startsWith('http://seat-bad');
     return { ok: true, json: async () => (u.includes('/audit-run') ? (bad ? dupRun : honestRun) : rev) };
