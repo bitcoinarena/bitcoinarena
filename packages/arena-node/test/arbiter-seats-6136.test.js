@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #6136: one or two dishonest seats cannot change what the arbitration service pays; a made-up entry makes it wait. The service is run
+// kanban #6136: one or two dishonest seats cannot change what the arbitration service pays; it waits for an entry few seats list only where
+// that entry could change the result, as a seat's table does. The service is run
 // whole over the seven seats of a round that settled FINAL on a false run: C's claimed win, which took what A was owed (B lost).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -87,9 +88,10 @@ before(async () => {
       return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), secret))); });
     return row(entry, results, final(entry, body(results[0]), by));
   };
-  const A = other(0x11), B = other(0x22);
+  const A = other(0x11), B = other(0x22), A2 = { ...A, stakeLockOutpoint: { txid: b32(0x12), outIdx: 0n }, feeLockOutpoint: { txid: b32(0x12), outIdx: 1n } };
   const falseRun = held.map(body).find((r) => r.outcome === 'DELIVERED');
   rows = { A: settled(A, 'DELIVERED', contract.minScore + 10), B: settled(B, 'FAILED', 0), C: row(C, held, final(C, falseRun)) };
+  rows.A2 = settled(A2, 'DELIVERED', contract.minScore + 9);   // a second run of the winner, signed as the first
   // a stranger's entry with a large stake, its result and FINAL signed by the two dishonest seats' own keys and no other
   rows.stranger = settled({ ...other(0xee), stakeMsat: 100_000_000n }, 'DELIVERED', contract.minScore + 50, w.others.slice(0, 2));
   players = Object.fromEntries([['A', A], ['B', B], ['C', C]].map(([name, e]) => [toHex(e.playerPubkey), name]));
@@ -189,15 +191,15 @@ const madeUp = (row, player) => {
   const entry = { ...decodeEntryContract(fromHex(row.entry)), joinTick: 77 + player };
   return { ...row, id: toHex(entryId(entry)), entry: toHex(encodeEntryContract(entry)), finals: [] };
 };
-/** The ways a seat can answer GET /audit-run falsely; `waits`: a made-up entry cannot be told from an honest one few seats hold. */
+/** The ways a seat can answer GET /audit-run falsely: none of them changes what is paid, or holds it up. */
 const FORMS = {
   'the winner left out': { rows: (r) => r.filter((x) => x !== rows.A) },
   'a losing entry left out': { rows: (r) => r.filter((x) => x !== rows.B) },
   'a losing entry listed twice': { rows: (r) => [...r, rows.B] },
-  'a made-up entry of the loser': { rows: (r) => [...r, madeUp(rows.B, 1)], waits: true },
-  'a made-up entry of the winner': { rows: (r) => [...r, madeUp(rows.A, 2)], waits: true },
+  'a made-up entry of the loser': { rows: (r) => [...r, madeUp(rows.B, 1)] },
+  'a made-up entry of the winner': { rows: (r) => [...r, madeUp(rows.A, 2)] },
   'every entry left out': { rows: () => [] },
-  'a made-up entry of a stranger, signed by two': { rows: (r) => [...r, rows.stranger], waits: true },
+  'a made-up entry of a stranger, signed by two': { rows: (r) => [...r, rows.stranger] },
   'entries of the wrong type': { rows: (r) => r.map((x) => ({ ...x, results: ['zz'] })) },
   'entry bytes that are no entry': { rows: (r) => r.map((x) => ({ ...x, entry: '00' })) },
   'no JSON': { audit: [200, '{'] },
@@ -214,14 +216,38 @@ test('the honest round: the winner is paid what the false run took, and 1 to 3 s
   });
 });
 
-test('one and two dishonest seats of seven: the honest amounts, or a wait that names the entry - never other amounts', { concurrency: true, timeout: 170000 }, async (t) => {
+test('one and two dishonest seats of seven: the honest amounts', { concurrency: true, timeout: 170000 }, async (t) => {
   const want = await honest();
   await Promise.all(Object.entries(FORMS).flatMap(([form, lie]) => [1, 2].map((f) => t.test(`${f}: ${form}`, async () => {
     const got = await pooled(() => service(dishonest(f, lie)));
     t.diagnostic(`${f} dishonest, ${form}: ${got.paid ? JSON.stringify(got.paid) : 'waits'}`);
-    if (lie.waits) assert.match(got.why || JSON.stringify(got), /entry [0-9a-f]{16}: [0-9] seats list it, 4 are needed/);
-    else assert.deepEqual(got, want);
+    assert.deepEqual(got, want);
   }))));
+});
+
+test('an entry few seats list that could change the result is waited for, and the log says why it could', { concurrency: true, timeout: 120000 }, async (t) => {
+  const bare = { ...rows.C, results: [], finals: [] };
+  const ask = (holds, lacks, handled) => pooled(() => service(Object.fromEntries(Array.from({ length: 7 }, (_, i) => [i, { rows: () => (i < 2 ? holds : lacks) }])), { handled }));
+  await t.test('it has a run five signed', async () => {
+    const run = { ...rows.A2, finals: [] };
+    const got = await ask([...honestRows(), run], honestRows());
+    assert.match(got.why || JSON.stringify(got), new RegExp(`entry ${run.id.slice(0, 16)}: 2 seats list it, 4 are needed.*; it could matter: it has a run`));
+  });
+  await t.test('the table is another one with it', async () => {
+    const got = await ask([rows.A, rows.B, bare], [rows.A, rows.B]);
+    assert.match(got.why || JSON.stringify(got), new RegExp(`entry ${bare.id.slice(0, 16)}: 2 seats list it.*; it could matter: the table is another one`));
+  });
+  await t.test('after a slash of the round corrected the false run, any such entry', async () => {
+    const earlier = { round: toHex(w.rid), posted: 'ab'.repeat(32), done: true, settled: true, players: [], truth: [{ key: toHex(decodeEntryContract(fromHex(rows.C.entry)).playerPubkey), outcome: 'FAILED', score: 0 }] };
+    const got = await ask([...honestRows(), rows.stranger], honestRows(), { ['00'.repeat(32)]: earlier });
+    assert.match(got.why || JSON.stringify(got), /entry [0-9a-f]{16}: 2 seats list it, 4 are needed/);
+  });
+});
+
+test('of a winner\'s two entries with a run, the payout names the one a seat\'s table names', { timeout: 120000 }, async () => {
+  const got = await pooled(() => service(dishonest(7, { rows: (r) => [...r, rows.A2] })));
+  const row = got.kept?.players.map((p) => JSON.parse(p)).find((p) => players[p.key] === 'A');
+  assert.equal(row?.entry, [rows.A.id, rows.A2.id].sort().at(-1), got.why || JSON.stringify(got));
 });
 
 test('one seat that lists the proof and hands nothing usable beside it does not block it', { concurrency: true, timeout: 120000 }, async (t) => {
