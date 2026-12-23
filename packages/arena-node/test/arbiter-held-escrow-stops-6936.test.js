@@ -22,19 +22,10 @@ const STEPS = {
   'paid, no answer': () => ({ stopTool: { mode: 'pay', when: 'after' } }),
 };
 test('the service stopped at any step pays the same, once', { concurrency: true, timeout: 110000 }, async (t) => {
-  await Promise.all([
-    ...Object.entries(STEPS).map(([step, how]) => t.test(step, async (t2) => {
-      const s = await stage(t2, { listed: of(accused[2], 'pays', 'below') });
-      await s.run(how(s));
-      await s.run();
-      assert.deepEqual([s.paid(), s.slashes().length], [PAID, 1], s.out);
-    })),
-    t.test('a paying slash sent, no answer: the proof of another signer read ahead of it does not pay the loss again', async (t2) => {
-      const s = await stage(t2, { listed: of(accused[4], 'pays') });
-      await s.run(nth(1, 'sendrawtransaction', 'after')(s));
-      s.listed = [...of(accused[3], 'pays'), ...s.listed];
-      await s.run();
-      assert.deepEqual([s.paid().A, s.paid().others, s.slashes().length], [PAID.A, 0, 2], s.out);
-    }),
-  ]);
+  await Promise.all(Object.entries(STEPS).map(([step, how]) => t.test(step, async (t2) => {
+    const s = await stage(t2, { listed: of(accused[2], 'pays', 'below') });
+    await s.run(how(s));
+    await s.run();
+    assert.deepEqual([s.paid(), s.slashes().length], [PAID, 1], s.out);
+  })));
 });

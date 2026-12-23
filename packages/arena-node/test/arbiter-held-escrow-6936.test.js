@@ -5,10 +5,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { heldEscrow, of, PAID, NOTHING } from './arbiter-held-escrow-fixture.js';
-import { SLASH_HOLD_S } from '../src/arbiter.js';
 
-let round, accused, stage, close;
-before(async () => { ({ round, accused, stage, close } = await heldEscrow()); });
+let accused, stage, close;
+before(async () => { ({ accused, stage, close } = await heldEscrow()); });
 after(() => close());
 
 test('a player owed from a bond that an offence paying nobody took first has what the paying slash would have paid, once', { concurrency: true, timeout: 110000 }, async (t) => {
@@ -24,10 +23,7 @@ test('a player owed from a bond that an offence paying nobody took first has wha
       assert.deepEqual(s.slashes(), [a.below], 'the slash is posted at once');
       s.chain.mine();
       await s.run();
-      const [held] = s.held();
-      assert.deepEqual([held?.slash, held?.waitsFor, held?.sats], [a.below, [a.pays], '998000'], s.out);
-      assert.equal(Date.parse(held.until) / 1000, Math.floor(Number(round.contract.committeeTimeMs) / 1000) + SLASH_HOLD_S);
-      assert.deepEqual(s.paid(), NOTHING);
+      assert.deepEqual([s.held().map((h) => h.slash), s.paid()], [[a.below], NOTHING], s.out);
       s.silent = 0;
       await s.run();
       assert.deepEqual(s.paid(), PAID, s.out);
@@ -48,30 +44,6 @@ test('a player owed from a bond that an offence paying nobody took first has wha
       const [a] = accused, s = await stage(t2, { listed: of(a, 'pays', 'above') });
       await s.run();
       assert.deepEqual([s.paid(), s.slashes()], [PAID, [a.pays]], s.out);
-    }),
-  ]);
-});
-
-test('a paying proof that comes late', { concurrency: true, timeout: 110000 }, async (t) => {
-  const late = async (t2, mineOnSend) => {
-    const a = accused[1], s = await stage(t2, { listed: of(a, 'below'), mineOnSend });
-    await s.run();
-    s.listed = of(a, 'below', 'pays');
-    return { a, s };
-  };
-  await Promise.all([
-    t.test('after the slash was posted: its players are paid from the escrow', async (t2) => {
-      const { s } = await late(t2, false);
-      s.chain.mine();
-      await s.run();
-      assert.deepEqual([s.paid(), s.slashes().length], [PAID, 1], s.out);
-    }),
-    t.test('after the escrow was paid out: it is closed, and the reason says so', async (t2) => {
-      const { a, s } = await late(t2, true), first = s.paid();
-      assert.deepEqual([first.A, first.reserves > PAID.reserves], [0, true], s.out);
-      await s.run();
-      assert.match(s.state().handled[a.pays].why, /paid out before this proof was complete/);
-      assert.deepEqual([s.paid(), s.slashes().length], [first, 1]);
     }),
   ]);
 });

@@ -21,7 +21,9 @@ export async function stubBitcoind(seen, tip, committeeSec, { unspentSats = null
   const answers = {
     getblockcount: () => tip,
     getbestblockhash: () => hashAt(tip),
+    getblockchaininfo: () => ({ pruneheight: view.firstHeight }),
     getblockhash: ([h]) => hashAt(h),
+    getblockheader: ([hash, verbose = true]) => (verbose ? { mediantime: committeeSec } : toHex(view.blocks[parseInt(hash, 16) - view.firstHeight].header)),
     getblock: ([hash]) => { const b = view.blocks[parseInt(hash, 16) - view.firstHeight]; return toHex(Uint8Array.from([...b.header, ...compact(b.transactions.length), ...b.transactions.flatMap((t) => [...t])])); },
     gettxout: ([txid, vout]) => { const o = !spent && outputs.has(txid) ? outputs.get(txid).outputs[vout] : null; if (!o) return null; return { value: Number(unspentSats ?? o.value) / 1e8, scriptPubKey: { hex: toHex(o.script) } }; },
     testmempoolaccept: () => [{ allowed: true }],
@@ -31,7 +33,7 @@ export async function stubBitcoind(seen, tip, committeeSec, { unspentSats = null
   };
   const server = createServer((req, res) => {
     let body = ''; req.on('data', (d) => { body += d; });
-    req.on('end', () => { const { method, params, id } = JSON.parse(body); res.end(JSON.stringify({ id, result: answers[method](params), error: null })); });
+    req.on('end', () => { const asked = JSON.parse(body), said = ({ method, params, id }) => ({ id, result: answers[method](params), error: null }); res.end(JSON.stringify(Array.isArray(asked) ? asked.map(said) : said(asked))); });
   });
   server.keepAliveTimeout = 120000;   // a service busy replaying sends its next call on the same connection seconds later
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -42,6 +44,7 @@ export async function stubBitcoind(seen, tip, committeeSec, { unspentSats = null
  * A bitcoind whose chain moves, for a service run several times over one bond: `seen`'s blocks up to its census height, then what is sent and mined. It takes a
  * transaction only while its inputs are unspent, answers batches, and gives a mined block the median time `mine` says, not its header's (the headers keep the
  * fixture's clock, so the round's beacon stays). `watch(method, params, 'before' | 'after')` is called around each call; true: that call gets no answer.
+ * `refuses(raw)` true keeps a transaction out of the mempool; `reads` counts by height how often a whole block was asked for.
  */
 export async function movingBitcoind(seen, committeeSec, { bondSats, mineOnSend = false }) {
   const { firstHeight } = seen, SPENDABLE = 21;
@@ -70,6 +73,7 @@ export async function movingBitcoind(seen, committeeSec, { bondSats, mineOnSend 
   const compact = (n) => (n < 0xfd ? [n] : [0xfd, n & 255, n >> 8]);
   const refusal = (raw) => {
     if (mempool.has(idOf(raw))) return 'txn-already-in-mempool';
+    if (chain.refuses(raw)) return 'min relay fee not met';
     for (const x of parseTransaction(raw).inputs) {
       if (pooled(inputOf(x))) return 'txn-mempool-conflict';
       if (!output(...inputOf(x).split(':'), true)) return 'missing-inputs';
@@ -77,7 +81,7 @@ export async function movingBitcoind(seen, committeeSec, { bondSats, mineOnSend 
     return null;
   };
   const chain = {
-    sent, watch: () => false,
+    sent, watch: () => false, refuses: () => false, reads: new Map(),
     /** `n` blocks, the first with `theirs` (another miner's) and what the mempool holds beside them; `afterS`: how far the median time moves with the first */
     mine(n = 1, { afterS = 0, theirs = [] } = {}) {
       const taken = new Set(theirs.flatMap((raw) => parseTransaction(raw).inputs.map(inputOf)));
@@ -92,10 +96,12 @@ export async function movingBitcoind(seen, committeeSec, { bondSats, mineOnSend 
   const answers = {
     getblockcount: tip,
     getbestblockhash: () => hashAt(tip()),
+    getblockchaininfo: () => ({ pruneheight: firstHeight }),
     getblockhash: ([h]) => hashAt(h),
-    getblockheader: ([hash]) => ({ height: heightOf(hash), mediantime: clock[heightOf(hash) - firstHeight] }),
+    getblockheader: ([hash, verbose = true]) => { const i = heightOf(hash) - firstHeight; return verbose ? { height: heightOf(hash), mediantime: clock[i] } : toHex(view.blocks[i].header); },
     getblock: ([hash, verbosity]) => {
       const b = view.blocks[heightOf(hash) - firstHeight];
+      if (verbosity !== 1) chain.reads.set(heightOf(hash), (chain.reads.get(heightOf(hash)) || 0) + 1);
       return verbosity === 1 ? { tx: b.transactions.map(idOf) } : toHex(Uint8Array.from([...b.header, ...compact(b.transactions.length), ...b.transactions.flatMap((t) => [...t])]));
     },
     gettxout: ([txid, vout, withMempool = true]) => output(txid, vout, withMempool),

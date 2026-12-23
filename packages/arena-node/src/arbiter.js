@@ -47,7 +47,7 @@ import { decodeEntryContract, entryId as entryIdOf, entryFederation } from '../.
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { liquidationSchedule } from '../../arena-protocol/src/federation-slash.js';
 import { splitSignedResult, decodePlayerResult, resultId } from '../../arena-protocol/src/result.js';
-import { arbitrationSpend, arbitrationSighash, arbitrationWitness, arbitrationTransaction, escrowOutput, escrowSpend, escrowSplitSpend } from '../../arena-protocol/src/arbitration-tx.js';
+import { arbitrationSpend, arbitrationSighash, arbitrationWitness, arbitrationTransaction, arbitrationCommitmentIn, escrowOutput, escrowSpend, escrowSplitSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { bondOutputKey, bondInternalKey, slashLeaf, tapLeafHash, controlBlockFor, bondMaturityOf } from '../../arena-protocol/src/bond-script.js';
 import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
@@ -57,6 +57,8 @@ import { resultOfAnother, runId, verifiedFinal } from './verdict.js';
 import { entryForSlash } from './slash-owing.js';
 import { REMAINDER_FEE_MARGIN_MSAT } from './liquidation-claims.js';
 import { tweakPoint, combine, pointFromScalar } from './curve.js';
+import { blocksOver } from './chain-rpc.js';
+import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { keyedPay, payoutOf, PAYOUT, runPayouts } from './keyed-payout.js';
 import { nonceGen, bondSigningContext, bondPartialSign, MusigError } from './musig2.js';
 import { pluginForRound, hostedPlugins, itemUnlocksOf } from './plugins.js';
@@ -421,6 +423,7 @@ export function settledEntries({ run, roundId, contract, committee, finalAfterMs
   });
 }
 
+const SLASH_HINT = 'arena';
 /**
  * THE SLASHING TRANSACTION FOR A JUDGED PROOF, unsigned: its sighash and what its witness needs, and what it pays (§5A.3).
  * `bond` is { txid (internal order), vout, value (BigInt sat), script } as the chain holds it; `advert` the accused's (its template and maturity
@@ -428,7 +431,7 @@ export function settledEntries({ run, roundId, contract, committee, finalAfterMs
  * `truth` the corrections earlier proofs of this round made ([{ pubkey, outcome, score }]), `paid` what they pay (key hex -> msat): a late objection
  * adds its own. Only a run proven FINAL can have cost anybody: after an objection in time the result was corrected before any money moved.
  */
-export function buildSlash({ verdict, bond, advert, contract, roundId, slashHeight, tipHeight, entries, signed = verdict.signed, truth = [], paid = new Map(), payoutShares = null, set, feeSats = 2000n, hint = new TextEncoder().encode('arena') }) {
+export function buildSlash({ verdict, bond, advert, contract, roundId, slashHeight, tipHeight, entries, signed = verdict.signed, truth = [], paid = new Map(), payoutShares = null, set, feeSats = 2000n, hint = new TextEncoder().encode(SLASH_HINT) }) {
   const h = slashHeightIsValid({ slashHeight, censusHeight: contract.censusHeight, tipHeight });
   if (!h.ok) return { ok: false, why: h.why };
   const pays = slashPays({ escrowSats: bond.value - feeSats, verdict, entries, contract, roundId, signed, truth, paid, payoutShares });
@@ -437,6 +440,7 @@ export function buildSlash({ verdict, bond, advert, contract, roundId, slashHeig
   return spend.ok ? { ...spend, distribution: pays.distribution, truth: pays.truth } : spend;
 }
 
+export const bondKey = (bond) => `${bond.txid}:${bond.vout}`;
 /** What a judged proof pays out of an escrow of `escrowSats`: its own slash's, or one another slash of the same bond left unpaid (kanban #6936). */
 export function slashPays({ escrowSats, verdict, entries, contract, roundId, signed = verdict.signed, truth = [], paid = new Map(), payoutShares = null }) {
   const owed = slashLosses({ verdict, entries, contract, roundId, signed, truth, payoutShares });
@@ -444,20 +448,66 @@ export function slashPays({ escrowSats, verdict, entries, contract, roundId, sig
   try { return { ok: true, distribution: slashDistribution({ escrowSats, roundId, contract, losses: owed.losses, paid }), truth: owed.truth }; } catch (e) { return { ok: false, why: e.message }; }
 }
 
-/** How long the escrow of a slash that paid nobody waits for a proof against the same bond that would pay players (kanban #6936): 30 days. */
+async function medianTimeAt(rpc, height) {
+  const at = Number((await rpc('getblockheader', [await rpc('getblockhash', [height])])).mediantime);
+  if (!Number.isFinite(at)) throw new Error('the chain gives no median time');
+  return at;
+}
+/** How long the escrow of a slash that paid nobody is held for a proof against the same bond that would pay players (kanban #6936): 30 days. */
 export const SLASH_HOLD_S = 30 * 24 * 3600;
 /**
- * WHEN THAT WAIT ENDS, by the chain's median time from the slash's own block, so neither a restart nor a lost state file moves it. Answers
+ * WHEN THAT ENDS, by the chain's median time from the slash's own block, so neither a restart nor a lost state file moves it. Answers
  * { untilS, over }, or null while the slash `txid` has no confirmed, unspent escrow.
  */
 export async function slashHold(rpc, txid) {
   const o = await rpc('gettxout', [txid, 1, false]);
   if (!o || !(o.confirmations >= 1)) return null;
   const tip = Number(await rpc('getblockcount'));
-  const medianAt = async (h) => Number((await rpc('getblockheader', [await rpc('getblockhash', [h])])).mediantime);
-  const untilS = await medianAt(tip - o.confirmations + 1) + SLASH_HOLD_S;
-  if (!Number.isFinite(untilS)) throw new Error('the chain gives no median time');
-  return { untilS, over: await medianAt(tip) >= untilS };
+  const untilS = await medianTimeAt(rpc, tip - o.confirmations + 1) + SLASH_HOLD_S;
+  return { untilS, over: await medianTimeAt(rpc, tip) >= untilS };
+}
+
+/** How far back this set's slashes are looked for: as long as an escrow is held, and five days in which an arbiter that was down still finds one unspent. */
+export const SLASH_SCAN_S = SLASH_HOLD_S + 5 * 24 * 3600;
+/** The newest blocks are read again each time, for another branch may replace them; what the blocks below them hold is kept. */
+export const SLASH_SCAN_TOP = 100;
+const SLASH_SCAN_STEP = 32;
+/**
+ * THE SLASHES OF THIS SET AS ITS CHAIN SHOWS THEM (kanban #6936): path B of a bond - its script is this set's slash leaf, so k members signed it - with the
+ * commitment to its proof and this set's escrow. One into a federation's liquidation escrow (buildAbandonedSlash) is none: its hint names that federation.
+ * `kept` { next, found } is the caller's state, written by `keep` after each step: a block below `next` is read once, and a stop goes on where it was.
+ * Answers () -> bondKey -> { bond: { txid, vout }, proof, txid, slashHeight, escrowSats }, ids in display order.
+ */
+export function slashReader({ rpc, set, kept, keep = () => {}, cache = null }) {
+  const escrow = escrowOutput({ arbitrationKeys: set.keys, k: set.k }, { tweakPoint, combine }), script = toHex(escrow.script), leaf = toHex(escrow.leafScript);
+  const shown = (txid) => toHex([...txid].reverse());
+  const slashIn = (raw) => {
+    if (!Buffer.from(raw.buffer, raw.byteOffset, raw.length).includes(escrow.script)) return [];
+    const t = parseTransaction(raw), c = arbitrationCommitmentIn(t.outputs), [input] = t.inputs, spentBy = t.witnesses[0]?.at(-2);
+    if (!c || new TextDecoder().decode(c.hint) !== SLASH_HINT || !spentBy || toHex(spentBy) !== leaf || !t.outputs[1] || toHex(t.outputs[1].script) !== script) return [];
+    return [{ bond: { txid: shown(input.previousTxid), vout: input.previousVout }, proof: toHex(c.proofId), txid: shown(t.txid), slashHeight: c.slashHeight, escrowSats: String(t.outputs[1].value) }];
+  };
+  const read = async (from, to, options) => (await blocksOver(rpc, from, to, options)).blocks.flatMap((b) => b.transactions.flatMap(slashIn));
+  // the first block of those days, by the median time, which never falls from one block to the next
+  const start = async (low, tip) => {
+    const afterS = await medianTimeAt(rpc, tip) - SLASH_SCAN_S;
+    let high = tip;
+    while (low < high) { const mid = Math.floor((low + high) / 2); if (await medianTimeAt(rpc, mid) > afterS) high = mid; else low = mid + 1; }
+    return low;
+  };
+  return async () => {
+    const tip = Number(await rpc('getblockcount'));
+    if (!(kept.next > tip - SLASH_SCAN_TOP)) {
+      const first = Number((await rpc('getblockchaininfo', [])).pruneheight || 0);   // what a pruned node no longer has cannot be read
+      Object.assign(kept, { next: Math.max(first, kept.next ?? await start(first, tip)), found: kept.found || [] });
+    }
+    while (kept.next <= tip - SLASH_SCAN_TOP) {
+      const to = Math.min(tip - SLASH_SCAN_TOP, kept.next + SLASH_SCAN_STEP - 1);
+      kept.found.push(...await read(kept.next, to));   // not through the cache: nothing asks for them again
+      kept.next = to + 1; keep();
+    }
+    return new Map([...kept.found, ...await read(kept.next, tip, { cache })].map((x) => [bondKey(x.bond), x]));
+  };
 }
 
 const isNamedClaim = (verdict) => verdict.offence === OFF_TABLE_CLAIM || verdict.offence === FORFEIT_OF_LOST_ENTRY;
@@ -1138,7 +1188,7 @@ export { REPLAY_CONTRADICTS, AUDIT_CONTRADICTED };
  * pubnonces; POST /musig/partial { sessionId, aggnonce } -> their partial signatures (each nonce used once); GET /status
  * -> the set and what it posted. `posted` is the arbiter loop's record of path B spends it broadcast.
  */
-export async function serveArbiter({ set, allow, port = 0, host = '127.0.0.1', posted = [], payouts = () => [], claims = null, liquidationPayouts = () => [], theftHeld = () => [], escrowsHeld = () => [] }) {
+export async function serveArbiter({ set, allow, port = 0, host = '127.0.0.1', posted = [], payouts = () => [], claims = null, liquidationPayouts = () => [], theftHeld = () => [], escrowsHeld = () => null }) {
   const { createServer } = await import('node:http');
   const party = musigParty({ set, allow });
   // ALL ARBITER BODIES SHARE ONE BUDGET, COUNTED ON BYTES RECEIVED (kanban #1911, #1953; 2.0 port: body-read.js's readBody stays the
@@ -1153,7 +1203,8 @@ export async function serveArbiter({ set, allow, port = 0, host = '127.0.0.1', p
     let url; try { url = new URL(req.url, 'http://x'); } catch { return answer(400, { ok: false, why: 'that request target is no URL' }); }
     if (req.method === 'GET' && url.pathname === '/status')
       // kanban #4492 (RULED comment 13863 point 4): a proven theft whose cap is unread holds its escrow in the set's client, named here
-      return answer(200, { network: set.network, k: set.k, members: set.members.map((m) => toHex(m.key)), posted, theftHeld: (() => { try { return theftHeld(); } catch { return []; } })(), escrowsHeld: escrowsHeld() });
+      return answer(200, { network: set.network, k: set.k, members: set.members.map((m) => toHex(m.key)), posted, theftHeld: (() => { try { return theftHeld(); } catch { return []; } })(), 
+        escrowsHeld: escrowsHeld(), ...(escrowsHeld() ? {} : { escrowsHeldWhy: 'not known yet: the first pass is not over' }) });
     // THE SLASH'S PAYOUTS: every share this set locked to a wronged player - round, entry, the player's refund
     // key, msat, and the pre-expired lock's outpoint - for one round with ?round=, else all; a page collects its own
     if (req.method === 'GET' && url.pathname === '/slash-payouts') {

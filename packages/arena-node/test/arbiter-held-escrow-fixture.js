@@ -23,7 +23,7 @@ const TOOL = process.env.ARBITER_TOOL || fileURLToPath(new URL('../tools/arbiter
 const RESERVES = toHex(refundKeyOf(schnorr.getPublicKey(b32(0x55))));
 const BOND_SATS = 1_000_000n, SLASH_FEE = 2000n, PEG_IN_FEE = 1000n;
 /** What A lost by the round, and what the bond pays when a paying proof alone takes it: every case with one bond is held against it. */
-export const LOSS = 190000;
+const LOSS = 190000;
 export const PAID = { A: LOSS, reserves: Number((BOND_SATS - SLASH_FEE - PEG_IN_FEE) * 1000n - REMAINDER_FEE_MARGIN_MSAT) - LOSS, others: 0 };
 export const NOTHING = { A: 0, reserves: 0, others: 0 };
 /** What an escrow pays that no player is owed from. */
@@ -57,6 +57,8 @@ console.log(JSON.stringify(out));
 `;
 
 const json = (value) => [200, JSON.stringify(value)];
+/** the proof the slash `raw` commits to; none in any other transaction */
+const proofIn = (raw) => { const c = arbitrationCommitmentIn(parseTransaction(raw).outputs); return c && toHex(c.proofId); };
 // each run is a process of its own: two at a time
 let running = 0; const queue = [];
 const pooled = async (run) => {
@@ -82,21 +84,22 @@ export async function heldEscrow(options) {
   let stages = 0;
 
   /**
-   * One stage, over any number of runs. `listed` are the [proof, node] every seat lists, `silent` how many seats give no answer about the round, `unserved` the
-   * proofs no seat hands out; all three may change between runs. With `mineOnSend` a transaction is in a block as soon as it is sent.
+   * One stage, over any number of runs. `listed` are the [proof, node] every seat lists, `silent` how many seats give no answer about the round, `refused` a proof
+   * whose slash the mempool does not take; all three may change between runs. With `mineOnSend` a transaction is in a block as soon as it is sent.
    */
-  async function stage(t, { listed, silent = 0, unserved = [], mineOnSend = true }) {
+  async function stage(t, { listed, silent = 0, refused = null, mineOnSend = true }) {
     const at = join(dir, `stage-${stages++}`), state = join(at, 'state.json'), client = join(at, 'client');
     mkdirSync(client, { recursive: true });
     const chain = await movingBitcoind(round.view, Math.floor(Number(round.contract.committeeTimeMs) / 1000), { bondSats: BOND_SATS, mineOnSend });
-    const s = { chain, listed, silent, unserved,
+    const s = { chain, listed, silent, refused,
       state: () => JSON.parse(readFileSync(state, 'utf8')),
       keepCopy: () => copyFileSync(state, `${state}.old`),
       putBackCopy: () => copyFileSync(`${state}.old`, state),
+      rewriteState: (change) => { const kept = s.state(); change(kept); writeFileSync(state, JSON.stringify(kept)); },
       loseState: () => renameSync(state, `${state}.lost`) };
+    chain.refuses = (raw) => !!s.refused && proofIn(raw) === s.refused;
     const doors = await seatDoors(w, async (i, path, announcements) => {
       if (path === '/slashes') return json({ slashes: s.listed.map(([proof, node]) => ({ proof, node })) });
-      if (path.startsWith('/slash/') && s.unserved.includes(path.slice(7))) return [503, ''];
       if (path.startsWith('/slash/') && round.proofs.has(path.slice(7))) return [200, Buffer.from(round.proofs.get(path.slice(7)))];
       if (path === '/address-announcements') return json({ announcements });
       if (path.startsWith('/audit-run')) return i < s.silent ? [503, ''] : json({ entries: [round.rows.A, round.rows.B, round.rows.C] });
@@ -132,7 +135,7 @@ export async function heldEscrow(options) {
       return sum;
     };
     /** the proofs whose slashes were sent, in order */
-    s.slashes = () => chain.sent.map((raw) => arbitrationCommitmentIn(parseTransaction(raw).outputs)).filter(Boolean).map((c) => toHex(c.proofId));
+    s.slashes = () => chain.sent.map(proofIn).filter(Boolean);
     return s;
   }
   return { round, accused, stage, close: async () => { await w.close(); rmSync(dir, { recursive: true, force: true }); } };

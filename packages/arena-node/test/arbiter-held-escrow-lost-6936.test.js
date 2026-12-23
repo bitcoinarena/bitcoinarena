@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// kanban #6936: the state file lost after an escrow was spent. No other bond pays its loss again, and what is told says whether the player was paid.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { heldEscrow, of, PAID, NOTHING } from './arbiter-held-escrow-fixture.js';
+
+let accused, stage, close;
+before(async () => { ({ accused, stage, close } = await heldEscrow()); });
+after(() => close());
+// the second signer's proof sorts before the first's: read in that order it would be paid the loss the first bond paid already
+const second = () => of(accused[3], 'pays');
+
+test('lost after the player was paid from the held escrow: that is told, with no alert', { timeout: 110000 }, async (t) => {
+  const mine = of(accused[4], 'pays', 'below'), s = await stage(t, { listed: of(accused[4], 'below') });
+  await s.run();
+  s.listed = mine;
+  await s.run();
+  assert.deepEqual(s.paid(), PAID, s.out);
+  s.loseState(); s.listed = [...mine, ...second()];
+  await s.run();
+  assert.match(s.out, /"paidBefore":1/);
+  assert.doesNotMatch(s.out, /"alert"/);
+  assert.deepEqual([s.paid(), s.slashes().length, s.held().map((h) => h.slash)], [PAID, 2, [accused[3].pays]], s.out);
+});
+
+test('lost after the escrow was spent and before the player was paid: an alert says that the player may be unpaid', { timeout: 110000 }, async (t) => {
+  const mine = of(accused[4], 'pays'), s = await stage(t, { listed: mine });
+  await s.run({ stopTool: { mode: 'pay', when: 'before' } });
+  s.loseState(); s.listed = [...mine, ...second()];
+  await s.run();
+  assert.match(s.out, /"alert":"its escrow is spent, and neither this state nor its client shows its players paid/);
+  assert.doesNotMatch(s.out, /"paidBefore"/);
+  assert.deepEqual([s.paid(), s.slashes().length], [NOTHING, 2], s.out);
+});

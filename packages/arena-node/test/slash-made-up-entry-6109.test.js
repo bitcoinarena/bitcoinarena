@@ -485,7 +485,7 @@ const tool = async (answer, held, { round, handled = {}, bondSats, payoutShares 
     seats: ['http://configured'], network: 'regtest', env: {}, fetch: null, verifySig: () => false, peerEndpointRefusal: () => null, LOOKBACK: 1, cache: null, keep: () => {}, state: { handled, intents: {} },
     get: async (url) => (url.endsWith('/address-announcements') ? { announcements: [] } : new Uint8Array(1)),
     auditRunFetch: () => async (url) => { const said = answer(Number(/node(\d)/.exec(url)[1])); if (!said) throw new Error('no answer'); return { ok: true, json: async () => ({ entries: said }) }; },
-    censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }),
+    censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }), headersFrom: async () => ({ headers: [], firstHeight: 0 }), MAX_HEADERS: 1,
     rpc: async () => ({ value: Number(bondSats) / 1e8, scriptPubKey: { hex: '00' }, txid: 'x' }), beaconFromChain: () => ({ ok: true, hash: b32(5) }), committeeSeedFromBeacon: () => ({ ok: true, seed: b32(5) }),
     drawCommittee: () => census, slotsForRole: () => 7, coreForRound: () => null, hostedPlugins: () => [], loadApps: async () => [], windowsOf: () => ({ finalAfterMs: FINAL_AFTER }), auditEligible, auditVrf: null,
     judgeProof: async () => verdict, judgeAuditProof: async () => verdict, judgeDoubleProof: () => verdict, payoutRuleOfRound: () => ({ ok: true, payoutShares }), set: { members: [], k: 0 }, PATH_B_FEE_SATS: 2000n,
