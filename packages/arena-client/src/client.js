@@ -65,6 +65,8 @@ import { decodeGhost } from '../../arena-protocol/src/ghost.js';
 import { TYPE_GHOST } from '../../arena-protocol/src/constants.js';
 import { playOwnerDigest } from '../../arena-protocol/src/play-owner.js';   // kanban #3764, #3799
 import { discover } from './directory.js';
+import { postEntryToSeats } from './entry-elsewhere.js';   // kanban #7028
+import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';
 import { readWithOneRetry, reasonUpTo } from './reread.js';   // reasonUpTo: kanban #4017
 import { readJsonUpTo } from './item-buy.js';   // kanban #4017
 import { NO_SHARES } from '../../arena-protocol/src/handout.js';
@@ -770,6 +772,7 @@ export class Client {
     // receipt must carry is known before a single mark is sent - no census,
     // no directory, nothing taken on a node's word.
     this.nodes = [...contract.nodes];
+    this.boundIdentity = bindsIdentity(contract.protocolVersion);
     this.gameVerifySlots = contract.gameVerifySlots || this.nodes.length;
     const mine = roundId(contract);
     // THE NODE'S ANSWER FOR THIS ROUND IS KEPT FOR THE PAGE (2026-10-02, the join's 2-3 s): POST /round took 1.4 s
@@ -797,13 +800,20 @@ export class Client {
     // THE ENTRY THE STAKE LOCK IS NAMED IN, KEPT BEFORE THE ENTRY GOES OUT (kanban #1162): a lock already named in another entry throws here,
     // and this entry is not sent - the seats that took the first refuse the lock under any other
     if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') this.stakeLock.onNamed(mine);
-    let r;
+    let r, asked = new Map();
     // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
     // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it)
     this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null);   // kanban #4601: and the round key's, given one
-    try { r = await postEntry(`${this.base}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders }); } catch (e) {
+    const body = encodeEntryContract(entry);
+    try {
+      const took = await postEntryToSeats({ home: this.base, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity,
+        fetcher: (...a) => fetch(...a), post: (seat) => postEntry(`${seat}/entry`, body, { headers: this.entryProofHeaders }) });
+      ({ answer: r, asked } = took);
+      // A SEAT THAT TOOK IT WHEN THE HOME SEAT DID NOT IS THE HOME SEAT FROM HERE (kanban #7028)
+      if (took.seat !== this.base) { const was = this.base; this.base = took.seat; this.deliverTo([was, ...this.peers]); }
+    } catch (e) {
       // a seat's own refusal stands; silence is asked about (kanban #3673)
-      if (/^the node refused the entry/.test(String(e && e.message))) throw e;
+      if (!e.unheard && /^the node refused the entry/.test(String(e && e.message))) throw e;
       const seats = [this.base, ...(Array.isArray(this.peers) ? this.peers : [])];
       if (!(await entryHeldAnywhere(mine, seats, { until: Date.now() + ENTRY_HELD_WAIT_MS }))) throw e;
       r = { status: 201, bytes: mine };
@@ -832,7 +842,7 @@ export class Client {
     // the peers that took the entry are the `needed` seats of the round's stake lock, join goes on - a peer still answering lands in
     // `peerJoins` when it does, and the lock hand-off below asks every seat again until each took the lock. Without a stake lock (no
     // count to go by) every peer's bounded answer is waited for, as before.
-    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity);
+    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity, asked);
 
     // AND THE STAKE LOCK GOES TO EVERY SIGNER NODE NOW THAT THE ENTRY IS THERE (§23.1
     // step 5, W1b). A signer node verifies it in the federation and only then counts
@@ -851,14 +861,14 @@ export class Client {
     return joined;
   }
 
-  #joinPeers(needed) {
+  #joinPeers(needed, asked) {
     const peers = this.peers;
     const joins = peers.map((base) => ({ base, ok: false, why: 'no answer yet', pending: true }));
     this.peerJoins = joins;
     if (!peers.length) return Promise.resolve(joins);
     return new Promise((done) => {
       let answered = 0, took = 1;   // the home seat took it
-      peers.forEach((base, i) => this.joinOn(base).then((j) => {
+      peers.forEach((base, i) => this.joinOn(base, asked.get(base)).then((j) => {
         joins[i] = j;
         answered++;
         if (j.ok) took++;
@@ -1026,15 +1036,15 @@ export class Client {
     });
   }
 
-  /** Signer nodes this client's entry on one other committee node. */
-  async joinOn(base) {
+  /** Signer nodes this client's entry on one other committee node; `posted`: its post already under way (postEntryToSeats). */
+  async joinOn(base, posted = null) {
     try {
-      const p = await entryAnswered((...a) => fetch(...a), `${base}/entry`, encodeEntryContract(this.joinedEntry), ENTRY_ANSWER_MS, this.entryProofHeaders || null);   // bounded (kanban #3596); with its proof (#3824)
+      const p = await (posted || entryAnswered((...a) => fetch(...a), `${base}/entry`, encodeEntryContract(this.joinedEntry), ENTRY_ANSWER_MS, this.entryProofHeaders || null));   // bounded (kanban #3596); with its proof (#3824)
       // and the player's claim on its locks (kanban #1897, #1938)
       if (p.status === 201 && this.stakeLock && typeof this.stakeLock.claimFor === 'function')
         (this.lockClaimed = this.lockClaimed || []).push(postLockClaim({ node: base, entryId: entryId(this.joinedEntry), claimFor: this.stakeLock.claimFor }));
       return { base, ok: p.status === 201, why: p.status === 201 ? null : entryWords(p.bytes) };
-    } catch (e) { return { base, ok: false, why: e.message }; }
+    } catch (e) { return { base, ok: false, why: String(e.message).replace(/^the node refused the entry: /, '') }; }
   }
 
   /**
