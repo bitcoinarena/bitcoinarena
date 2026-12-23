@@ -13,24 +13,26 @@ eachInItsProcess('a round outlives a close that fails', (check) => {
 
   check('who is in the round, never learned', (got) => assert.deepEqual(got, { exit: 0, again: true, after: 0 }));
 
-  // from 100 ms, doubling: at 0, 0.1, 0.3, 0.7 and 1.5 s, each a longer wait and so a line
-  check('a first close that fails every time', ({ exit, tries, said, paid }) => {
-    assert.deepEqual({ exit, said, paid }, { exit: 0, said: tries, paid: true });
-    assert.ok(tries >= 4 && tries <= 6, `${tries} closes in 2.5 s`);
-  });
+  // at 0 and 0.1 s, and then a minute later: the next start is sooner
+  check('a first close that fails every time', (got) => assert.deepEqual(got, { exit: 0, tries: 2, said: 2, paid: true }));
   check('a close that fails for three seconds', ({ tries, said, ...got }) => {
     assert.deepEqual(got, { exit: 0, state: 'ACCEPTED', settlements: 1, winnersPaid: 1 });
     assert.equal(said, tries);
-    assert.ok(tries >= 8 && tries <= 12, `${tries} closes at two seats in 3 s`);
+    assert.ok(tries >= 8 && tries <= 36, `${tries} closes at two seats in 3 s`);
   });
-  // two seats: waits of 0.1, 0.2 and 0.4 s are said once each, and the round is left after 2 s
-  for (const place of ['before its watch', 'in its watch']) {
-    check(`a close that fails for good, ${place}`, ({ tries, ...got }) => {
-      assert.deepEqual(got, { exit: 0, after: 0, said: 6, left: 2 });
-      assert.ok(tries >= 10 && tries <= 18, `${tries} closes`);
+  // two seats, a close every 0.4 s: each is said, and the round is left after 2 s
+  for (const place of ['before its watch', 'in its watch'])
+    check(`a close that fails for good, ${place}`, ({ tries, said, ...got }) => {
+      assert.deepEqual({ said, ...got }, { exit: 0, after: 0, said: tries - 2, left: 2 });
+      assert.ok(tries >= 8 && tries <= 16, `${tries} closes`);
     });
-    check(`the hour's closes are used up, ${place}`, (got) => assert.deepEqual(got, { exit: 0, tries: 8 }));
-  }
   check('another close comes before the one that waits', (got) => assert.deepEqual(got, { exit: 0, failed: 2, replays: 4 }));
+  for (const name of ['an honest round beside 43 that never close', 'an honest round whose passes are far apart'])
+    check(name, ({ ms, broken, ...got }) => {
+      assert.deepEqual(got, { exit: 0, before: 0, paid: true });
+      assert.ok(ms < 4000, `paid ${ms} ms after its fault was over: a turn is 1 s`);
+      assert.ok(broken.every((n) => n >= 43 && n <= 110), `${broken} closes of the 43`);
+    });
+  check('a second close beside the watch that stands', (got) => assert.deepEqual(got, { exit: 0, state: 'ACCEPTED', settlements: 1, winnersPaid: 1, goesOn: true, after: 0 }));
   check('a shutdown while a close waits to run again', (got) => assert.deepEqual(got, { exit: 0, again: true, after: 0 }));
 });

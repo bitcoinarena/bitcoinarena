@@ -222,7 +222,7 @@ CASES['a shutdown inside a pass'] = async () => {
 // ---- the first close of a paying round fails at every seat
 /** Two seats, two players, a stake lock each, a replayed game or (`rps`) a head-to-head one: what the federation took and paid once each seat's first close had failed. */
 const START = 300, TICKS = 600;
-const rpsRound = () => lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], finality: { everyMs: 100, maxEveryMs: 200, closeAgainMaxMs: 200 } }, minScore: 2, endMs: testNow() + Number(msForTicks(2 * START + TICKS).ms) + 6000,
+const rpsRound = () => lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], finality: { everyMs: 100, maxEveryMs: 200, closeTurnMs: 200 } }, minScore: 2, endMs: testNow() + Number(msForTicks(2 * START + TICKS).ms) + 6000,
   round: { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: TICKS, startDeadlineTicks: START } });
 async function paidAfter(fail, { rps = false, arm = null } = {}) {
   const threw = fail ? fail() : [];
@@ -347,19 +347,12 @@ const failCloses = (place, tries, healed = () => false) => (d) => onStore(d, (st
 for (const place of Object.keys(PLACES)) {
   CASES[`a close that fails for good, ${place}`] = async () => {
     const tries = [];
-    const w = await paying(failCloses(place, tries), { window: false, finality: { everyMs: 100, maxEveryMs: 200, closeAgainMaxMs: 400, closeGiveUpMs: 2000 } });
+    const w = await paying(failCloses(place, tries), { window: false, finality: { everyMs: 100, maxEveryMs: 200, closeTurnMs: 400, closeGiveUpMs: 2000 } });
     await wait(4500);
     const had = tries.length, said = saidLocked(), left = errors.filter((l) => l.endsWith('left to the next start')).length;
     await wait(1500);
     await w.close();
     return { tries: had, after: tries.length - had, said, left };
-  };
-  CASES[`the hour's closes are used up, ${place}`] = async () => {
-    const tries = [];
-    const w = await paying(failCloses(place, tries), { window: false, finality: { everyMs: 100, maxEveryMs: 200, closeAgainMaxMs: 200, failedClosesAnHour: 3 } });
-    await wait(3000);
-    await w.close();
-    return { tries: tries.length };
   };
 }
 CASES['a close that fails for three seconds'] = async () => {
@@ -369,7 +362,7 @@ CASES['a close that fails for three seconds'] = async () => {
   const w = await paying((d) => {
     fail(d);
     setTimeout(() => { if (!healed) { healed = true; got = { tries: tries.length, said: saidLocked() }; } }, 3000);
-  });
+  }, { finality: { everyMs: 100, closeTurnMs: 200 } });
   const paid = await paidOnce(w);
   await w.close();
   return { ...paid, ...got };
@@ -393,9 +386,80 @@ CASES['another close comes before the one that waits'] = async () => {
   await w.close();
   return { failed: tries.length, replays };
 };
+/** 43 more rounds at this seat, copies of `w`'s, whose replays throw every time. Returns how often one did. */
+const BROKEN = 'the replays of this round do not end';
+async function brokenRounds(d, w) {
+  const { db } = d.round, tries = [];
+  const row = db.prepare('SELECT * FROM rounds WHERE round_id = ?').get(w.rid);
+  const ids = new Set(Array.from({ length: 43 }, () => randomBytes(32).toString('hex')));
+  const { settleRound } = d.verifier;
+  d.verifier.settleRound = function (rid, ...args) { if (!ids.has(toHex(rid))) return settleRound.call(this, rid, ...args); tries.push(rid); return Promise.reject(new Error(BROKEN)); };
+  for (const id of ids) {
+    db.prepare(`INSERT INTO rounds (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values({ ...row, round_id: Buffer.from(id, 'hex'), state: 0 }));
+    await tell(d.port, `close ${id}`);
+  }
+  return tries;
+}
+/** A paying round whose closes fail in its watch for some seconds, longer than the wait after which a watch that never closed is left, at seats where 43 others never close. */
+const honest = (finality, atLeast, failsMs) => async () => {
+  const tries = [], broken = [];
+  let healed = false;
+  const w = await paying(null, { finality: { everyMs: 100, closeTurnMs: 1000, closeGiveUpMs: 2000, ...finality }, inside: async (x) => {
+    for (const d of x.nodes) { broken.push(await brokenRounds(d, x)); failCloses('in its watch', tries, () => healed)(d); }
+    await wait(1000);   // each of them has failed twice
+  } });
+  await until(() => tries.length >= atLeast, 30000);
+  await wait(failsMs);
+  healed = true;
+  const from = Date.now(), before = w.port.settlements.length;
+  const paid = await until(() => w.port.settlements.length === 1, 20000);
+  const ms = Date.now() - from, got = broken.map((b) => b.length);
+  await w.close();
+  return { before, paid, ms, broken: got };
+};
+CASES['an honest round beside 43 that never close'] = honest({ maxEveryMs: 200 }, 4, 3000);
+CASES['an honest round whose passes are far apart'] = honest({ everyMs: 6000 }, 6, 300);   // a turn, 1 s, does not wait for the next pass
+/** A round whose watch stands and fails is closed a second time, which fails before its watch: each waits on its own, and the watch's close returning ends neither the other's wait nor the seat. */
+CASES['a second close beside the watch that stands'] = async () => {
+  const inside = [], before = [];
+  let watchHealed = false, healed = false;
+  const again = new Set();
+  const w = await paying((d) => {
+    onStore(d, (stack) => {
+      const at = stack.split('\n')[2];
+      if (!watchHealed && PLACES['in its watch'].test(at)) { inside.push(d); return locked(); }
+      if (!healed && again.has(d) && PLACES['before its watch'].test(at)) { before.push(d); return locked(); }
+      return null;
+    });
+  }, { window: false, finality: { everyMs: 100, maxEveryMs: 100, closeTurnMs: 1000 } });
+  assert.ok(await until(() => new Set(inside).size === 2, 5000), 'each watch stands');
+  for (const d of w.nodes) {
+    again.add(d);
+    d.round.db.prepare('UPDATE rounds SET state = 0 WHERE round_id = ?').run(w.rid);
+    await tell(d.port, `close ${toHex(w.rid)}`);
+  }
+  assert.ok(await until(() => new Set(before).size === 2, 5000), 'each second close threw');
+  for (const d of w.nodes) await brokenRounds(d, w);
+  await wait(1500);
+  const { now } = Date;
+  Date.now = () => now() + 3601000;   // an hour later
+  watchHealed = true;
+  await wait(1500);
+  const had = before.length;
+  await wait(2500);
+  const goesOn = before.length > had;
+  healed = true;
+  skipTo(Number(windowsOf(w.c).finalAfterMs) + 50);
+  const got = await paidOnce(w);
+  await wait(1500);
+  const last = before.length;
+  await wait(1500);
+  await w.close();
+  return { ...got, goesOn, after: before.length - last };
+};
 CASES['a shutdown while a close waits to run again'] = async () => {
   const tries = [];
-  const w = await paying(failCloses('before its watch', tries), { window: false });
+  const w = await paying(failCloses('before its watch', tries), { window: false, finality: { everyMs: 100, closeTurnMs: 300 } });
   await wait(500);
   await w.close();
   const had = tries.length;
