@@ -11,12 +11,13 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 const KEPT_AFTER_SPENT_SEC = 31 * 86400;
 /**
  * `round`: the rows of one round's bonds, each `closed` (nothing more is proven for its escrow: the closing is on the chain, or its table held nothing back) and `emptied` (nothing is left
- * in its escrow, or it has none). `start`: one of them, `spentSec` the median time of the block that spent its hold, null while none did.
+ * in its escrow, or it has none). `closing`: its closing is on the chain. `start`: one of them, `spentSec` the median time of the block that spent its hold, null while none did.
  */
 export const keptUntil = Object.freeze({
   /** The start row and its fraud proof. */
   start: (start, round, tipSec) => round.some((h) => !h.emptied) || start.spentSec === null || tipSec - start.spentSec <= KEPT_AFTER_SPENT_SEC,
-  entryProofs: (round) => round.some((h) => !h.emptied),
+  /** A later bond's closing reads the round's first one, so only a round without any still needs them (spec ruling, #6134 comment 19724). */
+  entryProofs: (round) => !round.some((h) => h.closing) || round.some((h) => !h.emptied),
   transcripts: (round) => round.some((h) => !h.closed),
 });
 /** A run a proof may rest its transcript on: this many seats signed it, and fewer than five FINALs name it, which would tie it to its entry without one. */
@@ -43,7 +44,7 @@ export const roundBonds = (db, rid) => [...db.prepare('SELECT * FROM slash_holds
   .sort((a, b) => a.height - b.height || (a.proof_id < b.proof_id ? -1 : a.proof_id > b.proof_id ? 1 : 0));
 
 /**
- * Made by slash-escrow-run.js with its reads: `secAt(height, tip)`, `readSpender(row, tip)`, `holdLeft(row)`; `escrowLeft(start, tip)` -> { closed, emptied } of a confirmed table's escrow,
+ * Made by slash-escrow-run.js with its reads: `secAt(height, tip)`, `readSpender(row, tip)`, `holdLeft(row)`; `escrowLeft(start, tip)` -> { closed, emptied, closing } of a confirmed table's escrow,
  * null while it is not read.
  */
 export function createSlashKeep({ db, secAt, readSpender, holdLeft, escrowLeft, log }) {
@@ -51,7 +52,7 @@ export function createSlashKeep({ db, secAt, readSpender, holdLeft, escrowLeft, 
   // A START WHOSE ROW HAS GONE: enough to find its table by its round, and to know it when a peer still names it
   db.exec('CREATE TABLE IF NOT EXISTS slash_ended (start TEXT PRIMARY KEY, height INTEGER NOT NULL, round_id TEXT, proof_id TEXT, node TEXT NOT NULL)');
 
-  /** What the chain says of a bond at `tip`: { spentAt, closed, emptied }. */
+  /** What the chain says of a bond at `tip`: { spentAt, closed, emptied, closing }. */
   async function standOf(h, tip) {
     await readSpender(h, tip);
     const left = await holdLeft(h);
@@ -72,7 +73,7 @@ export function createSlashKeep({ db, secAt, readSpender, holdLeft, escrowLeft, 
     const tipSec = await secAt(tip, tip), rows = db.prepare('SELECT * FROM slash_holds').all();
     for (const h of rows) {
       const s = await standOf(h, tip).catch(() => ({ spentAt: null, closed: false, emptied: false }));
-      Object.assign(h, { closed: s.closed ? 1 : 0, emptied: s.emptied ? 1 : 0, spentSec: Number.isInteger(s.spentAt) ? await secAt(s.spentAt, tip) : null });
+      Object.assign(h, { closed: s.closed ? 1 : 0, emptied: s.emptied ? 1 : 0, closing: s.closing === true, spentSec: Number.isInteger(s.spentAt) ? await secAt(s.spentAt, tip) : null });
       db.prepare('UPDATE slash_holds SET closed = ?, emptied = ? WHERE start = ?').run(h.closed, h.emptied, h.start);
     }
     for (const round of byRound(rows).values()) {

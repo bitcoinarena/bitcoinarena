@@ -6,11 +6,17 @@
 // its spend left under that key is unspent.
 //
 // FROM THE CHAIN ALONE, so every node plans the same reshares, one that never heard of the slash too. A stranger prolongs nothing: a hold is there only by the census key's signature, and
-// what counts as left under the key are outputs of the transactions that spent the hold and then its escrow, never a payment to the same script from outside, nor the owner's return.
+// what counts as left under the key are outputs of the transactions that spent the hold and then its escrow, never a payment to the same script from outside, nor the owner's return. Nor
+// does an output below dust (spec ruling, #6134 comment 19724).
+//
+// FROM PROTOCOL 44 ON, AND THE CENSUS ITSELF SAYS WHETHER THAT IS IN FORCE: version-in-force.js over its own entries, as #3801's rule for a record's body. No height is named.
 import { candidatesIn, chainFactsAt, chainViewOf, slashStartOf } from './census.js';
+import { P2TR_DUST_SATS } from './arbitration-tx.js';
 import { medianTimePast } from './beacon.js';
 import { HOLD_INTERNAL_KEY, TAPLEAF_VERSION, escrowLeafOfRelease, fallbackLeaf, tapBranchHash, tapLeafHash, tapTweak } from './bond-script.js';
+import { SLASH_HELD_VERSION, SUPPORTED_PROTOCOL_VERSIONS, runsSlashHeld } from './constants.js';
 import { toHex } from './hash.js';
+import { versionInForce } from './version-in-force.js';
 
 export const CENSUS_KEY_HELD_SEC = 31 * 86400;
 
@@ -33,13 +39,13 @@ function escrowScriptOf(leaf, censusKey, { holdBlocks, fallbackBlocks }, tweakPo
   return `5120${toHex(tweakPoint(HOLD_INTERNAL_KEY, tapTweak(HOLD_INTERNAL_KEY, root)).outputKey)}`;
 }
 
-/** Whether an output to `script` of `spend`, or of a later spend of such an output, is unspent. */
+/** Whether an output to `script` of `spend`, or of a later spend of such an output, is unspent. One below dust is none. */
 function leftUnspent(facts, spend, script) {
   const open = [spend.tx];
   while (open.length) {
     const tx = open.pop(), txid = toHex(tx.txid);
     for (const [i, o] of tx.outputs.entries()) {
-      if (toHex(o.script) !== script) continue;
+      if (o.value < P2TR_DUST_SATS || toHex(o.script) !== script) continue;
       const next = spendOf(facts, `${txid}:${i}`);
       if (!next) return true;
       open.push(next.tx);
@@ -48,11 +54,16 @@ function leftUnspent(facts, spend, script) {
   return false;
 }
 
+/** Whether the census of these `entries` is one of protocol 44: the version in force over them. A regtest's always is, until builds list 44. */
+export const censusRunsHeld = (entries, network) => network === 'regtest'
+  || runsSlashHeld(versionInForce(entries, { network, versions: [...SUPPORTED_PROTOCOL_VERSIONS, SLASH_HELD_VERSION] }).version);
+
 /**
- * The keys that spent holds still name in the census at `height`: { key hex: how many holds }, beside that census' namedKeys. `view` the census' own; `clocks` the network's hold clocks
- * (slash-presig.js holdClocksOf); `tweakPoint` the caller's curve. Where the view is too short for a median time, the hold counts.
+ * The keys that spent holds still name in the census at `height`: { key hex: how many holds }, beside that census' namedKeys; none in a census below 44. `view` and `entries` the census'
+ * own; `clocks` the network's hold clocks (slash-presig.js holdClocksOf); `tweakPoint` the caller's curve. Where the view is too short for a median time, the hold counts.
  */
-export function censusKeysHeld(view, { height, network, clocks, tweakPoint }) {
+export function censusKeysHeld(view, { entries, height, network, clocks, tweakPoint }) {
+  if (!censusRunsHeld(entries, network)) return {};
   const chain = chainViewOf(view);
   if (!chain.ok) throw new Error(chain.why);
   const facts = chainFactsAt(chain.blocks, height), headers = chain.blocks.map((b) => b.header), secAt = (h) => medianTimePast(headers, chain.firstHeight, h), now = secAt(height);

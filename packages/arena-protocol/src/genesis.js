@@ -102,13 +102,6 @@ export function censusKeyFirstHeight(network, genesis = null) {
 }
 
 /**
- * FROM WHICH CENSUS A SPENT HOLD STILL NAMES ITS CENSUS KEY (kanban #6134, census-key-held.js). Every node plans the same reshares, so all of them start to read it at one census height,
- * named per network by the release that brings it, a height by which its seats run it. Null: not named, and a key is retired as before.
- */
-export const CENSUS_KEY_HELD_FROM = Object.freeze({ testnet4: null, regtest: 0, mainnet: null });
-export const censusKeyHeldFrom = (network) => CENSUS_KEY_HELD_FROM[network] ?? null;
-
-/**
  * WHERE A BOND IS TEMPLATE 3 OR NOTHING (5A.3B, RULED 2026-11-03, kanban #1065): template 2 counts for nothing there, so a node never falls back to it. With no census key read it posts no bond and
  * says why, by this name: that is real money locked in a bond that does not count. Every other network keeps template 2 where no key stands.
  */

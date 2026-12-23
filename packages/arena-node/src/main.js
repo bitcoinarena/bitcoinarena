@@ -76,7 +76,7 @@ import { createCensusKeyScan } from './census-key-chain.js';
 import { CensusKeyStore } from './census-key-store.js';
 import { createCensusKeyPoster, createFeeCoin } from './census-key-anchor.js';
 import { censusKeyContract, standingKeysName } from '../../arena-protocol/src/census-key.js';
-import { censusKeyFirstHeight, censusKeyHeldFrom, genesisFor } from '../../arena-protocol/src/genesis.js';
+import { censusKeyFirstHeight, genesisFor } from '../../arena-protocol/src/genesis.js';
 import { censusKeysHeld } from '../../arena-protocol/src/census-key-held.js';
 import { holdClocksOf } from '../../arena-protocol/src/slash-presig.js';
 import { tweakPoint } from './curve.js';
@@ -496,7 +496,7 @@ if (url) {
         await warmCensusView(viewRead, networkOf(contract.networkId));   // kanban #4063: its blocks read in slices, not in the census's one hold
         return viewRead;
       };
-      const derive = (view) => { const c = censusOfView(view, contract, { standingKeys, hosting: hosting ? hostingHolder : null }); return c.ok && also ? { ...c, ...also(view) } : c; };
+      const derive = (view) => { const c = censusOfView(view, contract, { standingKeys, hosting: hosting ? hostingHolder : null }); return c.ok && also ? { ...c, ...also(view, c) } : c; };
       const census = await censusWithFreshHashes({ read, derive, cache: blocksKept });
       // A REORG DURING THE READ IS NOT KEPT UNDER THE KEY'S HASH (kanban #1841): the key's hash is read first, the walk takes minutes
       // and reads the top heights last - a chain that moved to another branch meanwhile derived that branch's census, and kept under
@@ -932,12 +932,10 @@ if (url) {
         negated: zero.held.negated, shares: new Map(zero.held.shares.map(([x, v]) => [x, BigInt(`0x${v}`)])), commitments: zero.held.commitments.map(fromHex) });
       const blockHashAt = async (height) => { try { return String(await call('getblockhash', [height])); } catch { return null; } };
       const tipHeight = async () => Number(await call('getblockcount'));
-      const heldFrom = censusKeyHeldFrom(net), clocks = holdClocksOf(networkId);
-      const keyCensusRead = (height) => {
-        const reads = heldFrom !== null && height >= heldFrom;   // from there a census keeps the keys its spent holds name too, under a kind of its own: one kept before has none
-        return chainCensusKept(reads ? 'censuskey-held' : 'censuskey', toHexMain(networkId), height, censusKeyContract({ networkId, network: net, height, censusConfirmations }),
-          { hold: false, also: reads ? (view) => ({ heldKeys: censusKeysHeld(view, { height, network: net, clocks, tweakPoint }) }) : null });
-      };
+      const clocks = holdClocksOf(networkId);
+      // UNDER A KIND OF ITS OWN: a census an older build kept says nothing of the keys its spent holds name
+      const keyCensusRead = (height) => chainCensusKept('censuskey-held', toHexMain(networkId), height, censusKeyContract({ networkId, network: net, height, censusConfirmations }),
+        { hold: false, also: (view, { entries }) => ({ heldKeys: censusKeysHeld(view, { entries, height, network: net, clocks, tweakPoint }) }) });
       const keyCensusAt = async (height) => {
         const census = await keyCensusRead(height);
         if (!census.ok) console.error(`[census-key] no census at ${height}: ${census.why}`);

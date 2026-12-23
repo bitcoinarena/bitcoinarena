@@ -331,18 +331,18 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     playersFederation: ctx.playersFed, retired, rate: ctx.rate, panels: ctx.panels, fallbackBlocks: clocks.fallbackBlocks });
   /** What is left in an escrow cannot pay the smallest closing: it stays there, and blocks no other bond of the round. */
   const cannotClose = (ctx, w) => slashEscrowSpend({ ...spendInputs(ctx, w, ctx.panels ? 'release' : 'fallback'), loadHeight: 0, closing: { first: null, proofs: [], entriesFor: () => [] } }).spent === true;
-  const held = createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entriesAtTip, txOut, rawTx, spenderOf, fetchProof, judge, confirmedOf, contextOf, walk, signersOf, cannotClose, urlOf, fetchFn, getJson,
+  const held = createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entriesAtTip, txOut, rawTx, spenderOf, fetchProof, judge, confirmedOf, contextOf, walk, spendsOf, signersOf, cannotClose, urlOf, fetchFn, getJson,
     lossesOn, roundRules, ownProofs, log });
   /** Its turn to close, for an escrow that holds a part and has no closing yet; null where there is none to build. */
   const turnOf = async (ctx, w) => (holdsRest(ctx.table) && !closingRow(w.rows) ? held.mayClose(ctx) : null);
   const closingRow = (rows) => rows.find((r) => closingIn(new Uint8Array(r.outputs)));
-  /** How far the escrow of a confirmed table is, 6 blocks deep: `closed` its closing is there, or none is due; `emptied` nothing is left, or less than a spend's fee. Null: not read here. */
+  /** How far the escrow of a confirmed table is, 6 blocks deep: `closing` it is there; `closed` it is, or none is due; `emptied` nothing is left, or less than a spend's fee. Null: not read here. */
   async function escrowLeft(start, tip) {
     const ctx = await contextOf(start), w = ctx && await walk(ctx);
     if (!w) return null;
     const deep = (row) => !!row && Number.isInteger(row.height) && tip - row.height + 1 >= DEEP_BLOCKS;
-    const closed = !holdsRest(ctx.table) || deep(closingRow(w.rows));
-    return { closed, emptied: w.done ? deep(w.rows[w.rows.length - 1]) : closed && !!w.cur && holdsRest(ctx.table) && cannotClose(ctx, { ...w, rows: [] }) };
+    const closing = deep(closingRow(w.rows)), closed = !holdsRest(ctx.table) || closing;
+    return { closing, closed, emptied: w.done ? deep(w.rows[w.rows.length - 1]) : closed && !!w.cur && holdsRest(ctx.table) && cannotClose(ctx, { ...w, rows: [] }) };
   }
   const keep = createSlashKeep({ db, secAt: held.secAt, readSpender: held.readSpender, holdLeft: held.holdLeft, escrowLeft, log });
   const closesAt = (turn, w) => closingHeight(turn.close, w.cur.confHeight);

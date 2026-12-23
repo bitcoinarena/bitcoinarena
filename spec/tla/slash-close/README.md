@@ -100,6 +100,7 @@ a is owed 1, and 2 more if c is there and u is not; b is owed 1 if a is not ther
 - The load height a closing names. All signers name the same (`closingHeight`); a test covers signers that build hours apart, and the step of a week.
 - A seat whose Bitcoin node hands out no old blocks: it waits and says so. A test covers it.
 - A replaced block, fees, dust, a bond too small for the losses, more than two bonds, the real loss function.
+- That a later closing reads the first one's `entries` and no proofs. In the model it needs none either: `Count` and `Closes` take the set from `first.close`. A test covers a bond that starts when all proofs are gone.
 - How signatures are counted, and the choice between two runs of one entry (a counted run carries how its table read it; tests cover `entriesOf`). The model starts where a run has three or five signatures. Two first runs with five
   each need an honest seat to sign both. Tests with the real `joinAuditRuns`, `settledEntries`, `verifiedFinal` and `rerunIsAgreed` cover the counting: the last
   two count a member that signed twice for one run or for none today, so the design needs its own count.

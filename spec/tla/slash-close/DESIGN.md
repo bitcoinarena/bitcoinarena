@@ -38,7 +38,7 @@ There is no payment between the cap and the close, also when every unsure entry 
 - **The rest at the cap** stays in the escrow, all of it, if any entry is unsure. The reserves then get nothing yet. With no unsure entry it goes to the reserves, as today.
 - **Hold-all:** no player, no reserves. The filer's fee money and the fee go off, everything else is held.
 - **The round's first closing:** L(base + proven), less what is paid. The rest goes to the reserves. The base is the entries its table counted and the proofs it named; after a hold-all, those of the round's first confirmed table; without one, nothing (`C1`, `C2`). A counted run is read as its table read it: by five FINALs it stands beside a proven run, and of the two the lower hash counts; by five signatures a proven run replaces it.
-- **Later closings:** the first closing fixes the entries and `settled` for the round. A later one names it, reads the same, and pays only what that reading still owes. A proof that comes later counts for no bond of the round (`E7`).
+- **Later closings:** the first closing fixes the entries and `settled` for the round. A later one names it, reads the same, and pays only what that reading still owes. A proof that comes later counts for no bond of the round (`E7`). It reads this from the first closing's `entries` and needs no proof, however late its bond's slash starts (19724): a first closing that had enough has paid all it names, so a later one pays no player and the reserves get its rest. One that had too little names each player's part of what there was, not the loss: then the later one still reads the proofs the first one named (see Open).
 - **A later table** counts what the first confirmed table counted, and takes its `settled` (`F2`).
 - **After the round's first confirmed closing** a table or closing reads that closing's set and no other. Nothing is unsure, and a proof a signer holds beyond the set is no reason to refuse.
 - **A loss that cannot be read** (`slashLosses` is not ok, for example with no entry at all): the closing pays nobody and the rest goes to the reserves. A table is not signed if one of its readings cannot be read.
@@ -76,7 +76,7 @@ An entry is proven by any one of these, checked by each signer itself:
 | Signs if | the offence stands; its turn; same counted entries, same `settled`, same amounts; every `unsure` id is in a signed answer | the offence stands; the hold is unspent; it knows no complete table (`D4`) | its turn; base and amounts as it computes them from the proofs named |
 | Refuses | a proof missing that it holds; no rest held although it knows an unsure entry | any payment | a proof missing that it held in time; a closing without every proof of each closing it signed before for this escrow; after the round's first closing, any other set than that one's |
 | Accepts | a valid proof more; a rest held for a reason it does not know | | a valid proof more (`E3`); a second closing that only adds proofs (`E4`) |
-| Reads entries from | signed answers, proofs | nothing | the table on the chain, proofs |
+| Reads entries from | signed answers, proofs | nothing | the table on the chain, proofs; after the round's first closing, that one |
 | Reads holds, escrows, paid from | the chain | the chain | the chain |
 
 - It takes `proofs` and `unsure` from the proposal, fetches and checks what it lacks, keeps it, builds the spend itself and signs only if the bytes are equal. A proof first seen this way after the close is valid, but was not held in time.
@@ -96,9 +96,9 @@ An entry is proven by any one of these, checked by each signer itself:
 |---|---|---|
 | Fraud proof; start row, with `spent_txid` and `spent_height` | hold spent + 31 days, and until the round's last escrow is closed and empty | peers; checked by hash and against the block at that height |
 | Tables, closings | for good: they are few | peers; checked against the id on the chain (`E2`) |
-| Entry proofs, signed answers; contracts and results of the counted entries | until the round's last escrow is closed and empty | peers, by signature |
+| Entry proofs, signed answers; contracts and results of the counted entries | until the round has its first closing and its last escrow is closed and empty; a round without any closing keeps them | peers, by signature |
 | The transcript of a run that a proof of this slash rests on, and of no other run (the one exception to §34, `transcript-prune.js`) | from the moment the seat has read the fraud proof of a hold of that round, until the round's last escrow is closed. One already deleted is simply not there: the proof must then rest on FINALs or signed answers | peers, by its hash |
-| Census key named by the census, from the chain alone | hold spent + 31 days of median time, and while anything that hold's spend, or a later spend of its escrow, left under this key is unspent: an escrow made by the census key has no other key | chain |
+| Census key named by the census, from the chain alone, in a census of 44 or later | hold spent + 31 days of median time, and while anything of 330 sat or more that hold's spend, or a later spend of its escrow, left under this key is unspent: an escrow made by the census key has no other key | chain |
 | The holders' shares of that key, also through a reshare | until the round's last escrow is closed and empty | reshare |
 
 Holders and threshold are read for the key's generation at the height the spend names, not at the start's height.
@@ -118,14 +118,14 @@ What the round has paid is never read from unspent outputs: they are gone once a
 The first three rows are read 6 blocks deep.
 
 - **Key and shares are not the same question.** The key lives longer: it goes on being reshared. The shares a reshare replaced do not: they are dropped once its record is deeper than a reorg the scan follows (288 blocks), as before. They would open every bond and hold under that public key, not this escrow alone, to holders who have left and have nothing at stake. The escrow does not need them: the new holders sign for the same key, and a closing that names a height from before the reshare is signed with the shares of that time while they last, and at the next weekly height with the new ones.
-- **Every node must read the same key life**, or two of them plan different reshares. So it starts at one census height for all, `CENSUS_KEY_HELD_FROM` in `genesis.js`: 0 on regtest, not named yet on testnet4 and mainnet. Until it is named there, a key is retired as today once no bond and no hold output names it.
-- An output under the key too small to pay for its own spend keeps the key as any other does.
+- **Every node must read the same key life**, or two of them plan different reshares. So the census itself says whether it is one of 44 (`censusRunsHeld`): the version in force over its own entries (`version-in-force.js`: the census minimum of nodes in each role and 80 % of the bonded capital list it), as a federation record's body reads 42 off its census. Every node has the same entries, and no height is named. No build lists 44 yet, so on testnet4 and mainnet a key is retired as today, once no bond and no hold output names it. A regtest reads it at every height.
+- Only outputs of the protocol's own transactions count: the hold, and what its spend and the spends of its escrow leave. A payment from anybody else to the same script never does, whatever its size, nor does an output below dust (330 sat).
 - Version 1 escrows read their holders at the start's height and sign with the newest shares, as before.
 
 ### Open, for the spec
 
-1. A bond that starts after the round's last escrow is closed and empty: its closing must read the proofs the round's first closing named, and by the table above nobody has them. It would wait for good. Nothing limits today how late a round's bond may start.
-2. The height for `CENSUS_KEY_HELD_FROM` on testnet4 and mainnet.
+1. A first closing that could not pay the whole loss, and a bond of that round that starts after the proofs are gone. `entries` says what a closing pays, not the loss, so nobody can read what is still owed. That bond's closing waits and its rest stays in the escrow. We propose: a closing's `entries` name what each player is still owed, also where the escrow has less. What each gets of it follows from the escrow's value on the chain, and a later closing pays the difference.
+2. A later bond for another offence of the same round. The first closing names the losses of its own offence. By 19724 it is the round's one reading, so the later closing pays nothing for the other offence.
 
 ## Limits
 

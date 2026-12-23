@@ -182,8 +182,9 @@ test('an older seat, which answers with all it built, names its starts just as w
 
 // ---- UNTIL WHEN (slash-keep.js; the closings' own moments: slash-held-run.test.js) ----
 test('the rule of each kind, from what the chain says of the round\'s bonds', () => {
-  const DAY31 = 31 * 86400, h = (closed, emptied, spentSec) => ({ closed, emptied, spentSec }), open = h(0, 0, 100), closed = h(1, 0, 100), over = h(1, 1, 100), unspent = h(0, 0, null);
-  for (const [round, transcripts, entryProofs, start] of [[[open], true, true, true], [[closed], false, true, true], [[over], false, false, false], [[over, unspent], true, true, true], [[over, closed], false, true, true]]) {
+  const DAY31 = 31 * 86400, h = (closed, emptied, spentSec, closing = false) => ({ closed, emptied, spentSec, closing }), open = h(0, 0, 100), closed = h(1, 0, 100, true), over = h(1, 1, 100, true), unspent = h(0, 0, null), returned = h(1, 1, 100);
+  for (const [round, transcripts, entryProofs, start] of [[[open], true, true, true], [[closed], false, true, true], [[over], false, false, false], [[over, unspent], true, true, true], [[over, closed], false, true, true],
+    [[returned], false, true, false], [[returned, over], false, false, false]]) {
     assert.deepEqual([keptUntil.transcripts(round), keptUntil.entryProofs(round), keptUntil.start(round[0], round, 100 + DAY31 + 1)], [transcripts, entryProofs, start]);
   }
   assert.deepEqual([keptUntil.start(over, [over], 100 + DAY31), keptUntil.start(over, [over], 100 + DAY31 + 1)], [true, false]);

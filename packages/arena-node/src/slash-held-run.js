@@ -8,11 +8,13 @@
 //   THE CLOSING is built from the close + 6. Its lock time is one second before the close, so no block before the close can take it. All name one height for the reserves' load,
 //   whenever they build it (closingHeight), so a closing that waits for signers is one row at each, not one more an hour.
 //   THE ROUND'S FIRST CLOSING fixes what every later one reads. A closing pays each player its loss over those entries less what the round's tables and closings on the chain name.
+//   A first closing that had enough paid all of it: a later one owes nobody and asks for no proof, however late its bond started.
 //
 // The proofs go between the seats beside the pass, each signer in a lane of its own: a slow or lying one holds up nothing but what it was asked for.
 // What the round has paid is read from the chain, 6 blocks deep, never from signatures seen. What this seat cannot read is a wait, never a closing that pays nobody: that is only for
 // a complete set of entries whose loss the rule itself cannot say.
 import { FORFEIT_OF_LOST_ENTRY, OFF_TABLE_CLAIM, SLASH_TABLE_HELD_VERSION, decodeSlashEscrowOutputs, fraudProofHash, slashDistribution, slashEscrowOutputsId } from '../../arena-protocol/src/slash.js';
+import { escrowSlices } from '../../arena-protocol/src/slash-release.js';
 import { ENTRY_PROOF_MAX_FINALS, PROVEN_BY_FINALS, PROVEN_BY_LOCK_SET, decodeSlashEntryProof, encodeSlashEntryProof, entryProofStands } from '../../arena-protocol/src/slash-entry-proof.js';
 import { arbitrationCommitmentIn } from '../../arena-protocol/src/arbitration-tx.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
@@ -102,13 +104,13 @@ export function entriesAsRead({ entries, rows, shown, contract, rid }) {
 }
 
 /**
- * Made by slash-escrow-run.js with its own reads: `contextOf(start)` a confirmed escrow, `walk(ctx)` its spends on the chain, `signersOf(ctx)`, `cannotClose(ctx, w)` whether what is
+ * Made by slash-escrow-run.js with its own reads: `contextOf(start)` a confirmed escrow, `walk(ctx)` its spends on the chain, `spendsOf(rows)` them read, `signersOf(ctx)`, `cannotClose(ctx, w)` whether what is
  * left cannot pay a closing's fee. From the seat: `chainTimeAt(height)` a block's median time in ms; `roundRules(contract, rid)` -> { committee, headToHead }; `ownProofs(contract, rid)`
  * the entry proofs this seat's own round store makes; `rawTx(txid, near height)`; `spenderOf(txid, vout, from, to)` -> { txid, height } of what spent it in those blocks, or null;
  * `lossesOn({ contract, rid, held, entries: [{ entryId, runId (hex or null), finalProven }], shown (decoded proofs), settled })` ->
  * { ok, losses, entryIds } as lossesFor, { ok: false, unreadable: true } where the rule cannot say the loss of that whole set, { ok: false } where this seat lacks a record.
  */
-export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entriesAtTip, txOut, rawTx, spenderOf, fetchProof, judge, confirmedOf, contextOf, walk, signersOf, cannotClose, urlOf, fetchFn, getJson,
+export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entriesAtTip, txOut, rawTx, spenderOf, fetchProof, judge, confirmedOf, contextOf, walk, spendsOf, signersOf, cannotClose, urlOf, fetchFn, getJson,
   lossesOn, roundRules, ownProofs, log }) {
   db.exec(`CREATE TABLE IF NOT EXISTS slash_entry_proofs (round TEXT NOT NULL, id TEXT NOT NULL, bytes BLOB NOT NULL, seen_height INTEGER NOT NULL, handed INTEGER NOT NULL, PRIMARY KEY (round, id))`);
   // WHAT SPENT A HOLD: its transaction, its height and whether it names a table; `unspent_height` the last block up to which nothing did
@@ -359,8 +361,15 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     return verdicts.get(name) || null;
   }
 
+  /** Whether the closing in `row` had enough for every loss it read. One that had not names each player's part of what there was, and its bytes do not say the loss. */
+  function hadEnough(table, rows, row) {
+    const before = spendsOf(rows.slice(0, rows.indexOf(row))), [{ outputs, closing }] = spendsOf([row]), sum = (list, of) => list.reduce((a, x) => a + of(x), 0n);
+    const tableOwesSats = (sum(escrowSlices({ table, spends: before }).remaining, (e) => e.msat) + 999n) / 1000n;
+    return sum(closing.entries, (e) => e.lossMsat) < (sum(outputs, (o) => o.value) - tableOwesSats) * 1000n;
+  }
+
   /**
-   * IS IT THIS ESCROW'S TURN TO CLOSE, AND WHAT DOES THE ROUND'S CHAIN SAY? Answers { ok, door, close, held, first (the round's first closing and its outputs id, or null), base (the
+   * IS IT THIS ESCROW'S TURN TO CLOSE, AND WHAT DOES THE ROUND'S CHAIN SAY? Answers { ok, door, close, held, first (the round's first closing, its outputs id and `enough`, or null), base (the
    * entries and proofs every reading starts from, and `settled`), paid (Map player hex -> msat) } or { ok: false, why }: every wait of the design's "One payer at a time".
    */
   async function mayClose(ctx) {
@@ -395,7 +404,7 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
       if (at) {
         if (!deep(at.height)) return wait(`the closing of the hold ${h.start.slice(0, 16)} is not ${DEEP_BLOCKS} blocks deep`);
         const said = decodeSlashEscrowOutputs(new Uint8Array(at.outputs));
-        closings.push({ height: at.height, id: slashEscrowOutputsId(said), ...said.closing, table: conf.table });
+        closings.push({ height: at.height, id: slashEscrowOutputsId(said), ...said.closing, table: conf.table, enough: hadEnough(conf.table, w.rows, at) });
       } else if (i !== mine && w.wait) return wait(w.wait);
       else if (i < mine && !w.done && !cannotClose(other, w)) return wait(`the escrow of the earlier hold ${h.start.slice(0, 16)} is open`);
     }
@@ -437,6 +446,9 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
    */
   async function closingOf(ctx, turn, proofIds = null, from = []) {
     const { door, base, first } = turn, no = (why) => ({ ok: false, why });
+    const lockTime = turn.close.sec - 1;
+    // THE FIRST CLOSING IS THE ROUND'S ONE READING, on the chain for good, also when nobody has the proofs any more (spec ruling, #6134 comment 19724): what it names it has paid
+    if (first && first.enough) return { ok: true, closing: { first: first.id, proofs: [], entriesFor: () => [] }, lockTime };
     let names = [];
     if (!first) {
       if (proofIds && !proofIdsIn(proofIds)) return no(`a closing names at most ${PROOF_IDS_READ} proofs, in order`);
@@ -460,7 +472,7 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     if (!loss.ok) log(`[slash-escrow] the closing of ${ctx.start.slice(0, 16)} pays no player: ${loss.why}`);
     const entriesFor = (escrowSats) => [...slashDistribution({ escrowSats, roundId: ctx.roundId, contract: ctx.contract, losses: loss.ok ? loss.losses : new Map(), paid: turn.paid }).players]
       .filter(([, msat]) => msat > 0n).map(([k, msat]) => ({ entryId: loss.entryIds.get(k), playerPubkey: fromHex(k), lossMsat: msat })).sort((a, b) => compareBytes(a.entryId, b.entryId));
-    return { ok: true, closing: { first: first ? first.id : null, proofs: names.map((id) => fromHex(id)), entriesFor }, lockTime: turn.close.sec - 1 };
+    return { ok: true, closing: { first: first ? first.id : null, proofs: names.map((id) => fromHex(id)), entriesFor }, lockTime };
   }
 
   return { closeOf, secAt, readSpender, holdLeft, takeEntryProof, proofsOf, tend, ended, waitsOf, mayClose, closingOf };

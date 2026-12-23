@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { arbitrationCommitment, holdReturnSpend, holdSlashSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
-import { decodeSlashEscrowOutputs, encodeSlashEscrowOutputs, encodeSlashPayoutTable, slashEscrowOutputsId, slashPayoutTableId } from '../../arena-protocol/src/slash.js';
+import { decodeSlashEscrowOutputs, encodeSlashEscrowOutputs, encodeSlashPayoutTable, escrowTableSpend, slashEscrowOutputsId, slashPayoutTableId } from '../../arena-protocol/src/slash.js';
 import { escrowWitness, slashEscrowOutput, slashEscrowSpend } from '../../arena-protocol/src/slash-release.js';
 import { NO_RUN, PROVEN_BY_FINALS, PROVEN_BY_LOCK_SET, decodeSlashEntryProof, encodeSlashEntryProof } from '../../arena-protocol/src/slash-entry-proof.js';
 import { encodeEntryContract, entryId, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
@@ -161,10 +161,8 @@ function bondOf(n, { start = START, at = start + 2, over = {}, version = 2, spen
 
 function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, lossesOn = everyRunLoses(), federations = ROOMY, own = () => [], ports = true, holders = [], started = [], unreadAt = null, federationsAt = null, generations = null } = {}) {
   const c = chain(tip, timeWith(close)), urlOf = (k) => `http://seat-${k}`, made = new Map(), dbs = new Map(), logs = [], asked = [];
-  for (const b of bonds) {
-    if (!b.spent) c.add(b.hex, 0, BOND, b.script, b.start);
-    else b.table.outputs.forEach((o, i) => c.add(b.spendTxid, i + 1, o.value, o.script, b.at));
-  }
+  const onChain = (b) => (b.spent ? b.table.outputs.forEach((o, i) => c.add(b.spendTxid, i + 1, o.value, o.script, b.at)) : c.add(b.hex, 0, BOND, b.script, b.start));
+  bonds.forEach(onChain);
   const answer = (body, status = 200) => ({ ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) });
   const live = { ports, oldest: 0 };              // `oldest`: the shares of the generations before this epoch are gone, as a seat drops them
   const gens = generations || [FIRST_DEAL], genAt = (h) => gens.filter((g) => g.height <= h).at(-1), keyReads = [];
@@ -196,6 +194,10 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
   const byProof = new Map(bonds.map((b) => [toHex(b.table.proofId), b]));
   const rowsIn = (db, b) => db.prepare('INSERT INTO slash_holds (start, height, round_id, proof_id, node, bond, seen_ms, census_key, rate, hold_value, hold_script, slash_height) VALUES (?, ?, ?, ?, ?, ?, 0, ?, 2, ?, ?, ?)')
     .run(b.hex, b.start, b.known ? RID : null, toHex(b.table.proofId), b.node, `b${b.n}`, censusHex, Number(BOND), b.script, b.start - 1);
+  const atSeat = (db, b) => {
+    rowsIn(db, b);
+    if (b.spent) db.prepare("INSERT INTO slash_spends (start, path, table_id, tbl, txid, fee, made_ms) VALUES (?, ?, ?, ?, ?, 0, 0)").run(b.hex, b.path, b.tableId, b.bytes, b.spendTxid);
+  };
   const start = (p) => {
     const db = dbs.get(p.hex) || new DatabaseSync(':memory:'), s = {};
     s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db, tweakPoint, tipHeight: async () => c.tip, entriesAtTip: async () => census, rawTx: c.rawTx, spenderOf: c.spenderOf,
@@ -207,10 +209,7 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
       heldKey: (k, epoch) => sharesAt(p, k, epoch), thresholdOf: (k, h) => { keyReads.push(['threshold', h]); return (h === undefined ? gens.at(-1) : genAt(h)).threshold; },
       holdersOf: async (k, h) => { keyReads.push(['holders', h]); return holders.length ? genAt(h).holders.map(([x, xs]) => ({ key: x.hex, shares: xs.length })) : []; }, ...(generations ? { generationAt: (k, h) => genAt(h) } : {}), signer: () => s.signer, send: c.send, stepMs: 0, fetchFn, log: (x) => logs.push(x) });
     s.signer = createCensusSigner({ key: p.key, work: censusKeyWork, held: (k, epoch) => sharesAt(p, k, epoch), rosterOf: (k, h) => ({ total: 7, threshold: h.threshold }), check: (r) => s.run.checkOther(r) });
-    if (!dbs.has(p.hex)) for (const b of bonds) {
-      rowsIn(db, b);
-      if (b.spent) db.prepare("INSERT INTO slash_spends (start, path, table_id, tbl, txid, fee, made_ms) VALUES (?, ?, ?, ?, ?, 0, 0)").run(b.hex, b.path, b.tableId, b.bytes, b.spendTxid);
-    }
+    if (!dbs.has(p.hex)) for (const b of bonds) atSeat(db, b);
     dbs.set(p.hex, db); made.set(p.hex, s);
   };
   const who = holders.length ? holders : seats;
@@ -225,6 +224,8 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
     count: (p, table) => dbs.get(p.hex).prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n,
     /** That seat's store lost: every table empty but the start rows, which it reads off the chain again (slash-keeps-6134.test.js). */
     wipe: (p) => { dbs.set(p.hex, new DatabaseSync(':memory:')); start(p); for (const b of bonds) rowsIn(dbs.get(p.hex), b); },
+    /** A bond more of the round, slashed now. */
+    slash: (b) => { onChain(b); byProof.set(toHex(b.table.proofId), b); bonds.push(b); for (const db of dbs.values()) atSeat(db, b); },
     /** The escrow spends on the chain, read. */
     closings: () => c.mined.flatMap((m) => {
       const row = [...dbs.values()].map((db) => db.prepare('SELECT outputs, start FROM slash_escrow_props WHERE txid = ?').get(m.txid)).find(Boolean);
@@ -582,6 +583,69 @@ test('the entry proofs stay until the round\'s closing is 6 blocks deep, the sta
   }
   w.start(A[0]); await at(last + 2);
   assert.equal(w.count(A[0], 'slash_holds'), 0, 'and not read again after a restart');
+});
+
+/** The first bond's row gone, 31 days after its hold was spent; then a second bond of the round slashed, and the first block its closing may be built at. */
+async function slashedLate(w) {
+  let over = w.c.tip; while (w.c.timeOf(over) - w.c.timeOf(w.bonds[0].at) <= 31 * 86400) over++;
+  w.c.skip(over); await w.passAll();
+  assert.deepEqual([w.count(A[0], 'slash_holds'), w.count(A[0], 'slash_ended')], [0, 1]);
+  const kept = w.count(A[0], 'slash_entry_proofs'), late = bondOf(2, { start: over + 1 });
+  w.c.skip(late.at); w.slash(late); w.c.skip(late.at + 6); await w.passAll();
+  let close = late.start; while (w.c.timeOf(close) - w.c.timeOf(late.start) < SLASH_CLOSE_SEC) close++;
+  await toBuilt(w, close);
+  const said = await w.passAll();
+  return { kept, late, said };
+}
+/** The first bond's closing on the chain, 6 blocks deep. */
+async function firstClosed(w) {
+  await w.hand(A[0], proofOf(1));
+  await w.passAll();
+  await toBuilt(w);
+  await w.passAll(2);
+  w.c.mine(); w.c.skip(w.c.tip + 6); await w.passAll();
+}
+
+test('a bond slashed after the round\'s last escrow closed takes its entries from the first closing and closes, with no proof left at any seat', async () => {
+  const asked = [], w = world({ lossesOn: everyRunLoses(asked) });
+  await firstClosed(w);
+  const read = asked.length, { kept, late } = await slashedLate(w);
+  assert.equal(kept, 0);
+  assert.equal(w.c.mempool.length, 1);
+  w.c.mine();
+  const [x, y] = w.closings();
+  assert.deepEqual([x.pays, y.start, y.pays, y.named, toHex(y.closing.first)], [{ [playerOf(1)]: LOSS }, late.hex, {}, [], toHex(slashEscrowOutputsId(x))]);
+  assert.ok(y.outputs.length > 0 && y.outputs.every((o) => o.pays === 'reserves'), 'the loss was paid once, so all of the second bond goes to the reserves');
+  assert.equal(asked.length, read, 'no loss is read again');
+});
+
+test('after a first closing that could not pay the whole loss a bond slashed that late waits: the loss is not in its bytes, and nobody is paid less by guess', async () => {
+  const most = 1_500_000_000n, w = world({ lossesOn: async () => ({ ok: true, losses: new Map([[playerOf(1), most]]), entryIds: new Map([[playerOf(1), entryId(entryOf(1))]]) }) });
+  await firstClosed(w);
+  const { kept, said } = await slashedLate(w);
+  assert.equal(kept, 0);
+  assert.equal(w.c.mempool.length, 0);
+  assert.match(waits(said), /the proof .* cannot be read here/);
+});
+
+test('a round without any closing keeps its proofs, also when its escrow is empty and its start row gone: a later bond\'s closing is its first and reads them', async () => {
+  const w = world(), [b] = w.bonds, value = ESCROW - 1_000n;
+  await w.hand(A[0], proofOf(1));
+  await w.passAll();
+  // THE ESCROW SPENT WITH NO CLOSING, which no honest panel signs
+  const built = escrowTableSpend({ escrow: { txid: fromHex(b.spendTxid).reverse(), vout: 2, value: ESCROW, script: escrowPanels.script }, tableId: fromHex(b.tableId), loadHeight: 410, payees: [{ value, script: scriptOfAddress('away'), pays: 'reserves' }], feeSats: 1_000n, version: 2 });
+  const raw = serializeSpend({ ...built.tx, witnesses: [[new Uint8Array(64)]] }), txid = await w.c.send(toHex(raw));
+  for (const p of PANEL) w.db(p).prepare('INSERT INTO slash_escrow_props (escrow, outputs_id, table_id, start, path, load_height, outputs, txid, made_ms) VALUES (?, ?, ?, ?, ?, 410, ?, ?, 0)')
+    .run(`${b.spendTxid}:2`, toHex(slashEscrowOutputsId(built.outputs)), b.tableId, b.hex, 'release', encodeSlashEscrowOutputs(built.outputs), txid);
+  w.c.mine(); w.c.skip(w.c.tip + 6); await w.passAll();
+  const { kept, late } = await slashedLate(w);
+  assert.equal(kept, 1);
+  assert.equal(w.c.mempool.length, 1);
+  w.c.mine();
+  const x = w.closings().find((y) => y.start === late.hex);
+  assert.deepEqual([x.closing.first, x.named, x.pays], [null, [pid(proofOf(1))], { [playerOf(1)]: LOSS }]);
+  w.c.skip(w.c.tip + 6); await w.passAll();
+  assert.equal(w.count(A[0], 'slash_entry_proofs'), 0, 'and then they go');
 });
 
 test('a closing that a reorg takes back keeps the round\'s records', async () => {
@@ -1069,7 +1133,7 @@ test('E7: two bonds of one round pay 101,000 sat in all; the second closing name
   assert.deepEqual([x.pays, y.pays], [{ [playerOf(1)]: LOSS }, {}], '101,000 sat, once');
   assert.deepEqual([y.closing.first && toHex(y.closing.first), y.named], [toHex(slashEscrowOutputsId(x)), []]);
   assert.equal(y.outputs.every((o) => o.pays === 'reserves'), true, 'all of the second to the reserves');
-  assert.equal(new Set(asked.map((a) => JSON.stringify(a))).size, 1, 'one reading for both');
+  assert.equal(new Set(asked.map((a) => JSON.stringify(a))).size, 1, 'one reading, the first closing\'s');
 });
 
 test('A4: what the first bond could not cover the second pays, over the same entries', async () => {
