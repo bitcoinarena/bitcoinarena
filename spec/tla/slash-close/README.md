@@ -9,7 +9,7 @@ to the reserves. Two bonds of one round owe the same loss once.
 
 ## State of the runs
 
-Run on 2026-12-23 with the rulings up to comment 18753: 119 of 119 scenarios end as expected. The column "Before" is an earlier module, at `bbd0fedd2f`, for the scenarios
+Run on 2026-12-23 with the rulings up to comment 18753: 122 of 122 scenarios end as expected. The column "Before" is an earlier module, at `bbd0fedd2f`, for the scenarios
 that keep their name.
 
 ## Properties
@@ -37,6 +37,7 @@ that keep their name.
 | Constant | The design | Fails without it |
 |---|---|---|
 | `Payer` | `chain` | A1, A2, A4, A5, Z2 |
+| `TableRead` | `signed` | A6 |
 | `HoldBlocks` | `return6` | D1; what it costs: D2 |
 | `Early` | `all` | B1, B3 |
 | `SignUntil` | `return` | D3 |
@@ -63,6 +64,7 @@ numbers A4, B1 and B2 stood for other scenarios.
 |---|---|---|
 | `MayPayTable` | `slash-release-run.js` `paidBefore`, `slash-escrow-run.js` `closedEntries` | one payer at a time, for a table |
 | `MayPayClose` | `slash-held-run.js` `mayClose`, `holdLeft` | the same for a closing |
+| `lost`, `TableRead` | `slash-release-run.js` `confirmedOf`, `signedTables`, `checkFallback`, `tablesServed` | which confirmed tables honest seats can read |
 | `Due`, `paid`, `Unread` | `slash-release-run.js` `paidBefore`, `confirmedOf`; `slash-held-run.js` `mayClose` | what the round paid already |
 | `Counted`, `Heard`, `Unsure` | `arbiter.js` `settledEntries` | counted and unsure entries |
 | `Tables`, `Owed`, `HoldAlls` | `slash-release-run.js` `release` | the table at the cap, the hold-all from D: new |
@@ -95,6 +97,8 @@ a is owed 1, and 2 more if c is there and u is not; b is owed 1 if a is not ther
 
 ## Not modelled
 
+- The load height a closing names. All signers name the same (`closingHeight`); a test covers signers that build hours apart, and the step of a week.
+- A seat whose Bitcoin node hands out no old blocks: it waits and says so. A test covers it.
 - A replaced block, fees, dust, a bond too small for the losses, more than two bonds, the real loss function.
 - How signatures are counted, and the choice between two runs of one entry (a counted run carries how its table read it; tests cover `entriesOf`). The model starts where a run has three or five signatures. Two first runs with five
   each need an honest seat to sign both. Tests with the real `joinAuditRuns`, `settledEntries`, `verifiedFinal` and `rerunIsAgreed` cover the counting: the last
@@ -132,6 +136,9 @@ TLC 1.7.4, one worker. All but one take seconds. `Z4_every_order_all_entries` to
 | `A5_hold_before_the_close_reached` | violates R_NoHeldBack | violates R_NoHeldBack, 17 states | violates R_NoHeldBack, 17 states | A paying table is complete and only the dishonest seat knows |
 | `A5_hold_before_the_close_reached2` | violates R_NoPaidClosing | violates R_NoPaidClosing, 55 states | violates R_NoPaidClosing, 55 states | The closing of bond 1 pays |
 | `A5_hold_before_the_closex_earlier` | violates P1_NotMoreThanTheLoss | violates P1_NotMoreThanTheLoss, 85 states | violates P1_NotMoreThanTheLoss, 85 states | If a closing waited for earlier bonds only, it and the held-back table would both pay |
+| `A6_shown_to_nobody` | holds | holds, 2,086 states | - | A table of bond 1 lacks one signature for all to see; the dishonest seat adds it, sends the table and shows it to nobody. Those that signed it read it, and both escrows close |
+| `A6_shown_to_nobody_reached` | violates R_NoTableShownToNobody | violates R_NoTableShownToNobody, 37 states | - | Such a table confirms |
+| `A6_shown_to_nobodyx_own` | violates P5_EveryEscrowEnds | violates P5_EveryEscrowEnds, 1,049 states | - | If a seat read only the tables it sent itself and those its peers name as theirs, no honest one would read this one: the round's escrows wait for ever |
 | `B1_six_answers` | holds | holds, 26 states | - | Six answers are in before the cap and agree; the seventh lists u. The table waits for the cap, holds the rest, and the closing pays u |
 | `B1_six_answers_reached` | violates R_NoPaidClosing | violates R_NoPaidClosing, 24 states | - | The closing pays u |
 | `B1_six_answersx_some` | violates P3_PaidInTheEnd | violates P3_PaidInTheEnd, 18 states | - | If six answers were enough before the cap, the rest would go to the reserves at once and u would find nothing |

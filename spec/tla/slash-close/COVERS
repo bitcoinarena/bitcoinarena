@@ -1,12 +1,16 @@
-sync c4a37d49d3
+sync f64b87283b
 packages/arena-node/src/slash-release-run.js async function paidBefore(
 packages/arena-node/src/slash-release-run.js async function confirmedOf(
+packages/arena-node/src/slash-release-run.js const signedTables =
+packages/arena-node/src/slash-release-run.js const tablesServed =
+packages/arena-node/src/slash-release-run.js async function checkFallback(
 packages/arena-node/src/slash-escrow-run.js async function closedEntries(
 packages/arena-node/src/slash-escrow-run.js async function buildAt(
 packages/arena-node/src/slash-escrow-run.js async function checkEscrow(
 packages/arena-node/src/slash-held-run.js async function mayClose(
 packages/arena-node/src/slash-held-run.js async function holdLeft(
 packages/arena-node/src/slash-held-run.js async function closingOf(
+packages/arena-node/src/slash-held-run.js export function closingHeight(
 packages/arena-node/src/slash-held-run.js async function proofsOf(
 packages/arena-node/src/slash-held-run.js function pullProofs(
 packages/arena-node/src/slash-held-run.js function handOn(

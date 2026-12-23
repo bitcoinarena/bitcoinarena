@@ -12,11 +12,11 @@ Kanban #6134, version 4, with the rulings up to comment 18753 (2026-12-23). Step
 - **Signed answer**: a seat's signed `/audit-run` answer. For each entry it lists, it names every run it holds a signature for, with those signatures. A seat that is handed an entry or a signature it lacked signs a new answer.
 - **Signatures on a run** are counted per run over all answers and proofs a signer holds: committee members that signed it as a result or as a re-run. A member that also signed another run still counts, so nobody can cancel a run by signing twice. A run with one or two counts for nothing, whoever names it: two dishonest seats can make it. With three an honest seat has signed it.
 - **Shown at an entry**: a run with at least three signatures, tied to the entry: the transcript it names is there and names the entry, or five FINALs name both, or four seats name it at this entry. A result names only its player, so without a tie it could be the run of the player's other entry. A signer asks its peers for the transcript of a run with three signatures or more that nothing else ties to an entry; signers hand transcripts on with the answers, and a proof that rests on one carries it.
-- **The run of an entry**: the run with five signatures (or five FINALs) shown at it. Of several: the one with FINALs, else the agreed re-run, else the lower run hash.
+- **The run of an entry**: the run with five signatures (or five FINALs) shown at it. Of several: the one with FINALs (of two such, the one with the lower run hash), else the agreed re-run, else the lower run hash.
 - **Counted**: the signed answers of at least 4 of the round's 7 seats list the entry, and either four of them name its run (five FINALs need no naming), or no run is shown at it. **Proven**: see "Proofs". **Unsure**: any other entry of a signed answer, a proven one that is not counted, and one whose run has a re-run with three or four signatures.
 - **L(X)**: what each player lost when the round is read with the entries X (`slashLosses`). A loss depends on all entries, so no entry is ever paid by itself. In "counted + proven" the run of a proof replaces the counted one.
 - **Paid**: for each player, the sum of the losses named by the round's confirmed tables and closings. Not the outputs: those may still wait for a carrier.
-- **Which height**: cap, D, return and return + 6 are compared with the signer's tip. The start, spends ("confirmed") and the close are read 6 blocks deep.
+- **Which height**: cap, D, return and return + 6 are compared with the signer's tip. The start, spends ("confirmed") and the close are read 6 blocks deep. A table less deep is read again from the chain each time, and only its carriers act on it.
 
 ## Heights
 
@@ -48,6 +48,10 @@ There is no payment between the cap and the close, also when every unsure entry 
 ## One payer at a time
 
 Bonds of one round are ordered by start height, then proof id (a named claim's bonds: node key), as `paidBefore` does today. Decided from spends on the chain, never from signatures seen (`A1`). A hold does not show its round. One that started at or after this round's census height, and whose fraud proof the signer has not read, blocks like a hold of this round, until it is unspent past return + 6, or back with its owner, or spent by a table and its proof read, or spent more than 31 days of median time ago. It is back with its owner when its spend waited for the return height, whatever else the owner wrote into it. A hold known to be of this round and spent by a table the signer lacks is waited for without end: what it paid is not known.
+
+So nobody may be able to keep a confirmed table from the signers. A signer keeps every table it signed, also for others, before its signature leaves, and tries them all against the transaction on the chain; then those its peers show: the one they read as confirmed, their own, and those they signed. No table confirms without an honest signature, so one honest signer that is up is enough, whatever the senders hide (`A6`).
+
+Reading what spent a hold needs a person in one case. A returned bond, or a table no seat has, is seen only in the block that spent it. A Bitcoin node without old blocks (pruned, or the installer's Electrum connection) does not hand that out. The seat then says so in its log and in `GET /slash-release`, and goes on by itself once it is connected to a full node.
 1. A **table** waits until the hold of every earlier bond is spent or past return + 6. It waits for an earlier bond's escrow only if its own bond started after that escrow's close (`A2`, `Z2`).
 2. A **closing** waits until the hold of every bond of the round that started by this close is spent or past return + 6, and until every earlier escrow is closed (`A4`, `A5`, `D1`).
 
@@ -76,7 +80,7 @@ An entry is proven by any one of these, checked by each signer itself:
 | Reads holds, escrows, paid from | the chain | the chain | the chain |
 
 - It takes `proofs` and `unsure` from the proposal, fetches and checks what it lacks, keeps it, builds the spend itself and signs only if the bytes are equal. A proof first seen this way after the close is valid, but was not held in time.
-- It keeps every closing it signs before the signature leaves, so the rule about earlier ones holds after a restart. The same proofs at another load height are no new set. It sends a complete spend at once. All closings of one escrow spend one output, so only one confirms.
+- It keeps every closing it signs before the signature leaves, so the rule about earlier ones holds after a restart. The same proofs at another load height are no new set, so all signers name one height, whenever they build: close + 6, or the block of the escrow if that is later. While the closing waits they move on together, a week (1,008 blocks) at a time: a record of the first height that nobody can read any more must not hold the escrow for ever. A door shows the bytes of the newest closing alone, and of the older ones their ids and signatures. It sends a complete spend at once. All closings of one escrow spend one output, so only one confirms.
 - **The offence stands** is judged from bytes and the chain alone. A record this seat lacks is "cannot say", never "false", and is not kept as an answer. A forfeit of a lost entry is filed with five FINALs on that entry's losing run and on another entry's qualifying run. Off-table level 2 is judged from the entries four seats list. If the offence does not stand, no table and no hold-all is signed, and the bond goes back (`G1`).
 
 ## Data
