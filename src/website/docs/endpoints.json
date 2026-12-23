@@ -7845,7 +7845,7 @@
   "path": "/seating",
   "params": "body: seating certificate (binary)",
   "auth": "certificate checked against this node's draw; only when seating is on (ARENA_SEATING=1)",
-  "returns": "201 JSON (kept) / 200 (equivocation proof); 400/409",
+  "returns": "201 JSON (kept) / 200 (equivocation proof); 400/409/429",
   "purpose": "Hands over a seating certificate; a differing one is kept as proof of equivocation.",
   "audience": "node-to-node",
   "line": 19007,
@@ -7876,6 +7876,11 @@
     "status": "409",
     "contentType": "text/plain",
     "description": "Refused, with the reason."
+   },
+   {
+    "status": "429",
+    "contentType": "text/plain",
+    "description": "60 certificates from this address were checked and refused within a minute: not checked, ask again later."
    },
    {
     "status": "404",

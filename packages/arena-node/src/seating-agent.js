@@ -35,6 +35,7 @@ import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, sea
   seatingEquivocation, seatingCloseMs, decodeSeatingCertificate, SEATING_ROLES, signSeen, seenId, seatingListsPresent, seatingBefore as comesBefore, seatingLater, listsOfRound, justificationLists, certificateLists,
   encodeJustification, decodeJustification, verifyJustification, justificationChain, justificationSteps, JUSTIFICATION_DEPTH, SILENT_AFTER_MS,
   SEATING_LEAD_MS, signSeatingBound, seatingSignedId, justificationHash, checkSeatingPresigs, seatingIdBelow, leadsSeating, seatedThreshold } from '../../arena-protocol/src/seating.js';
+import { pocketTicketRateLimit } from './pocket-door.js';
 import { transact } from './store.js';
 import { roundsFollower, ROUNDS_PAGE } from './rows-catch-up.js';
 import { TIMES_COLUMN, timesOf, contractAtRow } from './rounds-paged.js';
@@ -477,6 +478,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // REPLACEMENTS REFUSED FOR GOOD (kanban #2083): entries never leave a round, so a replacement refused for them is refused again without its signatures checked
   const refusedLate = new Set();
   let lastCanonicalKey = null;
+  // ASKED TOO OFTEN (kanban #7026): every copy with another junk tail is judged anew. A caller of POST /seating (`from`) whose certificates were
+  // checked and refused REFUSED_A_MINUTE times in a minute gets no further check. What the seat reads or builds itself names no caller
+  const REFUSED_A_MINUTE = 60;
+  const refusedBy = pocketTicketRateLimit(REFUSED_A_MINUTE, { now: () => Number(nowMs()) });
+  let judged = false;
   const refusedCerts = new Map(), REFUSED_CERTS_MOST = 20000;   // kanban #3254: what a certificate was judged on -> its refusal
   // kanban #3254: a refusal is answered again from refusedCerts while the held certificate stays the one it was refused against (the key names it);
   // "cannot draw that round yet" and "holds yet" are not kept - they may change
@@ -500,14 +506,16 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   };
   const keepCert = (rid, role, bytes, opts = {}) => {
     lastCanonicalKey = null;
+    judged = false;
     const r = keepCertOnce(rid, role, bytes, opts);
-    if (r && r.ok === false && lastCanonicalKey && !/cannot draw that round yet|holds yet|takes its place once|of no node of the round/.test(String(r.why))) {
+    if (judged && opts.from !== undefined && r.ok === false) refusedBy.allow(opts.from);
+    if (r && r.ok === false && r.status !== 429 && lastCanonicalKey && !/cannot draw that round yet|holds yet|takes its place once|of no node of the round/.test(String(r.why))) {
       refusedCerts.set(lastCanonicalKey, r);
       if (refusedCerts.size > REFUSED_CERTS_MOST) refusedCerts.delete(refusedCerts.keys().next().value);
     }
     return r;
   };
-  const keepCertOnce = (rid, role, bytes, { index = null, supersede = false, mostHoldBytes = false } = {}) => {
+  const keepCertOnce = (rid, role, bytes, { index = null, supersede = false, mostHoldBytes = false, from } = {}) => {
     // ONE HELD ALREADY, byte for byte, is not checked again (2026-10-12 "figure out why CPU usage so high and
     // optimise it": every batch answer repeats a round's certificate, and each was verified - all its signatures - before the
     // seat looked whether it held exactly these bytes)
@@ -559,6 +567,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (lists && !listsOfRound(lists, new Set(check.drawn.map(toHex)), outOf(rid, check.posted)))
         return { ok: false, why: `that certificate of ${bytes.length} bytes is larger than a page reads and lists keys of no node of the round (kanban #6617)` };
     }
+    if (from !== undefined && refusedBy.full(from)) return { ok: false, status: 429, why: 'too many refused seating certificates from this address: ask again in a minute' };
+    judged = true;
     const v = verifySeating(bytes, check);
     if (!v.ok) return v;
     // KEPT ONLY IN ITS CANONICAL FORM (kanban #1711): verifySeating checks the seated members' signatures and nothing else, so a
