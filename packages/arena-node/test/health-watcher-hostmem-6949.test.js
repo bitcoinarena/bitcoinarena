@@ -21,7 +21,7 @@ const fine = () => host('second host', 1, 5, [['node', 2.2]]);
 test('#6949 config: this machine unless said, our programs, hourly, 80 % and 10 GB', () => {
   const c = hostMemConfig({});
   assert.deepEqual(c.hosts, [{ label: 'seat host', host: '-' }]);
-  assert.deepEqual([c.everyMs / MIN, c.swapPct, c.minMb], [60, 80, 10 * GB]);
+  assert.deepEqual([c.everyMs / MIN, c.swapPct, c.minMb, c.diskPct, c.freePct], [60, 80, 10 * GB, 80, 15]);
   assert.ok(c.ours.includes('fedimintd'));
   assert.deepEqual(hostMemConfig({ HW_MEM_HOSTS: '' }).hosts, []);
 });
@@ -44,12 +44,28 @@ test('#6949 a foreign process of 51 GB is named with its size; ours of 51 GB is 
   assert.deepEqual(mem(r).map((p) => [p.key, p.alert, p.title, p.lines]), [['mem-proc:seat host:servicex', true, 'seat host: servicex holds 51.0 GB of memory', ['pid 100']]]);
 });
 
-test('#6949 diskimages-helper on the second host: its alert says it is the guardians\' RAM disk and must stay', () => {
-  const r = assess(facts([host('seat host', 1, 40, [['node', 2]]), host('second host', 1, 5, [['diskimages-helpe', 12]])]), {}, CFG);
-  const [p] = mem(r);
-  assert.equal(p.title, 'second host: diskimages-helper holds 12.0 GB of memory');
-  assert.deepEqual(p.lines, ['pid 100 - it is the RAM disk of the guardians\' databases and must not be ended']);
+// the image helper holds the RAM disk of the guardians' databases: it held 24 GB without harm, and was alerted at 11 GB with 71 % free
+const disk = (usedGb, freePct, procs = [['diskimages-helpe', 24]]) => ({ ...host('second host', 1, 5, procs), freePct, ram: [{ mount: '/Volumes/ram', totalMb: 24 * GB, usedMb: usedGb * GB }] });
+const stays = 'diskimages-helper is the RAM disk of the guardians\' databases and must not be ended';
+
+test('#6949 the disk image helper is never alerted for its size: 24 GB with the disk a third full and 71 % free says nothing', () => {
+  assert.deepEqual(mem(assess(facts([host('seat host', 1, 40, [['node', 2]]), disk(7.6, 71)]), {}, CFG)), []);
+  assert.deepEqual(mem(assess(facts([host('second host', 1, 5, [['diskimages-helpe', 24]])]), {}, CFG)), []);
+});
+
+test('#6949 the disk image over 80 % full: said, with how full, and that its process must not be ended', () => {
+  const [p] = mem(assess(facts([disk(20, 71)]), {}, CFG));
+  assert.deepEqual([p.key, p.alert, p.title], ['mem-ramdisk:second host', true, 'second host: the RAM disk of the guardians\' databases is 83 % full']);
+  assert.deepEqual(p.lines, ['/Volumes/ram: 20.0 of 24.0 GB used', 'memory free 71 %', stays]);
   assert.match(p.tried[0], /no process is ended/);
+});
+
+test('#6949 under 15 % of memory free on the host of the disk image: said; 15 % is not, nor a host without one', () => {
+  const [p] = mem(assess(facts([disk(7.6, 14)]), {}, CFG));
+  assert.deepEqual([p.key, p.title], ['mem-ramdisk:second host', 'second host: only 14 % of memory free, with the guardians\' RAM disk on it']);
+  assert.ok(p.lines.includes(stays));
+  assert.deepEqual(mem(assess(facts([disk(19.2, 15)]), {}, CFG)), []);
+  assert.deepEqual(mem(assess(facts([{ ...host('second host', 1, 5, [['node', 2]]), freePct: 3, ram: [] }]), {}, CFG)), []);
 });
 
 test('#6949 one host unknown: its own words, its open alert stays open; the other is judged', () => {
@@ -100,6 +116,10 @@ test('#6949 parse: macOS top and swapusage, Linux meminfo with rss plus swap', (
     'PID    COMMAND          MEM  ', '635    com.example.App  9120M', '3950   diskimages-helpe 12G+', '81     Google Chrome He 512K-', 'END', ''].join('\n'));
   assert.equal(Math.round(mac.swapUsedMb), 4365);
   assert.equal(mac.swapTotalMb, 5120);
+  const image = parseHostMem(['OS Darwin', 'vm.swapusage: total = 5120.00M  used = 1.00M  free = 5119.00M', 'System-wide memory free percentage: 71%',
+    'RAM 25165824 7999796 /Volumes/ram', 'PID    COMMAND          MEM  ', '3950   diskimages-helpe 12G+', 'END', ''].join('\n'));
+  assert.equal(image.freePct, 71);
+  assert.deepEqual(image.ram, [{ mount: '/Volumes/ram', totalMb: 25165824 / 1024, usedMb: 7999796 / 1024 }]);
   assert.deepEqual(mac.procs, [{ pid: 635, name: 'com.example.App', mb: 9120 }, { pid: 3950, name: 'diskimages-helpe', mb: 12288 }, { pid: 81, name: 'Google Chrome He', mb: 0.5 }]);
   const linux = parseHostMem(['OS Linux', 'SwapTotal:       53477376 kB', 'SwapFree:         1048576 kB', 'P 7 53477376 servicex', 'P 9 1048576 tmux: server', 'END', ''].join('\n'));
   assert.deepEqual([linux.swapTotalMb, linux.swapUsedMb], [51 * GB, 50 * GB]);
@@ -121,6 +141,7 @@ test('#6949 the read: the real script on this machine, one call per host, a fail
   assert.deepEqual(calls.sort(), ['bash -s', 'ssh -o BatchMode=yes -o ConnectTimeout=8 u@h2 bash -s']);
   assert.equal(a.error, undefined);
   assert.ok(a.procs.length > 3 && a.procs.every((p) => p.pid >= 0 && p.name && p.mb > 0));
+  if (process.platform === 'darwin') assert.ok(a.freePct >= 0 && a.freePct <= 100 && Array.isArray(a.ram), 'free memory and the RAM disks are read');
   assert.equal(b.error, 'ssh: no route');
   assert.match(hostMemLine([a, b]), /^seat host swap [\d.]+\/[\d.]+ GB, largest .+ GB; second host UNKNOWN$/);
 });
