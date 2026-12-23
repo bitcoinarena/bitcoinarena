@@ -1,6 +1,6 @@
 # How a slash ends
 
-Kanban #6134, version 4, with the rulings up to comment 18753 (2026-12-23). Steps 1 and 2 of "Building" are seat code; nothing writes a version 2 table before step 4. The names in backticks like `B4` are scenarios of the model in this folder; `README.md` says which of them have run.
+Kanban #6134, version 5, with the rulings up to comment 19744 (2026-12-24). Steps 1 and 2 of "Building" are written as seat code; nothing writes a version 2 table before step 4. The names in backticks like `B4` are scenarios of the model in this folder; `README.md` says which of them have run.
 
 **Goal.** A slash always ends. Harmed players are paid at the cap what nobody can dispute by a proof, and the rest after 30 days. Nothing goes back to the offender because signers could not agree. A bond is taken only on proof that every signer can check.
 
@@ -15,7 +15,7 @@ Kanban #6134, version 4, with the rulings up to comment 18753 (2026-12-23). Step
 - **The run of an entry**: the run with five signatures (or five FINALs) shown at it. Of several: the one with FINALs (of two such, the one with the lower run hash), else the agreed re-run, else the lower run hash.
 - **Counted**: the signed answers of at least 4 of the round's 7 seats list the entry, and either four of them name its run (five FINALs need no naming), or no run is shown at it. **Proven**: see "Proofs". **Unsure**: any other entry of a signed answer, a proven one that is not counted, and one whose run has a re-run with three or four signatures.
 - **L(X)**: what each player lost when the round is read with the entries X (`slashLosses`). A loss depends on all entries, so no entry is ever paid by itself. In "counted + proven" the run of a proof replaces the counted one.
-- **Paid**: for each player, the sum of the losses named by the round's confirmed tables and closings. Not the outputs: those may still wait for a carrier.
+- **Paid**: for each player, the sum of what the round's confirmed tables and closings gave them. For a table that is what it names, for a closing the player's part of the money its escrow had (`closingPays`). Not the outputs: those may still wait for a carrier. It is one sum over all offences of the round.
 - **Which height**: cap, D, return and return + 6 are compared with the signer's tip. The start, spends ("confirmed") and the close are read 6 blocks deep. A table less deep is read again from the chain each time, and only its carriers act on it.
 
 ## Heights
@@ -38,7 +38,12 @@ There is no payment between the cap and the close, also when every unsure entry 
 - **The rest at the cap** stays in the escrow, all of it, if any entry is unsure. The reserves then get nothing yet. With no unsure entry it goes to the reserves, as today.
 - **Hold-all:** no player, no reserves. The filer's fee money and the fee go off, everything else is held.
 - **The round's first closing:** L(base + proven), less what is paid. The rest goes to the reserves. The base is the entries its table counted and the proofs it named; after a hold-all, those of the round's first confirmed table; without one, nothing (`C1`, `C2`). A counted run is read as its table read it: by five FINALs it stands beside a proven run, and of the two the lower hash counts; by five signatures a proven run replaces it.
-- **Later closings:** the first closing fixes the entries and `settled` for the round. A later one names it, reads the same, and pays only what that reading still owes. A proof that comes later counts for no bond of the round (`E7`). It reads this from the first closing's `entries` and needs no proof, however late its bond's slash starts (19724): a first closing that had enough has paid all it names, so a later one pays no player and the reserves get its rest. One that had too little names each player's part of what there was, not the loss: then the later one still reads the proofs the first one named (see Open).
+- **What a closing names** is what each player is **owed** at it: the loss by its offence, less what the chain shows was paid them before. It names the whole of that also where the escrow holds less (`H1`). What each gets follows from the escrow's value on the chain, by the same share rule for every reader (`closingPays`).
+- **Which offence** a closing pays for stands in it as 32 bytes: a hash of the offence's kind, the player it is about, and the run it contradicts (for a named claim: its transaction). Two closings are for one offence exactly if these are equal.
+- **Later closings:** the first closing fixes the round's entries, each with its run, and `settled`. A proof that comes later counts for no bond of the round (`E7`). A later closing names the first one.
+  - **For an offence that has a closing already** it starts from the sums that one named and takes off all the chain shows as paid since. It needs no proof and no entry, however late its bond's slash starts (`H1`).
+  - **For another offence** it reads that offence's own losses over the fixed entries, less all that was paid (`H2`). Losses are per offence, and over all offences of a round a player gets the largest loss, not the sum. For this it needs each fixed entry's contract and result. The first closing's two hashes check them, so they may come from the round's seats, from a signer or from anybody (`H5`). An off-table claim is read over those entries alone, never over others a signer may know.
+  - **What nobody shows** in that escrow's 30 days the closing names in `missing`. It then pays no player, and the rest goes to the reserves (`H4`, `L5`). Only a signer that lacks the bytes and has asked for them in vain at 6 blocks signs that. One that holds them refuses and shows them, and whoever had signed takes them and signs the full closing (`H6`). The closing counts as none for its offence.
 - **A later table** counts what the first confirmed table counted, and takes its `settled` (`F2`).
 - **After the round's first confirmed closing** a table or closing reads that closing's set and no other. Nothing is unsure, and a proof a signer holds beyond the set is no reason to refuse.
 - **A loss that cannot be read** (`slashLosses` is not ok, for example with no entry at all): the closing pays nobody and the rest goes to the reserves. A table is not signed if one of its readings cannot be read.
@@ -47,7 +52,7 @@ There is no payment between the cap and the close, also when every unsure entry 
 
 ## One payer at a time
 
-Bonds of one round are ordered by start height, then proof id (a named claim's bonds: node key), as `paidBefore` does today. Decided from spends on the chain, never from signatures seen (`A1`). A hold does not show its round. One that started at or after this round's census height, and whose fraud proof the signer has not read, blocks like a hold of this round, until it is unspent past return + 6, or back with its owner, or spent by a table and its proof read, or spent more than 31 days of median time ago. It is back with its owner when its spend waited for the return height, whatever else the owner wrote into it. A hold known to be of this round and spent by a table the signer lacks is waited for without end: what it paid is not known.
+Bonds of one round have one order, whatever each was slashed for: start height, then node key, then proof id (`H3`). By two rules, one for each kind of offence, two bonds of one height could each wait for the other, or for neither. `mayClose` has this order; `paidBefore`, for the tables, still goes by proof id for a contradicted run, which step 4 changes. Decided from spends on the chain, never from signatures seen (`A1`). A hold does not show its round. One that started at or after this round's census height, and whose fraud proof the signer has not read, blocks like a hold of this round, until it is unspent past return + 6, or back with its owner, or spent by a table and its proof read, or spent more than 31 days of median time ago. It is back with its owner when its spend waited for the return height, whatever else the owner wrote into it. A hold known to be of this round and spent by a table the signer lacks is waited for without end: what it paid is not known.
 
 So nobody may be able to keep a confirmed table from the signers. A signer keeps every table it signed, also for others, before its signature leaves, and tries them all against the transaction on the chain; then those its peers show: the one they read as confirmed, their own, and those they signed. No table confirms without an honest signature, so one honest signer that is up is enough, whatever the senders hide (`A6`).
 
@@ -74,9 +79,9 @@ An entry is proven by any one of these, checked by each signer itself:
 |---|---|---|---|
 | When | cap (or earlier, see Heights) to before D | D to before the return height | from close + 6 |
 | Signs if | the offence stands; its turn; same counted entries, same `settled`, same amounts; every `unsure` id is in a signed answer | the offence stands; the hold is unspent; it knows no complete table (`D4`) | its turn; base and amounts as it computes them from the proofs named |
-| Refuses | a proof missing that it holds; no rest held although it knows an unsure entry | any payment | a proof missing that it held in time; a closing without every proof of each closing it signed before for this escrow; after the round's first closing, any other set than that one's |
+| Refuses | a proof missing that it holds; no rest held although it knows an unsure entry | any payment | an entry named as missing whose bytes it holds; a proof missing that it held in time; a closing without every proof of each closing it signed before for this escrow; after the round's first closing, any other set than that one's |
 | Accepts | a valid proof more; a rest held for a reason it does not know | | a valid proof more (`E3`); a second closing that only adds proofs (`E4`) |
-| Reads entries from | signed answers, proofs | nothing | the table on the chain, proofs; after the round's first closing, that one |
+| Reads entries from | signed answers, proofs | nothing | the table on the chain, proofs; after the round's first closing, that one, and for another offence the contracts and results it names by hash |
 | Reads holds, escrows, paid from | the chain | the chain | the chain |
 
 - It takes `proofs` and `unsure` from the proposal, fetches and checks what it lacks, keeps it, builds the spend itself and signs only if the bytes are equal. A proof first seen this way after the close is valid, but was not held in time.
@@ -86,8 +91,15 @@ An entry is proven by any one of these, checked by each signer itself:
 ## Data
 
 - **Payout table, version 2** = version 1 and: `counted` [entry id, run hash, one byte for how the run was read: none, five signatures, five FINALs], `unsure` [entry id], `proofs` [proof id], `settled`, `held_sats`, `hold_all`. All of it is covered by the table's id. `unsure` holds only ids from signed answers, at most as many as the largest honest round has entries (256 today). The rest is held exactly if `unsure` has an id or `proofs` names an entry that is not counted. No amount for a player depends on `unsure`. Version 1 bytes do not change. The byte is in the table so that a closing depends on nothing one signer holds alone: every reader has it from the chain. A table with `held_sats` 0 has no closing; its escrow is spent as one of version 1.
-- **Escrow outputs, version 2** = version 1 and `closing`: none, or `first` (the id of the outputs of the round's first closing; zero in that one), `proofs` [proof id] (none if `first` is named) and `entries` [entry id, player, loss]. The lock time and `settled` are not in it: every reader has them from the chain and the table.
-- **Fraud rule** (`slashHoldsOnEscrowSpend`): a spend without `closing` that leaves less than `held_sats` (less fee and margins) in the escrow, a closing with a lock time below T − 1, and a closing of a table with `held_sats` 0, are the same offence as paying a wrong player. `held_sats` is read only before the confirmed closing. A spend after it has no `closing`, and is held against the `entries` of that one.
+- **Escrow outputs, version 2** = version 1 and `closing`: none, or
+  - `first`: the id of the outputs of the round's first closing; zero in that one,
+  - `offence`: 32 bytes (see "Amounts"),
+  - `proofs` [proof id] and `proven` [entry id, run hash, how the run was read]: what the first closing read beside its base. Together with the base they fix the round's entries. None if `first` is named,
+  - `missing` [entry id]: only in a later closing, and then `entries` is empty,
+  - `entries` [entry id, player, what the player is owed].
+
+  The lock time and `settled` are not in it: every reader has them from the chain and the table.
+- **Fraud rule** (`slashHoldsOnEscrowSpend`): a spend without `closing` that leaves less than `held_sats` (less fee and margins) in the escrow, a closing with a lock time below T − 1, and a closing of a table with `held_sats` 0, are the same offence as paying a wrong player. `held_sats` is read only before the confirmed closing. A spend after it has no `closing`, and is held against the `entries` of that one, as far as its escrow's money went.
 - **Version.** Rounds of the protocol version that carries this (called 44 in the rulings; release planning sets the number). Older rounds keep today's rules.
 
 ## What a seat keeps
@@ -96,7 +108,8 @@ An entry is proven by any one of these, checked by each signer itself:
 |---|---|---|
 | Fraud proof; start row, with `spent_txid` and `spent_height` | hold spent + 31 days, and until the round's last escrow is closed and empty | peers; checked by hash and against the block at that height |
 | Tables, closings | for good: they are few | peers; checked against the id on the chain (`E2`) |
-| Entry proofs, signed answers; contracts and results of the counted entries | until the round has its first closing and its last escrow is closed and empty; a round without any closing keeps them | peers, by signature |
+| Entry proofs, signed answers | until the round's first closing: it names what they proved. A round without any closing keeps them | peers, by signature |
+| Contract and result of every entry of a round | for good: a bond of that round can be slashed for as long as it stands, and no height ends that. Any later slash for another offence reads them | peers, or anybody, by the first closing's two hashes |
 | The transcript of a run that a proof of this slash rests on, and of no other run (the one exception to §34, `transcript-prune.js`) | from the moment the seat has read the fraud proof of a hold of that round, until the round's last escrow is closed. One already deleted is simply not there: the proof must then rest on FINALs or signed answers | peers, by its hash |
 | Census key named by the census, from the chain alone, in a census of 44 or later | hold spent + 31 days of median time, and while anything of 330 sat or more that hold's spend, or a later spend of its escrow, left under this key is unspent: an escrow made by the census key has no other key | chain |
 | The holders' shares of that key, also through a reshare | until the round's last escrow is closed and empty | reshare |
@@ -109,23 +122,21 @@ What the round has paid is never read from unspent outputs: they are gone once a
 | What | Until when | Asked by | Whoever lacks it |
 |---|---|---|---|
 | Start row, fraud proof | `slash-keep.js` `keptUntil.start` | its `sweep`; `transcript-prune.js` through `slashNeeds` | `slash-starts.js` `readMissed`: named by a peer, then read from the own chain |
-| Entry proofs | `keptUntil.entryProofs` | `sweep` | the signers' doors (`slash-held-run.js`) |
+| Entry proofs | `keptUntil.entryProofs` | `sweep`, which first keeps the contract and result each one carries | the signers' doors (`slash-held-run.js`) |
+| Contracts and results | `KEPT_FOR_GOOD`: the tables `entries`, `results`, `reruns` and `slash_entry_bytes`. No prune deletes from them; a test runs every prune and reads the source | | `gatherBytes`: during a later escrow's 30 days its signers ask each other's doors, and `POST /slash-entry-proofs` takes them from anybody |
 | Transcripts | `keptUntil.transcripts` | `transcript-prune.js` | step 3 fetches one by its hash |
 | Tables, closings | never dropped; `slash_ended` ties them to their round once the start row has gone | | `confirmedOf`, `findSpend` |
 | Census key | `arena-protocol/src/census-key-held.js` `censusKeysHeld`, one of the reads behind `censusNamedAt` | `census-key-chain.js` `planAt` | the chain |
 | Shares | with their key: each reshare deals them on | `dropReplacedShares`, as before | the next reshare |
 
-The first three rows are read 6 blocks deep.
+The start row, the entry proofs and the transcripts are read 6 blocks deep.
+
+`slash_entry_bytes` is for a seat that was not drawn for the round or has lost its rows. It fills when a seat reads a loss for a closing, drops a proof, or is handed the bytes. `tools/slash-keep-size.mjs` measures it.
 
 - **Key and shares are not the same question.** The key lives longer: it goes on being reshared. The shares a reshare replaced do not: they are dropped once its record is deeper than a reorg the scan follows (288 blocks), as before. They would open every bond and hold under that public key, not this escrow alone, to holders who have left and have nothing at stake. The escrow does not need them: the new holders sign for the same key, and a closing that names a height from before the reshare is signed with the shares of that time while they last, and at the next weekly height with the new ones.
 - **Every node must read the same key life**, or two of them plan different reshares. So the census itself says whether it is one of 44 (`censusRunsHeld`): the version in force over its own entries (`version-in-force.js`: the census minimum of nodes in each role and 80 % of the bonded capital list it), as a federation record's body reads 42 off its census. Every node has the same entries, and no height is named. No build lists 44 yet, so on testnet4 and mainnet a key is retired as today, once no bond and no hold output names it. A regtest reads it at every height.
 - Only outputs of the protocol's own transactions count: the hold, and what its spend and the spends of its escrow leave. A payment from anybody else to the same script never does, whatever its size, nor does an output below dust (330 sat).
 - Version 1 escrows read their holders at the start's height and sign with the newest shares, as before.
-
-### Open, for the spec
-
-1. A first closing that could not pay the whole loss, and a bond of that round that starts after the proofs are gone. `entries` says what a closing pays, not the loss, so nobody can read what is still owed. That bond's closing waits and its rest stays in the escrow. We propose: a closing's `entries` name what each player is still owed, also where the escrow has less. What each gets of it follows from the escrow's value on the chain, and a later closing pays the difference.
-2. A later bond for another offence of the same round. The first closing names the losses of its own offence. By 19724 it is the round's one reading, so the later closing pays nothing for the other offence.
 
 ## Limits
 
@@ -139,6 +150,8 @@ The first three rows are read 6 blocks deep.
 8. A run that never gets five signatures is read as no run. Two seats that hold their signatures back past the close decide between the two readings.
 9. A later bond that started at most 78 / 24 / 12 blocks after an earlier one whose hold stays unspent gets no table: its hold-all follows at D, and its players are paid at the closing (`A1`). Started later, its table goes out at return + 6 of the earlier bond. The five bonds of a named claim start at one height: while the first one's hold stays unspent, none of the other four gets a table.
 
+10. An offence closed after an entry's bytes are lost everywhere pays no player: its rest goes to the reserves (19744 C; `L5`). A signature already given for such a closing cannot be taken back. If the bytes turn up while enough of them are out, that closing can still confirm. A third bond, slashed for the same offence, pays the players if the bytes are there by then.
+
 In 1, 2 and 3 a player can get more than the loss.
 
 ## Tests
@@ -148,6 +161,8 @@ In 1, 2 and 3 a player can get more than the loss.
 - **Closing:** none confirms before the close, on a regtest node, also with every unsure entry proven. One extra proof shown to one signer: all converge on the largest set and it confirms. The 18628 round pays 102,000 in every order of proofs. A proof one honest signer held at the close is in the closing. One first seen from outside at close + 3 is refused at the door. A closing with no readable loss pays nobody and confirms.
 - **Growing:** a second closing without a proof of the first gets no signature, also after a restart of the signer.
 - **One reading:** the round of 18728 with two bonds pays 101,000 in all, not 202,000. A proof after the first close is refused for the second bond too.
+- **Later bonds:** a first closing with half the money names the full sums, and a bond slashed after all proofs are gone pays the other half. A small first offence and a larger later one pay each player the largest loss. Two offences that cost one entry 500 and 800 pay 800. Two bonds that started in one block for two offences close one after the other, in one order at every seat, and no signature leaves for the second before the first is 6 blocks deep. Two seats with different records build the same bytes for an offence. A wrong result is refused at the door. With one entry's bytes missing everywhere the closing waits, then pays nobody; with one seat holding them the others fetch them; a seat that holds them signs no closing that names them as missing.
+- **Kept:** every prune a seat runs leaves the contracts and results of a slashed round.
 - **Proofs:** four answers without a run and a run with five signatures at one honest signer: the closing counts the entry with its run. Without such a run it is a stake without a run. A run with five signatures shown at the player's other entry changes nothing there. Four seats list the entry and name different runs: a run among them counts only if it has five signatures and is shown at that entry. If none has, the entry is unsure at the cap where a run has three or four, and at the closing it is an entry without a run only if no run at it reached five. An answer from outside the committee or for another round does not count; a seat's second answer does. After a hold-all A counts by proof 3 and B gets nothing. A forfeit with a counted entry without a run: four listings prove it, A and B get 500 each, also when a dishonest seat has signed a run for it; three prove nothing. A market round: A and B, whose claimed locks the fraud proof shows, get 750 each; a lock not in it proves nothing, nor does a lock alone in a round with runs.
 - **One payer:** the round's second payment goes out at return + 6 of an untouched first bond if the second bond started more than 78 / 24 / 12 blocks after it. Otherwise, and for the five bonds of a named claim, it goes out at the closing. No signature for a hold past its return height. A hold with an unread proof blocks until return + 6. Two bonds, each combination of table, hold-all and return, never pay more than the loss.
 - **Offence:** with none the bond returns and nothing is signed. A seat without the round's entries says "cannot say".

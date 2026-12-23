@@ -1,15 +1,16 @@
 # The end of a slash: two bonds of one round, their tables, escrows and closings
 
-Kanban #6134. **Steps 1 and 2 of four are seat code:** the escrow holds a part and closes, and its records and keys last. The tables, the hold-all and the signed answers are still a design. The design itself is in
-`DESIGN.md`; this file says what the model checks and what it leaves out. `COVERS` names the functions of step 1 and those the later steps change.
+Kanban #6134. **Steps 1 and 2 of four are written as seat code:** the escrow holds a part and closes, and its records and keys last. The tables, the hold-all and the signed answers are still a design. The design itself is in
+`DESIGN.md`; this file says what the model checks and what it leaves out. `COVERS` names the functions of steps 1 and 2 and those the later steps change.
 
 A slashed bond sits in a hold. At the cap signers pay the harmed players by a table and keep the rest in an escrow. If they cannot agree on
 a table, from D they put the whole bond into the escrow (the hold-all). After 30 days a closing pays what was proven, and the rest goes
-to the reserves. Two bonds of one round owe the same loss once.
+to the reserves. Over all bonds of a round a player gets the largest loss one of their offences caused, once.
 
 ## State of the runs
 
-Run on 2026-12-23 with the rulings up to comment 18753: 122 of 122 scenarios end as expected. The column "Before" is an earlier module, at `bbd0fedd2f`, for the scenarios
+**The module as it stands has not been run.** Rulings 19740 and 19744 changed it on 2026-12-24 (what a closing names and pays, a second offence, one order, missing bytes), and added the 23 scenarios
+`H1` to `H6` and `L5`. The results below are the last run's, of 2026-12-23 with the rulings up to comment 18753: 122 of 122 scenarios ended as expected. All 145 are due again. The column "Before" is an earlier module, at `bbd0fedd2f`, for the scenarios
 that keep their name.
 
 ## Properties
@@ -30,6 +31,7 @@ that keep their name.
 | `P9_OneReading` | What the round has paid fits one reading of it. | the reserves |
 | `P10_SameInTime` | Signers that reach each other count the same proofs as held in time. | everybody the escrow owes |
 | `P12_NoEarlyTableOnADifference` | No table before the cap where the seats' answers differ. | the player the difference is about |
+| `P13_MissingPaysNobody` | A closing that names an entry as missing pays no player. | the reserves |
 | `P11_RunDecides` | If one honest signer held the run of a at the close, b, who is owed only without it, gets nothing. | the player of a |
 
 ## The rules as switches
@@ -52,10 +54,17 @@ that keep their name.
 | `OneReading` | `TRUE` | E7 |
 | `Extra`, `Again` | `oneSided`, `grow` | E3, E4 |
 | `Settled`, `PaidFrom`, `Votes` | `table`, `chain`, `TRUE` | E1, E2, F1 |
+| `TakesOff` | `paid` | H1, H2 (what a closing `named` counted as paid; only what was paid for the `same` offence) |
+| `NeedsBytes` | `another` | H1 |
+| `LossesOf` | `own` | H2 |
+| `Order` | `one` | H3 (two ways) |
+| `SignsMissing` | `asked` | H4 (`never`), H5 (`atOnce`, `any`) |
+| `Swaps` | `TRUE` | H6 |
 
 `Third` is no rule but a fact of a scenario: the entries whose signed answers can be shown. That is every entry enough seats list, except in C1, where the answers are lost,
-and in the failing version of C2, which shows what is lost without that proof.
-A3, B2, B7 and G1 have no failing partner: they show an end that must be reached, not a rule. Limits that stay: D2, L1, L2, L3, L4. In the earlier module the
+and in the failing version of C2, which shows what is lost without that proof. `OffenceOf`, `Money`, `Lacked`, `BytesAt` and `ShowsBytes` are such facts too: which offence each bond is
+slashed for, what it holds, which entries' contract and result not every signer has, how many honest ones have them, and whether the dishonest seat may show them.
+A3, B2, B7 and G1 have no failing partner: they show an end that must be reached, not a rule. Limits that stay: D2, L1, L2, L3, L4, L5. In the earlier module the
 numbers A4, B1 and B2 stood for other scenarios.
 
 ## Action and definition to code
@@ -65,11 +74,17 @@ numbers A4, B1 and B2 stood for other scenarios.
 | `MayPayTable` | `slash-release-run.js` `paidBefore`, `slash-escrow-run.js` `closedEntries` | one payer at a time, for a table |
 | `MayPayClose` | `slash-held-run.js` `mayClose`, `holdLeft` | the same for a closing |
 | `lost`, `TableRead` | `slash-release-run.js` `confirmedOf`, `signedTables`, `checkFallback`, `tablesServed` | which confirmed tables honest seats can read |
-| `Due`, `paid`, `Unread` | `slash-release-run.js` `paidBefore`, `confirmedOf`; `slash-held-run.js` `mayClose` | what the round paid already |
+| `paid`, `Unread` | `slash-release-run.js` `paidBefore`, `confirmedOf`; `slash-held-run.js` `mayClose` | what the round paid already |
 | `Counted`, `Heard`, `Unsure` | `arbiter.js` `settledEntries` | counted and unsure entries |
 | `Tables`, `Owed`, `HoldAlls` | `slash-release-run.js` `release` | the table at the cap, the hold-all from D: new |
 | `Fixed`, `first` | `slash-held-run.js` `mayClose` | the round's first closing, which later ones follow; the first table: step 4 |
-| `Closes`, `AgainOk` | `slash-held-run.js` `closingOf`; `slash-escrow-run.js` `buildAt`, `checkEscrow`; `arena-protocol/src/slash-release.js` `slashEscrowSpend` | the closing |
+| `Closes`, `AgainOk` | `slash-held-run.js` `closingOf`, `laterClosing`; `slash-escrow-run.js` `buildAt`, `checkEscrow`; `arena-protocol/src/slash-release.js` `slashEscrowSpend` | the closing |
+| `Earlier`, `Order` | `slash-held-run.js` `mayClose` | the one order of a round's bonds |
+| `OffenceOf`, `ReadFor` | `slash-held-run.js` `offenceOf`, `closedFor`; `arena-protocol/src/slash.js` `slashOffenceId` | whether two bonds are slashed for one offence |
+| `Due`, `Off`, `owes` | `slash-held-run.js` `entriesOwed` | what a closing names |
+| `Part`, `pays` | `arena-protocol/src/slash.js` `closingPays`; `slash-release.js` `closingPaid` | what each player gets of it. The model shares in one fixed order, the code in proportion |
+| `Lacks`, `Asked`, `Missing` | `slash-held-run.js` `lossOverFixed`, `learnBytes`, `laterClosing` | an entry's bytes, asked for and then named as missing |
+| `SwapOk` | `slash-escrow-run.js` `proposedAgain`; `slash-held-run.js` `holdsMissing` | a signer that comes to hold the bytes |
 | `Show`, `HandOn` | `slash-held-run.js` `learn`, `handOn` | proofs, passed between signers. Signed answers: step 3 |
 | `inTime` | `slash-held-run.js` `heldAtClose`, `proofsOf` | what a signer held at the close itself, and all it shows in the 6 blocks after it |
 | `pulled` | `slash-held-run.js` `inTime`, `pullProofs` | that and what the others held at the close |
@@ -79,6 +94,7 @@ numbers A4, B1 and B2 stood for other scenarios.
 A bond that starts at step n has its cap at n+1, D at n+2, its return height at n+3, 6 blocks later n+4, the close of the 30 days at n+5, and
 6 blocks later n+6, when closings are signed. Only the order counts, not the distances. The reading of the loss (`Read`) is small numbers:
 a is owed 1, and 2 more if c is there and u is not; b is owed 1 if a is not there; u is owed 2; m, a made-up entry, would be owed 1.
+A second offence (`Read2`) costs a 2, b 1 and u nothing.
 
 ## Bounds and assumptions
 
@@ -99,8 +115,10 @@ a is owed 1, and 2 more if c is there and u is not; b is owed 1 if a is not ther
 
 - The load height a closing names. All signers name the same (`closingHeight`); a test covers signers that build hours apart, and the step of a week.
 - A seat whose Bitcoin node hands out no old blocks: it waits and says so. A test covers it.
-- A replaced block, fees, dust, a bond too small for the losses, more than two bonds, the real loss function.
-- That a later closing reads the first one's `entries` and no proofs. In the model it needs none either: `Count` and `Closes` take the set from `first.close`. A test covers a bond that starts when all proofs are gone.
+- A replaced block, fees, dust, more than two bonds, the real loss function. So a third bond, for the offence of a closing that named an entry as missing, is not in it: the test `H4` has one.
+- That a spend is read 6 blocks deep. A spend that confirms counts at the next step; the tests let two closings meet before either is 6 deep.
+- How long a signer asks before it names an entry as missing (6 blocks), and that a complete closing with a missing entry may confirm although the bytes have turned up: a signature that is out cannot be taken back.
+- That an off-table claim is read over the fixed entries alone. A test gives two seats different records.
 - How signatures are counted, and the choice between two runs of one entry (a counted run carries how its table read it; tests cover `entriesOf`). The model starts where a run has three or five signatures. Two first runs with five
   each need an honest seat to sign both. Tests with the real `joinAuditRuns`, `settledEntries`, `verifiedFinal` and `rerunIsAgreed` cover the counting: the last
   two count a member that signed twice for one run or for none today, so the design needs its own count.
@@ -246,3 +264,26 @@ TLC 1.7.4, one worker. All but one take seconds. `Z4_every_order_all_entries` to
 | `Z4_every_order_all_entries_reached` | violates R_NoPaidClosing | violates R_NoPaidClosing, 618,040 states | - | The closing pays u |
 | `Z5_every_order_made_up` | holds | holds, 29,288 states | holds, 190,098 states | Honest signers may be slow or asleep, nothing is done before the clock moves on. Holds block until spent, so the accepted limit D2 is out: a listed, u unsure and proven, m made up |
 | `Z5_every_order_made_up_reached` | violates R_NoSecondTable | violates R_NoSecondTable, 3,534 states | - | Both tables are on the chain |
+| `H1_too_little_money` | holds | not run yet | - | The escrow of bond 1 has less than the players are owed: its closing names the whole sums, and bond 2, slashed for the same offence after it, pays the difference. Nobody has the bytes of u any more |
+| `H1_too_little_money_reached` | violates R_NoShortFirst | not run yet | - | The first closing pays less than it names |
+| `H1_too_little_moneyx_named` | violates P3_PaidInTheEnd | not run yet | - | If what a closing names counted as paid, bond 2 would pay u nothing more |
+| `H1_too_little_moneyx_bytes` | violates P3_PaidInTheEnd | not run yet | - | If a later closing for the same offence needed the bytes as well, u would not be paid once they are gone |
+| `H2_two_offences` | holds | not run yet | - | Bond 2 is slashed later, for an offence that cost a more and b something. Over the entries the first closing fixed it pays a the rest of the larger loss, and b |
+| `H2_two_offences_reached` | violates R_NoLargerLater | not run yet | - | a has more than the first closing paid |
+| `H2_two_offencesx_first` | violates P3_PaidInTheEnd | not run yet | - | If the losses of the first closing were the only ones of the round (19724 before 19740), b would get nothing |
+| `H2_two_offencesx_sum` | violates P1_NotMoreThanTheLoss | not run yet | - | If only what was paid for the same offence came off, a would be paid the sum of two losses for one entry |
+| `H3_one_order` | holds | not run yet | - | Two bonds, two offences, one start height, both closings due at once: all signers put the same bond first |
+| `H3_one_order_reached` | violates R_NoTwoDue | not run yet | - | Both escrows are open and both closings due |
+| `H3_one_orderx_first` | violates P1_NotMoreThanTheLoss | not run yet | - | If the order hung on the offence, each bond's signers could put their own first: both close as the round's first, and a is paid twice |
+| `H3_one_orderx_second` | violates P5_EveryEscrowEnds | not run yet | - | Or each put the other first: both wait for ever |
+| `H4_bytes_gone` | holds | not run yet | - | Nobody has the bytes of b when bond 2 closes, for another offence: the closing names b as missing, pays no player and the escrow ends |
+| `H4_bytes_gone_reached` | violates R_NoMissingClosed | not run yet | - | Such a closing confirms |
+| `H4_bytes_gonex_never` | violates P5_EveryEscrowEnds | not run yet | - | If no signer signed it, the escrow would wait for ever |
+| `H5_bytes_at_one` | holds | not run yet | - | One honest signer has the bytes of b: the others ask before they sign, and all are paid |
+| `H5_bytes_at_one_reached` | violates R_NoLack | not run yet | - | The closing is due and a signer lacks the bytes |
+| `H5_bytes_at_onex_atonce` | violates P3_PaidInTheEnd | not run yet | - | If a signer that lacks them signed without asking, two and the dishonest one would close without b |
+| `H5_bytes_at_onex_any` | violates P3_PaidInTheEnd | not run yet | - | If a signer that has them signed as well, the players would lose what one seat can still show |
+| `H6_bytes_come_late` | holds | not run yet | - | The dishonest seat shows the bytes of b to one signer when others have signed that b is missing: they take them from it and sign the full closing |
+| `H6_bytes_come_late_reached` | violates R_NoSwap | not run yet | - | Both kinds of closing carry a signature |
+| `H6_bytes_come_latex_swap` | violates P5_EveryEscrowEnds | not run yet | - | If a signer stayed with the one it signed first, none of the two would gather its signatures |
+| `L5_limit_bytes_gone` | violates P3_PaidInTheEnd | not run yet | - | The limit ruling 19744 accepts: the offence of bond 2 is closed after the bytes of b are lost everywhere, and pays no player |

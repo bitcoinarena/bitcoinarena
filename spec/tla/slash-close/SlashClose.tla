@@ -1,5 +1,5 @@
 ----------------------------- MODULE SlashClose -----------------------------
-\* Two bonds of one round are slashed: who may be paid when, and what a signer signs (kanban #6134, a design: no seat code yet). README.md says
+\* Two bonds of one round are slashed: who may be paid when, and what a signer signs (kanban #6134). README.md says
 \* what each action stands for, what is left out, and which rule each constant switches.
 EXTENDS Naturals, FiniteSets
 
@@ -62,6 +62,45 @@ CONSTANTS
 TableRead == "signed"
 OwnTables == "own"
 
+\* ---- LATER BONDS (the H scenarios). As TableRead: each is a definition with the design's value, and a scenario puts another in its place
+Bonds == {1, 2}
+\* the offence each bond is slashed for. 1 and 2 cost different players different sums over the same entries (Read, Read2)
+OffenceOf == [b \in Bonds |-> 1]
+TwoOffences == [b \in Bonds |-> b]
+\* what a bond holds
+Money == [b \in Bonds |-> 99]
+LittleFirst == [b \in Bonds |-> IF b = 1 THEN 2 ELSE 99]
+\* what a later spend takes off a player's loss: what the chain "paid" them, or all an earlier closing "named"; "same": only what was paid for its own offence
+TakesOff == "paid"
+TakesOffNamed == "named"
+TakesOffSame == "same"
+\* a later closing for another offence works out its "own" losses over the entries the first one fixed, or reads the losses of the "first" one (ruling 19724)
+LossesOf == "own"
+LossesOfFirst == "first"
+\* two bonds that started at one height have "one" order for all; or each one's signers put their own bond "first", or "second"
+Order == "one"
+OwnFirst == "first"
+OwnSecond == "second"
+\* entries of the first closing whose contract and result not every signer holds; how many honest ones do; whether the dishonest seat may show them
+Lacked == {}
+LacksB == {"b"}
+LacksU == {"u"}
+BytesAt == 0
+AtOne == 1
+ShowsBytes == FALSE
+MayShowBytes == TRUE
+\* which later closings need those bytes: one for "another" offence, or "every" one
+NeedsBytes == "another"
+EveryNeeds == "every"
+\* a closing that names an entry as missing is signed by a signer that lacks it and has "asked" the others; by one that lacks it, "atOnce"; by "any"; "never"
+SignsMissing == "asked"
+MissingAtOnce == "atOnce"
+MissingByAny == "any"
+MissingNever == "never"
+\* a signer that signed a closing with a missing entry signs the full one once it holds the bytes
+Swaps == TRUE
+NoSwap == FALSE
+
 VARIABLES
   clock,
   hold,     \* [bond -> "open", "table", "all" (the hold-all), "returned"]
@@ -78,7 +117,6 @@ VARIABLES
 
 vars == <<clock, hold, tab, first, esc, paid, know, inTime, pulled, gone, lost, signed>>
 
-Bonds == {1, 2}
 Players == {"a", "b", "u", "m"}
 Entries == Real \cup Fake \cup Hung
 Start(b) == IF b = 1 THEN 0 ELSE Start2
@@ -91,7 +129,7 @@ Close(b) == Start(b) + 5
 Build(b) == Start(b) + 6
 Started(b) == clock >= Start(b)
 Other(b) == 3 - b
-Earlier(b) == IF b = 2 THEN {1} ELSE {}
+Earlier(b) == CASE Start2 = 0 /\ Order = "first" -> {} [] Start2 = 0 /\ Order = "second" -> {Other(b)} [] OTHER -> IF b = 2 THEN {1} ELSE {}
 
 \* ---- the loss, read over a set of entries; `s` whether the round's locks are gone
 Read(S, s) == [p \in Players |->
@@ -99,9 +137,27 @@ Read(S, s) == [p \in Players |->
     [] p = "b" -> IF "a" \notin S /\ "b" \in S THEN 1 ELSE 0
     [] p = "u" -> IF "u" \in S THEN 2 ELSE 0
     [] p = "m" -> IF "m" \in S THEN 1 ELSE 0]
-Due(S, s) == [p \in Players |-> LET r == Read(S, s)[p] IN IF r > paid[p] THEN r - paid[p] ELSE 0]
-Most == Read(Real, ~Flag)      \* an unsettled lock counts as gone back to its player, which is the larger loss
-Least == Read(Real, TRUE)
+\* the second offence costs a more, and b something, over the same entries
+Read2(S) == [p \in Players |->
+  CASE p = "a" -> IF "a" \in S THEN 2 ELSE 0
+    [] p = "b" -> IF "b" \in S THEN 1 ELSE 0
+    [] p = "u" -> 0
+    [] p = "m" -> IF "m" \in S THEN 1 ELSE 0]
+ReadFor(b, S, s) == IF OffenceOf[b] = 1 THEN Read(S, s) ELSE Read2(S)
+\* over all offences of the round an entry is owed the largest loss one of them caused there
+Largest(S, s) == [p \in Players |-> LET x == ReadFor(1, S, s)[p]  y == ReadFor(2, S, s)[p] IN IF x > y THEN x ELSE y]
+LossBond(b) == IF LossesOf = "first" /\ first.close # NoSpend THEN first.close.bond ELSE b
+Off(b, p) == CASE TakesOff = "named" /\ first.close # NoSpend /\ first.close.owes[p] > paid[p] -> first.close.owes[p]
+               [] TakesOff = "same" /\ OffenceOf[1] # OffenceOf[2] /\ first.close # NoSpend /\ first.close.bond # b -> 0
+               [] OTHER -> paid[p]
+Due(b, S, s) == [p \in Players |-> LET r == ReadFor(LossBond(b), S, s)[p] IN IF r > Off(b, p) THEN r - Off(b, p) ELSE 0]
+Most == Largest(Real, ~Flag)      \* an unsettled lock counts as gone back to its player, which is the larger loss
+Least == Largest(Real, TRUE)
+
+\* what a spend names is what is owed; what it pays follows from the money there is, by one fixed rule (here: in one order of the players)
+Ahead(o, p) == CASE p = "a" -> 0 [] p = "b" -> o["a"] [] p = "u" -> o["a"] + o["b"] [] p = "m" -> o["a"] + o["b"] + o["u"]
+Part(o, have) == [p \in Players |-> IF have <= Ahead(o, p) THEN 0 ELSE IF have - Ahead(o, p) < o[p] THEN have - Ahead(o, p) ELSE o[p]]
+Total(o) == Ahead(o, "m") + o["m"]
 
 \* ---- what a signer knows
 Shown(s, kind) == {e \in Entries : <<kind, e>> \in know[s]}
@@ -110,9 +166,11 @@ Proven(s) == Shown(s, "proof") \cup (IF Tied THEN {} ELSE Shown(s, "hung")) \cup
 Used(S) == IF RunDecides THEN S ELSE S \ NoRun
 Heard(s) == Listed \cup Tip \cup Few \cup (IF clock >= 1 THEN LateSeat ELSE {}) \cup Shown(s, "seen") \cup Proven(s)
 
-NoSpend == [bond |-> 0, kind |-> "none", set |-> {}, proofs |-> {}, held |-> FALSE, settled |-> TRUE, pays |-> [p \in Players |-> 0]]
-\* `set` the entries it reads (a closing: with the proven ones), `proofs` what a table names beside them, `held` whether the rest stays in the escrow
-Spend(b, k, S, P, h, s, pay) == [bond |-> b, kind |-> k, set |-> S, proofs |-> P, held |-> h, settled |-> s, pays |-> pay]
+NoSpend == [bond |-> 0, kind |-> "none", set |-> {}, proofs |-> {}, held |-> FALSE, settled |-> TRUE, missing |-> {}, owes |-> [p \in Players |-> 0], pays |-> [p \in Players |-> 0]]
+\* `set` the entries it reads (a closing: with the proven ones), `proofs` what a table names beside them, `held` whether the rest stays in the escrow,
+\* `missing` the entries a closing names as lost, `owes` what it names for each player, `pays` what the money there is gives them
+Spend(b, k, S, P, h, s, M, owe) == [bond |-> b, kind |-> k, set |-> S, proofs |-> P, held |-> h, settled |-> s, missing |-> M, owes |-> owe,
+  pays |-> Part(owe, Money[b] - (IF k = "close" THEN Total(tab[b].pays) ELSE 0))]
 Pays(x) == \E p \in Players : x.pays[p] > 0
 By(x) == {s \in Honest : <<s, x>> \in signed}
 Spends == {q[2] : q \in signed}
@@ -151,11 +209,11 @@ Holds(s) == {h \in {FALSE} \cup (IF \E t \in Honest : Unsure(t) # {} THEN {TRUE}
 Carried(s) == IF Fixed THEN {} ELSE Used(Proven(s)) \ Count(s)
 Carries(s) == IF AtCap = "lacking" THEN SUBSET Carried(s) ELSE {Carried(s)}
 \* what a table pays: the smallest of its readings
-Owed(s, S, P, f) ==
+Owed(b, s, S, P, f) ==
   LET more == CASE AtCap = "heard" -> S \cup Heard(s) [] AtCap \in {"smaller", "lacking"} -> S \cup P [] OTHER -> S
-      one == Due(S, f)
-      two == Due(more, f)
-      three == IF AtThree /\ ~Fixed THEN Due(more \cup Three, f) ELSE two
+      one == Due(b, S, f)
+      two == Due(b, more, f)
+      three == IF AtThree /\ ~Fixed THEN Due(b, more \cup Three, f) ELSE two
       Min(x, y) == IF x < y THEN x ELSE y
   IN [p \in Players |-> Min(one[p], Min(two[p], three[p]))]
 TableFlag(s) == IF Fixed THEN first.close.settled ELSE IF Follows THEN first.table.settled ELSE Flag => gone[s]
@@ -165,23 +223,34 @@ MayPayNow(s, b) == clock >= Cap(b) \/ (Unsure(s) = {} /\ (Early # "some" => AllI
 Rests(s, b) == IF clock < Cap(b) THEN {FALSE} ELSE Holds(s)
 Tables(s, b) ==
   IF s \in Judges(b) /\ Started(b) /\ MayPayNow(s, b) /\ clock < D(b) /\ hold[b] = "open" /\ b \notin NoTable /\ MayPayTable(b) /\ ~Unread(s)
-  THEN {Spend(b, "table", Count(s), P, h, TableFlag(s), Owed(s, Count(s), P, TableFlag(s))) : P \in Carries(s), h \in Rests(s, b)} ELSE {}
+  THEN {Spend(b, "table", Count(s), P, h, TableFlag(s), {}, Owed(b, s, Count(s), P, TableFlag(s))) : P \in Carries(s), h \in Rests(s, b)} ELSE {}
 \* comment 18648: no signature for a hold past its return height
 HoldAlls(s, b) ==
   IF s \in Judges(b) /\ Started(b) /\ clock >= D(b) /\ (SignUntil = "return" => clock < Ret(b)) /\ hold[b] = "open"
-  THEN {Spend(b, "all", {}, {}, TRUE, TRUE, [p \in Players |-> 0])} ELSE {}
+  THEN {Spend(b, "all", {}, {}, TRUE, TRUE, {}, [p \in Players |-> 0])} ELSE {}
 
 \* the round's first closing builds on its table, or after a hold-all on the round's first one: what that counted, and the proofs it named
 Base(b) == IF hold[b] = "table" THEN tab[b].set \cup tab[b].proofs ELSE IF Reads = "tables" THEN first.table.set \cup first.table.proofs ELSE {}
 CloseFlag(s, b) == IF ~Flag THEN TRUE ELSE IF Settled = "own" THEN gone[s] ELSE IF hold[b] = "table" THEN tab[b].settled ELSE TRUE
 AgainOk(s, b, S) == \A y \in Spends : (y.bond = b /\ y.kind = "close" /\ s \in By(y)) =>
   CASE Again = "once" -> y.set = S [] Again = "grow" -> y.set \subseteq S [] Again = "any" -> TRUE
+\* A LATER CLOSING FOR ANOTHER OFFENCE reads the bytes of the entries the first one fixed. A signer asks the others for what it lacks; what nobody hands it is
+\* named as missing, and then no player is paid
+Lacks(s) == IF Fixed /\ (NeedsBytes = "every" \/ OffenceOf[1] # OffenceOf[2]) THEN {e \in Lacked \cap first.close.set : <<"bytes", e>> \notin know[s]} ELSE {}
+Asked(s) == \A t \in Honest : {i \in know[t] : i[1] = "bytes"} \subseteq know[s]
+Missing(s) ==
+  IF SignsMissing = "any" /\ Fixed /\ OffenceOf[1] # OffenceOf[2] THEN {Lacks(s), Lacked \cap first.close.set}
+  ELSE IF Lacks(s) = {} THEN {{}}
+  ELSE IF SignsMissing = "never" \/ (SignsMissing = "asked" /\ ~Asked(s)) THEN {}
+  ELSE {Lacks(s)}
+SwapOk(s, b, M) == Swaps \/ \A y \in Spends : (y.bond = b /\ y.kind = "close" /\ s \in By(y)) => y.missing = M
 Closes(s, b) ==
   IF esc[b] = "open" /\ clock >= Build(b) /\ MayPayClose(b) /\ ~Unread(s)
   THEN LET must == IF Fixed THEN first.close.set ELSE Base(b) \cup Used(pulled[b][s])
            more == IF Fixed \/ Extra = "exact" THEN {} ELSE Used(Proven(s)) \ must
            flag == IF Fixed THEN first.close.settled ELSE CloseFlag(s, b)
-       IN {Spend(b, "close", must \cup E, {}, FALSE, flag, Due(must \cup E, flag)) : E \in {E \in SUBSET more : AgainOk(s, b, must \cup E)}}
+       IN {Spend(b, "close", must \cup E, {}, FALSE, flag, M, IF M = {} THEN Due(b, must \cup E, flag) ELSE [p \in Players |-> 0]) :
+            E \in {E \in SUBSET more : AgainOk(s, b, must \cup E)}, M \in {M \in Missing(s) : SwapOk(s, b, M)}}
   ELSE {}
 Signable(s) == UNION {Tables(s, b) \cup HoldAlls(s, b) \cup Closes(s, b) : b \in Bonds}
 \* a complete table for all to see is not overtaken by a hold-all
@@ -211,9 +280,10 @@ Return(b) == Started(b) /\ clock >= Ret(b) /\ hold[b] = "open" /\ hold' = [hold 
 \* the dishonest seat shows one signer its answer, a made-up entry, a run at the wrong entry, or a proof. After the close a proof comes only as one more in a proposal: the signer
 \* checks it and may sign it, but it does not count as held in time (Tick: `pulled`)
 Shows == (IF clock >= TipFrom THEN {<<"vote", e>> : e \in Tip} ELSE {}) \cup {<<"seen", e>> : e \in Fake} \cup {<<"hung", e>> : e \in Hung} \cup (IF clock >= FinalFrom THEN {<<"proof", e>> : e \in Final} ELSE {})
+  \cup (IF ShowsBytes THEN {<<"bytes", e>> : e \in Lacked} ELSE {})
 Show(s, i) == i \notin know[s] /\ know' = [know EXCEPT ![s] = @ \cup {i}] /\ UNCHANGED <<clock, hold, tab, first, esc, paid, inTime, pulled, gone, lost, signed>>
-\* honest signers hand on what others can check: proofs, and signed answers
-Handed(s) == {i \in know[s] : i[1] = "proof" \/ Votes}
+\* honest signers hand on what others can check: proofs, and signed answers. The bytes of an entry are asked for when the later closing needs them
+Handed(s) == {i \in know[s] : (i[1] = "proof" \/ Votes) /\ (i[1] = "bytes" => clock >= Build(2))}
 CanHandOn(s) == \E t \in Honest : ~(Handed(s) \subseteq know[t])
 HandOn(s) == CanHandOn(s) /\ know' = [t \in Honest |-> know[t] \cup Handed(s)] /\ UNCHANGED <<clock, hold, tab, first, esc, paid, inTime, pulled, gone, lost, signed>>
 LocksGone(s) == Flag /\ s \notin CannotRead /\ ~gone[s] /\ gone' = [gone EXCEPT ![s] = TRUE] /\ UNCHANGED <<clock, hold, tab, first, esc, paid, know, inTime, pulled, lost, signed>>
@@ -237,7 +307,7 @@ Tick ==
 
 Init ==
   /\ clock = 0 /\ hold = [b \in Bonds |-> "open"] /\ tab = [b \in Bonds |-> NoSpend] /\ first = [table |-> NoSpend, close |-> NoSpend] /\ esc = [b \in Bonds |-> "none"]
-  /\ paid = [p \in Players |-> 0] /\ know = [s \in Honest |-> {}] /\ inTime = [b \in Bonds |-> [s \in Honest |-> {}]]
+  /\ paid = [p \in Players |-> 0] /\ know = [s \in Honest |-> IF s \in (CHOOSE H \in SUBSET Honest : Cardinality(H) = BytesAt) THEN {<<"bytes", e>> : e \in Lacked} ELSE {}] /\ inTime = [b \in Bonds |-> [s \in Honest |-> {}]]
   /\ pulled = [b \in Bonds |-> [s \in Honest |-> {}]]
   /\ gone = [s \in Honest |-> FALSE] /\ lost = {} /\ signed = {}
 Next ==
@@ -253,7 +323,7 @@ P1_NotMoreThanTheLoss == \A p \in Players : Most[p] > 0 => paid[p] <= Most[p]
 P2_NoLossNoPay == \A p \in Players : Most[p] = 0 => paid[p] = 0
 P3_PaidInTheEnd == clock = Last => \A p \in Players : paid[p] >= Least[p]
 P3_InTimeIsPaid == clock = Last /\ (\E s \in Honest : "u" \in inTime[1][s]) => paid["u"] >= Least["u"]
-P3_CountedAtTheCap == clock >= D(1) => \A p \in Players : paid[p] >= Read(Listed, TRUE)[p]
+P3_CountedAtTheCap == clock >= D(1) => \A p \in Players : paid[p] >= ReadFor(1, Listed, TRUE)[p]
 P3_TableAtTheCap == \A b \in Bonds \ NoTable : clock >= D(b) => hold[b] = "table"
 P3_TableAtTheCap1 == clock >= D(1) => hold[1] = "table"
 P4_BondNotBack == \A b \in Bonds : Cardinality(Judges(b)) >= Need => hold[b] # "returned"
@@ -262,10 +332,11 @@ Closings(s, b) == {y \in Spends : y.bond = b /\ y.kind = "close" /\ s \in By(y)}
 P6_ClosingsOnlyGrow == \A s \in Honest, b \in Bonds : \A x, y \in Closings(s, b) : x.set \subseteq y.set \/ y.set \subseteq x.set
 P7_InnocentBond == \A b \in Bonds : Cardinality(Judges(b)) + 1 < Need => hold[b] \in {"open", "returned"}
 P8_NoHoldAllAgainstATable == \A x, y \in Spends : ~(x.bond = y.bond /\ x.kind = "table" /\ y.kind = "all" /\ Public(x) /\ Public(y))
-P9_OneReading == \E S \in SUBSET Entries, f \in BOOLEAN : \A p \in Players : paid[p] <= Read(S, f)[p]
+P9_OneReading == \E S \in SUBSET Entries, f \in BOOLEAN : \A p \in Players : paid[p] <= Largest(S, f)[p]
 P10_SameInTime == \A b \in Bonds : \A s, t \in Honest \ Cut : pulled[b][s] = pulled[b][t]
 P11_RunDecides == (\E s \in Honest : "a" \in inTime[1][s]) => paid["b"] = 0
 P12_NoEarlyTableOnADifference == clock < Cap(1) /\ Tip # {} => hold[1] # "table"
+P13_MissingPaysNobody == \A x \in Spends : x.missing # {} => ~Pays(x)
 
 \* ---- the partners: "this never happens", for the state a scenario is about
 R_NoSecondTable == ~(hold[1] = "table" /\ hold[2] = "table")
@@ -293,4 +364,10 @@ R_NoHungShown == ~(hold[1] = "table" /\ \E s \in Honest : Shown(s, "hung") # {})
 R_NoPaidB == ~(esc[1] = "closed" /\ paid["b"] > 0)
 R_NoTableShownToNobody == [][\A x \in Spends : Confirm(x) /\ x.kind = "table" => Public(x)]_vars
 R_NoBothPaid == ~(esc[1] = "closed" /\ esc[2] = "closed" /\ paid["u"] > 0)
+R_NoShortFirst == ~(first.close # NoSpend /\ first.close.pays # first.close.owes)
+R_NoLargerLater == ~(first.close # NoSpend /\ paid["a"] > first.close.pays["a"])
+R_NoTwoDue == ~(\A b \in Bonds : esc[b] = "open" /\ clock >= Build(b))
+R_NoMissingClosed == [][\A x \in Spends : Confirm(x) => x.missing = {}]_vars
+R_NoLack == \A s \in Honest : clock >= Build(2) => Lacks(s) = {}
+R_NoSwap == ~\E x, y \in Spends : x.bond = y.bond /\ x.missing # {} /\ y.kind = "close" /\ y.missing = {} /\ x # y
 =============================================================================
