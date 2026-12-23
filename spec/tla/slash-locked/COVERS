@@ -1,4 +1,4 @@
-sync abb6576cbd
+sync 6349f1a614
 packages/arena-protocol/src/pocket.js export function pocketLockedStands
 packages/arena-node/src/pocket-locked.js function verified(
 packages/arena-node/src/pocket-locked.js async function holds(
@@ -11,5 +11,6 @@ packages/arena-node/src/served-file-claims.js function claims(proofH
 packages/arena-node/src/served-file-claims.js function refusal(
 packages/arena-node/src/server.js const seekStatement = async
 packages/arena-node/src/server.js const takeSlashClaim = async
+packages/arena-node/src/server.js const judgeSlashClaim = async
 packages/arena-node/src/server.js const takeAskedClaims = async
 packages/arena-node/src/server.js const slashList = (

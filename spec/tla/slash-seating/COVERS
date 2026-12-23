@@ -1,0 +1,10 @@
+sync 6349f1a614
+packages/arena-node/src/ticket-seats.js function certified(
+packages/arena-node/src/ticket-seats.js function seatingsOf(
+packages/arena-node/src/ticket-seats.js function judge(
+packages/arena-node/src/ticket-seats.js function signersOf(
+packages/arena-node/src/ticket-seats.js async function fetchSeatings(
+packages/arena-node/src/ticket-seats.js async function stands(
+packages/arena-node/src/server.js const servedFileTicket = async
+packages/arena-node/src/server.js const seekStatement = async
+packages/arena-node/src/served-file-claims.js const wireOf = (c)

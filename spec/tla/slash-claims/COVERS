@@ -1,4 +1,4 @@
-sync abb6576cbd
+sync 6349f1a614
 packages/arena-protocol/src/served-file.js export const slashClaimOrder
 packages/arena-node/src/served-file-claims.js function passOn(
 packages/arena-node/src/served-file-claims.js function note(
@@ -7,6 +7,7 @@ packages/arena-node/src/served-file-claims.js function take(proofHex, claim) {
 packages/arena-node/src/served-file-claims.js function claims(proofHex
 packages/arena-node/src/served-file-claims.js function refusal(
 packages/arena-node/src/server.js const takeSlashClaim = async
+packages/arena-node/src/server.js const judgeSlashClaim = async
 packages/arena-node/src/server.js const roundOfTicket = async
 packages/arena-node/src/served-file-census.js export function createSlashCensus
 packages/arena-node/src/server.js const takeAskedClaims = async
