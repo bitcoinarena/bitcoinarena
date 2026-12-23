@@ -7696,7 +7696,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!k) throw new Error('this page cannot make the round\'s session key from the wallet (this tab holds none, or this browser has no Ed25519)');
         return { pair: { privateKey: k.priv }, raw: k.pub, pkcs8: ARENACLIENT.fromHex(k.pkcs8Hex) }; };
       // A LOCKED ENTRY SENT AGAIN IS THE SAME BYTES (kanban #7028: one lock is one entry): its key is kept for this tab, so a try again, a reload
-      // included, draws that one - whatever a seat then lists as taken. Not a day entry: its join tick is taken anew at each post, so none is the same
+      // included, draws that one - whatever a seat then lists as taken.
       const lockTx = entry0.stakeLockOutpoint && entry0.stakeLockOutpoint.txid.some((x) => x) ? ARENACLIENT.toHex(entry0.stakeLockOutpoint.txid) : null;
       const keySlot = 'arena.hosted.session.key.' + roundIdHex;
       let sent = null;
@@ -7705,7 +7705,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (again) draw = sent.draw;
       const made = !again && ARENACLIENT.keyOnFreeSlot ? await ARENACLIENT.keyOnFreeSlot({ makeKey, entry: entry0, contract: round, nodes }) : await makeKey();
       const pair = made.pair, sessionPubkey = made.raw, sessionKeyPkcs8 = ARENACLIENT.toHex(made.pkcs8);
-      if (lockTx && !dayPlan) try { window.sessionStorage.setItem(keySlot, JSON.stringify({ raw: ARENACLIENT.toHex(sessionPubkey), draw: draw - 1, lock: lockTx })); } catch (e) { /* this page only */ }
+      if (lockTx) try { window.sessionStorage.setItem(keySlot, JSON.stringify({ raw: ARENACLIENT.toHex(sessionPubkey), draw: draw - 1, lock: lockTx })); } catch (e) { /* this page only */ }
       // THE JOIN TICK AS THE ENTRY GOES OUT (kanban #5539, play test 2026-12-18: "that entry joins at tick 2565970, and the round's clock is at
       // 2566536"): planned at the board read, the entry reached the seat ~40 s later (client, round, session key, consent) - past the 20 s lead and
       // the seat's slack. Taken again from the round's clock right before the post, and once more after a seat refused it for the clock.

@@ -120,8 +120,7 @@ const keyOf = async (t, draw) => {
 
 const libOf = (t, window) => ({
   toHex, fromHex, entryId, keptLockUse,
-  dayGameOf: () => !!t.day, readDayBoards: async () => ({ boards: [], answered: [], ms: 0 }), dayEntryOf: () => ({ ok: true, attempt: 0, joinTick: 0 }),
-  tabSeed: () => { throw new Error('no round key here'); }, freshJoinTick: () => 0, roundEndMs: (c) => Number(c.entryCloseMs),
+  dayGameOf: () => null, roundEndMs: (c) => Number(c.entryCloseMs),
   // a shared world: the key is drawn again while the seats list its place as taken
   keyOnFreeSlot: async ({ makeKey }) => { let k = await makeKey(); while (t.taken.has(toHex(k.raw))) k = await makeKey(); return k; },
   Client: { at: async (discovery, opts) => {
@@ -233,14 +232,6 @@ test('#7028 a refusal the honest seats give too ends at once with their reason, 
   assert.ok(Date.now() - t0 < 1500);
   assert.equal(t.w.posts.filter((u) => t.w.urls.includes(u)).length, 3);
   assert.equal(t.handedOff.length, 0);
-});
-
-test('#7028 a day round keeps no key: its join tick is taken at each post, so a try again stays as it was', async () => {
-  const t = tab(world([]));
-  t.day = true;
-  await play(t);
-  assert.equal(t.handedOff.length, 1);
-  assert.equal(t.session.getItem(`arena.hosted.session.key.${t.w.rhex}`), null);
 });
 
 // the home seat's silence or slowness is not its refusal: what it did with the entry is waited for, whatever the others say
