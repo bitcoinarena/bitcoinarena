@@ -72,6 +72,7 @@ function world(how = [], { mirrors = 0, twice = [] } = {}) {
       if (h === 'refuses') return answer(400, CLOSED(stamp + i));
       if (h?.refuses) return answer(409, h.refuses);
       if (h === 'keeps') return answer(201, fromHex(id));
+      if (h === 'deaf') { w.held[i].set(id, bytes); w.stoodAt[i] ??= Date.now() - w.t0; return gone; }   // took it, the answer never comes
       if (h?.slow) await Promise.race([sleep(h.slow), gone]);
       w.held[i].set(id, bytes);
       w.stoodAt[i] ??= Date.now() - w.t0;
@@ -119,7 +120,8 @@ const keyOf = async (t, draw) => {
 
 const libOf = (t, window) => ({
   toHex, fromHex, entryId, keptLockUse,
-  dayGameOf: () => null, roundEndMs: (c) => Number(c.entryCloseMs),
+  dayGameOf: () => !!t.day, readDayBoards: async () => ({ boards: [], answered: [], ms: 0 }), dayEntryOf: () => ({ ok: true, attempt: 0, joinTick: 0 }),
+  tabSeed: () => { throw new Error('no round key here'); }, freshJoinTick: () => 0, roundEndMs: (c) => Number(c.entryCloseMs),
   // a shared world: the key is drawn again while the seats list its place as taken
   keyOnFreeSlot: async ({ makeKey }) => { let k = await makeKey(); while (t.taken.has(toHex(k.raw))) k = await makeKey(); return k; },
   Client: { at: async (discovery, opts) => {
@@ -191,6 +193,13 @@ test('#7028 a liar listed twice beside nodes that sit in no committee: the refus
   await stands(t, 2000);
 });
 
+// a silent seat has all the others asked at once: the nodes of no seat answer first, and say this node holds no such round
+test('#7028 what nodes of no seat say is no refusal of the round: the honest seats\' answer is waited for', async () => {
+  const t = tab(world(['refuses', 'silent', ...Array(5).fill({ slow: 500 })], { mirrors: 3 }));
+  await play(t);
+  await stands(t, HEAD_MS + 2500);
+});
+
 test('#7028 a home seat that answers in time: each seat is posted to once, nobody is asked who they are', async () => {
   const t = tab(world());
   await play(t);
@@ -224,6 +233,30 @@ test('#7028 a refusal the honest seats give too ends at once with their reason, 
   assert.ok(Date.now() - t0 < 1500);
   assert.equal(t.w.posts.filter((u) => t.w.urls.includes(u)).length, 3);
   assert.equal(t.handedOff.length, 0);
+});
+
+test('#7028 a day round keeps no key: its join tick is taken at each post, so a try again stays as it was', async () => {
+  const t = tab(world([]));
+  t.day = true;
+  await play(t);
+  assert.equal(t.handedOff.length, 1);
+  assert.equal(t.session.getItem(`arena.hosted.session.key.${t.w.rhex}`), null);
+});
+
+// the home seat's silence or slowness is not its refusal: what it did with the entry is waited for, whatever the others say
+test('#7028 the home seat took it while others refuse: the join stands', { concurrency: true }, async (s) => {
+  s.test('it answers late', async () => {
+    const t = tab(world([{ slow: 5000 }, ...Array(6).fill('refuses')]));
+    await play(t);
+    assert.equal(t.handedOff.length, 1);
+    assert.equal(t.client.base, t.w.urls[0]);
+  });
+  s.test('its answer is lost, one seat refuses and the rest are silent', async () => {
+    const t = tab(world(['deaf', 'refuses', ...Array(5).fill('silent')]));
+    await play(t);
+    assert.equal(t.handedOff.length, 1);
+    assert.equal(t.handedOff[0].entryIdHex, [...t.w.held[0].keys()][0]);
+  });
 });
 
 test('#7028 the reason shown is not the one seat\'s that lies', { concurrency: true }, async (s) => {

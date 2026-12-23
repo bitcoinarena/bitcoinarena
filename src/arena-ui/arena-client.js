@@ -42167,6 +42167,77 @@ function playOwnerDigest({ seatPubkey, nonce, entryId }) {
   return taggedHash(TAG.playSocketOwner, msg);
 }
 
+// ---- arena-client/src/entry-elsewhere.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE HOME SEAT IS ONE SEAT (kanban #7028). After the stake is locked the entry went to it alone: one that refused it or stayed silent ended
+// the join, and a try again went to it again. The same bytes go to the round's other seats then - a seat takes an entry twice as once, and
+// one lock is still one entry. A home seat that takes it within ENTRY_HOME_HEAD_MS: nobody else is asked.
+
+
+const ENTRY_HOME_HEAD_MS = 3000;
+const ENTRY_SEAT_PROOF_MS = 2000;
+// two seats of seven may lie, so three that refuse hold an honest one
+const ENTRY_REFUSALS_FINAL = 3;
+const entryRefused = (e) => /^the node refused the entry/.test(String(e && e.message));
+// seats give one reason with their own times in it
+const reasonWithoutTimes = (e) => e.message.replace(/\d+/g, '');
+
+/**
+ * `post(url)` to the home seat and, when it refuses or is silent, to `others`: one more seat at a time while they refuse, all of them once one
+ * is silent for `headMs`. Answers { seat, answer, asked }: the first that took it, and each URL's own post. Throws the refusal that
+ * ENTRY_REFUSALS_FINAL seats give (or all that answered), else the home seat's silence; `unheard` marks a refusal the home seat never gave.
+ * `keys` and `verify` (seat-identity.js seatsOf): one vote per seat of the round, however many URLs it has, none for a node of no seat.
+ */
+async function postEntryToSeats({ home, others, post, keys, verify, fetcher, bound = false, headMs = ENTRY_HOME_HEAD_MS }) {
+  const asked = new Map();
+  const ask = (url) => { if (!asked.has(url)) asked.set(url, post(url)); return asked.get(url); };
+  let timer;
+  const soon = await Promise.race([ask(home).then((answer) => ({ answer }), () => ({})),
+    new Promise((res) => { timer = setTimeout(res, headMs, null); })]);
+  clearTimeout(timer);
+  if ((soon && soon.answer) || !others.length) return { seat: home, answer: await ask(home), asked };
+
+  const seats = await seatsOf([home, ...others], { keys, verify, fetcher, bound, ms: ENTRY_SEAT_PROOF_MS, ask: true });
+  const own = seats.find((s) => s.key && s.urls.includes(home));
+  const next = seats.filter((s) => s.key && s !== own).map((s) => s.urls[0]);
+  const rest = others.filter((u) => !next.includes(u) && !(own && own.urls.includes(u)));
+  const voters = next.length ? new Set([home, ...next]) : null;
+
+  return new Promise((resolve, reject) => {
+    const refused = [];
+    let open = 0, homeError = null;
+    const verdict = () => {
+      if (!refused.length) return homeError;
+      // the reason most of them give; in a tie, one the home seat did not give
+      const weight = (r) => 2 * refused.filter((x) => reasonWithoutTimes(x.error) === reasonWithoutTimes(r.error)).length + (r.url === home ? 0 : 1);
+      const { error } = refused.reduce((a, b) => (weight(b) > weight(a) ? b : a));
+      if (!entryRefused(homeError)) error.unheard = true;
+      return error;
+    };
+    const watch = (url) => {
+      open++;
+      ask(url).then((answer) => { clearTimeout(timer); resolve({ seat: url, answer, asked }); }, (error) => {
+        open--;
+        if (url === home) homeError = error;
+        if (entryRefused(error) && (!voters || voters.has(url))) refused.push({ url, error });
+        // the home seat's silence is not its refusal (kanban #3673): no verdict before it has said or timed out
+        if (homeError && (refused.length >= ENTRY_REFUSALS_FINAL || (!open && !next.length && !rest.length))) { clearTimeout(timer); reject(verdict()); }
+        else if (!open) one();
+      });
+    };
+    const all = () => { clearTimeout(timer); for (const url of [...next.splice(0), ...rest.splice(0)]) watch(url); };
+    const one = () => {
+      if (!next.length) return all();
+      clearTimeout(timer);
+      watch(next.shift());
+      timer = setTimeout(all, headMs);
+    };
+    watch(home);
+    if (!soon) all();
+  });
+}
+
 // ---- arena-protocol/src/donation-keys.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -43602,6 +43673,8 @@ async function contributionSharesAgreed({ rid, nodes, fetcher = (u) => fetch(u),
 
 
 
+
+
 // EVERY PEER READ OF A RESUME IS BOUNDED TOO (kanban #2720, #1489 r5-play-1): a mark list (GET /checkpoints), a transcript and its batch
 // signatures were read whole with arrayBuffer() - one committee seat answering the player's own marks 20,000 times (9 MB) made 40,003
 // session-key checks and held a reload 2 s (about 22 s per 100 MB), long enough to end the run as a stall. Each is read up to its cap
@@ -44302,6 +44375,7 @@ class Client {
     // receipt must carry is known before a single mark is sent - no census,
     // no directory, nothing taken on a node's word.
     this.nodes = [...contract.nodes];
+    this.boundIdentity = bindsIdentity(contract.protocolVersion);
     this.gameVerifySlots = contract.gameVerifySlots || this.nodes.length;
     const mine = roundId(contract);
     // THE NODE'S ANSWER FOR THIS ROUND IS KEPT FOR THE PAGE (2026-10-02, the join's 2-3 s): POST /round took 1.4 s
@@ -44329,13 +44403,20 @@ class Client {
     // THE ENTRY THE STAKE LOCK IS NAMED IN, KEPT BEFORE THE ENTRY GOES OUT (kanban #1162): a lock already named in another entry throws here,
     // and this entry is not sent - the seats that took the first refuse the lock under any other
     if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') this.stakeLock.onNamed(mine);
-    let r;
+    let r, asked = new Map();
     // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
     // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it)
     this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null);   // kanban #4601: and the round key's, given one
-    try { r = await postEntry(`${this.base}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders }); } catch (e) {
+    const body = encodeEntryContract(entry);
+    try {
+      const took = await postEntryToSeats({ home: this.base, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity,
+        fetcher: (...a) => fetch(...a), post: (seat) => postEntry(`${seat}/entry`, body, { headers: this.entryProofHeaders }) });
+      ({ answer: r, asked } = took);
+      // A SEAT THAT TOOK IT WHEN THE HOME SEAT DID NOT IS THE HOME SEAT FROM HERE (kanban #7028)
+      if (took.seat !== this.base) { const was = this.base; this.base = took.seat; this.deliverTo([was, ...this.peers]); }
+    } catch (e) {
       // a seat's own refusal stands; silence is asked about (kanban #3673)
-      if (/^the node refused the entry/.test(String(e && e.message))) throw e;
+      if (!e.unheard && /^the node refused the entry/.test(String(e && e.message))) throw e;
       const seats = [this.base, ...(Array.isArray(this.peers) ? this.peers : [])];
       if (!(await entryHeldAnywhere(mine, seats, { until: Date.now() + ENTRY_HELD_WAIT_MS }))) throw e;
       r = { status: 201, bytes: mine };
@@ -44364,7 +44445,7 @@ class Client {
     // the peers that took the entry are the `needed` seats of the round's stake lock, join goes on - a peer still answering lands in
     // `peerJoins` when it does, and the lock hand-off below asks every seat again until each took the lock. Without a stake lock (no
     // count to go by) every peer's bounded answer is waited for, as before.
-    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity);
+    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity, asked);
 
     // AND THE STAKE LOCK GOES TO EVERY SIGNER NODE NOW THAT THE ENTRY IS THERE (§23.1
     // step 5, W1b). A signer node verifies it in the federation and only then counts
@@ -44383,14 +44464,14 @@ class Client {
     return joined;
   }
 
-  #joinPeers(needed) {
+  #joinPeers(needed, asked) {
     const peers = this.peers;
     const joins = peers.map((base) => ({ base, ok: false, why: 'no answer yet', pending: true }));
     this.peerJoins = joins;
     if (!peers.length) return Promise.resolve(joins);
     return new Promise((done) => {
       let answered = 0, took = 1;   // the home seat took it
-      peers.forEach((base, i) => this.joinOn(base).then((j) => {
+      peers.forEach((base, i) => this.joinOn(base, asked.get(base)).then((j) => {
         joins[i] = j;
         answered++;
         if (j.ok) took++;
@@ -44558,15 +44639,15 @@ class Client {
     });
   }
 
-  /** Signer nodes this client's entry on one other committee node. */
-  async joinOn(base) {
+  /** Signer nodes this client's entry on one other committee node; `posted`: its post already under way (postEntryToSeats). */
+  async joinOn(base, posted = null) {
     try {
-      const p = await entryAnswered((...a) => fetch(...a), `${base}/entry`, encodeEntryContract(this.joinedEntry), ENTRY_ANSWER_MS, this.entryProofHeaders || null);   // bounded (kanban #3596); with its proof (#3824)
+      const p = await (posted || entryAnswered((...a) => fetch(...a), `${base}/entry`, encodeEntryContract(this.joinedEntry), ENTRY_ANSWER_MS, this.entryProofHeaders || null));   // bounded (kanban #3596); with its proof (#3824)
       // and the player's claim on its locks (kanban #1897, #1938)
       if (p.status === 201 && this.stakeLock && typeof this.stakeLock.claimFor === 'function')
         (this.lockClaimed = this.lockClaimed || []).push(postLockClaim({ node: base, entryId: entryId(this.joinedEntry), claimFor: this.stakeLock.claimFor }));
       return { base, ok: p.status === 201, why: p.status === 201 ? null : entryWords(p.bytes) };
-    } catch (e) { return { base, ok: false, why: e.message }; }
+    } catch (e) { return { base, ok: false, why: String(e.message).replace(/^the node refused the entry: /, '') }; }
   }
 
   /**

@@ -52,7 +52,8 @@ test('sm1-page-1: a home seat that takes the entry 16 s after the post is a join
   try {
     let threw = null;
     try { await c.join(ENTRY); } catch (e) { threw = e.message; }
-    await new Promise((r) => setTimeout(r, 2000));
+    // the join no longer waits for the home seat - the others take the same entry after 3 s (kanban #7028): the home seat's 201 is waited for here
+    for (let i = 0; i < 200 && !stored.has(0); i++) await new Promise((r) => setTimeout(r, 100));
     console.log(`  join threw: ${threw}; the home seat stored the entry: ${stored.has(0)}; seats handed the stake lock: ${locks.size}`);
     assert.ok(stored.has(0), 'fixture: the home seat stored the entry');
     assert.equal(threw, null, `the home seat took the entry (201), yet join() threw "${threw}": the page shows "Not joined" while the entry stands at the seats with the stake lock named in it and handed to none`);
