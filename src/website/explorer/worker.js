@@ -1082,8 +1082,9 @@ async function readWindow(env, since, limit, before) {
   // the payment rows D1 holds at these ids, or whose federation txid is one of them: how many seats back each (kanban #2440)
   const payBack = new Map();
   const more = (id, n) => payBack.set(id, Math.max(payBack.get(id) || 0, n));
-  for (let i = 0; i < ids.length; i += 90) {
-    const part = ids.slice(i, i + 90), qs = part.map(() => '?').join(',');
+  // 45 ids, as each is bound twice: D1 takes at most 100 bound parameters a query, and past that the whole read fails
+  for (let i = 0; i < ids.length; i += 45) {
+    const part = ids.slice(i, i + 45), qs = part.map(() => '?').join(',');
     const r = await env.DB.prepare(`SELECT id, fed_txid, json FROM txs WHERE kind <> 'order' AND (id IN (${qs}) OR fed_txid IN (${qs}))`).bind(...part, ...part).all();
     for (const x of r.results || []) { const n = supportOf(x.json); if (byId.has(x.id)) more(x.id, n); if (x.fed_txid && byId.has(x.fed_txid)) more(x.fed_txid, n); }
   }
