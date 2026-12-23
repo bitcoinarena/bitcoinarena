@@ -11,4 +11,4 @@ packages/arena-node/src/seating-agent.js async function certify(w) {
 packages/arena-node/src/seating-agent.js function relayOf(rid, role) {
 packages/arena-node/src/seating-agent.js const replaces = (a, b, drawn) => {
 packages/arena-node/src/seating-agent.js const keepCertOnce = (rid, role, bytes, {
-packages/arena-protocol/src/seating.js export function seatingLater(rank, a, b) {
+packages/arena-protocol/src/seating.js export function seatingLater(rank, a, b, held = [a, b]) {

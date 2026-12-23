@@ -1,6 +1,6 @@
 # A seating and a member that holds back its SEEN
 
-Kanban #6174. Mirrors commit `26f34c81e4`. `node/` = `packages/arena-node/src/`. `COVERS` names the mirrored code.
+Kanban #6174. Mirrors commit `26f34c81e4`; `keepCert`, `confirmRead` and `seatingLater` changed after it (#6477) and the scenarios were not run again yet. `node/` = `packages/arena-node/src/`. `COVERS` names the mirrored code.
 
 The drawn seats sign one seating S. From protocol 22 its certificate carries every member's signature and every member's SEEN (who it held a PRESENT of).
 A member may hand its signature and hold back its SEEN, from every seat or from some. After the silent grace (close + 75 s) a seat leaves the members it
@@ -43,6 +43,10 @@ member's signature alone, and left that member when a read failed. The code keep
 
 - Three or four seats of a seating and one reserve; five seats and one reserve with two dishonest members. A dishonest member signs S and nothing else.
 - `InTime`: what the honest members signed has reached every honest member when the grace ends. Without it each seat steps past others (`B5`), in 2.0 too. Until #6477 that broke `P2_Ordered` by subset pairs, which now name nobody.
+  **What holds without it is not proven**: `B5` checks no property, only that it reaches such a state. With `P2_Ordered` in its place no violation was found in
+  2.5 million states before the 420 s cap, and `P1` did not finish.
+- `Stands` takes the smaller of a subset pair. That is the ruling of 2026-12-23 where more than half of the shared members made the silent step, as the honest
+  ones do here. Without `InTime` a seat may step alone, and then the code takes the lower list hash: `B5` does not show that.
 - `StartsLate`: the scenarios `F2` start at the end of the grace. `Hands`: in `F2_split` the SEEN goes to one seat, alone or in a certificate.
 - A certificate is judged on its own content, whatever copy of it was refused before (`keepCert`'s kept refusals are keyed by all that can make one, the draw among it, #7026, #6337:
   `seating-refused-copy-7026.test.js`). The budget on `POST /seating` is not in the model: the batch answer hands the certificate too.
@@ -58,8 +62,9 @@ member's signature alone, and left that member when a read failed. The code keep
 - PRESENTs held by some seats only, the leading list (#4891), late first signatures (#5854), check-ins, attempts, slash_presigs, the cap on steps.
 - A restart: a tick keeps nothing but what it wrote, so it is a tick not made. `StopsBetween` is the one that loses something.
 - Two reserves taken in at once, and a dishonest reserve. Each reserve waits for every other member, so in 2.0 neither ends in a certificate.
-- The judge of a pair (`seatingEquivocation`) beyond the draw's order: the steps that join two unordered seatings, and the count of justifications by
-  which `seatingLater` finds the later of two. The tests of #6477 hold them (`seating.test.js`, `seating-late-first-6477.test.js`).
+- The count of steps by which `seatingLater` finds the later of two seatings, and how seats hand each other the steps they lack: `../seating-steps`.
+- The judge of a pair (`seatingEquivocation`) beyond the draw's order: the steps that join two unordered seatings (`seating.test.js`,
+  `seating-late-first-6477.test.js`).
 
 ## Scenarios
 

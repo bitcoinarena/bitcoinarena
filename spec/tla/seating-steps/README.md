@@ -1,0 +1,59 @@
+# Which of two complete seatings stands
+
+Kanban #6477, ruled 2026-12-23. Mirrors commit `a6d3b7a59f`. **Not run yet**: no result below is measured. `COVERS` names the mirrored code.
+
+Two seatings E and L of one round are both complete. Members of both may have signed again, bound to a step from one to the other. The one more than
+half of the members both seat stepped to stands; with no such majority, or one each way, the draw's order or the lower list hash decides
+(`Undecided`). Two certificates of one seating may carry different steps. So a seat counts every step it holds and hands on what it holds.
+
+## Properties
+
+| Name | What it means | Whom it harms |
+|---|---|---|
+| `P1_OneSeating` | In the end every seat names the same seating, and keeps it. | the players: seats of one round name two committees |
+| `P2_LoneMovesNobody` | With one step at most each way, every seat that holds both seatings names the undecided one. | the players: one member picks the committee |
+| `P3_SameHeldSameSeating` | Seats that hold the same steps name the same seating. | the players, as `P1` |
+| `P4_Settles` | In the end no seat reads or hands on. | the seats' load |
+
+`P3` holds by the form of the rule: what a seat names is a function of what it holds. `P1` is the one that asks whether the seats come to hold it.
+
+## Action to code
+
+| In the model | Code | What is mirrored |
+|---|---|---|
+| `Ruled`, `Most` | `seatingMoved`, `seatingLater`, `seatingStanding` | more than half and at least two of the shared members, one way only |
+| `Takes` | `keepCert`, `seatingBrings`, `weigh` | a new seating, or with both held a new step, is taken in and all is weighed again; a copy of the only seating held says nothing |
+| `Read` | `confirmRead` | another seat's answer: the seating it names with every step to it |
+| `Hand`, `HandTold` | `handOn` | everything held, once per seat until something new is held |
+| `Confirm` | `confirmRead`, `confirm` | most drawn seats name it, and with both held every other seat was handed them |
+| `Give` | `POST /seating` | anyone hands a seat any copy that can be made of the signatures |
+
+## Bounds and assumptions
+
+- Three seats, three shared members, at most two copies handed in from outside. The seats are honest; a dishonest seat is a `Give`.
+- A step is one signature, checked. `Hand` gives all in one step: in the code the certificates go one after another, the seating the other lacks first.
+- `Back` always comes: a seat that never answers again is read for until the round is pruned.
+
+## Not modelled
+
+- Three or more complete seatings, a chain of steps in one signature, and a member that went to and fro.
+- A round that took entries keeps its seating (#2083), and most drawn seats' seating taken by `supersede` there.
+- The budget on `POST /seating` (#7026) and the 8 tries of `handOn`: a hand that failed is made again here.
+- A restart (`seat_certs` and `seat_copies` are kept, what was handed is handed once more), the prune, a new attempt, a reorg.
+- The page (`packages/arena-client/src/committee.js`): it asks `seatingStanding` over the certificates the seats answer.
+- How the members come to sign the two seatings: `../seating-seen`.
+
+## Scenarios
+
+`B`: the rule before the ruling. `F`: the code. `X`: a rule not taken. `*_reached`: the partner that shows its scenario reaches the state it is about.
+
+| Scenario | Expected | States | What it is |
+|---|---|---|---|
+| `B1_base_lone_step` | violates `P2_LoneMovesNobody` | not run yet | before the ruling: one member's step moves a seat that is handed the copy with it |
+| `F1_lone_step` | holds | not run yet | one member steps, its step in some copies and not in others |
+| `F2_most_step` | holds | not run yet | two of three step, no copy need carry both |
+| `F2_reached_apart` | violates `W_NoneApart` | not run yet | F2 reaches two seats that hold both seatings and name different ones for a while |
+| `F2_reached_steps_decide` | violates `W_NoStepMajority` | not run yet | F2 reaches a seat that the steps decide for |
+| `F3_both_ways` | holds | not run yet | two of three step each way |
+| `F4_far_seat` | holds | not run yet | all confirmed L; the steps to E come while a seat is out of reach |
+| `X1_stops_at_most` | violates `P1_OneSeating` | not run yet | as F4, but a seat stops reading once most name its seating: the one out of reach is never handed E |
