@@ -1,4 +1,4 @@
-sync b771745fd8
+sync 0181f948d6
 packages/arena-protocol/src/served-file.js export const slashClaimOrder
 packages/arena-node/src/served-file-claims.js function passOn(
 packages/arena-node/src/served-file-claims.js function note(
