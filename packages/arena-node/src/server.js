@@ -8854,13 +8854,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // the round's seats: as its contract names them (the seats the pocket door lets sign, pocket-door.js) and as its game committee is drawn here
       const drawn = roster.committeeFor(rid, 'game', { posted: contract });
       const seats = [...(contract.nodes || []), ...(drawn.ok ? drawn.committee.map((e) => e.pubkey || e) : [])];
-      const stands = P.pocketTicketStands(t, sigs, { seats, need: P.pocketThreshold(contract), verify: verifyBip340 });
-      if (!stands.ok) return null;
+      const counted = [];   // the signatures that count, each seat's once: it asks no more of a seat that has one
+      const verify = (sig, digest, seat) => { const ok = verifyBip340(sig, digest, seat); if (ok === true) counted.push({ seat: toHex(seat), sig: toHex(sig) }); return ok; };
+      if (!P.pocketTicketStands(t, sigs, { seats, need: P.pocketThreshold(contract), verify }).ok) return null;
       // the ticket's signed issue time goes with it: the claim rule needs it (spec ruling #5226 comment 15743, review finding 2, kanban #5247)
       return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs),
         issuedMs: Number(t.issuedMs), claimKey: toHex(t.claimKey),
         // only the fields and signatures that count, so no claimant makes a signing request too large to send
-        wire: { ticket: P.pocketTicketToJson(t), sigs: stands.sigs } };
+        wire: { ticket: P.pocketTicketToJson(t), sigs: counted } };
     } catch { return null; }
   };
   /** What a player's verified lock in the ticket's round holds (this seat's entries of that player). */
