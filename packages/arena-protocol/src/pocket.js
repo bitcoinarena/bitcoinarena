@@ -199,15 +199,15 @@ export function pocketThreshold(contract) {
 export function pocketTicketStands(ticket, sigs, { seats, need, verify }) {
   const id = pocketTicketId(ticket), hoster = toHex(b32(ticket.hoster, 'hoster'));
   const allowed = new Set((seats || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k))));
-  const good = new Set();
+  const good = new Set(), counted = [];
   for (const s of Array.isArray(sigs) ? sigs : []) {
     const seat = String((s && s.seat) || '').toLowerCase();
     if (!allowed.has(seat) || seat === hoster || good.has(seat) || !/^[0-9a-f]{128}$/.test(String(s.sig || ''))) continue;
     let ok = false; try { ok = verify(fromHex(String(s.sig)), id, fromHex(seat)) === true; } catch { ok = false; }
-    if (ok) good.add(seat);
+    if (ok) { good.add(seat); counted.push({ seat, sig: String(s.sig) }); }
   }
   if (!(need > 0)) return { ok: false, why: 'that round names no seats to sign its pocket ticket', seats: [...good] };
-  return good.size >= need ? { ok: true, id, seats: [...good], why: null }
+  return good.size >= need ? { ok: true, id, seats: [...good], sigs: counted, why: null }
     : { ok: false, id, seats: [...good], why: `the pocket ticket is signed by ${good.size} of the round's seats, ${need} are needed` };
 }
 

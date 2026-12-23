@@ -76,7 +76,7 @@ export const fallbackRank = (proofId, keys, me) => [...keys].sort((a, b) => (toH
  * `urlOf(key hex)`; `heldKey(publicKey)` CensusKeyStore's; `thresholdOf(key hex)`; `holdersOf(key hex, height)` -> [{ key, shares }]; `signer()` this node's census signer or null.
  * `send(hex)`. `claimsOf(fid hex)` the one claims ledger of a liquidating federation, for a slash with no round (liquidation-escrow-run.js).
  */
-export function createSlashRelease({ servedFilePayoutOf = () => null, asker = null, key, secret, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, rawTx, unspent, fetchProof, judge, panelsOf, seatsOf = () => [], lossesFor, handles = () => true,
+export function createSlashRelease({ servedFilePayoutOf = () => null, servedFileClaims = null, asker = null, key, secret, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, rawTx, unspent, fetchProof, judge, panelsOf, seatsOf = () => [], lossesFor, handles = () => true,
   federations = async () => [], retired = [], portFor = async () => null, scriptOf, reserveKeyOf = () => null, keepReserveRow = () => {}, urlOf = () => null, heldKey = () => null,
   thresholdOf = () => null, holdersOf = async () => [], signer = () => null, send, claimsOf = async () => null, stepMs = 600000, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = async (txid, vout) => ((await unspent(txid, vout)) ? { confirmations: 1 } : null), federationsAt = async () => federations(), carrierMarginMsat = carrierMarginOf(networkId),
@@ -474,23 +474,23 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
    */
   // A SERVED_FOREIGN_FILE FALLBACK PAYS THE CLAIMS ITS HOLDERS KNOW (owner decision 2026-12-14, kanban #4894): each as its own output, no carrier
   // margin; the rest to the escrow, where later claims are paid (served-file-payout-run.js)
-  function servedFileClaimsIn(info, holdSats) {
-    if (!info.read || info.read.kind !== 'served-file') return {};
-    const got = servedFilePayoutOf(toHex(info.proofId), holdSats * 1000n, []);
-    if (!got || !got.due.length) return {};
-    return { ...fallbackClaims(got.due), marginMsat: 0n };
+  function servedFileClaimsIn(info, holdSats, asked) {
+    if (!info.read || info.read.kind !== 'served-file') return { table: {} };
+    const got = servedFilePayoutOf(toHex(info.proofId), holdSats * 1000n, [], { asked });
+    return { table: got?.due.length ? { ...fallbackClaims(got.due), marginMsat: 0n } : {}, claims: got?.claims };
   }
-  function buildRoundless({ e, info, hold }) {
+  function buildRoundless({ e, info, hold, asked = null }) {
     const escrow = slashEscrowOutput({ censusKey: e.advert.censusKey, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
     const outpoint = { txid: fromHex(e.hold.txid), vout: 0, value: BigInt(e.bondSats) };
+    const known = servedFileClaimsIn(info, outpoint.value, asked);
     const built = slashHoldSpend({ path: 'fallback', hold, outpoint, panels: null, proofId: info.proofId, slashHeight: info.slashHeight, rate: info.rate, clocks,
-      table: { ...roundlessTableInputs({ networkId, bond: { txid: e.txid, vout: e.vout }, filer: info.filer, escrowScript: escrow.script, marginMsat: carrierMarginMsat }), ...servedFileClaimsIn(info, outpoint.value) } });
-    return built.ok ? { ...built, carriers: [], outpoint } : built;
+      table: { ...roundlessTableInputs({ networkId, bond: { txid: e.txid, vout: e.vout }, filer: info.filer, escrowScript: escrow.script, marginMsat: carrierMarginMsat }), ...known.table } });
+    return built.ok ? { ...built, carriers: [], outpoint, claims: known.claims } : { ...built, claims: known.claims };
   }
 
   // ---- THE FALLBACK: the census key, with its holders as carriers ----
-  async function fallbackBuild({ e, info, hold, verdict, entries }) {
-    if (!info.read.roundId) return buildRoundless({ e, info, hold });
+  async function fallbackBuild({ e, info, hold, verdict, entries, asked = null }) {
+    if (!info.read.roundId) return buildRoundless({ e, info, hold, asked });
     const keyHex = toHex(e.advert.censusKey);
     const holders = await holdersOf(keyHex, info.height);
     if (!holders.length) return { ok: false, why: `no holders of key ${keyHex.slice(0, 16)} are read here`, wait: true };
@@ -524,7 +524,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     if (rank < 0 || now() - fbSince.get(info.start) < rank * stepMs) return { ok: false, why: `not this holder's turn to file yet (rank ${rank})`, quiet: true };
     const threshold = thresholdOf(keyHex);
     if (!threshold) return { ok: false, why: `this seat reads no threshold for key ${keyHex.slice(0, 16)}` };
-    const request = { kind: 'fallback', start: info.start, proof: toHex(info.bytes), tableId: toHex(b.tableId) };
+    // no key without a value: the filer signs the ask's own keys, and JSON drops an empty one
+    const request = { kind: 'fallback', start: info.start, proof: toHex(info.bytes), tableId: toHex(b.tableId), ...(b.claims && { claims: b.claims }) };
     const own = heldKey(e.advert.censusKey) ? signer() : null;
     const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: e.advert.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own, fetchFn });
     if (!got.ok) return got;
@@ -553,9 +554,14 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     if (!got) return { ok: false, why: 'that start pays no hold this seat can rebuild' };
     const verdict = await judge(info.bytes, { startHeight: info.height });
     if (verdict.verdict !== true) return { ok: false, why: verdict.verdict === false ? `the proof does not hold here: ${verdict.why}` : `this seat cannot judge that proof yet: ${verdict.why}` };
-    const b = await fallbackBuild({ e, info, hold: got.hold, verdict, entries });
+    // a served-file fallback pays claims: the asker's first, as at a payout (served-file-payout-run.js check)
+    const took = info.read.kind === 'served-file' && servedFileClaims && Array.isArray(request.claims) ? await servedFileClaims.take(toHex(info.proofId), request.claims) : null;
+    const b = await fallbackBuild({ e, info, hold: got.hold, verdict, entries, asked: took?.asked });
     if (!b.ok) return b;
-    if (toHex(b.tableId) !== String(request.tableId)) return { ok: false, why: `this seat's own table is ${toHex(b.tableId).slice(0, 16)}, not ${String(request.tableId).slice(0, 16)}` };
+    if (toHex(b.tableId) !== String(request.tableId)) {
+      const why = took && servedFileClaims.refusal(toHex(info.proofId), b.claims || [], took);
+      return { ok: false, why: why || `this seat's own table is ${toHex(b.tableId).slice(0, 16)}, not ${String(request.tableId).slice(0, 16)}` };
+    }
     keepSpend(info.start, 'fallback', b, null);
     return { ok: true, digest: b.digest, publicKey: e.advert.censusKey };
   }
@@ -742,7 +748,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, payOn });
   // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
   const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
-    payoutOf: servedFilePayoutOf, now, log, chainTimeAt });
+    payoutOf: servedFilePayoutOf, claims: servedFileClaims, now, log, chainTimeAt });
   const unhandled = new Set();                    // starts whose offence no loss rule reads: dropped once (pass)
   async function pass() {
     if (passing) return [];

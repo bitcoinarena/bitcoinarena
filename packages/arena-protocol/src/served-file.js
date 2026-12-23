@@ -288,6 +288,11 @@ export function slashClaimTimeDigest({ slashId, ticketId, atMs }) {
   const m = new Uint8Array(72); m.set(id, 0); m.set(t, 32); new DataView(m.buffer).setBigUint64(64, BigInt(atMs));
   return taggedHash(SLASH_CLAIM_TIME_TAG, m);
 }
+/**
+ * ONE RULE BETWEEN TWO CLAIMS FOR ONE TICKET (kanban #6149): the one with the earlier stamped time is kept, and of two stamped at the same time the
+ * one with the lower payTo. Below 0: `a` beats `b`.
+ */
+export const slashClaimOrder = (a, b) => (Number(a.atMs) - Number(b.atMs)) || (a.payTo < b.payTo ? -1 : a.payTo > b.payTo ? 1 : 0);
 /** One claim judged: { ok, stakeMsat, why }. */
 export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
   const t = claim && claim.ticket;
@@ -398,21 +403,22 @@ export function slashPaidKeys(paid, claims) {
 }
 /**
  * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat, player, claimKey }], reservesMsat (only once the window ended, else null), waitUntilMs, rule,
- * proRata }. `paid` what earlier batches paid ([{ ticket, claimKey, player }], or bare ticket ids - slashPaidKeys), `escrowMsat` what the escrow
+ * proRata, restsOn }. `restsOn` the tickets whose claims decide this list: those due, and the first one the escrow cannot cover (kanban #6149: a
+ * holder asked to sign gets those claims). `paid` what earlier batches paid ([{ ticket, claimKey, player }], or bare ticket ids - slashPaidKeys), `escrowMsat` what the escrow
  * still holds. `nowMs` the evaluation cut-off: the caller passes chain time (the median time of the block the payout is judged at,
  * served-file-payout-run.js), so seats at the same block judge alike. `deferred` names why nothing is paid yet when an earlier payment's keys
  * cannot be read.
  */
 export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify }) {
   const from = slashWindowFromMs(slash);
-  if (from === null) return { due: [], reservesMsat: null, refused: [], proRata: false, waitUntilMs: null, rule, deferred: 'the slash names no confirmation time' };
+  if (from === null) return { due: [], reservesMsat: null, refused: [], proRata: false, restsOn: [], waitUntilMs: null, rule, deferred: 'the slash names no confirmation time' };
   const end = from + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
   if (rule !== 'in-order') throw new Error(`no payout rule ${rule}`);
   // THE KEYS ALREADY PAID ARE TAKEN FIRST (review of #5226 findings 1 and 6; cross-family review finding 1, kanban #5247): from the payments
   // themselves, not from whichever claim bodies this seat holds - a seat holding a paid ticket's id but another claim's body of the same claim key
   // never proposes that other claim. A paid id whose keys cannot be read defers the whole list.
   const taken = slashPaidKeys(paid, claims);
-  if (taken.unknown.length) return { due: [], reservesMsat: null, refused: [], proRata: false, waitUntilMs: over ? null : end, rule,
+  if (taken.unknown.length) return { due: [], reservesMsat: null, refused: [], proRata: false, restsOn: [], waitUntilMs: over ? null : end, rule,
     deferred: `the keys of ${taken.unknown.length} paid ticket(s) cannot be read here (${taken.unknown[0].slice(0, 16)}...): no payout until they are` };
   const done = taken.tickets;
   // CLAIM ORDER, THE SAME AT EVERY SEAT: by the agreed claim time, ties by ticket id
@@ -424,12 +430,12 @@ export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrow
   let left = escrowMsat; const due = [];
   if (!over) {
     for (const p of open) { if (p.msat > left) break; due.push(p); left -= p.msat; }
-    return { due, reservesMsat: null, refused: r.refused, proRata: false, waitUntilMs: end, rule };
+    return { due, reservesMsat: null, refused: r.refused, proRata: false, restsOn: open.slice(0, due.length + 1).map((p) => p.ticket), waitUntilMs: end, rule };
   }
   const owed = open.reduce((a, p) => a + p.msat, 0n);
   const proRata = owed > left;
   for (const p of open) { const msat = proRata ? (p.msat * left) / owed : p.msat; if (msat > 0n) due.push({ ...p, msat }); }
-  return { due, reservesMsat: left - due.reduce((a, p) => a + p.msat, 0n), refused: r.refused, proRata, waitUntilMs: null, rule };
+  return { due, reservesMsat: left - due.reduce((a, p) => a + p.msat, 0n), refused: r.refused, proRata, restsOn: open.map((p) => p.ticket), waitUntilMs: null, rule };
 }
 
 /** THE PAYOUT LIST, SIGNED (the set's word on what an escrow pays): digest over slash id, each (ticket id, pay_to, msat) in order, reserves msat. */
