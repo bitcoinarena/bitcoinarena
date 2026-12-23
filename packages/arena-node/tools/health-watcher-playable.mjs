@@ -10,7 +10,8 @@
  *   - a grid a duty did not post, a round a seat refused for its client: alerted
  * and one status line per game in every pass ("Orange Pill Run 12-15: 1 series, protocol 40 readable (client 2f8e016e to 40), first 00:00Z,
  * seated yes"). Pure: facts in, lines and problems out.
- * A client a seat refuses (`refused`, past a limit, kanban #6147) is helped by no other version and no emergency grid: every alert about it says so
+ * A client a seat refuses (`refused`, past a limit, kanban #6147) reads no protocol version: the alerts above never advise a replacement at its
+ * version. The watcher's alerts about an app with nothing to play keep their advice and name the refusal in one more line (refusalHint).
  */
 
 export const SEATED_BEFORE_MS = 30 * 60000;   // the first round of a day is seated 30 min before it starts
@@ -89,23 +90,21 @@ function gameLines(f) {
 // kanban #6147: a client past a list limit is read at no protocol version, so no replacement at a version helps
 const REFUSED_FIX = 'a game version whose pinned client is within the list limits (the line above names the limit); no other protocol version helps';
 
-/** An alert's lines and advice, `whys` naming for each thing it covers why its client is refused (null: it is not). */
-export const withRefusals = (whys, { lines, needs }) => ({ lines: [...lines, ...new Set(whys.filter(Boolean))], needs: whys.every(Boolean) ? REFUSED_FIX : needs });
-
 /**
- * Why the seats refuse app `name`'s client, or null: for an alert that finds nothing of the app to play and has no reason of its own. The
- * first of these that says anything of the app decides, and all it says must be refused: the series held for `period`; the grids not posted
- * (under the duty's own name of the app, /duty apps[].app); the rounds refused (all kept: a seat keeps a round once, at its first refusal).
+ * One more line, or none, for an alert that finds nothing of app `name` to play: the latest refusal of a client of that name any seat still
+ * says. A hint, never the cause: a kept refusal can be of an older version or of another developer's game, so the alert's advice stays.
  */
-export function refusedWhy(dutyBodies, name, period) {
+export function refusalHint(dutyBodies, name) {
   const bodies = (dutyBodies || []).filter(Boolean), days = bodies.flatMap((d) => d.days || []);
-  const keys = new Set([name, ...days.flatMap((x) => x.apps || []).filter((a) => a.name === name).map((a) => a.app)]);
-  const said = [
-    days.filter((x) => x.period === period).flatMap((x) => x.clientCheck || []).filter((x) => x.game === name),
-    bodies.flatMap((d) => d.notPosted || []).filter((x) => keys.has(x.game)),
-    bodies.flatMap((d) => d.clientRefusals || []).filter((x) => gameOfRefusal(x) === name),
-  ].find((xs) => xs.length);
-  return said && said.every((x) => x.refused) ? said[0].why : null;
+  const keys = new Set([name, ...days.flatMap((x) => x.apps || []).filter((a) => a.name === name).map((a) => a.app)]);   // notPosted names the duty's key
+  const [last] = [
+    ...days.flatMap((x) => x.clientCheck || []).filter((x) => x.game === name),
+    ...bodies.flatMap((d) => d.notPosted || []).filter((x) => keys.has(x.game)),
+    ...bodies.flatMap((d) => d.clientRefusals || []).filter((x) => gameOfRefusal(x) === name),
+  ].filter((x) => x.refused).sort((a, b) => Number(b.atMs || 0) - Number(a.atMs || 0));
+  if (!last) return [];
+  const at = last.atMs ? `, last at ${new Date(Number(last.atMs)).toISOString().slice(5, 16).replace('T', ' ')}Z` : '';   // a held series has no time
+  return [`also seen: ${last.why} (refused${at})`];
 }
 const gameOfRefusal = (x) => String(x.game || '?').replace(/@\d+$/, '');
 
@@ -136,10 +135,10 @@ export function playableProblems(f, { problems, streak, confirm = 2, nowMs = f.n
       // kanban #5114: not listed any more once it started = started (the listing drops it), not a problem
       if (s === true || !(f.lists || []).some(Boolean) || (s === null && nowMs >= g.firstStartMs)) { streak(key, false); continue; }
       const n = streak(key, true), day = dayOf(g.firstStartMs);
-      const first = g.series.filter((x) => Number(x.startMs) === g.firstStartMs);
+      const first = g.series.filter((x) => Number(x.startMs) === g.firstStartMs), refused = first.every((x) => x.refused);
       problems.push({ key, ticket: '5114', title: `${nameOf(g.game)} ${md(day)}: first round ${hm(g.firstStartMs)}Z ${s === false ? 'not seated' : 'not listed'} ${Math.round((g.firstStartMs - nowMs) / 60000)} min before start`,
-        ...withRefusals(first.map((x) => (x.refused ? x.why : null)), { lines: [`${g.series.length} series held, protocol ${g.protocols.join('/')}`], needs: fix(g.game, day) }),
-        tried: ['nothing (read-only)'], alert: n >= confirm });
+        lines: [`${g.series.length} series held, protocol ${g.protocols.join('/')}`, ...(refused ? [first[0].why] : [])], tried: ['nothing (read-only)'],
+        needs: refused ? REFUSED_FIX : fix(g.game, day), alert: n >= confirm });
     }
   }
   // the grids a duty held back and the rounds a seat refused for their client (kanban #5110, #5111)

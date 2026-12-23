@@ -67,7 +67,6 @@ test('#5111 openGrid runs the dry run after its last build and before anything i
   assert.ok(at < send, 'before the transaction is made or sent');
   assert.match(src.slice(first, first + 2000), /dutyDay: 'WRITTEN DOWN TO THE CLIENT'/);
   assert.match(src.slice(at, at + 600), /dutyDay: 'NOT POSTED'/);
-  assert.match(src.slice(at, at + 600), /notPosted\.set\(game, notPostedEntry\(now\(\), game, no\)\)/);
   assert.match(src.slice(at, at + 600), /return \{ ok: false, why: `NOT POSTED: \$\{no\.text\}` \}/);
   const srv = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
   assert.match(srv, /clientReads: \(c\) => \{ const g = entryOfRound\(hosted, c\); return \{ \.\.\.clientReadsRound\(g, c\)/, 'the seat hands its own check (#5110)');

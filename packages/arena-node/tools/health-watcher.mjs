@@ -51,7 +51,7 @@ import { netMoves } from '../src/gateway-loss.js';
 import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
 import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
-import { playableProblems, refusedWhy, withRefusals, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
+import { playableProblems, refusalHint, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
 import { gatherShortfalls, shortfallProblems } from './health-watcher-shortfall.mjs';   // kanban #6095
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
 
@@ -235,10 +235,10 @@ export function assess(f, prev, cfg) {
     const n = streak('seating', true);
     const counts = appCounts(f.lists, nowMs, f.answering);
     problems.push({ key: 'seating', ticket: '757', title: 'no joinable rounds (next hour)',
-      ...withRefusals(bad.map(([name]) => refusedWhy(f.duty, name, 'today')), { needs: 'emergency grid on a clean census, see #757',
-        lines: bad.map(([name]) => { const x = counts.get(name);
-          return x ? `${appName(name)}: ${x.listed} listed, ${x.seated} seated${x.live ? ` (${x.live} drawn live)` : ''}` : `${appName(name)}: posted, none listed`; }) }),
-      tried: ['nothing (no automatic emergency grid)'],
+      lines: [...bad.map(([name]) => { const x = counts.get(name);
+        return x ? `${appName(name)}: ${x.listed} listed, ${x.seated} seated${x.live ? ` (${x.live} drawn live)` : ''}` : `${appName(name)}: posted, none listed`; }),
+      ...bad.flatMap(([name]) => refusalHint(f.duty, name))],
+      tried: ['nothing (no automatic emergency grid)'], needs: 'emergency grid on a clean census, see #757',
       // kanban #757 (2026-12-18): every bad app has rounds listed (none seated yet): wait HW_UNSEATED_PASSES (just-in-time seating)
       alert: n >= (bad.every(([name]) => { const x = counts.get(name); return x && x.listed > 0; }) ? cfg.unseatedPasses : cfg.confirm) });
   } else streak('seating', false);
@@ -262,9 +262,8 @@ export function assess(f, prev, cfg) {
     if (f.lists.every((x) => !x) || nowMs - since < cfg.noOpenMs) continue;
     seen.add(`no-open:${name}`);
     problems.push({ key: `no-open:${name}`, ticket: '3380', title: `${appName(name)}: posted, but no open round for ${mins(nowMs - since)} min`,
-      ...withRefusals([refusedWhy(f.duty, name, 'today')], { needs: 'the day\'s series checked, an emergency grid the seats take',
-        lines: [`no seat lists an open ${appName(name)} round since ${hm(since)}Z; check the seats' [series] lines (a refused config, a game not hosted)`] }),
-      tried: ['nothing (read-only)'], alert: true, signal: true });
+      lines: [`no seat lists an open ${appName(name)} round since ${hm(since)}Z; check the seats' [series] lines (a refused config, a game not hosted)`, ...refusalHint(f.duty, name)],
+      tried: ['nothing (read-only)'], needs: 'the day\'s series checked, an emergency grid the seats take', alert: true, signal: true });
   }
   for (const name of Object.keys(st.openSeen)) if (!postedToday.has(name)) delete st.openSeen[name];
   for (const [name, c] of cells) if (c.c === 'warn' && /not seated/.test(c.t)) problems.push({ key: `partly:${name}`, ticket: '758', title: `${name}: ${c.t}`, lines: [], alert: false });
@@ -348,9 +347,8 @@ export function assess(f, prev, cfg) {
         if (!late) { streak(key, false); continue; }
         const n = streak(key, true);
         problems.push({ key, ticket: '759', title: `no posting ${day.period === 'today' ? 'today' : 'tomorrow'} (${day.covers.slice(5)}): ${appName(name)}`,
-          ...withRefusals([refusedWhy(f.duty, name, day.period)], { needs: `emergency grid for ${day.covers.slice(5)}, see #757`,
-            lines: [roles.map((r) => `${r.role} ${r.state}`).join(', ')] }),
-          tried: ['nothing (no automatic emergency grid)'], alert: n >= cfg.confirm });
+          lines: [roles.map((r) => `${r.role} ${r.state}`).join(', '), ...refusalHint(f.duty, name)],
+          tried: ['nothing (no automatic emergency grid)'], needs: `emergency grid for ${day.covers.slice(5)}, see #757`, alert: n >= cfg.confirm });
       }
     }
   }
