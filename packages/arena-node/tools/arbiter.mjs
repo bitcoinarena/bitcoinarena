@@ -323,14 +323,10 @@ async function handle(name, listers) {
   if (!rule.ok) return { done: false, why: rule.why };
   let entries = pays ? heard.entries : [{ playerPubkey: verdict.playerPubkey }], chosen = null;
   // AN ENTRY FEW NODES LIST MAY BE MADE UP OR AN HONEST PLAYER'S (kanban #6136): it is waited for only where it could matter, as a seat's table does, by the
-  // first proof of a round and by a later one, whose losses are read with the results the earlier ones corrected. What those paid is paid: only what is
-  // still owed can make two tables differ
+  // first proof of a round and by a later one, whose losses are read with the results the earlier ones corrected
   if (pays) {
-    const owedOf = (list) => {
-      const owed = slashLosses({ verdict, entries: list, contract, roundId: rid, signed, truth, payoutShares: rule.payoutShares });
-      return owed.ok ? { ...owed, losses: new Map([...owed.losses].map(([key, msat]) => [key, msat - (paid.get(key) || 0n)]).filter(([, left]) => left > 0n)) } : owed;
-    };
-    const got = await tableReading({ verdict, read: entries, corrected: truth.length > 0, owedBy: () => ({ ok: true, owedOf }) });
+    const got = await tableReading({ verdict, read: entries, corrected: truth.length > 0, owedBy: () => ({ ok: true,
+      owedOf: (list) => slashLosses({ verdict, entries: list, contract, roundId: rid, signed, truth, payoutShares: rule.payoutShares }) }) });
     if (!got.ok) return { done: false, why: `${got.why}; it could matter: ${got.because}` };
     ({ entries, chosen } = got);
   }
