@@ -21,6 +21,9 @@ import { OFFENCES, REPLAY_CONTRADICTS, AUDIT_CONTRADICTED, TWO_RESULTS, OFF_TABL
 import { SLASH_REMAINDERS } from '../../arena-protocol/src/constants.js';
 import { entriesAsRead } from '../src/slash-held-run.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
+import { auditEligible } from '../../arena-protocol/src/auditor.js';
+import { parseRoutes, routed } from '../src/fetch-routes.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const range = (n) => Array.from({ length: n }, (_, i) => i);
@@ -302,6 +305,15 @@ test('the held lock of a loser few seats list is waited for, now and once every 
   assert.match((await two(FOURTH)).why || '', /remaining locks are not settled yet/);
 });
 
+test('a forfeit that waits both for an entry with a run and for a held lock says the entry: that wait comes first', async () => {
+  const rows = [settledRow(entry(1), 30), settledRow(entry(2), 0), settledRow(entry(4), 0), row(entry(20, 1000n, 7), { results: range(5).map((k) => result(20, 0, k)) })];
+  const stored = (o) => o.outIdx === 7n, other = entry(21, 1000n, 8), ran = row(other, { results: range(5).map((k) => result(21, 5, k)) });
+  const ask = async (held) => (await signer(seats(0, 0, null, (i) => (i < 2 ? [...rows, held] : rows)), { stored })(FOURTH)).why || '';
+  assert.match(await ask(ran), new RegExp(`few of the round's seats list - entry ${idOf(other).slice(0, 16)}`));
+  // the same entry with no run is only compared, after the lock
+  assert.match(await ask(row(other)), /remaining locks are not settled yet/);
+});
+
 test('a forfeit asks for no lock of an entry with no stake, though it names one that is held', async () => {
   const lost = settledRow(LOST, 0), forfeit = { offence: FORFEIT_OF_LOST_ENTRY, playerPubkey: LOST.playerPubkey }, stored = (o) => o.outIdx === 7n;
   for (const [what, e] of [['no stake', entry(7, 0n, 7)], ['a fee that is all of it', { ...entry(7, 1000n, 7), feeMsat: 1_000_000n }]]) {
@@ -412,7 +424,7 @@ const worldOf = (seed) => {
     : offence !== OFF_TABLE_CLAIM ? base : { offence, spends: some(reals, 1).map((x) => (rnd(4) ? claim(x.e) : feeClaim(x.e))), ...(rnd(2) ? { leftMsat: BigInt(pick([1, 7, 1_500_000])) }
       : { truth: some(reals, 1).map((x) => ({ pubkey: x.e.playerPubkey, outcome: x.score ? DELIVERED : FAILED, score: x.score })) }) };
   const late = rnd(3) === 0 ? { tip: 10, capAt: 5 } : { tip: 1, capAt: 5 };
-  return { seed, round, held, reals, liars, late, tells, full: (t) => (i) => (i < 7 ? reals.map((x) => x.rowAt(t)) : []), stored: (t) => (o) => o.outIdx >= 50n || reals.some((x) => x.e.stakeLockOutpoint.outIdx === o.outIdx && x.held > t) };
+  return { seed, round, held, accused, reals, liars, late, tells, full: (t) => (i) => (i < 7 ? reals.map((x) => x.rowAt(t)) : []), stored: (t) => (o) => o.outIdx >= 50n || reals.some((x) => x.e.stakeLockOutpoint.outIdx === o.outIdx && x.held > t) };
 };
 const searched = async (seed) => {
   const w = worldOf(seed), faults = [], count = { built: 0, waits: 0, unheard: 0, alone: 0 };
@@ -472,10 +484,159 @@ test('kanban #6134: a closing over the entries a table counted reads the table\'
     const lacks = await over([...names([A]), { entryId: idOf(entry(9)), runId: null, finalProven: false }]);
     assert.deepEqual([lacks.ok, lacks.unreadable, /is not shown here/.test(lacks.why)], [false, undefined, true], name);
   }
+  // A SECOND ENTRY OF THE ACCUSED PLAYER, counted in the round: neither a table nor a closing takes it for a harmed player's (kanban #6136)
+  for (const second of [entry(3, 1000n, 1), entry(3, 1000n, 2)]) {
+    const spy = {}, held = HELD[REPLAY_CONTRADICTS], rows = [...ROWS, row(second)];
+    const table = await signer(seats(0, 0, null, () => rows), { spy })(held);
+    const got = await spy.over({ contract, rid: ROUND, held, entries: [...names([A, B, C]), { entryId: idOf(second), runId: null, finalProven: false }], shown: [], settled: true });
+    assert.ok(got.ok, got.why);
+    assert.equal(got.losses.has(toHex(C.playerPubkey)), false);
+    assert.deepEqual([...got.losses].map(([k, v]) => [k, String(v), toHex(got.entryIds.get(k))]).sort(), table.losses);
+  }
   // NO COUNTED ENTRY AND NOTHING PROVEN: what the rule says of a forfeit over an empty round
   const spy = {}, held = HELD[FORFEIT_OF_LOST_ENTRY];
   await signer(seats(0, 0, null, () => ROWS), { spy })(held);
   const empty = await spy.over({ contract, rid: ROUND, held, entries: [], shown: [], settled: false });
   assert.deepEqual([empty.ok, empty.unreadable], [false, true], empty.why);
   assert.deepEqual([...(await spy.over({ contract, rid: ROUND, held: {}, entries: [], shown: [], settled: true })).losses], [], 'an offence nobody lost by');
+});
+
+// ---- A LATER PROOF OF A ROUND (kanban #6136): the arbitration tool's `handle`, after the slash of an earlier proof corrected a run; its chain and judges are stubbed
+// ARBITER_TOOL: the same cases against another copy of the service (the base of a change)
+const service = readFileSync(process.env.ARBITER_TOOL || new URL('../tools/arbiter.mjs', import.meta.url), 'utf8');
+const handling = service.slice(service.indexOf('async function announcedFor('), service.indexOf('// WHERE A SLASH\'S RESERVES MAY GO'));
+/** One proof the tool handles over a bond of `bondSats`, after the slashes in `handled`: { kept (what it records), pays } of the slash it posts, or { why }. */
+const tool = async (answer, held, { round, handled = {}, bondSats, payoutShares = null }) => {
+  const census = nodes.slice(0, 9).map((pubkey, i) => ({ pubkey, nodeSigned: false, roles: ['audit'], bondSats: 100_000n, operatorId: `o${i}`, txid: b32(i), vout: 0, advert: { endpoint: `ws://node${i}` } }));
+  const audit = held.offence === AUDIT_CONTRADICTED;
+  const verdict = { ...held, slashed: true, ...(audit ? { proof: { ...held.proof, contradictedRunId: fromHex(held.contradictedRunId) } } : {}) };
+  const env = { ...arbiter, toHex, fromHex, decodeEntryContract, entryIdOf: entryId, runId, decodePlayerResult, splitSignedResult, checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf, parseRoutes, routed,
+    decodeFraudProof: () => ({ evidence: null, contract: null, entry: new Uint8Array(0), bundle: null }), fraudProofHash: () => b32(1), decodeRoundContract: () => ({ ...round, censusRoot: b32(4) }), roundIdOf: () => ROUND,
+    readEvidence: () => ({ kind: audit ? 'audit' : held.offence === TWO_RESULTS ? 'double' : 'result', proof: { nodePubkey: nodes[0], roundId: ROUND, entryId: held.proof?.entryId || b32(2), playerPubkey: held.playerPubkey } }),
+    seats: ['http://configured'], network: 'regtest', env: {}, fetch: null, verifySig: () => false, peerEndpointRefusal: () => null, LOOKBACK: 1, cache: null, keep: () => {}, state: { handled, intents: {} },
+    get: async (url) => (url.endsWith('/address-announcements') ? { announcements: [] } : new Uint8Array(1)),
+    auditRunFetch: () => async (url) => { const said = answer(Number(/node(\d)/.exec(url)[1])); if (!said) throw new Error('no answer'); return { ok: true, json: async () => ({ entries: said }) }; },
+    censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }),
+    rpc: async () => ({ value: Number(bondSats) / 1e8, scriptPubKey: { hex: '00' }, txid: 'x' }), beaconFromChain: () => ({ ok: true, hash: b32(5) }), committeeSeedFromBeacon: () => ({ ok: true, seed: b32(5) }),
+    drawCommittee: () => census, slotsForRole: () => 7, coreForRound: () => null, hostedPlugins: () => [], loadApps: async () => [], windowsOf: () => ({ finalAfterMs: FINAL_AFTER }), auditEligible, auditVrf: null,
+    judgeProof: async () => verdict, judgeAuditProof: async () => verdict, judgeDoubleProof: () => verdict, payoutRuleOfRound: () => ({ ok: true, payoutShares }), set: { members: [], k: 0 }, PATH_B_FEE_SATS: 2000n,
+    buildSlash: (x) => { const owed = arbiter.slashLosses(x); return owed.ok ? { ok: true, truth: owed.truth, built: { amounts: { escrow: x.bond.value - x.feeSats } }, distribution: slashDistribution({ escrowSats: x.bond.value - x.feeSats, roundId: x.roundId, contract: x.contract, losses: owed.losses, paid: x.paid }) } : owed; },
+    memberSign: () => null, assemble: () => ({ ok: true, hex: '00', signers: [] }), post: async () => ({ ok: true, txid: 'ab' }) };
+  const handle = new Function(...Object.keys(env), `${handling}\nreturn handle;`)(...Object.values(env));
+  let got; try { got = await handle(toHex(b32(1)), new Map([['http://configured', {}]])); } catch (e) { return { why: e.message }; }
+  return got.posted ? { kept: got, pays: got.players.map((p) => [p.key, p.msat, p.entry]).sort() } : { why: got.why };
+};
+// the offences the tool itself judges, against one of the round's entries
+const against = (x, offence) => ({ offence, playerPubkey: x.e.playerPubkey, ...(offence !== REPLAY_CONTRADICTS && offence !== AUDIT_CONTRADICTED ? {} : {
+  replayed: x.score ? { outcome: FAILED, score: 0 } : { outcome: DELIVERED, score: 25 }, contradictedRunId: toHex(runId(body(x.player, x.score, 0, x.run))),
+  ...(offence === AUDIT_CONTRADICTED ? { proof: { entryId: entryId(x.e) } } : { signed: { outcome: x.score ? DELIVERED : FAILED, score: x.score } }) }) });
+const laterSearched = async (seed) => {
+  const w = worldOf(seed), { pick } = searchOf(seed + 7_000_000);
+  const final = w.reals.filter((x) => x.kinds[0] === 'final' && x.by[0].length === 7);
+  if (!final.length) return null;
+  const p = pick(final), bondSats = pick([2_500n, 100_000n]), round = w.round;
+  const first = await tool(w.full(0), against(p, REPLAY_CONTRADICTS), { round, bondSats });
+  if (!first.kept) return null;
+  const handled = { ['11'.repeat(32)]: first.kept }, say = w.tells(0);
+  // as often as not a further signer of the same false run
+  const held = against(pick([p, w.accused]), pick([REPLAY_CONTRADICTS, REPLAY_CONTRADICTS, AUDIT_CONTRADICTED, TWO_RESULTS, 'TABLE_IS_NOT_F']));
+  const got = await tool(say.answer, held, { round, handled, bondSats }), want = await tool(w.full(0), held, { round, handled, bondSats });
+  // with every entry at every seat and a majority of the seats honest and answering, only a made-up entry is left to wait for
+  const nothingToWaitFor = w.reals.every((x) => x.by[0].length === 7) && range(7).filter((i) => !w.liars.has(i) && say.answer(i)).length >= 4;
+  const faults = [];
+  if (got.kept && say.heard && JSON.stringify(got.pays) !== JSON.stringify(want.pays)) faults.push(['another table', got.pays, want.pays || want.why]);
+  if (got.kept && got.pays.some(([, , id]) => !w.reals.some((x) => idOf(x.e) === id))) faults.push(['a made-up entry named', got.pays]);
+  if (!got.kept && want.kept && nothingToWaitFor) faults.push(['held up', got.why]);
+  return { faults, got, want, held };
+};
+
+test('a search over later proofs of a round: the tool posts the honest table or none, names no made-up entry, and waits for none where no honest entry is missing', async () => {
+  // SLASH_LATER=5000: that many rounds, with their numbers
+  const n = Number(process.env.SLASH_LATER || 300), sum = { rounds: 0, built: 0, pays: 0, waits: 0 }, wrong = [];
+  for (let seed = 1; seed <= n; seed++) {
+    const r = await laterSearched(seed);
+    if (!r) continue;
+    sum.rounds++;
+    if (r.got.kept) { sum.built++; if (r.got.pays.length) sum.pays++; } else sum.waits++;
+    for (const f of r.faults) wrong.push([seed, ...f]);
+  }
+  if (process.env.SLASH_LATER) console.log(JSON.stringify({ ...sum, wrong: wrong.length, kinds: wrong.reduce((o, [, k]) => ({ ...o, [k]: (o[k] || 0) + 1 }), {}) }));
+  assert.deepEqual(wrong.slice(0, 5), []);
+  assert.ok(sum.built * 2 > sum.rounds && sum.pays > n / 20, `most rounds build, and many pay: ${JSON.stringify(sum)}`);
+});
+
+test('an entry made up for the accused holds no later proof, whether an earlier proof paid their loss in full or in part', async () => {
+  // player 3 ran 25 and claimed 30, player 1 claimed 40 over it: the proof against player 1 pays player 3, the one against player 3 owes nobody
+  const round = { ...contract, minScore: 5 };
+  const rows = [settledRow(entry(1), 40), settledRow(entry(2), 20), settledRow(entry(3), 30)];
+  const ran = (player, score) => ({ player, score, run: 0, e: entry(player) });
+  const answer = (few) => (i) => (i >= 7 ? [] : i < 2 ? few : rows);
+  const first = await tool(answer(rows), against(ran(1, 40), REPLAY_CONTRADICTS), { round, bondSats: 100_000n });
+  assert.deepEqual(first.pays?.map(([key]) => key), [toHex(b32(3))], first.why);
+  const later = { ...against(ran(3, 30), REPLAY_CONTRADICTS), replayed: { outcome: DELIVERED, score: 25 } };
+  // the second bond size pays player 3 700 of the 1,000 sat: the rest is owed by the other player's run, never by a proof against player 3
+  for (const paid of [first, await tool(answer(rows), against(ran(1, 40), REPLAY_CONTRADICTS), { round, bondSats: 2_700n })]) {
+    for (const few of [rows, [...rows, madeUp(3, 1000n, 50)]]) {
+      const got = await tool(answer(few), later, { round, handled: { ['11'.repeat(32)]: paid.kept }, bondSats: 100_000n });
+      assert.deepEqual(got.pays, [], got.why);
+    }
+  }
+});
+
+// the fee of a slash is 2,000 sat: a bond of 2,700 sat leaves 700 sat for a loss of 2,000
+const inTurn = async (rows, held, proofs, made = []) => {
+  const handled = {}, paid = [];
+  for (let k = 0; k < proofs; k++) {
+    const got = await tool((i) => (i >= 7 ? [] : i < 2 ? [...rows, ...made] : rows), held, { round: contract, handled, bondSats: 2_700n });
+    assert.ok(got.kept, got.why);
+    handled[String(k)] = got.kept;
+    paid.push(...got.pays);
+  }
+  return paid;
+};
+
+test('a loss larger than one bond is paid by the later proofs, although an entry is made up for a stranger', async () => {
+  const rows = [settledRow(entry(1), 20), settledRow(entry(2), 0), settledRow(entry(3), 30)];
+  const paid = await inTurn(rows, HELD[REPLAY_CONTRADICTS], 4, [madeUp(30, 100_000n, 50)]);
+  assert.deepEqual(paid.map(([key, msat]) => [key, msat]), ['700000', '700000', '600000'].map((msat) => [toHex(b32(1)), msat]));
+});
+
+test('the first proof of a round and the later ones name the same one of a player\'s two entries', async () => {
+  let second = 9;
+  while (idOf(entry(1, 1000n, second)) > idOf(A)) second++;
+  const rows = [settledRow(A, 20), settledRow(entry(1, 1000n, second), 10), settledRow(entry(2), 0), settledRow(C, 30)];
+  const paid = await inTurn(rows, HELD[REPLAY_CONTRADICTS], 3);
+  assert.ok(paid.length > 1, 'a later proof pays too');
+  assert.deepEqual([...new Set(paid.map(([, , id]) => id))], [idOf(A)]);
+});
+
+// players 2 and 3 ran false, the signers of the two runs overlapping in three of seven bonds, and player 3 is owed by player 2's run too
+const twoFalseRuns = async (few, proofs, bondSats, rows, round) => {
+  let handled = {};
+  const spent = new Set(), paid = {};
+  for (let pass = 0; pass < 4; pass++) for (const [k, p] of proofs.entries()) {
+    if (handled[k] || spent.has(p.node)) continue;
+    const got = await tool((i) => (i >= 7 ? [] : i < 2 ? [...rows, ...few] : rows), p.held, { round, handled, bondSats, payoutShares: [5000, 3000, 2000] });
+    if (!got.kept) continue;
+    handled[String(k)] = got.kept;
+    spent.add(p.node);
+    for (const [key, msat] of got.pays) paid[key.slice(0, 2)] = (paid[key.slice(0, 2)] || 0) + Number(msat);
+  }
+  return { bonds: spent.size, paid };
+};
+
+test('one entry made up for a player owed in part changes no bond and no amount over the proofs of two false runs', async () => {
+  const entries = [[0, 1000n], [25, 2000n], [40, 1000n], [0, 2000n], [25, 2000n], [20, 2000n]].map(([score, sat], k) => ({ e: entry(k + 1, sat, k), player: k + 1, score, run: 0 }));
+  const rows = entries.map((x) => settledRow(x.e, x.score)), round = { ...contract, minScore: 0 };
+  const of = (x, score, signers) => signers.map((node) => ({ node, held: { ...against(x, REPLAY_CONTRADICTS), replayed: { outcome: score ? DELIVERED : FAILED, score } } }));
+  const all = [...of(entries[1], 0, [0, 1, 2, 3, 4]), ...of(entries[2], 30, [2, 3, 4, 5, 6])];
+  const { rnd } = searchOf(77);
+  for (const bondSats of [2_300n, 2_600n]) {
+    for (let order = 0; order < 12; order++) {
+      const proofs = all.map((p) => [rnd(1e6), p]).sort((a, b) => a[0] - b[0]).map((p) => p[1]);
+      const honest = await twoFalseRuns([], proofs, bondSats, rows, round);
+      assert.equal(honest.bonds, 7);
+      assert.deepEqual(await twoFalseRuns([madeUp(3, 1000n, 50)], proofs, bondSats, rows, round), honest, `bond ${bondSats}, order ${order}`);
+    }
+  }
 });

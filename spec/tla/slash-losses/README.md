@@ -1,6 +1,6 @@
 # The losses of a slash: several signers read one round and must sign one table
 
-Kanban #6109. Mirrors commit `c4a37d49d3`. `node/` = `packages/arena-node/src/`.
+Kanban #6109. Mirrors commit `d3cd9b4d90` (kanban #6136 moved the reading's decision into `tableReading`; the seats' reading is unchanged). `node/` = `packages/arena-node/src/`.
 
 When a server is slashed, each signer asks the round's seats how the round settled (GET /audit-run), computes who lost what,
 builds the payout table and signs it. A signature given is served for good. A seat may be dishonest: it may list entries that
@@ -38,9 +38,9 @@ every scenario named `r1`.
 | `Answered`, `Listing` | `node/arbiter.js` `joinAuditRuns` | who listed what |
 | `Majority`, `Counted`, `Heard` | `node/arbiter.js` `settledEntries` | an entry counts by a majority of the round's seats or by its FINAL signatures; too few answers: wait |
 | `Unsure`, `HasRun` | `node/arbiter.js` `settledEntries` | every other listed entry, with its run when five signed it and no counted entry accounts for it |
-| `OpenWait` | `node/server.js` `slashLossesFor`, `canMove` | an unsure entry that can move money either way makes the table wait, before the lock check |
+| `OpenWait` | `node/arbiter.js` `tableReading`, `canMove` | an unsure entry that can move money either way makes the table wait, before the lock check |
 | `LocksGone`, `kept` | `node/server.js` `namedRoundSettled` | a counted loser's lock must be gone; what is remembered is the lock, not the round |
-| `Same` | `node/server.js` `slashLossesFor` | the other unsure entries: the same table with and without them |
+| `Same` | `node/arbiter.js` `tableReading` | the other unsure entries: the same table with and without them |
 | `signed` | `node/slash-release-run.js` `release` | a proposal, once signed, stays served |
 
 `Rule`: `union` is the code before #6109; `answered` counts by a majority of the seats that answered; `round` by a majority of the round's
@@ -67,7 +67,9 @@ settled; `code` is the code.
   run that settled can have), and whether a corrected run replaces the first.
 - An entry with no stake. `N3`'s constants with `Played = FALSE` stand for one: no run, no money, and a lock that is asked for. They break
   `P6_LockWaited`. The code asks for no lock of an entry with no stake, and no honest seat holds such an entry in a paid round.
-- The offences that pay no player (`canOwe` in `node/arbiter.js`). Their table is empty whatever the entries are, so they wait for no entry.
+- The offences that pay no player (`canOwe` in `node/arbiter.js`). At a seat their table is empty whatever the entries are, so it waits for no entry.
+- The arbitration tool's later proofs of a round. They hand `tableReading` the results the earlier ones corrected (`corrected`). The same test file
+  runs them (`SLASH_LATER=8000` for a long run).
 - The height from which a held lock counts as gone back to its player.
 - The payout rule itself, which entry id a table names, and which entries can hide which. The seeded search in
   `packages/arena-node/test/slash-made-up-entry-6109.test.js` runs the real code over these (`SLASH_SEARCH=20000` for a long run).

@@ -69,6 +69,10 @@ export function matchGuardians(guardians, dirs) {
 /** The url to ask: the record's endpoint, on GUARDIAN_HOST when one is set (the tailnet funnel stalls; the public tunnel serves the same paths). */
 export const guardianUrl = (endpoint, host) => { if (!host) return endpoint; const u = new URL(endpoint); u.host = host; return u.toString().replace(/\/+$/, ''); };
 
+/** The last line of a pass. It names what failed: the watcher's alert shows this one line, and a guardian that is down must be readable there. */
+export const passLine = (atIso, guardians, changed, failed, dry = false) => `#3893c ${atIso} ${guardians} guardians, ${changed} changes, ${failed.length} failed${dry ? ' (dry)' : ''}`
+  + (failed.length ? `: ${failed.slice(0, 3).join('; ')}${failed.length > 3 ? ` and ${failed.length - 3} more` : ''}` : '');
+
 /** GUARDIAN_ROOTS=/local/path,user@host:remote/path -> [{ host|null, path }]. */
 export const parseRoots = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => {
   const m = /^([^/:]+@[^/:]+):(.+)$/.exec(x);
@@ -145,22 +149,22 @@ async function main(env = process.env, argv = process.argv) {
   const dead = async (u, fed) => { if (!/\.trycloudflare\.com\/?$/.test(u)) return false;
     try { const r = await fetch(u.replace(/\/*$/, '/routing_info'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fed), signal: AbortSignal.timeout(10000) }); return r.status === 530; } catch { return true; } };
   const deadSeen = new Map();
-  let changed = 0, failed = 0;
+  let changed = 0; const failed = [];
   for (const g of guardians.filter((x) => x.dir)) {
     const name = `${g.fed.slice(0, 8)}${pathOf(g.endpoint)}`, url = guardianUrl(g.endpoint, env.GUARDIAN_HOST);
     const list = await ask(url, 'module_0_gateways', null, null);
-    if (!Array.isArray(list.result)) { console.log(`#3893c ${name}: no list (${JSON.stringify(list.error || '').slice(0, 80)})`); failed++; continue; }
+    if (!Array.isArray(list.result)) { console.log(`#3893c ${name}: no list (${JSON.stringify(list.error || '').slice(0, 80)})`); failed.push(`${name} does not answer`); continue; }
     const add = wanted(g.fed).filter((u) => !list.result.includes(u));
     const del = list.result.filter((u) => notServing(g.fed, u));
     for (const u of list.result.filter((x) => !current.includes(x))) { if (!deadSeen.has(u)) deadSeen.set(u, await dead(u, g.fed)); if (deadSeen.get(u)) del.push(u); }
     if (!add.length && !del.length) continue;
     if (DRY) { console.log(`#3893c ${name}: would add ${JSON.stringify(add)} remove ${JSON.stringify(del)}`); continue; }
-    let pw; try { pw = passwordOf(g); } catch { console.log(`#3893c ${name}: no admin password`); failed++; continue; }
-    for (const u of add) { const r = await ask(url, 'module_0_add_gateway', pw, u); console.log(`#3893c ${name}: add ${u} ${r.result === true ? 'ok' : 'FAILED'}`); r.result === true ? changed++ : failed++; }
-    for (const u of del) { const r = await ask(url, 'module_0_remove_gateway', pw, u); console.log(`#3893c ${name}: remove ${u} ${r.result === true ? 'ok' : 'FAILED'}`); r.result === true ? changed++ : failed++; }
+    let pw; try { pw = passwordOf(g); } catch { console.log(`#3893c ${name}: no admin password`); failed.push(`${name} has no admin password`); continue; }
+    for (const u of add) { const r = await ask(url, 'module_0_add_gateway', pw, u); console.log(`#3893c ${name}: add ${u} ${r.result === true ? 'ok' : 'FAILED'}`); r.result === true ? changed++ : failed.push(`${name} did not add a gateway`); }
+    for (const u of del) { const r = await ask(url, 'module_0_remove_gateway', pw, u); console.log(`#3893c ${name}: remove ${u} ${r.result === true ? 'ok' : 'FAILED'}`); r.result === true ? changed++ : failed.push(`${name} did not remove a gateway`); }
   }
-  console.log(`#3893c ${new Date().toISOString()} ${guardians.filter((g) => g.dir).length} guardians, ${changed} changes, ${failed} failed${DRY ? ' (dry)' : ''}`);
-  process.exit(failed ? 1 : 0);
+  console.log(passLine(new Date().toISOString(), guardians.filter((g) => g.dir).length, changed, failed, DRY));
+  process.exit(failed.length ? 1 : 0);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) await main();

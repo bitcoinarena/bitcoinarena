@@ -70,6 +70,10 @@ export const MAX_PRESENTS_PER_BATCH = 4096;
 export const PRESENT_WINDOW_MS = 60000n;
 /** A PRESENT's length: type, version, round id, role, node key, signature (seating.js presentBody + 64). */
 export const PRESENT_BYTES = 1 + 2 + 32 + 1 + 32 + 64;
+// the largest seating certificate POST /seating takes (kanban #1711). In 1.9 a certificate is its body and signatures (9 seated: 1,192 bytes);
+// in 2.0 it also carries the SEEN groups (present and left-out lists), the justifications of second signatures and the bonds' presigs, so the
+// bound is 1 MiB - far above any committee's, and an eighth of the 8 MiB body a padded certificate came in under
+export const SEATING_CERT_MOST = 1024 * 1024;
 /** At most this many rounds in one GET /seating-batch. */
 export const BATCH_ROUNDS = 64;
 /** How long a node that runs no seating (its seating door: 404 "no such door") is left out of the exchange (kanban #791). */
@@ -1925,8 +1929,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // (20 s) does not hold the round - in a 22 round, where this node's own signed SEEN of that seating attests the member was present
     let close = null; try { close = closeOf(w); } catch { close = null; }
     if (seatingListsPresent(w.t.contract) && signed.seen && Number.isFinite(close) && nowMs() >= close + silentAfterMs) {
-      const silent = signed.seated.filter((k) => k !== me && !db.prepare('SELECT 1 FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, k)
-        && (signed.seen.present || []).includes(k));
+      // OR HANDED ITS SIGNATURE WITHOUT A SEEN A CERTIFICATE CAN CARRY (kanban #6174): certify() waits for both, so a member that withheld its SEEN alone
+      // was never silent, never complete, and the round stood without its seats
+      const holds = (table, k) => !!db.prepare(`SELECT 1 FROM ${table} WHERE round_id = ? AND role = ? AND seating = ? AND node = ?`).get(w.t.rid, w.role, id, k);
+      const silent = signed.seated.filter((k) => k !== me && !(holds('seat_sigs', k) && holds('seat_seen', k)) && (signed.seen.present || []).includes(k));
       if (silent.length) return { node: silent[0], silent, seating: id, seated: signed.seated };
     }
     // A MEMBER THAT WITHHOLDS ITS SIGNATURE (kanban #1509), below protocol 22
@@ -2001,7 +2007,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       const id = toHex(seatingId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }));
       let good = false;
       try {
-        const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(g.justification ? fromHex(String(g.justification)) : null)) : fromHex(id);
+        const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(asCarried(g.justification))) : fromHex(id);
         good = verify(fromHex(g.signature), signedId, fromHex(node));
       } catch { good = false; }
       if (!good) continue;
@@ -2098,7 +2104,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const did = signSeatingOf(w, list.map(fromHex), held, encodeJustification(j));
     if (!did) return;
     markMoved(w);
-    if (did !== 'again') log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: re-signed the seating of ${list.length} past ${never.silent.length} silent member(s) ${never.silent.map((k) => k.slice(0, 8)).join(', ')} (nothing signed by close + ${SILENT_AFTER_MS / 1000} s)`);
+    if (did !== 'again') log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: re-signed the seating of ${list.length} past ${never.silent.length} silent member(s) ${never.silent.map((k) => k.slice(0, 8)).join(', ')} (no signature with its SEEN by close + ${SILENT_AFTER_MS / 1000} s)`);
   }
 
   /**
@@ -2161,7 +2167,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // A 22 SIGNATURE BINDS ITS JUSTIFICATION (kanban #746): read over the seating and the hash of the one it carries (keepSig checks the justification itself)
       let good = false;
       try {
-        const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(g.justification ? fromHex(String(g.justification)) : null)) : fromHex(id);
+        const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(asCarried(g.justification))) : fromHex(id);
         good = verify(fromHex(g.signature), signedId, fromHex(node));
       } catch { good = false; }
       if (!good) continue;
@@ -2171,6 +2177,18 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (!best) return;
     signSeatingOf(w, best.list.map(fromHex), [...held]);
     log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: joined late - signed the seating of ${best.list.length} that ${best.n} seated member(s) signed (table's first round, started without its certificate)`);
+  }
+
+  /**
+   * A HANDED JUSTIFICATION AS A CERTIFICATE CARRIES IT (kanban #6174): its bytes written again from what they say, null for none; throws when no certificate can
+   * carry it. A signature is checked over these, never over the bytes handed: a silent step's unused `bound` field is not read, so a member that set a byte
+   * there and signed that handed a good signature no certificate could carry - neither silent nor complete, and the round stood without its seats. One past
+   * SEATING_CERT_MOST is not read: relayed, it took every honest seat's answer past PEER_ANSWER_BYTES, and no seat read another
+   */
+  function asCarried(hex) {
+    if (!hex) return null;
+    if (String(hex).length > 2 * SEATING_CERT_MOST) throw new Error('a justification larger than a certificate may be');
+    return encodeJustification(decodeJustification(fromHex(String(hex))));
   }
 
   /** A relayed signature an unsigned node counts (kanban #5860): by a drawn member of a seating that seats it and this node, in draw order, of a size that
@@ -2187,7 +2205,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     seen.add(key);
     let good = false;
     try {
-      const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(got.justification ? fromHex(String(got.justification)) : null))
+      const signedId = seatingListsPresent(w.t.contract) ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(asCarried(got.justification)))
         : seatingId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) });
       good = verify(fromHex(String(got.signature)), signedId, fromHex(node));
     } catch { good = false; }
@@ -2226,22 +2244,21 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const held = db.prepare('SELECT justification FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, node);
     let justification = null, leftIds = [];
     if (listsPresent && got.justification) {
-      let bytes; try { bytes = fromHex(String(got.justification)); } catch { return; }
-      // a held row's justification was verified against the draw remembered for it; skip only identical bytes under the same ordered draw (kanban #5943)
-      const sameBytes = !!held && !!held.justification && Buffer.compare(Buffer.from(held.justification), Buffer.from(bytes)) === 0;
-      const checked = sameBytes && checkedJustificationDraw.get(rk)?.get(sk) === draw;
+      // a held row's justification was verified against the draw remembered for it; skip only identical bytes under the same ordered draw (kanban #5943).
+      // Only one held as a certificate carries it is remembered: a row an older version stored as handed is checked each time (kanban #6174)
+      const heldAs = (bytes) => !!held && !!held.justification && toHex(new Uint8Array(held.justification)) === bytes;
+      const checked = checkedJustificationDraw.get(rk)?.get(sk) === draw && heldAs(got.justification);
       if (!checked) {
-        let j; try { j = decodeJustification(bytes); } catch { return; }
+        let j; try { justification = asCarried(got.justification); j = decodeJustification(justification); } catch { return; }
         if (!verifyJustification(j, { roundId: w.t.rid, role: w.role, drawn: w.drawnKeys, slots: w.slots, verify, signer: fromHex(node), onto: list.map(fromHex) }).ok) return 'bad';
-        if (sameBytes) rememberJustificationDraw(rk, sk, draw);
-        justification = bytes;
+        if (heldAs(toHex(justification))) rememberJustificationDraw(rk, sk, draw);
         leftIds = leftOf(w, j);
       }
     }
     rememberSeating(w.t.rid, w.role, id, list);
-    // its SEEN is kept once it is over this node's seating: a seat that signs that one too reads it on the next tick
-    if (mine) keepSeen(w, id, { ...got, node });
-    if (held) return;   // held already
+    // ITS SEEN IS KEPT WITH IT, over another seating than this node's too (kanban #6174): a seat that moves there later would hold the signature alone and,
+    // not reaching its signer then, take an honest member for one that withholds its SEEN (canNeverStand)
+    if (held) { keepSeen(w, id, { ...got, node }); return; }
     // a node's signatures over other seatings, a few at most: an honest one signs one, or two (kanban #738)
     // (kanban #744: one for each step of its chain, at most JUSTIFICATION_DEPTH + 1)
     if (!mine && db.prepare('SELECT COUNT(*) AS n FROM seat_sigs WHERE round_id = ? AND role = ? AND node = ?').get(w.t.rid, w.role, node).n > JUSTIFICATION_DEPTH) return;
@@ -2257,20 +2274,21 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     let good = false; try { good = verify(fromHex(got.signature), signedId, fromHex(node)); } catch { good = false; }
     if (!good) return 'bad';
     good = takePresigs(w.t.rid, w.t.contract, node, got.presigs);
-    if (good) {
-      db.prepare('INSERT OR IGNORE INTO seat_sigs (round_id, role, seating, node, signature, justification, seated) VALUES (?, ?, ?, ?, ?, ?, ?)').run(w.t.rid, w.role, id, node, fromHex(got.signature), justification, JSON.stringify(list));
-      if (justification) rememberJustificationDraw(rk, sk, draw);
-    }
+    if (!good) return;
+    db.prepare('INSERT OR IGNORE INTO seat_sigs (round_id, role, seating, node, signature, justification, seated) VALUES (?, ?, ?, ?, ?, ?, ?)').run(w.t.rid, w.role, id, node, fromHex(got.signature), justification, JSON.stringify(list));
+    if (justification) rememberJustificationDraw(rk, sk, draw);
+    keepSeen(w, id, { ...got, node });
   }
   /** The ids of the seatings a justification's chain leaves (kanban #744): its own, then the signer's steps before. */
   function leftOf(w, j) { return justificationChain(j).map((s) => toHex(seatingId({ roundId: w.t.rid, role: w.role, seated: s.of }))); }
-  /** A seated node's SEEN over the seating this node signed (a 22 round), kept when it verifies. */
+  /** A seated node's SEEN over the seating of a signature held here (a 22 round), kept when it verifies and a certificate can carry it. */
   function keepSeen(w, id, got) {
     if (!seatingListsPresent(w.t.contract) || !got.seen || !Array.isArray(got.seen.present) || !Array.isArray(got.seen.leftOut) || !got.seen.signature) return;
     if (db.prepare('SELECT 1 FROM seat_seen WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, got.node)) return;
     let present, leftOut;
     try { present = [...new Set(got.seen.present.map((k) => String(k).toLowerCase()))].sort(); leftOut = [...new Set(got.seen.leftOut.map((k) => String(k).toLowerCase()))].sort(); } catch { return; }
     if (present.length > 4096 || leftOut.length > 4096 || ![...present, ...leftOut].every((k) => /^[0-9a-f]{64}$/.test(k))) return;
+    if (leftOut.some((k) => rankOf(w).has(k))) return;   // verifySeating refuses a certificate that says the census left out a drawn node (kanban #6174)
     let good = false;
     try { good = verify(fromHex(got.seen.signature), seenId({ roundId: w.t.rid, role: w.role, seating: fromHex(id), present, leftOut }), fromHex(got.node)); } catch { good = false; }
     if (good) db.prepare('INSERT OR IGNORE INTO seat_seen (round_id, role, seating, node, present, left_out, signature) VALUES (?, ?, ?, ?, ?, ?, ?)')
