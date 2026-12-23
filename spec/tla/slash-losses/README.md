@@ -1,6 +1,6 @@
 # The losses of a slash: several signers read one round and must sign one table
 
-Kanban #6109. Mirrors commit `d3cd9b4d90` (kanban #6136 moved the reading's decision into `tableReading`; the seats' reading is unchanged). `node/` = `packages/arena-node/src/`.
+Kanban #6109. Mirrors commit `80467c3754` (kanban #6136 moved the reading's decision into `tableReading`, #6134 the losses into `lossesIn`; the seats' reading is unchanged). `node/` = `packages/arena-node/src/`.
 
 When a server is slashed, each signer asks the round's seats how the round settled (GET /audit-run), computes who lost what,
 builds the payout table and signs it. A signature given is served for good. A seat may be dishonest: it may list entries that
