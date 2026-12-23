@@ -8,9 +8,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { h2hAuditorNet } from '../src/h2h-auditor.js';
+import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
+import { auditRunMaxBytes } from '../../arena-protocol/src/audit-answers.js';
 
 const MiB = 1024 * 1024;
-const TOTAL = 48 * MiB;   // what the hostile seat would send
+const TOTAL = auditRunMaxBytes(1) + 16 * MiB;   // what the hostile seat would send
 
 function paddedAnswer(counter) {
   const chunk = new Uint8Array(MiB).fill(0x20);   // JSON whitespace
@@ -32,5 +34,5 @@ test('a drawn h2h auditor does not buffer a seat\'s padded /audit-run and /revea
     revealWindowOf: () => 10000n, fetcher: async () => paddedAnswer(counter), timeoutMs: 30000,
   });
   await net.dataFor(new Uint8Array(32).fill(7));
-  assert.ok(counter.n <= 8 * MiB, `the auditor pulled ${(counter.n / MiB).toFixed(0)} MiB of one seat's two answers into memory (no cap)`);
+  assert.ok(counter.n <= auditRunMaxBytes(1) + H2H_REVEALS_CAP + 4 * MiB, `the auditor pulled ${(counter.n / MiB).toFixed(0)} MiB of one seat's two answers into memory (no cap)`);
 });

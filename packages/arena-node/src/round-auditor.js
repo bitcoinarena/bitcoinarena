@@ -119,15 +119,64 @@ export class RoundAuditor {
   }
 }
 
-/** THE READER OF A SEAT'S GET /audit-run (kanban #5525, #5870): `fetchFn` with its answers read up to the largest /audit-run an honest seat
- *  sends for a round of `committeeSize` signers (audit-answers.js auditRunMaxBytes), and no further. Past it the read throws ANSWER_TOO_LARGE
- *  and the seat counts as no answer. The auditor and the arbiter's settledRunOf (server.js) both read through it. */
-export const auditRunFetch = (fetchFn, committeeSize) => answersUpTo(fetchFn, auditRunMaxBytes(committeeSize));
+// a seat answer read up to `ceiling` bytes, its deadline PEER_WAIT_MS plus the ceiling at BUNDLE_MIN_RATE; a signal in `init` replaces it.
+// With `firstByteMs` the read is also left as soon as it falls behind that plus the bytes received at BUNDLE_MIN_RATE (peer-read.js), and a
+// signal in `init` can only end it sooner
+const fetchUpTo = (fetchFn, ceiling, firstByteMs) => (url, init) => {
+  const totalMs = PEER_WAIT_MS + Math.ceil((ceiling * 1000) / BUNDLE_MIN_RATE);
+  if (firstByteMs) return answersUpTo(fetchFn, ceiling, { firstByteMs, bytesPerSec: BUNDLE_MIN_RATE, totalMs })(url, init);
+  return answersUpTo(fetchFn, ceiling)(url, { signal: AbortSignal.timeout(totalMs), ...init });
+};
+
+/** THE READER OF A SEAT'S GET /audit-run (kanban #5525, #5870, #5872): `fetchFn` with its answers read up to the largest /audit-run an honest
+ *  seat sends for a round of `committeeSize` signers (audit-answers.js auditRunMaxBytes), and no further. Past it the read throws
+ *  ANSWER_TOO_LARGE and the seat counts as no answer. Both auditors and the arbiter's settledRunOf (server.js) read through it; the auditors
+ *  also name `firstByteMs`, how long they wait on a seat that sends nothing. */
+export const auditRunFetch = (fetchFn, committeeSize, firstByteMs) => fetchUpTo(fetchFn, auditRunMaxBytes(committeeSize), firstByteMs);
+
+/** How many of `n` seats can be dishonest: 2 of 7, and one seat at any size (kanban #4645). A lone entry of no more seats is left out, and an
+ *  auditor stops reading only when the seats still sending are too few to matter. */
+export const fewOf = (n) => Math.max(1, Math.floor((n - 1) / 3));
+
+/** A long synchronous pass in short pieces: awaited between its steps, it lets the loop turn every 50 ms. */
+export function breather() {
+  let pieceAt = 0;
+  return async () => {
+    if (performance.now() - pieceAt < 50) return;
+    await new Promise((r) => setImmediate(r));
+    pieceAt = performance.now();
+  };
+}
+
+/** THE SEATS OF ONE ROUND READ, FOR BOTH AUDITORS (kanban #5872: a seat may send for as long as it keeps the minimum rate): every seat is waited
+ *  for `allowanceMs`; after that the reads still running are stopped once more than half of the round's seats have answered AND no more than can
+ *  be dishonest are still sending. `read(seat, i, signal)` gives one answer, or null. A stopped seat is a silent one (`left`); a later read of the
+ *  round in the same pass gets it as `skip`, does not ask it again and counts it as still sending. { answers (in the seats' order), left } */
+export async function readSeats(seats, committeeSize, allowanceMs, read, skip = new Set()) {
+  const stop = new AbortController(), running = new Set(seats), left = new Set(skip);
+  let heard = 0, waited = false;
+  const enough = () => {
+    if (!waited || heard <= Math.min(seats.length, committeeSize) / 2 || running.size + skip.size > fewOf(committeeSize)) return;
+    for (const seat of running) left.add(seat);
+    stop.abort(new DOMException('the other seats answered', 'TimeoutError'));
+  };
+  const allowance = setTimeout(() => { waited = true; enough(); }, allowanceMs);
+  try {
+    const answers = await Promise.all(seats.map(async (seat, i) => {
+      const a = skip.has(seat) ? null : await read(seat, i, stop.signal);
+      running.delete(seat);
+      if (a) heard++;
+      enough();
+      return a;
+    }));
+    return { answers, left };
+  } finally { clearTimeout(allowance); }
+}
 
 // EVERY SEAT ANSWER READ UP TO THE LARGEST AN HONEST SEAT SENDS (kanban #5525, #4621's rule for this auditor): a seat streaming a padded
 // /audit-run, /canonical or refusal was held whole. Whatever fetcher is handed in is capped here, per round, at the protocol's derived
-// ceilings (audit-answers.js): /audit-run by the round's committee, the bundle's parts by its run length and committee. A bundle read also
-// ends at PEER_WAIT_MS plus its ceiling at BUNDLE_MIN_RATE, so a dripping seat is left and an honest part on a slow link is not. Past a
+// ceilings (audit-answers.js): /audit-run by the round's committee, the bundle's parts by its run length and committee. Each of those reads
+// ends at PEER_WAIT_MS plus its ceiling at BUNDLE_MIN_RATE, so a dripping seat is left and an honest answer on a slow link is not. Past a
 // ceiling the read throws and the seat counts as no answer; refusals are read for their reason only (textHead).
 /**
  * WHAT A DRAWN AUDITOR READS AND SENDS, OVER THE ROUND'S SEATS (§13A.1, kanban #725): the network half of RoundAuditor, kept apart so the
@@ -156,7 +205,7 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
       const path = new URL(url).pathname, at = ceilings.find(([p]) => path.endsWith(p));
       if (!at) throw new Error(`the auditor reads no ${path} for a bundle`);
       const [, ceiling] = at;
-      return answersUpTo(seatFetch, ceiling)(url, { signal: AbortSignal.timeout(PEER_WAIT_MS + Math.ceil((ceiling * 1000) / BUNDLE_MIN_RATE)), ...init });
+      return fetchUpTo(seatFetch, ceiling)(url, init);
     };
   };
   const kept = new Map();   // round hex -> { seat, entries: Map(entry hex -> { entry, runId, signed, replayed }) }
@@ -174,14 +223,9 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
   // Anything else is not decided: the pass waits, and no missing answer ever counts for or against a run or an entry. A made-up entry that
   // no majority names costs no signature check.
   // Bounded: at most MAX_ENTRIES entries a seat, and committee.length results per seat and entry.
-  const MAX_ENTRIES = 4096;
+  const MAX_ENTRIES = 4096, AUDIT_RUN_FIRST_BYTE_MS = 8000;
   // A PASS HOLDS THE LOOP IN SHORT PIECES (kanban #6091): 4,096 rows a seat are read in one answer
-  let pieceAt = 0;
-  const breathe = async () => {
-    if (performance.now() - pieceAt < 50) return;
-    await new Promise((r) => setImmediate(r));
-    pieceAt = performance.now();
-  };
+  const breathe = breather();
   const said = new Set();
   const sayOnce = (roundId, reason, line) => {
     const k = `${toHex(roundId)} ${reason}`;
@@ -190,34 +234,34 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
     if (said.size > 1024) said.delete(said.values().next().value);
     log(`[audit] ${toHex(roundId).slice(0, 16)}: ${line}`);
   };
-  async function entriesFor(roundId) {
-    const contract = contractOf(roundId), committee = committeeFor(roundId);
-    if (!contract || !committee || !committee.length) return null;
-    const seats = seatList(roundId), runFetch = auditRunFetch(seatFetch, committee.length);
-    const answers = await Promise.all(seats.map(async (seat) => {
-      let j;
-      try {
-        const r = await runFetch(`${seat}/audit-run?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(8000) });
-        if (r.status !== 200) return null;
-        j = await r.json();
-      } catch (e) {
-        if (overCeiling(e)) log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} /audit-run: answer over the protocol's largest honest size (${e.message}) - no answer`);
-        return null;
+  async function readSeat(roundId, committee, seat, runFetch, signal) {
+    let j;
+    try {
+      const r = await runFetch(`${seat}/audit-run?round=${toHex(roundId)}`, { signal });
+      if (r.status !== 200) return null;
+      j = await r.json();
+    } catch (e) {
+      if (overCeiling(e)) log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} /audit-run: answer over the protocol's largest honest size (${e.message}) - no answer`);
+      return null;
+    }
+    const rows = [];
+    try {
+      for (const x of (j && Array.isArray(j.entries) ? j.entries : []).slice(0, MAX_ENTRIES)) {
+        await breathe();
+        if (signal.aborted) return null;
+        const entry = decodeEntry(fromHexStr(x.entry));
+        if (toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
+        const results = (Array.isArray(x.results) ? x.results : []).slice(0, committee.length).map(String)
+          .filter((s) => !resultOfAnother(fromHexStr(s), roundId, entry.playerPubkey));
+        rows.push({ entryId: entryIdOf(entry), entry, results });
       }
-      const rows = [];
-      try {
-        for (const x of (j && Array.isArray(j.entries) ? j.entries : []).slice(0, MAX_ENTRIES)) {
-          await breathe();
-          const entry = decodeEntry(fromHexStr(x.entry));
-          if (toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
-          const results = (Array.isArray(x.results) ? x.results : []).slice(0, committee.length).map(String)
-            .filter((s) => !resultOfAnother(fromHexStr(s), roundId, entry.playerPubkey));
-          rows.push({ entryId: entryIdOf(entry), entry, results });
-        }
-        if (new Set(rows.map((r) => toHex(r.entryId))).size !== rows.length) throw new Error('two rows share an entry id');
-      } catch (e) { log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} hands an entry that does not read: ${e.message}`); return null; }
-      return { seat, rows };
-    }));
+      if (new Set(rows.map((r) => toHex(r.entryId))).size !== rows.length) throw new Error('two rows share an entry id');
+    } catch (e) { log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} hands an entry that does not read: ${e.message}`); return null; }
+    return { seat, rows };
+  }
+
+  // the round as `answers` give it, a seat with none silent: { runs, rows, leftOut, few, majority }, or { why, unheard } while not decided
+  async function decide(roundId, contract, committee, seats, answers) {
     const silent = seats.filter((_, i) => !answers[i]);
     // ONE VOTE A SIGNER NODE KEY (kanban #6091): what another address hands is read, and counts for no seat
     const heard = seats.filter((_, i) => answers[i]);
@@ -229,7 +273,7 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
       else sayOnce(roundId, `no vote ${url}`, `${url} answers and adds no vote: no signer node of the round announces it, and GET /identity there proves none that is still unheard`);
     }
     const unheard = silent.length ? ` - no answer from ${silent.join(', ')}` : '';
-    const undecided = (why) => { sayOnce(roundId, `not decided${unheard ? ', seats unheard' : ''}`, `not decided: ${why}${unheard}`); return null; };
+    const undecided = (why) => ({ why, unheard });
     const runNamedBy = (record) => { try { return toHex(decodeResult(fromHexStr(record)).runId); } catch { return null; } };
     const byEntry = new Map();   // entry hex -> { entryId, entry, seats: [] addresses listing it, voters: Set, records: Map(hex -> { run, voters }) }; the first readable entry bytes kept
     for (const a of answers) {
@@ -250,7 +294,7 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
       }
     }
     const majority = Math.floor(committee.length / 2) + 1, answered = new Set(voterAt.values()).size;
-    const few = Math.max(1, Math.floor((committee.length - 1) / 3));   // one seat's lone entry at any size (kanban #4645)
+    const few = fewOf(committee.length);
     const rows = [], runs = [];   // each entry's agreed run, counted once
     let leftOut = 0;
     for (const [, u] of [...byEntry].sort(([a], [b]) => (a < b ? -1 : 1))) {
@@ -280,8 +324,18 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
       }
       rows.push(agreed[0].row); runs.push(agreed[0].runs[0]);
     }
+    return rows.length ? { runs, rows, leftOut, few, majority } : { ...undecided('no seat\'s answer gives an entry to audit'), leftOut, few, majority };
+  }
+
+  async function entriesFor(roundId) {
+    const contract = contractOf(roundId), committee = committeeFor(roundId);
+    if (!contract || !committee || !committee.length) return null;
+    const seats = seatList(roundId), runFetch = auditRunFetch(seatFetch, committee.length, AUDIT_RUN_FIRST_BYTE_MS);
+    const { answers } = await readSeats(seats, committee.length, AUDIT_RUN_FIRST_BYTE_MS, (seat, _i, signal) => readSeat(roundId, committee, seat, runFetch, signal));
+    const got = await decide(roundId, contract, committee, seats, answers);
+    const { runs, rows, leftOut, few, majority } = got;
     if (leftOut) sayOnce(roundId, 'left out', `${leftOut} entries left out: at most ${few} seats list each and ${majority} answer without it`);
-    if (!rows.length) return undecided('no seat\'s answer gives an entry to audit');
+    if (!runs) { sayOnce(roundId, `not decided${got.unheard ? ', seats unheard' : ''}`, `not decided: ${got.why}${got.unheard}`); return null; }
     const entries = new Map();
     for (const [i, run] of runs.entries()) {
       const signed = rows[i].results.map((b) => { try { return decodeResult(b); } catch { return null; } })
