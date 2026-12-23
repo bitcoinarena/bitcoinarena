@@ -1,0 +1,11 @@
+sync b771745fd8
+packages/arena-protocol/src/served-file.js export const slashClaimOrder
+packages/arena-node/src/served-file-claims.js function passOn(
+packages/arena-node/src/served-file-claims.js function note(
+packages/arena-node/src/served-file-claims.js const settled = (c)
+packages/arena-node/src/served-file-claims.js function take(proofHex, claim) {
+packages/arena-node/src/served-file-claims.js function claims(proofHex
+packages/arena-node/src/served-file-claims.js function refusal(
+packages/arena-node/src/server.js const takeSlashClaim = async
+packages/arena-node/src/server.js const takeAskedClaims = async
+packages/arena-node/src/served-file-payout-run.js async function check(request) {
