@@ -26,7 +26,7 @@ function watch() {
 }
 
 test('#6980 config: off without an address; 15 minutes and 2 entries unless said', () => {
-  assert.deepEqual(explorerConfig({}), { url: '', lagMs: 15 * MIN, minBehind: 2 });
+  assert.deepEqual(explorerConfig({}), { url: '', lagMs: 15 * MIN, minBehind: 2, stillMs: 10 * MIN });
   assert.equal(CFG.explorer.url, 'https://x.example');
 });
 
@@ -73,7 +73,8 @@ test('#6980 the read: its newest order, then each seat from just after it; an en
   const r = await readExplorer(get, CFG.explorer, ['s1', 's2', 's3', 's4'], NOW);
   const since = NOW - 4 * 60 * MIN;
   assert.equal(calls[0], 'https://x.example/api/recent?marked=1&kind=order&since=14400&limit=1');
-  assert.equal(calls[1], `s1/txs?since=${newest + 2 * MIN}&limit=500`);
+  assert.equal(calls[1], 'https://x.example/api/reads');
+  assert.equal(calls[2], `s1/txs?since=${newest + 2 * MIN}&limit=500`);
   assert.deepEqual(r, { sinceMs: since, newestMs: newest, seatsRead: 3, entries: [NOW - 39 * MIN, NOW - 29 * MIN] });
   assert.deepEqual(await readExplorer(async () => ({ ok: false, why: 'HTTP 500' }), CFG.explorer, ['s1'], NOW), { error: 'HTTP 500' });
 });
@@ -89,6 +90,36 @@ test('#6980 the read asks for the last four hours only: an older row is not list
   const r = await readExplorer(get, CFG.explorer, ['s1', 's2'], NOW);
   assert.equal(r.newestMs, null);
   assert.equal(r.sinceMs, NOW - 4 * 60 * MIN);
+});
+
+const own = (walkAt, reads = {}, { done = false, lo = null, now = NOW } = {}) => ({ now, walk: { at: walkAt, lo, done }, reads });
+
+test('#7021 a read failing three runs in a row is said at once with its text; two runs or an old failure are not', () => {
+  const e = (runs, age = 30000) => ({ orders: { at: NOW - age, why: 'D1_ERROR: too many SQL variables', runs } });
+  const at = (reads) => found(assess(facts({ ...reading([]), own: own(null, reads) }), {}, CFG)).map((p) => [p.key, p.alert, p.title, p.lines]);
+  assert.deepEqual(at(e(3)), [['explorer-read:orders', true, "explorer's orders read fails, 3 runs in a row", ['D1_ERROR: too many SQL variables']]]);
+  assert.deepEqual(at(e(2)), []);
+  assert.deepEqual(at(e(3, 10 * MIN)).map((p) => p[1]), [false]);
+});
+
+test('#7021 the walk back standing for ten minutes is said; a moving or a finished one is not', () => {
+  const pass = watch(), stands = NOW - 50 * MIN;
+  const x = (w) => ({ ...reading([]), own: w });
+  for (const min of [0, 3, 6, 9]) assert.deepEqual(pass(x(own(stands)), NOW + min * MIN), [], `${min} min`);
+  assert.deepEqual(pass(x(own(stands)), NOW + 12 * MIN), ['new explorer-walk']);
+  assert.deepEqual(pass(reading([]), NOW + 15 * MIN), [], 'unknown: held');
+  assert.deepEqual(pass(x(own(stands - 180 * MIN)), NOW + 18 * MIN), []);
+  assert.deepEqual(pass(x(own(stands - 360 * MIN)), NOW + 21 * MIN), ['resolved explorer-walk']);
+  const done = watch();
+  for (const min of [0, 6, 12, 18]) assert.deepEqual(done(x(own(stands, {}, { done: true })), NOW + min * MIN), []);
+});
+
+test('#7021 the read takes the Worker\'s reads where it has that address, also when its list does not answer', async () => {
+  const body = { now: NOW, walk: { at: NOW - 60 * MIN, lo: null, done: false }, reads: {} };
+  const get = async (base, path) => (path === '/api/reads' ? { ok: true, body } : base === 'https://x.example' ? { ok: false, why: 'HTTP 500' } : { ok: true, body: { txs: [] } });
+  assert.deepEqual(await readExplorer(get, CFG.explorer, ['s1'], NOW), { error: 'HTTP 500', own: body });
+  const without = async (base, path) => (path === '/api/reads' ? { ok: false, why: 'HTTP 404' } : { ok: true, body: { txs: [] } });
+  assert.equal('own' in (await readExplorer(without, CFG.explorer, ['s1'], NOW)), false);
 });
 
 test('#6980 gather reads it each pass, only with an address', async () => {
