@@ -507,7 +507,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     }
     return r;
   };
-  const keepCertOnce = (rid, role, bytes, { index = null, supersede = false } = {}) => {
+  const keepCertOnce = (rid, role, bytes, { index = null, supersede = false, mostHoldBytes = false } = {}) => {
     // ONE HELD ALREADY, byte for byte, is not checked again (2026-10-12 "figure out why CPU usage so high and
     // optimise it": every batch answer repeats a round's certificate, and each was verified - all its signatures - before the
     // seat looked whether it held exactly these bytes)
@@ -551,9 +551,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // as a restarted seat holds it; one held before entry close stands
     if (!held && retryExpired({ rid, contract: check.contract })) return { ok: false, why: 'a retry of that round ran and its entry close has passed: no certificate of it stands (kanban #5182)' };
     // TOO LARGE FOR A PAGE WITH KEYS OF NO NODE IN IT (kanban #6617): a member that posts its own certificate with such lists is refused before a signature
-    // is checked, and the honest one is kept after it. A small one, as a seat of an older build may have made, is taken, and so, at a seat that holds a certificate, is one most drawn
-    // seats hold (`supersede`, the confirm read; a seat holding none never takes it): one member cannot make that, and a seat that left their seating would name another committee than they do
-    if (!supersede && bytes.length > SEATING_CERT_READ_MOST) {
+    // is checked, and the honest one is kept after it. A small one, as a seat of an older build may have made, is taken. So are bytes more than half the drawn
+    // seats answer exactly (`mostHoldBytes`): one member cannot make that, and a seat that left their seating would name another committee than they do. Only
+    // the confirm read says so, at a seat that holds a certificate: a seat holding none never takes such a one
+    if (!mostHoldBytes && bytes.length > SEATING_CERT_READ_MOST) {
       let lists = null; try { lists = certificateLists(decodeSeatingCertificate(bytes)); } catch { /* verifySeating says why */ }
       if (lists && !listsOfRound(lists, new Set(check.drawn.map(toHex)), outOf(rid, check.posted)))
         return { ok: false, why: `that certificate of ${bytes.length} bytes is larger than a page reads and lists keys of no node of the round (kanban #6617)` };
@@ -1578,7 +1579,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       const a = answers.get(b); const cert = a && a[w.ridHex] && a[w.ridHex].cert && a[w.ridHex].cert[w.role];
       if (!cert) continue;
       let s; try { s = decodeSeated(fromHex(cert)).join(','); } catch { continue; }
-      const e = by.get(s) || by.set(s, { n: 0, certs: [] }).get(s); e.n++;
+      const e = by.get(s) || by.set(s, { n: 0, certs: [], holding: new Map() }).get(s); e.n++;
+      e.holding.set(cert, (e.holding.get(cert) || 0) + 1);
       if (!e.certs.includes(cert)) e.certs.push(cert);
     }
     const half = w.drawnKeys.length / 2;
@@ -1587,7 +1589,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (s === mine || e.n <= half) continue;
       let k = null;
       for (const cert of e.certs) {   // kanban #3877: the next distinct bytes of that list when one is refused (junk signatures), until one is kept
-        k = keepCert(w.t.rid, w.role, fromHex(cert), { supersede: true, index: w.index ?? null });
+        k = keepCert(w.t.rid, w.role, fromHex(cert), { supersede: true, mostHoldBytes: e.holding.get(cert) > half, index: w.index ?? null });
         if (k.ok) break;
       }
       if (k.replaced) confirm(key);

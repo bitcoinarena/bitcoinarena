@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { seats, nodes, certificateOf, hex, ROLE } from './seating-seen-fixture.js';
-import { SEATING_CERT_READ_MOST } from '../src/seating-agent.js';
+import { seatingAgent, SEATING_CERT_READ_MOST } from '../src/seating-agent.js';
 import { SEATING_ANSWER_MAX } from '../../arena-client/src/committee.js';
 import { decodeSeatingCertificate, encodeSeatingCertificate, seatingId, signSeen } from '../../arena-protocol/src/seating.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
@@ -71,7 +71,7 @@ test('#6617 a member posts its own certificate with made-up keys: refused, and t
 });
 
 test('#6617 a certificate a page reads is taken with a made-up key in it, and so is a large one most drawn seats hold', async () => {
-  for (const [count, options] of [[20, {}], [4087, { supersede: true }]]) {
+  for (const [count, options] of [[20, {}], [4087, { supersede: true, mostHoldBytes: true }]]) {
     const { net, clean, at } = await certified();
     const other = withSeenOf(clean, net.rid, [[X, sorted([...hex, ...made(count)]), []]]);
     assert.equal(other.length > SEATING_CERT_READ_MOST, count === 4087);
@@ -99,3 +99,31 @@ test('#6617 seats that read the census apart keep each other\'s SEEN: a node one
   await came.run(10000);
   assert.deepEqual([came.one, came.oneAt], [FIRST, 0], came.trail());
 });
+
+// The late seat 8 holds the first seating; the others certify the one past the silent seat 3. `liars` answer its batch with that certificate carrying
+// seat 0's SEEN of 4,000 made-up keys - one dishonest member, or every seat of an older build that kept it
+for (const [who, liars, takes] of [['one member answers', [0], false], ['every other seat answers', [0, 1, 2, 3, 4, 5, 6, 7], true]]) {
+  test(`#6617 the confirm read and a certificate larger than a page reads: ${who} with it`, async () => {
+    let lie = null;
+    const net = seats({ dishonest: { [X]: () => ({ sig: null }) }, down: [OBSERVER], agentOf: () => (o) => seatingAgent({ ...o, fetcher: async (url, init) => {
+      const answer = await o.fetcher(url, init), u = new URL(url);
+      if (!lie || u.pathname !== '/seating-batch' || !liars.includes(Number(u.host.split('-')[1]))) return answer;
+      const j = await answer.json();
+      for (const r of Object.values(j.rounds)) r.cert = { [ROLE]: toHex(lie) };
+      return new Response(JSON.stringify(j));
+    } }) });
+    await net.run(90000);
+    assert.equal(net.one, PAST_X, net.trail());
+    const clean = fromHex(net.agents.get(0).certOf(net.rid, ROLE)), c = decodeSeatingCertificate(clean);
+    const signed = { present: sorted([...hex, ...made(4000)]).map(fromHex), leftOut: [] };
+    const others = c.seen.map((g) => ({ ...g, signatures: g.signatures.filter((x) => toHex(x.nodePubkey) !== hex[0]) })).filter((g) => g.signatures.length);
+    lie = encodeSeatingCertificate({ ...c, seen: [...others, { ...signed, signatures: [{ nodePubkey: nodes[0].pubkey,
+      signature: signSeen({ roundId: net.rid, role: ROLE, seating: seatingId(c), ...signed }, (m) => schnorr.sign(m, nodes[0].secret, new Uint8Array(32))) }] }] });
+    net.boot(OBSERVER);
+    assert.equal(net.agents.get(OBSERVER).keepCert(net.rid, ROLE, certificateOf(net, [0, 1, 2, 3, 4, 5, 6])).kept, true);
+    await net.run(118000);
+    const held = net.agents.get(OBSERVER).certOf(net.rid, ROLE);
+    assert.equal(held === toHex(lie), takes, `${answerOf(held)} bytes: ${net.logs[OBSERVER].slice(-3).join(' | ')}`);
+    assert.equal(answerOf(held) > SEATING_ANSWER_MAX, takes);
+  });
+}
