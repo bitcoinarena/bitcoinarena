@@ -472,16 +472,25 @@ async function paymentsWalk(env) {
 // THE OLDER TRANSACTIONS TOO (2026-10-24: "You should do that for each tx"): besides the newest READ_BACK_MS, each minute reads one
 // older window, walking back from where it stopped (KV 'backfill') until the nodes' 14 days; then it stops
 const BACKFILL_UNTIL_MS = 14 * 24 * 3600000, BACKFILL_ROWS = 200;
-// the orders' page of the walk, as large as the minute's own read: a busy day's window holds more than 200 a seat, and each window is read once
+// the orders' page of the walk, as large as the minute's own read: a busy day's window holds more than 200 a seat
 const BACKFILL_ORDERS = 500;
+// the least a run moves on inside a window where a seat's page was full, so no seat holds the walk on one window for more than 18 runs
+const BACKFILL_STEP_MS = 10 * 60000;
 async function backfill(env) {
   const t0 = Date.now();
   let at = Number(await stateGet(env, 'backfill')) || t0 - READ_BACK_MS;
   if (at <= t0 - BACKFILL_UNTIL_MS) return;
   const from = at - READ_BACK_MS;
-  const n = await readWindow(env, from, BACKFILL_ORDERS, at);
-  await statePut(env, 'backfill', String(from));
-  console.log(JSON.stringify({ backfill: { from: new Date(from).toISOString(), to: new Date(at).toISOString(), ...n } }));
+  // where in this window the last run stopped, when a seat's page ended inside it
+  const kept = Number(await stateGet(env, 'backfill-lo'));
+  const lo = kept > from && kept < at ? kept : from;
+  const n = await readWindow(env, lo, BACKFILL_ORDERS, at);
+  // A SEAT'S PAGE IS ITS OLDEST FIRST AND BOUNDED: where one ended before the window did, the rest of that seat's window was not read (12-18 held
+  // more than 500 a seat in 3 h and 55 orders were never stored). The walk stays on the window and reads on from there
+  const next = n.cutMs === null ? at : Math.max(n.cutMs - 1, lo + BACKFILL_STEP_MS);
+  await statePut(env, 'backfill-lo', next < at ? String(next) : '');
+  await statePut(env, 'backfill', String(next < at ? at : from));
+  console.log(JSON.stringify({ backfill: { from: new Date(lo).toISOString(), to: new Date(at).toISOString(), ...n } }));
 }
 
 // THE METRICS (kanban #676, 2026-10-25: "Explorer also shows volume in Sats / btc per day, current protocol reserve in sats / btc, and total
@@ -1109,7 +1118,10 @@ async function readWindow(env, since, limit, before) {
   for (let i = 0; i < writes.length; i += 50) await env.DB.batch(writes.slice(i, i + 50));
   await applyPendingMarks(env).catch((e) => console.log(JSON.stringify({ pendingMarksError: String(e && e.message ? e.message : e) })));
   await fillPlayerKeys(env).catch((e) => console.log(JSON.stringify({ playerKeysError: String(e && e.message ? e.message : e) })));
-  return { seats: [...answered.values()].filter(Boolean).length, txs: ids.length, written: writes.length, ms: Date.now() - t0 };
+  // where the first full page of a seat ends, when that is before `before`: null when every seat's part of the window was read to its end
+  const ends = got.map((g) => { const l = g.body && g.body.txs; return Array.isArray(l) && l.length >= limit ? keptNum(l[limit - 1] && l[limit - 1].storedMs) : NaN; })
+    .filter((x) => before && x < before);
+  return { seats: [...answered.values()].filter(Boolean).length, txs: ids.length, written: writes.length, cutMs: ends.length ? Math.min(...ends) : null, ms: Date.now() - t0 };
 }
 
 // THE LIST'S FILTERS (kanban #683, 2026-10-26: "I don't see other apps in the explorer"): the apps, kinds and federations over every row D1
