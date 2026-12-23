@@ -1,6 +1,6 @@
 # A seating and a member that holds back its SEEN
 
-Kanban #6174. Mirrors commit `9a0d4c7f5f`. `node/` = `packages/arena-node/src/`. `COVERS` names the mirrored code.
+Kanban #6174. Mirrors commit `26f34c81e4`. `node/` = `packages/arena-node/src/`. `COVERS` names the mirrored code.
 
 The drawn seats sign one seating S. From protocol 22 its certificate carries every member's signature and every member's SEEN (who it held a PRESENT of).
 A member may hand its signature and hold back its SEEN, from every seat or from some. After the silent grace (close + 75 s) a seat leaves the members it
@@ -45,7 +45,7 @@ member's signature alone, and left that member when a read failed. The code keep
 - `InTime`: what the honest members signed has reached every honest member when the grace ends. Without it each seat steps past others (`B5`), in 2.0 too. Until #6477 that broke `P2_Ordered` by subset pairs, which now name nobody.
 - `StartsLate`: the scenarios `F2` start at the end of the grace. `Hands`: in `F2_split` the SEEN goes to one seat, alone or in a certificate.
 - A certificate is judged on its own content, whatever copy of it was refused before (`keepCert`'s kept refusals are keyed by all that can make one, the draw among it, #7026, #6337:
-  `seating-refused-copy-7026.test.js`).
+  `seating-refused-copy-7026.test.js`). The budget on `POST /seating` is not in the model: the batch answer hands the certificate too.
 - `P1` asks for the end, not for the time. The start of the round is not in the model: the times are in `seating-withheld-seen-6174.test.js`.
 
 ## Not modelled
