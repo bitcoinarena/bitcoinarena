@@ -35436,6 +35436,10 @@ async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fetcher =
     if (Date.now() - at >= OWED_NEXT_MS) mute.add(n);
     throw new Error('no template');
   })).catch(() => null)).get(sid);
+  // The two copies of an unchecked round come from two SEATS (kanban #7024): only a proven census key is one, at however many addresses
+  let seatIds = null;
+  const seatIdOf = () => seatIds || (seatIds = seatsOf(nodes, { keys: bonded ? [...bonded] : [], verify: verifySig, fetcher, ms: OWED_NEXT_MS, bound: true, ask: true })
+    .then((seats) => new Map(seats.filter((x) => x.key).flatMap((x) => x.urls.map((u) => [u, x.id])))));
   const slow = (node) => { const k = order.indexOf(node); if (k >= 0 && k < order.length - 1) { order.splice(k, 1); order.push(node); } };
   const good = (node) => { const k = order.indexOf(node); if (k > 0) { order.splice(k, 1); order.unshift(node); } };
   const readContract = async (id) => {
@@ -35449,7 +35453,7 @@ async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fetcher =
     const listedBy = (listed.get(id) && listed.get(id).nodes) || null;
     let doneFlag = false;
     const run = new Promise((resolve) => {
-      const asked = new Set(), copies = new Set();
+      const asked = new Set(), copies = new Map();
       let open = 0, done = false, t = null;
       const finish = (val) => { if (done) return; done = true; clearTimeout(t); resolve(val); };
       const nextSeat = () => (listedBy && order.find((n) => !asked.has(n) && !round404Until(id, n) && listedBy.has(n)))
@@ -35475,10 +35479,14 @@ async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fetcher =
           if (toHex(roundId(c)) !== id || !roundLocks(c)) return null;
           // A series round's id covers only its series and index: a copy its series does not derive is not taken. With no template from any seat
           // (a restarted one serves none of a series closed a day ago) the terms are one seat's word: taken for this scan only once a second
-          // seat serves the very same bytes, and never kept for a join (kanban #7024)
+          // proven seat serves the very same bytes, and never kept for a join (kanban #7024)
           const t = c.seriesId && await templateOf(toHex(c.seriesId));
           if (t && !seriesRoundCheck(c, [t]).ok) return null;
-          if (c.seriesId && !t && !copies.has(toHex(bytes))) { copies.add(toHex(bytes)); return null; }
+          if (c.seriesId && !t) {
+            const seat = (await seatIdOf()).get(node), first = copies.get(toHex(bytes));
+            if (!first && seat) copies.set(toHex(bytes), seat);
+            if (!seat || !first || first === seat) return null;
+          }
           clearRound404(id, node);
           if (!c.seriesId || t) keepRoundContract(id, c, node);
           return c;
