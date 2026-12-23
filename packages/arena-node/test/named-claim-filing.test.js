@@ -66,6 +66,8 @@ function fakeRound({ floor = 3, nobodyWon = false } = {}) {
     now: () => Date.now(),
     signerNodes: () => committee,
     settlementState: () => 'ACCEPTED',
+    lockSettlement: () => ({ state: 'ACCEPTED', txid: ACKED_BODY }),
+    lockSettlementMoves: () => ({ txid: ACKED_BODY, claims: [], payouts: 0 }),
     lockSettlementShares: () => (nobodyWon ? [] : [{ pubkey: E[0].playerPubkey, msat: 98000n }]),
     entryVoid: () => null,
     resultOf: (eid) => (!nobodyWon && toHex(eid) === toHex(EID[0]) ? { outcome: 'DELIVERED', score: 1000 } : { outcome: 'FAILED', score: 0 }),

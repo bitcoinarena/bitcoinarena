@@ -105,9 +105,9 @@ export function lostForfeitAllowed(round, roundIdBytes, entryIdBytes, { finality
 // A round that takes any federation keeps no row of its own (settlement-state.js), so nothing says whose shares those are: cannot say
 function settlementPaidNobody(round, roundIdBytes) {
   if (stateOf(round, roundIdBytes) !== 'ACCEPTED') return false;
-  const row = round.lockSettlement ? round.lockSettlement(roundIdBytes) : undefined;   // undefined: a round store without the method (a test's stub)
-  if (row === null || (row && round.lockSettlementMoves?.(roundIdBytes)?.txid !== row.txid)) return false;
-  const shares = round.lockSettlementShares?.(roundIdBytes);
+  const row = round.lockSettlement(roundIdBytes);
+  if (!row || round.lockSettlementMoves(roundIdBytes)?.txid !== row.txid) return false;
+  const shares = round.lockSettlementShares(roundIdBytes);
   return !!shares && !shares.length;
 }
 
