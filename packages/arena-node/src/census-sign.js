@@ -216,6 +216,8 @@ export function createCensusSigner({ key, check, held, work = censusKeyInWorker,
  */
 // `asker` { node (hex), sign(digest) }: this filer's node key - each remote ask goes signed (kanban #1386); null: unsigned, as before
 export async function gatherCensusSignature({ request, digest, publicKey, threshold, urls, own = null, fetchFn = fetch, timeoutMs = 60000, atOnce = 8, asker = null, commitments = null, rounds = 6 }) {
+  // no threshold is no key this node reads: with none, the empty set reaches it, and the sum of no share reads as every holder's fault (kanban #6134)
+  if (!Number.isInteger(threshold) || threshold < 1) return { ok: false, why: `no threshold is read for key ${toHex(publicKey).slice(0, 16)}: nobody was asked`, refused: [] };
   const known = publicPointsOf(commitments || (own && typeof own.publicShares === 'function' ? own.publicShares(publicKey) : null), publicKey);
   const refused = [], dropped = new Set(), failed = [];
   let last = null;

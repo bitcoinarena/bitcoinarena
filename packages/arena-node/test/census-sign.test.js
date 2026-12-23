@@ -177,3 +177,13 @@ test('#1155 a filer leaves out a holder that does not bind its xs, and an x two 
   const short = await gatherCensusSignature({ request: {}, digest, publicKey, threshold: 4, urls: twice.map((h) => h.url), fetchFn: wire(twice) });
   assert.equal(short.ok, false, 'x 2 brought by two nodes counts once: 1, 2 of the first and nothing of the second');
 });
+
+test('a key this node reads no threshold for is said by name, and nobody is asked (kanban #6134)', async () => {
+  const asked = [];
+  for (const threshold of [null, undefined, 0]) {
+    const got = await gatherCensusSignature({ request: {}, digest: new Uint8Array(32), publicKey: new Uint8Array(32).fill(7), threshold, urls: ['http://a'], fetchFn: async (u) => { asked.push(u); throw new Error('asked'); } });
+    assert.equal(got.ok, false);
+    assert.match(got.why, /no threshold is read/);
+  }
+  assert.deepEqual(asked, []);
+});

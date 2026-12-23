@@ -89,12 +89,12 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
   };
   const generationAt = (keyHex, height) => (generations.get(keyHex) || []).filter((g) => g.height <= height).pop() || null;
 
-  /** What says a key's counts at `height`, by default the newest: the record of that generation, genesis for key 0's first. Null for a key this node does not read. */
+  /** What says a key's counts at `height`, by default the newest: the record of that generation, a new key's 'K' or a reshare's 'G', genesis for key 0's first. Null for a key this node does not read. */
   const countsAt = (keyHex, height = null) => {
     const g = height === null ? (generations.get(keyHex) || []).at(-1) : generationAt(keyHex, height);
     if (!g) return null;
     if (g.censusHeight === null) return { threshold: censusKey0.threshold, totalShares: censusKey0Shares(censusKey0).total };
-    const row = store.anchors({ refused: 0 }).find((a) => a.stands && a.kind === 'K' && a.height === g.height && toHex(decodeCensusKeyBody(a.body).record.publicKey) === keyHex);
+    const row = store.anchors({ refused: 0 }).find((a) => a.stands && a.kind !== 'R' && a.height === g.height && toHex(decodeCensusKeyBody(a.body).record.publicKey) === keyHex);
     return row ? decodeCensusKeyBody(row.body).record : null;
   };
 
