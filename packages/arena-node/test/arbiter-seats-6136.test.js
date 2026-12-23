@@ -263,7 +263,8 @@ test('a seat is heard where this machine routes its census address, and a moved 
   });
   await t.test('six seats moved and signed their new address', async () => {
     const moved = w.others.map((secret, i) => signAddressAnnouncement({ node: toHex(schnorr.getPublicKey(secret)), endpoint: `ws://moved${i + 1}`, atMs: Date.now() }, (m) => schnorr.sign(m, secret)));
-    const routes = (bases) => bases.slice(1).map((b, i) => `http://moved${i + 1}=${b}`);
+    // the seventh, which moved nowhere, stays at its census address, here the holder's: routed to its stub seat
+    const routes = (bases) => [`http://127.0.0.1:${w.holder.port}=${bases[0]}`, ...bases.slice(1).map((b, i) => `http://moved${i + 1}=${b}`)];
     assert.deepEqual(await pooled(() => service(all(moved), { routes })), want);
   });
 });
