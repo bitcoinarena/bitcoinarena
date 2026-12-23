@@ -143,7 +143,7 @@ export function dutyProtocolFloor(env, game) {
 
 /**
  * THE DUTY'S DRY RUN OF A BUILT GRID (kanban #5111): each series' first round put to `check(contract)` (the seat's client-reads.js check of its
- * game's pinned client; null: no answer, nothing held back). -> null when every series is readable, else { text, client, protocol, most } of
+ * game's pinned client; null: no answer, nothing held back). -> null when every series is readable, else { text, client, protocol, most, refused? } of
  * the first that is not: "client <hash8> cannot read protocol N (it reads up to M)", or for a refused client (kanban #6147) the check's own why -
  * the grid is not posted.
  */
@@ -153,11 +153,14 @@ export function gridClientRefusal(templates, check) {
     let r = null; try { r = check(r0); } catch { r = null; }
     if (r && r.ok === false) {
       const v = Number(r0.protocolVersion);
-      return { text: r.refused ? r.why : `client ${String(r.client || '?').slice(0, 8)} cannot read protocol ${v}${Number.isInteger(r.most) ? ` (it reads up to ${r.most})` : ''}`, client: r.client || null, protocol: v, most: r.most ?? null };
+      return { text: r.refused ? r.why : `client ${String(r.client || '?').slice(0, 8)} cannot read protocol ${v}${Number.isInteger(r.most) ? ` (it reads up to ${r.most})` : ''}`, client: r.client || null, protocol: v, most: r.most ?? null, ...(r.refused ? { refused: true } : {}) };
     }
   }
   return null;
 }
+
+/** GET /duty's notPosted entry of a grid the dry run held back: everything gridClientRefusal says of the client goes with it. */
+export const notPostedEntry = (atMs, game, { text, ...client }) => ({ atMs, game, why: text, ...client });
 
 /**
  * THE RAISE TO THE VERSION IN FORCE, NEVER PAST THE GAME (kanban #4912; #4502 ruling 13892: a round is written at min(network, the version its game's
@@ -728,7 +731,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       }
       if (no) {
         say({ dutyDay: 'NOT POSTED', game, why: no.text, client: no.client, protocol: no.protocol, most: no.most });
-        notPosted.set(game, { atMs: now(), game, why: no.text, client: no.client, protocol: no.protocol, most: no.most });
+        notPosted.set(game, notPostedEntry(now(), game, no));
         return { ok: false, why: `NOT POSTED: ${no.text}` };
       }
       notPosted.delete(game); }

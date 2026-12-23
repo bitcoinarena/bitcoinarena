@@ -96,6 +96,15 @@ test('#5110 the seat\'s gate: refused by name, one REFUSED line per round, kept 
   const kept = gate.refusals();
   assert.equal(kept.length, 1);
   assert.deepEqual({ round: kept[0].round, game: kept[0].game, protocol: kept[0].protocol, most: kept[0].most }, { round: c41.id, game: 'orange-pill-run@3', protocol: 41, most: 40 });
+  assert.equal('refused' in kept[0], false, 'held for its version, not past a limit');
+});
+
+test('#6147 the gate keeps the refused mark of a client past a limit', () => {
+  const gid = new Uint8Array(32).fill(3);
+  const hosted = new Map([[Buffer.from(gid).toString('hex'), entry('hostile', 1, [`SUPPORTED_PROTOCOL_VERSIONS=Object.freeze([${'40,'.repeat(2000)}])`])]]);
+  const gate = clientGate({ hosted, idOf: (c) => c.id, log: () => {} });
+  gate.refusal({ id: '04a7a92e'.padEnd(64, '0'), gameId: gid, protocolVersion: 41 });
+  assert.equal(gate.refusals()[0].refused, true);
 });
 
 test('#5110 every seat path goes through the gate: offerRefusal (list, entry, lock, POST /round) and the grid door', () => {

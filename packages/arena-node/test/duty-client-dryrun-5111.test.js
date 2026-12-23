@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DUTY_TEMPLATE, NEXTBLOCK_SHAPE, gridClientRefusal, createDutyPoster } from '../src/duty-poster.js';
+import { DUTY_TEMPLATE, NEXTBLOCK_SHAPE, gridClientRefusal, notPostedEntry, createDutyPoster } from '../src/duty-poster.js';
 import { buildGrid } from '../src/grid-build.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
@@ -39,7 +39,9 @@ test('#6147 a refused client: the dry run says the check\'s why, and GET /duty m
   const refused = () => ({ ok: false, refused: true, client: CLIENT, most: null, game: 'orange-pill-run', version: 3, why });
   const nowMs = dayStartMs(daySlotOf(1797206400000 + 13 * 3600000)) + 13 * 3600000;
   const held = grid(41, dayStartMs(daySlotOf(nowMs)) + 900000).templates;
-  assert.equal(gridClientRefusal(held, refused).text, why);
+  const no = gridClientRefusal(held, refused);
+  assert.equal(no.text, why);
+  assert.deepEqual(notPostedEntry(5, 'opr', no), { atMs: 5, game: 'opr', why, client: CLIENT, protocol: 41, most: null, refused: true }, 'GET /duty notPosted keeps the mark');
   const p = createDutyPoster({ walletCall: () => async () => { throw new Error('no wallet'); }, networkIdHex: () => toHex(NETWORK_ID_TESTNET4),
     censusEntriesAt: async () => [], dutyCensus: async () => ({ ok: false, why: 'none' }), chainBlocks: async () => ({ blocks: [] }),
     dir: mkdtempSync(join(tmpdir(), 'duty-6147-')), nodeSecret: new Uint8Array(32).fill(7), log: () => {}, now: () => nowMs,
@@ -65,6 +67,7 @@ test('#5111 openGrid runs the dry run after its last build and before anything i
   assert.ok(at < send, 'before the transaction is made or sent');
   assert.match(src.slice(first, first + 2000), /dutyDay: 'WRITTEN DOWN TO THE CLIENT'/);
   assert.match(src.slice(at, at + 600), /dutyDay: 'NOT POSTED'/);
+  assert.match(src.slice(at, at + 600), /notPosted\.set\(game, notPostedEntry\(now\(\), game, no\)\)/);
   assert.match(src.slice(at, at + 600), /return \{ ok: false, why: `NOT POSTED: \$\{no\.text\}` \}/);
   const srv = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
   assert.match(srv, /clientReads: \(c\) => \{ const g = entryOfRound\(hosted, c\); return \{ \.\.\.clientReadsRound\(g, c\)/, 'the seat hands its own check (#5110)');

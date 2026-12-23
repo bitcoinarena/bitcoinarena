@@ -192,7 +192,7 @@ export function clientGate({ hosted, idOf, log = (l) => console.error(l), now = 
     let rid = '?'; try { rid = String(idOf(contract)); } catch { /* none */ }
     if (!seen.has(rid)) {
       seen.set(rid, { atMs: String(now()), round: rid, game: g && g.manifest ? `${g.manifest.gameName}@${g.manifest.version}` : null,
-        protocol: Number(contract.protocolVersion), client: r.client, most: r.most, why: r.why });
+        protocol: Number(contract.protocolVersion), client: r.client, most: r.most, why: r.why, ...(r.refused ? { refused: true } : {}) });
       if (seen.size > keep) seen.delete(seen.keys().next().value);
       log(`[client-reads] REFUSED round ${rid.slice(0, 16)}: ${r.why}`);
     }
