@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { bondedChainSlot, bondedChainFor } from './lock-fixture.js';
-import { LOSER, RANDOMNESS, wordsAt, loaded } from './window-fixture.js';
+import { LOSER, RANDOMNESS, wordsAt, loaded, playFor } from './window-fixture.js';
 import { beaconFromChain, committeeSeedFromBeacon } from '../../arena-protocol/src/beacon.js';
 import { seedWordForEntry } from '../../arena-protocol/src/seed.js';
 import { decodeCheckpoint, CHECKPOINT_BYTES, SIGNED_CHECKPOINT_BYTES } from '../../arena-protocol/src/checkpoint.js';
@@ -24,7 +24,8 @@ import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { replay } from '../src/replay.js';
 import { init, step } from '../../nextblock/src/sim.js';
 import { hash as stateHash } from '../../nextblock/src/state.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
+import { CORE as NEXTBLOCK_CORE } from '../../nextblock/src/adapter.js';
 
 const named = async (d, rid) => {
   const r = await fetch(`http://127.0.0.1:${d.port}/randomness?round=${toHex(rid)}`);
@@ -111,4 +112,15 @@ test('3. a round on a fixed beacon replays bit-identically: the same contract mi
     for (const r of runs) assert.deepEqual(r, runs[0], 'two replays of one round on one beacon differ');
     assert.equal(runs[0].stateHash, stateHash(st), 'the node\'s replay and the player\'s stepping reach different states');
   } finally { await w.close(); }
+});
+
+test('4. the scripted loser does not deliver under a beacon where its own world would', () => {
+  const beacon = fromHex('4a29d29544ef6046d78db2126b7c9c5588aec27e150e23a5b3df4fcb81fac4ee');   // the 175th of sha256('loser delivers <n>')
+  const outcome = ({ worldSecret, words }) => {
+    const st = loaded(init(seedWordForEntry({ playerPubkey: LOSER.key, worldSecret, joinTick: 0 }, beacon)));
+    for (let t = 0; t < LOSER.ticks && !NEXTBLOCK_CORE.result(st).outcome; t++) step(st, ...words(t));
+    return NEXTBLOCK_CORE.result(st).outcome;
+  };
+  assert.equal(outcome({ worldSecret: LOSER.worldSecret, words: wordsAt }), 'DELIVERED');
+  assert.notEqual(outcome(playFor(LOSER, beacon)), 'DELIVERED');
 });
