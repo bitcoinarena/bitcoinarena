@@ -268,7 +268,7 @@ describe('the claims against a slashed hoster', { concurrency: true }, () => {
   });
 
   test('a holder that missed the claim the escrow cannot cover takes it too, and pays no later one past it', async () => {
-    const s = await seats(4);
+    const s = await seats(4, { settleMs: 300 });   // the claim after it is one every holder requires
     try {
       const w = holders(s), a = s.tickets.open('a'), x = s.tickets.open('x'), big = s.tickets.open('big', 2_000_000_000n), c = s.tickets.open('c');
       await s.post(0, a(payToOf(1)));
