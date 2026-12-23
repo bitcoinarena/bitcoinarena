@@ -29,3 +29,7 @@ migrations_dir = "migrations"
 [triggers]
 #: the transactions every minute; the Network health page's copy (kanban #686, health.js readHealth) on its own trigger, so a run of its own
 crons = ["* * * * *"]   # the health copy comes from a machine of ours every 3 min (health-push.mjs; kanban #686, 2026-10-26: the plan's ~50 requests a run left it 20 min old)
+
+#: the CPU time one run may take (the paid plan's default, written out: limits exist on the paid plan only, so a deploy also shows the plan)
+[limits]
+cpu_ms = 30000
