@@ -9524,7 +9524,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // the round's contract travels with the ticket (review of #5227 finding 4, kanban #5247)
       let contract = null; try { const row = round.get(t.round); contract = row ? toHex(new Uint8Array(row.contract)) : null; } catch { contract = null; }
       if (!contract) return 0;
-      return gossipPocketTicket({ ticket: pocketTicketToJson(t), seat: me, sig: pocketGossipSigs.get(idHex), contract }).catch(() => 0);
+      return gossipPocketTicket({ ticket: pocketTicketToJson(t), seat: me, sig: pocketGossipSigs.get(idHex), ...(t.playerSig && { playerSig: toHex(t.playerSig) }), contract }).catch(() => 0);
     }));
   };
   { const ms = Number(process.env.ARENA_POCKET_GOSSIP_MS) > 0 ? Number(process.env.ARENA_POCKET_GOSSIP_MS) : 60000;

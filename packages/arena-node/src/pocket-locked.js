@@ -5,8 +5,11 @@
 // a statement needs a threshold over ONE amount: so a seat that has less is shown the lock of one that has more, asks the federation itself, and signs
 // the larger amount from then on. That ends only while the federation still holds the lock: a lock some seats never saw and that is gone leaves the
 // claim waiting (docs/STATE-MACHINES.md names what that costs).
+// ONLY THE PLAYER'S OWN LOCK (spec rulings 19753 and 19760): anybody can lock money that refunds to a player's key. A lock counts here only where the
+// player's round key signed its entry (entry-proof.js pocketEntryHolds), and a lock shown to another seat comes with that signature.
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { decodeRoundContract, decodeEntryContract, entryFederation } from '../../arena-protocol/src/contracts.js';
+import { decodeRoundContract, decodeEntryContract, entryFederation, entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
+import { pocketEntryHolds, playerSigOf } from '../../arena-protocol/src/entry-proof.js';
 import { runsPocketRule, networkOf } from '../../arena-protocol/src/constants.js';
 import { lockFieldsFromJson } from '../../arena-protocol/src/stake-lock.js';
 import { namedClaimKeys, arenaLockContractId, arenaLockMatchesEntry, lockStallBlocks } from '../../arena-protocol/src/arena-lock.js';
@@ -79,21 +82,22 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
   const checking = new Map(), failed = new Map(), failures = minuteBudget(SHOWN_FAIL_MOST, { now });
   const silent = new Map();   // seat -> when it last did not answer in time
 
-  /** The most this seat verified for that player in that round, and the entry and locks it rests on (none where another seat showed them). */
+  /** The most this seat verified of what that player himself locked in that round, and the entry, his signature and the locks it rests on (none where another seat showed them). */
   function verified(rid, player) {
     let best = { msat: 0n };
     for (const { entryId } of round.entriesOfKey(rid, player)) {
       const stake = round.stakeLock(entryId)?.fields ?? null, fee = round.feeLock(entryId)?.fields ?? null, msat = amountOf(stake, fee);
-      if (msat > best.msat) best = { msat, lock: { entry: toHex(round.entry(entryId)), stake, fee } };
+      if (msat > best.msat && round.playerSigned(entryId, player)) best = { msat, lock: { entry: toHex(round.entry(entryId)), playerSig: toHex(playerSigOf(round.entryProof(entryId))), stake, fee } };
     }
     const row = round.db.prepare('SELECT amount_msat FROM pocket_locks_shown WHERE round_id = ? AND player = ?').get(rid, player);
     return row && BigInt(row.amount_msat) > best.msat ? { msat: BigInt(row.amount_msat) } : best;
   }
 
-  /** Whether the federation holds the locks shown, and they are that player's in that round: as verifyStakeLock, but for how fresh a lock is. */
+  /** Whether the federation holds the locks shown, and that player signed for them in that round: as verifyStakeLock, but for how fresh a lock is. */
   async function holds(contract, rid, player, { lock, amountMsat }) {
     const entry = decodeEntryContract(fromHex(lock.entry));
     if (toHex(entry.roundId) !== toHex(rid) || toHex(entry.playerPubkey) !== toHex(player)) return false;
+    if (!isHex(lock.playerSig, 64) || !pocketEntryHolds({ entryId: entryIdOf(entry), playerPubkey: player, sig: fromHex(lock.playerSig), verify })) return false;
     const { seatKeys, threshold } = namedClaimKeys(contract), fed = entryFederation(contract, entry);
     const locks = [['stake', lock.stake, entry.stakeLockOutpoint], ['fee', lock.fee, entry.feeLockOutpoint]].filter(([, fields]) => fields)
       .map(([kind, fields, outpoint]) => ({ kind, outpoint, fields: lockFieldsFromJson(fields) }));

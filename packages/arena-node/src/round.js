@@ -44,9 +44,9 @@ import {
 import { verifyEd25519Strict } from './ed25519.js';
 import { schnorr } from './schnorr.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
-import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds } from '../../arena-protocol/src/entry-proof.js';
+import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds, pocketEntryHolds, playerSigOf } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
-import { namesNoDraw, mediansPrices, certifiesPrices, runsHeldFixes, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { namesNoDraw, mediansPrices, certifiesPrices, runsHeldFixes, runsPocketRule, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -1208,11 +1208,44 @@ export class Round {
     const pf = proof || this.entryProof(id);
     if (!entryProofHolds({ entryId: id, sessionPubkey: contract.sessionPubkey, proof: pf, verify: verifyEd25519Strict }))
       throw Object.assign(new Error(`that round (protocol ${asks.protocolVersion}) takes an entry only with its entry proof: the session key's signature over the entry id (ARENA/v1/EntryProof, kanban #3824)${pf ? ' - this one does not verify' : ' - none came with it'}`), { code: ENTRY_PROOF });
+    const why = this.#pocketEntryRefusal(contract, asks, id, pf);
+    if (why) throw Object.assign(new Error(why), { code: ENTRY_PROOF });
     return pf;
   }
 
+  /**
+   * WHY AN ENTRY PAID FROM A POCKET IS NOT TAKEN (kanban #6149, spec rulings 19753 and 19760), or null: this seat knows a ticket that names the entry's
+   * player in this round, and the player's own signature is not beside it (entry-proof.js pocketEntryHolds). A signature that is there and does not
+   * verify is refused with or without a ticket. No ticket known here: the entry is taken, and its lock is in no statement (pocket-locked.js).
+   */
+  #pocketEntryRefusal(contract, asks, id, proof) {
+    if (!runsPocketRule(asks.protocolVersion) || !(BigInt(asks.stakeMsat || 0n) > 0n) || this.playerSigned(id, contract.playerPubkey, proof)) return null;
+    if (playerSigOf(proof)) return 'the player\'s signature over that entry does not verify (ARENA/v1/PocketEntry, kanban #6149)';
+    return this.pocketTicketNames(contract.roundId, contract.playerPubkey) && !this.playerSigned(id, contract.playerPubkey)
+      ? 'your wallet at the login page did not sign this entry, and its stake comes from your wallet\'s pocket. A stake that is locked already goes back to your '
+        + 'wallet when its lock runs out. This page may be too old: reload it before you join another round (ARENA/v1/PocketEntry, kanban #6149)' : null;
+  }
+
+  /** Did the player sign this entry himself? By the proof given, else by the one kept with it. */
+  playerSigned(entryIdBytes, playerPubkey, proof = this.entryProof(entryIdBytes)) {
+    return pocketEntryHolds({ entryId: entryIdBytes, playerPubkey, sig: playerSigOf(proof), verify: verifyNode });
+  }
+
+  /**
+   * WHY A HELD ENTRY'S LOCK IS NOT TAKEN (kanban #6149), or null: read right before the lock is written, as the ticket may have come after the entry.
+   * With the ticket door's own check (lockedUnsigned) a seat never gives both a ticket and a lock without the player's signature, whichever comes first.
+   */
+  pocketLockRefusal(entryIdBytes, contract, asks) { return this.#pocketEntryRefusal(contract, asks, entryIdBytes, this.entryProof(entryIdBytes)); }
+
+  /** Does this seat hold a lock of that player in that round that he did not sign for? */
+  lockedUnsigned(roundIdBytes, playerPubkey) {
+    return this.entriesOfKey(roundIdBytes, playerPubkey).some(({ entryId: id }) => (this.stakeLock(id) || this.feeLock(id)) && !this.playerSigned(id, playerPubkey));
+  }
+
+  // a copy that came first without the player's signature gives way to the one that has it: anybody can hand an entry on without its tail
   #keepEntryProof(id, proof) {
-    this.db.prepare('INSERT OR IGNORE INTO entry_proofs (entry_id, proof) VALUES (?, ?)').run(Buffer.from(id), Buffer.from(proof));
+    this.db.prepare('INSERT INTO entry_proofs (entry_id, proof) VALUES (?, ?) ON CONFLICT (entry_id) DO UPDATE SET proof = excluded.proof WHERE length(excluded.proof) > length(entry_proofs.proof)')
+      .run(Buffer.from(id), Buffer.from(proof));
   }
 
   /** The entry proof kept with an entry (kanban #3824), 64 bytes, or null. */
@@ -3813,7 +3846,7 @@ export class Round {
    * A TICKET ANOTHER CENSUS SEAT SIGNED (spec ruling #5239 B), judged by pocket-door.js: kept once per (hoster, id), the seat added to the ones
    * heard (at most 16 kept). { seats: how many distinct seats this seat heard, fresh: this seat was new for it }.
    */
-  hearPocketTicket({ hoster, roundId, player, id, amountMsat, expiryMs, seat }) {
+  hearPocketTicket({ hoster, roundId, player, id, amountMsat, expiryMs, seat, playerSig = null }) {
     const nowMs = this.now();
     // synchronous (node:sqlite): no other ask runs between the read and the write
     return (() => {
@@ -3821,10 +3854,11 @@ export class Round {
       // POCKET_HEARD_PER_SEAT running rows - a census key alone cannot grow the table without end
       if (!(nowMs - (this.pocketHeardPrunedMs || 0) < 60000)) {
         this.pocketHeardPrunedMs = nowMs;
-        try { this.db.prepare('DELETE FROM pocket_tickets_heard WHERE expiry_ms <= ?').run(nowMs); } catch { /* next time */ }
+        try { this.db.prepare('DELETE FROM pocket_tickets_heard WHERE expiry_ms <= ? - CASE WHEN player_sig IS NULL THEN 0 ELSE ? END').run(nowMs, Number(ENTRY_CLOSE_GRACE_MS)); } catch { /* next time */ }
       }
       const got = this.db.prepare('SELECT seats FROM pocket_tickets_heard WHERE hoster = ? AND id = ?').get(hoster, id);
       let seats = []; try { seats = got ? JSON.parse(got.seats) : []; } catch { seats = []; }
+      if (got && playerSig) this.db.prepare('UPDATE pocket_tickets_heard SET player_sig = ? WHERE hoster = ? AND id = ? AND player_sig IS NULL').run(playerSig, hoster, id);
       if (seats.includes(seat)) return { seats: seats.length, fresh: false };
       if (!got) {
         const n = Number(this.db.prepare('SELECT COUNT(*) AS n FROM pocket_tickets_heard WHERE first_seat = ? AND expiry_ms > ?').get(seat, nowMs).n);
@@ -3832,8 +3866,8 @@ export class Round {
       }
       if (seats.length < 16) seats.push(seat);
       if (got) this.db.prepare('UPDATE pocket_tickets_heard SET seats = ? WHERE hoster = ? AND id = ?').run(JSON.stringify(seats), hoster, id);
-      else this.db.prepare('INSERT INTO pocket_tickets_heard (hoster, id, round_id, player, amount_msat, expiry_ms, seats, heard_ms, first_seat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(hoster, id, roundId, player, String(amountMsat), Number(expiryMs), JSON.stringify(seats), nowMs, seat);
+      else this.db.prepare('INSERT INTO pocket_tickets_heard (hoster, id, round_id, player, amount_msat, expiry_ms, seats, heard_ms, first_seat, player_sig) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(hoster, id, roundId, player, String(amountMsat), Number(expiryMs), JSON.stringify(seats), nowMs, seat, playerSig);
       this.keepPocketRound(roundId, Number(expiryMs) + POCKET_ROUND_KEPT_MS, seat);
       return { seats: seats.length, fresh: true };
     })();
@@ -3853,9 +3887,9 @@ export class Round {
    * re-gossip and the probe pass it over (cross-family review finding 4, kanban #5247).
    */
   ownOpenPocketTickets(nowMs, { limit = -1 } = {}) {
-    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms FROM pocket_tickets WHERE expiry_ms > ? ORDER BY expiry_ms DESC LIMIT ?').all(nowMs, limit)
+    return this.db.prepare('SELECT hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, issued_ms, player_sig FROM pocket_tickets WHERE expiry_ms > ? ORDER BY expiry_ms DESC LIMIT ?').all(nowMs, limit)
       .map((r) => ({ hoster: new Uint8Array(r.hoster), round: new Uint8Array(r.round_id), player: new Uint8Array(r.player), claimKey: new Uint8Array(r.claim_key), id: new Uint8Array(r.id),
-        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), issuedMs: BigInt(r.issued_ms || 0) }));
+        amountMsat: BigInt(r.amount_msat), expiryMs: BigInt(r.expiry_ms), issuedMs: BigInt(r.issued_ms || 0), ...(r.player_sig && { playerSig: new Uint8Array(r.player_sig) }) }));
   }
 
   /**
@@ -3866,6 +3900,16 @@ export class Round {
   ownOpenPocketHosters(nowMs) {
     return this.db.prepare('SELECT hoster, round_id, MAX(expiry_ms) AS expiry_ms FROM pocket_tickets WHERE expiry_ms > ? AND issued_ms > 0 GROUP BY hoster ORDER BY expiry_ms DESC').all(nowMs)
       .map((r) => ({ hoster: Buffer.from(r.hoster).toString('hex'), round: Buffer.from(r.round_id).toString('hex'), expiryMs: Number(r.expiry_ms) }));
+  }
+
+  /**
+   * DOES A TICKET THIS SEAT KNOWS NAME THAT PLAYER IN THAT ROUND (kanban #6149)? One it signed, or one it heard with the player's own signature over it: on
+   * a census seat's word alone two dishonest ones could keep a player who never had a pocket out of a round.
+   */
+  pocketTicketNames(roundIdBytes, player) {
+    const rid = Buffer.from(roundIdBytes), key = Buffer.from(player);
+    return !!(this.db.prepare('SELECT 1 FROM pocket_tickets WHERE round_id = ? AND player = ? LIMIT 1').get(rid, key)
+      || this.db.prepare('SELECT 1 FROM pocket_tickets_heard WHERE round_id = ? AND player = ? AND player_sig IS NOT NULL LIMIT 1').get(rid, key));
   }
 
   /** The tickets this seat signed for one (round, player round key) (spec ruling #5227 point 2: one per entry), each with its ticket as JSON. */
@@ -3914,13 +3958,13 @@ export class Round {
   }
 
   /** Decide and keep in one step - synchronous, so no other ask runs between the sum and the row: `decide(open)` answers { ok, ... }; kept only when ok. */
-  takePocketTicket({ hoster, roundId, player, claimKey, id, amountMsat, expiryMs, issuedMs = 0n }, decide) {
+  takePocketTicket({ hoster, roundId, player, claimKey, id, amountMsat, expiryMs, issuedMs = 0n, playerSig = null }, decide) {
     const nowMs = this.now();
     const d = decide(this.openPocketTickets(hoster, nowMs), { samePlayer: this.pocketTicketsOfRoundPlayer(roundId, player), capacityEntries: this.pocketCapacityOf(roundId) });
     // the same ticket asked again (a retry, a reload, another tab) is the row already there: kept once, its first signing time kept
     // `fresh` (spec ruling #5239 B): a row new here is gossiped to the census seats once
-    if (d.ok) d.fresh = Number(this.db.prepare('INSERT OR IGNORE INTO pocket_tickets (hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(hoster, roundId, player, claimKey, id, String(amountMsat), Number(expiryMs), nowMs, Number(issuedMs)).changes) > 0;
+    if (d.ok) d.fresh = Number(this.db.prepare('INSERT OR IGNORE INTO pocket_tickets (hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms, player_sig) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(hoster, roundId, player, claimKey, id, String(amountMsat), Number(expiryMs), nowMs, Number(issuedMs), playerSig).changes) > 0;
     return d;
   }
 

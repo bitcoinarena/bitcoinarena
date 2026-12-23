@@ -29,6 +29,7 @@ import { slashClaimDigest, slashClaimTimeDigest, slashPayoutDigest } from '../..
 import { pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketLockedDigest, pocketLockedAskDigest } from '../../arena-protocol/src/pocket.js';
 import { arenaLockFor, arenaLockContractId, arenaLockFieldsToJson, fallbackAfterFor, namedClaimKeys } from '../../arena-protocol/src/arena-lock.js';
 import { encodeSeatingCertificate, seatingId, signSeatingBound, signSeen } from '../../arena-protocol/src/seating.js';
+import { pocketEntryDigest } from '../../arena-protocol/src/entry-proof.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 const key = (n) => { const sk = taggedHash('ARENA/test/Claims6149', new TextEncoder().encode(String(n))); return { sk, hex: toHex(schnorr.getPublicKey(sk)), pub: schnorr.getPublicKey(sk) }; };
@@ -885,17 +886,19 @@ async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = fal
     db.prepare(`INSERT INTO rounds (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map((n) => ({ round_id: rid, contract, opened_ms: T0 })[n] ?? 0));
   };
   for (let i = 0; i < inRound; i++) putRound(i);
-  /** A player's entry of `msat` with the Arena lock it names, as this round's seats verify one. */
-  const lockOf = (msat, { of = player, inRid = rid, tag = 'lock' } = {}) => {
+  /** A player's entry of `msat` with the Arena lock it names, as this round's seats verify one; `by` the key that signed the entry (null: nobody). */
+  const lockOf = (msat, { of = player, by = of, inRid = rid, tag = 'lock' } = {}) => {
     const { seatKeys, threshold } = namedClaimKeys(c), stakePoint = secp256k1.getPublicKey(key(`${tag}-point`).sk, true), outpoint = { txid: key(`${tag}-tx`).pub, outIdx: 0n };
     const entry = encodeEntryContract({ roundId: inRid, playerPubkey: of.pub, sessionPubkey: b32(4), stakeMsat: msat, feeMsat: 0n, donationMsat: 0n, joinTick: 0, stakeCommitment: b32(5), vssSharesRef: b32(6), worldSecret: b32(9),
       stakePoint, feePreimage: b32(0), stakeLockOutpoint: outpoint, feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), federationId: c.federationId });
     const fields = { ...arenaLockFor({ kind: 'stake', entry: decodeEntryContract(entry), roundId: inRid, seatKeys, threshold, amountMsat: msat, imageBytes: stakePoint }), expiration: 1144, fallbackAfter: fallbackAfterFor(1144, 3, 144) };
-    return { entry, eid: entryId(decodeEntryContract(entry)), fields, outpoint, id: toHex(arenaLockContractId(fields)), shown: { entry: toHex(entry), stake: arenaLockFieldsToJson(fields), fee: null } };
+    const eid = entryId(decodeEntryContract(entry)), playerSig = by && schnorr.sign(pocketEntryDigest(eid), by.sk);
+    return { entry, eid, fields, outpoint, playerSig, id: toHex(arenaLockContractId(fields)), shown: { entry: toHex(entry), ...(by && { playerSig: toHex(playerSig) }), stake: arenaLockFieldsToJson(fields), fee: null } };
   };
   const enter = (i, l, locked = true) => {
     const { round } = all[i].d;
     round.db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)').run(l.eid, rid, l.entry, T0);
+    if (l.playerSig) round.db.prepare('INSERT INTO entry_proofs (entry_id, proof) VALUES (?, ?)').run(l.eid, Uint8Array.from([...new Uint8Array(64), ...l.playerSig]));
     if (locked) round.putStakeLock({ entryId: l.eid, roundId: rid, outpoint: l.outpoint, fields: l.shown.stake, contractId: l.id, atMs: T0 });
   };
   const holdAtFederation = (l) => fed.set(`${toHex(l.outpoint.txid)}:0`, l.id);
@@ -966,6 +969,39 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
       for (const i of [0, 1]) w.enter(i, w.lockOf(20_000_000n), false);
       await w.post(0, w.claim());
       assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000));
+    } finally { await w.close(); }
+  });
+
+  test('a stranger\'s real lock that refunds to the player\'s key takes nothing from the claim, unsigned or signed by the stranger; the player\'s own does', async () => {
+    const w = await lockedWorld();
+    try {
+      const forged = key('locked-stranger'), about = { round: toHex(w.rid), player: w.player.hex };
+      for (const [n, by] of [null, forged].entries()) {
+        const l = w.lockOf(20_000_000n, { by, tag: `strangers-${n}` });
+        for (const i of [0, 1]) w.enter(i, l);
+        w.holdAtFederation(l);
+        // and a dishonest seat of the round shows it as the player's
+        const k = w.scripted[n], word = await w.json(0, '/pocket-locked', { ...about, shown: { seat: k.hex, amountMsat: '20000000', sig: w.wordOf(k, 20_000_000n).sig, lock: l.shown } });
+        assert.deepEqual([word.status, word.amountMsat], [200, '0']);
+      }
+      assert.equal(w.asks.federation, 0, 'nobody asks a federation about them');
+      await w.post(2, w.claim());
+      assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000), 'paid in full');
+      w.enter(0, w.lockOf(15_000_000n, { tag: 'his-own' }));
+      assert.equal((await w.json(0, '/pocket-locked', about)).amountMsat, '15000000', 'his own lock of less counts beside them');
+    } finally { await w.close(); }
+  });
+
+  test('THE LIMIT: three seats state 20,000 and two state 0, two are silent: no amount has five, the claim is paid nothing at the close and named as left out', async () => {
+    const slash = { confirmed: T0 }, w = await lockedWorld({ inRound: 0, says: [20_000n, 20_000n, 20_000n, 0n, 0n, null, null], slash, name: 'split' });
+    try {
+      await w.post(2, w.claim());
+      const v = await w.agree();
+      assert.deepEqual([v.due, v.waiting.length], [[], 1]);
+      slash.confirmed = T0 - 30 * 86400e3 - 600e3;
+      const list = await w.json(1, `/slash-payout?proof=${PROOF}&ticket=${w.ticketId}`);
+      assert.match(list.waiting[0].why, /^left out of the closing payout/);
+      assert.deepEqual([list.due, list.claims], [[], [{ ticket: w.ticketId, state: 'left out' }]]);
     } finally { await w.close(); }
   });
 
@@ -1045,7 +1081,8 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
       const other = key('locked-other'), theirs = w.lockOf(20_000_000n, { of: other, tag: 'theirs' }), elsewhere = w.lockOf(20_000_000n, { inRid: b32(0x77), tag: 'elsewhere' }), refunded = w.lockOf(20_000_000n, { tag: 'refunded' });
       w.holdAtFederation(theirs); w.holdAtFederation(elsewhere);
       // the other player's lock under an entry of this player that names it
-      const borrowed = { ...theirs.shown, entry: toHex(encodeEntryContract({ ...decodeEntryContract(theirs.entry), playerPubkey: w.player.pub })) };
+      const his = { ...decodeEntryContract(theirs.entry), playerPubkey: w.player.pub };
+      const borrowed = { ...theirs.shown, entry: toHex(encodeEntryContract(his)), playerSig: toHex(schnorr.sign(pocketEntryDigest(entryId(his)), w.player.sk)) };
       // each shown by another seat: a seat whose lock failed is not asked about for a minute
       for (const [n, lock] of [theirs.shown, elsewhere.shown, borrowed, refunded.shown].entries()) for (const i of [0, 1]) {
         const k = w.scripted[n];

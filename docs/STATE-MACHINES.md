@@ -2385,7 +2385,27 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   - Seats that verified different things: a seat that signed less is shown the lock of one that signed more, asks the federation itself,
     keeps the amount (pocket_locks_shown) and signs it from then on. Only another seat's signed word starts such a lookup, for each
     showing seat at most 4 at once and 60 failed ones a minute, and for one player and one showing seat not again for a minute after a failure.
+  - WHOSE LOCK (spec rulings 19753 and 19760): anybody can lock money that refunds to a player's key, so a seat counts a lock only where the round
+    key signed its entry (tag ARENA/v1/PocketEntry, 64 bytes behind the session key's in the entry proof, kept in entry_proofs; a copy that came
+    without them is made whole by one that has them). A lock without that signature is in no statement and takes nothing from the claim.
+  - THE DOOR: a seat that knows a ticket for a round key takes no paid entry of that key, and no lock of one it holds, without the signature (400,
+    with words for the player); and it signs no ticket for a key that has an unsigned lock there (409). It knows a ticket it signed, and one it heard
+    with the player's own signature over it: on a seat's word alone two dishonest seats could keep a player out. A seat that knows no ticket takes
+    the entry as before. One honest seat never gives both a ticket and an unsigned lock. Both need five of seven, so three seats would have to
+    give both, and at most two are dishonest: an unsigned entry never reaches five where a ticket stands.
+  - THE FRAME (wallet-frame.js `pocket.entry`) signs without a tap: an entry of the round and round key of a ticket it holds, a stake no larger than
+    the ticket, one entry id a ticket. States of a ticket there: none signed -> signed <id> (written before it signs, under the lock all tabs share,
+    kept over a reload) and never back. The same id is signed again however often; another is refused and the signed one named.
+  - A JOIN TRIED AGAIN sends the same bytes: the tab keeps each entry with its choice and secrets before it asks (pocket-lobby.js `pocketEntries`).
+    The frame is asked before the lock is made; where it would sign nothing, nothing is locked. What is lost: a lock the federation refused after
+    its entry was signed costs that round, not money. A frame whose storage was cleared between lock and entry, a tab closed for good there, or
+    another choice after the first was signed: the stake comes back when its lock runs out.
+  - OLD PAGE, NEW SEAT: the entry has no signature, every seat that knows the ticket answers 400, and the stake comes back when its lock runs out.
+    NEW PAGE, OLD SEAT: taken; the seat does not read the signature. CONDITION for switching the pocket on for real entries (#5092): every game
+    offers a version whose join asks the frame for this signature, and the seats that refuse without it are live, from the pocket's first day.
   - LIMIT, silence: three of seven seats silent until the window closes, or two when the hoster itself sat on the round. The claim is left out.
+  - LIMIT, amounts below five: three seats state 20,000 and two state 0 while two are silent. No amount has a threshold, so the claim waits and is
+    left out at the close, and named. Nobody but the player can bring this about, as only his own signed lock counts.
   - LIMIT, split: a lock some seats verified and others did not, already gone from the federation (settled or refunded), with too few seats on
     either amount. The claim waits and is left out at the close.
   - Locks, entries, amounts shown (pocket_locks_shown) and tickets of a round are not pruned while a ticket's round is kept (61 days past its expiry), longer than the 31 days a

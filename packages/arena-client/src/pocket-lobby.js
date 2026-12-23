@@ -16,7 +16,7 @@
 import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import { pocketScopeStands, pocketTicketFromJson, pocketTicketId } from '../../arena-protocol/src/pocket.js';
 import { walletOriginOf, mountWalletFrame, WALLET_FRAME_KEY, WALLET_LOGIN_KEY } from './wallet-frame.js';
-import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { decodeRoundContract, decodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { runsPocketRule, POCKET_VERSION } from '../../arena-protocol/src/constants.js';
 
@@ -173,6 +173,8 @@ export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () =>
     deposit: (msat) => client.deposit(msat),
     /** THE ENTRY'S ROUND KEY FROM THE FRAME (frame-signed entries): { ok, player, order, identityPubkey, identitySig } as hex. */
     key: (contractHex, order = 0) => client.key(String(contractHex), order),
+    /** THE PLAYER'S SIGNATURE UNDER THE ENTRY A POCKET PAYS FOR (kanban #6149; `entry` its bytes as hex), or, without `entry`, the id of the one signed. */
+    entrySig: (round, order, entry) => client.entrySig({ round: String(round), order: Number(order) || 0, session, ...(entry !== undefined && { entry }) }),
     /** WHAT A ROUND OWES THE FRAME'S ROUND KEY, COLLECTED BY THE FRAME INTO THE MAIN WALLET. */
     collect: (contractHex, order = 0) => client.collect(String(contractHex), order),
   };
@@ -233,6 +235,63 @@ export function framedHold(r) {
 }
 
 /**
+ * THE ENTRIES A POCKET PAYS FOR, SIGNED BY THE PLAYER (kanban #6149, spec rulings 19753 and 19760). The seats take such an entry only with the round
+ * key's signature, that key is the frame's, and the frame signs ONE entry a ticket. A join that is tried again - a refused entry, a lost answer, a reload -
+ * therefore sends the same bytes: every entry is kept in this tab with its choice and secrets BEFORE the frame is asked for it, and `kept` gives it back.
+ * `pocket` and `framed` answer the page's ARENA_POCKET and ARENA_POCKET_FRAMED. A throw carries `stop`: the entry must not go out.
+ */
+const POCKET_ENTRIES_KEY = 'arena.pocket.entries';
+export const ENTRY_SIGN_WAIT_MS = 60000;   // a frame that is not connected yet, or does not answer, is asked again this long
+export function pocketEntries({ pocket, framed, session, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  let all = null;   // this page's own copy, should the storage take nothing
+  const read = () => { if (!all) { try { all = JSON.parse(session.getItem(POCKET_ENTRIES_KEY) || '{}') || {}; } catch { all = {}; } } return all; };
+  const lockOf = (o) => (o && o.txid ? `${toHex(o.txid)}:${String(o.outIdx)}` : '');
+  const slot = (roundIdHex, order) => `${String(roundIdHex).toLowerCase()}:${Number(order) || 0}`;
+  const stop = (why) => Object.assign(new Error(why), { stop: true });
+  const ask = async (roundIdHex, order, hex) => {
+    const P = pocket(), until = now() + ENTRY_SIGN_WAIT_MS;
+    for (;;) {
+      let r; try { r = P ? await P.entrySig(roundIdHex, order, hex) : null; } catch (e) { r = { ok: false, why: (e && e.message) || String(e) }; }
+      if (r && (r.ok || (!r.wait && !/did not answer/.test(String(r.why || ''))))) return r;
+      if (now() >= until) return r || { ok: false, why: 'your wallet at the login page is not connected' };
+      await sleep(1500);
+    }
+  };
+  return {
+    /** Why no lock may be made for this entry, or null: asked before the lock, as a lock the frame signs no entry for is stuck until it runs out. */
+    async refusal(roundIdHex, order = 0) {
+      const f = framedRoundOf(framed(), roundIdHex, order); if (!f) return null;
+      const r = await ask(roundIdHex, order);
+      if (r.ok) return r.signed ? 'your wallet signed an entry for this round already, and it signs one a round. Nothing was locked: join another round' : null;
+      if (r.noTicket) return f.funded ? 'your wallet at the login page no longer holds this round\'s ticket. Nothing was locked: join another round' : null;
+      return `your wallet at the login page cannot sign this entry: ${r.why}. Nothing was locked`;
+    },
+    /** The entry made before for this very lock and choice, { entry, keep }, or null. Another choice after the frame signed the first: a throw. */
+    async kept(roundIdHex, order, outpoint, choice) {
+      if (!framedRoundOf(framed(), roundIdHex, order)) return null;
+      const k = read()[slot(roundIdHex, order)];
+      if (!k || !lockOf(outpoint) || k.lock !== lockOf(outpoint)) return null;
+      const entry = decodeEntryContract(fromHex(k.entry));
+      if (k.choice === String(choice)) return { entry, keep: k.keep };
+      const r = await ask(roundIdHex, order);
+      if (!r.ok && !r.noTicket) throw stop(`your wallet at the login page did not say what it signed: ${r.why}. Try again`);
+      if (r.signed !== toHex(entryId(entry))) return null;
+      throw stop('your wallet signed your first choice for this round already, and one stake carries one choice. Make the same choice again, or leave the round: the stake comes back when its lock runs out');
+    },
+    /** The player's signature under the entry (`bytes`) as hex, '' where no ticket pays for it. */
+    async sign(roundIdHex, order, bytes, { choice, keep = {} } = {}) {
+      if (!framedRoundOf(framed(), roundIdHex, order)) return '';
+      read()[slot(roundIdHex, order)] = { lock: lockOf(decodeEntryContract(bytes).stakeLockOutpoint), choice: String(choice), entry: toHex(bytes), keep };
+      try { session.setItem(POCKET_ENTRIES_KEY, JSON.stringify(all)); } catch { /* this page only */ }
+      const r = await ask(roundIdHex, order, toHex(bytes));
+      if (r.ok && /^[0-9a-f]{128}$/.test(String(r.sig))) return String(r.sig);
+      if (r.noTicket) return '';
+      throw stop(`your wallet at the login page did not sign this entry: ${r.why || 'no signature came'}. It was not sent. Try again; a stake left locked comes back when its lock runs out`);
+    },
+  };
+}
+
+/**
  * THE LOBBY'S POCKET, STARTED (index.html, once at load, in pocket mode only - else null): the wallet frame mounted; its balance read once
  * paired and every `everyMs` into onBalance(b); the pocket itself (pocketLobby) made at first use, once the page's curve is loaded. Where the
  * browser keeps the frame from its own origin's cookie (WebKit, third-party cookies off) the frame waits for one tap: `connect(el)` lays the
@@ -273,6 +332,7 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
     key: async (contractHex, order = 0) => (m.state.paired ? m.client.key(String(contractHex), order) : notPaired()),
     collect: async (contractHex, order = 0) => (m.state.paired ? after(await m.client.collect(String(contractHex), order)) : notPaired()),
     dayConsent: async (contractHex, order, entryId) => (m.state.paired ? m.client.dayConsent(String(contractHex), order, String(entryId)) : notPaired()),
+    entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     framedKeys: async () => { if (!m.state.paired) return false; const h = await m.client.hello(); return !!(h && h.ok && h.framedKeys); },
     connect: (el) => m.overlay(el),
     stop: () => clearInterval(timer),

@@ -1,5 +1,9 @@
 sync 6349f1a614
 packages/arena-protocol/src/pocket.js export function pocketLockedStands
+packages/arena-protocol/src/entry-proof.js export function pocketEntryHolds
+packages/arena-node/src/round.js playerSigned(entryIdBytes, playerPubkey, proof =
+packages/arena-node/src/round.js pocketLockRefusal(entryIdBytes, contract, asks)
+packages/arena-node/src/round.js lockedUnsigned(roundIdBytes, playerPubkey)
 packages/arena-node/src/pocket-locked.js function verified(
 packages/arena-node/src/pocket-locked.js async function holds(
 packages/arena-node/src/pocket-locked.js async function takeShown(

@@ -60,6 +60,23 @@ export function dayEntryPlayerHolds({ entryId, playerPubkey, proof, verify }) {
   try { return !!verify(proof.subarray(64), dayEntryPlayerDigest(entryId), playerPubkey); } catch { return false; }
 }
 
+// AN ENTRY PAID FROM A POCKET IS ITS PLAYER'S OWN TOO (kanban #6149, spec rulings 19753 and 19760): what a player locked is taken off his claim on a
+// slashed hoster, and anybody can make a lock that refunds to his key. So the player's round key - the pocket ticket's player - signs the entry id,
+// which binds round, session key and lock. It travels as a day round's consent does (128 bytes), under a tag of its own: a day round's consent, which
+// the wallet frame gives for any entry id, is never one.
+export const POCKET_ENTRY_TAG = 'ARENA/v1/PocketEntry';
+export const pocketEntryDigest = (entryId) => {
+  if (!(entryId instanceof Uint8Array) || entryId.length !== 32) throw new Error('an entry id is 32 bytes');
+  return taggedHash(POCKET_ENTRY_TAG, entryId);
+};
+/** The round key's 64 bytes of an entry proof, or null. */
+export const playerSigOf = (proof) => (proof instanceof Uint8Array && proof.length === DAY_ENTRY_PROOF_BYTES ? proof.slice(64) : null);
+/** Did the player sign this entry with `sig` (64 bytes)? `verify(sig, msg, pubkey)` is BIP340 (x-only). Never throws. */
+export function pocketEntryHolds({ entryId, playerPubkey, sig, verify }) {
+  if (!(sig instanceof Uint8Array) || sig.length !== 64 || !(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32) return false;
+  try { return !!verify(sig, pocketEntryDigest(entryId), playerPubkey); } catch { return false; }
+}
+
 // A HEAD-TO-HEAD REVEAL IS SIGNED BY THE ENTRY'S SESSION KEY TOO (kanban #4381, ruling #4439 (a), version 40): POST /reveal, and every reveal a seat
 // carries from a peer (GET /reveals), carries `proof` - the session key's signature over tagged_hash("ARENA/v1/RevealProof", round_id || entry_id ||
 // move (1 byte) || salt). A seat takes no unsigned reveal of a round of ENTRY_PROOF_VERSION or later. It binds a reveal to its entry, not only to the
