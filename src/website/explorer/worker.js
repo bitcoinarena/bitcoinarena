@@ -15,6 +15,7 @@
 //   /metrics              that page, its figures built in
 //   GET /api/health       the Network health page's kept copy (kanban #686): every door that page asks, asked every minute (its own cron)
 //   GET /api/played       played rounds per day, week and month, per game, real players apart from the owner and our bots (kanban #1090)
+//   GET /api/reads        what each read last failed with and where the walk back stands (kanban #7021)
 //   GET /api/totals       every round since the first one this explorer holds, per game: rounds, rounds settled, entries (kanban #1197; a count that only grows)
 //   POST /api/mark        entry keys that are the owner's or a bot's, with the admin code (kanban #1090); the owner's address is kept (kanban #1414);
 //                         bot entries alone with the mark code (the setting MARK_SHA256, kanban #6975); kind 'none' takes a mark back, admin code only
@@ -472,16 +473,25 @@ async function paymentsWalk(env) {
 // THE OLDER TRANSACTIONS TOO (2026-10-24: "You should do that for each tx"): besides the newest READ_BACK_MS, each minute reads one
 // older window, walking back from where it stopped (KV 'backfill') until the nodes' 14 days; then it stops
 const BACKFILL_UNTIL_MS = 14 * 24 * 3600000, BACKFILL_ROWS = 200;
-// the orders' page of the walk, as large as the minute's own read: a busy day's window holds more than 200 a seat, and each window is read once
+// the orders' page of the walk, as large as the minute's own read: a busy day's window holds more than 200 a seat
 const BACKFILL_ORDERS = 500;
+// the least a run moves on inside a window where a seat's page was full, so no seat holds the walk on one window for more than 18 runs
+const BACKFILL_STEP_MS = 10 * 60000;
 async function backfill(env) {
   const t0 = Date.now();
   let at = Number(await stateGet(env, 'backfill')) || t0 - READ_BACK_MS;
   if (at <= t0 - BACKFILL_UNTIL_MS) return;
   const from = at - READ_BACK_MS;
-  const n = await readWindow(env, from, BACKFILL_ORDERS, at);
-  await statePut(env, 'backfill', String(from));
-  console.log(JSON.stringify({ backfill: { from: new Date(from).toISOString(), to: new Date(at).toISOString(), ...n } }));
+  // where in this window the last run stopped, when a seat's page ended inside it
+  const kept = Number(await stateGet(env, 'backfill-lo'));
+  const lo = kept > from && kept < at ? kept : from;
+  const n = await readWindow(env, lo, BACKFILL_ORDERS, at);
+  // A SEAT'S PAGE IS ITS OLDEST FIRST AND BOUNDED: where one ended before the window did, the rest of that seat's window was not read (12-18 held
+  // more than 500 a seat in 3 h and 55 orders were never stored). The walk stays on the window and reads on from there
+  const next = n.cutMs === null ? at : Math.max(n.cutMs - 1, lo + BACKFILL_STEP_MS);
+  await statePut(env, 'backfill-lo', next < at ? String(next) : '');
+  await statePut(env, 'backfill', String(next < at ? at : from));
+  console.log(JSON.stringify({ backfill: { from: new Date(lo).toISOString(), to: new Date(at).toISOString(), ...n } }));
 }
 
 // THE METRICS (kanban #676, 2026-10-25: "Explorer also shows volume in Sats / btc per day, current protocol reserve in sats / btc, and total
@@ -1014,12 +1024,36 @@ async function readPlayed(env) {
   return { from: new Date(PLAYED_FROM_MS).toISOString().slice(0, 10), readAt: new Date().toISOString(), marked, day: list(out.day), week: list(out.week), month: list(out.month) };
 }
 
+// WHAT A READ LAST FAILED WITH (kanban #7021: the walk back stood on one window for an hour and only this Worker's log said why). Per read: when it
+// last failed, with what, and in how many runs in a row (0 once it works again). Written only when that changes, and it never stops the run
+async function noteReads(env, errors) {
+  try {
+    const reads = JSON.parse((await stateGet(env, 'reads')) || '{}');
+    let changed = false;
+    for (const [what, why] of Object.entries(errors)) {
+      const was = reads[what];
+      if (why) reads[what] = { at: Date.now(), why: String(why).slice(0, 200), runs: ((was && was.runs) || 0) + 1 };
+      else if (was && was.runs) reads[what] = { ...was, runs: 0 };
+      else continue;
+      changed = true;
+    }
+    if (changed) await statePut(env, 'reads', JSON.stringify(reads));
+  } catch (e) { console.log(JSON.stringify({ noteReadsError: String(e && e.message ? e.message : e) })); }
+}
+/** GET /api/reads: the failed reads and where the walk back stands (null before its first whole run; done once it is past its 14 days). */
+async function readsState(env) {
+  const at = Number(await stateGet(env, 'backfill')) || null;
+  return { now: Date.now(), walk: { at, lo: Number(await stateGet(env, 'backfill-lo')) || null, done: at !== null && at <= Date.now() - BACKFILL_UNTIL_MS },
+    reads: JSON.parse((await stateGet(env, 'reads')) || '{}') };
+}
+
 async function poll(env) {
   // a failed read of the orders does not stop the payments' (kanban #1885, #1920, #1963)
   const n = await readWindow(env, Date.now() - READ_BACK_MS, 500, null).catch((e) => ({ error: String(e && e.message ? e.message : e) }));
   const pay = await readPayments(env, Date.now() - READ_BACK_MS, 500).catch((e) => ({ error: String(e && e.message ? e.message : e) }));
   const events = await readEvents(env).catch((e) => ({ error: String(e && e.message ? e.message : e) }));
   console.log(JSON.stringify({ poll: n, payments: pay, events }));
+  await noteReads(env, { orders: n.error, payments: pay.error, events: events.error });
   await paymentsWalk(env).catch((e) => console.log(JSON.stringify({ paymentsWalkError: String(e && e.message ? e.message : e) })));
   // every quarter hour: each app's, kind's and federation's count for the list's filters (a read of every row)
   if (Math.floor(Date.now() / 60000) % 15 === 0 || !(await stateGet(env, 'facets')))
@@ -1030,7 +1064,9 @@ async function poll(env) {
   // every hour: the reserve's history (kanban #1095), three seats' whole lists of payments in
   if (Math.floor(Date.now() / 60000) % 60 === 7 || !(await stateGet(env, 'reserve-history')))
     await readReserveHistory(env).catch((e) => console.log(JSON.stringify({ reserveHistoryError: String(e && e.message ? e.message : e) })));
-  await backfill(env).catch((e) => console.log(JSON.stringify({ backfillError: String(e && e.message ? e.message : e) })));
+  let walkError = null;
+  await backfill(env).catch((e) => { walkError = String(e && e.message ? e.message : e); console.log(JSON.stringify({ backfillError: walkError })); });
+  await noteReads(env, { walk: walkError });
   // every tenth minute: orders still read "pending" past the read-back window (kanban #2881, feedback #103 - 43 of the latest 200, up to
   // 377 h old: past READ_BACK_MS a row was never read again, so a round that ended without a settlement stayed pending for good)
   if (Math.floor(Date.now() / 60000) % 10 === 3)
@@ -1082,8 +1118,9 @@ async function readWindow(env, since, limit, before) {
   // the payment rows D1 holds at these ids, or whose federation txid is one of them: how many seats back each (kanban #2440)
   const payBack = new Map();
   const more = (id, n) => payBack.set(id, Math.max(payBack.get(id) || 0, n));
-  for (let i = 0; i < ids.length; i += 90) {
-    const part = ids.slice(i, i + 90), qs = part.map(() => '?').join(',');
+  // 45 ids, as each is bound twice: D1 takes at most 100 bound parameters a query, and past that the whole read fails
+  for (let i = 0; i < ids.length; i += 45) {
+    const part = ids.slice(i, i + 45), qs = part.map(() => '?').join(',');
     const r = await env.DB.prepare(`SELECT id, fed_txid, json FROM txs WHERE kind <> 'order' AND (id IN (${qs}) OR fed_txid IN (${qs}))`).bind(...part, ...part).all();
     for (const x of r.results || []) { const n = supportOf(x.json); if (byId.has(x.id)) more(x.id, n); if (x.fed_txid && byId.has(x.fed_txid)) more(x.fed_txid, n); }
   }
@@ -1108,7 +1145,10 @@ async function readWindow(env, since, limit, before) {
   for (let i = 0; i < writes.length; i += 50) await env.DB.batch(writes.slice(i, i + 50));
   await applyPendingMarks(env).catch((e) => console.log(JSON.stringify({ pendingMarksError: String(e && e.message ? e.message : e) })));
   await fillPlayerKeys(env).catch((e) => console.log(JSON.stringify({ playerKeysError: String(e && e.message ? e.message : e) })));
-  return { seats: [...answered.values()].filter(Boolean).length, txs: ids.length, written: writes.length, ms: Date.now() - t0 };
+  // where the first full page of a seat ends, when that is before `before`: null when every seat's part of the window was read to its end
+  const ends = got.map((g) => { const l = g.body && g.body.txs; return Array.isArray(l) && l.length >= limit ? keptNum(l[limit - 1] && l[limit - 1].storedMs) : NaN; })
+    .filter((x) => before && x < before);
+  return { seats: [...answered.values()].filter(Boolean).length, txs: ids.length, written: writes.length, cutMs: ends.length ? Math.min(...ends) : null, ms: Date.now() - t0 };
 }
 
 // THE LIST'S FILTERS (kanban #683, 2026-10-26: "I don't see other apps in the explorer"): the apps, kinds and federations over every row D1
@@ -1328,6 +1368,7 @@ export default {
     if (url.pathname === '/api/metrics') return json(await metrics(env), { maxAge: 30 });
     if (url.pathname === '/api/played') return json(await played(env), { maxAge: 60 });
     if (url.pathname === '/api/totals') return json(await totals(env), { maxAge: 300 });
+    if (url.pathname === '/api/reads') return json(await readsState(env), { maxAge: 10 });
     if (url.pathname === '/api/mark' && request.method === 'OPTIONS') return new Response(null, { headers: { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'content-type' } });
     if (url.pathname === '/api/mark' && request.method === 'POST') return mark(env, request);
     if (url.pathname === '/api/mark-ip' && request.method === 'OPTIONS') return new Response(null, { headers: { 'access-control-allow-origin': arenaOrigin(request) && request.headers.get('origin') ? request.headers.get('origin') : 'https://testnet.bitcoinarena.io', vary: 'origin', 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'content-type' } });
