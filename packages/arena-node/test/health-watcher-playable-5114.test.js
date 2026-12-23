@@ -35,6 +35,16 @@ test('#5114 a posted series its client cannot read is alerted at once, with the 
     'RPS 12-15: 1 series, protocol 40 readable (client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z']);
 });
 
+test('#6147 a refused client: no advice to replace it at another version', () => {
+  const x = { ...chk('orange-pill-run', TOMORROW, 41, false), refused: true, most: null, why: 'orange-pill-run@3\'s pinned client is not read: a list is longer than 4096 bytes' };
+  const problems = [];
+  playableProblems({ nowMs: NOW, lists: [], duty: [duty([x])] }, { problems, streak: () => 1, confirm: 2 });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0].lines[0], /list is longer than 4096 bytes/);
+  assert.match(problems[0].needs, /no other protocol version helps/);
+  assert.doesNotMatch(problems[0].needs, /ARENA_DUTY_LATE_DAY|emergency grid/);
+});
+
 test('#5114 the day\'s first round is seated 30 min before its start: not seated -> alerted after the confirm passes; seated -> quiet', () => {
   const at = TOMORROW - 25 * 60000;
   const unseated = { nowMs: at, lists: [{ games: GAMES, rounds: [round(OPR, TOMORROW, false)] }], duty: [duty([chk('orange-pill-run', TOMORROW, 40, true)])] };

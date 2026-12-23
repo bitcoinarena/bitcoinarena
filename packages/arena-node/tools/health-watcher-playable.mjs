@@ -85,6 +85,9 @@ function gameLines(f) {
   });
 }
 
+// kanban #6147: a client past a list limit is read at no protocol version, so no replacement at a version helps
+const REFUSED_FIX = 'a game version whose pinned client is within the list limits (the line above names the limit); no other protocol version helps';
+
 /**
  * The problems of this check, pushed into `problems`; `streak(key, on)` the watcher's pass counter, `confirm` its passes before an alert.
  */
@@ -103,7 +106,7 @@ export function playableProblems(f, { problems, streak, confirm = 2, nowMs = f.n
       streak(key, true);
       problems.push({ key, ticket: '5114', title: `${nameOf(g.game)} ${md(day)}: posted round(s) its client cannot read`,
         lines: xs.slice(0, 3).map((x) => `series ${String(x.series).slice(0, 8)} at ${hm(x.startMs)}Z: ${x.why || `protocol ${x.protocol}`}`),
-        tried: ['nothing (read-only)'], needs: fix(g.game, day), alert: true });
+        tried: ['nothing (read-only)'], needs: xs.every((x) => x.refused) ? REFUSED_FIX : fix(g.game, day), alert: true });
     }
     // seated 30 min before the day's first round, until 10 min after it
     if (nowMs >= g.firstStartMs - SEATED_BEFORE_MS && nowMs < g.firstStartMs + SEATED_GRACE_MS) {

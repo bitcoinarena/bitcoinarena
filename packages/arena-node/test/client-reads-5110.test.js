@@ -121,6 +121,7 @@ test('#6147 the two hostile scripts of the card are refused at once, and so is t
     const r = clientReadsRound(e, { protocolVersion: 40 });
     const ms = performance.now() - t;
     assert.equal(r.ok, false, `${what}: a version the library reads is refused too`);
+    assert.equal(r.refused, true);
     assert.match(r.why, /^hostile@1's pinned client is not read: script [0-9a-f]{8} of client [0-9a-f]{8}: /);
     assert.match(r.why, why);
     assert.ok(ms < 1000, `${what}: ${ms.toFixed(0)} ms`);
@@ -166,4 +167,13 @@ test('#6147 the byte limit is per client: every script that names the list count
   }
   const unnamed = entry('art', 1, [big('a', lib(UP_TO_40)), big('b', 'x'), big('c', 'y')]);
   assert.equal(clientReadsRound(unnamed, { protocolVersion: 40 }).ok, true, 'files that do not name the list do not count');
+});
+
+test('#6147 an asset is queued once: 40 scripts that each name all before them are 40 entries, and each list still binds', () => {
+  const scripts = [lib(UP_TO_40)];
+  for (let i = 1; i < 40; i++) scripts.push(`${scripts.map((s) => `"/asset/${sha(Buffer.from(s))}"`).join()};\n${lib(UP_TO_41)}`);
+  const r = clientRangeOf(entry('mesh', 1, scripts.reverse()));
+  assert.equal(r.queued, 40);
+  assert.equal(r.from.length, 40);
+  assert.equal(r.most, 40, 'the one script that reads to 40 is reached');
 });

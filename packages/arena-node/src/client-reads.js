@@ -93,8 +93,8 @@ const kept = new WeakMap();   // entry -> its range (an entry is made once per h
 
 /**
  * THE RANGE A GAME VERSION'S PINNED CLIENT READS. `entry` a hosted game (plugins.js hostedPlugins) or a registration ({ manifest, clientUrls,
- * assets }). -> { known: true, client, versions: [..], most, from: [{ asset, most }] } or { known: false, client|null, why, refused? }
- * (refused: a script of the client is past a limit of supportedOfScript).
+ * assets }). -> { known: true, client, versions: [..], most, from: [{ asset, most }], queued } or { known: false, client|null, why, refused? }
+ * (queued: the assets walked; refused: a script of the client is past a limit of supportedOfScript).
  */
 export function clientRangeOf(entry) {
   if (entry && typeof entry === 'object' && kept.has(entry)) return kept.get(entry);
@@ -105,8 +105,9 @@ export function clientRangeOf(entry) {
 function rangeOf(entry) {
   const c = clientOf(entry);
   if (!c.ok) return { known: false, client: null, why: c.why };
-  // the scripts the client loads by hash, and the ones they load in turn
-  const seen = new Set(), todo = [...assetRefsOf(c.bytes)], from = [];
+  // the scripts the client loads by hash, and the ones they load in turn. A Set walked while it grows: an asset is queued once, however many
+  // files name it (kanban #6147: 1,024 assets that each name all before them queued 524,000 entries)
+  const queue = new Set(assetRefsOf(c.bytes)), from = [];
   const budget = { left: MAX_LIST_SCRIPT_BYTES };
   let versions = null, refused = null;
   const read = (asset, bytes) => {
@@ -116,27 +117,25 @@ function rangeOf(entry) {
     from.push({ asset, most: v.size ? Math.max(...v) : null });
     versions = versions ? new Set([...versions].filter((x) => v.has(x))) : v;
   };
-  while (todo.length && !refused) {
-    const h = todo.shift();
-    if (seen.has(h)) continue;
-    seen.add(h);
+  for (const h of queue) {
+    if (refused) break;
     const b = assetBytes(entry, h);
     if (!b) continue;
-    for (const r of assetRefsOf(b)) if (!seen.has(r)) todo.push(r);
+    for (const r of assetRefsOf(b)) queue.add(r);
     read(h, b);
   }
   if (!refused) read(c.hash, c.bytes);   // and the client file's own inline scripts
   if (refused) return { known: false, refused: true, client: c.hash, why: refused };
   if (!versions) return { known: false, client: c.hash, why: `no script of client ${c.hash.slice(0, 8)} names the protocol versions it reads` };
   const list = [...versions].sort((a, b) => a - b);
-  return { known: true, client: c.hash, versions: list, most: list.length ? list[list.length - 1] : null, from };
+  return { known: true, client: c.hash, versions: list, most: list.length ? list[list.length - 1] : null, from, queued: queue.size };
 }
 
 const nameOf = (entry) => (entry && entry.manifest ? `${entry.manifest.gameName}@${entry.manifest.version}` : 'that game');
 
 /**
  * DOES THE GAME'S PINNED CLIENT READ A ROUND OF THIS VERSION. `entry` the round's hosted game (null: not hosted here - nothing to say),
- * `contract` the round (or { protocolVersion }). -> { ok, why, client, most, unknown? }. ok false only when the client's range is known and
+ * `contract` the round (or { protocolVersion }). -> { ok, why, client, most, unknown?, refused? }. ok false only when the client's range is known and
  * leaves the round's version out, or a script of the client is past a limit: why names the game, the client and the reason, plain.
  */
 export function clientReadsRound(entry, contract) {
@@ -144,7 +143,7 @@ export function clientReadsRound(entry, contract) {
   if (!entry) return { ok: true, why: 'game not hosted here', client: null, most: null };
   if (!hostedRound(v)) return { ok: true, why: `protocol ${v} is below ${PLAY_MIN_PROTOCOL}: played in the frontend`, client: null, most: null };
   const r = clientRangeOf(entry);
-  if (r.refused) return { ok: false, client: r.client, most: null, why: `${nameOf(entry)}'s pinned client is not read: ${r.why}` };
+  if (r.refused) return { ok: false, refused: true, client: r.client, most: null, why: `${nameOf(entry)}'s pinned client is not read: ${r.why}` };
   if (!r.known) return { ok: true, unknown: true, why: r.why, client: r.client, most: null };
   if (r.versions.includes(v)) return { ok: true, why: `client ${r.client.slice(0, 8)} reads protocol ${v}`, client: r.client, most: r.most };
   return { ok: false, client: r.client, most: r.most,
