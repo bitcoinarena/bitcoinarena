@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { Client } from '../src/client.js';
 import { keyOnFreeSlot } from '../src/join.js';
+import * as elsewhere from '../src/entry-elsewhere.js';
 import { identityProofDigest, forgetProofs } from '../src/seat-identity.js';
 import { bindLockEntry, keptLockUse, lockRecordOf } from '../src/page-lock.js';
 import { identityBoundDigest } from '../../arena-protocol/src/identity-proof.js';
@@ -43,24 +44,30 @@ let lobbies = 0;
 
 /**
  * Seven seats, asked in this order, the first the home seat. `how[i]`: undefined takes it; { slow: ms }; 'refuses'; { refuses: words };
- * 'silent'; 'keeps' (answers 201 and holds nothing); 'junk' (answers 201 with another id). `mirrors` are listed nodes that sit in no committee;
- * `mirrorsSay` is what they answer to an entry; `twice` lists a seat under two paths; `proofs`: 'none' answers /identity 503, 'silent' never
- * answers it; `socketMs`: how long the first seat's play socket takes to open.
+ * 'silent'; 'keeps' (answers 201 and holds nothing); 'junk' (answers 201 with another id); { late: ms, then, second }: `then` after a while, at
+ * its second path `second` at once. `mirrors` are listed nodes that sit in no committee; `mirrorsSay` is what they answer to an entry ('took': a
+ * 201); `twice` lists a seat under two paths, the second before it; `hides`: seats that prove their key at the second path only; `relays`: a seat
+ * that takes the entry hands it to the others; `proofs`: 'none' answers /identity 503, 'silent' never answers it; `socketMs`: how long the first
+ * seat's play socket takes to open, `laterSocketMs` the others'.
  */
-function world(how = [], { mirrors = 0, mirrorsSay = 'this node holds no such round', twice = [], proofs = 'given', socketMs = 0 } = {}) {
+function world(how = [], { mirrors = 0, mirrorsSay = 'this node holds no such round', twice = [], hides = [], relays = false, proofs = 'given', socketMs = 0, laterSocketMs = 0 } = {}) {
   const n = ++lobbies, stamp = Date.now() + n;
   const contract = contractOf(stamp), rid = roundId(contract);
   const urls = SECRETS.map((_, i) => `https://seat${i}.lobby${n}.example`);
-  const w = { n, contract, rid, rhex: toHex(rid), how: [...how], urls, socketMs, posts: [], identity: [], held: urls.map(() => new Map()),
+  const w = { n, contract, rid, rhex: toHex(rid), how: [...how], urls, socketMs, laterSocketMs, posts: [], identity: [], held: urls.map(() => new Map()),
     stoodAt: urls.map(() => null), taken: new Set(), t0: 0 };
   w.nodes = [urls[0], ...twice.map((i) => `${urls[i]}/b`), ...Array.from({ length: mirrors }, (_, i) => `https://mirror${i}.lobby${n}.example`), ...urls.slice(1)];
   w.fetch = async (url, opts = {}) => {
-    const u = new URL(url), i = urls.indexOf(u.origin), door = u.pathname.replace(/^\/b(?=\/)/, '');
+    const u = new URL(url), i = urls.indexOf(u.origin), door = u.pathname.replace(/^\/b(?=\/)/, ''), second = door !== u.pathname;
     const answer = (status, body = '') => new Response(body, { status });
-    if (i < 0) return door === '/entry' ? (w.posts.push(sameUrl(u.origin)), answer(404, mirrorsSay)) : answer(404);
+    if (i < 0 && door === '/entry' && opts.method === 'POST') {
+      w.posts.push(sameUrl(u.origin));
+      return mirrorsSay === 'took' ? answer(201, entryId(decodeEntryContract(new Uint8Array(opts.body)))) : answer(404, mirrorsSay);
+    }
+    if (i < 0) return answer(404);
     if (door === '/identity') {
       w.identity.push(u.origin);
-      if (proofs === 'none') return answer(503);
+      if (proofs === 'none' || (hides.includes(i) && !second)) return answer(503);
       if (proofs === 'silent') return new Promise((_, no) => opts.signal?.addEventListener('abort', () => no(opts.signal.reason), { once: true }));
       const nonce = fromHex(u.searchParams.get('nonce'));
       return answer(200, JSON.stringify({ node: toHex(KEYS[i]), sig: toHex(schnorr.sign(identityProofDigest(nonce), SECRETS[i])),
@@ -69,18 +76,21 @@ function world(how = [], { mirrors = 0, mirrorsSay = 'this node holds no such ro
     if (door === '/round') return answer(201, rid);
     if (door === '/entry' && opts.method === 'POST') {
       w.posts.push(u.origin + u.pathname.slice(0, -'/entry'.length));
-      const h = w.how[i], bytes = new Uint8Array(opts.body), id = toHex(entryId(decodeEntryContract(bytes)));
+      const bytes = new Uint8Array(opts.body), id = toHex(entryId(decodeEntryContract(bytes)));
+      let h = w.how[i];
       const gone = new Promise((_, no) => opts.signal?.addEventListener('abort', () => no(opts.signal.reason), { once: true }));
       gone.catch(() => {});
+      const hold = () => { for (const s of relays ? urls.keys() : [i]) { w.held[s].set(id, bytes); w.stoodAt[s] ??= Date.now() - w.t0; } };
+      if (h?.late && second) h = h.second;
+      else if (h?.late) { await Promise.race([sleep(h.late), gone]); h = h.then; }
       if (h === 'silent') return gone;
       if (h === 'refuses') return answer(400, CLOSED(stamp + i));
       if (h?.refuses) return answer(409, h.refuses);
       if (h === 'keeps') return answer(201, fromHex(id));
       if (h === 'junk') return answer(201, b32(9));
-      if (h === 'deaf') { w.held[i].set(id, bytes); w.stoodAt[i] ??= Date.now() - w.t0; return gone; }   // took it, the answer never comes
+      if (h === 'deaf') { hold(); return gone; }   // took it, the answer never comes
       if (h?.slow) await Promise.race([sleep(h.slow), gone]);
-      w.held[i].set(id, bytes);
-      w.stoodAt[i] ??= Date.now() - w.t0;
+      hold();
       return answer(201, fromHex(id));
     }
     if (door === '/entry') { const b = w.held[i].get(u.searchParams.get('id')); return b ? answer(200, b) : answer(404, 'no such entry'); }
@@ -105,10 +115,12 @@ class Socket extends EventTarget {
     this.url = url;
     this.open = false;
     this.closed = false;
-    this.opening = setTimeout(() => { this.open = true; this.dispatchEvent(new Event('open')); }, url.includes('//seat0.') ? worldOf(url).socketMs : 0);
+    this.sent = [];
+    this.opening = setTimeout(() => { this.open = true; this.dispatchEvent(new Event('open')); }, worldOf(url)[url.includes('//seat0.') ? 'socketMs' : 'laterSocketMs']);
     Socket.made.push(this);
   }
-  send() {}
+  get readyState() { return this.closed ? 3 : this.open ? 1 : 0; }
+  send(m) { this.sent.push(m); }
   close() {
     if (this.closed) return;
     this.closed = true;
@@ -223,6 +235,27 @@ test('#7028 a liar listed twice beside nodes that sit in no committee: the refus
   await stands(t, 2000);
 });
 
+test('#7028 a home seat that proves its key at its other address only has one voice, not two', { concurrency: true }, async (s) => {
+  for (const [name, how] of [
+    ['it refuses at once', ['refuses', 'refuses']],
+    ['it refuses late, before the honest seats have answered', [{ late: 3500, then: 'refuses', second: 'refuses' }, 'refuses', ...Array(5).fill({ slow: 1500 })]],
+  ]) {
+    s.test(name, async () => {
+      const t = tab(world(how, { twice: [0], hides: [0] }));
+      await play(t);
+      await stands(t, HEAD_MS + 2500);
+      assert.equal(t.handedOff.length, 1);
+      assert.ok(honest(t.w).map((i) => t.w.urls[i]).includes(t.client.base), 'the home seat from here took it');
+    });
+  }
+});
+
+test('#7028 a second address that says nothing holds nothing up', async () => {
+  const t = tab(world([{ late: 1, then: 'refuses', second: 'silent' }], { twice: [0] }));
+  await play(t);
+  await stands(t, 1500);
+});
+
 // a silent seat has all the others asked at once: the nodes of no seat answer first, and say this node holds no such round
 test('#7028 what nodes of no seat say is no refusal of the round: the honest seats\' answer is waited for', async () => {
   const t = tab(world(['refuses', 'silent', ...Array(5).fill({ slow: 500 })], { mirrors: 3 }));
@@ -288,12 +321,49 @@ test('#7028 the play socket goes where the home seat goes', { concurrency: true 
       assert.equal(t.drops, 0, 'a socket the client closed itself is no drop');
     });
   }
+  s.test('opening for longer than the join waits: the watch asked for meanwhile is sent on it', async () => {
+    const t = Object.assign(tab(world(['refuses'], { laterSocketMs: 5000 })), { socketFirst: true, drops: 0 });
+    // the first socket is open before the entry goes out
+    const at = t.w.fetch;
+    t.w.fetch = async (url, opts) => { if (String(url).endsWith('/entry')) await t.opened; return at(url, opts); };
+    await play(t);
+    assert.equal(t.client.sock, null);
+    const entry = fromHex([...idsAt(t.w)][0]);
+    t.client.watch(t.w.rid, entry);
+    while (!t.client.sock) await sleep(50);
+    await sleep(0);
+    assert.deepEqual(t.client.sock.sent.filter((m) => String(m).startsWith('watch ')), [`watch ${t.w.rhex} ${toHex(entry)}`]);
+  });
 });
 
-test('#7028 honest seats refuse and one address says it took it: no join is shown, their reason is', async () => {
-  const t = tab(world(['refuses', 'keeps', ...Array(5).fill('refuses')]));
-  await assert.rejects(play(t), /the node refused the entry: that round's entry closed/);
-  assert.equal(t.handedOff.length, 0);
+test('#7028 honest seats refuse and at most two seats say they took it: no join is shown, their reason is', { concurrency: true }, async (s) => {
+  const five = Array(5).fill('refuses');
+  for (const [name, how, opts] of [
+    ['one address', ['refuses', 'keeps', ...five], {}],
+    ['one seat at two addresses', ['refuses', 'keeps', ...five], { twice: [1] }],
+    ['one seat and an address of no seat', ['refuses', 'keeps', ...five], { mirrors: 1, mirrorsSay: 'took' }],
+    ['the home seat, late, and a second seat', [{ late: 3500, then: 'keeps' }, 'keeps', ...five], {}],
+  ]) {
+    s.test(name, async () => {
+      const t = tab(world(how, opts));
+      await assert.rejects(play(t), /the node refused the entry: that round's entry closed/);
+      assert.ok(t.w.posts.includes(t.w.urls[1]), 'the seat that says it took it was asked');
+      assert.equal(t.handedOff.length, 0);
+    });
+  }
+});
+
+test('#7028 who holds it is counted by seat: three seats, however many addresses say so', async () => {
+  const w = world(['refuses', ...Array(6).fill('refuses')], { twice: [0] });
+  worlds.set(String(w.n), w);
+  const votes = new elsewhere.EntryVotes(async () => { throw new Error('the node refused the entry: that round is full'); });
+  await assert.rejects(votes.take({ home: w.urls[0], others: w.nodes.slice(1), keys: KEYS, verify: pageCurve.verify, bound: true, fetcher: globalThis.fetch }), (e) => e.agreed === true);
+  for (const agreed of [true, false]) {
+    const enough = votes.heldBy(agreed);
+    assert.equal(enough([w.urls[0], `${w.urls[0]}/b`]), false, 'one seat at two addresses');
+    assert.equal(enough([`${w.urls[0]}/b`, w.urls[1], 'https://mirror.example']), false, 'two seats and an address of no seat');
+  }
+  assert.equal(votes.heldBy(true)(w.urls.slice(0, 3)), true);
 });
 
 test('#7028 one seat takes it and the rest are not seated yet: the join stands', async () => {
@@ -339,18 +409,25 @@ test('#7028 a refusal the honest seats give too ends at once with their reason, 
 });
 
 // the home seat's silence or slowness is not its refusal: what it did with the entry is waited for, whatever the others say
+// an honest seat that takes the entry hands it to the others, whatever they answered the page
 test('#7028 the home seat took it while others refuse: the join stands', { concurrency: true }, async (s) => {
   s.test('it answers late', async () => {
-    const t = tab(world([{ slow: 5000 }, ...Array(6).fill('refuses')]));
+    const t = tab(world([{ slow: 5000 }, ...Array(6).fill('refuses')], { relays: true }));
     await play(t);
     assert.equal(t.handedOff.length, 1);
     assert.equal(t.client.base, t.w.urls[0]);
   });
   s.test('its answer is lost, one seat refuses and the rest are silent', async () => {
-    const t = tab(world(['deaf', 'refuses', ...Array(5).fill('silent')]));
+    const t = tab(world(['deaf', 'refuses', ...Array(5).fill('silent')], { relays: true }));
     await play(t);
     assert.equal(t.handedOff.length, 1);
     assert.equal(t.handedOff[0].entryIdHex, [...t.w.held[0].keys()][0]);
+  });
+  s.test('no seat\'s answer arrives and all hold it: none is posted to twice', async () => {
+    const t = tab(world(Array(7).fill('deaf')));
+    await play(t);
+    assert.equal(t.handedOff.length, 1);
+    assert.deepEqual([...t.w.posts].sort(), [...t.w.urls].sort());
   });
 });
 

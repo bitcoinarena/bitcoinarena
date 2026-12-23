@@ -65,7 +65,7 @@ import { decodeGhost } from '../../arena-protocol/src/ghost.js';
 import { TYPE_GHOST } from '../../arena-protocol/src/constants.js';
 import { playOwnerDigest } from '../../arena-protocol/src/play-owner.js';   // kanban #3764, #3799
 import { discover } from './directory.js';
-import { postEntryToSeats, entryRefusalOfThree } from './entry-elsewhere.js';   // kanban #7028
+import { EntryVotes, TOOK } from './entry-elsewhere.js';   // kanban #7028
 import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';
 import { readWithOneRetry, reasonUpTo } from './reread.js';   // reasonUpTo: kanban #4017
 import { readJsonUpTo } from './item-buy.js';   // kanban #4017
@@ -408,7 +408,7 @@ const entryWords = (bytes) => new TextDecoder().decode(bytes.subarray(0, 4096)).
 // only a seat's own refusal - or no seat holding it by then - ends the join.
 export const ENTRY_HELD_WAIT_MS = 60000;
 const ENTRY_HELD_EVERY_MS = 1000;
-async function entryHeldAnywhere(mine, seats, { until, atLeast = 1, fetcher = (...a) => fetch(...a) } = {}) {
+async function entryHeldAnywhere(mine, seats, { until, enough, fetcher = (...a) => fetch(...a) } = {}) {
   const id = toHex(mine);
   while (Date.now() < until) {
     const held = await Promise.all(seats.map(async (seat) => {
@@ -418,14 +418,14 @@ async function entryHeldAnywhere(mine, seats, { until, atLeast = 1, fetcher = (.
         return agrees(mine, entryId(decodeEntryContract(await bytesCapped(r, ENTRY_ANSWER_BYTES_MAX))), 'entry');   // kanban #4027: read to a bound
       } catch { return false; }
     }));
-    if (held.filter(Boolean).length >= atLeast) return true;
+    if (enough(seats.filter((_, i) => held[i]))) return true;
     await new Promise((res) => setTimeout(res, ENTRY_HELD_EVERY_MS));
   }
   return false;
 }
 
-// HOW LONG THE JOIN WAITS for the play socket of a new home seat to open, and how long it asks who holds an entry one address alone says it
-// took (kanban #7028: an honest seat that took it has relayed it by then)
+// HOW LONG THE JOIN WAITS for the play socket of a new home seat to open, and how long it asks who holds an entry three seats refuse and fewer
+// say they took (kanban #7028: an honest seat that took it has relayed it by then)
 const HOME_SOCKET_WAIT_MS = 3000;
 const ENTRY_RELAYED_WAIT_MS = 3000;
 
@@ -805,24 +805,17 @@ export class Client {
     // THE ENTRY THE STAKE LOCK IS NAMED IN, KEPT BEFORE THE ENTRY GOES OUT (kanban #1162): a lock already named in another entry throws here,
     // and this entry is not sent - the seats that took the first refuse the lock under any other
     if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') this.stakeLock.onNamed(mine);
-    let r, asked = new Map(), elsewhere = null, socket = null;
+    const votes = new EntryVotes((seat, tries) => this.#postTo(seat, entry, tries));
+    let socket = null;
     // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
     // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it)
     this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null);   // kanban #4601: and the round key's, given one
-    const body = encodeEntryContract(entry);
     try {
-      const took = await postEntryToSeats({ home: this.base, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity,
-        fetcher: (...a) => fetch(...a), post: async (seat, tries) => {
-          const a = await postEntry(`${seat}/entry`, body, { headers: this.entryProofHeaders, tries });
-          agrees(mine, a.bytes, 'entry');   // a 201 that is not this entry's id is no answer (kanban #7028)
-          return a;
-        } });
-      ({ answer: r, asked } = took);
-      if (!took.byHome) elsewhere = { voters: took.voters, moved: took.seat !== this.base };
+      const seat = await votes.take({ home: this.base, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity, fetcher: (...a) => fetch(...a) });
       // A SEAT THAT TOOK IT WHEN THE HOME SEAT DID NOT IS THE HOME SEAT FROM HERE (kanban #7028)
-      if (took.seat !== this.base) {
+      if (seat !== this.base) {
         const was = this.base;
-        this.base = took.seat;
+        this.base = seat;
         this.deliverTo([was, ...this.peers]);
         socket = this.#socketFollowsHome();
       }
@@ -831,10 +824,7 @@ export class Client {
       if (!e.unheard && /^the node refused the entry/.test(String(e && e.message))) throw e;
       // no other seat to ask: a home seat that named another entry has said what it has
       if (!this.peers.length && /^the node calls this entry /.test(String(e && e.message))) throw e;
-      const seats = [this.base, ...(Array.isArray(this.peers) ? this.peers : [])];
-      // where three seats refused it, one that says it holds it is not enough (kanban #7028)
-      if (!(await entryHeldAnywhere(mine, seats, { until: Date.now() + ENTRY_HELD_WAIT_MS, atLeast: e.agreed ? 2 : 1 }))) throw e;
-      r = { status: 201, bytes: mine };
+      if (!(await entryHeldAnywhere(mine, [this.base, ...this.peers], { until: Date.now() + ENTRY_HELD_WAIT_MS, enough: votes.heldBy(e.agreed) }))) throw e;
     }
 
     // WHO THIS CLIENT JOINED, kept for the ghost field. A reload keeps the
@@ -845,7 +835,6 @@ export class Client {
     // and the chip named it because its frozen run had gone furthest.
     this.playerPubkey = entry.playerPubkey;
 
-    const joined = agrees(mine, r.bytes, 'entry');
     // THE PLAYER'S CLAIM ON THE ENTRY'S LOCKS beside it (kanban #1897, #1938): what binds the stake and fee lock to this entry and no copy
     // (not waited on: it never throws, and the join's time is the player's - `lockClaimed` holds each seat's answer to come)
     this.lockClaimed = [];
@@ -860,8 +849,10 @@ export class Client {
     // the peers that took the entry are the `needed` seats of the round's stake lock, join goes on - a peer still answering lands in
     // `peerJoins` when it does, and the lock hand-off below asks every seat again until each took the lock. Without a stake lock (no
     // count to go by) every peer's bounded answer is waited for, as before.
-    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity, asked);
-    if (elsewhere) await this.#borneOut(mine, elsewhere);
+    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity, votes);
+    // A JOIN THREE SEATS REFUSE AND FEWER THAN THREE BEAR OUT IS NONE (kanban #7028): their reason is thrown
+    const against = votes.against();
+    if (against && !(await entryHeldAnywhere(mine, votes.seats.flatMap((s) => s.urls), { until: Date.now() + ENTRY_RELAYED_WAIT_MS, enough: votes.heldBy(true) }))) throw against;
 
     // AND THE STAKE LOCK GOES TO EVERY SIGNER NODE NOW THAT THE ENTRY IS THERE (§23.1
     // step 5, W1b). A signer node verifies it in the federation and only then counts
@@ -878,21 +869,7 @@ export class Client {
       this.lockHanding = this.#handLocksUntilTaken(mine);
     }
     await socket;
-    return joined;
-  }
-
-  /**
-   * A JOIN NO OTHER SEAT BEARS OUT IS NONE (kanban #7028): the home seat did not take it, one address alone says it did, three seats of the
-   * round refuse it with one reason - and no second seat holds it a moment later, when an honest one would have relayed it. Their reason is thrown.
-   */
-  async #borneOut(mine, { voters, moved }) {
-    const takers = this.peerJoins.filter((j) => j.ok).length + (moved ? 1 : 0);
-    if (takers > 1) return;
-    const root = (u) => String(u).replace(/\/+$/, '');
-    const seats = new Set([...voters].map(root));
-    const why = entryRefusalOfThree(this.peerJoins.filter((j) => j.refused && seats.has(root(j.base))).map((j) => j.why));
-    if (why && !(await entryHeldAnywhere(mine, [...seats], { until: Date.now() + ENTRY_RELAYED_WAIT_MS, atLeast: 2 })))
-      throw new Error(`the node refused the entry: ${why}`);
+    return mine;
   }
 
   // THE PLAY SOCKET GOES WHERE THE HOME SEAT GOES (kanban #7028): the page opens it beside the join (connectFirst), so it is open, or opening,
@@ -904,23 +881,25 @@ export class Client {
     this.sock = null;
     for (const w of this.said.splice(0)) w(`${CLOSED}the home seat changed`);
     old.close();
-    const again = this.connectFirst().catch(() => {});
+    const again = this.connectFirst().then(() => { if (this.watchingWhat) this.watch(this.watchingWhat.round, this.watchingWhat.entry); }).catch(() => {});   // asked for while it was opening
     await Promise.race([again, this.sleep(HOME_SOCKET_WAIT_MS)]);
   }
 
-  #joinPeers(needed, asked) {
+  #joinPeers(needed, votes) {
     const peers = this.peers;
     const joins = peers.map((base) => ({ base, ok: false, why: 'no answer yet', pending: true }));
     this.peerJoins = joins;
     if (!peers.length) return Promise.resolve(joins);
     return new Promise((done) => {
-      let answered = 0, took = 1;   // the home seat took it
-      peers.forEach((base, i) => this.joinOn(base, asked.get(base)).then((j) => {
+      let answered = 0, took = 1, timer = null;   // the home seat took it
+      peers.forEach((base, i) => this.joinOn(base, votes.ask(base, 1)).then((j) => {
         joins[i] = j;
         answered++;
         if (j.ok) took++;
-        if (answered === peers.length || took >= needed) done(joins);
+        if (answered === peers.length || (votes.full ? votes.of(TOOK).length : took) >= needed) { clearTimeout(timer); done(joins); }
       }));
+      // a seat that keeps saying it is not ready is asked again for longer than this (postEntry's tries)
+      timer = setTimeout(done, ENTRY_ANSWER_MS, joins);
     });
   }
 
@@ -1083,19 +1062,21 @@ export class Client {
     });
   }
 
-  /** Signer nodes this client's entry on one other committee node; `posted`: its post already under way (postEntryToSeats). */
+  /** The entry to one seat: its answer, or a throw; a 201 that is not this entry's id is no answer (kanban #7028). */
+  async #postTo(seat, entry, tries) {
+    const a = await postEntry(`${seat}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders || null, tries });   // with its proof (#3824)
+    return agrees(entryId(entry), a.bytes, 'entry');
+  }
+
+  /** Signer nodes this client's entry on one other committee node; `posted`: its post already under way (EntryVotes). */
   async joinOn(base, posted = null) {
     try {
-      const p = await (posted || entryAnswered((...a) => fetch(...a), `${base}/entry`, encodeEntryContract(this.joinedEntry), ENTRY_ANSWER_MS, this.entryProofHeaders || null));   // bounded (kanban #3596); with its proof (#3824)
+      await (posted || this.#postTo(base, this.joinedEntry, 1));   // bounded (kanban #3596)
       // and the player's claim on its locks (kanban #1897, #1938)
-      if (p.status === 201) agrees(entryId(this.joinedEntry), p.bytes, 'entry');   // kanban #7028: another id is no take
-      if (p.status === 201 && this.stakeLock && typeof this.stakeLock.claimFor === 'function')
+      if (this.stakeLock && typeof this.stakeLock.claimFor === 'function')
         (this.lockClaimed = this.lockClaimed || []).push(postLockClaim({ node: base, entryId: entryId(this.joinedEntry), claimFor: this.stakeLock.claimFor }));
-      return { base, ok: p.status === 201, why: p.status === 201 ? null : entryWords(p.bytes), refused: p.status !== 201 };
-    } catch (e) {
-      const why = String(e.message), refused = /^the node refused the entry: /.test(why);
-      return { base, ok: false, why: why.replace(/^the node refused the entry: /, ''), refused };
-    }
+      return { base, ok: true, why: null };
+    } catch (e) { return { base, ok: false, why: String(e.message).replace(/^the node refused the entry: /, '') }; }
   }
 
   /**
