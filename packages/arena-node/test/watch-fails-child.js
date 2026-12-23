@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// ONE CASE OF watch-fails.test.js OR close-fails.test.js IN A PROCESS OF ITS OWN (kanban #6116, #6124): `node watch-fails-child.js <case>`. No test runner is here, whose
+// ONE CASE OF watch-fails*.test.js OR close-fails*.test.js IN A PROCESS OF ITS OWN (kanban #6116, #6124): `node watch-fails-child.js <case>`. No test runner is here, whose
 // handler would hold a rejected promise: what the seat leaves unhandled ends this process, as it ends a seat's. The last line is `RESULT {json}`.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -9,7 +9,7 @@ import { Round } from '../src/round.js';
 import { Verifier } from '../src/verify.js';
 import { resultFinality } from '../src/finality.js';
 import { b32, wait, say as tell, WINNER, LOSER } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo } from './test-clock.js';
 import { once, money, asked, inPass, passes, answers, nothing, until, forfeitReopened, pushFinal, paidFinal, closesOf } from './close-leaves-pass-fixture.js';
 import { lockRound, lockAndPlay, closeRound, untilSettled } from './lock-round-fixture.js';
 import { seven, signRun } from './no-quorum-fixture.js';
@@ -223,7 +223,7 @@ CASES['a shutdown inside a pass'] = async () => {
 // ---- the first close of a paying round fails at every seat
 /** Two seats, two players, a stake lock each, a replayed game or (`rps`) a head-to-head one: what the federation took and paid once each seat's first close had failed. */
 const START = 300, TICKS = 600;
-const rpsRound = () => lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], finality: { everyMs: 100, maxEveryMs: 200, closeTurnMs: 200 } }, minScore: 2, endMs: testNow() + Number(msForTicks(2 * START + TICKS).ms) + 6000,
+const rpsRound = () => lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], finality: { everyMs: 100, maxEveryMs: 200, closeTurnMs: 200 } }, minScore: 2, leadMs: Number(msForTicks(2 * START + TICKS).ms) + 6000,
   round: { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: TICKS, startDeadlineTicks: START } });
 /** Every run agreed and published at each seat, however slow the machine: a result that comes after the clock has skipped past the window counts for nothing. */
 const resultsHeld = async (w) => assert.ok(await until(() => w.nodes.every((d) => d.round.entriesOf(w.rid).every(({ entryId }) => {
@@ -235,7 +235,7 @@ async function paidAfter(fail, { rps = false, arm = null } = {}) {
   let replays = 0;
   const { settleRound } = Verifier.prototype;
   Verifier.prototype.settleRound = function (...args) { replays++; return settleRound.apply(this, args); };
-  const w = await (rps ? rpsRound() : lockRound());
+  const w = await (rps ? rpsRound() : lockRound({ leadMs: 3000 }));
   try {
     for (const d of w.nodes) d.settlements.retryUnsettled = async () => [];   // the close and its watch alone
     if (rps) {
@@ -296,7 +296,7 @@ CASES['who is in the round, never learned'] = async () => {
 // ---- a paying round of two seats, a winner and a loser
 /** `arm(seat)` once both have played, `inside` in the objection window; `window: false` closes the round and waits for nothing. */
 async function paying(arm, { inside = null, window = true, finality = null } = {}) {
-  const w = await lockRound(finality ? { serveOpts: { finality } } : {});
+  const w = await lockRound({ leadMs: 3000, ...(finality ? { serveOpts: { finality } } : {}) });
   for (const d of w.nodes) d.settlements.retryUnsettled = async () => [];
   await lockAndPlay(w, WINNER, { address: true });
   await lockAndPlay(w, LOSER);
@@ -331,7 +331,7 @@ CASES['every place of a pass, one after the other'] = async () => {
 };
 /** A pass fails at its first read, past the window: it backs off as any pass there. */
 CASES['a read that fails every time, past the window'] = async () => {
-  const w = await seven({ finality: { everyMs: 100, maxEveryMs: 800, windowMs: 500, rerunMs: 60000 } });
+  const w = await seven({ leadMs: 4000, finality: { everyMs: 100, maxEveryMs: 800, windowMs: 500, rerunMs: 60000 } });
   let tries = 0;
   onStore(w.holder, (stack) => (from('watchNoQuorum')(stack) && from('ticked')(stack) ? (tries++, locked()) : null));
   signRun(w, 'agrees', () => ({}));
