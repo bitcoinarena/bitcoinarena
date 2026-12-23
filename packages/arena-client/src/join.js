@@ -238,7 +238,7 @@ const SERIES_KEPT = new Map();
 // is at most ROUND_ANSWER_MAX (64 KiB, below) as a round, so 128 KiB as hex - and a few words (grid, period=, count=, cut=, creator=):
 // 256 KiB is twice the largest, and the seats' own bound on the same read (series-pull.js PULL_LINE_BYTES). Over it = that seat said nothing.
 export const SERIES_LINE_BYTES_MAX = 256 * 1024;
-async function seriesTemplateOf(seriesIdHex, nodes, fetcher) {
+export async function seriesTemplateOf(seriesIdHex, nodes, fetcher) {
   if (SERIES_KEPT.has(seriesIdHex)) return SERIES_KEPT.get(seriesIdHex);
   for (const node of nodes) {
     try {

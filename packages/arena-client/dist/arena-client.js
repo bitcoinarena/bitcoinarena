@@ -31178,6 +31178,7 @@ function lockClaimKeyOf(entry) {
 
 
 
+
 const namesNothing = (b) => !(b instanceof Uint8Array) || b.every((x) => x === 0);
 
 /**
@@ -35462,9 +35463,12 @@ async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fetcher =
             return null;
           }
           const c = decodeRoundContract(await bytesUpTo(r, OWED_ROUND_BYTES_MAX));
-          if (toHex(roundId(c)) === id && roundLocks(c)) {
+          // A series round's id covers only its series and index: a copy its series does not derive is not taken. One no seat can check (a
+          // restarted seat serves no template of a series closed a day ago) goes to this scan alone, never to the round cache (kanban #7024)
+          const t = c.seriesId && await seriesTemplateOf(toHex(c.seriesId), [node, ...order], fetcher);
+          if (toHex(roundId(c)) === id && roundLocks(c) && (!t || seriesRoundCheck(c, [t]).ok)) {
             clearRound404(id, node);
-            keepRoundContract(id, c, node);
+            if (!c.seriesId || t) keepRoundContract(id, c, node);
             return c;
           }
           return null;

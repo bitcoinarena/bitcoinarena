@@ -30,7 +30,8 @@ import { refundKeyOf, lockFieldsToJson, lockFieldsFromJson } from '../../arena-p
 import { decodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { lockFromClient } from './lock-result.js';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
-import { roundLocks, playerFor, sharesNeededFor, sourceKey, keptRoundContract, keepRoundContract, round404Until, noteRound404, clearRound404, forgetRounds } from './join.js';
+import { roundLocks, playerFor, sharesNeededFor, sourceKey, keptRoundContract, keepRoundContract, round404Until, noteRound404, clearRound404, forgetRounds, seriesTemplateOf } from './join.js';
+import { seriesRoundCheck } from '../../arena-protocol/src/series.js';
 import { seatsOf, seatVoice, hostOf } from './seat-identity.js';
 import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
 import { encodeRoundContract, decodeRoundContract, roundId, custodyFieldsAreValid, entryId } from '../../arena-protocol/src/contracts.js';
@@ -4326,9 +4327,12 @@ export async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fe
             return null;
           }
           const c = decodeRoundContract(await bytesUpTo(r, OWED_ROUND_BYTES_MAX));
-          if (toHex(roundId(c)) === id && roundLocks(c)) {
+          // A series round's id covers only its series and index: a copy its series does not derive is not taken. One no seat can check (a
+          // restarted seat serves no template of a series closed a day ago) goes to this scan alone, never to the round cache (kanban #7024)
+          const t = c.seriesId && await seriesTemplateOf(toHex(c.seriesId), [node, ...order], fetcher);
+          if (toHex(roundId(c)) === id && roundLocks(c) && (!t || seriesRoundCheck(c, [t]).ok)) {
             clearRound404(id, node);
-            keepRoundContract(id, c, node);
+            if (!c.seriesId || t) keepRoundContract(id, c, node);
             return c;
           }
           return null;
