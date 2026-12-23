@@ -120,3 +120,53 @@ test('#6095 a round with no seat heard without a word blames none: it names thos
     '• not reached: seat 4, seat 5, seat 6',
     'Tried: nothing (read-only)']]);
 });
+
+const lateEntry = (over = {}) => entry({ held: 5, owed: [], unknown: [], late: true, ...over });
+
+test('#6169 a round signed late is said, naming no seat', async () => {
+  const w = world({ 0: [lateEntry({ held: 6 })] });
+  await run(w, {});
+  assert.deepEqual(w.posts.map((p) => p.split('\n').slice(0, 3)), [[
+    '[health-watcher] #6095 @owner PROBLEM: round abababab (Up/Down) VOID: 6 words agree now (5 needed), signed late, or not gathered in time',
+    '• signed late, or not gathered in time: no seat is named',
+    'Tried: nothing (read-only)']]);
+});
+
+test('#6169 one list says late, another short: the short count and names stay', async () => {
+  const short = () => entry({ held: 4, owed: [keyOf(5)] });
+  for (const lists of [{ 0: [lateEntry()], 1: [short()] }, { 0: [short()], 1: [lateEntry()] }, { 0: [short()], 1: [lateEntry()], 2: [short()] }]) {
+    const w = world(lists);
+    await run(w, {});
+    assert.deepEqual(w.posts.map((p) => p.split('\n').slice(0, 3)), [[
+      '[health-watcher] #6095 @owner PROBLEM: round abababab (Up/Down) VOID: 4 of 5 attestor words',
+      '• no word from: seat 6',
+      '• another list saw 5 agree later']]);
+  }
+});
+
+test('#6169 a market with a source of its own is not said to have been signed late', async () => {
+  const w = world({ 0: [lateEntry({ sourced: true })] });
+  await run(w, {});
+  assert.match(w.posts[0], /VOID: 5 words agree now \(5 needed\), its market has a source of its own\n• its market has a source of its own, which may have answered late/);
+  assert.doesNotMatch(w.posts[0], /signed late/);
+});
+
+test('#6169 rounds in one message are titled by what they are', async () => {
+  for (const [entries, title] of [
+    [[lateEntry({ round: hexOf(1) }), lateEntry({ round: hexOf(2) })], '2 rounds VOID with attestor words signed late, or not gathered in time'],
+    [[lateEntry({ round: hexOf(1) }), entry({ round: hexOf(2) })], '2 rounds VOID with no attestation in time'],
+    [[lateEntry({ round: hexOf(1) }), lateEntry({ round: hexOf(2), sourced: true })], '2 rounds VOID with no attestation in time'],
+  ]) {
+    const w = world({ 0: entries });
+    await run(w, {});
+    assert.equal(w.posts[0].split('\n')[0], `[health-watcher] #6095 @owner PROBLEM: ${title}`);
+  }
+});
+
+test('#6169 `late` and the count must agree; a late entry\'s names are not said', async () => {
+  const w = world({ 0: [lateEntry({ round: hexOf(1), held: 4 }), entry({ round: hexOf(2), held: 5 }), lateEntry({ round: hexOf(3), owed: [keyOf(2)] })] });
+  await run(w, {});
+  assert.equal(w.posts.length, 1);
+  assert.match(w.posts[0], /round 03030303/);
+  assert.doesNotMatch(w.posts[0], /seat 3/);
+});
