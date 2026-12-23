@@ -268,13 +268,13 @@ function sizedEscrowWitness(path, output, panels) {
  *   closing      { first (the outputs id of the round's first closing, or null for that one), proofs (ids, ascending), entriesFor(sats) -> what this closing pays each player when
  *                it has that much } makes this spend the closing, at `lockTime`. It goes out also where no carrier or no room takes a part yet: that part goes back to the escrow,
  *                and a later spend, which is no closing, carries it out
- * An escrow that cannot pay its closing's fee answers `spent: true`. A version 1 table has no closing, whatever is asked.
+ * An escrow that cannot pay its closing's fee answers `spent: true`. A table that holds nothing back, as every one of version 1, has no closing, whatever is asked.
  */
 export function slashEscrowSpend({ path, escrow, output, table, tableId, spends = [], loadHeight, carriers = [], playersFederation, federations = [], retired = [], rate, panels = null, fallbackBlocks, closing = null, lockTime = 0 }) {
   if (path !== 'release' && path !== 'fallback') return { ok: false, why: `an escrow is spent by its panels or its census key, not ${path}` };
   if (path === 'release' && !(output.leaves.release && panels)) return { ok: false, why: 'that escrow has no panels\' leaf' };
   if (!Number.isInteger(loadHeight) || loadHeight < 0) return { ok: false, why: 'an escrow spend names the height of the records it reads' };
-  const held = table.version === SLASH_TABLE_HELD_VERSION, closes = held && !!closing, closed = held && spends.some((s) => s.closing);
+  const held = table.version === SLASH_TABLE_HELD_VERSION, closes = held && table.heldSats > 0n && !!closing, closed = held && spends.some((s) => s.closing);
   if (closes && closed) return { ok: false, why: 'that escrow has its closing' };
   const stillMsat = escrowSlices({ table, spends }).remaining.reduce((a, e) => a + e.msat, 0n);
   const heldSats = held && !closes && !closed ? table.heldSats : 0n;

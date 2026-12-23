@@ -38,7 +38,7 @@ const byKey = (a, b) => compareBytes(a.key, b.key);
 const escrowScript = fromHex(`5120${'ee'.repeat(32)}`);
 const plain = { networkId: b32(0x10), roundId: b32(0x51), proofId: b32(0x52), bondTxid: b32(0x66), bondVout: 0, entries: [{ entryId: b32(0xe1), playerPubkey: b32(0xa1), lossMsat: 1_000_000n }],
   reserves: [], marginMsat: 0n, marginOff: 'reserves', outputs: [{ value: 90_000n, script: escrowScript, pays: 'escrow' }] };
-const heldPart = { version: 2, counted: [{ entryId: b32(0xe1), runId: b32(0x71) }, { entryId: b32(0xe2), runId: NO_RUN }], unsure: [b32(0xe3)], proofs: [b32(0xb1), b32(0xb2)], settled: true, heldSats: 80_000n, holdAll: false };
+const heldPart = { version: 2, counted: [{ entryId: b32(0xe1), runId: b32(0x71), read: 'finals' }, { entryId: b32(0xe2), runId: NO_RUN, read: 'none' }], unsure: [b32(0xe3)], proofs: [b32(0xb1), b32(0xb2)], settled: true, heldSats: 80_000n, holdAll: false };
 const heldTable = { ...plain, ...heldPart };
 const HOLD_ALL = { ...heldTable, entries: [], counted: [], unsure: [], proofs: [], heldSats: 90_000n, holdAll: true };
 const outs = { tableId: b32(0x61), loadHeight: 700, marginMsat: 5n, marginOff: 'players', outputs: plain.outputs };
@@ -57,10 +57,10 @@ test('version 1 tables and escrow outputs keep their bytes, and an object that n
 
 test('a version 2 table reads back in its one encoding, field by field, and its id covers every field', () => {
   const h = (n, x) => x.toString(16).padStart(n, '0'), bytes = encodeSlashPayoutTable(heldTable);
-  assert.equal(toHex(bytes.subarray(encodeSlashPayoutTable(plain).length)), `0002${'e1'.repeat(32)}${'71'.repeat(32)}${'e2'.repeat(32)}${'00'.repeat(32)}0001${'e3'.repeat(32)}0002${'b1'.repeat(32)}${'b2'.repeat(32)}01${h(16, 80000)}00`);
+  assert.equal(toHex(bytes.subarray(encodeSlashPayoutTable(plain).length)), `0002${'e1'.repeat(32)}${'71'.repeat(32)}02${'e2'.repeat(32)}${'00'.repeat(32)}000001${'e3'.repeat(32)}0002${'b1'.repeat(32)}${'b2'.repeat(32)}01${h(16, 80000)}00`);
   assert.deepEqual(decodeSlashPayoutTable(bytes), heldTable);
   assert.deepEqual(decodeSlashPayoutTable(encodeSlashPayoutTable(HOLD_ALL)), HOLD_ALL);
-  const ids = [heldTable, { ...heldTable, counted: [] }, { ...heldTable, unsure: [] }, { ...heldTable, proofs: [] }, { ...heldTable, settled: false }, { ...heldTable, heldSats: 1n }, HOLD_ALL, plain].map((t) => toHex(slashPayoutTableId(t)));
+  const ids = [heldTable, { ...heldTable, counted: [] }, { ...heldTable, counted: [{ ...heldPart.counted[0], read: 'signatures' }, heldPart.counted[1]] }, { ...heldTable, unsure: [] }, { ...heldTable, proofs: [] }, { ...heldTable, settled: false }, { ...heldTable, heldSats: 1n }, HOLD_ALL, plain].map((t) => toHex(slashPayoutTableId(t)));
   assert.equal(new Set(ids).size, ids.length);
 });
 
@@ -71,17 +71,21 @@ test('a version 2 table that contradicts itself is neither written nor read', ()
   bad({ unsure: [b32(3), b32(3)] }, /not sorted/);
   bad({ counted: [heldPart.counted[0], heldPart.counted[0]] }, /not sorted/);
   bad({ heldSats: 90_001n }, /more than its escrow/);
+  bad({ counted: [{ ...heldPart.counted[0], read: undefined }] }, /read by none, signatures, finals/);
+  for (const e of [{ ...heldPart.counted[0], read: 'none' }, { ...heldPart.counted[1], read: 'signatures' }]) bad({ counted: [e] }, /exactly where it read one/);
   bad({ outputs: [{ value: 90_000n, script: escrowScript, pays: 'reserves' }] }, /more than its escrow/);
   bad({ settled: 1 }, /true or false/);
   for (const over of [{ entries: plain.entries }, { proofs: [b32(1)] }, { unsure: [b32(1)] }, { counted: heldPart.counted }, { settled: false }, { heldSats: 80_000n }]) assert.throws(() => encodeSlashPayoutTable({ ...HOLD_ALL, ...over }), /hold-all/);
   const ids = Array.from({ length: SLASH_UNSURE_MAX + 1 }, (_, i) => { const x = b32(0); x[30] = i >> 8; x[31] = i & 255; return x; });
   bad({ unsure: ids }, /at most 256 unsure/);
   // THE LARGEST HONEST ROUND: 256 entries, all unsure and as many proofs
-  const wide = { ...heldTable, unsure: ids.slice(1), proofs: ids.slice(1), counted: ids.slice(1).map((entryIdOf) => ({ entryId: entryIdOf, runId: b32(9) })) };
+  const wide = { ...heldTable, unsure: ids.slice(1), proofs: ids.slice(1), counted: ids.slice(1).map((entryIdOf) => ({ entryId: entryIdOf, runId: b32(9), read: 'finals' })) };
   assert.equal(decodeSlashPayoutTable(encodeSlashPayoutTable(wide)).counted.length, SLASH_UNSURE_MAX);
   // BYTES FROM OUTSIDE: a flag that is neither 0 nor 1, ids out of order, a byte too many
   const bytes = encodeSlashPayoutTable(heldTable), flag = bytes.slice(); flag[flag.length - 1] = 2;
   assert.throws(() => decodeSlashPayoutTable(flag), /one encoding/);
+  const read = bytes.slice(); read[encodeSlashPayoutTable(plain).length + 2 + 64] = 3;
+  assert.throws(() => decodeSlashPayoutTable(read), /read by none, signatures, finals/);
   const swapped = bytes.slice(), at = bytes.length - 1 - 8 - 1 - 64;
   swapped.set(b32(0xb2), at); swapped.set(b32(0xb1), at + 32);
   assert.throws(() => decodeSlashPayoutTable(swapped), /not sorted/);
@@ -251,6 +255,12 @@ test('a version 1 escrow gets the version 1 spend whatever closing is asked', ()
   assert.deepEqual([before.bytes[0], asked.spend.tx.locktime], [1, 0]);
 });
 
+test('a table that holds nothing back has no closing: whatever is asked, its spend is the one without', () => {
+  const t = tableOf({ heldSats: 0n }), plainly = ok(slashEscrowSpend(inputs(t))), asked = ok(slashEscrowSpend(inputs(t, { closing: first(), lockTime: CLOSE - 1 })));
+  assert.equal(toHex(asked.digest), toHex(plainly.digest));
+  assert.deepEqual([asked.outputs.closing, asked.spend.tx.locktime], [null, 0]);
+});
+
 // ---- THE FRAUD RULE ----
 const judge = ({ table = tableOf(), tx, outputs, earlier = [], closeSec = CLOSE, value = ESCROW }) => {
   const id = slashPayoutTableId(table);
@@ -310,6 +320,20 @@ test('fraud rule: after the closing a spend answers to that closing\'s entries, 
   guilty(judge({ ...changed(out, out.outputs.outputs, { closing: { first: null, proofs: [], entries: [] } }), earlier: [said(c)] }), /second closing/);
   // AN ACCUSER CANNOT HIDE THE CLOSING: another list than the one that spend committed to, or none of it
   assert.match(judge({ ...said(out), earlier: [{ ...said(c), said: { ...c.outputs, closing: null } }] }).why, /not that escrow's spends in their order/);
+});
+
+test('fraud rule: a closing of an escrow that holds nothing back is an offence, and its entries owe nobody', () => {
+  const table = tableOf({ heldSats: 0n }), b = ok(slashEscrowSpend(inputs(table))), none = { first: null, proofs: [], entries: [] };
+  clean(judge({ table, ...said(b) }));
+  guilty(judge({ table, ...changed(b, b.outputs.outputs, { closing: none }) }), /holds nothing back/);
+  const [carrier, reserve] = b.outputs.outputs, more = [{ ...carrier, value: carrier.value + 101_000n }, { ...reserve, value: reserve.value - 101_000n }];
+  guilty(judge({ table, ...changed(b, more), earlier: [] }), /to players/);
+  guilty(judge({ table, ...changed(b, more, { closing: { ...none, entries: [E2] } }) }), /holds nothing back/);
+  // AFTER SUCH A CLOSING its entries are still no debt of the escrow
+  const left = ESCROW - 1_000n, unlawful = changed(b, [{ value: left, script: output.script, pays: 'escrow' }], { closing: { ...none, entries: [E2] } });
+  const next = ok(slashEscrowSpend(inputs(table, { escrow: { txid: b32(0x98), vout: 1, value: left } }))), [player, rest] = next.outputs.outputs;
+  clean(judge({ table, ...said(next), earlier: [unlawful] }));
+  guilty(judge({ table, ...changed(next, [{ ...player, value: player.value + 101_000n }, { ...rest, value: rest.value - 101_000n }]), earlier: [unlawful] }), /to players/);
 });
 
 test('fraud rule: a version 1 escrow is judged as before, whatever its spend says of a closing', () => {

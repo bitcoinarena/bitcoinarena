@@ -1137,7 +1137,7 @@ export function slashHoldsOnConflict({ proof, entry, signedByNode, advert, commi
  * what the release pays in; the part kept in escrow is the `pays = escrow` output, and the escrow's value past the players is placed by load when spent.
  *
  *   version 2 (kanban #6134), the fields of version 1 and then
- *   counted   ascending entry_id: entry_id, run hash    the entries the losses were read with, 32 zero bytes where no run is named
+ *   counted   ascending entry_id: entry_id, run hash, how that run was read u8 (SLASH_RUN_READ)    the entries the losses were read with, 32 zero bytes where no run is named
  *   unsure    ascending entry_id                        listed by a signed answer, neither counted nor proven
  *   proofs    ascending proof_id                        slash-entry-proof.js
  *   settled u8 | held_sats u64 | hold_all u8            held_sats: what stays in the escrow until its closing
@@ -1146,6 +1146,8 @@ export function slashHoldsOnConflict({ proof, entry, signedByNode, advert, commi
  */
 export const SLASH_TABLE_VERSION = 1;
 export const SLASH_TABLE_HELD_VERSION = 2;
+/** How a table read a counted entry's run: it has none, five signatures shown at it, or five FINALs. A closing holds a run read by FINALs against one proven later. */
+export const SLASH_RUN_READ = Object.freeze(['none', 'signatures', 'finals']);
 /** The largest honest round has this many entries (a certified lock set's). */
 export const SLASH_UNSURE_MAX = 256;
 export const SLASH_TABLE_PAYS = Object.freeze(['filer', 'player_carrier', 'reserves', 'escrow']);
@@ -1183,13 +1185,19 @@ function writeTableOutputs(w, outputs) {
 }
 const readTableOutputs = (r) => r.vec((rr) => { const value = rr.u64(); const script = rr.bytes(rr.u16()); const pays = SLASH_TABLE_PAYS[rr.u8()]; if (!pays) throw new Error('unknown pays byte in a slash payout table'); return { value, script, pays }; });
 
+function writeCounted(w, e) {
+  const read = SLASH_RUN_READ.indexOf(e.read);
+  if (read < 0) throw new Error(`a counted entry's run is read by ${SLASH_RUN_READ.join(', ')}`);
+  if ((read === 0) !== !orNull(e.runId)) throw new Error('a counted entry names a run exactly where it read one');
+  w.bytes32(e.entryId); w.bytes32(e.runId); w.u8(read);
+}
 function writeHeldPart(w, t) {
   const escrow = t.outputs.find((o) => o.pays === 'escrow');
   if (t.unsure.length > SLASH_UNSURE_MAX) throw new Error(`a slash table names at most ${SLASH_UNSURE_MAX} unsure entries`);
   if (t.heldSats > (escrow ? escrow.value : 0n)) throw new Error('a slash table holds more than its escrow output has');
   if (t.holdAll && (!escrow || t.heldSats !== escrow.value || !t.settled || t.outputs.some((o) => o.pays !== 'filer' && o.pays !== 'escrow') || [t.entries, t.counted, t.unsure, t.proofs].some((x) => x.length)))
     throw new Error('a hold-all pays and names nobody and holds its whole escrow');
-  w.vec(t.counted, (e, ww) => { ww.bytes32(e.entryId); ww.bytes32(e.runId); }, { sortedBy: byEntryOnce });
+  w.vec(t.counted, (e, ww) => writeCounted(ww, e), { sortedBy: byEntryOnce });
   writeIds(w, t.unsure);
   writeIds(w, t.proofs);
   writeFlag(w, t.settled);
@@ -1225,7 +1233,7 @@ export function decodeSlashPayoutTable(bytes) {
     ...readMargin(r),
     outputs: readTableOutputs(r),
   };
-  if (held) Object.assign(t, { counted: r.vec((rr) => ({ entryId: rr.bytes32(), runId: rr.bytes32() })), unsure: r.vec((rr) => rr.bytes32()), proofs: r.vec((rr) => rr.bytes32()), settled: r.u8() === 1, heldSats: r.u64(), holdAll: r.u8() === 1 });
+  if (held) Object.assign(t, { counted: r.vec((rr) => ({ entryId: rr.bytes32(), runId: rr.bytes32(), read: SLASH_RUN_READ[rr.u8()] })), unsure: r.vec((rr) => rr.bytes32()), proofs: r.vec((rr) => rr.bytes32()), settled: r.u8() === 1, heldSats: r.u64(), holdAll: r.u8() === 1 });
   r.end();
   return held ? readOnce(t, bytes, encodeSlashPayoutTable, 'that slash table') : t;
 }
@@ -1496,7 +1504,8 @@ export function slashHoldsOnRelease({ proof, release, prevouts, panels, holdBloc
  *   closeSec   the escrow's close in seconds, read by the caller off the chain; without it a closing's lock time is not judged
  *
  * AN ESCROW OF A VERSION 2 TABLE HOLDS `held_sats` UNTIL ITS CLOSING (kanban #6134): before it the reserves take none of that, less the fee and the margins. The closing is one, no
- * block before the close can take it, and from it on the players are owed its `entries` beside what the table left unpaid, and the reserves the rest.
+ * block before the close can take it, and from it on the players are owed its `entries` beside what the table left unpaid, and the reserves the rest. A table that holds nothing
+ * back has no closing: signing one is the offence, and its `entries` owe nobody anything.
  */
 export function slashHoldsOnEscrowSpend({ proof, spend, outputs, release, earlier = [], prevouts, table, pegInOf, isCarrier, closeSec = null, advert, verify }) {
   const no = (why) => ({ slashed: false, why });
@@ -1547,10 +1556,11 @@ export function slashHoldsOnEscrowSpend({ proof, spend, outputs, release, earlie
   const tableMargin = outputMarginMsat(t);
   const roomMsat = t.outputs.filter((o) => o.pays === 'player_carrier').reduce((a, o) => a + (o.value * 1000n > tableMargin ? o.value * 1000n - tableMargin : 0n), 0n);
   const spends = [...chain.map((c) => c.outputs), spent];
-  const closings = heldTable ? spends.filter((sp) => sp.closing) : [];
+  const closings = heldTable && t.heldSats > 0n ? spends.filter((sp) => sp.closing) : [];
   const unpaidMsat = (owedMsat > roomMsat ? owedMsat - roomMsat : 0n) + (closings.length ? closings[0].closing.entries.reduce((a, e) => a + e.lossMsat, 0n) : 0n);
   const heldSats = heldTable && !closings.length && t.heldSats >= P2TR_DUST_SATS ? t.heldSats : 0n;   // a rest below dust makes no output: it joins the reserves' part or the fee
   const closes = heldTable && !!spent.closing;
+  const nothingHeld = closes && t.heldSats === 0n;
   const again = closes && closings.length > 1;
   const early = closes && closeSec !== null && (signed.tx.locktime < closeSec - 1 || signed.tx.inputs.every((i) => i.sequence === 0xffffffff));
   const wrongMargin = spends.some((sp) => sp.marginMsat !== (t.marginMsat ?? 0n));
@@ -1565,7 +1575,7 @@ export function slashHoldsOnEscrowSpend({ proof, spend, outputs, release, earlie
   const paidAs = (pays) => all.filter((o) => o.pays === pays).reduce((a, o) => a + o.value, 0n);
   const players = paidAs('player_carrier'), reserves = paidAs('reserves');
   const over = players > playersLeft || reserves > reservesLeft;
-  if (names && same && !stray && !over && !wrongMargin && !again && !early) return no('that spend answers to its table');
+  if (names && same && !stray && !over && !wrongMargin && !nothingHeld && !again && !early) return no('that spend answers to its table');
 
   const elsewhere = ownBond(proof, advert);
   if (elsewhere) return no(elsewhere);
@@ -1574,7 +1584,7 @@ export function slashHoldsOnEscrowSpend({ proof, spend, outputs, release, earlie
     offence: RELEASE_OFF_TABLE,
     bond: { txid: proof.bondTxid, vout: proof.bondVout },
     why: !names ? 'the node signed an escrow spend that does not carry payout_table_id' : !same ? 'the node signed an escrow spend that pays other than its own outputs' : stray ? 'the node signed an escrow spend into a script no carrier signed for this table'
-      : again ? 'the node signed a second closing of an escrow' : early ? `the node signed a closing that a block before the escrow's close (${closeSec}) can take`
+      : nothingHeld ? 'the node signed a closing of an escrow that holds nothing back' : again ? 'the node signed a second closing of an escrow' : early ? `the node signed a closing that a block before the escrow's close (${closeSec}) can take`
       : wrongMargin ? `the node signed an escrow spend that names a carrier margin other than its table's ${t.marginMsat ?? 0n} msat` : `the node signed escrow spends of ${players} sat to players and ${reserves} sat to reserves where the table left ${playersLeft} and ${reservesLeft}`,
   };
 }
